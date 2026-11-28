@@ -1,8 +1,22 @@
-import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  OnDestroy,
+  OnInit,
+  computed,
+  effect,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { AgentDto, AgmenApi, WorkspaceDto } from './api.service';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { statusLabel } from './status';
+import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
+
+/** Matches the backend limit (agmen-core `MAX_AGENT_NAME`). */
+const MAX_NAME = 40;
 
 const COLORS: Record<string, string> = {
   running: '#4c8dff',
@@ -40,9 +54,28 @@ function errText(e: unknown): string {
           }
           <ul>
             @for (a of workspace()!.agents; track a.id) {
-              <li class="row" [class.selected]="a.id === selectedId()" (click)="select(a.id)">
+              <li
+                class="row"
+                [class.selected]="a.id === selectedId()"
+                (click)="select(a.id)"
+                (contextmenu)="openMenu($event, a)"
+              >
                 <span class="dot" [class.pulse]="a.status === 'needs_you'" [style.background]="color(a.status)"></span>
-                <span class="name">{{ a.name }}</span>
+                @if (editingId() === a.id) {
+                  <input
+                    #rename
+                    class="rename"
+                    aria-label="Agent name"
+                    [value]="a.name"
+                    [attr.maxlength]="maxName"
+                    (click)="$event.stopPropagation()"
+                    (keydown.enter)="commitRename(a, rename.value)"
+                    (keydown.escape)="cancelRename()"
+                    (blur)="commitRename(a, rename.value)"
+                  />
+                } @else {
+                  <span class="name">{{ a.name }}</span>
+                }
                 <span class="status">{{ label(a.status) }}</span>
               </li>
             }
@@ -53,8 +86,8 @@ function errText(e: unknown): string {
         </aside>
         <main>
           @if (selectedId(); as id) {
-            @for (k of [id]; track k) {
-              <agm-terminal-pane [agentId]="k" />
+            @for (k of [paneKey(id)]; track k) {
+              <agm-terminal-pane [agentId]="id" />
             }
           }
         </main>
@@ -84,6 +117,10 @@ function errText(e: unknown): string {
       li.selected { background: rgba(76, 141, 255, 0.16); }
       .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
       .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .rename {
+        flex: 1; min-width: 0; padding: 1px 4px; margin: -2px 0; font-size: inherit;
+        border-radius: 4px; user-select: text; -webkit-user-select: text;
+      }
       .status { color: #8a8d93; font-size: 11px; flex: none; }
       .pulse { animation: pulse 1.6s ease-in-out infinite; }
       @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
@@ -112,6 +149,13 @@ function errText(e: unknown): string {
 })
 export class AppComponent implements OnInit, OnDestroy {
   private readonly api = inject(AgmenApi);
+  private readonly menu = inject(AgentMenuService);
+  readonly maxName = MAX_NAME;
+  /** Agent whose name is being edited inline. */
+  readonly editingId = signal<string | null>(null);
+  /** Bumped per agent on restart so its pane remounts and re-attaches. */
+  private readonly paneGen = signal<Record<string, number>>({});
+  private readonly renameRef = viewChild<ElementRef<HTMLInputElement>>('rename');
   readonly workspaces = signal<WorkspaceDto[]>([]);
   readonly selectedId = signal<string | null>(null);
   readonly error = signal<string | null>(null);
@@ -122,10 +166,23 @@ export class AppComponent implements OnInit, OnDestroy {
   private unlisteners: (() => void)[] = [];
   private destroyed = false;
 
+  constructor() {
+    // Focus and select the inline rename field when it appears.
+    effect(() => {
+      const el = this.renameRef()?.nativeElement;
+      if (el) {
+        el.focus();
+        el.select();
+      }
+    });
+  }
+
   async ngOnInit(): Promise<void> {
     const subs = await Promise.all([
       this.api.onAgentStatus((e) => this.setStatus(e.agentId, e.status)),
       this.api.onFocusAgent((e) => this.selectedId.set(e.agentId)),
+      this.api.onAgentRemoved((e) => this.dropAgent(e.agentId)),
+      this.api.onAgentUpdated((e) => this.patchAgent(e.agentId, { name: e.name })),
     ]);
     if (this.destroyed) subs.forEach((u) => u());
     else this.unlisteners.push(...subs);
@@ -184,12 +241,89 @@ export class AppComponent implements OnInit, OnDestroy {
     this.selectedId.set(agent.id);
   }
 
-  private setStatus(agentId: string, status: string): void {
+  paneKey(id: string): string {
+    return `${id}:${this.paneGen()[id] ?? 0}`;
+  }
+
+  openMenu(ev: MouseEvent, agent: AgentDto): void {
+    ev.preventDefault();
+    this.menu
+      .show(agent, (action) => void this.onMenuAction(action, agent))
+      .catch((e: unknown) => this.error.set(`Could not open menu: ${errText(e)}`));
+  }
+
+  async onMenuAction(action: AgentMenuAction, agent: AgentDto): Promise<void> {
+    switch (action) {
+      case 'rename':
+        this.editingId.set(agent.id);
+        return;
+      case 'restart':
+        return this.run('restart', async () => {
+          await this.api.restartAgent(agent.id);
+          this.patchAgent(agent.id, { status: 'idle' });
+          this.paneGen.update((g) => ({ ...g, [agent.id]: (g[agent.id] ?? 0) + 1 }));
+        });
+      case 'stop':
+        return this.run('stop', () => this.api.stopAgent(agent.id));
+      case 'remove': {
+        if (!(await this.menu.confirmRemove(agent))) return;
+        return this.run('remove', async () => {
+          await this.api.removeAgent(agent.id);
+          this.dropAgent(agent.id);
+        });
+      }
+    }
+  }
+
+  async commitRename(agent: AgentDto, value: string): Promise<void> {
+    // Enter then blur (or Esc then blur) must act only once.
+    if (this.editingId() !== agent.id) return;
+    this.editingId.set(null);
+    if (!value.trim() || value.trim() === agent.name) return;
+    await this.run('rename', async () => {
+      const a = await this.api.renameAgent(agent.id, value);
+      this.patchAgent(agent.id, { name: a.name });
+    });
+  }
+
+  cancelRename(): void {
+    this.editingId.set(null);
+  }
+
+  private async run(what: string, f: () => Promise<unknown>): Promise<void> {
+    try {
+      await f();
+      this.error.set(null);
+    } catch (e) {
+      this.error.set(`Could not ${what} agent: ${errText(e)}`);
+    }
+  }
+
+  /** Remove an agent row; if it was selected, select the next (else previous, else none). */
+  private dropAgent(agentId: string): void {
+    const agents = this.workspaces().flatMap((w) => w.agents);
+    const i = agents.findIndex((a) => a.id === agentId);
+    if (i < 0) return;
+    if (this.selectedId() === agentId) {
+      const next = agents[i + 1] ?? agents[i - 1] ?? null;
+      this.selectedId.set(next?.id ?? null);
+    }
+    if (this.editingId() === agentId) this.editingId.set(null);
+    this.workspaces.update((l) =>
+      l.map((w) => ({ ...w, agents: w.agents.filter((a) => a.id !== agentId) })),
+    );
+  }
+
+  private patchAgent(agentId: string, patch: Partial<AgentDto>): void {
     this.workspaces.update((l) =>
       l.map((w) => ({
         ...w,
-        agents: w.agents.map((a) => (a.id === agentId ? { ...a, status } : a)),
+        agents: w.agents.map((a) => (a.id === agentId ? { ...a, ...patch } : a)),
       })),
     );
+  }
+
+  private setStatus(agentId: string, status: string): void {
+    this.patchAgent(agentId, { status });
   }
 }

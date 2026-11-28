@@ -23,6 +23,10 @@ export interface AgentStatusEvent {
 export interface AgentIdEvent {
   agentId: string;
 }
+export interface AgentUpdatedEvent {
+  agentId: string;
+  name: string;
+}
 
 type Unlisten = () => void;
 
@@ -66,6 +70,21 @@ export class AgmenApi {
   }
   stopAgent(agentId: string): Promise<void> {
     return invoke('stop_agent', { agentId });
+  }
+  removeAgent(agentId: string): Promise<void> {
+    return invoke('remove_agent', { agentId });
+  }
+  renameAgent(agentId: string, name: string): Promise<AgentDto> {
+    return invoke<AgentDto>('rename_agent', { agentId, name });
+  }
+  restartAgent(agentId: string): Promise<void> {
+    return invoke('restart_agent', { agentId });
+  }
+  onAgentRemoved(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
+    return this.on<AgentIdEvent>('agent-removed', cb);
+  }
+  onAgentUpdated(cb: (e: AgentUpdatedEvent) => void): Promise<Unlisten> {
+    return this.on<AgentUpdatedEvent>('agent-updated', cb);
   }
   onAgentStatus(cb: (e: AgentStatusEvent) => void): Promise<Unlisten> {
     return this.on<AgentStatusEvent>('agent-status', cb);

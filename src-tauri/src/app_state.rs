@@ -249,10 +249,11 @@ impl AppState {
         }
     }
 
-    /// Detach the pane, kill the agent's tmux session (if any), mark it
-    /// Stopped, persist and emit.
+    /// Kill the agent's tmux session (if any), mark it Stopped, persist and
+    /// emit. An attached pane is not detached first: its tmux client exits
+    /// with the session, so the UI gets `pane-exited` and shows the pane as
+    /// ended.
     pub fn stop_agent(&self, agent_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
-        self.detach(agent_id);
         let id = AgentId(agent_id.to_string());
         let mut store = lock(&self.store);
         let session = store
