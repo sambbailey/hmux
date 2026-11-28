@@ -1,0 +1,18 @@
+//! agmen-core: tmux control, store, hook protocol, status state machine,
+//! IPC, spool, hook installer and PTY bridge. No Tauri dependency.
+
+pub mod hook_event;
+pub mod ids;
+pub mod installer;
+pub mod ipc;
+pub mod paths;
+pub mod pty;
+pub mod spool;
+pub mod status;
+pub mod store;
+pub mod tmux;
+
+/// Crate version.
+pub fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}

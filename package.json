@@ -1,0 +1,16 @@
+{
+  "name": "agmen",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "predev": "scripts/copy-hook.sh",
+    "dev": "tauri dev",
+    "prebuild": "scripts/copy-hook.sh",
+    "build": "tauri build --debug --bundles app",
+    "test": "cargo test --workspace && npm --prefix ui test -- --watch=false",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

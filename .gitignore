@@ -1,1 +1,8 @@
 .superpowers/
+target/
+node_modules/
+ui/dist/
+.angular/
+src-tauri/binaries/
+src-tauri/gen/
+.DS_Store
