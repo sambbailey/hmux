@@ -58,6 +58,10 @@ impl Tmux {
     }
 
     pub fn new_session(&self, s: &SessionSpec) -> anyhow::Result<()> {
+        // tmux silently falls back to $HOME for a missing -c directory.
+        if !s.cwd.is_dir() {
+            bail!("workspace directory {} does not exist", s.cwd.display());
+        }
         let mut c = self.cmd();
         c.args(["new-session", "-d", "-s", &s.name, "-c"])
             .arg(&s.cwd)

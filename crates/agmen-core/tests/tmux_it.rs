@@ -123,6 +123,16 @@ fn agent_shell_sources_interactive_rc() {
 }
 
 #[test]
+fn new_session_rejects_missing_cwd() {
+    let g = setup();
+    let mut s = spec("agm-wtest-nocwd", &["pwd"], vec![]);
+    s.cwd = g.dir.path().join("gone");
+    let err = g.tmux.new_session(&s).unwrap_err();
+    assert!(err.to_string().contains("does not exist"), "{err}");
+    assert!(!g.tmux.has_session("agm-wtest-nocwd").unwrap());
+}
+
+#[test]
 fn tmux_bin_resolves_without_path() {
     let old = std::env::var_os("PATH");
     std::env::set_var("PATH", "/usr/bin:/bin");
