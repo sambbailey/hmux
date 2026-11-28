@@ -169,7 +169,8 @@ function errText(e: unknown): string {
       }
       li:hover { background: var(--hover); color: var(--text); }
       li.selected { background: var(--selected); color: var(--text); }
-      .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; transition: background-color 200ms var(--ease); }
+      /* No colour transition: the dot must change with its label, not after it. */
+      .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
       .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       li.selected .name { font-weight: 500; }
       .rename {
