@@ -66,6 +66,8 @@ pub fn setup(app: &mut App) -> anyhow::Result<()> {
     app.listen_any("agent-status", move |_| refresh_counts(&handle));
     let handle = app.handle().clone();
     app.listen_any("agent-removed", move |_| refresh_counts(&handle));
+    let handle = app.handle().clone();
+    app.listen_any("workspace-removed", move |_| refresh_counts(&handle));
     refresh_counts(app.handle());
 
     let args: Vec<String> = std::env::args().collect();

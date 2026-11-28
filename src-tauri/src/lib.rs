@@ -234,9 +234,15 @@ pub fn run() {
         // Must be the first plugin registered.
         .plugin(tauri_plugin_single_instance::init(lifecycle::on_second_instance))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             commands::create_workspace,
+            commands::select_workspace,
+            commands::rename_workspace,
+            commands::reorder_workspaces,
+            commands::remove_workspace,
+            commands::reveal_workspace,
             commands::create_agent,
             commands::attach_pane,
             commands::write_pane,
