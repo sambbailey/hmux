@@ -163,7 +163,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::at(dir.path());
         let mut store = Store::load(&paths.store).unwrap();
-        let ws = store.add_workspace("Scran", dir.path()).unwrap();
+        let ws = store.add_workspace("Scran", dir.path()).unwrap().0;
         for st in [Status::NeedsYou, Status::Done, Status::NeedsYou] {
             let a = store.add_agent(&ws, None, AgentKind::Claude).unwrap();
             store.agent_mut(&a).unwrap().status = st;

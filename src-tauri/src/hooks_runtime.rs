@@ -253,7 +253,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::at(dir.path());
         let mut store = Store::load(&paths.store).unwrap();
-        let ws = store.add_workspace("Scran", dir.path()).unwrap();
+        let ws = store.add_workspace("Scran", dir.path()).unwrap().0;
         let a = store
             .add_agent(&ws, Some("agent 2"), AgentKind::Claude)
             .unwrap();

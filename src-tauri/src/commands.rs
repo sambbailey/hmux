@@ -82,7 +82,7 @@ pub fn create_workspace(
     path: String,
 ) -> CmdResult<WorkspaceDto> {
     let mut store = lock(&state.store);
-    let id = store.add_workspace(&name, Path::new(&path)).map_err(err)?;
+    let (id, _created) = store.add_workspace(&name, Path::new(&path)).map_err(err)?;
     store.save().map_err(err)?;
     eventlog::log(format!("workspace created {id} {name:?} {path}"));
     Ok(WorkspaceDto::from(
@@ -253,7 +253,7 @@ mod tests {
     fn dto_is_camel_case() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::load(&dir.path().join("store.json")).unwrap();
-        let ws = store.add_workspace("Scran", dir.path()).unwrap();
+        let ws = store.add_workspace("Scran", dir.path()).unwrap().0;
         store
             .add_agent(&ws, None, agmen_core::store::AgentKind::Claude)
             .unwrap();

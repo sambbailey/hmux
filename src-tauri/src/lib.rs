@@ -147,6 +147,8 @@ fn autotest_step(app: &AppHandle) {
         return;
     };
     let dir = PathBuf::from(dir);
+    // Workspace paths are stored canonical.
+    let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
     let state = app.state::<AppState>();
     let ws = {
         let mut store = lock(&state.store);
@@ -166,7 +168,7 @@ fn autotest_step(app: &AppHandle) {
             Some(found) => Ok(found),
             None => store
                 .add_workspace("autotest", &dir)
-                .and_then(|id| store.save().map(|_| (id, false))),
+                .and_then(|(id, _)| store.save().map(|_| (id, false))),
         }
     };
     let (ws, has_live) = match ws {

@@ -592,7 +592,7 @@ mod tests {
         fn core(dir: &tempfile::TempDir) -> (CoreState, AgentId, AgentId) {
             let paths = Paths::at(dir.path());
             let mut store = Store::load(&paths.store).unwrap();
-            let ws = store.add_workspace("p", dir.path()).unwrap();
+            let ws = store.add_workspace("p", dir.path()).unwrap().0;
             let a = store.add_agent(&ws, None, AgentKind::Claude).unwrap();
             let b = store.add_agent(&ws, None, AgentKind::Claude).unwrap();
             store.agent_mut(&a).unwrap().status = Status::NeedsYou;
@@ -689,7 +689,7 @@ mod tests {
             );
             let tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
             let mut store = Store::load(&paths.store).unwrap();
-            let ws = store.add_workspace("p", dir.path()).unwrap();
+            let ws = store.add_workspace("p", dir.path()).unwrap().0;
             let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
             Fx { state: AppState::new(core, tmux), ws, _dir: dir }
         }

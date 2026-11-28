@@ -34,18 +34,26 @@ pub struct Workspace {
     pub name: String,
     pub path: PathBuf,
     pub agents: Vec<Agent>,
+    /// Agent last shown for this workspace; may be stale (see
+    /// [`Store::resolve_selection`]).
+    #[serde(default)]
+    pub last_agent_id: Option<AgentId>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Store {
     path: PathBuf,
     pub workspaces: Vec<Workspace>,
+    /// Workspace on screen; may be stale (see [`Store::resolve_selection`]).
+    pub selected_workspace_id: Option<WorkspaceId>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
 struct StoreFile {
     #[serde(default)]
     workspaces: Vec<Workspace>,
+    #[serde(default)]
+    selected_workspace_id: Option<WorkspaceId>,
 }
 
 /// Longest agent name accepted by [`Store::rename_agent`], in characters.
@@ -53,12 +61,21 @@ pub const MAX_AGENT_NAME: usize = 40;
 
 /// Trimmed name, or an error when empty or longer than [`MAX_AGENT_NAME`].
 pub fn validate_agent_name(name: &str) -> anyhow::Result<String> {
+    validate_name("agent", name)
+}
+
+/// Same rule as [`validate_agent_name`], for workspace names.
+pub fn validate_workspace_name(name: &str) -> anyhow::Result<String> {
+    validate_name("workspace", name)
+}
+
+fn validate_name(what: &str, name: &str) -> anyhow::Result<String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err(anyhow!("agent name cannot be empty"));
+        return Err(anyhow!("{what} name cannot be empty"));
     }
     if name.chars().count() > MAX_AGENT_NAME {
-        return Err(anyhow!("agent name is longer than {MAX_AGENT_NAME} characters"));
+        return Err(anyhow!("{what} name is longer than {MAX_AGENT_NAME} characters"));
     }
     Ok(name.to_string())
 }
@@ -77,6 +94,7 @@ impl Store {
         let empty = || Store {
             path: path.to_path_buf(),
             workspaces: vec![],
+            selected_workspace_id: None,
         };
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
@@ -87,6 +105,7 @@ impl Store {
             Ok(f) => Ok(Store {
                 path: path.to_path_buf(),
                 workspaces: f.workspaces,
+                selected_workspace_id: f.selected_workspace_id,
             }),
             Err(e) => {
                 let mut name = path.as_os_str().to_owned();
@@ -112,6 +131,7 @@ impl Store {
         }
         let json = serde_json::to_string_pretty(&StoreFile {
             workspaces: self.workspaces.clone(),
+            selected_workspace_id: self.selected_workspace_id.clone(),
         })?;
         let mut tmp = self.path.as_os_str().to_owned();
         tmp.push(".tmp");
@@ -121,9 +141,25 @@ impl Store {
         Ok(())
     }
 
-    pub fn add_workspace(&mut self, name: &str, path: &Path) -> anyhow::Result<WorkspaceId> {
+    /// Add a workspace for the directory `path`, stored canonical. If any
+    /// workspace already has the same canonical path, returns its id and
+    /// `false` instead of adding a duplicate; otherwise the new id and `true`.
+    pub fn add_workspace(
+        &mut self,
+        name: &str,
+        path: &Path,
+    ) -> anyhow::Result<(WorkspaceId, bool)> {
         if !path.is_dir() {
             return Err(anyhow!("{} is not an existing directory", path.display()));
+        }
+        let canon = std::fs::canonicalize(path)
+            .with_context(|| format!("canonicalizing {}", path.display()))?;
+        // Stored paths may predate canonical storage, so compare against each
+        // one's canonical form when it still resolves.
+        if let Some(w) = self.workspaces.iter().find(|w| {
+            w.path == canon || std::fs::canonicalize(&w.path).is_ok_and(|p| p == canon)
+        }) {
+            return Ok((w.id.clone(), false));
         }
         let mut id = WorkspaceId::new();
         while self.workspace(&id).is_some() {
@@ -132,10 +168,91 @@ impl Store {
         self.workspaces.push(Workspace {
             id: id.clone(),
             name: name.to_string(),
-            path: path.to_path_buf(),
+            path: canon,
             agents: vec![],
+            last_agent_id: None,
         });
-        Ok(id)
+        Ok((id, true))
+    }
+
+    /// Remove a workspace from the store (never touches files on disk). When
+    /// it was selected, the selection moves to the workspace now at the same
+    /// index, else the previous one, else `None`.
+    pub fn remove_workspace(&mut self, id: &WorkspaceId) -> Option<Workspace> {
+        let i = self.workspaces.iter().position(|w| &w.id == id)?;
+        let removed = self.workspaces.remove(i);
+        if self.selected_workspace_id.as_ref() == Some(id) {
+            let next = self
+                .workspaces
+                .get(i)
+                .or_else(|| i.checked_sub(1).and_then(|p| self.workspaces.get(p)));
+            self.selected_workspace_id = next.map(|w| w.id.clone());
+        }
+        Some(removed)
+    }
+
+    /// Rename a workspace with the agent-name rule (trimmed, 1-40 chars).
+    pub fn rename_workspace(&mut self, id: &WorkspaceId, name: &str) -> anyhow::Result<()> {
+        let name = validate_workspace_name(name)?;
+        let w = self
+            .workspace_mut(id)
+            .ok_or_else(|| anyhow!("unknown workspace {id}"))?;
+        w.name = name;
+        Ok(())
+    }
+
+    /// Reorder to `ids`, which must be exactly a permutation of the current ids.
+    pub fn reorder_workspaces(&mut self, ids: &[WorkspaceId]) -> anyhow::Result<()> {
+        let mut seen = std::collections::HashSet::new();
+        let ok = ids.len() == self.workspaces.len()
+            && ids
+                .iter()
+                .all(|id| seen.insert(id) && self.workspace(id).is_some());
+        if !ok {
+            return Err(anyhow!("reorder ids must be a permutation of the workspace ids"));
+        }
+        let mut old = std::mem::take(&mut self.workspaces);
+        for id in ids {
+            let i = old.iter().position(|w| &w.id == id).expect("checked above");
+            self.workspaces.push(old.swap_remove(i));
+        }
+        Ok(())
+    }
+
+    pub fn select_workspace(&mut self, id: &WorkspaceId) -> anyhow::Result<()> {
+        if self.workspace(id).is_none() {
+            return Err(anyhow!("unknown workspace {id}"));
+        }
+        self.selected_workspace_id = Some(id.clone());
+        Ok(())
+    }
+
+    /// Record the last-shown agent of `ws` (no-op for an unknown workspace).
+    pub fn set_last_agent(&mut self, ws: &WorkspaceId, agent: Option<&AgentId>) {
+        if let Some(w) = self.workspace_mut(ws) {
+            w.last_agent_id = agent.cloned();
+        }
+    }
+
+    /// The workspace and agent to show: the selected workspace if it exists,
+    /// else the first; its `last_agent_id` if that agent is still in it, else
+    /// its first agent. Never returns a stale id.
+    pub fn resolve_selection(&self) -> (Option<WorkspaceId>, Option<AgentId>) {
+        let ws = self
+            .selected_workspace_id
+            .as_ref()
+            .and_then(|id| self.workspace(id))
+            .or_else(|| self.workspaces.first());
+        let Some(ws) = ws else {
+            return (None, None);
+        };
+        let agent = ws
+            .last_agent_id
+            .as_ref()
+            .and_then(|id| ws.agents.iter().find(|a| &a.id == id))
+            .or_else(|| ws.agents.first())
+            .map(|a| a.id.clone());
+        (Some(ws.id.clone()), agent)
     }
 
     pub fn add_agent(
@@ -196,6 +313,10 @@ impl Store {
         self.workspaces.iter().find(|w| &w.id == id)
     }
 
+    pub fn workspace_mut(&mut self, id: &WorkspaceId) -> Option<&mut Workspace> {
+        self.workspaces.iter_mut().find(|w| &w.id == id)
+    }
+
     /// Rename an agent: trimmed, non-empty, at most [`MAX_AGENT_NAME`]
     /// characters. Returns the stored name.
     pub fn rename_agent(&mut self, id: &AgentId, name: &str) -> anyhow::Result<String> {
@@ -208,6 +329,9 @@ impl Store {
     pub fn remove_agent(&mut self, id: &AgentId) -> Option<Agent> {
         for w in &mut self.workspaces {
             if let Some(i) = w.agents.iter().position(|a| &a.id == id) {
+                if w.last_agent_id.as_ref() == Some(id) {
+                    w.last_agent_id = None;
+                }
                 return Some(w.agents.remove(i));
             }
         }
@@ -256,7 +380,7 @@ mod tests {
     fn roundtrip_save_load() {
         let d = tempfile::tempdir().unwrap();
         let mut s = store_in(&d);
-        let ws = s.add_workspace("proj", d.path()).unwrap();
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
         let a = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
         s.agent_mut(&a).unwrap().claude_session_id = Some("sid".into());
         s.save().unwrap();
@@ -299,7 +423,7 @@ mod tests {
     fn default_agent_names_increment() {
         let d = tempfile::tempdir().unwrap();
         let mut s = store_in(&d);
-        let ws = s.add_workspace("p", d.path()).unwrap();
+        let ws = s.add_workspace("p", d.path()).unwrap().0;
         let a1 = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
         let a2 = s.add_agent(&ws, None, AgentKind::Shell).unwrap();
         assert_eq!(s.agent(&a1).unwrap().name, "agent 1");
@@ -316,7 +440,7 @@ mod tests {
     fn rename_agent_trims_and_validates() {
         let d = tempfile::tempdir().unwrap();
         let mut s = store_in(&d);
-        let ws = s.add_workspace("p", d.path()).unwrap();
+        let ws = s.add_workspace("p", d.path()).unwrap().0;
         let a = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
         assert_eq!(s.rename_agent(&a, "  builder  ").unwrap(), "builder");
         assert_eq!(s.agent(&a).unwrap().name, "builder");
@@ -333,7 +457,7 @@ mod tests {
     fn reconcile_marks_missing_stopped() {
         let d = tempfile::tempdir().unwrap();
         let mut s = store_in(&d);
-        let ws = s.add_workspace("p", d.path()).unwrap();
+        let ws = s.add_workspace("p", d.path()).unwrap().0;
         let a = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
         let b = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
         s.agent_mut(&a).unwrap().status = Status::Running;
@@ -351,6 +475,199 @@ mod tests {
         let mut s = store_in(&d);
         let live = vec!["agm-wxxxxxx-ayyyyyy".to_string(), "personal".to_string()];
         assert_eq!(s.reconcile(&live), vec!["agm-wxxxxxx-ayyyyyy".to_string()]);
+    }
+
+    fn ids(s: &Store) -> Vec<WorkspaceId> {
+        s.workspaces.iter().map(|w| w.id.clone()).collect()
+    }
+
+    /// Three sibling project dirs plus a store, all under one tempdir.
+    fn three(d: &tempfile::TempDir) -> (Store, Vec<WorkspaceId>) {
+        let mut s = store_in(d);
+        let mut out = vec![];
+        for n in ["a", "b", "c"] {
+            let p = d.path().join(n);
+            std::fs::create_dir(&p).unwrap();
+            out.push(s.add_workspace(n, &p).unwrap().0);
+        }
+        (s, out)
+    }
+
+    #[test]
+    fn add_dedupes_canonical_path() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let dir = d.path().join("proj");
+        std::fs::create_dir(&dir).unwrap();
+        let (id, created) = s.add_workspace("proj", &dir).unwrap();
+        assert!(created);
+        let mut slash = dir.as_os_str().to_owned();
+        slash.push("/");
+        let (id2, created2) = s.add_workspace("again", Path::new(&slash)).unwrap();
+        assert_eq!((id2.clone(), created2), (id.clone(), false));
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        let (id3, created3) = s.add_workspace("link", &link).unwrap();
+        assert_eq!((id3, created3), (id, false));
+        let dotted = d.path().join("proj").join("..").join("proj");
+        assert!(!s.add_workspace("dot", &dotted).unwrap().1);
+        assert_eq!(s.workspaces.len(), 1);
+        assert_eq!(s.workspaces[0].name, "proj");
+    }
+
+    #[test]
+    fn add_stores_canonical_path() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let dir = d.path().join("proj");
+        std::fs::create_dir(&dir).unwrap();
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        let (id, _) = s.add_workspace("p", &link).unwrap();
+        let want = std::fs::canonicalize(&dir).unwrap();
+        assert_eq!(s.workspace(&id).unwrap().path, want);
+    }
+
+    #[test]
+    fn remove_workspace_moves_selection() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, w) = three(&d);
+        s.select_workspace(&w[1]).unwrap();
+        assert_eq!(s.remove_workspace(&w[1]).unwrap().id, w[1]);
+        assert_eq!(s.selected_workspace_id, Some(w[2].clone()), "next at same index");
+        assert_eq!(s.remove_workspace(&w[2]).unwrap().id, w[2]);
+        assert_eq!(s.selected_workspace_id, Some(w[0].clone()), "last removed -> previous");
+        s.remove_workspace(&w[0]).unwrap();
+        assert_eq!(s.selected_workspace_id, None, "only removed -> none");
+        assert!(s.remove_workspace(&w[0]).is_none());
+    }
+
+    #[test]
+    fn remove_unselected_workspace_keeps_selection() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, w) = three(&d);
+        s.select_workspace(&w[2]).unwrap();
+        s.remove_workspace(&w[0]).unwrap();
+        assert_eq!(s.selected_workspace_id, Some(w[2].clone()));
+    }
+
+    #[test]
+    fn rename_workspace_validates() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, w) = three(&d);
+        assert!(s.rename_workspace(&w[0], "").is_err());
+        assert!(s.rename_workspace(&w[0], "   ").is_err());
+        assert!(s.rename_workspace(&w[0], &"x".repeat(41)).is_err());
+        assert_eq!(s.workspace(&w[0]).unwrap().name, "a", "failed renames change nothing");
+        s.rename_workspace(&w[0], "  X ").unwrap();
+        assert_eq!(s.workspace(&w[0]).unwrap().name, "X");
+        let max = "é".repeat(MAX_AGENT_NAME);
+        s.rename_workspace(&w[0], &max).unwrap();
+        assert_eq!(s.workspace(&w[0]).unwrap().name, max);
+        assert!(s.rename_workspace(&WorkspaceId("wnope00".into()), "x").is_err());
+    }
+
+    #[test]
+    fn reorder_requires_permutation() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, w) = three(&d);
+        assert!(s.reorder_workspaces(&[w[0].clone(), w[1].clone()]).is_err(), "missing");
+        assert!(s
+            .reorder_workspaces(&[w[0].clone(), w[0].clone(), w[1].clone()])
+            .is_err(), "duplicate");
+        assert!(s
+            .reorder_workspaces(&[w[0].clone(), w[1].clone(), WorkspaceId("wnope00".into())])
+            .is_err(), "unknown");
+        assert!(s
+            .reorder_workspaces(&[w[0].clone(), w[1].clone(), w[2].clone(), w[2].clone()])
+            .is_err(), "too many");
+        assert_eq!(ids(&s), w, "failed reorders change nothing");
+        let new = vec![w[2].clone(), w[0].clone(), w[1].clone()];
+        s.reorder_workspaces(&new).unwrap();
+        assert_eq!(ids(&s), new);
+    }
+
+    #[test]
+    fn select_workspace_rejects_unknown() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, w) = three(&d);
+        s.select_workspace(&w[1]).unwrap();
+        assert!(s.select_workspace(&WorkspaceId("wnope00".into())).is_err());
+        assert_eq!(s.selected_workspace_id, Some(w[1].clone()));
+    }
+
+    #[test]
+    fn resolve_selection_falls_back() {
+        let d = tempfile::tempdir().unwrap();
+        let empty = store_in(&d);
+        assert_eq!(empty.resolve_selection(), (None, None));
+
+        let (mut s, w) = three(&d);
+        assert_eq!(s.resolve_selection(), (Some(w[0].clone()), None), "nothing selected");
+        let a1 = s.add_agent(&w[1], None, AgentKind::Claude).unwrap();
+        let a2 = s.add_agent(&w[1], None, AgentKind::Claude).unwrap();
+        s.select_workspace(&w[1]).unwrap();
+        assert_eq!(s.resolve_selection(), (Some(w[1].clone()), Some(a1.clone())), "first agent");
+        s.set_last_agent(&w[1], Some(&a2));
+        assert_eq!(s.resolve_selection(), (Some(w[1].clone()), Some(a2.clone())));
+        // Stale last agent (hand-edited store).
+        s.workspaces[1].last_agent_id = Some(AgentId("agone00".into()));
+        assert_eq!(s.resolve_selection(), (Some(w[1].clone()), Some(a1.clone())));
+        // Last agent that lives in another workspace is not valid here.
+        let other = s.add_agent(&w[2], None, AgentKind::Claude).unwrap();
+        s.workspaces[1].last_agent_id = Some(other);
+        assert_eq!(s.resolve_selection(), (Some(w[1].clone()), Some(a1)));
+        // Stale selected workspace.
+        s.selected_workspace_id = Some(WorkspaceId("wgone00".into()));
+        assert_eq!(s.resolve_selection(), (Some(w[0].clone()), None));
+    }
+
+    #[test]
+    fn remove_agent_clears_last_agent() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, w) = three(&d);
+        let a1 = s.add_agent(&w[0], None, AgentKind::Claude).unwrap();
+        let a2 = s.add_agent(&w[0], None, AgentKind::Claude).unwrap();
+        s.set_last_agent(&w[0], Some(&a1));
+        s.remove_agent(&a2).unwrap();
+        assert_eq!(s.workspaces[0].last_agent_id, Some(a1.clone()), "other agent: kept");
+        s.remove_agent(&a1).unwrap();
+        assert_eq!(s.workspaces[0].last_agent_id, None);
+        s.set_last_agent(&w[0], None);
+        assert_eq!(s.workspaces[0].last_agent_id, None);
+    }
+
+    #[test]
+    fn selection_roundtrips() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, w) = three(&d);
+        let a = s.add_agent(&w[2], None, AgentKind::Claude).unwrap();
+        s.select_workspace(&w[2]).unwrap();
+        s.set_last_agent(&w[2], Some(&a));
+        s.save().unwrap();
+        let s2 = Store::load(&d.path().join("store.json")).unwrap();
+        assert_eq!(s2.selected_workspace_id, Some(w[2].clone()));
+        assert_eq!(s2.workspaces[2].last_agent_id, Some(a));
+    }
+
+    #[test]
+    fn old_store_file_loads() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("store.json");
+        let json = r#"{"workspaces":[{"id":"wabc123","name":"Remux","path":"/tmp","agents":[
+            {"id":"aabc123","workspace_id":"wabc123","name":"agent 1","kind":"claude",
+             "session":"agm-wabc123-aabc123","claude_session_id":null,"status":"idle",
+             "status_changed_ms":1}]}]}"#;
+        std::fs::write(&p, json).unwrap();
+        let s = Store::load(&p).unwrap();
+        assert!(p.exists(), "not treated as corrupt");
+        assert_eq!(s.workspaces.len(), 1);
+        assert_eq!(s.workspaces[0].last_agent_id, None);
+        assert_eq!(s.selected_workspace_id, None);
+        assert_eq!(
+            s.resolve_selection(),
+            (Some(WorkspaceId("wabc123".into())), Some(AgentId("aabc123".into())))
+        );
     }
 
     #[test]
