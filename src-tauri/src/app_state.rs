@@ -71,11 +71,17 @@ impl CoreState {
         }
     }
 
-    /// Set (or clear) the focused agent; if that agent is Done it becomes
-    /// Idle (viewed), is saved and emitted.
+    /// Set (or clear) the focused agent; if the app window is active and
+    /// that agent is Done it becomes Idle (viewed), is saved and emitted. A
+    /// pane focused in a hidden window is marked viewed later, by
+    /// [`CoreState::set_app_active`].
     pub fn set_focused_agent(&self, agent_id: Option<String>, sink: &mut impl EventSink) {
-        lock(&self.view).focused_agent = agent_id.clone();
-        if let Some(id) = agent_id {
+        let active = {
+            let mut v = lock(&self.view);
+            v.focused_agent = agent_id.clone();
+            v.app_active
+        };
+        if let (true, Some(id)) = (active, agent_id) {
             self.mark_viewed(&id, sink);
         }
     }

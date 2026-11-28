@@ -375,8 +375,27 @@ mod tests {
     }
 
     #[test]
+    fn focusing_done_agent_while_app_hidden_keeps_done() {
+        // A pane mounted in a hidden (--background) window reports focus,
+        // but the user has not seen the result yet.
+        let f = fixture();
+        let mut sink = RecSink::default();
+        handle_msg(
+            &f.state,
+            msg(&f.agent, HookEvent::Stopped { last_message: None }),
+            &mut sink,
+        );
+        f.state.set_focused_agent(Some(f.agent.clone()), &mut sink);
+        assert_eq!(sink.0.last().unwrap(), &(f.agent.clone(), Status::Done));
+        // Window comes forward: now it counts as viewed.
+        f.state.set_app_active(true, &mut sink);
+        assert_eq!(sink.0.last().unwrap(), &(f.agent.clone(), Status::Idle));
+    }
+
+    #[test]
     fn focusing_done_agent_marks_idle() {
         let f = fixture();
+        f.state.view.lock().unwrap().app_active = true;
         let mut sink = RecSink::default();
         handle_msg(
             &f.state,
