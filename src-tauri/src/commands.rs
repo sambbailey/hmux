@@ -7,14 +7,15 @@ use std::sync::Arc;
 use agmen_core::ids::{AgentId, WorkspaceId};
 use agmen_core::pty;
 use agmen_core::status::Status;
+use agmen_core::tmux::resume_command;
 use agmen_core::store::{Agent, Store, Workspace};
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::app_state::{lock, now_ms, status_name, AppState, PaneEntry};
+use crate::app_state::{default_shell, lock, AppState, PaneEntry};
 use crate::eventlog;
-use crate::hooks_runtime::{AgentIdEvent, AppSink, EventSink};
+use crate::hooks_runtime::{AgentIdEvent, AppSink};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -190,30 +191,48 @@ pub fn set_focused_agent(app: AppHandle, state: State<'_, AppState>, agent_id: O
 
 #[tauri::command]
 pub fn stop_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
-    state.detach(&agent_id);
-    let id = AgentId(agent_id.clone());
-    let session = lock(&state.store)
-        .agent(&id)
-        .map(|a| a.session.clone())
-        .ok_or_else(|| format!("unknown agent {agent_id}"))?;
-    if state.tmux.has_session(&session).unwrap_or(false) {
-        state.tmux.kill_session(&session).map_err(err)?;
-    }
-    {
-        let mut store = lock(&state.store);
-        if let Some(a) = store.agent_mut(&id) {
-            eventlog::log(format!(
-                "transition {agent_id} {} → {} (stop)",
-                status_name(a.status),
-                status_name(Status::Stopped)
-            ));
-            a.status = Status::Stopped;
-            a.status_changed_ms = now_ms();
-        }
-        store.save().map_err(err)?;
-    }
-    AppSink(app).agent_status(&agent_id, Status::Stopped);
-    Ok(())
+    state
+        .stop_agent(&agent_id, &mut AppSink(app))
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Kill the agent's session and delete it; emits `agent-removed`.
+#[tauri::command]
+pub fn remove_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
+    state
+        .remove_agent(&agent_id, &mut AppSink(app))
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Rename (trimmed, 1–40 chars); emits `agent-updated`. Returns the agent.
+#[tauri::command]
+pub fn rename_agent(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    agent_id: String,
+    name: String,
+) -> CmdResult<AgentDto> {
+    state
+        .rename_agent(&agent_id, &name, &mut AppSink(app))
+        .map_err(|e| format!("{e:#}"))?;
+    let store = lock(&state.store);
+    store
+        .agent(&AgentId(agent_id.clone()))
+        .map(AgentDto::from)
+        .ok_or_else(|| format!("unknown agent {agent_id}"))
+}
+
+/// Kill and relaunch the agent's session, resuming its Claude session when
+/// known (`claude --resume <id>`); emits `agent-status` idle.
+#[tauri::command]
+pub fn restart_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
+    state
+        .restart_agent(
+            &agent_id,
+            |resume| resume_command(&default_shell(), resume),
+            &mut AppSink(app),
+        )
+        .map_err(|e| format!("{e:#}"))
 }
 
 /// `"<version> · <git sha>"`, or just the version when the sha is unknown.

@@ -21,6 +21,10 @@ use crate::notify::{banner_for, Banner};
 /// in tests).
 pub trait EventSink {
     fn agent_status(&mut self, agent_id: &str, status: Status);
+    /// The agent was deleted; the UI drops its row.
+    fn agent_removed(&mut self, _agent_id: &str) {}
+    /// The agent's name changed.
+    fn agent_renamed(&mut self, _agent_id: &str, _name: &str) {}
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -36,18 +40,51 @@ pub struct AgentIdEvent {
     pub agent_id: String,
 }
 
-/// Emits `agent-status {agentId, status}` to the webview.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentUpdatedEvent {
+    pub agent_id: String,
+    pub name: String,
+}
+
+/// Emits `agent-status {agentId, status}`, `agent-removed {agentId}` and
+/// `agent-updated {agentId, name}` to the webview.
 pub struct AppSink(pub AppHandle);
 
+impl AppSink {
+    fn emit<S: Serialize + Clone>(&self, event: &str, payload: S) {
+        if let Err(e) = self.0.emit(event, payload) {
+            eventlog::log(format!("emit {event} failed: {e}"));
+        }
+    }
+}
+
 impl EventSink for AppSink {
+    fn agent_removed(&mut self, agent_id: &str) {
+        self.emit(
+            "agent-removed",
+            AgentIdEvent {
+                agent_id: agent_id.to_string(),
+            },
+        );
+    }
+
+    fn agent_renamed(&mut self, agent_id: &str, name: &str) {
+        self.emit(
+            "agent-updated",
+            AgentUpdatedEvent {
+                agent_id: agent_id.to_string(),
+                name: name.to_string(),
+            },
+        );
+    }
+
     fn agent_status(&mut self, agent_id: &str, status: Status) {
         let ev = AgentStatusEvent {
             agent_id: agent_id.to_string(),
             status,
         };
-        if let Err(e) = self.0.emit("agent-status", ev) {
-            eventlog::log(format!("emit agent-status failed: {e}"));
-        }
+        self.emit("agent-status", ev);
     }
 }
 
