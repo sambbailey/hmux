@@ -1,6 +1,8 @@
-//! Workspace / agent identifiers. Implemented in Task 2.
+//! Workspace / agent identifiers: `w` / `a` + 6 lowercase hex digits.
 
+use std::collections::HashSet;
 use std::fmt;
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -15,14 +17,14 @@ pub struct AgentId(pub String);
 impl WorkspaceId {
     #[allow(clippy::new_without_default)]
     pub fn new() -> WorkspaceId {
-        todo!("Task 2: WorkspaceId::new")
+        WorkspaceId(unique_id('w'))
     }
 }
 
 impl AgentId {
     #[allow(clippy::new_without_default)]
     pub fn new() -> AgentId {
-        todo!("Task 2: AgentId::new")
+        AgentId(unique_id('a'))
     }
 }
 
@@ -39,6 +41,52 @@ impl fmt::Display for AgentId {
 }
 
 /// `agm-{ws}-{a}`
-pub fn session_name(_ws: &WorkspaceId, _a: &AgentId) -> String {
-    todo!("Task 2: session_name")
+pub fn session_name(ws: &WorkspaceId, a: &AgentId) -> String {
+    format!("agm-{ws}-{a}")
+}
+
+/// `prefix` + 6 random lowercase hex digits. With only 24 bits of entropy,
+/// collisions are plausible over a few thousand IDs, so every ID issued by
+/// this process is remembered and never handed out twice. (Uniqueness
+/// against persisted IDs is the store's job.)
+fn unique_id(prefix: char) -> String {
+    static ISSUED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let issued = ISSUED.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut issued = issued.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let mut buf = [0u8; 3];
+        getrandom::fill(&mut buf).expect("OS random source unavailable");
+        let id = format!("{prefix}{:02x}{:02x}{:02x}", buf[0], buf[1], buf[2]);
+        if issued.insert(id.clone()) {
+            return id;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn session_name_format() {
+        let re = regex::Regex::new(r"^agm-w[0-9a-f]{6}-a[0-9a-f]{6}$").unwrap();
+        for _ in 0..50 {
+            let name = session_name(&WorkspaceId::new(), &AgentId::new());
+            assert!(re.is_match(&name), "bad session name {name}");
+        }
+    }
+
+    #[test]
+    fn ids_unique() {
+        let ids: HashSet<AgentId> = (0..1000).map(|_| AgentId::new()).collect();
+        assert_eq!(ids.len(), 1000);
+    }
+
+    #[test]
+    fn ids_serialize_transparent() {
+        let id = AgentId("a0b12cd".into());
+        assert_eq!(serde_json::to_string(&id).unwrap(), "\"a0b12cd\"");
+        assert_eq!(id.to_string(), "a0b12cd");
+    }
 }
