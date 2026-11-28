@@ -45,6 +45,19 @@ fn hook_bin() -> &'static Path {
         assert!(st.success(), "cargo build -p agmen-hook failed");
         let bin = profile_dir.join("agmen-hook");
         assert!(bin.is_file(), "{} missing", bin.display());
+        // The build usually relinks the binary, and the first exec of a
+        // freshly linked binary is slowed by macOS's security scan. Pay that
+        // once here (no AGMEN_AGENT_ID → instant no-op) so no test's timed
+        // section does.
+        let st = Command::new(&bin)
+            .arg("Stop")
+            .env_remove("AGMEN_AGENT_ID")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("warm-up exec of agmen-hook");
+        assert!(st.success(), "warm-up exec of agmen-hook failed");
         bin
     })
 }
@@ -280,8 +293,7 @@ fn relaunch_retries_until_app_answers() {
         ("AGMEN_RELAUNCH_CMD", format!("echo x >> '{}'", counter.display())),
         ("AGMEN_RELAUNCH_ATTEMPTS", "3".to_string()),
     ];
-    hook_bin(); // build outside the timed section
-    run_hook("Stop", "{}", &[]); // warm-up: first exec can be slowed by macOS's scan
+    hook_bin(); // build + warm-up outside the timed section
     let start = Instant::now();
     let out = run_hook("PermissionRequest", r#"{"tool_name":"Bash"}"#, &env);
     assert!(out.status.success() && out.stdout.is_empty());
@@ -338,10 +350,7 @@ fn hook_is_fast() {
         ("AGMEN_SPOOL", dir.path().join("spool.jsonl").display().to_string()),
         ("AGMEN_RELAUNCH_CMD", "sleep 5".to_string()),
     ];
-    hook_bin(); // build outside the timed region
-    // First exec of a freshly built binary can be slowed by macOS's
-    // security scan; warm it up (no AGMEN_AGENT_ID → instant no-op).
-    run_hook("Stop", "{}", &[]);
+    hook_bin(); // build + warm-up outside the timed region
     for (ev, payload) in EVENTS {
         let t = Instant::now();
         let out = run_hook(ev, payload, &env);
@@ -354,7 +363,7 @@ fn hook_is_fast() {
 #[test]
 fn hook_does_not_hang_on_open_stdin() {
     // Claude normally closes stdin; if it ever doesn't, the hook must still
-    // finish (500 ms read cap) instead of blocking the agent.
+    // finish (500 ms stdin idle window) instead of blocking the agent.
     let dir = tempfile::tempdir().unwrap();
     let mut c = Command::new(hook_bin());
     c.arg("Stop")
@@ -417,6 +426,45 @@ fn large_payload_still_delivered() {
         HookEvent::Stopped { last_message: Some(m) } => assert!(m.len() <= 8192 && m.starts_with("bbb")),
         e => panic!("unexpected {e:?}"),
     }
+}
+
+/// Under load (parallel tests, busy machine) a multi-MiB payload can take
+/// longer than the stdin idle window to stream through the pipe. As long as
+/// bytes keep arriving the hook must keep reading, not drop the event.
+#[test]
+fn slowly_streamed_payload_still_delivered() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("agmen.sock");
+    let rx = collect(HookServer::bind(&sock).unwrap());
+    let mut c = Command::new(hook_bin());
+    c.arg("PermissionRequest")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for k in HOOK_ENV {
+        c.env_remove(k);
+    }
+    c.env("AGMEN_AGENT_ID", AGENT)
+        .env("AGMEN_SOCKET", &sock)
+        .env("AGMEN_SPOOL", dir.path().join("spool.jsonl"))
+        .env("AGMEN_RELAUNCH_CMD", "true");
+    let mut child = c.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let big = format!(
+        r#"{{"tool_name":"Write","tool_input":{{"file_path":"/x","content":"{}"}}}}"#,
+        "a".repeat(1_000_000)
+    );
+    // ~1 s in total, but never more than 150 ms without a byte.
+    for part in big.as_bytes().chunks(big.len() / 8 + 1) {
+        stdin.write_all(part).unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
+    let got = recv_n(&rx, 1, Duration::from_secs(2));
+    assert_eq!(got.len(), 1, "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got[0].event, HookEvent::PermissionRequested { tool_name: "Write".into() });
 }
 
 #[test]
