@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use agmen_core::installer::{hooks_installed, install_hooks};
 use agmen_core::paths::Paths;
+use agmen_core::settings::Settings;
 use agmen_core::store::Store;
 use agmen_core::tmux::Tmux;
 use tauri::{App, AppHandle, Emitter, Manager, WindowEvent};
@@ -79,7 +80,10 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     let log: LogFn = Arc::new(|line: String| eventlog::log(line));
     let notifier = platform_notifier(on_click, log);
 
-    let core = Arc::new(CoreState::new(store, paths, notifier));
+    // Missing/corrupt settings → defaults; never blocks startup.
+    let settings = Settings::load(&paths.settings);
+    eventlog::log(format!("settings loaded {settings:?}"));
+    let core = Arc::new(CoreState::new(store, paths, notifier).with_settings(settings));
     app.manage(AppState::new(core, tmux));
 
     hooks_runtime::start(app.handle().clone())?;

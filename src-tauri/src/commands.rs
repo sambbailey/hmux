@@ -4,7 +4,7 @@ use std::path::Path;
 
 use agmen_core::ids::{AgentId, WorkspaceId};
 use agmen_core::status::Status;
-use agmen_core::tmux::restart_command;
+use agmen_core::tmux::restart_command_with;
 use agmen_core::store::{Agent, Store, Workspace};
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -310,14 +310,15 @@ pub fn rename_agent(
 }
 
 /// Kill and relaunch the agent's session: Claude agents resume their Claude
-/// session when known (`claude --resume <id>`), shell agents get a login
-/// shell. Emits `agent-status` idle.
+/// session when known (`claude <flags> --resume <id>`, flags from Settings),
+/// shell agents get a login shell. Emits `agent-status` idle.
 #[tauri::command]
 pub fn restart_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
+    let args = state.settings().claude_args;
     state
         .restart_agent(
             &agent_id,
-            |kind, resume| restart_command(kind, &default_shell(), resume),
+            |kind, resume| restart_command_with(kind, &default_shell(), resume, &args),
             &mut AppSink(app),
         )
         .map_err(|e| format!("{e:#}"))
