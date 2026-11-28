@@ -66,6 +66,8 @@ pub fn setup(app: &mut App) -> anyhow::Result<()> {
     app.listen_any("agent-status", move |_| refresh_counts(&handle));
     let handle = app.handle().clone();
     app.listen_any("agent-removed", move |_| refresh_counts(&handle));
+    let handle = app.handle().clone();
+    app.listen_any("workspace-removed", move |_| refresh_counts(&handle));
     refresh_counts(app.handle());
 
     let args: Vec<String> = std::env::args().collect();
@@ -163,7 +165,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::at(dir.path());
         let mut store = Store::load(&paths.store).unwrap();
-        let ws = store.add_workspace("Scran", dir.path()).unwrap();
+        let ws = store.add_workspace("Scran", dir.path()).unwrap().0;
         for st in [Status::NeedsYou, Status::Done, Status::NeedsYou] {
             let a = store.add_agent(&ws, None, AgentKind::Claude).unwrap();
             store.agent_mut(&a).unwrap().status = st;

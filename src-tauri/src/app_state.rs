@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::ops::Deref;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,7 +17,7 @@ use agmen_core::ids::{AgentId, WorkspaceId};
 use agmen_core::paths::{login_path, Paths};
 use agmen_core::pty::{self, PtySession};
 use agmen_core::status::{on_viewed, Status};
-use agmen_core::store::{AgentKind, Store};
+use agmen_core::store::{validate_workspace_name, AgentKind, Store, MAX_AGENT_NAME};
 use agmen_core::tmux::{agent_command, SessionSpec, Tmux};
 use anyhow::{anyhow, Context};
 
@@ -75,7 +75,13 @@ impl CoreState {
     /// that agent is Done it becomes Idle (viewed), is saved and emitted. A
     /// pane focused in a hidden window is marked viewed later, by
     /// [`CoreState::set_app_active`].
+    ///
+    /// A focused agent is also remembered (and persisted) as its workspace's
+    /// last agent; clearing the focus keeps the remembered one.
     pub fn set_focused_agent(&self, agent_id: Option<String>, sink: &mut impl EventSink) {
+        if let Some(id) = &agent_id {
+            self.record_last_agent(&AgentId(id.clone()));
+        }
         let active = {
             let mut v = lock(&self.view);
             v.focused_agent = agent_id.clone();
@@ -155,6 +161,105 @@ impl CoreState {
         eventlog::log(format!("agent renamed {agent_id} {name:?}"));
         sink.agent_renamed(agent_id, &name);
         Ok(name)
+    }
+
+    /// Set `agent` as its workspace's last agent; saves only on change.
+    fn record_last_agent(&self, agent: &AgentId) {
+        let mut store = lock(&self.store);
+        let Some(ws) = store.agent(agent).map(|a| a.workspace_id.clone()) else {
+            return;
+        };
+        if store.workspace(&ws).and_then(|w| w.last_agent_id.as_ref()) == Some(agent) {
+            return;
+        }
+        store.set_last_agent(&ws, Some(agent));
+        if let Err(e) = store.save() {
+            eventlog::log(format!("store save failed: {e:#}"));
+        }
+    }
+
+    /// Select a workspace (persisted), focus its resolved last agent through
+    /// [`CoreState::set_focused_agent`] (so a Done agent is marked viewed
+    /// when the app is active; none clears the focus), then emit
+    /// `workspaces-changed`.
+    pub fn select_workspace(&self, workspace_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
+        let agent = {
+            let mut store = lock(&self.store);
+            store.select_workspace(&WorkspaceId(workspace_id.to_string()))?;
+            store.save()?;
+            store.resolve_selection().1
+        };
+        eventlog::log(format!("workspace selected {workspace_id} agent {agent:?}"));
+        self.set_focused_agent(agent.map(|a| a.0), sink);
+        sink.workspaces_changed();
+        Ok(())
+    }
+
+    /// Add a workspace for `path` and select it. An empty `name` uses the
+    /// folder's base name (cut to 40 characters); a given name is trimmed
+    /// and must be 1–40 characters. If the folder (canonically) already is a
+    /// workspace, that one is selected and returned unchanged.
+    pub fn create_workspace(
+        &self,
+        name: &str,
+        path: &Path,
+        sink: &mut impl EventSink,
+    ) -> anyhow::Result<WorkspaceId> {
+        let name = if name.trim().is_empty() {
+            let canon = std::fs::canonicalize(path)
+                .with_context(|| format!("{} is not an existing directory", path.display()))?;
+            let base = canon
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| canon.to_string_lossy().into_owned());
+            base.chars().take(MAX_AGENT_NAME).collect()
+        } else {
+            validate_workspace_name(name)?
+        };
+        let (id, created) = {
+            let mut store = lock(&self.store);
+            let r = store.add_workspace(&name, path)?;
+            store.save()?;
+            r
+        };
+        if created {
+            eventlog::log(format!("workspace created {id} {name:?} {}", path.display()));
+        } else {
+            eventlog::log(format!("workspace exists {id} for {}", path.display()));
+        }
+        self.select_workspace(&id.0, sink)?;
+        Ok(id)
+    }
+
+    /// Rename (trimmed, 1–40 chars), persist and emit `workspaces-changed`.
+    pub fn rename_workspace(
+        &self,
+        workspace_id: &str,
+        name: &str,
+        sink: &mut impl EventSink,
+    ) -> anyhow::Result<()> {
+        {
+            let mut store = lock(&self.store);
+            store.rename_workspace(&WorkspaceId(workspace_id.to_string()), name)?;
+            store.save()?;
+        }
+        eventlog::log(format!("workspace renamed {workspace_id} {:?}", name.trim()));
+        sink.workspaces_changed();
+        Ok(())
+    }
+
+    /// Reorder to `ids` (a permutation of all workspace ids), persist and
+    /// emit `workspaces-changed`.
+    pub fn reorder_workspaces(&self, ids: &[String], sink: &mut impl EventSink) -> anyhow::Result<()> {
+        let ids: Vec<WorkspaceId> = ids.iter().cloned().map(WorkspaceId).collect();
+        {
+            let mut store = lock(&self.store);
+            store.reorder_workspaces(&ids)?;
+            store.save()?;
+        }
+        eventlog::log(format!("workspaces reordered {ids:?}"));
+        sink.workspaces_changed();
+        Ok(())
     }
 
     /// Done → Idle for a viewed agent; persists and emits on change.
@@ -387,6 +492,52 @@ impl AppState {
         Ok(())
     }
 
+    /// Remove a workspace and all its agents. Under one store lock, each
+    /// agent's pane is detached and its tmux session killed (a failed kill is
+    /// logged and does not block removal); then the workspace is deleted
+    /// from the store (selection moves to the next one) and persisted. Files
+    /// on disk are never touched. Events go out after the lock is released
+    /// (Rust-side listeners such as the tray count lock the store):
+    /// `agent-removed` per agent, `workspace-removed`, `workspaces-changed`.
+    pub fn remove_workspace(&self, workspace_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
+        let ws = WorkspaceId(workspace_id.to_string());
+        let agents: Vec<String> = {
+            let mut store = lock(&self.store);
+            let agents: Vec<(String, String)> = store
+                .workspace(&ws)
+                .ok_or_else(|| anyhow!("unknown workspace {workspace_id}"))?
+                .agents
+                .iter()
+                .map(|a| (a.id.0.clone(), a.session.clone()))
+                .collect();
+            for (id, session) in &agents {
+                self.detach(id);
+                match self.tmux.kill_session_if_exists(session) {
+                    Ok(_) => eventlog::log(format!("agent removed {id} session {session}")),
+                    Err(e) => eventlog::log(format!(
+                        "agent removed {id}; kill of session {session} failed: {e:#}"
+                    )),
+                }
+            }
+            store.remove_workspace(&ws);
+            store.save()?;
+            agents.into_iter().map(|(id, _)| id).collect()
+        };
+        {
+            let mut v = lock(&self.view);
+            if v.focused_agent.as_ref().is_some_and(|f| agents.contains(f)) {
+                v.focused_agent = None;
+            }
+        }
+        eventlog::log(format!("workspace removed {workspace_id} ({} agents)", agents.len()));
+        for id in &agents {
+            sink.agent_removed(id);
+        }
+        sink.workspace_removed(workspace_id);
+        sink.workspaces_changed();
+        Ok(())
+    }
+
     /// Detach the pane, kill the session if it is still there, and start a
     /// new one in the workspace folder with the same env, running
     /// `command(kind, claude_session_id)`. Status becomes Idle; persisted and
@@ -592,7 +743,7 @@ mod tests {
         fn core(dir: &tempfile::TempDir) -> (CoreState, AgentId, AgentId) {
             let paths = Paths::at(dir.path());
             let mut store = Store::load(&paths.store).unwrap();
-            let ws = store.add_workspace("p", dir.path()).unwrap();
+            let ws = store.add_workspace("p", dir.path()).unwrap().0;
             let a = store.add_agent(&ws, None, AgentKind::Claude).unwrap();
             let b = store.add_agent(&ws, None, AgentKind::Claude).unwrap();
             store.agent_mut(&a).unwrap().status = Status::NeedsYou;
@@ -644,6 +795,8 @@ mod tests {
             Status(String, Status),
             Removed(String),
             Renamed(String, String),
+            WorkspaceRemoved(String),
+            WorkspacesChanged,
         }
 
         #[derive(Default)]
@@ -657,6 +810,12 @@ mod tests {
             }
             fn agent_renamed(&mut self, agent_id: &str, name: &str) {
                 self.0.push(Ev::Renamed(agent_id.into(), name.into()));
+            }
+            fn workspace_removed(&mut self, id: &str) {
+                self.0.push(Ev::WorkspaceRemoved(id.into()));
+            }
+            fn workspaces_changed(&mut self) {
+                self.0.push(Ev::WorkspacesChanged);
             }
         }
 
@@ -689,7 +848,7 @@ mod tests {
             );
             let tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
             let mut store = Store::load(&paths.store).unwrap();
-            let ws = store.add_workspace("p", dir.path()).unwrap();
+            let ws = store.add_workspace("p", dir.path()).unwrap().0;
             let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
             Fx { state: AppState::new(core, tmux), ws, _dir: dir }
         }
@@ -1025,6 +1184,232 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(kind, Some(AgentKind::Shell));
+        }
+
+        /// A second workspace (its own folder) in the fixture's store.
+        fn add_ws(f: &Fx, name: &str) -> WorkspaceId {
+            let dir = f._dir.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut store = lock(&f.state.store);
+            let id = store.add_workspace(name, &dir).unwrap().0;
+            store.save().unwrap();
+            id
+        }
+
+        /// A store-only agent (no tmux session) in `ws`, with `status`.
+        fn add_agent_with(f: &Fx, ws: &WorkspaceId, status: Status) -> AgentId {
+            let mut store = lock(&f.state.store);
+            let id = store.add_agent(ws, None, AgentKind::Claude).unwrap();
+            store.agent_mut(&id).unwrap().status = status;
+            id
+        }
+
+        #[test]
+        fn remove_workspace_kills_sessions_and_emits() {
+            let f = fx();
+            let (a1, s1) = spawn(&f);
+            let (a2, s2) = spawn(&f);
+            let other = add_ws(&f, "other");
+            let keep = f.state.spawn_agent(&other, None, Some(sleep_cmd(None))).unwrap();
+            let keep_s = lock(&f.state.store).agent(&keep).unwrap().session.clone();
+            let (_, exited) = attach(&f, &a1);
+            let mut sink = RecSink::default();
+            f.state.remove_workspace(&f.ws.0, &mut sink).unwrap();
+            assert_eq!(
+                sink.0,
+                vec![
+                    Ev::Removed(a1.0.clone()),
+                    Ev::Removed(a2.0.clone()),
+                    Ev::WorkspaceRemoved(f.ws.0.clone()),
+                    Ev::WorkspacesChanged,
+                ]
+            );
+            assert!(!f.state.tmux.has_session(&s1).unwrap());
+            assert!(!f.state.tmux.has_session(&s2).unwrap());
+            assert!(f.state.tmux.has_session(&keep_s).unwrap(), "other workspace untouched");
+            assert!(lock(&f.state.ptys).is_empty(), "pane detached");
+            settle();
+            assert!(!exited.load(Ordering::SeqCst), "deliberate detach: no pane-exited");
+            let r = reload(&f);
+            assert!(r.workspace(&f.ws).is_none());
+            assert!(r.agent(&a1).is_none() && r.agent(&a2).is_none());
+            assert!(r.agent(&keep).is_some());
+            assert!(f._dir.path().exists(), "files on disk untouched");
+        }
+
+        #[test]
+        fn remove_selected_workspace_selects_next() {
+            let f = fx();
+            let w2 = add_ws(&f, "two");
+            let w3 = add_ws(&f, "three");
+            let a = spawn(&f).0;
+            lock(&f.state.view).app_active = true;
+            f.state.select_workspace(&f.ws.0, &mut RecSink::default()).unwrap();
+            assert_eq!(lock(&f.state.view).focused_agent.as_deref(), Some(a.0.as_str()));
+            f.state.remove_workspace(&f.ws.0, &mut RecSink::default()).unwrap();
+            assert_eq!(reload(&f).selected_workspace_id, Some(w2.clone()));
+            assert_eq!(lock(&f.state.view).focused_agent, None, "removed agent unfocused");
+            let dto = crate::commands::state_dto(&lock(&f.state.store));
+            assert_eq!(dto.selected_workspace_id.as_deref(), Some(w2.0.as_str()));
+            f.state.remove_workspace(&w3.0, &mut RecSink::default()).unwrap();
+            f.state.remove_workspace(&w2.0, &mut RecSink::default()).unwrap();
+            assert_eq!(reload(&f).selected_workspace_id, None);
+            let dto = crate::commands::state_dto(&lock(&f.state.store));
+            assert_eq!(dto.selected_workspace_id, None);
+            assert!(dto.workspaces.is_empty());
+        }
+
+        #[test]
+        fn remove_workspace_survives_kill_failure() {
+            let f = fx();
+            let (a, sa) = spawn(&f);
+            f.state.tmux.kill_session(&sa).unwrap();
+            let mut sink = RecSink::default();
+            f.state.remove_workspace(&f.ws.0, &mut sink).unwrap();
+            assert_eq!(sink.0[0], Ev::Removed(a.0.clone()));
+            assert!(reload(&f).workspace(&f.ws).is_none());
+
+            // tmux itself failing is logged and does not block removal.
+            let mut f = fx();
+            let (b, _) = spawn(&f);
+            with_failing_tmux(&mut f, |f| {
+                let mut sink = RecSink::default();
+                f.state.remove_workspace(&f.ws.0, &mut sink).unwrap();
+                assert_eq!(sink.0[0], Ev::Removed(b.0.clone()));
+                assert!(reload(f).workspace(&f.ws).is_none());
+            });
+        }
+
+        #[test]
+        fn remove_unknown_workspace_errors_without_emitting() {
+            let f = fx();
+            let mut sink = RecSink::default();
+            assert!(f.state.remove_workspace("wnope00", &mut sink).is_err());
+            assert!(sink.0.is_empty());
+        }
+
+        #[test]
+        fn select_workspace_focuses_last_agent() {
+            let f = fx();
+            let w2 = add_ws(&f, "two");
+            let first = add_agent_with(&f, &w2, Status::Done);
+            let last = add_agent_with(&f, &w2, Status::Done);
+            lock(&f.state.store).set_last_agent(&w2, Some(&last));
+            lock(&f.state.view).app_active = true;
+            let mut sink = RecSink::default();
+            f.state.select_workspace(&w2.0, &mut sink).unwrap();
+            assert_eq!(
+                sink.0,
+                vec![Ev::Status(last.0.clone(), Status::Idle), Ev::WorkspacesChanged]
+            );
+            assert_eq!(lock(&f.state.view).focused_agent.as_deref(), Some(last.0.as_str()));
+            let r = reload(&f);
+            assert_eq!(r.selected_workspace_id, Some(w2.clone()));
+            assert_eq!(r.agent(&last).unwrap().status, Status::Idle);
+            assert_eq!(r.agent(&first).unwrap().status, Status::Done, "only last agent viewed");
+
+            // A workspace without agents clears the focus.
+            let mut sink = RecSink::default();
+            f.state.select_workspace(&f.ws.0, &mut sink).unwrap();
+            assert_eq!(sink.0, vec![Ev::WorkspacesChanged]);
+            assert_eq!(lock(&f.state.view).focused_agent, None);
+
+            assert!(f.state.select_workspace("wnope00", &mut RecSink::default()).is_err());
+            assert_eq!(reload(&f).selected_workspace_id, Some(f.ws.clone()));
+        }
+
+        #[test]
+        fn set_focused_agent_records_last_agent() {
+            let f = fx();
+            let w2 = add_ws(&f, "two");
+            let a = add_agent_with(&f, &w2, Status::Idle);
+            let b = add_agent_with(&f, &w2, Status::Idle);
+            let mut sink = RecSink::default();
+            f.state.set_focused_agent(Some(b.0.clone()), &mut sink);
+            assert!(sink.0.is_empty(), "no workspaces-changed churn on agent clicks");
+            assert_eq!(reload(&f).workspace(&w2).unwrap().last_agent_id, Some(b.clone()));
+            f.state.set_focused_agent(Some(a.0.clone()), &mut sink);
+            assert_eq!(reload(&f).workspace(&w2).unwrap().last_agent_id, Some(a.clone()));
+            // Clearing focus keeps the remembered agent.
+            f.state.set_focused_agent(None, &mut sink);
+            assert_eq!(reload(&f).workspace(&w2).unwrap().last_agent_id, Some(a));
+            f.state.set_focused_agent(Some("anope00".into()), &mut sink);
+        }
+
+        #[test]
+        fn create_workspace_dedupe_returns_existing() {
+            let f = fx();
+            let dir = f._dir.path().join("Scran");
+            std::fs::create_dir(&dir).unwrap();
+            let mut sink = RecSink::default();
+            let id = f.state.create_workspace("", &dir, &mut sink).unwrap();
+            assert_eq!(sink.0, vec![Ev::WorkspacesChanged]);
+            let r = reload(&f);
+            assert_eq!(r.workspace(&id).unwrap().name, "Scran", "empty name -> base name");
+            assert_eq!(r.selected_workspace_id, Some(id.clone()), "new workspace selected");
+
+            f.state.select_workspace(&f.ws.0, &mut RecSink::default()).unwrap();
+            let mut slash = dir.as_os_str().to_owned();
+            slash.push("/");
+            let mut sink = RecSink::default();
+            let again = f
+                .state
+                .create_workspace("Other", std::path::Path::new(&slash), &mut sink)
+                .unwrap();
+            assert_eq!(again, id);
+            assert_eq!(sink.0, vec![Ev::WorkspacesChanged]);
+            let r = reload(&f);
+            assert_eq!(r.workspaces.len(), 2, "no duplicate");
+            assert_eq!(r.workspace(&id).unwrap().name, "Scran", "existing name kept");
+            assert_eq!(r.selected_workspace_id, Some(id), "existing one selected");
+
+            let named = f._dir.path().join("x");
+            std::fs::create_dir(&named).unwrap();
+            let n = f.state.create_workspace("  Mine ", &named, &mut sink).unwrap();
+            assert_eq!(reload(&f).workspace(&n).unwrap().name, "Mine");
+            let long = f._dir.path().join("y");
+            std::fs::create_dir(&long).unwrap();
+            assert!(f.state.create_workspace(&"x".repeat(41), &long, &mut sink).is_err());
+            assert!(f
+                .state
+                .create_workspace("", &f._dir.path().join("missing"), &mut sink)
+                .is_err());
+        }
+
+        #[test]
+        fn rename_and_reorder_workspaces_persist_and_emit() {
+            let f = fx();
+            let w2 = add_ws(&f, "two");
+            let mut sink = RecSink::default();
+            f.state.rename_workspace(&w2.0, "  Deux ", &mut sink).unwrap();
+            assert_eq!(reload(&f).workspace(&w2).unwrap().name, "Deux");
+            assert!(f.state.rename_workspace(&w2.0, " ", &mut sink).is_err());
+            f.state
+                .reorder_workspaces(&[w2.0.clone(), f.ws.0.clone()], &mut sink)
+                .unwrap();
+            assert_eq!(reload(&f).workspaces[0].id, w2);
+            assert!(f.state.reorder_workspaces(std::slice::from_ref(&w2.0), &mut sink).is_err());
+            assert_eq!(sink.0, vec![Ev::WorkspacesChanged, Ev::WorkspacesChanged]);
+        }
+
+        #[test]
+        fn state_dto_has_valid_selection() {
+            let f = fx();
+            let w2 = add_ws(&f, "two");
+            let a = add_agent_with(&f, &w2, Status::Idle);
+            {
+                let mut store = lock(&f.state.store);
+                // Hand-edited / stale ids.
+                store.selected_workspace_id = Some(WorkspaceId("wgone00".into()));
+                store.workspaces[1].last_agent_id = Some(AgentId("agone00".into()));
+            }
+            let dto = crate::commands::state_dto(&lock(&f.state.store));
+            assert_eq!(dto.selected_workspace_id.as_deref(), Some(f.ws.0.as_str()));
+            assert_eq!(dto.workspaces[0].last_agent_id, None, "no agents");
+            assert_eq!(dto.workspaces[1].last_agent_id.as_deref(), Some(a.0.as_str()));
+            let v = serde_json::to_value(&dto).unwrap();
+            assert!(v.get("selectedWorkspaceId").is_some());
+            assert!(v["workspaces"][1].get("lastAgentId").is_some());
         }
 
         fn wait_for(cond: impl Fn() -> bool) {

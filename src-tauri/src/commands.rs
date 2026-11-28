@@ -35,12 +35,18 @@ pub struct WorkspaceDto {
     pub name: String,
     pub path: String,
     pub agents: Vec<AgentDto>,
+    /// The agent to show for this workspace: its remembered agent if it
+    /// still exists, else the first agent, else none. Never stale.
+    pub last_agent_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct StateDto {
     pub workspaces: Vec<WorkspaceDto>,
+    /// From [`Store::resolve_selection`]: an existing workspace, or none
+    /// only when there are no workspaces.
+    pub selected_workspace_id: Option<String>,
 }
 
 impl From<&Agent> for AgentDto {
@@ -60,6 +66,12 @@ impl From<&Workspace> for WorkspaceDto {
             name: w.name.clone(),
             path: w.path.to_string_lossy().into_owned(),
             agents: w.agents.iter().map(AgentDto::from).collect(),
+            last_agent_id: w
+                .last_agent_id
+                .as_ref()
+                .and_then(|id| w.agents.iter().find(|a| &a.id == id))
+                .or_else(|| w.agents.first())
+                .map(|a| a.id.0.clone()),
         }
     }
 }
@@ -67,6 +79,7 @@ impl From<&Workspace> for WorkspaceDto {
 pub fn state_dto(store: &Store) -> StateDto {
     StateDto {
         workspaces: store.workspaces.iter().map(WorkspaceDto::from).collect(),
+        selected_workspace_id: store.resolve_selection().0.map(|w| w.0),
     }
 }
 
@@ -75,19 +88,97 @@ pub fn get_state(state: State<'_, AppState>) -> StateDto {
     state_dto(&lock(&state.store))
 }
 
+fn workspace_dto(state: &AppState, id: &WorkspaceId) -> CmdResult<WorkspaceDto> {
+    lock(&state.store)
+        .workspace(id)
+        .map(WorkspaceDto::from)
+        .ok_or_else(|| format!("unknown workspace {id}"))
+}
+
+/// Add a workspace for the folder `path` (empty `name` → the folder's base
+/// name) and select it. A folder that already is a workspace returns (and
+/// selects) the existing one. Emits `workspaces-changed`.
 #[tauri::command]
 pub fn create_workspace(
+    app: AppHandle,
     state: State<'_, AppState>,
     name: String,
     path: String,
 ) -> CmdResult<WorkspaceDto> {
-    let mut store = lock(&state.store);
-    let id = store.add_workspace(&name, Path::new(&path)).map_err(err)?;
-    store.save().map_err(err)?;
-    eventlog::log(format!("workspace created {id} {name:?} {path}"));
-    Ok(WorkspaceDto::from(
-        store.workspace(&id).expect("just added"),
-    ))
+    let id = state
+        .create_workspace(&name, Path::new(&path), &mut AppSink(app))
+        .map_err(|e| format!("{e:#}"))?;
+    workspace_dto(&state, &id)
+}
+
+/// Select a workspace (persisted) and focus its last agent. Emits
+/// `workspaces-changed`.
+#[tauri::command]
+pub fn select_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> CmdResult<()> {
+    state
+        .select_workspace(&workspace_id, &mut AppSink(app))
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Rename (trimmed, 1–40 chars); emits `workspaces-changed`.
+#[tauri::command]
+pub fn rename_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    workspace_id: String,
+    name: String,
+) -> CmdResult<WorkspaceDto> {
+    state
+        .rename_workspace(&workspace_id, &name, &mut AppSink(app))
+        .map_err(|e| format!("{e:#}"))?;
+    workspace_dto(&state, &WorkspaceId(workspace_id))
+}
+
+/// Reorder the rail; `ids` must be a permutation of all workspace ids.
+/// Emits `workspaces-changed`.
+#[tauri::command]
+pub fn reorder_workspaces(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> CmdResult<()> {
+    state
+        .reorder_workspaces(&ids, &mut AppSink(app))
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Stop and kill all the workspace's agents, then delete it (files on disk
+/// are untouched). Emits `agent-removed` per agent, `workspace-removed` and
+/// `workspaces-changed`.
+#[tauri::command]
+pub fn remove_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> CmdResult<()> {
+    state
+        .remove_workspace(&workspace_id, &mut AppSink(app))
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Show the workspace folder in Finder.
+#[tauri::command]
+pub fn reveal_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> CmdResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let path = lock(&state.store)
+        .workspace(&WorkspaceId(workspace_id.clone()))
+        .map(|w| w.path.clone())
+        .ok_or_else(|| format!("unknown workspace {workspace_id}"))?;
+    eventlog::log(format!("reveal workspace {workspace_id} {}", path.display()));
+    app.opener().reveal_item_in_dir(&path).map_err(err)
 }
 
 #[tauri::command]
@@ -179,6 +270,7 @@ pub fn detach_pane(state: State<'_, AppState>, agent_id: String, gen: u64) {
     }
 }
 
+/// Also remembers the agent as its workspace's last agent (persisted).
 #[tauri::command]
 pub fn set_focused_agent(app: AppHandle, state: State<'_, AppState>, agent_id: Option<String>) {
     state.set_focused_agent(agent_id, &mut AppSink(app));
@@ -253,7 +345,7 @@ mod tests {
     fn dto_is_camel_case() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::load(&dir.path().join("store.json")).unwrap();
-        let ws = store.add_workspace("Scran", dir.path()).unwrap();
+        let ws = store.add_workspace("Scran", dir.path()).unwrap().0;
         store
             .add_agent(&ws, None, agmen_core::store::AgentKind::Claude)
             .unwrap();
@@ -264,6 +356,8 @@ mod tests {
         assert_eq!(w["agents"][0]["name"], "agent 1");
         assert_eq!(w["agents"][0]["status"], "idle");
         assert!(w["agents"][0]["id"].as_str().unwrap().starts_with('a'));
+        assert_eq!(w["lastAgentId"], w["agents"][0]["id"]);
+        assert_eq!(v["selectedWorkspaceId"], w["id"]);
     }
 
     #[test]

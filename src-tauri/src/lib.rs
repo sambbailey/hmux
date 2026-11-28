@@ -147,6 +147,8 @@ fn autotest_step(app: &AppHandle) {
         return;
     };
     let dir = PathBuf::from(dir);
+    // Workspace paths are stored canonical.
+    let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
     let state = app.state::<AppState>();
     let ws = {
         let mut store = lock(&state.store);
@@ -166,7 +168,7 @@ fn autotest_step(app: &AppHandle) {
             Some(found) => Ok(found),
             None => store
                 .add_workspace("autotest", &dir)
-                .and_then(|id| store.save().map(|_| (id, false))),
+                .and_then(|(id, _)| store.save().map(|_| (id, false))),
         }
     };
     let (ws, has_live) = match ws {
@@ -232,9 +234,15 @@ pub fn run() {
         // Must be the first plugin registered.
         .plugin(tauri_plugin_single_instance::init(lifecycle::on_second_instance))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             commands::create_workspace,
+            commands::select_workspace,
+            commands::rename_workspace,
+            commands::reorder_workspaces,
+            commands::remove_workspace,
+            commands::reveal_workspace,
             commands::create_agent,
             commands::attach_pane,
             commands::write_pane,

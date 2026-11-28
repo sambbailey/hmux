@@ -25,6 +25,17 @@ pub trait EventSink {
     fn agent_removed(&mut self, _agent_id: &str) {}
     /// The agent's name changed.
     fn agent_renamed(&mut self, _agent_id: &str, _name: &str) {}
+    /// The workspace was deleted (after its agents' `agent_removed`).
+    fn workspace_removed(&mut self, _id: &str) {}
+    /// Workspaces were added, removed, renamed, reordered or selected; the
+    /// UI refetches `get_state`.
+    fn workspaces_changed(&mut self) {}
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceIdEvent {
+    pub workspace_id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -47,8 +58,9 @@ pub struct AgentUpdatedEvent {
     pub name: String,
 }
 
-/// Emits `agent-status {agentId, status}`, `agent-removed {agentId}` and
-/// `agent-updated {agentId, name}` to the webview.
+/// Emits `agent-status {agentId, status}`, `agent-removed {agentId}`,
+/// `agent-updated {agentId, name}`, `workspace-removed {workspaceId}` and
+/// `workspaces-changed {}` to the webview.
 pub struct AppSink(pub AppHandle);
 
 impl AppSink {
@@ -77,6 +89,19 @@ impl EventSink for AppSink {
                 name: name.to_string(),
             },
         );
+    }
+
+    fn workspace_removed(&mut self, id: &str) {
+        self.emit(
+            "workspace-removed",
+            WorkspaceIdEvent {
+                workspace_id: id.to_string(),
+            },
+        );
+    }
+
+    fn workspaces_changed(&mut self) {
+        self.emit("workspaces-changed", serde_json::json!({}));
     }
 
     fn agent_status(&mut self, agent_id: &str, status: Status) {
@@ -253,7 +278,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::at(dir.path());
         let mut store = Store::load(&paths.store).unwrap();
-        let ws = store.add_workspace("Scran", dir.path()).unwrap();
+        let ws = store.add_workspace("Scran", dir.path()).unwrap().0;
         let a = store
             .add_agent(&ws, Some("agent 2"), AgentKind::Claude)
             .unwrap();
