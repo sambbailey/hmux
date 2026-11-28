@@ -20,6 +20,32 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+const PANE_BG = '#1e1e1e';
+
+const TERMINAL_THEME = {
+  background: PANE_BG,
+  foreground: '#cccccc',
+  cursor: '#aeafad',
+  cursorAccent: PANE_BG,
+  selectionBackground: 'rgba(38, 79, 120, 0.75)',
+  black: '#000000',
+  red: '#cd3131',
+  green: '#0dbc79',
+  yellow: '#e5e510',
+  blue: '#2472c8',
+  magenta: '#bc3fbc',
+  cyan: '#11a8cd',
+  white: '#e5e5e5',
+  brightBlack: '#666666',
+  brightRed: '#f14c4c',
+  brightGreen: '#23d18b',
+  brightYellow: '#f5f543',
+  brightBlue: '#3b8eea',
+  brightMagenta: '#d670d6',
+  brightCyan: '#29b8db',
+  brightWhite: '#e5e5e5',
+};
+
 @Component({
   selector: 'agm-terminal-pane',
   template: `
@@ -33,9 +59,10 @@ function errText(e: unknown): string {
   `,
   styles: [
     `
-      :host { display: flex; flex-direction: column; width: 100%; height: 100%; }
+      :host { display: flex; flex-direction: column; width: 100%; height: 100%; background: #1e1e1e; }
       .host { flex: 1; min-height: 0; }
-      .ended { font-family: Menlo, monospace; padding: 4px; }
+      .ended { font-family: Menlo, monospace; padding: 4px; color: #8a8d93; }
+      .ended.error { color: #e5484d; }
     `,
   ],
 })
@@ -59,9 +86,11 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     const id = (this.id = this.agentId());
     const el = this.hostRef().nativeElement;
     const term = (this.term = new Terminal({
-      fontFamily: 'Menlo, monospace',
+      fontFamily: '"SF Mono", Menlo, monospace',
       fontSize: 13,
+      lineHeight: 1.15,
       scrollback: 0,
+      theme: TERMINAL_THEME,
     }));
     const fit = new FitAddon();
     term.loadAddon(fit);

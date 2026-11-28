@@ -1,3 +1,9 @@
 /* Full-window app: no page margin/scroll, so 100vh layouts fit exactly. */
-html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
-body { font-family: -apple-system, system-ui, sans-serif; font-size: 13px; }
+html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #1b1c1f; color: #d8d9dc; }
+body { font-family: -apple-system, system-ui, sans-serif; font-size: 13px; cursor: default; }
+/* Thin, hidden-until-hover scrollbars (macOS feel). */
+* { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+*:hover { scrollbar-color: #3a3b40 transparent; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: transparent; border-radius: 4px; }
+*:hover::-webkit-scrollbar-thumb { background: #3a3b40; }

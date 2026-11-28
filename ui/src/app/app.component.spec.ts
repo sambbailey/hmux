@@ -73,8 +73,8 @@ describe('AppComponent', () => {
     const f = await render();
     const rows = Array.from((f.nativeElement as HTMLElement).querySelectorAll('li.row'));
     expect(rows.length).toBe(2);
-    expect(rows[0].textContent).toContain('running');
-    expect(rows[1].textContent).toContain('needs_you');
+    expect(rows[0].textContent).toContain('Running');
+    expect(rows[1].textContent).toContain('Needs you');
   });
 
   it('status_event_updates_row', async () => {
@@ -84,7 +84,7 @@ describe('AppComponent', () => {
     f.detectChanges();
     await f.whenStable();
     const rows = (f.nativeElement as HTMLElement).querySelectorAll('li.row');
-    expect(rows[0].textContent).toContain('done');
+    expect(rows[0].textContent).toContain('Done');
   });
 
   it('focus_event_selects_agent', async () => {
