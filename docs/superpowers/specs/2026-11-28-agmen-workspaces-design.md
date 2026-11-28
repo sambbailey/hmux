@@ -100,6 +100,19 @@ Priority: Needs you > Done > Working > Quiet. The **selected** treatment combine
 - `StateDto` gains `selectedWorkspaceId` and per-workspace `lastAgentId`.
 - `create_workspace`: dedupe by canonical path.
 
+### 5.5 Decisions from the builder review *(designer's calls unless marked)*
+
+- **Focus and banners across workspaces.** "Focused agent" = the selected agent of the selected workspace, and nothing else. Switching workspace sets the backend focused agent to that workspace's last agent (or none). Agents in hidden workspaces are never focused, so their needs-you/done banners always fire, and the existing suppression rule (focused agent and app active) is unchanged. The tray and Dock count is already a total over the whole store.
+- **"Done (unseen)" clears per agent**, only when that agent is viewed (the existing `on_viewed` rule). Selecting a workspace views only its last agent. A workspace's green dot stays until each of its done agents has been viewed.
+- **Persistence:** `selected_workspace_id` and `last_agent_id` are saved on change (small JSON writes are fine). Both use `#[serde(default)]`. Stale ids (removed workspace or agent) fall back to the first workspace and its first agent.
+- **Remove Project** is one backend command that, for each agent, does what `remove_agent` does (detach its pane, kill its tmux session, emit `agent-removed`), then deletes the workspace and emits `workspace-removed`. Session-kill failures are logged and don't block removal. The confirm text names the count, and when any agent is running or needs you, adds "N are still working."
+- **Paths:** the picked folder is canonicalized (`std::fs::canonicalize`) and stored canonical. Dedupe compares canonical paths. The sidebar shows it with `~` for the home directory.
+- **First-run card:** the typed name and path fields are replaced by a single **Choose folder…** button that opens the picker. The old form and its tests go.
+- **Shortcuts implementation:** xterm's `attachCustomKeyEventHandler` returns false for these combos (so the terminal never consumes them), plus one window-level keydown handler. They fire everywhere except while a text input (inline rename) has focus.
+- **Pane on switch:** the xterm pane is unmounted and remounted. tmux repaints the screen on attach, which is acceptable. No hidden live terminals.
+- **Tile context menu** uses the native menu (same as `AgentMenuService`). The ＋ tile is not draggable.
+- **Mock mode** gains 3 workspaces with mixed states, for screenshots.
+
 ## 6. Left to the builder
 
 - Exact tile colour palette, initials algorithm details, ring animation style (within §5.1–5.2).
