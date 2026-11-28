@@ -291,8 +291,13 @@ fn push_cmd(args: &mut Vec<String>, cmd: &[&str]) {
     args.extend(cmd.iter().map(|s| s.to_string()));
 }
 
+/// True when tmux failed only because no server listens on the socket: the
+/// socket is missing, or stale (refused). Other socket errors, such as a
+/// permission problem, are real failures.
 fn is_no_server(stderr: &str) -> bool {
-    stderr.contains("no server running") || stderr.contains("error connecting")
+    stderr.contains("no server running")
+        || (stderr.contains("error connecting")
+            && (stderr.contains("No such file or directory") || stderr.contains("Connection refused")))
 }
 
 /// `[shell, "-l", "-i", "-c", "exec claude"]` — interactive login shell so
@@ -349,6 +354,17 @@ mod tests {
         assert!(argv.contains(&"COLORTERM=truecolor".to_string()));
         assert!(argv.contains(&"TERM_PROGRAM=Agmen".to_string()));
         assert!(argv.contains(&format!("TERM_PROGRAM_VERSION={}", crate::version())));
+    }
+
+    #[test]
+    fn no_server_only_for_missing_or_stale_socket() {
+        assert!(is_no_server("no server running on /private/tmp/tmux-501/agmen"));
+        assert!(is_no_server(
+            "error connecting to /private/tmp/tmux-501/agmen (No such file or directory)"
+        ));
+        assert!(is_no_server("error connecting to /tmp/tmux-501/agmen (Connection refused)"));
+        assert!(!is_no_server("error connecting to /tmp/tmux-501/agmen (Permission denied)"));
+        assert!(!is_no_server("can't find session: x"));
     }
 
     #[test]
