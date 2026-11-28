@@ -1,0 +1,88 @@
+import { vi } from 'vitest';
+
+const menu = vi.hoisted(() => ({
+  items: [] as any[],
+  popup: vi.fn(async () => {}),
+  close: vi.fn(async () => {}),
+}));
+vi.mock('@tauri-apps/api/menu', () => ({
+  Menu: {
+    new: vi.fn(async (opts: { items: any[] }) => {
+      menu.items = opts.items;
+      return { popup: menu.popup, close: menu.close };
+    }),
+  },
+  MenuItem: { new: vi.fn(async (opts: any) => ({ kind: 'item', close: vi.fn(async () => {}), ...opts })) },
+  PredefinedMenuItem: {
+    new: vi.fn(async (opts: any) => ({ kind: 'predefined', close: vi.fn(async () => {}), ...opts })),
+  },
+}));
+const ask = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => true));
+vi.mock('@tauri-apps/plugin-dialog', () => ({ ask }));
+
+import { WorkspaceMenuService } from './workspace-menu.service';
+
+const ws = (statuses: string[]) => ({
+  id: 'w1',
+  name: 'Remux',
+  path: '/p',
+  agents: statuses.map((s, i) => ({ id: `a${i}`, name: `a${i}`, status: s })),
+});
+
+describe('WorkspaceMenuService', () => {
+  beforeEach(() => {
+    menu.popup.mockReset();
+    menu.close.mockClear();
+    ask.mockClear();
+  });
+
+  it('builds Rename, Reveal, separator, Remove and wires handlers', async () => {
+    const calls: string[] = [];
+    await new WorkspaceMenuService().open(ws([]), {
+      rename: () => calls.push('rename'),
+      reveal: () => calls.push('reveal'),
+      remove: () => calls.push('remove'),
+    });
+    expect(menu.items.map((i) => i.text ?? i.item)).toEqual([
+      'Rename…',
+      'Reveal in Finder',
+      'Separator',
+      'Remove Project…',
+    ]);
+    menu.items[0].action();
+    menu.items[1].action();
+    menu.items[3].action();
+    expect(calls).toEqual(['rename', 'reveal', 'remove']);
+    expect(menu.popup).toHaveBeenCalledTimes(1);
+    expect(menu.close).toHaveBeenCalledTimes(1);
+    for (const i of menu.items) expect(i.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes resources when popup fails', async () => {
+    menu.popup.mockImplementationOnce(async () => {
+      throw new Error('boom');
+    });
+    await expect(
+      new WorkspaceMenuService().open(ws([]), { rename() {}, reveal() {}, remove() {} }),
+    ).rejects.toThrow('boom');
+    expect(menu.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('confirm copy without the working suffix', async () => {
+    const w = ws(['idle', 'done']);
+    expect(await new WorkspaceMenuService().confirmRemove(w, w.agents)).toBe(true);
+    expect(ask).toHaveBeenCalledWith(
+      'Remove Remux from Agmen? Its 2 agent(s) will be stopped. Files on disk are not touched.',
+      expect.objectContaining({ kind: 'warning' }),
+    );
+  });
+
+  it('confirm copy with the working suffix', async () => {
+    const w = ws(['running', 'needs_you', 'idle']);
+    await new WorkspaceMenuService().confirmRemove(w, w.agents);
+    expect(ask).toHaveBeenCalledWith(
+      'Remove Remux from Agmen? Its 3 agent(s) will be stopped. Files on disk are not touched. 2 are still working.',
+      expect.anything(),
+    );
+  });
+});

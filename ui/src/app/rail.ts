@@ -1,0 +1,45 @@
+import { AgentDto } from './api.service';
+
+export type RailState = 'needs_you' | 'done' | 'working' | 'quiet';
+
+/** Tile state for a workspace: needs_you > done > working > quiet. */
+export function railState(agents: AgentDto[]): { state: RailState; needsCount: number } {
+  const needsCount = agents.filter((a) => a.status === 'needs_you').length;
+  if (needsCount > 0) return { state: 'needs_you', needsCount };
+  if (agents.some((a) => a.status === 'done')) return { state: 'done', needsCount };
+  if (agents.some((a) => a.status === 'running')) return { state: 'working', needsCount };
+  return { state: 'quiet', needsCount };
+}
+
+/** "Remux" -> "Re", "bailey wedding" -> "BW", blank -> "?". */
+export function initials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return '?';
+  if (words.length === 1) {
+    const [first, second] = Array.from(words[0]);
+    return first.toUpperCase() + (second ?? '').toLowerCase();
+  }
+  return (Array.from(words[0])[0] + Array.from(words[1])[0]).toUpperCase();
+}
+
+/** Muted hues, each readable (>= 4.5:1) as text on #1b1c1f. */
+export const TILE_COLOURS = [
+  '#7aa2f7',
+  '#9ece6a',
+  '#e0af68',
+  '#bb9af7',
+  '#7dcfff',
+  '#f7768e',
+  '#73daca',
+  '#c0a36e',
+] as const;
+
+/** Stable colour for a workspace id (FNV-1a hash). */
+export function tileColour(id: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return TILE_COLOURS[h % TILE_COLOURS.length];
+}
