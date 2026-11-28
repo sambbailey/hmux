@@ -60,12 +60,12 @@ describe('MockAgmenApi', () => {
   it('streams ANSI transcript bytes on attach', async () => {
     const api = new MockAgmenApi();
     const chunks: Uint8Array[] = [];
-    await api.attachPane('a1', 100, 30, (b) => chunks.push(b));
+    const gen = await api.attachPane('a1', 100, 30, (b) => chunks.push(b));
     await vi.advanceTimersByTimeAsync(5000);
     const text = new TextDecoder().decode(new Uint8Array(chunks.flatMap((c) => Array.from(c))));
     expect(text).toContain('\x1b[');
     expect(text.length).toBeGreaterThan(200);
-    await api.detachPane('a1');
+    await api.detachPane('a1', gen);
   });
 
   it('emits status changes over time', async () => {

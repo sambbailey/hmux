@@ -156,6 +156,9 @@ export class MockAgmenApi implements Api {
   private state: StateDto;
   private listeners = new Map<string, Set<(e: unknown) => void>>();
   private streams = new Map<string, ReturnType<typeof setTimeout>[]>();
+  /** Current attach generation per agent (mirrors the backend). */
+  private gens = new Map<string, number>();
+  private nextGen = 1;
   private ticker?: ReturnType<typeof setInterval>;
   private step = 0;
   private nextId = 6;
@@ -186,7 +189,7 @@ export class MockAgmenApi implements Api {
     cols: number,
     _rows: number,
     onData: (bytes: Uint8Array) => void,
-  ): Promise<void> {
+  ): Promise<number> {
     this.clearStream(agentId);
     const ws = this.state.workspaces.find((w) => w.agents.some((a) => a.id === agentId));
     const agent = ws?.agents.find((a) => a.id === agentId);
@@ -200,10 +203,15 @@ export class MockAgmenApi implements Api {
       ),
     );
     this.streams.set(agentId, timers);
+    const gen = this.nextGen++;
+    this.gens.set(agentId, gen);
+    return gen;
   }
   async writePane(): Promise<void> {}
   async resizePane(): Promise<void> {}
-  async detachPane(agentId: string): Promise<void> {
+  async detachPane(agentId: string, gen: number): Promise<void> {
+    if (this.gens.get(agentId) !== gen) return;
+    this.gens.delete(agentId);
     this.clearStream(agentId);
   }
   async setFocusedAgent(): Promise<void> {}

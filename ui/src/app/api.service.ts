@@ -49,12 +49,13 @@ export class AgmenApi {
     cols: number,
     rows: number,
     onData: (bytes: Uint8Array) => void,
-  ): Promise<void> {
+  ): Promise<number> {
     const channel = new Channel<ArrayBuffer | number[]>();
     channel.onmessage = (msg) => {
       onData(msg instanceof Uint8Array ? msg : new Uint8Array(msg));
     };
-    await invoke('attach_pane', { agentId, cols, rows, onData: channel });
+    // The attach generation: pass it back to detachPane.
+    return invoke<number>('attach_pane', { agentId, cols, rows, onData: channel });
   }
   writePane(agentId: string, data: string): Promise<void> {
     return invoke('write_pane', { agentId, data });
@@ -62,8 +63,9 @@ export class AgmenApi {
   resizePane(agentId: string, cols: number, rows: number): Promise<void> {
     return invoke('resize_pane', { agentId, cols, rows });
   }
-  detachPane(agentId: string): Promise<void> {
-    return invoke('detach_pane', { agentId });
+  /** Detach attach `gen` only; a stale generation is ignored by the backend. */
+  detachPane(agentId: string, gen: number): Promise<void> {
+    return invoke('detach_pane', { agentId, gen });
   }
   setFocusedAgent(agentId: string | null): Promise<void> {
     return invoke('set_focused_agent', { agentId });

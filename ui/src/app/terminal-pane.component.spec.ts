@@ -34,7 +34,7 @@ class FakeRO {
 
 describe('TerminalPaneComponent', () => {
   const api = {
-    attachPane: vi.fn(async (..._a: unknown[]) => {}),
+    attachPane: vi.fn(async (..._a: unknown[]): Promise<number> => 5),
     detachPane: vi.fn(async (..._a: unknown[]) => {}),
     writePane: vi.fn(async (..._a: unknown[]) => {}),
     resizePane: vi.fn(async (..._a: unknown[]) => {}),
@@ -47,7 +47,7 @@ describe('TerminalPaneComponent', () => {
     Object.values(api).forEach((m) => m.mockClear());
     term.onData.mockClear();
     term.focus.mockClear();
-    api.attachPane.mockImplementation(async () => {});
+    api.attachPane.mockImplementation(async () => 5);
     TestBed.configureTestingModule({ providers: [{ provide: AgmenApi, useValue: api }] });
   });
 
@@ -117,11 +117,37 @@ describe('TerminalPaneComponent', () => {
     expect(api.attachPane).toHaveBeenCalledWith('a1', 100, 30, expect.any(Function));
   });
 
-  it('detaches_on_destroy', () => {
+  it('detaches_its_own_attach_generation_on_destroy', async () => {
+    const f = make();
+    await new Promise((r) => setTimeout(r));
+    f.destroy();
+    expect(api.detachPane).toHaveBeenCalledWith('a1', 5);
+    expect(term.dispose).toHaveBeenCalled();
+  });
+
+  it('destroyed_before_attach_resolves_detaches_once_it_does', async () => {
+    let resolve!: (g: number) => void;
+    api.attachPane.mockImplementation(() => new Promise<number>((r) => (resolve = r)));
     const f = make();
     f.destroy();
-    expect(api.detachPane).toHaveBeenCalledWith('a1');
-    expect(term.dispose).toHaveBeenCalled();
+    expect(api.detachPane).not.toHaveBeenCalled();
+    resolve(9);
+    await new Promise((r) => setTimeout(r));
+    expect(api.detachPane).toHaveBeenCalledWith('a1', 9);
+  });
+
+  it('restart_remount_replaced_pane_detaches_only_its_old_generation', async () => {
+    // Old pane (gen 5) and its replacement (gen 6) for the same agent: the
+    // old pane's detach names gen 5, which the backend ignores once gen 6
+    // is attached, whatever order the IPC calls arrive in.
+    const old = make();
+    await new Promise((r) => setTimeout(r));
+    api.attachPane.mockImplementation(async () => 6);
+    make();
+    await new Promise((r) => setTimeout(r));
+    old.destroy();
+    expect(api.detachPane).toHaveBeenCalledTimes(1);
+    expect(api.detachPane).toHaveBeenCalledWith('a1', 5);
   });
 
   it('forwards_typed_data', () => {

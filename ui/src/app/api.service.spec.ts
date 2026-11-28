@@ -62,4 +62,12 @@ describe('AgmenApi', () => {
     expect(got[0]).toBeInstanceOf(Uint8Array);
     expect(Array.from(got[0])).toEqual([1, 2, 3]);
   });
+
+  it('attachPane returns the attach generation and detachPane sends it back', async () => {
+    invoke.mockResolvedValueOnce(7 as never);
+    const gen = await new AgmenApi().attachPane('a1', 80, 24, () => {});
+    expect(gen).toBe(7);
+    await new AgmenApi().detachPane('a1', 7);
+    expect(invoke.mock.calls.at(-1)).toEqual(['detach_pane', { agentId: 'a1', gen: 7 }]);
+  });
 });

@@ -1,19 +1,16 @@
 //! `#[tauri::command]` handlers. Names are exact — the UI relies on them.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 
 use agmen_core::ids::{AgentId, WorkspaceId};
-use agmen_core::pty;
 use agmen_core::status::Status;
-use agmen_core::tmux::resume_command;
+use agmen_core::tmux::restart_command;
 use agmen_core::store::{Agent, Store, Workspace};
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::app_state::{default_shell, lock, AppState, PaneEntry};
+use crate::app_state::{default_shell, lock, AppState};
 use crate::eventlog;
 use crate::hooks_runtime::{AgentIdEvent, AppSink};
 
@@ -107,6 +104,9 @@ pub fn create_agent(
     Ok(AgentDto::from(store.agent(&id).expect("just added")))
 }
 
+/// Attach a `tmux attach` client for the agent, streaming output over
+/// `on_data`. Returns the attach generation, which the pane passes back to
+/// `detach_pane` so a late detach from a replaced pane is ignored.
 #[tauri::command]
 pub fn attach_pane(
     app: AppHandle,
@@ -115,43 +115,34 @@ pub fn attach_pane(
     cols: u16,
     rows: u16,
     on_data: Channel<InvokeResponseBody>,
-) -> CmdResult<()> {
-    state.detach(&agent_id);
+) -> CmdResult<u64> {
     let session = lock(&state.store)
         .agent(&AgentId(agent_id.clone()))
         .map(|a| a.session.clone())
         .ok_or_else(|| format!("unknown agent {agent_id}"))?;
     let argv = state.tmux.attach_argv(&session);
-    let closed = Arc::new(AtomicBool::new(false));
-    let exit_closed = closed.clone();
     let exit_id = agent_id.clone();
-    let pty = pty::spawn(
-        &argv,
-        &[],
-        cols.max(1),
-        rows.max(1),
-        move |bytes| {
-            let _ = on_data.send(InvokeResponseBody::Raw(bytes.to_vec()));
-        },
-        move || {
-            if exit_closed.load(Ordering::SeqCst) {
-                return;
-            }
-            eventlog::log(format!("pane exited {exit_id}"));
-            let _ = app.emit("pane-exited", AgentIdEvent { agent_id: exit_id });
-            // The session may have been killed externally: update status now.
-            if let Some(state) = app.try_state::<AppState>() {
-                state.reconcile_sessions(&mut AppSink(app.clone()));
-            }
-        },
-    )
-    .map_err(|e| format!("{e:#}"))?;
-    let old = lock(&state.ptys).insert(agent_id.clone(), PaneEntry { pty, closed });
-    if let Some(old) = old {
-        old.close();
-    }
-    eventlog::log(format!("attach {agent_id} {cols}x{rows}"));
-    Ok(())
+    let gen = state
+        .attach_pane_with(
+            &agent_id,
+            &argv,
+            cols,
+            rows,
+            move |bytes| {
+                let _ = on_data.send(InvokeResponseBody::Raw(bytes.to_vec()));
+            },
+            move || {
+                eventlog::log(format!("pane exited {exit_id}"));
+                let _ = app.emit("pane-exited", AgentIdEvent { agent_id: exit_id });
+                // The session may have been killed externally: update status now.
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.reconcile_sessions(&mut AppSink(app.clone()));
+                }
+            },
+        )
+        .map_err(|e| format!("{e:#}"))?;
+    eventlog::log(format!("attach {agent_id} gen {gen} {cols}x{rows}"));
+    Ok(gen)
 }
 
 #[tauri::command]
@@ -177,10 +168,14 @@ pub fn resize_pane(
     p.pty.resize(cols.max(1), rows.max(1)).map_err(err)
 }
 
+/// Close the agent's attach if it is still generation `gen` (from
+/// `attach_pane`); a stale generation is a no-op.
 #[tauri::command]
-pub fn detach_pane(state: State<'_, AppState>, agent_id: String) {
-    if state.detach(&agent_id) {
-        eventlog::log(format!("detach {agent_id}"));
+pub fn detach_pane(state: State<'_, AppState>, agent_id: String, gen: u64) {
+    if state.detach_gen(&agent_id, gen) {
+        eventlog::log(format!("detach {agent_id} gen {gen}"));
+    } else {
+        eventlog::log(format!("detach {agent_id} gen {gen} ignored (stale)"));
     }
 }
 
@@ -222,14 +217,15 @@ pub fn rename_agent(
         .ok_or_else(|| format!("unknown agent {agent_id}"))
 }
 
-/// Kill and relaunch the agent's session, resuming its Claude session when
-/// known (`claude --resume <id>`); emits `agent-status` idle.
+/// Kill and relaunch the agent's session: Claude agents resume their Claude
+/// session when known (`claude --resume <id>`), shell agents get a login
+/// shell. Emits `agent-status` idle.
 #[tauri::command]
 pub fn restart_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
     state
         .restart_agent(
             &agent_id,
-            |resume| resume_command(&default_shell(), resume),
+            |kind, resume| restart_command(kind, &default_shell(), resume),
             &mut AppSink(app),
         )
         .map_err(|e| format!("{e:#}"))

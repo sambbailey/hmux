@@ -9,13 +9,13 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::ops::Deref;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use agmen_core::ids::{AgentId, WorkspaceId};
 use agmen_core::paths::{login_path, Paths};
-use agmen_core::pty::PtySession;
+use agmen_core::pty::{self, PtySession};
 use agmen_core::status::{on_viewed, Status};
 use agmen_core::store::{AgentKind, Store};
 use agmen_core::tmux::{agent_command, SessionSpec, Tmux};
@@ -183,11 +183,16 @@ impl CoreState {
 }
 
 /// An attached pane. `closed` is set before a deliberate close so the
-/// reader's `on_exit` does not report the session as ended.
+/// reader's `on_exit` does not report the session as ended. `gen` identifies
+/// this attach: a detach carrying an older generation (a pane being
+/// replaced on restart) must not close a newer attach for the same agent.
 pub struct PaneEntry {
     pub pty: PtySession,
     pub closed: Arc<AtomicBool>,
+    pub gen: u64,
 }
+
+type PaneMap = HashMap<String, PaneEntry>;
 
 impl PaneEntry {
     /// Kill the attach client only (the tmux session keeps running).
@@ -200,7 +205,9 @@ impl PaneEntry {
 pub struct AppState {
     pub core: Arc<CoreState>,
     pub tmux: Tmux,
-    pub ptys: Mutex<HashMap<String, PaneEntry>>,
+    /// Shared with each pane's exit callback so it can drop its own entry.
+    pub ptys: Arc<Mutex<PaneMap>>,
+    next_gen: AtomicU64,
 }
 
 impl Deref for AppState {
@@ -215,8 +222,82 @@ impl AppState {
         AppState {
             core,
             tmux,
-            ptys: Mutex::new(HashMap::new()),
+            ptys: Arc::new(Mutex::new(HashMap::new())),
+            next_gen: AtomicU64::new(1),
         }
+    }
+
+    /// Attach a PTY running `argv` (normally `tmux attach`) as the pane for
+    /// `agent_id`, replacing (and closing) any previous attach. Returns the
+    /// attach generation for [`AppState::detach_gen`].
+    ///
+    /// When the client exits on its own (session ended, not a deliberate
+    /// close), the entry is removed if it is still this attach, then
+    /// `on_exited` runs.
+    pub fn attach_pane_with(
+        &self,
+        agent_id: &str,
+        argv: &[String],
+        cols: u16,
+        rows: u16,
+        on_data: impl FnMut(&[u8]) + Send + 'static,
+        on_exited: impl FnOnce() + Send + 'static,
+    ) -> anyhow::Result<u64> {
+        // Close the old client first so tmux never sizes the window for two.
+        self.detach(agent_id);
+        let gen = self.next_gen.fetch_add(1, Ordering::SeqCst);
+        let closed = Arc::new(AtomicBool::new(false));
+        let exit_closed = closed.clone();
+        let ptys = self.ptys.clone();
+        let exit_id = agent_id.to_string();
+        let pty = pty::spawn(argv, &[], cols.max(1), rows.max(1), on_data, move || {
+            if exit_closed.load(Ordering::SeqCst) {
+                return;
+            }
+            // Drop the dead entry so write/resize fail cleanly, unless a
+            // newer attach already replaced it.
+            let stale = {
+                let mut map = lock(&ptys);
+                match map.get(&exit_id) {
+                    Some(e) if e.gen == gen => map.remove(&exit_id),
+                    _ => None,
+                }
+            };
+            drop(stale);
+            on_exited();
+        })?;
+        let old = lock(&self.ptys).insert(
+            agent_id.to_string(),
+            PaneEntry { pty, closed, gen },
+        );
+        if let Some(old) = old {
+            old.close();
+        }
+        Ok(gen)
+    }
+
+    /// Close the attach for `agent_id` only if it is generation `gen`. A
+    /// stale detach (from a pane already replaced) is ignored.
+    pub fn detach_gen(&self, agent_id: &str, gen: u64) -> bool {
+        let p = {
+            let mut map = lock(&self.ptys);
+            match map.get(agent_id) {
+                Some(e) if e.gen == gen => map.remove(agent_id),
+                _ => None,
+            }
+        };
+        match p {
+            Some(p) => {
+                p.close();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Generation of the current attach for `agent_id`, if any.
+    pub fn pane_gen(&self, agent_id: &str) -> Option<u64> {
+        lock(&self.ptys).get(agent_id).map(|e| e.gen)
     }
 
     /// Detach every attached pane (app quit). tmux sessions are untouched.
@@ -249,18 +330,24 @@ impl AppState {
         }
     }
 
+    /// The agent's tmux session name, read under a short store lock.
+    fn session_of(&self, agent_id: &str) -> anyhow::Result<String> {
+        lock(&self.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .map(|a| a.session.clone())
+            .ok_or_else(|| anyhow!("unknown agent {agent_id}"))
+    }
+
     /// Kill the agent's tmux session (if any), mark it Stopped, persist and
     /// emit. An attached pane is not detached first: its tmux client exits
     /// with the session, so the UI gets `pane-exited` and shows the pane as
-    /// ended.
+    /// ended (and the exit callback drops the dead entry). The store is not
+    /// locked while tmux runs, so hooks and get_state are not blocked.
     pub fn stop_agent(&self, agent_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
         let id = AgentId(agent_id.to_string());
-        let mut store = lock(&self.store);
-        let session = store
-            .agent(&id)
-            .map(|a| a.session.clone())
-            .ok_or_else(|| anyhow!("unknown agent {agent_id}"))?;
+        let session = self.session_of(agent_id)?;
         self.tmux.kill_session_if_exists(&session)?;
+        let mut store = lock(&self.store);
         if let Some(a) = store.agent_mut(&id) {
             eventlog::log(format!(
                 "transition {agent_id} {} → {} (stop)",
@@ -278,15 +365,14 @@ impl AppState {
 
     /// Detach the pane, kill the tmux session (a missing one is fine),
     /// delete the agent from the store, persist and emit `agent-removed`.
+    /// If the kill fails the agent stays in the store. tmux runs without
+    /// the store lock held.
     pub fn remove_agent(&self, agent_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
-        self.detach(agent_id);
         let id = AgentId(agent_id.to_string());
-        let mut store = lock(&self.store);
-        let session = store
-            .agent(&id)
-            .map(|a| a.session.clone())
-            .ok_or_else(|| anyhow!("unknown agent {agent_id}"))?;
+        let session = self.session_of(agent_id)?;
+        self.detach(agent_id);
         self.tmux.kill_session_if_exists(&session)?;
+        let mut store = lock(&self.store);
         store.remove_agent(&id);
         store.save()?;
         drop(store);
@@ -303,13 +389,17 @@ impl AppState {
 
     /// Detach the pane, kill the session if it is still there, and start a
     /// new one in the workspace folder with the same env, running
-    /// `command(claude_session_id)`. Status becomes Idle; persisted and
+    /// `command(kind, claude_session_id)`. Status becomes Idle; persisted and
     /// emitted. The store stays locked throughout so the session watch
-    /// cannot see the gap between kill and start.
+    /// cannot see the gap between kill and start (tmux calls are bounded by
+    /// the Tmux timeout). If the old session was killed but the new one
+    /// fails to start, the agent is marked Stopped (and emitted) before the
+    /// error is returned, rather than keeping a stale status until the next
+    /// reconcile.
     pub fn restart_agent(
         &self,
         agent_id: &str,
-        command: impl FnOnce(Option<&str>) -> Vec<String>,
+        command: impl FnOnce(AgentKind, Option<&str>) -> Vec<String>,
         sink: &mut impl EventSink,
     ) -> anyhow::Result<()> {
         self.detach(agent_id);
@@ -327,12 +417,28 @@ impl AppState {
             name: a.session.clone(),
             cwd,
             env: agent_env(&self.paths, &id),
-            command: command(a.claude_session_id.as_deref()),
+            command: command(a.kind, a.claude_session_id.as_deref()),
         };
         self.tmux.kill_session_if_exists(&spec.name)?;
-        self.tmux
-            .new_session(&spec)
-            .context("restarting agent tmux session")?;
+        if let Err(e) = self.tmux.new_session(&spec) {
+            let a = store.agent_mut(&id).expect("checked above");
+            let was = a.status;
+            if was != Status::Stopped {
+                eventlog::log(format!(
+                    "transition {agent_id} {} → {} (restart failed)",
+                    status_name(was),
+                    status_name(Status::Stopped)
+                ));
+                a.status = Status::Stopped;
+                a.status_changed_ms = now_ms();
+                if let Err(se) = store.save() {
+                    eventlog::log(format!("store save failed: {se:#}"));
+                }
+                drop(store);
+                sink.agent_status(agent_id, Status::Stopped);
+            }
+            return Err(e).context("restarting agent tmux session");
+        }
         let a = store.agent_mut(&id).expect("checked above");
         eventlog::log(format!(
             "transition {agent_id} {} → {} (restart) cmd {:?}",
@@ -679,7 +785,7 @@ mod tests {
             f.state
                 .restart_agent(
                     &a.0,
-                    |r| {
+                    |_, r| {
                         seen = r.map(str::to_string);
                         vec!["/bin/sh".into(), "-c".into(), probe]
                     },
@@ -707,7 +813,7 @@ mod tests {
             f.state
                 .restart_agent(
                     &a.0,
-                    |r| {
+                    |_, r| {
                         seen = r.map(str::to_string);
                         vec!["/bin/sh".into(), "-c".into(), probe]
                     },
@@ -723,6 +829,202 @@ mod tests {
             assert_eq!(std::fs::canonicalize(lines[0]).unwrap(), cwd);
             assert_eq!(lines[1], a.0);
             assert_eq!(reload(&f).agent(&a).unwrap().status, Status::Idle);
+        }
+
+        /// Attach a real `tmux attach` client (private socket) to agent `id`,
+        /// as attach_pane does. Returns the generation and a flag set when
+        /// the exit callback reports the pane as ended.
+        fn attach(f: &Fx, id: &AgentId) -> (u64, Arc<AtomicBool>) {
+            let session = lock(&f.state.store).agent(id).unwrap().session.clone();
+            let argv = f.state.tmux.attach_argv(&session);
+            let exited = Arc::new(AtomicBool::new(false));
+            let e = exited.clone();
+            let gen = f
+                .state
+                .attach_pane_with(&id.0, &argv, 80, 24, |_| {}, move || e.store(true, Ordering::SeqCst))
+                .unwrap();
+            (gen, exited)
+        }
+
+        fn settle() {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+
+        #[test]
+        fn stale_detach_does_not_close_newer_attach() {
+            let f = fx();
+            let (a, _) = spawn(&f);
+            let (g1, ex1) = attach(&f, &a);
+            let (g2, ex2) = attach(&f, &a);
+            assert_ne!(g1, g2);
+            // The replaced pane's late detach (restart remount) is ignored.
+            assert!(!f.state.detach_gen(&a.0, g1));
+            assert_eq!(f.state.pane_gen(&a.0), Some(g2));
+            settle();
+            assert!(!ex1.load(Ordering::SeqCst), "deliberately replaced: no pane-exited");
+            assert!(!ex2.load(Ordering::SeqCst));
+            assert!(f.state.detach_gen(&a.0, g2));
+            assert_eq!(f.state.pane_gen(&a.0), None);
+        }
+
+        #[test]
+        fn remove_with_attached_pane_drops_entry_without_exit_event() {
+            let f = fx();
+            let (a, _) = spawn(&f);
+            let (_, exited) = attach(&f, &a);
+            f.state.remove_agent(&a.0, &mut RecSink::default()).unwrap();
+            assert!(lock(&f.state.ptys).is_empty());
+            settle();
+            assert!(!exited.load(Ordering::SeqCst), "pane was detached first");
+        }
+
+        #[test]
+        fn restart_with_attached_pane_drops_entry_without_exit_event() {
+            let f = fx();
+            let (a, _) = spawn(&f);
+            let (_, exited) = attach(&f, &a);
+            f.state
+                .restart_agent(&a.0, |_, r| sleep_cmd(r), &mut RecSink::default())
+                .unwrap();
+            assert!(lock(&f.state.ptys).is_empty());
+            settle();
+            assert!(!exited.load(Ordering::SeqCst), "pane was detached first");
+        }
+
+        #[test]
+        fn stop_leaves_pane_attached_then_exit_drops_the_dead_entry() {
+            let f = fx();
+            let (a, _) = spawn(&f);
+            let (g, exited) = attach(&f, &a);
+            f.state.stop_agent(&a.0, &mut RecSink::default()).unwrap();
+            // stop does not detach: the client exits with the session...
+            wait_for(|| exited.load(Ordering::SeqCst));
+            // ...and the exit callback removes the now-dead entry.
+            wait_for(|| f.state.pane_gen(&a.0).is_none());
+            assert!(!f.state.detach_gen(&a.0, g));
+        }
+
+        #[test]
+        fn exit_of_replaced_attach_keeps_newer_entry() {
+            let f = fx();
+            let (a, _) = spawn(&f);
+            // A client that exits on its own right away (not a deliberate close).
+            let (sh, ex1) = {
+                let e = Arc::new(AtomicBool::new(false));
+                let e2 = e.clone();
+                let g = f
+                    .state
+                    .attach_pane_with(
+                        &a.0,
+                        &["/bin/sh".into(), "-c".into(), "sleep 0.3".into()],
+                        80,
+                        24,
+                        |_| {},
+                        move || e2.store(true, Ordering::SeqCst),
+                    )
+                    .unwrap();
+                (g, e)
+            };
+            // Take its entry out without closing it, then attach anew, as if
+            // the old client's exit raced a newer attach.
+            let old = lock(&f.state.ptys).remove(&a.0).unwrap();
+            assert_eq!(old.gen, sh);
+            let (newer, _) = attach(&f, &a);
+            wait_for(|| ex1.load(Ordering::SeqCst));
+            assert_eq!(f.state.pane_gen(&a.0), Some(newer), "newer attach survives");
+            drop(old);
+        }
+
+        #[test]
+        fn stop_already_stopped_agent_still_emits() {
+            let f = fx();
+            let (a, _) = spawn(&f);
+            let mut sink = RecSink::default();
+            f.state.stop_agent(&a.0, &mut sink).unwrap();
+            f.state.stop_agent(&a.0, &mut sink).unwrap();
+            // Documented behaviour: the second stop re-emits Stopped.
+            assert_eq!(
+                sink.0,
+                vec![Ev::Status(a.0.clone(), Status::Stopped), Ev::Status(a.0.clone(), Status::Stopped)]
+            );
+        }
+
+        /// Swap in a tmux stand-in that always fails, run `f`, restore.
+        fn with_failing_tmux(fx: &mut Fx, f: impl FnOnce(&Fx)) {
+            use std::os::unix::fs::PermissionsExt;
+            let bin = fx._dir.path().join("broken-tmux");
+            std::fs::write(&bin, "#!/bin/sh\necho 'server exploded' >&2\nexit 1\n").unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let fake = Tmux::with_bin("agmen-test-broken", fx._dir.path().join("conf"), bin);
+            let real = std::mem::replace(&mut fx.state.tmux, fake);
+            f(fx);
+            fx.state.tmux = real;
+        }
+
+        #[test]
+        fn remove_keeps_agent_when_kill_fails() {
+            let mut f = fx();
+            let (a, _) = spawn(&f);
+            with_failing_tmux(&mut f, |f| {
+                let mut sink = RecSink::default();
+                let e = f.state.remove_agent(&a.0, &mut sink).unwrap_err();
+                assert!(format!("{e:#}").contains("server exploded"), "{e:#}");
+                assert!(sink.0.is_empty());
+                assert!(reload(f).agent(&a).is_some());
+                assert!(lock(&f.state.store).agent(&a).is_some());
+            });
+        }
+
+        #[test]
+        fn stop_keeps_status_when_kill_fails() {
+            let mut f = fx();
+            let (a, _) = spawn(&f);
+            lock(&f.state.store).agent_mut(&a).unwrap().status = Status::Running;
+            with_failing_tmux(&mut f, |f| {
+                let mut sink = RecSink::default();
+                assert!(f.state.stop_agent(&a.0, &mut sink).is_err());
+                assert!(sink.0.is_empty());
+                assert_eq!(lock(&f.state.store).agent(&a).unwrap().status, Status::Running);
+            });
+        }
+
+        #[test]
+        fn restart_failing_new_session_propagates_and_marks_stopped() {
+            let f = fx();
+            let (a, sa) = spawn(&f);
+            lock(&f.state.store).agent_mut(&a).unwrap().status = Status::NeedsYou;
+            // new-session refuses a missing workspace folder.
+            let gone = f._dir.path().join("gone");
+            lock(&f.state.store).workspaces[0].path = gone;
+            let mut sink = RecSink::default();
+            let e = f
+                .state
+                .restart_agent(&a.0, |_, r| sleep_cmd(r), &mut sink)
+                .unwrap_err();
+            assert!(format!("{e:#}").contains("does not exist"), "{e:#}");
+            assert!(!f.state.tmux.has_session(&sa).unwrap(), "old session was killed");
+            // No stale NeedsYou until the next reconcile: Stopped now.
+            assert_eq!(sink.0, vec![Ev::Status(a.0.clone(), Status::Stopped)]);
+            assert_eq!(reload(&f).agent(&a).unwrap().status, Status::Stopped);
+        }
+
+        #[test]
+        fn restart_passes_agent_kind_to_command() {
+            let f = fx();
+            let (a, _) = spawn(&f);
+            lock(&f.state.store).agent_mut(&a).unwrap().kind = AgentKind::Shell;
+            let mut kind = None;
+            f.state
+                .restart_agent(
+                    &a.0,
+                    |k, r| {
+                        kind = Some(k);
+                        sleep_cmd(r)
+                    },
+                    &mut RecSink::default(),
+                )
+                .unwrap();
+            assert_eq!(kind, Some(AgentKind::Shell));
         }
 
         fn wait_for(cond: impl Fn() -> bool) {

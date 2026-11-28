@@ -89,6 +89,9 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
   private unlistenExit?: () => void;
   private unlistenFocus?: () => void;
   private attached = false;
+  /** Generation of this pane's attach; detach names it so a late detach
+   * from a pane replaced on restart cannot close the new attach. */
+  private gen: number | null = null;
   private destroyed = false;
   private id = '';
 
@@ -172,8 +175,13 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
 
     this.api
       .attachPane(id, term.cols, term.rows, (bytes) => term.write(bytes))
-      .then(() => {
-        if (this.destroyed) return;
+      .then((gen) => {
+        this.gen = gen;
+        if (this.destroyed) {
+          // Destroyed while attaching: release the attach we just got.
+          this.api.detachPane(id, gen).catch(() => {});
+          return;
+        }
         this.attached = true;
         // A resize debounced before attach finished was dropped; send now.
         try {
@@ -207,7 +215,8 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     this.unlistenExit?.();
     this.unlistenFocus?.();
     this.clearFocus();
-    this.api.detachPane(this.id).catch(() => {});
+    // Not attached yet: the attach continuation detaches when it lands.
+    if (this.gen !== null) this.api.detachPane(this.id, this.gen).catch(() => {});
     this.term?.dispose();
   }
 }
