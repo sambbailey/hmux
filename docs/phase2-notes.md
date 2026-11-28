@@ -90,4 +90,4 @@ Phase 2b adds the app icon and tray glyph (`design/icon/`), the native agent men
 
 ### For the owner
 - **Your agent `afbdc0a` was not running when the new build started** (`reconciled 0 live session(s)` at 16:58, then `pane exited`). Agmen had already exited at 16:48 ("tmux sessions left running"). One hook was spooled after that, so the session ended later, at some point before the relaunch. No agmen tmux server is running now. Tests in this phase used only private `agmen-test-*` sockets or stand-in tmux scripts. The agent now shows as Stopped.
-- **Right-click it, then choose Restart.** That resumes its Claude session (`claude --resume`) and picks up the new terminal colours. Even a live agent needs a restart to get the terminal colour fix, because the old pane keeps the palette it started with.
+- **Right-click it, then choose Restart.** That resumes its Claude session (`claude --resume`) and picks up the new terminal colours. The palette itself is applied by the new UI build. Restarting makes Claude Code redraw its whole screen with the new colours.
