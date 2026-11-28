@@ -3,16 +3,19 @@ import { vi } from 'vitest';
 const menu = vi.hoisted(() => ({
   items: [] as any[],
   popup: vi.fn(async () => {}),
+  close: vi.fn(async () => {}),
 }));
 vi.mock('@tauri-apps/api/menu', () => ({
   Menu: {
     new: vi.fn(async (opts: { items: any[] }) => {
       menu.items = opts.items;
-      return { popup: menu.popup };
+      return { popup: menu.popup, close: menu.close };
     }),
   },
-  MenuItem: { new: vi.fn(async (opts: any) => ({ kind: 'item', ...opts })) },
-  PredefinedMenuItem: { new: vi.fn(async (opts: any) => ({ kind: 'predefined', ...opts })) },
+  MenuItem: { new: vi.fn(async (opts: any) => ({ kind: 'item', close: vi.fn(async () => {}), ...opts })) },
+  PredefinedMenuItem: {
+    new: vi.fn(async (opts: any) => ({ kind: 'predefined', close: vi.fn(async () => {}), ...opts })),
+  },
 }));
 const ask = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => true));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ ask }));
@@ -23,7 +26,8 @@ const agent = { id: 'a1', name: 'agent 1', status: 'running' };
 
 describe('AgentMenuService', () => {
   beforeEach(() => {
-    menu.popup.mockClear();
+    menu.popup.mockReset();
+    menu.close.mockClear();
     ask.mockClear();
   });
 
@@ -42,6 +46,20 @@ describe('AgentMenuService', () => {
     menu.items[4].action('remove');
     menu.items[0].action('rename');
     expect(picked).toEqual(['remove', 'rename']);
+  });
+
+  it('closes the menu and its items after the popup, even when it fails', async () => {
+    await new AgentMenuService().show(agent, () => {});
+    expect(menu.close).toHaveBeenCalledTimes(1);
+    for (const i of menu.items) expect(i.close).toHaveBeenCalledTimes(1);
+
+    menu.close.mockClear();
+    menu.popup.mockImplementationOnce(async () => {
+      throw new Error('no window');
+    });
+    await expect(new AgentMenuService().show(agent, () => {})).rejects.toThrow('no window');
+    expect(menu.close).toHaveBeenCalledTimes(1);
+    for (const i of menu.items) expect(i.close).toHaveBeenCalledTimes(1);
   });
 
   it('disables Stop for a stopped agent', () => {

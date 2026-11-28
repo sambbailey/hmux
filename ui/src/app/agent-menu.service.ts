@@ -39,8 +39,17 @@ export class AgentMenuService {
             }),
       ),
     );
-    const menu = await Menu.new({ items });
-    await menu.popup();
+    // Each Menu/MenuItem is a Rust-side resource: close them all once the
+    // popup is done, or they accumulate for the life of the app. On macOS
+    // popup() resolves after the choice, so the action has already run.
+    const resources: { close(): Promise<void> }[] = [...items];
+    try {
+      const menu = await Menu.new({ items });
+      resources.push(menu);
+      await menu.popup();
+    } finally {
+      await Promise.all(resources.map((r) => r.close().catch(() => {})));
+    }
   }
 
   /** Native warning dialog; true when the user confirms removal. */
