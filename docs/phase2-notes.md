@@ -25,3 +25,14 @@ Verification: `cargo test --workspace` ran twice, green both times (127 tests). 
 
 - **Your existing agent keeps the old Ghostty env** (and the old PATH) until it is restarted. tmux sessions keep the env they started with. New agents get the fix.
 - **Quit and reopen Agmen to load the new build.** The running app was not touched.
+
+## Agent context menu (p2b-agent-menu)
+
+Right-click an agent row to get a native menu (Rename…, Restart, Stop, Remove Agent).
+
+- **Remove** asks a native warning dialog first. It kills the tmux session (a missing session is fine), deletes the agent, saves, and emits `agent-removed`. The tray and dock counts refresh on that event. If the removed agent was selected, the next row is selected, or the previous one, or none.
+- **Rename** edits the name inline in the row. Enter or blur saves, Esc cancels. A blank or unchanged name does nothing. The backend trims the name and allows 1 to 40 characters, saves it and emits `agent-updated {agentId, name}`.
+- **Restart** kills the session if it is still there and starts a new one with the same name, folder and env. It runs `exec claude --resume <id>` through the same interactive login shell when the Claude session id is known and matches `[A-Za-z0-9-]+`. Otherwise it runs plain `claude`. Status becomes Idle. The store stays locked during the restart, so the 2 s session watch can't see the gap between kill and start. The UI remounts the pane so it attaches to the new session.
+- **Stop** no longer detaches the pane first. The tmux client exits with the session, so the pane shows `[session ended]` instead of going silent.
+- Decisions: an invalid resume id silently falls back to a fresh `claude` (it can only come from corrupt hook data). Restarting the autotest agent runs real `claude`, not `AGMEN_AUTOTEST_AGENT_CMD`.
+- Tests for these actions use their own private tmux socket for each test (`agmen-test-actions-<pid>-<n>`).

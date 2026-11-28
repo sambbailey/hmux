@@ -261,6 +261,20 @@ impl Tmux {
         Ok(())
     }
 
+    /// Kill a session if it exists. Ok(false) when there was no such
+    /// session (or no server at all).
+    pub fn kill_session_if_exists(&self, name: &str) -> anyhow::Result<bool> {
+        let out = self.run(&["kill-session", "-t", &format!("={name}")])?;
+        if out.status.success() {
+            return Ok(true);
+        }
+        let err = String::from_utf8_lossy(&out.stderr);
+        if err.contains("can't find session") || is_no_server(&err) {
+            return Ok(false);
+        }
+        bail!("tmux kill-session failed: {}", err.trim())
+    }
+
     pub fn attach_argv(&self, name: &str) -> Vec<String> {
         vec![
             self.bin.to_string_lossy().into_owned(),
@@ -311,9 +325,44 @@ pub fn agent_command(shell: &str) -> Vec<String> {
     vec![shell.into(), "-l".into(), "-i".into(), "-c".into(), "exec claude".into()]
 }
 
+/// True for a Claude session id safe to put in a shell command line.
+pub fn valid_resume_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// [`agent_command`], resuming `resume` (`exec claude --resume <id>`) when it
+/// is a [`valid_resume_id`]; anything else starts a fresh `claude`.
+pub fn resume_command(shell: &str, resume: Option<&str>) -> Vec<String> {
+    let mut cmd = agent_command(shell);
+    if let Some(id) = resume.filter(|id| valid_resume_id(id)) {
+        let last = cmd.last_mut().expect("agent_command is non-empty");
+        *last = format!("exec claude --resume {id}");
+    }
+    cmd
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_ids_are_validated() {
+        assert!(valid_resume_id("4f1c2a9e-0b7d-4e5f-9a3b-1c2d3e4f5a6b"));
+        assert!(valid_resume_id("abc123"));
+        for bad in ["", "a b", "x;rm -rf ~", "$(id)", "a'b", "a\nb", "a_b", "../x"] {
+            assert!(!valid_resume_id(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn resume_command_resumes_valid_ids_only() {
+        let plain = agent_command("/bin/zsh");
+        assert_eq!(resume_command("/bin/zsh", None), plain);
+        let r = resume_command("/bin/zsh", Some("abc-123"));
+        assert_eq!(r[..4], plain[..4], "same login-shell semantics");
+        assert_eq!(r.last().unwrap(), "exec claude --resume abc-123");
+        assert_eq!(resume_command("/bin/zsh", Some("x; rm -rf ~")), plain);
+    }
 
     #[test]
     fn foreign_terminal_vars() {

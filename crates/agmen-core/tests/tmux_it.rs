@@ -46,6 +46,20 @@ fn create_list_kill() {
 }
 
 #[test]
+fn kill_session_if_exists_ignores_missing() {
+    let g = setup();
+    // No server yet.
+    assert!(!g.tmux.kill_session_if_exists("agm-wtest-k1").unwrap());
+    g.tmux.new_session(&spec("agm-wtest-k1", &["sleep", "30"], vec![])).unwrap();
+    g.tmux.new_session(&spec("agm-wtest-k2", &["sleep", "30"], vec![])).unwrap();
+    // Server up, wrong name.
+    assert!(!g.tmux.kill_session_if_exists("agm-wtest-nope").unwrap());
+    assert!(g.tmux.kill_session_if_exists("agm-wtest-k1").unwrap());
+    assert!(!g.tmux.has_session("agm-wtest-k1").unwrap());
+    assert!(!g.tmux.kill_session_if_exists("agm-wtest-k1").unwrap());
+}
+
+#[test]
 fn env_is_injected() {
     let g = setup();
     let out = g.dir.path().join("out");

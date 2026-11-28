@@ -138,6 +138,25 @@ impl CoreState {
         }
     }
 
+    /// Rename an agent (trimmed, 1–40 chars), persist and emit
+    /// `agent-updated`. Returns the stored name.
+    pub fn rename_agent(
+        &self,
+        agent_id: &str,
+        name: &str,
+        sink: &mut impl EventSink,
+    ) -> anyhow::Result<String> {
+        let name = {
+            let mut store = lock(&self.store);
+            let name = store.rename_agent(&AgentId(agent_id.to_string()), name)?;
+            store.save()?;
+            name
+        };
+        eventlog::log(format!("agent renamed {agent_id} {name:?}"));
+        sink.agent_renamed(agent_id, &name);
+        Ok(name)
+    }
+
     /// Done → Idle for a viewed agent; persists and emits on change.
     fn mark_viewed(&self, agent_id: &str, sink: &mut impl EventSink) {
         let mut store = lock(&self.store);
@@ -228,6 +247,105 @@ impl AppState {
             Ok(live) => self.core.reconcile_live(&live, as_of, sink),
             Err(e) => eventlog::log(format!("reconcile skipped: {e:#}")),
         }
+    }
+
+    /// Kill the agent's tmux session (if any), mark it Stopped, persist and
+    /// emit. An attached pane is not detached first: its tmux client exits
+    /// with the session, so the UI gets `pane-exited` and shows the pane as
+    /// ended.
+    pub fn stop_agent(&self, agent_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
+        let id = AgentId(agent_id.to_string());
+        let mut store = lock(&self.store);
+        let session = store
+            .agent(&id)
+            .map(|a| a.session.clone())
+            .ok_or_else(|| anyhow!("unknown agent {agent_id}"))?;
+        self.tmux.kill_session_if_exists(&session)?;
+        if let Some(a) = store.agent_mut(&id) {
+            eventlog::log(format!(
+                "transition {agent_id} {} → {} (stop)",
+                status_name(a.status),
+                status_name(Status::Stopped)
+            ));
+            a.status = Status::Stopped;
+            a.status_changed_ms = now_ms();
+        }
+        store.save()?;
+        drop(store);
+        sink.agent_status(agent_id, Status::Stopped);
+        Ok(())
+    }
+
+    /// Detach the pane, kill the tmux session (a missing one is fine),
+    /// delete the agent from the store, persist and emit `agent-removed`.
+    pub fn remove_agent(&self, agent_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
+        self.detach(agent_id);
+        let id = AgentId(agent_id.to_string());
+        let mut store = lock(&self.store);
+        let session = store
+            .agent(&id)
+            .map(|a| a.session.clone())
+            .ok_or_else(|| anyhow!("unknown agent {agent_id}"))?;
+        self.tmux.kill_session_if_exists(&session)?;
+        store.remove_agent(&id);
+        store.save()?;
+        drop(store);
+        {
+            let mut v = lock(&self.view);
+            if v.focused_agent.as_deref() == Some(agent_id) {
+                v.focused_agent = None;
+            }
+        }
+        eventlog::log(format!("agent removed {agent_id} session {session}"));
+        sink.agent_removed(agent_id);
+        Ok(())
+    }
+
+    /// Detach the pane, kill the session if it is still there, and start a
+    /// new one in the workspace folder with the same env, running
+    /// `command(claude_session_id)`. Status becomes Idle; persisted and
+    /// emitted. The store stays locked throughout so the session watch
+    /// cannot see the gap between kill and start.
+    pub fn restart_agent(
+        &self,
+        agent_id: &str,
+        command: impl FnOnce(Option<&str>) -> Vec<String>,
+        sink: &mut impl EventSink,
+    ) -> anyhow::Result<()> {
+        self.detach(agent_id);
+        let id = AgentId(agent_id.to_string());
+        let mut store = lock(&self.store);
+        let a = store
+            .agent(&id)
+            .ok_or_else(|| anyhow!("unknown agent {agent_id}"))?;
+        let cwd = store
+            .workspace(&a.workspace_id)
+            .ok_or_else(|| anyhow!("unknown workspace {}", a.workspace_id))?
+            .path
+            .clone();
+        let spec = SessionSpec {
+            name: a.session.clone(),
+            cwd,
+            env: agent_env(&self.paths, &id),
+            command: command(a.claude_session_id.as_deref()),
+        };
+        self.tmux.kill_session_if_exists(&spec.name)?;
+        self.tmux
+            .new_session(&spec)
+            .context("restarting agent tmux session")?;
+        let a = store.agent_mut(&id).expect("checked above");
+        eventlog::log(format!(
+            "transition {agent_id} {} → {} (restart) cmd {:?}",
+            status_name(a.status),
+            status_name(Status::Idle),
+            spec.command
+        ));
+        a.status = Status::Idle;
+        a.status_changed_ms = now_ms();
+        store.save()?;
+        drop(store);
+        sink.agent_status(agent_id, Status::Idle);
+        Ok(())
     }
 
     /// Add an agent to the store and start its tmux session running
@@ -401,6 +519,218 @@ mod tests {
             // Snapshot taken before the agents were created/changed.
             core.reconcile_live(&[], 0, &mut sink);
             assert!(sink.0.is_empty());
+        }
+    }
+
+    mod actions {
+        use super::*;
+        use crate::notify::{Banner, Notifier};
+        use std::sync::atomic::AtomicUsize;
+
+        struct NoNotify;
+        impl Notifier for NoNotify {
+            fn request_permission(&self) {}
+            fn notify(&self, _b: Banner) {}
+        }
+
+        #[derive(Debug, PartialEq)]
+        enum Ev {
+            Status(String, Status),
+            Removed(String),
+            Renamed(String, String),
+        }
+
+        #[derive(Default)]
+        struct RecSink(Vec<Ev>);
+        impl EventSink for RecSink {
+            fn agent_status(&mut self, agent_id: &str, status: Status) {
+                self.0.push(Ev::Status(agent_id.into(), status));
+            }
+            fn agent_removed(&mut self, agent_id: &str) {
+                self.0.push(Ev::Removed(agent_id.into()));
+            }
+            fn agent_renamed(&mut self, agent_id: &str, name: &str) {
+                self.0.push(Ev::Renamed(agent_id.into(), name.into()));
+            }
+        }
+
+        /// AppState on a private tmux socket (never the default server or
+        /// `agmen`); the server is killed on drop.
+        struct Fx {
+            state: AppState,
+            ws: WorkspaceId,
+            _dir: tempfile::TempDir,
+        }
+        impl Drop for Fx {
+            fn drop(&mut self) {
+                let _ = self.state.tmux.kill_server();
+            }
+        }
+
+        fn sleep_cmd(_resume: Option<&str>) -> Vec<String> {
+            vec!["sleep".into(), "30".into()]
+        }
+
+        fn fx() -> Fx {
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let dir = tempfile::tempdir().unwrap();
+            let paths = Paths::at(dir.path());
+            paths.ensure().unwrap();
+            let socket = format!(
+                "agmen-test-actions-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::SeqCst)
+            );
+            let tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
+            let mut store = Store::load(&paths.store).unwrap();
+            let ws = store.add_workspace("p", dir.path()).unwrap();
+            let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
+            Fx { state: AppState::new(core, tmux), ws, _dir: dir }
+        }
+
+        fn spawn(f: &Fx) -> (AgentId, String) {
+            let id = f.state.spawn_agent(&f.ws, None, Some(sleep_cmd(None))).unwrap();
+            let session = lock(&f.state.store).agent(&id).unwrap().session.clone();
+            (id, session)
+        }
+
+        fn reload(f: &Fx) -> Store {
+            Store::load(&f.state.paths.store).unwrap()
+        }
+
+        #[test]
+        fn remove_kills_session_deletes_saves_and_emits() {
+            let f = fx();
+            let (a, sa) = spawn(&f);
+            let (b, sb) = spawn(&f);
+            lock(&f.state.view).focused_agent = Some(a.0.clone());
+            let mut sink = RecSink::default();
+            f.state.remove_agent(&a.0, &mut sink).unwrap();
+            assert_eq!(sink.0, vec![Ev::Removed(a.0.clone())]);
+            assert!(!f.state.tmux.has_session(&sa).unwrap());
+            assert!(f.state.tmux.has_session(&sb).unwrap(), "other agents untouched");
+            assert!(reload(&f).agent(&a).is_none());
+            assert!(reload(&f).agent(&b).is_some());
+            assert_eq!(lock(&f.state.view).focused_agent, None);
+        }
+
+        #[test]
+        fn remove_ignores_missing_session() {
+            let f = fx();
+            let (a, sa) = spawn(&f);
+            f.state.tmux.kill_session(&sa).unwrap();
+            let mut sink = RecSink::default();
+            f.state.remove_agent(&a.0, &mut sink).unwrap();
+            assert_eq!(sink.0, vec![Ev::Removed(a.0.clone())]);
+            assert!(reload(&f).agent(&a).is_none());
+        }
+
+        #[test]
+        fn remove_unknown_agent_errors_without_emitting() {
+            let f = fx();
+            let mut sink = RecSink::default();
+            assert!(f.state.remove_agent("anope00", &mut sink).is_err());
+            assert!(sink.0.is_empty());
+        }
+
+        #[test]
+        fn rename_trims_saves_and_emits() {
+            let f = fx();
+            let (a, _) = spawn(&f);
+            let mut sink = RecSink::default();
+            let name = f.state.rename_agent(&a.0, "  builder ", &mut sink).unwrap();
+            assert_eq!(name, "builder");
+            assert_eq!(sink.0, vec![Ev::Renamed(a.0.clone(), "builder".into())]);
+            assert_eq!(reload(&f).agent(&a).unwrap().name, "builder");
+            assert!(f.state.rename_agent(&a.0, " ", &mut sink).is_err());
+            assert!(f.state.rename_agent(&a.0, &"x".repeat(41), &mut sink).is_err());
+            assert_eq!(sink.0.len(), 1, "invalid names emit nothing");
+            assert_eq!(reload(&f).agent(&a).unwrap().name, "builder");
+        }
+
+        #[test]
+        fn stop_kills_session_marks_stopped_and_emits() {
+            let f = fx();
+            let (a, sa) = spawn(&f);
+            let mut sink = RecSink::default();
+            f.state.stop_agent(&a.0, &mut sink).unwrap();
+            assert_eq!(sink.0, vec![Ev::Status(a.0.clone(), Status::Stopped)]);
+            assert!(!f.state.tmux.has_session(&sa).unwrap());
+            assert_eq!(reload(&f).agent(&a).unwrap().status, Status::Stopped);
+            // Stopping again (no session) still succeeds and emits.
+            f.state.stop_agent(&a.0, &mut sink).unwrap();
+            assert_eq!(sink.0.len(), 2);
+        }
+
+        #[test]
+        fn restart_replaces_session_with_resume_id_and_sets_idle() {
+            let f = fx();
+            let (a, sa) = spawn(&f);
+            {
+                let mut store = lock(&f.state.store);
+                let ag = store.agent_mut(&a).unwrap();
+                ag.claude_session_id = Some("sid-1".into());
+                ag.status = Status::NeedsYou;
+            }
+            let marker = f._dir.path().join("restarted");
+            let probe = format!("touch {}; sleep 30", marker.display());
+            let mut seen = None;
+            let mut sink = RecSink::default();
+            f.state
+                .restart_agent(
+                    &a.0,
+                    |r| {
+                        seen = r.map(str::to_string);
+                        vec!["/bin/sh".into(), "-c".into(), probe]
+                    },
+                    &mut sink,
+                )
+                .unwrap();
+            assert_eq!(seen.as_deref(), Some("sid-1"));
+            assert_eq!(sink.0, vec![Ev::Status(a.0.clone(), Status::Idle)]);
+            assert!(f.state.tmux.live_sessions().unwrap().contains(&sa));
+            // new-session would have failed on a duplicate name had the old
+            // session not been killed; the marker proves the new one runs.
+            wait_for(|| marker.exists());
+            assert_eq!(reload(&f).agent(&a).unwrap().status, Status::Idle);
+        }
+
+        #[test]
+        fn restart_starts_stopped_agent_in_workspace_with_env() {
+            let f = fx();
+            let (a, sa) = spawn(&f);
+            let mut sink = RecSink::default();
+            f.state.stop_agent(&a.0, &mut sink).unwrap();
+            let out = f._dir.path().join("probe");
+            let probe = format!("pwd > {0}; echo $AGMEN_AGENT_ID >> {0}; sleep 30", out.display());
+            let mut seen = Some("unset".to_string());
+            f.state
+                .restart_agent(
+                    &a.0,
+                    |r| {
+                        seen = r.map(str::to_string);
+                        vec!["/bin/sh".into(), "-c".into(), probe]
+                    },
+                    &mut sink,
+                )
+                .unwrap();
+            assert_eq!(seen, None, "no Claude session id known yet");
+            assert!(f.state.tmux.live_sessions().unwrap().contains(&sa));
+            wait_for(|| std::fs::read_to_string(&out).unwrap_or_default().lines().count() >= 2);
+            let text = std::fs::read_to_string(&out).unwrap();
+            let cwd = std::fs::canonicalize(f._dir.path()).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(std::fs::canonicalize(lines[0]).unwrap(), cwd);
+            assert_eq!(lines[1], a.0);
+            assert_eq!(reload(&f).agent(&a).unwrap().status, Status::Idle);
+        }
+
+        fn wait_for(cond: impl Fn() -> bool) {
+            let start = std::time::Instant::now();
+            while !cond() {
+                assert!(start.elapsed().as_secs() < 3, "timed out");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
         }
     }
 

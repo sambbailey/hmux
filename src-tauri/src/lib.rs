@@ -217,6 +217,9 @@ pub fn run() {
             commands::detach_pane,
             commands::set_focused_agent,
             commands::stop_agent,
+            commands::remove_agent,
+            commands::rename_agent,
+            commands::restart_agent,
             commands::app_version,
         ])
         .setup(|app| {

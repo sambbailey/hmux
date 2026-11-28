@@ -48,6 +48,21 @@ struct StoreFile {
     workspaces: Vec<Workspace>,
 }
 
+/// Longest agent name accepted by [`Store::rename_agent`], in characters.
+pub const MAX_AGENT_NAME: usize = 40;
+
+/// Trimmed name, or an error when empty or longer than [`MAX_AGENT_NAME`].
+pub fn validate_agent_name(name: &str) -> anyhow::Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(anyhow!("agent name cannot be empty"));
+    }
+    if name.chars().count() > MAX_AGENT_NAME {
+        return Err(anyhow!("agent name is longer than {MAX_AGENT_NAME} characters"));
+    }
+    Ok(name.to_string())
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -181,6 +196,15 @@ impl Store {
         self.workspaces.iter().find(|w| &w.id == id)
     }
 
+    /// Rename an agent: trimmed, non-empty, at most [`MAX_AGENT_NAME`]
+    /// characters. Returns the stored name.
+    pub fn rename_agent(&mut self, id: &AgentId, name: &str) -> anyhow::Result<String> {
+        let name = validate_agent_name(name)?;
+        let a = self.agent_mut(id).ok_or_else(|| anyhow!("unknown agent {id}"))?;
+        a.name = name.clone();
+        Ok(name)
+    }
+
     pub fn remove_agent(&mut self, id: &AgentId) -> Option<Agent> {
         for w in &mut self.workspaces {
             if let Some(i) = w.agents.iter().position(|a| &a.id == id) {
@@ -286,6 +310,23 @@ mod tests {
         let a4 = s.add_agent(&ws, Some("custom"), AgentKind::Claude).unwrap();
         assert_eq!(s.agent(&a4).unwrap().name, "custom");
         assert!(s.agent(&a4).unwrap().session.starts_with("agm-"));
+    }
+
+    #[test]
+    fn rename_agent_trims_and_validates() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("p", d.path()).unwrap();
+        let a = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
+        assert_eq!(s.rename_agent(&a, "  builder  ").unwrap(), "builder");
+        assert_eq!(s.agent(&a).unwrap().name, "builder");
+        assert!(s.rename_agent(&a, "   ").is_err());
+        assert!(s.rename_agent(&a, &"x".repeat(41)).is_err());
+        // 40 characters, not bytes.
+        let max = "é".repeat(MAX_AGENT_NAME);
+        assert_eq!(s.rename_agent(&a, &max).unwrap(), max);
+        assert!(s.rename_agent(&AgentId("anope00".into()), "x").is_err());
+        assert_eq!(s.agent(&a).unwrap().name, max, "failed renames change nothing");
     }
 
     #[test]

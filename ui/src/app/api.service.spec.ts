@@ -11,7 +11,8 @@ vi.mock('@tauri-apps/api/core', () => ({
     }
   },
 }));
-vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
+const listen = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => () => {}));
+vi.mock('@tauri-apps/api/event', () => ({ listen }));
 
 import { AgmenApi } from './api.service';
 
@@ -24,6 +25,30 @@ describe('AgmenApi', () => {
   it('createAgent invokes create_agent', async () => {
     await new AgmenApi().createAgent('w1', 'bob');
     expect(invoke).toHaveBeenCalledWith('create_agent', { workspaceId: 'w1', name: 'bob' });
+  });
+
+  it('agent actions invoke the right commands', async () => {
+    const api = new AgmenApi();
+    await api.removeAgent('a1');
+    await api.renameAgent('a1', 'builder');
+    await api.restartAgent('a1');
+    await api.stopAgent('a1');
+    expect(invoke.mock.calls).toEqual([
+      ['remove_agent', { agentId: 'a1' }],
+      ['rename_agent', { agentId: 'a1', name: 'builder' }],
+      ['restart_agent', { agentId: 'a1' }],
+      ['stop_agent', { agentId: 'a1' }],
+    ]);
+  });
+
+  it('listens for agent-removed and agent-updated', async () => {
+    listen.mockClear();
+    const got: unknown[] = [];
+    await new AgmenApi().onAgentRemoved((e) => got.push(e));
+    await new AgmenApi().onAgentUpdated((e) => got.push(e));
+    expect(listen.mock.calls.map((c) => c[0])).toEqual(['agent-removed', 'agent-updated']);
+    (listen.mock.calls[0][1] as (e: unknown) => void)({ payload: { agentId: 'a1' } });
+    expect(got).toEqual([{ agentId: 'a1' }]);
   });
 
   it('attachPane passes a Channel and forwards ArrayBuffer as Uint8Array', async () => {
