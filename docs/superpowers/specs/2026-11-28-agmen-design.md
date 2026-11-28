@@ -210,7 +210,16 @@ Default agent command/flags · notification sounds · hook install status (insta
 - Test strategy (Rust unit tests for store/status/hook parsing; integration tests against a real tmux; Angular component tests).
 - Auto-update: optional, not required for v1.
 
-## 8. Risks / prove first
+## 8. Build order (owner's direction)
+
+**Functionality first, minimal styling.** Plain, default-looking UI until the core is proven working end-to-end. No theming, icons or visual polish in the early plans.
+
+1. **Prove it works:** one workspace, one Claude agent in tmux, shown in an xterm.js pane; hooks drive status; a real macOS banner fires and clicking it focuses the pane. Quit app → agent survives → reopen re-attaches. Hook relaunches the quit app. Each of these verified by hand and by tests before moving on.
+2. Multiple workspaces, multiple agents, split panes, sidebar, inbox, tray, keyboard shortcuts.
+3. SSH hosts, settings, restart/resume, reconciliation.
+4. Styling and polish; Linux polish.
+
+## 9. Risks / prove first
 
 1. **Notification click-to-focus on macOS** from a Tauri app — the core reason for the project. Spike it before anything else.
 2. **Hook coverage:** confirm the `Notification` hook fires for every "needs you" case (permission prompts, questions, idle waits) in the current Claude Code version.
