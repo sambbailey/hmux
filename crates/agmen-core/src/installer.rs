@@ -160,6 +160,37 @@ fn hooks_obj<'a>(
         .ok_or_else(|| anyhow!("{}: \"hooks\" is not an object", settings.display()))
 }
 
+/// Copy `target` to a new `<settings>.agmen-bak-<ms>[-<n>]`, never
+/// overwriting an existing backup (two installs in the same millisecond
+/// would otherwise replace the pre-Agmen original with an intermediate).
+fn write_backup(settings: &Path, target: &Path, ms: u128) -> anyhow::Result<std::path::PathBuf> {
+    use std::io::Write;
+    let data = std::fs::read(target).with_context(|| format!("reading {}", target.display()))?;
+    for n in 0u32.. {
+        let mut name = settings.file_name().unwrap_or_default().to_os_string();
+        if n == 0 {
+            name.push(format!(".agmen-bak-{ms}"));
+        } else {
+            name.push(format!(".agmen-bak-{ms}-{n}"));
+        }
+        let backup = settings.with_file_name(name);
+        let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(&backup) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(e).with_context(|| format!("backing up to {}", backup.display()))
+            }
+        };
+        if let Ok(meta) = std::fs::metadata(target) {
+            let _ = f.set_permissions(meta.permissions());
+        }
+        f.write_all(&data)
+            .with_context(|| format!("backing up to {}", backup.display()))?;
+        return Ok(backup);
+    }
+    unreachable!("u32 backup suffixes exhausted")
+}
+
 /// Write `new` if it differs from `old`: back up an existing file first, then
 /// replace atomically (following a symlinked settings file to its target).
 fn store(settings: &Path, old: Option<&Value>, new: &Value) -> anyhow::Result<bool> {
@@ -175,11 +206,7 @@ fn store(settings: &Path, old: Option<&Value>, new: &Value) -> anyhow::Result<bo
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        let mut name = settings.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".agmen-bak-{ms}"));
-        let backup = settings.with_file_name(name);
-        std::fs::copy(&target, &backup)
-            .with_context(|| format!("backing up to {}", backup.display()))?;
+        write_backup(settings, &target, ms)?;
         target
     } else {
         if let Some(parent) = settings.parent() {
@@ -261,6 +288,22 @@ mod tests {
                     .starts_with("settings.json.agmen-bak-")
             })
             .collect()
+    }
+
+    #[test]
+    fn rapid_installs_keep_every_backup() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        write_json(&p, &json!({"orig": 1}));
+        for i in 0..6 {
+            install_hooks(&p, Path::new(&format!("/b{i}/agmen-hook"))).unwrap();
+        }
+        let b = backups(d.path());
+        assert_eq!(b.len(), 6, "{b:?}");
+        assert!(
+            b.iter().any(|f| read(f) == json!({"orig": 1})),
+            "original settings lost"
+        );
     }
 
     #[test]
