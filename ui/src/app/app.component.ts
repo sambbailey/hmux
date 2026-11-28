@@ -360,8 +360,9 @@ export class AppComponent implements OnInit, OnDestroy {
         return;
       case 'restart':
         return this.run('restart', async () => {
+          // Status comes from the backend's agent-status events only: a
+          // local patch here could clobber a newer one.
           await this.api.restartAgent(agent.id);
-          this.patchAgent(agent.id, { status: 'idle' });
           this.paneGen.update((g) => ({ ...g, [agent.id]: (g[agent.id] ?? 0) + 1 }));
         });
       case 'stop':

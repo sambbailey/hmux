@@ -262,6 +262,43 @@ describe('AppComponent', () => {
     expect(h.api.stopAgent).toHaveBeenCalledWith('a2');
   });
 
+  it('restart_keeps_status_events_from_the_backend', async () => {
+    // The backend emits idle itself; a newer event (a hook saying running)
+    // that lands before the invoke resolves must not be clobbered.
+    let h: Record<string, (e: any) => void> = {};
+    h = setup(twoAgents, {
+      restartAgent: vi.fn(async (id: string) => {
+        h['status']({ agentId: id, status: 'idle' });
+        h['status']({ agentId: id, status: 'running' });
+      }),
+    });
+    const f = await render();
+    await openMenu(f, 1, 'restart');
+    expect(rows(f)[1].textContent).toContain('Running');
+  });
+
+  it('remove_cancelled_makes_no_api_call', async () => {
+    const h = setup(twoAgents, {}, false);
+    const f = await render();
+    await openMenu(f, 1, 'remove');
+    for (const m of [h.api.removeAgent, h.api.stopAgent, h.api.restartAgent, h.api.renameAgent]) {
+      expect(m).not.toHaveBeenCalled();
+    }
+    expect(f.componentInstance.error()).toBeNull();
+  });
+
+  it('rename_enter_then_blur_saves_once', async () => {
+    const h = setup(twoAgents);
+    const f = await render();
+    await openMenu(f, 0, 'rename');
+    const input = renameInput(f);
+    input.value = 'builder';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    input.dispatchEvent(new FocusEvent('blur'));
+    await settle(f);
+    expect(h.api.renameAgent).toHaveBeenCalledTimes(1);
+  });
+
   it('shows_error_when_create_workspace_fails', async () => {
     setup(
       { workspaces: [] },
