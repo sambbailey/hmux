@@ -19,12 +19,15 @@ import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 const MAX_NAME = 40;
 
 const COLORS: Record<string, string> = {
-  running: '#4c8dff',
-  needs_you: '#f5a623',
-  done: '#3ecf6e',
-  idle: '#6b6f76',
-  stopped: '#e5484d',
+  running: 'var(--st-running)',
+  needs_you: 'var(--st-needs-you)',
+  done: 'var(--st-done)',
+  idle: 'var(--st-idle)',
+  stopped: 'var(--st-stopped)',
 };
+
+/** macOS gets an overlay title bar (see tauri.conf.json): reserve room for it. */
+const IS_MAC = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || navigator.userAgent);
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -33,13 +36,16 @@ function errText(e: unknown): string {
 @Component({
   selector: 'app-root',
   imports: [FormsModule, TerminalPaneComponent],
+  host: { '[class.mac]': 'mac' },
   template: `
     @if (!workspace()) {
+      <div class="titlebar-strip" data-tauri-drag-region></div>
       <form class="create" (submit)="create($event)">
         <h1>Agmen</h1>
-        <label><span>Name</span><input name="name" [(ngModel)]="formName" /></label>
-        <label><span>Folder path</span><input name="path" [(ngModel)]="formPath" /></label>
-        <button type="submit" class="primary">Create</button>
+        <p class="lede">Add a project folder to start running Claude Code agents in it.</p>
+        <label><span>Workspace name</span><input name="name" placeholder="My project" [(ngModel)]="formName" /></label>
+        <label><span>Folder path</span><input name="path" placeholder="~/Development/my-project" [(ngModel)]="formPath" /></label>
+        <button type="submit" class="primary">Create Workspace</button>
         @if (error(); as e) {
           <div class="error">{{ e }}</div>
         }
@@ -47,10 +53,22 @@ function errText(e: unknown): string {
     } @else {
       <div class="layout">
         <aside>
-          <div class="ws">{{ workspace()!.name }}</div>
-          <button type="button" class="new" (click)="newAgent()">+ New agent</button>
+          <div class="titlebar" data-tauri-drag-region></div>
+          <div class="ws" data-tauri-drag-region>
+            <div class="ws-name" data-tauri-drag-region>{{ workspace()!.name }}</div>
+            <div class="ws-path" data-tauri-drag-region [title]="workspace()!.path">{{ workspace()!.path }}</div>
+          </div>
+          <div class="section">
+            <span class="section-title">Agents</span>
+            <button type="button" class="icon-btn new" title="New agent" aria-label="New agent" (click)="newAgent()">
+              <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v9M1.5 6h9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            </button>
+          </div>
           @if (error(); as e) {
             <div class="error">{{ e }}</div>
+          }
+          @if (workspace()!.agents.length === 0) {
+            <p class="side-empty">No agents yet</p>
           }
           <ul>
             @for (a of workspace()!.agents; track a.id) {
@@ -76,19 +94,43 @@ function errText(e: unknown): string {
                 } @else {
                   <span class="name">{{ a.name }}</span>
                 }
-                <span class="status">{{ label(a.status) }}</span>
+                <span class="status" [class.attn]="a.status === 'needs_you'">{{ label(a.status) }}</span>
               </li>
             }
           </ul>
           @if (version(); as v) {
-            <div class="version">v{{ v }}</div>
+            <div class="version">Agmen v{{ v }}</div>
           }
         </aside>
         <main>
-          @if (selectedId(); as id) {
-            @for (k of [paneKey(id)]; track k) {
-              <agm-terminal-pane [agentId]="id" />
-            }
+          @if (selectedAgent(); as a) {
+            <header class="pane-head" data-tauri-drag-region>
+              <span class="dot" [class.pulse]="a.status === 'needs_you'" [style.background]="color(a.status)"></span>
+              <span class="pane-name" data-tauri-drag-region>{{ a.name }}</span>
+              <span class="pane-status" data-tauri-drag-region [class.attn]="a.status === 'needs_you'">{{ label(a.status) }}</span>
+              <span class="pane-path" data-tauri-drag-region [title]="workspace()!.path">{{ workspace()!.path }}</span>
+            </header>
+            <div class="pane-body">
+              @for (k of [paneKey(a.id)]; track k) {
+                <agm-terminal-pane [agentId]="a.id" />
+              }
+            </div>
+          } @else {
+            <div class="titlebar-strip" data-tauri-drag-region></div>
+            <div class="empty">
+              <svg class="glyph" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+                <rect x="4.75" y="8.75" width="30.5" height="22.5" rx="5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+                <path d="M11 16l4 3.5-4 3.5M18 23h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              @if (workspace()!.agents.length === 0) {
+                <h2>No agents yet</h2>
+                <p>Start a Claude Code agent in {{ workspace()!.name }}.</p>
+                <button type="button" class="primary" (click)="newAgent()">New Agent</button>
+              } @else {
+                <h2>No agent selected</h2>
+                <p>Choose an agent in the sidebar.</p>
+              }
+            </div>
           }
         </main>
       </div>
@@ -96,54 +138,114 @@ function errText(e: unknown): string {
   `,
   styles: [
     `
-      :host { display: block; height: 100%; color: #d8d9dc; background: #1b1c1f; }
+      :host { display: block; position: relative; height: 100%; color: var(--text); background: var(--pane-bg); }
+      :host(.mac) { --titlebar-h: 32px; }
       .layout { display: flex; height: 100%; }
-      aside {
-        width: 220px; flex: none; padding: 10px 8px; box-sizing: border-box; overflow: auto;
-        display: flex; flex-direction: column; background: #1b1c1f; border-right: 1px solid #2c2d31;
-        user-select: none; -webkit-user-select: none; cursor: default;
-      }
-      .ws { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #8a8d93; padding: 4px 8px 8px; }
       button { font: inherit; color: inherit; cursor: default; }
-      .new {
-        width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid #2c2d31;
-        background: #232428; text-align: left; color: #b9bbc0;
+
+      /* Sidebar */
+      aside {
+        width: 232px; flex: none; box-sizing: border-box; overflow: hidden auto;
+        display: flex; flex-direction: column; background: var(--sidebar-bg);
+        border-right: 1px solid var(--hairline); user-select: none; -webkit-user-select: none;
       }
-      .new:hover { background: #2a2b30; color: #d8d9dc; }
-      .new:active { background: #303136; }
-      ul { list-style: none; padding: 0; margin: 8px 0; display: flex; flex-direction: column; gap: 2px; }
-      li { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: default; }
-      li:hover { background: #25262a; }
-      li.selected { background: rgba(76, 141, 255, 0.16); }
-      .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+      .titlebar { flex: none; height: var(--titlebar-h); }
+      .ws { padding: 12px 16px 8px; }
+      :host(.mac) .ws { padding-top: 4px; }
+      .ws-name { font-size: 13px; font-weight: 600; color: var(--text); }
+      .ws-path {
+        margin-top: 2px; font-size: 11px; color: var(--text-3);
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      .section { display: flex; align-items: center; justify-content: space-between; padding: 12px 8px 4px 16px; }
+      .section-title { font-size: 11px; font-weight: 600; color: var(--text-3); }
+      .icon-btn {
+        display: grid; place-items: center; width: 22px; height: 22px; padding: 0;
+        border: none; border-radius: 5px; background: transparent; color: var(--text-2);
+        transition: background-color 120ms var(--ease), color 120ms var(--ease);
+      }
+      .icon-btn:hover { background: var(--hover); color: var(--text); }
+      .icon-btn:active { background: var(--selected); }
+      ul { list-style: none; padding: 0 8px; margin: 0; display: flex; flex-direction: column; gap: 1px; }
+      li {
+        display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: 6px;
+        color: var(--text-2); transition: background-color 120ms var(--ease), color 120ms var(--ease);
+      }
+      li:hover { background: var(--hover); color: var(--text); }
+      li.selected { background: var(--selected); color: var(--text); }
+      .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; transition: background-color 200ms var(--ease); }
       .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      li.selected .name { font-weight: 500; }
       .rename {
-        flex: 1; min-width: 0; padding: 1px 4px; margin: -2px 0; font-size: inherit;
+        flex: 1; min-width: 0; padding: 2px 4px; margin: 0 -4px; font-size: inherit;
         border-radius: 4px; user-select: text; -webkit-user-select: text;
       }
-      .status { color: #8a8d93; font-size: 11px; flex: none; }
+      .status { color: var(--text-3); font-size: 11px; flex: none; }
+      .attn { color: var(--st-needs-you); }
+      .side-empty { margin: 4px 16px; font-size: 12px; color: var(--text-3); }
       .pulse { animation: pulse 1.6s ease-in-out infinite; }
       @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-      @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
-      .version { margin-top: auto; padding: 0 8px; color: #8a8d93; font-size: 11px; }
-      main { flex: 1; min-width: 0; min-height: 0; height: 100%; box-sizing: border-box; padding: 6px; background: var(--pane-bg, #1e1e1e); }
-      .error { color: #e5484d; white-space: pre-wrap; padding: 4px 8px; font-size: 12px; }
+      .version { margin-top: auto; padding: 12px 16px; color: var(--text-3); font-size: 11px; }
+
+      /* Pane */
+      main { flex: 1; min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; background: var(--pane-bg); }
+      .pane-head {
+        flex: none; display: flex; align-items: center; gap: 8px; box-sizing: border-box;
+        height: max(var(--titlebar-h), 32px); padding: 0 16px; border-bottom: 1px solid var(--hairline);
+        user-select: none; -webkit-user-select: none; white-space: nowrap; overflow: hidden;
+      }
+      .pane-name { font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; }
+      .pane-status { color: var(--text-3); font-size: 12px; }
+      .pane-path {
+        margin-left: auto; padding-left: 16px; color: var(--text-3); font-size: 11px;
+        overflow: hidden; text-overflow: ellipsis;
+      }
+      .pane-body { flex: 1; min-height: 0; padding: 8px 8px 4px 16px; animation: fade-in 160ms var(--ease); }
+      @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+      .titlebar-strip { flex: none; height: var(--titlebar-h); position: absolute; inset: 0 0 auto 0; }
+      main .titlebar-strip { position: static; }
+
+      /* Empty states */
+      .empty {
+        flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+        gap: 8px; padding: 24px; text-align: center; user-select: none; -webkit-user-select: none;
+      }
+      .glyph { color: var(--text-3); margin-bottom: 4px; }
+      .empty h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
+      .empty p { margin: 0 0 8px; color: var(--text-2); }
+
+      /* Create workspace */
       .create {
         display: flex; flex-direction: column; gap: 12px; box-sizing: border-box;
-        width: 360px; max-width: calc(100vw - 32px); padding: 24px; border-radius: 10px;
-        background: #232428; border: 1px solid #2c2d31; position: absolute; top: 50%; left: 50%;
-        transform: translate(-50%, -50%);
+        width: 380px; max-width: calc(100vw - 32px); padding: 24px; border-radius: 12px;
+        background: var(--sidebar-bg); border: 1px solid var(--hairline);
+        box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+        position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
       }
-      .create h1 { margin: 0 0 4px; font-size: 18px; font-weight: 600; }
-      label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #8a8d93; }
+      .create h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+      .lede { margin: -4px 0 4px; color: var(--text-2); }
+      label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
       input {
-        font: inherit; font-size: 13px; color: #d8d9dc; background: #1b1c1f; border: 1px solid #34353a;
-        border-radius: 6px; padding: 6px 8px; outline: none;
+        font: inherit; font-size: 13px; color: var(--text); background: var(--pane-bg);
+        border: 1px solid var(--surface); border-radius: 6px; padding: 6px 8px; outline: none;
+        transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
       }
-      input:focus { border-color: #4c8dff; }
-      .primary { padding: 7px 10px; border-radius: 6px; border: none; background: #4c8dff; color: #fff; font-weight: 500; }
+      input::placeholder { color: var(--text-3); }
+      input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(76, 141, 255, 0.25); }
+      .primary {
+        padding: 6px 12px; border-radius: 6px; border: none; background: var(--accent); color: #fff;
+        font-weight: 500; transition: background-color 120ms var(--ease);
+      }
+      .create .primary { margin-top: 4px; padding: 8px 12px; }
       .primary:hover { background: #6199ff; }
-      .new:focus-visible, .primary:focus-visible { outline: 2px solid #4c8dff; outline-offset: 1px; }
+      .primary:active { background: #3f7ae6; }
+      .icon-btn:focus-visible, .primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .error { color: var(--danger); white-space: pre-wrap; padding: 4px 16px; font-size: 12px; }
+      .create .error { padding: 0; }
+      @media (prefers-reduced-motion: reduce) {
+        .pulse, .pane-body { animation: none; }
+        * { transition: none !important; }
+      }
     `,
   ],
 })
@@ -161,6 +263,11 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly error = signal<string | null>(null);
   readonly version = signal<string | null>(null);
   readonly workspace = computed(() => this.workspaces()[0] ?? null);
+  readonly selectedAgent = computed(() => {
+    const id = this.selectedId();
+    return this.workspace()?.agents.find((a) => a.id === id) ?? null;
+  });
+  readonly mac = IS_MAC;
   formName = '';
   formPath = '';
   private unlisteners: (() => void)[] = [];
@@ -199,7 +306,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   color(status: string): string {
-    return COLORS[status] ?? '#6b6f76';
+    return COLORS[status] ?? 'var(--st-idle)';
   }
 
   label(status: string): string {

@@ -1,7 +1,7 @@
 import { Provider } from '@angular/core';
 import { AgmenApi } from './api.service';
 import { AgentMenuService } from './agent-menu.service';
-import { MockAgentMenuService, MockAgmenApi } from './mock-api';
+import { MockAgentMenuService, MockAgmenApi, MockScenario } from './mock-api';
 
 /**
  * Dev-only browser mock: on only when the page runs outside Tauri (no
@@ -14,7 +14,11 @@ export function useMockApi(win: Window): boolean {
 }
 
 export function createAgmenApi(win: Window): AgmenApi {
-  return useMockApi(win) ? (new MockAgmenApi() as unknown as AgmenApi) : new AgmenApi();
+  if (!useMockApi(win)) return new AgmenApi();
+  const scenario = new URLSearchParams(win.location.search).get('scenario');
+  const known: MockScenario[] = ['full', 'empty', 'new'];
+  const pick = known.find((k) => k === scenario) ?? 'full';
+  return new MockAgmenApi(pick) as unknown as AgmenApi;
 }
 
 export function createAgentMenu(win: Window): AgentMenuService {

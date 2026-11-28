@@ -41,8 +41,17 @@ function box(lines: string[], width: number, colour = GREY): string[] {
   ];
 }
 
+function diff(lines: [string, '+' | '-', string][]): string[] {
+  const w = Math.max(...lines.map(([, , t]) => t.length)) + 2;
+  return lines.map(
+    ([n, sign, t]) =>
+      `       ${GREY}${n}${R}  ${sign === '+' ? ADD : DEL}${sign}${t.padEnd(w)}${R}`,
+  );
+}
+
 /** A Claude Code-like session, one entry per line. */
-export function mockTranscript(agent: AgentDto, cwd: string): string[] {
+export function mockTranscript(agent: AgentDto, cwd: string, cols = 100): string[] {
+  const fit = (w: number) => Math.max(24, Math.min(w, cols - 1));
   const out = [
     ...box(
       [
@@ -52,7 +61,7 @@ export function mockTranscript(agent: AgentDto, cwd: string): string[] {
         '',
         `  ${GREY}cwd: ${cwd}${R}`,
       ],
-      58,
+      fit(58),
       CLAUDE,
     ),
     '',
@@ -66,11 +75,13 @@ export function mockTranscript(agent: AgentDto, cwd: string): string[] {
     `${GREEN}⏺${R} ${BOLD}Update${R}(src/sync/client.ts)`,
     `  ${GREY}⎿  Updated ${R}${BOLD}src/sync/client.ts${R}${GREY} with ${BOLD}4${R}${GREY} additions and ${BOLD}1${R}${GREY} removal${R}`,
     `       ${GREY}40${R}    async fetchPage(cursor: string) {`,
-    `       ${GREY}41${R}  ${DEL}-   return this.http.get(pageUrl(cursor));                 ${R}`,
-    `       ${GREY}41${R}  ${ADD}+   return retry(() => this.http.get(pageUrl(cursor)), {   ${R}`,
-    `       ${GREY}42${R}  ${ADD}+     attempts: 3,                                          ${R}`,
-    `       ${GREY}43${R}  ${ADD}+     backoffMs: (n) => 250 * 2 ** n,                       ${R}`,
-    `       ${GREY}44${R}  ${ADD}+   });                                                     ${R}`,
+    ...diff([
+      ['41', '-', '    return this.http.get(pageUrl(cursor));'],
+      ['41', '+', '    return retry(() => this.http.get(pageUrl(cursor)), {'],
+      ['42', '+', '      attempts: 3,'],
+      ['43', '+', '      backoffMs: (n) => 250 * 2 ** n,'],
+      ['44', '+', '    });'],
+    ]),
     `       ${GREY}45${R}    }`,
     '',
     `${GREEN}⏺${R} ${BOLD}Bash${R}(npm test -- sync)`,
@@ -94,21 +105,30 @@ export function mockTranscript(agent: AgentDto, cwd: string): string[] {
           `  2. Yes, and don't ask again for ${BOLD}git push${R} commands`,
           `  3. No, and tell Claude what to do differently ${GREY}(esc)${R}`,
         ],
-        72,
+        fit(72),
         BLUE,
       ),
     );
   } else {
-    out.push(...box([`${GREY}>${R} `], 96));
-    out.push(
-      `  ${GREY}? for shortcuts${R}${' '.repeat(52)}${GREY}${DIM}◯${R}${GREY} Opus · 38% context left${R}`,
-    );
+    const w = fit(96);
+    const left = '? for shortcuts';
+    const right = '◯ Opus · 38% context left';
+    const gap = Math.max(2, w - 4 - left.length - right.length);
+    out.push(...box([`${GREY}>${R} `], w));
+    out.push(`  ${GREY}${left}${' '.repeat(gap)}${DIM}${right}${R}`);
   }
   if (agent.status === 'stopped') out.push('', `${RED}[process exited]${R}`);
   return out;
 }
 
-function initialState(): StateDto {
+/** `?mock=1&scenario=empty` (no agents) or `scenario=new` (no workspace). */
+export type MockScenario = 'full' | 'empty' | 'new';
+
+function initialState(scenario: MockScenario): StateDto {
+  if (scenario === 'new') return { workspaces: [] };
+  if (scenario === 'empty') {
+    return { workspaces: [{ id: 'w1', name: 'Remux', path: '~/Development/remux', agents: [] }] };
+  }
   return {
     workspaces: [
       {
@@ -133,12 +153,16 @@ const TICK_MS = 4000;
 const LINE_MS = 35;
 
 export class MockAgmenApi implements Api {
-  private state = initialState();
+  private state: StateDto;
   private listeners = new Map<string, Set<(e: unknown) => void>>();
   private streams = new Map<string, ReturnType<typeof setTimeout>[]>();
   private ticker?: ReturnType<typeof setInterval>;
   private step = 0;
   private nextId = 6;
+
+  constructor(scenario: MockScenario = 'full') {
+    this.state = initialState(scenario);
+  }
 
   async appVersion(): Promise<string> {
     return '0.1.0 · mock';
@@ -159,7 +183,7 @@ export class MockAgmenApi implements Api {
   }
   async attachPane(
     agentId: string,
-    _cols: number,
+    cols: number,
     _rows: number,
     onData: (bytes: Uint8Array) => void,
   ): Promise<void> {
@@ -168,9 +192,12 @@ export class MockAgmenApi implements Api {
     const agent = ws?.agents.find((a) => a.id === agentId);
     if (!ws || !agent) throw new Error(`no such agent: ${agentId}`);
     const enc = new TextEncoder();
-    const lines = mockTranscript(agent, ws.path);
+    const lines = mockTranscript(agent, ws.path, cols);
     const timers = lines.map((line, i) =>
-      setTimeout(() => onData(enc.encode(line + (i < lines.length - 1 ? '\r\n' : ''))), i * LINE_MS),
+      setTimeout(
+        () => onData(enc.encode(line + (i < lines.length - 1 ? '\r\n' : ''))),
+        i * LINE_MS,
+      ),
     );
     this.streams.set(agentId, timers);
   }

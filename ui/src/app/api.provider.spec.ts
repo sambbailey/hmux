@@ -48,9 +48,13 @@ describe('MockAgmenApi', () => {
     const s = await new MockAgmenApi().getState();
     expect(s.workspaces.length).toBe(1);
     expect(s.workspaces[0].name).toBe('Remux');
-    expect(s.workspaces[0].agents.map((a) => a.status).sort()).toEqual(
-      ['done', 'idle', 'needs_you', 'running', 'stopped'],
-    );
+    expect(s.workspaces[0].agents.map((a) => a.status).sort()).toEqual([
+      'done',
+      'idle',
+      'needs_you',
+      'running',
+      'stopped',
+    ]);
   });
 
   it('streams ANSI transcript bytes on attach', async () => {
@@ -58,9 +62,7 @@ describe('MockAgmenApi', () => {
     const chunks: Uint8Array[] = [];
     await api.attachPane('a1', 100, 30, (b) => chunks.push(b));
     await vi.advanceTimersByTimeAsync(5000);
-    const text = new TextDecoder().decode(
-      new Uint8Array(chunks.flatMap((c) => Array.from(c))),
-    );
+    const text = new TextDecoder().decode(new Uint8Array(chunks.flatMap((c) => Array.from(c))));
     expect(text).toContain('\x1b[');
     expect(text.length).toBeGreaterThan(200);
     await api.detachPane('a1');

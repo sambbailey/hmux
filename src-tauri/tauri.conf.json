@@ -16,7 +16,9 @@
         "title": "Agmen",
         "width": 1200,
         "height": 800,
-        "visible": false
+        "visible": false,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
       }
     ],
     "security": {

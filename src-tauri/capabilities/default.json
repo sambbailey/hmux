@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Capabilities for the main window",
   "windows": ["main"],
-  "permissions": ["core:default", "core:menu:default", "dialog:allow-ask"]
+  "permissions": ["core:default", "core:menu:default", "dialog:allow-ask", "core:window:allow-start-dragging"]
 }

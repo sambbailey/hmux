@@ -292,4 +292,49 @@ describe('AppComponent', () => {
     f.detectChanges();
     expect((f.nativeElement as HTMLElement).textContent).toContain('tmux new-session failed');
   });
+  it('pane_header_shows_selected_agent', async () => {
+    const h = setup(twoAgents);
+    const f = await render();
+    const head = () => (f.nativeElement as HTMLElement).querySelector('.pane-head');
+    expect(head()?.textContent).toContain('agent 1');
+    expect(head()?.textContent).toContain('Running');
+    expect(head()?.textContent).toContain('/x');
+    h['status']({ agentId: 'a1', status: 'needs_you' });
+    f.detectChanges();
+    await f.whenStable();
+    expect(head()?.textContent).toContain('Needs you');
+  });
+
+  it('empty_workspace_offers_new_agent', async () => {
+    const createAgent = vi.fn(async () => ({ id: 'a9', name: 'agent 9', status: 'idle' }));
+    setup({ workspaces: [{ id: 'w1', name: 'Scran', path: '/x', agents: [] }] }, { createAgent });
+    const f = await render();
+    const el = f.nativeElement as HTMLElement;
+    const empty = el.querySelector('main .empty');
+    expect(empty?.textContent).toContain('No agents yet');
+    expect(el.querySelector('.pane-head')).toBeNull();
+    (empty!.querySelector('button') as HTMLButtonElement).click();
+    await settle(f);
+    expect(createAgent).toHaveBeenCalledWith('w1');
+    expect(rows(f).length).toBe(1);
+  });
+
+  it('no_selection_shows_hint', async () => {
+    const h = setup(twoAgents);
+    const f = await render();
+    h['removed']({ agentId: 'a1' });
+    h['removed']({ agentId: 'a2' });
+    f.detectChanges();
+    await f.whenStable();
+    expect((f.nativeElement as HTMLElement).querySelector('main .empty')?.textContent).toContain(
+      'No agents yet',
+    );
+    f.componentInstance.workspaces.set(twoAgents.workspaces);
+    f.componentInstance.selectedId.set(null);
+    f.detectChanges();
+    await f.whenStable();
+    expect((f.nativeElement as HTMLElement).querySelector('main .empty')?.textContent).toContain(
+      'No agent selected',
+    );
+  });
 });
