@@ -11,6 +11,10 @@ const COLORS: Record<string, string> = {
   stopped: 'red',
 };
 
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
 @Component({
   selector: 'app-root',
   imports: [FormsModule, TerminalPaneComponent],
@@ -21,12 +25,18 @@ const COLORS: Record<string, string> = {
         <label>Name <input name="name" [(ngModel)]="formName" /></label>
         <label>Folder path <input name="path" [(ngModel)]="formPath" /></label>
         <button type="submit">Create</button>
+        @if (error(); as e) {
+          <div class="error">{{ e }}</div>
+        }
       </form>
     } @else {
       <div class="layout">
         <aside>
           <div class="ws">{{ workspace()!.name }}</div>
           <button type="button" (click)="newAgent()">New agent</button>
+          @if (error(); as e) {
+            <div class="error">{{ e }}</div>
+          }
           <ul>
             @for (a of workspace()!.agents; track a.id) {
               <li class="row" [class.selected]="a.id === selectedId()" (click)="select(a.id)">
@@ -55,6 +65,7 @@ const COLORS: Record<string, string> = {
       ul { list-style: none; padding: 0; margin: 8px 0; }
       li { cursor: pointer; padding: 2px 0; }
       li.selected { font-weight: bold; }
+      .error { color: #c00; white-space: pre-wrap; }
       .create { display: flex; flex-direction: column; gap: 8px; padding: 16px; max-width: 400px; }
     `,
   ],
@@ -63,6 +74,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly api = inject(AgmenApi);
   readonly workspaces = signal<WorkspaceDto[]>([]);
   readonly selectedId = signal<string | null>(null);
+  readonly error = signal<string | null>(null);
   readonly workspace = computed(() => this.workspaces()[0] ?? null);
   formName = '';
   formPath = '';
@@ -98,14 +110,28 @@ export class AppComponent implements OnInit, OnDestroy {
   async create(ev: Event): Promise<void> {
     ev.preventDefault();
     if (!this.formName.trim() || !this.formPath.trim()) return;
-    const ws = await this.api.createWorkspace(this.formName.trim(), this.formPath.trim());
+    let ws: WorkspaceDto;
+    try {
+      ws = await this.api.createWorkspace(this.formName.trim(), this.formPath.trim());
+    } catch (e) {
+      this.error.set(`Could not create workspace: ${errText(e)}`);
+      return;
+    }
+    this.error.set(null);
     this.workspaces.update((l) => [...l, { ...ws, agents: ws.agents ?? [] }]);
   }
 
   async newAgent(): Promise<void> {
     const ws = this.workspace();
     if (!ws) return;
-    const agent: AgentDto = await this.api.createAgent(ws.id);
+    let agent: AgentDto;
+    try {
+      agent = await this.api.createAgent(ws.id);
+    } catch (e) {
+      this.error.set(`Could not start agent: ${errText(e)}`);
+      return;
+    }
+    this.error.set(null);
     this.workspaces.update((l) =>
       l.map((w) => (w.id === ws.id ? { ...w, agents: [...w.agents, agent] } : w)),
     );

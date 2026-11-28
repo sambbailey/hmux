@@ -9,12 +9,13 @@ class StubPane {
   agentId = input.required<string>();
 }
 
-function setup(state: StateDto) {
+function setup(state: StateDto, over: Record<string, unknown> = {}) {
   const handlers: Record<string, (e: any) => void> = {};
   const api = {
     getState: async () => state,
     createWorkspace: async () => ({}),
     createAgent: async () => ({}),
+    ...over,
     onAgentStatus: async (cb: any) => ((handlers['status'] = cb), () => {}),
     onFocusAgent: async (cb: any) => ((handlers['focus'] = cb), () => {}),
     onPaneExited: async () => () => {},
@@ -83,5 +84,34 @@ describe('AppComponent', () => {
     expect(f.componentInstance.selectedId()).toBe('a1');
     h['focus']({ agentId: 'a2' });
     expect(f.componentInstance.selectedId()).toBe('a2');
+  });
+
+  it('shows_error_when_create_workspace_fails', async () => {
+    setup(
+      { workspaces: [] },
+      {
+        createWorkspace: async () => {
+          throw '/nope is not an existing directory';
+        },
+      },
+    );
+    const f = await render();
+    f.componentInstance.formName = 'x';
+    f.componentInstance.formPath = '/nope';
+    await f.componentInstance.create(new Event('submit'));
+    f.detectChanges();
+    expect((f.nativeElement as HTMLElement).textContent).toContain('/nope is not an existing directory');
+  });
+
+  it('shows_error_when_new_agent_fails', async () => {
+    setup(twoAgents, {
+      createAgent: async () => {
+        throw 'tmux new-session failed';
+      },
+    });
+    const f = await render();
+    await f.componentInstance.newAgent();
+    f.detectChanges();
+    expect((f.nativeElement as HTMLElement).textContent).toContain('tmux new-session failed');
   });
 });
