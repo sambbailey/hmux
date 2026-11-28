@@ -19,6 +19,8 @@ const ws = (id: string, name: string, statuses: string[]): WorkspaceDto => ({
     (add)="adds = adds + 1"
     (reorder)="reorders.push($event)"
     (contextMenu)="menus.push($event)"
+    [settingsOpen]="settingsOpen()"
+    (openSettings)="settingsClicks = settingsClicks + 1"
   />`,
 })
 class Host {
@@ -33,6 +35,8 @@ class Host {
   reorders: string[][] = [];
   menus: WorkspaceDto[] = [];
   adds = 0;
+  settingsOpen = signal(false);
+  settingsClicks = 0;
 }
 
 function setup() {
@@ -89,5 +93,23 @@ describe('WorkspaceRailComponent', () => {
     tiles()[0].dispatchEvent(drag('dragstart'));
     tiles()[2].dispatchEvent(drag('drop'));
     expect(host.reorders).toEqual([['w2', 'w3', 'w1', 'w4']]);
+  });
+
+  it('pins a settings button below the tiles that emits openSettings', () => {
+    const { f, el, host } = setup();
+    const gear = el.querySelector<HTMLButtonElement>('button.settings')!;
+    expect(gear).toBeTruthy();
+    expect(gear.title).toBe('Settings (⌘,)');
+    expect(gear.getAttribute('aria-label')).toBe('Settings');
+    expect(gear.getAttribute('draggable')).not.toBe('true');
+    expect(gear.closest('nav')).toBeNull();
+    expect(gear.classList.contains('active')).toBe(false);
+    expect(gear.getAttribute('aria-pressed')).toBe('false');
+    gear.click();
+    expect(host.settingsClicks).toBe(1);
+    host.settingsOpen.set(true);
+    f.detectChanges();
+    expect(gear.classList.contains('active')).toBe(true);
+    expect(gear.getAttribute('aria-pressed')).toBe('true');
   });
 });

@@ -51,20 +51,48 @@ interface Tile {
       }
       <button type="button" class="add" title="Add project" aria-label="Add project" (click)="add.emit()">＋</button>
     </nav>
+    <div class="foot">
+      <button
+        type="button"
+        class="settings"
+        [class.active]="settingsOpen()"
+        title="Settings (⌘,)"
+        aria-label="Settings"
+        [attr.aria-pressed]="settingsOpen()"
+        (click)="openSettings.emit()"
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
+          <circle cx="12" cy="12" r="3"/>
+        </svg>
+      </button>
+    </div>
   `,
   styles: `
     :host {
-      display: block;
+      display: flex;
+      flex-direction: column;
       width: 56px;
       height: 100%;
       box-sizing: border-box;
-      padding-top: calc(var(--titlebar-h) + 12px);
       background: #1b1c1f;
       border-right: 1px solid var(--hairline);
-      overflow-x: hidden;
-      overflow-y: auto;
+      overflow: hidden;
     }
-    nav { display: flex; flex-direction: column; align-items: center; gap: 8px; padding-bottom: 12px; }
+    /* Tiles scroll; the settings button stays pinned below them. */
+    nav {
+      flex: 1; min-height: 0; overflow: hidden auto;
+      display: flex; flex-direction: column; align-items: center; gap: 8px;
+      padding: calc(var(--titlebar-h) + 12px) 0 12px;
+    }
+    .foot { flex: none; display: flex; justify-content: center; padding: 8px 0 12px; }
+    .settings {
+      display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px;
+      color: var(--text-3); transition: background-color 120ms var(--ease), color 120ms var(--ease);
+    }
+    .settings:hover { color: var(--text); background: var(--hover); }
+    .settings.active { color: var(--text); background: var(--selected); }
+    .settings:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     button { font: inherit; padding: 0; border: 0; background: none; color: inherit; cursor: default; }
     .tile {
       position: relative; width: 40px; height: 40px; border-radius: 12px;
@@ -127,6 +155,9 @@ export class WorkspaceRailComponent {
   readonly add = output<void>();
   readonly reorder = output<string[]>();
   readonly contextMenu = output<WorkspaceDto>();
+  /** Settings is on screen: the ⚙ shows as active. */
+  readonly settingsOpen = input(false);
+  readonly openSettings = output<void>();
 
   protected readonly dragId = signal<string | null>(null);
 

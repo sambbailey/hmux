@@ -9,12 +9,15 @@ import type {
   AgentStatusEvent,
   AgentUpdatedEvent,
   AgmenApi,
+  HooksStatus,
+  SettingsDto,
   StateDto,
   WorkspaceDto,
   WorkspaceIdEvent,
 } from './api.service';
 import type { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { removeMessage, type WorkspaceMenuHandlers, type WorkspaceMenuService } from './workspace-menu.service';
+import { DEFAULT_SETTINGS, validateSettings } from './settings';
 
 type Unlisten = () => void;
 type Api = Pick<AgmenApi, keyof AgmenApi>;
@@ -187,6 +190,7 @@ export class MockAgmenApi implements Api {
   private step = 0;
   private nextId = 9;
   private nextWs = 4;
+  private settings: SettingsDto = { ...DEFAULT_SETTINGS };
 
   constructor(scenario: MockScenario = 'full') {
     this.state = initialState(scenario);
@@ -309,6 +313,26 @@ export class MockAgmenApi implements Api {
   }
   async restartAgent(agentId: string): Promise<void> {
     this.setStatus(agentId, 'idle');
+  }
+  async getSettings(): Promise<SettingsDto> {
+    return { ...this.settings };
+  }
+  /** Like the backend: rejects with a string, saves, then emits settings-changed. */
+  async updateSettings(settings: SettingsDto): Promise<SettingsDto> {
+    const err = validateSettings(settings);
+    if (err) throw err;
+    this.settings = { ...settings };
+    this.emit('settings-changed', { ...this.settings });
+    return { ...this.settings };
+  }
+  async hooksStatus(): Promise<HooksStatus> {
+    return { installed: true, settingsPath: '/Users/you/.claude/settings.json' };
+  }
+  async reinstallHooks(): Promise<HooksStatus> {
+    return this.hooksStatus();
+  }
+  onSettingsChanged(cb: (e: SettingsDto) => void): Promise<Unlisten> {
+    return this.on('settings-changed', cb);
   }
   onAgentRemoved(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on('agent-removed', cb);

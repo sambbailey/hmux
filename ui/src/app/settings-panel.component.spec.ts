@@ -1,0 +1,157 @@
+import { vi } from 'vitest';
+import { Component, signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { AgmenApi, HooksStatus, SettingsDto } from './api.service';
+import { SettingsPanelComponent } from './settings-panel.component';
+import { DEFAULT_SETTINGS } from './settings';
+
+@Component({
+  imports: [SettingsPanelComponent],
+  template: `<agm-settings-panel
+    [settings]="settings()"
+    [version]="version()"
+    (saved)="onSaved($event)"
+    (close)="closes = closes + 1"
+  />`,
+})
+class Host {
+  settings = signal<SettingsDto>({ ...DEFAULT_SETTINGS });
+  version = signal<string | null>('0.1.0 · abc1234');
+  saves: SettingsDto[] = [];
+  closes = 0;
+  onSaved(s: SettingsDto) {
+    this.saves.push(s);
+    this.settings.set(s);
+  }
+}
+
+function setup(over: Partial<Record<string, unknown>> = {}) {
+  const api = {
+    updateSettings: vi.fn(async (s: SettingsDto) => ({ ...s })),
+    hooksStatus: vi.fn(async (): Promise<HooksStatus> => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
+    reinstallHooks: vi.fn(async (): Promise<HooksStatus> => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
+    ...over,
+  };
+  TestBed.configureTestingModule({ providers: [{ provide: AgmenApi, useValue: api }] });
+  const f = TestBed.createComponent(Host);
+  f.detectChanges();
+  const el: HTMLElement = f.nativeElement;
+  const q = <T extends Element>(s: string) => el.querySelector<T>(s)!;
+  return { f, el, q, api, host: f.componentInstance };
+}
+
+async function settle(f: { detectChanges(): void; whenStable(): Promise<unknown> }) {
+  await new Promise((r) => setTimeout(r));
+  f.detectChanges();
+  await f.whenStable();
+  f.detectChanges();
+}
+
+describe('SettingsPanelComponent', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('renders the sections and the version', async () => {
+    const { f, el } = setup();
+    await settle(f);
+    const heads = Array.from(el.querySelectorAll('h2')).map((h) => h.textContent!.trim());
+    expect(heads).toEqual(['Agents', 'Notifications', 'Terminal', 'Claude Code hooks', 'About']);
+    expect(el.textContent).toContain('Applies to new and restarted agents.');
+    expect(el.querySelector('.version')!.textContent!.trim()).toBe('v0.1.0 · abc1234');
+  });
+
+  it('toggles save immediately and show Saved', async () => {
+    const { f, q, api, host } = setup();
+    await settle(f);
+    const banners = q<HTMLButtonElement>('button[role=switch][aria-label="Show banners"]');
+    expect(banners.getAttribute('aria-checked')).toBe('true');
+    banners.click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenCalledWith({ ...DEFAULT_SETTINGS, banners: false });
+    expect(host.saves.at(-1)!.banners).toBe(false);
+    expect(banners.getAttribute('aria-checked')).toBe('false');
+    expect(q('.save-state').textContent).toContain('Saved');
+    q<HTMLButtonElement>('button[role=switch][aria-label="Play sound"]').click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, banners: false, sound: false });
+  });
+
+  it('steps the font size within 10–20', async () => {
+    const { f, q, api, host } = setup();
+    host.settings.set({ ...DEFAULT_SETTINGS, fontSize: 19 });
+    await settle(f);
+    const up = q<HTMLButtonElement>('button[aria-label="Increase font size"]');
+    up.click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, fontSize: 20 });
+    expect(q('.font-value').textContent).toContain('20');
+    expect(up.disabled).toBe(true);
+    q<HTMLButtonElement>('button[aria-label="Decrease font size"]').click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, fontSize: 19 });
+  });
+
+  it('debounces the flags input, previews it and saves once', async () => {
+    vi.useFakeTimers();
+    const { f, q, api } = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    f.detectChanges();
+    const input = q<HTMLInputElement>('input.flags');
+    for (const v of ['--d', '--dangerously-skip-permissions']) {
+      input.value = v;
+      input.dispatchEvent(new Event('input'));
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    f.detectChanges();
+    expect(q('.preview').textContent!.trim()).toBe('claude --dangerously-skip-permissions');
+    expect(api.updateSettings).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(api.updateSettings).toHaveBeenCalledTimes(1);
+    expect(api.updateSettings).toHaveBeenCalledWith({ ...DEFAULT_SETTINGS, claudeArgs: '--dangerously-skip-permissions' });
+  });
+
+  it('shows an inline error and does not save invalid flags', async () => {
+    vi.useFakeTimers();
+    const { f, q, api } = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    f.detectChanges();
+    const input = q<HTMLInputElement>('input.flags');
+    input.value = 'x'.repeat(501);
+    input.dispatchEvent(new Event('input'));
+    await vi.advanceTimersByTimeAsync(500);
+    f.detectChanges();
+    expect(api.updateSettings).not.toHaveBeenCalled();
+    expect(q('.field-error').textContent).toMatch(/500/);
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('shows the backend error when a save is rejected', async () => {
+    const { f, q, host } = setup({ updateSettings: vi.fn(async () => Promise.reject('disk full')) });
+    await settle(f);
+    q<HTMLButtonElement>('button[role=switch][aria-label="Show banners"]').click();
+    await settle(f);
+    expect(q('.save-state').textContent).toContain('disk full');
+    expect(host.saves).toEqual([]);
+    // Reverts to the last saved value.
+    expect(q('button[role=switch][aria-label="Show banners"]').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('shows hooks status and reinstalls', async () => {
+    const { f, el, q, api } = setup({
+      hooksStatus: vi.fn(async () => ({ installed: false, settingsPath: null })),
+    });
+    await settle(f);
+    expect(q('.hooks-state').textContent).toContain('Not installed');
+    q<HTMLButtonElement>('button.reinstall').click();
+    await settle(f);
+    expect(api.reinstallHooks).toHaveBeenCalled();
+    expect(q('.hooks-state').textContent).toContain('Installed');
+    expect(el.textContent).toContain('/u/.claude/settings.json');
+  });
+
+  it('close button emits close', async () => {
+    const { f, q, host } = setup();
+    await settle(f);
+    q<HTMLButtonElement>('button.close').click();
+    expect(host.closes).toBe(1);
+  });
+});

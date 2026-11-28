@@ -107,4 +107,25 @@ describe('MockAgmenApi', () => {
     expect(seen.length).toBeGreaterThan(0);
     un();
   });
+
+  it('mocks settings: validates, saves and emits settings-changed', async () => {
+    const api = new MockAgmenApi();
+    const seen: unknown[] = [];
+    await api.onSettingsChanged((e) => seen.push(e));
+    const s = await api.getSettings();
+    expect(s).toEqual({ claudeArgs: '', banners: true, sound: true, fontSize: 13 });
+    const next = await api.updateSettings({ ...s, fontSize: 15 });
+    expect(next.fontSize).toBe(15);
+    expect((await api.getSettings()).fontSize).toBe(15);
+    expect(seen).toEqual([next]);
+    await expect(api.updateSettings({ ...s, fontSize: 30 })).rejects.toMatch(/font size/i);
+    await expect(api.updateSettings({ ...s, claudeArgs: 'a\nb' })).rejects.toMatch(/newline/i);
+    expect((await api.getSettings()).fontSize).toBe(15);
+  });
+
+  it('mocks hooks status', async () => {
+    const api = new MockAgmenApi();
+    expect(await api.hooksStatus()).toEqual({ installed: true, settingsPath: '/Users/you/.claude/settings.json' });
+    expect((await api.reinstallHooks()).installed).toBe(true);
+  });
 });

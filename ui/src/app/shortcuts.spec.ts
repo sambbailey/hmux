@@ -17,6 +17,11 @@ describe('matchShortcut', () => {
     [k('Digit1', { metaKey: true, ctrlKey: true }), null],
     [k('Digit0', { metaKey: true }), null],
     [k('KeyA', { metaKey: true }), null],
+    [k('Comma', { metaKey: true }), { kind: 'settings' }],
+    [k('Comma'), null],
+    [k('Comma', { metaKey: true, shiftKey: true }), null],
+    [k('Comma', { metaKey: true, altKey: true }), null],
+    [k('Comma', { metaKey: true, ctrlKey: true }), null],
   ])('%j', (e, want) => {
     expect(matchShortcut(e)).toEqual(want);
   });

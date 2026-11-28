@@ -3,6 +3,7 @@ import {
   ElementRef,
   OnDestroy,
   OnInit,
+  effect,
   inject,
   input,
   signal,
@@ -92,12 +93,15 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
 })
 export class TerminalPaneComponent implements OnInit, OnDestroy {
   readonly agentId = input.required<string>();
+  /** From Settings → Terminal; changes apply live (refit + resize). */
+  readonly fontSize = input(13);
   readonly exited = signal(false);
   readonly error = signal<string | null>(null);
 
   private readonly api = inject(AgmenApi);
   private readonly hostRef = viewChild.required<ElementRef<HTMLElement>>('host');
   private term?: Terminal;
+  private fit?: FitAddon;
   private observer?: ResizeObserver;
   private resizeTimer?: ReturnType<typeof setTimeout>;
   private unlistenExit?: () => void;
@@ -109,17 +113,32 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
   private destroyed = false;
   private id = '';
 
+  constructor() {
+    effect(() => {
+      const size = this.fontSize();
+      const term = this.term;
+      if (!term || this.destroyed || term.options.fontSize === size) return;
+      term.options.fontSize = size;
+      try {
+        this.fit?.fit();
+      } catch {
+        return;
+      }
+      if (this.attached) this.api.resizePane(this.id, term.cols, term.rows).catch(() => {});
+    });
+  }
+
   ngOnInit(): void {
     const id = (this.id = this.agentId());
     const el = this.hostRef().nativeElement;
     const term = (this.term = new Terminal({
       fontFamily: TERMINAL_FONT,
-      fontSize: 13,
+      fontSize: this.fontSize(),
       lineHeight: 1.15,
       scrollback: 0,
       theme: TERMINAL_THEME,
     }));
-    const fit = new FitAddon();
+    const fit = (this.fit = new FitAddon());
     term.loadAddon(fit);
     term.open(el);
     try {
@@ -133,7 +152,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
       // not laid out yet
     }
 
-    // ⌘1-9 / ⌥⌘1-9 belong to the app (window keydown handler): xterm must
+    // ⌘1-9 / ⌥⌘1-9 / ⌘, belong to the app (window keydown handler): xterm must
     // not consume or echo them. Everything else goes to the terminal.
     term.attachCustomKeyEventHandler((e) => matchShortcut(e) === null);
 
