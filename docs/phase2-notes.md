@@ -43,3 +43,51 @@ Right-click an agent row to get a native menu (Rename…, Restart, Stop, Remove 
 - **Styling:** colour tokens and a 4/8/12/16 spacing scale in `styles.css`; sidebar with workspace name + path, an "Agents" section title with a + button, 28 px rows with clearer hover/selected states and amber "Needs you" labels; a 32 px pane header (status dot, name, status, workspace path); empty states for "No agents yet" (with a New Agent button) and "No agent selected"; refined create-workspace card; short fades and colour transitions (off under reduced motion). Right-click menu, version footer, status labels, xterm theme and fit host are unchanged.
 - **Overlay title bar (macOS):** `titleBarStyle: Overlay` + `hiddenTitle`, permission `core:window:allow-start-dragging`. On macOS the sidebar keeps a 32 px empty drag strip for the traffic lights, and the pane header is the drag region on the right. Decision: default traffic-light position (no `trafficLightPosition`); the 32 px strip matches the standard title bar height. Not checked in the running app (not relaunched) — check the light alignment on the next launch; if it's off, set `trafficLightPosition` or change `--titlebar-h`.
 - Component style budget warning raised from 4 kB to 6 kB (the error limit stays 8 kB).
+
+## Phase 2b
+
+Phase 2b adds the app icon and tray glyph (`design/icon/`), the native agent menu, browser mock mode and styling round 2 (see the sections above). This section covers the design and code review that followed and what was done about it.
+
+### Review outcome (all majors fixed, all minors addressed)
+
+**Visual and contrast**
+- "Needs you" in the pane header is amber again. The `.status.attn, .pane-status.attn` rule now comes after both base rules, and the header version is 500 weight.
+- `--text-3` is now `#8b8f97` (AA on the sidebar and the pane). `--st-idle` keeps `#6f737b`. A status label on a selected row uses `--text-2`.
+- Primary buttons use `--accent-fill: #2f6fde` (white text 4.72:1). `#4c8dff` stays for the focus ring, the running dot and icons.
+- Text fields: `--field-border: #5c5f66` on a `#1a1a1c` field.
+- The sidebar edge uses the macOS dark split-view style (a dark line plus an inner highlight). `--hairline` is now 0.09.
+- The status dot no longer animates its colour, so it changes together with its label.
+- The pane header no longer shows the workspace path, because the sidebar already shows it. At 480 px the name is kept and the status doesn't shrink.
+- The + button is aligned to the status column (`.section` padding-right 10px). Pane body padding is now 8/12/8/16.
+- "No agents yet" appears only in the main empty state, not in the sidebar too.
+- The create-workspace card shows the app icon (`ui/public/icon.png`) and uses `text-wrap: pretty` on the lede.
+- The version footer is gone. **About Agmen** in the native app menu now shows the version, with the git sha as the build number (`app_menu` in `lib.rs`).
+- Terminal: the ANSI red, green, yellow and blue use the app's status colours. Foreground is `#d4d5d9`. brightBlack is `#868a92` (4.5:1; the reviewer's `#7d8189` measured only 4.27:1). Font stack is `ui-monospace, "SF Mono", Menlo, monospace`, and the pane re-fits after `document.fonts.ready`. `[session ended]` and the attach error use `--text-2` and `--danger`.
+- Tray glyph: the mask knockout is removed, so the legs and chevron are now a solid overlap. Re-rendered at 18 and 36 px. resvg wasn't available and `npx` was blocked, so both were rendered with headless Chrome on a transparent background; the README describes how.
+
+**Code**
+- Capabilities: `core:default` and `core:menu:default` are replaced with explicit permissions: event listen/unlisten, start-dragging, internal-toggle-maximize (double-click on the title bar), menu new/popup, resources close, and dialog ask. tauri-build rejects unknown names, which I checked.
+- The right-click menu now closes its Menu and item resources after each popup, using try/finally.
+- Restart no longer patches the status to idle locally. Backend events are the only source of status. Test added.
+- `attach_pane` returns an attach generation and `detach_pane(agentId, gen)` ignores a stale one, so the old pane's late detach during a restart remount can't close the new attach. A pane destroyed before its attach finished now detaches when the attach lands (before this fix, that attach leaked). Rust and UI regression tests added.
+- A pane whose tmux client exits on its own (stop, or a session killed outside Agmen) removes its own `PaneEntry`, but only if it is still the current generation.
+- stop and remove now read the session name under a short lock and run tmux without holding the store lock. Restart still holds the lock. tmux client commands now have a 10 s timeout (`Tmux::run` and `new_session`), so a hung tmux can't freeze the hook thread forever.
+- Restart picks the command by agent kind (`restart_command`): Shell agents get `$SHELL -l`.
+- Decision: if a restart kills the old session and the new one then fails to start, the agent is marked Stopped and the change is emitted before the error is returned. Before, it kept its old status until the 2 s reconcile. If the kill itself fails, nothing changes.
+- New tests cover: an attached pane on remove, restart and stop (entry dropped, and no pane-exited after a deliberate detach); a stale detach; a replaced attach exiting; kill failure on remove and stop, using a stand-in tmux via `Tmux::with_bin`; new-session failure during restart; a repeated stop (it emits again, as documented); restart passing the agent kind; the tmux timeout; remove with confirm=false making no api call; and rename Enter then blur calling the api only once.
+- Not unit-tested: CSS specificity and colours. jsdom doesn't resolve the cascade or `var()`, so these were checked in screenshots instead.
+- Commits: one per area. The backend pane, lock and restart fixes share one commit because they change the same functions and the same test module.
+
+### Screenshots (mock mode, headless Chrome)
+- `/private/tmp/claude-501/-Users-sambailey-Development/c564adac-6e93-4677-9e62-69d0668d4c74/scratchpad/agmen-shots/p2b-main.png`: 1280x800. The header "Needs you" is amber, and the terminal uses the new palette.
+- `/private/tmp/claude-501/-Users-sambailey-Development/c564adac-6e93-4677-9e62-69d0668d4c74/scratchpad/agmen-shots/p2b-narrow.png`: 480 px wide. The name is kept, with no path.
+- `/private/tmp/claude-501/-Users-sambailey-Development/c564adac-6e93-4677-9e62-69d0668d4c74/scratchpad/agmen-shots/p2b-empty.png`: the empty workspace. "No agents yet" appears once, and the button uses the new fill.
+- `/private/tmp/claude-501/-Users-sambailey-Development/c564adac-6e93-4677-9e62-69d0668d4c74/scratchpad/agmen-shots/p2b-new.png`: the first-run card with the icon and the visible field borders.
+- `/private/tmp/claude-501/-Users-sambailey-Development/c564adac-6e93-4677-9e62-69d0668d4c74/scratchpad/agmen-shots/p2b-main2x.png`: 2x.
+
+### Verification
+`cargo test --workspace` and `npm --prefix ui test -- --watch=false` (57 tests) are green, and `npm run build` rebuilt the bundle. The app was relaunched at 16:58. `events.log` shows `startup complete` followed by `attach afbdc0a gen 1`, so the new generation-scoped attach is live.
+
+### For the owner
+- **Your agent `afbdc0a` was not running when the new build started** (`reconciled 0 live session(s)` at 16:58, then `pane exited`). Agmen had already exited at 16:48 ("tmux sessions left running"). One hook was spooled after that, so the session ended later, at some point before the relaunch. No agmen tmux server is running now. Tests in this phase used only private `agmen-test-*` sockets or stand-in tmux scripts. The agent now shows as Stopped.
+- **Right-click it, then choose Restart.** That resumes its Claude session (`claude --resume`) and picks up the new terminal colours. Even a live agent needs a restart to get the terminal colour fix, because the old pane keeps the palette it started with.
