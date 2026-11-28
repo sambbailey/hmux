@@ -41,6 +41,7 @@ function errText(e: unknown): string {
     @if (!workspace()) {
       <div class="titlebar-strip" data-tauri-drag-region></div>
       <form class="create" (submit)="create($event)">
+        <img class="brand" src="icon.png" width="48" height="48" alt="" />
         <h1>Agmen</h1>
         <p class="lede">Add a project folder to start running Claude Code agents in it.</p>
         <label><span>Workspace name</span><input name="name" placeholder="My project" [(ngModel)]="formName" /></label>
@@ -66,9 +67,6 @@ function errText(e: unknown): string {
           </div>
           @if (error(); as e) {
             <div class="error">{{ e }}</div>
-          }
-          @if (workspace()!.agents.length === 0) {
-            <p class="side-empty">No agents yet</p>
           }
           <ul>
             @for (a of workspace()!.agents; track a.id) {
@@ -98,9 +96,6 @@ function errText(e: unknown): string {
               </li>
             }
           </ul>
-          @if (version(); as v) {
-            <div class="version">Agmen v{{ v }}</div>
-          }
         </aside>
         <main>
           @if (selectedAgent(); as a) {
@@ -108,7 +103,6 @@ function errText(e: unknown): string {
               <span class="dot" [class.pulse]="a.status === 'needs_you'" [style.background]="color(a.status)"></span>
               <span class="pane-name" data-tauri-drag-region>{{ a.name }}</span>
               <span class="pane-status" data-tauri-drag-region [class.attn]="a.status === 'needs_you'">{{ label(a.status) }}</span>
-              <span class="pane-path" data-tauri-drag-region [title]="workspace()!.path">{{ workspace()!.path }}</span>
             </header>
             <div class="pane-body">
               @for (k of [paneKey(a.id)]; track k) {
@@ -159,7 +153,7 @@ function errText(e: unknown): string {
         margin-top: 2px; font-size: 11px; color: var(--text-3);
         overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       }
-      .section { display: flex; align-items: center; justify-content: space-between; padding: 12px 8px 4px 16px; }
+      .section { display: flex; align-items: center; justify-content: space-between; padding: 12px 10px 4px 16px; }
       .section-title { font-size: 11px; font-weight: 600; color: var(--text-3); }
       .icon-btn {
         display: grid; place-items: center; width: 22px; height: 22px; padding: 0;
@@ -184,10 +178,8 @@ function errText(e: unknown): string {
       }
       .status { color: var(--text-3); font-size: 11px; flex: none; }
       li.selected .status:not(.attn) { color: var(--text-2); }
-      .side-empty { margin: 4px 16px; font-size: 12px; color: var(--text-3); }
       .pulse { animation: pulse 1.6s ease-in-out infinite; }
       @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-      .version { margin-top: auto; padding: 12px 16px; color: var(--text-3); font-size: 11px; }
 
       /* Pane */
       main { flex: 1; min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; background: var(--pane-bg); }
@@ -196,16 +188,13 @@ function errText(e: unknown): string {
         height: max(var(--titlebar-h), 32px); padding: 0 16px; border-bottom: 1px solid var(--hairline);
         user-select: none; -webkit-user-select: none; white-space: nowrap; overflow: hidden;
       }
-      .pane-name { font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; }
-      .pane-status { color: var(--text-3); font-size: 12px; }
+      /* No path here: the sidebar shows it under the workspace name. */
+      .pane-name { flex: 0 1 auto; min-width: 48px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; }
+      .pane-status { flex: none; color: var(--text-3); font-size: 12px; }
       /* After both base rules so it wins: the one state that needs the user. */
       .status.attn, .pane-status.attn { color: var(--st-needs-you); }
       .pane-status.attn { font-weight: 500; }
-      .pane-path {
-        margin-left: auto; padding-left: 16px; color: var(--text-3); font-size: 11px;
-        overflow: hidden; text-overflow: ellipsis;
-      }
-      .pane-body { flex: 1; min-height: 0; padding: 8px 8px 4px 16px; animation: fade-in 160ms var(--ease); }
+      .pane-body { flex: 1; min-height: 0; padding: 8px 12px 8px 16px; animation: fade-in 160ms var(--ease); }
       @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
       .titlebar-strip { flex: none; height: var(--titlebar-h); position: absolute; inset: 0 0 auto 0; }
       main .titlebar-strip { position: static; }
@@ -228,7 +217,8 @@ function errText(e: unknown): string {
         position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
       }
       .create h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
-      .lede { margin: -4px 0 4px; color: var(--text-2); }
+      .brand { display: block; margin-bottom: 4px; }
+      .lede { margin: -4px 0 4px; color: var(--text-2); text-wrap: pretty; }
       label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
       input {
         font: inherit; font-size: 13px; color: var(--text); background: #1a1a1c;
@@ -266,7 +256,6 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly workspaces = signal<WorkspaceDto[]>([]);
   readonly selectedId = signal<string | null>(null);
   readonly error = signal<string | null>(null);
-  readonly version = signal<string | null>(null);
   readonly workspace = computed(() => this.workspaces()[0] ?? null);
   readonly selectedAgent = computed(() => {
     const id = this.selectedId();
@@ -298,7 +287,6 @@ export class AppComponent implements OnInit, OnDestroy {
     ]);
     if (this.destroyed) subs.forEach((u) => u());
     else this.unlisteners.push(...subs);
-    this.api.appVersion().then((v) => this.version.set(v), () => {});
     const state = await this.api.getState();
     this.workspaces.set(state.workspaces);
     const first = this.workspace()?.agents[0];

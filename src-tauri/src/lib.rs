@@ -186,6 +186,30 @@ fn autotest_step(app: &AppHandle) {
     }
 }
 
+/// Tauri's default app menu, with the About panel showing the git commit
+/// as the build number ("Version 0.1.0 (abc1234)"). The version lives here
+/// rather than as a footer in the sidebar.
+fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    let menu = tauri::menu::Menu::default(app)?;
+    #[cfg(target_os = "macos")]
+    if let Some(tauri::menu::MenuItemKind::Submenu(app_sub)) = menu.items()?.into_iter().next() {
+        use tauri::menu::{AboutMetadata, PredefinedMenuItem};
+        let pkg = app.package_info();
+        let about = AboutMetadata {
+            name: Some(pkg.name.clone()),
+            version: Some(pkg.version.to_string()),
+            short_version: option_env!("AGMEN_GIT_SHA")
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            copyright: app.config().bundle.copyright.clone(),
+            ..Default::default()
+        };
+        app_sub.remove_at(0)?;
+        app_sub.insert(&PredefinedMenuItem::about(app, None, Some(about))?, 0)?;
+    }
+    Ok(menu)
+}
+
 fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     if lifecycle::on_window_event(window, event) {
         return;
@@ -235,6 +259,7 @@ pub fn run() {
             }
             Ok(())
         })
+        .menu(app_menu)
         .on_window_event(on_window_event)
         .build(tauri::generate_context!())
         .expect("error while building Agmen")

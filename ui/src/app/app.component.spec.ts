@@ -105,12 +105,10 @@ async function render() {
 }
 
 describe('AppComponent', () => {
-  it('shows_app_version', async () => {
+  it('sidebar_has_no_debug_version_footer', async () => {
     setup(twoAgents);
     const f = await render();
-    expect((f.nativeElement as HTMLElement).querySelector('.version')?.textContent).toContain(
-      'v0.1.0 · abc1234',
-    );
+    expect((f.nativeElement as HTMLElement).querySelector('.version')).toBeNull();
   });
 
   it('shows_create_form_when_no_workspace', async () => {
@@ -298,7 +296,8 @@ describe('AppComponent', () => {
     const head = () => (f.nativeElement as HTMLElement).querySelector('.pane-head');
     expect(head()?.textContent).toContain('agent 1');
     expect(head()?.textContent).toContain('Running');
-    expect(head()?.textContent).toContain('/x');
+    // The path lives in the sidebar only, so the name gets the room.
+    expect(head()?.textContent).not.toContain('/x');
     h['status']({ agentId: 'a1', status: 'needs_you' });
     f.detectChanges();
     await f.whenStable();
@@ -312,6 +311,8 @@ describe('AppComponent', () => {
     const el = f.nativeElement as HTMLElement;
     const empty = el.querySelector('main .empty');
     expect(empty?.textContent).toContain('No agents yet');
+    // Said once, in the main empty state, not again in the sidebar.
+    expect(el.querySelector('aside')?.textContent).not.toContain('No agents yet');
     expect(el.querySelector('.pane-head')).toBeNull();
     (empty!.querySelector('button') as HTMLButtonElement).click();
     await settle(f);
