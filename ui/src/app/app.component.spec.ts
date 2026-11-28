@@ -690,6 +690,34 @@ describe('AppComponent', () => {
       expect(wsName(f)).toBe('Census');
     });
 
+    it('refetch_keeps_newer_agent_status', async () => {
+      let calls = 0;
+      let resolveLate!: (s: StateDto) => void;
+      const h = setup(three, {
+        getState: vi.fn(() => {
+          calls++;
+          if (calls === 1) return Promise.resolve(three);
+          return new Promise<StateDto>((r) => (resolveLate = r));
+        }),
+      });
+      const f = await render();
+      h['wsChanged']({});
+      await settle(f);
+      h['status']({ agentId: 'b1', status: 'needs_you' });
+      await settle(f);
+      resolveLate(three); // older snapshot: b1 idle
+      await settle(f);
+      const b1 = f.componentInstance.workspaces()[1].agents.find((a) => a.id === 'b1');
+      expect(b1?.status).toBe('needs_you');
+      // A later refetch with no newer event takes the snapshot as-is.
+      h['wsChanged']({});
+      await settle(f);
+      resolveLate(three);
+      await settle(f);
+      const b1b = f.componentInstance.workspaces()[1].agents.find((a) => a.id === 'b1');
+      expect(b1b?.status).toBe('idle');
+    });
+
     it('remove_workspace_cancelled_keeps_it', async () => {
       const h = setup(three, {}, false);
       const f = await render();

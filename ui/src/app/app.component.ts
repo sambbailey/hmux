@@ -324,6 +324,8 @@ export class AppComponent implements OnInit, OnDestroy {
   private stateSeq = 0;
   /** Workspace whose removal is in flight (its agent-removed events must not select a sibling). */
   private removingWs: string | null = null;
+  /** Latest agent-status per agent, tagged with the refetch seq current when it arrived. */
+  private readonly liveStatus = new Map<string, { status: string; seq: number }>();
   private unlisteners: (() => void)[] = [];
   private destroyed = false;
 
@@ -590,11 +592,20 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
     if (seq !== this.stateSeq || this.destroyed) return;
-    this.applyState(state);
+    this.applyState(state, seq);
   }
 
-  private applyState(state: StateDto): void {
+  private applyState(state: StateDto, appliedSeq: number): void {
     const list = state.workspaces.map((w) => ({ ...w, agents: w.agents ?? [] }));
+    // agent-status events that arrived while this getState was in flight are
+    // newer than its snapshot (events and invoke replies use separate channels).
+    for (const w of list) {
+      w.agents = w.agents.map((a) => {
+        const s = this.liveStatus.get(a.id);
+        return s && s.seq >= appliedSeq ? { ...a, status: s.status } : a;
+      });
+    }
+    this.liveStatus.clear();
     for (const w of list) {
       const mine = this.lastAgent[w.id];
       if (mine && w.agents.some((a) => a.id === mine)) continue;
@@ -679,6 +690,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private setStatus(agentId: string, status: string): void {
+    this.liveStatus.set(agentId, { status, seq: this.stateSeq });
     this.patchAgent(agentId, { status });
   }
 }
