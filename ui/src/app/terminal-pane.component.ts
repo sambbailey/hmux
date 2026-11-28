@@ -55,6 +55,19 @@ export const TERMINAL_THEME = {
 /** ui-monospace resolves to SF Mono in WKWebView even where the name does not. */
 export const TERMINAL_FONT = 'ui-monospace, "SF Mono", Menlo, monospace';
 
+/**
+ * xterm captures keys through a hidden textarea; macOS treats it as a text
+ * field and pops up "Write with Siri" / Writing Tools, autocorrect and
+ * spellcheck over the terminal. Opt it out of all of them.
+ */
+export function quietTextInput(ta: HTMLTextAreaElement): void {
+  ta.setAttribute('writingsuggestions', 'false');
+  ta.setAttribute('autocorrect', 'off');
+  ta.setAttribute('autocapitalize', 'off');
+  ta.setAttribute('autocomplete', 'off');
+  ta.spellcheck = false;
+}
+
 @Component({
   selector: 'agm-terminal-pane',
   template: `
@@ -122,6 +135,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     term.onData((d) => {
       this.api.writePane(id, d).catch(() => {});
     });
+    if (term.textarea) quietTextInput(term.textarea);
     term.textarea?.addEventListener('focus', () => this.reportFocus());
     term.textarea?.addEventListener('blur', () => this.clearFocus());
 

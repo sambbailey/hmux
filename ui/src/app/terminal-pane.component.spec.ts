@@ -25,7 +25,7 @@ vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: class {} }));
 
 import { TestBed } from '@angular/core/testing';
 import { AgmenApi } from './api.service';
-import { PANE_BG, TERMINAL_THEME, TerminalPaneComponent } from './terminal-pane.component';
+import { PANE_BG, TERMINAL_THEME, TerminalPaneComponent, quietTextInput } from './terminal-pane.component';
 
 class FakeRO {
   observe() {}
@@ -57,6 +57,16 @@ describe('TerminalPaneComponent', () => {
     f.detectChanges();
     return f;
   }
+
+  it('quiet_text_input_disables_macos_writing_helpers', () => {
+    const ta = document.createElement('textarea');
+    quietTextInput(ta);
+    expect(ta.getAttribute('writingsuggestions')).toBe('false');
+    expect(ta.getAttribute('autocorrect')).toBe('off');
+    expect(ta.getAttribute('autocapitalize')).toBe('off');
+    expect(ta.getAttribute('autocomplete')).toBe('off');
+    expect(ta.spellcheck).toBe(false);
+  });
 
   it('theme_defines_all_ansi_colours_and_ui_keys', () => {
     const keys = [
