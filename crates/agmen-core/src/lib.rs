@@ -7,6 +7,7 @@ pub mod installer;
 pub mod ipc;
 pub mod paths;
 pub mod pty;
+pub mod settings;
 pub mod spool;
 pub mod status;
 pub mod store;

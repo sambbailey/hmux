@@ -18,7 +18,8 @@ use agmen_core::paths::{login_path, Paths};
 use agmen_core::pty::{self, PtySession};
 use agmen_core::status::{on_viewed, Status};
 use agmen_core::store::{validate_workspace_name, AgentKind, Store, MAX_AGENT_NAME};
-use agmen_core::tmux::{agent_command, SessionSpec, Tmux};
+use agmen_core::settings::Settings;
+use agmen_core::tmux::{agent_command, agent_command_with, SessionSpec, Tmux};
 use anyhow::{anyhow, Context};
 
 use crate::eventlog;
@@ -59,6 +60,9 @@ pub struct CoreState {
     pub paths: Paths,
     pub view: Mutex<ViewState>,
     pub notifier: Box<dyn Notifier>,
+    /// User settings (`paths.settings`). Read at use time, so a change
+    /// applies to the next spawn/restart/banner, never to running agents.
+    pub settings: Mutex<Settings>,
 }
 
 impl CoreState {
@@ -68,7 +72,37 @@ impl CoreState {
             paths,
             view: Mutex::new(ViewState::default()),
             notifier,
+            settings: Mutex::new(Settings::default()),
         }
+    }
+
+    /// Replace the in-memory settings (startup: the loaded file).
+    pub fn with_settings(self, settings: Settings) -> CoreState {
+        *lock(&self.settings) = settings;
+        self
+    }
+
+    /// A copy of the current settings.
+    pub fn settings(&self) -> Settings {
+        lock(&self.settings).clone()
+    }
+
+    /// Trim + validate `new`, save it atomically to `paths.settings`, then
+    /// make it current. Invalid input (or a failed save) changes nothing.
+    /// Running agents are never touched.
+    pub fn update_settings(&self, new: Settings) -> anyhow::Result<Settings> {
+        let new = new.normalized()?;
+        let mut cur = lock(&self.settings);
+        new.save(&self.paths.settings)?;
+        eventlog::log(format!("settings updated {new:?}"));
+        *cur = new.clone();
+        Ok(new)
+    }
+
+    /// The command a new Claude agent runs: `claude` plus the configured
+    /// extra flags, in the user's login shell.
+    pub fn default_agent_command(&self) -> Vec<String> {
+        agent_command_with(&default_shell(), &lock(&self.settings).claude_args)
     }
 
     /// Set (or clear) the focused agent; if the app window is active and
@@ -606,7 +640,7 @@ impl AppState {
     }
 
     /// Add an agent to the store and start its tmux session running
-    /// `command` (default: `agent_command($SHELL)`). On tmux failure the
+    /// `command` (default: [`CoreState::default_agent_command`]). On tmux failure the
     /// agent is removed again.
     pub fn spawn_agent(
         &self,
@@ -626,7 +660,7 @@ impl AppState {
             name: session.clone(),
             cwd,
             env: agent_env(&self.paths, &id),
-            command: command.unwrap_or_else(|| agent_command(&default_shell())),
+            command: command.unwrap_or_else(|| self.default_agent_command()),
         };
         if let Err(e) = self.tmux.new_session(&spec) {
             store.remove_agent(&id);
@@ -749,6 +783,57 @@ mod tests {
             store.agent_mut(&a).unwrap().status = Status::NeedsYou;
             store.agent_mut(&b).unwrap().status = Status::Running;
             (CoreState::new(store, paths, Box::new(NoNotify)), a, b)
+        }
+
+        #[test]
+        fn update_settings_trims_saves_and_applies() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, _, _) = core(&dir);
+            let s = core
+                .update_settings(Settings {
+                    claude_args: "  --verbose  ".into(),
+                    sound: false,
+                    ..Settings::default()
+                })
+                .unwrap();
+            assert_eq!(s.claude_args, "--verbose");
+            assert_eq!(core.settings(), s);
+            assert_eq!(Settings::load(&core.paths.settings), s);
+            assert_eq!(
+                core.default_agent_command().last().unwrap(),
+                "exec claude --verbose"
+            );
+        }
+
+        #[test]
+        fn invalid_settings_are_rejected_unsaved() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, _, _) = core(&dir);
+            for bad in [
+                Settings { font_size: 9, ..Settings::default() },
+                Settings { font_size: 21, ..Settings::default() },
+                Settings { claude_args: "a\nb".into(), ..Settings::default() },
+                Settings { claude_args: "x".repeat(501), ..Settings::default() },
+            ] {
+                assert!(core.update_settings(bad).is_err());
+            }
+            assert!(!core.paths.settings.exists());
+            assert_eq!(core.settings(), Settings::default());
+        }
+
+        #[test]
+        fn default_agent_command_without_args_is_plain_claude() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, _, _) = core(&dir);
+            assert_eq!(core.default_agent_command(), agent_command(&default_shell()));
+            let core = core.with_settings(Settings {
+                claude_args: "--model opus".into(),
+                ..Settings::default()
+            });
+            assert_eq!(
+                core.default_agent_command().last().unwrap(),
+                "exec claude --model opus"
+            );
         }
 
         #[test]

@@ -4,7 +4,7 @@
 
 use std::thread;
 
-use notify_rust::Notification;
+use notify_rust::{Hint, Notification};
 
 use super::{Banner, ClickFn, LogFn, Notifier};
 
@@ -35,6 +35,7 @@ impl Notifier for LinuxNotifier {
                 .summary(&b.title)
                 .body(&b.body)
                 .action("default", "Open")
+                .hint(Hint::SuppressSound(!b.sound))
                 .show();
             match shown {
                 Ok(handle) => {

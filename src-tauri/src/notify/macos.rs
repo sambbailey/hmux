@@ -196,7 +196,9 @@ impl Notifier for MacNotifier {
         content.setTitle(&NSString::from_str(&b.title));
         content.setBody(&NSString::from_str(&b.body));
         content.setThreadIdentifier(&NSString::from_str(&b.agent_id));
-        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        if b.sound {
+            content.setSound(Some(&UNNotificationSound::defaultSound()));
+        }
         let key = NSString::from_str(AGENT_ID_KEY);
         let value = NSString::from_str(&b.agent_id);
         let info: Retained<NSDictionary<NSString, NSString>> =
@@ -241,6 +243,7 @@ mod tests {
             agent_id: "a000001".into(),
             title: "t".into(),
             body: "b".into(),
+            sound: true,
         });
         let lines = lines.lock().unwrap();
         assert_eq!(lines.len(), 3);

@@ -171,16 +171,23 @@ pub fn handle_msg(state: &CoreState, msg: HookMessage, sink: &mut impl EventSink
     sink.agent_status(&msg.agent_id, new);
 
     if let Some(alert) = alert {
-        if should_banner(view) {
+        let (banners, sound) = {
+            let s = lock(&state.settings);
+            (s.banners, s.sound)
+        };
+        if !banners {
+            eventlog::log(format!("banner suppressed {} (banners off)", msg.agent_id));
+        } else if should_banner(view) {
             let (title, body) = banner_for(&ws_name, &agent_name, &alert);
             eventlog::log(format!(
-                "banner requested {} \"{title}\" \"{body}\"",
+                "banner requested {} \"{title}\" \"{body}\" sound={sound}",
                 msg.agent_id
             ));
             state.notifier.notify(Banner {
                 agent_id: msg.agent_id.clone(),
                 title,
                 body,
+                sound,
             });
         } else {
             eventlog::log(format!("banner suppressed {} (pane focused)", msg.agent_id));
@@ -330,6 +337,43 @@ mod tests {
             reloaded.agent(&AgentId(f.agent.clone())).unwrap().status,
             Status::NeedsYou
         );
+    }
+
+    #[test]
+    fn banner_carries_sound_setting() {
+        let f = fixture();
+        assert!(f.state.settings().sound);
+        handle_msg(&f.state, msg(&f.agent, perm()), &mut RecSink::default());
+        // Back to Running so the next permission alerts again.
+        f.state
+            .store
+            .lock()
+            .unwrap()
+            .agent_mut(&AgentId(f.agent.clone()))
+            .unwrap()
+            .status = Status::Running;
+        *f.state.settings.lock().unwrap() = agmen_core::settings::Settings {
+            sound: false,
+            ..Default::default()
+        };
+        handle_msg(&f.state, msg(&f.agent, perm()), &mut RecSink::default());
+        let b = f.banners.lock().unwrap();
+        assert_eq!(b.len(), 2);
+        assert!(b[0].sound);
+        assert!(!b[1].sound);
+    }
+
+    #[test]
+    fn banners_off_suppresses_banner_but_not_status() {
+        let f = fixture();
+        *f.state.settings.lock().unwrap() = agmen_core::settings::Settings {
+            banners: false,
+            ..Default::default()
+        };
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
+        assert!(f.banners.lock().unwrap().is_empty());
+        assert_eq!(sink.0, vec![(f.agent.clone(), Status::NeedsYou)]);
     }
 
     #[test]

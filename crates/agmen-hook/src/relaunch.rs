@@ -36,7 +36,7 @@ pub fn relaunch() {
 }
 
 fn attempts() -> u32 {
-    let default = if std::env::var("AGMEN_RELAUNCH_CMD").map_or(false, |c| !c.is_empty()) {
+    let default = if std::env::var("AGMEN_RELAUNCH_CMD").is_ok_and(|c| !c.is_empty()) {
         1
     } else {
         DEFAULT_ATTEMPTS
@@ -52,7 +52,7 @@ fn app_up() -> bool {
     std::env::var("AGMEN_SOCKET")
         .ok()
         .filter(|s| !s.is_empty())
-        .map_or(false, |s| UnixStream::connect(PathBuf::from(s)).is_ok())
+        .is_some_and(|s| UnixStream::connect(PathBuf::from(s)).is_ok())
 }
 
 /// Body of `agmen-hook --relaunch-worker`: launch, wait for the socket,
