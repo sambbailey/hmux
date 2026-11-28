@@ -14,6 +14,8 @@ pub struct Banner {
     pub agent_id: String,
     pub title: String,
     pub body: String,
+    /// Play the default notification sound (Settings → Play sound).
+    pub sound: bool,
 }
 
 pub trait Notifier: Send + Sync {
