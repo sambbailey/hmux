@@ -142,6 +142,11 @@ impl Tmux {
             .args(["-x", "200", "-y", "50"]);
         for (k, v) in &s.env {
             c.arg("-e").arg(format!("{k}={v}"));
+            // tmux gives a new pane the *client's* PATH, overriding `-e PATH`,
+            // so the client must carry it too.
+            if k == "PATH" {
+                c.env("PATH", v);
+            }
         }
         c.arg("--").args(with_identity(&s.command, &leaked)?);
         let out = c.output().context("running tmux new-session")?;

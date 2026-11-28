@@ -153,18 +153,26 @@ fn sessions_get_agmen_terminal_identity() {
     let g = setup();
     // Start the server, then pollute its global env like a Ghostty-launched one.
     g.tmux.new_session(&spec("agm-wtest-keep", &["sleep", "30"], vec![])).unwrap();
-    for (k, v) in [
-        ("TERM_PROGRAM", "ghostty"),
-        ("TERM_PROGRAM_VERSION", "1.2.3"),
-        ("TERMINFO", "/x"),
-        ("GHOSTTY_RESOURCES_DIR", "/y"),
-        ("ITERM_SESSION_ID", "w0"),
-        ("LC_TERMINAL", "iTerm2"),
-        ("COLORTERM", "nope"),
-    ] {
-        let out = raw_tmux(&g, &["set-environment", "-g", k, v]);
-        assert!(out.status.success(), "{out:?}");
-    }
+    let pollute = || {
+        for (k, v) in [
+            ("TERM_PROGRAM", "ghostty"),
+            ("TERM_PROGRAM_VERSION", "1.2.3"),
+            ("TERMINFO", "/x"),
+            ("GHOSTTY_RESOURCES_DIR", "/y"),
+            ("ITERM_SESSION_ID", "w0"),
+            ("LC_TERMINAL", "iTerm2"),
+            ("COLORTERM", "nope"),
+        ] {
+            let out = raw_tmux(&g, &["set-environment", "-g", k, v]);
+            assert!(out.status.success(), "{out:?}");
+        }
+    };
+    // The scrub reports exactly the foreign names it removed.
+    pollute();
+    let mut leaked = g.tmux.scrub_global_env().unwrap();
+    leaked.sort();
+    assert_eq!(leaked, ["GHOSTTY_RESOURCES_DIR", "ITERM_SESSION_ID", "LC_TERMINAL", "TERMINFO"]);
+    pollute();
     let out = g.dir.path().join("env");
     let marker = "AGMEN_ENV_DUMP_DONE";
     let cmd = format!("env > {0}; echo {marker} >> {0}; sleep 5", out.display());
@@ -199,17 +207,64 @@ fn agent_command_runs_with_identity() {
     let zdot = g.dir.path().join("zdot");
     std::fs::create_dir_all(&zdot).unwrap();
     let mut cmd = agmen_core::tmux::agent_command("/bin/zsh");
-    *cmd.last_mut().unwrap() =
-        format!("echo \"tp=$TERM_PROGRAM ct=$COLORTERM\" > {}; sleep 5", out.display());
+    *cmd.last_mut().unwrap() = format!(
+        "echo \"tp=$TERM_PROGRAM ct=$COLORTERM id=$AGMEN_AGENT_ID\" > {}; sleep 5",
+        out.display()
+    );
     let s = SessionSpec {
         name: "agm-wtest-agid".into(),
         cwd: PathBuf::from("/tmp"),
-        env: vec![("ZDOTDIR".into(), zdot.to_string_lossy().into_owned())],
+        env: vec![
+            ("ZDOTDIR".into(), zdot.to_string_lossy().into_owned()),
+            ("AGMEN_AGENT_ID".into(), "a42".into()),
+        ],
         command: cmd,
     };
     g.tmux.new_session(&s).unwrap();
     let got = wait_file(&out, "tp=");
-    assert_eq!(got.trim(), "tp=Agmen ct=truecolor");
+    assert_eq!(got.trim(), "tp=Agmen ct=truecolor id=a42");
+}
+
+/// `-e PATH=...` reaches the session command through the env wrapper.
+/// (Probed with plain sh: a zsh login shell rebuilds PATH via path_helper.)
+#[test]
+fn injected_path_survives_identity_wrapper() {
+    let g = setup();
+    let out = g.dir.path().join("path");
+    let cmd = format!("echo \"path=$PATH\" > {}; sleep 5", out.display());
+    let path = "/agmen/probe/bin:/usr/bin:/bin";
+    g.tmux
+        .new_session(&spec("agm-wtest-path", &["/bin/sh", "-c", &cmd], vec![("PATH".into(), path.into())]))
+        .unwrap();
+    let got = wait_file(&out, "path=");
+    assert_eq!(got.trim(), format!("path={path}"));
+}
+
+/// The env wrapper alone (no tmux, no global scrub) strips foreign vars,
+/// including extra names passed in, and sets Agmen's identity.
+#[test]
+fn identity_wrapper_alone_strips_foreign_env() {
+    let cmd: Vec<String> = ["sh", "-c", "env"].iter().map(|s| s.to_string()).collect();
+    let argv = agmen_core::tmux::with_identity(&cmd, &["GHOSTTY_X".to_string()]).unwrap();
+    let out = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .env("GHOSTTY_X", "1")
+        .env("TERMINFO", "/x")
+        .env("LC_TERMINAL", "iTerm2")
+        .env("TERM_PROGRAM", "ghostty")
+        .env("COLORTERM", "nope")
+        .env("KEEP_ME", "yes")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let env = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = env.lines().collect();
+    for bad in ["GHOSTTY_X=", "TERMINFO=", "LC_TERMINAL="] {
+        assert!(!lines.iter().any(|l| l.starts_with(bad)), "{bad} leaked: {env}");
+    }
+    assert!(lines.contains(&"TERM_PROGRAM=Agmen"), "{env}");
+    assert!(lines.contains(&"COLORTERM=truecolor"), "{env}");
+    assert!(lines.contains(&"KEEP_ME=yes"), "{env}");
 }
 
 #[test]
