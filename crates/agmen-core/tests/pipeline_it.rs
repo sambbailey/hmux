@@ -7,7 +7,7 @@ use agmen_core::status::{transition, Alert, Status, ViewCtx};
 use agmen_core::tmux::{SessionSpec, Tmux};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -25,6 +25,26 @@ const HOOK_ENV: [&str; 6] = [
     "AGMEN_APP_BIN",
 ];
 
+/// Serialises every process spawn in this test binary.
+///
+/// On macOS std creates pipes with `pipe()` + a separate `FD_CLOEXEC`
+/// (there is no `pipe2`), so a child forked by one test thread in between
+/// inherits another thread's pipe ends. When that child is long-lived (the
+/// tmux server, a relaunch worker running `sleep 5`) and the fd is a hook's
+/// stdin write end, that hook never sees EOF and the event is lost; this
+/// made the hook tests flaky under parallel `cargo test`. Holding this lock
+/// around each spawn closes the window.
+static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
+    SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn spawn(c: &mut Command) -> Child {
+    let _g = spawn_lock();
+    c.spawn().unwrap()
+}
+
 /// `agmen-hook` lives in another package, so `CARGO_BIN_EXE_*` is unavailable:
 /// build it once into this test's target dir and use that.
 fn hook_bin() -> &'static Path {
@@ -41,7 +61,7 @@ fn hook_bin() -> &'static Path {
         if profile_dir.file_name().unwrap() == "release" {
             c.arg("--release");
         }
-        let st = c.status().expect("run cargo build -p agmen-hook");
+        let st = spawn(&mut c).wait().expect("run cargo build -p agmen-hook");
         assert!(st.success(), "cargo build -p agmen-hook failed");
         let bin = profile_dir.join("agmen-hook");
         assert!(bin.is_file(), "{} missing", bin.display());
@@ -49,14 +69,16 @@ fn hook_bin() -> &'static Path {
         // freshly linked binary is slowed by macOS's security scan. Pay that
         // once here (no AGMEN_AGENT_ID → instant no-op) so no test's timed
         // section does.
-        let st = Command::new(&bin)
-            .arg("Stop")
-            .env_remove("AGMEN_AGENT_ID")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .expect("warm-up exec of agmen-hook");
+        let st = spawn(
+            Command::new(&bin)
+                .arg("Stop")
+                .env_remove("AGMEN_AGENT_ID")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
+        .wait()
+        .expect("warm-up exec of agmen-hook");
         assert!(st.success(), "warm-up exec of agmen-hook failed");
         bin
     })
@@ -79,7 +101,7 @@ fn run_hook(event: &str, stdin: &str, env: &[(&str, String)]) -> Output {
     for (k, v) in env {
         c.env(k, v);
     }
-    let mut child = c.spawn().unwrap();
+    let mut child = spawn(&mut c);
     child
         .stdin
         .take()
@@ -203,6 +225,7 @@ fn stdout_always_empty() {
 struct TmuxGuard(Tmux);
 impl Drop for TmuxGuard {
     fn drop(&mut self) {
+        let _g = spawn_lock();
         let _ = self.0.kill_server();
     }
 }
@@ -218,6 +241,7 @@ fn end_to_end_via_tmux() {
     let conf = dir.path().join("agmen.tmux.conf");
     std::fs::write(&conf, include_str!("../assets/agmen.tmux.conf")).unwrap();
     let tmux = TmuxGuard(Tmux::new(&format!("agmen-test-{}", rand_hex()), conf).unwrap());
+    let spawning = spawn_lock(); // tmux forks its long-lived server here
     tmux.0
         .new_session(&SessionSpec {
             name: "agm-wtest01-a000001".into(),
@@ -235,6 +259,7 @@ fn end_to_end_via_tmux() {
             ],
         })
         .unwrap();
+    drop(spawning);
 
     let got = recv_n(&rx, 5, Duration::from_secs(3));
     assert_eq!(got.len(), 5, "got {got:?}");
@@ -378,7 +403,7 @@ fn hook_does_not_hang_on_open_stdin() {
         .env("AGMEN_SPOOL", dir.path().join("spool.jsonl"))
         .env("AGMEN_RELAUNCH_CMD", "true");
     let t = Instant::now();
-    let mut child = c.spawn().unwrap();
+    let mut child = spawn(&mut c);
     let _stdin = child.stdin.take().unwrap(); // held open, never written
     let child = Mutex::new(child);
     let ok = wait_for(
@@ -448,7 +473,7 @@ fn slowly_streamed_payload_still_delivered() {
         .env("AGMEN_SOCKET", &sock)
         .env("AGMEN_SPOOL", dir.path().join("spool.jsonl"))
         .env("AGMEN_RELAUNCH_CMD", "true");
-    let mut child = c.spawn().unwrap();
+    let mut child = spawn(&mut c);
     let mut stdin = child.stdin.take().unwrap();
     let big = format!(
         r#"{{"tool_name":"Write","tool_input":{{"file_path":"/x","content":"{}"}}}}"#,
@@ -465,6 +490,46 @@ fn slowly_streamed_payload_still_delivered() {
     let got = recv_n(&rx, 1, Duration::from_secs(2));
     assert_eq!(got.len(), 1, "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(got[0].event, HookEvent::PermissionRequested { tool_name: "Write".into() });
+}
+
+/// Claude closes stdin after writing the payload; if it (or a leaked copy of
+/// the pipe) ever keeps it open, a complete JSON object is still delivered,
+/// promptly, rather than dropped when the idle window expires.
+#[test]
+fn complete_payload_delivered_without_eof() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("agmen.sock");
+    let rx = collect(HookServer::bind(&sock).unwrap());
+    let mut c = Command::new(hook_bin());
+    c.arg("PermissionRequest")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for k in HOOK_ENV {
+        c.env_remove(k);
+    }
+    c.env("AGMEN_AGENT_ID", AGENT)
+        .env("AGMEN_SOCKET", &sock)
+        .env("AGMEN_SPOOL", dir.path().join("spool.jsonl"))
+        .env("AGMEN_RELAUNCH_CMD", "true");
+    let mut child = spawn(&mut c);
+    let mut stdin = child.stdin.take().unwrap();
+    // A chunk ending in a `}` that is inside a string must not end the read.
+    stdin
+        .write_all(br#"{"tool_input":{"command":"echo }"#)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    stdin.write_all(br#""},"tool_name":"Bash"}"#).unwrap();
+    // stdin is held open from here on: no EOF until the end of the test.
+    let got = recv_n(&rx, 1, Duration::from_secs(2));
+    assert_eq!(got.len(), 1, "not delivered without EOF");
+    assert_eq!(got[0].event, HookEvent::PermissionRequested { tool_name: "Bash".into() });
+    let child = Mutex::new(child);
+    assert!(wait_for(
+        || child.lock().unwrap().try_wait().unwrap().is_some(),
+        Duration::from_secs(2)
+    ));
+    drop(stdin);
 }
 
 #[test]

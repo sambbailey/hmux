@@ -165,7 +165,9 @@ fn truncate_chars(s: &mut String, max: usize) {
     }
 }
 
-/// Read stdin to EOF (up to [`STDIN_CAP`]). Gives up when no byte arrives
+/// Read stdin to EOF (up to [`STDIN_CAP`]), or until it holds one complete
+/// JSON object (so a writer that never closes stdin, or a leaked copy of the
+/// pipe's write end, cannot cost the event). Gives up when no byte arrives
 /// for [`STDIN_IDLE`] (stdin held open but silent) or after
 /// [`STDIN_DEADLINE`] overall. A payload that is still streaming is not cut
 /// off by the idle window: under load a multi-MiB pipe transfer can take
@@ -199,11 +201,25 @@ fn read_stdin() -> Option<Vec<u8>> {
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(STDIN_IDLE.min(left)).ok()? {
-            Ok(Some(part)) => buf.extend_from_slice(&part),
+            Ok(Some(part)) => {
+                buf.extend_from_slice(&part);
+                if is_complete_object(&buf) {
+                    return Some(buf);
+                }
+            }
             Ok(None) => return Some(buf),
             Err(_) => return None,
         }
     }
+}
+
+/// True when `buf` is exactly one valid JSON object (plus whitespace). Only
+/// parses when the data ends in `}`, so streaming a big payload stays linear.
+fn is_complete_object(buf: &[u8]) -> bool {
+    let t = buf.trim_ascii();
+    t.starts_with(b"{")
+        && t.ends_with(b"}")
+        && serde_json::from_slice::<serde_json::Value>(t).is_ok()
 }
 
 fn now_ms() -> u64 {
