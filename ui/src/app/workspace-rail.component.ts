@@ -1,0 +1,175 @@
+import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
+import { WorkspaceDto } from './api.service';
+import { initials, railState, tileColour } from './rail';
+import { statusLabel } from './status';
+
+interface Tile {
+  ws: WorkspaceDto;
+  initials: string;
+  colour: string;
+  state: ReturnType<typeof railState>['state'];
+  needs: number;
+  label: string;
+}
+
+@Component({
+  selector: 'agm-workspace-rail',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <nav aria-label="Projects">
+      @for (t of tiles(); track t.ws.id) {
+        <button
+          type="button"
+          class="tile"
+          [class.selected]="t.ws.id === selectedId()"
+          [class.dragging]="dragId() === t.ws.id"
+          [attr.data-state]="t.state"
+          [style.--tint]="t.colour"
+          [title]="t.ws.name"
+          [attr.aria-label]="t.label"
+          [attr.aria-current]="t.ws.id === selectedId() ? 'true' : null"
+          draggable="true"
+          (click)="select.emit(t.ws.id)"
+          (contextmenu)="$event.preventDefault(); contextMenu.emit(t.ws)"
+          (dragstart)="onDragStart($event, t.ws.id)"
+          (dragover)="onDragOver($event)"
+          (drop)="onDrop($event, t.ws.id)"
+          (dragend)="dragId.set(null)"
+        >
+          <span class="pill" aria-hidden="true"></span>
+          <span class="face">{{ t.initials }}</span>
+          @if (t.state === 'working') {
+            <span class="ring" aria-hidden="true"></span>
+          }
+          @if (t.state === 'needs_you') {
+            <span class="badge" aria-hidden="true">{{ t.needs }}</span>
+          }
+          @if (t.state === 'done') {
+            <span class="dot" aria-hidden="true"></span>
+          }
+        </button>
+      }
+      <button type="button" class="add" title="Add project" aria-label="Add project" (click)="add.emit()">＋</button>
+    </nav>
+  `,
+  styles: `
+    :host {
+      display: block;
+      width: 56px;
+      height: 100%;
+      box-sizing: border-box;
+      padding-top: calc(var(--titlebar-h) + 8px);
+      background: #1b1c1f;
+      border-right: 1px solid var(--hairline);
+      overflow-y: auto;
+    }
+    nav { display: flex; flex-direction: column; align-items: center; gap: 8px; padding-bottom: 12px; }
+    button { font: inherit; padding: 0; border: 0; background: none; color: inherit; cursor: default; }
+    .tile {
+      position: relative; width: 40px; height: 40px; border-radius: 12px;
+      background: var(--surface); transition: border-radius 0.15s var(--ease), background 0.15s var(--ease);
+      outline: 2px solid transparent; outline-offset: 1px;
+    }
+    .tile:hover { background: #35363b; border-radius: 10px; }
+    .tile.selected { outline-color: var(--tint); border-radius: 10px; }
+    .tile:focus-visible { outline-color: var(--accent); }
+    .tile.dragging { opacity: 0.4; }
+    .face {
+      display: flex; align-items: center; justify-content: center; width: 100%; height: 100%;
+      color: var(--tint); font-size: 14px; font-weight: 600; letter-spacing: 0.02em;
+    }
+    .pill {
+      position: absolute; left: -8px; top: 50%; width: 4px; height: 0; border-radius: 0 4px 4px 0;
+      background: var(--text); transform: translateY(-50%); transition: height 0.15s var(--ease);
+    }
+    .tile:hover .pill { height: 12px; }
+    .tile.selected .pill { height: 24px; }
+    .badge {
+      position: absolute; right: -5px; top: -5px; min-width: 16px; height: 16px; padding: 0 4px;
+      box-sizing: border-box; border-radius: 8px; background: var(--st-needs-you); color: #1b1c1f;
+      font-size: 11px; font-weight: 700; line-height: 16px; text-align: center;
+      box-shadow: 0 0 0 2px #1b1c1f;
+    }
+    .dot {
+      position: absolute; right: -3px; bottom: -3px; width: 10px; height: 10px; border-radius: 50%;
+      background: var(--st-done); border: 2px solid #1b1c1f;
+    }
+    .ring {
+      position: absolute; inset: -3px; border-radius: 14px; pointer-events: none;
+      border: 2px solid rgba(76, 141, 255, 0.28); border-top-color: var(--st-running);
+      animation: spin 2.4s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) {
+      .ring { animation: none; border-color: var(--st-running); }
+      .tile, .pill { transition: none; }
+    }
+    .add {
+      width: 40px; height: 40px; border-radius: 12px; border: 1px dashed var(--field-border);
+      color: var(--text-2); font-size: 18px; line-height: 1;
+    }
+    .add:hover { color: var(--text); background: var(--hover); }
+    .add:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  `,
+})
+export class WorkspaceRailComponent {
+  readonly workspaces = input.required<WorkspaceDto[]>();
+  readonly selectedId = input<string | null>(null);
+  readonly select = output<string>();
+  readonly add = output<void>();
+  readonly reorder = output<string[]>();
+  readonly contextMenu = output<WorkspaceDto>();
+
+  protected readonly dragId = signal<string | null>(null);
+
+  protected readonly tiles = computed<Tile[]>(() =>
+    this.workspaces().map((ws) => {
+      const { state, needsCount } = railState(ws.agents);
+      const desc =
+        state === 'needs_you'
+          ? `${needsCount} ${statusLabel('needs_you').toLowerCase()}`
+          : state === 'working'
+            ? 'working'
+            : state === 'done'
+              ? 'done'
+              : 'quiet';
+      return {
+        ws,
+        initials: initials(ws.name),
+        colour: tileColour(ws.id),
+        state,
+        needs: needsCount,
+        label: `${ws.name}, ${desc}`,
+      };
+    }),
+  );
+
+  protected onDragStart(e: DragEvent, id: string): void {
+    this.dragId.set(id);
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', id);
+    }
+  }
+
+  protected onDragOver(e: DragEvent): void {
+    if (this.dragId() !== null) {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    }
+  }
+
+  protected onDrop(e: DragEvent, targetId: string): void {
+    e.preventDefault();
+    const from = this.dragId();
+    this.dragId.set(null);
+    if (from === null || from === targetId) return;
+    const ids = this.workspaces().map((w) => w.id);
+    const fi = ids.indexOf(from);
+    const ti = ids.indexOf(targetId);
+    if (fi < 0 || ti < 0) return;
+    ids.splice(fi, 1);
+    ids.splice(ti, 0, from);
+    this.reorder.emit(ids);
+  }
+}
