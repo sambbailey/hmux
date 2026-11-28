@@ -54,13 +54,24 @@ impl Paths {
 const LOGIN_PATH_TIMEOUT: Duration = Duration::from_secs(3);
 /// Marks where `$PATH` starts so rc-file chatter on stdout is ignored.
 const MARKER: &str = "__AGMEN_PATH__=";
+/// Marks where `$PATH` ends, so we can stop reading as soon as it arrives
+/// (a background process started by a profile may hold stdout open forever).
+const END_MARKER: &str = "__AGMEN_END__";
 
-/// The user's login-shell `PATH` (apps launched from Finder only get
-/// `/usr/bin:/bin:/usr/sbin:/sbin`). Computed once per process.
+/// The user's interactive login-shell `PATH` (apps launched from Finder only
+/// get `/usr/bin:/bin:/usr/sbin:/sbin`). Interactive so entries added in
+/// `~/.zshrc` (e.g. `~/.local/bin` for `claude`) are included. Computed once
+/// per process; bounded by a 3 s timeout.
 pub fn login_path() -> String {
     static CACHE: OnceLock<String> = OnceLock::new();
     CACHE
-        .get_or_init(|| query_login_path().unwrap_or_else(fallback_path))
+        .get_or_init(|| {
+            let shell = std::env::var("SHELL")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "/bin/zsh".to_string());
+            query_login_path_with(&shell, &[], LOGIN_PATH_TIMEOUT).unwrap_or_else(fallback_path)
+        })
         .clone()
 }
 
@@ -73,47 +84,68 @@ fn fallback_path() -> String {
     }
 }
 
-fn query_login_path() -> Option<String> {
-    let shell = std::env::var("SHELL")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "/bin/zsh".to_string());
-    let mut child = Command::new(&shell)
-        .arg("-l")
+/// Extract the PATH between the last [`MARKER`] and the following [`END_MARKER`].
+fn parse_marked(out: &str) -> Option<String> {
+    let (_, rest) = out.rsplit_once(MARKER)?;
+    let (path, _) = rest.split_once(END_MARKER)?;
+    let path = path.trim();
+    (!path.is_empty()).then(|| path.to_string())
+}
+
+/// Run `<shell> -l -i -c 'printf <marker>$PATH<end>'` and return the PATH.
+/// Returns as soon as the end marker is read; never waits longer than
+/// `timeout` (the shell is killed, the stdout reader abandoned).
+fn query_login_path_with(
+    shell: &str,
+    envs: &[(&str, &std::ffi::OsStr)],
+    timeout: Duration,
+) -> Option<String> {
+    let mut cmd = Command::new(shell);
+    cmd.arg("-l")
+        .arg("-i")
         .arg("-c")
-        .arg(format!("printf '{MARKER}%s' \"$PATH\""))
+        .arg(format!("printf '{MARKER}%s{END_MARKER}' \"$PATH\""))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().ok()?;
 
-    // Read stdout on a thread so a chatty shell can't block on a full pipe.
+    // Read stdout on a thread; it reports the PATH as soon as the end marker
+    // shows up (or whatever it has at EOF).
     let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut out = String::new();
-        let _ = stdout.read_to_string(&mut out);
-        out
-    });
-
-    let deadline = Instant::now() + LOGIN_PATH_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
+    let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(p) = parse_marked(&String::from_utf8_lossy(&buf)) {
+                        let _ = tx.send(Some(p));
+                        return;
+                    }
+                }
             }
         }
-    };
-    if !status.success() {
-        return None;
+        let _ = tx.send(parse_marked(&String::from_utf8_lossy(&buf)));
+    });
+
+    let deadline = Instant::now() + timeout;
+    let got = rx
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()
+        .flatten();
+    // Reap the shell: done already in the normal case; killed otherwise.
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        let _ = child.kill();
+        let _ = child.wait();
     }
-    let out = reader.join().ok()?;
-    let path = out.rsplit_once(MARKER)?.1.trim();
-    (!path.is_empty()).then(|| path.to_string())
+    got
 }
 
 #[cfg(test)]
@@ -154,6 +186,54 @@ mod tests {
         std::fs::write(&p.tmux_conf, "stale").unwrap();
         p.ensure().unwrap();
         assert!(std::fs::read_to_string(&p.tmux_conf).unwrap().contains("remain-on-exit on"));
+    }
+
+    #[test]
+    fn login_path_includes_interactive_rc_entries() {
+        // PATH entries added only in ~/.zshrc (e.g. ~/.local/bin for claude)
+        // must be found; a non-interactive login shell skips .zshrc.
+        if !Path::new("/bin/zsh").is_file() {
+            return;
+        }
+        let zdot = tempfile::tempdir().unwrap();
+        std::fs::write(
+            zdot.path().join(".zshrc"),
+            "export PATH=\"/qa/zshrc/bin:$PATH\"\necho rc chatter\n",
+        )
+        .unwrap();
+        let path = query_login_path_with(
+            "/bin/zsh",
+            &[("ZDOTDIR", zdot.path().as_os_str())],
+            LOGIN_PATH_TIMEOUT,
+        )
+        .expect("login path");
+        assert!(path.split(':').any(|d| d == "/qa/zshrc/bin"), "PATH was: {path}");
+    }
+
+    #[test]
+    fn login_path_not_blocked_by_background_child() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let sh = dir.path().join("fakeshell.sh");
+        std::fs::write(&sh, "#!/bin/sh\nsleep 20 &\nprintf '__AGMEN_PATH__=/fake/bin__AGMEN_END__'\n").unwrap();
+        std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = Instant::now();
+        let got = query_login_path_with(sh.to_str().unwrap(), &[], LOGIN_PATH_TIMEOUT);
+        assert!(start.elapsed() < Duration::from_secs(4), "took {:?}", start.elapsed());
+        assert_eq!(got.as_deref(), Some("/fake/bin"));
+    }
+
+    #[test]
+    fn login_path_times_out_on_hung_shell() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let sh = dir.path().join("hang.sh");
+        std::fs::write(&sh, "#!/bin/sh\nsleep 20\n").unwrap();
+        std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = Instant::now();
+        let got = query_login_path_with(sh.to_str().unwrap(), &[], Duration::from_millis(500));
+        assert!(start.elapsed() < Duration::from_secs(2), "took {:?}", start.elapsed());
+        assert_eq!(got, None);
     }
 
     #[cfg(target_os = "macos")]
