@@ -20,9 +20,10 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-const PANE_BG = '#1e1e1e';
+/** Matches --pane-bg in styles.css. */
+export const PANE_BG = '#1e1e1e';
 
-const TERMINAL_THEME = {
+export const TERMINAL_THEME = {
   background: PANE_BG,
   foreground: '#cccccc',
   cursor: '#aeafad',
@@ -59,8 +60,9 @@ const TERMINAL_THEME = {
   `,
   styles: [
     `
-      :host { display: flex; flex-direction: column; width: 100%; height: 100%; background: #1e1e1e; }
-      .host { flex: 1; min-height: 0; }
+      :host { display: flex; flex-direction: column; width: 100%; height: 100%; background: var(--pane-bg, #1e1e1e); }
+      /* No padding or border: FitAddon measures this element. */
+      .host { flex: 1; min-height: 0; padding: 0; border: 0; }
       .ended { font-family: Menlo, monospace; padding: 4px; color: #8a8d93; }
       .ended.error { color: #e5484d; }
     `,

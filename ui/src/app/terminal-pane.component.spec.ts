@@ -10,10 +10,12 @@ const term = vi.hoisted(() => ({
   cols: 100,
   rows: 30,
   textarea: undefined,
+  options: undefined as unknown,
 }));
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
-    constructor() {
+    constructor(opts: unknown) {
+      term.options = opts;
       return term as any;
     }
   },
@@ -23,7 +25,7 @@ vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: class {} }));
 
 import { TestBed } from '@angular/core/testing';
 import { AgmenApi } from './api.service';
-import { TerminalPaneComponent } from './terminal-pane.component';
+import { PANE_BG, TERMINAL_THEME, TerminalPaneComponent } from './terminal-pane.component';
 
 class FakeRO {
   observe() {}
@@ -55,6 +57,34 @@ describe('TerminalPaneComponent', () => {
     f.detectChanges();
     return f;
   }
+
+  it('theme_defines_all_ansi_colours_and_ui_keys', () => {
+    const keys = [
+      'background', 'foreground', 'cursor', 'selectionBackground',
+      'black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
+      'brightBlack', 'brightRed', 'brightGreen', 'brightYellow',
+      'brightBlue', 'brightMagenta', 'brightCyan', 'brightWhite',
+    ];
+    for (const k of keys) {
+      expect(TERMINAL_THEME[k as keyof typeof TERMINAL_THEME], k).toMatch(/^(#[0-9a-f]{6}|rgba\()/i);
+    }
+    expect(TERMINAL_THEME.background).toBe(PANE_BG);
+  });
+
+  it('passes_theme_to_terminal', () => {
+    make();
+    expect((term.options as { theme?: unknown }).theme).toBe(TERMINAL_THEME);
+  });
+
+  it('fit_host_has_no_padding_or_border', () => {
+    const f = make();
+    const host = (f.nativeElement as HTMLElement).querySelector('.host') as HTMLElement;
+    const cs = getComputedStyle(host);
+    for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
+      expect(cs.getPropertyValue(`padding-${side.toLowerCase()}`) || '0px', `padding-${side}`).toBe('0px');
+      expect(cs.getPropertyValue(`border-${side.toLowerCase()}-width`) || '0px', `border-${side}`).toMatch(/^0(px)?$/);
+    }
+  });
 
   it('attaches_on_init', () => {
     make();
