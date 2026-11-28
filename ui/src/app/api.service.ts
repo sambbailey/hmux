@@ -36,6 +36,18 @@ export interface AgentUpdatedEvent {
   name: string;
 }
 
+export interface SettingsDto {
+  /** Extra flags appended to `claude` for new and restarted agents. */
+  claudeArgs: string;
+  banners: boolean;
+  sound: boolean;
+  fontSize: number;
+}
+export interface HooksStatus {
+  installed: boolean;
+  settingsPath: string | null;
+}
+
 type Unlisten = () => void;
 
 @Injectable({ providedIn: 'root' })
@@ -111,6 +123,22 @@ export class AgmenApi {
   }
   restartAgent(agentId: string): Promise<void> {
     return invoke('restart_agent', { agentId });
+  }
+  getSettings(): Promise<SettingsDto> {
+    return invoke<SettingsDto>('get_settings');
+  }
+  /** Validates and saves; rejects with a string error when invalid. */
+  updateSettings(settings: SettingsDto): Promise<SettingsDto> {
+    return invoke<SettingsDto>('update_settings', { settings });
+  }
+  hooksStatus(): Promise<HooksStatus> {
+    return invoke<HooksStatus>('hooks_status');
+  }
+  reinstallHooks(): Promise<HooksStatus> {
+    return invoke<HooksStatus>('reinstall_hooks');
+  }
+  onSettingsChanged(cb: (e: SettingsDto) => void): Promise<Unlisten> {
+    return this.on<SettingsDto>('settings-changed', cb);
   }
   onAgentRemoved(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on<AgentIdEvent>('agent-removed', cb);

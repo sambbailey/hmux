@@ -1,0 +1,18 @@
+import type { SettingsDto } from './api.service';
+
+/** Limits match the backend (agmen-core `settings.rs` `validate`). */
+export const FONT_MIN = 10;
+export const FONT_MAX = 20;
+export const MAX_ARGS = 500;
+
+export const DEFAULT_SETTINGS: SettingsDto = { claudeArgs: '', banners: true, sound: true, fontSize: 13 };
+
+/** Why the settings would be rejected, or null when they are valid. Never clamps. */
+export function validateSettings(s: SettingsDto): string | null {
+  if (!Number.isInteger(s.fontSize) || s.fontSize < FONT_MIN || s.fontSize > FONT_MAX) {
+    return `Font size must be a whole number from ${FONT_MIN} to ${FONT_MAX}.`;
+  }
+  if (/[\r\n]/.test(s.claudeArgs)) return 'Flags cannot contain a newline.';
+  if (s.claudeArgs.length > MAX_ARGS) return `Flags must be ${MAX_ARGS} characters or fewer.`;
+  return null;
+}
