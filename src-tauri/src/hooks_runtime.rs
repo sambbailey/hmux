@@ -70,6 +70,12 @@ pub fn handle_msg(state: &CoreState, msg: HookMessage, sink: &mut impl EventSink
         eventlog::log(format!("hook for unknown agent {} ignored", msg.agent_id));
         return;
     };
+    // A Stopped agent's session is gone; late or spooled events from it must
+    // not resurrect it as Running/NeedsYou/Done or raise banners.
+    if agent.status == Status::Stopped {
+        eventlog::log(format!("hook for stopped agent {} ignored", msg.agent_id));
+        return;
+    }
     if let HookEvent::SessionStart { claude_session_id } = &msg.event {
         agent.claude_session_id = Some(claude_session_id.clone());
     }
@@ -284,6 +290,29 @@ mod tests {
         assert_eq!(
             store.agent(&AgentId(f.agent.clone())).unwrap().status,
             Status::Idle
+        );
+    }
+
+    #[test]
+    fn events_for_stopped_agent_ignored() {
+        let f = fixture();
+        f.state
+            .store
+            .lock()
+            .unwrap()
+            .agent_mut(&AgentId(f.agent.clone()))
+            .unwrap()
+            .status = Status::Stopped;
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        handle_msg(&f.state, msg(&f.agent, HookEvent::Stopped { last_message: Some("m1".into()) }), &mut sink);
+        handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
+        assert!(f.banners.lock().unwrap().is_empty());
+        assert!(sink.0.is_empty());
+        let store = f.state.store.lock().unwrap();
+        assert_eq!(
+            store.agent(&AgentId(f.agent.clone())).unwrap().status,
+            Status::Stopped
         );
     }
 
