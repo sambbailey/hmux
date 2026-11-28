@@ -1,6 +1,6 @@
 # Agmen — Workspaces Side Rail (Phase 3) — Design
 
-*Date: 2026-11-28 · Status: draft for approval · Parent spec: `2026-11-28-agmen-design.md`*
+*Date: 2026-11-28 · Status: approved by owner · Parent spec: `2026-11-28-agmen-design.md`*
 
 ## 1. Intent
 
@@ -16,7 +16,7 @@ Agmen currently shows a single workspace (project). The UI is hard-wired to `wor
 - Selecting a tile turns the sidebar and pane area into that project. Each workspace remembers its last-selected agent.
 - Add a workspace with a native folder picker, from the rail's ＋ and from the first-run card.
 - Right-click a tile for Rename, Reveal in Finder and Remove Project (with confirmation).
-- **⌘1–⌘9** switch to the Nth workspace (rail order). **⌘⇧1–⌘⇧9** select the Nth agent in the current workspace (sidebar order). Owner's request.
+- **⌘1–⌘9** switch to the Nth workspace (rail order). **⌥⌘1–⌥⌘9** select the Nth agent in the current workspace (sidebar order). Owner's choice (⌘⇧3/4/5 are macOS screenshot shortcuts).
 - Drag tiles to reorder.
 - Banner click switches to the right workspace and agent.
 
@@ -82,7 +82,7 @@ Priority: Needs you > Done > Working > Quiet. The **selected** treatment combine
 
 ### 5.3 Behaviour
 
-- **Shortcuts:** handled at the window level *before* xterm.js sees the key (xterm must not swallow them). ⌘1–9 → workspace N. ⌘⇧1–9 → agent N in the current workspace. Out-of-range numbers do nothing. Number keys are matched by physical key code (`Digit1`…`Digit9`) so ⇧ doesn't turn them into symbols. Note: macOS reserves ⌘⇧3/4/5 for screenshots system-wide, so those never reach the app unless the owner remaps them in System Settings → Keyboard → Shortcuts → Screenshots.
+- **Shortcuts:** handled at the window level *before* xterm.js sees the key (xterm must not swallow them). ⌘1–9 → workspace N. ⌥⌘1–9 → agent N in the current workspace. Out-of-range numbers do nothing. Number keys are matched by physical key code (`Digit1`…`Digit9`) so ⌥ doesn't turn them into symbols (⌥1 = ¡ on US layouts).
 - **Switch:** click a tile or press ⌘N (N = 1–9, by rail order). The sidebar and pane switch to that workspace. Its last-selected agent re-attaches (the existing pane attach/detach logic). The previously shown pane detaches, and its tmux session keeps running.
 - **Remembered selection:** per workspace, the last-selected agent id is kept in memory and persisted in the store (`Workspace.last_agent_id: Option<AgentId>`), so a relaunch restores it. The selected workspace is persisted too (`Store.selected_workspace_id`).
 - **Banner click / `focus-agent` event:** switch to that agent's workspace, then select the agent.
