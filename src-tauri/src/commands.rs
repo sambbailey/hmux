@@ -1,1 +1,235 @@
-//! `#[tauri::command]` handlers. Implemented in Task 9.
+//! `#[tauri::command]` handlers. Names are exact — the UI relies on them.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use agmen_core::ids::{AgentId, WorkspaceId};
+use agmen_core::pty;
+use agmen_core::status::Status;
+use agmen_core::store::{Agent, Store, Workspace};
+use serde::Serialize;
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::{AppHandle, Emitter, State};
+
+use crate::app_state::{lock, now_ms, status_name, AppState, PaneEntry};
+use crate::eventlog;
+use crate::hooks_runtime::{AgentIdEvent, AppSink, EventSink};
+
+type CmdResult<T> = Result<T, String>;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDto {
+    pub id: String,
+    pub name: String,
+    pub status: Status,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDto {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub agents: Vec<AgentDto>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StateDto {
+    pub workspaces: Vec<WorkspaceDto>,
+}
+
+impl From<&Agent> for AgentDto {
+    fn from(a: &Agent) -> Self {
+        AgentDto {
+            id: a.id.0.clone(),
+            name: a.name.clone(),
+            status: a.status,
+        }
+    }
+}
+
+impl From<&Workspace> for WorkspaceDto {
+    fn from(w: &Workspace) -> Self {
+        WorkspaceDto {
+            id: w.id.0.clone(),
+            name: w.name.clone(),
+            path: w.path.to_string_lossy().into_owned(),
+            agents: w.agents.iter().map(AgentDto::from).collect(),
+        }
+    }
+}
+
+pub fn state_dto(store: &Store) -> StateDto {
+    StateDto {
+        workspaces: store.workspaces.iter().map(WorkspaceDto::from).collect(),
+    }
+}
+
+#[tauri::command]
+pub fn get_state(state: State<'_, AppState>) -> StateDto {
+    state_dto(&lock(&state.store))
+}
+
+#[tauri::command]
+pub fn create_workspace(
+    state: State<'_, AppState>,
+    name: String,
+    path: String,
+) -> CmdResult<WorkspaceDto> {
+    let mut store = lock(&state.store);
+    let id = store.add_workspace(&name, Path::new(&path)).map_err(err)?;
+    store.save().map_err(err)?;
+    eventlog::log(format!("workspace created {id} {name:?} {path}"));
+    Ok(WorkspaceDto::from(
+        store.workspace(&id).expect("just added"),
+    ))
+}
+
+#[tauri::command]
+pub fn create_agent(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    name: Option<String>,
+) -> CmdResult<AgentDto> {
+    let name = name.filter(|n| !n.trim().is_empty());
+    let id = state
+        .spawn_agent(&WorkspaceId(workspace_id), name.as_deref(), None)
+        .map_err(|e| format!("{e:#}"))?;
+    let store = lock(&state.store);
+    Ok(AgentDto::from(store.agent(&id).expect("just added")))
+}
+
+#[tauri::command]
+pub fn attach_pane(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    agent_id: String,
+    cols: u16,
+    rows: u16,
+    on_data: Channel<InvokeResponseBody>,
+) -> CmdResult<()> {
+    state.detach(&agent_id);
+    let session = lock(&state.store)
+        .agent(&AgentId(agent_id.clone()))
+        .map(|a| a.session.clone())
+        .ok_or_else(|| format!("unknown agent {agent_id}"))?;
+    let argv = state.tmux.attach_argv(&session);
+    let closed = Arc::new(AtomicBool::new(false));
+    let exit_closed = closed.clone();
+    let exit_id = agent_id.clone();
+    let pty = pty::spawn(
+        &argv,
+        &[],
+        cols.max(1),
+        rows.max(1),
+        move |bytes| {
+            let _ = on_data.send(InvokeResponseBody::Raw(bytes.to_vec()));
+        },
+        move || {
+            if exit_closed.load(Ordering::SeqCst) {
+                return;
+            }
+            eventlog::log(format!("pane exited {exit_id}"));
+            let _ = app.emit("pane-exited", AgentIdEvent { agent_id: exit_id });
+        },
+    )
+    .map_err(|e| format!("{e:#}"))?;
+    let old = lock(&state.ptys).insert(agent_id.clone(), PaneEntry { pty, closed });
+    if let Some(old) = old {
+        old.close();
+    }
+    eventlog::log(format!("attach {agent_id} {cols}x{rows}"));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn write_pane(state: State<'_, AppState>, agent_id: String, data: String) -> CmdResult<()> {
+    let ptys = lock(&state.ptys);
+    let p = ptys
+        .get(&agent_id)
+        .ok_or_else(|| format!("pane {agent_id} not attached"))?;
+    p.pty.write(data.as_bytes()).map_err(err)
+}
+
+#[tauri::command]
+pub fn resize_pane(
+    state: State<'_, AppState>,
+    agent_id: String,
+    cols: u16,
+    rows: u16,
+) -> CmdResult<()> {
+    let ptys = lock(&state.ptys);
+    let p = ptys
+        .get(&agent_id)
+        .ok_or_else(|| format!("pane {agent_id} not attached"))?;
+    p.pty.resize(cols.max(1), rows.max(1)).map_err(err)
+}
+
+#[tauri::command]
+pub fn detach_pane(state: State<'_, AppState>, agent_id: String) {
+    if state.detach(&agent_id) {
+        eventlog::log(format!("detach {agent_id}"));
+    }
+}
+
+#[tauri::command]
+pub fn set_focused_agent(app: AppHandle, state: State<'_, AppState>, agent_id: Option<String>) {
+    state.set_focused_agent(agent_id, &mut AppSink(app));
+}
+
+#[tauri::command]
+pub fn stop_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
+    state.detach(&agent_id);
+    let id = AgentId(agent_id.clone());
+    let session = lock(&state.store)
+        .agent(&id)
+        .map(|a| a.session.clone())
+        .ok_or_else(|| format!("unknown agent {agent_id}"))?;
+    if state.tmux.has_session(&session).unwrap_or(false) {
+        state.tmux.kill_session(&session).map_err(err)?;
+    }
+    {
+        let mut store = lock(&state.store);
+        if let Some(a) = store.agent_mut(&id) {
+            eventlog::log(format!(
+                "transition {agent_id} {} → {} (stop)",
+                status_name(a.status),
+                status_name(Status::Stopped)
+            ));
+            a.status = Status::Stopped;
+            a.status_changed_ms = now_ms();
+        }
+        store.save().map_err(err)?;
+    }
+    AppSink(app).agent_status(&agent_id, Status::Stopped);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dto_is_camel_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(&dir.path().join("store.json")).unwrap();
+        let ws = store.add_workspace("Scran", dir.path()).unwrap();
+        store
+            .add_agent(&ws, None, agmen_core::store::AgentKind::Claude)
+            .unwrap();
+        let v = serde_json::to_value(state_dto(&store)).unwrap();
+        let w = &v["workspaces"][0];
+        assert_eq!(w["name"], "Scran");
+        assert!(w["path"].is_string());
+        assert_eq!(w["agents"][0]["name"], "agent 1");
+        assert_eq!(w["agents"][0]["status"], "idle");
+        assert!(w["agents"][0]["id"].as_str().unwrap().starts_with('a'));
+    }
+}

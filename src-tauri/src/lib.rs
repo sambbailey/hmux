@@ -1,4 +1,5 @@
-//! Agmen Tauri app. Wiring lands in Tasks 9–11.
+//! Agmen Tauri app: wires agmen-core into commands, events, the hook
+//! runtime and native notifications.
 
 pub mod app_state;
 pub mod commands;
@@ -7,9 +8,195 @@ pub mod hooks_runtime;
 pub mod lifecycle;
 pub mod notify;
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use agmen_core::installer::{hooks_installed, install_hooks};
+use agmen_core::paths::Paths;
+use agmen_core::store::Store;
+use agmen_core::tmux::Tmux;
+use tauri::{App, AppHandle, Emitter, Manager, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+use app_state::{autotest_command, lock, settings_path, sidecar_path, AppState, CoreState};
+use hooks_runtime::{AgentIdEvent, AppSink};
+use notify::{platform_notifier, ClickFn, LogFn};
+
+/// Bring the main window forward focused on `agent_id` (banner click).
+pub fn focus_agent(app: &AppHandle, agent_id: String) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        state.set_focused_agent(Some(agent_id.clone()), &mut AppSink(app.clone()));
+    }
+    eventlog::log(format!("focus-agent {agent_id}"));
+    let _ = app.emit("focus-agent", AgentIdEvent { agent_id });
+}
+
+fn startup(app: &mut App) -> anyhow::Result<()> {
+    let paths = Paths::from_env()?;
+    paths.ensure()?;
+    eventlog::init(paths.event_log.clone());
+    eventlog::log(format!("startup data_dir {}", paths.data_dir.display()));
+
+    let tmux = Tmux::new("agmen", paths.tmux_conf.clone())?;
+    eventlog::log("tmux ok");
+
+    let mut store = Store::load(&paths.store)?;
+    match tmux.list_sessions() {
+        Ok(live) => {
+            let orphans = store.reconcile(&live);
+            for o in &orphans {
+                eventlog::log(format!("orphan tmux session {o} (no store record)"));
+            }
+            store.save()?;
+            eventlog::log(format!("reconciled {} live session(s)", live.len()));
+        }
+        Err(e) => eventlog::log(format!("reconcile skipped: {e:#}")),
+    }
+
+    install_hooks_step();
+
+    let handle = app.handle().clone();
+    let on_click: ClickFn = Arc::new(move |agent_id: String| {
+        let h = handle.clone();
+        let _ = handle.run_on_main_thread(move || focus_agent(&h, agent_id));
+    });
+    let log: LogFn = Arc::new(|line: String| eventlog::log(line));
+    let notifier = platform_notifier(on_click, log);
+
+    let core = Arc::new(CoreState::new(store, paths, notifier));
+    app.manage(AppState::new(core, tmux));
+
+    hooks_runtime::start(app.handle().clone())?;
+
+    autotest_step(app.handle());
+
+    app.state::<AppState>().notifier.request_permission();
+    eventlog::log("startup complete");
+    Ok(())
+}
+
+fn install_hooks_step() {
+    let Some(settings) = settings_path() else {
+        eventlog::log("hooks not installed: no home directory");
+        return;
+    };
+    let Some(bin) = sidecar_path().filter(|p| p.is_file()) else {
+        eventlog::log(format!(
+            "hooks not installed: agmen-hook sidecar missing next to {:?}",
+            std::env::current_exe().ok()
+        ));
+        return;
+    };
+    match hooks_installed(&settings, &bin) {
+        Ok(true) => eventlog::log(format!(
+            "hooks installed (unchanged) {} -> {}",
+            settings.display(),
+            bin.display()
+        )),
+        _ => match install_hooks(&settings, &bin) {
+            Ok(_) => eventlog::log(format!(
+                "hooks installed {} -> {}",
+                settings.display(),
+                bin.display()
+            )),
+            Err(e) => eventlog::log(format!("hooks install failed: {e:#}")),
+        },
+    }
+}
+
+/// `AGMEN_AUTOTEST_WORKSPACE=<dir>`: ensure workspace `autotest` at that dir
+/// and one live agent running `AGMEN_AUTOTEST_AGENT_CMD` (default claude).
+fn autotest_step(app: &AppHandle) {
+    let Some(dir) = std::env::var_os("AGMEN_AUTOTEST_WORKSPACE").filter(|d| !d.is_empty()) else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let state = app.state::<AppState>();
+    let ws = {
+        let mut store = lock(&state.store);
+        let existing = store
+            .workspaces
+            .iter()
+            .find(|w| w.name == "autotest" && w.path == dir)
+            .map(|w| {
+                (
+                    w.id.clone(),
+                    w.agents
+                        .iter()
+                        .any(|a| a.status != agmen_core::status::Status::Stopped),
+                )
+            });
+        match existing {
+            Some(found) => Ok(found),
+            None => store
+                .add_workspace("autotest", &dir)
+                .and_then(|id| store.save().map(|_| (id, false))),
+        }
+    };
+    let (ws, has_live) = match ws {
+        Ok(v) => v,
+        Err(e) => {
+            eventlog::log(format!("autotest workspace failed: {e:#}"));
+            return;
+        }
+    };
+    eventlog::log(format!("autotest workspace {ws} {}", dir.display()));
+    if has_live {
+        return;
+    }
+    let cmd = autotest_command(std::env::var("AGMEN_AUTOTEST_AGENT_CMD").ok());
+    match state.spawn_agent(&ws, Some("autotest"), Some(cmd)) {
+        Ok(id) => eventlog::log(format!("autotest agent {id}")),
+        Err(e) => eventlog::log(format!("autotest agent failed: {e:#}")),
+    }
+}
+
+fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
+    if window.label() != "main" {
+        return;
+    }
+    if let WindowEvent::Focused(focused) = event {
+        let app = window.app_handle();
+        if let Some(state) = app.try_state::<AppState>() {
+            state.set_app_active(*focused, &mut AppSink(app.clone()));
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            commands::get_state,
+            commands::create_workspace,
+            commands::create_agent,
+            commands::attach_pane,
+            commands::write_pane,
+            commands::resize_pane,
+            commands::detach_pane,
+            commands::set_focused_agent,
+            commands::stop_agent,
+        ])
+        .setup(|app| {
+            if let Err(e) = startup(app) {
+                let msg = format!("Agmen could not start:\n\n{e:#}");
+                eventlog::log(format!("startup failed: {e:#}"));
+                let h = app.handle().clone();
+                app.dialog()
+                    .message(msg)
+                    .title("Agmen")
+                    .kind(MessageDialogKind::Error)
+                    .show(move |_| h.exit(1));
+            }
+            Ok(())
+        })
+        .on_window_event(on_window_event)
         .run(tauri::generate_context!())
         .expect("error while running Agmen");
 }
