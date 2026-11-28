@@ -12,7 +12,6 @@
     "core:menu:allow-popup",
     "core:resources:allow-close",
     "dialog:allow-ask",
-    "dialog:allow-open",
-    "opener:allow-reveal-item-in-dir"
+    "dialog:allow-open"
   ]
 }
