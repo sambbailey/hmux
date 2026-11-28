@@ -83,6 +83,46 @@ fn remain_on_exit_keeps_session() {
 }
 
 #[test]
+fn agent_shell_sources_interactive_rc() {
+    // claude often lives in a dir added only by ~/.zshrc (~/.local/bin).
+    use std::os::unix::fs::PermissionsExt;
+    if !std::path::Path::new("/bin/zsh").is_file() {
+        return;
+    }
+    let g = setup();
+    let zdot = g.dir.path().join("zdot");
+    let bin = g.dir.path().join("rcbin");
+    std::fs::create_dir_all(&zdot).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("qa-claude");
+    std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(zdot.join(".zshrc"), format!("export PATH=\"{}:$PATH\"\n", bin.display())).unwrap();
+    let out = g.dir.path().join("probe");
+    let mut cmd = agmen_core::tmux::agent_command("/bin/zsh");
+    *cmd.last_mut().unwrap() = format!("command -v qa-claude > {}; sleep 5", out.display());
+    let s = SessionSpec {
+        name: "agm-wtest-rc".into(),
+        cwd: PathBuf::from("/tmp"),
+        env: vec![
+            ("ZDOTDIR".into(), zdot.to_string_lossy().into_owned()),
+            ("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into()),
+        ],
+        command: cmd,
+    };
+    g.tmux.new_session(&s).unwrap();
+    let start = Instant::now();
+    loop {
+        let got = std::fs::read_to_string(&out).unwrap_or_default();
+        if got.contains("qa-claude") {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "qa-claude not found in agent shell: {got:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
 fn tmux_bin_resolves_without_path() {
     let old = std::env::var_os("PATH");
     std::env::set_var("PATH", "/usr/bin:/bin");

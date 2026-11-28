@@ -143,7 +143,8 @@ fn is_no_server(stderr: &str) -> bool {
     stderr.contains("no server running") || stderr.contains("error connecting")
 }
 
-/// `[shell, "-l", "-c", "exec claude"]`
+/// `[shell, "-l", "-i", "-c", "exec claude"]` — interactive login shell so
+/// PATH entries from `~/.zshrc` (where `claude` often lives) apply.
 pub fn agent_command(shell: &str) -> Vec<String> {
-    vec![shell.into(), "-l".into(), "-c".into(), "exec claude".into()]
+    vec![shell.into(), "-l".into(), "-i".into(), "-c".into(), "exec claude".into()]
 }
