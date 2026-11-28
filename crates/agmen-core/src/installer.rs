@@ -1,6 +1,11 @@
-//! Installs Agmen hooks into Claude Code's user settings. Implemented in Task 7.
+//! Installs Agmen hooks into Claude Code's user settings
+//! (`~/.claude/settings.json`), merged non-destructively with a backup.
 
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{anyhow, bail, Context};
+use serde_json::{json, Map, Value};
 
 pub const HOOK_EVENTS: [&str; 8] = [
     "SessionStart",
@@ -13,16 +18,408 @@ pub const HOOK_EVENTS: [&str; 8] = [
     "SessionEnd",
 ];
 
-/// Returns whether the file changed.
-pub fn install_hooks(_settings: &Path, _hook_bin: &Path) -> anyhow::Result<bool> {
-    todo!("Task 7: install_hooks")
+/// Marker identifying an entry as Agmen's: any of its commands contains this.
+const MARKER: &str = "agmen-hook";
+
+/// Add Agmen's hook entry for every event in [`HOOK_EVENTS`] to a Claude Code
+/// settings file. Existing Agmen entries are removed first (handles a moved
+/// binary); every other key and entry is preserved in order. Returns whether
+/// the file changed. A missing file is created; invalid JSON is an error and
+/// the file is left untouched. An existing file is backed up before change.
+pub fn install_hooks(settings: &Path, hook_bin: &Path) -> anyhow::Result<bool> {
+    let current = load(settings)?;
+    let mut root = current.clone().unwrap_or_else(|| Value::Object(Map::new()));
+    let hooks = hooks_obj(&mut root, settings)?;
+    for ev in HOOK_EVENTS {
+        let slot = hooks
+            .entry(ev.to_string())
+            .or_insert_with(|| Value::Array(vec![]));
+        let arr = slot
+            .as_array_mut()
+            .ok_or_else(|| anyhow!("{}: hooks.{ev} is not an array", settings.display()))?;
+        arr.retain(|e| !is_ours(e));
+        arr.push(our_entry(hook_bin, ev));
+    }
+    store(settings, current.as_ref(), &root)
 }
 
-/// Returns whether the file changed.
-pub fn uninstall_hooks(_settings: &Path) -> anyhow::Result<bool> {
-    todo!("Task 7: uninstall_hooks")
+/// Remove every Agmen entry. Event arrays left empty by the removal are
+/// dropped, as is a `hooks` object left empty by it. Missing file → `Ok(false)`.
+pub fn uninstall_hooks(settings: &Path) -> anyhow::Result<bool> {
+    let Some(current) = load(settings)? else {
+        return Ok(false);
+    };
+    if current.get("hooks").is_none() {
+        return Ok(false);
+    }
+    let mut root = current.clone();
+    let hooks = hooks_obj(&mut root, settings)?;
+    let was_empty = hooks.is_empty();
+    let mut emptied = vec![];
+    for (ev, slot) in hooks.iter_mut() {
+        if let Some(arr) = slot.as_array_mut() {
+            let before = arr.len();
+            arr.retain(|e| !is_ours(e));
+            if arr.is_empty() && before > 0 {
+                emptied.push(ev.clone());
+            }
+        }
+    }
+    for ev in emptied {
+        hooks.shift_remove(&ev);
+    }
+    if hooks.is_empty() && !was_empty {
+        root.as_object_mut()
+            .expect("load() guarantees an object")
+            .shift_remove("hooks");
+    }
+    store(settings, Some(&current), &root)
 }
 
-pub fn hooks_installed(_settings: &Path, _hook_bin: &Path) -> anyhow::Result<bool> {
-    todo!("Task 7: hooks_installed")
+/// True iff every event in [`HOOK_EVENTS`] has exactly one Agmen entry and it
+/// is the exact entry `install_hooks(settings, hook_bin)` would write.
+/// Missing file → `Ok(false)`.
+pub fn hooks_installed(settings: &Path, hook_bin: &Path) -> anyhow::Result<bool> {
+    let Some(root) = load(settings)? else {
+        return Ok(false);
+    };
+    let Some(hooks) = root.get("hooks").and_then(Value::as_object) else {
+        return Ok(false);
+    };
+    Ok(HOOK_EVENTS.iter().all(|ev| {
+        let ours: Vec<&Value> = hooks
+            .get(*ev)
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter(|e| is_ours(e)).collect())
+            .unwrap_or_default();
+        ours.len() == 1 && *ours[0] == our_entry(hook_bin, ev)
+    }))
+}
+
+/// `test -x '<bin>' && '<bin>' <Event>; exit 0` — a no-op (exit 0) if the
+/// binary later disappears, so a removed app never breaks Claude Code.
+fn hook_command(hook_bin: &Path, event: &str) -> String {
+    let q = sh_quote(&hook_bin.to_string_lossy());
+    format!("test -x {q} && {q} {event}; exit 0")
+}
+
+/// POSIX single-quote a string.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+fn our_entry(hook_bin: &Path, event: &str) -> Value {
+    json!({
+        "hooks": [{
+            "type": "command",
+            "command": hook_command(hook_bin, event),
+            "timeout": 5
+        }]
+    })
+}
+
+/// An entry is ours iff any of its commands contains `agmen-hook`.
+fn is_ours(entry: &Value) -> bool {
+    entry
+        .get("hooks")
+        .and_then(Value::as_array)
+        .is_some_and(|hs| {
+            hs.iter().any(|h| {
+                h.get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| c.contains(MARKER))
+            })
+        })
+}
+
+/// Parse the settings file. Missing → `None`. Invalid JSON / non-object → error.
+fn load(settings: &Path) -> anyhow::Result<Option<Value>> {
+    let text = match std::fs::read_to_string(settings) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", settings.display())),
+    };
+    let v: Value = serde_json::from_str(&text)
+        .with_context(|| format!("{} is not valid JSON", settings.display()))?;
+    if !v.is_object() {
+        bail!("{}: top level is not a JSON object", settings.display());
+    }
+    Ok(Some(v))
+}
+
+/// The `hooks` object of `root` (created if absent). Non-object → error.
+fn hooks_obj<'a>(
+    root: &'a mut Value,
+    settings: &Path,
+) -> anyhow::Result<&'a mut Map<String, Value>> {
+    root.as_object_mut()
+        .expect("load() guarantees an object")
+        .entry("hooks")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("{}: \"hooks\" is not an object", settings.display()))
+}
+
+/// Write `new` if it differs from `old`: back up an existing file first, then
+/// replace atomically (following a symlinked settings file to its target).
+fn store(settings: &Path, old: Option<&Value>, new: &Value) -> anyhow::Result<bool> {
+    if old == Some(new) {
+        return Ok(false);
+    }
+    let mut text = serde_json::to_string_pretty(new)?;
+    text.push('\n');
+    let target = if old.is_some() {
+        let target = std::fs::canonicalize(settings)
+            .with_context(|| format!("resolving {}", settings.display()))?;
+        let ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let mut name = settings.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".agmen-bak-{ms}"));
+        let backup = settings.with_file_name(name);
+        std::fs::copy(&target, &backup)
+            .with_context(|| format!("backing up to {}", backup.display()))?;
+        target
+    } else {
+        if let Some(parent) = settings.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        settings.to_path_buf()
+    };
+    let mut tmp_name = target.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(format!(".agmen-tmp-{}", std::process::id()));
+    let tmp = target.with_file_name(tmp_name);
+    std::fs::write(&tmp, &text).with_context(|| format!("writing {}", tmp.display()))?;
+    if let Ok(meta) = std::fs::metadata(&target) {
+        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    }
+    std::fs::rename(&tmp, &target)
+        .with_context(|| format!("replacing {}", target.display()))?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use std::path::PathBuf;
+
+    const BIN: &str = "/Applications/Agmen.app/Contents/MacOS/agmen-hook";
+
+    fn read(p: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    }
+
+    fn expected_cmd(bin: &str, ev: &str) -> String {
+        format!("test -x '{bin}' && '{bin}' {ev}; exit 0")
+    }
+
+    /// The owner's existing shape: caveman node hooks + other top-level keys.
+    fn owner_fixture() -> Value {
+        json!({
+            "model": "opus",
+            "env": {"FOO": "bar"},
+            "hooks": {
+                "SessionStart": [
+                    {"hooks": [{"type": "command", "command": "node ~/.claude/hooks/caveman-start.js"}]}
+                ],
+                "UserPromptSubmit": [
+                    {"matcher": "", "hooks": [{"type": "command", "command": "node ~/.claude/hooks/caveman-prompt.js", "timeout": 10}]}
+                ]
+            },
+            "statusLine": {"type": "command", "command": "echo hi"}
+        })
+    }
+
+    fn write_json(p: &Path, v: &Value) {
+        std::fs::write(p, serde_json::to_string_pretty(v).unwrap()).unwrap();
+    }
+
+    fn ours_per_event(v: &Value) -> Vec<(String, usize)> {
+        HOOK_EVENTS
+            .iter()
+            .map(|ev| {
+                let n = v["hooks"][*ev]
+                    .as_array()
+                    .map(|a| a.iter().filter(|e| is_ours(e)).count())
+                    .unwrap_or(0);
+                (ev.to_string(), n)
+            })
+            .collect()
+    }
+
+    fn backups(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("settings.json.agmen-bak-")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn install_into_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = dir.path().join("sub").join("settings.json");
+        assert!(install_hooks(&s, Path::new(BIN)).unwrap());
+        let v = read(&s);
+        let obj = v.as_object().unwrap();
+        assert_eq!(obj.keys().collect::<Vec<_>>(), vec!["hooks"]);
+        for ev in HOOK_EVENTS {
+            assert_eq!(
+                v["hooks"][ev],
+                json!([{"hooks": [{"type": "command", "command": expected_cmd(BIN, ev), "timeout": 5}]}]),
+                "{ev}"
+            );
+        }
+        // Pretty-printed, 2-space indent.
+        let text = std::fs::read_to_string(&s).unwrap();
+        assert!(text.starts_with("{\n  \"hooks\": {"), "{text}");
+        assert!(backups(s.parent().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn install_preserves_foreign_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = dir.path().join("settings.json");
+        let before = owner_fixture();
+        write_json(&s, &before);
+        assert!(install_hooks(&s, Path::new(BIN)).unwrap());
+        let v = read(&s);
+        assert_eq!(v["model"], before["model"]);
+        assert_eq!(v["env"], before["env"]);
+        assert_eq!(v["statusLine"], before["statusLine"]);
+        // Top-level key order preserved.
+        let keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, vec!["model", "env", "hooks", "statusLine"]);
+        // Foreign entries first and untouched, ours appended.
+        for ev in ["SessionStart", "UserPromptSubmit"] {
+            let arr = v["hooks"][ev].as_array().unwrap();
+            assert_eq!(arr.len(), 2, "{ev}");
+            assert_eq!(arr[0], before["hooks"][ev][0], "{ev}");
+            assert!(is_ours(&arr[1]), "{ev}");
+        }
+        assert!(ours_per_event(&v).iter().all(|(_, n)| *n == 1));
+    }
+
+    #[test]
+    fn install_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = dir.path().join("settings.json");
+        write_json(&s, &owner_fixture());
+        assert!(install_hooks(&s, Path::new(BIN)).unwrap());
+        let first = std::fs::read_to_string(&s).unwrap();
+        let nb = backups(dir.path()).len();
+        assert!(!install_hooks(&s, Path::new(BIN)).unwrap());
+        assert_eq!(std::fs::read_to_string(&s).unwrap(), first);
+        assert_eq!(backups(dir.path()).len(), nb, "no backup when unchanged");
+        assert!(ours_per_event(&read(&s)).iter().all(|(_, n)| *n == 1));
+    }
+
+    #[test]
+    fn install_replaces_moved_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = dir.path().join("settings.json");
+        write_json(&s, &owner_fixture());
+        install_hooks(&s, Path::new("/old/place/agmen-hook")).unwrap();
+        assert!(install_hooks(&s, Path::new(BIN)).unwrap());
+        let v = read(&s);
+        let text = serde_json::to_string(&v).unwrap();
+        assert!(!text.contains("/old/place"), "{text}");
+        assert!(ours_per_event(&v).iter().all(|(_, n)| *n == 1));
+        assert!(hooks_installed(&s, Path::new(BIN)).unwrap());
+        assert!(!hooks_installed(&s, Path::new("/old/place/agmen-hook")).unwrap());
+    }
+
+    #[test]
+    fn install_writes_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = dir.path().join("settings.json");
+        write_json(&s, &owner_fixture());
+        let original = std::fs::read_to_string(&s).unwrap();
+        install_hooks(&s, Path::new(BIN)).unwrap();
+        let b = backups(dir.path());
+        assert_eq!(b.len(), 1);
+        assert_eq!(std::fs::read_to_string(&b[0]).unwrap(), original);
+        let suffix = b[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .trim_start_matches("settings.json.agmen-bak-")
+            .to_string();
+        assert!(suffix.parse::<u64>().is_ok(), "{suffix}");
+    }
+
+    #[test]
+    fn install_rejects_invalid_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = dir.path().join("settings.json");
+        std::fs::write(&s, "{ not json").unwrap();
+        assert!(install_hooks(&s, Path::new(BIN)).is_err());
+        assert_eq!(std::fs::read_to_string(&s).unwrap(), "{ not json");
+        assert!(backups(dir.path()).is_empty());
+        // Valid JSON but not an object, or hooks not an object -> also refused.
+        std::fs::write(&s, "[1]").unwrap();
+        assert!(install_hooks(&s, Path::new(BIN)).is_err());
+        std::fs::write(&s, r#"{"hooks": 3}"#).unwrap();
+        assert!(install_hooks(&s, Path::new(BIN)).is_err());
+        assert_eq!(std::fs::read_to_string(&s).unwrap(), r#"{"hooks": 3}"#);
+        assert!(backups(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn uninstall_removes_only_ours() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = dir.path().join("settings.json");
+        let before = owner_fixture();
+        write_json(&s, &before);
+        install_hooks(&s, Path::new(BIN)).unwrap();
+        assert!(uninstall_hooks(&s).unwrap());
+        assert_eq!(read(&s), before);
+        assert!(!uninstall_hooks(&s).unwrap());
+        let missing = dir.path().join("nope.json");
+        assert!(!uninstall_hooks(&missing).unwrap());
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn hooks_installed_true_after_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = dir.path().join("settings.json");
+        assert!(!hooks_installed(&s, Path::new(BIN)).unwrap());
+        write_json(&s, &owner_fixture());
+        assert!(!hooks_installed(&s, Path::new(BIN)).unwrap());
+        install_hooks(&s, Path::new(BIN)).unwrap();
+        assert!(hooks_installed(&s, Path::new(BIN)).unwrap());
+        uninstall_hooks(&s).unwrap();
+        assert!(!hooks_installed(&s, Path::new(BIN)).unwrap());
+    }
+
+    #[test]
+    fn command_quotes_paths_with_single_quotes() {
+        let c = hook_command(Path::new("/x/it's/agmen-hook"), "Stop");
+        assert_eq!(
+            c,
+            r#"test -x '/x/it'\''s/agmen-hook' && '/x/it'\''s/agmen-hook' Stop; exit 0"#
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_follows_symlinked_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dotfiles-settings.json");
+        write_json(&real, &owner_fixture());
+        let s = dir.path().join("settings.json");
+        std::os::unix::fs::symlink(&real, &s).unwrap();
+        install_hooks(&s, Path::new(BIN)).unwrap();
+        assert!(std::fs::symlink_metadata(&s).unwrap().file_type().is_symlink());
+        assert!(hooks_installed(&real, Path::new(BIN)).unwrap());
+    }
 }
