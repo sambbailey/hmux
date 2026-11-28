@@ -230,6 +230,28 @@ describe('TerminalPaneComponent', () => {
     f.destroy();
   });
 
+  it('font_size_defaults_to_13_and_uses_the_input', () => {
+    make();
+    expect((term.options as { fontSize: number }).fontSize).toBe(13);
+    const f = TestBed.createComponent(TerminalPaneComponent);
+    f.componentRef.setInput('agentId', 'a1');
+    f.componentRef.setInput('fontSize', 16);
+    f.detectChanges();
+    expect((term.options as { fontSize: number }).fontSize).toBe(16);
+  });
+
+  it('font_size_change_applies_live_and_resizes', async () => {
+    const f = make();
+    await f.whenStable();
+    api.resizePane.mockClear();
+    f.componentRef.setInput('fontSize', 18);
+    f.detectChanges();
+    await f.whenStable();
+    expect((term.options as { fontSize: number }).fontSize).toBe(18);
+    expect(api.resizePane).toHaveBeenCalledWith('a1', 100, 30);
+    f.destroy();
+  });
+
   it('terminal_ignores_shortcut_keys', () => {
     make();
     expect(term.attachCustomKeyEventHandler).toHaveBeenCalledTimes(1);
