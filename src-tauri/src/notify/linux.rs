@@ -1,1 +1,53 @@
-//! Linux notifier (notify-rust). Implemented in Task 10.
+//! Linux notifier (freedesktop notifications via `notify-rust`). A "default"
+//! action is attached so clicking the banner body calls `on_click(agent_id)`
+//! where the desktop supports actions.
+
+use std::thread;
+
+use notify_rust::Notification;
+
+use super::{Banner, ClickFn, LogFn, Notifier};
+
+pub struct LinuxNotifier {
+    on_click: ClickFn,
+    log: LogFn,
+}
+
+impl LinuxNotifier {
+    pub fn new(on_click: ClickFn, log: LogFn) -> Self {
+        Self { on_click, log }
+    }
+}
+
+impl Notifier for LinuxNotifier {
+    fn request_permission(&self) {
+        // Freedesktop notifications need no permission prompt.
+        (self.log)("authorization granted=true (linux: no prompt)".into());
+    }
+
+    fn notify(&self, b: Banner) {
+        let on_click = self.on_click.clone();
+        let log = self.log.clone();
+        // `wait_for_action` blocks until the banner is closed or clicked.
+        thread::spawn(move || {
+            let shown = Notification::new()
+                .appname("Agmen")
+                .summary(&b.title)
+                .body(&b.body)
+                .action("default", "Open")
+                .show();
+            match shown {
+                Ok(handle) => {
+                    log(format!("banner posted {}-{}", b.agent_id, handle.id()));
+                    let agent_id = b.agent_id;
+                    handle.wait_for_action(|action| {
+                        if action == "default" {
+                            on_click(agent_id.clone());
+                        }
+                    });
+                }
+                Err(e) => log(format!("banner failed {e}")),
+            }
+        });
+    }
+}
