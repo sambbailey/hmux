@@ -1,7 +1,9 @@
 //! tmux manager on the private `agmen` socket.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context};
 
@@ -20,6 +22,52 @@ pub struct Tmux {
     socket_name: String,
     conf: PathBuf,
     bin: PathBuf,
+    timeout: Duration,
+}
+
+/// How long one tmux client command may take. Callers can hold the store
+/// lock across tmux calls (restart), so a hung tmux must not freeze the
+/// hook thread forever.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Run `c` capturing stdout/stderr, killing it after `timeout`.
+fn output_with_timeout(mut c: Command, timeout: Duration, what: &str) -> anyhow::Result<Output> {
+    let mut child = c
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("running {what}"))?;
+    // Drain both pipes on threads so a chatty child cannot block on a full pipe.
+    let drain = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out = drain(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
+    let err = drain(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(st) = child.try_wait().with_context(|| format!("waiting for {what}"))? {
+            break st;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            // Readers are left detached: a grandchild may still hold the pipes.
+            bail!("{what} timed out after {}s", timeout.as_secs_f32());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    Ok(Output {
+        status,
+        stdout: out.join().unwrap_or_default(),
+        stderr: err.join().unwrap_or_default(),
+    })
 }
 
 /// Terminal-identity vars set for every session process, whatever the
@@ -99,7 +147,17 @@ fn resolve_bin() -> Option<PathBuf> {
 impl Tmux {
     pub fn new(socket_name: &str, conf: PathBuf) -> anyhow::Result<Tmux> {
         let bin = resolve_bin().ok_or_else(|| anyhow!(NOT_FOUND))?;
-        Ok(Tmux { socket_name: socket_name.to_string(), conf, bin })
+        Ok(Tmux::with_bin(socket_name, conf, bin))
+    }
+
+    /// A manager using a specific tmux binary (tests use stand-ins).
+    pub fn with_bin(socket_name: &str, conf: PathBuf, bin: PathBuf) -> Tmux {
+        Tmux { socket_name: socket_name.to_string(), conf, bin, timeout: DEFAULT_TIMEOUT }
+    }
+
+    /// Per-command timeout (default [`DEFAULT_TIMEOUT`]).
+    pub fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
     }
 
     fn cmd(&self) -> Command {
@@ -122,10 +180,9 @@ impl Tmux {
     }
 
     fn run(&self, args: &[&str]) -> anyhow::Result<std::process::Output> {
-        self.cmd()
-            .args(args)
-            .output()
-            .with_context(|| format!("running tmux {}", args.join(" ")))
+        let mut c = self.cmd();
+        c.args(args);
+        output_with_timeout(c, self.timeout, &format!("tmux {}", args.join(" ")))
     }
 
     pub fn new_session(&self, s: &SessionSpec) -> anyhow::Result<()> {
@@ -149,7 +206,7 @@ impl Tmux {
             }
         }
         c.arg("--").args(with_identity(&s.command, &leaked)?);
-        let out = c.output().context("running tmux new-session")?;
+        let out = output_with_timeout(c, self.timeout, "tmux new-session")?;
         if !out.status.success() {
             bail!("tmux new-session failed: {}", String::from_utf8_lossy(&out.stderr).trim());
         }
@@ -330,6 +387,26 @@ pub fn valid_resume_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+/// `[shell, "-l"]`: an interactive login shell, for [`AgentKind::Shell`].
+///
+/// [`AgentKind::Shell`]: crate::store::AgentKind::Shell
+pub fn shell_command(shell: &str) -> Vec<String> {
+    vec![shell.into(), "-l".into()]
+}
+
+/// The command a restarted agent runs: Claude agents resume their Claude
+/// session ([`resume_command`]); shell agents get a fresh [`shell_command`].
+pub fn restart_command(
+    kind: crate::store::AgentKind,
+    shell: &str,
+    resume: Option<&str>,
+) -> Vec<String> {
+    match kind {
+        crate::store::AgentKind::Claude => resume_command(shell, resume),
+        crate::store::AgentKind::Shell => shell_command(shell),
+    }
+}
+
 /// [`agent_command`], resuming `resume` (`exec claude --resume <id>`) when it
 /// is a [`valid_resume_id`]; anything else starts a fresh `claude`.
 pub fn resume_command(shell: &str, resume: Option<&str>) -> Vec<String> {
@@ -344,6 +421,44 @@ pub fn resume_command(shell: &str, resume: Option<&str>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_command_follows_agent_kind() {
+        use crate::store::AgentKind;
+        assert_eq!(
+            restart_command(AgentKind::Claude, "/bin/zsh", Some("abc")),
+            resume_command("/bin/zsh", Some("abc"))
+        );
+        let sh = restart_command(AgentKind::Shell, "/bin/zsh", Some("abc"));
+        assert_eq!(sh, ["/bin/zsh", "-l"]);
+        assert!(!sh.join(" ").contains("claude"));
+    }
+
+    #[test]
+    fn hung_tmux_command_times_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("slow-tmux");
+        std::fs::write(&bin, "#!/bin/sh\nexec sleep 5\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut t = Tmux::with_bin("agmen-test-timeout", dir.path().join("conf"), bin);
+        t.set_timeout(Duration::from_millis(200));
+        let start = Instant::now();
+        let e = t.kill_session_if_exists("x").unwrap_err();
+        assert!(format!("{e:#}").contains("timed out"), "{e:#}");
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn tmux_output_is_captured() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("fake-tmux");
+        std::fs::write(&bin, "#!/bin/sh\necho 0 s1; echo 1 s2; echo 0 s3\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t = Tmux::with_bin("agmen-test-fake", dir.path().join("conf"), bin);
+        assert_eq!(t.live_sessions().unwrap(), ["s1", "s3"]);
+    }
 
     #[test]
     fn resume_ids_are_validated() {
