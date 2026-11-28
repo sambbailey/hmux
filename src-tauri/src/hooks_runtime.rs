@@ -65,6 +65,10 @@ pub fn handle_msg(state: &CoreState, msg: HookMessage, sink: &mut impl EventSink
         }
     };
 
+    eventlog::log(format!(
+        "view at hook pane_focused={} app_active={}",
+        view.pane_focused, view.app_active
+    ));
     let mut store = lock(&state.store);
     let Some(agent) = store.agent_mut(&id) else {
         eventlog::log(format!("hook for unknown agent {} ignored", msg.agent_id));
@@ -140,6 +144,22 @@ pub fn drain_spool(state: &CoreState, sink: &mut impl EventSink) {
 
 /// Bind the hook socket, start the server thread, then drain the spool.
 /// Binding fails if another Agmen holds the socket.
+/// Ask the main window whether it is really frontmost before deciding on a
+/// banner. Focus-change events alone are not reliable (none arrives when the
+/// window is already key at launch), which let banners through while the
+/// user was looking at the agent.
+fn refresh_app_active(app: &AppHandle, core: &CoreState) {
+    let Some(w) = app.get_webview_window("main") else {
+        return;
+    };
+    let active = w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false);
+    let mut v = lock(&core.view);
+    if v.app_active != active {
+        eventlog::log(format!("view app_active corrected {} → {active}", v.app_active));
+        v.app_active = active;
+    }
+}
+
 pub fn start(app: AppHandle) -> anyhow::Result<()> {
     let core: Arc<CoreState> = app.state::<AppState>().core.clone();
     let server = HookServer::bind(&core.paths.socket)?;
@@ -151,6 +171,7 @@ pub fn start(app: AppHandle) -> anyhow::Result<()> {
     let server_app = app.clone();
     server.spawn(move |msg| {
         let mut sink = AppSink(server_app.clone());
+        refresh_app_active(&server_app, &server_core);
         handle_msg(&server_core, msg, &mut sink);
     });
     drain_spool(&core, &mut AppSink(app));

@@ -81,6 +81,7 @@ impl CoreState {
             v.focused_agent = agent_id.clone();
             v.app_active
         };
+        eventlog::log(format!("view focused_agent={agent_id:?} app_active={active}"));
         if let (true, Some(id)) = (active, agent_id) {
             self.mark_viewed(&id, sink);
         }
@@ -94,6 +95,7 @@ impl CoreState {
             v.app_active = active;
             v.focused_agent.clone()
         };
+        eventlog::log(format!("view app_active={active} focused_agent={focused:?}"));
         if let (true, Some(id)) = (active, focused) {
             self.mark_viewed(&id, sink);
         }
