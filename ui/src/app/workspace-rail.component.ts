@@ -58,7 +58,7 @@ interface Tile {
       width: 56px;
       height: 100%;
       box-sizing: border-box;
-      padding-top: calc(var(--titlebar-h) + 8px);
+      padding-top: calc(var(--titlebar-h) + 12px);
       background: #1b1c1f;
       border-right: 1px solid var(--hairline);
       overflow-x: hidden;
@@ -72,7 +72,8 @@ interface Tile {
       outline: 2px solid transparent; outline-offset: 1px;
     }
     .tile:hover { background: #35363b; border-radius: 10px; }
-    .tile.selected { outline-color: var(--tint); border-radius: 10px; }
+    /* Selection is a fill plus the pill; outlines and rings mean working only. */
+    .tile.selected { background: color-mix(in srgb, var(--tint) 18%, var(--surface)); border-radius: 10px; }
     .tile:focus-visible { outline-color: var(--accent); }
     .tile.dragging { opacity: 0.4; }
     .face {
@@ -81,12 +82,12 @@ interface Tile {
     }
     .pill {
       position: absolute; left: -8px; top: 50%; width: 4px; height: 0; border-radius: 0 4px 4px 0;
-      background: var(--text); transform: translateY(-50%); transition: height 0.15s var(--ease);
+      background: var(--tint); transform: translateY(-50%); transition: height 0.15s var(--ease);
     }
     .tile:hover .pill { height: 12px; }
     .tile.selected .pill { height: 24px; }
     .badge {
-      position: absolute; right: -5px; top: -5px; min-width: 16px; height: 16px; padding: 0 4px;
+      position: absolute; z-index: 1; right: -6px; top: -6px; min-width: 16px; height: 16px; padding: 0 4px;
       box-sizing: border-box; border-radius: 8px; background: var(--st-needs-you); color: #1b1c1f;
       font-size: 11px; font-weight: 700; line-height: 16px; text-align: center;
       box-shadow: 0 0 0 2px #1b1c1f;
@@ -95,26 +96,27 @@ interface Tile {
     /* Same gentle pulse as the sidebar's needs-you dots. */
     @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
     .dot {
-      position: absolute; right: -3px; bottom: -3px; width: 10px; height: 10px; border-radius: 50%;
+      position: absolute; z-index: 1; right: -4px; bottom: -4px; width: 14px; height: 14px;
+      box-sizing: border-box; border-radius: 50%;
       background: var(--st-done); border: 2px solid #1b1c1f;
     }
     /* Static box that breathes: rotating a rounded square distorts it and overflows the rail. */
     .ring {
-      position: absolute; inset: -3px; border-radius: 14px; pointer-events: none;
-      border: 2px solid rgba(76, 141, 255, 0.9);
+      position: absolute; inset: -4px; border-radius: 16px; pointer-events: none;
+      border: 2px solid rgba(76, 141, 255, 0.6);
       animation: ring-pulse 2s ease-in-out infinite;
     }
-    @keyframes ring-pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 0.9; } }
+    @keyframes ring-pulse { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
     @media (prefers-reduced-motion: reduce) {
-      .ring { animation: none; opacity: 0.6; }
+      .ring { animation: none; opacity: 1; }
       .badge { animation: none; }
       .tile, .pill { transition: none; }
     }
     .add {
-      width: 40px; height: 40px; border-radius: 12px; border: 1px dashed var(--field-border);
+      width: 40px; height: 40px; border-radius: 12px; border: 1px dashed #5a5d66;
       color: var(--text-2); font-size: 18px; line-height: 1;
     }
-    .add:hover { color: var(--text); background: var(--hover); }
+    .add:hover { color: var(--text); background: var(--hover); border-style: solid; border-color: var(--text-2); }
     .add:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   `,
 })
