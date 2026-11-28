@@ -61,7 +61,7 @@ function errText(e: unknown): string {
       :host { display: block; height: 100vh; }
       .layout { display: flex; height: 100vh; }
       aside { width: 220px; flex: none; padding: 8px; box-sizing: border-box; overflow: auto; }
-      main { flex: 1; min-width: 0; height: 100vh; }
+      main { flex: 1; min-width: 0; height: 100vh; box-sizing: border-box; padding: 6px; background: #000; }
       ul { list-style: none; padding: 0; margin: 8px 0; }
       li { cursor: pointer; padding: 2px 0; }
       li.selected { font-weight: bold; }
