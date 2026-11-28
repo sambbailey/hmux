@@ -63,8 +63,8 @@ function errText(e: unknown): string {
   `,
   styles: [
     `
-      :host { display: block; height: 100vh; color: #d8d9dc; background: #1b1c1f; }
-      .layout { display: flex; height: 100vh; }
+      :host { display: block; height: 100%; color: #d8d9dc; background: #1b1c1f; }
+      .layout { display: flex; height: 100%; }
       aside {
         width: 220px; flex: none; padding: 10px 8px; box-sizing: border-box; overflow: auto;
         display: flex; flex-direction: column; background: #1b1c1f; border-right: 1px solid #2c2d31;
@@ -89,7 +89,7 @@ function errText(e: unknown): string {
       @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
       @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
       .version { margin-top: auto; padding: 0 8px; color: #8a8d93; font-size: 11px; }
-      main { flex: 1; min-width: 0; height: 100vh; box-sizing: border-box; padding: 6px; background: #1e1e1e; }
+      main { flex: 1; min-width: 0; min-height: 0; height: 100%; box-sizing: border-box; padding: 6px; background: var(--pane-bg, #1e1e1e); }
       .error { color: #e5484d; white-space: pre-wrap; padding: 4px 8px; font-size: 12px; }
       .create {
         display: flex; flex-direction: column; gap: 12px; box-sizing: border-box;
@@ -106,6 +106,7 @@ function errText(e: unknown): string {
       input:focus { border-color: #4c8dff; }
       .primary { padding: 7px 10px; border-radius: 6px; border: none; background: #4c8dff; color: #fff; font-weight: 500; }
       .primary:hover { background: #6199ff; }
+      .new:focus-visible, .primary:focus-visible { outline: 2px solid #4c8dff; outline-offset: 1px; }
     `,
   ],
 })

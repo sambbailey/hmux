@@ -1,4 +1,7 @@
-/* Full-window app: no page margin/scroll, so 100vh layouts fit exactly. */
+/* Terminal pane background, shared by main and the pane so no seam shows.
+   Keep in sync with PANE_BG in terminal-pane.component.ts (xterm's theme). */
+:root { --pane-bg: #1e1e1e; }
+/* Full-window app: no page margin/scroll; components fill it with height:100%. */
 html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #1b1c1f; color: #d8d9dc; }
 body { font-family: -apple-system, system-ui, sans-serif; font-size: 13px; cursor: default; }
 /* Thin, hidden-until-hover scrollbars (macOS feel). */
