@@ -6,3 +6,4 @@ ui/dist/
 src-tauri/binaries/
 src-tauri/gen/
 .DS_Store
+.claude/

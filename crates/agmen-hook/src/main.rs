@@ -23,6 +23,10 @@ const STDIN_TIMEOUT: Duration = Duration::from_millis(500);
 const SEND_TIMEOUT: Duration = Duration::from_millis(300);
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some(relaunch::WORKER_ARG) {
+        relaunch::worker();
+        std::process::exit(0);
+    }
     run();
     // Exit explicitly: a stdin reader thread may still be blocked.
     std::process::exit(0);

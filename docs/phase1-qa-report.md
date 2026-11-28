@@ -7,7 +7,7 @@ Checked against "Phase 1 done when" in `docs/superpowers/plans/2026-11-28-agmen-
 | Criterion | Status | Evidence |
 |---|---|---|
 | `npm test` green | Met | Re-run for this report. `cargo test --workspace` passes (20 app, 70 core, 8 pipeline_it, 16 tmux_it, 0 failures). `npm --prefix ui test -- --watch=false` passes (17/17). |
-| `scripts/e2e-phase1.sh` exits 0, including the real-Claude smoke step | Partly met | The fixer's full run passed ("E2E PASSED with 1 warning"; the warning is notification authorization `granted=false`, see section 4). Re-verification then found the script flaky: step 6 ("app not relaunched within 10 s") failed on 3 of 6 reruns. I did not re-run the script for this report. See bug 13. |
+| `scripts/e2e-phase1.sh` exits 0, including the real-Claude smoke step | Met | After the bug 13 fix: 6 of 6 consecutive runs passed, plus 1 run including the real-Claude smoke step. The only warning is notification authorization `granted=false` (see section 4). |
 | QA finds no open bug that blocks the Phase 1 goal | Met | The one blocker is fixed. The one open bug is a major test-script and relaunch race, not a core-flow failure. It is listed in section 2. |
 | Manual checklist written for the notification-permission step | Met | `docs/phase1-manual-checklist.md` |
 
@@ -31,7 +31,7 @@ Checked against "Phase 1 done when" in `docs/superpowers/plans/2026-11-28-agmen-
 | 10 | Minor | Agent spawns silently in `$HOME` when the workspace directory no longer exists. | Fixed (678b87f). Spawning now fails. |
 | 11 | Minor | Installer removes foreign hook commands that share an entry with an Agmen command, or that merely contain "agmen-hook". | Fixed (4bb7bc5). It matches only the exact command Agmen writes. |
 | 12 | Minor | Settings backup overwritten when two installs land in the same millisecond. Pane and create-form API errors were also unhandled rejections with a blank pane. | Fixed (1a3b321 for the backup, e5463d1 and 3324159 for the errors). |
-| 13 | Major | `scripts/e2e-phase1.sh` is flaky. The first launch after a build failed once (the fixer added a 45 s wait and one retry in bd90b77). Step 6 relaunch now fails about half the time: `open` issued right after the old process exits is silently dropped, probably because LaunchServices still sees the quitting instance. Adding `sleep 2` after step 5 passed 6 of 6. | **Open.** The same race may affect the product's hook relaunch (`open -g -b com.agmen.app`). |
+| 13 | Major | `scripts/e2e-phase1.sh` is flaky. The first launch after a build failed once (the fixer added a 45 s wait and one retry in bd90b77). Step 6 relaunch now fails about half the time: `open` issued right after the old process exits is silently dropped, probably because LaunchServices still sees the quitting instance. Adding `sleep 2` after step 5 passed 6 of 6. | **Fixed.** `agmen-hook` now spawns a detached `--relaunch-worker` that runs the launch command and retries (up to 6 times, 2 s each) until the app's socket answers. The hook itself still returns at once. Test: `relaunch_retries_until_app_answers`. |
 
 Notes on the fixes:
 - The agent now starts in an interactive shell, so anything `~/.zshrc` prints appears in the agent pane. A `.zshrc` slower than 3 s makes `login_path()` fall back to the fallback PATH.
@@ -44,7 +44,7 @@ Notes on the fixes:
 Suggestions the fixes already cover are left out, and so are duplicates. Numbering is for accept/reject replies.
 
 Reliability
-1. Fix bug 13 before calling Phase 1 closed. Retry `open` in the e2e script and in `agmen-hook`'s relaunch until a new instance appears, or wait until the old instance is deregistered. Why: a dropped relaunch leaves the event spooled until the next launch. Effort: small.
+1. ~~Fix bug 13~~ — done (relaunch worker with retries).
 2. Re-drain the spool periodically or on each received hook message, and re-run reconcile after the startup drain. Why: a hook whose connect fails just before bind, but whose append lands after the startup drain, sits in `spool.jsonl` until the next launch. Effort: small.
 3. Document that only attention events (`Stop`, `PermissionRequest`, ...) relaunch the app, and cap the spool size. Why: `PostToolUse` is spooled without relaunching, so the spool can grow without bound. Effort: small.
 4. Cap IPC line length. Why: a client can send an unbounded line with no newline and the server allocates all of it. Effort: small.
@@ -81,6 +81,6 @@ Full steps are in `docs/phase1-manual-checklist.md`. Build first with `npm run b
 5. Typing, arrow keys, Ctrl-C, long paste and window resize all feel right in Claude's TUI. This is also the first check of the new keyboard-focus fix.
 6. Quit with Cmd-Q, confirm `tmux -L agmen ls` still lists the session, then reopen and check the pane re-attaches.
 7. Closing the window leaves the app in the tray. Tray "Open Agmen" or the Dock icon restores it.
-8. Quit mid-task, then check that the next permission request or finish relaunches Agmen and posts the banner. Bug 13 may affect this step.
+8. Quit mid-task, then check that the next permission request or finish relaunches Agmen and posts the banner.
 
 Heads-up: without `AGMEN_CLAUDE_SETTINGS`, the app installs hooks into your real `~/.claude/settings.json`. It backs the file up first.

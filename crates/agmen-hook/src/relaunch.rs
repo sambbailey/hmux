@@ -1,30 +1,105 @@
 //! Relaunches the Agmen app in the background when it is not running.
+//!
+//! `relaunch()` must return immediately (the hook has a < 1 s budget), so it
+//! spawns a detached copy of `agmen-hook --relaunch-worker`. The worker runs
+//! the launch command and retries until the app's socket accepts connections:
+//! a launch issued while a just-quit instance is still deregistering from
+//! LaunchServices is silently dropped by `open`, so one attempt is not enough.
 
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-/// Relaunch Agmen in the background. Never waits.
+pub const WORKER_ARG: &str = "--relaunch-worker";
+/// Product default; with `AGMEN_RELAUNCH_CMD` (tests) the default is 1.
+const DEFAULT_ATTEMPTS: u32 = 6;
+const WAIT_PER_ATTEMPT: Duration = Duration::from_millis(2000);
+const POLL: Duration = Duration::from_millis(100);
+
+/// Spawn the detached relaunch worker. Never waits.
+pub fn relaunch() {
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("agmen-hook: relaunch failed: {e}");
+            return;
+        }
+    };
+    let mut cmd = Command::new(exe);
+    cmd.arg(WORKER_ARG);
+    detach(&mut cmd);
+    if let Err(e) = cmd.spawn() {
+        eprintln!("agmen-hook: relaunch failed: {e}");
+    }
+}
+
+fn attempts() -> u32 {
+    let default = if std::env::var("AGMEN_RELAUNCH_CMD").map_or(false, |c| !c.is_empty()) {
+        1
+    } else {
+        DEFAULT_ATTEMPTS
+    };
+    std::env::var("AGMEN_RELAUNCH_ATTEMPTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n: &u32| *n >= 1)
+        .unwrap_or(default)
+}
+
+fn app_up() -> bool {
+    std::env::var("AGMEN_SOCKET")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map_or(false, |s| UnixStream::connect(PathBuf::from(s)).is_ok())
+}
+
+/// Body of `agmen-hook --relaunch-worker`: launch, wait for the socket,
+/// retry. Stops as soon as the app answers.
+pub fn worker() {
+    for _ in 0..attempts() {
+        if app_up() {
+            return;
+        }
+        let mut cmd = launch_cmd();
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        match cmd.status() {
+            Ok(_) => {}
+            Err(e) => eprintln!("agmen-hook: relaunch failed: {e}"),
+        }
+        let start = Instant::now();
+        while start.elapsed() < WAIT_PER_ATTEMPT {
+            if app_up() {
+                return;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+}
+
+fn detach(cmd: &mut Command) {
+    // Own process group, no inherited stdio (stdout must stay clean, and
+    // Claude must not wait on our pipes).
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+}
+
+/// The command that starts the app.
 ///
 /// - `AGMEN_RELAUNCH_CMD` set → run it via `sh -c` (tests, QA).
 /// - macOS → `open -g -b com.agmen.app --args --background`.
 /// - Linux → `AGMEN_APP_BIN` (or `agmen` on PATH) with `--background`.
-pub fn relaunch() {
-    let mut cmd = match std::env::var("AGMEN_RELAUNCH_CMD") {
+fn launch_cmd() -> Command {
+    match std::env::var("AGMEN_RELAUNCH_CMD") {
         Ok(c) if !c.is_empty() => {
             let mut sh = Command::new("/bin/sh");
             sh.arg("-c").arg(c);
             sh
         }
         _ => platform_cmd(),
-    };
-    // Detach: own process group, no inherited stdio (stdout must stay clean,
-    // and Claude must not wait on our pipes).
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
-    if let Err(e) = cmd.spawn() {
-        eprintln!("agmen-hook: relaunch failed: {e}");
     }
 }
 

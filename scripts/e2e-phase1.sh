@@ -217,9 +217,10 @@ printf '%s' '{"tool_name":"Bash"}' |
   AGMEN_SOCKET="$DIR/agmen.sock" \
   AGMEN_SPOOL="$DIR/spool.jsonl" \
   AGMEN_RELAUNCH_CMD="$RELAUNCH" \
+  AGMEN_RELAUNCH_ATTEMPTS=6 \
   "$HOOK" PermissionRequest
-for _ in $(seq 1 50); do app_running && break; sleep 0.2; done
-app_running || fail "app not relaunched within 10 s"
+for _ in $(seq 1 100); do app_running && break; sleep 0.2; done
+app_running || fail "app not relaunched within 20 s"
 pass "app relaunched by hook"
 relaunched_ok=0
 for _ in $(seq 1 50); do

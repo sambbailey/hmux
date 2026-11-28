@@ -16,11 +16,12 @@ const AGENT: &str = "a000001";
 
 /// Env vars the hook reads; always cleared so a test run inside a real Agmen
 /// agent never talks to (or relaunches) the real app.
-const HOOK_ENV: [&str; 5] = [
+const HOOK_ENV: [&str; 6] = [
     "AGMEN_AGENT_ID",
     "AGMEN_SOCKET",
     "AGMEN_SPOOL",
     "AGMEN_RELAUNCH_CMD",
+    "AGMEN_RELAUNCH_ATTEMPTS",
     "AGMEN_APP_BIN",
 ];
 
@@ -263,6 +264,31 @@ fn end_to_end_via_tmux() {
         }
     );
     assert!(!spool_path.exists());
+}
+
+/// `open` silently drops a launch issued while a just-quit instance is still
+/// deregistering, so the relaunch worker must retry until the socket answers.
+#[test]
+fn relaunch_retries_until_app_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("agmen.sock"); // never comes up
+    let counter = dir.path().join("attempts");
+    let env = [
+        ("AGMEN_AGENT_ID", AGENT.to_string()),
+        ("AGMEN_SOCKET", sock.display().to_string()),
+        ("AGMEN_SPOOL", dir.path().join("spool.jsonl").display().to_string()),
+        ("AGMEN_RELAUNCH_CMD", format!("echo x >> '{}'", counter.display())),
+        ("AGMEN_RELAUNCH_ATTEMPTS", "3".to_string()),
+    ];
+    hook_bin(); // build outside the timed section
+    let start = Instant::now();
+    let out = run_hook("PermissionRequest", r#"{"tool_name":"Bash"}"#, &env);
+    assert!(out.status.success() && out.stdout.is_empty());
+    assert!(start.elapsed() < Duration::from_secs(1), "hook must not wait for the worker");
+    let count = || std::fs::read_to_string(&counter).map_or(0, |s| s.lines().count());
+    assert!(wait_for(|| count() == 3, Duration::from_secs(10)), "3 attempts, got {}", count());
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(count(), 3, "worker stops after AGMEN_RELAUNCH_ATTEMPTS");
 }
 
 #[test]
