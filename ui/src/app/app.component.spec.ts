@@ -1,9 +1,10 @@
 import { TestBed } from '@angular/core/testing';
 import { Component, input } from '@angular/core';
-import { AppComponent } from './app.component';
+import { AppComponent, tildePath } from './app.component';
 import { AgmenApi, StateDto } from './api.service';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
+import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.service';
 import { vi } from 'vitest';
 
 @Component({ selector: 'agm-terminal-pane', template: '' })
@@ -15,6 +16,12 @@ let menu: {
   show: ReturnType<typeof vi.fn>;
   confirmRemove: ReturnType<typeof vi.fn>;
   pick?: (a: AgentMenuAction) => void;
+};
+
+let wsMenu: {
+  open: ReturnType<typeof vi.fn>;
+  confirmRemove: ReturnType<typeof vi.fn>;
+  handlers?: WorkspaceMenuHandlers;
 };
 
 function setup(
@@ -29,7 +36,20 @@ function setup(
     }),
     confirmRemove: vi.fn(async () => confirm),
   };
+  wsMenu = {
+    open: vi.fn(async (_ws: unknown, h: WorkspaceMenuHandlers) => {
+      wsMenu.handlers = h;
+    }),
+    confirmRemove: vi.fn(async () => confirm),
+  };
   const api = {
+    selectWorkspace: vi.fn(async () => {}),
+    renameWorkspace: vi.fn(async (id: string, name: string) => ({ id, name: name.trim(), path: '/x', agents: [] })),
+    reorderWorkspaces: vi.fn(async () => {}),
+    removeWorkspace: vi.fn(async () => {}),
+    revealWorkspace: vi.fn(async () => {}),
+    pickFolder: vi.fn(async (): Promise<string | null> => null),
+    setFocusedAgent: vi.fn(async () => {}),
     removeAgent: vi.fn(async () => {}),
     renameAgent: vi.fn(async (id: string, name: string) => ({ id, name: name.trim(), status: 'running' })),
     restartAgent: vi.fn(async () => {}),
@@ -44,11 +64,14 @@ function setup(
     onPaneExited: async () => () => {},
     onAgentRemoved: async (cb: any) => ((handlers['removed'] = cb), () => {}),
     onAgentUpdated: async (cb: any) => ((handlers['updated'] = cb), () => {}),
+    onWorkspacesChanged: async (cb: any) => ((handlers['wsChanged'] = cb), () => {}),
+    onWorkspaceRemoved: async (cb: any) => ((handlers['wsRemoved'] = cb), () => {}),
   };
   TestBed.configureTestingModule({
     providers: [
       { provide: AgmenApi, useValue: api },
       { provide: AgentMenuService, useValue: menu },
+      { provide: WorkspaceMenuService, useValue: wsMenu },
     ],
   });
   TestBed.overrideComponent(AppComponent, {
@@ -104,6 +127,17 @@ async function render() {
   return f;
 }
 
+describe('tildePath', () => {
+  it('shortens the home directory only', () => {
+    expect(tildePath('/Users/sam/Development/remux')).toBe('~/Development/remux');
+    expect(tildePath('/Users/sam')).toBe('~');
+    expect(tildePath('/home/sam/x')).toBe('~/x');
+    expect(tildePath('/Users/sammy-x/y')).toBe('~/y');
+    expect(tildePath('/opt/Users/sam')).toBe('/opt/Users/sam');
+    expect(tildePath('/x')).toBe('/x');
+  });
+});
+
 describe('AppComponent', () => {
   it('shows_version_in_sidebar_footer', async () => {
     setup(twoAgents);
@@ -111,14 +145,6 @@ describe('AppComponent', () => {
     expect((f.nativeElement as HTMLElement).querySelector('aside .version')?.textContent).toContain(
       'v0.1.0 · abc1234',
     );
-  });
-
-  it('shows_create_form_when_no_workspace', async () => {
-    setup({ workspaces: [] });
-    const f = await render();
-    const el = f.nativeElement as HTMLElement;
-    expect(el.querySelector('form')).toBeTruthy();
-    expect(el.textContent).toContain('Create');
   });
 
   it('lists_agents_with_status', async () => {
@@ -301,23 +327,6 @@ describe('AppComponent', () => {
     expect(h.api.renameAgent).toHaveBeenCalledTimes(1);
   });
 
-  it('shows_error_when_create_workspace_fails', async () => {
-    setup(
-      { workspaces: [] },
-      {
-        createWorkspace: async () => {
-          throw '/nope is not an existing directory';
-        },
-      },
-    );
-    const f = await render();
-    f.componentInstance.formName = 'x';
-    f.componentInstance.formPath = '/nope';
-    await f.componentInstance.create(new Event('submit'));
-    f.detectChanges();
-    expect((f.nativeElement as HTMLElement).textContent).toContain('/nope is not an existing directory');
-  });
-
   it('shows_error_when_new_agent_fails', async () => {
     setup(twoAgents, {
       createAgent: async () => {
@@ -376,5 +385,394 @@ describe('AppComponent', () => {
     expect((f.nativeElement as HTMLElement).querySelector('main .empty')?.textContent).toContain(
       'No agent selected',
     );
+  });
+
+  describe('workspaces', () => {
+    const three: StateDto = {
+      selectedWorkspaceId: 'w2',
+      workspaces: [
+        {
+          id: 'w1',
+          name: 'Remux',
+          path: '/r',
+          lastAgentId: 'a1',
+          agents: [
+            { id: 'a1', name: 'r one', status: 'needs_you' },
+            { id: 'a2', name: 'r two', status: 'needs_you' },
+          ],
+        },
+        {
+          id: 'w2',
+          name: 'Scran',
+          path: '/s',
+          lastAgentId: 'b2',
+          agents: [
+            { id: 'b1', name: 's one', status: 'idle' },
+            { id: 'b2', name: 's two', status: 'done' },
+            { id: 'b3', name: 's three', status: 'idle' },
+          ],
+        },
+        { id: 'w3', name: 'Census', path: '/c', lastAgentId: null, agents: [] },
+      ],
+    };
+
+    const tiles = (f: any): HTMLButtonElement[] =>
+      Array.from((f.nativeElement as HTMLElement).querySelectorAll('agm-workspace-rail .tile'));
+    const wsName = (f: any) =>
+      (f.nativeElement as HTMLElement).querySelector('aside .ws-name')?.textContent?.trim();
+    const press = (code: string, mods: KeyboardEventInit) => {
+      const ev = new KeyboardEvent('keydown', { code, bubbles: true, cancelable: true, ...mods });
+      document.body.dispatchEvent(ev);
+      return ev;
+    };
+
+    it('rail_shows_all_workspaces', async () => {
+      setup(three);
+      const f = await render();
+      expect(tiles(f).length).toBe(3);
+      expect(tiles(f).map((t) => t.title)).toEqual(['Remux', 'Scran', 'Census']);
+      // Initial selection and last agent come from the backend state.
+      expect(f.componentInstance.selectedWorkspaceId()).toBe('w2');
+      expect(tiles(f)[1].classList).toContain('selected');
+      expect(wsName(f)).toBe('Scran');
+      expect(f.componentInstance.selectedId()).toBe('b2');
+    });
+
+    it('stale_selection_falls_back_to_first', async () => {
+      setup({ ...three, selectedWorkspaceId: 'gone' });
+      const f = await render();
+      expect(wsName(f)).toBe('Remux');
+      expect(f.componentInstance.selectedId()).toBe('a1');
+    });
+
+    it('switching_workspace_shows_its_agents_and_last_agent', async () => {
+      const h = setup(three);
+      const f = await render();
+      tiles(f)[0].click();
+      await settle(f);
+      expect(h.api.selectWorkspace).toHaveBeenCalledWith('w1');
+      expect(wsName(f)).toBe('Remux');
+      expect(rows(f).map((r) => r.querySelector('.name')?.textContent)).toEqual(['r one', 'r two']);
+      expect(f.componentInstance.selectedId()).toBe('a1');
+      // Pick another agent, go away and come back: it is remembered.
+      rows(f)[1].click();
+      await settle(f);
+      tiles(f)[1].click();
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('b2');
+      tiles(f)[0].click();
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      // An empty workspace selects no agent and shows the empty state.
+      tiles(f)[2].click();
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBeNull();
+      expect(f.nativeElement.querySelector('main .empty')?.textContent).toContain('No agents yet');
+    });
+
+    it('clicking_the_current_tile_does_nothing', async () => {
+      const h = setup(three);
+      const f = await render();
+      tiles(f)[1].click();
+      await settle(f);
+      expect(h.api.selectWorkspace).not.toHaveBeenCalled();
+    });
+
+    it('focus_event_switches_workspace', async () => {
+      const h = setup(three);
+      const f = await render();
+      h['focus']({ agentId: 'a2' });
+      await settle(f);
+      expect(f.componentInstance.selectedWorkspaceId()).toBe('w1');
+      expect(h.api.selectWorkspace).toHaveBeenCalledWith('w1');
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      expect(wsName(f)).toBe('Remux');
+      expect(f.nativeElement.querySelector('.pane-head')?.textContent).toContain('r two');
+    });
+
+    it('focus_event_in_current_workspace_does_not_switch', async () => {
+      const h = setup(three);
+      const f = await render();
+      h['focus']({ agentId: 'b3' });
+      await settle(f);
+      expect(h.api.selectWorkspace).not.toHaveBeenCalled();
+      expect(f.componentInstance.selectedId()).toBe('b3');
+    });
+
+    it('cmd_digit_switches_workspace', async () => {
+      const h = setup(three);
+      const f = await render();
+      const ev = press('Digit1', { metaKey: true });
+      await settle(f);
+      expect(ev.defaultPrevented).toBe(true);
+      expect(wsName(f)).toBe('Remux');
+      expect(h.api.selectWorkspace).toHaveBeenCalledWith('w1');
+      press('Digit3', { metaKey: true });
+      await settle(f);
+      expect(wsName(f)).toBe('Census');
+      // Out of range: nothing happens (still swallowed).
+      const out = press('Digit9', { metaKey: true });
+      await settle(f);
+      expect(out.defaultPrevented).toBe(true);
+      expect(wsName(f)).toBe('Census');
+      // No modifier: not a shortcut.
+      const plain = press('Digit1', {});
+      await settle(f);
+      expect(plain.defaultPrevented).toBe(false);
+      expect(wsName(f)).toBe('Census');
+      f.destroy();
+    });
+
+    it('alt_cmd_digit_selects_agent', async () => {
+      const h = setup(three);
+      const f = await render();
+      press('Digit1', { metaKey: true, altKey: true });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('b1');
+      press('Digit3', { metaKey: true, altKey: true });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('b3');
+      press('Digit4', { metaKey: true, altKey: true });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('b3');
+      expect(h.api.selectWorkspace).not.toHaveBeenCalled();
+      f.destroy();
+    });
+
+    it('shortcuts_ignored_while_renaming', async () => {
+      const h = setup(three);
+      const f = await render();
+      await openMenu(f, 0, 'rename');
+      const input = renameInput(f);
+      expect(document.activeElement).toBe(input);
+      const ev = press('Digit1', { metaKey: true });
+      await settle(f);
+      expect(ev.defaultPrevented).toBe(false);
+      expect(wsName(f)).toBe('Scran');
+      expect(h.api.selectWorkspace).not.toHaveBeenCalled();
+      // xterm's helper textarea does not count as typing in a field.
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      await settle(f);
+      const ta = document.createElement('textarea');
+      ta.className = 'xterm-helper-textarea';
+      document.body.appendChild(ta);
+      ta.focus();
+      press('Digit1', { metaKey: true });
+      await settle(f);
+      expect(wsName(f)).toBe('Remux');
+      ta.remove();
+      f.destroy();
+    });
+
+    it('shortcut_listener_removed_on_destroy', async () => {
+      const h = setup(three);
+      const f = await render();
+      f.destroy();
+      press('Digit1', { metaKey: true });
+      await new Promise((r) => setTimeout(r));
+      expect(h.api.selectWorkspace).not.toHaveBeenCalled();
+    });
+
+    it('first_run_choose_folder_creates_and_selects', async () => {
+      const created = { id: 'w9', name: 'proj', path: '/p/proj', agents: [], lastAgentId: null };
+      const createWorkspace = vi.fn(async () => created);
+      const h = setup({ workspaces: [], selectedWorkspaceId: null }, { createWorkspace });
+      h.api.pickFolder.mockImplementation(async () => '/p/proj');
+      const f = await render();
+      const el = f.nativeElement as HTMLElement;
+      expect(el.querySelector('.create input')).toBeNull();
+      const btn = el.querySelector('.create button.primary') as HTMLButtonElement;
+      expect(btn.textContent).toContain('Choose folder');
+      btn.click();
+      await settle(f);
+      expect(h.api.pickFolder).toHaveBeenCalled();
+      expect(createWorkspace).toHaveBeenCalledWith('', '/p/proj');
+      expect(f.componentInstance.selectedWorkspaceId()).toBe('w9');
+      expect(wsName(f)).toBe('proj');
+      expect(tiles(f).length).toBe(1);
+    });
+
+    it('choose_folder_cancel_does_nothing', async () => {
+      const createWorkspace = vi.fn(async () => ({}));
+      const h = setup({ workspaces: [], selectedWorkspaceId: null }, { createWorkspace });
+      const f = await render();
+      (f.nativeElement.querySelector('.create button.primary') as HTMLButtonElement).click();
+      await settle(f);
+      expect(h.api.pickFolder).toHaveBeenCalled();
+      expect(createWorkspace).not.toHaveBeenCalled();
+      expect(f.componentInstance.error()).toBeNull();
+      expect(f.nativeElement.querySelector('.create')).toBeTruthy();
+    });
+
+    it('shows_error_when_create_workspace_fails', async () => {
+      const h = setup(
+        { workspaces: [] },
+        {
+          createWorkspace: async () => {
+            throw '/nope is not an existing directory';
+          },
+        },
+      );
+      h.api.pickFolder.mockImplementation(async () => '/nope');
+      const f = await render();
+      (f.nativeElement.querySelector('.create button.primary') as HTMLButtonElement).click();
+      await settle(f);
+      expect((f.nativeElement as HTMLElement).textContent).toContain('/nope is not an existing directory');
+    });
+
+    it('rail_add_picks_folder_and_switches_to_existing_on_dedupe', async () => {
+      // The backend returns the existing workspace for a known folder.
+      const createWorkspace = vi.fn(async () => three.workspaces[0]);
+      const h = setup(three, { createWorkspace });
+      h.api.pickFolder.mockImplementation(async () => '/r/');
+      const f = await render();
+      (f.nativeElement.querySelector('agm-workspace-rail .add') as HTMLButtonElement).click();
+      await settle(f);
+      expect(createWorkspace).toHaveBeenCalledWith('', '/r/');
+      expect(tiles(f).length).toBe(3);
+      expect(wsName(f)).toBe('Remux');
+      expect(f.componentInstance.selectedId()).toBe('a1');
+    });
+
+    it('removing_current_workspace_selects_next', async () => {
+      const h = setup(three);
+      const f = await render();
+      tiles(f)[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      expect(wsMenu.open).toHaveBeenCalledWith(expect.objectContaining({ id: 'w2' }), expect.anything());
+      wsMenu.handlers!.remove();
+      await settle(f);
+      expect(wsMenu.confirmRemove).toHaveBeenCalledWith(expect.objectContaining({ id: 'w2' }));
+      expect(h.api.removeWorkspace).toHaveBeenCalledWith('w2');
+      expect(tiles(f).map((t) => t.title)).toEqual(['Remux', 'Census']);
+      expect(wsName(f)).toBe('Census');
+      expect(f.componentInstance.selectedId()).toBeNull();
+      // The backend's events for the same removal are harmless.
+      for (const id of ['b1', 'b2', 'b3']) h['removed']({ agentId: id });
+      h['wsRemoved']({ workspaceId: 'w2' });
+      await settle(f);
+      expect(wsName(f)).toBe('Census');
+      // Removing the last one in the list selects the previous one.
+      h['wsRemoved']({ workspaceId: 'w3' });
+      await settle(f);
+      expect(wsName(f)).toBe('Remux');
+      expect(f.componentInstance.selectedId()).toBe('a1');
+      // None left: the first-run card.
+      h['wsRemoved']({ workspaceId: 'w1' });
+      await settle(f);
+      expect(f.nativeElement.querySelector('.create')).toBeTruthy();
+    });
+
+    it('remove_workspace_cancelled_keeps_it', async () => {
+      const h = setup(three, {}, false);
+      const f = await render();
+      tiles(f)[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      wsMenu.handlers!.remove();
+      await settle(f);
+      expect(h.api.removeWorkspace).not.toHaveBeenCalled();
+      expect(tiles(f).length).toBe(3);
+    });
+
+    it('removing_hidden_workspace_keeps_selection', async () => {
+      const h = setup(three);
+      const f = await render();
+      h['removed']({ agentId: 'a1' });
+      h['removed']({ agentId: 'a2' });
+      h['wsRemoved']({ workspaceId: 'w1' });
+      await settle(f);
+      expect(wsName(f)).toBe('Scran');
+      expect(f.componentInstance.selectedId()).toBe('b2');
+    });
+
+    it('agent_removal_selects_within_its_own_workspace', async () => {
+      const h = setup(three);
+      const f = await render();
+      f.componentInstance.select('b3');
+      h['removed']({ agentId: 'b3' });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('b2');
+    });
+
+    it('reveal_calls_api', async () => {
+      const h = setup(three);
+      const f = await render();
+      tiles(f)[2].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      wsMenu.handlers!.reveal();
+      await settle(f);
+      expect(h.api.revealWorkspace).toHaveBeenCalledWith('w3');
+    });
+
+    it('rename_workspace_inline', async () => {
+      const h = setup(three);
+      const f = await render();
+      tiles(f)[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      wsMenu.handlers!.rename();
+      await settle(f);
+      // Renaming a hidden workspace shows it first.
+      expect(f.componentInstance.selectedWorkspaceId()).toBe('w1');
+      const input = f.nativeElement.querySelector('input.ws-rename') as HTMLInputElement;
+      expect(input).toBeTruthy();
+      expect(input.value).toBe('Remux');
+      expect(document.activeElement).toBe(input);
+      input.value = '  Remux 2 ';
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      input.dispatchEvent(new FocusEvent('blur'));
+      await settle(f);
+      expect(h.api.renameWorkspace).toHaveBeenCalledTimes(1);
+      expect(h.api.renameWorkspace).toHaveBeenCalledWith('w1', '  Remux 2 ');
+      expect(f.nativeElement.querySelector('input.ws-rename')).toBeNull();
+      expect(wsName(f)).toBe('Remux 2');
+      expect(tiles(f)[0].title).toBe('Remux 2');
+      // Escape cancels.
+      tiles(f)[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      wsMenu.handlers!.rename();
+      await settle(f);
+      const again = f.nativeElement.querySelector('input.ws-rename') as HTMLInputElement;
+      again.value = 'nope';
+      again.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      again.dispatchEvent(new FocusEvent('blur'));
+      await settle(f);
+      expect(h.api.renameWorkspace).toHaveBeenCalledTimes(1);
+      expect(wsName(f)).toBe('Remux 2');
+    });
+
+    it('reorder_calls_api_and_reorders_rail', async () => {
+      const h = setup(three);
+      const f = await render();
+      await f.componentInstance.reorder(['w3', 'w1', 'w2']);
+      await settle(f);
+      expect(h.api.reorderWorkspaces).toHaveBeenCalledWith(['w3', 'w1', 'w2']);
+      expect(tiles(f).map((t) => t.title)).toEqual(['Census', 'Remux', 'Scran']);
+    });
+
+    it('workspaces_changed_refetches_and_keeps_selection', async () => {
+      let state: StateDto = three;
+      const h = setup(three, { getState: async () => structuredClone(state) });
+      const f = await render();
+      rows(f)[2].click();
+      await settle(f);
+      state = {
+        selectedWorkspaceId: 'w1',
+        workspaces: [
+          ...three.workspaces,
+          { id: 'w4', name: 'Tandem', path: '/t', lastAgentId: null, agents: [] },
+        ],
+      };
+      h['wsChanged']({});
+      await settle(f);
+      expect(tiles(f).length).toBe(4);
+      expect(wsName(f)).toBe('Scran');
+      expect(f.componentInstance.selectedId()).toBe('b3');
+      // The selected workspace went away elsewhere: fall back to the backend's.
+      state = { selectedWorkspaceId: 'w1', workspaces: [three.workspaces[0]] };
+      h['wsChanged']({});
+      await settle(f);
+      expect(wsName(f)).toBe('Remux');
+      expect(f.componentInstance.selectedId()).toBe('a1');
+    });
   });
 });

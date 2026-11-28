@@ -11,8 +11,10 @@ import type {
   AgmenApi,
   StateDto,
   WorkspaceDto,
+  WorkspaceIdEvent,
 } from './api.service';
 import type { AgentMenuAction, AgentMenuService } from './agent-menu.service';
+import { removeMessage, type WorkspaceMenuHandlers, type WorkspaceMenuService } from './workspace-menu.service';
 
 type Unlisten = () => void;
 type Api = Pick<AgmenApi, keyof AgmenApi>;
@@ -125,23 +127,45 @@ export function mockTranscript(agent: AgentDto, cwd: string, cols = 100): string
 export type MockScenario = 'full' | 'empty' | 'new';
 
 function initialState(scenario: MockScenario): StateDto {
-  if (scenario === 'new') return { workspaces: [] };
+  if (scenario === 'new') return { workspaces: [], selectedWorkspaceId: null };
   if (scenario === 'empty') {
-    return { workspaces: [{ id: 'w1', name: 'Remux', path: '~/Development/remux', agents: [] }] };
+    return {
+      selectedWorkspaceId: 'w1',
+      workspaces: [
+        { id: 'w1', name: 'Remux', path: '/Users/you/Development/remux', agents: [], lastAgentId: null },
+      ],
+    };
   }
   return {
+    selectedWorkspaceId: 'w1',
     workspaces: [
       {
         id: 'w1',
         name: 'Remux',
-        path: '~/Development/remux',
+        path: '/Users/you/Development/remux',
+        lastAgentId: 'a1',
         agents: [
           { id: 'a1', name: 'sync-retry', status: 'running' },
           { id: 'a2', name: 'release notes', status: 'needs_you' },
           { id: 'a3', name: 'flaky e2e', status: 'done' },
-          { id: 'a4', name: 'agent 4', status: 'idle' },
+          { id: 'a4', name: 'api review', status: 'needs_you' },
           { id: 'a5', name: 'db migration', status: 'stopped' },
+          { id: 'a6', name: 'agent 6', status: 'idle' },
         ],
+      },
+      {
+        id: 'w2',
+        name: 'Scran',
+        path: '/Users/you/Development/scran',
+        lastAgentId: 'a7',
+        agents: [{ id: 'a7', name: 'garden club', status: 'done' }],
+      },
+      {
+        id: 'w3',
+        name: 'Census',
+        path: '/Users/you/Development/census',
+        lastAgentId: 'a8',
+        agents: [{ id: 'a8', name: 'sp-api sync', status: 'running' }],
       },
     ],
   };
@@ -161,7 +185,8 @@ export class MockAgmenApi implements Api {
   private nextGen = 1;
   private ticker?: ReturnType<typeof setInterval>;
   private step = 0;
-  private nextId = 6;
+  private nextId = 9;
+  private nextWs = 4;
 
   constructor(scenario: MockScenario = 'full') {
     this.state = initialState(scenario);
@@ -173,10 +198,59 @@ export class MockAgmenApi implements Api {
   async getState(): Promise<StateDto> {
     return structuredClone(this.state);
   }
+  /** Like the backend: empty name -> folder base name; a known folder is reused; selects it. */
   async createWorkspace(name: string, path: string): Promise<WorkspaceDto> {
-    const ws = { id: `w${this.state.workspaces.length + 1}`, name, path, agents: [] };
-    this.state.workspaces.push(ws);
+    const clean = path.replace(/\/+$/, '') || '/';
+    let ws = this.state.workspaces.find((w) => w.path === clean);
+    if (!ws) {
+      const base = clean.split('/').filter(Boolean).pop() ?? clean;
+      ws = { id: `w${this.nextWs++}`, name: (name.trim() || base).slice(0, 40), path: clean, agents: [], lastAgentId: null };
+      this.state.workspaces.push(ws);
+    }
+    this.state.selectedWorkspaceId = ws.id;
+    this.emit('workspaces-changed', {});
     return structuredClone(ws);
+  }
+  async selectWorkspace(workspaceId: string): Promise<void> {
+    this.workspace(workspaceId);
+    this.state.selectedWorkspaceId = workspaceId;
+    this.emit('workspaces-changed', {});
+  }
+  async renameWorkspace(workspaceId: string, name: string): Promise<WorkspaceDto> {
+    const ws = this.workspace(workspaceId);
+    const n = name.trim();
+    if (n.length < 1 || n.length > 40) throw new Error('name must be 1–40 characters');
+    ws.name = n;
+    this.emit('workspaces-changed', {});
+    return structuredClone(ws);
+  }
+  async reorderWorkspaces(ids: string[]): Promise<void> {
+    const byId = new Map(this.state.workspaces.map((w) => [w.id, w]));
+    if (ids.length !== byId.size || !ids.every((id) => byId.has(id))) {
+      throw new Error('ids must list every workspace once');
+    }
+    this.state.workspaces = ids.map((id) => byId.get(id)!);
+    this.emit('workspaces-changed', {});
+  }
+  async removeWorkspace(workspaceId: string): Promise<void> {
+    const list = this.state.workspaces;
+    const i = list.findIndex((w) => w.id === workspaceId);
+    if (i < 0) throw new Error(`unknown workspace ${workspaceId}`);
+    const [ws] = list.splice(i, 1);
+    if (this.state.selectedWorkspaceId === workspaceId) {
+      this.state.selectedWorkspaceId = (list[i] ?? list[i - 1])?.id ?? null;
+    }
+    for (const a of ws.agents) {
+      this.clearStream(a.id);
+      this.emit('agent-removed', { agentId: a.id });
+    }
+    this.emit('workspace-removed', { workspaceId });
+    this.emit('workspaces-changed', {});
+  }
+  async revealWorkspace(): Promise<void> {}
+  /** No native picker in the browser: a new folder each time. */
+  async pickFolder(): Promise<string | null> {
+    return `/Users/you/Development/project-${this.nextWs}`;
   }
   async createAgent(workspaceId: string, name?: string): Promise<AgentDto> {
     const n = this.nextId++;
@@ -214,12 +288,18 @@ export class MockAgmenApi implements Api {
     this.gens.delete(agentId);
     this.clearStream(agentId);
   }
-  async setFocusedAgent(): Promise<void> {}
+  async setFocusedAgent(agentId: string | null): Promise<void> {
+    const ws = this.state.workspaces.find((w) => w.agents.some((a) => a.id === agentId));
+    if (ws && agentId) ws.lastAgentId = agentId;
+  }
   async stopAgent(agentId: string): Promise<void> {
     this.setStatus(agentId, 'stopped');
   }
   async removeAgent(agentId: string): Promise<void> {
-    this.state.workspaces.forEach((w) => (w.agents = w.agents.filter((a) => a.id !== agentId)));
+    this.state.workspaces.forEach((w) => {
+      w.agents = w.agents.filter((a) => a.id !== agentId);
+      if (w.lastAgentId === agentId) w.lastAgentId = w.agents[0]?.id ?? null;
+    });
   }
   async renameAgent(agentId: string, name: string): Promise<AgentDto> {
     const a = this.agent(agentId);
@@ -246,7 +326,18 @@ export class MockAgmenApi implements Api {
   onPaneExited(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on('pane-exited', cb);
   }
+  onWorkspacesChanged(cb: () => void): Promise<Unlisten> {
+    return this.on('workspaces-changed', () => cb());
+  }
+  onWorkspaceRemoved(cb: (e: WorkspaceIdEvent) => void): Promise<Unlisten> {
+    return this.on('workspace-removed', cb);
+  }
 
+  private workspace(id: string): WorkspaceDto {
+    const ws = this.state.workspaces.find((w) => w.id === id);
+    if (!ws) throw new Error(`unknown workspace ${id}`);
+    return ws;
+  }
   private agent(id: string): AgentDto | undefined {
     return this.state.workspaces.flatMap((w) => w.agents).find((a) => a.id === id);
   }
@@ -288,5 +379,13 @@ export class MockAgentMenuService implements Pick<AgentMenuService, keyof AgentM
   async show(_agent: AgentDto, _onAction: (a: AgentMenuAction) => void): Promise<void> {}
   async confirmRemove(agent: AgentDto): Promise<boolean> {
     return window.confirm(`Remove ${agent.name}?`);
+  }
+}
+
+/** Browser stand-in for the native tile menu: no native menu exists there. */
+export class MockWorkspaceMenuService implements Pick<WorkspaceMenuService, keyof WorkspaceMenuService> {
+  async open(_ws: WorkspaceDto, _handlers: WorkspaceMenuHandlers): Promise<void> {}
+  async confirmRemove(ws: WorkspaceDto, agents: AgentDto[] = ws.agents): Promise<boolean> {
+    return window.confirm(removeMessage(ws, agents));
   }
 }

@@ -3,10 +3,11 @@ import { vi } from 'vitest';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), Channel: class {} }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
 
-import { useMockApi, createAgmenApi, createAgentMenu } from './api.provider';
+import { useMockApi, createAgmenApi, createAgentMenu, createWorkspaceMenu } from './api.provider';
 import { AgmenApi } from './api.service';
-import { MockAgmenApi, MockAgentMenuService } from './mock-api';
+import { MockAgmenApi, MockAgentMenuService, MockWorkspaceMenuService } from './mock-api';
 import { AgentMenuService } from './agent-menu.service';
+import { WorkspaceMenuService } from './workspace-menu.service';
 
 function win(search: string, tauri: boolean) {
   const w: Record<string, unknown> = { location: { search } };
@@ -37,6 +38,8 @@ describe('api provider selection', () => {
     expect(createAgmenApi(win('?mock=1', false))).toBeInstanceOf(MockAgmenApi);
     expect(createAgentMenu(win('', true))).toBeInstanceOf(AgentMenuService);
     expect(createAgentMenu(win('?mock=1', false))).toBeInstanceOf(MockAgentMenuService);
+    expect(createWorkspaceMenu(win('', true))).toBeInstanceOf(WorkspaceMenuService);
+    expect(createWorkspaceMenu(win('?mock=1', false))).toBeInstanceOf(MockWorkspaceMenuService);
   });
 });
 
@@ -44,16 +47,44 @@ describe('MockAgmenApi', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  it('has one workspace with agents in every status', async () => {
+  it('has three workspaces with mixed states', async () => {
     const s = await new MockAgmenApi().getState();
-    expect(s.workspaces.length).toBe(1);
-    expect(s.workspaces[0].name).toBe('Remux');
-    expect(s.workspaces[0].agents.map((a) => a.status).sort()).toEqual([
-      'done',
-      'idle',
-      'needs_you',
-      'running',
-      'stopped',
+    expect(s.workspaces.map((w) => w.name)).toEqual(['Remux', 'Scran', 'Census']);
+    expect(s.selectedWorkspaceId).toBe('w1');
+    const statuses = (i: number) => s.workspaces[i].agents.map((a) => a.status);
+    expect(statuses(0).filter((x) => x === 'needs_you').length).toBe(2);
+    expect(new Set(statuses(0))).toEqual(new Set(['running', 'needs_you', 'done', 'stopped', 'idle']));
+    expect(statuses(1)).toEqual(['done']);
+    expect(statuses(2)).toEqual(['running']);
+  });
+
+  it('workspace mutations mirror the backend', async () => {
+    const api = new MockAgmenApi();
+    const events: string[] = [];
+    await api.onWorkspacesChanged(() => events.push('changed'));
+    await api.onWorkspaceRemoved((e) => events.push(`removed ${e.workspaceId}`));
+    await api.onAgentRemoved((e) => events.push(`agent ${e.agentId}`));
+    // Dedupe by folder (trailing slash ignored), and a new folder gets its base name.
+    const again = await api.createWorkspace('', '/Users/you/Development/scran/');
+    expect(again.id).toBe('w2');
+    const added = await api.createWorkspace('', (await api.pickFolder())!);
+    expect(added.name).toMatch(/^project-/);
+    expect((await api.getState()).selectedWorkspaceId).toBe(added.id);
+    await api.renameWorkspace('w3', ' Census 2 ');
+    await api.reorderWorkspaces(['w3', 'w1', 'w2', added.id]);
+    await api.setFocusedAgent('a2');
+    await api.selectWorkspace('w1');
+    let s = await api.getState();
+    expect(s.workspaces.map((w) => w.name)).toEqual(['Census 2', 'Remux', 'Scran', added.name]);
+    expect(s.workspaces[1].lastAgentId).toBe('a2');
+    events.length = 0;
+    await api.removeWorkspace('w1');
+    s = await api.getState();
+    expect(s.selectedWorkspaceId).toBe('w2');
+    expect(events).toEqual([
+      ...['a1', 'a2', 'a3', 'a4', 'a5', 'a6'].map((a) => `agent ${a}`),
+      'removed w1',
+      'changed',
     ]);
   });
 

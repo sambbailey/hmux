@@ -1,6 +1,7 @@
 import { Injectable } from '@angular/core';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { open } from '@tauri-apps/plugin-dialog';
 
 export interface AgentDto {
   id: string;
@@ -12,9 +13,16 @@ export interface WorkspaceDto {
   name: string;
   path: string;
   agents: AgentDto[];
+  /** The agent to show: remembered, else first, else none. Never stale. */
+  lastAgentId?: string | null;
 }
 export interface StateDto {
   workspaces: WorkspaceDto[];
+  /** An existing workspace, or none only when there are no workspaces. */
+  selectedWorkspaceId?: string | null;
+}
+export interface WorkspaceIdEvent {
+  workspaceId: string;
 }
 export interface AgentStatusEvent {
   agentId: string;
@@ -40,6 +48,28 @@ export class AgmenApi {
   }
   createWorkspace(name: string, path: string): Promise<WorkspaceDto> {
     return invoke<WorkspaceDto>('create_workspace', { name, path });
+  }
+  /** Select a workspace (persisted); the backend focuses its last agent. */
+  selectWorkspace(workspaceId: string): Promise<void> {
+    return invoke('select_workspace', { workspaceId });
+  }
+  renameWorkspace(workspaceId: string, name: string): Promise<WorkspaceDto> {
+    return invoke<WorkspaceDto>('rename_workspace', { workspaceId, name });
+  }
+  reorderWorkspaces(ids: string[]): Promise<void> {
+    return invoke('reorder_workspaces', { ids });
+  }
+  /** Stops and kills its agents; files on disk are untouched. */
+  removeWorkspace(workspaceId: string): Promise<void> {
+    return invoke('remove_workspace', { workspaceId });
+  }
+  revealWorkspace(workspaceId: string): Promise<void> {
+    return invoke('reveal_workspace', { workspaceId });
+  }
+  /** Native folder picker; null when cancelled. */
+  async pickFolder(): Promise<string | null> {
+    const picked = await open({ directory: true, multiple: false });
+    return typeof picked === 'string' ? picked : null;
   }
   createAgent(workspaceId: string, name?: string): Promise<AgentDto> {
     return invoke<AgentDto>('create_agent', { workspaceId, name });
@@ -96,6 +126,13 @@ export class AgmenApi {
   }
   onPaneExited(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on<AgentIdEvent>('pane-exited', cb);
+  }
+  /** Workspaces were added, removed, renamed, reordered or selected: refetch state. */
+  onWorkspacesChanged(cb: () => void): Promise<Unlisten> {
+    return this.on<unknown>('workspaces-changed', () => cb());
+  }
+  onWorkspaceRemoved(cb: (e: WorkspaceIdEvent) => void): Promise<Unlisten> {
+    return this.on<WorkspaceIdEvent>('workspace-removed', cb);
   }
   private on<T>(event: string, cb: (e: T) => void): Promise<Unlisten> {
     return listen<T>(event, (e) => cb(e.payload));

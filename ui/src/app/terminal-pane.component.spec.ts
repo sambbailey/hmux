@@ -7,6 +7,7 @@ const term = vi.hoisted(() => ({
   dispose: vi.fn(),
   onData: vi.fn(),
   focus: vi.fn(),
+  attachCustomKeyEventHandler: vi.fn(),
   cols: 100,
   rows: 30,
   textarea: undefined,
@@ -47,6 +48,7 @@ describe('TerminalPaneComponent', () => {
     Object.values(api).forEach((m) => m.mockClear());
     term.onData.mockClear();
     term.focus.mockClear();
+    term.attachCustomKeyEventHandler.mockClear();
     api.attachPane.mockImplementation(async () => 5);
     TestBed.configureTestingModule({ providers: [{ provide: AgmenApi, useValue: api }] });
   });
@@ -226,5 +228,17 @@ describe('TerminalPaneComponent', () => {
     await f.whenStable();
     expect(api.resizePane).toHaveBeenCalledWith('a1', 100, 30);
     f.destroy();
+  });
+
+  it('terminal_ignores_shortcut_keys', () => {
+    make();
+    expect(term.attachCustomKeyEventHandler).toHaveBeenCalledTimes(1);
+    const handler = term.attachCustomKeyEventHandler.mock.calls[0][0] as (e: KeyboardEvent) => boolean;
+    const key = (code: string, mods: KeyboardEventInit = {}) =>
+      handler(new KeyboardEvent('keydown', { code, ...mods }));
+    expect(key('Digit1', { metaKey: true })).toBe(false);
+    expect(key('Digit3', { metaKey: true, altKey: true })).toBe(false);
+    expect(key('KeyA')).toBe(true);
+    expect(key('Digit1')).toBe(true);
   });
 });

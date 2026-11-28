@@ -1,7 +1,8 @@
 import { Provider } from '@angular/core';
 import { AgmenApi } from './api.service';
 import { AgentMenuService } from './agent-menu.service';
-import { MockAgentMenuService, MockAgmenApi, MockScenario } from './mock-api';
+import { WorkspaceMenuService } from './workspace-menu.service';
+import { MockAgentMenuService, MockAgmenApi, MockScenario, MockWorkspaceMenuService } from './mock-api';
 
 /**
  * Dev-only browser mock: on only when the page runs outside Tauri (no
@@ -27,9 +28,16 @@ export function createAgentMenu(win: Window): AgentMenuService {
     : new AgentMenuService();
 }
 
+export function createWorkspaceMenu(win: Window): WorkspaceMenuService {
+  return useMockApi(win)
+    ? (new MockWorkspaceMenuService() as unknown as WorkspaceMenuService)
+    : new WorkspaceMenuService();
+}
+
 export function provideAgmenApi(): Provider[] {
   return [
     { provide: AgmenApi, useFactory: () => createAgmenApi(window) },
     { provide: AgentMenuService, useFactory: () => createAgentMenu(window) },
+    { provide: WorkspaceMenuService, useFactory: () => createWorkspaceMenu(window) },
   ];
 }

@@ -12,6 +12,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { AgmenApi } from './api.service';
+import { matchShortcut } from './shortcuts';
 
 /** Agent whose pane last reported focus to the backend (shared by panes). */
 let focusedPane: string | null = null;
@@ -131,6 +132,10 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     } catch {
       // not laid out yet
     }
+
+    // ⌘1-9 / ⌥⌘1-9 belong to the app (window keydown handler): xterm must
+    // not consume or echo them. Everything else goes to the terminal.
+    term.attachCustomKeyEventHandler((e) => matchShortcut(e) === null);
 
     term.onData((d) => {
       this.api.writePane(id, d).catch(() => {});

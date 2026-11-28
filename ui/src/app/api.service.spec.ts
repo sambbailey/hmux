@@ -13,6 +13,8 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 const listen = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => () => {}));
 vi.mock('@tauri-apps/api/event', () => ({ listen }));
+const open = vi.hoisted(() => vi.fn(async (..._a: unknown[]): Promise<unknown> => null));
+vi.mock('@tauri-apps/plugin-dialog', () => ({ open }));
 
 import { AgmenApi } from './api.service';
 
@@ -69,5 +71,42 @@ describe('AgmenApi', () => {
     expect(gen).toBe(7);
     await new AgmenApi().detachPane('a1', 7);
     expect(invoke.mock.calls.at(-1)).toEqual(['detach_pane', { agentId: 'a1', gen: 7 }]);
+  });
+
+  it('workspace actions invoke the right commands', async () => {
+    const api = new AgmenApi();
+    await api.selectWorkspace('w1');
+    await api.renameWorkspace('w1', 'Remux');
+    await api.reorderWorkspaces(['w2', 'w1']);
+    await api.removeWorkspace('w1');
+    await api.revealWorkspace('w2');
+    await api.createWorkspace('', '/p');
+    expect(invoke.mock.calls).toEqual([
+      ['select_workspace', { workspaceId: 'w1' }],
+      ['rename_workspace', { workspaceId: 'w1', name: 'Remux' }],
+      ['reorder_workspaces', { ids: ['w2', 'w1'] }],
+      ['remove_workspace', { workspaceId: 'w1' }],
+      ['reveal_workspace', { workspaceId: 'w2' }],
+      ['create_workspace', { name: '', path: '/p' }],
+    ]);
+  });
+
+  it('pickFolder opens a single directory picker', async () => {
+    open.mockResolvedValueOnce('/Users/me/proj');
+    expect(await new AgmenApi().pickFolder()).toBe('/Users/me/proj');
+    expect(open).toHaveBeenCalledWith({ directory: true, multiple: false });
+    open.mockResolvedValueOnce(null);
+    expect(await new AgmenApi().pickFolder()).toBeNull();
+  });
+
+  it('listens for workspace events', async () => {
+    listen.mockClear();
+    const got: unknown[] = [];
+    await new AgmenApi().onWorkspacesChanged(() => got.push('changed'));
+    await new AgmenApi().onWorkspaceRemoved((e) => got.push(e));
+    expect(listen.mock.calls.map((c) => c[0])).toEqual(['workspaces-changed', 'workspace-removed']);
+    (listen.mock.calls[0][1] as (e: unknown) => void)({ payload: {} });
+    (listen.mock.calls[1][1] as (e: unknown) => void)({ payload: { workspaceId: 'w1' } });
+    expect(got).toEqual(['changed', { workspaceId: 'w1' }]);
   });
 });

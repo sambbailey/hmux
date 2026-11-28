@@ -9,11 +9,13 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { FormsModule } from '@angular/forms';
-import { AgentDto, AgmenApi, WorkspaceDto } from './api.service';
+import { AgentDto, AgmenApi, StateDto, WorkspaceDto } from './api.service';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { statusLabel } from './status';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
+import { WorkspaceMenuService } from './workspace-menu.service';
+import { WorkspaceRailComponent } from './workspace-rail.component';
+import { matchShortcut } from './shortcuts';
 
 /** Matches the backend limit (agmen-core `MAX_AGENT_NAME`). */
 const MAX_NAME = 40;
@@ -33,31 +35,62 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** "/Users/me/Dev/x" -> "~/Dev/x" (also /home/me). Other paths unchanged. */
+export function tildePath(path: string): string {
+  return path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~');
+}
+
+/** Typing in a real text field (inline rename) owns the keyboard; xterm's helper textarea does not. */
+function typingInField(el: Element | null): boolean {
+  if (el instanceof HTMLInputElement) return true;
+  return el instanceof HTMLTextAreaElement && !el.classList.contains('xterm-helper-textarea');
+}
+
 @Component({
   selector: 'app-root',
-  imports: [FormsModule, TerminalPaneComponent],
+  imports: [TerminalPaneComponent, WorkspaceRailComponent],
   host: { '[class.mac]': 'mac' },
   template: `
     @if (!workspace()) {
       <div class="titlebar-strip" data-tauri-drag-region></div>
-      <form class="create" (submit)="create($event)">
+      <div class="create">
         <img class="brand" src="icon.png" width="48" height="48" alt="" />
         <h1>Agmen</h1>
-        <p class="lede">Add a project folder to start running Claude Code agents in it.</p>
-        <label><span>Workspace name</span><input name="name" placeholder="My project" [(ngModel)]="formName" /></label>
-        <label><span>Folder path</span><input name="path" placeholder="~/Development/my-project" [(ngModel)]="formPath" /></label>
-        <button type="submit" class="primary">Create Workspace</button>
+        <p class="lede">Choose a project folder to start running Claude Code agents in it.</p>
+        <button type="button" class="primary" (click)="addWorkspace()">Choose folder…</button>
         @if (error(); as e) {
           <div class="error">{{ e }}</div>
         }
-      </form>
+      </div>
     } @else {
       <div class="layout">
+        <agm-workspace-rail
+          data-tauri-drag-region
+          [workspaces]="workspaces()"
+          [selectedId]="workspace()!.id"
+          (select)="switchWorkspace($event)"
+          (add)="addWorkspace()"
+          (reorder)="reorder($event)"
+          (contextMenu)="openWorkspaceMenu($event)"
+        />
         <aside>
           <div class="titlebar" data-tauri-drag-region></div>
           <div class="ws" data-tauri-drag-region>
-            <div class="ws-name" data-tauri-drag-region>{{ workspace()!.name }}</div>
-            <div class="ws-path" data-tauri-drag-region [title]="workspace()!.path">{{ workspace()!.path }}</div>
+            @if (editingWsId() === workspace()!.id) {
+              <input
+                #wsRename
+                class="ws-rename"
+                aria-label="Project name"
+                [value]="workspace()!.name"
+                [attr.maxlength]="maxName"
+                (keydown.enter)="commitWsRename(workspace()!, wsRename.value)"
+                (keydown.escape)="cancelWsRename()"
+                (blur)="commitWsRename(workspace()!, wsRename.value)"
+              />
+            } @else {
+              <div class="ws-name" data-tauri-drag-region>{{ workspace()!.name }}</div>
+            }
+            <div class="ws-path" data-tauri-drag-region [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</div>
           </div>
           <div class="section">
             <span class="section-title">Agents</span>
@@ -138,6 +171,7 @@ function errText(e: unknown): string {
       :host { display: block; position: relative; height: 100%; color: var(--text); background: var(--pane-bg); }
       :host(.mac) { --titlebar-h: 32px; }
       .layout { display: flex; height: 100%; }
+      agm-workspace-rail { flex: none; }
       button { font: inherit; color: inherit; cursor: default; }
 
       /* Sidebar */
@@ -153,6 +187,11 @@ function errText(e: unknown): string {
       .ws { padding: 12px 16px 8px; }
       :host(.mac) .ws { padding-top: 4px; }
       .ws-name { font-size: 13px; font-weight: 600; color: var(--text); }
+      .ws-rename {
+        display: block; box-sizing: border-box; width: calc(100% + 8px); margin: -3px -4px -2px;
+        padding: 2px 4px; font-size: 13px; font-weight: 600; border-radius: 4px;
+        user-select: text; -webkit-user-select: text;
+      }
       .ws-path {
         margin-top: 2px; font-size: 11px; color: var(--text-3);
         overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -224,19 +263,17 @@ function errText(e: unknown): string {
       .create h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
       .brand { display: block; margin-bottom: 4px; }
       .lede { margin: -4px 0 4px; color: var(--text-2); text-wrap: pretty; }
-      label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
       input {
         font: inherit; font-size: 13px; color: var(--text); background: #1a1a1c;
         border: 1px solid var(--field-border); border-radius: 6px; padding: 6px 8px; outline: none;
         transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
       }
-      input::placeholder { color: var(--text-3); }
       input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(76, 141, 255, 0.25); }
       .primary {
         padding: 6px 12px; border-radius: 6px; border: none; background: var(--accent-fill); color: #fff;
         font-weight: 500; transition: background-color 120ms var(--ease);
       }
-      .create .primary { margin-top: 4px; padding: 8px 12px; }
+      .create .primary { margin-top: 4px; padding: 8px 12px; align-self: stretch; }
       .primary:hover { background: #3a78e8; }
       .primary:active { background: #2860c4; }
       .icon-btn:focus-visible, .primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -252,31 +289,46 @@ function errText(e: unknown): string {
 export class AppComponent implements OnInit, OnDestroy {
   private readonly api = inject(AgmenApi);
   private readonly menu = inject(AgentMenuService);
+  private readonly wsMenu = inject(WorkspaceMenuService);
   readonly maxName = MAX_NAME;
   /** Agent whose name is being edited inline. */
   readonly editingId = signal<string | null>(null);
+  /** Workspace whose name is being edited inline (sidebar header). */
+  readonly editingWsId = signal<string | null>(null);
   /** Bumped per agent on restart so its pane remounts and re-attaches. */
   private readonly paneGen = signal<Record<string, number>>({});
   private readonly renameRef = viewChild<ElementRef<HTMLInputElement>>('rename');
+  private readonly wsRenameRef = viewChild<ElementRef<HTMLInputElement>>('wsRename');
   readonly workspaces = signal<WorkspaceDto[]>([]);
+  readonly selectedWorkspaceId = signal<string | null>(null);
+  /** Selected agent of the selected workspace. */
   readonly selectedId = signal<string | null>(null);
   readonly error = signal<string | null>(null);
   readonly version = signal<string | null>(null);
-  readonly workspace = computed(() => this.workspaces()[0] ?? null);
+  /** The workspace on screen: the selected one, else the first (never a stale id). */
+  readonly workspace = computed(() => {
+    const list = this.workspaces();
+    const id = this.selectedWorkspaceId();
+    return list.find((w) => w.id === id) ?? list[0] ?? null;
+  });
   readonly selectedAgent = computed(() => {
     const id = this.selectedId();
     return this.workspace()?.agents.find((a) => a.id === id) ?? null;
   });
   readonly mac = IS_MAC;
-  formName = '';
-  formPath = '';
+  /** Last-selected agent per workspace (seeded from the backend's lastAgentId). */
+  private lastAgent: Record<string, string> = {};
+  /** A focus-agent event that arrived before the state did. */
+  private pendingFocus: string | null = null;
+  /** Orders getState refetches: only the newest one is applied. */
+  private stateSeq = 0;
   private unlisteners: (() => void)[] = [];
   private destroyed = false;
 
   constructor() {
-    // Focus and select the inline rename field when it appears.
+    // Focus and select an inline rename field when it appears.
     effect(() => {
-      const el = this.renameRef()?.nativeElement;
+      const el = this.renameRef()?.nativeElement ?? this.wsRenameRef()?.nativeElement;
       if (el) {
         el.focus();
         el.select();
@@ -285,23 +337,25 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async ngOnInit(): Promise<void> {
+    // Capture phase: runs before xterm's textarea handlers see the key.
+    window.addEventListener('keydown', this.onKeydown, true);
     const subs = await Promise.all([
       this.api.onAgentStatus((e) => this.setStatus(e.agentId, e.status)),
-      this.api.onFocusAgent((e) => this.selectedId.set(e.agentId)),
+      this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
       this.api.onAgentRemoved((e) => this.dropAgent(e.agentId)),
       this.api.onAgentUpdated((e) => this.patchAgent(e.agentId, { name: e.name })),
+      this.api.onWorkspacesChanged(() => void this.refetch()),
+      this.api.onWorkspaceRemoved((e) => this.dropWorkspace(e.workspaceId)),
     ]);
     if (this.destroyed) subs.forEach((u) => u());
     else this.unlisteners.push(...subs);
     this.api.appVersion().then((v) => this.version.set(v), () => {});
-    const state = await this.api.getState();
-    this.workspaces.set(state.workspaces);
-    const first = this.workspace()?.agents[0];
-    if (first && this.selectedId() === null) this.selectedId.set(first.id);
+    await this.refetch();
   }
 
   ngOnDestroy(): void {
     this.destroyed = true;
+    window.removeEventListener('keydown', this.onKeydown, true);
     this.unlisteners.forEach((u) => u());
   }
 
@@ -313,22 +367,115 @@ export class AppComponent implements OnInit, OnDestroy {
     return statusLabel(status);
   }
 
-  select(id: string): void {
-    this.selectedId.set(id);
+  tilde(path: string): string {
+    return tildePath(path);
   }
 
-  async create(ev: Event): Promise<void> {
-    ev.preventDefault();
-    if (!this.formName.trim() || !this.formPath.trim()) return;
+  /** Select an agent and remember it as its workspace's last agent. */
+  select(id: string | null): void {
+    this.selectedId.set(id);
+    const ws = id ? this.workspaceOf(id) : null;
+    if (ws && id) this.lastAgent[ws.id] = id;
+  }
+
+  /** Show another workspace. Its agents keep running; only the pane re-attaches. */
+  switchWorkspace(id: string): void {
+    if (id === this.workspace()?.id || !this.workspaces().some((w) => w.id === id)) return;
+    this.editingId.set(null);
+    this.editingWsId.set(null);
+    this.error.set(null);
+    this.selectedWorkspaceId.set(id);
+    this.selectedId.set(this.agentFor(id));
+    this.api
+      .selectWorkspace(id)
+      .catch((e: unknown) => this.error.set(`Could not switch project: ${errText(e)}`));
+  }
+
+  /** Rail ＋ and the first-run card: pick a folder, add it (or find it) and show it. */
+  async addWorkspace(): Promise<void> {
+    let path: string | null;
     let ws: WorkspaceDto;
     try {
-      ws = await this.api.createWorkspace(this.formName.trim(), this.formPath.trim());
+      path = await this.api.pickFolder();
+      if (!path) return;
+      ws = await this.api.createWorkspace('', path);
     } catch (e) {
-      this.error.set(`Could not create workspace: ${errText(e)}`);
+      this.error.set(`Could not add project: ${errText(e)}`);
       return;
     }
     this.error.set(null);
-    this.workspaces.update((l) => [...l, { ...ws, agents: ws.agents ?? [] }]);
+    const added = { ...ws, agents: ws.agents ?? [] };
+    this.workspaces.update((l) => (l.some((w) => w.id === added.id) ? l : [...l, added]));
+    if (added.lastAgentId && !this.lastAgent[added.id]) this.lastAgent[added.id] = added.lastAgentId;
+    // The backend already selected it (create selects, dedupe included).
+    this.editingId.set(null);
+    this.editingWsId.set(null);
+    this.selectedWorkspaceId.set(added.id);
+    this.selectedId.set(this.agentFor(added.id));
+  }
+
+  /** Drag-reorder from the rail: apply now, persist in the background. */
+  async reorder(ids: string[]): Promise<void> {
+    const byId = new Map(this.workspaces().map((w) => [w.id, w]));
+    const next = ids.map((id) => byId.get(id)).filter((w): w is WorkspaceDto => !!w);
+    if (next.length !== byId.size) return;
+    this.workspaces.set(next);
+    try {
+      await this.api.reorderWorkspaces(ids);
+    } catch (e) {
+      this.error.set(`Could not reorder projects: ${errText(e)}`);
+      await this.refetch();
+    }
+  }
+
+  openWorkspaceMenu(ws: WorkspaceDto): void {
+    this.wsMenu
+      .open(ws, {
+        rename: () => this.startWsRename(ws.id),
+        reveal: () =>
+          void this.api
+            .revealWorkspace(ws.id)
+            .catch((e: unknown) => this.error.set(`Could not reveal project: ${errText(e)}`)),
+        remove: () => void this.removeWorkspace(ws.id),
+      })
+      .catch((e: unknown) => this.error.set(`Could not open menu: ${errText(e)}`));
+  }
+
+  async removeWorkspace(id: string): Promise<void> {
+    const ws = this.workspaces().find((w) => w.id === id);
+    if (!ws || !(await this.wsMenu.confirmRemove(ws))) return;
+    try {
+      await this.api.removeWorkspace(id);
+    } catch (e) {
+      this.error.set(`Could not remove project: ${errText(e)}`);
+      return;
+    }
+    this.error.set(null);
+    this.dropWorkspace(id);
+  }
+
+  /** Rename edits the sidebar header, so a hidden workspace is shown first. */
+  private startWsRename(id: string): void {
+    this.switchWorkspace(id);
+    this.editingWsId.set(id);
+  }
+
+  async commitWsRename(ws: WorkspaceDto, value: string): Promise<void> {
+    // Enter then blur (or Esc then blur) must act only once.
+    if (this.editingWsId() !== ws.id) return;
+    this.editingWsId.set(null);
+    if (!value.trim() || value.trim() === ws.name) return;
+    try {
+      const updated = await this.api.renameWorkspace(ws.id, value);
+      this.workspaces.update((l) => l.map((w) => (w.id === ws.id ? { ...w, name: updated.name } : w)));
+      this.error.set(null);
+    } catch (e) {
+      this.error.set(`Could not rename project: ${errText(e)}`);
+    }
+  }
+
+  cancelWsRename(): void {
+    this.editingWsId.set(null);
   }
 
   async newAgent(): Promise<void> {
@@ -345,7 +492,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.workspaces.update((l) =>
       l.map((w) => (w.id === ws.id ? { ...w, agents: [...w.agents, agent] } : w)),
     );
-    this.selectedId.set(agent.id);
+    this.select(agent.id);
   }
 
   paneKey(id: string): string {
@@ -398,6 +545,81 @@ export class AppComponent implements OnInit, OnDestroy {
     this.editingId.set(null);
   }
 
+  /** ⌘1-9 -> workspace N, ⌥⌘1-9 -> agent N; not while typing in a field. */
+  private readonly onKeydown = (e: KeyboardEvent): void => {
+    const s = matchShortcut(e);
+    if (!s || typingInField(document.activeElement)) return;
+    e.preventDefault();
+    if (s.kind === 'workspace') {
+      const ws = this.workspaces()[s.index];
+      if (ws) this.switchWorkspace(ws.id);
+    } else {
+      const agent = this.workspace()?.agents[s.index];
+      if (agent) this.select(agent.id);
+    }
+  };
+
+  /** Banner click or tray: show the agent, switching workspace if needed. */
+  private focusAgent(agentId: string): void {
+    const ws = this.workspaceOf(agentId);
+    if (!ws) {
+      this.pendingFocus = agentId;
+      return;
+    }
+    this.switchWorkspace(ws.id);
+    this.select(agentId);
+  }
+
+  /** Fetch the state; keep the selection if it still exists, else the backend's. */
+  private async refetch(): Promise<void> {
+    const seq = ++this.stateSeq;
+    let state: StateDto;
+    try {
+      state = await this.api.getState();
+    } catch (e) {
+      this.error.set(`Could not load projects: ${errText(e)}`);
+      return;
+    }
+    if (seq !== this.stateSeq || this.destroyed) return;
+    this.applyState(state);
+  }
+
+  private applyState(state: StateDto): void {
+    const list = state.workspaces.map((w) => ({ ...w, agents: w.agents ?? [] }));
+    for (const w of list) {
+      const mine = this.lastAgent[w.id];
+      if (mine && w.agents.some((a) => a.id === mine)) continue;
+      if (w.lastAgentId) this.lastAgent[w.id] = w.lastAgentId;
+      else delete this.lastAgent[w.id];
+    }
+    this.workspaces.set(list);
+    const cur = this.selectedWorkspaceId();
+    const keep = list.find((w) => w.id === cur);
+    const ws = keep ?? list.find((w) => w.id === state.selectedWorkspaceId) ?? list[0] ?? null;
+    if (!keep) {
+      this.editingWsId.set(null);
+      this.selectedWorkspaceId.set(ws?.id ?? null);
+    }
+    const sel = this.selectedId();
+    if (!ws) this.selectedId.set(null);
+    else if (!keep || !ws.agents.some((a) => a.id === sel)) this.selectedId.set(this.agentFor(ws.id));
+    const pending = this.pendingFocus;
+    this.pendingFocus = null;
+    if (pending && this.workspaceOf(pending)) this.focusAgent(pending);
+  }
+
+  /** The agent to show for a workspace: its last agent if still there, else the first. */
+  private agentFor(wsId: string | null): string | null {
+    const ws = this.workspaces().find((w) => w.id === wsId);
+    if (!ws) return null;
+    const last = this.lastAgent[ws.id];
+    return (ws.agents.find((a) => a.id === last) ?? ws.agents[0])?.id ?? null;
+  }
+
+  private workspaceOf(agentId: string): WorkspaceDto | null {
+    return this.workspaces().find((w) => w.agents.some((a) => a.id === agentId)) ?? null;
+  }
+
   private async run(what: string, f: () => Promise<unknown>): Promise<void> {
     try {
       await f();
@@ -407,19 +629,35 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
-  /** Remove an agent row; if it was selected, select the next (else previous, else none). */
-  private dropAgent(agentId: string): void {
-    const agents = this.workspaces().flatMap((w) => w.agents);
-    const i = agents.findIndex((a) => a.id === agentId);
+  /** Remove a workspace; if it was on screen, show the next (else previous, else first-run). */
+  private dropWorkspace(id: string): void {
+    const list = this.workspaces();
+    const i = list.findIndex((w) => w.id === id);
     if (i < 0) return;
-    if (this.selectedId() === agentId) {
-      const next = agents[i + 1] ?? agents[i - 1] ?? null;
-      this.selectedId.set(next?.id ?? null);
-    }
+    const shown = this.workspace()?.id === id;
+    const next = list[i + 1] ?? list[i - 1] ?? null;
+    delete this.lastAgent[id];
+    if (this.editingWsId() === id) this.editingWsId.set(null);
+    if (list[i].agents.some((a) => a.id === this.editingId())) this.editingId.set(null);
+    this.workspaces.set(list.filter((w) => w.id !== id));
+    if (!shown) return;
+    // The backend selected the same neighbour when it removed the workspace.
+    this.selectedWorkspaceId.set(next?.id ?? null);
+    this.selectedId.set(this.agentFor(next?.id ?? null));
+  }
+
+  /** Remove an agent row; if it was selected, select the next (else previous, else none) in its workspace. */
+  private dropAgent(agentId: string): void {
+    const ws = this.workspaceOf(agentId);
+    if (!ws) return;
+    const i = ws.agents.findIndex((a) => a.id === agentId);
+    const next = ws.agents[i + 1] ?? ws.agents[i - 1] ?? null;
+    if (this.lastAgent[ws.id] === agentId) delete this.lastAgent[ws.id];
     if (this.editingId() === agentId) this.editingId.set(null);
     this.workspaces.update((l) =>
-      l.map((w) => ({ ...w, agents: w.agents.filter((a) => a.id !== agentId) })),
+      l.map((w) => (w.id === ws.id ? { ...w, agents: w.agents.filter((a) => a.id !== agentId) } : w)),
     );
+    if (this.selectedId() === agentId) this.select(next?.id ?? null);
   }
 
   private patchAgent(agentId: string, patch: Partial<AgentDto>): void {
