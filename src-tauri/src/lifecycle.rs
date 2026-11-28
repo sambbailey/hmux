@@ -1,8 +1,172 @@
-//! Tray, hide-on-close, `--background`, single instance. Implemented in Task 11.
+//! Tray, hide-on-close, `--background`, single instance, dock badge.
+//!
+//! Quitting (tray `Quit Agmen`, ⌘Q, `osascript quit`) only detaches the
+//! attached PTYs; agent tmux sessions keep running on the `agmen` socket.
 
+use agmen_core::status::Status;
 use agmen_core::store::Store;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{TrayIcon, TrayIconBuilder};
+use tauri::{App, AppHandle, Listener, Manager, RunEvent, WindowEvent};
+
+use crate::app_state::{lock, AppState};
+use crate::eventlog;
+
+pub const TRAY_ID: &str = "agmen-tray";
+pub const BACKGROUND_ARG: &str = "--background";
+const MENU_OPEN: &str = "open";
+const MENU_QUIT: &str = "quit";
 
 /// Number of agents whose status is NeedsYou.
-pub fn needs_you_count(_store: &Store) -> usize {
-    todo!("Task 11: needs_you_count")
+pub fn needs_you_count(store: &Store) -> usize {
+    store
+        .workspaces
+        .iter()
+        .flat_map(|w| w.agents.iter())
+        .filter(|a| a.status == Status::NeedsYou)
+        .count()
+}
+
+/// Tray title for a needs-you count: `None` at zero, else the number.
+pub fn tray_title(count: usize) -> Option<String> {
+    (count > 0).then(|| count.to_string())
+}
+
+/// Whether launch args ask for a hidden (background) start.
+pub fn is_background<S: AsRef<str>>(args: &[S]) -> bool {
+    args.iter().any(|a| a.as_ref() == BACKGROUND_ARG)
+}
+
+/// Show, unminimize and focus the main window.
+pub fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// Second launch (single-instance callback): bring the existing window
+/// forward unless the new launch asked for `--background`.
+pub fn on_second_instance(app: &AppHandle, args: Vec<String>, _cwd: String) {
+    if is_background(&args) {
+        eventlog::log("second instance (--background): ignored");
+        return;
+    }
+    eventlog::log("second instance: focusing existing window");
+    show_main(app);
+}
+
+/// Setup step: tray, badge listener, initial window visibility.
+pub fn setup(app: &mut App) -> anyhow::Result<()> {
+    build_tray(app)?;
+
+    let handle = app.handle().clone();
+    app.listen_any("agent-status", move |_| refresh_counts(&handle));
+    refresh_counts(app.handle());
+
+    let args: Vec<String> = std::env::args().collect();
+    if is_background(&args) {
+        eventlog::log("launched with --background: window stays hidden");
+    } else {
+        show_main(app.handle());
+    }
+    Ok(())
+}
+
+fn build_tray(app: &mut App) -> anyhow::Result<TrayIcon> {
+    let open = MenuItem::with_id(app, MENU_OPEN, "Open Agmen", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, MENU_QUIT, "Quit Agmen", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let mut b = TrayIconBuilder::with_id(TRAY_ID)
+        .menu(&menu)
+        .tooltip("Agmen")
+        .show_menu_on_left_click(true)
+        .on_menu_event(|app, ev| match ev.id().as_ref() {
+            MENU_OPEN => show_main(app),
+            MENU_QUIT => {
+                eventlog::log("quit requested from tray");
+                app.exit(0);
+            }
+            _ => {}
+        });
+    if let Some(icon) = app.default_window_icon() {
+        b = b.icon(icon.clone());
+    }
+    Ok(b.build(app)?)
+}
+
+/// Recompute the needs-you count and push it to the tray title and dock badge.
+pub fn refresh_counts(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let count = needs_you_count(&lock(&state.store));
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_title(tray_title(count));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_badge_count((count > 0).then_some(count as i64));
+    }
+}
+
+/// Main window close → hide instead (agents and app keep running).
+/// Returns true when the event was handled.
+pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) -> bool {
+    if window.label() != "main" {
+        return false;
+    }
+    if let WindowEvent::CloseRequested { api, .. } = event {
+        api.prevent_close();
+        let _ = window.hide();
+        eventlog::log("main window hidden (close)");
+        return true;
+    }
+    false
+}
+
+/// App run-loop events: detach all PTYs on exit (tmux untouched); show the
+/// window when the dock icon is clicked while hidden.
+pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
+    match event {
+        RunEvent::Exit => {
+            if let Some(state) = app.try_state::<AppState>() {
+                state.detach_all();
+            }
+            eventlog::log("exit: panes detached, tmux sessions left running");
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => show_main(app),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agmen_core::paths::Paths;
+    use agmen_core::status::Status;
+    use agmen_core::store::AgentKind;
+
+    #[test]
+    fn needs_you_count_counts_needs_you_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path());
+        let mut store = Store::load(&paths.store).unwrap();
+        let ws = store.add_workspace("Scran", dir.path()).unwrap();
+        for st in [Status::NeedsYou, Status::Done, Status::NeedsYou] {
+            let a = store.add_agent(&ws, None, AgentKind::Claude).unwrap();
+            store.agent_mut(&a).unwrap().status = st;
+        }
+        assert_eq!(needs_you_count(&store), 2);
+        assert_eq!(tray_title(2).as_deref(), Some("2"));
+        assert_eq!(tray_title(0), None);
+    }
+
+    #[test]
+    fn background_arg_detected() {
+        assert!(is_background(&["/x/Agmen", "--background"]));
+        assert!(!is_background(&["/x/Agmen"]));
+    }
 }

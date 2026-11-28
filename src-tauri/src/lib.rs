@@ -157,6 +157,9 @@ fn autotest_step(app: &AppHandle) {
 }
 
 fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
+    if lifecycle::on_window_event(window, event) {
+        return;
+    }
     if window.label() != "main" {
         return;
     }
@@ -171,6 +174,8 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Must be the first plugin registered.
+        .plugin(tauri_plugin_single_instance::init(lifecycle::on_second_instance))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
@@ -184,7 +189,7 @@ pub fn run() {
             commands::stop_agent,
         ])
         .setup(|app| {
-            if let Err(e) = startup(app) {
+            if let Err(e) = startup(app).and_then(|_| lifecycle::setup(app)) {
                 let msg = format!("Agmen could not start:\n\n{e:#}");
                 eventlog::log(format!("startup failed: {e:#}"));
                 let h = app.handle().clone();
@@ -197,6 +202,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(on_window_event)
-        .run(tauri::generate_context!())
-        .expect("error while running Agmen");
+        .build(tauri::generate_context!())
+        .expect("error while building Agmen")
+        .run(|app, event| lifecycle::on_run_event(app, &event));
 }
