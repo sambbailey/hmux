@@ -131,14 +131,25 @@ pass "bundle $BUNDLE (with agmen-hook)"
 step "3. launch with fake agent; hook pipeline"
 # Keep the session alive well past the fake turn so later steps can see it.
 AGENT_CMD="'$FAKE' '$HOOK'; exec sleep 600"
-open -n "$BUNDLE" \
-  --env "AGMEN_DATA_DIR=$DIR" \
-  --env "AGMEN_CLAUDE_SETTINGS=$SETTINGS" \
-  --env "AGMEN_AUTOTEST_WORKSPACE=$WS" \
-  --env "AGMEN_AUTOTEST_AGENT_CMD=$AGENT_CMD" \
-  --args --background
+launch_fake() {
+  open -n "$BUNDLE" \
+    --env "AGMEN_DATA_DIR=$DIR" \
+    --env "AGMEN_CLAUDE_SETTINGS=$SETTINGS" \
+    --env "AGMEN_AUTOTEST_WORKSPACE=$WS" \
+    --env "AGMEN_AUTOTEST_AGENT_CMD=$AGENT_CMD" \
+    --args --background
+}
+launch_fake
 
-wait_log 10 "hooks installed" || fail "no 'hooks installed' in events.log"
+# First launch of a freshly built, ad-hoc signed bundle can be slow
+# (Gatekeeper/LaunchServices registration + login-shell PATH query), and
+# `open -n` occasionally returns without starting it: retry once.
+FIRST_LAUNCH_WAIT="${FIRST_LAUNCH_WAIT:-45}"
+if ! wait_log 15 "startup data_dir" && ! app_running; then
+  echo "  app did not start within 15s; retrying open"
+  launch_fake
+fi
+wait_log "$FIRST_LAUNCH_WAIT" "hooks installed" || fail "no 'hooks installed' in events.log after ${FIRST_LAUNCH_WAIT}s"
 pass "hooks installed (into temp settings $SETTINGS)"
 grep -qF "agmen-hook" "$SETTINGS" || fail "temp settings has no agmen-hook entries"
 wait_log 10 "hook server listening" || fail "no 'hook server listening'"
@@ -239,8 +250,15 @@ if [ "$ok" != 1 ]; then
     fail "no 'attach $AGENT_ID' after relaunch"
 fi
 pass "pane attached to $AGENT_ID after relaunch"
+
+# ---------------------------------------------------------------------------
+step "7b. session killed externally → agent stopped while app runs"
+tmux -L "$TMUX_SOCK" kill-session -t "=$SESSION" 2>/dev/null || fail "could not kill $SESSION"
+wait_log 10 "transition $AGENT_ID needs_you → stopped" ||
+  fail "agent not marked stopped after its session was killed"
+grep -qF '"status": "stopped"' "$DIR/store.json" || fail "store.json does not record stopped"
+pass "killed session → $AGENT_ID stopped (needs-you count recomputed)"
 quit_app || fail "app did not quit after step 7"
-tmux -L "$TMUX_SOCK" kill-session -t "=$SESSION" 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 step "8. real Claude smoke"
@@ -264,7 +282,7 @@ else
     --env "AGMEN_AUTOTEST_WORKSPACE=$CLAUDE_DIR" \
     --env "AGMEN_AUTOTEST_AGENT_CMD=exec claude --settings '$SETTINGS2' --model haiku -p 'Reply with just: OK'" \
     --args --background
-  wait_log 10 "hooks installed" || fail "real: hooks not installed"
+  wait_log "$FIRST_LAUNCH_WAIT" "hooks installed" || fail "real: hooks not installed"
   grep -F "hooks installed" "$LOG" | tail -1 | sed 's/^/  info: /'
   wait_log_re 10 "autotest agent a[0-9a-f]{6}" || fail "real: autotest agent not created"
   RA="$(grep -oE 'autotest agent a[0-9a-f]{6}' "$LOG" | head -1 | awk '{print $3}')"
