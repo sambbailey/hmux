@@ -354,3 +354,61 @@ fn hook_does_not_hang_on_open_stdin() {
     assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn large_payload_still_delivered() {
+    // > 1 MiB tool_input (a big Write) must not drop the PermissionRequest.
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("agmen.sock");
+    let rx = collect(HookServer::bind(&sock).unwrap());
+    let env = [
+        ("AGMEN_AGENT_ID", AGENT.to_string()),
+        ("AGMEN_SOCKET", sock.display().to_string()),
+        ("AGMEN_SPOOL", dir.path().join("spool.jsonl").display().to_string()),
+        ("AGMEN_RELAUNCH_CMD", "true".to_string()),
+    ];
+    let big = format!(
+        r#"{{"tool_name":"Write","tool_input":{{"file_path":"/x","content":"{}"}}}}"#,
+        "a".repeat(2_200_000)
+    );
+    let out = run_hook("PermissionRequest", &big, &env);
+    assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
+    let got = recv_n(&rx, 1, Duration::from_secs(2));
+    assert_eq!(got.len(), 1, "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(got[0].event, HookEvent::PermissionRequested { tool_name: "Write".into() });
+
+    // A huge last_assistant_message is delivered, trimmed.
+    let stop = format!(r#"{{"last_assistant_message":"{}"}}"#, "b".repeat(1_500_000));
+    let out = run_hook("Stop", &stop, &env);
+    assert!(out.status.success());
+    let got = recv_n(&rx, 1, Duration::from_secs(2));
+    assert_eq!(got.len(), 1, "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    match &got[0].event {
+        HookEvent::Stopped { last_message: Some(m) } => assert!(m.len() <= 8192 && m.starts_with("bbb")),
+        e => panic!("unexpected {e:?}"),
+    }
+}
+
+#[test]
+fn truncated_json_falls_back_to_lenient_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("agmen.sock"); // app down → spool + relaunch
+    let spool_path = dir.path().join("spool.jsonl");
+    let marker = dir.path().join("relaunched");
+    let env = [
+        ("AGMEN_AGENT_ID", AGENT.to_string()),
+        ("AGMEN_SOCKET", sock.display().to_string()),
+        ("AGMEN_SPOOL", spool_path.display().to_string()),
+        ("AGMEN_RELAUNCH_CMD", format!("touch '{}'", marker.display())),
+    ];
+    let out = run_hook(
+        "PermissionRequest",
+        r#"{"session_id":"s","tool_name":"Edit","tool_input":{"old_string":"aaaa"#,
+        &env,
+    );
+    assert!(out.status.success() && out.stdout.is_empty());
+    assert!(wait_for(|| marker.exists(), Duration::from_secs(2)), "relaunch marker");
+    let spooled = spool::drain(&spool_path).unwrap();
+    assert_eq!(spooled.len(), 1);
+    assert_eq!(spooled[0].event, HookEvent::PermissionRequested { tool_name: "Edit".into() });
+}
