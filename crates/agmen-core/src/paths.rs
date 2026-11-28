@@ -20,6 +20,27 @@ pub struct Paths {
     pub event_log: PathBuf,
 }
 
+/// Unix socket paths are limited (`sun_path`, 104 bytes on macOS incl. NUL).
+pub const MAX_SOCKET_PATH: usize = 100;
+
+/// `<dir>/agmen.sock`, or — when that is too long for a unix socket — a short,
+/// stable path under `/tmp` derived from a hash of `dir`, so a deep data dir
+/// can never stop the app from starting. The socket is chmod 0600 on bind.
+pub fn socket_path(dir: &Path) -> PathBuf {
+    let preferred = dir.join("agmen.sock");
+    if preferred.as_os_str().len() <= MAX_SOCKET_PATH {
+        return preferred;
+    }
+    // FNV-1a 64: stable across runs and processes (the hook recomputes nothing —
+    // it gets AGMEN_SOCKET — but the app must find the same path every launch).
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in dir.as_os_str().as_encoded_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    PathBuf::from(format!("/tmp/agmen-{h:016x}.sock"))
+}
+
 impl Paths {
     /// `AGMEN_DATA_DIR` if set and non-empty, else `dirs::data_dir()/Agmen`.
     pub fn from_env() -> anyhow::Result<Paths> {
@@ -34,7 +55,7 @@ impl Paths {
         Paths {
             data_dir: dir.to_path_buf(),
             store: dir.join("store.json"),
-            socket: dir.join("agmen.sock"),
+            socket: socket_path(dir),
             spool: dir.join("spool.jsonl"),
             tmux_conf: dir.join("agmen.tmux.conf"),
             event_log: dir.join("events.log"),
@@ -161,6 +182,17 @@ mod tests {
         assert_eq!(p.store, PathBuf::from("/x/store.json"));
         assert_eq!(p.tmux_conf, PathBuf::from("/x/agmen.tmux.conf"));
         assert_eq!(p.event_log, PathBuf::from("/x/events.log"));
+    }
+
+    #[test]
+    fn long_data_dir_gets_short_stable_socket() {
+        let deep = PathBuf::from(format!("/private/tmp/{}/data", "d".repeat(120)));
+        let a = Paths::at(&deep).socket;
+        assert!(a.as_os_str().len() <= MAX_SOCKET_PATH, "{}", a.display());
+        assert!(a.starts_with("/tmp"), "{}", a.display());
+        assert_eq!(a, Paths::at(&deep).socket, "stable across calls");
+        let other = PathBuf::from(format!("/private/tmp/{}/data", "e".repeat(120)));
+        assert_ne!(a, Paths::at(&other).socket, "distinct dirs → distinct sockets");
     }
 
     #[test]

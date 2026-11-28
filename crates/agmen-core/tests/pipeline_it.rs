@@ -281,6 +281,7 @@ fn relaunch_retries_until_app_answers() {
         ("AGMEN_RELAUNCH_ATTEMPTS", "3".to_string()),
     ];
     hook_bin(); // build outside the timed section
+    run_hook("Stop", "{}", &[]); // warm-up: first exec can be slowed by macOS's scan
     let start = Instant::now();
     let out = run_hook("PermissionRequest", r#"{"tool_name":"Bash"}"#, &env);
     assert!(out.status.success() && out.stdout.is_empty());
@@ -338,6 +339,9 @@ fn hook_is_fast() {
         ("AGMEN_RELAUNCH_CMD", "sleep 5".to_string()),
     ];
     hook_bin(); // build outside the timed region
+    // First exec of a freshly built binary can be slowed by macOS's
+    // security scan; warm it up (no AGMEN_AGENT_ID → instant no-op).
+    run_hook("Stop", "{}", &[]);
     for (ev, payload) in EVENTS {
         let t = Instant::now();
         let out = run_hook(ev, payload, &env);
