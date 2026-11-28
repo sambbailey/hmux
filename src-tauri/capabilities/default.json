@@ -1,7 +1,16 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capabilities for the main window",
+  "description": "Capabilities for the main window: only what the UI calls. App commands (get_state, attach_pane, ...) are not ACL-gated.",
   "windows": ["main"],
-  "permissions": ["core:default", "core:menu:default", "dialog:allow-ask", "core:window:allow-start-dragging"]
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "core:menu:allow-new",
+    "core:menu:allow-popup",
+    "core:resources:allow-close",
+    "dialog:allow-ask"
+  ]
 }
