@@ -5,6 +5,7 @@
 
 use agmen_core::status::Status;
 use agmen_core::store::Store;
+use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{App, AppHandle, Listener, Manager, RunEvent, WindowEvent};
@@ -80,7 +81,9 @@ fn build_tray(app: &mut App) -> anyhow::Result<TrayIcon> {
     let open = MenuItem::with_id(app, MENU_OPEN, "Open Agmen", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, MENU_QUIT, "Quit Agmen", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
-    let mut b = TrayIconBuilder::with_id(TRAY_ID)
+    let tray = TrayIconBuilder::with_id(TRAY_ID)
+        .icon(tray_icon())
+        .icon_as_template(true)
         .menu(&menu)
         .tooltip("Agmen")
         .show_menu_on_left_click(true)
@@ -91,11 +94,15 @@ fn build_tray(app: &mut App) -> anyhow::Result<TrayIcon> {
                 app.exit(0);
             }
             _ => {}
-        });
-    if let Some(icon) = app.default_window_icon() {
-        b = b.icon(icon.clone());
-    }
-    Ok(b.build(app)?)
+        })
+        .build(app)?;
+    Ok(tray)
+}
+
+/// Menu bar glyph: the "A" monogram as a black-on-transparent template
+/// (18pt @2x). macOS tints templates for light/dark menu bars.
+pub fn tray_icon() -> Image<'static> {
+    tauri::include_image!("icons/tray/tray@2x.png")
 }
 
 /// Recompute the needs-you count and push it to the tray title and dock badge.
@@ -164,6 +171,17 @@ mod tests {
         assert_eq!(needs_you_count(&store), 2);
         assert_eq!(tray_title(2).as_deref(), Some("2"));
         assert_eq!(tray_title(0), None);
+    }
+
+    #[test]
+    fn tray_icon_is_a_36px_black_template_glyph() {
+        let icon = tray_icon();
+        assert_eq!((icon.width(), icon.height()), (36, 36));
+        let rgba = icon.rgba();
+        // Template images must be pure black; only alpha carries the shape.
+        assert!(rgba.chunks(4).all(|p| p[3] == 0 || (p[0], p[1], p[2]) == (0, 0, 0)));
+        let opaque = rgba.chunks(4).filter(|p| p[3] > 128).count();
+        assert!(opaque > 100 && opaque < 36 * 36 / 2, "opaque px: {opaque}");
     }
 
     #[test]

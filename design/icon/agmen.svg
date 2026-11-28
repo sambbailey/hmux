@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Agmen app icon (chosen: concept D refined) - "A" monogram; its crossbar is a blue chevron marching inside the column -->
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b313d"/>
+      <stop offset="1" stop-color="#12151b"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="0.35" stop-color="#ffffff" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="14"/>
+      <feOffset dy="12"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.45"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <g filter="url(#shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#body)"/>
+  </g>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#f4f6fa"/>
+    <stop offset="1" stop-color="#d9dfe9"/>
+  </linearGradient>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M298 772 L512 262 L726 772" stroke="url(#ink)" stroke-width="92"/>
+    <!-- knockout: a thin gap where the marching chevron crosses the legs -->
+    <path d="M408 646 L512 560 L616 646" stroke="#1d2129" stroke-width="116"/>
+    <path d="M408 646 L512 560 L616 646" stroke="#4c8dff" stroke-width="88"/>
+  </g>
+</svg>
