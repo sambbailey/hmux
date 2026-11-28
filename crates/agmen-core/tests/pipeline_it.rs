@@ -1,0 +1,356 @@
+//! End-to-end: tmux (private test socket) + fake-claude + agmen-hook + HookServer.
+
+use agmen_core::hook_event::{HookEvent, HookMessage};
+use agmen_core::ipc::HookServer;
+use agmen_core::spool;
+use agmen_core::status::{transition, Alert, Status, ViewCtx};
+use agmen_core::tmux::{SessionSpec, Tmux};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const AGENT: &str = "a000001";
+
+/// Env vars the hook reads; always cleared so a test run inside a real Agmen
+/// agent never talks to (or relaunches) the real app.
+const HOOK_ENV: [&str; 5] = [
+    "AGMEN_AGENT_ID",
+    "AGMEN_SOCKET",
+    "AGMEN_SPOOL",
+    "AGMEN_RELAUNCH_CMD",
+    "AGMEN_APP_BIN",
+];
+
+/// `agmen-hook` lives in another package, so `CARGO_BIN_EXE_*` is unavailable:
+/// build it once into this test's target dir and use that.
+fn hook_bin() -> &'static Path {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let exe = std::env::current_exe().unwrap();
+        let profile_dir = exe.parent().unwrap().parent().unwrap().to_path_buf(); // target/<profile>
+        let target_dir = profile_dir.parent().unwrap();
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let mut c = Command::new(cargo);
+        c.args(["build", "-q", "-p", "agmen-hook", "--target-dir"])
+            .arg(target_dir)
+            .current_dir(env!("CARGO_MANIFEST_DIR"));
+        if profile_dir.file_name().unwrap() == "release" {
+            c.arg("--release");
+        }
+        let st = c.status().expect("run cargo build -p agmen-hook");
+        assert!(st.success(), "cargo build -p agmen-hook failed");
+        let bin = profile_dir.join("agmen-hook");
+        assert!(bin.is_file(), "{} missing", bin.display());
+        bin
+    })
+}
+
+fn fake_claude() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-claude.sh")
+}
+
+/// Run `agmen-hook <event>` with `stdin` and exactly the given AGMEN_* env.
+fn run_hook(event: &str, stdin: &str, env: &[(&str, String)]) -> Output {
+    let mut c = Command::new(hook_bin());
+    c.arg(event)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for k in HOOK_ENV {
+        c.env_remove(k);
+    }
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    let mut child = c.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn collect(server: HookServer) -> mpsc::Receiver<HookMessage> {
+    let (tx, rx) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    let _h = server.spawn(move |m| {
+        let _ = tx.lock().unwrap().send(m);
+    });
+    rx
+}
+
+fn recv_n(rx: &mpsc::Receiver<HookMessage>, n: usize, within: Duration) -> Vec<HookMessage> {
+    let deadline = Instant::now() + within;
+    let mut got = vec![];
+    while got.len() < n {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(m) => got.push(m),
+            Err(_) => break,
+        }
+    }
+    got
+}
+
+fn wait_for(cond: impl Fn() -> bool, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        if cond() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    cond()
+}
+
+fn rand_hex() -> String {
+    let mut b = [0u8; 4];
+    getrandom::fill(&mut b).unwrap();
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+const EVENTS: [(&str, &str); 8] = [
+    ("SessionStart", r#"{"session_id":"s-1"}"#),
+    ("UserPromptSubmit", r#"{"prompt":"hi"}"#),
+    ("PreToolUse", r#"{"tool_name":"Read"}"#),
+    ("PostToolUse", "{}"),
+    ("PermissionRequest", r#"{"tool_name":"Bash"}"#),
+    ("Notification", r#"{"notification_type":"permission_prompt","message":"m"}"#),
+    ("Stop", r#"{"last_assistant_message":"done"}"#),
+    ("SessionEnd", r#"{"reason":"exit"}"#),
+];
+
+#[test]
+fn noop_without_agent_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("agmen.sock");
+    let spool_path = dir.path().join("spool.jsonl");
+    let marker = dir.path().join("relaunched");
+    let rx = collect(HookServer::bind(&sock).unwrap());
+    for (ev, payload) in EVENTS {
+        for agent in [None, Some("")] {
+            let mut env = vec![
+                ("AGMEN_SOCKET", sock.display().to_string()),
+                ("AGMEN_SPOOL", spool_path.display().to_string()),
+                ("AGMEN_RELAUNCH_CMD", format!("touch '{}'", marker.display())),
+            ];
+            if let Some(a) = agent {
+                env.push(("AGMEN_AGENT_ID", a.to_string()));
+            }
+            let out = run_hook(ev, payload, &env);
+            assert!(out.status.success(), "{ev}");
+            assert!(out.stdout.is_empty(), "{ev}: stdout {:?}", out.stdout);
+            assert!(out.stderr.is_empty(), "{ev}: stderr {:?}", out.stderr);
+        }
+    }
+    // With no env at all, too.
+    let out = run_hook("Stop", "{}", &[]);
+    assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty());
+    assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "socket traffic");
+    assert!(!spool_path.exists());
+    assert!(!marker.exists());
+}
+
+#[test]
+fn stdout_always_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("agmen.sock");
+    let spool_path = dir.path().join("spool.jsonl");
+    let rx = collect(HookServer::bind(&sock).unwrap());
+    let env = [
+        ("AGMEN_AGENT_ID", AGENT.to_string()),
+        ("AGMEN_SOCKET", sock.display().to_string()),
+        ("AGMEN_SPOOL", spool_path.display().to_string()),
+        ("AGMEN_RELAUNCH_CMD", "true".to_string()),
+    ];
+    for (ev, payload) in EVENTS {
+        let out = run_hook(ev, payload, &env);
+        assert!(out.status.success(), "{ev}");
+        assert!(out.stdout.is_empty(), "{ev}: stdout {:?}", out.stdout);
+    }
+    // Garbage / unknown input still exits 0 silently.
+    for (ev, payload) in [("Stop", "not json"), ("SubagentStop", "{}"), ("Stop", "")] {
+        let out = run_hook(ev, payload, &env);
+        assert!(out.status.success(), "{ev} {payload:?}");
+        assert!(out.stdout.is_empty(), "{ev} {payload:?}");
+    }
+    let got = recv_n(&rx, EVENTS.len(), Duration::from_secs(2));
+    assert_eq!(got.len(), EVENTS.len());
+    assert!(got.iter().all(|m| m.agent_id == AGENT && m.ts_ms > 0));
+    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    assert!(!spool_path.exists(), "server up: nothing spooled");
+}
+
+struct TmuxGuard(Tmux);
+impl Drop for TmuxGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill_server();
+    }
+}
+
+#[test]
+fn end_to_end_via_tmux() {
+    let hook = hook_bin().to_path_buf();
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("agmen.sock");
+    let spool_path = dir.path().join("spool.jsonl");
+    let rx = collect(HookServer::bind(&sock).unwrap());
+
+    let conf = dir.path().join("agmen.tmux.conf");
+    std::fs::write(&conf, include_str!("../assets/agmen.tmux.conf")).unwrap();
+    let tmux = TmuxGuard(Tmux::new(&format!("agmen-test-{}", rand_hex()), conf).unwrap());
+    tmux.0
+        .new_session(&SessionSpec {
+            name: "agm-wtest01-a000001".into(),
+            cwd: dir.path().to_path_buf(),
+            env: vec![
+                ("AGMEN_AGENT_ID".into(), AGENT.into()),
+                ("AGMEN_SOCKET".into(), sock.display().to_string()),
+                ("AGMEN_SPOOL".into(), spool_path.display().to_string()),
+                ("AGMEN_RELAUNCH_CMD".into(), "true".into()),
+            ],
+            command: vec![
+                "sh".into(),
+                fake_claude().display().to_string(),
+                hook.display().to_string(),
+            ],
+        })
+        .unwrap();
+
+    let got = recv_n(&rx, 5, Duration::from_secs(3));
+    assert_eq!(got.len(), 5, "got {got:?}");
+    assert!(got.iter().all(|m| m.agent_id == AGENT));
+
+    let mut status = Status::Idle;
+    let mut statuses = vec![];
+    let mut alerts = vec![];
+    for m in &got {
+        let (s, a) = transition(status, &m.event, ViewCtx::default());
+        status = s;
+        statuses.push(s);
+        alerts.extend(a);
+    }
+    assert_eq!(
+        statuses,
+        [
+            Status::Idle,
+            Status::Running,
+            Status::NeedsYou,
+            Status::Running,
+            Status::Done
+        ]
+    );
+    assert_eq!(
+        alerts,
+        [
+            Alert::NeedsYou {
+                reason: "Needs permission: Bash".into()
+            },
+            Alert::Done {
+                summary: Some("All tests pass".into())
+            }
+        ]
+    );
+    assert_eq!(
+        got[0].event,
+        HookEvent::SessionStart {
+            claude_session_id: "s-1".into()
+        }
+    );
+    assert!(!spool_path.exists());
+}
+
+#[test]
+fn spools_and_relaunches_when_app_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("agmen.sock"); // nothing listening
+    let spool_path = dir.path().join("spool.jsonl");
+    let marker = dir.path().join("relaunched");
+    let env = [
+        ("AGMEN_AGENT_ID", AGENT.to_string()),
+        ("AGMEN_SOCKET", sock.display().to_string()),
+        ("AGMEN_SPOOL", spool_path.display().to_string()),
+        ("AGMEN_RELAUNCH_CMD", format!("touch '{}'", marker.display())),
+    ];
+
+    let out = run_hook("PermissionRequest", r#"{"tool_name":"Bash"}"#, &env);
+    assert!(out.status.success() && out.stdout.is_empty());
+    assert!(wait_for(|| marker.exists(), Duration::from_secs(2)), "relaunch marker");
+    let lines = |p: &Path| std::fs::read_to_string(p).unwrap().lines().count();
+    assert_eq!(lines(&spool_path), 1);
+
+    // Non-attention event: spooled, but no relaunch.
+    std::fs::remove_file(&marker).unwrap();
+    let out = run_hook("UserPromptSubmit", r#"{"prompt":"hi"}"#, &env);
+    assert!(out.status.success() && out.stdout.is_empty());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!marker.exists(), "no relaunch for non-attention event");
+    let spooled = spool::drain(&spool_path).unwrap();
+    assert_eq!(spooled.len(), 2, "spool grows: {spooled:?}");
+    assert_eq!(
+        spooled[0].event,
+        HookEvent::PermissionRequested {
+            tool_name: "Bash".into()
+        }
+    );
+    assert_eq!(spooled[1].event, HookEvent::PromptSubmitted);
+    assert!(spooled.iter().all(|m| m.agent_id == AGENT));
+}
+
+#[test]
+fn hook_is_fast() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = [
+        ("AGMEN_AGENT_ID", AGENT.to_string()),
+        ("AGMEN_SOCKET", dir.path().join("agmen.sock").display().to_string()),
+        ("AGMEN_SPOOL", dir.path().join("spool.jsonl").display().to_string()),
+        ("AGMEN_RELAUNCH_CMD", "sleep 5".to_string()),
+    ];
+    hook_bin(); // build outside the timed region
+    for (ev, payload) in EVENTS {
+        let t = Instant::now();
+        let out = run_hook(ev, payload, &env);
+        let took = t.elapsed();
+        assert!(out.status.success(), "{ev}");
+        assert!(took < Duration::from_secs(1), "{ev} took {took:?}");
+    }
+}
+
+#[test]
+fn hook_does_not_hang_on_open_stdin() {
+    // Claude normally closes stdin; if it ever doesn't, the hook must still
+    // finish (500 ms read cap) instead of blocking the agent.
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Command::new(hook_bin());
+    c.arg("Stop")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for k in HOOK_ENV {
+        c.env_remove(k);
+    }
+    c.env("AGMEN_AGENT_ID", AGENT)
+        .env("AGMEN_SOCKET", dir.path().join("agmen.sock"))
+        .env("AGMEN_SPOOL", dir.path().join("spool.jsonl"))
+        .env("AGMEN_RELAUNCH_CMD", "true");
+    let t = Instant::now();
+    let mut child = c.spawn().unwrap();
+    let _stdin = child.stdin.take().unwrap(); // held open, never written
+    let child = Mutex::new(child);
+    let ok = wait_for(
+        || child.lock().unwrap().try_wait().unwrap().is_some(),
+        Duration::from_secs(2),
+    );
+    let mut child = child.into_inner().unwrap();
+    if !ok {
+        let _ = child.kill();
+    }
+    assert!(ok, "hook hung on open stdin");
+    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    assert!(child.wait().unwrap().success());
+}
