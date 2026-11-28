@@ -408,6 +408,41 @@ mod pty_bridge {
         assert!(g.tmux.has_session("agm-wpty-a3").unwrap());
     }
 
+    /// Closing (or dropping) the attach must not type anything into the
+    /// session: portable-pty's writer sends "\n" + EOF on drop, which tmux
+    /// forwarded to the agent — a stray newline in Claude's prompt per
+    /// reopen, and a Ctrl-D (two of them exit Claude).
+    fn detach_writes_nothing(name: &str, drop_instead_of_close: bool) {
+        let g = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("in.bin");
+        let cmd = format!("stty raw -echo; exec cat > '{}'", out.display());
+        g.tmux.new_session(&spec(name, &["sh", "-c", &cmd], vec![])).unwrap();
+        let (s, _, _) = attach(&g, name, 80, 24);
+        std::thread::sleep(Duration::from_millis(500));
+        if drop_instead_of_close {
+            drop(s);
+        } else {
+            s.close();
+        }
+        std::thread::sleep(Duration::from_millis(800));
+        let got = std::fs::read(&out).unwrap_or_default();
+        assert!(
+            !got.contains(&b'\n') && !got.contains(&0x04),
+            "detach typed into the session: {got:?}"
+        );
+    }
+
+    #[test]
+    fn close_types_nothing_into_session() {
+        detach_writes_nothing("agm-wpty-q1", false);
+    }
+
+    #[test]
+    fn drop_types_nothing_into_session() {
+        detach_writes_nothing("agm-wpty-q2", true);
+    }
+
     #[test]
     fn reattach_repaints() {
         let g = setup();

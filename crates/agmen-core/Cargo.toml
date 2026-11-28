@@ -12,6 +12,7 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 dirs.workspace = true
 getrandom.workspace = true
 portable-pty.workspace = true
+libc = "0.2"
 
 [dev-dependencies]
 tempfile.workspace = true

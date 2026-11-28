@@ -90,12 +90,37 @@ impl PtySession {
     }
 
     /// Kills the attach client only; the tmux session keeps running.
-    pub fn close(mut self) {
+    /// (All the work happens in `Drop`, so dropping is equally safe.)
+    pub fn close(self) {}
+}
+
+impl Drop for PtySession {
+    fn drop(&mut self) {
+        // portable-pty's writer sends "\n" + VEOF to the PTY when dropped.
+        // The tmux client would forward both to the agent as keystrokes: a
+        // stray newline in Claude's prompt on every detach, and a Ctrl-D
+        // (two of those exit Claude). Disable VEOF first so it sends nothing.
+        if let Ok(m) = self.master.lock() {
+            if let Some(fd) = m.as_raw_fd() {
+                disable_veof(fd);
+            }
+        }
         if let Ok(mut k) = self.killer.lock() {
             let _ = k.kill();
         }
-        // Reader thread ends on EOF after the client dies; do not block on it
-        // indefinitely from a UI thread, but join briefly via drop of handle.
+        // Reader thread ends on EOF after the client dies; don't join it from
+        // a UI thread.
         drop(self.reader.take());
+    }
+}
+
+fn disable_veof(fd: std::os::fd::RawFd) {
+    // SAFETY: plain termios get/set on a PTY master fd we own.
+    unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut t) == 0 {
+            t.c_cc[libc::VEOF] = 0;
+            let _ = libc::tcsetattr(fd, libc::TCSANOW, &t);
+        }
     }
 }
