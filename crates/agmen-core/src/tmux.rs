@@ -22,6 +22,56 @@ pub struct Tmux {
     bin: PathBuf,
 }
 
+/// Terminal-identity vars set for every session process, whatever the
+/// server's global env says: programs (Claude Code) style their output for
+/// the terminal they think they run in, and Agmen's xterm.js does truecolor.
+pub fn identity_env() -> [(&'static str, &'static str); 3] {
+    [
+        ("COLORTERM", "truecolor"),
+        ("TERM_PROGRAM", "Agmen"),
+        ("TERM_PROGRAM_VERSION", crate::version()),
+    ]
+}
+
+/// Vars naming another terminal that must not leak into sessions.
+const FOREIGN_VARS: [&str; 6] = [
+    "TERMINFO",
+    "TERMINFO_DIRS",
+    "LC_TERMINAL",
+    "LC_TERMINAL_VERSION",
+    "VTE_VERSION",
+    "TERM_SESSION_ID",
+];
+/// Prefixes of other terminals' private vars.
+const FOREIGN_PREFIXES: [&str; 5] = ["GHOSTTY_", "ITERM_", "KITTY_", "WEZTERM_", "ALACRITTY_"];
+
+/// True for an env var that identifies another terminal emulator.
+pub fn is_foreign_terminal_var(name: &str) -> bool {
+    FOREIGN_VARS.contains(&name) || FOREIGN_PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
+/// Wrap `command` so it runs without foreign terminal vars (the fixed ones
+/// plus each foreign name in `extra_unset`) and with [`identity_env`]:
+/// `/usr/bin/env -u TERMINFO ... COLORTERM=truecolor ... <command...>`.
+pub fn with_identity(command: &[String], extra_unset: &[String]) -> Vec<String> {
+    let mut unset: Vec<&str> = FOREIGN_VARS.to_vec();
+    for n in extra_unset {
+        if is_foreign_terminal_var(n) && !unset.contains(&n.as_str()) {
+            unset.push(n);
+        }
+    }
+    let mut argv = vec!["/usr/bin/env".to_string()];
+    for n in unset {
+        argv.push("-u".into());
+        argv.push(n.into());
+    }
+    for (k, v) in identity_env() {
+        argv.push(format!("{k}={v}"));
+    }
+    argv.extend(command.iter().cloned());
+    argv
+}
+
 const NOT_FOUND: &str = "tmux not found — install with: brew install tmux";
 
 fn resolve_bin() -> Option<PathBuf> {
@@ -47,6 +97,17 @@ impl Tmux {
         c.arg("-L").arg(&self.socket_name).arg("-f").arg(&self.conf);
         // Never inherit an outer tmux client context.
         c.env_remove("TMUX");
+        // A server started by this command takes its env as the global env:
+        // don't seed it with the identity of the terminal Agmen (or a dev
+        // shell) was launched from.
+        for (k, _) in std::env::vars_os() {
+            if k.to_str().is_some_and(is_foreign_terminal_var) {
+                c.env_remove(&k);
+            }
+        }
+        for (k, v) in identity_env() {
+            c.env(k, v);
+        }
         c
     }
 
@@ -62,6 +123,9 @@ impl Tmux {
         if !s.cwd.is_dir() {
             bail!("workspace directory {} does not exist", s.cwd.display());
         }
+        // Foreign names present in the server's env (wildcard families such
+        // as GHOSTTY_*) are also unset by this session's wrapper.
+        let leaked = self.scrub_global_env().unwrap_or_default();
         let mut c = self.cmd();
         c.args(["new-session", "-d", "-s", &s.name, "-c"])
             .arg(&s.cwd)
@@ -69,12 +133,55 @@ impl Tmux {
         for (k, v) in &s.env {
             c.arg("-e").arg(format!("{k}={v}"));
         }
-        c.arg("--").args(&s.command);
+        c.arg("--").args(with_identity(&s.command, &leaked));
         let out = c.output().context("running tmux new-session")?;
         if !out.status.success() {
             bail!("tmux new-session failed: {}", String::from_utf8_lossy(&out.stderr).trim());
         }
         Ok(())
+    }
+
+    /// Remove foreign terminal vars from the running server's global env and
+    /// set [`identity_env`] there. Returns the names removed. No server: Ok,
+    /// nothing to do (a server started by [`Tmux`] inherits a clean env).
+    pub fn scrub_global_env(&self) -> anyhow::Result<Vec<String>> {
+        let out = self.run(&["show-environment", "-g"])?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            if is_no_server(&err) {
+                return Ok(vec![]);
+            }
+            bail!("tmux show-environment failed: {}", err.trim());
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let current: Vec<&str> = text.lines().collect();
+        // Lines are `NAME=value`, or `-NAME` for a var marked removed.
+        let foreign: Vec<String> = current
+            .iter()
+            .filter_map(|l| l.split_once('=').map(|(k, _)| k))
+            .filter(|k| is_foreign_terminal_var(k))
+            .map(str::to_string)
+            .collect();
+        let mut args: Vec<String> = vec![];
+        for k in &foreign {
+            push_cmd(&mut args, &["set-environment", "-g", "-u", k]);
+        }
+        for (k, v) in identity_env() {
+            if !current.contains(&format!("{k}={v}").as_str()) {
+                push_cmd(&mut args, &["set-environment", "-g", k, v]);
+            }
+        }
+        if !args.is_empty() {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let out = self.run(&refs)?;
+            if !out.status.success() {
+                bail!(
+                    "tmux set-environment failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+        }
+        Ok(foreign)
     }
 
     pub fn has_session(&self, name: &str) -> anyhow::Result<bool> {
@@ -166,6 +273,14 @@ impl Tmux {
     }
 }
 
+/// Append one tmux command to a `;`-separated command sequence.
+fn push_cmd(args: &mut Vec<String>, cmd: &[&str]) {
+    if !args.is_empty() {
+        args.push(";".into());
+    }
+    args.extend(cmd.iter().map(|s| s.to_string()));
+}
+
 fn is_no_server(stderr: &str) -> bool {
     stderr.contains("no server running") || stderr.contains("error connecting")
 }
@@ -174,4 +289,55 @@ fn is_no_server(stderr: &str) -> bool {
 /// PATH entries from `~/.zshrc` (where `claude` often lives) apply.
 pub fn agent_command(shell: &str) -> Vec<String> {
     vec![shell.into(), "-l".into(), "-i".into(), "-c".into(), "exec claude".into()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foreign_terminal_vars() {
+        for v in [
+            "TERMINFO",
+            "TERMINFO_DIRS",
+            "GHOSTTY_RESOURCES_DIR",
+            "GHOSTTY_BIN_DIR",
+            "ITERM_SESSION_ID",
+            "KITTY_WINDOW_ID",
+            "WEZTERM_PANE",
+            "ALACRITTY_SOCKET",
+            "LC_TERMINAL",
+            "LC_TERMINAL_VERSION",
+            "VTE_VERSION",
+            "TERM_SESSION_ID",
+        ] {
+            assert!(is_foreign_terminal_var(v), "{v}");
+        }
+        for v in ["TERM", "TERM_PROGRAM", "COLORTERM", "PATH", "LC_ALL", "AGMEN_AGENT_ID", "GHOSTTY"] {
+            assert!(!is_foreign_terminal_var(v), "{v}");
+        }
+    }
+
+    #[test]
+    fn with_identity_wraps_command() {
+        let cmd = agent_command("/bin/zsh");
+        let extra = ["GHOSTTY_BIN_DIR".to_string(), "PATH".to_string(), "TERMINFO".to_string()];
+        let argv = with_identity(&cmd, &extra);
+        assert_eq!(argv[0], "/usr/bin/env");
+        // Original argv preserved verbatim at the end.
+        assert_eq!(&argv[argv.len() - cmd.len()..], cmd.as_slice());
+        let unset: Vec<&str> = argv
+            .windows(2)
+            .filter(|w| w[0] == "-u")
+            .map(|w| w[1].as_str())
+            .collect();
+        for v in FOREIGN_VARS {
+            assert_eq!(unset.iter().filter(|u| **u == v).count(), 1, "{v}");
+        }
+        assert!(unset.contains(&"GHOSTTY_BIN_DIR"));
+        assert!(!unset.contains(&"PATH"), "only foreign names are unset");
+        assert!(argv.contains(&"COLORTERM=truecolor".to_string()));
+        assert!(argv.contains(&"TERM_PROGRAM=Agmen".to_string()));
+        assert!(argv.contains(&format!("TERM_PROGRAM_VERSION={}", crate::version())));
+    }
 }

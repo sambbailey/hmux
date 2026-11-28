@@ -122,6 +122,96 @@ fn agent_shell_sources_interactive_rc() {
     }
 }
 
+/// Run a raw tmux command against the guard's private socket.
+fn raw_tmux(g: &Guard, args: &[&str]) -> std::process::Output {
+    // attach_argv = [bin, -L, socket, -f, conf, attach-session, -t, name]
+    let argv = g.tmux.attach_argv("unused");
+    std::process::Command::new(&argv[0])
+        .args(&argv[1..5])
+        .args(args)
+        .env_remove("TMUX")
+        .output()
+        .unwrap()
+}
+
+fn wait_file(path: &std::path::Path, needle: &str) -> String {
+    let start = Instant::now();
+    loop {
+        let got = std::fs::read_to_string(path).unwrap_or_default();
+        if got.contains(needle) {
+            return got;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "{needle:?} never written: {got:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The server's global env comes from whatever started it (e.g. a Ghostty
+/// shell); sessions must still present Agmen's terminal identity.
+#[test]
+fn sessions_get_agmen_terminal_identity() {
+    let g = setup();
+    // Start the server, then pollute its global env like a Ghostty-launched one.
+    g.tmux.new_session(&spec("agm-wtest-keep", &["sleep", "30"], vec![])).unwrap();
+    for (k, v) in [
+        ("TERM_PROGRAM", "ghostty"),
+        ("TERM_PROGRAM_VERSION", "1.2.3"),
+        ("TERMINFO", "/x"),
+        ("GHOSTTY_RESOURCES_DIR", "/y"),
+        ("ITERM_SESSION_ID", "w0"),
+        ("LC_TERMINAL", "iTerm2"),
+        ("COLORTERM", "nope"),
+    ] {
+        let out = raw_tmux(&g, &["set-environment", "-g", k, v]);
+        assert!(out.status.success(), "{out:?}");
+    }
+    let out = g.dir.path().join("env");
+    let marker = "AGMEN_ENV_DUMP_DONE";
+    let cmd = format!("env > {0}; echo {marker} >> {0}; sleep 5", out.display());
+    g.tmux.new_session(&spec("agm-wtest-ident", &["sh", "-c", &cmd], vec![])).unwrap();
+    let env = wait_file(&out, marker);
+    let lines: Vec<&str> = env.lines().collect();
+    assert!(lines.contains(&"TERM_PROGRAM=Agmen"), "{env}");
+    assert!(lines.contains(&"COLORTERM=truecolor"), "{env}");
+    let version = format!("TERM_PROGRAM_VERSION={}", agmen_core::version());
+    assert!(lines.contains(&version.as_str()), "{env}");
+    assert!(lines.contains(&"TERM=tmux-256color"), "{env}");
+    for bad in ["TERMINFO=", "GHOSTTY_", "ITERM_", "LC_TERMINAL="] {
+        assert!(!lines.iter().any(|l| l.starts_with(bad)), "{bad} leaked: {env}");
+    }
+
+    // The server's global env is scrubbed too (new windows, run-shell, ...).
+    let global = String::from_utf8(raw_tmux(&g, &["show-environment", "-g"]).stdout).unwrap();
+    for bad in ["TERMINFO=", "GHOSTTY_", "ITERM_", "LC_TERMINAL=", "TERM_PROGRAM=ghostty"] {
+        assert!(!global.lines().any(|l| l.starts_with(bad)), "{bad} in global env: {global}");
+    }
+    assert!(global.lines().any(|l| l == "TERM_PROGRAM=Agmen"), "{global}");
+}
+
+/// The agent's login shell still works through the identity wrapper.
+#[test]
+fn agent_command_runs_with_identity() {
+    if !std::path::Path::new("/bin/zsh").is_file() {
+        return;
+    }
+    let g = setup();
+    let out = g.dir.path().join("probe");
+    let zdot = g.dir.path().join("zdot");
+    std::fs::create_dir_all(&zdot).unwrap();
+    let mut cmd = agmen_core::tmux::agent_command("/bin/zsh");
+    *cmd.last_mut().unwrap() =
+        format!("echo \"tp=$TERM_PROGRAM ct=$COLORTERM\" > {}; sleep 5", out.display());
+    let s = SessionSpec {
+        name: "agm-wtest-agid".into(),
+        cwd: PathBuf::from("/tmp"),
+        env: vec![("ZDOTDIR".into(), zdot.to_string_lossy().into_owned())],
+        command: cmd,
+    };
+    g.tmux.new_session(&s).unwrap();
+    let got = wait_file(&out, "tp=");
+    assert_eq!(got.trim(), "tp=Agmen ct=truecolor");
+}
+
 #[test]
 fn new_session_rejects_missing_cwd() {
     let g = setup();

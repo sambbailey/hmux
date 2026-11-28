@@ -2,14 +2,16 @@
 //!
 //! Contract: no-op instantly when `AGMEN_AGENT_ID` is unset/empty; never
 //! writes to stdout (Claude parses hook stdout, e.g. for PermissionRequest);
-//! always exits 0; finishes well under 1 s. Errors go to stderr only.
+//! always exits 0; finishes well under 1 s (a silent open stdin is abandoned
+//! after 500 ms; a still-streaming one is read for at most 3 s). Errors go to
+//! stderr only.
 
 mod relaunch;
 
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agmen_core::hook_event::{parse_hook, HookEvent, HookMessage};
 use agmen_core::{ipc, spool};
@@ -19,7 +21,11 @@ use agmen_core::{ipc, spool};
 const STDIN_CAP: u64 = 64 * 1024 * 1024;
 /// Longest `last_assistant_message` forwarded (only a summary line is shown).
 const LAST_MESSAGE_CAP: usize = 4096;
-const STDIN_TIMEOUT: Duration = Duration::from_millis(500);
+/// Longest silence on stdin before giving up (Claude normally writes the
+/// payload at once and closes stdin).
+const STDIN_IDLE: Duration = Duration::from_millis(500);
+/// Hard cap on reading stdin, however steadily bytes trickle in.
+const STDIN_DEADLINE: Duration = Duration::from_secs(3);
 const SEND_TIMEOUT: Duration = Duration::from_millis(300);
 
 fn main() {
@@ -45,7 +51,7 @@ fn run() {
         return;
     };
     let Some(input) = read_stdin() else {
-        eprintln!("agmen-hook: no input on stdin within {STDIN_TIMEOUT:?}");
+        eprintln!("agmen-hook: stdin not finished (idle {STDIN_IDLE:?} / cap {STDIN_DEADLINE:?})");
         return;
     };
     let payload = match serde_json::from_slice::<serde_json::Value>(&input) {
@@ -159,15 +165,61 @@ fn truncate_chars(s: &mut String, max: usize) {
     }
 }
 
-/// Read stdin up to [`STDIN_CAP`], giving up after 500 ms. `None` on timeout/error.
+/// Read stdin to EOF (up to [`STDIN_CAP`]), or until it holds one complete
+/// JSON object (so a writer that never closes stdin, or a leaked copy of the
+/// pipe's write end, cannot cost the event). Gives up when no byte arrives
+/// for [`STDIN_IDLE`] (stdin held open but silent) or after
+/// [`STDIN_DEADLINE`] overall. A payload that is still streaming is not cut
+/// off by the idle window: under load a multi-MiB pipe transfer can take
+/// longer than it. `None` on timeout/error.
 fn read_stdin() -> Option<Vec<u8>> {
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::channel::<std::io::Result<Option<Vec<u8>>>>();
     std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let r = std::io::stdin().lock().take(STDIN_CAP).read_to_end(&mut buf);
-        let _ = tx.send(r.map(|_| buf));
+        let mut stdin = std::io::stdin().lock().take(STDIN_CAP);
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            match stdin.read(&mut chunk) {
+                Ok(0) => {
+                    let _ = tx.send(Ok(None));
+                    return;
+                }
+                Ok(n) => {
+                    if tx.send(Ok(Some(chunk[..n].to_vec()))).is_err() {
+                        return;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            }
+        }
     });
-    rx.recv_timeout(STDIN_TIMEOUT).ok()?.ok()
+    let deadline = Instant::now() + STDIN_DEADLINE;
+    let mut buf = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(STDIN_IDLE.min(left)).ok()? {
+            Ok(Some(part)) => {
+                buf.extend_from_slice(&part);
+                if is_complete_object(&buf) {
+                    return Some(buf);
+                }
+            }
+            Ok(None) => return Some(buf),
+            Err(_) => return None,
+        }
+    }
+}
+
+/// True when `buf` is exactly one valid JSON object (plus whitespace). Only
+/// parses when the data ends in `}`, so streaming a big payload stays linear.
+fn is_complete_object(buf: &[u8]) -> bool {
+    let t = buf.trim_ascii();
+    t.starts_with(b"{")
+        && t.ends_with(b"}")
+        && serde_json::from_slice::<serde_json::Value>(t).is_ok()
 }
 
 fn now_ms() -> u64 {

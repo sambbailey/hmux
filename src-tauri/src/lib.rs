@@ -44,6 +44,15 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
 
     let tmux = Tmux::new("agmen", paths.tmux_conf.clone())?;
     eventlog::log("tmux ok");
+    // An already-running server may have inherited another terminal's
+    // identity (TERM_PROGRAM=ghostty, TERMINFO, ...) from whoever started it.
+    match tmux.scrub_global_env() {
+        Ok(removed) if !removed.is_empty() => {
+            eventlog::log(format!("tmux global env scrubbed: {}", removed.join(" ")))
+        }
+        Ok(_) => {}
+        Err(e) => eventlog::log(format!("tmux global env scrub skipped: {e:#}")),
+    }
 
     let mut store = Store::load(&paths.store)?;
     match tmux.live_sessions() {
