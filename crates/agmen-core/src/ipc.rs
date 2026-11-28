@@ -1,17 +1,23 @@
 //! Unix-socket IPC between `agmen-hook` and the app. Implemented in Task 5.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context};
 
 use crate::hook_event::HookMessage;
 
-/// How long the server waits for a connected client to send its line.
-const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long a connection is read on the accept thread before it is moved to
+/// its own thread (keeps arrival order for normal hooks).
+const INLINE_BUDGET: Duration = Duration::from_millis(25);
+/// Overall deadline for one connection, however slowly it trickles bytes.
+const CLIENT_DEADLINE: Duration = Duration::from_secs(2);
+/// Longest accepted line.
+const MAX_LINE: usize = 16 * 1024 * 1024;
 
 /// Connect, write one JSON line, close.
 ///
@@ -63,12 +69,16 @@ impl HookServer {
     }
 
     /// Accept connections on a background thread; each JSON line received is
-    /// passed to `on_msg`. Connections are handled sequentially so messages are
-    /// delivered in arrival order. Malformed lines are logged and skipped.
+    /// passed to `on_msg`. A connection is first read inline for a short
+    /// budget so well-behaved clients (which write one line and shut down)
+    /// are delivered in arrival order; a client that has not finished by then
+    /// is moved to its own thread with an overall deadline, so idle or
+    /// trickling clients never delay others. Malformed lines are skipped.
     pub fn spawn(
         self,
         on_msg: impl Fn(HookMessage) + Send + Sync + 'static,
     ) -> std::thread::JoinHandle<()> {
+        let on_msg: Arc<dyn Fn(HookMessage) + Send + Sync> = Arc::new(on_msg);
         std::thread::Builder::new()
             .name("agmen-hook-server".into())
             .spawn(move || {
@@ -83,24 +93,75 @@ impl HookServer {
     }
 }
 
-fn handle_conn(stream: UnixStream, on_msg: &impl Fn(HookMessage)) {
-    let _ = stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT));
-    let reader = BufReader::new(stream);
-    for line in reader.lines() {
-        let line = match line {
-            Ok(l) => l,
+type OnMsg = Arc<dyn Fn(HookMessage) + Send + Sync>;
+
+fn handle_conn(mut stream: UnixStream, on_msg: &OnMsg) {
+    let start = Instant::now();
+    let mut buf = Vec::new();
+    if read_lines(&mut stream, &mut buf, start + INLINE_BUDGET, on_msg) {
+        return;
+    }
+    let on_msg = on_msg.clone();
+    let spawned = std::thread::Builder::new()
+        .name("agmen-hook-conn".into())
+        .spawn(move || {
+            read_lines(&mut stream, &mut buf, start + CLIENT_DEADLINE, &on_msg);
+        });
+    if let Err(e) = spawned {
+        eprintln!("agmen ipc: could not spawn connection thread: {e}");
+    }
+}
+
+/// Read until EOF or `deadline`, delivering each complete line as it
+/// arrives. Returns true when the connection is finished (EOF, error, or
+/// deadline), false when the deadline passed with the client still open.
+fn read_lines(stream: &mut UnixStream, buf: &mut Vec<u8>, deadline: Instant, on_msg: &OnMsg) -> bool {
+    let mut chunk = [0u8; 8192];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        // macOS rejects setsockopt (EINVAL) once the peer has shut down;
+        // then the data and EOF are already buffered and read won't block.
+        let _ = stream.set_read_timeout(Some(left));
+        match stream.read(&mut chunk) {
+            Ok(0) => {
+                // EOF: a final line without a trailing newline counts too.
+                let rest = std::mem::take(buf);
+                deliver_line(&rest, on_msg);
+                return true;
+            }
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                while let Some(i) = buf.iter().position(|b| *b == b'\n') {
+                    let line: Vec<u8> = buf.drain(..=i).collect();
+                    deliver_line(&line, on_msg);
+                }
+                if buf.len() > MAX_LINE {
+                    eprintln!("agmen ipc: line over {MAX_LINE} bytes; dropping connection");
+                    return true;
+                }
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                // Loop re-checks the deadline.
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => {
                 eprintln!("agmen ipc: read failed: {e}");
-                return;
+                return true;
             }
-        };
-        if line.trim().is_empty() {
-            continue;
         }
-        match serde_json::from_str::<HookMessage>(&line) {
-            Ok(m) => on_msg(m),
-            Err(e) => eprintln!("agmen ipc: skipping malformed line: {e}"),
-        }
+    }
+}
+
+fn deliver_line(line: &[u8], on_msg: &OnMsg) {
+    if line.iter().all(u8::is_ascii_whitespace) {
+        return;
+    }
+    match serde_json::from_slice::<HookMessage>(line) {
+        Ok(m) => on_msg(m),
+        Err(e) => eprintln!("agmen ipc: skipping malformed line: {e}"),
     }
 }
 
@@ -189,6 +250,43 @@ mod tests {
             "{err}"
         );
         assert!(sock.exists(), "live socket must not be removed");
+    }
+
+    #[test]
+    fn stalled_clients_do_not_delay_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("agmen.sock");
+        let rx = collect(HookServer::bind(&sock).unwrap());
+        // Idle connections that never send anything (killed hook, half-open).
+        let stalled: Vec<UnixStream> = (0..5).map(|_| UnixStream::connect(&sock).unwrap()).collect();
+        // One that trickles bytes and never finishes.
+        let mut trickle = UnixStream::connect(&sock).unwrap();
+        trickle.write_all(b"{\"agent_id\"").unwrap();
+        let start = std::time::Instant::now();
+        send(&sock, &msg(5), Duration::from_millis(300)).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), msg(5));
+        assert!(
+            start.elapsed() < Duration::from_millis(400),
+            "delivered after {:?}",
+            start.elapsed()
+        );
+        drop(stalled);
+        drop(trickle);
+    }
+
+    #[test]
+    fn message_without_shutdown_delivered_after_deadline() {
+        // A client that sends a full line but keeps the connection open still
+        // gets its message through (bounded by the per-connection deadline).
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("agmen.sock");
+        let rx = collect(HookServer::bind(&sock).unwrap());
+        let mut s = UnixStream::connect(&sock).unwrap();
+        let mut line = serde_json::to_vec(&msg(3)).unwrap();
+        line.push(b'\n');
+        s.write_all(&line).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(4)).unwrap(), msg(3));
+        drop(s);
     }
 
     #[test]
