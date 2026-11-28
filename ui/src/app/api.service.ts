@@ -28,6 +28,9 @@ type Unlisten = () => void;
 
 @Injectable({ providedIn: 'root' })
 export class AgmenApi {
+  appVersion(): Promise<string> {
+    return invoke<string>('app_version');
+  }
   getState(): Promise<StateDto> {
     return invoke<StateDto>('get_state');
   }

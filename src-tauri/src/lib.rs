@@ -208,6 +208,7 @@ pub fn run() {
             commands::detach_pane,
             commands::set_focused_agent,
             commands::stop_agent,
+            commands::app_version,
         ])
         .setup(|app| {
             if let Err(e) = startup(app).and_then(|_| lifecycle::setup(app)) {

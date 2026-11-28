@@ -45,6 +45,9 @@ function errText(e: unknown): string {
               </li>
             }
           </ul>
+          @if (version(); as v) {
+            <div class="version">v{{ v }}</div>
+          }
         </aside>
         <main>
           @if (selectedId(); as id) {
@@ -60,7 +63,8 @@ function errText(e: unknown): string {
     `
       :host { display: block; height: 100vh; }
       .layout { display: flex; height: 100vh; }
-      aside { width: 220px; flex: none; padding: 8px; box-sizing: border-box; overflow: auto; }
+      aside { width: 220px; flex: none; padding: 8px; box-sizing: border-box; overflow: auto; display: flex; flex-direction: column; }
+      .version { margin-top: auto; color: #888; font-size: 11px; }
       main { flex: 1; min-width: 0; height: 100vh; box-sizing: border-box; padding: 6px; background: #000; }
       ul { list-style: none; padding: 0; margin: 8px 0; }
       li { cursor: pointer; padding: 2px 0; }
@@ -75,6 +79,7 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly workspaces = signal<WorkspaceDto[]>([]);
   readonly selectedId = signal<string | null>(null);
   readonly error = signal<string | null>(null);
+  readonly version = signal<string | null>(null);
   readonly workspace = computed(() => this.workspaces()[0] ?? null);
   formName = '';
   formPath = '';
@@ -88,6 +93,7 @@ export class AppComponent implements OnInit, OnDestroy {
     ]);
     if (this.destroyed) subs.forEach((u) => u());
     else this.unlisteners.push(...subs);
+    this.api.appVersion().then((v) => this.version.set(v), () => {});
     const state = await this.api.getState();
     this.workspaces.set(state.workspaces);
     const first = this.workspace()?.agents[0];

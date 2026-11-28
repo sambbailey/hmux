@@ -20,7 +20,28 @@ fn ensure_sidecar_placeholder() {
     }
 }
 
+/// Expose the short git commit as `AGMEN_GIT_SHA` (shown next to the version).
+/// A "+" suffix marks a build with uncommitted changes.
+fn git_sha() {
+    println!("cargo:rerun-if-changed=../.git/HEAD");
+    println!("cargo:rerun-if-changed=../.git/logs/HEAD");
+    println!("cargo:rerun-if-changed=../.git/index");
+    let run = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    if let Some(sha) = run(&["rev-parse", "--short", "HEAD"]) {
+        let dirty = run(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
+        println!("cargo:rustc-env=AGMEN_GIT_SHA={sha}{}", if dirty { "+" } else { "" });
+    }
+}
+
 fn main() {
     ensure_sidecar_placeholder();
+    git_sha();
     tauri_build::build()
 }

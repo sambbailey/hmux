@@ -216,6 +216,20 @@ pub fn stop_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) 
     Ok(())
 }
 
+/// `"<version> · <git sha>"`, or just the version when the sha is unknown.
+pub fn version_string(version: &str, sha: Option<&str>) -> String {
+    match sha.filter(|s| !s.is_empty()) {
+        Some(sha) => format!("{version} · {sha}"),
+        None => version.to_string(),
+    }
+}
+
+/// App version plus the git commit it was built from (set by build.rs).
+#[tauri::command]
+pub fn app_version() -> String {
+    version_string(env!("CARGO_PKG_VERSION"), option_env!("AGMEN_GIT_SHA"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,5 +249,12 @@ mod tests {
         assert_eq!(w["agents"][0]["name"], "agent 1");
         assert_eq!(w["agents"][0]["status"], "idle");
         assert!(w["agents"][0]["id"].as_str().unwrap().starts_with('a'));
+    }
+
+    #[test]
+    fn version_string_with_and_without_sha() {
+        assert_eq!(super::version_string("0.1.0", Some("abc1234")), "0.1.0 · abc1234");
+        assert_eq!(super::version_string("0.1.0", None), "0.1.0");
+        assert_eq!(super::version_string("0.1.0", Some("")), "0.1.0");
     }
 }

@@ -13,6 +13,7 @@ function setup(state: StateDto, over: Record<string, unknown> = {}) {
   const handlers: Record<string, (e: any) => void> = {};
   const api = {
     getState: async () => state,
+    appVersion: async () => '0.1.0 · abc1234',
     createWorkspace: async () => ({}),
     createAgent: async () => ({}),
     ...over,
@@ -51,6 +52,14 @@ async function render() {
 }
 
 describe('AppComponent', () => {
+  it('shows_app_version', async () => {
+    setup(twoAgents);
+    const f = await render();
+    expect((f.nativeElement as HTMLElement).querySelector('.version')?.textContent).toContain(
+      'v0.1.0 · abc1234',
+    );
+  });
+
   it('shows_create_form_when_no_workspace', async () => {
     setup({ workspaces: [] });
     const f = await render();
