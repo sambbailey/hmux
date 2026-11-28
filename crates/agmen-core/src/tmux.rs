@@ -53,7 +53,17 @@ pub fn is_foreign_terminal_var(name: &str) -> bool {
 /// Wrap `command` so it runs without foreign terminal vars (the fixed ones
 /// plus each foreign name in `extra_unset`) and with [`identity_env`]:
 /// `/usr/bin/env -u TERMINFO ... COLORTERM=truecolor ... <command...>`.
-pub fn with_identity(command: &[String], extra_unset: &[String]) -> Vec<String> {
+///
+/// Errors on an empty command or a `command[0]` containing `=`: `env` would
+/// take it as one more assignment instead of the program to run.
+pub fn with_identity(command: &[String], extra_unset: &[String]) -> anyhow::Result<Vec<String>> {
+    match command.first() {
+        None => bail!("session command is empty"),
+        Some(c0) if c0.contains('=') => {
+            bail!("session command {c0:?} contains '=' and cannot run through env")
+        }
+        Some(_) => {}
+    }
     let mut unset: Vec<&str> = FOREIGN_VARS.to_vec();
     for n in extra_unset {
         if is_foreign_terminal_var(n) && !unset.contains(&n.as_str()) {
@@ -69,7 +79,7 @@ pub fn with_identity(command: &[String], extra_unset: &[String]) -> Vec<String> 
         argv.push(format!("{k}={v}"));
     }
     argv.extend(command.iter().cloned());
-    argv
+    Ok(argv)
 }
 
 const NOT_FOUND: &str = "tmux not found — install with: brew install tmux";
@@ -133,7 +143,7 @@ impl Tmux {
         for (k, v) in &s.env {
             c.arg("-e").arg(format!("{k}={v}"));
         }
-        c.arg("--").args(with_identity(&s.command, &leaked));
+        c.arg("--").args(with_identity(&s.command, &leaked)?);
         let out = c.output().context("running tmux new-session")?;
         if !out.status.success() {
             bail!("tmux new-session failed: {}", String::from_utf8_lossy(&out.stderr).trim());
@@ -322,7 +332,7 @@ mod tests {
     fn with_identity_wraps_command() {
         let cmd = agent_command("/bin/zsh");
         let extra = ["GHOSTTY_BIN_DIR".to_string(), "PATH".to_string(), "TERMINFO".to_string()];
-        let argv = with_identity(&cmd, &extra);
+        let argv = with_identity(&cmd, &extra).unwrap();
         assert_eq!(argv[0], "/usr/bin/env");
         // Original argv preserved verbatim at the end.
         assert_eq!(&argv[argv.len() - cmd.len()..], cmd.as_slice());
@@ -339,5 +349,15 @@ mod tests {
         assert!(argv.contains(&"COLORTERM=truecolor".to_string()));
         assert!(argv.contains(&"TERM_PROGRAM=Agmen".to_string()));
         assert!(argv.contains(&format!("TERM_PROGRAM_VERSION={}", crate::version())));
+    }
+
+    #[test]
+    fn with_identity_rejects_assignment_like_command() {
+        let argv = |c: &[&str]| c.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(with_identity(&argv(&["FOO=bar", "x"]), &[]).is_err());
+        assert!(with_identity(&argv(&["/opt/a=b/sh"]), &[]).is_err());
+        assert!(with_identity(&[], &[]).is_err());
+        // '=' in later arguments is fine: env only parses leading assignments.
+        assert!(with_identity(&argv(&["sh", "-c", "X=1 true"]), &[]).is_ok());
     }
 }
