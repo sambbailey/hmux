@@ -43,8 +43,9 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     eventlog::init(paths.event_log.clone());
     eventlog::log(format!("startup data_dir {}", paths.data_dir.display()));
 
-    let tmux = Tmux::new("agmen", paths.tmux_conf.clone())?;
-    eventlog::log("tmux ok");
+    let socket = agmen_core::paths::tmux_socket_name(std::env::var_os("AGMEN_TMUX_SOCKET"));
+    let tmux = Tmux::new(&socket, paths.tmux_conf.clone())?;
+    eventlog::log(format!("tmux ok socket {socket}"));
     // An already-running server may have inherited another terminal's
     // identity (TERM_PROGRAM=ghostty, TERMINFO, ...) from whoever started it.
     match tmux.scrub_global_env() {

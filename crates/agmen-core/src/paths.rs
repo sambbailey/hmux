@@ -41,6 +41,16 @@ pub fn socket_path(dir: &Path) -> PathBuf {
     PathBuf::from(format!("/tmp/agmen-{h:016x}.sock"))
 }
 
+/// The tmux socket (`tmux -L <name>`) agents live on: `AGMEN_TMUX_SOCKET`
+/// when set and non-blank, else `agmen`. The override lets the e2e script run
+/// on a throwaway server instead of the user's live one.
+pub fn tmux_socket_name(env: Option<std::ffi::OsString>) -> String {
+    env.and_then(|v| v.into_string().ok())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "agmen".into())
+}
+
 impl Paths {
     /// `AGMEN_DATA_DIR` if set and non-empty, else `dirs::data_dir()/Agmen`.
     pub fn from_env() -> anyhow::Result<Paths> {
@@ -171,6 +181,14 @@ fn query_login_path_with(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tmux_socket_defaults_to_agmen() {
+        assert_eq!(super::tmux_socket_name(None), "agmen");
+        assert_eq!(super::tmux_socket_name(Some("".into())), "agmen");
+        assert_eq!(super::tmux_socket_name(Some("  ".into())), "agmen");
+        assert_eq!(super::tmux_socket_name(Some("agmen-e2e-42".into())), "agmen-e2e-42");
+    }
+
     use super::*;
 
     #[test]

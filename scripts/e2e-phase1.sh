@@ -10,6 +10,10 @@
 # points the installer at a temp file, and step 8 starts real `claude` with
 # `--settings <that file>` so it loads Agmen's hooks from there.
 #
+# No step touches the real `agmen` tmux server either: AGMEN_TMUX_SOCKET puts
+# every launched instance on a throwaway socket, whose server is killed at the
+# end. (Quitting Agmen does quit a running copy of this bundle; reopen it.)
+#
 # Env knobs:
 #   SKIP_REAL_CLAUDE=1     skip step 8
 #   SKIP_TESTS=1           skip step 1 (npm test)
@@ -24,7 +28,7 @@ cd "$root"
 BUNDLE="$root/target/debug/bundle/macos/Agmen.app"
 HOOK="$BUNDLE/Contents/MacOS/agmen-hook"
 FAKE="$root/tests/fixtures/fake-claude.sh"
-TMUX_SOCK="agmen"
+TMUX_SOCK="agmen-e2e-$$"
 
 DIR="$(mktemp -d "${TMPDIR:-/tmp}/agmen-e2e.XXXXXX")"
 WS="$DIR/workspace"
@@ -96,6 +100,8 @@ cleanup() {
   local rc=$?
   quit_app || true
   kill_autotest_sessions
+  # Throwaway server only (never the real `agmen` socket).
+  case "$TMUX_SOCK" in agmen-e2e-*) tmux -L "$TMUX_SOCK" kill-server 2>/dev/null || true ;; esac
   echo
   echo "data dir left at: $DIR"
   exit "$rc"
@@ -135,6 +141,7 @@ launch_fake() {
   open -n "$BUNDLE" \
     --env "AGMEN_DATA_DIR=$DIR" \
     --env "AGMEN_CLAUDE_SETTINGS=$SETTINGS" \
+    --env "AGMEN_TMUX_SOCKET=$TMUX_SOCK" \
     --env "AGMEN_AUTOTEST_WORKSPACE=$WS" \
     --env "AGMEN_AUTOTEST_AGENT_CMD=$AGENT_CMD" \
     --args --background
@@ -198,7 +205,7 @@ fi
 # ---------------------------------------------------------------------------
 step "4. tmux session exists"
 tmux -L "$TMUX_SOCK" has-session -t "=$SESSION" 2>/dev/null || fail "session $SESSION not listed"
-pass "tmux -L agmen has $SESSION"
+pass "tmux -L $TMUX_SOCK has $SESSION"
 
 # ---------------------------------------------------------------------------
 step "5. quit app; agent keeps running"
@@ -209,7 +216,7 @@ pass "session $SESSION survived quit"
 
 # ---------------------------------------------------------------------------
 step "6. hook while app is down → spool + relaunch"
-RELAUNCH="open -g '$BUNDLE' --env 'AGMEN_DATA_DIR=$DIR' --env 'AGMEN_CLAUDE_SETTINGS=$SETTINGS' --args --background"
+RELAUNCH="open -g '$BUNDLE' --env 'AGMEN_DATA_DIR=$DIR' --env 'AGMEN_CLAUDE_SETTINGS=$SETTINGS' --env 'AGMEN_TMUX_SOCKET=$TMUX_SOCK' --args --background"
 log_lines_before="$(wc -l <"$LOG")"
 relaunch_line="$log_lines_before"
 printf '%s' '{"tool_name":"Bash"}' |
@@ -280,6 +287,7 @@ else
   open -n "$BUNDLE" \
     --env "AGMEN_DATA_DIR=$DIR2" \
     --env "AGMEN_CLAUDE_SETTINGS=$SETTINGS2" \
+    --env "AGMEN_TMUX_SOCKET=$TMUX_SOCK" \
     --env "AGMEN_AUTOTEST_WORKSPACE=$CLAUDE_DIR" \
     --env "AGMEN_AUTOTEST_AGENT_CMD=exec claude --settings '$SETTINGS2' --model haiku -p 'Reply with just: OK'" \
     --args --background
