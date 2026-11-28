@@ -14,6 +14,7 @@ const TMUX_CONF: &str = include_str!("../assets/agmen.tmux.conf");
 pub struct Paths {
     pub data_dir: PathBuf,
     pub store: PathBuf,
+    pub settings: PathBuf,
     pub socket: PathBuf,
     pub spool: PathBuf,
     pub tmux_conf: PathBuf,
@@ -65,6 +66,7 @@ impl Paths {
         Paths {
             data_dir: dir.to_path_buf(),
             store: dir.join("store.json"),
+            settings: dir.join("settings.json"),
             socket: socket_path(dir),
             spool: dir.join("spool.jsonl"),
             tmux_conf: dir.join("agmen.tmux.conf"),
@@ -198,6 +200,7 @@ mod tests {
         assert_eq!(p.socket, PathBuf::from("/x/agmen.sock"));
         assert_eq!(p.spool, PathBuf::from("/x/spool.jsonl"));
         assert_eq!(p.store, PathBuf::from("/x/store.json"));
+        assert_eq!(p.settings, PathBuf::from("/x/settings.json"));
         assert_eq!(p.tmux_conf, PathBuf::from("/x/agmen.tmux.conf"));
         assert_eq!(p.event_log, PathBuf::from("/x/events.log"));
     }

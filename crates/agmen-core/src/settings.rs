@@ -1,0 +1,227 @@
+//! User settings (`<data dir>/settings.json`), separate from the store.
+//!
+//! Loading never fails: a missing or corrupt file yields defaults, and an
+//! out-of-range field (e.g. hand-edited) falls back to its default alone.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{anyhow, Context};
+use serde::{Deserialize, Serialize};
+
+pub const MIN_FONT_SIZE: u8 = 10;
+pub const MAX_FONT_SIZE: u8 = 20;
+pub const DEFAULT_FONT_SIZE: u8 = 13;
+/// Max length (in characters) of the extra `claude` flags.
+pub const MAX_CLAUDE_ARGS: usize = 500;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    /// Extra flags appended after `claude` for new agents and restarts.
+    pub claude_args: String,
+    /// Show native banners at all.
+    pub banners: bool,
+    /// Banners play the default sound.
+    pub sound: bool,
+    /// Terminal font size (px), `MIN_FONT_SIZE..=MAX_FONT_SIZE`.
+    pub font_size: u8,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            claude_args: String::new(),
+            banners: true,
+            sound: true,
+            font_size: DEFAULT_FONT_SIZE,
+        }
+    }
+}
+
+fn check_claude_args(args: &str) -> anyhow::Result<()> {
+    if args.contains('\n') || args.contains('\r') {
+        return Err(anyhow!("claude flags must be on one line"));
+    }
+    if args.chars().count() > MAX_CLAUDE_ARGS {
+        return Err(anyhow!(
+            "claude flags must be at most {MAX_CLAUDE_ARGS} characters"
+        ));
+    }
+    Ok(())
+}
+
+fn check_font_size(size: u8) -> anyhow::Result<()> {
+    if !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&size) {
+        return Err(anyhow!(
+            "font size must be between {MIN_FONT_SIZE} and {MAX_FONT_SIZE}"
+        ));
+    }
+    Ok(())
+}
+
+impl Settings {
+    /// Reject (never clamp) invalid values.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        check_font_size(self.font_size)?;
+        check_claude_args(&self.claude_args)
+    }
+
+    /// Trim `claude_args`, then [`Settings::validate`].
+    pub fn normalized(mut self) -> anyhow::Result<Settings> {
+        self.claude_args = self.claude_args.trim().to_string();
+        self.validate()?;
+        Ok(self)
+    }
+
+    /// Read `path`; missing or unparsable → defaults. Invalid fields are
+    /// reset to their defaults individually.
+    pub fn load(path: &Path) -> Settings {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Settings::default();
+        };
+        let mut s: Settings = serde_json::from_str(&text).unwrap_or_default();
+        let d = Settings::default();
+        if check_font_size(s.font_size).is_err() {
+            s.font_size = d.font_size;
+        }
+        s.claude_args = s.claude_args.trim().to_string();
+        if check_claude_args(&s.claude_args).is_err() {
+            s.claude_args = d.claude_args;
+        }
+        s
+    }
+
+    /// Write atomically (temp file + rename).
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let json = serde_json::to_string_pretty(self)?;
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        std::fs::write(&tmp, json).with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults() {
+        let s = Settings::default();
+        assert_eq!(s.claude_args, "");
+        assert!(s.banners);
+        assert!(s.sound);
+        assert_eq!(s.font_size, 13);
+    }
+
+    #[test]
+    fn serializes_camel_case() {
+        let v = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13})
+        );
+    }
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(Settings::load(&dir.path().join("nope.json")), Settings::default());
+    }
+
+    #[test]
+    fn corrupt_file_gives_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, "{ not json").unwrap();
+        assert_eq!(Settings::load(&p), Settings::default());
+        std::fs::write(&p, r#"{"fontSize": "big"}"#).unwrap();
+        assert_eq!(Settings::load(&p), Settings::default());
+    }
+
+    #[test]
+    fn partial_file_fills_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, r#"{"sound": false, "future": 1}"#).unwrap();
+        let s = Settings::load(&p);
+        assert!(!s.sound);
+        assert!(s.banners);
+        assert_eq!(s.font_size, 13);
+    }
+
+    #[test]
+    fn invalid_fields_reset_individually_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(
+            &p,
+            r#"{"fontSize": 40, "claudeArgs": "a\nb", "banners": false}"#,
+        )
+        .unwrap();
+        let s = Settings::load(&p);
+        assert_eq!(s.font_size, 13);
+        assert_eq!(s.claude_args, "");
+        assert!(!s.banners);
+    }
+
+    #[test]
+    fn save_then_load_roundtrips_and_leaves_no_temp() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("sub").join("settings.json");
+        let s = Settings {
+            claude_args: "--dangerously-skip-permissions".into(),
+            banners: false,
+            sound: false,
+            font_size: 16,
+        };
+        s.save(&p).unwrap();
+        assert_eq!(Settings::load(&p), s);
+        assert!(!dir.path().join("sub").join("settings.json.tmp").exists());
+    }
+
+    #[test]
+    fn validate_rejects_out_of_range_font() {
+        for bad in [0u8, 9, 21, 255] {
+            let s = Settings { font_size: bad, ..Settings::default() };
+            assert!(s.validate().is_err(), "{bad}");
+        }
+        for ok in [10u8, 13, 20] {
+            let s = Settings { font_size: ok, ..Settings::default() };
+            assert!(s.validate().is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn validate_rejects_newlines_and_long_args() {
+        for bad in ["a\nb", "a\rb", "x\r\n"] {
+            let s = Settings { claude_args: bad.into(), ..Settings::default() };
+            assert!(s.validate().is_err(), "{bad:?}");
+        }
+        let long = Settings { claude_args: "x".repeat(501), ..Settings::default() };
+        assert!(long.validate().is_err());
+        let max = Settings { claude_args: "é".repeat(500), ..Settings::default() };
+        assert!(max.validate().is_ok(), "limit counts characters");
+    }
+
+    #[test]
+    fn normalized_trims_args() {
+        let s = Settings { claude_args: "  --verbose \t".into(), ..Settings::default() }
+            .normalized()
+            .unwrap();
+        assert_eq!(s.claude_args, "--verbose");
+        // Trailing newline is trimmed away, not rejected.
+        let s = Settings { claude_args: "--verbose\n".into(), ..Settings::default() }
+            .normalized()
+            .unwrap();
+        assert_eq!(s.claude_args, "--verbose");
+        assert!(Settings { claude_args: "a\nb".into(), ..Settings::default() }
+            .normalized()
+            .is_err());
+    }
+}
