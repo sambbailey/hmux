@@ -10,6 +10,7 @@ import { vi } from 'vitest';
 @Component({ selector: 'agm-terminal-pane', template: '' })
 class StubPane {
   agentId = input.required<string>();
+  fontSize = input(13);
 }
 
 let menu: {
@@ -58,7 +59,12 @@ function setup(
     appVersion: async () => '0.1.0 · abc1234',
     createWorkspace: async () => ({}),
     createAgent: async () => ({}),
+    getSettings: vi.fn(async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 13 })),
+    updateSettings: vi.fn(async (x: unknown) => x),
+    hooksStatus: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
+    reinstallHooks: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
     ...over,
+    onSettingsChanged: async (cb: any) => ((handlers['settings'] = cb), () => {}),
     onAgentStatus: async (cb: any) => ((handlers['status'] = cb), () => {}),
     onFocusAgent: async (cb: any) => ((handlers['focus'] = cb), () => {}),
     onPaneExited: async () => () => {},
@@ -139,12 +145,127 @@ describe('tildePath', () => {
 });
 
 describe('AppComponent', () => {
-  it('shows_version_in_sidebar_footer', async () => {
+  it('version_is_not_in_the_sidebar', async () => {
     setup(twoAgents);
     const f = await render();
-    expect((f.nativeElement as HTMLElement).querySelector('aside .version')?.textContent).toContain(
-      'v0.1.0 · abc1234',
-    );
+    expect((f.nativeElement as HTMLElement).querySelector('aside .version')).toBeNull();
+  });
+
+  describe('settings', () => {
+    const el = (f: any) => f.nativeElement as HTMLElement;
+    const gear = (f: any) => el(f).querySelector<HTMLButtonElement>('agm-workspace-rail button.settings')!;
+    const panel = (f: any) => el(f).querySelector('main agm-settings-panel');
+    const pane = (f: any) => el(f).querySelector('main agm-terminal-pane');
+    const press = (init: KeyboardEventInit, target: EventTarget = document.body) => {
+      const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+      target.dispatchEvent(ev);
+      return ev;
+    };
+
+    it('gear_opens_settings_in_place_of_the_pane_and_toggles', async () => {
+      setup(twoAgents);
+      const f = await render();
+      expect(pane(f)).toBeTruthy();
+      gear(f).click();
+      await settle(f);
+      expect(panel(f)).toBeTruthy();
+      expect(pane(f)).toBeNull();
+      expect(el(f).querySelector('aside')).toBeTruthy();
+      expect(gear(f).classList).toContain('active');
+      expect(el(f).querySelector('main .version')?.textContent).toContain('v0.1.0 · abc1234');
+      gear(f).click();
+      await settle(f);
+      expect(panel(f)).toBeNull();
+      expect(pane(f)).toBeTruthy();
+    });
+
+    it('cmd_comma_toggles_settings_even_while_typing', async () => {
+      setup(twoAgents);
+      const f = await render();
+      const ev = press({ code: 'Comma', metaKey: true });
+      await settle(f);
+      expect(ev.defaultPrevented).toBe(true);
+      expect(panel(f)).toBeTruthy();
+      const flags = el(f).querySelector<HTMLInputElement>('input.flags')!;
+      flags.focus();
+      press({ code: 'Comma', metaKey: true }, flags);
+      await settle(f);
+      expect(panel(f)).toBeNull();
+      f.destroy();
+    });
+
+    it('escape_closes_settings', async () => {
+      setup(twoAgents);
+      const f = await render();
+      gear(f).click();
+      await settle(f);
+      const flags = el(f).querySelector<HTMLInputElement>('input.flags')!;
+      flags.focus();
+      press({ key: 'Escape', code: 'Escape' }, flags);
+      await settle(f);
+      expect(panel(f)).toBeNull();
+      // Esc with settings closed does nothing special.
+      const ev = press({ key: 'Escape', code: 'Escape' });
+      expect(ev.defaultPrevented).toBe(false);
+      f.destroy();
+    });
+
+    it('escape_in_a_sidebar_rename_does_not_close_settings', async () => {
+      setup(twoAgents);
+      const f = await render();
+      gear(f).click();
+      await settle(f);
+      await openMenu(f, 0, 'rename');
+      const input = renameInput(f);
+      press({ key: 'Escape', code: 'Escape' }, input);
+      await settle(f);
+      expect(panel(f)).toBeTruthy();
+      f.destroy();
+    });
+
+    it('selecting_an_agent_or_workspace_closes_settings', async () => {
+      setup(twoAgents);
+      const f = await render();
+      gear(f).click();
+      await settle(f);
+      rows(f)[1].click();
+      await settle(f);
+      expect(panel(f)).toBeNull();
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      gear(f).click();
+      await settle(f);
+      // Even the tile already shown.
+      el(f).querySelector<HTMLButtonElement>('agm-workspace-rail .tile')!.click();
+      await settle(f);
+      expect(panel(f)).toBeNull();
+      gear(f).click();
+      await settle(f);
+      press({ code: 'Digit1', metaKey: true, altKey: true });
+      await settle(f);
+      expect(panel(f)).toBeNull();
+      expect(f.componentInstance.selectedId()).toBe('a1');
+      f.destroy();
+    });
+
+    it('passes_font_size_to_the_pane_and_follows_saves_and_events', async () => {
+      const h = setup(twoAgents, {
+        getSettings: async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 15 }),
+      });
+      const f = await render();
+      const size = () => f.debugElement.query((d) => d.name === 'agm-terminal-pane')!.componentInstance.fontSize();
+      expect(size()).toBe(15);
+      h['settings']({ claudeArgs: '', banners: true, sound: true, fontSize: 17 });
+      await settle(f);
+      expect(size()).toBe(17);
+      gear(f).click();
+      await settle(f);
+      el(f).querySelector<HTMLButtonElement>('button[aria-label="Increase font size"]')!.click();
+      await settle(f);
+      expect(h.api.updateSettings).toHaveBeenCalledWith({ claudeArgs: '', banners: true, sound: true, fontSize: 18 });
+      gear(f).click();
+      await settle(f);
+      expect(size()).toBe(18);
+    });
   });
 
   it('lists_agents_with_status', async () => {

@@ -9,13 +9,15 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { AgentDto, AgmenApi, StateDto, WorkspaceDto } from './api.service';
+import { AgentDto, AgmenApi, SettingsDto, StateDto, WorkspaceDto } from './api.service';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { statusLabel } from './status';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
 import { WorkspaceRailComponent } from './workspace-rail.component';
 import { matchShortcut } from './shortcuts';
+import { SettingsPanelComponent } from './settings-panel.component';
+import { DEFAULT_SETTINGS } from './settings';
 
 /** Matches the backend limit (agmen-core `MAX_AGENT_NAME`). */
 const MAX_NAME = 40;
@@ -48,7 +50,7 @@ function typingInField(el: Element | null): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [TerminalPaneComponent, WorkspaceRailComponent],
+  imports: [TerminalPaneComponent, WorkspaceRailComponent, SettingsPanelComponent],
   host: { '[class.mac]': 'mac' },
   template: `
     @if (!workspace()) {
@@ -68,8 +70,10 @@ function typingInField(el: Element | null): boolean {
           data-tauri-drag-region
           [workspaces]="workspaces()"
           [selectedId]="workspace()!.id"
-          (select)="switchWorkspace($event)"
+          [settingsOpen]="settingsOpen()"
+          (select)="pickWorkspace($event)"
           (add)="addWorkspace()"
+          (openSettings)="toggleSettings()"
           (reorder)="reorder($event)"
           (contextMenu)="openWorkspaceMenu($event)"
         />
@@ -106,7 +110,7 @@ function typingInField(el: Element | null): boolean {
               <li
                 class="row"
                 [class.selected]="a.id === selectedId()"
-                (click)="select(a.id)"
+                (click)="pickAgent(a.id)"
                 (contextmenu)="openMenu($event, a)"
               >
                 <span class="dot" [class.pulse]="a.status === 'needs_you'" [style.background]="color(a.status)"></span>
@@ -129,12 +133,16 @@ function typingInField(el: Element | null): boolean {
               </li>
             }
           </ul>
-          @if (version(); as v) {
-            <div class="version">v{{ v }}</div>
-          }
         </aside>
         <main>
-          @if (selectedAgent(); as a) {
+          @if (settingsOpen()) {
+            <agm-settings-panel
+              [settings]="settings()"
+              [version]="version()"
+              (saved)="settings.set($event)"
+              (close)="settingsOpen.set(false)"
+            />
+          } @else if (selectedAgent(); as a) {
             <header class="pane-head" data-tauri-drag-region>
               <span class="dot" [class.pulse]="a.status === 'needs_you'" [style.background]="color(a.status)"></span>
               <span class="pane-name" data-tauri-drag-region>{{ a.name }}</span>
@@ -142,7 +150,7 @@ function typingInField(el: Element | null): boolean {
             </header>
             <div class="pane-body">
               @for (k of [paneKey(a.id)]; track k) {
-                <agm-terminal-pane [agentId]="a.id" />
+                <agm-terminal-pane [agentId]="a.id" [fontSize]="settings().fontSize" />
               }
             </div>
           } @else {
@@ -183,7 +191,6 @@ function typingInField(el: Element | null): boolean {
         user-select: none; -webkit-user-select: none;
       }
       .titlebar { flex: none; height: var(--titlebar-h); }
-      .version { margin-top: auto; padding: 8px 16px 10px; font-size: 11px; color: var(--text-3); }
       .ws { padding: 12px 16px 8px; }
       :host(.mac) .ws { padding-top: 4px; }
       .ws-name { font-size: 13px; font-weight: 600; color: var(--text); }
@@ -305,6 +312,9 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly selectedId = signal<string | null>(null);
   readonly error = signal<string | null>(null);
   readonly version = signal<string | null>(null);
+  /** Settings replaces the pane while open (the pane unmounts; tmux keeps running). */
+  readonly settingsOpen = signal(false);
+  readonly settings = signal<SettingsDto>({ ...DEFAULT_SETTINGS });
   /** The workspace on screen: the selected one, else the first (never a stale id). */
   readonly workspace = computed(() => {
     const list = this.workspaces();
@@ -350,10 +360,13 @@ export class AppComponent implements OnInit, OnDestroy {
       this.api.onAgentUpdated((e) => this.patchAgent(e.agentId, { name: e.name })),
       this.api.onWorkspacesChanged(() => void this.refetch()),
       this.api.onWorkspaceRemoved((e) => this.dropWorkspace(e.workspaceId)),
+      this.api.onSettingsChanged((s) => this.settings.set(s)),
     ]);
     if (this.destroyed) subs.forEach((u) => u());
     else this.unlisteners.push(...subs);
     this.api.appVersion().then((v) => this.version.set(v), () => {});
+    // Defaults until (or if never) loaded: a missing settings file is not an error.
+    this.api.getSettings().then((s) => this.settings.set(s), () => {});
     await this.refetch();
   }
 
@@ -382,6 +395,24 @@ export class AppComponent implements OnInit, OnDestroy {
     if (ws && id) this.lastAgent[ws.id] = id;
   }
 
+  /** Agent row click: show it (closing settings). */
+  pickAgent(id: string): void {
+    this.settingsOpen.set(false);
+    this.select(id);
+  }
+
+  /** Rail tile click: show it (closing settings, even for the tile already shown). */
+  pickWorkspace(id: string): void {
+    this.settingsOpen.set(false);
+    this.switchWorkspace(id);
+  }
+
+  toggleSettings(): void {
+    this.editingId.set(null);
+    this.editingWsId.set(null);
+    this.settingsOpen.update((o) => !o);
+  }
+
   /** Show another workspace. Its agents keep running; only the pane re-attaches. */
   switchWorkspace(id: string): void {
     if (id === this.workspace()?.id || !this.workspaces().some((w) => w.id === id)) return;
@@ -408,6 +439,7 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
     this.error.set(null);
+    this.settingsOpen.set(false);
     const added = { ...ws, agents: ws.agents ?? [] };
     this.workspaces.update((l) => (l.some((w) => w.id === added.id) ? l : [...l, added]));
     if (added.lastAgentId && !this.lastAgent[added.id]) this.lastAgent[added.id] = added.lastAgentId;
@@ -500,6 +532,7 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
     this.error.set(null);
+    this.settingsOpen.set(false);
     this.workspaces.update((l) =>
       l.map((w) => (w.id === ws.id ? { ...w, agents: [...w.agents, agent] } : w)),
     );
@@ -556,17 +589,34 @@ export class AppComponent implements OnInit, OnDestroy {
     this.editingId.set(null);
   }
 
-  /** ⌘1-9 -> workspace N, ⌥⌘1-9 -> agent N; not while typing in a field. */
+  /**
+   * ⌘1-9 -> workspace N, ⌥⌘1-9 -> agent N (not while typing in a field);
+   * ⌘, toggles settings anywhere; Esc closes settings unless a sidebar
+   * rename field has it.
+   */
   private readonly onKeydown = (e: KeyboardEvent): void => {
+    const active = document.activeElement;
+    if (e.key === 'Escape' && this.settingsOpen()) {
+      if (typingInField(active) && !active?.closest('agm-settings-panel')) return;
+      e.preventDefault();
+      this.settingsOpen.set(false);
+      return;
+    }
     const s = matchShortcut(e);
-    if (!s || typingInField(document.activeElement)) return;
+    if (!s) return;
+    if (s.kind === 'settings') {
+      e.preventDefault();
+      if (this.workspace()) this.toggleSettings();
+      return;
+    }
+    if (typingInField(active)) return;
     e.preventDefault();
     if (s.kind === 'workspace') {
       const ws = this.workspaces()[s.index];
-      if (ws) this.switchWorkspace(ws.id);
-    } else if (s.kind === 'agent') {
+      if (ws) this.pickWorkspace(ws.id);
+    } else {
       const agent = this.workspace()?.agents[s.index];
-      if (agent) this.select(agent.id);
+      if (agent) this.pickAgent(agent.id);
     }
   };
 
@@ -577,6 +627,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.pendingFocus = agentId;
       return;
     }
+    this.settingsOpen.set(false);
     this.switchWorkspace(ws.id);
     this.select(agentId);
   }
