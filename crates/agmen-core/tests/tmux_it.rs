@@ -108,3 +108,123 @@ fn uses_private_socket() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains(name), "session leaked to default socket: {text}");
 }
+
+// ---- Task 8: PTY bridge ----
+
+mod pty_bridge {
+    use super::*;
+    use agmen_core::pty;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    type Buf = Arc<Mutex<Vec<u8>>>;
+
+    fn attach(g: &Guard, name: &str, cols: u16, rows: u16) -> (pty::PtySession, Buf, Arc<AtomicBool>) {
+        let buf: Buf = Arc::new(Mutex::new(Vec::new()));
+        let exited = Arc::new(AtomicBool::new(false));
+        let (b, e) = (buf.clone(), exited.clone());
+        let s = pty::spawn(
+            &g.tmux.attach_argv(name),
+            &[],
+            cols,
+            rows,
+            move |d| b.lock().unwrap().extend_from_slice(d),
+            move || e.store(true, Ordering::SeqCst),
+        )
+        .unwrap();
+        (s, buf, exited)
+    }
+
+    fn wait_for(buf: &Buf, needle: &str, secs: u64) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(secs) {
+            if String::from_utf8_lossy(&buf.lock().unwrap()).contains(needle) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    #[test]
+    fn attach_streams_output() {
+        let g = setup();
+        g.tmux
+            .new_session(&spec("agm-wpty-a1", &["sh", "-c", "echo HELLO_AGMEN; sleep 30"], vec![]))
+            .unwrap();
+        let (_s, buf, _) = attach(&g, "agm-wpty-a1", 80, 24);
+        assert!(wait_for(&buf, "HELLO_AGMEN", 2));
+    }
+
+    #[test]
+    fn write_reaches_session() {
+        let g = setup();
+        g.tmux.new_session(&spec("agm-wpty-a2", &["cat"], vec![])).unwrap();
+        let (s, buf, _) = attach(&g, "agm-wpty-a2", 80, 24);
+        std::thread::sleep(Duration::from_millis(300));
+        s.write(b"ping\r").unwrap();
+        assert!(wait_for(&buf, "ping", 2));
+    }
+
+    #[test]
+    fn close_keeps_session_alive() {
+        let g = setup();
+        g.tmux.new_session(&spec("agm-wpty-a3", &["sleep", "30"], vec![])).unwrap();
+        let (s, _, _) = attach(&g, "agm-wpty-a3", 80, 24);
+        std::thread::sleep(Duration::from_millis(300));
+        s.close();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(g.tmux.has_session("agm-wpty-a3").unwrap());
+    }
+
+    #[test]
+    fn reattach_repaints() {
+        let g = setup();
+        g.tmux
+            .new_session(&spec("agm-wpty-a4", &["sh", "-c", "echo HELLO_AGMEN; sleep 30"], vec![]))
+            .unwrap();
+        let (s, buf, _) = attach(&g, "agm-wpty-a4", 80, 24);
+        assert!(wait_for(&buf, "HELLO_AGMEN", 2));
+        s.close();
+        let (_s2, buf2, _) = attach(&g, "agm-wpty-a4", 80, 24);
+        assert!(wait_for(&buf2, "HELLO_AGMEN", 2));
+    }
+
+    #[test]
+    fn pty_on_exit_fires_when_session_killed() {
+        let g = setup();
+        g.tmux.new_session(&spec("agm-wpty-a5", &["sleep", "30"], vec![])).unwrap();
+        let (_s, _, exited) = attach(&g, "agm-wpty-a5", 80, 24);
+        std::thread::sleep(Duration::from_millis(300));
+        g.tmux.kill_session("agm-wpty-a5").unwrap();
+        let start = Instant::now();
+        while !exited.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(exited.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn resize_ok() {
+        let g = setup();
+        g.tmux.new_session(&spec("agm-wpty-a6", &["sleep", "30"], vec![])).unwrap();
+        let (s, _, _) = attach(&g, "agm-wpty-a6", 80, 24);
+        std::thread::sleep(Duration::from_millis(300));
+        s.resize(120, 40).unwrap();
+        // attach argv prefix is [bin, -L, sock, -f, conf].
+        let argv = g.tmux.attach_argv("agm-wpty-a6");
+        let start = Instant::now();
+        loop {
+            let out = std::process::Command::new(&argv[0])
+                .args(&argv[1..5])
+                .args(["display", "-p", "-t", "agm-wpty-a6", "#{window_width}"])
+                .output()
+                .unwrap();
+            if String::from_utf8_lossy(&out.stdout).trim() == "120" {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(1), "width never became 120");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
