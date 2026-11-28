@@ -322,6 +322,8 @@ export class AppComponent implements OnInit, OnDestroy {
   private pendingFocus: string | null = null;
   /** Orders getState refetches: only the newest one is applied. */
   private stateSeq = 0;
+  /** Workspace whose removal is in flight (its agent-removed events must not select a sibling). */
+  private removingWs: string | null = null;
   private unlisteners: (() => void)[] = [];
   private destroyed = false;
 
@@ -444,11 +446,18 @@ export class AppComponent implements OnInit, OnDestroy {
   async removeWorkspace(id: string): Promise<void> {
     const ws = this.workspaces().find((w) => w.id === id);
     if (!ws || !(await this.wsMenu.confirmRemove(ws))) return;
+    this.removingWs = id;
+    // Its agent-removed events arrive before the invoke resolves: unmount the
+    // pane now so no neighbour agent of the doomed workspace gets attached.
+    if (this.workspace()?.id === id) this.selectedId.set(null);
     try {
       await this.api.removeWorkspace(id);
     } catch (e) {
       this.error.set(`Could not remove project: ${errText(e)}`);
+      await this.refetch();
       return;
+    } finally {
+      this.removingWs = null;
     }
     this.error.set(null);
     this.dropWorkspace(id);
@@ -657,7 +666,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.workspaces.update((l) =>
       l.map((w) => (w.id === ws.id ? { ...w, agents: w.agents.filter((a) => a.id !== agentId) } : w)),
     );
-    if (this.selectedId() === agentId) this.select(next?.id ?? null);
+    if (this.selectedId() === agentId) this.select(ws.id === this.removingWs ? null : (next?.id ?? null));
   }
 
   private patchAgent(agentId: string, patch: Partial<AgentDto>): void {

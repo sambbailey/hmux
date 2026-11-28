@@ -663,6 +663,33 @@ describe('AppComponent', () => {
       expect(f.nativeElement.querySelector('.create')).toBeTruthy();
     });
 
+    it('removing_workspace_never_selects_a_removed_agent', async () => {
+      let resolve!: () => void;
+      const h = setup(three, {
+        removeWorkspace: vi.fn(() => new Promise<void>((r) => (resolve = r))),
+      });
+      const f = await render();
+      expect(f.componentInstance.selectedId()).toBe('b2');
+      const seen: (string | null)[] = [];
+      tiles(f)[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      wsMenu.handlers!.remove();
+      await settle(f);
+      expect(h.api.removeWorkspace).toHaveBeenCalledWith('w2');
+      // The backend emits agent-removed for each agent before the invoke resolves.
+      for (const id of ['b1', 'b2', 'b3']) {
+        h['removed']({ agentId: id });
+        await settle(f);
+        seen.push(f.componentInstance.selectedAgent()?.id ?? null);
+        expect(f.nativeElement.querySelector('agm-terminal-pane')).toBeNull();
+      }
+      expect(seen.some((id) => id === 'b1' || id === 'b2' || id === 'b3')).toBe(false);
+      h['wsRemoved']({ workspaceId: 'w2' });
+      resolve();
+      await settle(f);
+      expect(wsName(f)).toBe('Census');
+    });
+
     it('remove_workspace_cancelled_keeps_it', async () => {
       const h = setup(three, {}, false);
       const f = await render();
