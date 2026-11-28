@@ -61,6 +61,7 @@ interface Tile {
       padding-top: calc(var(--titlebar-h) + 8px);
       background: #1b1c1f;
       border-right: 1px solid var(--hairline);
+      overflow-x: hidden;
       overflow-y: auto;
     }
     nav { display: flex; flex-direction: column; align-items: center; gap: 8px; padding-bottom: 12px; }
@@ -89,19 +90,24 @@ interface Tile {
       box-sizing: border-box; border-radius: 8px; background: var(--st-needs-you); color: #1b1c1f;
       font-size: 11px; font-weight: 700; line-height: 16px; text-align: center;
       box-shadow: 0 0 0 2px #1b1c1f;
+      animation: pulse 1.6s ease-in-out infinite;
     }
+    /* Same gentle pulse as the sidebar's needs-you dots. */
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
     .dot {
       position: absolute; right: -3px; bottom: -3px; width: 10px; height: 10px; border-radius: 50%;
       background: var(--st-done); border: 2px solid #1b1c1f;
     }
+    /* Static box that breathes: rotating a rounded square distorts it and overflows the rail. */
     .ring {
       position: absolute; inset: -3px; border-radius: 14px; pointer-events: none;
-      border: 2px solid rgba(76, 141, 255, 0.28); border-top-color: var(--st-running);
-      animation: spin 2.4s linear infinite;
+      border: 2px solid rgba(76, 141, 255, 0.9);
+      animation: ring-pulse 2s ease-in-out infinite;
     }
-    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes ring-pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 0.9; } }
     @media (prefers-reduced-motion: reduce) {
-      .ring { animation: none; border-color: var(--st-running); }
+      .ring { animation: none; opacity: 0.6; }
+      .badge { animation: none; }
       .tile, .pill { transition: none; }
     }
     .add {
