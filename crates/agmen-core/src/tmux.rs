@@ -108,6 +108,29 @@ impl Tmux {
             .collect())
     }
 
+    /// Sessions with at least one pane whose process is still running.
+    /// With `remain-on-exit on` a session whose process exited stays listed
+    /// (so the dead pane remains visible) but is not live.
+    pub fn live_sessions(&self) -> anyhow::Result<Vec<String>> {
+        let out = self.run(&["list-panes", "-a", "-F", "#{pane_dead} #{session_name}"])?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            if is_no_server(&err) {
+                return Ok(vec![]);
+            }
+            bail!("tmux list-panes failed: {}", err.trim());
+        }
+        let mut live: Vec<String> = Vec::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            if let Some((dead, name)) = line.split_once(' ') {
+                if dead == "0" && !live.iter().any(|l| l == name) {
+                    live.push(name.to_string());
+                }
+            }
+        }
+        Ok(live)
+    }
+
     pub fn kill_session(&self, name: &str) -> anyhow::Result<()> {
         let out = self.run(&["kill-session", "-t", &format!("={name}")])?;
         if !out.status.success() {

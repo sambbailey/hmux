@@ -10,7 +10,7 @@ use agmen_core::status::Status;
 use agmen_core::store::{Agent, Store, Workspace};
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::app_state::{lock, now_ms, status_name, AppState, PaneEntry};
 use crate::eventlog;
@@ -138,6 +138,10 @@ pub fn attach_pane(
             }
             eventlog::log(format!("pane exited {exit_id}"));
             let _ = app.emit("pane-exited", AgentIdEvent { agent_id: exit_id });
+            // The session may have been killed externally: update status now.
+            if let Some(state) = app.try_state::<AppState>() {
+                state.reconcile_sessions(&mut AppSink(app.clone()));
+            }
         },
     )
     .map_err(|e| format!("{e:#}"))?;

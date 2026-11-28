@@ -93,6 +93,43 @@ impl CoreState {
         }
     }
 
+    /// Mark agents whose tmux session has no live pane as Stopped, persist,
+    /// and emit each change (which also refreshes the tray/dock count).
+    /// `live` must have been captured at or after `as_of_ms`; agents whose
+    /// status changed after that (e.g. just spawned) are left alone.
+    pub fn reconcile_live(&self, live: &[String], as_of_ms: u64, sink: &mut impl EventSink) {
+        let mut changed = Vec::new();
+        {
+            let mut store = lock(&self.store);
+            let now = now_ms();
+            for a in store.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
+                if a.status == Status::Stopped
+                    || a.status_changed_ms > as_of_ms
+                    || live.contains(&a.session)
+                {
+                    continue;
+                }
+                eventlog::log(format!(
+                    "transition {} {} → {} (session gone)",
+                    a.id,
+                    status_name(a.status),
+                    status_name(Status::Stopped)
+                ));
+                a.status = Status::Stopped;
+                a.status_changed_ms = now;
+                changed.push(a.id.0.clone());
+            }
+            if !changed.is_empty() {
+                if let Err(e) = store.save() {
+                    eventlog::log(format!("store save failed: {e:#}"));
+                }
+            }
+        }
+        for id in changed {
+            sink.agent_status(&id, Status::Stopped);
+        }
+    }
+
     /// Done → Idle for a viewed agent; persists and emits on change.
     fn mark_viewed(&self, agent_id: &str, sink: &mut impl EventSink) {
         let mut store = lock(&self.store);
@@ -173,6 +210,15 @@ impl AppState {
                 true
             }
             None => false,
+        }
+    }
+
+    /// Query tmux for live sessions and mark agents without one Stopped.
+    pub fn reconcile_sessions(&self, sink: &mut impl EventSink) {
+        let as_of = now_ms();
+        match self.tmux.live_sessions() {
+            Ok(live) => self.core.reconcile_live(&live, as_of, sink),
+            Err(e) => eventlog::log(format!("reconcile skipped: {e:#}")),
         }
     }
 
@@ -291,6 +337,63 @@ mod tests {
         assert_eq!(c[1..], ["-l", "-c", "/x/fake-claude.sh /y/agmen-hook"]);
         let d = autotest_command(None);
         assert_eq!(d.last().unwrap(), "exec claude");
+    }
+
+    mod reconcile {
+        use super::*;
+        use crate::notify::{Banner, Notifier};
+
+        struct NoNotify;
+        impl Notifier for NoNotify {
+            fn request_permission(&self) {}
+            fn notify(&self, _b: Banner) {}
+        }
+
+        #[derive(Default)]
+        struct RecSink(Vec<(String, Status)>);
+        impl EventSink for RecSink {
+            fn agent_status(&mut self, agent_id: &str, status: Status) {
+                self.0.push((agent_id.to_string(), status));
+            }
+        }
+
+        fn core(dir: &tempfile::TempDir) -> (CoreState, AgentId, AgentId) {
+            let paths = Paths::at(dir.path());
+            let mut store = Store::load(&paths.store).unwrap();
+            let ws = store.add_workspace("p", dir.path()).unwrap();
+            let a = store.add_agent(&ws, None, AgentKind::Claude).unwrap();
+            let b = store.add_agent(&ws, None, AgentKind::Claude).unwrap();
+            store.agent_mut(&a).unwrap().status = Status::NeedsYou;
+            store.agent_mut(&b).unwrap().status = Status::Running;
+            (CoreState::new(store, paths, Box::new(NoNotify)), a, b)
+        }
+
+        #[test]
+        fn dead_session_marked_stopped_saved_and_emitted() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, a, b) = core(&dir);
+            let live = vec![lock(&core.store).agent(&b).unwrap().session.clone()];
+            let mut sink = RecSink::default();
+            core.reconcile_live(&live, now_ms() + 1, &mut sink);
+            assert_eq!(sink.0, vec![(a.0.clone(), Status::Stopped)]);
+            let reloaded = Store::load(&core.paths.store).unwrap();
+            assert_eq!(reloaded.agent(&a).unwrap().status, Status::Stopped);
+            assert_eq!(reloaded.agent(&b).unwrap().status, Status::Running);
+            // Idempotent: nothing more to emit.
+            let mut sink2 = RecSink::default();
+            core.reconcile_live(&live, now_ms() + 1, &mut sink2);
+            assert!(sink2.0.is_empty());
+        }
+
+        #[test]
+        fn agents_changed_after_snapshot_are_left_alone() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, _a, _b) = core(&dir);
+            let mut sink = RecSink::default();
+            // Snapshot taken before the agents were created/changed.
+            core.reconcile_live(&[], 0, &mut sink);
+            assert!(sink.0.is_empty());
+        }
     }
 
     #[test]

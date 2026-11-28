@@ -46,7 +46,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     eventlog::log("tmux ok");
 
     let mut store = Store::load(&paths.store)?;
-    match tmux.list_sessions() {
+    match tmux.live_sessions() {
         Ok(live) => {
             let orphans = store.reconcile(&live);
             for o in &orphans {
@@ -72,12 +72,33 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     app.manage(AppState::new(core, tmux));
 
     hooks_runtime::start(app.handle().clone())?;
+    start_session_watch(app.handle().clone());
 
     autotest_step(app.handle());
 
     app.state::<AppState>().notifier.request_permission();
     eventlog::log("startup complete");
     Ok(())
+}
+
+/// How often agent tmux sessions are checked for a live pane.
+const SESSION_WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Background reconcile: an agent whose session was killed externally or
+/// whose process exited (dead pane, kept by remain-on-exit) becomes Stopped
+/// while the app runs, not only at the next launch.
+fn start_session_watch(app: AppHandle) {
+    let spawned = std::thread::Builder::new()
+        .name("agmen-session-watch".into())
+        .spawn(move || loop {
+            std::thread::sleep(SESSION_WATCH_INTERVAL);
+            if let Some(state) = app.try_state::<AppState>() {
+                state.reconcile_sessions(&mut AppSink(app.clone()));
+            }
+        });
+    if let Err(e) = spawned {
+        eventlog::log(format!("session watch not started: {e}"));
+    }
 }
 
 fn install_hooks_step() {

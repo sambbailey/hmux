@@ -133,6 +133,26 @@ fn new_session_rejects_missing_cwd() {
 }
 
 #[test]
+fn live_sessions_excludes_dead_panes() {
+    let g = setup();
+    g.tmux.new_session(&spec("agm-wtest-dead", &["sh", "-c", "exit 127"], vec![])).unwrap();
+    g.tmux.new_session(&spec("agm-wtest-live", &["sleep", "30"], vec![])).unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    // Still listed (remain-on-exit keeps the pane visible)...
+    assert!(g.tmux.has_session("agm-wtest-dead").unwrap());
+    // ...but not live.
+    let live = g.tmux.live_sessions().unwrap();
+    assert!(live.contains(&"agm-wtest-live".to_string()), "{live:?}");
+    assert!(!live.contains(&"agm-wtest-dead".to_string()), "{live:?}");
+}
+
+#[test]
+fn live_sessions_empty_without_server() {
+    let g = setup();
+    assert_eq!(g.tmux.live_sessions().unwrap(), Vec::<String>::new());
+}
+
+#[test]
 fn tmux_bin_resolves_without_path() {
     let old = std::env::var_os("PATH");
     std::env::set_var("PATH", "/usr/bin:/bin");
