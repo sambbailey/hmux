@@ -147,7 +147,9 @@ function errText(e: unknown): string {
       aside {
         width: 232px; flex: none; box-sizing: border-box; overflow: hidden auto;
         display: flex; flex-direction: column; background: var(--sidebar-bg);
-        border-right: 1px solid var(--hairline); user-select: none; -webkit-user-select: none;
+        /* macOS dark split-view edge: dark line plus a faint inner highlight. */
+        border-right: 1px solid rgba(0, 0, 0, 0.55); box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.04);
+        user-select: none; -webkit-user-select: none;
       }
       .titlebar { flex: none; height: var(--titlebar-h); }
       .ws { padding: 12px 16px 8px; }
@@ -181,7 +183,7 @@ function errText(e: unknown): string {
         border-radius: 4px; user-select: text; -webkit-user-select: text;
       }
       .status { color: var(--text-3); font-size: 11px; flex: none; }
-      .attn { color: var(--st-needs-you); }
+      li.selected .status:not(.attn) { color: var(--text-2); }
       .side-empty { margin: 4px 16px; font-size: 12px; color: var(--text-3); }
       .pulse { animation: pulse 1.6s ease-in-out infinite; }
       @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
@@ -196,6 +198,9 @@ function errText(e: unknown): string {
       }
       .pane-name { font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; }
       .pane-status { color: var(--text-3); font-size: 12px; }
+      /* After both base rules so it wins: the one state that needs the user. */
+      .status.attn, .pane-status.attn { color: var(--st-needs-you); }
+      .pane-status.attn { font-weight: 500; }
       .pane-path {
         margin-left: auto; padding-left: 16px; color: var(--text-3); font-size: 11px;
         overflow: hidden; text-overflow: ellipsis;
@@ -226,19 +231,19 @@ function errText(e: unknown): string {
       .lede { margin: -4px 0 4px; color: var(--text-2); }
       label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
       input {
-        font: inherit; font-size: 13px; color: var(--text); background: var(--pane-bg);
-        border: 1px solid var(--surface); border-radius: 6px; padding: 6px 8px; outline: none;
+        font: inherit; font-size: 13px; color: var(--text); background: #1a1a1c;
+        border: 1px solid var(--field-border); border-radius: 6px; padding: 6px 8px; outline: none;
         transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
       }
       input::placeholder { color: var(--text-3); }
       input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(76, 141, 255, 0.25); }
       .primary {
-        padding: 6px 12px; border-radius: 6px; border: none; background: var(--accent); color: #fff;
+        padding: 6px 12px; border-radius: 6px; border: none; background: var(--accent-fill); color: #fff;
         font-weight: 500; transition: background-color 120ms var(--ease);
       }
       .create .primary { margin-top: 4px; padding: 8px 12px; }
-      .primary:hover { background: #6199ff; }
-      .primary:active { background: #3f7ae6; }
+      .primary:hover { background: #3a78e8; }
+      .primary:active { background: #2860c4; }
       .icon-btn:focus-visible, .primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       .error { color: var(--danger); white-space: pre-wrap; padding: 4px 16px; font-size: 12px; }
       .create .error { padding: 0; }
