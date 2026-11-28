@@ -18,8 +18,8 @@ pub const HOOK_EVENTS: [&str; 8] = [
     "SessionEnd",
 ];
 
-/// Marker identifying an entry as Agmen's: any of its commands contains this.
-const MARKER: &str = "agmen-hook";
+/// File name of the hook binary; our commands invoke a path ending in it.
+const HOOK_BIN_NAME: &str = "agmen-hook";
 
 /// Add Agmen's hook entry for every event in [`HOOK_EVENTS`] to a Claude Code
 /// settings file. Existing Agmen entries are removed first (handles a moved
@@ -37,7 +37,7 @@ pub fn install_hooks(settings: &Path, hook_bin: &Path) -> anyhow::Result<bool> {
         let arr = slot
             .as_array_mut()
             .ok_or_else(|| anyhow!("{}: hooks.{ev} is not an array", settings.display()))?;
-        arr.retain(|e| !is_ours(e));
+        strip_ours(arr);
         arr.push(our_entry(hook_bin, ev));
     }
     store(settings, current.as_ref(), &root)
@@ -59,7 +59,7 @@ pub fn uninstall_hooks(settings: &Path) -> anyhow::Result<bool> {
     for (ev, slot) in hooks.iter_mut() {
         if let Some(arr) = slot.as_array_mut() {
             let before = arr.len();
-            arr.retain(|e| !is_ours(e));
+            strip_ours(arr);
             if arr.is_empty() && before > 0 {
                 emptied.push(ev.clone());
             }
@@ -118,18 +118,76 @@ fn our_entry(hook_bin: &Path, event: &str) -> Value {
     })
 }
 
-/// An entry is ours iff any of its commands contains `agmen-hook`.
+/// Parse one POSIX single-quoted word (`'...'` with `'\''` escapes) at the
+/// start of `s`; returns the unquoted text and the remainder.
+fn parse_sq(s: &str) -> Option<(String, &str)> {
+    let mut rest = s.strip_prefix('\'')?;
+    let mut out = String::new();
+    loop {
+        let end = rest.find('\'')?;
+        out.push_str(&rest[..end]);
+        rest = &rest[end + 1..];
+        match rest.strip_prefix("\\''") {
+            Some(r) => {
+                out.push('\'');
+                rest = r;
+            }
+            None => return Some((out, rest)),
+        }
+    }
+}
+
+/// True iff `cmd` is exactly a command [`hook_command`] writes:
+/// `test -x '<.../agmen-hook>' && '<same>' <Event>; exit 0`.
+fn is_our_command(cmd: &str) -> bool {
+    let Some(rest) = cmd.strip_prefix("test -x ") else {
+        return false;
+    };
+    let Some((bin, rest)) = parse_sq(rest) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix(" && ") else {
+        return false;
+    };
+    let Some((bin2, rest)) = parse_sq(rest) else {
+        return false;
+    };
+    let Some(event) = rest.strip_prefix(' ').and_then(|r| r.strip_suffix("; exit 0")) else {
+        return false;
+    };
+    bin == bin2
+        && Path::new(&bin).file_name().is_some_and(|n| n == HOOK_BIN_NAME)
+        && HOOK_EVENTS.contains(&event)
+}
+
+fn is_our_hook(h: &Value) -> bool {
+    h.get("command")
+        .and_then(Value::as_str)
+        .is_some_and(is_our_command)
+}
+
+/// An entry is ours iff any of its commands is one Agmen wrote.
 fn is_ours(entry: &Value) -> bool {
     entry
         .get("hooks")
         .and_then(Value::as_array)
-        .is_some_and(|hs| {
-            hs.iter().any(|h| {
-                h.get("command")
-                    .and_then(Value::as_str)
-                    .is_some_and(|c| c.contains(MARKER))
-            })
-        })
+        .is_some_and(|hs| hs.iter().any(is_our_hook))
+}
+
+/// Remove Agmen's commands from every entry; an entry left with no commands
+/// by that removal is dropped. Foreign commands sharing an entry stay.
+fn strip_ours(arr: &mut Vec<Value>) {
+    arr.retain_mut(|e| {
+        if !is_ours(e) {
+            return true;
+        }
+        let hs = e
+            .get_mut("hooks")
+            .and_then(Value::as_array_mut)
+            .expect("is_ours checked hooks array");
+        hs.retain(|h| !is_our_hook(h));
+        !hs.is_empty()
+    });
 }
 
 /// Parse the settings file. Missing → `None`. Invalid JSON / non-object → error.
@@ -288,6 +346,57 @@ mod tests {
                     .starts_with("settings.json.agmen-bak-")
             })
             .collect()
+    }
+
+    #[test]
+    fn foreign_command_sharing_entry_survives() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        write_json(
+            &p,
+            &json!({"hooks": {"Stop": [{"hooks": [
+                {"type": "command", "command": "echo hi"},
+                {"type": "command", "command": expected_cmd("/x/agmen-hook", "Stop")}
+            ]}]}}),
+        );
+        install_hooks(&p, Path::new(BIN)).unwrap();
+        let v = read(&p);
+        let cmds: Vec<&str> = v["hooks"]["Stop"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|e| e["hooks"].as_array().unwrap())
+            .map(|h| h["command"].as_str().unwrap())
+            .collect();
+        assert_eq!(cmds, vec!["echo hi".to_string(), expected_cmd(BIN, "Stop")]);
+        assert!(hooks_installed(&p, Path::new(BIN)).unwrap());
+        uninstall_hooks(&p).unwrap();
+        assert_eq!(
+            read(&p),
+            json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}})
+        );
+    }
+
+    #[test]
+    fn our_command_recognised_with_quoted_path() {
+        let bin = Path::new("/Users/o'brien/Agmen.app/Contents/MacOS/agmen-hook");
+        assert!(is_our_command(&hook_command(bin, "Stop")));
+        assert!(!is_our_command("/x/agmen-hook Stop"));
+        assert!(!is_our_command(&hook_command(Path::new("/x/other"), "Stop")));
+    }
+
+    #[test]
+    fn command_merely_mentioning_marker_is_not_ours() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        let foreign = json!({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": "cat ~/notes/agmen-hook-todo.txt"}
+        ]}]}});
+        write_json(&p, &foreign);
+        install_hooks(&p, Path::new(BIN)).unwrap();
+        assert_eq!(read(&p)["hooks"]["Stop"][0], foreign["hooks"]["Stop"][0]);
+        uninstall_hooks(&p).unwrap();
+        assert_eq!(read(&p), foreign);
     }
 
     #[test]
