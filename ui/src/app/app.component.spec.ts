@@ -105,10 +105,12 @@ async function render() {
 }
 
 describe('AppComponent', () => {
-  it('sidebar_has_no_debug_version_footer', async () => {
+  it('shows_version_in_sidebar_footer', async () => {
     setup(twoAgents);
     const f = await render();
-    expect((f.nativeElement as HTMLElement).querySelector('.version')).toBeNull();
+    expect((f.nativeElement as HTMLElement).querySelector('aside .version')?.textContent).toContain(
+      'v0.1.0 · abc1234',
+    );
   });
 
   it('shows_create_form_when_no_workspace', async () => {

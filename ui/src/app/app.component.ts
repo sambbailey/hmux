@@ -96,6 +96,9 @@ function errText(e: unknown): string {
               </li>
             }
           </ul>
+          @if (version(); as v) {
+            <div class="version">v{{ v }}</div>
+          }
         </aside>
         <main>
           @if (selectedAgent(); as a) {
@@ -146,6 +149,7 @@ function errText(e: unknown): string {
         user-select: none; -webkit-user-select: none;
       }
       .titlebar { flex: none; height: var(--titlebar-h); }
+      .version { margin-top: auto; padding: 8px 16px 10px; font-size: 11px; color: var(--text-3); }
       .ws { padding: 12px 16px 8px; }
       :host(.mac) .ws { padding-top: 4px; }
       .ws-name { font-size: 13px; font-weight: 600; color: var(--text); }
@@ -257,6 +261,7 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly workspaces = signal<WorkspaceDto[]>([]);
   readonly selectedId = signal<string | null>(null);
   readonly error = signal<string | null>(null);
+  readonly version = signal<string | null>(null);
   readonly workspace = computed(() => this.workspaces()[0] ?? null);
   readonly selectedAgent = computed(() => {
     const id = this.selectedId();
@@ -288,6 +293,7 @@ export class AppComponent implements OnInit, OnDestroy {
     ]);
     if (this.destroyed) subs.forEach((u) => u());
     else this.unlisteners.push(...subs);
+    this.api.appVersion().then((v) => this.version.set(v), () => {});
     const state = await this.api.getState();
     this.workspaces.set(state.workspaces);
     const first = this.workspace()?.agents[0];
