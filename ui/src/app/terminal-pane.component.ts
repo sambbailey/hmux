@@ -23,29 +23,37 @@ function errText(e: unknown): string {
 /** Matches --pane-bg in styles.css. */
 export const PANE_BG = '#1e1e1e';
 
+/**
+ * ANSI palette tied to the app tokens (styles.css): status amber, red,
+ * green and accent blue, so agent output and the UI read as one system.
+ * brightBlack (dim text) meets AA on the pane.
+ */
 export const TERMINAL_THEME = {
   background: PANE_BG,
-  foreground: '#cccccc',
+  foreground: '#d4d5d9',
   cursor: '#aeafad',
   cursorAccent: PANE_BG,
   selectionBackground: 'rgba(38, 79, 120, 0.75)',
   black: '#000000',
-  red: '#cd3131',
-  green: '#0dbc79',
-  yellow: '#e5e510',
-  blue: '#2472c8',
+  red: '#e5484d',
+  green: '#3ecf6e',
+  yellow: '#e5b33a',
+  blue: '#4c8dff',
   magenta: '#bc3fbc',
   cyan: '#11a8cd',
   white: '#e5e5e5',
-  brightBlack: '#666666',
-  brightRed: '#f14c4c',
-  brightGreen: '#23d18b',
-  brightYellow: '#f5f543',
-  brightBlue: '#3b8eea',
+  brightBlack: '#868a92',
+  brightRed: '#ff6b6b',
+  brightGreen: '#5fe08a',
+  brightYellow: '#f5c451',
+  brightBlue: '#74a7ff',
   brightMagenta: '#d670d6',
   brightCyan: '#29b8db',
-  brightWhite: '#e5e5e5',
+  brightWhite: '#f2f3f5',
 };
+
+/** ui-monospace resolves to SF Mono in WKWebView even where the name does not. */
+export const TERMINAL_FONT = 'ui-monospace, "SF Mono", Menlo, monospace';
 
 @Component({
   selector: 'agm-terminal-pane',
@@ -63,8 +71,8 @@ export const TERMINAL_THEME = {
       :host { display: flex; flex-direction: column; width: 100%; height: 100%; background: var(--pane-bg, #1e1e1e); }
       /* No padding or border: FitAddon measures this element. */
       .host { flex: 1; min-height: 0; padding: 0; border: 0; }
-      .ended { font-family: Menlo, monospace; padding: 4px; color: #8a8d93; }
-      .ended.error { color: #e5484d; }
+      .ended { font-family: ui-monospace, Menlo, monospace; padding: 4px; color: var(--text-2); }
+      .ended.error { color: var(--danger); }
     `,
   ],
 })
@@ -88,7 +96,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     const id = (this.id = this.agentId());
     const el = this.hostRef().nativeElement;
     const term = (this.term = new Terminal({
-      fontFamily: '"SF Mono", Menlo, monospace',
+      fontFamily: TERMINAL_FONT,
       fontSize: 13,
       lineHeight: 1.15,
       scrollback: 0,
@@ -126,6 +134,18 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
       }, 50);
     });
     this.observer.observe(el);
+
+    // Re-measure once fonts are ready so the cell size (and the WebGL
+    // atlas) uses the real font, not a fallback measured at open().
+    void (document as Document & { fonts?: FontFaceSet }).fonts?.ready.then(() => {
+      if (this.destroyed) return;
+      try {
+        fit.fit();
+      } catch {
+        return;
+      }
+      if (this.attached) this.api.resizePane(id, term.cols, term.rows).catch(() => {});
+    });
 
     void this.api
       .onPaneExited((e) => {

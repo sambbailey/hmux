@@ -71,6 +71,32 @@ describe('TerminalPaneComponent', () => {
     expect(TERMINAL_THEME.background).toBe(PANE_BG);
   });
 
+  function contrast(a: string, b: string): number {
+    const lum = (h: string) => {
+      const c = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
+      const [r, g, bl] = c.map((x) => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+    };
+    const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
+  it('theme_matches_app_tokens_and_dim_text_is_readable', () => {
+    // Same hues as the status tokens in styles.css.
+    expect(TERMINAL_THEME.yellow).toBe('#e5b33a');
+    expect(TERMINAL_THEME.red).toBe('#e5484d');
+    expect(TERMINAL_THEME.green).toBe('#3ecf6e');
+    expect(TERMINAL_THEME.blue).toBe('#4c8dff');
+    expect(contrast(TERMINAL_THEME.foreground, PANE_BG)).toBeGreaterThanOrEqual(7);
+    // Dim text (SGR 90 / faint) must meet AA on the pane.
+    expect(contrast(TERMINAL_THEME.brightBlack, PANE_BG)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('font_stack_prefers_system_monospace', () => {
+    make();
+    expect((term.options as { fontFamily: string }).fontFamily).toMatch(/^ui-monospace, "SF Mono"/);
+  });
+
   it('passes_theme_to_terminal', () => {
     make();
     expect((term.options as { theme?: unknown }).theme).toBe(TERMINAL_THEME);
