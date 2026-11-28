@@ -13,12 +13,22 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { AgmenApi } from './api.service';
 
+/** Agent whose pane last reported focus to the backend (shared by panes). */
+let focusedPane: string | null = null;
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
 @Component({
   selector: 'agm-terminal-pane',
   template: `
     <div #host class="host"></div>
     @if (exited()) {
       <div class="ended">[session ended]</div>
+    }
+    @if (error(); as e) {
+      <div class="ended error">[could not attach: {{ e }}]</div>
     }
   `,
   styles: [
@@ -32,6 +42,7 @@ import { AgmenApi } from './api.service';
 export class TerminalPaneComponent implements OnInit, OnDestroy {
   readonly agentId = input.required<string>();
   readonly exited = signal(false);
+  readonly error = signal<string | null>(null);
 
   private readonly api = inject(AgmenApi);
   private readonly hostRef = viewChild.required<ElementRef<HTMLElement>>('host');
@@ -39,6 +50,8 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
   private observer?: ResizeObserver;
   private resizeTimer?: ReturnType<typeof setTimeout>;
   private unlistenExit?: () => void;
+  private unlistenFocus?: () => void;
+  private attached = false;
   private destroyed = false;
   private id = '';
 
@@ -64,9 +77,11 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
       // not laid out yet
     }
 
-    term.onData((d) => void this.api.writePane(id, d));
-    term.textarea?.addEventListener('focus', () => void this.api.setFocusedAgent(id));
-    term.textarea?.addEventListener('blur', () => void this.api.setFocusedAgent(null));
+    term.onData((d) => {
+      this.api.writePane(id, d).catch(() => {});
+    });
+    term.textarea?.addEventListener('focus', () => this.reportFocus());
+    term.textarea?.addEventListener('blur', () => this.clearFocus());
 
     this.observer = new ResizeObserver(() => {
       clearTimeout(this.resizeTimer);
@@ -76,7 +91,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
         } catch {
           return;
         }
-        void this.api.resizePane(id, term.cols, term.rows);
+        if (this.attached) this.api.resizePane(id, term.cols, term.rows).catch(() => {});
       }, 50);
     });
     this.observer.observe(el);
@@ -90,7 +105,48 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
         else this.unlistenExit = un;
       });
 
-    void this.api.attachPane(id, term.cols, term.rows, (bytes) => term.write(bytes));
+    void this.api
+      .onFocusAgent((e) => {
+        if (e.agentId === id) this.term?.focus();
+      })
+      .then((un) => {
+        if (this.destroyed) un();
+        else this.unlistenFocus = un;
+      });
+
+    // The selected pane is the one the user is looking at: give it keyboard
+    // focus and tell the backend, even before the textarea focus event.
+    term.focus();
+    this.reportFocus();
+
+    this.api
+      .attachPane(id, term.cols, term.rows, (bytes) => term.write(bytes))
+      .then(() => {
+        if (this.destroyed) return;
+        this.attached = true;
+        // A resize debounced before attach finished was dropped; send now.
+        try {
+          fit.fit();
+        } catch {
+          // not laid out
+        }
+        return this.api.resizePane(id, term.cols, term.rows).catch(() => {});
+      })
+      .catch((e: unknown) => {
+        if (!this.destroyed) this.error.set(errText(e));
+      });
+  }
+
+  private reportFocus(): void {
+    focusedPane = this.id;
+    this.api.setFocusedAgent(this.id).catch(() => {});
+  }
+
+  /** Clear backend focus only if this pane still owns it. */
+  private clearFocus(): void {
+    if (focusedPane !== this.id) return;
+    focusedPane = null;
+    this.api.setFocusedAgent(null).catch(() => {});
   }
 
   ngOnDestroy(): void {
@@ -98,7 +154,9 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     clearTimeout(this.resizeTimer);
     this.observer?.disconnect();
     this.unlistenExit?.();
-    void this.api.detachPane(this.id);
+    this.unlistenFocus?.();
+    this.clearFocus();
+    this.api.detachPane(this.id).catch(() => {});
     this.term?.dispose();
   }
 }
