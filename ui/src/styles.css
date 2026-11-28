@@ -11,7 +11,7 @@
   --text-3: #8b8f97; /* 4.7:1 on sidebar, 5.1:1 on pane (WCAG AA) */
   --accent: #4c8dff; /* focus ring, running dot, icons */
   /* Button fill: white text 4.72:1. */
-  --accent-fill: #2f6fde;
+  --accent-fill: #2b6be0;
   /* Text-field border (~3:1 against the pane). */
   --field-border: #5c5f66;
   --hover: rgba(255, 255, 255, 0.05);

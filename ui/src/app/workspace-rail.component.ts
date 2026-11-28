@@ -113,7 +113,7 @@ interface Tile {
       .tile, .pill { transition: none; }
     }
     .add {
-      width: 40px; height: 40px; border-radius: 12px; border: 1px dashed #5a5d66;
+      width: 40px; height: 40px; border-radius: 12px; border: 1px dashed #666972; /* 3.1:1 on the rail */
       color: var(--text-2); font-size: 18px; line-height: 1;
     }
     .add:hover { color: var(--text); background: var(--hover); border-style: solid; border-color: var(--text-2); }
