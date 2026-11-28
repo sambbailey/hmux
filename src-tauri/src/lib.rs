@@ -6,6 +6,7 @@ pub mod commands;
 pub mod eventlog;
 pub mod hooks_runtime;
 pub mod lifecycle;
+mod writing_tools;
 pub mod notify;
 
 use std::path::PathBuf;
@@ -261,6 +262,22 @@ pub fn run() {
         })
         .menu(app_menu)
         .on_window_event(on_window_event)
+        // The WryWebView class only exists once a webview has been created.
+        .on_page_load(|webview, _payload| {
+            static DONE: std::sync::Once = std::sync::Once::new();
+            DONE.call_once(|| {
+                let _ = webview.with_webview(|wv| {
+                    #[cfg(target_os = "macos")]
+                    let ptr = wv.inner();
+                    #[cfg(not(target_os = "macos"))]
+                    let ptr = std::ptr::null_mut();
+                    match writing_tools::disable_affordance(ptr) {
+                        Ok(c) => eventlog::log(format!("writing tools affordance disabled on {c}")),
+                        Err(e) => eventlog::log(format!("writing tools affordance: {e}")),
+                    }
+                });
+            });
+        })
         .build(tauri::generate_context!())
         .expect("error while building Agmen")
         .run(|app, event| lifecycle::on_run_event(app, &event));
