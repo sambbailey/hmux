@@ -31,7 +31,8 @@ square body (radius 185) centred on it, a dark top-lit gradient
 - **Gives a good tray glyph.** The same two strokes become a single-colour
   template image with no extra drawing. The refinement adds a thin knockout
   where the blue chevron crosses the legs, so they interlock instead of
-  overlapping flatly. The tray glyph does the same with a mask.
+  overlapping flatly. The tray glyph drops the knockout: at 18px a sub-pixel
+  gap antialiases to grey mush, while a solid overlap reads cleanly as an "A".
 
 ## Regenerating
 
@@ -44,6 +45,8 @@ npx tauri icon design/icon/agmen-1024.png   # writes src-tauri/icons/*
 # tray: 1x and @2x
 resvg -w 18 design/icon/tray.svg src-tauri/icons/tray/tray.png
 resvg -w 36 design/icon/tray.svg src-tauri/icons/tray/tray@2x.png
+# (headless Chrome also works: an <img> of tray.svg at 18x18 with
+#  --default-background-color=00000000 and --force-device-scale-factor=1 / 2)
 ```
 
 The tray loads `tray@2x.png` through `tauri::include_image!` with
