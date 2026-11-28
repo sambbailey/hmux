@@ -238,6 +238,7 @@ describe('TerminalPaneComponent', () => {
       handler(new KeyboardEvent('keydown', { code, ...mods }));
     expect(key('Digit1', { metaKey: true })).toBe(false);
     expect(key('Digit3', { metaKey: true, altKey: true })).toBe(false);
+    expect(key('Comma', { metaKey: true })).toBe(false);
     expect(key('KeyA')).toBe(true);
     expect(key('Digit1')).toBe(true);
   });

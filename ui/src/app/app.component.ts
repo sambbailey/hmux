@@ -564,7 +564,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (s.kind === 'workspace') {
       const ws = this.workspaces()[s.index];
       if (ws) this.switchWorkspace(ws.id);
-    } else {
+    } else if (s.kind === 'agent') {
       const agent = this.workspace()?.agents[s.index];
       if (agent) this.select(agent.id);
     }
