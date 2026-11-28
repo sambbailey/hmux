@@ -382,7 +382,36 @@ fn is_no_server(stderr: &str) -> bool {
 /// `[shell, "-l", "-i", "-c", "exec claude"]` — interactive login shell so
 /// PATH entries from `~/.zshrc` (where `claude` often lives) apply.
 pub fn agent_command(shell: &str) -> Vec<String> {
-    vec![shell.into(), "-l".into(), "-i".into(), "-c".into(), "exec claude".into()]
+    agent_command_with(shell, "")
+}
+
+/// [`agent_command`] with the user's extra `claude` flags (Settings →
+/// Agents) appended: `exec claude <args>`. `args` is the user's own config
+/// and goes into the `-c` shell string as-is (validated single-line);
+/// blank args give exactly [`agent_command`].
+pub fn agent_command_with(shell: &str, args: &str) -> Vec<String> {
+    vec![
+        shell.into(),
+        "-l".into(),
+        "-i".into(),
+        "-c".into(),
+        claude_line(args, None),
+    ]
+}
+
+/// `exec claude[ <args>][ --resume <id>]`.
+fn claude_line(args: &str, resume: Option<&str>) -> String {
+    let mut line = String::from("exec claude");
+    let args = args.trim();
+    if !args.is_empty() {
+        line.push(' ');
+        line.push_str(args);
+    }
+    if let Some(id) = resume {
+        line.push_str(" --resume ");
+        line.push_str(id);
+    }
+    line
 }
 
 /// True for a Claude session id safe to put in a shell command line.
@@ -404,8 +433,18 @@ pub fn restart_command(
     shell: &str,
     resume: Option<&str>,
 ) -> Vec<String> {
+    restart_command_with(kind, shell, resume, "")
+}
+
+/// [`restart_command`] with extra `claude` flags (ignored for shell agents).
+pub fn restart_command_with(
+    kind: crate::store::AgentKind,
+    shell: &str,
+    resume: Option<&str>,
+    args: &str,
+) -> Vec<String> {
     match kind {
-        crate::store::AgentKind::Claude => resume_command(shell, resume),
+        crate::store::AgentKind::Claude => resume_command_with(shell, resume, args),
         crate::store::AgentKind::Shell => shell_command(shell),
     }
 }
@@ -413,10 +452,16 @@ pub fn restart_command(
 /// [`agent_command`], resuming `resume` (`exec claude --resume <id>`) when it
 /// is a [`valid_resume_id`]; anything else starts a fresh `claude`.
 pub fn resume_command(shell: &str, resume: Option<&str>) -> Vec<String> {
-    let mut cmd = agent_command(shell);
+    resume_command_with(shell, resume, "")
+}
+
+/// [`resume_command`] with extra `claude` flags, placed before `--resume`:
+/// `exec claude <args> --resume <id>`.
+pub fn resume_command_with(shell: &str, resume: Option<&str>, args: &str) -> Vec<String> {
+    let mut cmd = agent_command_with(shell, args);
     if let Some(id) = resume.filter(|id| valid_resume_id(id)) {
         let last = cmd.last_mut().expect("agent_command is non-empty");
-        *last = format!("exec claude --resume {id}");
+        *last = claude_line(args, Some(id));
     }
     cmd
 }
@@ -461,6 +506,51 @@ mod tests {
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let t = Tmux::with_bin("agmen-test-fake", dir.path().join("conf"), bin);
         assert_eq!(t.live_sessions().unwrap(), ["s1", "s3"]);
+    }
+
+    #[test]
+    fn agent_command_appends_claude_args() {
+        assert_eq!(agent_command_with("/bin/zsh", ""), agent_command("/bin/zsh"));
+        assert_eq!(agent_command_with("/bin/zsh", "   "), agent_command("/bin/zsh"));
+        let c = agent_command_with("/bin/zsh", "--dangerously-skip-permissions --model opus");
+        assert_eq!(c[..4], agent_command("/bin/zsh")[..4]);
+        assert_eq!(
+            c.last().unwrap(),
+            "exec claude --dangerously-skip-permissions --model opus"
+        );
+    }
+
+    #[test]
+    fn resume_command_puts_args_before_resume() {
+        assert_eq!(
+            resume_command_with("/bin/zsh", Some("abc-123"), "--verbose").last().unwrap(),
+            "exec claude --verbose --resume abc-123"
+        );
+        assert_eq!(
+            resume_command_with("/bin/zsh", None, "--verbose").last().unwrap(),
+            "exec claude --verbose"
+        );
+        assert_eq!(
+            resume_command_with("/bin/zsh", Some("x; rm"), "--verbose"),
+            agent_command_with("/bin/zsh", "--verbose")
+        );
+        assert_eq!(
+            resume_command_with("/bin/zsh", Some("abc"), ""),
+            resume_command("/bin/zsh", Some("abc"))
+        );
+    }
+
+    #[test]
+    fn restart_command_with_ignores_args_for_shell_agents() {
+        use crate::store::AgentKind;
+        assert_eq!(
+            restart_command_with(AgentKind::Claude, "/bin/zsh", Some("abc"), "--verbose"),
+            resume_command_with("/bin/zsh", Some("abc"), "--verbose")
+        );
+        assert_eq!(
+            restart_command_with(AgentKind::Shell, "/bin/zsh", None, "--verbose"),
+            ["/bin/zsh", "-l"]
+        );
     }
 
     #[test]
