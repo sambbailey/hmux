@@ -5,6 +5,7 @@ pub mod app_state;
 pub mod commands;
 pub mod eventlog;
 pub mod hooks_runtime;
+pub mod hooks_setup;
 pub mod lifecycle;
 mod writing_tools;
 pub mod notify;
@@ -12,7 +13,6 @@ pub mod notify;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agmen_core::installer::{hooks_installed, install_hooks};
 use agmen_core::paths::Paths;
 use agmen_core::settings::Settings;
 use agmen_core::store::Store;
@@ -20,7 +20,7 @@ use agmen_core::tmux::Tmux;
 use tauri::{App, AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-use app_state::{autotest_command, lock, settings_path, sidecar_path, AppState, CoreState};
+use app_state::{autotest_command, lock, AppState, CoreState};
 use hooks_runtime::{AgentIdEvent, AppSink};
 use notify::{platform_notifier, ClickFn, LogFn};
 
@@ -116,33 +116,11 @@ fn start_session_watch(app: AppHandle) {
     }
 }
 
+/// Startup install: leaves an already-correct install alone; failures are
+/// logged (Settings shows the status and offers a reinstall).
 fn install_hooks_step() {
-    let Some(settings) = settings_path() else {
-        eventlog::log("hooks not installed: no home directory");
-        return;
-    };
-    let Some(bin) = sidecar_path().filter(|p| p.is_file()) else {
-        eventlog::log(format!(
-            "hooks not installed: agmen-hook sidecar missing next to {:?}",
-            std::env::current_exe().ok()
-        ));
-        return;
-    };
-    match hooks_installed(&settings, &bin) {
-        Ok(true) => eventlog::log(format!(
-            "hooks installed (unchanged) {} -> {}",
-            settings.display(),
-            bin.display()
-        )),
-        _ => match install_hooks(&settings, &bin) {
-            Ok(_) => eventlog::log(format!(
-                "hooks installed {} -> {}",
-                settings.display(),
-                bin.display()
-            )),
-            Err(e) => eventlog::log(format!("hooks install failed: {e:#}")),
-        },
-    }
+    let (settings, bin) = hooks_setup::real_paths();
+    let _ = hooks_setup::install_hooks_at(settings.as_deref(), bin.as_deref(), false);
 }
 
 /// `AGMEN_AUTOTEST_WORKSPACE=<dir>`: ensure workspace `autotest` at that dir
@@ -259,6 +237,10 @@ pub fn run() {
             commands::rename_agent,
             commands::restart_agent,
             commands::app_version,
+            commands::get_settings,
+            commands::update_settings,
+            commands::hooks_status,
+            commands::reinstall_hooks,
         ])
         .setup(|app| {
             if let Err(e) = startup(app).and_then(|_| lifecycle::setup(app)) {

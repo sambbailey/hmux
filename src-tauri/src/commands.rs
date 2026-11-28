@@ -13,6 +13,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::app_state::{default_shell, lock, AppState};
 use crate::eventlog;
 use crate::hooks_runtime::{AgentIdEvent, AppSink};
+use crate::hooks_setup::{self, HooksStatus};
+use agmen_core::settings::Settings;
 
 type CmdResult<T> = Result<T, String>;
 
@@ -338,9 +340,63 @@ pub fn app_version() -> String {
     version_string(env!("CARGO_PKG_VERSION"), option_env!("AGMEN_GIT_SHA"))
 }
 
+/// Settings as the UI sees them (camelCase: `claudeArgs`, `banners`,
+/// `sound`, `fontSize`) — the same shape as `settings.json`.
+pub type SettingsDto = Settings;
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> SettingsDto {
+    state.settings()
+}
+
+/// Validate (font 10–20, flags ≤500 chars on one line; flags trimmed), save
+/// atomically, apply, and emit `settings-changed` with the saved settings.
+/// Invalid input → `Err(message)`, nothing saved. Running agents are never
+/// restarted; new flags apply to the next spawn/restart.
+#[tauri::command]
+pub fn update_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: SettingsDto,
+) -> CmdResult<SettingsDto> {
+    let saved = state.update_settings(settings).map_err(|e| format!("{e:#}"))?;
+    let _ = app.emit("settings-changed", saved.clone());
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn hooks_status() -> HooksStatus {
+    let (settings, bin) = hooks_setup::real_paths();
+    hooks_setup::hooks_status_at(settings.as_deref(), bin.as_deref())
+}
+
+/// Re-run the hook installer (forced), then report the status.
+#[tauri::command]
+pub fn reinstall_hooks() -> CmdResult<HooksStatus> {
+    let (settings, bin) = hooks_setup::real_paths();
+    hooks_setup::install_hooks_at(settings.as_deref(), bin.as_deref(), true)
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(hooks_setup::hooks_status_at(settings.as_deref(), bin.as_deref()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_dto_is_camel_case_and_accepts_partial_input() {
+        let v = serde_json::to_value(SettingsDto::default()).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13})
+        );
+        let d: SettingsDto =
+            serde_json::from_value(serde_json::json!({"claudeArgs": "--x", "fontSize": 15}))
+                .unwrap();
+        assert_eq!(d.claude_args, "--x");
+        assert_eq!(d.font_size, 15);
+        assert!(d.banners && d.sound);
+    }
 
     #[test]
     fn dto_is_camel_case() {
