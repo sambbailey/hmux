@@ -73,9 +73,12 @@ fn output_with_timeout(mut c: Command, timeout: Duration, what: &str) -> anyhow:
 /// Terminal-identity vars set for every session process, whatever the
 /// server's global env says: programs (Claude Code) style their output for
 /// the terminal they think they run in, and Agmen's xterm.js does truecolor.
-pub fn identity_env() -> [(&'static str, &'static str); 3] {
+/// Claude Code drops to 256 colours whenever `TMUX` is set unless
+/// `CLAUDE_CODE_TMUX_TRUECOLOR` is; Agmen's tmux passes RGB through.
+pub fn identity_env() -> [(&'static str, &'static str); 4] {
     [
         ("COLORTERM", "truecolor"),
+        ("CLAUDE_CODE_TMUX_TRUECOLOR", "1"),
         ("TERM_PROGRAM", "Agmen"),
         ("TERM_PROGRAM_VERSION", crate::version()),
     ]

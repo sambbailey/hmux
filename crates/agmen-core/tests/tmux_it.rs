@@ -195,6 +195,8 @@ fn sessions_get_agmen_terminal_identity() {
     let lines: Vec<&str> = env.lines().collect();
     assert!(lines.contains(&"TERM_PROGRAM=Agmen"), "{env}");
     assert!(lines.contains(&"COLORTERM=truecolor"), "{env}");
+    // Claude Code caps itself at 256 colours when TMUX is set unless this is.
+    assert!(lines.contains(&"CLAUDE_CODE_TMUX_TRUECOLOR=1"), "{env}");
     let version = format!("TERM_PROGRAM_VERSION={}", agmen_core::version());
     assert!(lines.contains(&version.as_str()), "{env}");
     assert!(lines.contains(&"TERM=tmux-256color"), "{env}");
