@@ -8,17 +8,34 @@ use std::path::{Path, PathBuf};
 use crate::hook_event::HookMessage;
 
 /// Append one JSON line (O_APPEND, single write, mode 0600 on create).
+///
+/// Holds an exclusive `flock` while writing, and only writes once the open
+/// fd is still the file at `path`: a drain may have renamed it away between
+/// our open and our lock, in which case we retry on the fresh path.
 pub fn append(path: &Path, msg: &HookMessage) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
     let mut line = serde_json::to_vec(msg).map_err(std::io::Error::other)?;
     line.push(b'\n');
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)?;
-    // One write_all of a small buffer on an O_APPEND fd: concurrent hooks
-    // won't interleave partial lines.
-    f.write_all(&line)
+    loop {
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(path)?;
+        f.lock()?;
+        let ours = f.metadata()?;
+        let same = match std::fs::metadata(path) {
+            Ok(m) => m.dev() == ours.dev() && m.ino() == ours.ino(),
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(e) => return Err(e),
+        };
+        if !same {
+            continue; // renamed by a drain; reopen
+        }
+        // One write_all of a small buffer on an O_APPEND fd: concurrent hooks
+        // won't interleave partial lines.
+        return f.write_all(&line);
+    }
 }
 
 fn draining_path(path: &Path) -> PathBuf {
@@ -27,13 +44,19 @@ fn draining_path(path: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Read and delete a file's messages; missing file → empty.
+/// Read and delete a file's messages; missing file → empty. Takes the
+/// file's lock first so an appender mid-write (opened before the rename)
+/// finishes before we read.
 fn take(path: &Path, out: &mut Vec<HookMessage>) -> std::io::Result<()> {
-    let text = match std::fs::read(path) {
-        Ok(b) => b,
+    use std::io::Read;
+    let mut f = match std::fs::File::open(path) {
+        Ok(f) => f,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
+    f.lock()?;
+    let mut text = Vec::new();
+    f.read_to_end(&mut text)?;
     for line in text.split(|b| *b == b'\n') {
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
@@ -89,6 +112,46 @@ mod tests {
         assert!(!p.exists());
         assert!(!dir.path().join("spool.jsonl.draining").exists());
         assert_eq!(drain(&p).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn concurrent_append_and_drain_lose_nothing() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let p = Arc::new(dir.path().join("spool.jsonl"));
+        let done = Arc::new(AtomicBool::new(false));
+        let drainer = {
+            let (p, done) = (p.clone(), done.clone());
+            std::thread::spawn(move || {
+                let mut got = Vec::new();
+                while !done.load(Ordering::SeqCst) {
+                    got.extend(drain(&p).unwrap());
+                }
+                got
+            })
+        };
+        let writers: Vec<_> = (0..8u64)
+            .map(|t| {
+                let p = p.clone();
+                std::thread::spawn(move || {
+                    for i in 0..250u64 {
+                        append(&p, &msg(t * 1000 + i)).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        done.store(true, Ordering::SeqCst);
+        let mut got = drainer.join().unwrap();
+        got.extend(drain(&p).unwrap());
+        let mut ts: Vec<u64> = got.iter().map(|m| m.ts_ms).collect();
+        ts.sort();
+        ts.dedup();
+        assert_eq!(got.len(), 2000, "drained {} of 2000", got.len());
+        assert_eq!(ts.len(), 2000);
     }
 
     #[test]
