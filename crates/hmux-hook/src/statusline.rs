@@ -377,7 +377,10 @@ mod tests {
         assert!(l.contains(&format!("{BOLD}~/Developer/Remux{RESET}")), "{l:?}");
         assert!(l.contains(&format!("{CYAN}(master*){RESET}")), "{l:?}");
         assert!(l.contains(&format!("{MUTED}Opus 5.5{RESET}")), "{l:?}");
-        assert!(!l.contains(AMBER) && !l.contains(RED), "{l:?}");
+        // 71% is past the 70% warn line; nothing is red.
+        assert!(l.contains(&format!("{AMBER}wk 71%{RESET}")), "{l:?}");
+        assert!(!l.contains("5h 26%{RESET}") || !l.contains(&format!("{AMBER}5h")), "{l:?}");
+        assert!(!l.contains(RED), "{l:?}");
         assert!(!l.contains('\n'));
     }
 
