@@ -4,6 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { HmuxApi, HooksStatus, SettingsDto } from './api.service';
 import { SettingsPanelComponent } from './settings-panel.component';
 import { DEFAULT_SETTINGS } from './settings';
+import { MODELS } from './model';
 
 @Component({
   imports: [SettingsPanelComponent],
@@ -125,18 +126,17 @@ describe('SettingsPanelComponent', () => {
     const { f, q, api } = setup();
     await settle(f);
     const sel = q<HTMLSelectElement>('select[aria-label="Default model"]');
-    expect(Array.from(sel.options).map((o) => o.textContent!.trim())).toEqual([
-      'Claude Code default',
-      'Opus',
-      'Sonnet',
-      'Haiku',
-    ]);
+    // The picker's list: Default (= null) first, then every model.
+    expect(Array.from(sel.options).map((o) => o.textContent!.trim())).toEqual(
+      MODELS.map((m) => (m.note ? `${m.label} (${m.note})` : m.label)),
+    );
+    expect(Array.from(sel.options).map((o) => o.value)).toEqual(['', ...MODELS.slice(1).map((m) => m.value)]);
     expect(sel.value).toBe('');
-    sel.value = 'sonnet';
+    sel.value = 'claude-sonnet-5-5';
     sel.dispatchEvent(new Event('change'));
     await settle(f);
-    expect(api.updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ defaultModel: 'sonnet' }));
-    expect(q('.preview').textContent).toBe('claude --model sonnet');
+    expect(api.updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ defaultModel: 'claude-sonnet-5-5' }));
+    expect(q('.preview').textContent).toBe('claude --model claude-sonnet-5-5');
     sel.value = '';
     sel.dispatchEvent(new Event('change'));
     await settle(f);

@@ -39,7 +39,7 @@ const CIRC = 2 * Math.PI * R;
     @if (visible()) {
       <button
         type="button"
-        class="pill"
+        class="hmx-pill pill"
         [class.stale]="stale()"
         [class.open]="open()"
         aria-haspopup="dialog"
@@ -69,7 +69,7 @@ const CIRC = 2 * Math.PI * R;
         }
       </button>
       @if (open()) {
-        <div class="card" role="dialog" aria-label="Claude plan usage">
+        <div class="hmx-pop card" role="dialog" aria-label="Claude plan usage">
           @for (g of gauges(); track g.key) {
             <div class="row" [attr.data-level]="g.level" [attr.data-key]="g.key">
               <div class="row-head">
@@ -78,12 +78,12 @@ const CIRC = 2 * Math.PI * R;
               </div>
               <div class="bar" aria-hidden="true"><div class="bar-fill" [style.width.%]="g.pct"></div></div>
               @if (g.resets) {
-                <div class="resets">{{ g.resets }}</div>
+                <div class="resets hmx-pop-muted">{{ g.resets }}</div>
               }
             </div>
           }
           @if (footer(); as f) {
-            <div class="footer">{{ f }}</div>
+            <div class="footer hmx-pop-muted">{{ f }}</div>
           }
         </div>
       }
@@ -92,16 +92,9 @@ const CIRC = 2 * Math.PI * R;
   styles: `
     :host { position: relative; display: flex; flex: none; align-items: center; height: 100%; }
     :host(.hidden) { display: none; }
-    .pill {
-      flex: none; display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 10px; box-sizing: border-box;
-      font: inherit; border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text-3);
-      cursor: default; transition: border-color 120ms var(--ease), opacity 120ms var(--ease);
-    }
-    .pill:hover, .pill.open { border-color: #3a3a40; }
-    .pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .pill.stale { opacity: 0.55; }
     .pill.stale:hover, .pill.stale.open { opacity: 0.85; }
-    .gauge { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 1; }
+    .gauge { display: flex; align-items: center; gap: 6px; }
     .ring { flex: none; display: block; }
     .track { fill: none; stroke: #26262b; stroke-width: 2; }
     .fill { fill: none; stroke: var(--lvl); stroke-width: 2; stroke-linecap: round; transition: stroke-dasharray 300ms var(--ease); }
@@ -117,14 +110,11 @@ const CIRC = 2 * Math.PI * R;
       .pill { gap: 8px; }
     }
 
+    /* Look: .hmx-pop (styles.css), shared with the model picker. */
     .card {
-      position: absolute; z-index: 30; top: calc(100% - 6px); right: 0; width: 248px; box-sizing: border-box;
+      position: absolute; top: calc(100% - 6px); right: 0; width: 248px;
       padding: 12px 14px; display: flex; flex-direction: column; gap: 14px;
-      background: #111113; border: 1px solid var(--border); border-radius: 10px;
-      box-shadow: var(--shadow-pop, 0 12px 32px rgba(0, 0, 0, 0.5)); animation: pop 140ms var(--ease);
-      cursor: default; user-select: none; -webkit-user-select: none;
     }
-    @keyframes pop { from { opacity: 0; transform: translateY(-4px); } }
     .row { display: flex; flex-direction: column; gap: 7px; }
     .row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 12.5px; }
     .title { color: var(--text); font-weight: 500; }
@@ -133,8 +123,8 @@ const CIRC = 2 * Math.PI * R;
     .bar { height: 4px; border-radius: 2px; background: #26262b; overflow: hidden; }
     .bar-fill { height: 100%; border-radius: 2px; background: var(--lvl); min-width: 0; }
     .row[data-level='ok'] .bar-fill { background: #a1a1a8; }
-    .resets { font-size: 11.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
-    .footer { margin-top: -2px; padding-top: 10px; border-top: 1px solid var(--hairline, #1c1c20); font-size: 11.5px; color: var(--text-3); }
+    .resets { font-variant-numeric: tabular-nums; }
+    .footer { margin-top: -2px; padding-top: 10px; border-top: 1px solid var(--hairline, #1c1c20); }
   `,
 })
 export class UsageMeterComponent implements OnDestroy {

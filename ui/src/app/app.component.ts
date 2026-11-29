@@ -228,19 +228,23 @@ function typingInField(el: Element | null): boolean {
             @if (isClaude(a) && a.status === 'running' && elapsed(a); as t) {
               <span class="st-time mono">· {{ t }}</span>
             }
-            @if (showsModel(a)) {
-              <span class="st-sep" aria-hidden="true">·</span>
-              <hmx-model-picker [agent]="a" (picked)="focusPane()" />
-            }
           }
           <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
         </div>
         @if (selectedAgent(); as a) {
-          <div class="pane-body">
+          <div class="pane-body" [class.footed]="showsModel(a)">
             @for (k of [paneKey(a.id)]; track k) {
               <hmx-terminal-pane #pane [agentId]="a.id" [fontSize]="settings().fontSize" />
             }
           </div>
+          @if (showsModel(a)) {
+            <div class="pane-footer">
+              <div class="pf-left"></div>
+              <div class="pf-right">
+                <hmx-model-picker [agent]="a" (picked)="focusPane()" />
+              </div>
+            </div>
+          }
         } @else {
           <div class="empty">
             <svg class="glyph" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
@@ -401,9 +405,9 @@ function typingInField(el: Element | null): boolean {
       .st[data-status='needs_you'] { color: var(--st-needs-you); }
       .st[data-status='stopped'] { color: var(--st-stopped); }
       .st-time { font-size: 11px; font-variant-numeric: tabular-nums; }
-      .st-sep { color: var(--text-3); }
       .ws-path { margin-left: auto; min-width: 0; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }
       .pane-body { flex: 1; min-height: 0; padding: 2px 20px 12px 24px; animation: fade-in 160ms var(--ease); }
+      .pane-body.footed { padding-bottom: 6px; }
       @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 
       /* Another agent needs you: a slim amber strip above the bottom edge. */

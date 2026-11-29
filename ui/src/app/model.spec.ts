@@ -1,15 +1,59 @@
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { HmuxApi } from './api.service';
-import { ModelSwitcher, aliasOf, canSwitchModel, showsModel } from './model';
+import {
+  DEFAULT_MODEL,
+  DEFAULT_MODEL_CHOICES,
+  FAVORITE_MODELS,
+  MODELS,
+  ModelSwitcher,
+  canSwitchModel,
+  listedModel,
+  modelByValue,
+  showsModel,
+  validModelValue,
+} from './model';
 
 describe('model helpers', () => {
-  it('aliasOf finds the family in an id', () => {
-    expect(aliasOf('claude-opus-5-5')).toBe('opus');
-    expect(aliasOf('Sonnet 4.5')).toBe('sonnet');
-    expect(aliasOf('claude-haiku-4-5')).toBe('haiku');
-    expect(aliasOf('gpt')).toBeNull();
-    expect(aliasOf(null)).toBeNull();
+  it('one list: Default (recommended) first, then the models, all with sendable values', () => {
+    expect(MODELS.map((m) => m.label)).toEqual([
+      'Default',
+      'Opus 5.5',
+      'Fable 5.2',
+      'Sonnet 5.5',
+      'Haiku 5.5',
+      'Fable 5.1',
+      'Haiku 4.5',
+      'Sonnet 5',
+      'Opus 5',
+      'Fable 5',
+    ]);
+    expect(MODELS[0]).toEqual({ value: DEFAULT_MODEL, label: 'Default', note: 'recommended' });
+    expect(new Set(MODELS.map((m) => m.value)).size).toBe(MODELS.length);
+    for (const m of MODELS.slice(1)) expect(validModelValue(m.value)).toBe(true);
+    expect(FAVORITE_MODELS).toEqual(['default']);
+    expect(modelByValue('claude-fable-5-2')!.label).toBe('Fable 5.2');
+    expect(modelByValue('nope')).toBeNull();
+  });
+
+  it('settings choices are the same list, Default as null', () => {
+    expect(DEFAULT_MODEL_CHOICES[0]).toEqual({ value: null, label: 'Default (recommended)' });
+    expect(DEFAULT_MODEL_CHOICES.slice(1).map((c) => c.value)).toEqual(MODELS.slice(1).map((m) => m.value));
+  });
+
+  it('listedModel matches by id (ignoring [1m] / date suffixes) or by name, never Default', () => {
+    expect(listedModel('claude-opus-5-5')!.label).toBe('Opus 5.5');
+    expect(listedModel('claude-opus-5-5[1m]')!.label).toBe('Opus 5.5');
+    expect(listedModel('claude-haiku-4-5-20251001')!.label).toBe('Haiku 4.5');
+    expect(listedModel('claude-sonnet-5')!.label).toBe('Sonnet 5');
+    expect(listedModel(null, 'Fable 5.1')!.value).toBe('claude-fable-5-1');
+    expect(listedModel('gpt', 'Default')).toBeNull();
+    expect(listedModel(null)).toBeNull();
+  });
+
+  it('validModelValue allows aliases and claude- ids only', () => {
+    expect(['opus', 'sonnet', 'haiku', 'claude-opus-5-5'].every(validModelValue)).toBe(true);
+    expect(['default', 'gpt-5', 'claude-x y', 'claude-', ''].some(validModelValue)).toBe(false);
   });
 
   it('only idle and done agents can switch', () => {
@@ -40,7 +84,7 @@ describe('ModelSwitcher', () => {
       });
       TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: { writePane } }] });
       const sw = TestBed.inject(ModelSwitcher);
-      const done = sw.choose({ id: 'a1', name: 'a', status: 'idle' }, { alias: 'opus', label: 'Opus' });
+      const done = sw.choose({ id: 'a1', name: 'a', status: 'idle' }, { value: 'opus', label: 'Opus' });
       await vi.advanceTimersByTimeAsync(1000);
       expect(await done).toBe(true);
       expect(writePane.mock.calls.map((c) => c[1])).toEqual(['/model opus', '/model opus', '/model opus', '\r']);
@@ -54,7 +98,7 @@ describe('ModelSwitcher', () => {
     TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: { writePane } }] });
     const sw = TestBed.inject(ModelSwitcher);
     const agent = { id: 'a1', name: 'a', status: 'idle', model: 'Opus 5.5', modelId: 'claude-opus-5-5' };
-    await sw.choose(agent, { alias: 'opus', label: 'Opus' });
+    await sw.choose(agent, modelByValue('claude-opus-5-5')!);
     expect(writePane).toHaveBeenCalledTimes(2);
     expect(sw.display(agent)).toEqual({ label: 'Opus 5.5', pending: false });
   });

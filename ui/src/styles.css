@@ -57,3 +57,41 @@ body {
   font-size: 10px; font-weight: 700; line-height: 1; letter-spacing: 0.06em;
   background: #f5a524; color: #1b1407; user-select: none; -webkit-user-select: none;
 }
+
+/* Shared "pill + popover" look: the title-bar usage meter and the pane
+   footer's model picker use these classes so both stay identical. Components
+   add only their own layout (position, size, padding). */
+.hmx-pill {
+  flex: none; display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 10px; box-sizing: border-box;
+  font: inherit; font-size: 12px; line-height: 1; border: 1px solid var(--border); border-radius: 8px;
+  background: transparent; color: var(--text-3); cursor: default;
+  transition: border-color 120ms var(--ease), opacity 120ms var(--ease);
+}
+.hmx-pill:hover, .hmx-pill.open { border-color: var(--field-border); }
+.hmx-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.hmx-pop {
+  z-index: 30; box-sizing: border-box;
+  background: #111113; border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: var(--shadow-pop, 0 12px 32px rgba(0, 0, 0, 0.5)); animation: hmx-pop 140ms var(--ease);
+  color: var(--text); font-size: 12.5px; cursor: default; user-select: none; -webkit-user-select: none;
+}
+/* Opens upward (anchored above its pill). */
+.hmx-pop.up { animation-name: hmx-pop-up; }
+@keyframes hmx-pop { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes hmx-pop-up { from { opacity: 0; transform: translateY(4px); } }
+/* Small muted text in a popover (reset times, hints, section titles). */
+.hmx-pop-muted { font-size: 11.5px; color: var(--text-3); }
+@media (prefers-reduced-motion: reduce) {
+  .hmx-pill { transition: none; }
+  .hmx-pop { animation: none; }
+}
+
+/* Below the terminal of a Claude tab: left free for future controls, the
+   model picker on the right (here, not in AppComponent, whose style budget
+   is nearly full). */
+.pane-footer {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; box-sizing: border-box;
+  height: 42px; padding: 0 20px 0 24px; border-top: 1px solid var(--hairline); background: var(--pane-bg);
+  user-select: none; -webkit-user-select: none;
+}
+.pane-footer .pf-left, .pane-footer .pf-right { display: flex; align-items: center; gap: 8px; min-width: 0; }

@@ -23,7 +23,7 @@ const ask = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => true));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ ask }));
 
 import { AgentMenuService, agentMenuEntries, modelMenuEntries } from './agent-menu.service';
-import { BUSY_HINT } from './model';
+import { BUSY_HINT, MENU_MODEL_COUNT, MODELS } from './model';
 
 const agent = { id: 'a1', name: 'agent 1', status: 'running' };
 
@@ -103,7 +103,7 @@ describe('AgentMenuService', () => {
   it('with a model handler, a Claude tab gets Model ▸ after Restart; picking calls back', async () => {
     const picked: string[] = [];
     const idle = { ...agent, status: 'idle', model: 'Opus 5.5', modelId: 'claude-opus-5-5' };
-    await new AgentMenuService().show(idle, () => {}, (c) => picked.push(c.alias));
+    await new AgentMenuService().show(idle, () => {}, (c) => picked.push(c.value));
     expect(menu.items.map((i) => i.text ?? i.item)).toEqual([
       'Rename…',
       'Restart',
@@ -115,13 +115,16 @@ describe('AgentMenuService', () => {
     const sub = menu.items[2];
     expect(sub.kind).toBe('submenu');
     expect(sub.items.map((i: any) => [i.text, i.enabled, i.checked])).toEqual([
-      ['Opus', true, true],
-      ['Sonnet', true, false],
-      ['Haiku', true, false],
-      ['Default', true, false],
+      ['Default (recommended)', true, false],
+      ['Opus 5.5', true, true],
+      ['Fable 5.2', true, false],
+      ['Sonnet 5.5', true, false],
+      ['Haiku 5.5', true, false],
     ]);
-    sub.items[2].action();
-    expect(picked).toEqual(['haiku']);
+    // The picker's list, cut to the top few.
+    expect(sub.items.map((i: any) => i.id)).toEqual(MODELS.slice(0, MENU_MODEL_COUNT).map((m) => `model-${m.value}`));
+    sub.items[3].action();
+    expect(picked).toEqual(['claude-sonnet-5-5']);
     // Submenu children are closed too.
     for (const i of sub.items) expect(i.close).toHaveBeenCalledTimes(1);
     expect(sub.close).toHaveBeenCalledTimes(1);
@@ -130,7 +133,7 @@ describe('AgentMenuService', () => {
   it('a busy agent gets disabled model items and the hint', async () => {
     await new AgentMenuService().show(agent, () => {}, () => {});
     const sub = menu.items.find((i) => i.kind === 'submenu');
-    expect(sub.items.slice(0, 4).every((i: any) => i.enabled === false)).toBe(true);
+    expect(sub.items.slice(0, MENU_MODEL_COUNT).every((i: any) => i.enabled === false)).toBe(true);
     expect(sub.items.at(-1)).toMatchObject({ text: BUSY_HINT, enabled: false });
   });
 

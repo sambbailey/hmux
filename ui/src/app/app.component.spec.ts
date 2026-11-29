@@ -6,7 +6,7 @@ import { TerminalPaneComponent } from './terminal-pane.component';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.service';
 import { vi } from 'vitest';
-import { MODEL_CHOICES, ModelChoice } from './model';
+import { MODELS, ModelChoice } from './model';
 
 @Component({ selector: 'hmx-terminal-pane', template: '' })
 class StubPane {
@@ -1514,12 +1514,20 @@ describe('AppComponent', () => {
         },
       ],
     };
-    const modelBtn = (f: any) => f.nativeElement.querySelector('.status-line .model-btn') as HTMLButtonElement | null;
+    const modelBtn = (f: any) => f.nativeElement.querySelector('.pane-footer .model-btn') as HTMLButtonElement | null;
 
-    it('status_line_shows_the_model_and_follows_agent_model_events', async () => {
+    it('footer_under_the_terminal_shows_the_model_and_follows_agent_model_events', async () => {
       const h = setup(withModels);
       const f = await render();
       expect(modelBtn(f)!.textContent).toContain('Opus 5.5');
+      // Not in the status line any more: that keeps the status text and path.
+      expect(f.nativeElement.querySelector('.status-line .model-btn')).toBeNull();
+      expect(f.nativeElement.querySelector('.status-line .ws-path')).toBeTruthy();
+      // The footer follows the terminal, inside main, after the pane body.
+      const footer = f.nativeElement.querySelector('.pane-footer') as HTMLElement;
+      expect(footer.previousElementSibling!.classList).toContain('pane-body');
+      expect(footer.previousElementSibling!.classList).toContain('footed');
+      expect(footer.querySelector('.pf-left')).toBeTruthy();
       h['model']({ agentId: 'a1', model: 'Sonnet 4.5', modelId: 'claude-sonnet-4-5' });
       f.detectChanges();
       expect(modelBtn(f)!.textContent).toContain('Sonnet 4.5');
@@ -1534,6 +1542,8 @@ describe('AppComponent', () => {
       f.componentInstance.select('a3');
       f.detectChanges();
       expect(modelBtn(f)).toBeNull();
+      expect(f.nativeElement.querySelector('.pane-footer')).toBeNull();
+      expect(f.nativeElement.querySelector('.pane-body')!.classList).not.toContain('footed');
     });
 
     it('tab_menu_model_choice_types_slash_model_into_that_pane', async () => {
@@ -1542,11 +1552,11 @@ describe('AppComponent', () => {
       rows(f)[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
       await settle(f);
       expect(menu.pickModel).toBeTypeOf('function');
-      await f.componentInstance.switchModel(withModels.workspaces[0].agents[0], MODEL_CHOICES[2]);
-      expect(h.api.writePane).toHaveBeenCalledWith('a1', '/model haiku');
+      await f.componentInstance.switchModel(withModels.workspaces[0].agents[0], MODELS[4]);
+      expect(h.api.writePane).toHaveBeenCalledWith('a1', '/model claude-haiku-5-5');
       expect(h.api.writePane).toHaveBeenCalledWith('a1', '\r');
       f.detectChanges();
-      expect(modelBtn(f)!.textContent).toContain('Haiku');
+      expect(modelBtn(f)!.textContent).toContain('Haiku 5.5');
       expect(modelBtn(f)!.classList).toContain('pending');
     });
   });

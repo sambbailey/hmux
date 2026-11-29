@@ -2,7 +2,7 @@ import { Injectable } from '@angular/core';
 import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu } from '@tauri-apps/api/menu';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { AgentDto, AgentKind } from './api.service';
-import { BUSY_HINT, MODEL_CHOICES, ModelChoice, aliasOf, canSwitchModel, showsModel } from './model';
+import { BUSY_HINT, MENU_MODEL_COUNT, MODELS, ModelChoice, canSwitchModel, listedModel, showsModel } from './model';
 
 export type AgentMenuAction = 'rename' | 'restart' | 'stop' | 'remove';
 
@@ -31,13 +31,14 @@ export interface ModelMenuEntry {
 
 /**
  * The Model ▸ submenu for a Claude tab (null for a plain Terminal): the
- * picker's choices, disabled unless the agent is idle or done.
+ * first {@link MENU_MODEL_COUNT} of the picker's {@link MODELS}, disabled
+ * unless the agent is idle or done.
  */
 export function modelMenuEntries(agent: AgentDto): ModelMenuEntry[] | null {
   if (!showsModel(agent)) return null;
   const enabled = canSwitchModel(agent);
-  const current = aliasOf(agent.modelId) ?? aliasOf(agent.model);
-  return MODEL_CHOICES.map((choice) => ({ choice, enabled, checked: choice.alias === current }));
+  const current = listedModel(agent.modelId, agent.model)?.value;
+  return MODELS.slice(0, MENU_MODEL_COUNT).map((choice) => ({ choice, enabled, checked: choice.value === current }));
 }
 
 type AnyItem = MenuItem | PredefinedMenuItem | CheckMenuItem | Submenu;
@@ -102,8 +103,8 @@ export class AgentMenuService {
         ...(await Promise.all(
           models.map((m) =>
             CheckMenuItem.new({
-              id: `model-${m.choice.alias}`,
-              text: m.choice.label,
+              id: `model-${m.choice.value}`,
+              text: m.choice.note ? `${m.choice.label} (${m.choice.note})` : m.choice.label,
               enabled: m.enabled,
               checked: m.checked,
               action: () => onModel(m.choice),

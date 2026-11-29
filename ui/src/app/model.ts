@@ -1,29 +1,76 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { AgentDto, HmuxApi } from './api.service';
 
-/** What `/model <alias>` accepts; `default` resets to Claude Code's default. */
-export type ModelAlias = 'opus' | 'sonnet' | 'haiku' | 'default';
-
+/** One row of the model picker: what is shown, and what `/model <value>` gets. */
 export interface ModelChoice {
-  alias: ModelAlias;
+  /** Sent as `/model <value>` (and `--model <value>`): an alias or a full model id. */
+  value: string;
+  /** Display name, e.g. "Opus 5.5". */
   label: string;
+  /** Muted aside after the name, e.g. "recommended". */
+  note?: string;
 }
 
-/** The model picker's (and the tab menu's Model ▸) choices, in order. */
-export const MODEL_CHOICES: ModelChoice[] = [
-  { alias: 'opus', label: 'Opus' },
-  { alias: 'sonnet', label: 'Sonnet' },
-  { alias: 'haiku', label: 'Haiku' },
-  { alias: 'default', label: 'Default' },
+/** `/model default` resets Claude Code to its own default model. */
+export const DEFAULT_MODEL = 'default';
+
+/**
+ * Every model hmux offers, in picker order: the picker's "All models", the
+ * tab menu's Model ▸ (the first {@link MENU_MODEL_COUNT}) and Settings →
+ * Agents → Default model all read this one list.
+ */
+export const MODELS: readonly ModelChoice[] = [
+  { value: DEFAULT_MODEL, label: 'Default', note: 'recommended' },
+  { value: 'claude-opus-5-5', label: 'Opus 5.5' },
+  { value: 'claude-fable-5-2', label: 'Fable 5.2' },
+  { value: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
+  { value: 'claude-haiku-5-5', label: 'Haiku 5.5' },
+  { value: 'claude-fable-5-1', label: 'Fable 5.1' },
+  { value: 'claude-haiku-4-5', label: 'Haiku 4.5' },
+  { value: 'claude-sonnet-5', label: 'Sonnet 5' },
+  { value: 'claude-opus-5', label: 'Opus 5' },
+  { value: 'claude-fable-5', label: 'Fable 5' },
 ];
 
+/** The picker's "Favorites" section, by value. */
+export const FAVORITE_MODELS: readonly string[] = [DEFAULT_MODEL];
+
+/** How many of {@link MODELS} the tab menu's Model ▸ submenu lists. */
+export const MENU_MODEL_COUNT = 5;
+
+/** The model with this value, if hmux lists it. */
+export function modelByValue(value: string | null | undefined): ModelChoice | null {
+  return MODELS.find((m) => m.value === value) ?? null;
+}
+
+/** `claude-opus-5-5[1m]` / `claude-haiku-4-5-20251001` → `claude-opus-5-5` / `claude-haiku-4-5`. */
+function baseId(id: string): string {
+  return id.toLowerCase().trim().replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '');
+}
+
+/**
+ * The listed model an agent reports (by id, else by display name), for the
+ * check mark. Never "Default": which model that is isn't knowable.
+ */
+export function listedModel(modelId: string | null | undefined, model?: string | null): ModelChoice | null {
+  const id = modelId ? baseId(modelId) : '';
+  const name = (model ?? '').toLowerCase().trim();
+  return (
+    MODELS.find((m) => m.value !== DEFAULT_MODEL && (m.value === id || (!!name && m.label.toLowerCase() === name))) ??
+    null
+  );
+}
+
 /** Settings → Agents → Default model (`null` = Claude Code's own default). */
-export const DEFAULT_MODEL_CHOICES: { value: string | null; label: string }[] = [
-  { value: null, label: 'Claude Code default' },
-  { value: 'opus', label: 'Opus' },
-  { value: 'sonnet', label: 'Sonnet' },
-  { value: 'haiku', label: 'Haiku' },
-];
+export const DEFAULT_MODEL_CHOICES: { value: string | null; label: string }[] = MODELS.map((m) => ({
+  value: m.value === DEFAULT_MODEL ? null : m.value,
+  label: m.note ? `${m.label} (${m.note})` : m.label,
+}));
+
+/** Whether `/model <value>` / `--model <value>` is safe to send: an alias or a `claude-…` id. */
+export function validModelValue(v: string): boolean {
+  return /^(opus|sonnet|haiku|claude-[a-z0-9][a-z0-9.-]{0,62})$/.test(v);
+}
 
 /** Shown while busy: `/model` would land in the middle of a task. */
 export const BUSY_HINT = 'Finish or stop the current task first';
@@ -38,15 +85,9 @@ export function showsModel(agent: AgentDto): boolean {
   return (agent.kind ?? 'claude') === 'claude' || agent.claudeActive === true;
 }
 
-/** The family alias in a model id (`claude-opus-5-5` → `opus`), if any. */
-export function aliasOf(modelId: string | null | undefined): ModelAlias | null {
-  const id = (modelId ?? '').toLowerCase();
-  return (['opus', 'sonnet', 'haiku'] as const).find((a) => id.includes(a)) ?? null;
-}
-
 /** An optimistic pick, shown dimmed until the statusline reports a new model. */
 export interface PendingModel {
-  alias: ModelAlias;
+  value: string;
   label: string;
   /** The model the agent reported when it was picked; any change confirms. */
   from: string | null;
@@ -63,7 +104,7 @@ const ATTACH_RETRY_MS = 150;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Switches an agent's model by typing `/model <alias>` into its pane. */
+/** Switches an agent's model by typing `/model <value>` into its pane. */
 @Injectable({ providedIn: 'root' })
 export class ModelSwitcher {
   private readonly api = inject(HmuxApi);
@@ -82,17 +123,16 @@ export class ModelSwitcher {
   }
 
   /**
-   * Type `/model <alias>` + Enter into the agent's pane. Refuses (false)
+   * Type `/model <value>` + Enter into the agent's pane. Refuses (false)
    * unless the agent is idle or done. Retries while the pane attaches.
    */
   async choose(agent: AgentDto, choice: ModelChoice): Promise<boolean> {
     if (!canSwitchModel(agent)) return false;
-    await this.write(agent.id, `/model ${choice.alias}`);
+    await this.write(agent.id, `/model ${choice.value}`);
     await sleep(ENTER_DELAY_MS);
     await this.api.writePane(agent.id, '\r');
-    const current = aliasOf(agent.modelId) ?? aliasOf(agent.model);
-    if (choice.alias !== current) {
-      const p: PendingModel = { alias: choice.alias, label: choice.label, from: agent.model ?? null, at: Date.now() };
+    if (choice.value !== listedModel(agent.modelId, agent.model)?.value) {
+      const p: PendingModel = { value: choice.value, label: choice.label, from: agent.model ?? null, at: Date.now() };
       this.pending.update((m) => ({ ...m, [agent.id]: p }));
       setTimeout(() => {
         if (this.pending()[agent.id] !== p) return;

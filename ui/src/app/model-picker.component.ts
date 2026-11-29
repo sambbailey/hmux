@@ -1,97 +1,168 @@
-import { ChangeDetectionStrategy, Component, ElementRef, computed, inject, input, output, signal, viewChild } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  afterRenderEffect,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import type { AgentDto } from './api.service';
-import { BUSY_HINT, MODEL_CHOICES, ModelChoice, ModelSwitcher, aliasOf, canSwitchModel } from './model';
+import { BUSY_HINT, FAVORITE_MODELS, MODELS, ModelChoice, ModelSwitcher, canSwitchModel, listedModel } from './model';
+
+/** One clickable row of the panel; `key` is unique (a model can be in both sections). */
+interface Row {
+  key: string;
+  model: ModelChoice;
+}
+interface Section {
+  title: string;
+  rows: Row[];
+}
+
+/** Gap between the pill and the panel above it. */
+const GAP = 6;
+
+/** Every whitespace-separated word of `q` appears in the model's name, note or value. */
+export function matchesModel(m: ModelChoice, q: string): boolean {
+  const hay = `${m.label} ${m.note ?? ''} ${m.value}`.toLowerCase();
+  return q
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .every((w) => hay.includes(w));
+}
 
 /**
- * Status-line model switcher: a muted "Opus 5.5 ⌄" button that opens a
- * small card (styled like the usage card) listing Opus / Sonnet / Haiku /
- * Default. Picking one types `/model <alias>` into the agent's pane — only
- * while the agent is idle or done; otherwise the items are disabled with a
- * hint. The picked name shows dimmed until the statusline confirms it.
+ * Pane-footer model switcher: a pill (the usage meter's look) reading
+ * "Opus 5.5 ⌃" that opens a panel upward with a search field, Favorites and
+ * All models. Type to filter; ↑/↓, Enter and Esc work from the field. Picking
+ * types `/model <value>` into the agent's pane — only while the agent is idle
+ * or done; otherwise rows are disabled under a note. The picked name shows
+ * dimmed until the statusline confirms it.
  */
 @Component({
   selector: 'hmx-model-picker',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(document:pointerdown)': 'onDocPointer($event)',
-    '(document:keydown.escape)': 'close()',
+    '(document:keydown.escape)': 'onEscape()',
     '(window:resize)': 'close()',
   },
   template: `
     <button
       #btn
       type="button"
-      class="model-btn"
+      class="hmx-pill model-btn"
       [class.pending]="shown().pending"
       [class.open]="open()"
-      aria-haspopup="menu"
+      aria-haspopup="listbox"
       [attr.aria-expanded]="open()"
       [attr.aria-label]="'Model: ' + shown().label + '. Change model'"
       (click)="toggle()"
     >
       <span class="name">{{ shown().label }}</span>
       <svg class="chev" width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
-        <path d="M1.5 3l2.5 2.5L6.5 3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M1.5 5l2.5-2.5L6.5 5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
       </svg>
     </button>
     @if (open()) {
-      <div class="card" role="menu" aria-label="Model" [style.top.px]="pos().top" [style.left.px]="pos().left">
-        @for (c of choices; track c.alias) {
-          <button
-            type="button"
-            role="menuitemradio"
-            class="item"
-            [attr.data-alias]="c.alias"
-            [attr.aria-checked]="c.alias === current()"
-            [disabled]="busy()"
-            (click)="pick(c)"
-          >
-            <span class="check" aria-hidden="true">{{ c.alias === current() ? '✓' : '' }}</span>
-            <span>{{ c.label }}</span>
-          </button>
-        }
+      <div class="hmx-pop up panel" [style.bottom.px]="pos().bottom" [style.right.px]="pos().right">
         @if (busy()) {
-          <div class="hint">{{ busyHint }}</div>
+          <div class="busy hmx-pop-muted" role="note">{{ busyHint }}</div>
         }
+        <div class="search">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+          <input
+            #search
+            type="text"
+            placeholder="Select a model…"
+            aria-label="Select a model"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded="true"
+            aria-controls="hmx-model-list"
+            [attr.aria-activedescendant]="activeRow() ? 'hmx-model-' + activeRow()!.key : null"
+            spellcheck="false"
+            autocomplete="off"
+            [value]="query()"
+            (input)="onQuery($any($event.target).value)"
+            (keydown)="onKey($event)"
+          />
+        </div>
+        <div class="list" id="hmx-model-list" role="listbox" aria-label="Models" #list>
+          @for (s of sections(); track s.title) {
+            <div class="section" role="group" [attr.aria-label]="s.title">
+              <div class="sec-title hmx-pop-muted" aria-hidden="true">{{ s.title }}</div>
+              @for (r of s.rows; track r.key) {
+                <button
+                  type="button"
+                  role="option"
+                  tabindex="-1"
+                  class="row"
+                  [id]="'hmx-model-' + r.key"
+                  [attr.data-key]="r.key"
+                  [attr.data-value]="r.model.value"
+                  [class.active]="r.key === activeRow()?.key"
+                  [attr.aria-selected]="r.model.value === current()"
+                  [disabled]="busy()"
+                  (pointermove)="hover(r)"
+                  (click)="pick(r.model)"
+                >
+                  <span class="label">{{ r.model.label }}</span>
+                  @if (r.model.note) {
+                    <span class="note">({{ r.model.note }})</span>
+                  }
+                  <span class="check" aria-hidden="true">{{ r.model.value === current() ? '✓' : '' }}</span>
+                </button>
+              }
+            </div>
+          } @empty {
+            <div class="none hmx-pop-muted">No models match</div>
+          }
+        </div>
       </div>
     }
   `,
   styles: `
     :host { position: relative; display: flex; flex: none; align-items: center; }
-    .model-btn {
-      display: flex; align-items: center; gap: 4px; height: 22px; padding: 0 6px; margin: 0 -2px;
-      font: inherit; font-size: 12px; color: var(--text-3); background: transparent; border: 0; border-radius: 5px;
-      cursor: default; transition: color 120ms var(--ease), background-color 120ms var(--ease);
-    }
-    .model-btn:hover, .model-btn.open { color: var(--text); background: var(--hover, rgba(255, 255, 255, 0.05)); }
-    .model-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    /* Look: .hmx-pill / .hmx-pop (styles.css), shared with the usage meter. */
+    .model-btn { gap: 6px; }
+    .name { color: var(--text); }
     .model-btn.pending .name { opacity: 0.55; }
-    .chev { flex: none; opacity: 0.8; }
+    .chev { flex: none; color: var(--text-3); }
 
-    .card {
-      position: fixed; z-index: 30; min-width: 168px; box-sizing: border-box; padding: 4px;
-      display: flex; flex-direction: column;
-      background: #111113; border: 1px solid var(--border); border-radius: 10px;
-      box-shadow: var(--shadow-pop, 0 12px 32px rgba(0, 0, 0, 0.5)); animation: pop 140ms var(--ease);
-      cursor: default; user-select: none; -webkit-user-select: none;
+    .panel {
+      position: fixed; width: 272px; max-height: 60vh; display: flex; flex-direction: column; overflow: hidden;
     }
-    @keyframes pop { from { opacity: 0; transform: translateY(-4px); } }
-    .item {
-      display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 6px; border: 0; border-radius: 6px;
-      font: inherit; font-size: 12.5px; color: var(--text); background: transparent; text-align: left;
+    .busy { flex: none; padding: 10px 14px; border-bottom: 1px solid var(--hairline); }
+    .search {
+      flex: none; display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 14px;
+      border-bottom: 1px solid var(--hairline); color: var(--text-3);
     }
-    .item:hover:not(:disabled) { background: #1c1c20; }
-    .item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-    .item:disabled { color: var(--text-3); }
-    .check { width: 14px; text-align: center; color: var(--text-2); font-size: 11px; }
-    .hint {
-      margin: 4px 2px 0; padding: 8px 8px 6px; border-top: 1px solid var(--hairline, #1c1c20);
-      font-size: 11.5px; color: var(--text-3); white-space: normal; max-width: 200px;
+    .search svg { flex: none; }
+    .search input {
+      flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent;
+      font: inherit; font-size: 12.5px; color: var(--text);
     }
-    @media (prefers-reduced-motion: reduce) {
-      .card { animation: none; }
-      .model-btn { transition: none; }
+    .search input::placeholder { color: var(--text-3); }
+    .list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px; }
+    .section + .section { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--hairline); }
+    .sec-title { padding: 8px 10px 4px; }
+    .row {
+      display: flex; align-items: center; gap: 6px; width: 100%; height: 30px; padding: 0 10px; box-sizing: border-box;
+      border: 0; border-radius: 6px; background: transparent; text-align: left;
+      font: inherit; font-size: 12.5px; color: var(--text); cursor: default;
     }
+    .row.active:not(:disabled) { background: #1f1f24; }
+    .row:disabled { color: var(--text-3); }
+    .label { font-weight: 500; }
+    .note { color: var(--text-3); }
+    .check { margin-left: auto; padding-left: 12px; color: var(--text-2); font-size: 11px; }
+    .none { padding: 12px 10px; }
   `,
 })
 export class ModelPickerComponent {
@@ -102,23 +173,44 @@ export class ModelPickerComponent {
   private readonly switcher = inject(ModelSwitcher);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly btn = viewChild.required<ElementRef<HTMLButtonElement>>('btn');
+  private readonly searchEl = viewChild<ElementRef<HTMLInputElement>>('search');
+  private readonly listEl = viewChild<ElementRef<HTMLElement>>('list');
 
-  protected readonly choices = MODEL_CHOICES;
   protected readonly busyHint = BUSY_HINT;
   readonly open = signal(false);
-  readonly pos = signal({ top: 0, left: 0 });
+  readonly query = signal('');
+  readonly active = signal(0);
+  /** Distance from the window's bottom/right edges: the panel grows upward from the pill. */
+  readonly pos = signal({ bottom: 0, right: 0 });
   readonly busy = computed(() => !canSwitchModel(this.agent()));
   readonly shown = computed(() => {
     this.switcher.pending();
     return this.switcher.display(this.agent());
   });
-  /** The alias the agent is on (or was just switched to), for the check mark. */
+  /** The value the agent is on (or was just switched to), for the check mark. */
   readonly current = computed(() => {
     const p = this.switcher.pending()[this.agent().id];
-    if (this.shown().pending && p) return p.alias;
+    if (this.shown().pending && p) return p.value;
     const a = this.agent();
-    return aliasOf(a.modelId) ?? aliasOf(a.model);
+    return listedModel(a.modelId, a.model)?.value ?? null;
   });
+  readonly sections = computed<Section[]>(() => {
+    const q = this.query();
+    const rows = (prefix: string, ms: readonly ModelChoice[]): Row[] =>
+      ms.filter((m) => matchesModel(m, q)).map((model) => ({ key: `${prefix}-${model.value}`, model }));
+    const favs = MODELS.filter((m) => FAVORITE_MODELS.includes(m.value));
+    return [
+      { title: 'Favorites', rows: rows('fav', favs) },
+      { title: 'All models', rows: rows('all', MODELS) },
+    ].filter((s) => s.rows.length > 0);
+  });
+  private readonly rows = computed(() => this.sections().flatMap((s) => s.rows));
+  readonly activeRow = computed<Row | null>(() => this.rows()[this.active()] ?? null);
+
+  constructor() {
+    // Autofocus the search field when the panel opens.
+    afterRenderEffect(() => this.searchEl()?.nativeElement.focus());
+  }
 
   toggle(): void {
     if (this.open()) {
@@ -126,7 +218,9 @@ export class ModelPickerComponent {
       return;
     }
     const r = this.btn().nativeElement.getBoundingClientRect();
-    this.pos.set({ top: Math.round(r.bottom + 4), left: Math.round(r.left) });
+    this.pos.set({ bottom: Math.round(window.innerHeight - r.top + GAP), right: Math.round(window.innerWidth - r.right) });
+    this.query.set('');
+    this.active.set(0);
     this.open.set(true);
   }
 
@@ -134,12 +228,42 @@ export class ModelPickerComponent {
     this.open.set(false);
   }
 
-  async pick(c: ModelChoice): Promise<void> {
+  onQuery(q: string): void {
+    this.query.set(q);
+    this.active.set(0);
+  }
+
+  hover(r: Row): void {
+    const i = this.rows().findIndex((x) => x.key === r.key);
+    if (i >= 0) this.active.set(i);
+  }
+
+  onKey(e: KeyboardEvent): void {
+    const n = this.rows().length;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!n) return;
+      this.active.update((i) => (i + (e.key === 'ArrowDown' ? 1 : n - 1)) % n);
+      this.scrollActive();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const r = this.activeRow();
+      if (r) void this.pick(r.model);
+    }
+  }
+
+  onEscape(): void {
+    if (!this.open()) return;
+    this.close();
+    this.btn().nativeElement.focus();
+  }
+
+  async pick(m: ModelChoice): Promise<void> {
     if (this.busy()) return;
     this.close();
     this.picked.emit();
     try {
-      await this.switcher.choose(this.agent(), c);
+      await this.switcher.choose(this.agent(), m);
     } catch (e) {
       console.warn('model switch failed', e);
     }
@@ -147,5 +271,13 @@ export class ModelPickerComponent {
 
   onDocPointer(e: Event): void {
     if (this.open() && !this.host.nativeElement.contains(e.target as Node)) this.close();
+  }
+
+  private scrollActive(): void {
+    const key = this.activeRow()?.key;
+    queueMicrotask(() => {
+      const el = this.listEl()?.nativeElement.querySelector<HTMLElement>(`[data-key="${key}"]`);
+      el?.scrollIntoView?.({ block: 'nearest' });
+    });
   }
 }

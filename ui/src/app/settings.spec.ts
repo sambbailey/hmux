@@ -22,4 +22,13 @@ describe('validateSettings', () => {
     expect(validateSettings({ ...ok, claudeArgs: 'a\nb' })).toMatch(/newline/i);
     expect(validateSettings({ ...ok, claudeArgs: 'a\rb' })).toMatch(/newline/i);
   });
+
+  it('default model: a listed alias or claude- id, never "default" or junk', () => {
+    expect(validateSettings({ ...ok, defaultModel: 'claude-fable-5-2' })).toBeNull();
+    expect(validateSettings({ ...ok, defaultModel: 'opus' })).toBeNull();
+    expect(validateSettings({ ...ok, defaultModel: null })).toBeNull();
+    expect(validateSettings({ ...ok, defaultModel: 'default' })).toMatch(/model/i);
+    expect(validateSettings({ ...ok, defaultModel: 'gpt-5' })).toMatch(/model/i);
+    expect(validateSettings({ ...ok, defaultModel: 'claude-x; rm' })).toMatch(/model/i);
+  });
 });
