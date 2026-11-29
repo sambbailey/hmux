@@ -87,7 +87,9 @@ fn detach(cmd: &mut Command) {
 /// The command that starts the app.
 ///
 /// - `HMUX_RELAUNCH_CMD` set → run it via `sh -c` (tests, QA).
-/// - macOS → `open -g -b com.hmux.app --args --background`.
+/// - macOS → `open -g -b <app id> --args --background`, where the app id is
+///   the agent's `HMUX_APP_ID` (injected by the app that owns the agent, so a
+///   dev agent relaunches hmux Dev, never prod), else `com.hmux.app`.
 /// - Linux → `HMUX_APP_BIN` (or `hmux` on PATH) with `--background`.
 fn launch_cmd() -> Command {
     match hmux_core::env::var("RELAUNCH_CMD") {
@@ -103,8 +105,31 @@ fn launch_cmd() -> Command {
 #[cfg(target_os = "macos")]
 fn platform_cmd() -> Command {
     let mut c = Command::new("/usr/bin/open");
-    c.args(["-g", "-b", "com.hmux.app", "--args", "--background"]);
+    c.args(open_args(&app_id(hmux_core::env::var("APP_ID"))));
     c
+}
+
+/// Bundle id to relaunch: the agent's `HMUX_APP_ID` when it looks like a
+/// bundle identifier, else prod (`com.hmux.app`) — agents started before
+/// the variable existed belong to prod.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn app_id(env: Option<String>) -> String {
+    env.map(|v| v.trim().to_string())
+        .filter(|v| {
+            !v.is_empty()
+                && !v.starts_with('-')
+                && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        })
+        .unwrap_or_else(|| hmux_core::flavor::PROD_APP_ID.to_string())
+}
+
+/// `open` arguments that start `app_id` hidden in the background.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn open_args(app_id: &str) -> Vec<String> {
+    ["-g", "-b", app_id, "--args", "--background"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -114,4 +139,40 @@ fn platform_cmd() -> Command {
     let mut c = Command::new(bin);
     c.arg("--background");
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hmux_core::flavor::Flavor;
+
+    #[test]
+    fn relaunch_target_defaults_to_prod() {
+        assert_eq!(app_id(None), "com.hmux.app");
+        assert_eq!(app_id(Some("".into())), "com.hmux.app");
+        assert_eq!(app_id(Some("  ".into())), "com.hmux.app");
+    }
+
+    #[test]
+    fn relaunch_target_follows_hmux_app_id() {
+        assert_eq!(app_id(Some(Flavor::Dev.app_id().into())), "com.hmux.app.dev");
+        assert_eq!(app_id(Some(" com.hmux.app.dev\n".into())), "com.hmux.app.dev");
+        assert_eq!(app_id(Some(Flavor::Prod.app_id().into())), "com.hmux.app");
+    }
+
+    #[test]
+    fn relaunch_target_rejects_junk() {
+        // Never pass something `open` would read as a flag or a path.
+        assert_eq!(app_id(Some("-a Terminal".into())), "com.hmux.app");
+        assert_eq!(app_id(Some("/Applications/x.app".into())), "com.hmux.app");
+        assert_eq!(app_id(Some("--args".into())), "com.hmux.app");
+    }
+
+    #[test]
+    fn open_args_launch_the_bundle_in_background() {
+        assert_eq!(
+            open_args("com.hmux.app.dev"),
+            ["-g", "-b", "com.hmux.app.dev", "--args", "--background"]
+        );
+    }
 }
