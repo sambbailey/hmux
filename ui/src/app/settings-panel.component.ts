@@ -15,6 +15,7 @@ import {
 } from '@angular/core';
 import { HmuxApi, HooksStatus, SettingsDto } from './api.service';
 import { FONT_MAX, FONT_MIN, MAX_ARGS, validateSettings } from './settings';
+import { DEFAULT_MODEL_CHOICES } from './model';
 
 const DEBOUNCE_MS = 400;
 const SAVED_MS = 1600;
@@ -118,11 +119,26 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
                   (input)="onArgsInput($any($event.target).value)"
                   (blur)="flushArgs()"
                 />
-                <code class="preview">claude{{ argsDraft().trim() ? ' ' + argsDraft().trim() : '' }}</code>
+                <code class="preview">claude{{ argsDraft().trim() ? ' ' + argsDraft().trim() : '' }}{{ modelFlag() }}</code>
                 @if (argsError(); as e) {
                   <div class="field-error" role="alert">{{ e }}</div>
                 }
                 <div id="flags-note" class="note">Applies to new and restarted agents.</div>
+              </div>
+              <div class="row">
+                <div class="text">
+                  <div class="label">Default model</div>
+                  <div class="note">For new agents. A restart keeps the agent's last model; a <code>--model</code> flag above wins.</div>
+                </div>
+                <select
+                  class="select"
+                  aria-label="Default model"
+                  (change)="patch({ defaultModel: $any($event.target).value || null })"
+                >
+                  @for (m of defaultModels; track m.label) {
+                    <option [value]="m.value ?? ''" [selected]="(local().defaultModel ?? null) === m.value">{{ m.label }}</option>
+                  }
+                </select>
               </div>
             </div>
           </section>
@@ -305,6 +321,11 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
       color: var(--text); background: #0a0a0b; border: 1px solid var(--field-border); border-radius: 6px;
       padding: 6px 8px; outline: none; transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
     }
+    .select {
+      flex: none; font: inherit; font-size: 12.5px; color: var(--text); background: #0a0a0b;
+      border: 1px solid var(--field-border); border-radius: 6px; padding: 4px 8px; outline: none;
+    }
+    .select:focus-visible { border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
     input:focus { border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
     input[aria-invalid='true'] { border-color: var(--danger); }
     .preview { color: var(--text-2); overflow-wrap: anywhere; }
@@ -354,6 +375,12 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   protected readonly fontMin = FONT_MIN;
   protected readonly fontMax = FONT_MAX;
   protected readonly maxArgs = MAX_ARGS;
+  protected readonly defaultModels = DEFAULT_MODEL_CHOICES;
+  /** ` --model <alias>` the preview adds for the default model, unless the flags pick one. */
+  protected readonly modelFlag = computed(() => {
+    const m = this.local().defaultModel;
+    return m && !/(^|\s)--model(=|\s|$)/.test(this.argsDraft()) ? ` --model ${m}` : '';
+  });
 
   private readonly api = inject(HmuxApi);
   private readonly el = inject<ElementRef<HTMLElement>>(ElementRef);

@@ -121,6 +121,29 @@ describe('SettingsPanelComponent', () => {
     expect(api.updateSettings).toHaveBeenCalledWith({ ...DEFAULT_SETTINGS, claudeArgs: '--verbose' });
   });
 
+  it('default model select saves defaultModel (null for Claude Code default) and shows it in the preview', async () => {
+    const { f, q, api } = setup();
+    await settle(f);
+    const sel = q<HTMLSelectElement>('select[aria-label="Default model"]');
+    expect(Array.from(sel.options).map((o) => o.textContent!.trim())).toEqual([
+      'Claude Code default',
+      'Opus',
+      'Sonnet',
+      'Haiku',
+    ]);
+    expect(sel.value).toBe('');
+    sel.value = 'sonnet';
+    sel.dispatchEvent(new Event('change'));
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ defaultModel: 'sonnet' }));
+    expect(q('.preview').textContent).toBe('claude --model sonnet');
+    sel.value = '';
+    sel.dispatchEvent(new Event('change'));
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ defaultModel: null }));
+    expect(q('.preview').textContent).toBe('claude');
+  });
+
   it('toggles save immediately and show Saved', async () => {
     const { f, q, api, host } = setup();
     await settle(f);
