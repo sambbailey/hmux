@@ -1,53 +1,54 @@
 # Mavvy icon
 
-The icon was designed when the app was called *Agmen* (Latin for a column
-of troops on the march: many agents moving together); it was kept through the
-rename to Mavvy. The icon needs to read as a calm, native macOS dev tool, sit on a dark
-UI, and stay legible at 16px.
+The icon is a stack of agent tab cards, styled like cards in Apple Wallet. Two
+grey cards peek out behind the front card, carrying the running (blue) and
+needs-you (amber) status dots. The front card is a dark terminal with a green
+done dot and a `>_` prompt whose cursor is Claude terracotta. Together they show
+many agents, each with a status, and a terminal underneath.
 
-All concepts share the macOS Big Sur+ grid: a 1024 canvas with an 824px rounded
+It was picked from two rounds of concepts (`design/icon-concepts/`, round 2
+option C1). The sources are `c1-tab-cards.svg` there and `mavvy.svg` here.
+
+The icon uses the macOS Big Sur+ grid: a 1024 canvas with an 824px rounded
 square body (radius 185) centred on it, a dark top-lit gradient
-(`#2b313d` to `#12151b`), a faint top rim highlight, and a soft drop shadow. There's no text.
+(`#2d323c` to `#15171c`), a faint top rim highlight, and a soft drop shadow.
+There's no text. The colours are the app's own tokens: `--st-running`,
+`--st-needs-you` and `--st-done` from `ui/src/styles.css`, plus terracotta
+`#d97757`.
 
-| File | Concept |
+| File | What |
 | --- | --- |
-| `concept-a-chevrons.svg` | **Column**: three stacked rank chevrons marching upward. The lead one is running blue and the followers fade. |
-| `concept-b-pill-a.svg` | **Pill A**: an "A" built from stacked sidebar-row pills, with status dots in blue, amber and green. |
-| `concept-c-cursors.svg` | **Herd of cursors**: a `>` prompt followed by a wedge of block cursors in the status colours. |
-| `concept-d-monogram.svg` | **Monogram**: a tall chevron forms an "A", and a smaller blue chevron forms its crossbar. |
-| `agmen.svg` → `agmen-1024.png` | **Chosen**: concept D, refined. The source for `npx tauri icon`. |
-| `tray.svg` | Menu bar template glyph (black on transparent, 18pt). |
+| `mavvy.svg` → `mavvy-1024.png` | App icon source. |
+| `tray.svg` | Menu bar template glyph (black on transparent, 18pt): two bars for the cards behind and an outlined front card with `>_`. |
 
-## Why D
-
-- **Most distinctive.** A reads as a generic "scroll to top" or "upgrade"
-  symbol. D is a monogram: you can see it's an *A*, and it also tells the
-  story. The A is itself a rank chevron (the head of the column), and a second
-  chevron marches inside it. "Agmen" was in the shape, not only in the name.
-- **Survives 16px.** When rendered at 16px and 32px, D stays a clean "A" with a
-  blue bar. B falls apart into blobs, and C becomes coloured noise.
-- **Calm.** There's one accent colour, and it's the running blue that the app
-  already uses. B and C use all three status colours, which looks busy in the
-  Dock next to native apps.
-- **Gives a good tray glyph.** The same two strokes become a single-colour
-  template image with no extra drawing. The refinement adds a thin knockout
-  where the blue chevron crosses the legs, so they interlock instead of
-  overlapping flatly. The tray glyph drops the knockout: at 18px a sub-pixel
-  gap antialiases to grey mush, while a solid overlap reads cleanly as an "A".
+The previous "Agmen" icons (the A monogram and its concepts) are in git history.
 
 ## Regenerating
 
-```sh
-# render (any SVG renderer works; resvg was used)
-npx -y @resvg/resvg-js-cli design/icon/agmen.svg design/icon/agmen-1024.png
-npx tauri icon design/icon/agmen-1024.png   # writes src-tauri/icons/*
-# then delete the android/, ios/ and Square*/StoreLogo outputs (macOS-only app)
+`npx` was blocked in the agent sandbox, so the icons were rendered with
+headless Chrome and resized with `sips`. `npx tauri icon` also works when it is
+available.
 
-# tray: 1x and @2x
-resvg -w 18 design/icon/tray.svg src-tauri/icons/tray/tray.png
-resvg -w 36 design/icon/tray.svg src-tauri/icons/tray/tray@2x.png
-# (headless Chrome also works: an <img> of tray.svg at 18x18 with
-#  --default-background-color=00000000 and --force-device-scale-factor=1 / 2)
+```sh
+CH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+# 1. render the SVG at 1024 on a transparent background
+#    (page.html holds just <img src="mavvy.svg" width=1024 height=1024>)
+"$CH" --headless=new --default-background-color=00000000 --force-device-scale-factor=1 \
+  --window-size=1024,1024 --screenshot=design/icon/mavvy-1024.png page.html
+
+# 2a. either let Tauri do the rest
+npx tauri icon design/icon/mavvy-1024.png   # then delete android/, ios/, Square*/StoreLogo
+# 2b. or by hand
+for s in 32 64 128; do sips -z $s $s design/icon/mavvy-1024.png --out src-tauri/icons/${s}x${s}.png; done
+sips -z 256 256 design/icon/mavvy-1024.png --out src-tauri/icons/128x128@2x.png
+sips -z 512 512 design/icon/mavvy-1024.png --out src-tauri/icons/icon.png
+sips -z 128 128 design/icon/mavvy-1024.png --out ui/public/icon.png   # first-run card
+# icon.icns: icon_{16,32,128,256,512}x…[@2x].png in Mavvy.iconset, then
+iconutil -c icns Mavvy.iconset -o src-tauri/icons/icon.icns
+# icon.ico: PNG-compressed entries at 16, 24, 32, 48, 64 and 256 (a few lines of Python)
+
+# 3. tray, 1x and @2x: same Chrome command with tray.svg at 18x18 and
+#    --force-device-scale-factor=1 / 2  ->  src-tauri/icons/tray/tray.png, tray@2x.png
 ```
 
 The tray loads `tray@2x.png` through `tauri::include_image!` with
