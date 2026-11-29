@@ -4,6 +4,7 @@ use std::path::Path;
 
 use agmen_core::ids::{AgentId, WorkspaceId};
 use agmen_core::status::Status;
+use agmen_core::claude_sessions;
 use agmen_core::tmux::restart_command_with;
 use agmen_core::store::{Agent, Store, Workspace};
 use serde::Serialize;
@@ -320,7 +321,15 @@ pub fn restart_agent(app: AppHandle, state: State<'_, AppState>, agent_id: Strin
     state
         .restart_agent(
             &agent_id,
-            |kind, resume| restart_command_with(kind, &default_shell(), resume, &args),
+            |kind, resume| {
+                // A session that never got a prompt has no transcript and
+                // `--resume` would fail ("No conversation found"): start fresh.
+                let resume = claude_sessions::resumable(resume);
+                if resume.is_none() {
+                    eventlog::log(format!("restart {agent_id}: no transcript to resume, starting fresh"));
+                }
+                restart_command_with(kind, &default_shell(), resume, &args)
+            },
             &mut AppSink(app),
         )
         .map_err(|e| format!("{e:#}"))
