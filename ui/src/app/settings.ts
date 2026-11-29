@@ -5,7 +5,7 @@ export const FONT_MIN = 10;
 export const FONT_MAX = 20;
 export const MAX_ARGS = 500;
 
-export const DEFAULT_SETTINGS: SettingsDto = { claudeArgs: '', banners: true, sound: true, fontSize: 13 };
+export const DEFAULT_SETTINGS: SettingsDto = { claudeArgs: '', banners: true, sound: true, fontSize: 13, hmuxStatusline: false };
 
 /** Why the settings would be rejected, or null when they are valid. Never clamps. */
 export function validateSettings(s: SettingsDto): string | null {

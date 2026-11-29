@@ -114,7 +114,7 @@ describe('HmuxApi', () => {
 
   it('settings commands invoke the right commands', async () => {
     const api = new HmuxApi();
-    const settings = { claudeArgs: '--x', banners: true, sound: false, fontSize: 14 };
+    const settings = { claudeArgs: '--x', banners: true, sound: false, fontSize: 14, hmuxStatusline: true };
     await api.getSettings();
     await api.updateSettings(settings);
     await api.hooksStatus();
@@ -145,7 +145,7 @@ describe('HmuxApi', () => {
     const got: unknown[] = [];
     await new HmuxApi().onSettingsChanged((e) => got.push(e));
     expect(listen.mock.calls[0][0]).toBe('settings-changed');
-    const payload = { claudeArgs: '', banners: true, sound: true, fontSize: 13 };
+    const payload = { claudeArgs: '', banners: true, sound: true, fontSize: 13, hmuxStatusline: false };
     (listen.mock.calls[0][1] as (e: unknown) => void)({ payload });
     expect(got).toEqual([payload]);
   });

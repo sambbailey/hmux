@@ -49,6 +49,8 @@ export interface SettingsDto {
   banners: boolean;
   sound: boolean;
   fontSize: number;
+  /** hmux's own Claude Code statusline is installed (prod only; off by default). */
+  hmuxStatusline: boolean;
 }
 /** One Claude plan rate-limit window. */
 export interface UsageWindowDto {

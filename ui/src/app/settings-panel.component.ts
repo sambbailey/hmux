@@ -30,7 +30,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'agents', label: 'Agents' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'terminal', label: 'Terminal' },
-  { id: 'hooks', label: 'Claude Code hooks' },
+  { id: 'hooks', label: 'Claude Code' },
   { id: 'about', label: 'About' },
 ] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
@@ -163,7 +163,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
           }
           @case ('hooks') {
           <section>
-            <h2>Claude Code hooks</h2>
+            <h2>Claude Code</h2>
             <div class="group">
               <div class="row">
                 <div class="text">
@@ -193,6 +193,28 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
                 >
                   {{ reinstalling() ? 'Reinstalling…' : 'Reinstall hooks' }}
                 </button>
+              </div>
+            </div>
+            <div class="group statusline">
+              <div class="row">
+                <div class="text">
+                  <div class="label">Use hmux statusline</div>
+                  <div class="note">
+                    Shows folder, branch, model, context and plan usage in Claude Code, and feeds the usage meter.
+                    Your current statusline is saved and restored when you turn this off.
+                  </div>
+                  @if (hooks()?.devBuild) {
+                    <div class="note dev-statusline">Dev build: never changes Claude Code’s settings. Turn this on in hmux.</div>
+                  } @else if (showUsageHint()) {
+                    <div class="note usage-hint">
+                      The usage meter stays hidden until hmux sees your plan usage. Turn this on, or pipe your own
+                      statusline’s input to <code>hmux-hook usage</code>.
+                    </div>
+                  }
+                </div>
+                <button type="button" role="switch" class="switch" aria-label="Use hmux statusline"
+                  [disabled]="!!hooks()?.devBuild"
+                  [attr.aria-checked]="local().hmuxStatusline" (click)="patch({ hmuxStatusline: !local().hmuxStatusline })"><span></span></button>
               </div>
             </div>
           </section>
@@ -264,6 +286,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
       text-transform: uppercase; letter-spacing: 0.06em;
     }
     .group { background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
+    .group + .group { margin-top: 12px; }
     .row {
       display: flex; align-items: center; justify-content: space-between; gap: 16px;
       min-height: 40px; box-sizing: border-box; padding: 10px 12px;
@@ -296,6 +319,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
     }
     .switch[aria-checked='true'] { background: var(--accent-fill); }
     .switch[aria-checked='true'] span { transform: translateX(14px); }
+    .switch:disabled { opacity: 0.4; }
     .stepper { flex: none; display: flex; align-items: center; border: 1px solid var(--field-border); border-radius: 6px; overflow: hidden; }
     .stepper button { width: 26px; height: 24px; padding: 0; border: none; background: transparent; color: var(--text-2); font-size: 14px; }
     .stepper button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
@@ -353,6 +377,10 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   protected readonly hooks = signal<HooksStatus | null>(null);
   protected readonly hooksError = signal<string | null>(null);
   protected readonly reinstalling = signal(false);
+  /** Whether plan usage was ever observed (null until known). */
+  protected readonly usageSeen = signal<boolean | null>(null);
+  /** No usage yet and our statusline is off: say how to get the meter. */
+  protected readonly showUsageHint = computed(() => this.usageSeen() === false && !this.local().hmuxStatusline);
 
   private argsDirty = false;
   private argsTimer?: ReturnType<typeof setTimeout>;
@@ -366,6 +394,12 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
       (h) => this.hooks.set(h),
       (e: unknown) => this.hooksError.set(`Could not check hooks: ${errText(e)}`),
     );
+    Promise.resolve()
+      .then(() => this.api.getUsage())
+      .then(
+        (u) => this.usageSeen.set(u != null),
+        () => this.usageSeen.set(null),
+      );
   }
 
   ngAfterViewInit(): void {
