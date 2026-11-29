@@ -166,6 +166,9 @@ impl Tmux {
     fn cmd(&self) -> Command {
         let mut c = Command::new(&self.bin);
         c.arg("-L").arg(&self.socket_name).arg("-f").arg(&self.conf);
+        // Force UTF-8: an app launched from Finder has no LANG, and a client
+        // tmux thinks is non-UTF-8 draws every non-ASCII char (❯ ⏺ ⏵) as `_`.
+        c.arg("-u");
         // Never inherit an outer tmux client context.
         c.env_remove("TMUX");
         // A server started by this command takes its env as the global env:
@@ -342,6 +345,8 @@ impl Tmux {
             self.socket_name.clone(),
             "-f".into(),
             self.conf.to_string_lossy().into_owned(),
+            // See `cmd`: without -u a LANG-less client renders non-ASCII as `_`.
+            "-u".into(),
             "attach-session".into(),
             "-t".into(),
             name.into(),
@@ -469,6 +474,14 @@ pub fn resume_command_with(shell: &str, resume: Option<&str>, args: &str) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attach_forces_utf8_client() {
+        let t = Tmux::with_bin("agmen-test-utf8", "/tmp/x.conf".into(), "/usr/bin/tmux".into());
+        let argv = t.attach_argv("s");
+        assert_eq!(argv[5], "-u");
+        assert_eq!(argv[6..], ["attach-session", "-t", "s"]);
+    }
 
     #[test]
     fn restart_command_follows_agent_kind() {
