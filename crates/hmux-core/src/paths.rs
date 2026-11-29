@@ -19,6 +19,8 @@ pub struct Paths {
     pub spool: PathBuf,
     pub tmux_conf: PathBuf,
     pub event_log: PathBuf,
+    /// Latest Claude plan usage (`hmux-hook usage` / the app).
+    pub usage: PathBuf,
 }
 
 /// Unix socket paths are limited (`sun_path`, 104 bytes on macOS incl. NUL).
@@ -71,6 +73,7 @@ impl Paths {
             spool: dir.join("spool.jsonl"),
             tmux_conf: dir.join("hmux.tmux.conf"),
             event_log: dir.join("events.log"),
+            usage: dir.join("usage.json"),
         }
     }
 
@@ -203,6 +206,7 @@ mod tests {
         assert_eq!(p.settings, PathBuf::from("/x/settings.json"));
         assert_eq!(p.tmux_conf, PathBuf::from("/x/hmux.tmux.conf"));
         assert_eq!(p.event_log, PathBuf::from("/x/events.log"));
+        assert_eq!(p.usage, PathBuf::from("/x/usage.json"));
     }
 
     #[test]

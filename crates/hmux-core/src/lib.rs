@@ -15,6 +15,7 @@ pub mod spool;
 pub mod status;
 pub mod store;
 pub mod tmux;
+pub mod usage;
 
 /// Crate version.
 pub fn version() -> &'static str {

@@ -1,0 +1,223 @@
+//! Claude plan usage (5-hour and weekly rate-limit windows), tapped from the
+//! JSON Claude Code pipes to the user's statusLine command
+//! (`hmux-hook usage`). Account-wide: not tied to any agent.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// One rate-limit window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageWindow {
+    /// Percent of the window used, clamped to 0–100.
+    pub pct: f64,
+    /// Unix seconds when the window resets, if known.
+    #[serde(default)]
+    pub resets_at: Option<u64>,
+}
+
+/// Latest observed usage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    #[serde(default)]
+    pub five_hour: Option<UsageWindow>,
+    #[serde(default)]
+    pub seven_day: Option<UsageWindow>,
+    /// Unix ms when the statusline payload was read.
+    pub observed_ms: u64,
+}
+
+impl Usage {
+    /// True when `self` should replace `current` (strictly newer, or nothing yet).
+    pub fn is_newer_than(&self, current: Option<&Usage>) -> bool {
+        current.is_none_or(|c| self.observed_ms > c.observed_ms)
+    }
+}
+
+/// Extract usage from a statusline payload. Tolerant: every field is
+/// optional, numbers may arrive as numeric strings, and anything unusable is
+/// skipped. `None` when the input is not a JSON object or carries neither
+/// window.
+pub fn parse_statusline(input: &[u8], observed_ms: u64) -> Option<Usage> {
+    let v: Value = serde_json::from_slice(input).ok()?;
+    let limits = v.get("rate_limits")?;
+    let five_hour = window(limits.get("five_hour"));
+    let seven_day = window(limits.get("seven_day"));
+    if five_hour.is_none() && seven_day.is_none() {
+        return None;
+    }
+    Some(Usage {
+        five_hour,
+        seven_day,
+        observed_ms,
+    })
+}
+
+fn window(v: Option<&Value>) -> Option<UsageWindow> {
+    let v = v?;
+    let pct = number(v.get("used_percentage")?)?;
+    let resets_at = v.get("resets_at").and_then(number).and_then(|n| {
+        if n <= 0.0 {
+            return None;
+        }
+        // Tolerate milliseconds.
+        let secs = if n > 1e12 { n / 1000.0 } else { n };
+        Some(secs as u64)
+    });
+    Some(UsageWindow {
+        pct: pct.clamp(0.0, 100.0),
+        resets_at,
+    })
+}
+
+fn number(v: &Value) -> Option<f64> {
+    let n = match v {
+        Value::Number(n) => n.as_f64()?,
+        Value::String(s) => s.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    n.is_finite().then_some(n)
+}
+
+/// Load `path`; `None` when missing or unreadable.
+pub fn load(path: &Path) -> Option<Usage> {
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Write atomically (unique temp file + rename), so concurrent writers and
+/// readers never see a partial file.
+pub fn save(path: &Path, usage: &Usage) -> anyhow::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let json = serde_json::to_vec(usage)?;
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, json).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+    Ok(())
+}
+
+/// Save `usage` unless the file already holds an equal-or-newer observation.
+/// Returns whether it was written.
+pub fn save_if_newer(path: &Path, usage: &Usage) -> anyhow::Result<bool> {
+    if !usage.is_newer_than(load(path).as_ref()) {
+        return Ok(false);
+    }
+    save(path, usage)?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL: &str = r#"{
+        "session_id": "x", "model": {"id": "claude"},
+        "rate_limits": {
+            "five_hour": {"used_percentage": 26.4, "resets_at": 1764445800},
+            "seven_day": {"used_percentage": 71, "resets_at": 1764576000}
+        }
+    }"#;
+
+    #[test]
+    fn parses_full_payload() {
+        let u = parse_statusline(FULL.as_bytes(), 42).unwrap();
+        assert_eq!(
+            u,
+            Usage {
+                five_hour: Some(UsageWindow { pct: 26.4, resets_at: Some(1764445800) }),
+                seven_day: Some(UsageWindow { pct: 71.0, resets_at: Some(1764576000) }),
+                observed_ms: 42,
+            }
+        );
+    }
+
+    #[test]
+    fn missing_fields_are_optional() {
+        let u = parse_statusline(
+            br#"{"rate_limits":{"five_hour":{"used_percentage":5}}}"#,
+            1,
+        )
+        .unwrap();
+        assert_eq!(u.five_hour, Some(UsageWindow { pct: 5.0, resets_at: None }));
+        assert_eq!(u.seven_day, None);
+
+        let u = parse_statusline(
+            br#"{"rate_limits":{"five_hour":{"resets_at":5},"seven_day":{"used_percentage":"12.5","resets_at":"1764576000"}}}"#,
+            1,
+        )
+        .unwrap();
+        assert_eq!(u.five_hour, None, "no pct → no window");
+        assert_eq!(u.seven_day, Some(UsageWindow { pct: 12.5, resets_at: Some(1764576000) }));
+    }
+
+    #[test]
+    fn clamps_and_normalises() {
+        let u = parse_statusline(
+            br#"{"rate_limits":{"five_hour":{"used_percentage":140,"resets_at":1764445800123},"seven_day":{"used_percentage":-3,"resets_at":-1}}}"#,
+            1,
+        )
+        .unwrap();
+        assert_eq!(u.five_hour, Some(UsageWindow { pct: 100.0, resets_at: Some(1764445800) }));
+        assert_eq!(u.seven_day, Some(UsageWindow { pct: 0.0, resets_at: None }));
+    }
+
+    #[test]
+    fn garbage_is_none() {
+        for bad in [
+            &b""[..],
+            b"not json",
+            b"{",
+            b"[1,2]",
+            b"{}",
+            br#"{"rate_limits":null}"#,
+            br#"{"rate_limits":{"five_hour":{"used_percentage":"lots"}}}"#,
+            br#"{"rate_limits":{"five_hour":{"used_percentage":true},"seven_day":[]}}"#,
+        ] {
+            assert_eq!(parse_statusline(bad, 1), None, "{:?}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    #[test]
+    fn save_load_roundtrip_leaves_no_temp() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("sub").join("usage.json");
+        let u = parse_statusline(FULL.as_bytes(), 7).unwrap();
+        save(&p, &u).unwrap();
+        assert_eq!(load(&p), Some(u));
+        let names: Vec<_> = std::fs::read_dir(p.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("usage.json")]);
+    }
+
+    #[test]
+    fn load_missing_or_corrupt_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("usage.json");
+        assert_eq!(load(&p), None);
+        std::fs::write(&p, b"{junk").unwrap();
+        assert_eq!(load(&p), None);
+    }
+
+    #[test]
+    fn save_if_newer_ignores_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("usage.json");
+        let new = parse_statusline(FULL.as_bytes(), 100).unwrap();
+        assert!(save_if_newer(&p, &new).unwrap());
+        let old = Usage { observed_ms: 50, ..new.clone() };
+        assert!(!save_if_newer(&p, &old).unwrap());
+        assert!(!save_if_newer(&p, &new).unwrap(), "equal is not newer");
+        assert_eq!(load(&p), Some(new.clone()));
+        let newer = Usage { observed_ms: 200, seven_day: None, ..new };
+        assert!(save_if_newer(&p, &newer).unwrap());
+        assert_eq!(load(&p), Some(newer));
+    }
+}

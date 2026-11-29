@@ -8,8 +8,26 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context};
+use serde::{Deserialize, Serialize};
 
 use crate::hook_event::HookMessage;
+use crate::usage::Usage;
+
+/// `hmux-hook usage` → app: the latest plan usage (one JSON line
+/// `{"usage": {...}}`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageMessage {
+    pub usage: Usage,
+}
+
+/// Every line the server accepts. Untagged: a hook line has `agent_id`,
+/// a usage line has only `usage`, so old hooks keep working unchanged.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum WireMessage {
+    Hook(HookMessage),
+    Usage(UsageMessage),
+}
 
 /// How long a connection is read on the accept thread before it is moved to
 /// its own thread (keeps arrival order for normal hooks).
@@ -23,7 +41,7 @@ const MAX_LINE: usize = 16 * 1024 * 1024;
 ///
 /// Unix-socket `connect` does not block on a missing/dead socket (it fails
 /// immediately), so `timeout` bounds the write.
-pub fn send(socket: &Path, msg: &HookMessage, timeout: Duration) -> std::io::Result<()> {
+pub fn send<T: Serialize>(socket: &Path, msg: &T, timeout: Duration) -> std::io::Result<()> {
     let mut line = serde_json::to_vec(msg).map_err(std::io::Error::other)?;
     line.push(b'\n');
     let mut stream = UnixStream::connect(socket)?;
@@ -78,7 +96,19 @@ impl HookServer {
         self,
         on_msg: impl Fn(HookMessage) + Send + Sync + 'static,
     ) -> std::thread::JoinHandle<()> {
-        let on_msg: Arc<dyn Fn(HookMessage) + Send + Sync> = Arc::new(on_msg);
+        self.spawn_with(on_msg, |_| {})
+    }
+
+    /// [`HookServer::spawn`], also passing usage lines to `on_usage`.
+    pub fn spawn_with(
+        self,
+        on_hook: impl Fn(HookMessage) + Send + Sync + 'static,
+        on_usage: impl Fn(Usage) + Send + Sync + 'static,
+    ) -> std::thread::JoinHandle<()> {
+        let on_msg: OnMsg = Arc::new(move |m: WireMessage| match m {
+            WireMessage::Hook(h) => on_hook(h),
+            WireMessage::Usage(u) => on_usage(u.usage),
+        });
         std::thread::Builder::new()
             .name("hmux-hook-server".into())
             .spawn(move || {
@@ -93,7 +123,7 @@ impl HookServer {
     }
 }
 
-type OnMsg = Arc<dyn Fn(HookMessage) + Send + Sync>;
+type OnMsg = Arc<dyn Fn(WireMessage) + Send + Sync>;
 
 fn handle_conn(mut stream: UnixStream, on_msg: &OnMsg) {
     let start = Instant::now();
@@ -159,7 +189,7 @@ fn deliver_line(line: &[u8], on_msg: &OnMsg) {
     if line.iter().all(u8::is_ascii_whitespace) {
         return;
     }
-    match serde_json::from_slice::<HookMessage>(line) {
+    match serde_json::from_slice::<WireMessage>(line) {
         Ok(m) => on_msg(m),
         Err(e) => eprintln!("hmux ipc: skipping malformed line: {e}"),
     }
@@ -287,6 +317,43 @@ mod tests {
         s.write_all(&line).unwrap();
         assert_eq!(rx.recv_timeout(Duration::from_secs(4)).unwrap(), msg(3));
         drop(s);
+    }
+
+    #[test]
+    fn usage_and_hook_lines_routed() {
+        use crate::usage::UsageWindow;
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("hmux.sock");
+        let (htx, hrx) = mpsc::channel();
+        let (utx, urx) = mpsc::channel();
+        let (htx, utx) = (Mutex::new(htx), Mutex::new(utx));
+        let _h = HookServer::bind(&sock).unwrap().spawn_with(
+            move |m| {
+                let _ = htx.lock().unwrap().send(m);
+            },
+            move |u| {
+                let _ = utx.lock().unwrap().send(u);
+            },
+        );
+        let usage = Usage {
+            five_hour: Some(UsageWindow { pct: 26.0, resets_at: Some(1_764_445_800) }),
+            seven_day: None,
+            observed_ms: 99,
+        };
+        send(&sock, &UsageMessage { usage: usage.clone() }, Duration::from_millis(300)).unwrap();
+        send(&sock, &msg(4), Duration::from_millis(300)).unwrap();
+        assert_eq!(urx.recv_timeout(Duration::from_secs(1)).unwrap(), usage);
+        assert_eq!(hrx.recv_timeout(Duration::from_secs(1)).unwrap(), msg(4));
+        assert!(urx.try_recv().is_err() && hrx.try_recv().is_err());
+    }
+
+    #[test]
+    fn usage_wire_shape() {
+        let line = r#"{"usage":{"five_hour":{"pct":26.0,"resets_at":5},"seven_day":null,"observed_ms":1}}"#;
+        let m: WireMessage = serde_json::from_str(line).unwrap();
+        assert!(matches!(m, WireMessage::Usage(u) if u.usage.observed_ms == 1));
+        let h: WireMessage = serde_json::from_slice(&serde_json::to_vec(&msg(2)).unwrap()).unwrap();
+        assert_eq!(h, WireMessage::Hook(msg(2)));
     }
 
     #[test]
