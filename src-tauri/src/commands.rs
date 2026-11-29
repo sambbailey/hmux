@@ -2,11 +2,11 @@
 
 use std::path::Path;
 
-use hootty_core::ids::{AgentId, WorkspaceId};
-use hootty_core::status::Status;
-use hootty_core::claude_sessions;
-use hootty_core::tmux::restart_command_with;
-use hootty_core::store::{Agent, AgentKind, Store, Workspace};
+use agmen_core::ids::{AgentId, WorkspaceId};
+use agmen_core::status::Status;
+use agmen_core::claude_sessions;
+use agmen_core::tmux::restart_command_with;
+use agmen_core::store::{Agent, AgentKind, Store, Workspace};
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -15,7 +15,7 @@ use crate::app_state::{default_shell, lock, AppState};
 use crate::eventlog;
 use crate::hooks_runtime::{AgentIdEvent, AppSink};
 use crate::hooks_setup::{self, HooksStatus};
-use hootty_core::settings::Settings;
+use agmen_core::settings::Settings;
 
 type CmdResult<T> = Result<T, String>;
 
@@ -355,7 +355,7 @@ pub fn version_string(version: &str, sha: Option<&str>) -> String {
 /// App version plus the git commit it was built from (set by build.rs).
 #[tauri::command]
 pub fn app_version() -> String {
-    version_string(env!("CARGO_PKG_VERSION"), option_env!("HOOTTY_GIT_SHA"))
+    version_string(env!("CARGO_PKG_VERSION"), option_env!("AGMEN_GIT_SHA"))
 }
 
 /// Settings as the UI sees them (camelCase: `claudeArgs`, `banners`,
@@ -422,7 +422,7 @@ mod tests {
         let mut store = Store::load(&dir.path().join("store.json")).unwrap();
         let ws = store.add_workspace("Scran", dir.path()).unwrap().0;
         store
-            .add_agent(&ws, None, hootty_core::store::AgentKind::Claude)
+            .add_agent(&ws, None, agmen_core::store::AgentKind::Claude)
             .unwrap();
         let v = serde_json::to_value(state_dto(&store)).unwrap();
         let w = &v["workspaces"][0];

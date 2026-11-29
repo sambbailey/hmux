@@ -1,13 +1,13 @@
 import { TestBed } from '@angular/core/testing';
 import { Component, input } from '@angular/core';
 import { AppComponent, tildePath } from './app.component';
-import { AgentKind, HoottyApi, StateDto } from './api.service';
+import { AgentKind, AgmenApi, StateDto } from './api.service';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.service';
 import { vi } from 'vitest';
 
-@Component({ selector: 'hty-terminal-pane', template: '' })
+@Component({ selector: 'agm-terminal-pane', template: '' })
 class StubPane {
   agentId = input.required<string>();
   fontSize = input(13);
@@ -81,7 +81,7 @@ function setup(
   };
   TestBed.configureTestingModule({
     providers: [
-      { provide: HoottyApi, useValue: api },
+      { provide: AgmenApi, useValue: api },
       { provide: AgentMenuService, useValue: menu },
       { provide: WorkspaceMenuService, useValue: wsMenu },
     ],
@@ -162,9 +162,9 @@ describe('AppComponent', () => {
 
   describe('settings', () => {
     const el = (f: any) => f.nativeElement as HTMLElement;
-    const gear = (f: any) => el(f).querySelector<HTMLButtonElement>('hty-workspace-rail button.settings')!;
-    const panel = (f: any) => el(f).querySelector('hty-settings-panel');
-    const pane = (f: any) => el(f).querySelector('main hty-terminal-pane');
+    const gear = (f: any) => el(f).querySelector<HTMLButtonElement>('agm-workspace-rail button.settings')!;
+    const panel = (f: any) => el(f).querySelector('agm-settings-panel');
+    const pane = (f: any) => el(f).querySelector('main agm-terminal-pane');
     const press = (init: KeyboardEventInit, target: EventTarget = document.body) => {
       const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
       target.dispatchEvent(ev);
@@ -174,7 +174,7 @@ describe('AppComponent', () => {
     it('gear_opens_settings_as_a_modal_over_the_pane_and_toggles', async () => {
       setup(twoAgents);
       const f = await render();
-      const stub = () => f.debugElement.query((d) => d.name === 'hty-terminal-pane')!.componentInstance as StubPane;
+      const stub = () => f.debugElement.query((d) => d.name === 'agm-terminal-pane')!.componentInstance as StubPane;
       const before = stub();
       gear(f).click();
       await settle(f);
@@ -247,7 +247,7 @@ describe('AppComponent', () => {
       gear(f).click();
       await settle(f);
       // Even the tile already shown.
-      el(f).querySelector<HTMLButtonElement>('hty-workspace-rail .tile')!.click();
+      el(f).querySelector<HTMLButtonElement>('agm-workspace-rail .tile')!.click();
       await settle(f);
       expect(panel(f)).toBeNull();
       gear(f).click();
@@ -264,7 +264,7 @@ describe('AppComponent', () => {
         getSettings: async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 15 }),
       });
       const f = await render();
-      const size = () => f.debugElement.query((d) => d.name === 'hty-terminal-pane')!.componentInstance.fontSize();
+      const size = () => f.debugElement.query((d) => d.name === 'agm-terminal-pane')!.componentInstance.fontSize();
       expect(size()).toBe(15);
       h['settings']({ claudeArgs: '', banners: true, sound: true, fontSize: 17 });
       await settle(f);
@@ -779,7 +779,7 @@ describe('AppComponent', () => {
     };
 
     const tiles = (f: any): HTMLButtonElement[] =>
-      Array.from((f.nativeElement as HTMLElement).querySelectorAll('hty-workspace-rail .tile'));
+      Array.from((f.nativeElement as HTMLElement).querySelectorAll('agm-workspace-rail .tile'));
     const wsName = (f: any) =>
       (f.nativeElement as HTMLElement).querySelector('.pane-head .ws-name')?.textContent?.trim();
     const press = (code: string, mods: KeyboardEventInit) => {
@@ -988,7 +988,7 @@ describe('AppComponent', () => {
       const h = setup(three, { createWorkspace });
       h.api.pickFolder.mockImplementation(async () => '/r/');
       const f = await render();
-      (f.nativeElement.querySelector('hty-workspace-rail .add') as HTMLButtonElement).click();
+      (f.nativeElement.querySelector('agm-workspace-rail .add') as HTMLButtonElement).click();
       await settle(f);
       expect(createWorkspace).toHaveBeenCalledWith('', '/r/');
       expect(tiles(f).length).toBe(3);
@@ -1043,7 +1043,7 @@ describe('AppComponent', () => {
         h['removed']({ agentId: id });
         await settle(f);
         seen.push(f.componentInstance.selectedAgent()?.id ?? null);
-        expect(f.nativeElement.querySelector('hty-terminal-pane')).toBeNull();
+        expect(f.nativeElement.querySelector('agm-terminal-pane')).toBeNull();
       }
       expect(seen.some((id) => id === 'b1' || id === 'b2' || id === 'b3')).toBe(false);
       h['wsRemoved']({ workspaceId: 'w2' });

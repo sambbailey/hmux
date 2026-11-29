@@ -1,8 +1,8 @@
 import { Provider } from '@angular/core';
-import { HoottyApi } from './api.service';
+import { AgmenApi } from './api.service';
 import { AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
-import { MockAgentMenuService, MockHoottyApi, MockScenario, MockWorkspaceMenuService } from './mock-api';
+import { MockAgentMenuService, MockAgmenApi, MockScenario, MockWorkspaceMenuService } from './mock-api';
 
 /**
  * Dev-only browser mock: on only when the page runs outside Tauri (no
@@ -14,12 +14,12 @@ export function useMockApi(win: Window): boolean {
   return new URLSearchParams(win.location?.search ?? '').get('mock') === '1';
 }
 
-export function createHoottyApi(win: Window): HoottyApi {
-  if (!useMockApi(win)) return new HoottyApi();
+export function createAgmenApi(win: Window): AgmenApi {
+  if (!useMockApi(win)) return new AgmenApi();
   const scenario = new URLSearchParams(win.location.search).get('scenario');
   const known: MockScenario[] = ['full', 'empty', 'new'];
   const pick = known.find((k) => k === scenario) ?? 'full';
-  return new MockHoottyApi(pick) as unknown as HoottyApi;
+  return new MockAgmenApi(pick) as unknown as AgmenApi;
 }
 
 export function createAgentMenu(win: Window): AgentMenuService {
@@ -34,9 +34,9 @@ export function createWorkspaceMenu(win: Window): WorkspaceMenuService {
     : new WorkspaceMenuService();
 }
 
-export function provideHoottyApi(): Provider[] {
+export function provideAgmenApi(): Provider[] {
   return [
-    { provide: HoottyApi, useFactory: () => createHoottyApi(window) },
+    { provide: AgmenApi, useFactory: () => createAgmenApi(window) },
     { provide: AgentMenuService, useFactory: () => createAgentMenu(window) },
     { provide: WorkspaceMenuService, useFactory: () => createWorkspaceMenu(window) },
   ];

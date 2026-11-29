@@ -3,12 +3,12 @@ import {
   provideBrowserGlobalErrorListeners,
   provideZonelessChangeDetection,
 } from '@angular/core';
-import { provideHoottyApi } from './api.provider';
+import { provideAgmenApi } from './api.provider';
 
 export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
     provideZonelessChangeDetection(),
-    ...provideHoottyApi(),
+    ...provideAgmenApi(),
   ],
 };

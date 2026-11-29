@@ -31,7 +31,7 @@ impl Notifier for LinuxNotifier {
         // `wait_for_action` blocks until the banner is closed or clicked.
         thread::spawn(move || {
             let shown = Notification::new()
-                .appname("Hootty")
+                .appname("Agmen")
                 .summary(&b.title)
                 .body(&b.body)
                 .action("default", "Open")

@@ -50,7 +50,7 @@ pub fn spawn(
     let writer = pair.master.take_writer().context("take pty writer")?;
 
     let handle = std::thread::Builder::new()
-        .name("hootty-pty-reader".into())
+        .name("agmen-pty-reader".into())
         .spawn(move || {
             let mut buf = vec![0u8; 16 * 1024];
             loop {

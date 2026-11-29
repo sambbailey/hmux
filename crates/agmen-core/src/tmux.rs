@@ -1,4 +1,4 @@
-//! tmux manager on the private `hootty` socket.
+//! tmux manager on the private `agmen` socket.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -72,14 +72,14 @@ fn output_with_timeout(mut c: Command, timeout: Duration, what: &str) -> anyhow:
 
 /// Terminal-identity vars set for every session process, whatever the
 /// server's global env says: programs (Claude Code) style their output for
-/// the terminal they think they run in, and Hootty's xterm.js does truecolor.
+/// the terminal they think they run in, and Agmen's xterm.js does truecolor.
 /// Claude Code drops to 256 colours whenever `TMUX` is set unless
-/// `CLAUDE_CODE_TMUX_TRUECOLOR` is; Hootty's tmux passes RGB through.
+/// `CLAUDE_CODE_TMUX_TRUECOLOR` is; Agmen's tmux passes RGB through.
 pub fn identity_env() -> [(&'static str, &'static str); 4] {
     [
         ("COLORTERM", "truecolor"),
         ("CLAUDE_CODE_TMUX_TRUECOLOR", "1"),
-        ("TERM_PROGRAM", "Hootty"),
+        ("TERM_PROGRAM", "Agmen"),
         ("TERM_PROGRAM_VERSION", crate::version()),
     ]
 }
@@ -172,7 +172,7 @@ impl Tmux {
         // Never inherit an outer tmux client context.
         c.env_remove("TMUX");
         // A server started by this command takes its env as the global env:
-        // don't seed it with the identity of the terminal Hootty (or a dev
+        // don't seed it with the identity of the terminal Agmen (or a dev
         // shell) was launched from.
         for (k, _) in std::env::vars_os() {
             if k.to_str().is_some_and(is_foreign_terminal_var) {
@@ -477,7 +477,7 @@ mod tests {
 
     #[test]
     fn attach_forces_utf8_client() {
-        let t = Tmux::with_bin("hootty-test-utf8", "/tmp/x.conf".into(), "/usr/bin/tmux".into());
+        let t = Tmux::with_bin("agmen-test-utf8", "/tmp/x.conf".into(), "/usr/bin/tmux".into());
         let argv = t.attach_argv("s");
         assert_eq!(argv[5], "-u");
         assert_eq!(argv[6..], ["attach-session", "-t", "s"]);
@@ -502,7 +502,7 @@ mod tests {
         let bin = dir.path().join("slow-tmux");
         std::fs::write(&bin, "#!/bin/sh\nexec sleep 5\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut t = Tmux::with_bin("hootty-test-timeout", dir.path().join("conf"), bin);
+        let mut t = Tmux::with_bin("agmen-test-timeout", dir.path().join("conf"), bin);
         t.set_timeout(Duration::from_millis(200));
         let start = Instant::now();
         let e = t.kill_session_if_exists("x").unwrap_err();
@@ -517,7 +517,7 @@ mod tests {
         let bin = dir.path().join("fake-tmux");
         std::fs::write(&bin, "#!/bin/sh\necho 0 s1; echo 1 s2; echo 0 s3\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let t = Tmux::with_bin("hootty-test-fake", dir.path().join("conf"), bin);
+        let t = Tmux::with_bin("agmen-test-fake", dir.path().join("conf"), bin);
         assert_eq!(t.live_sessions().unwrap(), ["s1", "s3"]);
     }
 
@@ -603,7 +603,7 @@ mod tests {
         ] {
             assert!(is_foreign_terminal_var(v), "{v}");
         }
-        for v in ["TERM", "TERM_PROGRAM", "COLORTERM", "PATH", "LC_ALL", "HOOTTY_AGENT_ID", "GHOSTTY"] {
+        for v in ["TERM", "TERM_PROGRAM", "COLORTERM", "PATH", "LC_ALL", "AGMEN_AGENT_ID", "GHOSTTY"] {
             assert!(!is_foreign_terminal_var(v), "{v}");
         }
     }
@@ -627,18 +627,18 @@ mod tests {
         assert!(unset.contains(&"GHOSTTY_BIN_DIR"));
         assert!(!unset.contains(&"PATH"), "only foreign names are unset");
         assert!(argv.contains(&"COLORTERM=truecolor".to_string()));
-        assert!(argv.contains(&"TERM_PROGRAM=Hootty".to_string()));
+        assert!(argv.contains(&"TERM_PROGRAM=Agmen".to_string()));
         assert!(argv.contains(&format!("TERM_PROGRAM_VERSION={}", crate::version())));
     }
 
     #[test]
     fn no_server_only_for_missing_or_stale_socket() {
-        assert!(is_no_server("no server running on /private/tmp/tmux-501/hootty"));
+        assert!(is_no_server("no server running on /private/tmp/tmux-501/agmen"));
         assert!(is_no_server(
-            "error connecting to /private/tmp/tmux-501/hootty (No such file or directory)"
+            "error connecting to /private/tmp/tmux-501/agmen (No such file or directory)"
         ));
-        assert!(is_no_server("error connecting to /tmp/tmux-501/hootty (Connection refused)"));
-        assert!(!is_no_server("error connecting to /tmp/tmux-501/hootty (Permission denied)"));
+        assert!(is_no_server("error connecting to /tmp/tmux-501/agmen (Connection refused)"));
+        assert!(!is_no_server("error connecting to /tmp/tmux-501/agmen (Permission denied)"));
         assert!(!is_no_server("can't find session: x"));
     }
 

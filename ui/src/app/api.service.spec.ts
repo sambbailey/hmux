@@ -16,23 +16,23 @@ vi.mock('@tauri-apps/api/event', () => ({ listen }));
 const open = vi.hoisted(() => vi.fn(async (..._a: unknown[]): Promise<unknown> => null));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open }));
 
-import { HoottyApi } from './api.service';
+import { AgmenApi } from './api.service';
 
-describe('HoottyApi', () => {
+describe('AgmenApi', () => {
   beforeEach(() => {
     invoke.mockClear();
     channels.length = 0;
   });
 
   it('createAgent invokes create_agent', async () => {
-    await new HoottyApi().createAgent('w1', 'bob');
+    await new AgmenApi().createAgent('w1', 'bob');
     expect(invoke).toHaveBeenCalledWith('create_agent', { workspaceId: 'w1', name: 'bob', kind: 'claude' });
-    await new HoottyApi().createAgent('w1', undefined, 'shell');
+    await new AgmenApi().createAgent('w1', undefined, 'shell');
     expect(invoke).toHaveBeenCalledWith('create_agent', { workspaceId: 'w1', name: undefined, kind: 'shell' });
   });
 
   it('agent actions invoke the right commands', async () => {
-    const api = new HoottyApi();
+    const api = new AgmenApi();
     await api.removeAgent('a1');
     await api.renameAgent('a1', 'builder');
     await api.restartAgent('a1');
@@ -48,8 +48,8 @@ describe('HoottyApi', () => {
   it('listens for agent-removed and agent-updated', async () => {
     listen.mockClear();
     const got: unknown[] = [];
-    await new HoottyApi().onAgentRemoved((e) => got.push(e));
-    await new HoottyApi().onAgentUpdated((e) => got.push(e));
+    await new AgmenApi().onAgentRemoved((e) => got.push(e));
+    await new AgmenApi().onAgentUpdated((e) => got.push(e));
     expect(listen.mock.calls.map((c) => c[0])).toEqual(['agent-removed', 'agent-updated']);
     (listen.mock.calls[0][1] as (e: unknown) => void)({ payload: { agentId: 'a1' } });
     expect(got).toEqual([{ agentId: 'a1' }]);
@@ -57,7 +57,7 @@ describe('HoottyApi', () => {
 
   it('attachPane passes a Channel and forwards ArrayBuffer as Uint8Array', async () => {
     const got: Uint8Array[] = [];
-    await new HoottyApi().attachPane('a1', 80, 24, (b) => got.push(b));
+    await new AgmenApi().attachPane('a1', 80, 24, (b) => got.push(b));
     const [cmd, args] = invoke.mock.calls[0] as unknown as [string, any];
     expect(cmd).toBe('attach_pane');
     expect(args).toMatchObject({ agentId: 'a1', cols: 80, rows: 24 });
@@ -69,14 +69,14 @@ describe('HoottyApi', () => {
 
   it('attachPane returns the attach generation and detachPane sends it back', async () => {
     invoke.mockResolvedValueOnce(7 as never);
-    const gen = await new HoottyApi().attachPane('a1', 80, 24, () => {});
+    const gen = await new AgmenApi().attachPane('a1', 80, 24, () => {});
     expect(gen).toBe(7);
-    await new HoottyApi().detachPane('a1', 7);
+    await new AgmenApi().detachPane('a1', 7);
     expect(invoke.mock.calls.at(-1)).toEqual(['detach_pane', { agentId: 'a1', gen: 7 }]);
   });
 
   it('workspace actions invoke the right commands', async () => {
-    const api = new HoottyApi();
+    const api = new AgmenApi();
     await api.selectWorkspace('w1');
     await api.renameWorkspace('w1', 'Remux');
     await api.reorderWorkspaces(['w2', 'w1']);
@@ -95,17 +95,17 @@ describe('HoottyApi', () => {
 
   it('pickFolder opens a single directory picker', async () => {
     open.mockResolvedValueOnce('/Users/me/proj');
-    expect(await new HoottyApi().pickFolder()).toBe('/Users/me/proj');
+    expect(await new AgmenApi().pickFolder()).toBe('/Users/me/proj');
     expect(open).toHaveBeenCalledWith({ directory: true, multiple: false });
     open.mockResolvedValueOnce(null);
-    expect(await new HoottyApi().pickFolder()).toBeNull();
+    expect(await new AgmenApi().pickFolder()).toBeNull();
   });
 
   it('listens for workspace events', async () => {
     listen.mockClear();
     const got: unknown[] = [];
-    await new HoottyApi().onWorkspacesChanged(() => got.push('changed'));
-    await new HoottyApi().onWorkspaceRemoved((e) => got.push(e));
+    await new AgmenApi().onWorkspacesChanged(() => got.push('changed'));
+    await new AgmenApi().onWorkspaceRemoved((e) => got.push(e));
     expect(listen.mock.calls.map((c) => c[0])).toEqual(['workspaces-changed', 'workspace-removed']);
     (listen.mock.calls[0][1] as (e: unknown) => void)({ payload: {} });
     (listen.mock.calls[1][1] as (e: unknown) => void)({ payload: { workspaceId: 'w1' } });
@@ -113,7 +113,7 @@ describe('HoottyApi', () => {
   });
 
   it('settings commands invoke the right commands', async () => {
-    const api = new HoottyApi();
+    const api = new AgmenApi();
     const settings = { claudeArgs: '--x', banners: true, sound: false, fontSize: 14 };
     await api.getSettings();
     await api.updateSettings(settings);
@@ -130,7 +130,7 @@ describe('HoottyApi', () => {
   it('listens for settings-changed', async () => {
     listen.mockClear();
     const got: unknown[] = [];
-    await new HoottyApi().onSettingsChanged((e) => got.push(e));
+    await new AgmenApi().onSettingsChanged((e) => got.push(e));
     expect(listen.mock.calls[0][0]).toBe('settings-changed');
     const payload = { claudeArgs: '', banners: true, sound: true, fontSize: 13 };
     (listen.mock.calls[0][1] as (e: unknown) => void)({ payload });

@@ -1,4 +1,4 @@
-//! Hootty Tauri app: wires hootty-core into commands, events, the hook
+//! Agmen Tauri app: wires agmen-core into commands, events, the hook
 //! runtime and native notifications.
 
 pub mod app_state;
@@ -13,10 +13,10 @@ pub mod notify;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hootty_core::paths::Paths;
-use hootty_core::settings::Settings;
-use hootty_core::store::Store;
-use hootty_core::tmux::Tmux;
+use agmen_core::paths::Paths;
+use agmen_core::settings::Settings;
+use agmen_core::store::Store;
+use agmen_core::tmux::Tmux;
 use tauri::{App, AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
@@ -44,7 +44,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     eventlog::init(paths.event_log.clone());
     eventlog::log(format!("startup data_dir {}", paths.data_dir.display()));
 
-    let socket = hootty_core::paths::tmux_socket_name(std::env::var_os("HOOTTY_TMUX_SOCKET"));
+    let socket = agmen_core::paths::tmux_socket_name(std::env::var_os("AGMEN_TMUX_SOCKET"));
     let tmux = Tmux::new(&socket, paths.tmux_conf.clone())?;
     eventlog::log(format!("tmux ok socket {socket}"));
     // An already-running server may have inherited another terminal's
@@ -104,7 +104,7 @@ const SESSION_WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_se
 /// while the app runs, not only at the next launch.
 fn start_session_watch(app: AppHandle) {
     let spawned = std::thread::Builder::new()
-        .name("hootty-session-watch".into())
+        .name("agmen-session-watch".into())
         .spawn(move || loop {
             std::thread::sleep(SESSION_WATCH_INTERVAL);
             if let Some(state) = app.try_state::<AppState>() {
@@ -123,10 +123,10 @@ fn install_hooks_step() {
     let _ = hooks_setup::install_hooks_at(settings.as_deref(), bin.as_deref(), false);
 }
 
-/// `HOOTTY_AUTOTEST_WORKSPACE=<dir>`: ensure workspace `autotest` at that dir
-/// and one live agent running `HOOTTY_AUTOTEST_AGENT_CMD` (default claude).
+/// `AGMEN_AUTOTEST_WORKSPACE=<dir>`: ensure workspace `autotest` at that dir
+/// and one live agent running `AGMEN_AUTOTEST_AGENT_CMD` (default claude).
 fn autotest_step(app: &AppHandle) {
-    let Some(dir) = std::env::var_os("HOOTTY_AUTOTEST_WORKSPACE").filter(|d| !d.is_empty()) else {
+    let Some(dir) = std::env::var_os("AGMEN_AUTOTEST_WORKSPACE").filter(|d| !d.is_empty()) else {
         return;
     };
     let dir = PathBuf::from(dir);
@@ -144,7 +144,7 @@ fn autotest_step(app: &AppHandle) {
                     w.id.clone(),
                     w.agents
                         .iter()
-                        .any(|a| a.status != hootty_core::status::Status::Stopped),
+                        .any(|a| a.status != agmen_core::status::Status::Stopped),
                 )
             });
         match existing {
@@ -165,7 +165,7 @@ fn autotest_step(app: &AppHandle) {
     if has_live {
         return;
     }
-    let cmd = autotest_command(std::env::var("HOOTTY_AUTOTEST_AGENT_CMD").ok());
+    let cmd = autotest_command(std::env::var("AGMEN_AUTOTEST_AGENT_CMD").ok());
     match state.spawn_agent(&ws, Some("autotest"), Some(cmd)) {
         Ok(id) => eventlog::log(format!("autotest agent {id}")),
         Err(e) => eventlog::log(format!("autotest agent failed: {e:#}")),
@@ -184,7 +184,7 @@ fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
         let about = AboutMetadata {
             name: Some(pkg.name.clone()),
             version: Some(pkg.version.to_string()),
-            short_version: option_env!("HOOTTY_GIT_SHA")
+            short_version: option_env!("AGMEN_GIT_SHA")
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
             copyright: app.config().bundle.copyright.clone(),
@@ -244,12 +244,12 @@ pub fn run() {
         ])
         .setup(|app| {
             if let Err(e) = startup(app).and_then(|_| lifecycle::setup(app)) {
-                let msg = format!("Hootty could not start:\n\n{e:#}");
+                let msg = format!("Agmen could not start:\n\n{e:#}");
                 eventlog::log(format!("startup failed: {e:#}"));
                 let h = app.handle().clone();
                 app.dialog()
                     .message(msg)
-                    .title("Hootty")
+                    .title("Agmen")
                     .kind(MessageDialogKind::Error)
                     .show(move |_| h.exit(1));
             }
@@ -274,6 +274,6 @@ pub fn run() {
             });
         })
         .build(tauri::generate_context!())
-        .expect("error while building Hootty")
+        .expect("error while building Agmen")
         .run(|app, event| lifecycle::on_run_event(app, &event));
 }

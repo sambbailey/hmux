@@ -1,10 +1,10 @@
 //! Tray, hide-on-close, `--background`, single instance, dock badge.
 //!
-//! Quitting (tray `Quit Hootty`, ⌘Q, `osascript quit`) only detaches the
-//! attached PTYs; agent tmux sessions keep running on the `hootty` socket.
+//! Quitting (tray `Quit Agmen`, ⌘Q, `osascript quit`) only detaches the
+//! attached PTYs; agent tmux sessions keep running on the `agmen` socket.
 
-use hootty_core::status::Status;
-use hootty_core::store::Store;
+use agmen_core::status::Status;
+use agmen_core::store::Store;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
@@ -13,7 +13,7 @@ use tauri::{App, AppHandle, Listener, Manager, RunEvent, WindowEvent};
 use crate::app_state::{lock, AppState};
 use crate::eventlog;
 
-pub const TRAY_ID: &str = "hootty-tray";
+pub const TRAY_ID: &str = "agmen-tray";
 pub const BACKGROUND_ARG: &str = "--background";
 const MENU_OPEN: &str = "open";
 const MENU_QUIT: &str = "quit";
@@ -80,14 +80,14 @@ pub fn setup(app: &mut App) -> anyhow::Result<()> {
 }
 
 fn build_tray(app: &mut App) -> anyhow::Result<TrayIcon> {
-    let open = MenuItem::with_id(app, MENU_OPEN, "Open Hootty", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, MENU_QUIT, "Quit Hootty", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, MENU_OPEN, "Open Agmen", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, MENU_QUIT, "Quit Agmen", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(tray_icon())
         .icon_as_template(true)
         .menu(&menu)
-        .tooltip("Hootty")
+        .tooltip("Agmen")
         .show_menu_on_left_click(true)
         .on_menu_event(|app, ev| match ev.id().as_ref() {
             MENU_OPEN => show_main(app),
@@ -156,9 +156,9 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hootty_core::paths::Paths;
-    use hootty_core::status::Status;
-    use hootty_core::store::AgentKind;
+    use agmen_core::paths::Paths;
+    use agmen_core::status::Status;
+    use agmen_core::store::AgentKind;
 
     #[test]
     fn needs_you_count_counts_needs_you_agents() {
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn background_arg_detected() {
-        assert!(is_background(&["/x/Hootty", "--background"]));
-        assert!(!is_background(&["/x/Hootty"]));
+        assert!(is_background(&["/x/Agmen", "--background"]));
+        assert!(!is_background(&["/x/Agmen"]));
     }
 }

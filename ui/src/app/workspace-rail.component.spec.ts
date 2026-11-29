@@ -12,7 +12,7 @@ const ws = (id: string, name: string, statuses: string[]): WorkspaceDto => ({
 
 @Component({
   imports: [WorkspaceRailComponent],
-  template: `<hty-workspace-rail
+  template: `<agm-workspace-rail
     [workspaces]="wss()"
     [selectedId]="sel()"
     (select)="selected.push($event)"

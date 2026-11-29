@@ -1,6 +1,6 @@
-# Hootty icon
+# Agmen icon
 
-*Hootty* is Latin for a column of troops on the march: many agents moving
+*Agmen* is Latin for a column of troops on the march: many agents moving
 together. The icon needs to read as a calm, native macOS dev tool, sit on a dark
 UI, and stay legible at 16px.
 
@@ -14,7 +14,7 @@ square body (radius 185) centred on it, a dark top-lit gradient
 | `concept-b-pill-a.svg` | **Pill A**: an "A" built from stacked sidebar-row pills, with status dots in blue, amber and green. |
 | `concept-c-cursors.svg` | **Herd of cursors**: a `>` prompt followed by a wedge of block cursors in the status colours. |
 | `concept-d-monogram.svg` | **Monogram**: a tall chevron forms an "A", and a smaller blue chevron forms its crossbar. |
-| `hootty.svg` → `hootty-1024.png` | **Chosen**: concept D, refined. The source for `npx tauri icon`. |
+| `agmen.svg` → `agmen-1024.png` | **Chosen**: concept D, refined. The source for `npx tauri icon`. |
 | `tray.svg` | Menu bar template glyph (black on transparent, 18pt). |
 
 ## Why D
@@ -22,7 +22,7 @@ square body (radius 185) centred on it, a dark top-lit gradient
 - **Most distinctive.** A reads as a generic "scroll to top" or "upgrade"
   symbol. D is a monogram: you can see it's an *A*, and it also tells the
   story. The A is itself a rank chevron (the head of the column), and a second
-  chevron marches inside it. "Hootty" is in the shape, not only in the name.
+  chevron marches inside it. "Agmen" is in the shape, not only in the name.
 - **Survives 16px.** When rendered at 16px and 32px, D stays a clean "A" with a
   blue bar. B falls apart into blobs, and C becomes coloured noise.
 - **Calm.** There's one accent colour, and it's the running blue that the app
@@ -38,8 +38,8 @@ square body (radius 185) centred on it, a dark top-lit gradient
 
 ```sh
 # render (any SVG renderer works; resvg was used)
-npx -y @resvg/resvg-js-cli design/icon/hootty.svg design/icon/hootty-1024.png
-npx tauri icon design/icon/hootty-1024.png   # writes src-tauri/icons/*
+npx -y @resvg/resvg-js-cli design/icon/agmen.svg design/icon/agmen-1024.png
+npx tauri icon design/icon/agmen-1024.png   # writes src-tauri/icons/*
 # then delete the android/, ios/ and Square*/StoreLogo outputs (macOS-only app)
 
 # tray: 1x and @2x
