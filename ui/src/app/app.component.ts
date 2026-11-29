@@ -297,11 +297,6 @@ function typingInField(el: Element | null): boolean {
       /* Clear of the traffic lights (x 20 + ~52pt of buttons). */
       :host(.mac) .chrome { padding-left: 80px; }
       button { font: inherit; color: inherit; cursor: default; }
-      .dev-tag {
-        flex: none; margin-left: 2px; padding: 3px 6px 2px; border-radius: 999px;
-        font-size: 10px; font-weight: 700; line-height: 1; letter-spacing: 0.06em;
-        background: #f5a524; color: #1b1407;
-      }
       .divider { flex: none; width: 1px; height: 18px; margin: 0 6px; background: var(--divider); }
       .spacer { flex: 1 1 0; min-width: 12px; align-self: stretch; }
       .ws-rename { width: 180px; height: 28px; box-sizing: border-box; font-weight: 600; }
