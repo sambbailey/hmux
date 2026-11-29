@@ -31,6 +31,14 @@ pub struct Agent {
     /// Always false for Claude-kind agents.
     #[serde(default)]
     pub claude_active: bool,
+    /// Last model the agent's Claude Code reported (statusline
+    /// `model.display_name`, e.g. "Opus 5.5"), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Its full id (`model.id`, e.g. `claude-opus-5-5`); restarts reuse its
+    /// alias (see [`crate::models::launch_args`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,6 +305,8 @@ impl Store {
             status: Status::Idle,
             status_changed_ms: now_ms(),
             claude_active: false,
+            model: None,
+            model_id: None,
         });
         Ok(id)
     }
@@ -330,6 +340,30 @@ impl Store {
         let a = self.agent_mut(id).ok_or_else(|| anyhow!("unknown agent {id}"))?;
         a.name = name.clone();
         Ok(name)
+    }
+
+    /// Record the agent's current model. Empty strings count as unknown and
+    /// leave that field alone. Returns whether anything changed (`false` for
+    /// an unknown agent too).
+    pub fn set_agent_model(
+        &mut self,
+        id: &AgentId,
+        model_id: Option<&str>,
+        display: Option<&str>,
+    ) -> bool {
+        let Some(a) = self.agent_mut(id) else {
+            return false;
+        };
+        let mut changed = false;
+        for (slot, new) in [(&mut a.model_id, model_id), (&mut a.model, display)] {
+            if let Some(v) = new.map(str::trim).filter(|v| !v.is_empty()) {
+                if slot.as_deref() != Some(v) {
+                    *slot = Some(v.to_string());
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     pub fn remove_agent(&mut self, id: &AgentId) -> Option<Agent> {
@@ -490,6 +524,24 @@ mod tests {
         s.agent_mut(&a).unwrap().claude_active = true;
         s.reconcile(&[]);
         assert!(!s.agent(&a).unwrap().claude_active);
+    }
+
+    #[test]
+    fn agent_model_set_and_round_trips() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("p", d.path()).unwrap().0;
+        let a = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
+        assert_eq!(s.agent(&a).unwrap().model, None);
+        assert!(s.set_agent_model(&a, Some("claude-opus-5-5"), Some("Opus 5.5")));
+        assert!(!s.set_agent_model(&a, Some("claude-opus-5-5"), Some("Opus 5.5")), "unchanged");
+        assert!(!s.set_agent_model(&a, Some(""), None), "blank ignored");
+        assert!(!s.set_agent_model(&AgentId("nope".into()), Some("x"), None));
+        s.save().unwrap();
+        let s2 = Store::load(&d.path().join("store.json")).unwrap();
+        let ag = s2.agent(&a).unwrap();
+        assert_eq!(ag.model.as_deref(), Some("Opus 5.5"));
+        assert_eq!(ag.model_id.as_deref(), Some("claude-opus-5-5"));
     }
 
     #[test]

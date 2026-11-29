@@ -325,7 +325,7 @@ pub fn start(app: AppHandle) -> anyhow::Result<()> {
             let live = |s: &str| tmux_session_live(&server_app, s);
             handle_msg_with(&server_core, msg, &mut sink, &live);
         },
-        move |usage| handle_usage(&usage_core, usage, &mut AppSink(usage_app.clone())),
+        move |msg| crate::agent_model::handle(&usage_core, msg, &usage_app),
     );
     let live = |s: &str| tmux_session_live(&app, s);
     drain_spool(&core, &mut AppSink(app.clone()), &live);

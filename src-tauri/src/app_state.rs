@@ -144,9 +144,26 @@ impl CoreState {
     }
 
     /// The command a new Claude agent runs: `claude` plus the configured
-    /// extra flags, in the user's login shell.
+    /// extra flags (and `--model <default>` unless they pick a model), in
+    /// the user's login shell.
     pub fn default_agent_command(&self) -> Vec<String> {
-        agent_command_with(&default_shell(), &lock(&self.settings).claude_args)
+        agent_command_with(&default_shell(), &self.launch_args(None))
+    }
+
+    /// The `claude` flags to launch with: Settings' extra flags plus a
+    /// `--model` for the agent's last known model (restart), else the
+    /// default model; see [`hmux_core::models::launch_args`].
+    pub fn launch_args(&self, last_model_id: Option<&str>) -> String {
+        let s = lock(&self.settings);
+        hmux_core::models::launch_args(&s.claude_args, s.default_model.as_deref(), last_model_id)
+    }
+
+    /// [`CoreState::launch_args`] for restarting `agent_id` (its last model).
+    pub fn restart_args(&self, agent_id: &str) -> String {
+        let last = lock(&self.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .and_then(|a| a.model_id.clone());
+        self.launch_args(last.as_deref())
     }
 
     /// Set (or clear) the focused agent; if the app window is active and
@@ -957,6 +974,43 @@ mod tests {
                 core.default_agent_command().last().unwrap(),
                 "exec claude --model opus"
             );
+        }
+
+        #[test]
+        fn default_model_flag_and_claude_args_precedence() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, _, _) = core(&dir);
+            let core = core.with_settings(Settings {
+                claude_args: "--verbose".into(),
+                default_model: Some("sonnet".into()),
+                ..Settings::default()
+            });
+            assert_eq!(
+                core.default_agent_command().last().unwrap(),
+                "exec claude --verbose --model sonnet"
+            );
+            let core = core.with_settings(Settings {
+                claude_args: "--model=haiku".into(),
+                default_model: Some("sonnet".into()),
+                ..Settings::default()
+            });
+            assert_eq!(core.default_agent_command().last().unwrap(), "exec claude --model=haiku");
+        }
+
+        #[test]
+        fn restart_args_reuse_last_model_else_default() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, a, b) = core(&dir);
+            let core = core.with_settings(Settings {
+                default_model: Some("opus".into()),
+                ..Settings::default()
+            });
+            lock(&core.store).set_agent_model(&a, Some("claude-haiku-4-5"), Some("Haiku 4.5"));
+            assert_eq!(core.restart_args(&a.0), "--model haiku");
+            assert_eq!(core.restart_args(&b.0), "--model opus", "no model seen: default");
+            assert_eq!(core.restart_args("gone"), "--model opus");
+            let core = core.with_settings(Settings::default());
+            assert_eq!(core.restart_args(&b.0), "");
         }
 
         #[test]

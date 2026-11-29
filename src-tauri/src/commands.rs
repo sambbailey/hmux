@@ -35,6 +35,12 @@ pub struct AgentDto {
     pub status_changed_ms: u64,
     /// A Terminal agent is running Claude Code (shown as a Claude tab).
     pub claude_active: bool,
+    /// Last reported model display name ("Opus 5.5"); absent when unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Its full id (`claude-opus-5-5`); absent when unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -67,6 +73,8 @@ impl From<&Agent> for AgentDto {
             kind: a.kind,
             status_changed_ms: a.status_changed_ms,
             claude_active: a.claude_active,
+            model: a.model.clone(),
+            model_id: a.model_id.clone(),
         }
     }
 }
@@ -328,11 +336,12 @@ pub fn rename_agent(
 }
 
 /// Kill and relaunch the agent's session: Claude agents resume their Claude
-/// session when known (`claude <flags> --resume <id>`, flags from Settings),
+/// session when known (`claude <flags> --resume <id>`, flags from Settings
+/// plus `--model` for the agent's last model, else the default model);
 /// shell agents get a login shell. Emits `agent-status` idle.
 #[tauri::command]
 pub fn restart_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
-    let args = state.settings().claude_args;
+    let args = state.restart_args(&agent_id);
     state
         .restart_agent(
             &agent_id,
@@ -470,6 +479,8 @@ mod tests {
             status: Status::Running,
             status_changed_ms: 5,
             claude_active: true,
+            model: None,
+            model_id: None,
         };
         let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
         assert_eq!(

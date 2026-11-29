@@ -28,6 +28,11 @@ pub struct Settings {
     /// hmux's own Claude Code statusLine is installed (prod only). Off for
     /// new users; the user's own statusline is restored when turned off.
     pub hmux_statusline: bool,
+    /// Model alias (`opus`/`sonnet`/`haiku`, see [`crate::models`]) new
+    /// Claude agents start with (`--model <alias>`); `None` = Claude Code's
+    /// own default. A `--model` in `claude_args` wins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
 }
 
 impl Default for Settings {
@@ -38,6 +43,7 @@ impl Default for Settings {
             sound: true,
             font_size: DEFAULT_FONT_SIZE,
             hmux_statusline: false,
+            default_model: None,
         }
     }
 }
@@ -54,6 +60,15 @@ fn check_claude_args(args: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn check_default_model(m: Option<&str>) -> anyhow::Result<()> {
+    match m {
+        Some(a) if !crate::models::valid_alias(a) => {
+            Err(anyhow!("default model must be opus, sonnet or haiku"))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn check_font_size(size: u8) -> anyhow::Result<()> {
     if !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&size) {
         return Err(anyhow!(
@@ -67,12 +82,14 @@ impl Settings {
     /// Reject (never clamp) invalid values.
     pub fn validate(&self) -> anyhow::Result<()> {
         check_font_size(self.font_size)?;
+        check_default_model(self.default_model.as_deref())?;
         check_claude_args(&self.claude_args)
     }
 
     /// Trim `claude_args`, then [`Settings::validate`].
     pub fn normalized(mut self) -> anyhow::Result<Settings> {
         self.claude_args = self.claude_args.trim().to_string();
+        self.default_model = self.default_model.filter(|m| !m.trim().is_empty());
         self.validate()?;
         Ok(self)
     }
@@ -91,6 +108,9 @@ impl Settings {
         s.claude_args = s.claude_args.trim().to_string();
         if check_claude_args(&s.claude_args).is_err() {
             s.claude_args = d.claude_args;
+        }
+        if check_default_model(s.default_model.as_deref()).is_err() {
+            s.default_model = None;
         }
         s
     }
@@ -186,6 +206,7 @@ mod tests {
             sound: false,
             font_size: 16,
             hmux_statusline: true,
+            default_model: Some("sonnet".into()),
         };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);
@@ -230,5 +251,28 @@ mod tests {
         assert!(Settings { claude_args: "a\nb".into(), ..Settings::default() }
             .normalized()
             .is_err());
+    }
+
+    #[test]
+    fn default_model_validated_and_reset_on_load() {
+        let ok = Settings { default_model: Some("opus".into()), ..Settings::default() };
+        assert!(ok.validate().is_ok());
+        let bad = Settings { default_model: Some("gpt".into()), ..Settings::default() };
+        assert!(bad.validate().is_err());
+        let blank = Settings { default_model: Some(" ".into()), ..Settings::default() }
+            .normalized()
+            .unwrap();
+        assert_eq!(blank.default_model, None, "blank means Claude Code's default");
+        let v = serde_json::to_value(&ok).unwrap();
+        assert_eq!(v["defaultModel"], "opus");
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, r#"{"defaultModel": "nope", "sound": false}"#).unwrap();
+        let s = Settings::load(&p);
+        assert_eq!(s.default_model, None);
+        assert!(!s.sound);
+        std::fs::write(&p, r#"{"defaultModel": "haiku"}"#).unwrap();
+        assert_eq!(Settings::load(&p).default_model.as_deref(), Some("haiku"));
     }
 }

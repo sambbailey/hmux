@@ -2,14 +2,16 @@
 //! usage, send it to the app, or — when the app is down — save it to
 //! `<data dir>/usage.json` for the next launch. Never relaunches the app,
 //! never spools, never writes stdout, and needs no `HMUX_AGENT_ID` (the
-//! statusline runs for every Claude session; usage is account-wide).
+//! statusline runs for every Claude session; usage is account-wide). When
+//! `HMUX_AGENT_ID` is set (inside an hmux agent) the same line also carries
+//! that agent's current model.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hmux_core::ipc::{self, UsageMessage};
 use hmux_core::paths::Paths;
-use hmux_core::usage::{self, Usage};
+use hmux_core::usage;
 
 pub const ARG: &str = "usage";
 /// The statusline payload is small; anything bigger is not it.
@@ -25,13 +27,42 @@ pub fn run() {
 }
 
 /// Forward the plan usage in a statusline payload (shared with
-/// `hmux-hook statusline`). No usage in it → nothing happens.
+/// `hmux-hook statusline`), plus the agent's current model when run inside
+/// an hmux agent (`HMUX_AGENT_ID`). Neither in it → nothing happens.
 pub fn forward(input: &[u8]) {
-    let Some(u) = usage::parse_statusline(input, crate::now_ms()) else {
+    let agent = hmux_core::env::var("AGENT_ID");
+    let Some(msg) = message(input, agent, crate::now_ms()) else {
         return;
     };
     let (socket, file) = targets();
-    deliver(&u, &socket, &file);
+    deliver_msg(&msg, &socket, &file);
+}
+
+/// The line to send for a statusline payload: its usage, and — with
+/// `agent_id` — the agent's model (`model.id`, `model.display_name`).
+/// `None` when there is nothing to send.
+pub fn message(input: &[u8], agent_id: Option<String>, now_ms: u64) -> Option<UsageMessage> {
+    let v: serde_json::Value = serde_json::from_slice(input).ok()?;
+    let text = |key: &str| {
+        v.get("model")
+            .and_then(|m| m.get(key))
+            .and_then(|s| s.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let mut msg = UsageMessage {
+        usage: usage::from_statusline_value(&v, now_ms),
+        ..Default::default()
+    };
+    if let Some(id) = agent_id.filter(|id| !id.is_empty()) {
+        msg.model_id = text("id");
+        msg.model_display = text("display_name");
+        if msg.model_id.is_some() || msg.model_display.is_some() {
+            msg.agent_id = Some(id);
+        }
+    }
+    (msg.usage.is_some() || msg.agent_id.is_some()).then_some(msg)
 }
 
 /// Socket and fallback file. Inside an hmux agent `HMUX_SOCKET`/`HMUX_SPOOL`
@@ -50,12 +81,16 @@ fn targets() -> (PathBuf, PathBuf) {
     (socket, file)
 }
 
-/// Send over the socket; on failure write the file (only if newer).
-pub fn deliver(u: &Usage, socket: &Path, file: &Path) {
-    let msg = UsageMessage { usage: u.clone() };
-    if !socket.as_os_str().is_empty() && ipc::send(socket, &msg, SEND_TIMEOUT).is_ok() {
+/// Send `msg` over the socket; on failure write its usage (if any) to the
+/// file, only if newer. The model part needs a live app (it is in-memory
+/// state there, and the next statusline update re-sends it anyway).
+pub fn deliver_msg(msg: &UsageMessage, socket: &Path, file: &Path) {
+    if !socket.as_os_str().is_empty() && ipc::send(socket, msg, SEND_TIMEOUT).is_ok() {
         return;
     }
+    let Some(u) = &msg.usage else {
+        return;
+    };
     if file.as_os_str().is_empty() {
         return;
     }
@@ -68,8 +103,14 @@ pub fn deliver(u: &Usage, socket: &Path, file: &Path) {
 mod tests {
     use super::*;
     use hmux_core::ipc::HookServer;
-    use hmux_core::usage::UsageWindow;
+    use hmux_core::usage::{Usage, UsageWindow};
     use std::sync::{mpsc, Mutex};
+
+    /// Plain usage, as an older hook (or a non-agent statusline) sends it.
+    fn deliver(u: &Usage, socket: &Path, file: &Path) {
+        let msg = UsageMessage { usage: Some(u.clone()), ..Default::default() };
+        deliver_msg(&msg, socket, file);
+    }
 
     fn sample(ms: u64) -> Usage {
         Usage {
@@ -93,8 +134,58 @@ mod tests {
             },
         );
         deliver(&sample(5), &sock, &file);
-        assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), sample(5));
+        let got = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(got.usage, Some(sample(5)));
+        assert_eq!(got.agent_id, None);
         assert!(!file.exists());
+    }
+
+    const PAYLOAD: &str = r#"{"session_id":"s","model":{"id":"claude-opus-5-5","display_name":"Opus 5.5"},
+        "rate_limits":{"five_hour":{"used_percentage":26,"resets_at":1764445800}}}"#;
+
+    #[test]
+    fn message_carries_model_only_inside_an_agent() {
+        let m = message(PAYLOAD.as_bytes(), None, 9).unwrap();
+        assert!(m.usage.is_some());
+        assert_eq!((m.agent_id, m.model_id, m.model_display), (None, None, None));
+
+        let m = message(PAYLOAD.as_bytes(), Some("a000001".into()), 9).unwrap();
+        assert_eq!(m.usage.as_ref().unwrap().observed_ms, 9);
+        assert_eq!(m.agent_id.as_deref(), Some("a000001"));
+        assert_eq!(m.model_id.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(m.model_display.as_deref(), Some("Opus 5.5"));
+    }
+
+    #[test]
+    fn message_model_without_usage_and_nothing_cases() {
+        let no_limits = br#"{"model":{"id":"claude-sonnet-4-5","display_name":"Sonnet 4.5"}}"#;
+        let m = message(no_limits, Some("a1".into()), 1).unwrap();
+        assert_eq!(m.usage, None);
+        assert_eq!(m.model_display.as_deref(), Some("Sonnet 4.5"));
+        assert_eq!(message(no_limits, None, 1), None, "no usage, no agent");
+        assert_eq!(message(br#"{"model":{"id":" "}}"#, Some("a1".into()), 1), None);
+        assert_eq!(message(b"not json", Some("a1".into()), 1), None);
+        assert_eq!(message(no_limits, Some(String::new()), 1), None);
+    }
+
+    #[test]
+    fn model_only_message_reaches_app_and_never_writes_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("hmux.sock");
+        let file = dir.path().join("usage.json");
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let _h = HookServer::bind(&sock).unwrap().spawn_with(
+            |_| {},
+            move |u| {
+                let _ = tx.lock().unwrap().send(u);
+            },
+        );
+        let msg = message(br#"{"model":{"display_name":"Haiku 4.5"}}"#, Some("a1".into()), 1).unwrap();
+        deliver_msg(&msg, &sock, &file);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), msg);
+        deliver_msg(&msg, &dir.path().join("none.sock"), &file);
+        assert!(!file.exists(), "no usage → nothing saved");
     }
 
     #[test]

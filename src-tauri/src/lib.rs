@@ -1,6 +1,7 @@
 //! hmux Tauri app: wires hmux-core into commands, events, the hook
 //! runtime and native notifications.
 
+pub mod agent_model;
 pub mod app_state;
 pub mod commands;
 pub mod eventlog;
