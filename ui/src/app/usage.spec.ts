@@ -27,12 +27,12 @@ const usage = (over: Partial<UsageDto> = {}): UsageDto => ({
 });
 
 describe('usage formatting', () => {
-  it('levels: amber at 80, red at 95', () => {
+  it('levels: orange at 70, red at 90', () => {
     expect(usageLevel(0)).toBe('ok');
-    expect(usageLevel(79)).toBe('ok');
-    expect(usageLevel(80)).toBe('warn');
-    expect(usageLevel(94)).toBe('warn');
-    expect(usageLevel(95)).toBe('crit');
+    expect(usageLevel(69)).toBe('ok');
+    expect(usageLevel(70)).toBe('warn');
+    expect(usageLevel(89)).toBe('warn');
+    expect(usageLevel(90)).toBe('crit');
     expect(usageLevel(100)).toBe('crit');
   });
 

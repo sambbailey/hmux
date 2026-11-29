@@ -31,9 +31,9 @@ const MUTED: &str = "\x1b[38;5;245m";
 const AMBER: &str = "\x1b[38;5;214m";
 const RED: &str = "\x1b[38;5;203m";
 /// Usage at or above this (rounded) percent is amber.
-pub const WARN_PCT: i64 = 80;
+pub const WARN_PCT: i64 = 70;
 /// Usage at or above this (rounded) percent is red.
-pub const HOT_PCT: i64 = 95;
+pub const HOT_PCT: i64 = 90;
 
 pub fn run() {
     let input = crate::read_stdin(crate::usage::STDIN_CAP);
@@ -411,14 +411,14 @@ mod tests {
             let v = json!({"rate_limits": {"five_hour": {"used_percentage": five}, "seven_day": {"used_percentage": week}}});
             line(&v, &no_git)
         };
-        let l = at(79.0, 79.4);
+        let l = at(69.0, 69.4);
         assert!(!l.contains(AMBER) && !l.contains(RED), "{l:?}");
-        let l = at(80.0, 79.6);
-        assert!(l.contains(&format!("{AMBER}5h 80%{RESET}")), "{l:?}");
-        assert!(l.contains(&format!("{AMBER}wk 80%{RESET}")), "rounded value decides: {l:?}");
-        let l = at(94.4, 95.0);
-        assert!(l.contains(&format!("{AMBER}5h 94%{RESET}")), "{l:?}");
-        assert!(l.contains(&format!("{RED}wk 95%{RESET}")), "{l:?}");
+        let l = at(70.0, 69.6);
+        assert!(l.contains(&format!("{AMBER}5h 70%{RESET}")), "{l:?}");
+        assert!(l.contains(&format!("{AMBER}wk 70%{RESET}")), "rounded value decides: {l:?}");
+        let l = at(89.4, 90.0);
+        assert!(l.contains(&format!("{AMBER}5h 89%{RESET}")), "{l:?}");
+        assert!(l.contains(&format!("{RED}wk 90%{RESET}")), "{l:?}");
         let l = at(100.0, 150.0);
         assert!(l.contains(&format!("{RED}5h 100%{RESET}")), "{l:?}");
         assert!(l.contains(&format!("{RED}wk 100%{RESET}")), "clamped: {l:?}");

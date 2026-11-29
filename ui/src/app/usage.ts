@@ -1,9 +1,9 @@
 import type { UsageDto, UsageWindowDto } from './api.service';
 
 /** Amber at/above this percentage. */
-export const WARN_PCT = 80;
+export const WARN_PCT = 70;
 /** Red at/above this percentage. */
-export const CRIT_PCT = 95;
+export const CRIT_PCT = 90;
 /** Older observations are shown dimmed with an "Updated" time. */
 export const STALE_MS = 6 * 60 * 60 * 1000;
 

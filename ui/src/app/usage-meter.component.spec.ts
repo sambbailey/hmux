@@ -64,10 +64,10 @@ describe('UsageMeterComponent', () => {
   });
 
   it('colours by threshold', async () => {
-    const t = await setup(sample({ fiveHour: { pct: 80, resetsAt: null }, sevenDay: { pct: 95, resetsAt: null } }));
+    const t = await setup(sample({ fiveHour: { pct: 70, resetsAt: null }, sevenDay: { pct: 90, resetsAt: null } }));
     const levels = Array.from(t.el.querySelectorAll<HTMLElement>('.pill .gauge')).map((g) => g.dataset['level']);
     expect(levels).toEqual(['warn', 'crit']);
-    t.f.componentInstance.usage.set(sample({ fiveHour: { pct: 79, resetsAt: null } }));
+    t.f.componentInstance.usage.set(sample({ fiveHour: { pct: 69, resetsAt: null } }));
     await t.settle();
     expect(t.el.querySelector<HTMLElement>('.pill .gauge')!.dataset['level']).toBe('ok');
   });
