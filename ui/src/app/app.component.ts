@@ -209,7 +209,7 @@ function typingInField(el: Element | null): boolean {
       <div class="create">
         <img class="brand" src="icon.png" width="48" height="48" alt="" />
         <h1>hmux</h1>
-        <p class="lede">Choose a project folder to start running Claude Code agents in it.</p>
+        <p class="lede">Run AI agents and terminals side by side, one project at a time. Choose a project folder to get started.</p>
         <button type="button" class="primary" (click)="addWorkspace()">Choose folder…</button>
         @if (error(); as e) {
           <div class="error">{{ e }}</div>
