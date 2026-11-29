@@ -1560,7 +1560,9 @@ name = "hmux-hook"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "dirs 6.0.0",
  "hmux-core",
+ "libc",
  "serde_json",
  "tempfile",
 ]

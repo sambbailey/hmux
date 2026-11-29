@@ -13,7 +13,7 @@ use hmux_core::usage::{self, Usage};
 
 pub const ARG: &str = "usage";
 /// The statusline payload is small; anything bigger is not it.
-const STDIN_CAP: u64 = 1024 * 1024;
+pub const STDIN_CAP: u64 = 1024 * 1024;
 /// Keep the statusline fast.
 const SEND_TIMEOUT: Duration = Duration::from_millis(30);
 
@@ -21,7 +21,13 @@ pub fn run() {
     let Some(input) = crate::read_stdin(STDIN_CAP) else {
         return;
     };
-    let Some(u) = usage::parse_statusline(&input, crate::now_ms()) else {
+    forward(&input);
+}
+
+/// Forward the plan usage in a statusline payload (shared with
+/// `hmux-hook statusline`). No usage in it → nothing happens.
+pub fn forward(input: &[u8]) {
+    let Some(u) = usage::parse_statusline(input, crate::now_ms()) else {
         return;
     };
     let (socket, file) = targets();

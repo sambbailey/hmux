@@ -8,8 +8,13 @@
 //!
 //! `hmux-hook usage` is separate: fed the statusLine JSON, it forwards plan
 //! usage to the app (see [`usage`]). It ignores `HMUX_AGENT_ID`.
+//!
+//! `hmux-hook statusline` is hmux's own statusLine command: it forwards the
+//! usage the same way, then prints one status line to stdout (see
+//! [`statusline`]).
 
 mod relaunch;
+mod statusline;
 mod usage;
 
 use std::io::Read;
@@ -39,6 +44,10 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some(usage::ARG) {
         usage::run();
+        std::process::exit(0);
+    }
+    if std::env::args().nth(1).as_deref() == Some(statusline::ARG) {
+        statusline::run();
         std::process::exit(0);
     }
     run();

@@ -42,6 +42,11 @@ impl Usage {
 /// window.
 pub fn parse_statusline(input: &[u8], observed_ms: u64) -> Option<Usage> {
     let v: Value = serde_json::from_slice(input).ok()?;
+    from_statusline_value(&v, observed_ms)
+}
+
+/// [`parse_statusline`] over an already-parsed payload.
+pub fn from_statusline_value(v: &Value, observed_ms: u64) -> Option<Usage> {
     let limits = v.get("rate_limits")?;
     let five_hour = window(limits.get("five_hour"));
     let seven_day = window(limits.get("seven_day"));
