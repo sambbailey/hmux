@@ -177,7 +177,7 @@ function typingInField(el: Element | null): boolean {
   styles: [
     `
       :host { display: block; position: relative; height: 100%; color: var(--text); background: var(--pane-bg); }
-      :host(.mac) { --titlebar-h: 32px; }
+      :host(.mac) { --titlebar-h: 44px; }
       .layout { display: flex; height: 100%; }
       agm-workspace-rail { flex: none; }
       button { font: inherit; color: inherit; cursor: default; }
