@@ -52,3 +52,13 @@ The tray loads `tray@2x.png` through `tauri::include_image!` with
 `icon_as_template(true)` (see `src-tauri/src/lifecycle.rs`). AppKit scales the
 image to the menu bar height and tints it for light and dark bars. The
 needs-you count still appears as the tray title next to the glyph.
+
+## hmux Dev icon
+
+The dev flavour (`hmux Dev`, see `docs/dev-vs-prod.md`) uses the same icon
+with an amber `DEV` pill in the bottom-right corner, so the two apps are easy
+to tell apart in the Dock and the app switcher. `hmux-dev.svg` is `hmux.svg`
+plus the badge; it renders to `hmux-dev-1024.png` and the set in
+`src-tauri/icons-dev/` exactly as above (same Chrome command with
+`hmux-dev.svg`, then `sips` into `src-tauri/icons-dev/` and `iconutil` for
+`icon.icns`). The tray glyph is shared.
