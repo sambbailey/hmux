@@ -252,9 +252,13 @@ pub fn handle_msg_with(
 /// Apply a usage observation from `hmux-hook usage`: keep it if newer,
 /// persist, emit `usage-changed`. Older (out-of-order) updates are ignored.
 pub fn handle_usage(state: &CoreState, usage: Usage, sink: &mut impl EventSink) {
-    let dto = UsageDto::from(&usage);
+    // Emit what was stored (missing windows carried over), not the raw
+    // update: a statusline line without five_hour (e.g. right after /model)
+    // must not make the UI drop the Session gauge.
     if state.apply_usage(usage) {
-        sink.usage_changed(&dto);
+        if let Some(current) = state.usage() {
+            sink.usage_changed(&UsageDto::from(&current));
+        }
     }
 }
 
@@ -808,6 +812,19 @@ mod tests {
             seven_day: None,
             observed_ms: ms,
         }
+    }
+
+    #[test]
+    fn emitted_usage_keeps_a_window_the_update_omits() {
+        let f = fixture();
+        let mut sink = UsageSink::default();
+        let w = |p| Some(hmux_core::usage::UsageWindow { pct: p, resets_at: Some(4_000_000_000) });
+        handle_usage(&f.state, Usage { five_hour: w(8.0), seven_day: w(75.0), observed_ms: 1 }, &mut sink);
+        // e.g. right after /model: the statusline line has no five_hour.
+        handle_usage(&f.state, Usage { five_hour: None, seven_day: w(76.0), observed_ms: 2 }, &mut sink);
+        let last = sink.0.last().unwrap();
+        assert_eq!(last.five_hour.as_ref().map(|x| x.pct), Some(8.0), "{last:?}");
+        assert_eq!(last.seven_day.as_ref().map(|x| x.pct), Some(76.0));
     }
 
     #[test]
