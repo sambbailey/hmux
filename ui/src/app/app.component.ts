@@ -636,7 +636,14 @@ export class AppComponent implements OnInit, OnDestroy {
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
       this.api.onAgentRemoved((e) => this.dropAgent(e.agentId)),
       this.api.onAgentUpdated((e) => this.patchAgent(e.agentId, { name: e.name })),
-      this.api.onAgentModel((e) => this.patchAgent(e.agentId, { model: e.model, modelId: e.modelId })),
+      this.api.onAgentModel((e) =>
+        this.patchAgent(
+          e.agentId,
+          e.modelChoice === undefined
+            ? { model: e.model, modelId: e.modelId }
+            : { model: e.model, modelId: e.modelId, modelChoice: e.modelChoice },
+        ),
+      ),
       this.api.onWorkspacesChanged(() => void this.refetch()),
       this.api.onWorkspaceRemoved((e) => this.dropWorkspace(e.workspaceId)),
       this.api.onSettingsChanged((s) => this.settings.set(s)),
@@ -894,7 +901,7 @@ export class AppComponent implements OnInit, OnDestroy {
     ev.preventDefault();
     this.menu
       .show(
-        agent,
+        this.models.withChoice(agent),
         (action) => void this.onMenuAction(action, agent),
         (choice) => void this.switchModel(agent, choice),
       )

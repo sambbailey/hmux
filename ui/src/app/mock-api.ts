@@ -381,7 +381,7 @@ export class MockHmuxApi implements Api {
     setTimeout(() => {
       if (a.model === next.model) return;
       Object.assign(a, next);
-      this.emit('agent-model', { agentId, ...next });
+      this.emit('agent-model', { agentId, ...next, modelChoice: a.modelChoice ?? null });
     }, MOCK_MODEL_MS);
   }
   async resizePane(): Promise<void> {}
@@ -402,6 +402,12 @@ export class MockHmuxApi implements Api {
       w.agents = w.agents.filter((a) => a.id !== agentId);
       if (w.lastAgentId === agentId) w.lastAgentId = w.agents[0]?.id ?? null;
     });
+  }
+  async setModelChoice(agentId: string, choice: string | null): Promise<void> {
+    const a = this.agent(agentId);
+    if (!a) throw new Error(`no such agent: ${agentId}`);
+    a.modelChoice = choice === DEFAULT_MODEL ? null : choice;
+    this.emit('agent-model', { agentId, model: a.model ?? null, modelId: a.modelId ?? null, modelChoice: a.modelChoice });
   }
   async renameAgent(agentId: string, name: string): Promise<AgentDto> {
     const a = this.agent(agentId);

@@ -11,7 +11,7 @@ import {
   viewChild,
 } from '@angular/core';
 import type { AgentDto } from './api.service';
-import { BUSY_HINT, FAVORITE_MODELS, MODELS, ModelChoice, ModelSwitcher, canSwitchModel, listedModel } from './model';
+import { BUSY_HINT, DEFAULT_MODEL, FAVORITE_MODELS, MODELS, ModelChoice, ModelSwitcher, canSwitchModel, chosenValue } from './model';
 
 /** One clickable row of the panel; `key` is unique (a model can be in both sections). */
 interface Row {
@@ -38,8 +38,9 @@ export function matchesModel(m: ModelChoice, q: string): boolean {
 
 /**
  * Pane-footer model switcher: a pill (the usage meter's look) reading
- * "Opus 5.5 ⌃" that opens a panel upward with a search field, Favorites and
- * All models. Type to filter; ↑/↓, Enter and Esc work from the field. Picking
+ * "Opus 5.5 ⌃" ("Default · Opus 5.5 ⌃" on Claude Code's default) that opens
+ * a panel upward with a search field, Favorites and All models. The ✓ (and
+ * the starting highlight) is on the agent's choice, not the reported model. Type to filter; ↑/↓, Enter and Esc work from the field. Picking
  * types `/model <value>` into the agent's pane — only while the agent is idle
  * or done; otherwise rows are disabled under a note. The picked name shows
  * dimmed until the statusline confirms it.
@@ -61,9 +62,12 @@ export function matchesModel(m: ModelChoice, q: string): boolean {
       [class.open]="open()"
       aria-haspopup="listbox"
       [attr.aria-expanded]="open()"
-      [attr.aria-label]="'Model: ' + shown().label + '. Change model'"
+      [attr.aria-label]="'Model: ' + (shown().isDefault ? 'Default, ' : '') + shown().label + '. Change model'"
       (click)="toggle()"
     >
+      @if (shown().isDefault) {
+        <span class="def">Default ·</span>
+      }
       <span class="name">{{ shown().label }}</span>
       <svg class="chev" width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
         <path d="M1.5 5l2.5-2.5L6.5 5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
@@ -116,6 +120,9 @@ export function matchesModel(m: ModelChoice, q: string): boolean {
                   @if (r.model.note) {
                     <span class="note">({{ r.model.note }})</span>
                   }
+                  @if (r.model.value === defaultValue && resolved()) {
+                    <span class="resolved">· {{ resolved() }}</span>
+                  }
                   <span class="check" aria-hidden="true">{{ r.model.value === current() ? '✓' : '' }}</span>
                 </button>
               }
@@ -132,6 +139,7 @@ export function matchesModel(m: ModelChoice, q: string): boolean {
     /* Look: .hmx-pill / .hmx-pop (styles.css), shared with the usage meter. */
     .model-btn { gap: 6px; }
     .name { color: var(--text); }
+    .def { color: var(--text-3); }
     .model-btn.pending .name { opacity: 0.55; }
     .chev { flex: none; color: var(--text-3); }
 
@@ -160,7 +168,8 @@ export function matchesModel(m: ModelChoice, q: string): boolean {
     .row.active:not(:disabled) { background: #1f1f24; }
     .row:disabled { color: var(--text-3); }
     .label { font-weight: 500; }
-    .note { color: var(--text-3); }
+    .note, .resolved { color: var(--text-3); }
+    .resolved { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .check { margin-left: auto; padding-left: 12px; color: var(--text-2); font-size: 11px; }
     .none { padding: 12px 10px; }
   `,
@@ -177,6 +186,7 @@ export class ModelPickerComponent {
   private readonly listEl = viewChild<ElementRef<HTMLElement>>('list');
 
   protected readonly busyHint = BUSY_HINT;
+  protected readonly defaultValue = DEFAULT_MODEL;
   readonly open = signal(false);
   readonly query = signal('');
   readonly active = signal(0);
@@ -185,15 +195,18 @@ export class ModelPickerComponent {
   readonly busy = computed(() => !canSwitchModel(this.agent()));
   readonly shown = computed(() => {
     this.switcher.pending();
+    this.switcher.choices();
     return this.switcher.display(this.agent());
   });
-  /** The value the agent is on (or was just switched to), for the check mark. */
+  /** The value the agent chose (or was just switched to), for the check mark. */
   readonly current = computed(() => {
     const p = this.switcher.pending()[this.agent().id];
     if (this.shown().pending && p) return p.value;
-    const a = this.agent();
-    return listedModel(a.modelId, a.model)?.value ?? null;
+    this.switcher.choices();
+    return chosenValue(this.switcher.withChoice(this.agent()));
   });
+  /** On Default: the model it resolved to, shown after the Default row. */
+  readonly resolved = computed(() => (this.current() === DEFAULT_MODEL ? (this.agent().model ?? null) : null));
   readonly sections = computed<Section[]>(() => {
     const q = this.query();
     const rows = (prefix: string, ms: readonly ModelChoice[]): Row[] =>
@@ -220,8 +233,10 @@ export class ModelPickerComponent {
     const r = this.btn().nativeElement.getBoundingClientRect();
     this.pos.set({ bottom: Math.round(window.innerHeight - r.top + GAP), right: Math.round(window.innerWidth - r.right) });
     this.query.set('');
-    this.active.set(0);
+    // Start on the chosen row, so the highlight and the ✓ agree.
+    this.active.set(Math.max(0, this.rows().findIndex((r) => r.model.value === this.current())));
     this.open.set(true);
+    this.scrollActive();
   }
 
   close(): void {

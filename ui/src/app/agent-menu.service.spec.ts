@@ -102,7 +102,7 @@ describe('AgentMenuService', () => {
 
   it('with a model handler, a Claude tab gets Model ▸ after Restart; picking calls back', async () => {
     const picked: string[] = [];
-    const idle = { ...agent, status: 'idle', model: 'Opus 5.5', modelId: 'claude-opus-5-5' };
+    const idle = { ...agent, status: 'idle', model: 'Opus 5.5', modelId: 'claude-opus-5-5', modelChoice: 'claude-opus-5-5' };
     await new AgentMenuService().show(idle, () => {}, (c) => picked.push(c.value));
     expect(menu.items.map((i) => i.text ?? i.item)).toEqual([
       'Rename…',
@@ -128,6 +128,11 @@ describe('AgentMenuService', () => {
     // Submenu children are closed too.
     for (const i of sub.items) expect(i.close).toHaveBeenCalledTimes(1);
     expect(sub.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('the check is on the choice: Default when the agent chose none', () => {
+    const onDefault = { ...agent, status: 'idle', model: 'Opus 5.5', modelId: 'claude-opus-5-5' };
+    expect(modelMenuEntries(onDefault)!.filter((m) => m.checked).map((m) => m.choice.value)).toEqual(['default']);
   });
 
   it('a busy agent gets disabled model items and the hint', async () => {

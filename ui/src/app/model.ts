@@ -61,6 +61,17 @@ export function listedModel(modelId: string | null | undefined, model?: string |
   );
 }
 
+/**
+ * The picker row the agent's choice ticks: Default when it chose none (or
+ * `default`), the chosen model when hmux lists it, else (an alias such as
+ * `opus`, or an id hmux doesn't list) the listed model it reports.
+ */
+export function chosenValue(agent: AgentDto): string | null {
+  const c = agent.modelChoice;
+  if (!c || c === DEFAULT_MODEL) return DEFAULT_MODEL;
+  return modelByValue(c)?.value ?? listedModel(agent.modelId, agent.model)?.value ?? null;
+}
+
 /** Settings → Agents → Default model (`null` = Claude Code's own default). */
 export const DEFAULT_MODEL_CHOICES: { value: string | null; label: string }[] = MODELS.map((m) => ({
   value: m.value === DEFAULT_MODEL ? null : m.value,
@@ -104,40 +115,79 @@ const ATTACH_RETRY_MS = 150;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Switches an agent's model by typing `/model <value>` into its pane. */
+/** The footer pill: the model name, after a muted "Default ·" when the agent is on its default. */
+export interface ModelDisplay {
+  label: string;
+  /** An unconfirmed pick (shown dimmed). */
+  pending: boolean;
+  /** The agent's choice is Default and `label` is the model it resolved to. */
+  isDefault: boolean;
+}
+
+/**
+ * Switches an agent's model by typing `/model <value>` into its pane, and
+ * records the pick as the agent's choice (`set_model_choice`).
+ */
 @Injectable({ providedIn: 'root' })
 export class ModelSwitcher {
   private readonly api = inject(HmuxApi);
   /** Optimistic picks by agent id. */
   readonly pending = signal<Record<string, PendingModel>>({});
-
   /**
-   * The label to show and whether it is still unconfirmed. Unknown model →
-   * "Model".
+   * Choices just made, by agent id (`null` = Default), shown before the
+   * backend's `agent-model` event patches the agent.
    */
-  display(agent: AgentDto, now = Date.now()): { label: string; pending: boolean } {
-    const p = this.pending()[agent.id];
-    const reported = agent.model ?? null;
-    if (p && p.from === reported && now - p.at < PENDING_MS) return { label: p.label, pending: true };
-    return { label: reported ?? 'Model', pending: false };
+  readonly choices = signal<Record<string, string | null>>({});
+
+  /** `agent` with any choice just made applied. */
+  withChoice(agent: AgentDto): AgentDto {
+    const c = this.choices();
+    return agent.id in c ? { ...agent, modelChoice: c[agent.id] } : agent;
   }
 
   /**
-   * Type `/model <value>` + Enter into the agent's pane. Refuses (false)
-   * unless the agent is idle or done. Retries while the pane attaches.
+   * What the pill shows: an unconfirmed pick (dimmed); else, on Default,
+   * the resolved model (with `isDefault`) or "Default" while unknown; else
+   * the reported model, the chosen one's name, or "Model".
+   */
+  display(agent: AgentDto, now = Date.now()): ModelDisplay {
+    const a = this.withChoice(agent);
+    const p = this.pending()[a.id];
+    const reported = a.model ?? null;
+    if (p && p.from === reported && now - p.at < PENDING_MS) return { label: p.label, pending: true, isDefault: false };
+    if (chosenValue(a) === DEFAULT_MODEL) {
+      return reported ? { label: reported, pending: false, isDefault: true } : { label: 'Default', pending: false, isDefault: false };
+    }
+    return { label: reported ?? modelByValue(a.modelChoice)?.label ?? 'Model', pending: false, isDefault: false };
+  }
+
+  /**
+   * Type `/model <value>` + Enter into the agent's pane, then record the
+   * choice. Refuses (false) unless the agent is idle or done. Retries while
+   * the pane attaches.
    */
   async choose(agent: AgentDto, choice: ModelChoice): Promise<boolean> {
     if (!canSwitchModel(agent)) return false;
     await this.write(agent.id, `/model ${choice.value}`);
     await sleep(ENTER_DELAY_MS);
     await this.api.writePane(agent.id, '\r');
-    if (choice.value !== listedModel(agent.modelId, agent.model)?.value) {
+    const isDefault = choice.value === DEFAULT_MODEL;
+    if (!isDefault && choice.value !== listedModel(agent.modelId, agent.model)?.value) {
       const p: PendingModel = { value: choice.value, label: choice.label, from: agent.model ?? null, at: Date.now() };
       this.pending.update((m) => ({ ...m, [agent.id]: p }));
       setTimeout(() => {
         if (this.pending()[agent.id] !== p) return;
         this.pending.update(({ [agent.id]: _, ...rest }) => rest);
       }, PENDING_MS);
+    } else {
+      this.pending.update(({ [agent.id]: _, ...rest }) => rest);
+    }
+    const value = isDefault ? null : choice.value;
+    this.choices.update((m) => ({ ...m, [agent.id]: value }));
+    try {
+      await this.api.setModelChoice(agent.id, value);
+    } catch (e) {
+      console.warn('saving model choice failed', e);
     }
     return true;
   }

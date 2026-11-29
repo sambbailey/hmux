@@ -8,6 +8,7 @@ import {
   MODELS,
   ModelSwitcher,
   canSwitchModel,
+  chosenValue,
   listedModel,
   modelByValue,
   showsModel,
@@ -51,6 +52,16 @@ describe('model helpers', () => {
     expect(listedModel(null)).toBeNull();
   });
 
+  it('chosenValue: Default when no choice, the listed choice, else the reported model', () => {
+    const a = { id: 'a', name: 'a', status: 'idle', model: 'Opus 5.5', modelId: 'claude-opus-5-5' };
+    expect(chosenValue(a)).toBe(DEFAULT_MODEL);
+    expect(chosenValue({ ...a, modelChoice: null })).toBe(DEFAULT_MODEL);
+    expect(chosenValue({ ...a, modelChoice: 'default' })).toBe(DEFAULT_MODEL);
+    expect(chosenValue({ ...a, modelChoice: 'claude-haiku-4-5' })).toBe('claude-haiku-4-5');
+    expect(chosenValue({ ...a, modelChoice: 'opus' })).toBe('claude-opus-5-5');
+    expect(chosenValue({ id: 'a', name: 'a', status: 'idle', modelChoice: 'opus' })).toBeNull();
+  });
+
   it('validModelValue allows aliases and claude- ids only', () => {
     expect(['opus', 'sonnet', 'haiku', 'claude-opus-5-5'].every(validModelValue)).toBe(true);
     expect(['default', 'gpt-5', 'claude-x y', 'claude-', ''].some(validModelValue)).toBe(false);
@@ -82,7 +93,7 @@ describe('ModelSwitcher', () => {
       const writePane = vi.fn(async (_id: string, _d: string) => {
         if (fails-- > 0) throw 'pane a1 not attached';
       });
-      TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: { writePane } }] });
+      TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: { writePane, setModelChoice: vi.fn(async () => {}) } }] });
       const sw = TestBed.inject(ModelSwitcher);
       const done = sw.choose({ id: 'a1', name: 'a', status: 'idle' }, { value: 'opus', label: 'Opus' });
       await vi.advanceTimersByTimeAsync(1000);
@@ -95,11 +106,11 @@ describe('ModelSwitcher', () => {
 
   it('picking the current model sends it but shows nothing pending', async () => {
     const writePane = vi.fn(async () => {});
-    TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: { writePane } }] });
+    TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: { writePane, setModelChoice: vi.fn(async () => {}) } }] });
     const sw = TestBed.inject(ModelSwitcher);
     const agent = { id: 'a1', name: 'a', status: 'idle', model: 'Opus 5.5', modelId: 'claude-opus-5-5' };
     await sw.choose(agent, modelByValue('claude-opus-5-5')!);
     expect(writePane).toHaveBeenCalledTimes(2);
-    expect(sw.display(agent)).toEqual({ label: 'Opus 5.5', pending: false });
+    expect(sw.display(agent)).toEqual({ label: 'Opus 5.5', pending: false, isDefault: false });
   });
 });

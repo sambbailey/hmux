@@ -20,6 +20,11 @@ export interface AgentDto {
   model?: string | null;
   /** Its full id (`claude-opus-5-5`). */
   modelId?: string | null;
+  /**
+   * The model the user chose (alias or id, as sent to `/model`); absent or
+   * null = Claude Code's default. The reported `model` can't tell.
+   */
+  modelChoice?: string | null;
 }
 export interface WorkspaceDto {
   id: string;
@@ -51,6 +56,8 @@ export interface AgentModelEvent {
   agentId: string;
   model: string | null;
   modelId: string | null;
+  /** Absent (older backend) leaves the agent's choice unchanged. */
+  modelChoice?: string | null;
 }
 export interface AgentUpdatedEvent {
   agentId: string;
@@ -163,6 +170,10 @@ export class HmuxApi {
   }
   removeAgent(agentId: string): Promise<void> {
     return invoke('remove_agent', { agentId });
+  }
+  /** Record the user's model choice (`null` = Claude Code's default); emits `agent-model`. */
+  setModelChoice(agentId: string, choice: string | null): Promise<void> {
+    return invoke<void>('set_model_choice', { agentId, choice });
   }
   renameAgent(agentId: string, name: string): Promise<AgentDto> {
     return invoke<AgentDto>('rename_agent', { agentId, name });

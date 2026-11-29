@@ -17,7 +17,10 @@ class Host {
 }
 
 async function setup(agent: AgentDto = opus) {
-  const api = { writePane: vi.fn(async (_id: string, _d: string) => {}) };
+  const api = {
+    writePane: vi.fn(async (_id: string, _d: string) => {}),
+    setModelChoice: vi.fn(async (_id: string, _c: string | null) => {}),
+  };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
   const f = TestBed.createComponent(Host);
   f.componentInstance.agent.set(agent);
@@ -62,12 +65,27 @@ describe('matchesModel', () => {
 });
 
 describe('ModelPickerComponent', () => {
-  it('a pill with the model name and an up chevron; unknown reads "Model"', async () => {
-    const t = await setup();
+  it('a pill with the model name and an up chevron; on Default a muted "Default ·" prefix', async () => {
+    const t = await setup({ ...opus, modelChoice: 'claude-opus-5-5' });
     expect(t.btn().textContent!.trim()).toBe('Opus 5.5');
+    expect(t.btn().querySelector('.def')).toBeNull();
     expect(t.btn().classList).toContain('hmx-pill');
     expect(t.btn().querySelector('svg.chev')).toBeTruthy();
+    t.f.componentInstance.agent.set(opus);
+    await t.settle();
+    expect(t.btn().querySelector('.def')!.textContent!.trim()).toBe('Default ·');
+    expect(t.btn().querySelector('.name')!.textContent).toBe('Opus 5.5');
+    expect(t.btn().getAttribute('aria-label')).toBe('Model: Default, Opus 5.5. Change model');
+    // Default, nothing reported yet: just "Default".
     t.f.componentInstance.agent.set({ id: 'a2', name: 'x', status: 'idle' });
+    await t.settle();
+    expect(t.btn().textContent!.trim()).toBe('Default');
+    // An explicit choice not reported yet: its name.
+    t.f.componentInstance.agent.set({ id: 'a3', name: 'x', status: 'idle', modelChoice: 'claude-haiku-4-5' });
+    await t.settle();
+    expect(t.btn().textContent!.trim()).toBe('Haiku 4.5');
+    // An unlisted choice, nothing reported: "Model".
+    t.f.componentInstance.agent.set({ id: 'a4', name: 'x', status: 'idle', modelChoice: 'opus' });
     await t.settle();
     expect(t.btn().textContent!.trim()).toBe('Model');
   });
@@ -96,8 +114,58 @@ describe('ModelPickerComponent', () => {
     expect(t.btn().getAttribute('aria-expanded')).toBe('true');
   });
 
-  it('the current model has a ✓ on the right (by id), and only that one', async () => {
-    const t = await setup({ ...opus, modelId: 'claude-opus-5-5[1m]' });
+  it('no choice (Claude Code default) ticks Default, not the model it resolved to, and shows that model after it', async () => {
+    const t = await setup();
+    await t.openPanel();
+    const checked = t.rows().filter((r) => r.querySelector('.check')!.textContent === '✓');
+    expect(checked.map((r) => r.dataset['key'])).toEqual(['fav-default', 'all-default']);
+    expect(t.row('all-claude-opus-5-5').getAttribute('aria-selected')).toBe('false');
+    // Spaced by the row's flex gap: "Default (recommended) · Opus 5.5 ✓".
+    expect(Array.from(t.row('fav-default').children).map((c) => c.textContent)).toEqual([
+      'Default',
+      '(recommended)',
+      '· Opus 5.5',
+      '✓',
+    ]);
+    expect(t.row('fav-default').querySelector('.resolved')!.textContent).toBe('· Opus 5.5');
+    expect(t.row('all-claude-opus-5-5').querySelector('.resolved')).toBeNull();
+  });
+
+  it('Default with no model reported yet has no secondary text; an explicit choice none', async () => {
+    const t = await setup({ id: 'a2', name: 'x', status: 'idle' });
+    await t.openPanel();
+    expect(t.row('fav-default').querySelector('.check')!.textContent).toBe('✓');
+    expect(t.row('fav-default').querySelector('.resolved')).toBeNull();
+    t.btn().click();
+    t.f.componentInstance.agent.set({ ...opus, modelChoice: 'claude-opus-5-5' });
+    await t.settle();
+    await t.openPanel();
+    expect(t.row('fav-default').querySelector('.resolved')).toBeNull();
+  });
+
+  it('an alias choice ticks the listed model it reports', async () => {
+    const t = await setup({ ...opus, modelChoice: 'opus' });
+    await t.openPanel();
+    const checked = t.rows().filter((r) => r.querySelector('.check')!.textContent === '✓');
+    expect(checked.map((r) => r.dataset['key'])).toEqual(['all-claude-opus-5-5']);
+  });
+
+  it('the highlight starts on the chosen row', async () => {
+    const active = (t: Awaited<ReturnType<typeof setup>>) => t.el.querySelector<HTMLElement>('.row.active')?.dataset['key'];
+    const t = await setup({ ...opus, modelChoice: 'claude-haiku-4-5', model: 'Haiku 4.5', modelId: 'claude-haiku-4-5' });
+    await t.openPanel();
+    expect(active(t)).toBe('all-claude-haiku-4-5');
+    await t.key('ArrowDown');
+    expect(active(t)).toBe('all-claude-sonnet-5');
+    t.btn().click();
+    t.f.componentInstance.agent.set(opus);
+    await t.settle();
+    await t.openPanel();
+    expect(active(t)).toBe('fav-default');
+  });
+
+  it('the chosen model has a ✓ on the right (by value), and only that one', async () => {
+    const t = await setup({ ...opus, modelId: 'claude-opus-5-5[1m]', modelChoice: 'claude-opus-5-5' });
     await t.openPanel();
     const checked = t.rows().filter((r) => r.querySelector('.check')!.textContent === '✓');
     expect(checked.map((r) => r.dataset['key'])).toEqual(['all-claude-opus-5-5']);
@@ -228,6 +296,35 @@ describe('ModelPickerComponent', () => {
     expect(t.rows().length).toBe(2);
     expect(await TestBed.inject(ModelSwitcher).choose({ ...opus, status }, MODELS[4])).toBe(false);
     expect(t.api.writePane).not.toHaveBeenCalled();
+  });
+
+  it('picking records the choice: a model by value, Default as null; the ✓ follows at once', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await setup({ ...opus, modelChoice: 'claude-opus-5-5' });
+      await t.openPanel();
+      t.row('fav-default').click();
+      await vi.advanceTimersByTimeAsync(100);
+      t.f.detectChanges();
+      expect(t.api.writePane.mock.calls[0]).toEqual(['a1', '/model default']);
+      expect(t.api.setModelChoice).toHaveBeenLastCalledWith('a1', null);
+      // Optimistic: Default before the backend's event arrives, never dimmed.
+      expect(t.btn().querySelector('.def')!.textContent).toBe('Default ·');
+      expect(t.btn().querySelector('.name')!.textContent).toBe('Opus 5.5');
+      expect(t.btn().classList).not.toContain('pending');
+      await t.openPanel();
+      expect(t.row('fav-default').querySelector('.check')!.textContent).toBe('✓');
+      expect(t.row('all-claude-opus-5-5').querySelector('.check')!.textContent).toBe('');
+      t.row('all-claude-sonnet-5').click();
+      await vi.advanceTimersByTimeAsync(100);
+      t.f.detectChanges();
+      expect(t.api.setModelChoice).toHaveBeenLastCalledWith('a1', 'claude-sonnet-5');
+      await t.openPanel();
+      expect(t.row('fav-default').querySelector('.check')!.textContent).toBe('');
+      expect(t.row('all-claude-sonnet-5').querySelector('.check')!.textContent).toBe('✓');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('done counts as idle', async () => {

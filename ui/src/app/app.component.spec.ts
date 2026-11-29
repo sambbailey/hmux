@@ -75,6 +75,7 @@ function setup(
     reinstallHooks: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
     getUsage: vi.fn(async (): Promise<unknown> => null),
     writePane: vi.fn(async () => {}),
+    setModelChoice: vi.fn(async () => {}),
     ...over,
     onUsageChanged: async (cb: any) => ((handlers['usage'] = cb), () => {}),
     onSettingsChanged: async (cb: any) => ((handlers['settings'] = cb), () => {}),
@@ -1531,14 +1532,23 @@ describe('AppComponent', () => {
       h['model']({ agentId: 'a1', model: 'Sonnet 4.5', modelId: 'claude-sonnet-4-5' });
       f.detectChanges();
       expect(modelBtn(f)!.textContent).toContain('Sonnet 4.5');
+      // The event carries the choice too: Default gets the muted prefix.
+      expect(modelBtn(f)!.textContent).toContain('Default ·');
+      h['model']({ agentId: 'a1', model: 'Sonnet 4.5', modelId: 'claude-sonnet-4-5', modelChoice: 'claude-sonnet-4-5' });
+      f.detectChanges();
+      expect(modelBtn(f)!.textContent).not.toContain('Default');
+      // An older event without modelChoice leaves the choice alone.
+      h['model']({ agentId: 'a1', model: 'Sonnet 4.5', modelId: 'claude-sonnet-4-5[1m]' });
+      f.detectChanges();
+      expect(modelBtn(f)!.textContent).not.toContain('Default');
     });
 
-    it('unknown_model_reads_Model_and_plain_terminals_have_no_picker', async () => {
+    it('unknown_default_model_reads_Default_and_plain_terminals_have_no_picker', async () => {
       setup(withModels);
       const f = await render();
       f.componentInstance.select('a2');
       f.detectChanges();
-      expect(modelBtn(f)!.textContent).toContain('Model');
+      expect(modelBtn(f)!.textContent!.trim()).toBe('Default');
       f.componentInstance.select('a3');
       f.detectChanges();
       expect(modelBtn(f)).toBeNull();
@@ -1558,6 +1568,7 @@ describe('AppComponent', () => {
       f.detectChanges();
       expect(modelBtn(f)!.textContent).toContain('Haiku 5.5');
       expect(modelBtn(f)!.classList).toContain('pending');
+      expect(h.api.setModelChoice).toHaveBeenCalledWith('a1', 'claude-haiku-5-5');
     });
   });
 });
