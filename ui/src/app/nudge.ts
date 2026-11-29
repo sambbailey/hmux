@@ -1,4 +1,5 @@
 import type { AgentDto, WorkspaceDto } from './api.service';
+import { effectiveKind } from './status';
 
 export interface Nudge {
   agent: AgentDto;
@@ -23,7 +24,9 @@ export function needsYouNudge(
     ...workspaces.filter((w) => w.id !== currentWsId),
   ];
   const hits = ordered.flatMap((w) =>
-    w.agents.filter((a) => a.status === 'needs_you' && a.id !== selectedAgentId).map((a) => ({ a, w })),
+    w.agents
+      .filter((a) => a.status === 'needs_you' && effectiveKind(a) === 'claude' && a.id !== selectedAgentId)
+      .map((a) => ({ a, w })),
   );
   if (hits.length === 0) return null;
   const { a, w } = hits[0];

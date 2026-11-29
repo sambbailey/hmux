@@ -33,4 +33,17 @@ describe('needsYouNudge', () => {
     expect(n.otherProject).toBe(true);
     expect(n.more).toBe(1);
   });
+
+  it('skips terminals unless they are running claude', () => {
+    const w: WorkspaceDto = {
+      id: 'w1', name: 'W1', path: '/p',
+      agents: [
+        { id: 's1', name: 's1', status: 'needs_you', kind: 'shell' },
+        { id: 's2', name: 's2', status: 'needs_you', kind: 'shell', claudeActive: true },
+      ],
+    };
+    const n = needsYouNudge([w], 'w1', null)!;
+    expect(n.agent.id).toBe('s2');
+    expect(n.more).toBe(0);
+  });
 });

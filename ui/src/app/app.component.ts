@@ -15,7 +15,7 @@ import {
 import { AgentDto, AgentKind, HmuxApi, SettingsDto, StateDto, UsageDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { TerminalPaneComponent } from './terminal-pane.component';
-import { statusLabel } from './status';
+import { effectiveKind, statusLabel } from './status';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
 import { ProjectMenuComponent } from './project-menu.component';
@@ -128,7 +128,7 @@ function typingInField(el: Element | null): boolean {
                       <span class="name">{{ a.name }}</span>
                       <span class="sr">{{ statusText(a) }}</span>
                     </button>
-                    @if (a.kind !== 'shell') {
+                    @if (isClaude(a)) {
                       @switch (a.status) {
                         @case ('running') {
                           @if (elapsed(a); as t) {
@@ -222,8 +222,8 @@ function typingInField(el: Element | null): boolean {
         }
         <div class="status-line">
           @if (selectedAgent(); as a) {
-            <span class="st" [attr.data-status]="a.kind === 'shell' && a.status !== 'stopped' ? 'shell' : a.status">{{ statusText(a) }}</span>
-            @if (a.kind !== 'shell' && a.status === 'running' && elapsed(a); as t) {
+            <span class="st" [attr.data-status]="showDot(a) ? a.status : 'shell'">{{ statusText(a) }}</span>
+            @if (isClaude(a) && a.status === 'running' && elapsed(a); as t) {
               <span class="st-time mono">· {{ t }}</span>
             }
           }
@@ -562,7 +562,10 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Workspace whose removal is in flight (its agent-removed events must not select a sibling). */
   private removingWs: string | null = null;
   /** Latest agent-status per agent, tagged with the refetch seq current when it arrived. */
-  private readonly liveStatus = new Map<string, { status: string; statusChangedMs?: number; seq: number }>();
+  private readonly liveStatus = new Map<
+    string,
+    { status: string; statusChangedMs?: number; claudeActive?: boolean; seq: number }
+  >();
   private unlisteners: (() => void)[] = [];
   private destroyed = false;
 
@@ -593,7 +596,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // Tick once a second, but only while a running Claude tab shows its timer.
     effect((onCleanup) => {
       const live = this.workspace()?.agents.some(
-        (a) => a.status === 'running' && a.kind !== 'shell' && a.statusChangedMs != null,
+        (a) => a.status === 'running' && this.isClaude(a) && a.statusChangedMs != null,
       );
       if (!live) return;
       this.now.set(Date.now());
@@ -618,7 +621,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // Capture phase: runs before xterm's textarea handlers see the key.
     window.addEventListener('keydown', this.onKeydown, true);
     const subs = await Promise.all([
-      this.api.onAgentStatus((e) => this.setStatus(e.agentId, e.status)),
+      this.api.onAgentStatus((e) => this.setStatus(e.agentId, e.status, e.claudeActive)),
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
       this.api.onAgentRemoved((e) => this.dropAgent(e.agentId)),
       this.api.onAgentUpdated((e) => this.patchAgent(e.agentId, { name: e.name })),
@@ -688,9 +691,14 @@ export class AppComponent implements OnInit, OnDestroy {
     el.scrollLeft += e.deltaY;
   }
 
+  /** Presented as Claude: a Claude agent, or a Terminal running Claude Code. */
+  isClaude(agent: AgentDto): boolean {
+    return effectiveKind(agent) === 'claude';
+  }
+
   /** Shells have no needs-you/done states: they show a dot only when stopped. */
   showDot(agent: AgentDto): boolean {
-    return agent.kind !== 'shell' || agent.status === 'stopped';
+    return this.isClaude(agent) || agent.status === 'stopped';
   }
 
   /** Status in words: Claude agents their status, shells "Terminal" (or Stopped). */
@@ -988,7 +996,13 @@ export class AppComponent implements OnInit, OnDestroy {
     for (const w of list) {
       w.agents = w.agents.map((a) => {
         const s = this.liveStatus.get(a.id);
-        return s && s.seq >= appliedSeq ? { ...a, status: s.status, statusChangedMs: s.statusChangedMs ?? a.statusChangedMs } : a;
+        if (!s || s.seq < appliedSeq) return a;
+        return {
+          ...a,
+          status: s.status,
+          statusChangedMs: s.statusChangedMs ?? a.statusChangedMs,
+          claudeActive: s.claudeActive ?? a.claudeActive,
+        };
       });
     }
     this.liveStatus.clear();
@@ -1075,10 +1089,10 @@ export class AppComponent implements OnInit, OnDestroy {
     );
   }
 
-  private setStatus(agentId: string, status: string): void {
+  private setStatus(agentId: string, status: string, claudeActive?: boolean): void {
     const prev = this.workspaceOf(agentId)?.agents.find((a) => a.id === agentId);
     const statusChangedMs = prev && prev.status === status ? prev.statusChangedMs : Date.now();
-    this.liveStatus.set(agentId, { status, statusChangedMs, seq: this.stateSeq });
-    this.patchAgent(agentId, { status, statusChangedMs });
+    this.liveStatus.set(agentId, { status, statusChangedMs, claudeActive, seq: this.stateSeq });
+    this.patchAgent(agentId, claudeActive === undefined ? { status, statusChangedMs } : { status, statusChangedMs, claudeActive });
   }
 }

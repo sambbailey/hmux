@@ -466,6 +466,61 @@ describe('AppComponent', () => {
       expect(stopped.title).toBe('old shell — Stopped · ⌥⌘3');
     });
 
+    it('a_terminal_running_claude_presents_as_claude', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+      vi.setSystemTime(1_000_000 + 65_000);
+      try {
+        const h = setup({
+          workspaces: [
+            {
+              id: 'w1',
+              name: 'Remux',
+              path: '/Users/me/Developer/Remux',
+              agents: [
+                { id: 'a1', name: 'agent 1', status: 'idle', kind: 'claude' },
+                { id: 's1', name: 'zsh', status: 'running', kind: 'shell', claudeActive: true, statusChangedMs: 1_000_000 },
+              ],
+            },
+          ],
+        });
+        const f = await render();
+        const shell = () => rows(f)[1];
+        expect(shell().querySelector('.kind .ic-claude')).toBeTruthy();
+        expect(shell().querySelector('.kind.shell')).toBeNull();
+        expect(shell().querySelector('.dot')?.getAttribute('data-dot')).toBe('running');
+        expect(shell().title).toBe('zsh — Running · ⌥⌘2');
+        expect(shell().querySelector('.elapsed')?.textContent).toBe('1:05');
+        shell().click();
+        await settle(f);
+        const line = (f.nativeElement as HTMLElement).querySelector('.status-line')!;
+        expect(line.querySelector('.st')?.textContent).toBe('Running');
+        expect(line.querySelector('.st')?.getAttribute('data-status')).toBe('running');
+        expect(line.querySelector('.st-time')?.textContent).toContain('1:05');
+        // Needs you shows the pill.
+        h['status']({ agentId: 's1', status: 'needs_you', claudeActive: true });
+        await settle(f);
+        expect(shell().querySelector('.pill')).toBeTruthy();
+        expect(shell().querySelector('.dot')?.getAttribute('data-dot')).toBe('needs_you');
+        // Claude exits: back to a plain Terminal.
+        h['status']({ agentId: 's1', status: 'idle', claudeActive: false });
+        await settle(f);
+        expect(shell().querySelector('.kind.shell .ic-shell')).toBeTruthy();
+        expect(shell().querySelector('.dot')?.getAttribute('data-dot')).toBe('shell');
+        expect(shell().querySelector('.pill')).toBeNull();
+        expect(shell().title).toBe('zsh — Terminal · ⌥⌘2');
+        expect(line.querySelector('.st')?.textContent).toBe('Terminal');
+        expect(line.querySelector('.st')?.getAttribute('data-status')).toBe('shell');
+        // And claude again.
+        h['status']({ agentId: 's1', status: 'idle', claudeActive: true });
+        await settle(f);
+        expect(shell().querySelector('.ic-claude')).toBeTruthy();
+        expect(shell().title).toBe('zsh — Idle · ⌥⌘2');
+        expect(f.componentInstance.workspaces()[0].agents[1].claudeActive).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('agents_without_kind_are_claude', async () => {
       setup(twoAgents);
       const f = await render();

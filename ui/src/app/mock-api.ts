@@ -188,6 +188,8 @@ function initialState(scenario: MockScenario): StateDto {
           { id: 'a6', name: 'agent 6', status: 'idle' },
           { id: 'a9', name: 'zsh', status: 'idle', kind: 'shell' },
           { id: 'a10', name: 'dev server', status: 'idle', kind: 'shell' },
+          // A Terminal where the user ran `claude`: presented as Claude.
+          { id: 'a12', name: 'scratch', status: 'running', kind: 'shell', claudeActive: true },
         ],
       },
       {
@@ -363,7 +365,7 @@ export class MockHmuxApi implements Api {
     if (ws && agentId) ws.lastAgentId = agentId;
   }
   async stopAgent(agentId: string): Promise<void> {
-    this.setStatus(agentId, 'stopped');
+    this.setStatus(agentId, 'stopped', false);
   }
   async removeAgent(agentId: string): Promise<void> {
     this.state.workspaces.forEach((w) => {
@@ -378,7 +380,7 @@ export class MockHmuxApi implements Api {
     return { ...a };
   }
   async restartAgent(agentId: string): Promise<void> {
-    this.setStatus(agentId, 'idle');
+    this.setStatus(agentId, 'idle', false);
   }
   async getSettings(): Promise<SettingsDto> {
     return { ...this.settings };
@@ -437,13 +439,14 @@ export class MockHmuxApi implements Api {
   private agent(id: string): AgentDto | undefined {
     return this.state.workspaces.flatMap((w) => w.agents).find((a) => a.id === id);
   }
-  private setStatus(agentId: string, status: string): void {
+  private setStatus(agentId: string, status: string, claudeActive?: boolean): void {
     const a = this.agent(agentId);
     if (a && a.status !== status) {
       a.status = status;
       a.statusChangedMs = Date.now();
     }
-    this.emit('agent-status', { agentId, status });
+    if (a && claudeActive !== undefined) a.claudeActive = claudeActive;
+    this.emit('agent-status', { agentId, status, claudeActive: a?.claudeActive ?? false });
   }
   private startTicker(): void {
     if (this.still) return;

@@ -14,6 +14,8 @@ export interface AgentDto {
   kind?: AgentKind;
   /** Unix ms of the last status change; drives the running timer. */
   statusChangedMs?: number;
+  /** A Terminal agent is running Claude Code right now (see `effectiveKind`). */
+  claudeActive?: boolean;
 }
 export interface WorkspaceDto {
   id: string;
@@ -34,6 +36,8 @@ export interface WorkspaceIdEvent {
 export interface AgentStatusEvent {
   agentId: string;
   status: string;
+  /** Absent (older backend) leaves the agent's flag unchanged. */
+  claudeActive?: boolean;
 }
 export interface AgentIdEvent {
   agentId: string;

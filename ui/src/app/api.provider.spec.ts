@@ -95,7 +95,7 @@ describe('MockHmuxApi', () => {
     s = await api.getState();
     expect(s.selectedWorkspaceId).toBe('w2');
     expect(events).toEqual([
-      ...['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a9', 'a10'].map((a) => `agent ${a}`),
+      ...['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a9', 'a10', 'a12'].map((a) => `agent ${a}`),
       'removed w1',
       'changed',
     ]);

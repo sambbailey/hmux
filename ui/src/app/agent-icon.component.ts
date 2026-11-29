@@ -1,20 +1,22 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { AgentDto } from './api.service';
+import { effectiveKind } from './status';
 
 /**
  * Kind icon (Claude ✳ or Terminal >_) with a status dot on its corner,
  * cut out of whatever surface it sits on (`--icon-cut`, default the pane).
  *
  * Dots: running pulses white, needs-you is amber with a soft ring, idle is
- * a subtle grey, stopped red, a live shell a hollow ring. Done has no dot:
+ * a subtle grey, stopped red, a live shell a hollow ring (a shell running
+ * Claude Code gets Claude's icon and dots, see `effectiveKind`). Done has no dot:
  * the tab shows a green check instead.
  */
 @Component({
   selector: 'hmx-agent-icon',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <span class="kind" [class.shell]="agent().kind === 'shell'">
-      @if (agent().kind === 'shell') {
+    <span class="kind" [class.shell]="kind() === 'shell'">
+      @if (kind() === 'shell') {
         <svg class="ic-shell" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
           <path d="M2.5 4l4 4-4 4M8.5 12.5h5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
@@ -54,10 +56,13 @@ import { AgentDto } from './api.service';
 export class AgentIconComponent {
   readonly agent = input.required<AgentDto>();
 
+  /** Presented kind: a Terminal running Claude shows the Claude icon. */
+  protected readonly kind = computed(() => effectiveKind(this.agent()));
+
   protected readonly dot = computed<string | null>(() => {
     const a = this.agent();
     if (a.status === 'stopped') return 'stopped';
-    if (a.kind === 'shell') return 'shell';
+    if (this.kind() === 'shell') return 'shell';
     if (a.status === 'done') return null;
     return ['running', 'needs_you', 'idle'].includes(a.status) ? a.status : 'idle';
   });

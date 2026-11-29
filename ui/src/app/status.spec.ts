@@ -1,4 +1,4 @@
-import { statusLabel } from './status';
+import { effectiveKind, statusLabel } from './status';
 
 describe('statusLabel', () => {
   it('maps_known_statuses', () => {
@@ -10,5 +10,16 @@ describe('statusLabel', () => {
   });
   it('passes_unknown_through', () => {
     expect(statusLabel('weird')).toBe('weird');
+  });
+});
+
+describe('effectiveKind', () => {
+  it('is_claude_for_claude_agents_and_terminals_running_claude', () => {
+    const a = (kind: 'claude' | 'shell' | undefined, claudeActive?: boolean) => ({ id: 'x', name: 'x', status: 'idle', kind, claudeActive });
+    expect(effectiveKind(a('claude'))).toBe('claude');
+    expect(effectiveKind(a(undefined))).toBe('claude');
+    expect(effectiveKind(a('shell'))).toBe('shell');
+    expect(effectiveKind(a('shell', false))).toBe('shell');
+    expect(effectiveKind(a('shell', true))).toBe('claude');
   });
 });
