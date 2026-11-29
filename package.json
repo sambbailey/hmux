@@ -4,10 +4,15 @@
   "private": true,
   "scripts": {
     "predev": "scripts/copy-hook.sh",
-    "dev": "tauri dev",
+    "dev": "tauri dev --features dev --config src-tauri/tauri.dev.conf.json",
     "prebuild": "scripts/copy-hook.sh",
     "build": "tauri build --debug --bundles app",
-    "test": "cargo test --workspace && npm --prefix ui test -- --watch=false",
+    "build:prod": "scripts/build-prod.sh",
+    "install:prod": "scripts/install-prod.sh",
+    "build:dev": "scripts/build-dev.sh",
+    "dev:app": "scripts/build-dev.sh --open",
+    "e2e": "scripts/e2e-phase1.sh",
+    "test": "cargo test --workspace && cargo test -p hmux --features dev && npm --prefix ui test -- --watch=false",
     "tauri": "tauri"
   },
   "devDependencies": {
