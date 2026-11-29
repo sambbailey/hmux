@@ -25,6 +25,9 @@ pub struct Settings {
     pub sound: bool,
     /// Terminal font size (px), `MIN_FONT_SIZE..=MAX_FONT_SIZE`.
     pub font_size: u8,
+    /// hmux's own Claude Code statusLine is installed (prod only). Off for
+    /// new users; the user's own statusline is restored when turned off.
+    pub hmux_statusline: bool,
 }
 
 impl Default for Settings {
@@ -34,6 +37,7 @@ impl Default for Settings {
             banners: true,
             sound: true,
             font_size: DEFAULT_FONT_SIZE,
+            hmux_statusline: false,
         }
     }
 }
@@ -117,6 +121,7 @@ mod tests {
         assert!(s.banners);
         assert!(s.sound);
         assert_eq!(s.font_size, 13);
+        assert!(!s.hmux_statusline, "off for new users");
     }
 
     #[test]
@@ -124,7 +129,7 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false})
         );
     }
 
@@ -153,6 +158,7 @@ mod tests {
         assert!(!s.sound);
         assert!(s.banners);
         assert_eq!(s.font_size, 13);
+        assert!(!s.hmux_statusline, "older settings files: off");
     }
 
     #[test]
@@ -179,6 +185,7 @@ mod tests {
             banners: false,
             sound: false,
             font_size: 16,
+            hmux_statusline: true,
         };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);

@@ -7,6 +7,7 @@ pub mod eventlog;
 pub mod hooks_runtime;
 pub mod hooks_setup;
 pub mod lifecycle;
+pub mod statusline_setup;
 mod writing_tools;
 pub mod notify;
 
@@ -110,6 +111,9 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     // Missing/corrupt settings → defaults; never blocks startup.
     let settings = Settings::load(&paths.settings);
     eventlog::log(format!("settings loaded {settings:?}"));
+    // Setting on but our statusLine missing or at an old path (app moved
+    // or updated): put it back. Dev never touches Claude Code's settings.
+    let _ = statusline_setup::repair_for(FLAVOR, &paths.statusline_backup, settings.hmux_statusline);
     let core = Arc::new(CoreState::new(store, paths, notifier).with_settings(settings));
     app.manage(AppState::new(core, tmux));
 

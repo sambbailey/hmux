@@ -412,6 +412,8 @@ pub fn get_settings(state: State<'_, AppState>) -> SettingsDto {
 
 /// Validate (font 10–20, flags ≤500 chars on one line; flags trimmed), save
 /// atomically, apply, and emit `settings-changed` with the saved settings.
+/// Toggling `hmuxStatusline` installs/uninstalls hmux's Claude Code
+/// statusLine first (refused in dev builds; then nothing is saved).
 /// Invalid input → `Err(message)`, nothing saved. Running agents are never
 /// restarted; new flags apply to the next spawn/restart.
 #[tauri::command]
@@ -420,7 +422,12 @@ pub fn update_settings(
     state: State<'_, AppState>,
     settings: SettingsDto,
 ) -> CmdResult<SettingsDto> {
-    let saved = state.update_settings(settings).map_err(|e| format!("{e:#}"))?;
+    let backup = state.paths.statusline_backup.clone();
+    let saved = state
+        .update_settings_with(settings, |enabled| {
+            crate::statusline_setup::apply_for(crate::FLAVOR, &backup, enabled).map(|_| ())
+        })
+        .map_err(|e| format!("{e:#}"))?;
     let _ = app.emit("settings-changed", saved.clone());
     Ok(saved)
 }
@@ -453,7 +460,7 @@ mod tests {
         let v = serde_json::to_value(SettingsDto::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false})
         );
         let d: SettingsDto =
             serde_json::from_value(serde_json::json!({"claudeArgs": "--x", "fontSize": 15}))

@@ -114,9 +114,30 @@ impl CoreState {
     /// make it current. Invalid input (or a failed save) changes nothing.
     /// Running agents are never touched.
     pub fn update_settings(&self, new: Settings) -> anyhow::Result<Settings> {
+        self.update_settings_with(new, |_| Ok(()))
+    }
+
+    /// [`CoreState::update_settings`], calling `statusline(enabled)` first
+    /// when `hmuxStatusline` changes (install/uninstall in Claude Code's
+    /// settings). If that fails nothing is saved; if the save then fails
+    /// the change is undone (best effort).
+    pub fn update_settings_with(
+        &self,
+        new: Settings,
+        mut statusline: impl FnMut(bool) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Settings> {
         let new = new.normalized()?;
         let mut cur = lock(&self.settings);
-        new.save(&self.paths.settings)?;
+        let toggled = cur.hmux_statusline != new.hmux_statusline;
+        if toggled {
+            statusline(new.hmux_statusline)?;
+        }
+        if let Err(e) = new.save(&self.paths.settings) {
+            if toggled {
+                let _ = statusline(cur.hmux_statusline);
+            }
+            return Err(e);
+        }
         eventlog::log(format!("settings updated {new:?}"));
         *cur = new.clone();
         Ok(new)
@@ -859,6 +880,47 @@ mod tests {
                 core.default_agent_command().last().unwrap(),
                 "exec claude --verbose"
             );
+        }
+
+        #[test]
+        fn statusline_toggle_calls_hook_only_on_change() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, _, _) = core(&dir);
+            let mut calls = vec![];
+            let on = Settings { hmux_statusline: true, ..Settings::default() };
+            core.update_settings_with(on.clone(), |e| {
+                calls.push(e);
+                Ok(())
+            })
+            .unwrap();
+            assert!(core.settings().hmux_statusline);
+            assert!(Settings::load(&core.paths.settings).hmux_statusline);
+            // Other changes don't touch the statusline.
+            core.update_settings_with(Settings { sound: false, ..on }, |e| {
+                calls.push(e);
+                Ok(())
+            })
+            .unwrap();
+            core.update_settings_with(Settings::default(), |e| {
+                calls.push(e);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(calls, vec![true, false]);
+            assert!(!core.settings().hmux_statusline);
+        }
+
+        #[test]
+        fn statusline_failure_saves_nothing() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, _, _) = core(&dir);
+            let on = Settings { hmux_statusline: true, sound: false, ..Settings::default() };
+            let err = core
+                .update_settings_with(on, |_| Err(anyhow::anyhow!("Dev build: nope")))
+                .unwrap_err();
+            assert!(format!("{err}").contains("Dev build"));
+            assert!(!core.paths.settings.exists());
+            assert_eq!(core.settings(), Settings::default());
         }
 
         #[test]
