@@ -1,0 +1,67 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+body{margin:0;background:#0a0a0b;color:#ededef;font:13px -apple-system,system-ui,sans-serif;padding:28px 24px;width:1200px}
+h3{font-size:12px;font-weight:600;color:#7c7c85;margin:26px 0 10px;letter-spacing:.02em;text-transform:uppercase}
+.bar{height:52px;display:flex;align-items:center;gap:6px;padding:0 12px;border:1px solid #1c1c20;border-radius:12px;background:#0a0a0b}
+.lights{display:flex;gap:8px;margin-right:10px}.lights i{width:12px;height:12px;border-radius:50%;background:#2a2a2f;display:block}
+.proj{font-weight:600;display:flex;align-items:center;gap:6px;padding:0 8px}
+.sep{width:1px;height:18px;background:#26262b;margin:0 6px}
+.tab{display:flex;align-items:center;gap:7px;height:30px;padding:0 11px;border-radius:8px;color:#a1a1a8;white-space:nowrap}
+.tab.on{background:#1a1a1e;color:#ededef}
+.cl{color:#c96f50;font-size:14px}.sh{color:#8a8a93;font-family:ui-monospace,Menlo;font-size:12px}
+.dot{width:6px;height:6px;border-radius:50%;background:#ededef}.amb{background:#f5a524;box-shadow:0 0 0 3px rgba(245,165,36,.16)}
+.t{font:11px ui-monospace,Menlo;color:#7c7c85}.ok{color:#45c46e;font-size:11px}
+.pill{font-size:11px;font-weight:600;color:#0a0a0b;background:#f5a524;border-radius:999px;padding:0 6px;line-height:16px}
+.tray{display:flex;align-items:center;gap:2px;padding:2px;border-radius:10px;background:#111114;border:1px solid #1f1f24}
+.tray .tab{height:28px}
+.lead{color:#ededef;font-weight:600}
+.caret{color:#7c7c85;font-size:10px}
+.ul{position:relative}.ul:after{content:"";position:absolute;left:8px;right:8px;bottom:-1px;height:2px;border-radius:2px;background:var(--c)}
+.count{font:11px ui-monospace,Menlo;color:#7c7c85;background:#1a1a1e;border-radius:6px;padding:0 5px;line-height:16px}
+.mini{display:flex;gap:3px;margin-left:2px}.mini b{width:5px;height:5px;border-radius:50%;background:#4a4a52;display:block}.mini b.r{background:#ededef}.mini b.a{background:#f5a524}.mini b.g{background:#45c46e}
+</style></head><body>
+
+<h3>A · Trays — each team sits in its own rounded tray</h3>
+<div class="bar"><div class="lights"><i></i><i></i><i></i></div><div class="proj">Remux <span class="caret">▾</span></div><span class="sep"></span>
+ <div class="tray">
+  <div class="tab on lead"><span class="cl">✳</span>backend<span class="t">2:14</span><span class="caret">▾</span></div>
+  <div class="tab"><span class="dot"></span>api<span class="t">1:02</span></div>
+  <div class="tab" style="color:#ededef"><span class="dot amb"></span>tests<span class="pill">!</span></div>
+ </div>
+ <div class="tray" style="margin-left:6px">
+  <div class="tab lead"><span class="cl">✳</span>frontend<span class="caret">▾</span></div>
+  <div class="tab"><span class="dot"></span>ui<span class="t">0:41</span></div>
+  <div class="tab"><span class="ok">✓</span>docs</div>
+ </div>
+ <span class="sep"></span><div class="tab"><span class="sh">&gt;_</span>zsh</div><div class="tab">＋</div>
+</div>
+
+<h3>B · Colour underline — flat tabs, a thin team colour under each group</h3>
+<div class="bar"><div class="lights"><i></i><i></i><i></i></div><div class="proj">Remux <span class="caret">▾</span></div><span class="sep"></span>
+  <div class="tab on lead ul" style="--c:#4c8dff"><span class="cl">✳</span>backend<span class="t">2:14</span></div>
+  <div class="tab ul" style="--c:#4c8dff"><span class="dot"></span>api<span class="t">1:02</span></div>
+  <div class="tab ul" style="--c:#4c8dff;color:#ededef"><span class="dot amb"></span>tests<span class="pill">!</span></div>
+  <span class="sep"></span>
+  <div class="tab lead ul" style="--c:#a78bfa"><span class="cl">✳</span>frontend</div>
+  <div class="tab ul" style="--c:#a78bfa"><span class="dot"></span>ui<span class="t">0:41</span></div>
+  <div class="tab ul" style="--c:#a78bfa"><span class="ok">✓</span>docs</div>
+  <span class="sep"></span><div class="tab"><span class="sh">&gt;_</span>zsh</div><div class="tab">＋</div>
+</div>
+
+<h3>C · Collapsed — one tab per team, mini dots show each teammate</h3>
+<div class="bar"><div class="lights"><i></i><i></i><i></i></div><div class="proj">Remux <span class="caret">▾</span></div><span class="sep"></span>
+  <div class="tab on lead"><span class="cl">✳</span>backend<span class="mini"><b class="r"></b><b class="r"></b><b class="a"></b></span><span class="pill">!</span><span class="caret">▸</span></div>
+  <div class="tab lead"><span class="cl">✳</span>frontend<span class="mini"><b class="r"></b><b class="g"></b></span><span class="caret">▸</span></div>
+  <span class="sep"></span><div class="tab"><span class="sh">&gt;_</span>zsh</div><div class="tab">＋</div>
+</div>
+
+<h3>A + C · Focused team open, other team collapsed</h3>
+<div class="bar"><div class="lights"><i></i><i></i><i></i></div><div class="proj">Remux <span class="caret">▾</span></div><span class="sep"></span>
+ <div class="tray">
+  <div class="tab on lead"><span class="cl">✳</span>backend<span class="t">2:14</span><span class="caret">▾</span></div>
+  <div class="tab"><span class="dot"></span>api<span class="t">1:02</span></div>
+  <div class="tab" style="color:#ededef"><span class="dot amb"></span>tests<span class="pill">!</span></div>
+ </div>
+ <div class="tab lead" style="margin-left:6px"><span class="cl">✳</span>frontend<span class="mini"><b class="r"></b><b class="g"></b></span><span class="caret">▸</span></div>
+ <span class="sep"></span><div class="tab"><span class="sh">&gt;_</span>zsh</div><div class="tab">＋</div>
+</div>
+</body></html>
