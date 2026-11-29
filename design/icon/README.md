@@ -1,11 +1,12 @@
 # hmux icon
 
 The icon is a simple terminal glyph: a bold white `>_` prompt on a near-black
-(`#16181d`) rounded square, with a green done dot (`--st-done`, `#3ecf6e`) in
-the top-right corner and a faint light rim so it holds up on a dark Dock.
+(`#16181d`) inset screen, with a green done dot (`--st-done`, `#3ecf6e`) in the
+top-right corner, framed by a rounded dark graphite bezel of equal width on
+all sides.
 
-It was picked from the simple-terminal round (`design/icon-concepts/`, option
-S5). The sources are `s5-dark.svg` there and `hmux.svg` here. The menu-bar
+It was picked from the bezel round (`design/icon-concepts/`, option B3, built
+on S5). The sources are `b3-bezel-graphite.svg` there and `hmux.svg` here. The menu-bar
 tray glyph (`tray.svg`) is the same `>_` and dot as a one-colour template image.
 
 The icon uses the macOS Big Sur+ grid: a 1024 canvas with an 824px rounded
