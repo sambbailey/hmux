@@ -95,9 +95,10 @@ describe('TerminalPaneComponent', () => {
 
   it('theme_matches_app_tokens_and_dim_text_is_readable', () => {
     // Same hues as the status tokens in styles.css.
-    expect(TERMINAL_THEME.yellow).toBe('#e5b33a');
-    expect(TERMINAL_THEME.red).toBe('#e5484d');
-    expect(TERMINAL_THEME.green).toBe('#3ecf6e');
+    expect(PANE_BG).toBe('#0a0a0b');
+    expect(TERMINAL_THEME.yellow).toBe('#f5a524');
+    expect(TERMINAL_THEME.red).toBe('#ef6a6f');
+    expect(TERMINAL_THEME.green).toBe('#45c46e');
     expect(TERMINAL_THEME.blue).toBe('#4c8dff');
     expect(contrast(TERMINAL_THEME.foreground, PANE_BG)).toBeGreaterThanOrEqual(7);
     // Dim text (SGR 90 / faint) must meet AA on the pane.

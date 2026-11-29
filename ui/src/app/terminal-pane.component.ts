@@ -23,7 +23,7 @@ function errText(e: unknown): string {
 }
 
 /** Matches --pane-bg in styles.css. */
-export const PANE_BG = '#1e1e1e';
+export const PANE_BG = '#0a0a0b';
 
 /**
  * ANSI palette tied to the app tokens (styles.css): status amber, red,
@@ -32,26 +32,26 @@ export const PANE_BG = '#1e1e1e';
  */
 export const TERMINAL_THEME = {
   background: PANE_BG,
-  foreground: '#d4d5d9',
-  cursor: '#aeafad',
+  foreground: '#dcdce0',
+  cursor: '#ededef',
   cursorAccent: PANE_BG,
-  selectionBackground: 'rgba(38, 79, 120, 0.75)',
+  selectionBackground: 'rgba(120, 120, 140, 0.35)',
   black: '#000000',
-  red: '#e5484d',
-  green: '#3ecf6e',
-  yellow: '#e5b33a',
+  red: '#ef6a6f',
+  green: '#45c46e',
+  yellow: '#f5a524',
   blue: '#4c8dff',
   magenta: '#bc3fbc',
   cyan: '#11a8cd',
   white: '#e5e5e5',
-  brightBlack: '#868a92',
+  brightBlack: '#7c7c85',
   brightRed: '#ff6b6b',
-  brightGreen: '#5fe08a',
+  brightGreen: '#62d987',
   brightYellow: '#f5c451',
   brightBlue: '#74a7ff',
   brightMagenta: '#d670d6',
   brightCyan: '#29b8db',
-  brightWhite: '#f2f3f5',
+  brightWhite: '#ededef',
 };
 
 /** ui-monospace resolves to SF Mono in WKWebView even where the name does not. */
@@ -83,7 +83,7 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
   `,
   styles: [
     `
-      :host { display: flex; flex-direction: column; width: 100%; height: 100%; background: var(--pane-bg, #1e1e1e); }
+      :host { display: flex; flex-direction: column; width: 100%; height: 100%; background: var(--pane-bg, #0a0a0b); }
       /* No padding or border: FitAddon measures this element. */
       .host { flex: 1; min-height: 0; padding: 0; border: 0; }
       .ended { font-family: ui-monospace, Menlo, monospace; padding: 4px; color: var(--text-2); }

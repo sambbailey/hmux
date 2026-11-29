@@ -25,6 +25,11 @@
               }
             ],
             "styles": [
+              "node_modules/@fontsource/geist-sans/latin-400.css",
+              "node_modules/@fontsource/geist-sans/latin-500.css",
+              "node_modules/@fontsource/geist-sans/latin-600.css",
+              "node_modules/@fontsource/geist-mono/latin-400.css",
+              "node_modules/@fontsource/geist-mono/latin-500.css",
               "node_modules/@xterm/xterm/css/xterm.css",
               "src/styles.css"
             ]

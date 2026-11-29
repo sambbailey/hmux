@@ -1,27 +1,36 @@
-/* Design tokens. Spacing scale: 4 / 8 / 12 / 16 (+ 24 for empty states). */
+/* Design tokens (docs/design/top-tabs-reference.html). Spacing: 4 / 8 / 12 / 16 (+ 24). */
 :root {
-  /* Terminal pane background, shared by main and the pane so no seam shows.
+  /* Window and terminal background, shared so no seam shows.
      Keep in sync with PANE_BG in terminal-pane.component.ts (xterm's theme). */
-  --pane-bg: #1e1e1e;
-  --sidebar-bg: #242528;
-  --surface: #2c2d31;
-  --hairline: rgba(255, 255, 255, 0.09);
-  --text: #e3e4e7;
-  --text-2: #a3a6ad;
-  --text-3: #8b8f97; /* 4.7:1 on sidebar, 5.1:1 on pane (WCAG AA) */
-  --accent: #4c8dff; /* focus ring, running dot, icons */
-  /* Button fill: white text 4.72:1. */
-  --accent-fill: #2b6be0;
-  /* Text-field border (~3:1 against the pane). */
-  --field-border: #5c5f66;
-  --hover: rgba(255, 255, 255, 0.05);
-  --selected: rgba(255, 255, 255, 0.1);
-  --danger: #ff6b6b;
-  --st-running: #4c8dff;
-  --st-needs-you: #f5a623;
-  --st-done: #3ecf6e;
-  --st-idle: #6f737b;
-  --st-stopped: #e5484d;
+  --pane-bg: #0a0a0b;
+  /* Raised surfaces: menus, palette, settings, first-run card. */
+  --sidebar-bg: #0f0f11;
+  --surface: #141417;
+  --hairline: #1c1c20;
+  --border: #232328;
+  --divider: #26262b;
+  --text: #ededef;
+  --text-2: #a1a1a8;
+  --text-3: #7c7c85; /* ~4.7:1 on --pane-bg (WCAG AA) */
+  /* Focus ring only: the palette is otherwise neutral. */
+  --accent: #8b8bff;
+  /* Primary buttons are light-on-dark inverted: #0a0a0b on #ededef. */
+  --primary-bg: #ededef;
+  --primary-fg: #0a0a0b;
+  --accent-fill: #45c46e; /* switches "on" */
+  /* Text-field border (~3:1 against the surfaces). */
+  --field-border: #3a3a40;
+  --hover: #141417;
+  --selected: #1a1a1e;
+  --danger: #ef6a6f;
+  --st-running: #ededef;
+  --st-needs-you: #f5a524;
+  --st-done: #45c46e;
+  --st-idle: #4a4a52;
+  --st-stopped: #ef6a6f;
+  --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+  --font-sans: 'Geist Sans', Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
   /* macOS overlay title bar height (traffic lights sit in it). */
   --titlebar-h: 0px;
   --ease: cubic-bezier(0.2, 0, 0, 1);
@@ -29,13 +38,14 @@
 /* Full-window app: no page margin/scroll; components fill it with height:100%. */
 html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: var(--pane-bg); color: var(--text); }
 body {
-  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
-  font-size: 13px; line-height: 1.35; cursor: default;
+  font-family: var(--font-sans);
+  font-size: 13px; line-height: 1.45; cursor: default;
   -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
 }
+.mono { font-family: var(--font-mono); }
 /* Thin, hidden-until-hover scrollbars (macOS feel). */
 * { scrollbar-width: thin; scrollbar-color: transparent transparent; }
-*:hover { scrollbar-color: #3a3b40 transparent; }
+*:hover { scrollbar-color: #2a2a30 transparent; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: transparent; border-radius: 4px; }
-*:hover::-webkit-scrollbar-thumb { background: #3a3b40; }
+*:hover::-webkit-scrollbar-thumb { background: #2a2a30; }

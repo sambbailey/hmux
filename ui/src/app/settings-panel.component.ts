@@ -208,13 +208,13 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
     /* The host is the backdrop: the pane stays mounted and visible behind it. */
     :host {
       position: fixed; inset: 0; z-index: 100; display: grid; place-items: center;
-      padding: 32px; box-sizing: border-box; background: rgba(0, 0, 0, 0.45);
+      padding: 32px; box-sizing: border-box; background: rgba(0, 0, 0, 0.55);
       animation: fade-in 140ms var(--ease);
     }
     button { font: inherit; color: inherit; cursor: default; }
     .dialog {
       display: flex; width: min(1000px, 100%); height: min(720px, 100%); overflow: hidden;
-      background: var(--sidebar-bg); border: 1px solid var(--hairline); border-radius: 12px;
+      background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 14px;
       box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
       outline: none; animation: pop-in 160ms var(--ease);
     }
@@ -223,7 +223,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
     .nav {
       flex: none; width: 220px; box-sizing: border-box; padding: 16px 10px; overflow: auto;
       display: flex; flex-direction: column; gap: 2px;
-      background: #1d1e21; border-right: 1px solid var(--hairline);
+      background: #0c0c0e; border-right: 1px solid var(--hairline);
       user-select: none; -webkit-user-select: none;
     }
     .title { padding: 4px 10px 12px; font-size: 15px; font-weight: 600; color: var(--text); }
@@ -270,16 +270,16 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
     code, .flags, .path, .version { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 12px; }
     .label code { font-size: 12px; }
     input {
-      color: var(--text); background: #1a1a1c; border: 1px solid var(--field-border); border-radius: 6px;
+      color: var(--text); background: #0a0a0b; border: 1px solid var(--field-border); border-radius: 6px;
       padding: 6px 8px; outline: none; transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
     }
-    input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(76, 141, 255, 0.25); }
+    input:focus { border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
     input[aria-invalid='true'] { border-color: var(--danger); }
     .preview { color: var(--text-2); overflow-wrap: anywhere; }
     .field-error { font-size: 12px; color: var(--danger); }
     .switch {
       flex: none; position: relative; width: 32px; height: 18px; padding: 0; border: none; border-radius: 9px;
-      background: #4a4c52; transition: background-color 120ms var(--ease);
+      background: #2c2c32; transition: background-color 120ms var(--ease);
     }
     .switch span {
       position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff;
@@ -297,9 +297,9 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
     .mark.ok { background: var(--st-done); }
     .reinstall {
       flex: none; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--field-border);
-      background: #35363b; transition: background-color 120ms var(--ease);
+      background: #1a1a1e; transition: background-color 120ms var(--ease);
     }
-    .reinstall:hover:not(:disabled) { background: #3d3e44; }
+    .reinstall:hover:not(:disabled) { background: #232328; }
     .reinstall:disabled { color: var(--text-3); }
     .version { color: var(--text-2); }
     button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
