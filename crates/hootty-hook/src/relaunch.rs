@@ -36,19 +36,22 @@ pub fn relaunch() {
 }
 
 fn attempts() -> u32 {
-    let default = if hootty_core::env::var("RELAUNCH_CMD").is_some() {
+    let default = if std::env::var("HOOTTY_RELAUNCH_CMD").is_ok_and(|c| !c.is_empty()) {
         1
     } else {
         DEFAULT_ATTEMPTS
     };
-    hootty_core::env::var("RELAUNCH_ATTEMPTS")
+    std::env::var("HOOTTY_RELAUNCH_ATTEMPTS")
+        .ok()
         .and_then(|v| v.parse().ok())
         .filter(|n: &u32| *n >= 1)
         .unwrap_or(default)
 }
 
 fn app_up() -> bool {
-    hootty_core::env::var("SOCKET")
+    std::env::var("HOOTTY_SOCKET")
+        .ok()
+        .filter(|s| !s.is_empty())
         .is_some_and(|s| UnixStream::connect(PathBuf::from(s)).is_ok())
 }
 
@@ -90,8 +93,8 @@ fn detach(cmd: &mut Command) {
 /// - macOS → `open -g -b com.hootty.app --args --background`.
 /// - Linux → `HOOTTY_APP_BIN` (or `hootty` on PATH) with `--background`.
 fn launch_cmd() -> Command {
-    match hootty_core::env::var("RELAUNCH_CMD") {
-        Some(c) => {
+    match std::env::var("HOOTTY_RELAUNCH_CMD") {
+        Ok(c) if !c.is_empty() => {
             let mut sh = Command::new("/bin/sh");
             sh.arg("-c").arg(c);
             sh
@@ -109,7 +112,9 @@ fn platform_cmd() -> Command {
 
 #[cfg(not(target_os = "macos"))]
 fn platform_cmd() -> Command {
-    let bin = hootty_core::env::var("APP_BIN")
+    let bin = std::env::var("HOOTTY_APP_BIN")
+        .ok()
+        .filter(|b| !b.is_empty())
         .unwrap_or_else(|| "hootty".into());
     let mut c = Command::new(bin);
     c.arg("--background");

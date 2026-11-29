@@ -38,14 +38,12 @@ fn main() {
     std::process::exit(0);
 }
 
-/// `HOOTTY_<suffix>`, falling back to the pre-rename `AGMEN_<suffix>` (sessions
-/// started by Agmen still carry those).
-fn env_nonempty(suffix: &str) -> Option<String> {
-    hootty_core::env::var(suffix)
+fn env_nonempty(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|v| !v.is_empty())
 }
 
 fn run() {
-    let Some(agent_id) = env_nonempty("AGENT_ID") else {
+    let Some(agent_id) = env_nonempty("HOOTTY_AGENT_ID") else {
         return;
     };
     let Some(event_name) = std::env::args().nth(1) else {
@@ -86,21 +84,21 @@ fn run() {
 /// Send to the app; if it is down, spool the message and relaunch the app for
 /// attention events.
 fn deliver(msg: &HookMessage) {
-    let sent = match env_nonempty("SOCKET") {
+    let sent = match env_nonempty("HOOTTY_SOCKET") {
         Some(sock) => ipc::send(&PathBuf::from(sock), msg, SEND_TIMEOUT),
-        None => Err(std::io::Error::other("HOOTTY_SOCKET (or AGMEN_SOCKET) unset")),
+        None => Err(std::io::Error::other("HOOTTY_SOCKET unset")),
     };
     let Err(e) = sent else {
         return;
     };
     eprintln!("hootty-hook: app unreachable ({e}); spooling");
-    match env_nonempty("SPOOL") {
+    match env_nonempty("HOOTTY_SPOOL") {
         Some(sp) => {
             if let Err(e) = spool::append(&PathBuf::from(sp), msg) {
                 eprintln!("hootty-hook: spool append failed: {e}");
             }
         }
-        None => eprintln!("hootty-hook: HOOTTY_SPOOL (or AGMEN_SPOOL) unset; event dropped"),
+        None => eprintln!("hootty-hook: HOOTTY_SPOOL unset; event dropped"),
     }
     if msg.event.is_attention() {
         relaunch::relaunch();

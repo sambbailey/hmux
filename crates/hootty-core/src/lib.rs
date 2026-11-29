@@ -2,7 +2,6 @@
 //! IPC, spool, hook installer and PTY bridge. No Tauri dependency.
 
 pub mod claude_sessions;
-pub mod env;
 pub mod hook_event;
 pub mod ids;
 pub mod installer;

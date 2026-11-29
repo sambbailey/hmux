@@ -14,22 +14,15 @@ use std::time::{Duration, Instant};
 
 const AGENT: &str = "a000001";
 
-/// Env vars the hook reads (current and pre-rename names); always cleared
-/// so a test run inside a real Hootty/Agmen agent never talks to (or
-/// relaunches) the real app.
-const HOOK_ENV: [&str; 12] = [
+/// Env vars the hook reads; always cleared so a test run inside a real Hootty
+/// agent never talks to (or relaunches) the real app.
+const HOOK_ENV: [&str; 6] = [
     "HOOTTY_AGENT_ID",
     "HOOTTY_SOCKET",
     "HOOTTY_SPOOL",
     "HOOTTY_RELAUNCH_CMD",
     "HOOTTY_RELAUNCH_ATTEMPTS",
     "HOOTTY_APP_BIN",
-    "AGMEN_AGENT_ID",
-    "AGMEN_SOCKET",
-    "AGMEN_SPOOL",
-    "AGMEN_RELAUNCH_CMD",
-    "AGMEN_RELAUNCH_ATTEMPTS",
-    "AGMEN_APP_BIN",
 ];
 
 /// Serialises every process spawn in this test binary.
@@ -227,50 +220,6 @@ fn stdout_always_empty() {
     assert!(got.iter().all(|m| m.agent_id == AGENT && m.ts_ms > 0));
     assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
     assert!(!spool_path.exists(), "server up: nothing spooled");
-}
-
-/// Sessions started before the rename carry only `AGMEN_*`; the new hook
-/// must still deliver for them, spool when the app is down, and relaunch.
-#[test]
-fn legacy_agmen_env_still_works() {
-    let dir = tempfile::tempdir().unwrap();
-    let sock = dir.path().join("agmen.sock");
-    let spool_path = dir.path().join("spool.jsonl");
-    let marker = dir.path().join("relaunched");
-    let env = [
-        ("AGMEN_AGENT_ID", AGENT.to_string()),
-        ("AGMEN_SOCKET", sock.display().to_string()),
-        ("AGMEN_SPOOL", spool_path.display().to_string()),
-        ("AGMEN_RELAUNCH_CMD", format!("touch '{}'", marker.display())),
-    ];
-    // App down: spooled + relaunched via the legacy names.
-    let out = run_hook("PermissionRequest", r#"{"tool_name":"Bash"}"#, &env);
-    assert!(out.status.success() && out.stdout.is_empty());
-    assert!(wait_for(|| marker.exists(), Duration::from_secs(2)), "relaunch marker");
-    let spooled = spool::drain(&spool_path).unwrap();
-    assert_eq!(spooled.len(), 1);
-    assert_eq!(spooled[0].agent_id, AGENT);
-
-    // App up: delivered over the legacy socket path.
-    let rx = collect(HookServer::bind(&sock).unwrap());
-    let out = run_hook("Stop", r#"{"last_assistant_message":"done"}"#, &env);
-    assert!(out.status.success() && out.stdout.is_empty());
-    let got = recv_n(&rx, 1, Duration::from_secs(2));
-    assert_eq!(got.len(), 1);
-    assert_eq!(got[0].agent_id, AGENT);
-
-    // New names win over legacy ones when both are set.
-    let other = dir.path().join("hootty.sock");
-    let rx2 = collect(HookServer::bind(&other).unwrap());
-    let mut both = env.to_vec();
-    both.push(("HOOTTY_AGENT_ID", "a000002".to_string()));
-    both.push(("HOOTTY_SOCKET", other.display().to_string()));
-    let out = run_hook("Stop", "{}", &both);
-    assert!(out.status.success());
-    let got = recv_n(&rx2, 1, Duration::from_secs(2));
-    assert_eq!(got.len(), 1);
-    assert_eq!(got[0].agent_id, "a000002");
-    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err(), "legacy socket unused");
 }
 
 struct TmuxGuard(Tmux);
