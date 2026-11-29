@@ -29,3 +29,12 @@ Claude Code agent teams can show each teammate in its own tmux pane (split insid
 
 ## Non-goals (this round)
 Split control-room view, cross-project teams, hmux CLI for agents (`hmux spawn/send/read/wait` — separate idea, see conversation).
+
+## Addendum — "All together" layout (owner picked option 1, 2026-11-29)
+For people who don't want segregated workspaces: **Settings → Layout**
+- **Separate projects** (default, today): project dropdown, one project's tabs at a time.
+- **All together**: no switcher; every project is a rounded tray in the title bar (project initials + name, then its agents/terminals). Same tray component as agent teams — a team sits inside its project's tray (lead + teammates), collapsible.
+- ⌘1–9 jumps to project trays (focuses its last agent); ⌥⌘1–9 agents within the focused tray; ＋ adds to the focused project (＋ at the end offers "Add project…").
+- Overflow: trays collapse to one chip with mini status dots, furthest-from-focus first; strip scrolls as today.
+- Banners/nudge unchanged (already name the project).
+Mock: `docs/design/all-together-mock.html` (option 1). Build after the teams spike, sharing the tray component.

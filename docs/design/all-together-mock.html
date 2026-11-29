@@ -1,0 +1,63 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+body{margin:0;background:#0a0a0b;color:#ededef;font:13px -apple-system,system-ui,sans-serif;padding:28px 24px;width:1250px}
+h3{font-size:12px;font-weight:600;color:#7c7c85;margin:26px 0 10px;letter-spacing:.02em;text-transform:uppercase}
+.bar{height:52px;display:flex;align-items:center;gap:6px;padding:0 12px;border:1px solid #1c1c20;border-radius:12px}
+.lights{display:flex;gap:8px;margin-right:10px}.lights i{width:12px;height:12px;border-radius:50%;background:#2a2a2f;display:block}
+.proj{font-weight:600;display:flex;align-items:center;gap:6px;padding:0 8px}
+.sep{width:1px;height:18px;background:#26262b;margin:0 6px}
+.tab{display:flex;align-items:center;gap:7px;height:28px;padding:0 10px;border-radius:8px;color:#a1a1a8;white-space:nowrap}
+.tab.on{background:#1a1a1e;color:#ededef}
+.cl{color:#c96f50;font-size:14px}.sh{color:#8a8a93;font-family:ui-monospace,Menlo;font-size:12px}
+.dot{width:6px;height:6px;border-radius:50%;background:#ededef}.amb{background:#f5a524;box-shadow:0 0 0 3px rgba(245,165,36,.16)}
+.t{font:11px ui-monospace,Menlo;color:#7c7c85}.ok{color:#45c46e;font-size:11px}
+.pill{font-size:11px;font-weight:600;color:#0a0a0b;background:#f5a524;border-radius:999px;padding:0 6px;line-height:16px}
+.tray{display:flex;align-items:center;gap:2px;padding:2px 2px 2px 8px;border-radius:10px;background:#111114;border:1px solid #1f1f24}
+.plabel{font-size:11px;font-weight:600;color:#7c7c85;margin-right:4px;display:flex;align-items:center;gap:6px}
+.ini{width:16px;height:16px;border-radius:5px;display:grid;place-items:center;font-size:9px;font-weight:700}
+.chip{font-size:10px;font-weight:600;color:#a1a1a8;background:#1a1a1e;border-radius:5px;padding:0 5px;line-height:16px}
+.side{display:flex;height:300px;border:1px solid #1c1c20;border-radius:12px;overflow:hidden}
+.sb{width:230px;border-right:1px solid #1c1c20;padding:12px 8px;background:#0d0d0f}
+.grp{font-size:11px;font-weight:600;color:#7c7c85;padding:8px 8px 4px;display:flex;align-items:center;gap:6px}
+.row{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border-radius:7px;color:#a1a1a8}
+.row.on{background:#1a1a1e;color:#ededef}.row .t{margin-left:auto}
+.pane{flex:1;padding:14px 18px;font:12px ui-monospace,Menlo;color:#7c7c85}
+</style></head><body>
+
+<h3>1 · Everything in one bar — projects become trays (no switcher)</h3>
+<div class="bar"><div class="lights"><i></i><i></i><i></i></div>
+ <div class="tray"><span class="plabel"><span class="ini" style="background:#3a2140;color:#e58ad8">Re</span>Remux</span>
+  <div class="tab on"><span class="cl">✳</span>agent 1<span class="t">2:14</span></div>
+  <div class="tab" style="color:#ededef"><span class="dot amb"></span>agent 2<span class="pill">!</span></div>
+  <div class="tab"><span class="sh">&gt;_</span>zsh</div></div>
+ <div class="tray" style="margin-left:6px"><span class="plabel"><span class="ini" style="background:#16324a;color:#7cc0fb">Sc</span>Scran</span>
+  <div class="tab"><span class="cl">✳</span>redesign<span class="t">0:41</span></div>
+  <div class="tab"><span class="ok">✓</span>tests</div></div>
+ <div class="tray" style="margin-left:6px"><span class="plabel"><span class="ini" style="background:#3a3216;color:#e5c158">Ce</span>Census</span>
+  <div class="tab"><span class="cl">✳</span>sync</div></div>
+ <div class="tab">＋</div>
+</div>
+
+<h3>2 · Flat tabs with a project chip — simplest, like browser tabs</h3>
+<div class="bar"><div class="lights"><i></i><i></i><i></i></div>
+  <div class="tab on"><span class="cl">✳</span>agent 1<span class="chip">Remux</span><span class="t">2:14</span></div>
+  <div class="tab" style="color:#ededef"><span class="dot amb"></span>agent 2<span class="chip">Remux</span><span class="pill">!</span></div>
+  <div class="tab"><span class="cl">✳</span>redesign<span class="chip">Scran</span></div>
+  <div class="tab"><span class="ok">✓</span>tests<span class="chip">Scran</span></div>
+  <div class="tab"><span class="cl">✳</span>sync<span class="chip">Census</span></div>
+  <div class="tab"><span class="sh">&gt;_</span>zsh<span class="chip">Remux</span></div>
+  <div class="tab">＋</div>
+</div>
+
+<h3>3 · Sidebar list grouped by project — scales to many agents</h3>
+<div class="side"><div class="sb">
+ <div class="grp"><span class="ini" style="background:#3a2140;color:#e58ad8">Re</span>Remux</div>
+ <div class="row on"><span class="cl">✳</span>agent 1<span class="t">2:14</span></div>
+ <div class="row" style="color:#ededef"><span class="dot amb"></span>agent 2<span class="pill" style="margin-left:auto">!</span></div>
+ <div class="row"><span class="sh">&gt;_</span>zsh</div>
+ <div class="grp"><span class="ini" style="background:#16324a;color:#7cc0fb">Sc</span>Scran</div>
+ <div class="row"><span class="cl">✳</span>redesign<span class="t">0:41</span></div>
+ <div class="row"><span class="ok">✓</span>tests</div>
+ <div class="grp"><span class="ini" style="background:#3a3216;color:#e5c158">Ce</span>Census</div>
+ <div class="row"><span class="cl">✳</span>sync</div>
+</div><div class="pane">[ terminal for agent 1 · ~/Developer/Remux ]</div></div>
+</body></html>
