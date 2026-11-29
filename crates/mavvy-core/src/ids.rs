@@ -40,9 +40,20 @@ impl fmt::Display for AgentId {
     }
 }
 
+/// Prefix of the tmux sessions Mavvy creates.
+pub const SESSION_PREFIX: &str = "mvy-";
+/// Prefixes of every tmux session Mavvy owns: its own, then Agmen's
+/// (pre-rename). Persisted `agm-` sessions stay valid indefinitely.
+pub const SESSION_PREFIXES: [&str; 2] = [SESSION_PREFIX, "agm-"];
+
 /// `mvy-{ws}-{a}`
 pub fn session_name(ws: &WorkspaceId, a: &AgentId) -> String {
-    format!("mvy-{ws}-{a}")
+    format!("{SESSION_PREFIX}{ws}-{a}")
+}
+
+/// True for a tmux session name Mavvy (or Agmen before it) would create.
+pub fn is_session_name(name: &str) -> bool {
+    SESSION_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
 /// `prefix` + 6 random lowercase hex digits. With only 24 bits of entropy,
@@ -75,6 +86,14 @@ mod tests {
             let name = session_name(&WorkspaceId::new(), &AgentId::new());
             assert!(re.is_match(&name), "bad session name {name}");
         }
+    }
+
+    #[test]
+    fn session_names_old_and_new() {
+        assert!(is_session_name(&session_name(&WorkspaceId::new(), &AgentId::new())));
+        assert!(is_session_name("agm-wabc123-aabc123"));
+        assert!(!is_session_name("personal"));
+        assert!(!is_session_name("agmen"));
     }
 
     #[test]

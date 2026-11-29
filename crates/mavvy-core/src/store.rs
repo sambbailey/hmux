@@ -338,7 +338,8 @@ impl Store {
         None
     }
 
-    /// Marks agents whose session is not live as Stopped; returns orphan `mvy-` sessions.
+    /// Marks agents whose session is not live as Stopped; returns orphan
+    /// Mavvy sessions (`mvy-`, or Agmen's `agm-`; see [`crate::ids::is_session_name`]).
     pub fn reconcile(&mut self, live_sessions: &[String]) -> Vec<String> {
         let now = now_ms();
         for a in self.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
@@ -349,7 +350,7 @@ impl Store {
         }
         live_sessions
             .iter()
-            .filter(|s| s.starts_with("mvy-"))
+            .filter(|s| crate::ids::is_session_name(s))
             .filter(|s| {
                 !self
                     .workspaces
@@ -473,8 +474,41 @@ mod tests {
     fn reconcile_returns_orphans() {
         let d = tempfile::tempdir().unwrap();
         let mut s = store_in(&d);
-        let live = vec!["mvy-wxxxxxx-ayyyyyy".to_string(), "personal".to_string()];
-        assert_eq!(s.reconcile(&live), vec!["mvy-wxxxxxx-ayyyyyy".to_string()]);
+        let live = vec![
+            "mvy-wxxxxxx-ayyyyyy".to_string(),
+            "personal".to_string(),
+            "agm-wxxxxxx-azzzzzz".to_string(),
+        ];
+        assert_eq!(
+            s.reconcile(&live),
+            vec!["mvy-wxxxxxx-ayyyyyy".to_string(), "agm-wxxxxxx-azzzzzz".to_string()]
+        );
+    }
+
+    /// Agents created by Agmen keep their `agm-` sessions: a store mixing
+    /// them with new `mvy-` ones reconciles both as live and survives a save.
+    #[test]
+    fn legacy_agm_sessions_stay_valid() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("store.json");
+        let json = r#"{"workspaces":[{"id":"wabc123","name":"Remux","path":"/tmp","agents":[
+            {"id":"aabc123","workspace_id":"wabc123","name":"agent 1","kind":"claude",
+             "session":"agm-wabc123-aabc123","claude_session_id":null,"status":"running",
+             "status_changed_ms":1}]}]}"#;
+        std::fs::write(&p, json).unwrap();
+        let mut s = Store::load(&p).unwrap();
+        let ws = WorkspaceId("wabc123".into());
+        let new = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
+        let new_session = s.agent(&new).unwrap().session.clone();
+        assert!(new_session.starts_with("mvy-"), "{new_session}");
+        let old = AgentId("aabc123".into());
+        let live = vec!["agm-wabc123-aabc123".to_string(), new_session.clone()];
+        assert!(s.reconcile(&live).is_empty(), "both are known, none orphaned");
+        assert_eq!(s.agent(&old).unwrap().status, Status::Running);
+        s.save().unwrap();
+        let s2 = Store::load(&p).unwrap();
+        assert_eq!(s2.agent(&old).unwrap().session, "agm-wabc123-aabc123");
+        assert_eq!(s2.agent(&new).unwrap().session, new_session);
     }
 
     fn ids(s: &Store) -> Vec<WorkspaceId> {
@@ -656,7 +690,7 @@ mod tests {
         let p = d.path().join("store.json");
         let json = r#"{"workspaces":[{"id":"wabc123","name":"Remux","path":"/tmp","agents":[
             {"id":"aabc123","workspace_id":"wabc123","name":"agent 1","kind":"claude",
-             "session":"mvy-wabc123-aabc123","claude_session_id":null,"status":"idle",
+             "session":"agm-wabc123-aabc123","claude_session_id":null,"status":"idle",
              "status_changed_ms":1}]}]}"#;
         std::fs::write(&p, json).unwrap();
         let s = Store::load(&p).unwrap();
