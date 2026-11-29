@@ -1,7 +1,8 @@
 import { Injectable } from '@angular/core';
-import { Menu, MenuItem, PredefinedMenuItem } from '@tauri-apps/api/menu';
+import { CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu } from '@tauri-apps/api/menu';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { AgentDto, AgentKind } from './api.service';
+import { BUSY_HINT, MODEL_CHOICES, ModelChoice, aliasOf, canSwitchModel, showsModel } from './model';
 
 export type AgentMenuAction = 'rename' | 'restart' | 'stop' | 'remove';
 
@@ -22,14 +23,33 @@ export function agentMenuEntries(agent: AgentDto): (AgentMenuEntry | null)[] {
   ];
 }
 
+export interface ModelMenuEntry {
+  choice: ModelChoice;
+  enabled: boolean;
+  checked: boolean;
+}
+
+/**
+ * The Model ▸ submenu for a Claude tab (null for a plain Terminal): the
+ * picker's choices, disabled unless the agent is idle or done.
+ */
+export function modelMenuEntries(agent: AgentDto): ModelMenuEntry[] | null {
+  if (!showsModel(agent)) return null;
+  const enabled = canSwitchModel(agent);
+  const current = aliasOf(agent.modelId) ?? aliasOf(agent.model);
+  return MODEL_CHOICES.map((choice) => ({ choice, enabled, checked: choice.alias === current }));
+}
+
+type AnyItem = MenuItem | PredefinedMenuItem | CheckMenuItem | Submenu;
+
 /**
  * Pop up `items` at the cursor. Each Menu/MenuItem is a Rust-side resource:
  * close them all once the popup is done, or they accumulate for the life of
  * the app. On macOS popup() resolves after the choice, so the action has
  * already run.
  */
-async function popup(items: (MenuItem | PredefinedMenuItem)[]): Promise<void> {
-  const resources: { close(): Promise<void> }[] = [...items];
+async function popup(items: AnyItem[], extra: { close(): Promise<void> }[] = []): Promise<void> {
+  const resources: { close(): Promise<void> }[] = [...items, ...extra];
   try {
     const menu = await Menu.new({ items });
     resources.push(menu);
@@ -54,9 +74,16 @@ export function removeAgentMessage(agent: AgentDto): string {
 /** Native context menu and confirm dialog for agent tabs. */
 @Injectable({ providedIn: 'root' })
 export class AgentMenuService {
-  /** Pop up the native menu for `agent` at the cursor; `onAction` gets the choice. */
-  async show(agent: AgentDto, onAction: (a: AgentMenuAction) => void): Promise<void> {
-    const items = await Promise.all(
+  /**
+   * Pop up the native menu for `agent` at the cursor; `onAction` gets the
+   * choice. With `onModel`, a Claude tab also gets a Model ▸ submenu.
+   */
+  async show(
+    agent: AgentDto,
+    onAction: (a: AgentMenuAction) => void,
+    onModel?: (c: ModelChoice) => void,
+  ): Promise<void> {
+    const items: AnyItem[] = await Promise.all(
       agentMenuEntries(agent).map((e) =>
         e === null
           ? PredefinedMenuItem.new({ item: 'Separator' })
@@ -68,7 +95,31 @@ export class AgentMenuService {
             }),
       ),
     );
-    await popup(items);
+    const models = onModel ? modelMenuEntries(agent) : null;
+    const subItems: AnyItem[] = [];
+    if (models && onModel) {
+      subItems.push(
+        ...(await Promise.all(
+          models.map((m) =>
+            CheckMenuItem.new({
+              id: `model-${m.choice.alias}`,
+              text: m.choice.label,
+              enabled: m.enabled,
+              checked: m.checked,
+              action: () => onModel(m.choice),
+            }),
+          ),
+        )),
+      );
+      if (!models[0]?.enabled) {
+        subItems.push(await PredefinedMenuItem.new({ item: 'Separator' }));
+        subItems.push(await MenuItem.new({ id: 'model-busy', text: BUSY_HINT, enabled: false }));
+      }
+      const sub = await Submenu.new({ id: 'model', text: 'Model', items: subItems });
+      // After Rename… and Restart, before Stop.
+      items.splice(2, 0, sub);
+    }
+    await popup(items, subItems);
   }
 
   /** The + menu: pick what kind of agent to start. */

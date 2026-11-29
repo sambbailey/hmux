@@ -6,6 +6,7 @@ import { TerminalPaneComponent } from './terminal-pane.component';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.service';
 import { vi } from 'vitest';
+import { MODEL_CHOICES, ModelChoice } from './model';
 
 @Component({ selector: 'hmx-terminal-pane', template: '' })
 class StubPane {
@@ -20,6 +21,7 @@ let menu: {
   pickNew?: (k: AgentKind) => void;
   confirmRemove: ReturnType<typeof vi.fn>;
   pick?: (a: AgentMenuAction) => void;
+  pickModel?: (c: ModelChoice) => void;
 };
 
 let wsMenu: {
@@ -35,8 +37,9 @@ function setup(
 ) {
   const handlers: Record<string, (e: any) => void> = {};
   menu = {
-    show: vi.fn(async (_agent: unknown, onAction: (a: AgentMenuAction) => void) => {
+    show: vi.fn(async (_agent: unknown, onAction: (a: AgentMenuAction) => void, onModel?: (c: ModelChoice) => void) => {
       menu.pick = onAction;
+      menu.pickModel = onModel;
     }),
     showNew: vi.fn(async (onPick: (k: AgentKind) => void) => {
       menu.pickNew = onPick;
@@ -71,6 +74,7 @@ function setup(
     hooksStatus: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
     reinstallHooks: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
     getUsage: vi.fn(async (): Promise<unknown> => null),
+    writePane: vi.fn(async () => {}),
     ...over,
     onUsageChanged: async (cb: any) => ((handlers['usage'] = cb), () => {}),
     onSettingsChanged: async (cb: any) => ((handlers['settings'] = cb), () => {}),
@@ -79,6 +83,7 @@ function setup(
     onPaneExited: async () => () => {},
     onAgentRemoved: async (cb: any) => ((handlers['removed'] = cb), () => {}),
     onAgentUpdated: async (cb: any) => ((handlers['updated'] = cb), () => {}),
+    onAgentModel: async (cb: any) => ((handlers['model'] = cb), () => {}),
     onWorkspacesChanged: async (cb: any) => ((handlers['wsChanged'] = cb), () => {}),
     onWorkspaceRemoved: async (cb: any) => ((handlers['wsRemoved'] = cb), () => {}),
   };
@@ -1491,6 +1496,58 @@ describe('AppComponent', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+  });
+
+  describe('model', () => {
+    const withModels: StateDto = {
+      workspaces: [
+        {
+          id: 'w1',
+          name: 'Scran',
+          path: '/x',
+          agents: [
+            { id: 'a1', name: 'agent 1', status: 'idle', model: 'Opus 5.5', modelId: 'claude-opus-5-5' },
+            { id: 'a2', name: 'agent 2', status: 'running' },
+            { id: 'a3', name: 'zsh', status: 'idle', kind: 'shell' },
+          ],
+        },
+      ],
+    };
+    const modelBtn = (f: any) => f.nativeElement.querySelector('.status-line .model-btn') as HTMLButtonElement | null;
+
+    it('status_line_shows_the_model_and_follows_agent_model_events', async () => {
+      const h = setup(withModels);
+      const f = await render();
+      expect(modelBtn(f)!.textContent).toContain('Opus 5.5');
+      h['model']({ agentId: 'a1', model: 'Sonnet 4.5', modelId: 'claude-sonnet-4-5' });
+      f.detectChanges();
+      expect(modelBtn(f)!.textContent).toContain('Sonnet 4.5');
+    });
+
+    it('unknown_model_reads_Model_and_plain_terminals_have_no_picker', async () => {
+      setup(withModels);
+      const f = await render();
+      f.componentInstance.select('a2');
+      f.detectChanges();
+      expect(modelBtn(f)!.textContent).toContain('Model');
+      f.componentInstance.select('a3');
+      f.detectChanges();
+      expect(modelBtn(f)).toBeNull();
+    });
+
+    it('tab_menu_model_choice_types_slash_model_into_that_pane', async () => {
+      const h = setup(withModels);
+      const f = await render();
+      rows(f)[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      expect(menu.pickModel).toBeTypeOf('function');
+      await f.componentInstance.switchModel(withModels.workspaces[0].agents[0], MODEL_CHOICES[2]);
+      expect(h.api.writePane).toHaveBeenCalledWith('a1', '/model haiku');
+      expect(h.api.writePane).toHaveBeenCalledWith('a1', '\r');
+      f.detectChanges();
+      expect(modelBtn(f)!.textContent).toContain('Haiku');
+      expect(modelBtn(f)!.classList).toContain('pending');
     });
   });
 });

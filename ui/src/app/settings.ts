@@ -12,6 +12,9 @@ export function validateSettings(s: SettingsDto): string | null {
   if (!Number.isInteger(s.fontSize) || s.fontSize < FONT_MIN || s.fontSize > FONT_MAX) {
     return `Font size must be a whole number from ${FONT_MIN} to ${FONT_MAX}.`;
   }
+  if (s.defaultModel != null && !['opus', 'sonnet', 'haiku'].includes(s.defaultModel)) {
+    return 'Default model must be Opus, Sonnet or Haiku.';
+  }
   if (/[\r\n]/.test(s.claudeArgs)) return 'Flags cannot contain a newline.';
   if (s.claudeArgs.length > MAX_ARGS) return `Flags must be ${MAX_ARGS} characters or fewer.`;
   return null;

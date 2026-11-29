@@ -16,6 +16,10 @@ export interface AgentDto {
   statusChangedMs?: number;
   /** A Terminal agent is running Claude Code right now (see `effectiveKind`). */
   claudeActive?: boolean;
+  /** Last model the agent's Claude Code reported ("Opus 5.5"); absent when unknown. */
+  model?: string | null;
+  /** Its full id (`claude-opus-5-5`). */
+  modelId?: string | null;
 }
 export interface WorkspaceDto {
   id: string;
@@ -42,6 +46,12 @@ export interface AgentStatusEvent {
 export interface AgentIdEvent {
   agentId: string;
 }
+/** The agent's Claude Code reported a different model (`agent-model`). */
+export interface AgentModelEvent {
+  agentId: string;
+  model: string | null;
+  modelId: string | null;
+}
 export interface AgentUpdatedEvent {
   agentId: string;
   name: string;
@@ -55,6 +65,8 @@ export interface SettingsDto {
   fontSize: number;
   /** hmux's own Claude Code statusline is installed (prod only; off by default). */
   hmuxStatusline: boolean;
+  /** `opus` / `sonnet` / `haiku` for new agents (`--model`); absent or null = Claude Code's default. */
+  defaultModel?: string | null;
 }
 /** One Claude plan rate-limit window. */
 export interface UsageWindowDto {
@@ -189,6 +201,9 @@ export class HmuxApi {
   }
   onAgentStatus(cb: (e: AgentStatusEvent) => void): Promise<Unlisten> {
     return this.on<AgentStatusEvent>('agent-status', cb);
+  }
+  onAgentModel(cb: (e: AgentModelEvent) => void): Promise<Unlisten> {
+    return this.on<AgentModelEvent>('agent-model', cb);
   }
   onFocusAgent(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on<AgentIdEvent>('focus-agent', cb);

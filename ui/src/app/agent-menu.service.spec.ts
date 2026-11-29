@@ -16,11 +16,14 @@ vi.mock('@tauri-apps/api/menu', () => ({
   PredefinedMenuItem: {
     new: vi.fn(async (opts: any) => ({ kind: 'predefined', close: vi.fn(async () => {}), ...opts })),
   },
+  CheckMenuItem: { new: vi.fn(async (opts: any) => ({ kind: 'check', close: vi.fn(async () => {}), ...opts })) },
+  Submenu: { new: vi.fn(async (opts: any) => ({ kind: 'submenu', close: vi.fn(async () => {}), ...opts })) },
 }));
 const ask = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => true));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ ask }));
 
-import { AgentMenuService, agentMenuEntries } from './agent-menu.service';
+import { AgentMenuService, agentMenuEntries, modelMenuEntries } from './agent-menu.service';
+import { BUSY_HINT } from './model';
 
 const agent = { id: 'a1', name: 'agent 1', status: 'running' };
 
@@ -95,5 +98,48 @@ describe('AgentMenuService', () => {
     expect(picked).toEqual(['shell', 'claude']);
     expect(menu.close).toHaveBeenCalledTimes(1);
     for (const i of menu.items) expect(i.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('with a model handler, a Claude tab gets Model ▸ after Restart; picking calls back', async () => {
+    const picked: string[] = [];
+    const idle = { ...agent, status: 'idle', model: 'Opus 5.5', modelId: 'claude-opus-5-5' };
+    await new AgentMenuService().show(idle, () => {}, (c) => picked.push(c.alias));
+    expect(menu.items.map((i) => i.text ?? i.item)).toEqual([
+      'Rename…',
+      'Restart',
+      'Model',
+      'Stop',
+      'Separator',
+      'Remove Agent',
+    ]);
+    const sub = menu.items[2];
+    expect(sub.kind).toBe('submenu');
+    expect(sub.items.map((i: any) => [i.text, i.enabled, i.checked])).toEqual([
+      ['Opus', true, true],
+      ['Sonnet', true, false],
+      ['Haiku', true, false],
+      ['Default', true, false],
+    ]);
+    sub.items[2].action();
+    expect(picked).toEqual(['haiku']);
+    // Submenu children are closed too.
+    for (const i of sub.items) expect(i.close).toHaveBeenCalledTimes(1);
+    expect(sub.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('a busy agent gets disabled model items and the hint', async () => {
+    await new AgentMenuService().show(agent, () => {}, () => {});
+    const sub = menu.items.find((i) => i.kind === 'submenu');
+    expect(sub.items.slice(0, 4).every((i: any) => i.enabled === false)).toBe(true);
+    expect(sub.items.at(-1)).toMatchObject({ text: BUSY_HINT, enabled: false });
+  });
+
+  it('plain Terminals and callers without a handler get no Model submenu', async () => {
+    expect(modelMenuEntries({ ...agent, kind: 'shell' })).toBeNull();
+    expect(modelMenuEntries({ ...agent, kind: 'shell', claudeActive: true } as never)).not.toBeNull();
+    await new AgentMenuService().show({ ...agent, kind: 'shell' }, () => {}, () => {});
+    expect(menu.items.some((i) => i.kind === 'submenu')).toBe(false);
+    await new AgentMenuService().show(agent, () => {});
+    expect(menu.items.some((i) => i.kind === 'submenu')).toBe(false);
   });
 });

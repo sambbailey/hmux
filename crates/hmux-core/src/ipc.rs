@@ -13,15 +13,37 @@ use serde::{Deserialize, Serialize};
 use crate::hook_event::HookMessage;
 use crate::usage::Usage;
 
-/// `hmux-hook usage` → app: the latest plan usage (one JSON line
-/// `{"usage": {...}}`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// `hmux-hook usage` → app, one JSON line per statusline update: the latest
+/// plan usage (account-wide) and, when the statusline runs inside an hmux
+/// agent (`HMUX_AGENT_ID`), that agent's current model:
+/// `{"usage": {...}, "agent_id": "a…", "model_id": "…", "model_display": "…"}`.
+/// Every field is optional; an older hook sends only `usage`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UsageMessage {
-    pub usage: Usage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// Statusline `model.id`, e.g. `claude-opus-5-5`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    /// Statusline `model.display_name`, e.g. `Opus 5.5`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_display: Option<String>,
+}
+
+impl UsageMessage {
+    /// The agent and its model, when this message carries both.
+    pub fn agent_model(&self) -> Option<(&str, Option<&str>, Option<&str>)> {
+        let id = self.agent_id.as_deref().filter(|s| !s.is_empty())?;
+        let (mid, disp) = (self.model_id.as_deref(), self.model_display.as_deref());
+        (mid.is_some() || disp.is_some()).then_some((id, mid, disp))
+    }
 }
 
 /// Every line the server accepts. Untagged: a hook line has `agent_id`,
-/// a usage line has only `usage`, so old hooks keep working unchanged.
+/// `event` and `ts_ms`; anything else is a usage line (all fields
+/// optional), so old hooks keep working unchanged.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(untagged)]
 pub enum WireMessage {
@@ -99,15 +121,16 @@ impl HookServer {
         self.spawn_with(on_msg, |_| {})
     }
 
-    /// [`HookServer::spawn`], also passing usage lines to `on_usage`.
+    /// [`HookServer::spawn`], also passing usage lines (plan usage and/or an
+    /// agent's model) to `on_usage`.
     pub fn spawn_with(
         self,
         on_hook: impl Fn(HookMessage) + Send + Sync + 'static,
-        on_usage: impl Fn(Usage) + Send + Sync + 'static,
+        on_usage: impl Fn(UsageMessage) + Send + Sync + 'static,
     ) -> std::thread::JoinHandle<()> {
         let on_msg: OnMsg = Arc::new(move |m: WireMessage| match m {
             WireMessage::Hook(h) => on_hook(h),
-            WireMessage::Usage(u) => on_usage(u.usage),
+            WireMessage::Usage(u) => on_usage(u),
         });
         std::thread::Builder::new()
             .name("hmux-hook-server".into())
@@ -340,9 +363,10 @@ mod tests {
             seven_day: None,
             observed_ms: 99,
         };
-        send(&sock, &UsageMessage { usage: usage.clone() }, Duration::from_millis(300)).unwrap();
+        let um = UsageMessage { usage: Some(usage), ..Default::default() };
+        send(&sock, &um, Duration::from_millis(300)).unwrap();
         send(&sock, &msg(4), Duration::from_millis(300)).unwrap();
-        assert_eq!(urx.recv_timeout(Duration::from_secs(1)).unwrap(), usage);
+        assert_eq!(urx.recv_timeout(Duration::from_secs(1)).unwrap(), um);
         assert_eq!(hrx.recv_timeout(Duration::from_secs(1)).unwrap(), msg(4));
         assert!(urx.try_recv().is_err() && hrx.try_recv().is_err());
     }
@@ -351,9 +375,36 @@ mod tests {
     fn usage_wire_shape() {
         let line = r#"{"usage":{"five_hour":{"pct":26.0,"resets_at":5},"seven_day":null,"observed_ms":1}}"#;
         let m: WireMessage = serde_json::from_str(line).unwrap();
-        assert!(matches!(m, WireMessage::Usage(u) if u.usage.observed_ms == 1));
+        let WireMessage::Usage(u) = m else {
+            panic!("not a usage line")
+        };
+        assert_eq!(u.usage.as_ref().map(|u| u.observed_ms), Some(1));
+        assert_eq!(u.agent_model(), None, "old hook: no agent fields");
         let h: WireMessage = serde_json::from_slice(&serde_json::to_vec(&msg(2)).unwrap()).unwrap();
         assert_eq!(h, WireMessage::Hook(msg(2)));
+    }
+
+    #[test]
+    fn usage_wire_with_agent_model() {
+        let line = r#"{"usage":{"five_hour":null,"seven_day":null,"observed_ms":3},"agent_id":"a000001","model_id":"claude-opus-5-5","model_display":"Opus 5.5"}"#;
+        let WireMessage::Usage(u) = serde_json::from_str(line).unwrap() else {
+            panic!("not a usage line")
+        };
+        assert_eq!(u.agent_model(), Some(("a000001", Some("claude-opus-5-5"), Some("Opus 5.5"))));
+        // Model only (no rate limits, e.g. an API-key login).
+        let line = r#"{"agent_id":"a000001","model_display":"Sonnet 4.5"}"#;
+        let WireMessage::Usage(u) = serde_json::from_str(line).unwrap() else {
+            panic!("not a usage line")
+        };
+        assert_eq!(u.usage, None);
+        assert_eq!(u.agent_model(), Some(("a000001", None, Some("Sonnet 4.5"))));
+        // An agent without a model, or a model without an agent: nothing to record.
+        let only_agent = UsageMessage { agent_id: Some("a1".into()), ..Default::default() };
+        assert_eq!(only_agent.agent_model(), None);
+        let only_model = UsageMessage { model_id: Some("x".into()), ..Default::default() };
+        assert_eq!(only_model.agent_model(), None);
+        // Absent fields are left out on the wire.
+        assert_eq!(serde_json::to_string(&only_agent).unwrap(), r#"{"agent_id":"a1"}"#);
     }
 
     #[test]

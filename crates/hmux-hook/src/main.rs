@@ -7,7 +7,8 @@
 //! stderr only.
 //!
 //! `hmux-hook usage` is separate: fed the statusLine JSON, it forwards plan
-//! usage to the app (see [`usage`]). It ignores `HMUX_AGENT_ID`.
+//! usage to the app (see [`usage`]), with the agent's model when
+//! `HMUX_AGENT_ID` is set.
 //!
 //! `hmux-hook statusline` is hmux's own statusLine command: it forwards the
 //! usage the same way, then prints one status line to stdout (see
