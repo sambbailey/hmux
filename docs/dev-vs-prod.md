@@ -13,7 +13,8 @@ prod, which behaves as hmux always has.
 | Data dir                        | `~/Library/Application Support/hmux`    | `~/Library/Application Support/hmux-dev` |
 | tmux socket (`tmux -L`)         | `hmux`                                  | `hmux-dev`                               |
 | Agmen/Mavvy → hmux migration    | runs                                    | never runs                               |
-| Claude hooks in `~/.claude/settings.json` | installs and repairs them     | never touches them; Settings → Claude Code hooks says so, and Reinstall is disabled |
+| Claude hooks in `~/.claude/settings.json` | installs and repairs them     | never touches them; Settings → Claude Code says so, and Reinstall is disabled |
+| hmux statusline (`statusLine`, opt-in) | Settings → Claude Code → "Use hmux statusline" installs it (your own is saved to `<data dir>/statusline-backup.json` and restored when you turn it off); startup repairs its path | never touches it; the toggle is disabled |
 
 `HMUX_DATA_DIR` and `HMUX_TMUX_SOCKET` still override the data dir and tmux
 socket in either flavour. The e2e script uses them.
