@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- T3: tab row whose selected tab opens into a terminal pane showing >_ -->
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2d323c"/><stop offset="1" stop-color="#15171c"/></linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/><stop offset="0.35" stop-color="#ffffff" stop-opacity="0.04"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur in="SourceAlpha" stdDeviation="14"/><feOffset dy="12"/><feComponentTransfer><feFuncA type="linear" slope="0.45"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="lift" x="-20%" y="-20%" width="140%" height="160%"><feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dy="10"/><feComponentTransfer><feFuncA type="linear" slope="0.5"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f4f6fa"/><stop offset="1" stop-color="#d3d9e4"/></linearGradient>
+    <linearGradient id="pane" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16181d"/><stop offset="1" stop-color="#0e1013"/></linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#454a55"/><stop offset="1" stop-color="#33373f"/></linearGradient>
+  </defs>
+  <g filter="url(#shadow)"><rect x="100" y="100" width="824" height="824" rx="185" fill="url(#body)"/></g>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <path d="M420 392 L420 326 Q420 290 456 290 L570 290 Q606 290 606 326 L606 392 Z" fill="#363a42"/>
+  <circle cx="514" cy="322" r="24" fill="#f5a623"/>
+  <path d="M618 392 L618 326 Q618 290 654 290 L768 290 Q804 290 804 326 L804 392 Z" fill="#363a42"/>
+  <circle cx="712" cy="322" r="24" fill="#3ecf6e"/>
+  <g filter="url(#lift)"><path d="M196 300 Q196 262 234 262 L368 262 Q406 262 406 300 L406 352 L772 352 Q828 352 828 408 L828 732 Q828 790 770 790 L254 790 Q196 790 196 732 Z" fill="url(#pane)"/></g>
+  <path d="M197.5 300 Q197.5 263.5 234 263.5 L368 263.5 Q404.5 263.5 404.5 300" fill="none" stroke="#fff" stroke-opacity="0.14" stroke-width="3"/>
+  <circle cx="301" cy="318" r="30" fill="#4c8dff"/>
+  <path d="M292 470 L397 575 L292 680" fill="none" stroke="url(#ink)" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="456" y="652" width="116" height="56" rx="14" fill="#d97757"/>
+</svg>
