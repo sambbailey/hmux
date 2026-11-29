@@ -19,7 +19,7 @@ use agmen_core::pty::{self, PtySession};
 use agmen_core::status::{on_viewed, Status};
 use agmen_core::store::{validate_workspace_name, AgentKind, Store, MAX_AGENT_NAME};
 use agmen_core::settings::Settings;
-use agmen_core::tmux::{agent_command, agent_command_with, SessionSpec, Tmux};
+use agmen_core::tmux::{agent_command, agent_command_with, shell_command, SessionSpec, Tmux};
 use anyhow::{anyhow, Context};
 
 use crate::eventlog;
@@ -648,19 +648,41 @@ impl AppState {
         name: Option<&str>,
         command: Option<Vec<String>>,
     ) -> anyhow::Result<AgentId> {
+        self.spawn_agent_kind(ws, name, AgentKind::Claude, command)
+    }
+
+    /// [`CoreState::spawn_agent`] for either kind. A Shell agent runs a login
+    /// shell in the workspace folder and is named after it (`zsh`) unless
+    /// `name` is given; `command` overrides either default.
+    pub fn spawn_agent_kind(
+        &self,
+        ws: &WorkspaceId,
+        name: Option<&str>,
+        kind: AgentKind,
+        command: Option<Vec<String>>,
+    ) -> anyhow::Result<AgentId> {
+        let shell_name = shell_display_name(&default_shell());
+        let name = match (kind, name) {
+            (AgentKind::Shell, None) => Some(shell_name.as_str()),
+            (_, n) => n,
+        };
+        let command = command.unwrap_or_else(|| match kind {
+            AgentKind::Claude => self.default_agent_command(),
+            AgentKind::Shell => shell_command(&default_shell()),
+        });
         let mut store = lock(&self.store);
         let cwd = store
             .workspace(ws)
             .ok_or_else(|| anyhow!("unknown workspace {ws}"))?
             .path
             .clone();
-        let id = store.add_agent(ws, name, AgentKind::Claude)?;
+        let id = store.add_agent(ws, name, kind)?;
         let session = store.agent(&id).expect("just added").session.clone();
         let spec = SessionSpec {
             name: session.clone(),
             cwd,
             env: agent_env(&self.paths, &id),
-            command: command.unwrap_or_else(|| self.default_agent_command()),
+            command,
         };
         if let Err(e) = self.tmux.new_session(&spec) {
             store.remove_agent(&id);
@@ -673,6 +695,15 @@ impl AppState {
         ));
         Ok(id)
     }
+}
+
+/// Tab name for a shell agent: the shell's file name (`/bin/zsh` → `zsh`).
+pub fn shell_display_name(shell: &str) -> String {
+    std::path::Path::new(shell)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "shell".into())
 }
 
 /// `$SHELL`, else `/bin/zsh`.
@@ -915,6 +946,26 @@ mod tests {
             fn drop(&mut self) {
                 let _ = self.state.tmux.kill_server();
             }
+        }
+
+        #[test]
+        fn spawn_shell_agent_is_shell_kind_named_after_shell() {
+            let f = fx();
+            let id = f
+                .state
+                .spawn_agent_kind(&f.ws, None, AgentKind::Shell, Some(sleep_cmd(None)))
+                .unwrap();
+            let store = lock(&f.state.store);
+            let a = store.agent(&id).unwrap();
+            assert_eq!(a.kind, AgentKind::Shell);
+            assert_eq!(a.name, shell_display_name(&default_shell()));
+        }
+
+        #[test]
+        fn shell_display_name_is_file_name() {
+            assert_eq!(shell_display_name("/bin/zsh"), "zsh");
+            assert_eq!(shell_display_name("/opt/homebrew/bin/fish"), "fish");
+            assert_eq!(shell_display_name(""), "shell");
         }
 
         fn sleep_cmd(_resume: Option<&str>) -> Vec<String> {

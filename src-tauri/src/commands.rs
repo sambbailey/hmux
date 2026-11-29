@@ -6,7 +6,7 @@ use agmen_core::ids::{AgentId, WorkspaceId};
 use agmen_core::status::Status;
 use agmen_core::claude_sessions;
 use agmen_core::tmux::restart_command_with;
-use agmen_core::store::{Agent, Store, Workspace};
+use agmen_core::store::{Agent, AgentKind, Store, Workspace};
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -29,6 +29,8 @@ pub struct AgentDto {
     pub id: String,
     pub name: String,
     pub status: Status,
+    /// `"claude"` or `"shell"`.
+    pub kind: AgentKind,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -58,6 +60,7 @@ impl From<&Agent> for AgentDto {
             id: a.id.0.clone(),
             name: a.name.clone(),
             status: a.status,
+            kind: a.kind,
         }
     }
 }
@@ -189,10 +192,16 @@ pub fn create_agent(
     state: State<'_, AppState>,
     workspace_id: String,
     name: Option<String>,
+    kind: Option<AgentKind>,
 ) -> CmdResult<AgentDto> {
     let name = name.filter(|n| !n.trim().is_empty());
     let id = state
-        .spawn_agent(&WorkspaceId(workspace_id), name.as_deref(), None)
+        .spawn_agent_kind(
+            &WorkspaceId(workspace_id),
+            name.as_deref(),
+            kind.unwrap_or(AgentKind::Claude),
+            None,
+        )
         .map_err(|e| format!("{e:#}"))?;
     let store = lock(&state.store);
     Ok(AgentDto::from(store.agent(&id).expect("just added")))
