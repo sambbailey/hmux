@@ -1007,7 +1007,7 @@ mod tests {
                 ..Settings::default()
             });
             lock(&core.store).set_agent_model(&a, Some("claude-haiku-4-5"), Some("Haiku 4.5"));
-            assert_eq!(core.restart_args(&a.0), "--model haiku");
+            assert_eq!(core.restart_args(&a.0), "--model claude-haiku-4-5");
             assert_eq!(core.restart_args(&b.0), "--model opus", "no model seen: default");
             assert_eq!(core.restart_args("gone"), "--model opus");
             let core = core.with_settings(Settings::default());

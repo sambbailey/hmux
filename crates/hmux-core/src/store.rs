@@ -35,8 +35,8 @@ pub struct Agent {
     /// `model.display_name`, e.g. "Opus 5.5"), if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Its full id (`model.id`, e.g. `claude-opus-5-5`); restarts reuse its
-    /// alias (see [`crate::models::launch_args`]).
+    /// Its full id (`model.id`, e.g. `claude-opus-5-5`); restarts reuse it
+    /// (see [`crate::models::launch_args`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
 }

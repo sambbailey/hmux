@@ -62,9 +62,9 @@ fn check_claude_args(args: &str) -> anyhow::Result<()> {
 
 fn check_default_model(m: Option<&str>) -> anyhow::Result<()> {
     match m {
-        Some(a) if !crate::models::valid_alias(a) => {
-            Err(anyhow!("default model must be opus, sonnet or haiku"))
-        }
+        Some(a) if !crate::models::valid_model(a) => Err(anyhow!(
+            "default model must be opus, sonnet, haiku or a claude-… model id"
+        )),
         _ => Ok(()),
     }
 }
@@ -259,6 +259,8 @@ mod tests {
         assert!(ok.validate().is_ok());
         let bad = Settings { default_model: Some("gpt".into()), ..Settings::default() };
         assert!(bad.validate().is_err());
+        let id = Settings { default_model: Some("claude-fable-5-2".into()), ..Settings::default() };
+        assert!(id.validate().is_ok());
         let blank = Settings { default_model: Some(" ".into()), ..Settings::default() }
             .normalized()
             .unwrap();

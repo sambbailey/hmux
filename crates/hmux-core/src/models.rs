@@ -1,6 +1,8 @@
-//! Claude model aliases: the default model for new agents (Settings →
-//! Agents), the agent's last known model on restart, and how either becomes
-//! a `--model <alias>` flag next to the user's own `claude` flags.
+//! Claude models: the default model for new agents (Settings → Agents), the
+//! agent's last known model on restart, and how either becomes a
+//! `--model <model>` flag next to the user's own `claude` flags. A model is
+//! a family alias (`opus`) or a full id (`claude-fable-5-2`); the UI's list
+//! of choices lives in `ui/src/app/model.ts` (`MODELS`).
 
 /// The aliases Claude Code accepts for `--model` and `/model`.
 pub const ALIASES: [&str; 3] = ["opus", "sonnet", "haiku"];
@@ -8,6 +10,23 @@ pub const ALIASES: [&str; 3] = ["opus", "sonnet", "haiku"];
 /// True for one of [`ALIASES`].
 pub fn valid_alias(alias: &str) -> bool {
     ALIASES.contains(&alias)
+}
+
+/// True for a model `--model` can safely be given: one of [`ALIASES`] or a
+/// full `claude-…` id (lowercase letters, digits, `.` and `-`; at most 64
+/// characters after the prefix). Matches `validModelValue` in the UI.
+pub fn valid_model(model: &str) -> bool {
+    if valid_alias(model) {
+        return true;
+    }
+    let Some(rest) = model.strip_prefix("claude-") else {
+        return false;
+    };
+    rest.len() <= 63
+        && rest.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
 }
 
 /// The alias for a full model id (`claude-opus-5-5` → `opus`), if it names a
@@ -26,9 +45,10 @@ pub fn has_model_flag(claude_args: &str) -> bool {
 }
 
 /// The `claude` flags an agent launches with: the user's `claude_args`, plus
-/// `--model <alias>` for the agent's last known model (`last_model_id`, on
-/// restart) or else `default_model` — unless `claude_args` already has a
-/// `--model` (the user's flags win) or neither gives a valid alias.
+/// `--model <model>` for the agent's last known model (`last_model_id`, on
+/// restart: the exact id when it is a [`valid_model`], else its family
+/// alias) or else `default_model` — unless `claude_args` already has a
+/// `--model` (the user's flags win) or neither gives a valid model.
 pub fn launch_args(
     claude_args: &str,
     default_model: Option<&str>,
@@ -39,8 +59,8 @@ pub fn launch_args(
         return args.to_string();
     }
     let alias = last_model_id
-        .and_then(alias_for)
-        .or(default_model.filter(|a| valid_alias(a)));
+        .and_then(|id| if valid_model(id) { Some(id) } else { alias_for(id) })
+        .or(default_model.filter(|m| valid_model(m)));
     match alias {
         Some(a) if args.is_empty() => format!("--model {a}"),
         Some(a) => format!("{args} --model {a}"),
@@ -77,6 +97,19 @@ mod tests {
         assert_eq!(launch_args("--verbose", None, None), "--verbose");
         assert_eq!(launch_args("", None, None), "");
         assert_eq!(launch_args("", Some("gpt"), None), "", "invalid default ignored");
+        assert_eq!(launch_args("", Some("claude-fable-5-2"), None), "--model claude-fable-5-2");
+        assert_eq!(launch_args("", Some("claude-x; rm -rf"), None), "", "unsafe default ignored");
+    }
+
+    #[test]
+    fn model_validation() {
+        for ok in ["opus", "sonnet", "haiku", "claude-opus-5-5", "claude-sonnet-5", "claude-haiku-4-5-20251001"] {
+            assert!(valid_model(ok), "{ok}");
+        }
+        for bad in ["", "default", "gpt-5", "claude-", "claude-Opus", "claude-x y", "claude-x;y", "claude-opus-5-5[1m]"] {
+            assert!(!valid_model(bad), "{bad}");
+        }
+        assert!(!valid_model(&format!("claude-{}", "a".repeat(64))));
     }
 
     #[test]
@@ -90,8 +123,13 @@ mod tests {
 
     #[test]
     fn last_model_beats_default() {
-        assert_eq!(launch_args("", Some("opus"), Some("claude-haiku-4-5")), "--model haiku");
-        assert_eq!(launch_args("", None, Some("claude-sonnet-4-5")), "--model sonnet");
+        assert_eq!(launch_args("", Some("opus"), Some("claude-haiku-4-5")), "--model claude-haiku-4-5");
+        assert_eq!(launch_args("", None, Some("claude-sonnet-4-5")), "--model claude-sonnet-4-5");
+        assert_eq!(
+            launch_args("", None, Some("claude-opus-5-5[1m]")),
+            "--model opus",
+            "an id that isn't safe to pass → its family alias"
+        );
         assert_eq!(
             launch_args("", Some("opus"), Some("some-custom-model")),
             "--model opus",
