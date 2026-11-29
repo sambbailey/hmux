@@ -355,7 +355,7 @@ pub fn set_model_choice(
 
 /// Kill and relaunch the agent's session: Claude agents resume their Claude
 /// session when known (`claude <flags> --resume <id>`, flags from Settings
-/// plus `--model` for the agent's last model, else the default model);
+/// plus `--model` for the agent's chosen model, else the default model);
 /// shell agents get a login shell. Emits `agent-status` idle.
 #[tauri::command]
 pub fn restart_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {

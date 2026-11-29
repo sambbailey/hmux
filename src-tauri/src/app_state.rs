@@ -167,14 +167,15 @@ impl CoreState {
         hmux_core::models::initial_choice(&s.claude_args, s.default_model.as_deref())
     }
 
-    /// [`CoreState::launch_args`] for restarting `agent_id`: its last
-    /// reported model, else the model the user chose, else the default.
-    /// The choice itself is kept as is.
+    /// [`CoreState::launch_args`] for restarting `agent_id`: the model the
+    /// user chose for it, else (choice = Default) Settings' default model /
+    /// Claude Code's own default. The last *reported* model is deliberately
+    /// not reused, so an agent on Default keeps following the default.
     pub fn restart_args(&self, agent_id: &str) -> String {
-        let last = lock(&self.store)
+        let choice = lock(&self.store)
             .agent(&AgentId(agent_id.to_string()))
-            .and_then(|a| a.model_id.clone().or_else(|| a.model_choice.clone()));
-        self.launch_args(last.as_deref())
+            .and_then(|a| a.model_choice.clone());
+        self.launch_args(choice.as_deref())
     }
 
     /// Set (or clear) the focused agent; if the app window is active and
@@ -1016,21 +1017,24 @@ mod tests {
         }
 
         #[test]
-        fn restart_args_reuse_last_model_else_default() {
+        fn restart_args_follow_the_choice_not_the_reported_model() {
             let dir = tempfile::tempdir().unwrap();
             let (core, a, b) = core(&dir);
             let core = core.with_settings(Settings {
                 default_model: Some("opus".into()),
                 ..Settings::default()
             });
+            // On Default: the reported model is not pinned; Settings' default applies.
             lock(&core.store).set_agent_model(&a, Some("claude-haiku-4-5"), Some("Haiku 4.5"));
-            assert_eq!(core.restart_args(&a.0), "--model claude-haiku-4-5");
-            assert_eq!(core.restart_args(&b.0), "--model opus", "no model seen: default");
+            assert_eq!(core.restart_args(&a.0), "--model opus");
+            assert_eq!(core.restart_args(&b.0), "--model opus", "no choice: default");
             assert_eq!(core.restart_args("gone"), "--model opus");
             let core = core.with_settings(Settings::default());
             assert_eq!(core.restart_args(&b.0), "");
             lock(&core.store).set_model_choice(&b, Some("claude-sonnet-5")).unwrap();
-            assert_eq!(core.restart_args(&b.0), "--model claude-sonnet-5", "no model seen: the choice");
+            assert_eq!(core.restart_args(&b.0), "--model claude-sonnet-5", "explicit choice wins");
+            lock(&core.store).set_agent_model(&a, Some("claude-opus-5-5"), Some("Opus 5.5"));
+            assert_eq!(core.restart_args(&a.0), "", "Default + no Settings default: no --model at all");
         }
 
         #[test]
