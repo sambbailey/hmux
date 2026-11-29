@@ -31,6 +31,8 @@ pub struct AgentDto {
     pub status: Status,
     /// `"claude"` or `"shell"`.
     pub kind: AgentKind,
+    /// Unix ms of the last status change (the UI's running timer).
+    pub status_changed_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -61,6 +63,7 @@ impl From<&Agent> for AgentDto {
             name: a.name.clone(),
             status: a.status,
             kind: a.kind,
+            status_changed_ms: a.status_changed_ms,
         }
     }
 }
