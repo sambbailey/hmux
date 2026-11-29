@@ -1,17 +1,15 @@
 # hmux icon
 
-The icon is a stack of agent tab cards, styled like cards in Apple Wallet. Two
-grey cards peek out behind the front card, carrying the running (blue) and
-needs-you (amber) status dots. The front card is a dark terminal with a green
-done dot and a `>_` prompt whose cursor is Claude terracotta. Together they show
-many agents, each with a status, and a terminal underneath.
+The icon is a simple terminal glyph: a bold white `>_` prompt on a near-black
+(`#16181d`) rounded square, with a green done dot (`--st-done`, `#3ecf6e`) in
+the top-right corner and a faint light rim so it holds up on a dark Dock.
 
-It was picked from two rounds of concepts (`design/icon-concepts/`, round 2
-option C1). The sources are `c1-tab-cards.svg` there and `hmux.svg` here.
+It was picked from the simple-terminal round (`design/icon-concepts/`, option
+S5). The sources are `s5-dark.svg` there and `hmux.svg` here. The menu-bar
+tray glyph (`tray.svg`) is the same `>_` and dot as a one-colour template image.
 
 The icon uses the macOS Big Sur+ grid: a 1024 canvas with an 824px rounded
-square body (radius 185) centred on it, a dark top-lit gradient
-(`#2d323c` to `#15171c`), a faint top rim highlight, and a soft drop shadow.
+square body (radius 185) centred on it, a flat near-black fill, a faint rim highlight, and a soft drop shadow.
 There's no text. The colours are the app's own tokens: `--st-running`,
 `--st-needs-you` and `--st-done` from `ui/src/styles.css`, plus terracotta
 `#d97757`.
