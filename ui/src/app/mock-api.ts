@@ -7,6 +7,7 @@ import type {
   AgentDto,
   AgentIdEvent,
   AgentKind,
+  AgentModelEvent,
   AgentStatusEvent,
   AgentUpdatedEvent,
   HmuxApi,
@@ -21,6 +22,7 @@ import type {
 import type { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { removeMessage, type WorkspaceMenuHandlers, type WorkspaceMenuService } from './workspace-menu.service';
 import { DEFAULT_SETTINGS, validateSettings } from './settings';
+import type { ModelChoice } from './model';
 
 type Unlisten = () => void;
 type Api = Pick<HmuxApi, keyof HmuxApi>;
@@ -161,6 +163,15 @@ function stamp(state: StateDto): StateDto {
   return state;
 }
 
+/** What the fake statusline reports per alias (`default` → Opus). */
+export const MODELS: Record<'opus' | 'sonnet' | 'haiku', { model: string; modelId: string }> = {
+  opus: { model: 'Opus 5.5', modelId: 'claude-opus-5-5' },
+  sonnet: { model: 'Sonnet 4.5', modelId: 'claude-sonnet-4-5' },
+  haiku: { model: 'Haiku 4.5', modelId: 'claude-haiku-4-5' },
+};
+/** How long the fake Claude takes to act on `/model` and report it. */
+export const MOCK_MODEL_MS = 900;
+
 function initialState(scenario: MockScenario): StateDto {
   if (scenario === 'new') return { workspaces: [], selectedWorkspaceId: null };
   if (scenario === 'empty') {
@@ -180,12 +191,12 @@ function initialState(scenario: MockScenario): StateDto {
         path: '/Users/you/Development/remux',
         lastAgentId: 'a1',
         agents: [
-          { id: 'a1', name: 'sync-retry', status: 'running' },
-          { id: 'a2', name: 'release notes', status: 'needs_you' },
-          { id: 'a3', name: 'flaky e2e', status: 'done' },
-          { id: 'a4', name: 'api review', status: 'needs_you' },
+          { id: 'a1', name: 'sync-retry', status: 'running', ...MODELS.opus },
+          { id: 'a2', name: 'release notes', status: 'needs_you', ...MODELS.opus },
+          { id: 'a3', name: 'flaky e2e', status: 'done', ...MODELS.sonnet },
+          { id: 'a4', name: 'api review', status: 'needs_you', ...MODELS.opus },
           { id: 'a5', name: 'db migration', status: 'stopped' },
-          { id: 'a6', name: 'agent 6', status: 'idle' },
+          { id: 'a6', name: 'agent 6', status: 'idle', ...MODELS.haiku },
           { id: 'a9', name: 'zsh', status: 'idle', kind: 'shell' },
           { id: 'a10', name: 'dev server', status: 'idle', kind: 'shell' },
         ],
@@ -196,8 +207,8 @@ function initialState(scenario: MockScenario): StateDto {
         path: '/Users/you/Development/scran',
         lastAgentId: 'a7',
         agents: [
-          { id: 'a7', name: 'garden club', status: 'done' },
-          { id: 'a11', name: 'pantry import', status: 'needs_you' },
+          { id: 'a7', name: 'garden club', status: 'done', ...MODELS.sonnet },
+          { id: 'a11', name: 'pantry import', status: 'needs_you', ...MODELS.opus },
         ],
       },
       {
@@ -205,7 +216,7 @@ function initialState(scenario: MockScenario): StateDto {
         name: 'Census',
         path: '/Users/you/Development/census',
         lastAgentId: 'a8',
-        agents: [{ id: 'a8', name: 'sp-api sync', status: 'running' }],
+        agents: [{ id: 'a8', name: 'sp-api sync', status: 'running', ...MODELS.opus }],
       },
     ],
   };
@@ -325,6 +336,8 @@ export class MockHmuxApi implements Api {
     const n = this.nextId++;
     const fallback = kind === 'shell' ? 'zsh' : `agent ${n}`;
     const agent: AgentDto = { id: `a${n}`, name: name ?? fallback, status: 'idle', kind, statusChangedMs: Date.now() };
+    const alias = this.settings.defaultModel as keyof typeof MODELS | null | undefined;
+    if (kind === 'claude') Object.assign(agent, MODELS[alias ?? 'opus'] ?? MODELS.opus);
     this.state.workspaces.find((w) => w.id === workspaceId)?.agents.push(agent);
     return { ...agent };
   }
@@ -351,7 +364,26 @@ export class MockHmuxApi implements Api {
     this.gens.set(agentId, gen);
     return gen;
   }
-  async writePane(): Promise<void> {}
+  /** Input typed since the last Enter, per agent: `/model <alias>` + Enter switches its model. */
+  private typed = new Map<string, string>();
+  async writePane(agentId: string, data: string): Promise<void> {
+    const buf = (this.typed.get(agentId) ?? '') + data;
+    const enter = buf.search(/[\r\n]/);
+    if (enter < 0) {
+      this.typed.set(agentId, buf.slice(-200));
+      return;
+    }
+    this.typed.set(agentId, buf.slice(enter + 1));
+    const m = /^\/model (opus|sonnet|haiku|default)$/.exec(buf.slice(0, enter).trim());
+    const a = this.agent(agentId);
+    if (!m || !a) return;
+    const next = MODELS[m[1] === 'default' ? 'opus' : (m[1] as keyof typeof MODELS)];
+    setTimeout(() => {
+      if (a.model === next.model) return;
+      Object.assign(a, next);
+      this.emit('agent-model', { agentId, ...next });
+    }, MOCK_MODEL_MS);
+  }
   async resizePane(): Promise<void> {}
   async detachPane(agentId: string, gen: number): Promise<void> {
     if (this.gens.get(agentId) !== gen) return;
@@ -416,6 +448,9 @@ export class MockHmuxApi implements Api {
     this.startTicker();
     return this.on('agent-status', cb);
   }
+  onAgentModel(cb: (e: AgentModelEvent) => void): Promise<Unlisten> {
+    return this.on('agent-model', cb);
+  }
   onFocusAgent(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on('focus-agent', cb);
   }
@@ -476,7 +511,11 @@ export class MockHmuxApi implements Api {
 
 /** Browser stand-in for the native agent menu: no native menu exists there. */
 export class MockAgentMenuService implements Pick<AgentMenuService, keyof AgentMenuService> {
-  async show(_agent: AgentDto, _onAction: (a: AgentMenuAction) => void): Promise<void> {}
+  async show(
+    _agent: AgentDto,
+    _onAction: (a: AgentMenuAction) => void,
+    _onModel?: (c: ModelChoice) => void,
+  ): Promise<void> {}
   /** No native menu in the browser: + starts a Claude Code agent (⇧⌘T still makes a Terminal). */
   async showNew(onPick: (kind: AgentKind) => void): Promise<void> {
     onPick('claude');

@@ -14,6 +14,8 @@ import {
 } from '@angular/core';
 import { AgentDto, AgentKind, HmuxApi, SettingsDto, StateDto, UsageDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
+import { ModelPickerComponent } from './model-picker.component';
+import { ModelChoice, ModelSwitcher, showsModel } from './model';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { statusLabel } from './status';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
@@ -49,7 +51,7 @@ function typingInField(el: Element | null): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [TerminalPaneComponent, ProjectMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent],
+  imports: [TerminalPaneComponent, ProjectMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent, ModelPickerComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()' },
   template: `
     @if (mac || workspace()) {
@@ -226,6 +228,10 @@ function typingInField(el: Element | null): boolean {
             @if (a.kind !== 'shell' && a.status === 'running' && elapsed(a); as t) {
               <span class="st-time mono">· {{ t }}</span>
             }
+            @if (showsModel(a)) {
+              <span class="st-sep" aria-hidden="true">·</span>
+              <hmx-model-picker [agent]="a" (picked)="focusPane()" />
+            }
           }
           <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
         </div>
@@ -395,6 +401,7 @@ function typingInField(el: Element | null): boolean {
       .st[data-status='needs_you'] { color: var(--st-needs-you); }
       .st[data-status='stopped'] { color: var(--st-stopped); }
       .st-time { font-size: 11px; font-variant-numeric: tabular-nums; }
+      .st-sep { color: var(--text-3); }
       .ws-path { margin-left: auto; min-width: 0; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }
       .pane-body { flex: 1; min-height: 0; padding: 2px 20px 12px 24px; animation: fade-in 160ms var(--ease); }
       @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
@@ -622,6 +629,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
       this.api.onAgentRemoved((e) => this.dropAgent(e.agentId)),
       this.api.onAgentUpdated((e) => this.patchAgent(e.agentId, { name: e.name })),
+      this.api.onAgentModel((e) => this.patchAgent(e.agentId, { model: e.model, modelId: e.modelId })),
       this.api.onWorkspacesChanged(() => void this.refetch()),
       this.api.onWorkspaceRemoved((e) => this.dropWorkspace(e.workspaceId)),
       this.api.onSettingsChanged((s) => this.settings.set(s)),
@@ -873,8 +881,31 @@ export class AppComponent implements OnInit, OnDestroy {
   openMenu(ev: MouseEvent, agent: AgentDto): void {
     ev.preventDefault();
     this.menu
-      .show(agent, (action) => void this.onMenuAction(action, agent))
+      .show(
+        agent,
+        (action) => void this.onMenuAction(action, agent),
+        (choice) => void this.switchModel(agent, choice),
+      )
       .catch((e: unknown) => this.error.set(`Could not open menu: ${errText(e)}`));
+  }
+
+  readonly showsModel = showsModel;
+  private readonly models = inject(ModelSwitcher);
+
+  /** Hand the keyboard back to the terminal (after the model picker). */
+  focusPane(): void {
+    this.paneRef()?.focus();
+  }
+
+  /** Tab menu → Model ▸: show that agent (its pane must be attached), then type `/model`. */
+  async switchModel(agent: AgentDto, choice: ModelChoice): Promise<void> {
+    if (this.selectedAgent()?.id !== agent.id) this.focusAgent(agent.id);
+    try {
+      await this.models.choose(agent, choice);
+    } catch (e) {
+      this.error.set(`Could not switch model: ${errText(e)}`);
+    }
+    this.focusPane();
   }
 
   async onMenuAction(action: AgentMenuAction, agent: AgentDto): Promise<void> {
