@@ -291,6 +291,161 @@ fn store(settings: &Path, old: Option<&Value>, new: &Value) -> anyhow::Result<bo
     Ok(true)
 }
 
+// ---------------------------------------------------------------------------
+// statusLine
+// ---------------------------------------------------------------------------
+
+/// Argument that makes the hook binary print the statusline.
+pub const STATUSLINE_ARG: &str = "statusline";
+/// How often (seconds) Claude Code re-runs our statusline when idle, so the
+/// plan usage stays fresh.
+pub const STATUSLINE_REFRESH_SECS: u64 = 60;
+
+/// `'<hook_bin>' statusline`.
+fn statusline_command(hook_bin: &Path) -> String {
+    format!("{} {STATUSLINE_ARG}", sh_quote(&hook_bin.to_string_lossy()))
+}
+
+fn our_statusline(hook_bin: &Path) -> Value {
+    json!({
+        "type": "command",
+        "command": statusline_command(hook_bin),
+        "refreshInterval": STATUSLINE_REFRESH_SECS
+    })
+}
+
+/// True iff a `statusLine` value is one hmux (or Mavvy/Agmen before the
+/// rename) wrote: its command names the hook binary and ends in
+/// ` statusline`, wherever the binary lives.
+pub fn is_our_statusline(v: &Value) -> bool {
+    let Some(cmd) = v.get("command").and_then(Value::as_str) else {
+        return false;
+    };
+    let cmd = cmd.trim_end();
+    let Some(head) = cmd.strip_suffix(STATUSLINE_ARG) else {
+        return false;
+    };
+    let Some(head) = head.strip_suffix(' ') else {
+        return false;
+    };
+    let head = head.trim_end().trim_end_matches(['\'', '"']);
+    HOOK_BIN_NAMES.iter().any(|b| head.ends_with(&format!("/{b}")) || head == *b)
+}
+
+/// The statusLine state, for the Settings UI and startup repair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatuslineStatus {
+    /// `statusLine` is exactly what [`install_statusline`] writes for this binary.
+    pub installed: bool,
+    /// `statusLine` is ours, maybe for another binary path (moved/updated app).
+    pub ours: bool,
+    /// The user's previous statusLine is saved in the backup file.
+    pub has_backup: bool,
+}
+
+/// Inspect `settings` (and the backup file). Missing settings → nothing installed.
+pub fn statusline_status(
+    settings: &Path,
+    hook_bin: &Path,
+    backup: &Path,
+) -> anyhow::Result<StatuslineStatus> {
+    let current = load(settings)?.and_then(|v| v.get("statusLine").cloned());
+    Ok(StatuslineStatus {
+        installed: current.as_ref() == Some(&our_statusline(hook_bin)),
+        ours: current.as_ref().is_some_and(is_our_statusline),
+        has_backup: backup.exists(),
+    })
+}
+
+/// Make hmux's statusline Claude Code's `statusLine`. A foreign statusLine
+/// already there is saved verbatim to `backup` first (only when no backup
+/// exists yet, so a reinstall never overwrites the user's original). Ours
+/// at another path is simply replaced. Every other key keeps its place.
+/// Returns whether the settings file changed.
+pub fn install_statusline(settings: &Path, hook_bin: &Path, backup: &Path) -> anyhow::Result<bool> {
+    let current = load(settings)?;
+    let mut root = current.clone().unwrap_or_else(|| Value::Object(Map::new()));
+    let obj = root.as_object_mut().expect("load() guarantees an object");
+    if let Some(existing) = obj.get("statusLine") {
+        if !is_our_statusline(existing) && !backup.exists() {
+            save_statusline_backup(backup, existing)?;
+        }
+    }
+    // Replacing an existing key keeps its position (preserve_order).
+    obj.insert("statusLine".into(), our_statusline(hook_bin));
+    store(settings, current.as_ref(), &root)
+}
+
+/// Undo [`install_statusline`]: put back the saved statusLine exactly (or
+/// remove the key when there was none) and delete the backup. If the
+/// current statusLine is not ours (the user changed it since), it is left
+/// alone and the stale backup is discarded. Returns whether the settings
+/// file changed.
+pub fn uninstall_statusline(settings: &Path, backup: &Path) -> anyhow::Result<bool> {
+    let saved = load_statusline_backup(backup)?;
+    let Some(current) = load(settings)? else {
+        remove_backup(backup)?;
+        return Ok(false);
+    };
+    let ours = current.get("statusLine").is_some_and(is_our_statusline);
+    if !ours {
+        remove_backup(backup)?;
+        return Ok(false);
+    }
+    let mut root = current.clone();
+    let obj = root.as_object_mut().expect("load() guarantees an object");
+    match saved {
+        Some(v) => {
+            obj.insert("statusLine".into(), v);
+        }
+        None => {
+            obj.shift_remove("statusLine");
+        }
+    }
+    let changed = store(settings, Some(&current), &root)?;
+    remove_backup(backup)?;
+    Ok(changed)
+}
+
+/// Backup file shape: `{"statusLine": <the user's value, verbatim>}`.
+fn save_statusline_backup(backup: &Path, v: &Value) -> anyhow::Result<()> {
+    if let Some(dir) = backup.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let mut text = serde_json::to_string_pretty(&json!({ "statusLine": v }))?;
+    text.push('\n');
+    let mut tmp = backup.as_os_str().to_owned();
+    tmp.push(format!(".hmux-tmp-{}", std::process::id()));
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, backup).with_context(|| format!("replacing {}", backup.display()))?;
+    Ok(())
+}
+
+/// The saved statusLine; `None` when there is no backup. A corrupt backup is
+/// an error (never silently drop the user's statusline).
+fn load_statusline_backup(backup: &Path) -> anyhow::Result<Option<Value>> {
+    let text = match std::fs::read_to_string(backup) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", backup.display())),
+    };
+    let v: Value = serde_json::from_str(&text)
+        .with_context(|| format!("{} is not valid JSON", backup.display()))?;
+    v.get("statusLine")
+        .cloned()
+        .map(Some)
+        .ok_or_else(|| anyhow!("{}: no \"statusLine\" saved", backup.display()))
+}
+
+fn remove_backup(backup: &Path) -> anyhow::Result<()> {
+    match std::fs::remove_file(backup) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("removing {}", backup.display())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -697,5 +852,172 @@ mod tests {
         install_hooks(&s, Path::new(BIN)).unwrap();
         assert!(std::fs::symlink_metadata(&s).unwrap().file_type().is_symlink());
         assert!(hooks_installed(&real, Path::new(BIN)).unwrap());
+    }
+
+    // ----- statusLine -----
+
+    fn sl_paths() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let s = d.path().join("settings.json");
+        let b = d.path().join("data").join("statusline-backup.json");
+        (d, s, b)
+    }
+
+    fn ours_sl(bin: &str) -> Value {
+        json!({"type": "command", "command": format!("'{bin}' statusline"), "refreshInterval": 60})
+    }
+
+    #[test]
+    fn statusline_install_backs_up_foreign_and_uninstall_restores_exactly() {
+        let (_d, s, b) = sl_paths();
+        let before = owner_fixture(); // statusLine: echo hi, after hooks
+        write_json(&s, &before);
+        let status = statusline_status(&s, Path::new(BIN), &b).unwrap();
+        assert_eq!(status, StatuslineStatus { installed: false, ours: false, has_backup: false });
+
+        assert!(install_statusline(&s, Path::new(BIN), &b).unwrap());
+        let v = read(&s);
+        assert_eq!(v["statusLine"], ours_sl(BIN));
+        let keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, vec!["model", "env", "hooks", "statusLine"], "key order kept");
+        assert_eq!(v["hooks"], before["hooks"]);
+        assert_eq!(read(&b), json!({"statusLine": before["statusLine"]}));
+        let status = statusline_status(&s, Path::new(BIN), &b).unwrap();
+        assert_eq!(status, StatuslineStatus { installed: true, ours: true, has_backup: true });
+
+        assert!(uninstall_statusline(&s, &b).unwrap());
+        assert_eq!(read(&s), before);
+        let keys: Vec<_> = read(&s).as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, vec!["model", "env", "hooks", "statusLine"]);
+        assert!(!b.exists(), "backup consumed");
+        assert!(!uninstall_statusline(&s, &b).unwrap(), "second uninstall is a no-op");
+        assert_eq!(read(&s), before);
+    }
+
+    #[test]
+    fn statusline_backup_is_verbatim() {
+        let (_d, s, b) = sl_paths();
+        let custom = json!({"type": "command", "command": "~/.claude/statusline-command.sh", "padding": 2, "extra": {"a": [1, 2]}});
+        write_json(&s, &json!({"statusLine": custom, "model": "opus"}));
+        install_statusline(&s, Path::new(BIN), &b).unwrap();
+        assert_eq!(read(&b)["statusLine"], custom);
+        uninstall_statusline(&s, &b).unwrap();
+        assert_eq!(read(&s), json!({"statusLine": custom, "model": "opus"}));
+    }
+
+    #[test]
+    fn statusline_none_before_means_key_removed_on_uninstall() {
+        let (_d, s, b) = sl_paths();
+        write_json(&s, &json!({"model": "opus"}));
+        assert!(install_statusline(&s, Path::new(BIN), &b).unwrap());
+        assert!(!b.exists(), "nothing to back up");
+        assert_eq!(read(&s), json!({"model": "opus", "statusLine": ours_sl(BIN)}));
+        assert!(uninstall_statusline(&s, &b).unwrap());
+        assert_eq!(read(&s), json!({"model": "opus"}));
+
+        // Missing settings file: created with just ours; uninstall empties it.
+        let (_d2, s2, b2) = sl_paths();
+        assert!(install_statusline(&s2, Path::new(BIN), &b2).unwrap());
+        assert_eq!(read(&s2), json!({"statusLine": ours_sl(BIN)}));
+        assert!(uninstall_statusline(&s2, &b2).unwrap());
+        assert_eq!(read(&s2), json!({}));
+    }
+
+    #[test]
+    fn statusline_install_is_idempotent_and_keeps_first_backup() {
+        let (d, s, b) = sl_paths();
+        write_json(&s, &owner_fixture());
+        assert!(install_statusline(&s, Path::new(BIN), &b).unwrap());
+        let text = std::fs::read_to_string(&s).unwrap();
+        let nb = backups(d.path()).len();
+        let backup_text = std::fs::read_to_string(&b).unwrap();
+        assert!(!install_statusline(&s, Path::new(BIN), &b).unwrap());
+        assert_eq!(std::fs::read_to_string(&s).unwrap(), text);
+        assert_eq!(backups(d.path()).len(), nb, "no settings backup when unchanged");
+        // Moved app: path updated, backup untouched (still the user's original).
+        assert!(install_statusline(&s, Path::new("/new/place/hmux-hook"), &b).unwrap());
+        assert_eq!(read(&s)["statusLine"], ours_sl("/new/place/hmux-hook"));
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), backup_text);
+        let st = statusline_status(&s, Path::new(BIN), &b).unwrap();
+        assert!(st.ours && !st.installed);
+        uninstall_statusline(&s, &b).unwrap();
+        assert_eq!(read(&s), owner_fixture());
+    }
+
+    #[test]
+    fn statusline_recognises_legacy_and_quoted_entries() {
+        for cmd in [
+            "'/Applications/hmux.app/Contents/MacOS/hmux-hook' statusline",
+            "/Applications/Mavvy.app/Contents/MacOS/mavvy-hook statusline",
+            "'/Applications/Agmen.app/Contents/MacOS/agmen-hook' statusline",
+            "\"/x y/hmux-hook\" statusline ",
+            "hmux-hook statusline",
+            "'/Users/o'\\''brien/hmux-hook' statusline",
+        ] {
+            assert!(is_our_statusline(&json!({"type": "command", "command": cmd})), "{cmd}");
+        }
+        for cmd in [
+            "~/.claude/statusline-command.sh",
+            "'/x/hmux-hook' usage",
+            "'/x/hmux-hooks' statusline",
+            "cat hmux-hook-notes statusline",
+            "'/x/hmux-hook' statusline-extra",
+        ] {
+            assert!(!is_our_statusline(&json!({"type": "command", "command": cmd})), "{cmd}");
+        }
+        assert!(!is_our_statusline(&json!("hmux-hook statusline")));
+    }
+
+    #[test]
+    fn statusline_install_replaces_legacy_without_backing_it_up() {
+        let (_d, s, b) = sl_paths();
+        write_json(&s, &json!({"statusLine": ours_sl(MAVVY_BIN), "x": 1}));
+        assert!(install_statusline(&s, Path::new(BIN), &b).unwrap());
+        assert!(!b.exists(), "legacy entry is ours, not the user's");
+        assert_eq!(read(&s)["statusLine"], ours_sl(BIN));
+        assert!(uninstall_statusline(&s, &b).unwrap());
+        assert_eq!(read(&s), json!({"x": 1}));
+    }
+
+    #[test]
+    fn statusline_uninstall_leaves_a_users_replacement_alone() {
+        let (_d, s, b) = sl_paths();
+        write_json(&s, &json!({"statusLine": {"type": "command", "command": "old.sh"}}));
+        install_statusline(&s, Path::new(BIN), &b).unwrap();
+        // The user swaps in another statusline by hand.
+        let mine = json!({"statusLine": {"type": "command", "command": "new.sh"}});
+        write_json(&s, &mine);
+        assert!(!uninstall_statusline(&s, &b).unwrap());
+        assert_eq!(read(&s), mine);
+        assert!(!b.exists(), "stale backup dropped");
+    }
+
+    #[test]
+    fn statusline_invalid_json_is_refused_untouched() {
+        let (_d, s, b) = sl_paths();
+        std::fs::write(&s, "{ nope").unwrap();
+        assert!(install_statusline(&s, Path::new(BIN), &b).is_err());
+        assert!(uninstall_statusline(&s, &b).is_err());
+        assert_eq!(std::fs::read_to_string(&s).unwrap(), "{ nope");
+        assert!(!b.exists());
+        // A corrupt backup is never silently dropped.
+        write_json(&s, &json!({"statusLine": ours_sl(BIN)}));
+        std::fs::create_dir_all(b.parent().unwrap()).unwrap();
+        std::fs::write(&b, "junk").unwrap();
+        assert!(uninstall_statusline(&s, &b).is_err());
+        assert_eq!(read(&s)["statusLine"], ours_sl(BIN));
+        assert!(b.exists());
+    }
+
+    #[test]
+    fn hooks_install_and_statusline_coexist() {
+        let (_d, s, b) = sl_paths();
+        write_json(&s, &owner_fixture());
+        install_statusline(&s, Path::new(BIN), &b).unwrap();
+        install_hooks(&s, Path::new(BIN)).unwrap();
+        assert_eq!(read(&s)["statusLine"], ours_sl(BIN), "hook install keeps our statusline");
+        uninstall_hooks(&s).unwrap();
+        uninstall_statusline(&s, &b).unwrap();
+        assert_eq!(read(&s), owner_fixture());
     }
 }

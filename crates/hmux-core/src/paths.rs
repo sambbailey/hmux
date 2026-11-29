@@ -23,6 +23,9 @@ pub struct Paths {
     pub event_log: PathBuf,
     /// Latest Claude plan usage (`hmux-hook usage` / the app).
     pub usage: PathBuf,
+    /// The user's own Claude Code `statusLine`, saved while hmux's is
+    /// installed (restored when it is turned off).
+    pub statusline_backup: PathBuf,
 }
 
 /// Unix socket paths are limited (`sun_path`, 104 bytes on macOS incl. NUL).
@@ -97,6 +100,7 @@ impl Paths {
             tmux_conf: dir.join("hmux.tmux.conf"),
             event_log: dir.join("events.log"),
             usage: dir.join("usage.json"),
+            statusline_backup: dir.join("statusline-backup.json"),
         }
     }
 
@@ -258,6 +262,7 @@ mod tests {
         assert_eq!(p.tmux_conf, PathBuf::from("/x/hmux.tmux.conf"));
         assert_eq!(p.event_log, PathBuf::from("/x/events.log"));
         assert_eq!(p.usage, PathBuf::from("/x/usage.json"));
+        assert_eq!(p.statusline_backup, PathBuf::from("/x/statusline-backup.json"));
     }
 
     #[test]
