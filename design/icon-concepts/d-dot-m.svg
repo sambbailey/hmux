@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Concept D: an M traced in a 5x5 grid of status dots - a column on the march -->
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2d323c"/>
+      <stop offset="1" stop-color="#15171c"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="0.35" stop-color="#ffffff" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="14"/>
+      <feOffset dy="12"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.45"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f4f6fa"/><stop offset="1" stop-color="#cdd4e0"/></linearGradient>
+  </defs>
+  <g filter="url(#shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#body)"/>
+  </g>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <circle cx="236" cy="236" r="58" fill="#4c8dff"/>
+  <circle cx="374" cy="236" r="58" fill="#ffffff" opacity="0.045"/>
+  <circle cx="512" cy="236" r="58" fill="#ffffff" opacity="0.045"/>
+  <circle cx="650" cy="236" r="58" fill="#ffffff" opacity="0.045"/>
+  <circle cx="788" cy="236" r="58" fill="#3ecf6e"/>
+  <circle cx="236" cy="374" r="58" fill="url(#ink)"/>
+  <circle cx="374" cy="374" r="58" fill="url(#ink)"/>
+  <circle cx="512" cy="374" r="58" fill="#ffffff" opacity="0.045"/>
+  <circle cx="650" cy="374" r="58" fill="url(#ink)"/>
+  <circle cx="788" cy="374" r="58" fill="url(#ink)"/>
+  <circle cx="236" cy="512" r="58" fill="url(#ink)"/>
+  <circle cx="374" cy="512" r="58" fill="#ffffff" opacity="0.045"/>
+  <circle cx="512" cy="512" r="58" fill="#f5a623"/>
+  <circle cx="650" cy="512" r="58" fill="#ffffff" opacity="0.045"/>
+  <circle cx="788" cy="512" r="58" fill="url(#ink)"/>
+  <circle cx="236" cy="650" r="58" fill="url(#ink)"/>
+  <circle cx="374" cy="650" r="58" fill="#ffffff" opacity="0.045"/>
+  <circle cx="512" cy="650" r="58" fill="#ffffff" opacity="0.045"/>
+  <circle cx="650" cy="650" r="58" fill="#ffffff" opacity="0.045"/>
+  <circle cx="788" cy="650" r="58" fill="url(#ink)"/>
+  <circle cx="236" cy="788" r="58" fill="url(#ink)"/>
+  <circle cx="374" cy="788" r="58" fill="#ffffff" opacity="0.045"/>
+  <circle cx="512" cy="788" r="58" fill="#ffffff" opacity="0.045"/>
+  <circle cx="650" cy="788" r="58" fill="#ffffff" opacity="0.045"/>
+  <circle cx="788" cy="788" r="58" fill="url(#ink)"/>
+
+</svg>
