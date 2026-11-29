@@ -38,12 +38,14 @@ fn main() {
     std::process::exit(0);
 }
 
-fn env_nonempty(key: &str) -> Option<String> {
-    std::env::var(key).ok().filter(|v| !v.is_empty())
+/// `MAVVY_<suffix>`, falling back to the pre-rename `AGMEN_<suffix>` (sessions
+/// started by Agmen still carry those).
+fn env_nonempty(suffix: &str) -> Option<String> {
+    mavvy_core::env::var(suffix)
 }
 
 fn run() {
-    let Some(agent_id) = env_nonempty("MAVVY_AGENT_ID") else {
+    let Some(agent_id) = env_nonempty("AGENT_ID") else {
         return;
     };
     let Some(event_name) = std::env::args().nth(1) else {
@@ -84,21 +86,21 @@ fn run() {
 /// Send to the app; if it is down, spool the message and relaunch the app for
 /// attention events.
 fn deliver(msg: &HookMessage) {
-    let sent = match env_nonempty("MAVVY_SOCKET") {
+    let sent = match env_nonempty("SOCKET") {
         Some(sock) => ipc::send(&PathBuf::from(sock), msg, SEND_TIMEOUT),
-        None => Err(std::io::Error::other("MAVVY_SOCKET unset")),
+        None => Err(std::io::Error::other("MAVVY_SOCKET (or AGMEN_SOCKET) unset")),
     };
     let Err(e) = sent else {
         return;
     };
     eprintln!("mavvy-hook: app unreachable ({e}); spooling");
-    match env_nonempty("MAVVY_SPOOL") {
+    match env_nonempty("SPOOL") {
         Some(sp) => {
             if let Err(e) = spool::append(&PathBuf::from(sp), msg) {
                 eprintln!("mavvy-hook: spool append failed: {e}");
             }
         }
-        None => eprintln!("mavvy-hook: MAVVY_SPOOL unset; event dropped"),
+        None => eprintln!("mavvy-hook: MAVVY_SPOOL (or AGMEN_SPOOL) unset; event dropped"),
     }
     if msg.event.is_attention() {
         relaunch::relaunch();
