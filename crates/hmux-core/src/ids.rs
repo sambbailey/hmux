@@ -40,18 +40,18 @@ impl fmt::Display for AgentId {
     }
 }
 
-/// Prefix of the tmux sessions Mavvy creates.
-pub const SESSION_PREFIX: &str = "mvy-";
-/// Prefixes of every tmux session Mavvy owns: its own, then Agmen's
+/// Prefix of the tmux sessions hmux creates.
+pub const SESSION_PREFIX: &str = "hmx-";
+/// Prefixes of every tmux session hmux owns: its own, then Agmen's
 /// (pre-rename). Persisted `agm-` sessions stay valid indefinitely.
 pub const SESSION_PREFIXES: [&str; 2] = [SESSION_PREFIX, "agm-"];
 
-/// `mvy-{ws}-{a}`
+/// `hmx-{ws}-{a}`
 pub fn session_name(ws: &WorkspaceId, a: &AgentId) -> String {
     format!("{SESSION_PREFIX}{ws}-{a}")
 }
 
-/// True for a tmux session name Mavvy (or Agmen before it) would create.
+/// True for a tmux session name hmux (or Agmen before it) would create.
 pub fn is_session_name(name: &str) -> bool {
     SESSION_PREFIXES.iter().any(|p| name.starts_with(p))
 }
@@ -81,7 +81,7 @@ mod tests {
 
     #[test]
     fn session_name_format() {
-        let re = regex::Regex::new(r"^mvy-w[0-9a-f]{6}-a[0-9a-f]{6}$").unwrap();
+        let re = regex::Regex::new(r"^hmx-w[0-9a-f]{6}-a[0-9a-f]{6}$").unwrap();
         for _ in 0..50 {
             let name = session_name(&WorkspaceId::new(), &AgentId::new());
             assert!(re.is_match(&name), "bad session name {name}");

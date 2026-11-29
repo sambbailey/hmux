@@ -1,13 +1,13 @@
 import { vi } from 'vitest';
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { MavvyApi, HooksStatus, SettingsDto } from './api.service';
+import { HmuxApi, HooksStatus, SettingsDto } from './api.service';
 import { SettingsPanelComponent } from './settings-panel.component';
 import { DEFAULT_SETTINGS } from './settings';
 
 @Component({
   imports: [SettingsPanelComponent],
-  template: `<mvy-settings-panel
+  template: `<hmx-settings-panel
     [settings]="settings()"
     [version]="version()"
     (saved)="onSaved($event)"
@@ -32,7 +32,7 @@ function setup(over: Partial<Record<string, unknown>> = {}) {
     reinstallHooks: vi.fn(async (): Promise<HooksStatus> => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
     ...over,
   };
-  TestBed.configureTestingModule({ providers: [{ provide: MavvyApi, useValue: api }] });
+  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
   const f = TestBed.createComponent(Host);
   f.detectChanges();
   const el: HTMLElement = f.nativeElement;
@@ -106,7 +106,7 @@ describe('SettingsPanelComponent', () => {
     await settle(f);
     el.querySelector<HTMLElement>('.nav')!.click();
     expect(host.closes).toBe(0);
-    el.querySelector<HTMLElement>('mvy-settings-panel')!.click();
+    el.querySelector<HTMLElement>('hmx-settings-panel')!.click();
     expect(host.closes).toBe(1);
   });
 

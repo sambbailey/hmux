@@ -25,7 +25,7 @@ vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }));
 vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: class {} }));
 
 import { TestBed } from '@angular/core/testing';
-import { MavvyApi } from './api.service';
+import { HmuxApi } from './api.service';
 import { PANE_BG, TERMINAL_THEME, TerminalPaneComponent, quietTextInput } from './terminal-pane.component';
 
 class FakeRO {
@@ -50,7 +50,7 @@ describe('TerminalPaneComponent', () => {
     term.focus.mockClear();
     term.attachCustomKeyEventHandler.mockClear();
     api.attachPane.mockImplementation(async () => 5);
-    TestBed.configureTestingModule({ providers: [{ provide: MavvyApi, useValue: api }] });
+    TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
   });
 
   function make() {

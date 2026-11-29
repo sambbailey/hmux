@@ -112,12 +112,12 @@ impl Store {
                 name.push(format!(".corrupt-{}", now_ms()));
                 let dest = PathBuf::from(name);
                 eprintln!(
-                    "mavvy: store {} is corrupt ({e}); moving to {} and starting empty",
+                    "hmux: store {} is corrupt ({e}); moving to {} and starting empty",
                     path.display(),
                     dest.display()
                 );
                 if let Err(re) = std::fs::rename(path, &dest) {
-                    eprintln!("mavvy: could not move corrupt store aside: {re}");
+                    eprintln!("hmux: could not move corrupt store aside: {re}");
                 }
                 Ok(empty())
             }
@@ -339,7 +339,7 @@ impl Store {
     }
 
     /// Marks agents whose session is not live as Stopped; returns orphan
-    /// Mavvy sessions (`mvy-`, or Agmen's `agm-`; see [`crate::ids::is_session_name`]).
+    /// hmux sessions (`hmx-`, or Agmen's `agm-`; see [`crate::ids::is_session_name`]).
     pub fn reconcile(&mut self, live_sessions: &[String]) -> Vec<String> {
         let now = now_ms();
         for a in self.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
@@ -434,7 +434,7 @@ mod tests {
         assert_eq!(s.agent(&a3).unwrap().name, "agent 1");
         let a4 = s.add_agent(&ws, Some("custom"), AgentKind::Claude).unwrap();
         assert_eq!(s.agent(&a4).unwrap().name, "custom");
-        assert!(s.agent(&a4).unwrap().session.starts_with("mvy-"));
+        assert!(s.agent(&a4).unwrap().session.starts_with("hmx-"));
     }
 
     #[test]
@@ -475,18 +475,18 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut s = store_in(&d);
         let live = vec![
-            "mvy-wxxxxxx-ayyyyyy".to_string(),
+            "hmx-wxxxxxx-ayyyyyy".to_string(),
             "personal".to_string(),
             "agm-wxxxxxx-azzzzzz".to_string(),
         ];
         assert_eq!(
             s.reconcile(&live),
-            vec!["mvy-wxxxxxx-ayyyyyy".to_string(), "agm-wxxxxxx-azzzzzz".to_string()]
+            vec!["hmx-wxxxxxx-ayyyyyy".to_string(), "agm-wxxxxxx-azzzzzz".to_string()]
         );
     }
 
     /// Agents created by Agmen keep their `agm-` sessions: a store mixing
-    /// them with new `mvy-` ones reconciles both as live and survives a save.
+    /// them with new `hmx-` ones reconciles both as live and survives a save.
     #[test]
     fn legacy_agm_sessions_stay_valid() {
         let d = tempfile::tempdir().unwrap();
@@ -500,7 +500,7 @@ mod tests {
         let ws = WorkspaceId("wabc123".into());
         let new = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
         let new_session = s.agent(&new).unwrap().session.clone();
-        assert!(new_session.starts_with("mvy-"), "{new_session}");
+        assert!(new_session.starts_with("hmx-"), "{new_session}");
         let old = AgentId("aabc123".into());
         let live = vec!["agm-wabc123-aabc123".to_string(), new_session.clone()];
         assert!(s.reconcile(&live).is_empty(), "both are known, none orphaned");

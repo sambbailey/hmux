@@ -19,7 +19,7 @@ pub fn init(path: PathBuf) {
 /// Append one timestamped line to events.log (and echo to stderr).
 pub fn log(line: impl AsRef<str>) {
     let line = format!("{} {}", now_iso8601(), line.as_ref());
-    eprintln!("mavvy: {line}");
+    eprintln!("hmux: {line}");
     let Some(path) = LOG_PATH.get() else { return };
     let _g = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Ok(mut f) = std::fs::OpenOptions::new()

@@ -1,32 +1,32 @@
 //! One-shot, idempotent startup migration from the pre-rename "Agmen" name.
 //!
-//! Two things move: the data dir (`<data_dir>/Agmen` → `<data_dir>/Mavvy`)
-//! and the tmux socket file (`<socket dir>/agmen` → `<socket dir>/mavvy`).
+//! Two things move: the data dir (`<data_dir>/Agmen` → `<data_dir>/hmux`)
+//! and the tmux socket file (`<socket dir>/agmen` → `<socket dir>/hmux`).
 //! Every step reports what it did as a log line and never fails startup: on
 //! any error the app carries on with whatever is on disk.
 //!
 //! Agent sessions started by Agmen keep `AGMEN_SOCKET` / `AGMEN_SPOOL`
 //! pointing into the old data dir, so after the rename the old dir is left as
-//! a symlink to the new one and `agmen.sock` as a symlink to `mavvy.sock`:
+//! a symlink to the new one and `agmen.sock` as a symlink to `hmux.sock`:
 //! their hooks keep reaching the app until those agents are restarted.
 
 use std::path::{Path, PathBuf};
 
 pub const LEGACY_DATA_DIR: &str = "Agmen";
-pub const DATA_DIR: &str = "Mavvy";
+pub const DATA_DIR: &str = "hmux";
 pub const LEGACY_TMUX_SOCKET: &str = "agmen";
-pub const TMUX_SOCKET: &str = "mavvy";
+pub const TMUX_SOCKET: &str = "hmux";
 const LEGACY_HOOK_SOCKET: &str = "agmen.sock";
-const HOOK_SOCKET: &str = "mavvy.sock";
+const HOOK_SOCKET: &str = "hmux.sock";
 
-/// Move `<base>/Agmen` to `<base>/Mavvy` when only the legacy dir exists.
+/// Move `<base>/Agmen` to `<base>/hmux` when only the legacy dir exists.
 /// Returns log lines (empty when there was nothing to do).
 pub fn migrate_data_dir(base: &Path) -> Vec<String> {
     let legacy = base.join(LEGACY_DATA_DIR);
     let new = base.join(DATA_DIR);
     let mut log = Vec::new();
     if new.symlink_metadata().is_ok() {
-        // Already migrated, or both exist: use Mavvy, leave Agmen alone.
+        // Already migrated, or both exist: use hmux, leave Agmen alone.
         if legacy
             .symlink_metadata()
             .is_ok_and(|m| !m.file_type().is_symlink())
@@ -63,8 +63,8 @@ pub fn migrate_data_dir(base: &Path) -> Vec<String> {
     log
 }
 
-/// Symlinks so hooks of sessions started by Agmen still reach Mavvy:
-/// `<base>/Agmen -> Mavvy` and `<base>/Mavvy/agmen.sock -> mavvy.sock`.
+/// Symlinks so hooks of sessions started by Agmen still reach hmux:
+/// `<base>/Agmen -> hmux` and `<base>/hmux/agmen.sock -> hmux.sock`.
 fn link_legacy_paths(base: &Path) -> Vec<String> {
     let mut log = Vec::new();
     let new = base.join(DATA_DIR);
@@ -130,13 +130,13 @@ pub struct SocketMigration {
     pub log: Vec<String>,
 }
 
-/// Carry a live Agmen tmux server over to the `mavvy` socket name by
+/// Carry a live Agmen tmux server over to the `hmux` socket name by
 /// renaming its socket file in `dir`. `answers(path)` reports whether a tmux
 /// server answers on the socket at `path` (see [`tmux_answers`]).
 ///
-/// - `mavvy` exists, or `agmen` doesn't: nothing to do, use `mavvy`.
-/// - `agmen` exists but no server answers on it: stale, leave it, use `mavvy`.
-/// - otherwise rename `agmen` → `mavvy` and check the server answers there;
+/// - `hmux` exists, or `agmen` doesn't: nothing to do, use `hmux`.
+/// - `agmen` exists but no server answers on it: stale, leave it, use `hmux`.
+/// - otherwise rename `agmen` → `hmux` and check the server answers there;
 ///   if it doesn't, rename it back and use `agmen` for this run.
 pub fn migrate_tmux_socket(dir: &Path, answers: impl Fn(&Path) -> bool) -> SocketMigration {
     let legacy = dir.join(LEGACY_TMUX_SOCKET);
@@ -206,7 +206,7 @@ mod tests {
         let log = migrate_data_dir(base);
         assert!(log[0].contains("renamed"), "{log:?}");
         assert_eq!(
-            std::fs::read_to_string(base.join("Mavvy/store.json")).unwrap(),
+            std::fs::read_to_string(base.join("hmux/store.json")).unwrap(),
             "{}"
         );
         assert!(base
@@ -217,14 +217,14 @@ mod tests {
             .is_symlink());
         assert_eq!(
             std::fs::read_link(base.join("Agmen")).unwrap(),
-            Path::new("Mavvy")
+            Path::new("hmux")
         );
         assert_eq!(
-            std::fs::read_link(base.join("Mavvy/agmen.sock")).unwrap(),
-            Path::new("mavvy.sock")
+            std::fs::read_link(base.join("hmux/agmen.sock")).unwrap(),
+            Path::new("hmux.sock")
         );
         // A legacy path through the symlinks reaches the new hook socket.
-        let _srv = std::os::unix::net::UnixListener::bind(base.join("Mavvy/mavvy.sock")).unwrap();
+        let _srv = std::os::unix::net::UnixListener::bind(base.join("hmux/hmux.sock")).unwrap();
         std::os::unix::net::UnixStream::connect(base.join("Agmen/agmen.sock")).unwrap();
 
         // Idempotent.
@@ -235,7 +235,7 @@ mod tests {
     fn data_dir_both_exist_leaves_legacy() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("Agmen")).unwrap();
-        std::fs::create_dir(tmp.path().join("Mavvy")).unwrap();
+        std::fs::create_dir(tmp.path().join("hmux")).unwrap();
         std::fs::write(tmp.path().join("Agmen/store.json"), "old").unwrap();
         let log = migrate_data_dir(tmp.path());
         assert!(log[0].contains("both"), "{log:?}");
@@ -243,14 +243,14 @@ mod tests {
             std::fs::read_to_string(tmp.path().join("Agmen/store.json")).unwrap(),
             "old"
         );
-        assert!(!tmp.path().join("Mavvy/store.json").exists());
+        assert!(!tmp.path().join("hmux/store.json").exists());
     }
 
     #[test]
     fn data_dir_nothing_to_do() {
         let tmp = tempfile::tempdir().unwrap();
         assert!(migrate_data_dir(tmp.path()).is_empty());
-        assert!(!tmp.path().join("Mavvy").exists());
+        assert!(!tmp.path().join("hmux").exists());
     }
 
     #[test]
@@ -274,11 +274,11 @@ mod tests {
     fn socket_absent_or_already_migrated() {
         let tmp = tempfile::tempdir().unwrap();
         let never = |_: &Path| panic!("must not probe");
-        assert_eq!(migrate_tmux_socket(tmp.path(), never).name, "mavvy");
+        assert_eq!(migrate_tmux_socket(tmp.path(), never).name, "hmux");
         std::fs::write(tmp.path().join("agmen"), "").unwrap();
-        std::fs::write(tmp.path().join("mavvy"), "").unwrap();
+        std::fs::write(tmp.path().join("hmux"), "").unwrap();
         let m = migrate_tmux_socket(tmp.path(), never);
-        assert_eq!(m.name, "mavvy");
+        assert_eq!(m.name, "hmux");
         assert!(tmp.path().join("agmen").exists());
     }
 
@@ -287,9 +287,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("agmen"), "").unwrap();
         let m = migrate_tmux_socket(tmp.path(), |_| false);
-        assert_eq!(m.name, "mavvy");
+        assert_eq!(m.name, "hmux");
         assert!(tmp.path().join("agmen").exists());
-        assert!(!tmp.path().join("mavvy").exists());
+        assert!(!tmp.path().join("hmux").exists());
     }
 
     #[test]
@@ -299,7 +299,7 @@ mod tests {
         let m = migrate_tmux_socket(tmp.path(), |p| p.ends_with("agmen"));
         assert_eq!(m.name, "agmen");
         assert!(tmp.path().join("agmen").exists());
-        assert!(!tmp.path().join("mavvy").exists());
+        assert!(!tmp.path().join("hmux").exists());
         assert!(m.log[0].contains("renamed back"), "{:?}", m.log);
     }
 
@@ -341,9 +341,9 @@ mod tests {
         assert!(dir.join("agmen").exists());
 
         let m = migrate_tmux_socket(&dir, |p| tmux_answers(&bin, p));
-        assert_eq!(m.name, "mavvy", "{:?}", m.log);
+        assert_eq!(m.name, "hmux", "{:?}", m.log);
         assert!(!dir.join("agmen").exists());
-        let ls = tmux(&["-L", "mavvy", "ls", "-F", "#{session_name}"]);
+        let ls = tmux(&["-L", "hmux", "ls", "-F", "#{session_name}"]);
         assert!(ls.status.success());
         assert_eq!(String::from_utf8_lossy(&ls.stdout).trim(), "agm-x-y");
 
@@ -352,10 +352,10 @@ mod tests {
         assert_eq!(
             again,
             SocketMigration {
-                name: "mavvy".into(),
+                name: "hmux".into(),
                 log: vec![]
             }
         );
-        let _ = tmux(&["-L", "mavvy", "kill-server"]);
+        let _ = tmux(&["-L", "hmux", "kill-server"]);
     }
 }

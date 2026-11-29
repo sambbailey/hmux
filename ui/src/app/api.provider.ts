@@ -1,8 +1,8 @@
 import { Provider } from '@angular/core';
-import { MavvyApi } from './api.service';
+import { HmuxApi } from './api.service';
 import { AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
-import { MockAgentMenuService, MockMavvyApi, MockScenario, MockWorkspaceMenuService } from './mock-api';
+import { MockAgentMenuService, MockHmuxApi, MockScenario, MockWorkspaceMenuService } from './mock-api';
 
 /**
  * Dev-only browser mock: on only when the page runs outside Tauri (no
@@ -14,12 +14,12 @@ export function useMockApi(win: Window): boolean {
   return new URLSearchParams(win.location?.search ?? '').get('mock') === '1';
 }
 
-export function createMavvyApi(win: Window): MavvyApi {
-  if (!useMockApi(win)) return new MavvyApi();
+export function createHmuxApi(win: Window): HmuxApi {
+  if (!useMockApi(win)) return new HmuxApi();
   const scenario = new URLSearchParams(win.location.search).get('scenario');
   const known: MockScenario[] = ['full', 'empty', 'new'];
   const pick = known.find((k) => k === scenario) ?? 'full';
-  return new MockMavvyApi(pick) as unknown as MavvyApi;
+  return new MockHmuxApi(pick) as unknown as HmuxApi;
 }
 
 export function createAgentMenu(win: Window): AgentMenuService {
@@ -34,9 +34,9 @@ export function createWorkspaceMenu(win: Window): WorkspaceMenuService {
     : new WorkspaceMenuService();
 }
 
-export function provideMavvyApi(): Provider[] {
+export function provideHmuxApi(): Provider[] {
   return [
-    { provide: MavvyApi, useFactory: () => createMavvyApi(window) },
+    { provide: HmuxApi, useFactory: () => createHmuxApi(window) },
     { provide: AgentMenuService, useFactory: () => createAgentMenu(window) },
     { provide: WorkspaceMenuService, useFactory: () => createWorkspaceMenu(window) },
   ];

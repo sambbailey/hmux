@@ -3,9 +3,9 @@ import { vi } from 'vitest';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), Channel: class {} }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
 
-import { useMockApi, createMavvyApi, createAgentMenu, createWorkspaceMenu } from './api.provider';
-import { MavvyApi } from './api.service';
-import { MockMavvyApi, MockAgentMenuService, MockWorkspaceMenuService } from './mock-api';
+import { useMockApi, createHmuxApi, createAgentMenu, createWorkspaceMenu } from './api.provider';
+import { HmuxApi } from './api.service';
+import { MockHmuxApi, MockAgentMenuService, MockWorkspaceMenuService } from './mock-api';
 import { AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
 
@@ -33,9 +33,9 @@ describe('api provider selection', () => {
   });
 
   it('factories return the real or mock implementation', () => {
-    expect(createMavvyApi(win('', true))).toBeInstanceOf(MavvyApi);
-    expect(createMavvyApi(win('', true))).not.toBeInstanceOf(MockMavvyApi);
-    expect(createMavvyApi(win('?mock=1', false))).toBeInstanceOf(MockMavvyApi);
+    expect(createHmuxApi(win('', true))).toBeInstanceOf(HmuxApi);
+    expect(createHmuxApi(win('', true))).not.toBeInstanceOf(MockHmuxApi);
+    expect(createHmuxApi(win('?mock=1', false))).toBeInstanceOf(MockHmuxApi);
     expect(createAgentMenu(win('', true))).toBeInstanceOf(AgentMenuService);
     expect(createAgentMenu(win('?mock=1', false))).toBeInstanceOf(MockAgentMenuService);
     expect(createWorkspaceMenu(win('', true))).toBeInstanceOf(WorkspaceMenuService);
@@ -43,12 +43,12 @@ describe('api provider selection', () => {
   });
 });
 
-describe('MockMavvyApi', () => {
+describe('MockHmuxApi', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
   it('has three workspaces with mixed states', async () => {
-    const s = await new MockMavvyApi().getState();
+    const s = await new MockHmuxApi().getState();
     expect(s.workspaces.map((w) => w.name)).toEqual(['Remux', 'Scran', 'Census']);
     expect(s.selectedWorkspaceId).toBe('w1');
     const statuses = (i: number) => s.workspaces[i].agents.map((a) => a.status);
@@ -59,7 +59,7 @@ describe('MockMavvyApi', () => {
   });
 
   it('workspace mutations mirror the backend', async () => {
-    const api = new MockMavvyApi();
+    const api = new MockHmuxApi();
     const events: string[] = [];
     await api.onWorkspacesChanged(() => events.push('changed'));
     await api.onWorkspaceRemoved((e) => events.push(`removed ${e.workspaceId}`));
@@ -89,7 +89,7 @@ describe('MockMavvyApi', () => {
   });
 
   it('shell agents stream a shell session and are created as zsh', async () => {
-    const api = new MockMavvyApi();
+    const api = new MockHmuxApi();
     const chunks: Uint8Array[] = [];
     const gen = await api.attachPane('a9', 100, 30, (b) => chunks.push(b));
     await vi.advanceTimersByTimeAsync(5000);
@@ -103,7 +103,7 @@ describe('MockMavvyApi', () => {
   });
 
   it('streams ANSI transcript bytes on attach', async () => {
-    const api = new MockMavvyApi();
+    const api = new MockHmuxApi();
     const chunks: Uint8Array[] = [];
     const gen = await api.attachPane('a1', 100, 30, (b) => chunks.push(b));
     await vi.advanceTimersByTimeAsync(5000);
@@ -114,7 +114,7 @@ describe('MockMavvyApi', () => {
   });
 
   it('emits status changes over time', async () => {
-    const api = new MockMavvyApi();
+    const api = new MockHmuxApi();
     const seen: string[] = [];
     const un = await api.onAgentStatus((e) => seen.push(e.status));
     await vi.advanceTimersByTimeAsync(10000);
@@ -123,7 +123,7 @@ describe('MockMavvyApi', () => {
   });
 
   it('mocks settings: validates, saves and emits settings-changed', async () => {
-    const api = new MockMavvyApi();
+    const api = new MockHmuxApi();
     const seen: unknown[] = [];
     await api.onSettingsChanged((e) => seen.push(e));
     const s = await api.getSettings();
@@ -138,7 +138,7 @@ describe('MockMavvyApi', () => {
   });
 
   it('mocks hooks status', async () => {
-    const api = new MockMavvyApi();
+    const api = new MockHmuxApi();
     expect(await api.hooksStatus()).toEqual({ installed: true, settingsPath: '/Users/you/.claude/settings.json' });
     expect((await api.reinstallHooks()).installed).toBe(true);
   });

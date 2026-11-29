@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18">
-  <!-- Mavvy menu bar template glyph: the app icon's stack of tab cards, black on transparent.
+  <!-- hmux menu bar template glyph: the app icon's stack of tab cards, black on transparent.
        Two cards peek out behind a front card that shows a >_ prompt.
        macOS tints it for light/dark menu bars (icon_as_template). 18x18pt; render at 18px and 36px (@2x).
        No knockouts: at this size a thin mask gap antialiases to half-alpha mush. -->

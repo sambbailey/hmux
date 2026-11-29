@@ -1,13 +1,13 @@
-//! Mavvy's environment variables, with the pre-rename `AGMEN_*` names as
+//! hmux's environment variables, with the pre-rename `AGMEN_*` names as
 //! fallbacks: agent sessions started by Agmen keep `AGMEN_*` in their env
 //! for as long as they run, and their hooks must still reach the app.
 
 /// Current prefix.
-pub const PREFIX: &str = "MAVVY_";
+pub const PREFIX: &str = "HMUX_";
 /// Pre-rename prefix, read only as a fallback.
 pub const LEGACY_PREFIX: &str = "AGMEN_";
 
-/// `MAVVY_<suffix>` if set and non-empty, else `AGMEN_<suffix>` if set and
+/// `HMUX_<suffix>` if set and non-empty, else `AGMEN_<suffix>` if set and
 /// non-empty.
 pub fn var(suffix: &str) -> Option<String> {
     var_with(suffix, |k| std::env::var(k).ok())
@@ -42,7 +42,7 @@ mod tests {
 
     #[test]
     fn new_name_wins() {
-        let g = lookup(&[("MAVVY_SOCKET", "/new"), ("AGMEN_SOCKET", "/old")]);
+        let g = lookup(&[("HMUX_SOCKET", "/new"), ("AGMEN_SOCKET", "/old")]);
         assert_eq!(var_with("SOCKET", g).as_deref(), Some("/new"));
     }
 
@@ -54,9 +54,9 @@ mod tests {
 
     #[test]
     fn empty_values_are_unset() {
-        let g = lookup(&[("MAVVY_SPOOL", ""), ("AGMEN_SPOOL", "/old")]);
+        let g = lookup(&[("HMUX_SPOOL", ""), ("AGMEN_SPOOL", "/old")]);
         assert_eq!(var_with("SPOOL", &g).as_deref(), Some("/old"));
-        let g = lookup(&[("MAVVY_SPOOL", ""), ("AGMEN_SPOOL", "")]);
+        let g = lookup(&[("HMUX_SPOOL", ""), ("AGMEN_SPOOL", "")]);
         assert_eq!(var_with("SPOOL", g), None);
         assert_eq!(var_with("SPOOL", lookup(&[])), None);
     }

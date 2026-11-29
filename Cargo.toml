@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mavvy-core", "crates/mavvy-hook", "src-tauri"]
+members = ["crates/hmux-core", "crates/hmux-hook", "src-tauri"]
 
 [workspace.package]
 version = "0.2.0"
@@ -8,7 +8,7 @@ edition = "2021"
 license = "UNLICENSED"
 
 [workspace.dependencies]
-mavvy-core = { path = "crates/mavvy-core" }
+hmux-core = { path = "crates/hmux-core" }
 anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

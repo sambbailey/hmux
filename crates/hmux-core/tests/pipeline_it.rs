@@ -1,10 +1,10 @@
-//! End-to-end: tmux (private test socket) + fake-claude + mavvy-hook + HookServer.
+//! End-to-end: tmux (private test socket) + fake-claude + hmux-hook + HookServer.
 
-use mavvy_core::hook_event::{HookEvent, HookMessage};
-use mavvy_core::ipc::HookServer;
-use mavvy_core::spool;
-use mavvy_core::status::{transition, Alert, Status, ViewCtx};
-use mavvy_core::tmux::{SessionSpec, Tmux};
+use hmux_core::hook_event::{HookEvent, HookMessage};
+use hmux_core::ipc::HookServer;
+use hmux_core::spool;
+use hmux_core::status::{transition, Alert, Status, ViewCtx};
+use hmux_core::tmux::{SessionSpec, Tmux};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -15,15 +15,15 @@ use std::time::{Duration, Instant};
 const AGENT: &str = "a000001";
 
 /// Env vars the hook reads (current and pre-rename names); always cleared
-/// so a test run inside a real Mavvy/Agmen agent never talks to (or
+/// so a test run inside a real hmux/Agmen agent never talks to (or
 /// relaunches) the real app.
 const HOOK_ENV: [&str; 12] = [
-    "MAVVY_AGENT_ID",
-    "MAVVY_SOCKET",
-    "MAVVY_SPOOL",
-    "MAVVY_RELAUNCH_CMD",
-    "MAVVY_RELAUNCH_ATTEMPTS",
-    "MAVVY_APP_BIN",
+    "HMUX_AGENT_ID",
+    "HMUX_SOCKET",
+    "HMUX_SPOOL",
+    "HMUX_RELAUNCH_CMD",
+    "HMUX_RELAUNCH_ATTEMPTS",
+    "HMUX_APP_BIN",
     "AGMEN_AGENT_ID",
     "AGMEN_SOCKET",
     "AGMEN_SPOOL",
@@ -52,7 +52,7 @@ fn spawn(c: &mut Command) -> Child {
     c.spawn().unwrap()
 }
 
-/// `mavvy-hook` lives in another package, so `CARGO_BIN_EXE_*` is unavailable:
+/// `hmux-hook` lives in another package, so `CARGO_BIN_EXE_*` is unavailable:
 /// build it once into this test's target dir and use that.
 fn hook_bin() -> &'static Path {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
@@ -62,31 +62,31 @@ fn hook_bin() -> &'static Path {
         let target_dir = profile_dir.parent().unwrap();
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let mut c = Command::new(cargo);
-        c.args(["build", "-q", "-p", "mavvy-hook", "--target-dir"])
+        c.args(["build", "-q", "-p", "hmux-hook", "--target-dir"])
             .arg(target_dir)
             .current_dir(env!("CARGO_MANIFEST_DIR"));
         if profile_dir.file_name().unwrap() == "release" {
             c.arg("--release");
         }
-        let st = spawn(&mut c).wait().expect("run cargo build -p mavvy-hook");
-        assert!(st.success(), "cargo build -p mavvy-hook failed");
-        let bin = profile_dir.join("mavvy-hook");
+        let st = spawn(&mut c).wait().expect("run cargo build -p hmux-hook");
+        assert!(st.success(), "cargo build -p hmux-hook failed");
+        let bin = profile_dir.join("hmux-hook");
         assert!(bin.is_file(), "{} missing", bin.display());
         // The build usually relinks the binary, and the first exec of a
         // freshly linked binary is slowed by macOS's security scan. Pay that
-        // once here (no MAVVY_AGENT_ID → instant no-op) so no test's timed
+        // once here (no HMUX_AGENT_ID → instant no-op) so no test's timed
         // section does.
         let st = spawn(
             Command::new(&bin)
                 .arg("Stop")
-                .env_remove("MAVVY_AGENT_ID")
+                .env_remove("HMUX_AGENT_ID")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null()),
         )
         .wait()
-        .expect("warm-up exec of mavvy-hook");
-        assert!(st.success(), "warm-up exec of mavvy-hook failed");
+        .expect("warm-up exec of hmux-hook");
+        assert!(st.success(), "warm-up exec of hmux-hook failed");
         bin
     })
 }
@@ -95,7 +95,7 @@ fn fake_claude() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-claude.sh")
 }
 
-/// Run `mavvy-hook <event>` with `stdin` and exactly the given MAVVY_* env.
+/// Run `hmux-hook <event>` with `stdin` and exactly the given HMUX_* env.
 fn run_hook(event: &str, stdin: &str, env: &[(&str, String)]) -> Output {
     let mut c = Command::new(hook_bin());
     c.arg(event)
@@ -171,19 +171,19 @@ const EVENTS: [(&str, &str); 8] = [
 #[test]
 fn noop_without_agent_id() {
     let dir = tempfile::tempdir().unwrap();
-    let sock = dir.path().join("mavvy.sock");
+    let sock = dir.path().join("hmux.sock");
     let spool_path = dir.path().join("spool.jsonl");
     let marker = dir.path().join("relaunched");
     let rx = collect(HookServer::bind(&sock).unwrap());
     for (ev, payload) in EVENTS {
         for agent in [None, Some("")] {
             let mut env = vec![
-                ("MAVVY_SOCKET", sock.display().to_string()),
-                ("MAVVY_SPOOL", spool_path.display().to_string()),
-                ("MAVVY_RELAUNCH_CMD", format!("touch '{}'", marker.display())),
+                ("HMUX_SOCKET", sock.display().to_string()),
+                ("HMUX_SPOOL", spool_path.display().to_string()),
+                ("HMUX_RELAUNCH_CMD", format!("touch '{}'", marker.display())),
             ];
             if let Some(a) = agent {
-                env.push(("MAVVY_AGENT_ID", a.to_string()));
+                env.push(("HMUX_AGENT_ID", a.to_string()));
             }
             let out = run_hook(ev, payload, &env);
             assert!(out.status.success(), "{ev}");
@@ -202,14 +202,14 @@ fn noop_without_agent_id() {
 #[test]
 fn stdout_always_empty() {
     let dir = tempfile::tempdir().unwrap();
-    let sock = dir.path().join("mavvy.sock");
+    let sock = dir.path().join("hmux.sock");
     let spool_path = dir.path().join("spool.jsonl");
     let rx = collect(HookServer::bind(&sock).unwrap());
     let env = [
-        ("MAVVY_AGENT_ID", AGENT.to_string()),
-        ("MAVVY_SOCKET", sock.display().to_string()),
-        ("MAVVY_SPOOL", spool_path.display().to_string()),
-        ("MAVVY_RELAUNCH_CMD", "true".to_string()),
+        ("HMUX_AGENT_ID", AGENT.to_string()),
+        ("HMUX_SOCKET", sock.display().to_string()),
+        ("HMUX_SPOOL", spool_path.display().to_string()),
+        ("HMUX_RELAUNCH_CMD", "true".to_string()),
     ];
     for (ev, payload) in EVENTS {
         let out = run_hook(ev, payload, &env);
@@ -260,11 +260,11 @@ fn legacy_agmen_env_still_works() {
     assert_eq!(got[0].agent_id, AGENT);
 
     // New names win over legacy ones when both are set.
-    let other = dir.path().join("mavvy.sock");
+    let other = dir.path().join("hmux.sock");
     let rx2 = collect(HookServer::bind(&other).unwrap());
     let mut both = env.to_vec();
-    both.push(("MAVVY_AGENT_ID", "a000002".to_string()));
-    both.push(("MAVVY_SOCKET", other.display().to_string()));
+    both.push(("HMUX_AGENT_ID", "a000002".to_string()));
+    both.push(("HMUX_SOCKET", other.display().to_string()));
     let out = run_hook("Stop", "{}", &both);
     assert!(out.status.success());
     let got = recv_n(&rx2, 1, Duration::from_secs(2));
@@ -285,23 +285,23 @@ impl Drop for TmuxGuard {
 fn end_to_end_via_tmux() {
     let hook = hook_bin().to_path_buf();
     let dir = tempfile::tempdir().unwrap();
-    let sock = dir.path().join("mavvy.sock");
+    let sock = dir.path().join("hmux.sock");
     let spool_path = dir.path().join("spool.jsonl");
     let rx = collect(HookServer::bind(&sock).unwrap());
 
-    let conf = dir.path().join("mavvy.tmux.conf");
-    std::fs::write(&conf, include_str!("../assets/mavvy.tmux.conf")).unwrap();
-    let tmux = TmuxGuard(Tmux::new(&format!("mavvy-test-{}", rand_hex()), conf).unwrap());
+    let conf = dir.path().join("hmux.tmux.conf");
+    std::fs::write(&conf, include_str!("../assets/hmux.tmux.conf")).unwrap();
+    let tmux = TmuxGuard(Tmux::new(&format!("hmux-test-{}", rand_hex()), conf).unwrap());
     let spawning = spawn_lock(); // tmux forks its long-lived server here
     tmux.0
         .new_session(&SessionSpec {
-            name: "mvy-wtest01-a000001".into(),
+            name: "hmx-wtest01-a000001".into(),
             cwd: dir.path().to_path_buf(),
             env: vec![
-                ("MAVVY_AGENT_ID".into(), AGENT.into()),
-                ("MAVVY_SOCKET".into(), sock.display().to_string()),
-                ("MAVVY_SPOOL".into(), spool_path.display().to_string()),
-                ("MAVVY_RELAUNCH_CMD".into(), "true".into()),
+                ("HMUX_AGENT_ID".into(), AGENT.into()),
+                ("HMUX_SOCKET".into(), sock.display().to_string()),
+                ("HMUX_SPOOL".into(), spool_path.display().to_string()),
+                ("HMUX_RELAUNCH_CMD".into(), "true".into()),
             ],
             command: vec![
                 "sh".into(),
@@ -360,14 +360,14 @@ fn end_to_end_via_tmux() {
 #[test]
 fn relaunch_retries_until_app_answers() {
     let dir = tempfile::tempdir().unwrap();
-    let sock = dir.path().join("mavvy.sock"); // never comes up
+    let sock = dir.path().join("hmux.sock"); // never comes up
     let counter = dir.path().join("attempts");
     let env = [
-        ("MAVVY_AGENT_ID", AGENT.to_string()),
-        ("MAVVY_SOCKET", sock.display().to_string()),
-        ("MAVVY_SPOOL", dir.path().join("spool.jsonl").display().to_string()),
-        ("MAVVY_RELAUNCH_CMD", format!("echo x >> '{}'", counter.display())),
-        ("MAVVY_RELAUNCH_ATTEMPTS", "3".to_string()),
+        ("HMUX_AGENT_ID", AGENT.to_string()),
+        ("HMUX_SOCKET", sock.display().to_string()),
+        ("HMUX_SPOOL", dir.path().join("spool.jsonl").display().to_string()),
+        ("HMUX_RELAUNCH_CMD", format!("echo x >> '{}'", counter.display())),
+        ("HMUX_RELAUNCH_ATTEMPTS", "3".to_string()),
     ];
     hook_bin(); // build + warm-up outside the timed section
     let start = Instant::now();
@@ -377,20 +377,20 @@ fn relaunch_retries_until_app_answers() {
     let count = || std::fs::read_to_string(&counter).map_or(0, |s| s.lines().count());
     assert!(wait_for(|| count() == 3, Duration::from_secs(10)), "3 attempts, got {}", count());
     std::thread::sleep(Duration::from_millis(2500));
-    assert_eq!(count(), 3, "worker stops after MAVVY_RELAUNCH_ATTEMPTS");
+    assert_eq!(count(), 3, "worker stops after HMUX_RELAUNCH_ATTEMPTS");
 }
 
 #[test]
 fn spools_and_relaunches_when_app_down() {
     let dir = tempfile::tempdir().unwrap();
-    let sock = dir.path().join("mavvy.sock"); // nothing listening
+    let sock = dir.path().join("hmux.sock"); // nothing listening
     let spool_path = dir.path().join("spool.jsonl");
     let marker = dir.path().join("relaunched");
     let env = [
-        ("MAVVY_AGENT_ID", AGENT.to_string()),
-        ("MAVVY_SOCKET", sock.display().to_string()),
-        ("MAVVY_SPOOL", spool_path.display().to_string()),
-        ("MAVVY_RELAUNCH_CMD", format!("touch '{}'", marker.display())),
+        ("HMUX_AGENT_ID", AGENT.to_string()),
+        ("HMUX_SOCKET", sock.display().to_string()),
+        ("HMUX_SPOOL", spool_path.display().to_string()),
+        ("HMUX_RELAUNCH_CMD", format!("touch '{}'", marker.display())),
     ];
 
     let out = run_hook("PermissionRequest", r#"{"tool_name":"Bash"}"#, &env);
@@ -421,10 +421,10 @@ fn spools_and_relaunches_when_app_down() {
 fn hook_is_fast() {
     let dir = tempfile::tempdir().unwrap();
     let env = [
-        ("MAVVY_AGENT_ID", AGENT.to_string()),
-        ("MAVVY_SOCKET", dir.path().join("mavvy.sock").display().to_string()),
-        ("MAVVY_SPOOL", dir.path().join("spool.jsonl").display().to_string()),
-        ("MAVVY_RELAUNCH_CMD", "sleep 5".to_string()),
+        ("HMUX_AGENT_ID", AGENT.to_string()),
+        ("HMUX_SOCKET", dir.path().join("hmux.sock").display().to_string()),
+        ("HMUX_SPOOL", dir.path().join("spool.jsonl").display().to_string()),
+        ("HMUX_RELAUNCH_CMD", "sleep 5".to_string()),
     ];
     hook_bin(); // build + warm-up outside the timed region
     for (ev, payload) in EVENTS {
@@ -449,10 +449,10 @@ fn hook_does_not_hang_on_open_stdin() {
     for k in HOOK_ENV {
         c.env_remove(k);
     }
-    c.env("MAVVY_AGENT_ID", AGENT)
-        .env("MAVVY_SOCKET", dir.path().join("mavvy.sock"))
-        .env("MAVVY_SPOOL", dir.path().join("spool.jsonl"))
-        .env("MAVVY_RELAUNCH_CMD", "true");
+    c.env("HMUX_AGENT_ID", AGENT)
+        .env("HMUX_SOCKET", dir.path().join("hmux.sock"))
+        .env("HMUX_SPOOL", dir.path().join("spool.jsonl"))
+        .env("HMUX_RELAUNCH_CMD", "true");
     let t = Instant::now();
     let mut child = spawn(&mut c);
     let _stdin = child.stdin.take().unwrap(); // held open, never written
@@ -474,13 +474,13 @@ fn hook_does_not_hang_on_open_stdin() {
 fn large_payload_still_delivered() {
     // > 1 MiB tool_input (a big Write) must not drop the PermissionRequest.
     let dir = tempfile::tempdir().unwrap();
-    let sock = dir.path().join("mavvy.sock");
+    let sock = dir.path().join("hmux.sock");
     let rx = collect(HookServer::bind(&sock).unwrap());
     let env = [
-        ("MAVVY_AGENT_ID", AGENT.to_string()),
-        ("MAVVY_SOCKET", sock.display().to_string()),
-        ("MAVVY_SPOOL", dir.path().join("spool.jsonl").display().to_string()),
-        ("MAVVY_RELAUNCH_CMD", "true".to_string()),
+        ("HMUX_AGENT_ID", AGENT.to_string()),
+        ("HMUX_SOCKET", sock.display().to_string()),
+        ("HMUX_SPOOL", dir.path().join("spool.jsonl").display().to_string()),
+        ("HMUX_RELAUNCH_CMD", "true".to_string()),
     ];
     let big = format!(
         r#"{{"tool_name":"Write","tool_input":{{"file_path":"/x","content":"{}"}}}}"#,
@@ -510,7 +510,7 @@ fn large_payload_still_delivered() {
 #[test]
 fn slowly_streamed_payload_still_delivered() {
     let dir = tempfile::tempdir().unwrap();
-    let sock = dir.path().join("mavvy.sock");
+    let sock = dir.path().join("hmux.sock");
     let rx = collect(HookServer::bind(&sock).unwrap());
     let mut c = Command::new(hook_bin());
     c.arg("PermissionRequest")
@@ -520,10 +520,10 @@ fn slowly_streamed_payload_still_delivered() {
     for k in HOOK_ENV {
         c.env_remove(k);
     }
-    c.env("MAVVY_AGENT_ID", AGENT)
-        .env("MAVVY_SOCKET", &sock)
-        .env("MAVVY_SPOOL", dir.path().join("spool.jsonl"))
-        .env("MAVVY_RELAUNCH_CMD", "true");
+    c.env("HMUX_AGENT_ID", AGENT)
+        .env("HMUX_SOCKET", &sock)
+        .env("HMUX_SPOOL", dir.path().join("spool.jsonl"))
+        .env("HMUX_RELAUNCH_CMD", "true");
     let mut child = spawn(&mut c);
     let mut stdin = child.stdin.take().unwrap();
     let big = format!(
@@ -549,7 +549,7 @@ fn slowly_streamed_payload_still_delivered() {
 #[test]
 fn complete_payload_delivered_without_eof() {
     let dir = tempfile::tempdir().unwrap();
-    let sock = dir.path().join("mavvy.sock");
+    let sock = dir.path().join("hmux.sock");
     let rx = collect(HookServer::bind(&sock).unwrap());
     let mut c = Command::new(hook_bin());
     c.arg("PermissionRequest")
@@ -559,10 +559,10 @@ fn complete_payload_delivered_without_eof() {
     for k in HOOK_ENV {
         c.env_remove(k);
     }
-    c.env("MAVVY_AGENT_ID", AGENT)
-        .env("MAVVY_SOCKET", &sock)
-        .env("MAVVY_SPOOL", dir.path().join("spool.jsonl"))
-        .env("MAVVY_RELAUNCH_CMD", "true");
+    c.env("HMUX_AGENT_ID", AGENT)
+        .env("HMUX_SOCKET", &sock)
+        .env("HMUX_SPOOL", dir.path().join("spool.jsonl"))
+        .env("HMUX_RELAUNCH_CMD", "true");
     let mut child = spawn(&mut c);
     let mut stdin = child.stdin.take().unwrap();
     // A chunk ending in a `}` that is inside a string must not end the read.
@@ -586,14 +586,14 @@ fn complete_payload_delivered_without_eof() {
 #[test]
 fn truncated_json_falls_back_to_lenient_scan() {
     let dir = tempfile::tempdir().unwrap();
-    let sock = dir.path().join("mavvy.sock"); // app down → spool + relaunch
+    let sock = dir.path().join("hmux.sock"); // app down → spool + relaunch
     let spool_path = dir.path().join("spool.jsonl");
     let marker = dir.path().join("relaunched");
     let env = [
-        ("MAVVY_AGENT_ID", AGENT.to_string()),
-        ("MAVVY_SOCKET", sock.display().to_string()),
-        ("MAVVY_SPOOL", spool_path.display().to_string()),
-        ("MAVVY_RELAUNCH_CMD", format!("touch '{}'", marker.display())),
+        ("HMUX_AGENT_ID", AGENT.to_string()),
+        ("HMUX_SOCKET", sock.display().to_string()),
+        ("HMUX_SPOOL", spool_path.display().to_string()),
+        ("HMUX_RELAUNCH_CMD", format!("touch '{}'", marker.display())),
     ];
     let out = run_hook(
         "PermissionRequest",

@@ -13,7 +13,7 @@ interface Tile {
 }
 
 @Component({
-  selector: 'mvy-workspace-rail',
+  selector: 'hmx-workspace-rail',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <nav aria-label="Projects">

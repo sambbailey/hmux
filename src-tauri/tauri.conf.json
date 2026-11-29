@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Mavvy",
+  "productName": "hmux",
   "version": "0.2.0",
-  "identifier": "com.mavvy.app",
+  "identifier": "com.hmux.app",
   "build": {
     "devUrl": "http://localhost:4200",
     "frontendDist": "../ui/dist/ui/browser",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Mavvy",
+        "title": "hmux",
         "width": 1200,
         "height": 800,
         "visible": false,
@@ -29,7 +29,7 @@
   "bundle": {
     "active": true,
     "targets": ["app"],
-    "externalBin": ["binaries/mavvy-hook"],
+    "externalBin": ["binaries/hmux-hook"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

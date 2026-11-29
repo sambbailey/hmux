@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use mavvy_core::status::Alert;
+use hmux_core::status::Alert;
 
 #[cfg(target_os = "linux")]
 pub mod linux;

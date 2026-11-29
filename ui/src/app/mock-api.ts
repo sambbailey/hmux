@@ -1,5 +1,5 @@
 /*
- * Dev-only stand-in for MavvyApi so the UI can run in a plain browser with
+ * Dev-only stand-in for HmuxApi so the UI can run in a plain browser with
  * canned data (`ng serve`, then open `/?mock=1`). Selected by api.provider.ts;
  * never active inside Tauri.
  */
@@ -9,7 +9,7 @@ import type {
   AgentKind,
   AgentStatusEvent,
   AgentUpdatedEvent,
-  MavvyApi,
+  HmuxApi,
   HooksStatus,
   SettingsDto,
   StateDto,
@@ -21,7 +21,7 @@ import { removeMessage, type WorkspaceMenuHandlers, type WorkspaceMenuService } 
 import { DEFAULT_SETTINGS, validateSettings } from './settings';
 
 type Unlisten = () => void;
-type Api = Pick<MavvyApi, keyof MavvyApi>;
+type Api = Pick<HmuxApi, keyof HmuxApi>;
 
 const ESC = '\x1b[';
 const rgb = (r: number, g: number, b: number) => `${ESC}38;2;${r};${g};${b}m`;
@@ -200,7 +200,7 @@ const CYCLE = ['running', 'needs_you', 'running', 'done', 'idle'];
 const TICK_MS = 4000;
 const LINE_MS = 35;
 
-export class MockMavvyApi implements Api {
+export class MockHmuxApi implements Api {
   private state: StateDto;
   private listeners = new Map<string, Set<(e: unknown) => void>>();
   private streams = new Map<string, ReturnType<typeof setTimeout>[]>();

@@ -5,11 +5,11 @@
 
 use std::sync::Arc;
 
-use mavvy_core::hook_event::{HookEvent, HookMessage};
-use mavvy_core::ids::AgentId;
-use mavvy_core::ipc::HookServer;
-use mavvy_core::spool;
-use mavvy_core::status::{should_banner, transition, Status, ViewCtx};
+use hmux_core::hook_event::{HookEvent, HookMessage};
+use hmux_core::ids::AgentId;
+use hmux_core::ipc::HookServer;
+use hmux_core::spool;
+use hmux_core::status::{should_banner, transition, Status, ViewCtx};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -212,7 +212,7 @@ pub fn drain_spool(state: &CoreState, sink: &mut impl EventSink) {
 }
 
 /// Bind the hook socket, start the server thread, then drain the spool.
-/// Binding fails if another Mavvy holds the socket.
+/// Binding fails if another hmux holds the socket.
 /// Ask the main window whether it is really frontmost before deciding on a
 /// banner. Focus-change events alone are not reliable (none arrives when the
 /// window is already key at launch), which let banners through while the
@@ -251,8 +251,8 @@ pub fn start(app: AppHandle) -> anyhow::Result<()> {
 mod tests {
     use std::sync::Mutex;
 
-    use mavvy_core::paths::Paths;
-    use mavvy_core::store::{AgentKind, Store};
+    use hmux_core::paths::Paths;
+    use hmux_core::store::{AgentKind, Store};
 
     use super::*;
     use crate::notify::Notifier;
@@ -352,7 +352,7 @@ mod tests {
             .agent_mut(&AgentId(f.agent.clone()))
             .unwrap()
             .status = Status::Running;
-        *f.state.settings.lock().unwrap() = mavvy_core::settings::Settings {
+        *f.state.settings.lock().unwrap() = hmux_core::settings::Settings {
             sound: false,
             ..Default::default()
         };
@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn banners_off_suppresses_banner_but_not_status() {
         let f = fixture();
-        *f.state.settings.lock().unwrap() = mavvy_core::settings::Settings {
+        *f.state.settings.lock().unwrap() = hmux_core::settings::Settings {
             banners: false,
             ..Default::default()
         };

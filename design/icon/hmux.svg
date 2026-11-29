@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- Mavvy app icon (round-2 concept C1, "Tab cards"): a wallet-style stack of agent tab cards, each with its status dot; the front card is a terminal showing >_ -->
+  <!-- hmux app icon (round-2 concept C1, "Tab cards"): a wallet-style stack of agent tab cards, each with its status dot; the front card is a terminal showing >_ -->
   <defs>
     <linearGradient id="body" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2d323c"/><stop offset="1" stop-color="#15171c"/></linearGradient>
     <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/><stop offset="0.35" stop-color="#ffffff" stop-opacity="0.04"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient>

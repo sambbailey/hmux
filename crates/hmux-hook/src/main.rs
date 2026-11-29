@@ -1,6 +1,6 @@
-//! `mavvy-hook <EventName>` — invoked by Claude Code hooks.
+//! `hmux-hook <EventName>` — invoked by Claude Code hooks.
 //!
-//! Contract: no-op instantly when `MAVVY_AGENT_ID` is unset/empty; never
+//! Contract: no-op instantly when `HMUX_AGENT_ID` is unset/empty; never
 //! writes to stdout (Claude parses hook stdout, e.g. for PermissionRequest);
 //! always exits 0; finishes well under 1 s (a silent open stdin is abandoned
 //! after 500 ms; a still-streaming one is read for at most 3 s). Errors go to
@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use mavvy_core::hook_event::{parse_hook, HookEvent, HookMessage};
-use mavvy_core::{ipc, spool};
+use hmux_core::hook_event::{parse_hook, HookEvent, HookMessage};
+use hmux_core::{ipc, spool};
 
 /// Generous cap: payloads carry whole tool inputs (a big Write can exceed
 /// 1 MiB). Anything cut off by the cap falls back to [`lenient_payload`].
@@ -38,10 +38,10 @@ fn main() {
     std::process::exit(0);
 }
 
-/// `MAVVY_<suffix>`, falling back to the pre-rename `AGMEN_<suffix>` (sessions
+/// `HMUX_<suffix>`, falling back to the pre-rename `AGMEN_<suffix>` (sessions
 /// started by Agmen still carry those).
 fn env_nonempty(suffix: &str) -> Option<String> {
-    mavvy_core::env::var(suffix)
+    hmux_core::env::var(suffix)
 }
 
 fn run() {
@@ -49,11 +49,11 @@ fn run() {
         return;
     };
     let Some(event_name) = std::env::args().nth(1) else {
-        eprintln!("mavvy-hook: missing event name");
+        eprintln!("hmux-hook: missing event name");
         return;
     };
     let Some(input) = read_stdin() else {
-        eprintln!("mavvy-hook: stdin not finished (idle {STDIN_IDLE:?} / cap {STDIN_DEADLINE:?})");
+        eprintln!("hmux-hook: stdin not finished (idle {STDIN_IDLE:?} / cap {STDIN_DEADLINE:?})");
         return;
     };
     let payload = match serde_json::from_slice::<serde_json::Value>(&input) {
@@ -61,11 +61,11 @@ fn run() {
         // Truncated (over the cap) or otherwise broken object: salvage the
         // few fields we need rather than lose a permission prompt.
         Err(_) if input.trim_ascii_start().starts_with(b"{") => {
-            eprintln!("mavvy-hook: stdin is not valid JSON; scanning for known fields");
+            eprintln!("hmux-hook: stdin is not valid JSON; scanning for known fields");
             lenient_payload(&input)
         }
         Err(_) => {
-            eprintln!("mavvy-hook: stdin is not valid JSON");
+            eprintln!("hmux-hook: stdin is not valid JSON");
             return;
         }
     };
@@ -88,19 +88,19 @@ fn run() {
 fn deliver(msg: &HookMessage) {
     let sent = match env_nonempty("SOCKET") {
         Some(sock) => ipc::send(&PathBuf::from(sock), msg, SEND_TIMEOUT),
-        None => Err(std::io::Error::other("MAVVY_SOCKET (or AGMEN_SOCKET) unset")),
+        None => Err(std::io::Error::other("HMUX_SOCKET (or AGMEN_SOCKET) unset")),
     };
     let Err(e) = sent else {
         return;
     };
-    eprintln!("mavvy-hook: app unreachable ({e}); spooling");
+    eprintln!("hmux-hook: app unreachable ({e}); spooling");
     match env_nonempty("SPOOL") {
         Some(sp) => {
             if let Err(e) = spool::append(&PathBuf::from(sp), msg) {
-                eprintln!("mavvy-hook: spool append failed: {e}");
+                eprintln!("hmux-hook: spool append failed: {e}");
             }
         }
-        None => eprintln!("mavvy-hook: MAVVY_SPOOL (or AGMEN_SPOOL) unset; event dropped"),
+        None => eprintln!("hmux-hook: HMUX_SPOOL (or AGMEN_SPOOL) unset; event dropped"),
     }
     if msg.event.is_attention() {
         relaunch::relaunch();

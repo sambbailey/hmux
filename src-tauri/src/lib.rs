@@ -1,4 +1,4 @@
-//! Mavvy Tauri app: wires mavvy-core into commands, events, the hook
+//! hmux Tauri app: wires hmux-core into commands, events, the hook
 //! runtime and native notifications.
 
 pub mod app_state;
@@ -13,11 +13,11 @@ pub mod notify;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mavvy_core::migrate;
-use mavvy_core::paths::Paths;
-use mavvy_core::settings::Settings;
-use mavvy_core::store::Store;
-use mavvy_core::tmux::Tmux;
+use hmux_core::migrate;
+use hmux_core::paths::Paths;
+use hmux_core::settings::Settings;
+use hmux_core::store::Store;
+use hmux_core::tmux::Tmux;
 use tauri::{App, AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
@@ -40,9 +40,9 @@ pub fn focus_agent(app: &AppHandle, agent_id: String) {
 }
 
 fn startup(app: &mut App) -> anyhow::Result<()> {
-    // Agmen -> Mavvy data dir, before anything creates the new one. Skipped
+    // Agmen -> hmux data dir, before anything creates the new one. Skipped
     // when the data dir is overridden (tests, e2e).
-    let data_migration = match (std::env::var_os("MAVVY_DATA_DIR").filter(|d| !d.is_empty()), dirs::data_dir()) {
+    let data_migration = match (std::env::var_os("HMUX_DATA_DIR").filter(|d| !d.is_empty()), dirs::data_dir()) {
         (None, Some(base)) => migrate::migrate_data_dir(&base),
         _ => vec![],
     };
@@ -54,11 +54,11 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         eventlog::log(line);
     }
 
-    let socket_override = std::env::var_os("MAVVY_TMUX_SOCKET");
-    let mut socket = mavvy_core::paths::tmux_socket_name(socket_override.clone());
+    let socket_override = std::env::var_os("HMUX_TMUX_SOCKET");
+    let mut socket = hmux_core::paths::tmux_socket_name(socket_override.clone());
     let mut tmux = Tmux::new(&socket, paths.tmux_conf.clone())?;
     if socket_override.is_none_or(|s| s.to_string_lossy().trim().is_empty()) {
-        // Carry a live Agmen tmux server over to the `mavvy` socket name.
+        // Carry a live Agmen tmux server over to the `hmux` socket name.
         let dir = migrate::tmux_socket_dir(std::env::var_os("TMUX_TMPDIR"));
         let m = migrate::migrate_tmux_socket(&dir, |p| migrate::tmux_answers(tmux.bin(), p));
         for line in m.log {
@@ -127,7 +127,7 @@ const SESSION_WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_se
 /// while the app runs, not only at the next launch.
 fn start_session_watch(app: AppHandle) {
     let spawned = std::thread::Builder::new()
-        .name("mavvy-session-watch".into())
+        .name("hmux-session-watch".into())
         .spawn(move || loop {
             std::thread::sleep(SESSION_WATCH_INTERVAL);
             if let Some(state) = app.try_state::<AppState>() {
@@ -146,10 +146,10 @@ fn install_hooks_step() {
     let _ = hooks_setup::install_hooks_at(settings.as_deref(), bin.as_deref(), false);
 }
 
-/// `MAVVY_AUTOTEST_WORKSPACE=<dir>`: ensure workspace `autotest` at that dir
-/// and one live agent running `MAVVY_AUTOTEST_AGENT_CMD` (default claude).
+/// `HMUX_AUTOTEST_WORKSPACE=<dir>`: ensure workspace `autotest` at that dir
+/// and one live agent running `HMUX_AUTOTEST_AGENT_CMD` (default claude).
 fn autotest_step(app: &AppHandle) {
-    let Some(dir) = std::env::var_os("MAVVY_AUTOTEST_WORKSPACE").filter(|d| !d.is_empty()) else {
+    let Some(dir) = std::env::var_os("HMUX_AUTOTEST_WORKSPACE").filter(|d| !d.is_empty()) else {
         return;
     };
     let dir = PathBuf::from(dir);
@@ -167,7 +167,7 @@ fn autotest_step(app: &AppHandle) {
                     w.id.clone(),
                     w.agents
                         .iter()
-                        .any(|a| a.status != mavvy_core::status::Status::Stopped),
+                        .any(|a| a.status != hmux_core::status::Status::Stopped),
                 )
             });
         match existing {
@@ -188,7 +188,7 @@ fn autotest_step(app: &AppHandle) {
     if has_live {
         return;
     }
-    let cmd = autotest_command(std::env::var("MAVVY_AUTOTEST_AGENT_CMD").ok());
+    let cmd = autotest_command(std::env::var("HMUX_AUTOTEST_AGENT_CMD").ok());
     match state.spawn_agent(&ws, Some("autotest"), Some(cmd)) {
         Ok(id) => eventlog::log(format!("autotest agent {id}")),
         Err(e) => eventlog::log(format!("autotest agent failed: {e:#}")),
@@ -207,7 +207,7 @@ fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
         let about = AboutMetadata {
             name: Some(pkg.name.clone()),
             version: Some(pkg.version.to_string()),
-            short_version: option_env!("MAVVY_GIT_SHA")
+            short_version: option_env!("HMUX_GIT_SHA")
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
             copyright: app.config().bundle.copyright.clone(),
@@ -267,12 +267,12 @@ pub fn run() {
         ])
         .setup(|app| {
             if let Err(e) = startup(app).and_then(|_| lifecycle::setup(app)) {
-                let msg = format!("Mavvy could not start:\n\n{e:#}");
+                let msg = format!("hmux could not start:\n\n{e:#}");
                 eventlog::log(format!("startup failed: {e:#}"));
                 let h = app.handle().clone();
                 app.dialog()
                     .message(msg)
-                    .title("Mavvy")
+                    .title("hmux")
                     .kind(MessageDialogKind::Error)
                     .show(move |_| h.exit(1));
             }
@@ -297,6 +297,6 @@ pub fn run() {
             });
         })
         .build(tauri::generate_context!())
-        .expect("error while building Mavvy")
+        .expect("error while building hmux")
         .run(|app, event| lifecycle::on_run_event(app, &event));
 }

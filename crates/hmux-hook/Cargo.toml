@@ -1,15 +1,15 @@
 [package]
-name = "mavvy-hook"
+name = "hmux-hook"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "mavvy-hook"
+name = "hmux-hook"
 path = "src/main.rs"
 
 [dependencies]
-mavvy-core.workspace = true
+hmux-core.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 

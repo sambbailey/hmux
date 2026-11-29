@@ -12,7 +12,7 @@ import {
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
-import { MavvyApi } from './api.service';
+import { HmuxApi } from './api.service';
 import { matchShortcut } from './shortcuts';
 
 /** Agent whose pane last reported focus to the backend (shared by panes). */
@@ -71,7 +71,7 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
 }
 
 @Component({
-  selector: 'mvy-terminal-pane',
+  selector: 'hmx-terminal-pane',
   template: `
     <div #host class="host"></div>
     @if (exited()) {
@@ -98,7 +98,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
   readonly exited = signal(false);
   readonly error = signal<string | null>(null);
 
-  private readonly api = inject(MavvyApi);
+  private readonly api = inject(HmuxApi);
   private readonly hostRef = viewChild.required<ElementRef<HTMLElement>>('host');
   private term?: Terminal;
   private fit?: FitAddon;

@@ -1,19 +1,19 @@
 [package]
-name = "mavvy"
+name = "hmux"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Mavvy — desktop manager for Claude Code agents"
+description = "hmux — desktop manager for Claude Code agents"
 
 [lib]
-name = "mavvy_lib"
+name = "hmux_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-mavvy-core.workspace = true
+hmux-core.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

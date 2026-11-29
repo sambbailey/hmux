@@ -2,11 +2,11 @@
 
 use std::path::Path;
 
-use mavvy_core::ids::{AgentId, WorkspaceId};
-use mavvy_core::status::Status;
-use mavvy_core::claude_sessions;
-use mavvy_core::tmux::restart_command_with;
-use mavvy_core::store::{Agent, AgentKind, Store, Workspace};
+use hmux_core::ids::{AgentId, WorkspaceId};
+use hmux_core::status::Status;
+use hmux_core::claude_sessions;
+use hmux_core::tmux::restart_command_with;
+use hmux_core::store::{Agent, AgentKind, Store, Workspace};
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -15,7 +15,7 @@ use crate::app_state::{default_shell, lock, AppState};
 use crate::eventlog;
 use crate::hooks_runtime::{AgentIdEvent, AppSink};
 use crate::hooks_setup::{self, HooksStatus};
-use mavvy_core::settings::Settings;
+use hmux_core::settings::Settings;
 
 type CmdResult<T> = Result<T, String>;
 
@@ -355,7 +355,7 @@ pub fn version_string(version: &str, sha: Option<&str>) -> String {
 /// App version plus the git commit it was built from (set by build.rs).
 #[tauri::command]
 pub fn app_version() -> String {
-    version_string(env!("CARGO_PKG_VERSION"), option_env!("MAVVY_GIT_SHA"))
+    version_string(env!("CARGO_PKG_VERSION"), option_env!("HMUX_GIT_SHA"))
 }
 
 /// Settings as the UI sees them (camelCase: `claudeArgs`, `banners`,
@@ -422,7 +422,7 @@ mod tests {
         let mut store = Store::load(&dir.path().join("store.json")).unwrap();
         let ws = store.add_workspace("Scran", dir.path()).unwrap().0;
         store
-            .add_agent(&ws, None, mavvy_core::store::AgentKind::Claude)
+            .add_agent(&ws, None, hmux_core::store::AgentKind::Claude)
             .unwrap();
         let v = serde_json::to_value(state_dto(&store)).unwrap();
         let w = &v["workspaces"][0];

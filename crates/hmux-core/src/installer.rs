@@ -1,4 +1,4 @@
-//! Installs Mavvy hooks into Claude Code's user settings
+//! Installs hmux hooks into Claude Code's user settings
 //! (`~/.claude/settings.json`), merged non-destructively with a backup.
 
 use std::path::Path;
@@ -21,10 +21,10 @@ pub const HOOK_EVENTS: [&str; 8] = [
 /// File names of the hook binary, current first; our commands invoke a path
 /// ending in one of them. `agmen-hook` is the pre-rename name: entries Agmen
 /// wrote are recognised as ours so an install replaces them, not duplicates.
-const HOOK_BIN_NAMES: [&str; 2] = ["mavvy-hook", "agmen-hook"];
+const HOOK_BIN_NAMES: [&str; 2] = ["hmux-hook", "agmen-hook"];
 
-/// Add Mavvy's hook entry for every event in [`HOOK_EVENTS`] to a Claude Code
-/// settings file. Existing Mavvy entries are removed first (handles a moved
+/// Add hmux's hook entry for every event in [`HOOK_EVENTS`] to a Claude Code
+/// settings file. Existing hmux entries are removed first (handles a moved
 /// binary); every other key and entry is preserved in order. Returns whether
 /// the file changed. A missing file is created; invalid JSON is an error and
 /// the file is left untouched. An existing file is backed up before change.
@@ -45,7 +45,7 @@ pub fn install_hooks(settings: &Path, hook_bin: &Path) -> anyhow::Result<bool> {
     store(settings, current.as_ref(), &root)
 }
 
-/// Remove every Mavvy entry. Event arrays left empty by the removal are
+/// Remove every hmux entry. Event arrays left empty by the removal are
 /// dropped, as is a `hooks` object left empty by it. Missing file → `Ok(false)`.
 pub fn uninstall_hooks(settings: &Path) -> anyhow::Result<bool> {
     let Some(current) = load(settings)? else {
@@ -78,7 +78,7 @@ pub fn uninstall_hooks(settings: &Path) -> anyhow::Result<bool> {
     store(settings, Some(&current), &root)
 }
 
-/// True iff every event in [`HOOK_EVENTS`] has exactly one Mavvy entry and it
+/// True iff every event in [`HOOK_EVENTS`] has exactly one hmux entry and it
 /// is the exact entry `install_hooks(settings, hook_bin)` would write.
 /// Missing file → `Ok(false)`.
 pub fn hooks_installed(settings: &Path, hook_bin: &Path) -> anyhow::Result<bool> {
@@ -140,7 +140,7 @@ fn parse_sq(s: &str) -> Option<(String, &str)> {
 }
 
 /// True iff `cmd` is exactly a command [`hook_command`] writes:
-/// `test -x '<.../mavvy-hook>' && '<same>' <Event>; exit 0` (or the
+/// `test -x '<.../hmux-hook>' && '<same>' <Event>; exit 0` (or the
 /// pre-rename `agmen-hook`).
 fn is_our_command(cmd: &str) -> bool {
     let Some(rest) = cmd.strip_prefix("test -x ") else {
@@ -171,7 +171,7 @@ fn is_our_hook(h: &Value) -> bool {
         .is_some_and(is_our_command)
 }
 
-/// An entry is ours iff any of its commands is one Mavvy wrote.
+/// An entry is ours iff any of its commands is one hmux wrote.
 fn is_ours(entry: &Value) -> bool {
     entry
         .get("hooks")
@@ -179,7 +179,7 @@ fn is_ours(entry: &Value) -> bool {
         .is_some_and(|hs| hs.iter().any(is_our_hook))
 }
 
-/// Remove Mavvy's commands from every entry; an entry left with no commands
+/// Remove hmux's commands from every entry; an entry left with no commands
 /// by that removal is dropped. Foreign commands sharing an entry stay.
 fn strip_ours(arr: &mut Vec<Value>) {
     arr.retain_mut(|e| {
@@ -223,18 +223,18 @@ fn hooks_obj<'a>(
         .ok_or_else(|| anyhow!("{}: \"hooks\" is not an object", settings.display()))
 }
 
-/// Copy `target` to a new `<settings>.mavvy-bak-<ms>[-<n>]`, never
+/// Copy `target` to a new `<settings>.hmux-bak-<ms>[-<n>]`, never
 /// overwriting an existing backup (two installs in the same millisecond
-/// would otherwise replace the pre-Mavvy original with an intermediate).
+/// would otherwise replace the pre-hmux original with an intermediate).
 fn write_backup(settings: &Path, target: &Path, ms: u128) -> anyhow::Result<std::path::PathBuf> {
     use std::io::Write;
     let data = std::fs::read(target).with_context(|| format!("reading {}", target.display()))?;
     for n in 0u32.. {
         let mut name = settings.file_name().unwrap_or_default().to_os_string();
         if n == 0 {
-            name.push(format!(".mavvy-bak-{ms}"));
+            name.push(format!(".hmux-bak-{ms}"));
         } else {
-            name.push(format!(".mavvy-bak-{ms}-{n}"));
+            name.push(format!(".hmux-bak-{ms}-{n}"));
         }
         let backup = settings.with_file_name(name);
         let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(&backup) {
@@ -279,7 +279,7 @@ fn store(settings: &Path, old: Option<&Value>, new: &Value) -> anyhow::Result<bo
         settings.to_path_buf()
     };
     let mut tmp_name = target.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(format!(".mavvy-tmp-{}", std::process::id()));
+    tmp_name.push(format!(".hmux-tmp-{}", std::process::id()));
     let tmp = target.with_file_name(tmp_name);
     std::fs::write(&tmp, &text).with_context(|| format!("writing {}", tmp.display()))?;
     if let Ok(meta) = std::fs::metadata(&target) {
@@ -296,7 +296,7 @@ mod tests {
     use serde_json::{json, Value};
     use std::path::PathBuf;
 
-    const BIN: &str = "/Applications/Mavvy.app/Contents/MacOS/mavvy-hook";
+    const BIN: &str = "/Applications/hmux.app/Contents/MacOS/hmux-hook";
 
     fn read(p: &Path) -> Value {
         serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
@@ -348,7 +348,7 @@ mod tests {
                 p.file_name()
                     .unwrap()
                     .to_string_lossy()
-                    .starts_with("settings.json.mavvy-bak-")
+                    .starts_with("settings.json.hmux-bak-")
             })
             .collect()
     }
@@ -361,7 +361,7 @@ mod tests {
             &p,
             &json!({"hooks": {"Stop": [{"hooks": [
                 {"type": "command", "command": "echo hi"},
-                {"type": "command", "command": expected_cmd("/x/mavvy-hook", "Stop")}
+                {"type": "command", "command": expected_cmd("/x/hmux-hook", "Stop")}
             ]}]}}),
         );
         install_hooks(&p, Path::new(BIN)).unwrap();
@@ -384,9 +384,9 @@ mod tests {
 
     #[test]
     fn our_command_recognised_with_quoted_path() {
-        let bin = Path::new("/Users/o'brien/Mavvy.app/Contents/MacOS/mavvy-hook");
+        let bin = Path::new("/Users/o'brien/hmux.app/Contents/MacOS/hmux-hook");
         assert!(is_our_command(&hook_command(bin, "Stop")));
-        assert!(!is_our_command("/x/mavvy-hook Stop"));
+        assert!(!is_our_command("/x/hmux-hook Stop"));
         assert!(!is_our_command(&hook_command(Path::new("/x/other"), "Stop")));
     }
 
@@ -395,7 +395,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("settings.json");
         let foreign = json!({"hooks": {"Stop": [{"hooks": [
-            {"type": "command", "command": "cat ~/notes/mavvy-hook-todo.txt"}
+            {"type": "command", "command": "cat ~/notes/hmux-hook-todo.txt"}
         ]}]}});
         write_json(&p, &foreign);
         install_hooks(&p, Path::new(BIN)).unwrap();
@@ -410,7 +410,7 @@ mod tests {
         let p = d.path().join("settings.json");
         write_json(&p, &json!({"orig": 1}));
         for i in 0..6 {
-            install_hooks(&p, Path::new(&format!("/b{i}/mavvy-hook"))).unwrap();
+            install_hooks(&p, Path::new(&format!("/b{i}/hmux-hook"))).unwrap();
         }
         let b = backups(d.path());
         assert_eq!(b.len(), 6, "{b:?}");
@@ -544,14 +544,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = dir.path().join("settings.json");
         write_json(&s, &owner_fixture());
-        install_hooks(&s, Path::new("/old/place/mavvy-hook")).unwrap();
+        install_hooks(&s, Path::new("/old/place/hmux-hook")).unwrap();
         assert!(install_hooks(&s, Path::new(BIN)).unwrap());
         let v = read(&s);
         let text = serde_json::to_string(&v).unwrap();
         assert!(!text.contains("/old/place"), "{text}");
         assert!(ours_per_event(&v).iter().all(|(_, n)| *n == 1));
         assert!(hooks_installed(&s, Path::new(BIN)).unwrap());
-        assert!(!hooks_installed(&s, Path::new("/old/place/mavvy-hook")).unwrap());
+        assert!(!hooks_installed(&s, Path::new("/old/place/hmux-hook")).unwrap());
     }
 
     #[test]
@@ -568,7 +568,7 @@ mod tests {
             .file_name()
             .unwrap()
             .to_string_lossy()
-            .trim_start_matches("settings.json.mavvy-bak-")
+            .trim_start_matches("settings.json.hmux-bak-")
             .to_string();
         assert!(suffix.parse::<u64>().is_ok(), "{suffix}");
     }
@@ -620,10 +620,10 @@ mod tests {
 
     #[test]
     fn command_quotes_paths_with_single_quotes() {
-        let c = hook_command(Path::new("/x/it's/mavvy-hook"), "Stop");
+        let c = hook_command(Path::new("/x/it's/hmux-hook"), "Stop");
         assert_eq!(
             c,
-            r#"test -x '/x/it'\''s/mavvy-hook' && '/x/it'\''s/mavvy-hook' Stop; exit 0"#
+            r#"test -x '/x/it'\''s/hmux-hook' && '/x/it'\''s/hmux-hook' Stop; exit 0"#
         );
     }
 

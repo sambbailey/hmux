@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use mavvy_core::installer::{hooks_installed, install_hooks};
+use hmux_core::installer::{hooks_installed, install_hooks};
 use anyhow::anyhow;
 use serde::Serialize;
 
@@ -16,13 +16,13 @@ use crate::eventlog;
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HooksStatus {
-    /// Every Mavvy hook entry is present and points at the bundled sidecar.
+    /// Every hmux hook entry is present and points at the bundled sidecar.
     pub installed: bool,
     /// Claude Code settings file the hooks live in (none without a home dir).
     pub settings_path: Option<String>,
 }
 
-/// The real locations: Claude settings (`MAVVY_CLAUDE_SETTINGS` override)
+/// The real locations: Claude settings (`HMUX_CLAUDE_SETTINGS` override)
 /// and the bundled sidecar, if it exists.
 pub fn real_paths() -> (Option<PathBuf>, Option<PathBuf>) {
     (settings_path(), sidecar_path().filter(|p| p.is_file()))
@@ -39,7 +39,7 @@ pub fn hooks_status_at(settings: Option<&Path>, bin: Option<&Path>) -> HooksStat
     }
 }
 
-/// Install Mavvy's hooks into `settings` pointing at `bin`. With `force`
+/// Install hmux's hooks into `settings` pointing at `bin`. With `force`
 /// false, an already-correct install is left alone. Returns whether the
 /// settings file changed. Every outcome is logged.
 pub fn install_hooks_at(
@@ -54,9 +54,9 @@ pub fn install_hooks_at(
     let Some(bin) = bin else {
         let exe = std::env::current_exe().ok();
         eventlog::log(format!(
-            "hooks not installed: mavvy-hook sidecar missing next to {exe:?}"
+            "hooks not installed: hmux-hook sidecar missing next to {exe:?}"
         ));
-        return Err(anyhow!("mavvy-hook sidecar missing next to {exe:?}"));
+        return Err(anyhow!("hmux-hook sidecar missing next to {exe:?}"));
     };
     if !force && matches!(hooks_installed(settings, bin), Ok(true)) {
         eventlog::log(format!(
@@ -89,7 +89,7 @@ mod tests {
     fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let settings = dir.path().join("claude").join("settings.json");
-        let bin = dir.path().join("mavvy-hook");
+        let bin = dir.path().join("hmux-hook");
         std::fs::write(&bin, "#!/bin/sh\n").unwrap();
         (dir, settings, bin)
     }
@@ -111,7 +111,7 @@ mod tests {
     fn reinstall_repairs_a_removed_hook() {
         let (_d, settings, bin) = fixture();
         install_hooks_at(Some(&settings), Some(&bin), false).unwrap();
-        mavvy_core::installer::uninstall_hooks(&settings).unwrap();
+        hmux_core::installer::uninstall_hooks(&settings).unwrap();
         assert!(!hooks_status_at(Some(&settings), Some(&bin)).installed);
         assert!(install_hooks_at(Some(&settings), Some(&bin), true).unwrap());
         assert!(hooks_status_at(Some(&settings), Some(&bin)).installed);

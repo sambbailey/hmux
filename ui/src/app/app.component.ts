@@ -13,7 +13,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
-import { AgentDto, AgentKind, MavvyApi, SettingsDto, StateDto, WorkspaceDto } from './api.service';
+import { AgentDto, AgentKind, HmuxApi, SettingsDto, StateDto, WorkspaceDto } from './api.service';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { statusLabel } from './status';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
@@ -23,7 +23,7 @@ import { matchShortcut } from './shortcuts';
 import { SettingsPanelComponent } from './settings-panel.component';
 import { DEFAULT_SETTINGS } from './settings';
 
-/** Matches the backend limit (mavvy-core `MAX_AGENT_NAME`). */
+/** Matches the backend limit (hmux-core `MAX_AGENT_NAME`). */
 const MAX_NAME = 40;
 
 const COLORS: Record<string, string> = {
@@ -162,7 +162,7 @@ function typingInField(el: Element | null): boolean {
     @if (!workspace()) {
       <div class="create">
         <img class="brand" src="icon.png" width="48" height="48" alt="" />
-        <h1>Mavvy</h1>
+        <h1>hmux</h1>
         <p class="lede">Choose a project folder to start running Claude Code agents in it.</p>
         <button type="button" class="primary" (click)="addWorkspace()">Choose folder…</button>
         @if (error(); as e) {
@@ -171,7 +171,7 @@ function typingInField(el: Element | null): boolean {
       </div>
     } @else {
       <div class="layout">
-        <mvy-workspace-rail
+        <hmx-workspace-rail
           data-tauri-drag-region
           [workspaces]="workspaces()"
           [selectedId]="workspace()!.id"
@@ -219,7 +219,7 @@ function typingInField(el: Element | null): boolean {
           @if (selectedAgent(); as a) {
             <div class="pane-body">
               @for (k of [paneKey(a.id)]; track k) {
-                <mvy-terminal-pane #pane [agentId]="a.id" [fontSize]="settings().fontSize" />
+                <hmx-terminal-pane #pane [agentId]="a.id" [fontSize]="settings().fontSize" />
               }
             </div>
           } @else {
@@ -244,7 +244,7 @@ function typingInField(el: Element | null): boolean {
         </main>
       </div>
       @if (settingsOpen()) {
-        <mvy-settings-panel
+        <hmx-settings-panel
           [settings]="settings()"
           [version]="version()"
           (saved)="settings.set($event)"
@@ -268,7 +268,7 @@ function typingInField(el: Element | null): boolean {
       /* Clear of the traffic lights (x 20 + ~60pt). */
       :host(.mac) .chrome { padding-left: 88px; }
       .layout { display: flex; height: 100%; }
-      mvy-workspace-rail { flex: none; }
+      hmx-workspace-rail { flex: none; }
       button { font: inherit; color: inherit; cursor: default; }
 
       /* Agent tabs: they keep their size and the strip scrolls instead. The
@@ -423,7 +423,7 @@ function typingInField(el: Element | null): boolean {
   ],
 })
 export class AppComponent implements OnInit, OnDestroy {
-  private readonly api = inject(MavvyApi);
+  private readonly api = inject(HmuxApi);
   private readonly menu = inject(AgentMenuService);
   private readonly wsMenu = inject(WorkspaceMenuService);
   readonly maxName = MAX_NAME;
@@ -817,7 +817,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly onKeydown = (e: KeyboardEvent): void => {
     const active = document.activeElement;
     if (e.key === 'Escape' && this.settingsOpen()) {
-      if (typingInField(active) && !active?.closest('mvy-settings-panel')) return;
+      if (typingInField(active) && !active?.closest('hmx-settings-panel')) return;
       e.preventDefault();
       this.settingsOpen.set(false);
       return;

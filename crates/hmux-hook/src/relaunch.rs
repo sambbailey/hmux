@@ -1,7 +1,7 @@
-//! Relaunches the Mavvy app in the background when it is not running.
+//! Relaunches the hmux app in the background when it is not running.
 //!
 //! `relaunch()` must return immediately (the hook has a < 1 s budget), so it
-//! spawns a detached copy of `mavvy-hook --relaunch-worker`. The worker runs
+//! spawns a detached copy of `hmux-hook --relaunch-worker`. The worker runs
 //! the launch command and retries until the app's socket accepts connections:
 //! a launch issued while a just-quit instance is still deregistering from
 //! LaunchServices is silently dropped by `open`, so one attempt is not enough.
@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const WORKER_ARG: &str = "--relaunch-worker";
-/// Product default; with `MAVVY_RELAUNCH_CMD` (tests) the default is 1.
+/// Product default; with `HMUX_RELAUNCH_CMD` (tests) the default is 1.
 const DEFAULT_ATTEMPTS: u32 = 6;
 const WAIT_PER_ATTEMPT: Duration = Duration::from_millis(2000);
 const POLL: Duration = Duration::from_millis(100);
@@ -23,7 +23,7 @@ pub fn relaunch() {
     let exe = match std::env::current_exe() {
         Ok(e) => e,
         Err(e) => {
-            eprintln!("mavvy-hook: relaunch failed: {e}");
+            eprintln!("hmux-hook: relaunch failed: {e}");
             return;
         }
     };
@@ -31,28 +31,28 @@ pub fn relaunch() {
     cmd.arg(WORKER_ARG);
     detach(&mut cmd);
     if let Err(e) = cmd.spawn() {
-        eprintln!("mavvy-hook: relaunch failed: {e}");
+        eprintln!("hmux-hook: relaunch failed: {e}");
     }
 }
 
 fn attempts() -> u32 {
-    let default = if mavvy_core::env::var("RELAUNCH_CMD").is_some() {
+    let default = if hmux_core::env::var("RELAUNCH_CMD").is_some() {
         1
     } else {
         DEFAULT_ATTEMPTS
     };
-    mavvy_core::env::var("RELAUNCH_ATTEMPTS")
+    hmux_core::env::var("RELAUNCH_ATTEMPTS")
         .and_then(|v| v.parse().ok())
         .filter(|n: &u32| *n >= 1)
         .unwrap_or(default)
 }
 
 fn app_up() -> bool {
-    mavvy_core::env::var("SOCKET")
+    hmux_core::env::var("SOCKET")
         .is_some_and(|s| UnixStream::connect(PathBuf::from(s)).is_ok())
 }
 
-/// Body of `mavvy-hook --relaunch-worker`: launch, wait for the socket,
+/// Body of `hmux-hook --relaunch-worker`: launch, wait for the socket,
 /// retry. Stops as soon as the app answers.
 pub fn worker() {
     for _ in 0..attempts() {
@@ -63,7 +63,7 @@ pub fn worker() {
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         match cmd.status() {
             Ok(_) => {}
-            Err(e) => eprintln!("mavvy-hook: relaunch failed: {e}"),
+            Err(e) => eprintln!("hmux-hook: relaunch failed: {e}"),
         }
         let start = Instant::now();
         while start.elapsed() < WAIT_PER_ATTEMPT {
@@ -86,11 +86,11 @@ fn detach(cmd: &mut Command) {
 
 /// The command that starts the app.
 ///
-/// - `MAVVY_RELAUNCH_CMD` set → run it via `sh -c` (tests, QA).
-/// - macOS → `open -g -b com.mavvy.app --args --background`.
-/// - Linux → `MAVVY_APP_BIN` (or `mavvy` on PATH) with `--background`.
+/// - `HMUX_RELAUNCH_CMD` set → run it via `sh -c` (tests, QA).
+/// - macOS → `open -g -b com.hmux.app --args --background`.
+/// - Linux → `HMUX_APP_BIN` (or `hmux` on PATH) with `--background`.
 fn launch_cmd() -> Command {
-    match mavvy_core::env::var("RELAUNCH_CMD") {
+    match hmux_core::env::var("RELAUNCH_CMD") {
         Some(c) => {
             let mut sh = Command::new("/bin/sh");
             sh.arg("-c").arg(c);
@@ -103,14 +103,14 @@ fn launch_cmd() -> Command {
 #[cfg(target_os = "macos")]
 fn platform_cmd() -> Command {
     let mut c = Command::new("/usr/bin/open");
-    c.args(["-g", "-b", "com.mavvy.app", "--args", "--background"]);
+    c.args(["-g", "-b", "com.hmux.app", "--args", "--background"]);
     c
 }
 
 #[cfg(not(target_os = "macos"))]
 fn platform_cmd() -> Command {
-    let bin = mavvy_core::env::var("APP_BIN")
-        .unwrap_or_else(|| "mavvy".into());
+    let bin = hmux_core::env::var("APP_BIN")
+        .unwrap_or_else(|| "hmux".into());
     let mut c = Command::new(bin);
     c.arg("--background");
     c

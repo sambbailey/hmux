@@ -72,7 +72,7 @@ describe('WorkspaceMenuService', () => {
     const w = ws(['idle', 'done']);
     expect(await new WorkspaceMenuService().confirmRemove(w, w.agents)).toBe(true);
     expect(ask).toHaveBeenCalledWith(
-      'Remove Remux from Mavvy? Its 2 agent(s) will be stopped. Files on disk are not touched.',
+      'Remove Remux from hmux? Its 2 agent(s) will be stopped. Files on disk are not touched.',
       expect.objectContaining({ kind: 'warning' }),
     );
   });
@@ -81,7 +81,7 @@ describe('WorkspaceMenuService', () => {
     const w = ws(['running', 'needs_you', 'idle']);
     await new WorkspaceMenuService().confirmRemove(w, w.agents);
     expect(ask).toHaveBeenCalledWith(
-      'Remove Remux from Mavvy? Its 3 agent(s) will be stopped. Files on disk are not touched. 2 are still working.',
+      'Remove Remux from hmux? Its 3 agent(s) will be stopped. Files on disk are not touched. 2 are still working.',
       expect.anything(),
     );
   });
