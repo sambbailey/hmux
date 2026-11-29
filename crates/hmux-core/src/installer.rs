@@ -19,9 +19,10 @@ pub const HOOK_EVENTS: [&str; 8] = [
 ];
 
 /// File names of the hook binary, current first; our commands invoke a path
-/// ending in one of them. `agmen-hook` is the pre-rename name: entries Agmen
-/// wrote are recognised as ours so an install replaces them, not duplicates.
-const HOOK_BIN_NAMES: [&str; 2] = ["hmux-hook", "agmen-hook"];
+/// ending in one of them. `mavvy-hook` and `agmen-hook` are the pre-rename
+/// names: entries Mavvy or Agmen wrote are recognised as ours so an install
+/// replaces them, not duplicates.
+const HOOK_BIN_NAMES: [&str; 3] = ["hmux-hook", "mavvy-hook", "agmen-hook"];
 
 /// Add hmux's hook entry for every event in [`HOOK_EVENTS`] to a Claude Code
 /// settings file. Existing hmux entries are removed first (handles a moved
@@ -141,7 +142,7 @@ fn parse_sq(s: &str) -> Option<(String, &str)> {
 
 /// True iff `cmd` is exactly a command [`hook_command`] writes:
 /// `test -x '<.../hmux-hook>' && '<same>' <Event>; exit 0` (or the
-/// pre-rename `agmen-hook`).
+/// pre-rename `mavvy-hook` / `agmen-hook`).
 fn is_our_command(cmd: &str) -> bool {
     let Some(rest) = cmd.strip_prefix("test -x ") else {
         return false;
@@ -479,22 +480,32 @@ mod tests {
         assert!(ours_per_event(&read(&s)).iter().all(|(_, n)| *n == 1));
     }
 
+    const AGMEN_BIN: &str = "/Applications/Agmen.app/Contents/MacOS/agmen-hook";
+    const MAVVY_BIN: &str = "/Applications/Mavvy.app/Contents/MacOS/mavvy-hook";
+
+    /// Settings with hook entries a pre-rename app wrote (one per event per
+    /// `bins` path) next to the owner's own hooks.
+    fn legacy_fixture(bins: &[&str]) -> Value {
+        let mut v = owner_fixture();
+        for old in bins {
+            for ev in HOOK_EVENTS {
+                let arr = v["hooks"]
+                    .as_object_mut()
+                    .unwrap()
+                    .entry(ev)
+                    .or_insert_with(|| json!([]));
+                arr.as_array_mut().unwrap().push(json!({
+                    "hooks": [{"type": "command", "command": expected_cmd(old, ev), "timeout": 5}]
+                }));
+            }
+        }
+        v
+    }
+
     /// Settings as Agmen left them: its hook entries (old bundle path,
     /// `agmen-hook`) next to the owner's own hooks.
     fn agmen_fixture() -> (Value, &'static str) {
-        let old = "/Applications/Agmen.app/Contents/MacOS/agmen-hook";
-        let mut v = owner_fixture();
-        for ev in HOOK_EVENTS {
-            let arr = v["hooks"]
-                .as_object_mut()
-                .unwrap()
-                .entry(ev)
-                .or_insert_with(|| json!([]));
-            arr.as_array_mut().unwrap().push(json!({
-                "hooks": [{"type": "command", "command": expected_cmd(old, ev), "timeout": 5}]
-            }));
-        }
-        (v, old)
+        (legacy_fixture(&[AGMEN_BIN]), AGMEN_BIN)
     }
 
     #[test]
@@ -529,6 +540,54 @@ mod tests {
         write_json(&s, &agmen_fixture().0);
         assert!(uninstall_hooks(&s).unwrap());
         assert_eq!(read(&s), owner_fixture());
+    }
+
+    /// Settings carrying both Agmen's and Mavvy's entries (and, for Mavvy,
+    /// as Mavvy alone left them): an install leaves exactly one hmux entry
+    /// per event and no legacy ones.
+    #[test]
+    fn install_replaces_legacy_agmen_and_mavvy_entries() {
+        for bins in [&[AGMEN_BIN, MAVVY_BIN][..], &[MAVVY_BIN][..]] {
+            let dir = tempfile::tempdir().unwrap();
+            let s = dir.path().join("settings.json");
+            write_json(&s, &legacy_fixture(bins));
+            assert_eq!(
+                ours_per_event(&read(&s)).iter().map(|(_, n)| n).sum::<usize>(),
+                8 * bins.len()
+            );
+            assert!(!hooks_installed(&s, Path::new(BIN)).unwrap());
+
+            assert!(install_hooks(&s, Path::new(BIN)).unwrap());
+            let v = read(&s);
+            let text = serde_json::to_string(&v).unwrap();
+            for legacy in ["agmen-hook", "mavvy-hook", AGMEN_BIN, MAVVY_BIN] {
+                assert!(!text.contains(legacy), "{legacy} left behind: {text}");
+            }
+            let per = ours_per_event(&v);
+            assert_eq!(per.len(), HOOK_EVENTS.len(), "{v}");
+            assert!(per.iter().all(|(_, n)| *n == 1), "{v}");
+            assert!(hooks_installed(&s, Path::new(BIN)).unwrap());
+            assert_eq!(v["hooks"]["SessionStart"][0], owner_fixture()["hooks"]["SessionStart"][0]);
+            assert_eq!(v["hooks"]["UserPromptSubmit"][0], owner_fixture()["hooks"]["UserPromptSubmit"][0]);
+            assert_eq!(v["model"], "opus");
+            assert!(!install_hooks(&s, Path::new(BIN)).unwrap());
+        }
+    }
+
+    #[test]
+    fn uninstall_removes_legacy_mavvy_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = dir.path().join("settings.json");
+        write_json(&s, &legacy_fixture(&[AGMEN_BIN, MAVVY_BIN]));
+        assert!(uninstall_hooks(&s).unwrap());
+        assert_eq!(read(&s), owner_fixture());
+    }
+
+    #[test]
+    fn foreign_mavvy_named_tool_is_not_ours() {
+        assert!(!is_our_command("mavvy-hook Stop"));
+        assert!(!is_our_command("test -x '/x/mavvy-hooks' && '/x/mavvy-hooks' Stop; exit 0"));
+        assert!(is_our_command(&expected_cmd("/x/mavvy-hook", "Stop")));
     }
 
     #[test]
