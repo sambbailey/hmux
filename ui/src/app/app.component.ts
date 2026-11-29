@@ -12,27 +12,24 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { NgTemplateOutlet } from '@angular/common';
 import { AgentDto, AgentKind, HmuxApi, SettingsDto, StateDto, WorkspaceDto } from './api.service';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { statusLabel } from './status';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
-import { WorkspaceRailComponent } from './workspace-rail.component';
+import { ProjectMenuComponent } from './project-menu.component';
+import { AgentIconComponent } from './agent-icon.component';
+import { CommandPaletteComponent, PaletteEntry } from './command-palette.component';
+import { formatElapsed } from './elapsed';
+import { needsYouNudge } from './nudge';
+import { initials, tileColour } from './rail';
+import { tildePath } from './paths';
 import { matchShortcut } from './shortcuts';
 import { SettingsPanelComponent } from './settings-panel.component';
 import { DEFAULT_SETTINGS } from './settings';
 
 /** Matches the backend limit (hmux-core `MAX_AGENT_NAME`). */
 const MAX_NAME = 40;
-
-const COLORS: Record<string, string> = {
-  running: 'var(--st-running)',
-  needs_you: 'var(--st-needs-you)',
-  done: 'var(--st-done)',
-  idle: 'var(--st-idle)',
-  stopped: 'var(--st-stopped)',
-};
 
 /** macOS gets an overlay title bar (see tauri.conf.json): the tabs clear its traffic lights. */
 const IS_MAC = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || navigator.userAgent);
@@ -41,10 +38,7 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** "/Users/me/Dev/x" -> "~/Dev/x" (also /home/me). Other paths unchanged. */
-export function tildePath(path: string): string {
-  return path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~');
-}
+export { tildePath } from './paths';
 
 /** Typing in a real text field (inline rename) owns the keyboard; xterm's helper textarea does not. */
 function typingInField(el: Element | null): boolean {
@@ -54,97 +48,117 @@ function typingInField(el: Element | null): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, TerminalPaneComponent, WorkspaceRailComponent, SettingsPanelComponent],
+  imports: [TerminalPaneComponent, ProjectMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()' },
   template: `
-    <!-- Kind icon (Claude ✳ or Terminal >_) with the status dot on its corner. -->
-    <ng-template #kindIcon let-a>
-      <span class="kind" [class.shell]="a.kind === 'shell'">
-        @if (a.kind === 'shell') {
-          <svg class="ic-shell" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M2.5 4l4 4-4 4M8.5 12.5h5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-        } @else {
-          <svg class="ic-claude" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M8 1.25v4.25M8 10.5v4.25M1.25 8H5.5M10.5 8h4.25M3.2 3.2l3 3M9.8 9.8l3 3M12.8 3.2l-3 3M6.2 9.8l-3 3" fill="none" stroke="#d97757" stroke-width="1.9" stroke-linecap="round"/>
-          </svg>
-        }
-        @if (showDot(a)) {
-          <span class="dot" [class.pulse]="a.status === 'needs_you'" [style.background]="color(a.status)"></span>
-        }
-      </span>
-    </ng-template>
     @if (mac || workspace()) {
-      <!-- Title bar: window controls (macOS) then the selected project's agent tabs. -->
+      <!-- Title bar: window controls (macOS), project switcher, agent tabs, palette and settings. -->
       <div class="chrome" data-tauri-drag-region>
         @if (workspace(); as w) {
-          <div class="tabs-wrap" data-tauri-drag-region>
-          <div
-            #strip
-            class="tabs"
-            role="tablist"
-            aria-label="Agents"
-            data-tauri-drag-region
-            [class.fade-l]="stripScroll()?.atStart === false"
-            [class.fade-r]="stripScroll()?.atEnd === false"
-            (scroll)="measureStrip()"
-            (wheel)="onStripWheel($event)"
-          >
-            @for (a of w.agents; track a.id; let i = $index) {
-              <div
-                class="tab"
-                role="presentation"
-                [class.selected]="a.id === selectedId()"
-                [class.editing]="editingId() === a.id"
-                [title]="tabTitle(a, i)"
-                (click)="pickAgent(a.id)"
-                (dblclick)="editingId.set(a.id)"
-                (contextmenu)="openMenu($event, a)"
-              >
-                <ng-container *ngTemplateOutlet="kindIcon; context: { $implicit: a }" />
-                @if (editingId() === a.id) {
-                  <input
-                    #rename
-                    class="rename"
-                    aria-label="Agent name"
-                    [value]="a.name"
-                    [attr.maxlength]="maxName"
-                    (click)="$event.stopPropagation()"
-                    (dblclick)="$event.stopPropagation()"
-                    (keydown.enter)="commitRename(a, rename.value)"
-                    (keydown.escape)="cancelRename()"
-                    (blur)="commitRename(a, rename.value)"
-                  />
-                } @else {
-                  <button
-                    type="button"
-                    class="tab-btn"
-                    role="tab"
-                    [attr.aria-selected]="a.id === selectedId()"
-                  >
-                    <span class="name">{{ a.name }}</span>
-                    <span class="sr">{{ statusText(a) }}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="close"
-                    tabindex="-1"
-                    [attr.aria-label]="'Remove ' + a.name"
-                    title="Remove agent"
-                    (click)="$event.stopPropagation(); closeTab(a)"
-                    (dblclick)="$event.stopPropagation()"
-                  >
-                    <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-                  </button>
-                }
+          @if (editingWsId() === w.id) {
+            <input
+              #wsRename
+              class="ws-rename"
+              aria-label="Project name"
+              [value]="w.name"
+              [attr.maxlength]="maxName"
+              (keydown.enter)="commitWsRename(w, wsRename.value)"
+              (keydown.escape)="cancelWsRename()"
+              (blur)="commitWsRename(w, wsRename.value)"
+            />
+          } @else {
+            <hmx-project-menu
+              [workspaces]="workspaces()"
+              [selectedId]="w.id"
+              (select)="pickWorkspace($event)"
+              (add)="addWorkspace()"
+              (contextMenu)="openWorkspaceMenu($event)"
+            />
+          }
+          <span class="divider" aria-hidden="true"></span>
+          <div class="tabs-wrap">
+            <div
+              #strip
+              class="tabs"
+              role="tablist"
+              aria-label="Agents"
+              data-tauri-drag-region
+              [class.fade-l]="stripScroll()?.atStart === false"
+              [class.fade-r]="stripScroll()?.atEnd === false"
+              (scroll)="measureStrip()"
+              (wheel)="onStripWheel($event)"
+            >
+              @for (a of w.agents; track a.id; let i = $index) {
+                <div
+                  class="tab"
+                  role="presentation"
+                  [class.selected]="a.id === selectedId()"
+                  [class.editing]="editingId() === a.id"
+                  [attr.data-status]="a.status"
+                  [title]="tabTitle(a, i)"
+                  (click)="pickAgent(a.id)"
+                  (dblclick)="editingId.set(a.id)"
+                  (contextmenu)="openMenu($event, a)"
+                >
+                  <hmx-agent-icon [agent]="a" />
+                  @if (editingId() === a.id) {
+                    <input
+                      #rename
+                      class="rename"
+                      aria-label="Agent name"
+                      [value]="a.name"
+                      [attr.maxlength]="maxName"
+                      (click)="$event.stopPropagation()"
+                      (dblclick)="$event.stopPropagation()"
+                      (keydown.enter)="commitRename(a, rename.value)"
+                      (keydown.escape)="cancelRename()"
+                      (blur)="commitRename(a, rename.value)"
+                    />
+                  } @else {
+                    <button
+                      type="button"
+                      class="tab-btn"
+                      role="tab"
+                      [attr.aria-selected]="a.id === selectedId()"
+                    >
+                      <span class="name">{{ a.name }}</span>
+                      <span class="sr">{{ statusText(a) }}</span>
+                    </button>
+                    @if (a.kind !== 'shell') {
+                      @switch (a.status) {
+                        @case ('running') {
+                          @if (elapsed(a); as t) {
+                            <span class="meta elapsed mono" aria-hidden="true">{{ t }}</span>
+                          }
+                        }
+                        @case ('needs_you') {
+                          <span class="meta pill" aria-hidden="true">!</span>
+                        }
+                        @case ('done') {
+                          <svg class="meta check" aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
+                        }
+                      }
+                    }
+                    <button
+                      type="button"
+                      class="close"
+                      tabindex="-1"
+                      [attr.aria-label]="'Remove ' + a.name"
+                      title="Remove agent"
+                      (click)="$event.stopPropagation(); closeTab(a)"
+                      (dblclick)="$event.stopPropagation()"
+                    >
+                      <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                    </button>
+                  }
+                </div>
+              }
+            </div>
+            @if (stripScroll(); as sc) {
+              <div class="scroll-ind" aria-hidden="true">
+                <div class="thumb" [style.left.%]="sc.left" [style.width.%]="sc.width"></div>
               </div>
             }
-          </div>
-          @if (stripScroll(); as sc) {
-            <div class="scroll-ind" aria-hidden="true">
-              <div class="thumb" [style.left.%]="sc.left" [style.width.%]="sc.width"></div>
-            </div>
-          }
           </div>
           <button
             type="button"
@@ -154,7 +168,34 @@ function typingInField(el: Element | null): boolean {
             aria-haspopup="menu"
             (click)="openNewMenu()"
           >
-            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v9M1.5 6h9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
+          </button>
+          <div class="spacer" data-tauri-drag-region></div>
+          <button
+            type="button"
+            class="palette-btn"
+            title="Command palette (⌘K)"
+            aria-label="Command palette"
+            aria-haspopup="dialog"
+            [attr.aria-expanded]="paletteOpen()"
+            (click)="togglePalette()"
+          >
+            <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+            <span class="mono">⌘K</span>
+          </button>
+          <button
+            type="button"
+            class="icon-btn settings"
+            [class.active]="settingsOpen()"
+            title="Settings (⌘,)"
+            aria-label="Settings"
+            [attr.aria-pressed]="settingsOpen()"
+            (click)="toggleSettings()"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
           </button>
         }
       </div>
@@ -170,79 +211,61 @@ function typingInField(el: Element | null): boolean {
         }
       </div>
     } @else {
-      <div class="layout">
-        <hmx-workspace-rail
-          data-tauri-drag-region
-          [workspaces]="workspaces()"
-          [selectedId]="workspace()!.id"
-          [settingsOpen]="settingsOpen()"
-          (select)="pickWorkspace($event)"
-          (add)="addWorkspace()"
-          (openSettings)="toggleSettings()"
-          (reorder)="reorder($event)"
-          (contextMenu)="openWorkspaceMenu($event)"
-        />
-        <main>
-          @if (error(); as e) {
-            <div class="error">{{ e }}</div>
-          }
-          <header class="pane-head">
-            @if (selectedAgent(); as a) {
-              <ng-container *ngTemplateOutlet="kindIcon; context: { $implicit: a }" />
-              <span class="pane-name">{{ a.name }}</span>
-              @if (showDot(a)) {
-                <span class="pane-status" [class.attn]="a.status === 'needs_you'">{{ label(a.status) }}</span>
-              }
-            }
-            <span class="project" [class.lead]="!selectedAgent()">
-              <svg class="folder" width="14" height="12" viewBox="0 0 16 14" aria-hidden="true">
-                <path d="M1 2.5A1.5 1.5 0 0 1 2.5 1h3.6l1.6 1.8h5.8A1.5 1.5 0 0 1 15 4.3v7.2a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 11.5z" fill="#5aa9f0"/>
-                <path d="M1 4.6h14v6.9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 11.5z" fill="#7cc0fb"/>
-              </svg>
-              @if (editingWsId() === workspace()!.id) {
-                <input
-                  #wsRename
-                  class="ws-rename"
-                  aria-label="Project name"
-                  [value]="workspace()!.name"
-                  [attr.maxlength]="maxName"
-                  (keydown.enter)="commitWsRename(workspace()!, wsRename.value)"
-                  (keydown.escape)="cancelWsRename()"
-                  (blur)="commitWsRename(workspace()!, wsRename.value)"
-                />
-              } @else {
-                <span class="ws-name">{{ workspace()!.name }}</span>
-              }
-              <span class="ws-path" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
-            </span>
-          </header>
+      <main>
+        @if (error(); as e) {
+          <div class="error">{{ e }}</div>
+        }
+        <div class="status-line">
           @if (selectedAgent(); as a) {
-            <div class="pane-body">
-              @for (k of [paneKey(a.id)]; track k) {
-                <hmx-terminal-pane #pane [agentId]="a.id" [fontSize]="settings().fontSize" />
-              }
-            </div>
-          } @else {
-            <div class="empty">
-              <svg class="glyph" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
-                <rect x="4.75" y="8.75" width="30.5" height="22.5" rx="5" fill="none" stroke="currentColor" stroke-width="1.5"/>
-                <path d="M11 16l4 3.5-4 3.5M18 23h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-              @if (workspace()!.agents.length === 0) {
-                <h2>No agents yet</h2>
-                <p>Start a Claude Code agent in {{ workspace()!.name }}.</p>
-                <div class="actions">
-                  <button type="button" class="primary" (click)="newAgent()">New Agent</button>
-                  <button type="button" class="secondary" (click)="newAgent('shell')">New Terminal</button>
-                </div>
-              } @else {
-                <h2>No agent selected</h2>
-                <p>Choose an agent tab above.</p>
-              }
-            </div>
+            <span class="st" [attr.data-status]="a.kind === 'shell' && a.status !== 'stopped' ? 'shell' : a.status">{{ statusText(a) }}</span>
+            @if (a.kind !== 'shell' && a.status === 'running' && elapsed(a); as t) {
+              <span class="st-time mono">· {{ t }}</span>
+            }
           }
-        </main>
-      </div>
+          <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
+        </div>
+        @if (selectedAgent(); as a) {
+          <div class="pane-body">
+            @for (k of [paneKey(a.id)]; track k) {
+              <hmx-terminal-pane #pane [agentId]="a.id" [fontSize]="settings().fontSize" />
+            }
+          </div>
+        } @else {
+          <div class="empty">
+            <svg class="glyph" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+              <rect x="4.75" y="8.75" width="30.5" height="22.5" rx="5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+              <path d="M11 16l4 3.5-4 3.5M18 23h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            @if (workspace()!.agents.length === 0) {
+              <h2>No agents yet</h2>
+              <p>Start a Claude Code agent in {{ workspace()!.name }}.</p>
+              <div class="actions">
+                <button type="button" class="primary" (click)="newAgent()">New Agent</button>
+                <button type="button" class="secondary" (click)="newAgent('shell')">New Terminal</button>
+              </div>
+            } @else {
+              <h2>No agent selected</h2>
+              <p>Choose an agent tab above.</p>
+            }
+          </div>
+        }
+        @if (nudge(); as n) {
+          <div class="nudge" role="status">
+            <span class="n-dot" aria-hidden="true"></span>
+            <span class="n-text">
+              <b>{{ n.agent.name }}</b>
+              <span class="n-muted"> needs you</span>
+              @if (n.otherProject) {
+                <span class="n-muted"> in </span><span class="n-ws">{{ n.workspace.name }}</span>
+              }
+              @if (n.more > 0) {
+                <span class="n-more">+{{ n.more }} more</span>
+              }
+            </span>
+            <button type="button" class="n-view" (click)="viewNudge(n.agent.id)">View</button>
+          </div>
+        }
+      </main>
       @if (settingsOpen()) {
         <hmx-settings-panel
           [settings]="settings()"
@@ -251,25 +274,29 @@ function typingInField(el: Element | null): boolean {
           (close)="settingsOpen.set(false)"
         />
       }
+      @if (paletteOpen()) {
+        <hmx-command-palette [items]="paletteItems()" (close)="paletteOpen.set(false)" />
+      }
     }
   `,
   styles: [
     `
-      :host { display: block; position: relative; box-sizing: border-box; height: 100%; color: var(--text); background: var(--pane-bg); }
+      :host { display: flex; flex-direction: column; position: relative; box-sizing: border-box; height: 100%; color: var(--text); background: var(--pane-bg); }
       /* A 52px title bar spans the window; on macOS the traffic lights sit
          in it (trafficLightPosition y 28.5 → centre 26 = half of 52). */
       :host(.barred) { padding-top: 52px; }
       .chrome {
-        position: absolute; inset: 0 0 auto 0; height: 52px; box-sizing: border-box;
-        background: var(--sidebar-bg); border-bottom: 1px solid rgba(0, 0, 0, 0.55);
-        display: flex; align-items: center; gap: 4px; padding: 0 12px;
-        user-select: none; -webkit-user-select: none; white-space: nowrap; overflow: hidden;
+        position: absolute; inset: 0 0 auto 0; z-index: 20; height: 52px; box-sizing: border-box;
+        background: var(--pane-bg); border-bottom: 1px solid var(--hairline);
+        display: flex; align-items: center; gap: 6px; padding: 0 12px 0 14px;
+        user-select: none; -webkit-user-select: none; white-space: nowrap;
       }
-      /* Clear of the traffic lights (x 20 + ~60pt). */
-      :host(.mac) .chrome { padding-left: 88px; }
-      .layout { display: flex; height: 100%; }
-      hmx-workspace-rail { flex: none; }
+      /* Clear of the traffic lights (x 20 + ~52pt of buttons). */
+      :host(.mac) .chrome { padding-left: 80px; }
       button { font: inherit; color: inherit; cursor: default; }
+      .divider { flex: none; width: 1px; height: 18px; margin: 0 6px; background: var(--divider); }
+      .spacer { flex: 1 1 0; min-width: 12px; align-self: stretch; }
+      .ws-rename { width: 180px; height: 28px; box-sizing: border-box; font-weight: 600; }
 
       /* Agent tabs: they keep their size and the strip scrolls instead. The
          native scrollbar is an auto-hiding overlay on macOS, so a drawn
@@ -280,95 +307,110 @@ function typingInField(el: Element | null): boolean {
         display: flex; align-items: center; gap: 2px;
         overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: none;
         --fl: #000; --fr: #000;
-        mask-image: linear-gradient(to right, var(--fl), #000 28px, #000 calc(100% - 28px), var(--fr));
+        mask-image: linear-gradient(to right, var(--fl), #000 24px, #000 calc(100% - 24px), var(--fr));
       }
       .tabs::-webkit-scrollbar { display: none; }
       .tabs.fade-l { --fl: transparent; }
       .tabs.fade-r { --fr: transparent; }
       .scroll-ind {
-        position: absolute; left: 4px; right: 4px; bottom: 3px; height: 3px; border-radius: 2px;
+        position: absolute; left: 4px; right: 4px; bottom: 4px; height: 2px; border-radius: 1px;
         pointer-events: none;
       }
       .thumb {
-        position: absolute; top: 0; height: 100%; border-radius: 2px;
-        background: rgba(255, 255, 255, 0.16); transition: background-color 120ms var(--ease);
+        position: absolute; top: 0; height: 100%; border-radius: 1px;
+        background: rgba(255, 255, 255, 0.12); transition: background-color 120ms var(--ease);
       }
-      .tabs-wrap:hover .thumb { background: rgba(255, 255, 255, 0.3); }
+      .tabs-wrap:hover .thumb { background: rgba(255, 255, 255, 0.24); }
       .tab {
-        --tab-bg: var(--sidebar-bg);
+        --icon-cut: var(--pane-bg);
         position: relative; flex: none; box-sizing: border-box;
         display: flex; align-items: center; gap: 8px;
-        height: 32px; min-width: 120px; max-width: 240px; padding: 0 6px 0 12px;
-        border: 1px solid transparent; border-radius: 8px; color: var(--text-2);
-        transition: background-color 120ms var(--ease), color 120ms var(--ease), border-color 120ms var(--ease);
+        height: 30px; max-width: 240px; padding: 0 12px;
+        border-radius: 8px; color: var(--text-2); font-size: 13px;
+        transition: background-color 120ms var(--ease), color 120ms var(--ease);
       }
-      .tab:hover { --tab-bg: #2e2f32; background: var(--hover); color: var(--text); }
-      .tab.selected {
-        --tab-bg: var(--surface); background: var(--surface); color: var(--text);
-        border-color: rgba(255, 255, 255, 0.08); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
-      }
+      .tab:hover { --icon-cut: var(--hover); background: var(--hover); color: var(--text); }
+      .tab.selected { --icon-cut: var(--selected); background: var(--selected); color: var(--text); }
+      .tab[data-status='needs_you'] { color: var(--text); }
       .tab:has(.tab-btn:focus-visible) { outline: 2px solid var(--accent); outline-offset: -1px; }
       .tab-btn {
-        flex: 1; min-width: 0; height: 100%; padding: 0; border: none; background: none; outline: none;
+        flex: 0 1 auto; min-width: 0; height: 100%; padding: 0; border: none; background: none; outline: none;
         display: flex; align-items: center; text-align: left;
       }
-      .tab .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .tab.selected .name { font-weight: 500; }
+      .tab .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .sr {
         position: absolute; width: 1px; height: 1px; overflow: hidden;
         clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
       }
+      .meta { flex: none; }
+      .elapsed { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+      .pill {
+        min-width: 16px; box-sizing: border-box; padding: 0 5px; border-radius: 999px; text-align: center;
+        background: var(--st-needs-you); color: #0a0a0b; font-size: 11px; font-weight: 600; line-height: 16px;
+      }
+      .check { color: var(--st-done); }
+      /* × overlays the tab's right end on hover (no reserved gap), on the tab's own fill. */
       .close {
-        flex: none; display: grid; place-items: center; width: 18px; height: 18px; padding: 0;
-        border: none; border-radius: 5px; background: transparent; color: var(--text-3);
+        position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 18px; height: 18px; padding: 0;
+        border: none; border-radius: 5px; background: var(--icon-cut); color: var(--text-3);
+        box-shadow: -8px 0 8px var(--icon-cut);
         opacity: 0; transition: opacity 120ms var(--ease), background-color 120ms var(--ease), color 120ms var(--ease);
       }
-      .tab:hover .close, .tab.selected .close { opacity: 1; }
-      .close:hover { background: var(--selected); color: var(--text); }
+      .tab:hover .close { opacity: 1; }
+      .close:hover { background: #26262b; color: var(--text); }
       .tab.editing { padding-right: 8px; }
       .rename {
-        flex: 1; min-width: 0; padding: 2px 4px; margin: 0 -4px; font-size: inherit;
+        flex: 1; min-width: 0; width: 140px; padding: 2px 4px; margin: 0 -4px; font-size: inherit;
         border-radius: 4px; user-select: text; -webkit-user-select: text;
       }
       .icon-btn {
-        display: grid; place-items: center; width: 28px; height: 28px; padding: 0; flex: none;
-        border: none; border-radius: 7px; background: transparent; color: var(--text-2);
+        display: grid; place-items: center; width: 30px; height: 30px; padding: 0; flex: none;
+        border: none; border-radius: 8px; background: transparent; color: var(--text-2);
         transition: background-color 120ms var(--ease), color 120ms var(--ease);
       }
       .icon-btn:hover { background: var(--hover); color: var(--text); }
-      .icon-btn:active { background: var(--selected); }
+      .icon-btn:active, .icon-btn.active { background: var(--selected); color: var(--text); }
       .new { margin-left: 2px; }
-      /* No colour transition: the dot must change with its label, not after it. */
-      .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-      .kind { position: relative; flex: none; display: grid; place-items: center; width: 14px; height: 14px; }
-      .kind svg { display: block; }
-      .kind.shell { color: var(--text-2); }
-      /* The status dot sits on the icon's corner, cut out of the tab surface. */
-      .kind .dot {
-        position: absolute; right: -3px; bottom: -3px; width: 7px; height: 7px;
-        box-shadow: 0 0 0 2px var(--tab-bg, var(--pane-bg));
+      .settings { color: var(--text-3); }
+      .palette-btn {
+        flex: none; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px;
+        border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text-3);
+        transition: border-color 120ms var(--ease), color 120ms var(--ease);
       }
-      .pulse { animation: pulse 1.6s ease-in-out infinite; }
-      @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+      .palette-btn .mono { font-size: 11px; }
+      .palette-btn:hover { border-color: #3a3a40; color: var(--text-2); }
 
       /* Pane */
-      main { flex: 1; min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; background: var(--pane-bg); }
-      .pane-head {
-        flex: none; display: flex; align-items: center; gap: 8px; box-sizing: border-box;
-        height: 36px; padding: 0 16px; border-bottom: 1px solid var(--hairline);
+      main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--pane-bg); }
+      .status-line {
+        flex: none; display: flex; align-items: center; gap: 6px; box-sizing: border-box;
+        height: 34px; padding: 0 24px; font-size: 12px; color: var(--text-3);
         user-select: none; -webkit-user-select: none; white-space: nowrap; overflow: hidden;
       }
-      .pane-name { flex: 0 1 auto; min-width: 24px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; }
-      .pane-status { flex: none; color: var(--text-3); font-size: 12px; }
-      .pane-status.attn { color: var(--st-needs-you); font-weight: 500; }
-      .project { flex: 0 1000 auto; min-width: 0; display: flex; align-items: center; gap: 6px; margin-left: 12px; }
-      .project.lead { margin-left: 0; }
-      .folder { flex: none; }
-      .ws-name { flex: none; font-size: 12px; font-weight: 500; color: var(--text-2); }
-      .ws-rename { width: 180px; padding: 1px 4px; margin: 0 -4px; font-size: 12px; font-weight: 500; border-radius: 4px; user-select: text; -webkit-user-select: text; }
-      .ws-path { min-width: 0; font-size: 12px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
-      .pane-body { flex: 1; min-height: 0; padding: 8px 12px 8px 16px; animation: fade-in 160ms var(--ease); }
+      .st[data-status='needs_you'] { color: var(--st-needs-you); }
+      .st[data-status='stopped'] { color: var(--st-stopped); }
+      .st-time { font-size: 11px; font-variant-numeric: tabular-nums; }
+      .ws-path { margin-left: auto; min-width: 0; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }
+      .pane-body { flex: 1; min-height: 0; padding: 2px 20px 12px 24px; animation: fade-in 160ms var(--ease); }
       @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+
+      /* Another agent needs you: a slim amber strip above the bottom edge. */
+      .nudge {
+        flex: none; display: flex; align-items: center; gap: 12px; box-sizing: border-box;
+        margin: 0 16px 12px; height: 40px; padding: 0 6px 0 14px; border-radius: 10px;
+        background: #15120b; border: 1px solid rgba(245, 165, 36, 0.3);
+        animation: fade-in 160ms var(--ease);
+      }
+      .n-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-needs-you); box-shadow: 0 0 0 3px rgba(245, 165, 36, 0.16); }
+      .n-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .n-text b { font-weight: 600; }
+      .n-muted { color: var(--text-2); }
+      .n-more { margin-left: 8px; font-size: 12px; color: var(--text-3); }
+      .n-view {
+        flex: none; height: 28px; padding: 0 12px; border: 0; border-radius: 7px;
+        background: var(--primary-bg); color: var(--primary-fg); font-size: 12px; font-weight: 500;
+      }
+      .n-view:hover { background: #ffffff; }
 
       /* Empty states */
       .empty {
@@ -380,43 +422,42 @@ function typingInField(el: Element | null): boolean {
       .empty p { margin: 0 0 8px; color: var(--text-2); }
       .actions { display: flex; gap: 8px; }
       .secondary {
-        padding: 6px 12px; border-radius: 6px; border: 1px solid var(--field-border); background: transparent;
-        color: var(--text); font-weight: 500; transition: background-color 120ms var(--ease);
+        height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--border); background: transparent;
+        color: var(--text); font-weight: 500; transition: background-color 120ms var(--ease), border-color 120ms var(--ease);
       }
-      .secondary:hover { background: var(--hover); }
+      .secondary:hover { background: var(--hover); border-color: #3a3a40; }
       .secondary:active { background: var(--selected); }
-      .secondary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-      /* Create workspace */
+      /* First run */
       .create {
         display: flex; flex-direction: column; gap: 12px; box-sizing: border-box;
-        width: 380px; max-width: calc(100vw - 32px); padding: 24px; border-radius: 12px;
-        background: var(--sidebar-bg); border: 1px solid var(--hairline);
-        box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+        width: 380px; max-width: calc(100vw - 32px); padding: 28px; border-radius: 14px;
+        background: var(--sidebar-bg); border: 1px solid var(--border);
+        box-shadow: var(--shadow-pop);
         position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
       }
       .create h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
       .brand { display: block; margin-bottom: 4px; }
       .lede { margin: -4px 0 4px; color: var(--text-2); text-wrap: pretty; }
       input {
-        font: inherit; font-size: 13px; color: var(--text); background: #1a1a1c;
-        border: 1px solid var(--field-border); border-radius: 6px; padding: 6px 8px; outline: none;
+        font: inherit; font-size: 13px; color: var(--text); background: #111113;
+        border: 1px solid var(--field-border); border-radius: 6px; padding: 4px 8px; outline: none;
         transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
       }
-      input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(76, 141, 255, 0.25); }
+      input:focus { border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
       .primary {
-        padding: 6px 12px; border-radius: 6px; border: none; background: var(--accent-fill); color: #fff;
+        height: 30px; padding: 0 12px; border-radius: 8px; border: none; background: var(--primary-bg); color: var(--primary-fg);
         font-weight: 500; transition: background-color 120ms var(--ease);
       }
-      .create .primary { margin-top: 4px; padding: 8px 12px; align-self: stretch; }
-      .primary:hover { background: #3a78e8; }
-      .primary:active { background: #2860c4; }
-      .icon-btn:focus-visible, .close:focus-visible, .primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-      .error { flex: none; color: var(--danger); white-space: pre-wrap; padding: 6px 16px; font-size: 12px; border-bottom: 1px solid var(--hairline); }
-      .create .error { border: none; }
-      .create .error { padding: 0; }
+      .create .primary { margin-top: 4px; height: 34px; align-self: stretch; }
+      .primary:hover { background: #ffffff; }
+      .primary:active { background: #d6d6da; }
+      .icon-btn:focus-visible, .close:focus-visible, .primary:focus-visible, .secondary:focus-visible,
+      .palette-btn:focus-visible, .n-view:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .error { flex: none; color: var(--danger); white-space: pre-wrap; padding: 8px 24px; font-size: 12px; border-bottom: 1px solid var(--hairline); }
+      .create .error { border: none; padding: 0; }
       @media (prefers-reduced-motion: reduce) {
-        .pulse, .pane-body { animation: none; }
+        .pane-body, .nudge { animation: none; }
         * { transition: none !important; }
       }
     `,
@@ -450,6 +491,10 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly version = signal<string | null>(null);
   /** Settings is a modal over the pane (which stays mounted behind it). */
   readonly settingsOpen = signal(false);
+  /** ⌘K command palette, also a modal over the pane. */
+  readonly paletteOpen = signal(false);
+  /** Wall clock for the running timers; ticks each second only while one is shown. */
+  readonly now = signal(Date.now());
   readonly settings = signal<SettingsDto>({ ...DEFAULT_SETTINGS });
   /** The workspace on screen: the selected one, else the first (never a stale id). */
   readonly workspace = computed(() => {
@@ -462,6 +507,43 @@ export class AppComponent implements OnInit, OnDestroy {
     return this.workspace()?.agents.find((a) => a.id === id) ?? null;
   });
   readonly mac = IS_MAC;
+  /** Another agent (any project) needs you: the amber strip above the bottom edge. */
+  readonly nudge = computed(() =>
+    needsYouNudge(this.workspaces(), this.workspace()?.id ?? null, this.selectedAgent()?.id ?? null),
+  );
+  /** Everything ⌘K can do: switch agent (any project), switch project, actions. */
+  readonly paletteItems = computed<PaletteEntry[]>(() => {
+    const cur = this.workspace();
+    const list = this.workspaces();
+    const ordered = [...list.filter((w) => w.id === cur?.id), ...list.filter((w) => w.id !== cur?.id)];
+    const agents: PaletteEntry[] = ordered.flatMap((w) =>
+      w.agents.map((a) => ({
+        id: `agent:${a.id}`,
+        group: 'Agents' as const,
+        label: a.name,
+        detail: w.name,
+        hint: this.statusText(a),
+        agent: a,
+        run: () => this.focusAgent(a.id),
+      })),
+    );
+    const projects: PaletteEntry[] = list.map((w, i) => ({
+      id: `ws:${w.id}`,
+      group: 'Projects' as const,
+      label: w.name,
+      detail: tildePath(w.path),
+      hint: i < 9 ? `⌘${i + 1}` : undefined,
+      tile: { initials: initials(w.name), colour: tileColour(w.id) },
+      run: () => this.pickWorkspace(w.id),
+    }));
+    const actions: PaletteEntry[] = [
+      { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌘T', run: () => void this.newAgent('claude') },
+      { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => void this.newAgent('shell') },
+      { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => void this.addWorkspace() },
+      { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => this.settingsOpen.set(true) },
+    ];
+    return [...agents, ...projects, ...actions];
+  });
   /** Last-selected agent per workspace (seeded from the backend's lastAgentId). */
   private lastAgent: Record<string, string> = {};
   /** A focus-agent event that arrived before the state did. */
@@ -471,7 +553,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Workspace whose removal is in flight (its agent-removed events must not select a sibling). */
   private removingWs: string | null = null;
   /** Latest agent-status per agent, tagged with the refetch seq current when it arrived. */
-  private readonly liveStatus = new Map<string, { status: string; seq: number }>();
+  private readonly liveStatus = new Map<string, { status: string; statusChangedMs?: number; seq: number }>();
   private unlisteners: (() => void)[] = [];
   private destroyed = false;
 
@@ -484,10 +566,10 @@ export class AppComponent implements OnInit, OnDestroy {
         el.select();
       }
     });
-    // Settings closing hands the keyboard back to the terminal behind it.
+    // Settings or the palette closing hands the keyboard back to the terminal.
     let wasOpen = false;
     afterRenderEffect(() => {
-      const open = this.settingsOpen();
+      const open = this.settingsOpen() || this.paletteOpen();
       if (wasOpen && !open) this.paneRef()?.focus();
       wasOpen = open;
     });
@@ -498,6 +580,16 @@ export class AppComponent implements OnInit, OnDestroy {
       this.workspace();
       tab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
       this.measureStrip();
+    });
+    // Tick once a second, but only while a running Claude tab shows its timer.
+    effect((onCleanup) => {
+      const live = this.workspace()?.agents.some(
+        (a) => a.status === 'running' && a.kind !== 'shell' && a.statusChangedMs != null,
+      );
+      if (!live) return;
+      this.now.set(Date.now());
+      const t = setInterval(() => this.now.set(Date.now()), 1000);
+      onCleanup(() => clearInterval(t));
     });
     afterNextRender(() => {
       if (typeof ResizeObserver === 'undefined') return;
@@ -538,10 +630,6 @@ export class AppComponent implements OnInit, OnDestroy {
     window.removeEventListener('keydown', this.onKeydown, true);
     this.stripObserver?.disconnect();
     this.unlisteners.forEach((u) => u());
-  }
-
-  color(status: string): string {
-    return COLORS[status] ?? 'var(--st-idle)';
   }
 
   label(status: string): string {
@@ -595,6 +683,24 @@ export class AppComponent implements OnInit, OnDestroy {
     return this.showDot(agent) ? statusLabel(agent.status) : 'Terminal';
   }
 
+  /** Running time since the last status change ("4:12"), or null when unknown. */
+  elapsed(agent: AgentDto): string | null {
+    if (agent.statusChangedMs == null) return null;
+    return formatElapsed(this.now() - agent.statusChangedMs);
+  }
+
+  togglePalette(): void {
+    this.editingId.set(null);
+    this.editingWsId.set(null);
+    this.settingsOpen.set(false);
+    this.paletteOpen.update((o) => !o);
+  }
+
+  /** Nudge "View": show that agent, switching project if needed. */
+  viewNudge(agentId: string): void {
+    this.focusAgent(agentId);
+  }
+
   /** Tab tooltip: name, status and its ⌥⌘N shortcut (first nine only). */
   tabTitle(agent: AgentDto, index: number): string {
     const key = index < 9 ? ` · ⌥⌘${index + 1}` : '';
@@ -619,7 +725,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.select(id);
   }
 
-  /** Rail tile click: show it (closing settings, even for the tile already shown). */
+  /** Project menu pick: show it (closing settings, even for the tile already shown). */
   pickWorkspace(id: string): void {
     this.settingsOpen.set(false);
     this.switchWorkspace(id);
@@ -628,6 +734,7 @@ export class AppComponent implements OnInit, OnDestroy {
   toggleSettings(): void {
     this.editingId.set(null);
     this.editingWsId.set(null);
+    this.paletteOpen.set(false);
     this.settingsOpen.update((o) => !o);
   }
 
@@ -644,7 +751,7 @@ export class AppComponent implements OnInit, OnDestroy {
       .catch((e: unknown) => this.error.set(`Could not switch project: ${errText(e)}`));
   }
 
-  /** Rail ＋ and the first-run card: pick a folder, add it (or find it) and show it. */
+  /** "Add project…" and the first-run card: pick a folder, add it (or find it) and show it. */
   async addWorkspace(): Promise<void> {
     let path: string | null;
     let ws: WorkspaceDto;
@@ -666,20 +773,6 @@ export class AppComponent implements OnInit, OnDestroy {
     this.editingWsId.set(null);
     this.selectedWorkspaceId.set(added.id);
     this.selectedId.set(this.agentFor(added.id));
-  }
-
-  /** Drag-reorder from the rail: apply now, persist in the background. */
-  async reorder(ids: string[]): Promise<void> {
-    const byId = new Map(this.workspaces().map((w) => [w.id, w]));
-    const next = ids.map((id) => byId.get(id)).filter((w): w is WorkspaceDto => !!w);
-    if (next.length !== byId.size) return;
-    this.workspaces.set(next);
-    try {
-      await this.api.reorderWorkspaces(ids);
-    } catch (e) {
-      this.error.set(`Could not reorder projects: ${errText(e)}`);
-      await this.refetch();
-    }
   }
 
   openWorkspaceMenu(ws: WorkspaceDto): void {
@@ -715,7 +808,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.dropWorkspace(id);
   }
 
-  /** Rename edits the pane header, so a hidden workspace (or settings' cover) gives way first. */
+  /** Rename edits the title-bar project name, so a hidden workspace (or settings' cover) gives way first. */
   private startWsRename(id: string): void {
     this.settingsOpen.set(false);
     this.switchWorkspace(id);
@@ -811,7 +904,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /**
    * ⌘1-9 -> workspace N, ⌥⌘1-9 -> agent N, ⌘T / ⇧⌘T -> new agent / terminal
    * (not while typing in a field);
-   * ⌘, toggles settings anywhere; Esc closes settings unless a tab
+   * ⌘, toggles settings and ⌘K the palette anywhere; Esc closes settings unless a tab
    * rename field has it.
    */
   private readonly onKeydown = (e: KeyboardEvent): void => {
@@ -827,6 +920,11 @@ export class AppComponent implements OnInit, OnDestroy {
     if (s.kind === 'settings') {
       e.preventDefault();
       if (this.workspace()) this.toggleSettings();
+      return;
+    }
+    if (s.kind === 'palette') {
+      e.preventDefault();
+      if (this.workspace()) this.togglePalette();
       return;
     }
     if (typingInField(active)) return;
@@ -875,7 +973,7 @@ export class AppComponent implements OnInit, OnDestroy {
     for (const w of list) {
       w.agents = w.agents.map((a) => {
         const s = this.liveStatus.get(a.id);
-        return s && s.seq >= appliedSeq ? { ...a, status: s.status } : a;
+        return s && s.seq >= appliedSeq ? { ...a, status: s.status, statusChangedMs: s.statusChangedMs ?? a.statusChangedMs } : a;
       });
     }
     this.liveStatus.clear();
@@ -963,7 +1061,9 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private setStatus(agentId: string, status: string): void {
-    this.liveStatus.set(agentId, { status, seq: this.stateSeq });
-    this.patchAgent(agentId, { status });
+    const prev = this.workspaceOf(agentId)?.agents.find((a) => a.id === agentId);
+    const statusChangedMs = prev && prev.status === status ? prev.statusChangedMs : Date.now();
+    this.liveStatus.set(agentId, { status, statusChangedMs, seq: this.stateSeq });
+    this.patchAgent(agentId, { status, statusChangedMs });
   }
 }

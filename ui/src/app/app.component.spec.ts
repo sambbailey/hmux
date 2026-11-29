@@ -132,6 +132,20 @@ async function openMenu(f: any, i: number, action: AgentMenuAction) {
   await settle(f);
 }
 
+/** Open the title-bar project menu and click project row `i`. */
+async function pickProject(f: any, i: number) {
+  const el = f.nativeElement as HTMLElement;
+  el.querySelector<HTMLButtonElement>('hmx-project-menu .trigger')!.click();
+  await settle(f);
+  el.querySelectorAll<HTMLElement>('hmx-project-menu .panel .row:not(.add)')[i].click();
+  await settle(f);
+}
+
+/** The project rows in the open project menu. */
+function projectRows(f: any): HTMLElement[] {
+  return Array.from((f.nativeElement as HTMLElement).querySelectorAll('hmx-project-menu .panel .row:not(.add)'));
+}
+
 async function render() {
   const f = TestBed.createComponent(AppComponent);
   await f.whenStable();
@@ -162,7 +176,7 @@ describe('AppComponent', () => {
 
   describe('settings', () => {
     const el = (f: any) => f.nativeElement as HTMLElement;
-    const gear = (f: any) => el(f).querySelector<HTMLButtonElement>('hmx-workspace-rail button.settings')!;
+    const gear = (f: any) => el(f).querySelector<HTMLButtonElement>('.chrome button.settings')!;
     const panel = (f: any) => el(f).querySelector('hmx-settings-panel');
     const pane = (f: any) => el(f).querySelector('main hmx-terminal-pane');
     const press = (init: KeyboardEventInit, target: EventTarget = document.body) => {
@@ -246,9 +260,8 @@ describe('AppComponent', () => {
       expect(f.componentInstance.selectedId()).toBe('a2');
       gear(f).click();
       await settle(f);
-      // Even the tile already shown.
-      el(f).querySelector<HTMLButtonElement>('hmx-workspace-rail .tile')!.click();
-      await settle(f);
+      // Even the project already shown.
+      await pickProject(f, 0);
       expect(panel(f)).toBeNull();
       gear(f).click();
       await settle(f);
@@ -293,7 +306,9 @@ describe('AppComponent', () => {
     expect(tabs[1].textContent).toContain('Needs you');
     expect(tabs[0].title).toBe('agent 1 — Running · ⌥⌘1');
     expect(tabs[1].title).toBe('agent 2 — Needs you · ⌥⌘2');
-    expect(tabs[1].querySelector('.dot')?.classList).toContain('pulse');
+    expect(tabs[0].querySelector('.dot')?.classList).toContain('pulse');
+    expect(tabs[1].querySelector('.dot')?.getAttribute('data-dot')).toBe('needs_you');
+    expect(tabs[1].querySelector('.pill')?.textContent).toBe('!');
     // Tabs are not window-drag regions (clicks must reach them).
     expect(tabs[0].hasAttribute('data-tauri-drag-region')).toBe(false);
     expect(tabs[0].querySelector('[data-tauri-drag-region]')).toBeNull();
@@ -320,7 +335,7 @@ describe('AppComponent', () => {
     rows(f)[1].querySelector<HTMLButtonElement>('[role="tab"]')!.click();
     await settle(f);
     expect(f.componentInstance.selectedId()).toBe('a2');
-    expect((f.nativeElement as HTMLElement).querySelector('.pane-head')?.textContent).toContain('agent 2');
+    expect((f.nativeElement as HTMLElement).querySelector('.status-line')?.textContent).toContain('Needs you');
   });
 
   it('double_click_tab_renames_inline', async () => {
@@ -397,13 +412,14 @@ describe('AppComponent', () => {
       const f = await render();
       const [claude, shell, stopped] = rows(f);
       expect(claude.querySelector('.kind .ic-claude')).toBeTruthy();
-      expect(claude.querySelector('.kind .dot.pulse')).toBeTruthy();
+      expect(claude.querySelector('.kind .dot[data-dot="needs_you"]')).toBeTruthy();
       expect(claude.title).toBe('agent 1 — Needs you · ⌥⌘1');
       expect(shell.querySelector('.kind.shell .ic-shell')).toBeTruthy();
       expect(shell.querySelector('.ic-claude')).toBeNull();
-      expect(shell.querySelector('.dot')).toBeNull();
+      // A live shell shows a hollow ring, never a status colour.
+      expect(shell.querySelector('.dot')?.getAttribute('data-dot')).toBe('shell');
       expect(shell.title).toBe('zsh — Terminal · ⌥⌘2');
-      expect(stopped.querySelector('.dot')).toBeTruthy();
+      expect(stopped.querySelector('.dot')?.getAttribute('data-dot')).toBe('stopped');
       expect(stopped.title).toBe('old shell — Stopped · ⌥⌘3');
     });
 
@@ -413,20 +429,21 @@ describe('AppComponent', () => {
       expect(rows(f)[0].querySelector('.ic-claude')).toBeTruthy();
     });
 
-    it('pane_header_shows_shell_icon_name_and_path', async () => {
+    it('status_line_shows_status_and_tilded_path', async () => {
       setup(mixed);
       const f = await render();
       rows(f)[1].click();
       await settle(f);
-      const head = (f.nativeElement as HTMLElement).querySelector('.pane-head')!;
-      expect(head.querySelector('.ic-shell')).toBeTruthy();
-      expect(head.querySelector('.pane-name')?.textContent).toBe('zsh');
-      expect(head.querySelector('.pane-status')).toBeNull();
-      expect(head.querySelector('.ws-path')?.textContent).toBe('~/Developer/Remux');
+      const line = (f.nativeElement as HTMLElement).querySelector('.status-line')!;
+      expect(line.querySelector('.st')?.textContent).toBe('Terminal');
+      expect(line.querySelector('.ws-path')?.textContent).toBe('~/Developer/Remux');
       rows(f)[0].click();
       await settle(f);
-      expect(head.querySelector('.ic-claude')).toBeTruthy();
-      expect(head.querySelector('.pane-status')?.textContent).toBe('Needs you');
+      expect(line.querySelector('.st')?.textContent).toBe('Needs you');
+      expect(line.querySelector('.st')?.getAttribute('data-status')).toBe('needs_you');
+      rows(f)[2].click();
+      await settle(f);
+      expect(line.querySelector('.st')?.textContent).toBe('Stopped');
     });
 
     it('plus_menu_terminal_starts_a_shell', async () => {
@@ -697,19 +714,18 @@ describe('AppComponent', () => {
     f.detectChanges();
     expect((f.nativeElement as HTMLElement).textContent).toContain('tmux new-session failed');
   });
-  it('pane_header_shows_selected_agent', async () => {
+  it('status_line_and_project_button_follow_the_selection', async () => {
     const h = setup(twoAgents);
     const f = await render();
-    const head = () => (f.nativeElement as HTMLElement).querySelector('.pane-head');
-    expect(head()?.textContent).toContain('agent 1');
-    expect(head()?.textContent).toContain('Running');
-    // Then the project, path tilde'd.
-    expect(head()?.querySelector('.ws-name')?.textContent).toBe('Scran');
-    expect(head()?.querySelector('.ws-path')?.textContent).toBe('/x');
+    const el = f.nativeElement as HTMLElement;
+    const line = () => el.querySelector('.status-line');
+    expect(line()?.querySelector('.st')?.textContent).toBe('Running');
+    expect(line()?.querySelector('.ws-path')?.textContent).toBe('/x');
+    expect(el.querySelector('hmx-project-menu .current')?.textContent).toBe('Scran');
     h['status']({ agentId: 'a1', status: 'needs_you' });
     f.detectChanges();
     await f.whenStable();
-    expect(head()?.textContent).toContain('Needs you');
+    expect(line()?.textContent).toContain('Needs you');
   });
 
   it('empty_workspace_offers_new_agent', async () => {
@@ -719,9 +735,9 @@ describe('AppComponent', () => {
     const el = f.nativeElement as HTMLElement;
     const empty = el.querySelector('main .empty');
     expect(empty?.textContent).toContain('No agents yet');
-    // The pane header still names the project; the + tab button is there.
-    expect(el.querySelector('.pane-head .ws-name')?.textContent).toBe('Scran');
-    expect(el.querySelector('.pane-head .pane-name')).toBeNull();
+    // The title bar still names the project; the + tab button is there.
+    expect(el.querySelector('hmx-project-menu .current')?.textContent).toBe('Scran');
+    expect(el.querySelector('.status-line .st')).toBeNull();
     expect(el.querySelector('.chrome button.new')).toBeTruthy();
     expect(rows(f).length).toBe(0);
     (empty!.querySelector('button') as HTMLButtonElement).click();
@@ -778,24 +794,34 @@ describe('AppComponent', () => {
       ],
     };
 
-    const tiles = (f: any): HTMLButtonElement[] =>
-      Array.from((f.nativeElement as HTMLElement).querySelectorAll('hmx-workspace-rail .tile'));
+    /** Project rows, opening the project menu first if needed. */
+    const tiles = (f: any): HTMLElement[] => {
+      const el = f.nativeElement as HTMLElement;
+      if (!el.querySelector('hmx-project-menu .panel')) {
+        el.querySelector<HTMLButtonElement>('hmx-project-menu .trigger')?.click();
+        f.detectChanges();
+      }
+      return projectRows(f);
+    };
+    const nameOf = (t: HTMLElement) => t.querySelector('.name')!.textContent!.trim();
     const wsName = (f: any) =>
-      (f.nativeElement as HTMLElement).querySelector('.pane-head .ws-name')?.textContent?.trim();
+      (f.nativeElement as HTMLElement).querySelector('hmx-project-menu .current')?.textContent?.trim();
     const press = (code: string, mods: KeyboardEventInit) => {
       const ev = new KeyboardEvent('keydown', { code, bubbles: true, cancelable: true, ...mods });
       document.body.dispatchEvent(ev);
       return ev;
     };
 
-    it('rail_shows_all_workspaces', async () => {
+    it('project_menu_lists_all_workspaces', async () => {
       setup(three);
       const f = await render();
-      expect(tiles(f).length).toBe(3);
-      expect(tiles(f).map((t) => t.title)).toEqual(['Remux', 'Scran', 'Census']);
+      (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('hmx-project-menu .trigger')!.click();
+      await settle(f);
+      expect(projectRows(f).length).toBe(3);
+      expect(projectRows(f).map((t) => t.querySelector('.name')!.textContent!.trim())).toEqual(['Remux', 'Scran', 'Census']);
       // Initial selection and last agent come from the backend state.
       expect(f.componentInstance.selectedWorkspaceId()).toBe('w2');
-      expect(tiles(f)[1].classList).toContain('selected');
+      expect(projectRows(f)[1].classList).toContain('current');
       expect(wsName(f)).toBe('Scran');
       expect(f.componentInstance.selectedId()).toBe('b2');
     });
@@ -810,7 +836,7 @@ describe('AppComponent', () => {
     it('switching_workspace_shows_its_agents_and_last_agent', async () => {
       const h = setup(three);
       const f = await render();
-      tiles(f)[0].click();
+      await pickProject(f, 0);
       await settle(f);
       expect(h.api.selectWorkspace).toHaveBeenCalledWith('w1');
       expect(wsName(f)).toBe('Remux');
@@ -819,23 +845,23 @@ describe('AppComponent', () => {
       // Pick another agent, go away and come back: it is remembered.
       rows(f)[1].click();
       await settle(f);
-      tiles(f)[1].click();
+      await pickProject(f, 1);
       await settle(f);
       expect(f.componentInstance.selectedId()).toBe('b2');
-      tiles(f)[0].click();
+      await pickProject(f, 0);
       await settle(f);
       expect(f.componentInstance.selectedId()).toBe('a2');
       // An empty workspace selects no agent and shows the empty state.
-      tiles(f)[2].click();
+      await pickProject(f, 2);
       await settle(f);
       expect(f.componentInstance.selectedId()).toBeNull();
       expect(f.nativeElement.querySelector('main .empty')?.textContent).toContain('No agents yet');
     });
 
-    it('clicking_the_current_tile_does_nothing', async () => {
+    it('picking_the_current_project_does_nothing', async () => {
       const h = setup(three);
       const f = await render();
-      tiles(f)[1].click();
+      await pickProject(f, 1);
       await settle(f);
       expect(h.api.selectWorkspace).not.toHaveBeenCalled();
     });
@@ -849,7 +875,7 @@ describe('AppComponent', () => {
       expect(h.api.selectWorkspace).toHaveBeenCalledWith('w1');
       expect(f.componentInstance.selectedId()).toBe('a2');
       expect(wsName(f)).toBe('Remux');
-      expect(f.nativeElement.querySelector('.pane-head')?.textContent).toContain('r two');
+      expect(rows(f).find((r) => r.classList.contains('selected'))?.textContent).toContain('r two');
     });
 
     it('focus_event_in_current_workspace_does_not_switch', async () => {
@@ -982,13 +1008,15 @@ describe('AppComponent', () => {
       expect((f.nativeElement as HTMLElement).textContent).toContain('/nope is not an existing directory');
     });
 
-    it('rail_add_picks_folder_and_switches_to_existing_on_dedupe', async () => {
+    it('add_project_picks_folder_and_switches_to_existing_on_dedupe', async () => {
       // The backend returns the existing workspace for a known folder.
       const createWorkspace = vi.fn(async () => three.workspaces[0]);
       const h = setup(three, { createWorkspace });
       h.api.pickFolder.mockImplementation(async () => '/r/');
       const f = await render();
-      (f.nativeElement.querySelector('hmx-workspace-rail .add') as HTMLButtonElement).click();
+      (f.nativeElement.querySelector('hmx-project-menu .trigger') as HTMLButtonElement).click();
+      await settle(f);
+      (f.nativeElement.querySelector('hmx-project-menu .row.add') as HTMLElement).click();
       await settle(f);
       expect(createWorkspace).toHaveBeenCalledWith('', '/r/');
       expect(tiles(f).length).toBe(3);
@@ -1006,7 +1034,7 @@ describe('AppComponent', () => {
       await settle(f);
       expect(wsMenu.confirmRemove).toHaveBeenCalledWith(expect.objectContaining({ id: 'w2' }));
       expect(h.api.removeWorkspace).toHaveBeenCalledWith('w2');
-      expect(tiles(f).map((t) => t.title)).toEqual(['Remux', 'Census']);
+      expect(tiles(f).map(nameOf)).toEqual(['Remux', 'Census']);
       expect(wsName(f)).toBe('Census');
       expect(f.componentInstance.selectedId()).toBeNull();
       // The backend's events for the same removal are harmless.
@@ -1142,7 +1170,7 @@ describe('AppComponent', () => {
       expect(h.api.renameWorkspace).toHaveBeenCalledWith('w1', '  Remux 2 ');
       expect(f.nativeElement.querySelector('input.ws-rename')).toBeNull();
       expect(wsName(f)).toBe('Remux 2');
-      expect(tiles(f)[0].title).toBe('Remux 2');
+      expect(nameOf(tiles(f)[0])).toBe('Remux 2');
       // Escape cancels.
       tiles(f)[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
       await settle(f);
@@ -1167,27 +1195,18 @@ describe('AppComponent', () => {
       wsMenu.handlers!.rename();
       await settle(f);
       expect(f.componentInstance.settingsOpen()).toBe(false);
-      const input = f.nativeElement.querySelector('.pane-head input.ws-rename') as HTMLInputElement;
+      const input = f.nativeElement.querySelector('.chrome input.ws-rename') as HTMLInputElement;
       expect(input?.value).toBe('Scran');
     });
 
     it('empty_workspace_header_shows_project', async () => {
       setup(three);
       const f = await render();
-      tiles(f)[2].click();
+      await pickProject(f, 2);
       await settle(f);
       expect(wsName(f)).toBe('Census');
       expect(rows(f).length).toBe(0);
       expect(f.nativeElement.querySelector('main .empty')?.textContent).toContain('No agents yet');
-    });
-
-    it('reorder_calls_api_and_reorders_rail', async () => {
-      const h = setup(three);
-      const f = await render();
-      await f.componentInstance.reorder(['w3', 'w1', 'w2']);
-      await settle(f);
-      expect(h.api.reorderWorkspaces).toHaveBeenCalledWith(['w3', 'w1', 'w2']);
-      expect(tiles(f).map((t) => t.title)).toEqual(['Census', 'Remux', 'Scran']);
     });
 
     it('workspaces_changed_refetches_and_keeps_selection', async () => {
@@ -1214,6 +1233,166 @@ describe('AppComponent', () => {
       await settle(f);
       expect(wsName(f)).toBe('Remux');
       expect(f.componentInstance.selectedId()).toBe('a1');
+    });
+  });
+
+  describe('redesign', () => {
+    const el = (f: any) => f.nativeElement as HTMLElement;
+    const press = (init: KeyboardEventInit, target: EventTarget = document.body) => {
+      const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+      target.dispatchEvent(ev);
+      return ev;
+    };
+    const multi: StateDto = {
+      selectedWorkspaceId: 'w1',
+      workspaces: [
+        {
+          id: 'w1',
+          name: 'Remux',
+          path: '/Users/me/dev/remux',
+          agents: [
+            { id: 'a1', name: 'sync', status: 'running', statusChangedMs: 1_000_000 },
+            { id: 'a2', name: 'notes', status: 'done', statusChangedMs: 1_000_000 },
+          ],
+        },
+        {
+          id: 'w2',
+          name: 'Scran',
+          path: '/Users/me/dev/scran',
+          agents: [
+            { id: 'b1', name: 'pantry', status: 'needs_you' },
+            { id: 'b2', name: 'garden', status: 'needs_you' },
+          ],
+        },
+      ],
+    };
+
+    it('title_bar_has_no_rail_and_offers_palette_and_settings', async () => {
+      setup(multi);
+      const f = await render();
+      expect(el(f).querySelector('hmx-workspace-rail')).toBeNull();
+      const chrome = el(f).querySelector('.chrome')!;
+      expect(chrome.querySelector('hmx-project-menu')).toBeTruthy();
+      expect(chrome.querySelector('.divider')).toBeTruthy();
+      const pal = chrome.querySelector<HTMLButtonElement>('button.palette-btn')!;
+      expect(pal.textContent).toContain('⌘K');
+      expect(pal.getAttribute('aria-label')).toBe('Command palette');
+      pal.click();
+      await settle(f);
+      expect(el(f).querySelector('hmx-command-palette')).toBeTruthy();
+      chrome.querySelector<HTMLButtonElement>('button.settings')!.click();
+      await settle(f);
+      // Settings and the palette are never both open.
+      expect(el(f).querySelector('hmx-command-palette')).toBeNull();
+      expect(el(f).querySelector('hmx-settings-panel')).toBeTruthy();
+    });
+
+    it('cmd_k_toggles_the_palette_and_its_items_cover_agents_projects_actions', async () => {
+      setup(multi);
+      const f = await render();
+      const ev = press({ code: 'KeyK', key: 'k', metaKey: true });
+      await settle(f);
+      expect(ev.defaultPrevented).toBe(true);
+      const ids = f.componentInstance.paletteItems().map((i) => i.id);
+      expect(ids).toEqual([
+        'agent:a1', 'agent:a2', 'agent:b1', 'agent:b2', 'ws:w1', 'ws:w2',
+        'new:claude', 'new:shell', 'add', 'settings',
+      ]);
+      expect(el(f).querySelector('hmx-command-palette input')).toBe(document.activeElement);
+      press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);
+      await settle(f);
+      expect(el(f).querySelector('hmx-command-palette')).toBeNull();
+    });
+
+    it('palette_switches_to_an_agent_in_another_project', async () => {
+      const h = setup(multi);
+      const f = await render();
+      f.componentInstance.togglePalette();
+      await settle(f);
+      const input = el(f).querySelector<HTMLInputElement>('hmx-command-palette input')!;
+      input.value = 'garden';
+      input.dispatchEvent(new Event('input'));
+      await settle(f);
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await settle(f);
+      expect(el(f).querySelector('hmx-command-palette')).toBeNull();
+      expect(f.componentInstance.selectedWorkspaceId()).toBe('w2');
+      expect(f.componentInstance.selectedId()).toBe('b2');
+      expect(h.api.selectWorkspace).toHaveBeenCalledWith('w2');
+    });
+
+    it('palette_escape_closes_and_refocuses_the_terminal', async () => {
+      setup(multi);
+      const f = await render();
+      const stub = f.debugElement.query((d) => d.name === 'hmx-terminal-pane')!.componentInstance as StubPane;
+      f.componentInstance.togglePalette();
+      await settle(f);
+      const input = el(f).querySelector<HTMLInputElement>('hmx-command-palette input')!;
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await settle(f);
+      expect(el(f).querySelector('hmx-command-palette')).toBeNull();
+      expect(stub.focus).toHaveBeenCalled();
+    });
+
+    it('nudge_names_another_projects_agent_and_view_switches', async () => {
+      const h = setup(multi);
+      const f = await render();
+      const nudge = () => el(f).querySelector('.nudge');
+      expect(nudge()?.querySelector('b')?.textContent).toBe('pantry');
+      expect(nudge()?.textContent).toContain('needs you');
+      expect(nudge()?.querySelector('.n-ws')?.textContent).toBe('Scran');
+      expect(nudge()?.querySelector('.n-more')?.textContent).toBe('+1 more');
+      nudge()!.querySelector<HTMLButtonElement>('button.n-view')!.click();
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('b1');
+      expect(h.api.selectWorkspace).toHaveBeenCalledWith('w2');
+      // Now on pantry: garden (same project) is the one left.
+      expect(nudge()?.querySelector('b')?.textContent).toBe('garden');
+      expect(nudge()?.querySelector('.n-ws')).toBeNull();
+      expect(nudge()?.querySelector('.n-more')).toBeNull();
+      h['status']({ agentId: 'b2', status: 'running' });
+      await settle(f);
+      expect(nudge()).toBeNull();
+    });
+
+    it('tabs_show_done_check_and_elapsed_for_running', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+      vi.setSystemTime(1_000_000 + 252_000);
+      try {
+        setup(multi);
+        const f = await render();
+        const [run, done] = rows(f);
+        expect(run.querySelector('.elapsed')?.textContent).toBe('4:12');
+        expect(el(f).querySelector('.status-line .st-time')?.textContent).toContain('4:12');
+        expect(done.querySelector('.check')).toBeTruthy();
+        expect(done.querySelector('.elapsed')).toBeNull();
+        vi.advanceTimersByTime(3000);
+        await settle(f);
+        expect(run.querySelector('.elapsed')?.textContent).toBe('4:15');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('status_event_restarts_the_timer', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+      vi.setSystemTime(2_000_000);
+      try {
+        const h = setup(multi);
+        const f = await render();
+        h['status']({ agentId: 'a2', status: 'running' });
+        await settle(f);
+        expect(f.componentInstance.workspaces()[0].agents[1].statusChangedMs).toBe(2_000_000);
+        vi.advanceTimersByTime(65_000);
+        await settle(f);
+        expect(rows(f)[1].querySelector('.elapsed')?.textContent).toBe('1:05');
+        // The same status again keeps its start time.
+        h['status']({ agentId: 'a2', status: 'running' });
+        await settle(f);
+        expect(f.componentInstance.workspaces()[0].agents[1].statusChangedMs).toBe(2_000_000);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

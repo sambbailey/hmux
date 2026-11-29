@@ -12,6 +12,8 @@ export interface AgentDto {
   status: string;
   /** Absent (older state) means `claude`. */
   kind?: AgentKind;
+  /** Unix ms of the last status change; drives the running timer. */
+  statusChangedMs?: number;
 }
 export interface WorkspaceDto {
   id: string;

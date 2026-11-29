@@ -148,6 +148,17 @@ export function mockShell(cwd: string): string[] {
 /** `?mock=1&scenario=empty` (no agents) or `scenario=new` (no workspace). */
 export type MockScenario = 'full' | 'empty' | 'new';
 
+/** Stamp each agent's statusChangedMs a little in the past (a1 at 4:12). */
+function stamp(state: StateDto): StateDto {
+  const now = Date.now();
+  state.workspaces.forEach((w, wi) =>
+    w.agents.forEach((a, ai) => {
+      a.statusChangedMs = a.id === 'a1' ? now - 252_000 : now - (wi * 7 + ai + 1) * 47_000;
+    }),
+  );
+  return state;
+}
+
 function initialState(scenario: MockScenario): StateDto {
   if (scenario === 'new') return { workspaces: [], selectedWorkspaceId: null };
   if (scenario === 'empty') {
@@ -182,7 +193,10 @@ function initialState(scenario: MockScenario): StateDto {
         name: 'Scran',
         path: '/Users/you/Development/scran',
         lastAgentId: 'a7',
-        agents: [{ id: 'a7', name: 'garden club', status: 'done' }],
+        agents: [
+          { id: 'a7', name: 'garden club', status: 'done' },
+          { id: 'a11', name: 'pantry import', status: 'needs_you' },
+        ],
       },
       {
         id: 'w3',
@@ -209,12 +223,13 @@ export class MockHmuxApi implements Api {
   private nextGen = 1;
   private ticker?: ReturnType<typeof setInterval>;
   private step = 0;
-  private nextId = 11;
+  private nextId = 12;
   private nextWs = 4;
   private settings: SettingsDto = { ...DEFAULT_SETTINGS };
 
-  constructor(scenario: MockScenario = 'full') {
-    this.state = initialState(scenario);
+  /** `still`: no status cycling (stable screenshots). */
+  constructor(scenario: MockScenario = 'full', private readonly still = false) {
+    this.state = stamp(initialState(scenario));
   }
 
   async appVersion(): Promise<string> {
@@ -281,7 +296,7 @@ export class MockHmuxApi implements Api {
   async createAgent(workspaceId: string, name?: string, kind: AgentKind = 'claude'): Promise<AgentDto> {
     const n = this.nextId++;
     const fallback = kind === 'shell' ? 'zsh' : `agent ${n}`;
-    const agent: AgentDto = { id: `a${n}`, name: name ?? fallback, status: 'idle', kind };
+    const agent: AgentDto = { id: `a${n}`, name: name ?? fallback, status: 'idle', kind, statusChangedMs: Date.now() };
     this.state.workspaces.find((w) => w.id === workspaceId)?.agents.push(agent);
     return { ...agent };
   }
@@ -390,10 +405,14 @@ export class MockHmuxApi implements Api {
   }
   private setStatus(agentId: string, status: string): void {
     const a = this.agent(agentId);
-    if (a) a.status = status;
+    if (a && a.status !== status) {
+      a.status = status;
+      a.statusChangedMs = Date.now();
+    }
     this.emit('agent-status', { agentId, status });
   }
   private startTicker(): void {
+    if (this.still) return;
     this.ticker ??= setInterval(() => {
       this.step = (this.step + 1) % CYCLE.length;
       this.setStatus('a1', CYCLE[this.step]);

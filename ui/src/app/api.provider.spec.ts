@@ -54,8 +54,21 @@ describe('MockHmuxApi', () => {
     const statuses = (i: number) => s.workspaces[i].agents.map((a) => a.status);
     expect(statuses(0).filter((x) => x === 'needs_you').length).toBe(2);
     expect(new Set(statuses(0))).toEqual(new Set(['running', 'needs_you', 'done', 'stopped', 'idle']));
-    expect(statuses(1)).toEqual(['done']);
+    // A needs-you in another project, for the nudge strip.
+    expect(statuses(1)).toEqual(['done', 'needs_you']);
     expect(statuses(2)).toEqual(['running']);
+    // Every agent has a status timestamp (the running timer); a1 is at 4:12.
+    const all = s.workspaces.flatMap((w) => w.agents);
+    expect(all.every((a) => typeof a.statusChangedMs === 'number')).toBe(true);
+    expect(Date.now() - all.find((a) => a.id === 'a1')!.statusChangedMs!).toBe(252_000);
+  });
+
+  it('still mode freezes the status cycle', async () => {
+    const api = new MockHmuxApi('full', true);
+    const seen: string[] = [];
+    await api.onAgentStatus((e) => seen.push(e.status));
+    vi.advanceTimersByTime(20_000);
+    expect(seen).toEqual([]);
   });
 
   it('workspace mutations mirror the backend', async () => {
