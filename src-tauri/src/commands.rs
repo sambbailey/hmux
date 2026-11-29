@@ -33,6 +33,8 @@ pub struct AgentDto {
     pub kind: AgentKind,
     /// Unix ms of the last status change (the UI's running timer).
     pub status_changed_ms: u64,
+    /// A Terminal agent is running Claude Code (shown as a Claude tab).
+    pub claude_active: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -64,6 +66,7 @@ impl From<&Agent> for AgentDto {
             status: a.status,
             kind: a.kind,
             status_changed_ms: a.status_changed_ms,
+            claude_active: a.claude_active,
         }
     }
 }
@@ -454,6 +457,38 @@ pub fn reinstall_hooks() -> CmdResult<HooksStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_dto_carries_claude_active_camel_case() {
+        let a = Agent {
+            id: hmux_core::ids::AgentId("a1".into()),
+            workspace_id: hmux_core::ids::WorkspaceId("w1".into()),
+            name: "zsh".into(),
+            kind: AgentKind::Shell,
+            session: "hmx-w1-a1".into(),
+            claude_session_id: None,
+            status: Status::Running,
+            status_changed_ms: 5,
+            claude_active: true,
+        };
+        let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"id": "a1", "name": "zsh", "status": "running", "kind": "shell",
+                "statusChangedMs": 5, "claudeActive": true})
+        );
+    }
+
+    #[test]
+    fn agent_status_event_carries_claude_active() {
+        let v = serde_json::to_value(crate::hooks_runtime::AgentStatusEvent {
+            agent_id: "a1".into(),
+            status: Status::Idle,
+            claude_active: false,
+        })
+        .unwrap();
+        assert_eq!(v, serde_json::json!({"agentId": "a1", "status": "idle", "claudeActive": false}));
+    }
 
     #[test]
     fn settings_dto_is_camel_case_and_accepts_partial_input() {

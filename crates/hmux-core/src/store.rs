@@ -26,6 +26,11 @@ pub struct Agent {
     pub claude_session_id: Option<String>,
     pub status: Status,
     pub status_changed_ms: u64,
+    /// A Terminal (shell) agent is running Claude Code right now (its hooks
+    /// arrive): the UI presents it as a Claude tab until Claude exits.
+    /// Always false for Claude-kind agents.
+    #[serde(default)]
+    pub claude_active: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,6 +296,7 @@ impl Store {
             claude_session_id: None,
             status: Status::Idle,
             status_changed_ms: now_ms(),
+            claude_active: false,
         });
         Ok(id)
     }
@@ -347,6 +353,9 @@ impl Store {
             if !live_sessions.contains(&a.session) && a.status != Status::Stopped {
                 a.status = Status::Stopped;
                 a.status_changed_ms = now;
+            }
+            if a.status == Status::Stopped {
+                a.claude_active = false;
             }
         }
         live_sessions
@@ -469,6 +478,30 @@ mod tests {
         assert!(orphans.is_empty());
         assert_eq!(s.agent(&a).unwrap().status, Status::Stopped);
         assert_eq!(s.agent(&b).unwrap().status, Status::Running);
+    }
+
+    #[test]
+    fn reconcile_clears_claude_active_on_stopped_shell() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("p", d.path()).unwrap().0;
+        let a = s.add_agent(&ws, None, AgentKind::Shell).unwrap();
+        assert!(!s.agent(&a).unwrap().claude_active);
+        s.agent_mut(&a).unwrap().claude_active = true;
+        s.reconcile(&[]);
+        assert!(!s.agent(&a).unwrap().claude_active);
+    }
+
+    #[test]
+    fn claude_active_round_trips() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("p", d.path()).unwrap().0;
+        let a = s.add_agent(&ws, None, AgentKind::Shell).unwrap();
+        s.agent_mut(&a).unwrap().claude_active = true;
+        s.save().unwrap();
+        let s2 = Store::load(&d.path().join("store.json")).unwrap();
+        assert!(s2.agent(&a).unwrap().claude_active);
     }
 
     #[test]
@@ -737,6 +770,7 @@ mod tests {
         assert_eq!(s.workspaces.len(), 1);
         assert_eq!(s.workspaces[0].last_agent_id, None);
         assert_eq!(s.selected_workspace_id, None);
+        assert!(!s.workspaces[0].agents[0].claude_active, "missing claude_active defaults off");
         assert_eq!(
             s.resolve_selection(),
             (Some(WorkspaceId("wabc123".into())), Some(AgentId("aabc123".into())))

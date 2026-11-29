@@ -9,6 +9,7 @@ use hmux_core::hook_event::{HookEvent, HookMessage};
 use hmux_core::ids::AgentId;
 use hmux_core::ipc::HookServer;
 use hmux_core::spool;
+use hmux_core::store::AgentKind;
 use hmux_core::usage::Usage;
 use hmux_core::status::{should_banner, transition, Status, ViewCtx};
 use serde::Serialize;
@@ -22,7 +23,9 @@ use crate::notify::{banner_for, Banner};
 /// Where status changes are published (Tauri events in the app, a recorder
 /// in tests).
 pub trait EventSink {
-    fn agent_status(&mut self, agent_id: &str, status: Status);
+    /// The agent's status (and whether a Terminal agent is running Claude
+    /// Code, see [`hmux_core::store::Agent::claude_active`]) is now this.
+    fn agent_status(&mut self, agent_id: &str, status: Status, claude_active: bool);
     /// The agent was deleted; the UI drops its row.
     fn agent_removed(&mut self, _agent_id: &str) {}
     /// The agent's name changed.
@@ -47,6 +50,7 @@ pub struct WorkspaceIdEvent {
 pub struct AgentStatusEvent {
     pub agent_id: String,
     pub status: Status,
+    pub claude_active: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -62,7 +66,7 @@ pub struct AgentUpdatedEvent {
     pub name: String,
 }
 
-/// Emits `agent-status {agentId, status}`, `agent-removed {agentId}`,
+/// Emits `agent-status {agentId, status, claudeActive}`, `agent-removed {agentId}`,
 /// `agent-updated {agentId, name}`, `workspace-removed {workspaceId}` and
 /// `workspaces-changed {}` to the webview.
 pub struct AppSink(pub AppHandle);
@@ -112,10 +116,11 @@ impl EventSink for AppSink {
         self.emit("usage-changed", usage.clone());
     }
 
-    fn agent_status(&mut self, agent_id: &str, status: Status) {
+    fn agent_status(&mut self, agent_id: &str, status: Status, claude_active: bool) {
         let ev = AgentStatusEvent {
             agent_id: agent_id.to_string(),
             status,
+            claude_active,
         };
         self.emit("agent-status", ev);
     }
@@ -124,7 +129,21 @@ impl EventSink for AppSink {
 /// Apply one hook message: record Claude session id, run the state machine,
 /// persist, emit, and post a banner when the transition alerts and the user
 /// is not already looking at that agent.
-pub fn handle_msg(state: &CoreState, msg: HookMessage, sink: &mut impl EventSink) {
+///
+/// A Terminal (shell) agent's hooks come from `claude` run inside it: any
+/// event marks it `claude_active`; `SessionEnded` clears that and leaves it
+/// Idle (the shell is still alive), so a later `claude` is tracked again.
+///
+/// `session_live(name)` says whether a tmux session exists. Hooks for a
+/// Stopped agent are ignored unless its session is live, in which case the
+/// agent was marked Stopped wrongly and is revived (treated as Idle before
+/// this event).
+pub fn handle_msg_with(
+    state: &CoreState,
+    msg: HookMessage,
+    sink: &mut impl EventSink,
+    session_live: &dyn Fn(&str) -> bool,
+) {
     eventlog::log(format!("hook {} {:?}", msg.agent_id, msg.event));
     let id = AgentId(msg.agent_id.clone());
     let view = {
@@ -139,22 +158,49 @@ pub fn handle_msg(state: &CoreState, msg: HookMessage, sink: &mut impl EventSink
         "view at hook pane_focused={} app_active={}",
         view.pane_focused, view.app_active
     ));
+    // A Stopped agent whose session is gone: late or spooled events must not
+    // resurrect it or raise banners. tmux runs without the store lock held.
+    let stopped_session = {
+        let store = lock(&state.store);
+        let Some(agent) = store.agent(&id) else {
+            eventlog::log(format!("hook for unknown agent {} ignored", msg.agent_id));
+            return;
+        };
+        (agent.status == Status::Stopped).then(|| agent.session.clone())
+    };
+    if let Some(session) = &stopped_session {
+        if !session_live(session) {
+            eventlog::log(format!("hook for stopped agent {} ignored", msg.agent_id));
+            return;
+        }
+    }
     let mut store = lock(&state.store);
     let Some(agent) = store.agent_mut(&id) else {
         eventlog::log(format!("hook for unknown agent {} ignored", msg.agent_id));
         return;
     };
-    // A Stopped agent's session is gone; late or spooled events from it must
-    // not resurrect it as Running/NeedsYou/Done or raise banners.
     if agent.status == Status::Stopped {
-        eventlog::log(format!("hook for stopped agent {} ignored", msg.agent_id));
-        return;
+        if stopped_session.is_none() {
+            // Stopped (e.g. by the user) while tmux was being asked.
+            eventlog::log(format!("hook for stopped agent {} ignored", msg.agent_id));
+            return;
+        }
+        eventlog::log(format!("revive {} (stopped but session live)", msg.agent_id));
     }
     if let HookEvent::SessionStart { claude_session_id } = &msg.event {
         agent.claude_session_id = Some(claude_session_id.clone());
     }
     let old = agent.status;
-    let (new, alert) = transition(old, &msg.event, view);
+    let base = if old == Status::Stopped { Status::Idle } else { old };
+    let was_active = agent.claude_active;
+    if agent.kind == AgentKind::Shell {
+        agent.claude_active = !matches!(msg.event, HookEvent::SessionEnded { .. });
+    }
+    let (new, alert) = transition(base, &msg.event, view);
+    let claude_active = agent.claude_active;
+    if claude_active != was_active {
+        eventlog::log(format!("claude_active {} {was_active} → {claude_active}", msg.agent_id));
+    }
     if new != old {
         agent.status = new;
         agent.status_changed_ms = now_ms();
@@ -176,7 +222,7 @@ pub fn handle_msg(state: &CoreState, msg: HookMessage, sink: &mut impl EventSink
     }
     drop(store);
 
-    sink.agent_status(&msg.agent_id, new);
+    sink.agent_status(&msg.agent_id, new, claude_active);
 
     if let Some(alert) = alert {
         let (banners, sound) = {
@@ -214,14 +260,18 @@ pub fn handle_usage(state: &CoreState, usage: Usage, sink: &mut impl EventSink) 
 
 /// Drain the spool (messages queued while the app was down) and process
 /// each one like a live message.
-pub fn drain_spool(state: &CoreState, sink: &mut impl EventSink) {
+pub fn drain_spool(
+    state: &CoreState,
+    sink: &mut impl EventSink,
+    session_live: &dyn Fn(&str) -> bool,
+) {
     match spool::drain(&state.paths.spool) {
         Ok(msgs) => {
             if !msgs.is_empty() {
                 eventlog::log(format!("spool drained {} message(s)", msgs.len()));
             }
             for m in msgs {
-                handle_msg(state, m, sink);
+                handle_msg_with(state, m, sink, session_live);
             }
         }
         Err(e) => eventlog::log(format!("spool drain failed: {e}")),
@@ -246,6 +296,17 @@ fn refresh_app_active(app: &AppHandle, core: &CoreState) {
     }
 }
 
+/// Whether tmux has session `name`; a tmux error counts as not live.
+fn tmux_session_live(app: &AppHandle, name: &str) -> bool {
+    match app.state::<AppState>().tmux.has_session(name) {
+        Ok(live) => live,
+        Err(e) => {
+            eventlog::log(format!("has-session {name} failed: {e:#}"));
+            false
+        }
+    }
+}
+
 pub fn start(app: AppHandle) -> anyhow::Result<()> {
     let core: Arc<CoreState> = app.state::<AppState>().core.clone();
     let server = HookServer::bind(&core.paths.socket)?;
@@ -261,11 +322,13 @@ pub fn start(app: AppHandle) -> anyhow::Result<()> {
         move |msg| {
             let mut sink = AppSink(server_app.clone());
             refresh_app_active(&server_app, &server_core);
-            handle_msg(&server_core, msg, &mut sink);
+            let live = |s: &str| tmux_session_live(&server_app, s);
+            handle_msg_with(&server_core, msg, &mut sink, &live);
         },
         move |usage| handle_usage(&usage_core, usage, &mut AppSink(usage_app.clone())),
     );
-    drain_spool(&core, &mut AppSink(app));
+    let live = |s: &str| tmux_session_live(&app, s);
+    drain_spool(&core, &mut AppSink(app.clone()), &live);
     Ok(())
 }
 
@@ -274,10 +337,15 @@ mod tests {
     use std::sync::Mutex;
 
     use hmux_core::paths::Paths;
-    use hmux_core::store::{AgentKind, Store};
+    use hmux_core::store::Store;
 
     use super::*;
     use crate::notify::Notifier;
+
+    /// No tmux in these tests: every session is gone unless a test says so.
+    fn handle_msg(state: &CoreState, msg: HookMessage, sink: &mut impl EventSink) {
+        handle_msg_with(state, msg, sink, &|_: &str| false);
+    }
 
     #[derive(Default, Clone)]
     struct FakeNotifier(Arc<Mutex<Vec<Banner>>>);
@@ -288,11 +356,13 @@ mod tests {
         }
     }
 
+    /// Status events, plus the `claude_active` flag each one carried.
     #[derive(Default)]
-    struct RecSink(Vec<(String, Status)>);
+    struct RecSink(Vec<(String, Status)>, Vec<bool>);
     impl EventSink for RecSink {
-        fn agent_status(&mut self, agent_id: &str, status: Status) {
+        fn agent_status(&mut self, agent_id: &str, status: Status, claude_active: bool) {
             self.0.push((agent_id.to_string(), status));
+            self.1.push(claude_active);
         }
     }
 
@@ -304,12 +374,16 @@ mod tests {
     }
 
     fn fixture() -> Fixture {
+        fixture_of(AgentKind::Claude)
+    }
+
+    fn fixture_of(kind: AgentKind) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::at(dir.path());
         let mut store = Store::load(&paths.store).unwrap();
         let ws = store.add_workspace("Scran", dir.path()).unwrap().0;
         let a = store
-            .add_agent(&ws, Some("agent 2"), AgentKind::Claude)
+            .add_agent(&ws, Some("agent 2"), kind)
             .unwrap();
         let fake = FakeNotifier::default();
         let banners = fake.0.clone();
@@ -500,6 +574,165 @@ mod tests {
         );
     }
 
+    fn start(id: &str) -> HookEvent {
+        HookEvent::SessionStart {
+            claude_session_id: id.into(),
+        }
+    }
+
+    fn ended() -> HookEvent {
+        HookEvent::SessionEnded {
+            reason: "prompt_input_exit".into(),
+        }
+    }
+
+    fn stored(f: &Fixture) -> hmux_core::store::Agent {
+        f.state
+            .store
+            .lock()
+            .unwrap()
+            .agent(&AgentId(f.agent.clone()))
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn claude_in_a_shell_marks_it_claude_active_and_follows_hooks() {
+        let f = fixture_of(AgentKind::Shell);
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, start("s-1")), &mut sink);
+        assert!(stored(&f).claude_active);
+        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
+        assert_eq!(stored(&f).status, Status::NeedsYou);
+        assert_eq!(
+            sink.0,
+            vec![
+                (f.agent.clone(), Status::Idle),
+                (f.agent.clone(), Status::Running),
+                (f.agent.clone(), Status::NeedsYou)
+            ]
+        );
+        assert_eq!(sink.1, vec![true, true, true]);
+        assert_eq!(f.banners.lock().unwrap().len(), 1);
+        let reloaded = Store::load(&f.state.paths.store).unwrap();
+        assert!(reloaded.agent(&AgentId(f.agent.clone())).unwrap().claude_active);
+    }
+
+    #[test]
+    fn claude_exiting_a_shell_leaves_it_idle_and_trackable() {
+        let f = fixture_of(AgentKind::Shell);
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, start("s-1")), &mut sink);
+        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        handle_msg(&f.state, msg(&f.agent, ended()), &mut sink);
+        let a = stored(&f);
+        assert_eq!(a.status, Status::Idle, "zsh is still alive");
+        assert!(!a.claude_active);
+        assert_eq!(sink.0.last().unwrap(), &(f.agent.clone(), Status::Idle));
+        assert_eq!(sink.1.last(), Some(&false));
+        assert!(f.banners.lock().unwrap().is_empty());
+        let reloaded = Store::load(&f.state.paths.store).unwrap();
+        assert!(!reloaded.agent(&AgentId(f.agent.clone())).unwrap().claude_active);
+        // Running claude again in the same terminal is tracked.
+        handle_msg(&f.state, msg(&f.agent, start("s-2")), &mut sink);
+        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        let a = stored(&f);
+        assert!(a.claude_active);
+        assert_eq!(a.status, Status::Running);
+        assert_eq!(a.claude_session_id.as_deref(), Some("s-2"));
+    }
+
+    #[test]
+    fn claude_clear_ends_session_but_keeps_tracking() {
+        // Real log: SessionEnded{reason:"clear"} then SessionStart 90 ms later.
+        let f = fixture();
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, start("s-1")), &mut sink);
+        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        handle_msg(
+            &f.state,
+            msg(&f.agent, HookEvent::SessionEnded { reason: "clear".into() }),
+            &mut sink,
+        );
+        let a = stored(&f);
+        assert_eq!(a.status, Status::Idle, "Claude is still alive in the pane");
+        assert!(!a.claude_active, "claude-kind agents never set the flag");
+        assert_eq!(a.claude_session_id.as_deref(), Some("s-1"), "kept until the next start");
+        handle_msg(&f.state, msg(&f.agent, start("s-2")), &mut sink);
+        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        let a = stored(&f);
+        assert_eq!(a.status, Status::Running);
+        assert_eq!(a.claude_session_id.as_deref(), Some("s-2"));
+        assert!(f.banners.lock().unwrap().is_empty());
+    }
+
+    fn set_stopped(f: &Fixture) {
+        f.state
+            .store
+            .lock()
+            .unwrap()
+            .agent_mut(&AgentId(f.agent.clone()))
+            .unwrap()
+            .status = Status::Stopped;
+    }
+
+    #[test]
+    fn stuck_stopped_agent_with_live_session_is_revived() {
+        let f = fixture();
+        set_stopped(&f);
+        let session = stored(&f).session;
+        let live = |s: &str| s == session;
+        let mut sink = RecSink::default();
+        handle_msg_with(&f.state, msg(&f.agent, start("s-9")), &mut sink, &live);
+        assert_eq!(stored(&f).status, Status::Idle);
+        assert_eq!(stored(&f).claude_session_id.as_deref(), Some("s-9"));
+        handle_msg_with(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink, &live);
+        assert_eq!(stored(&f).status, Status::Running);
+        assert_eq!(
+            sink.0,
+            vec![(f.agent.clone(), Status::Idle), (f.agent.clone(), Status::Running)]
+        );
+        let reloaded = Store::load(&f.state.paths.store).unwrap();
+        assert_eq!(reloaded.agent(&AgentId(f.agent.clone())).unwrap().status, Status::Running);
+    }
+
+    #[test]
+    fn revived_by_a_mid_session_event_follows_it() {
+        // A Notification that keeps the current status must not leave a
+        // revived agent Stopped.
+        let f = fixture();
+        set_stopped(&f);
+        let live = |_: &str| true;
+        let mut sink = RecSink::default();
+        handle_msg_with(
+            &f.state,
+            msg(
+                &f.agent,
+                HookEvent::Notification {
+                    kind: hmux_core::hook_event::NotificationKind::IdlePrompt,
+                    message: String::new(),
+                },
+            ),
+            &mut sink,
+            &live,
+        );
+        assert_eq!(stored(&f).status, Status::Idle);
+        assert_eq!(sink.0, vec![(f.agent.clone(), Status::Idle)]);
+    }
+
+    #[test]
+    fn stopped_agent_whose_session_is_gone_stays_stopped() {
+        let f = fixture();
+        set_stopped(&f);
+        let mut sink = RecSink::default();
+        handle_msg_with(&f.state, msg(&f.agent, start("s-9")), &mut sink, &|_: &str| false);
+        handle_msg_with(&f.state, msg(&f.agent, perm()), &mut sink, &|_: &str| false);
+        assert_eq!(stored(&f).status, Status::Stopped);
+        assert!(sink.0.is_empty());
+        assert!(f.banners.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn spool_drained_on_start_produces_banner() {
         let f = fixture();
@@ -510,7 +743,7 @@ mod tests {
         .unwrap();
         spool::append(&f.state.paths.spool, &msg(&f.agent, perm())).unwrap();
         let mut sink = RecSink::default();
-        drain_spool(&f.state, &mut sink);
+        drain_spool(&f.state, &mut sink, &|_: &str| false);
         assert_eq!(f.banners.lock().unwrap().len(), 1);
         assert_eq!(
             sink.0,
@@ -563,7 +796,7 @@ mod tests {
     #[derive(Default)]
     struct UsageSink(Vec<UsageDto>);
     impl EventSink for UsageSink {
-        fn agent_status(&mut self, _: &str, _: Status) {}
+        fn agent_status(&mut self, _: &str, _: Status, _: bool) {}
         fn usage_changed(&mut self, u: &UsageDto) {
             self.0.push(u.clone());
         }

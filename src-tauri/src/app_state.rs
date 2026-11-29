@@ -209,6 +209,7 @@ impl CoreState {
                 ));
                 a.status = Status::Stopped;
                 a.status_changed_ms = now;
+                a.claude_active = false;
                 changed.push(a.id.0.clone());
             }
             if !changed.is_empty() {
@@ -218,7 +219,7 @@ impl CoreState {
             }
         }
         for id in changed {
-            sink.agent_status(&id, Status::Stopped);
+            sink.agent_status(&id, Status::Stopped, false);
         }
     }
 
@@ -357,11 +358,12 @@ impl CoreState {
         ));
         a.status = new;
         a.status_changed_ms = now_ms();
+        let claude_active = a.claude_active;
         if let Err(e) = store.save() {
             eventlog::log(format!("store save failed: {e:#}"));
         }
         drop(store);
-        sink.agent_status(agent_id, new);
+        sink.agent_status(agent_id, new, claude_active);
     }
 }
 
@@ -539,10 +541,11 @@ impl AppState {
             ));
             a.status = Status::Stopped;
             a.status_changed_ms = now_ms();
+            a.claude_active = false;
         }
         store.save()?;
         drop(store);
-        sink.agent_status(agent_id, Status::Stopped);
+        sink.agent_status(agent_id, Status::Stopped, false);
         Ok(())
     }
 
@@ -660,11 +663,12 @@ impl AppState {
                 ));
                 a.status = Status::Stopped;
                 a.status_changed_ms = now_ms();
+                a.claude_active = false;
                 if let Err(se) = store.save() {
                     eventlog::log(format!("store save failed: {se:#}"));
                 }
                 drop(store);
-                sink.agent_status(agent_id, Status::Stopped);
+                sink.agent_status(agent_id, Status::Stopped, false);
             }
             return Err(e).context("restarting agent tmux session");
         }
@@ -677,9 +681,10 @@ impl AppState {
         ));
         a.status = Status::Idle;
         a.status_changed_ms = now_ms();
+        a.claude_active = false;
         store.save()?;
         drop(store);
-        sink.agent_status(agent_id, Status::Idle);
+        sink.agent_status(agent_id, Status::Idle, false);
         Ok(())
     }
 
@@ -846,7 +851,7 @@ mod tests {
         #[derive(Default)]
         struct RecSink(Vec<(String, Status)>);
         impl EventSink for RecSink {
-            fn agent_status(&mut self, agent_id: &str, status: Status) {
+            fn agent_status(&mut self, agent_id: &str, status: Status, _claude_active: bool) {
                 self.0.push((agent_id.to_string(), status));
             }
         }
@@ -958,12 +963,14 @@ mod tests {
         fn dead_session_marked_stopped_saved_and_emitted() {
             let dir = tempfile::tempdir().unwrap();
             let (core, a, b) = core(&dir);
+            lock(&core.store).agent_mut(&a).unwrap().claude_active = true;
             let live = vec![lock(&core.store).agent(&b).unwrap().session.clone()];
             let mut sink = RecSink::default();
             core.reconcile_live(&live, now_ms() + 1, &mut sink);
             assert_eq!(sink.0, vec![(a.0.clone(), Status::Stopped)]);
             let reloaded = Store::load(&core.paths.store).unwrap();
             assert_eq!(reloaded.agent(&a).unwrap().status, Status::Stopped);
+            assert!(!reloaded.agent(&a).unwrap().claude_active);
             assert_eq!(reloaded.agent(&b).unwrap().status, Status::Running);
             // Idempotent: nothing more to emit.
             let mut sink2 = RecSink::default();
@@ -1005,7 +1012,7 @@ mod tests {
         #[derive(Default)]
         struct RecSink(Vec<Ev>);
         impl EventSink for RecSink {
-            fn agent_status(&mut self, agent_id: &str, status: Status) {
+            fn agent_status(&mut self, agent_id: &str, status: Status, _claude_active: bool) {
                 self.0.push(Ev::Status(agent_id.into(), status));
             }
             fn agent_removed(&mut self, agent_id: &str) {
@@ -1140,11 +1147,13 @@ mod tests {
         fn stop_kills_session_marks_stopped_and_emits() {
             let f = fx();
             let (a, sa) = spawn(&f);
+            lock(&f.state.store).agent_mut(&a).unwrap().claude_active = true;
             let mut sink = RecSink::default();
             f.state.stop_agent(&a.0, &mut sink).unwrap();
             assert_eq!(sink.0, vec![Ev::Status(a.0.clone(), Status::Stopped)]);
             assert!(!f.state.tmux.has_session(&sa).unwrap());
             assert_eq!(reload(&f).agent(&a).unwrap().status, Status::Stopped);
+            assert!(!reload(&f).agent(&a).unwrap().claude_active);
             // Stopping again (no session) still succeeds and emits.
             f.state.stop_agent(&a.0, &mut sink).unwrap();
             assert_eq!(sink.0.len(), 2);
@@ -1159,6 +1168,7 @@ mod tests {
                 let ag = store.agent_mut(&a).unwrap();
                 ag.claude_session_id = Some("sid-1".into());
                 ag.status = Status::NeedsYou;
+                ag.claude_active = true;
             }
             let marker = f._dir.path().join("restarted");
             let probe = format!("touch {}; sleep 30", marker.display());
@@ -1181,6 +1191,7 @@ mod tests {
             // session not been killed; the marker proves the new one runs.
             wait_for(|| marker.exists());
             assert_eq!(reload(&f).agent(&a).unwrap().status, Status::Idle);
+            assert!(!reload(&f).agent(&a).unwrap().claude_active);
         }
 
         #[test]

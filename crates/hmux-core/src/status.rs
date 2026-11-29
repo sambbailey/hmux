@@ -57,7 +57,10 @@ pub fn transition(current: Status, ev: &HookEvent, view: ViewCtx) -> (Status, Op
                 )
             }
         }
-        HookEvent::SessionEnded { .. } => (Status::Stopped, None),
+        // Claude Code ends a session on /clear, /resume, logout and exit;
+        // the pane (and often Claude) lives on. Stopped comes only from the
+        // tmux session going away or the user's Stop.
+        HookEvent::SessionEnded { .. } => (Status::Idle, None),
     };
     if new == current {
         (new, None)
@@ -164,8 +167,14 @@ mod tests {
         assert_eq!(transition(Status::Running, &none, AWAY), (Status::Done, Some(Alert::Done { summary: None })));
     }
     #[test]
-    fn session_ended_stopped() {
-        assert_eq!(t(Status::Running, HookEvent::SessionEnded { reason: "x".into() }), (Status::Stopped, None));
+    fn session_ended_idle_never_stopped() {
+        // /clear, /resume, logout end a Claude session while its pane lives
+        // on; only the tmux session going away means Stopped.
+        for reason in ["clear", "logout", "prompt_input_exit", "other"] {
+            let ev = HookEvent::SessionEnded { reason: reason.into() };
+            assert_eq!(t(Status::Running, ev.clone()), (Status::Idle, None));
+            assert_eq!(transition(Status::Done, &ev, HERE), (Status::Idle, None));
+        }
     }
     #[test]
     fn no_repeat_alert_when_already_needs_you() {
