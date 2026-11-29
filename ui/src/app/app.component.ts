@@ -12,7 +12,8 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { AgentDto, AgmenApi, SettingsDto, StateDto, WorkspaceDto } from './api.service';
+import { NgTemplateOutlet } from '@angular/common';
+import { AgentDto, AgentKind, AgmenApi, SettingsDto, StateDto, WorkspaceDto } from './api.service';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { statusLabel } from './status';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
@@ -53,9 +54,26 @@ function typingInField(el: Element | null): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [TerminalPaneComponent, WorkspaceRailComponent, SettingsPanelComponent],
+  imports: [NgTemplateOutlet, TerminalPaneComponent, WorkspaceRailComponent, SettingsPanelComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()' },
   template: `
+    <!-- Kind icon (Claude ✳ or Terminal >_) with the status dot on its corner. -->
+    <ng-template #kindIcon let-a>
+      <span class="kind" [class.shell]="a.kind === 'shell'">
+        @if (a.kind === 'shell') {
+          <svg class="ic-shell" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M2.5 4l4 4-4 4M8.5 12.5h5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        } @else {
+          <svg class="ic-claude" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M8 1.25v4.25M8 10.5v4.25M1.25 8H5.5M10.5 8h4.25M3.2 3.2l3 3M9.8 9.8l3 3M12.8 3.2l-3 3M6.2 9.8l-3 3" fill="none" stroke="#d97757" stroke-width="1.9" stroke-linecap="round"/>
+          </svg>
+        }
+        @if (showDot(a)) {
+          <span class="dot" [class.pulse]="a.status === 'needs_you'" [style.background]="color(a.status)"></span>
+        }
+      </span>
+    </ng-template>
     @if (mac || workspace()) {
       <!-- Title bar: window controls (macOS) then the selected project's agent tabs. -->
       <div class="chrome" data-tauri-drag-region>
@@ -83,7 +101,7 @@ function typingInField(el: Element | null): boolean {
                 (dblclick)="editingId.set(a.id)"
                 (contextmenu)="openMenu($event, a)"
               >
-                <span class="dot" [class.pulse]="a.status === 'needs_you'" [style.background]="color(a.status)"></span>
+                <ng-container *ngTemplateOutlet="kindIcon; context: { $implicit: a }" />
                 @if (editingId() === a.id) {
                   <input
                     #rename
@@ -105,7 +123,7 @@ function typingInField(el: Element | null): boolean {
                     [attr.aria-selected]="a.id === selectedId() && !settingsOpen()"
                   >
                     <span class="name">{{ a.name }}</span>
-                    <span class="sr">{{ label(a.status) }}</span>
+                    <span class="sr">{{ statusText(a) }}</span>
                   </button>
                   <button
                     type="button"
@@ -128,7 +146,14 @@ function typingInField(el: Element | null): boolean {
             </div>
           }
           </div>
-          <button type="button" class="icon-btn new" title="New agent" aria-label="New agent" (click)="newAgent()">
+          <button
+            type="button"
+            class="icon-btn new"
+            title="New agent (⌘T) or terminal (⇧⌘T)"
+            aria-label="New agent"
+            aria-haspopup="menu"
+            (click)="openNewMenu()"
+          >
             <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v9M1.5 6h9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           </button>
         }
@@ -171,9 +196,11 @@ function typingInField(el: Element | null): boolean {
           } @else {
             <header class="pane-head">
               @if (selectedAgent(); as a) {
-                <span class="dot" [class.pulse]="a.status === 'needs_you'" [style.background]="color(a.status)"></span>
+                <ng-container *ngTemplateOutlet="kindIcon; context: { $implicit: a }" />
                 <span class="pane-name">{{ a.name }}</span>
-                <span class="pane-status" [class.attn]="a.status === 'needs_you'">{{ label(a.status) }}</span>
+                @if (showDot(a)) {
+                  <span class="pane-status" [class.attn]="a.status === 'needs_you'">{{ label(a.status) }}</span>
+                }
               }
               <span class="project" [class.lead]="!selectedAgent()">
                 <svg class="folder" width="14" height="12" viewBox="0 0 16 14" aria-hidden="true">
@@ -212,7 +239,10 @@ function typingInField(el: Element | null): boolean {
                 @if (workspace()!.agents.length === 0) {
                   <h2>No agents yet</h2>
                   <p>Start a Claude Code agent in {{ workspace()!.name }}.</p>
-                  <button type="button" class="primary" (click)="newAgent()">New Agent</button>
+                  <div class="actions">
+                    <button type="button" class="primary" (click)="newAgent()">New Agent</button>
+                    <button type="button" class="secondary" (click)="newAgent('shell')">New Terminal</button>
+                  </div>
                 } @else {
                   <h2>No agent selected</h2>
                   <p>Choose an agent tab above.</p>
@@ -266,15 +296,16 @@ function typingInField(el: Element | null): boolean {
       }
       .tabs-wrap:hover .thumb { background: rgba(255, 255, 255, 0.3); }
       .tab {
+        --tab-bg: var(--sidebar-bg);
         position: relative; flex: none; box-sizing: border-box;
         display: flex; align-items: center; gap: 8px;
         height: 32px; min-width: 120px; max-width: 240px; padding: 0 6px 0 12px;
         border: 1px solid transparent; border-radius: 8px; color: var(--text-2);
         transition: background-color 120ms var(--ease), color 120ms var(--ease), border-color 120ms var(--ease);
       }
-      .tab:hover { background: var(--hover); color: var(--text); }
+      .tab:hover { --tab-bg: #2e2f32; background: var(--hover); color: var(--text); }
       .tab.selected {
-        background: var(--surface); color: var(--text);
+        --tab-bg: var(--surface); background: var(--surface); color: var(--text);
         border-color: rgba(255, 255, 255, 0.08); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
       }
       .tab:has(.tab-btn:focus-visible) { outline: 2px solid var(--accent); outline-offset: -1px; }
@@ -310,6 +341,14 @@ function typingInField(el: Element | null): boolean {
       .new { margin-left: 2px; }
       /* No colour transition: the dot must change with its label, not after it. */
       .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+      .kind { position: relative; flex: none; display: grid; place-items: center; width: 14px; height: 14px; }
+      .kind svg { display: block; }
+      .kind.shell { color: var(--text-2); }
+      /* The status dot sits on the icon's corner, cut out of the tab surface. */
+      .kind .dot {
+        position: absolute; right: -3px; bottom: -3px; width: 7px; height: 7px;
+        box-shadow: 0 0 0 2px var(--tab-bg, var(--pane-bg));
+      }
       .pulse { animation: pulse 1.6s ease-in-out infinite; }
       @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
@@ -320,7 +359,7 @@ function typingInField(el: Element | null): boolean {
         height: 36px; padding: 0 16px; border-bottom: 1px solid var(--hairline);
         user-select: none; -webkit-user-select: none; white-space: nowrap; overflow: hidden;
       }
-      .pane-name { flex: 0 1 auto; min-width: 48px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; }
+      .pane-name { flex: 0 1 auto; min-width: 24px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; }
       .pane-status { flex: none; color: var(--text-3); font-size: 12px; }
       .pane-status.attn { color: var(--st-needs-you); font-weight: 500; }
       .project { flex: 0 1000 auto; min-width: 0; display: flex; align-items: center; gap: 6px; margin-left: 12px; }
@@ -340,6 +379,14 @@ function typingInField(el: Element | null): boolean {
       .glyph { color: var(--text-3); margin-bottom: 4px; }
       .empty h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
       .empty p { margin: 0 0 8px; color: var(--text-2); }
+      .actions { display: flex; gap: 8px; }
+      .secondary {
+        padding: 6px 12px; border-radius: 6px; border: 1px solid var(--field-border); background: transparent;
+        color: var(--text); font-weight: 500; transition: background-color 120ms var(--ease);
+      }
+      .secondary:hover { background: var(--hover); }
+      .secondary:active { background: var(--selected); }
+      .secondary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
       /* Create workspace */
       .create {
@@ -531,10 +578,27 @@ export class AppComponent implements OnInit, OnDestroy {
     el.scrollLeft += e.deltaY;
   }
 
+  /** Shells have no needs-you/done states: they show a dot only when stopped. */
+  showDot(agent: AgentDto): boolean {
+    return agent.kind !== 'shell' || agent.status === 'stopped';
+  }
+
+  /** Status in words: Claude agents their status, shells "Terminal" (or Stopped). */
+  statusText(agent: AgentDto): string {
+    return this.showDot(agent) ? statusLabel(agent.status) : 'Terminal';
+  }
+
   /** Tab tooltip: name, status and its ⌥⌘N shortcut (first nine only). */
   tabTitle(agent: AgentDto, index: number): string {
     const key = index < 9 ? ` · ⌥⌘${index + 1}` : '';
-    return `${agent.name} — ${statusLabel(agent.status)}${key}`;
+    return `${agent.name} — ${this.statusText(agent)}${key}`;
+  }
+
+  /** + button: native menu of Claude Code (⌘T) and Terminal (⇧⌘T). */
+  openNewMenu(): void {
+    this.menu
+      .showNew((kind) => void this.newAgent(kind))
+      .catch((e: unknown) => this.error.set(`Could not open menu: ${errText(e)}`));
   }
 
   /** Tab ×: same as the menu's Remove (confirm first). */
@@ -669,14 +733,14 @@ export class AppComponent implements OnInit, OnDestroy {
     this.editingWsId.set(null);
   }
 
-  async newAgent(): Promise<void> {
+  async newAgent(kind: AgentKind = 'claude'): Promise<void> {
     const ws = this.workspace();
     if (!ws) return;
     let agent: AgentDto;
     try {
-      agent = await this.api.createAgent(ws.id);
+      agent = await this.api.createAgent(ws.id, undefined, kind);
     } catch (e) {
-      this.error.set(`Could not start agent: ${errText(e)}`);
+      this.error.set(`Could not start ${kind === 'shell' ? 'terminal' : 'agent'}: ${errText(e)}`);
       return;
     }
     this.error.set(null);
@@ -738,7 +802,8 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * ⌘1-9 -> workspace N, ⌥⌘1-9 -> agent N (not while typing in a field);
+   * ⌘1-9 -> workspace N, ⌥⌘1-9 -> agent N, ⌘T / ⇧⌘T -> new agent / terminal
+   * (not while typing in a field);
    * ⌘, toggles settings anywhere; Esc closes settings unless a tab
    * rename field has it.
    */
@@ -759,7 +824,9 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     if (typingInField(active)) return;
     e.preventDefault();
-    if (s.kind === 'workspace') {
+    if (s.kind === 'new') {
+      void this.newAgent(s.agent);
+    } else if (s.kind === 'workspace') {
       const ws = this.workspaces()[s.index];
       if (ws) this.pickWorkspace(ws.id);
     } else {

@@ -76,4 +76,24 @@ describe('AgentMenuService', () => {
       expect.objectContaining({ kind: 'warning' }),
     );
   });
+
+  it('confirmRemove words a shell agent as closing its shell', async () => {
+    await new AgentMenuService().confirmRemove({ ...agent, name: 'zsh', kind: 'shell' });
+    expect(ask).toHaveBeenCalledWith('Remove zsh? Its shell will be closed.', expect.anything());
+  });
+
+  it('showNew offers Claude Code and Terminal with their shortcuts, then closes', async () => {
+    const picked: string[] = [];
+    await new AgentMenuService().showNew((k) => picked.push(k));
+    expect(menu.items.map((i) => [i.text, i.accelerator])).toEqual([
+      ['Claude Code', 'CmdOrCtrl+T'],
+      ['Terminal', 'CmdOrCtrl+Shift+T'],
+    ]);
+    expect(menu.popup).toHaveBeenCalledTimes(1);
+    menu.items[1].action();
+    menu.items[0].action();
+    expect(picked).toEqual(['shell', 'claude']);
+    expect(menu.close).toHaveBeenCalledTimes(1);
+    for (const i of menu.items) expect(i.close).toHaveBeenCalledTimes(1);
+  });
 });

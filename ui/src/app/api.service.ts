@@ -3,10 +3,15 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 
+/** `claude` runs Claude Code; `shell` is a plain login shell (Terminal). */
+export type AgentKind = 'claude' | 'shell';
+
 export interface AgentDto {
   id: string;
   name: string;
   status: string;
+  /** Absent (older state) means `claude`. */
+  kind?: AgentKind;
 }
 export interface WorkspaceDto {
   id: string;
@@ -83,8 +88,8 @@ export class AgmenApi {
     const picked = await open({ directory: true, multiple: false });
     return typeof picked === 'string' ? picked : null;
   }
-  createAgent(workspaceId: string, name?: string): Promise<AgentDto> {
-    return invoke<AgentDto>('create_agent', { workspaceId, name });
+  createAgent(workspaceId: string, name?: string, kind: AgentKind = 'claude'): Promise<AgentDto> {
+    return invoke<AgentDto>('create_agent', { workspaceId, name, kind });
   }
   async attachPane(
     agentId: string,

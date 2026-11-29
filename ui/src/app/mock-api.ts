@@ -6,6 +6,7 @@
 import type {
   AgentDto,
   AgentIdEvent,
+  AgentKind,
   AgentStatusEvent,
   AgentUpdatedEvent,
   AgmenApi,
@@ -126,6 +127,24 @@ export function mockTranscript(agent: AgentDto, cwd: string, cols = 100): string
   return out;
 }
 
+/** A login zsh in the project folder. */
+export function mockShell(cwd: string): string[] {
+  const dir = cwd.split('/').pop() ?? cwd;
+  const prompt = `${GREEN}you@mac${R} ${BLUE}${dir}${R} %`;
+  return [
+    `Last login: Sun Nov 29 18:02:11 on ttys004`,
+    `${prompt} git status --short`,
+    ` M src/sync/client.ts`,
+    `?? src/sync/retry.ts`,
+    `${prompt} npm run dev`,
+    '',
+    `  ${GREEN}VITE v7.1.3${R}  ready in ${BOLD}412${R} ms`,
+    '',
+    `  ${GREEN}➜${R}  ${BOLD}Local${R}:   ${BLUE}http://localhost:5173/${R}`,
+    `  ${GREY}➜  Network: use --host to expose${R}`,
+  ];
+}
+
 /** `?mock=1&scenario=empty` (no agents) or `scenario=new` (no workspace). */
 export type MockScenario = 'full' | 'empty' | 'new';
 
@@ -154,6 +173,8 @@ function initialState(scenario: MockScenario): StateDto {
           { id: 'a4', name: 'api review', status: 'needs_you' },
           { id: 'a5', name: 'db migration', status: 'stopped' },
           { id: 'a6', name: 'agent 6', status: 'idle' },
+          { id: 'a9', name: 'zsh', status: 'idle', kind: 'shell' },
+          { id: 'a10', name: 'dev server', status: 'idle', kind: 'shell' },
         ],
       },
       {
@@ -188,7 +209,7 @@ export class MockAgmenApi implements Api {
   private nextGen = 1;
   private ticker?: ReturnType<typeof setInterval>;
   private step = 0;
-  private nextId = 9;
+  private nextId = 11;
   private nextWs = 4;
   private settings: SettingsDto = { ...DEFAULT_SETTINGS };
 
@@ -197,7 +218,7 @@ export class MockAgmenApi implements Api {
   }
 
   async appVersion(): Promise<string> {
-    return '0.1.0 · mock';
+    return '0.2.0 · mock';
   }
   async getState(): Promise<StateDto> {
     return structuredClone(this.state);
@@ -256,9 +277,11 @@ export class MockAgmenApi implements Api {
   async pickFolder(): Promise<string | null> {
     return `/Users/you/Development/project-${this.nextWs}`;
   }
-  async createAgent(workspaceId: string, name?: string): Promise<AgentDto> {
+  /** Like the backend: a shell is named after itself (zsh). */
+  async createAgent(workspaceId: string, name?: string, kind: AgentKind = 'claude'): Promise<AgentDto> {
     const n = this.nextId++;
-    const agent = { id: `a${n}`, name: name ?? `agent ${n}`, status: 'idle' };
+    const fallback = kind === 'shell' ? 'zsh' : `agent ${n}`;
+    const agent: AgentDto = { id: `a${n}`, name: name ?? fallback, status: 'idle', kind };
     this.state.workspaces.find((w) => w.id === workspaceId)?.agents.push(agent);
     return { ...agent };
   }
@@ -273,7 +296,7 @@ export class MockAgmenApi implements Api {
     const agent = ws?.agents.find((a) => a.id === agentId);
     if (!ws || !agent) throw new Error(`no such agent: ${agentId}`);
     const enc = new TextEncoder();
-    const lines = mockTranscript(agent, ws.path, cols);
+    const lines = agent.kind === 'shell' ? mockShell(ws.path) : mockTranscript(agent, ws.path, cols);
     const timers = lines.map((line, i) =>
       setTimeout(
         () => onData(enc.encode(line + (i < lines.length - 1 ? '\r\n' : ''))),
@@ -401,6 +424,10 @@ export class MockAgmenApi implements Api {
 /** Browser stand-in for the native agent menu: no native menu exists there. */
 export class MockAgentMenuService implements Pick<AgentMenuService, keyof AgentMenuService> {
   async show(_agent: AgentDto, _onAction: (a: AgentMenuAction) => void): Promise<void> {}
+  /** No native menu in the browser: + starts a Claude Code agent (⇧⌘T still makes a Terminal). */
+  async showNew(onPick: (kind: AgentKind) => void): Promise<void> {
+    onPick('claude');
+  }
   async confirmRemove(agent: AgentDto): Promise<boolean> {
     return window.confirm(`Remove ${agent.name}?`);
   }

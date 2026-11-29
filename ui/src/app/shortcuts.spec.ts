@@ -22,6 +22,12 @@ describe('matchShortcut', () => {
     [k('Comma', { metaKey: true, shiftKey: true }), null],
     [k('Comma', { metaKey: true, altKey: true }), null],
     [k('Comma', { metaKey: true, ctrlKey: true }), null],
+    [k('KeyT', { metaKey: true }), { kind: 'new', agent: 'claude' }],
+    [k('KeyT', { metaKey: true, shiftKey: true }), { kind: 'new', agent: 'shell' }],
+    [k('KeyT'), null],
+    [k('KeyT', { shiftKey: true }), null],
+    [k('KeyT', { metaKey: true, altKey: true }), null],
+    [k('KeyT', { metaKey: true, ctrlKey: true }), null],
   ])('%j', (e, want) => {
     expect(matchShortcut(e)).toEqual(want);
   });

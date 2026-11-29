@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { Component, input } from '@angular/core';
 import { AppComponent, tildePath } from './app.component';
-import { AgmenApi, StateDto } from './api.service';
+import { AgentKind, AgmenApi, StateDto } from './api.service';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.service';
@@ -15,6 +15,8 @@ class StubPane {
 
 let menu: {
   show: ReturnType<typeof vi.fn>;
+  showNew: ReturnType<typeof vi.fn>;
+  pickNew?: (k: AgentKind) => void;
   confirmRemove: ReturnType<typeof vi.fn>;
   pick?: (a: AgentMenuAction) => void;
 };
@@ -34,6 +36,9 @@ function setup(
   menu = {
     show: vi.fn(async (_agent: unknown, onAction: (a: AgentMenuAction) => void) => {
       menu.pick = onAction;
+    }),
+    showNew: vi.fn(async (onPick: (k: AgentKind) => void) => {
+      menu.pickNew = onPick;
     }),
     confirmRemove: vi.fn(async () => confirm),
   };
@@ -363,6 +368,119 @@ describe('AppComponent', () => {
     expect(f.componentInstance.selectedId()).toBe('a1');
   });
 
+  describe('agent kinds', () => {
+    const mixed: StateDto = {
+      workspaces: [
+        {
+          id: 'w1',
+          name: 'Remux',
+          path: '/Users/me/Developer/Remux',
+          agents: [
+            { id: 'a1', name: 'agent 1', status: 'needs_you', kind: 'claude' },
+            { id: 's1', name: 'zsh', status: 'idle', kind: 'shell' },
+            { id: 's2', name: 'old shell', status: 'stopped', kind: 'shell' },
+          ],
+        },
+      ],
+    };
+    const created = (kind: AgentKind) => ({ id: 'n1', name: kind === 'shell' ? 'zsh' : 'agent 9', status: 'idle', kind });
+    const press = (init: KeyboardEventInit, target: EventTarget = document.body) => {
+      const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+      target.dispatchEvent(ev);
+      return ev;
+    };
+
+    it('tabs_show_kind_icons_and_shells_drop_the_status_dot', async () => {
+      setup(mixed);
+      const f = await render();
+      const [claude, shell, stopped] = rows(f);
+      expect(claude.querySelector('.kind .ic-claude')).toBeTruthy();
+      expect(claude.querySelector('.kind .dot.pulse')).toBeTruthy();
+      expect(claude.title).toBe('agent 1 — Needs you · ⌥⌘1');
+      expect(shell.querySelector('.kind.shell .ic-shell')).toBeTruthy();
+      expect(shell.querySelector('.ic-claude')).toBeNull();
+      expect(shell.querySelector('.dot')).toBeNull();
+      expect(shell.title).toBe('zsh — Terminal · ⌥⌘2');
+      expect(stopped.querySelector('.dot')).toBeTruthy();
+      expect(stopped.title).toBe('old shell — Stopped · ⌥⌘3');
+    });
+
+    it('agents_without_kind_are_claude', async () => {
+      setup(twoAgents);
+      const f = await render();
+      expect(rows(f)[0].querySelector('.ic-claude')).toBeTruthy();
+    });
+
+    it('pane_header_shows_shell_icon_name_and_path', async () => {
+      setup(mixed);
+      const f = await render();
+      rows(f)[1].click();
+      await settle(f);
+      const head = (f.nativeElement as HTMLElement).querySelector('.pane-head')!;
+      expect(head.querySelector('.ic-shell')).toBeTruthy();
+      expect(head.querySelector('.pane-name')?.textContent).toBe('zsh');
+      expect(head.querySelector('.pane-status')).toBeNull();
+      expect(head.querySelector('.ws-path')?.textContent).toBe('~/Developer/Remux');
+      rows(f)[0].click();
+      await settle(f);
+      expect(head.querySelector('.ic-claude')).toBeTruthy();
+      expect(head.querySelector('.pane-status')?.textContent).toBe('Needs you');
+    });
+
+    it('plus_menu_terminal_starts_a_shell', async () => {
+      const createAgent = vi.fn(async (_w: string, _n?: string, kind: AgentKind = 'claude') => created(kind));
+      setup(mixed, { createAgent });
+      const f = await render();
+      (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
+      await settle(f);
+      menu.pickNew!('shell');
+      await settle(f);
+      expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'shell');
+      expect(rows(f).length).toBe(4);
+      expect(rows(f)[3].querySelector('.ic-shell')).toBeTruthy();
+      expect(f.componentInstance.selectedId()).toBe('n1');
+    });
+
+    it('cmd_t_and_shift_cmd_t_start_agents', async () => {
+      const createAgent = vi.fn(async (_w: string, _n?: string, kind: AgentKind = 'claude') => created(kind));
+      setup(mixed, { createAgent });
+      const f = await render();
+      f.componentInstance.toggleSettings();
+      await settle(f);
+      const ev = press({ code: 'KeyT', metaKey: true });
+      await settle(f);
+      expect(ev.defaultPrevented).toBe(true);
+      expect(createAgent).toHaveBeenLastCalledWith('w1', undefined, 'claude');
+      expect(f.componentInstance.settingsOpen()).toBe(false);
+      press({ code: 'KeyT', metaKey: true, shiftKey: true });
+      await settle(f);
+      expect(createAgent).toHaveBeenLastCalledWith('w1', undefined, 'shell');
+      f.destroy();
+    });
+
+    it('cmd_t_ignored_while_renaming', async () => {
+      const createAgent = vi.fn(async (_w: string, _n?: string, kind: AgentKind = 'claude') => created(kind));
+      setup(mixed, { createAgent });
+      const f = await render();
+      rows(f)[0].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      await settle(f);
+      const ev = press({ code: 'KeyT', metaKey: true }, renameInput(f));
+      await settle(f);
+      expect(ev.defaultPrevented).toBe(false);
+      expect(createAgent).not.toHaveBeenCalled();
+      f.destroy();
+    });
+
+    it('empty_state_offers_a_terminal_too', async () => {
+      const createAgent = vi.fn(async (_w: string, _n?: string, kind: AgentKind = 'claude') => created(kind));
+      setup({ workspaces: [{ id: 'w1', name: 'Scran', path: '/x', agents: [] }] }, { createAgent });
+      const f = await render();
+      (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('main .empty button.secondary')!.click();
+      await settle(f);
+      expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'shell');
+    });
+  });
+
   it('overflowing_tab_strip_shows_a_scroll_indicator', async () => {
     setup(twoAgents);
     const f = await render();
@@ -386,7 +504,10 @@ describe('AppComponent', () => {
     const f = await render();
     (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
     await settle(f);
-    expect(createAgent).toHaveBeenCalledWith('w1');
+    expect(menu.showNew).toHaveBeenCalledTimes(1);
+    menu.pickNew!('claude');
+    await settle(f);
+    expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'claude');
     expect(rows(f).length).toBe(3);
     expect(rows(f)[2].classList).toContain('selected');
     expect(f.componentInstance.selectedId()).toBe('a9');
@@ -603,7 +724,7 @@ describe('AppComponent', () => {
     expect(rows(f).length).toBe(0);
     (empty!.querySelector('button') as HTMLButtonElement).click();
     await settle(f);
-    expect(createAgent).toHaveBeenCalledWith('w1');
+    expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'claude');
     expect(rows(f).length).toBe(1);
   });
 

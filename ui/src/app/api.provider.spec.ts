@@ -82,10 +82,24 @@ describe('MockAgmenApi', () => {
     s = await api.getState();
     expect(s.selectedWorkspaceId).toBe('w2');
     expect(events).toEqual([
-      ...['a1', 'a2', 'a3', 'a4', 'a5', 'a6'].map((a) => `agent ${a}`),
+      ...['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a9', 'a10'].map((a) => `agent ${a}`),
       'removed w1',
       'changed',
     ]);
+  });
+
+  it('shell agents stream a shell session and are created as zsh', async () => {
+    const api = new MockAgmenApi();
+    const chunks: Uint8Array[] = [];
+    const gen = await api.attachPane('a9', 100, 30, (b) => chunks.push(b));
+    await vi.advanceTimersByTimeAsync(5000);
+    const text = new TextDecoder().decode(new Uint8Array(chunks.flatMap((c) => Array.from(c))));
+    expect(text).toContain('Last login');
+    expect(text).not.toContain('Claude Code');
+    await api.detachPane('a9', gen);
+    const sh = await api.createAgent('w1', undefined, 'shell');
+    expect(sh).toMatchObject({ name: 'zsh', kind: 'shell' });
+    expect((await api.createAgent('w1')).kind).toBe('claude');
   });
 
   it('streams ANSI transcript bytes on attach', async () => {

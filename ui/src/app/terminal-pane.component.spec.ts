@@ -261,6 +261,9 @@ describe('TerminalPaneComponent', () => {
     expect(key('Digit1', { metaKey: true })).toBe(false);
     expect(key('Digit3', { metaKey: true, altKey: true })).toBe(false);
     expect(key('Comma', { metaKey: true })).toBe(false);
+    expect(key('KeyT', { metaKey: true })).toBe(false);
+    expect(key('KeyT', { metaKey: true, shiftKey: true })).toBe(false);
+    expect(key('KeyT')).toBe(true);
     expect(key('KeyA')).toBe(true);
     expect(key('Digit1')).toBe(true);
   });

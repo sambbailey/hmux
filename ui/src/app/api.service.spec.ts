@@ -26,7 +26,9 @@ describe('AgmenApi', () => {
 
   it('createAgent invokes create_agent', async () => {
     await new AgmenApi().createAgent('w1', 'bob');
-    expect(invoke).toHaveBeenCalledWith('create_agent', { workspaceId: 'w1', name: 'bob' });
+    expect(invoke).toHaveBeenCalledWith('create_agent', { workspaceId: 'w1', name: 'bob', kind: 'claude' });
+    await new AgmenApi().createAgent('w1', undefined, 'shell');
+    expect(invoke).toHaveBeenCalledWith('create_agent', { workspaceId: 'w1', name: undefined, kind: 'shell' });
   });
 
   it('agent actions invoke the right commands', async () => {
