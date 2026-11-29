@@ -18,8 +18,10 @@ pub const HOOK_EVENTS: [&str; 8] = [
     "SessionEnd",
 ];
 
-/// File name of the hook binary; our commands invoke a path ending in it.
-const HOOK_BIN_NAME: &str = "hootty-hook";
+/// File names of the hook binary, current first; our commands invoke a path
+/// ending in one of them. `agmen-hook` is the pre-rename name: entries Agmen
+/// wrote are recognised as ours so an install replaces them, not duplicates.
+const HOOK_BIN_NAMES: [&str; 2] = ["hootty-hook", "agmen-hook"];
 
 /// Add Hootty's hook entry for every event in [`HOOK_EVENTS`] to a Claude Code
 /// settings file. Existing Hootty entries are removed first (handles a moved
@@ -138,7 +140,8 @@ fn parse_sq(s: &str) -> Option<(String, &str)> {
 }
 
 /// True iff `cmd` is exactly a command [`hook_command`] writes:
-/// `test -x '<.../hootty-hook>' && '<same>' <Event>; exit 0`.
+/// `test -x '<.../hootty-hook>' && '<same>' <Event>; exit 0` (or the
+/// pre-rename `agmen-hook`).
 fn is_our_command(cmd: &str) -> bool {
     let Some(rest) = cmd.strip_prefix("test -x ") else {
         return false;
@@ -156,7 +159,9 @@ fn is_our_command(cmd: &str) -> bool {
         return false;
     };
     bin == bin2
-        && Path::new(&bin).file_name().is_some_and(|n| n == HOOK_BIN_NAME)
+        && Path::new(&bin)
+            .file_name()
+            .is_some_and(|n| HOOK_BIN_NAMES.iter().any(|b| n == *b))
         && HOOK_EVENTS.contains(&event)
 }
 
@@ -472,6 +477,66 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&s).unwrap(), first);
         assert_eq!(backups(dir.path()).len(), nb, "no backup when unchanged");
         assert!(ours_per_event(&read(&s)).iter().all(|(_, n)| *n == 1));
+    }
+
+    /// Settings as Agmen left them: its hook entries (old bundle path,
+    /// `agmen-hook`) next to the owner's own hooks.
+    fn agmen_fixture() -> (Value, &'static str) {
+        let old = "/Applications/Agmen.app/Contents/MacOS/agmen-hook";
+        let mut v = owner_fixture();
+        for ev in HOOK_EVENTS {
+            let arr = v["hooks"]
+                .as_object_mut()
+                .unwrap()
+                .entry(ev)
+                .or_insert_with(|| json!([]));
+            arr.as_array_mut().unwrap().push(json!({
+                "hooks": [{"type": "command", "command": expected_cmd(old, ev), "timeout": 5}]
+            }));
+        }
+        (v, old)
+    }
+
+    #[test]
+    fn install_replaces_legacy_agmen_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = dir.path().join("settings.json");
+        let (fixture, old) = agmen_fixture();
+        write_json(&s, &fixture);
+        assert_eq!(ours_per_event(&read(&s)).iter().map(|(_, n)| n).sum::<usize>(), 8);
+        assert!(!hooks_installed(&s, Path::new(BIN)).unwrap());
+
+        assert!(install_hooks(&s, Path::new(BIN)).unwrap());
+        let v = read(&s);
+        let text = serde_json::to_string(&v).unwrap();
+        assert!(!text.contains("agmen-hook"), "legacy entry left behind: {text}");
+        assert!(!text.contains(old), "{text}");
+        assert!(ours_per_event(&v).iter().all(|(_, n)| *n == 1), "{v}");
+        assert!(hooks_installed(&s, Path::new(BIN)).unwrap());
+        // The owner's hooks and other keys survive, in place.
+        assert_eq!(v["hooks"]["SessionStart"][0], owner_fixture()["hooks"]["SessionStart"][0]);
+        assert_eq!(v["hooks"]["UserPromptSubmit"][0], owner_fixture()["hooks"]["UserPromptSubmit"][0]);
+        assert_eq!(v["model"], "opus");
+        assert_eq!(v["statusLine"], owner_fixture()["statusLine"]);
+        // Idempotent afterwards.
+        assert!(!install_hooks(&s, Path::new(BIN)).unwrap());
+    }
+
+    #[test]
+    fn uninstall_removes_legacy_agmen_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = dir.path().join("settings.json");
+        write_json(&s, &agmen_fixture().0);
+        assert!(uninstall_hooks(&s).unwrap());
+        assert_eq!(read(&s), owner_fixture());
+    }
+
+    #[test]
+    fn foreign_agmen_named_tool_is_not_ours() {
+        // Only the exact command shape counts, whatever the binary name.
+        assert!(!is_our_command("agmen-hook Stop"));
+        assert!(!is_our_command("test -x '/x/agmen-hooks' && '/x/agmen-hooks' Stop; exit 0"));
+        assert!(is_our_command(&expected_cmd("/x/agmen-hook", "Stop")));
     }
 
     #[test]
