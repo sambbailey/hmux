@@ -50,6 +50,20 @@ export interface SettingsDto {
   sound: boolean;
   fontSize: number;
 }
+/** One Claude plan rate-limit window. */
+export interface UsageWindowDto {
+  /** Percent used, 0–100. */
+  pct: number;
+  /** Unix seconds when the window resets, if known. */
+  resetsAt: number | null;
+}
+/** Claude plan usage tapped from the statusline (`get_usage`, `usage-changed`). */
+export interface UsageDto {
+  fiveHour: UsageWindowDto | null;
+  sevenDay: UsageWindowDto | null;
+  /** Unix ms when it was observed. */
+  observedMs: number;
+}
 export interface HooksStatus {
   installed: boolean;
   settingsPath: string | null;
@@ -137,6 +151,13 @@ export class HmuxApi {
   /** Validates and saves; rejects with a string error when invalid. */
   updateSettings(settings: SettingsDto): Promise<SettingsDto> {
     return invoke<SettingsDto>('update_settings', { settings });
+  }
+  /** Latest plan usage; null when none was ever observed. */
+  getUsage(): Promise<UsageDto | null> {
+    return invoke<UsageDto | null>('get_usage');
+  }
+  onUsageChanged(cb: (e: UsageDto) => void): Promise<Unlisten> {
+    return this.on<UsageDto>('usage-changed', cb);
   }
   hooksStatus(): Promise<HooksStatus> {
     return invoke<HooksStatus>('hooks_status');

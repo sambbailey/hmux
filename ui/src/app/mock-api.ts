@@ -13,6 +13,7 @@ import type {
   HooksStatus,
   SettingsDto,
   StateDto,
+  UsageDto,
   WorkspaceDto,
   WorkspaceIdEvent,
 } from './api.service';
@@ -209,6 +210,25 @@ function initialState(scenario: MockScenario): StateDto {
   };
 }
 
+/** `?usage=` variants for the browser mock. */
+export type MockUsage = 'normal' | 'hot' | 'stale' | 'none';
+
+/** Sample plan usage: session resets in 1h 12m, week in 3 days at 09:00. */
+export function mockUsage(kind: MockUsage, now = Date.now()): UsageDto | null {
+  if (kind === 'none') return null;
+  const weekReset = new Date(now);
+  weekReset.setDate(weekReset.getDate() + 3);
+  weekReset.setHours(9, 0, 0, 0);
+  const session = Math.floor((now + 72 * 60_000) / 1000);
+  const week = Math.floor(weekReset.getTime() / 1000);
+  const [s, w] = kind === 'hot' ? [96, 82] : [26, 71];
+  return {
+    fiveHour: { pct: s, resetsAt: session },
+    sevenDay: { pct: w, resetsAt: week },
+    observedMs: kind === 'stale' ? now - 7 * 60 * 60_000 : now - 40_000,
+  };
+}
+
 /** Status sequence the first agent loops through, one step per tick. */
 const CYCLE = ['running', 'needs_you', 'running', 'done', 'idle'];
 const TICK_MS = 4000;
@@ -228,7 +248,11 @@ export class MockHmuxApi implements Api {
   private settings: SettingsDto = { ...DEFAULT_SETTINGS };
 
   /** `still`: no status cycling (stable screenshots). */
-  constructor(scenario: MockScenario = 'full', private readonly still = false) {
+  constructor(
+    scenario: MockScenario = 'full',
+    private readonly still = false,
+    private readonly usageKind: MockUsage = 'normal',
+  ) {
     this.state = stamp(initialState(scenario));
   }
 
@@ -362,6 +386,12 @@ export class MockHmuxApi implements Api {
     this.settings = { ...settings };
     this.emit('settings-changed', { ...this.settings });
     return { ...this.settings };
+  }
+  async getUsage(): Promise<UsageDto | null> {
+    return mockUsage(this.usageKind);
+  }
+  onUsageChanged(cb: (e: UsageDto) => void): Promise<Unlisten> {
+    return this.on('usage-changed', cb);
   }
   async hooksStatus(): Promise<HooksStatus> {
     return { installed: true, settingsPath: '/Users/you/.claude/settings.json' };

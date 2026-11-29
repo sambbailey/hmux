@@ -127,6 +127,19 @@ describe('HmuxApi', () => {
     ]);
   });
 
+  it('usage: get_usage and usage-changed', async () => {
+    invoke.mockClear();
+    listen.mockClear();
+    await new HmuxApi().getUsage();
+    expect(invoke.mock.calls).toEqual([['get_usage']]);
+    const got: unknown[] = [];
+    await new HmuxApi().onUsageChanged((e) => got.push(e));
+    expect(listen.mock.calls[0][0]).toBe('usage-changed');
+    const payload = { fiveHour: { pct: 26, resetsAt: 1 }, sevenDay: null, observedMs: 2 };
+    (listen.mock.calls[0][1] as (e: unknown) => void)({ payload });
+    expect(got).toEqual([payload]);
+  });
+
   it('listens for settings-changed', async () => {
     listen.mockClear();
     const got: unknown[] = [];

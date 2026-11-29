@@ -69,7 +69,9 @@ function setup(
     updateSettings: vi.fn(async (x: unknown) => x),
     hooksStatus: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
     reinstallHooks: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
+    getUsage: vi.fn(async (): Promise<unknown> => null),
     ...over,
+    onUsageChanged: async (cb: any) => ((handlers['usage'] = cb), () => {}),
     onSettingsChanged: async (cb: any) => ((handlers['settings'] = cb), () => {}),
     onAgentStatus: async (cb: any) => ((handlers['status'] = cb), () => {}),
     onFocusAgent: async (cb: any) => ((handlers['focus'] = cb), () => {}),
@@ -269,6 +271,31 @@ describe('AppComponent', () => {
       await settle(f);
       expect(panel(f)).toBeNull();
       expect(f.componentInstance.selectedId()).toBe('a1');
+      f.destroy();
+    });
+
+    it('usage_meter_hidden_without_data_then_follows_fetch_and_events', async () => {
+      const h = setup(twoAgents);
+      const f = await render();
+      const meter = () => el(f).querySelector<HTMLElement>('hmx-usage-meter')!;
+      expect(meter().classList).toContain('hidden');
+      expect(meter().querySelector('.pill')).toBeNull();
+      // Sits just left of the ⌘K button.
+      expect(meter().nextElementSibling?.classList).toContain('palette-btn');
+      const now = Date.now();
+      h['usage']({ fiveHour: { pct: 26, resetsAt: null }, sevenDay: { pct: 71, resetsAt: null }, observedMs: now });
+      await settle(f);
+      expect(meter().classList).not.toContain('hidden');
+      expect(Array.from(meter().querySelectorAll('.pct')).map((e) => e.textContent)).toEqual(['26%', '71%']);
+      f.destroy();
+    });
+
+    it('usage_meter_uses_fetched_usage_on_start', async () => {
+      setup(twoAgents, {
+        getUsage: async () => ({ fiveHour: { pct: 40, resetsAt: null }, sevenDay: null, observedMs: Date.now() }),
+      });
+      const f = await render();
+      expect(Array.from(el(f).querySelectorAll('hmx-usage-meter .pct')).map((e) => e.textContent)).toEqual(['40%']);
       f.destroy();
     });
 
