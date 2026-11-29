@@ -31,7 +31,7 @@ pub struct Tmux {
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Run `c` capturing stdout/stderr, killing it after `timeout`.
-fn output_with_timeout(mut c: Command, timeout: Duration, what: &str) -> anyhow::Result<Output> {
+pub(crate) fn output_with_timeout(mut c: Command, timeout: Duration, what: &str) -> anyhow::Result<Output> {
     let mut child = c
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -135,7 +135,7 @@ pub fn with_identity(command: &[String], extra_unset: &[String]) -> anyhow::Resu
 
 const NOT_FOUND: &str = "tmux not found — install with: brew install tmux";
 
-fn resolve_bin() -> Option<PathBuf> {
+pub fn resolve_bin() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = login_path()
         .split(':')
         .filter(|d| !d.is_empty())
@@ -156,6 +156,11 @@ impl Tmux {
     /// A manager using a specific tmux binary (tests use stand-ins).
     pub fn with_bin(socket_name: &str, conf: PathBuf, bin: PathBuf) -> Tmux {
         Tmux { socket_name: socket_name.to_string(), conf, bin, timeout: DEFAULT_TIMEOUT }
+    }
+
+    /// The tmux binary this manager runs.
+    pub fn bin(&self) -> &Path {
+        &self.bin
     }
 
     /// Per-command timeout (default [`DEFAULT_TIMEOUT`]).

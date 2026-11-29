@@ -1517,55 +1517,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
-name = "mavvy"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "block2",
- "dirs 6.0.0",
- "mavvy-core",
- "notify-rust",
- "objc2",
- "objc2-foundation",
- "objc2-user-notifications",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-opener",
- "tauri-plugin-single-instance",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "mavvy-core"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "dirs 6.0.0",
- "getrandom 0.3.4",
- "libc",
- "portable-pty",
- "regex",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "mavvy-hook"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "mavvy-core",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "html5ever"
 version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2229,6 +2180,55 @@ dependencies = [
  "log",
  "tendril",
  "web_atoms 0.3.0",
+]
+
+[[package]]
+name = "mavvy"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "block2",
+ "dirs 6.0.0",
+ "mavvy-core",
+ "notify-rust",
+ "objc2",
+ "objc2-foundation",
+ "objc2-user-notifications",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mavvy-core"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "dirs 6.0.0",
+ "getrandom 0.3.4",
+ "libc",
+ "portable-pty",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mavvy-hook"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "mavvy-core",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

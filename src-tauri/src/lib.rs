@@ -13,6 +13,7 @@ pub mod notify;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use mavvy_core::migrate;
 use mavvy_core::paths::Paths;
 use mavvy_core::settings::Settings;
 use mavvy_core::store::Store;
@@ -39,13 +40,35 @@ pub fn focus_agent(app: &AppHandle, agent_id: String) {
 }
 
 fn startup(app: &mut App) -> anyhow::Result<()> {
+    // Agmen -> Mavvy data dir, before anything creates the new one. Skipped
+    // when the data dir is overridden (tests, e2e).
+    let data_migration = match (std::env::var_os("MAVVY_DATA_DIR").filter(|d| !d.is_empty()), dirs::data_dir()) {
+        (None, Some(base)) => migrate::migrate_data_dir(&base),
+        _ => vec![],
+    };
     let paths = Paths::from_env()?;
     paths.ensure()?;
     eventlog::init(paths.event_log.clone());
     eventlog::log(format!("startup data_dir {}", paths.data_dir.display()));
+    for line in data_migration {
+        eventlog::log(line);
+    }
 
-    let socket = mavvy_core::paths::tmux_socket_name(std::env::var_os("MAVVY_TMUX_SOCKET"));
-    let tmux = Tmux::new(&socket, paths.tmux_conf.clone())?;
+    let socket_override = std::env::var_os("MAVVY_TMUX_SOCKET");
+    let mut socket = mavvy_core::paths::tmux_socket_name(socket_override.clone());
+    let mut tmux = Tmux::new(&socket, paths.tmux_conf.clone())?;
+    if socket_override.is_none_or(|s| s.to_string_lossy().trim().is_empty()) {
+        // Carry a live Agmen tmux server over to the `mavvy` socket name.
+        let dir = migrate::tmux_socket_dir(std::env::var_os("TMUX_TMPDIR"));
+        let m = migrate::migrate_tmux_socket(&dir, |p| migrate::tmux_answers(tmux.bin(), p));
+        for line in m.log {
+            eventlog::log(line);
+        }
+        if m.name != socket {
+            socket = m.name;
+            tmux = Tmux::new(&socket, paths.tmux_conf.clone())?;
+        }
+    }
     eventlog::log(format!("tmux ok socket {socket}"));
     // An already-running server may have inherited another terminal's
     // identity (TERM_PROGRAM=ghostty, TERMINFO, ...) from whoever started it.

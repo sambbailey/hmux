@@ -7,6 +7,7 @@ pub mod hook_event;
 pub mod ids;
 pub mod installer;
 pub mod ipc;
+pub mod migrate;
 pub mod paths;
 pub mod pty;
 pub mod settings;
