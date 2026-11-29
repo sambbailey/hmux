@@ -38,8 +38,8 @@ fn main() {
     std::process::exit(0);
 }
 
-/// `HMUX_<suffix>`, falling back to the pre-rename `AGMEN_<suffix>` (sessions
-/// started by Agmen still carry those).
+/// `HMUX_<suffix>`, falling back to the pre-rename `MAVVY_<suffix>` then
+/// `AGMEN_<suffix>` (sessions started by Mavvy or Agmen still carry those).
 fn env_nonempty(suffix: &str) -> Option<String> {
     hmux_core::env::var(suffix)
 }
@@ -88,7 +88,7 @@ fn run() {
 fn deliver(msg: &HookMessage) {
     let sent = match env_nonempty("SOCKET") {
         Some(sock) => ipc::send(&PathBuf::from(sock), msg, SEND_TIMEOUT),
-        None => Err(std::io::Error::other("HMUX_SOCKET (or AGMEN_SOCKET) unset")),
+        None => Err(std::io::Error::other("HMUX_SOCKET (or MAVVY_/AGMEN_SOCKET) unset")),
     };
     let Err(e) = sent else {
         return;
@@ -100,7 +100,7 @@ fn deliver(msg: &HookMessage) {
                 eprintln!("hmux-hook: spool append failed: {e}");
             }
         }
-        None => eprintln!("hmux-hook: HMUX_SPOOL (or AGMEN_SPOOL) unset; event dropped"),
+        None => eprintln!("hmux-hook: HMUX_SPOOL (or MAVVY_/AGMEN_SPOOL) unset; event dropped"),
     }
     if msg.event.is_attention() {
         relaunch::relaunch();

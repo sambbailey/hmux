@@ -17,13 +17,19 @@ const AGENT: &str = "a000001";
 /// Env vars the hook reads (current and pre-rename names); always cleared
 /// so a test run inside a real hmux/Agmen agent never talks to (or
 /// relaunches) the real app.
-const HOOK_ENV: [&str; 12] = [
+const HOOK_ENV: [&str; 18] = [
     "HMUX_AGENT_ID",
     "HMUX_SOCKET",
     "HMUX_SPOOL",
     "HMUX_RELAUNCH_CMD",
     "HMUX_RELAUNCH_ATTEMPTS",
     "HMUX_APP_BIN",
+    "MAVVY_AGENT_ID",
+    "MAVVY_SOCKET",
+    "MAVVY_SPOOL",
+    "MAVVY_RELAUNCH_CMD",
+    "MAVVY_RELAUNCH_ATTEMPTS",
+    "MAVVY_APP_BIN",
     "AGMEN_AGENT_ID",
     "AGMEN_SOCKET",
     "AGMEN_SPOOL",
@@ -271,6 +277,57 @@ fn legacy_agmen_env_still_works() {
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].agent_id, "a000002");
     assert!(rx.recv_timeout(Duration::from_millis(200)).is_err(), "legacy socket unused");
+}
+
+/// Sessions started by Mavvy carry only `MAVVY_*`; the hook delivers and
+/// spools for them, and `MAVVY_*` wins over `AGMEN_*` but loses to `HMUX_*`.
+#[test]
+fn legacy_mavvy_env_still_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("mavvy.sock");
+    let spool_path = dir.path().join("spool.jsonl");
+    let marker = dir.path().join("relaunched");
+    let env = [
+        ("MAVVY_AGENT_ID", AGENT.to_string()),
+        ("MAVVY_SOCKET", sock.display().to_string()),
+        ("MAVVY_SPOOL", spool_path.display().to_string()),
+        ("MAVVY_RELAUNCH_CMD", format!("touch '{}'", marker.display())),
+    ];
+    // App down: spooled + relaunched via the Mavvy names.
+    let out = run_hook("PermissionRequest", r#"{"tool_name":"Bash"}"#, &env);
+    assert!(out.status.success() && out.stdout.is_empty());
+    assert!(wait_for(|| marker.exists(), Duration::from_secs(2)), "relaunch marker");
+    let spooled = spool::drain(&spool_path).unwrap();
+    assert_eq!(spooled.len(), 1);
+    assert_eq!(spooled[0].agent_id, AGENT);
+
+    // App up: delivered over the Mavvy socket path, even with stale
+    // AGMEN_* also present.
+    let rx = collect(HookServer::bind(&sock).unwrap());
+    let agmen_sock = dir.path().join("agmen.sock");
+    let rx_agmen = collect(HookServer::bind(&agmen_sock).unwrap());
+    let mut with_agmen = env.to_vec();
+    with_agmen.push(("AGMEN_AGENT_ID", "a000003".to_string()));
+    with_agmen.push(("AGMEN_SOCKET", agmen_sock.display().to_string()));
+    let out = run_hook("Stop", r#"{"last_assistant_message":"done"}"#, &with_agmen);
+    assert!(out.status.success() && out.stdout.is_empty());
+    let got = recv_n(&rx, 1, Duration::from_secs(2));
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].agent_id, AGENT);
+    assert!(rx_agmen.recv_timeout(Duration::from_millis(200)).is_err(), "agmen socket unused");
+
+    // HMUX_* wins over MAVVY_*.
+    let other = dir.path().join("hmux.sock");
+    let rx2 = collect(HookServer::bind(&other).unwrap());
+    let mut both = env.to_vec();
+    both.push(("HMUX_AGENT_ID", "a000002".to_string()));
+    both.push(("HMUX_SOCKET", other.display().to_string()));
+    let out = run_hook("Stop", "{}", &both);
+    assert!(out.status.success());
+    let got = recv_n(&rx2, 1, Duration::from_secs(2));
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].agent_id, "a000002");
+    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err(), "mavvy socket unused");
 }
 
 struct TmuxGuard(Tmux);
