@@ -34,6 +34,22 @@ impl Usage {
     pub fn is_newer_than(&self, current: Option<&Usage>) -> bool {
         current.is_none_or(|c| self.observed_ms > c.observed_ms)
     }
+
+    /// `self` with any window it lacks carried over from `prev`. Claude Code
+    /// sometimes omits a window (e.g. the 5-hour one right after it resets);
+    /// keeping the last one lets the UI show it as reset (0%) instead of the
+    /// gauge vanishing.
+    pub fn merged_onto(mut self, prev: Option<&Usage>) -> Usage {
+        if let Some(p) = prev {
+            if self.five_hour.is_none() {
+                self.five_hour = p.five_hour.clone();
+            }
+            if self.seven_day.is_none() {
+                self.seven_day = p.seven_day.clone();
+            }
+        }
+        self
+    }
 }
 
 /// Extract usage from a statusline payload. Tolerant: every field is
@@ -110,15 +126,34 @@ pub fn save(path: &Path, usage: &Usage) -> anyhow::Result<()> {
 /// Save `usage` unless the file already holds an equal-or-newer observation.
 /// Returns whether it was written.
 pub fn save_if_newer(path: &Path, usage: &Usage) -> anyhow::Result<bool> {
-    if !usage.is_newer_than(load(path).as_ref()) {
+    let prev = load(path);
+    if !usage.is_newer_than(prev.as_ref()) {
         return Ok(false);
     }
-    save(path, usage)?;
+    save(path, &usage.clone().merged_onto(prev.as_ref()))?;
     Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_window_is_carried_over_from_previous() {
+        let prev = Usage {
+            five_hour: Some(UsageWindow { pct: 26.0, resets_at: Some(100) }),
+            seven_day: Some(UsageWindow { pct: 70.0, resets_at: Some(200) }),
+            observed_ms: 1,
+        };
+        let next = Usage {
+            five_hour: None,
+            seven_day: Some(UsageWindow { pct: 74.0, resets_at: Some(200) }),
+            observed_ms: 2,
+        };
+        let m = next.merged_onto(Some(&prev));
+        assert_eq!(m.five_hour, prev.five_hour);
+        assert_eq!(m.seven_day.unwrap().pct, 74.0);
+        assert_eq!(m.observed_ms, 2);
+    }
+
     use super::*;
 
     const FULL: &str = r#"{
@@ -221,8 +256,9 @@ mod tests {
         assert!(!save_if_newer(&p, &old).unwrap());
         assert!(!save_if_newer(&p, &new).unwrap(), "equal is not newer");
         assert_eq!(load(&p), Some(new.clone()));
-        let newer = Usage { observed_ms: 200, seven_day: None, ..new };
+        let newer = Usage { observed_ms: 200, seven_day: None, ..new.clone() };
         assert!(save_if_newer(&p, &newer).unwrap());
-        assert_eq!(load(&p), Some(newer));
+        // The missing week window is carried over from the saved one.
+        assert_eq!(load(&p), Some(Usage { observed_ms: 200, ..new }));
     }
 }

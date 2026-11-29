@@ -92,6 +92,7 @@ impl CoreState {
         if !u.is_newer_than(cur.as_ref()) {
             return false;
         }
+        let u = u.merged_onto(cur.as_ref());
         if let Err(e) = usage::save(&self.paths.usage, &u) {
             eventlog::log(format!("usage save failed: {e:#}"));
         }
