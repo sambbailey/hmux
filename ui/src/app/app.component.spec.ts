@@ -11,6 +11,7 @@ import { vi } from 'vitest';
 class StubPane {
   agentId = input.required<string>();
   fontSize = input(13);
+  focus = vi.fn();
 }
 
 let menu: {
@@ -162,7 +163,7 @@ describe('AppComponent', () => {
   describe('settings', () => {
     const el = (f: any) => f.nativeElement as HTMLElement;
     const gear = (f: any) => el(f).querySelector<HTMLButtonElement>('agm-workspace-rail button.settings')!;
-    const panel = (f: any) => el(f).querySelector('main agm-settings-panel');
+    const panel = (f: any) => el(f).querySelector('agm-settings-panel');
     const pane = (f: any) => el(f).querySelector('main agm-terminal-pane');
     const press = (init: KeyboardEventInit, target: EventTarget = document.body) => {
       const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
@@ -170,25 +171,37 @@ describe('AppComponent', () => {
       return ev;
     };
 
-    it('gear_opens_settings_in_place_of_the_pane_and_toggles', async () => {
+    it('gear_opens_settings_as_a_modal_over_the_pane_and_toggles', async () => {
       setup(twoAgents);
       const f = await render();
-      expect(pane(f)).toBeTruthy();
+      const stub = () => f.debugElement.query((d) => d.name === 'agm-terminal-pane')!.componentInstance as StubPane;
+      const before = stub();
       gear(f).click();
       await settle(f);
       expect(panel(f)).toBeTruthy();
-      expect(pane(f)).toBeNull();
-      // Tabs stay, but none is active while settings covers the pane.
-      expect(rows(f).length).toBe(2);
-      expect(rows(f).some((t) => t.classList.contains('selected'))).toBe(false);
-      expect(el(f).querySelectorAll('[role="tab"][aria-selected="true"]').length).toBe(0);
+      expect(panel(f)!.closest('main')).toBeNull();
+      expect(panel(f)!.querySelector('[role=dialog][aria-modal=true]')).toBeTruthy();
+      // The pane stays mounted (same instance) behind it; the tab stays active.
+      expect(stub()).toBe(before);
+      expect(rows(f)[0].classList).toContain('selected');
+      expect(el(f).querySelectorAll('[role="tab"][aria-selected="true"]').length).toBe(1);
       expect(gear(f).classList).toContain('active');
-      expect(el(f).querySelector('main .version')?.textContent).toContain('v0.1.0 · abc1234');
       gear(f).click();
       await settle(f);
       expect(panel(f)).toBeNull();
-      expect(pane(f)).toBeTruthy();
-      expect(rows(f)[0].classList).toContain('selected');
+      expect(stub()).toBe(before);
+      // Closing hands focus back to the terminal.
+      expect(before.focus).toHaveBeenCalled();
+    });
+
+    it('backdrop_click_closes_settings', async () => {
+      setup(twoAgents);
+      const f = await render();
+      gear(f).click();
+      await settle(f);
+      (panel(f) as HTMLElement).click();
+      await settle(f);
+      expect(panel(f)).toBeNull();
     });
 
     it('cmd_comma_toggles_settings_even_while_typing', async () => {
@@ -219,19 +232,6 @@ describe('AppComponent', () => {
       // Esc with settings closed does nothing special.
       const ev = press({ key: 'Escape', code: 'Escape' });
       expect(ev.defaultPrevented).toBe(false);
-      f.destroy();
-    });
-
-    it('escape_in_a_tab_rename_does_not_close_settings', async () => {
-      setup(twoAgents);
-      const f = await render();
-      gear(f).click();
-      await settle(f);
-      await openMenu(f, 0, 'rename');
-      const input = renameInput(f);
-      press({ key: 'Escape', code: 'Escape' }, input);
-      await settle(f);
-      expect(panel(f)).toBeTruthy();
       f.destroy();
     });
 
@@ -270,6 +270,8 @@ describe('AppComponent', () => {
       await settle(f);
       expect(size()).toBe(17);
       gear(f).click();
+      await settle(f);
+      Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Terminal'))!.click();
       await settle(f);
       el(f).querySelector<HTMLButtonElement>('button[aria-label="Increase font size"]')!.click();
       await settle(f);

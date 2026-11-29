@@ -240,6 +240,11 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
   }
 
   /** Clear backend focus only if this pane still owns it. */
+  /** Give the terminal keyboard focus (e.g. when a modal over it closes). */
+  focus(): void {
+    this.term?.focus();
+  }
+
   private clearFocus(): void {
     if (focusedPane !== this.id) return;
     focusedPane = null;

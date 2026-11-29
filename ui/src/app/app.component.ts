@@ -94,7 +94,7 @@ function typingInField(el: Element | null): boolean {
               <div
                 class="tab"
                 role="presentation"
-                [class.selected]="a.id === selectedId() && !settingsOpen()"
+                [class.selected]="a.id === selectedId()"
                 [class.editing]="editingId() === a.id"
                 [title]="tabTitle(a, i)"
                 (click)="pickAgent(a.id)"
@@ -120,7 +120,7 @@ function typingInField(el: Element | null): boolean {
                     type="button"
                     class="tab-btn"
                     role="tab"
-                    [attr.aria-selected]="a.id === selectedId() && !settingsOpen()"
+                    [attr.aria-selected]="a.id === selectedId()"
                   >
                     <span class="name">{{ a.name }}</span>
                     <span class="sr">{{ statusText(a) }}</span>
@@ -186,72 +186,71 @@ function typingInField(el: Element | null): boolean {
           @if (error(); as e) {
             <div class="error">{{ e }}</div>
           }
-          @if (settingsOpen()) {
-            <agm-settings-panel
-              [settings]="settings()"
-              [version]="version()"
-              (saved)="settings.set($event)"
-              (close)="settingsOpen.set(false)"
-            />
-          } @else {
-            <header class="pane-head">
-              @if (selectedAgent(); as a) {
-                <ng-container *ngTemplateOutlet="kindIcon; context: { $implicit: a }" />
-                <span class="pane-name">{{ a.name }}</span>
-                @if (showDot(a)) {
-                  <span class="pane-status" [class.attn]="a.status === 'needs_you'">{{ label(a.status) }}</span>
-                }
-              }
-              <span class="project" [class.lead]="!selectedAgent()">
-                <svg class="folder" width="14" height="12" viewBox="0 0 16 14" aria-hidden="true">
-                  <path d="M1 2.5A1.5 1.5 0 0 1 2.5 1h3.6l1.6 1.8h5.8A1.5 1.5 0 0 1 15 4.3v7.2a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 11.5z" fill="#5aa9f0"/>
-                  <path d="M1 4.6h14v6.9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 11.5z" fill="#7cc0fb"/>
-                </svg>
-                @if (editingWsId() === workspace()!.id) {
-                  <input
-                    #wsRename
-                    class="ws-rename"
-                    aria-label="Project name"
-                    [value]="workspace()!.name"
-                    [attr.maxlength]="maxName"
-                    (keydown.enter)="commitWsRename(workspace()!, wsRename.value)"
-                    (keydown.escape)="cancelWsRename()"
-                    (blur)="commitWsRename(workspace()!, wsRename.value)"
-                  />
-                } @else {
-                  <span class="ws-name">{{ workspace()!.name }}</span>
-                }
-                <span class="ws-path" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
-              </span>
-            </header>
+          <header class="pane-head">
             @if (selectedAgent(); as a) {
-              <div class="pane-body">
-                @for (k of [paneKey(a.id)]; track k) {
-                  <agm-terminal-pane [agentId]="a.id" [fontSize]="settings().fontSize" />
-                }
-              </div>
-            } @else {
-              <div class="empty">
-                <svg class="glyph" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
-                  <rect x="4.75" y="8.75" width="30.5" height="22.5" rx="5" fill="none" stroke="currentColor" stroke-width="1.5"/>
-                  <path d="M11 16l4 3.5-4 3.5M18 23h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-                @if (workspace()!.agents.length === 0) {
-                  <h2>No agents yet</h2>
-                  <p>Start a Claude Code agent in {{ workspace()!.name }}.</p>
-                  <div class="actions">
-                    <button type="button" class="primary" (click)="newAgent()">New Agent</button>
-                    <button type="button" class="secondary" (click)="newAgent('shell')">New Terminal</button>
-                  </div>
-                } @else {
-                  <h2>No agent selected</h2>
-                  <p>Choose an agent tab above.</p>
-                }
-              </div>
+              <ng-container *ngTemplateOutlet="kindIcon; context: { $implicit: a }" />
+              <span class="pane-name">{{ a.name }}</span>
+              @if (showDot(a)) {
+                <span class="pane-status" [class.attn]="a.status === 'needs_you'">{{ label(a.status) }}</span>
+              }
             }
+            <span class="project" [class.lead]="!selectedAgent()">
+              <svg class="folder" width="14" height="12" viewBox="0 0 16 14" aria-hidden="true">
+                <path d="M1 2.5A1.5 1.5 0 0 1 2.5 1h3.6l1.6 1.8h5.8A1.5 1.5 0 0 1 15 4.3v7.2a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 11.5z" fill="#5aa9f0"/>
+                <path d="M1 4.6h14v6.9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 11.5z" fill="#7cc0fb"/>
+              </svg>
+              @if (editingWsId() === workspace()!.id) {
+                <input
+                  #wsRename
+                  class="ws-rename"
+                  aria-label="Project name"
+                  [value]="workspace()!.name"
+                  [attr.maxlength]="maxName"
+                  (keydown.enter)="commitWsRename(workspace()!, wsRename.value)"
+                  (keydown.escape)="cancelWsRename()"
+                  (blur)="commitWsRename(workspace()!, wsRename.value)"
+                />
+              } @else {
+                <span class="ws-name">{{ workspace()!.name }}</span>
+              }
+              <span class="ws-path" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
+            </span>
+          </header>
+          @if (selectedAgent(); as a) {
+            <div class="pane-body">
+              @for (k of [paneKey(a.id)]; track k) {
+                <agm-terminal-pane #pane [agentId]="a.id" [fontSize]="settings().fontSize" />
+              }
+            </div>
+          } @else {
+            <div class="empty">
+              <svg class="glyph" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+                <rect x="4.75" y="8.75" width="30.5" height="22.5" rx="5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+                <path d="M11 16l4 3.5-4 3.5M18 23h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              @if (workspace()!.agents.length === 0) {
+                <h2>No agents yet</h2>
+                <p>Start a Claude Code agent in {{ workspace()!.name }}.</p>
+                <div class="actions">
+                  <button type="button" class="primary" (click)="newAgent()">New Agent</button>
+                  <button type="button" class="secondary" (click)="newAgent('shell')">New Terminal</button>
+                </div>
+              } @else {
+                <h2>No agent selected</h2>
+                <p>Choose an agent tab above.</p>
+              }
+            </div>
           }
         </main>
       </div>
+      @if (settingsOpen()) {
+        <agm-settings-panel
+          [settings]="settings()"
+          [version]="version()"
+          (saved)="settings.set($event)"
+          (close)="settingsOpen.set(false)"
+        />
+      }
     }
   `,
   styles: [
@@ -437,6 +436,8 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly renameRef = viewChild<ElementRef<HTMLInputElement>>('rename');
   private readonly wsRenameRef = viewChild<ElementRef<HTMLInputElement>>('wsRename');
   private readonly stripRef = viewChild<ElementRef<HTMLElement>>('strip');
+  /** The mounted terminal pane: focus goes back to it when settings closes. */
+  private readonly paneRef = viewChild<{ focus(): void }>('pane');
   private readonly injector = inject(Injector);
   private stripObserver: ResizeObserver | null = null;
   /** Tab strip overflow: thumb position/size in % of the strip, or null when it all fits. */
@@ -447,7 +448,7 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly selectedId = signal<string | null>(null);
   readonly error = signal<string | null>(null);
   readonly version = signal<string | null>(null);
-  /** Settings replaces the pane while open (the pane unmounts; tmux keeps running). */
+  /** Settings is a modal over the pane (which stays mounted behind it). */
   readonly settingsOpen = signal(false);
   readonly settings = signal<SettingsDto>({ ...DEFAULT_SETTINGS });
   /** The workspace on screen: the selected one, else the first (never a stale id). */
@@ -483,10 +484,16 @@ export class AppComponent implements OnInit, OnDestroy {
         el.select();
       }
     });
+    // Settings closing hands the keyboard back to the terminal behind it.
+    let wasOpen = false;
+    afterRenderEffect(() => {
+      const open = this.settingsOpen();
+      if (wasOpen && !open) this.paneRef()?.focus();
+      wasOpen = open;
+    });
     // Keep the selected tab in view when the strip overflows (⌥⌘N, banners).
     afterRenderEffect(() => {
       this.selectedId();
-      this.settingsOpen();
       const tab = this.stripRef()?.nativeElement.querySelector<HTMLElement>('.tab.selected');
       this.workspace();
       tab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });

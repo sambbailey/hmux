@@ -40,6 +40,14 @@ function setup(over: Partial<Record<string, unknown>> = {}) {
   return { f, el, q, api, host: f.componentInstance };
 }
 
+/** Click the nav item labelled `label`. */
+async function nav(f: any, label: string) {
+  const el: HTMLElement = f.nativeElement;
+  const btn = Array.from(el.querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.trim() === label)!;
+  btn.click();
+  await settle(f);
+}
+
 async function settle(f: { detectChanges(): void; whenStable(): Promise<unknown> }) {
   await new Promise((r) => setTimeout(r));
   f.detectChanges();
@@ -50,18 +58,72 @@ async function settle(f: { detectChanges(): void; whenStable(): Promise<unknown>
 describe('SettingsPanelComponent', () => {
   afterEach(() => vi.useRealTimers());
 
-  it('renders the sections and the version', async () => {
+  it('is a modal dialog with a section nav, showing one section at a time', async () => {
     const { f, el } = setup();
     await settle(f);
-    const heads = Array.from(el.querySelectorAll('h2')).map((h) => h.textContent!.trim());
-    expect(heads).toEqual(['Agents', 'Notifications', 'Terminal', 'Claude Code hooks', 'About']);
+    const dialog = el.querySelector('[role=dialog]')!;
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    expect(el.querySelector('#settings-title')!.textContent).toBe('Settings');
+    const items = Array.from(el.querySelectorAll('.nav-item')).map((b) => b.textContent!.trim());
+    expect(items).toEqual(['Agents', 'Notifications', 'Terminal', 'Claude Code hooks', 'About']);
+    const heads = () => Array.from(el.querySelectorAll('h2')).map((h) => h.textContent!.trim());
+    expect(heads()).toEqual(['Agents']);
+    expect(el.querySelector('.nav-item.active')!.getAttribute('aria-current')).toBe('page');
     expect(el.textContent).toContain('Applies to new and restarted agents.');
+    await nav(f, 'About');
+    expect(heads()).toEqual(['About']);
+    expect(el.querySelector('.nav-item.active')!.textContent!.trim()).toBe('About');
     expect(el.querySelector('.version')!.textContent!.trim()).toBe('v0.1.0 · abc1234');
+  });
+
+  it('focuses the dialog and traps Tab inside it', async () => {
+    const { f, el } = setup();
+    await settle(f);
+    const dialog = el.querySelector<HTMLElement>('[role=dialog]')!;
+    expect(document.activeElement).toBe(dialog);
+    const items = Array.from(dialog.querySelectorAll<HTMLElement>('button:not([disabled]), input'));
+    const first = items[0];
+    const last = items[items.length - 1];
+    last.focus();
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    last.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(first);
+    const back = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
+    first.dispatchEvent(back);
+    expect(back.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(last);
+    // Focus escaping to the page comes back to the dialog.
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    outside.focus();
+    expect(document.activeElement).toBe(dialog);
+    outside.remove();
+  });
+
+  it('backdrop click closes, clicks inside the dialog do not', async () => {
+    const { f, el, host } = setup();
+    await settle(f);
+    el.querySelector<HTMLElement>('.nav')!.click();
+    expect(host.closes).toBe(0);
+    el.querySelector<HTMLElement>('agm-settings-panel')!.click();
+    expect(host.closes).toBe(1);
+  });
+
+  it('switching section saves a pending flags edit', async () => {
+    const { f, q, api } = setup();
+    await settle(f);
+    const input = q<HTMLInputElement>('input.flags');
+    input.value = '--verbose';
+    input.dispatchEvent(new Event('input'));
+    await nav(f, 'Terminal');
+    expect(api.updateSettings).toHaveBeenCalledWith({ ...DEFAULT_SETTINGS, claudeArgs: '--verbose' });
   });
 
   it('toggles save immediately and show Saved', async () => {
     const { f, q, api, host } = setup();
     await settle(f);
+    await nav(f, 'Notifications');
     const banners = q<HTMLButtonElement>('button[role=switch][aria-label="Show banners"]');
     expect(banners.getAttribute('aria-checked')).toBe('true');
     banners.click();
@@ -79,6 +141,7 @@ describe('SettingsPanelComponent', () => {
     const { f, q, api, host } = setup();
     host.settings.set({ ...DEFAULT_SETTINGS, fontSize: 19 });
     await settle(f);
+    await nav(f, 'Terminal');
     const up = q<HTMLButtonElement>('button[aria-label="Increase font size"]');
     up.click();
     await settle(f);
@@ -127,6 +190,7 @@ describe('SettingsPanelComponent', () => {
   it('shows the backend error when a save is rejected', async () => {
     const { f, q, host } = setup({ updateSettings: vi.fn(async () => Promise.reject('disk full')) });
     await settle(f);
+    await nav(f, 'Notifications');
     q<HTMLButtonElement>('button[role=switch][aria-label="Show banners"]').click();
     await settle(f);
     expect(q('.save-state').textContent).toContain('disk full');
@@ -140,6 +204,7 @@ describe('SettingsPanelComponent', () => {
       hooksStatus: vi.fn(async () => ({ installed: false, settingsPath: null })),
     });
     await settle(f);
+    await nav(f, 'Claude Code hooks');
     expect(q('.hooks-state').textContent).toContain('Not installed');
     q<HTMLButtonElement>('button.reinstall').click();
     await settle(f);

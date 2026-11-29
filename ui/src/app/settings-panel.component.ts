@@ -10,6 +10,8 @@ import {
   linkedSignal,
   output,
   signal,
+  viewChild,
+  AfterViewInit,
 } from '@angular/core';
 import { AgmenApi, HooksStatus, SettingsDto } from './api.service';
 import { FONT_MAX, FONT_MIN, MAX_ARGS, validateSettings } from './settings';
@@ -23,145 +25,236 @@ function errText(e: unknown): string {
 
 type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { kind: 'error'; text: string };
 
-/** Settings in place of the pane. Every change saves at once (flags after a short pause). */
+/** Settings sections, in nav order. */
+export const SETTINGS_SECTIONS = [
+  { id: 'agents', label: 'Agents' },
+  { id: 'notifications', label: 'Notifications' },
+  { id: 'terminal', label: 'Terminal' },
+  { id: 'hooks', label: 'Claude Code hooks' },
+  { id: 'about', label: 'About' },
+] as const;
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
+
+const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Settings as a modal dialog over the (still mounted) pane: a nav of
+ * sections on the left, the chosen one on the right. Every change saves at
+ * once (flags after a short pause). Backdrop click closes; Esc and ⌘, are the
+ * app's (window keydown). Focus stays inside while open.
+ */
 @Component({
   selector: 'agm-settings-panel',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { tabindex: '-1', 'aria-label': 'Settings', role: 'region' },
+  host: {
+    '(click)': 'onBackdrop($event)',
+    '(keydown)': 'trapTab($event)',
+  },
   template: `
-    <header class="head" data-tauri-drag-region>
-      <span class="title" data-tauri-drag-region>Settings</span>
-      <span class="save-state" [class.err]="save().kind === 'error'" aria-live="polite">
-        @switch (save().kind) {
-          @case ('saving') { Saving… }
-          @case ('saved') { Saved }
-          @case ('error') { Could not save: {{ saveError() }} }
-        }
-      </span>
-      <button type="button" class="close" title="Close (Esc)" aria-label="Close settings" (click)="close.emit()">
-        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-      </button>
-    </header>
-    <div class="body">
-      <section>
-        <h2>Agents</h2>
-        <div class="group">
-          <div class="row stack">
-            <label for="flags" class="label">Extra <code>claude</code> flags</label>
-            <input
-              id="flags"
-              class="flags"
-              type="text"
-              spellcheck="false"
-              autocomplete="off"
-              autocapitalize="off"
-              placeholder="--dangerously-skip-permissions"
-              [attr.maxlength]="maxArgs + 1"
-              [attr.aria-invalid]="argsError() ? 'true' : null"
-              aria-describedby="flags-note"
-              [value]="argsDraft()"
-              (input)="onArgsInput($any($event.target).value)"
-              (blur)="flushArgs()"
-            />
-            <code class="preview">claude{{ argsDraft().trim() ? ' ' + argsDraft().trim() : '' }}</code>
-            @if (argsError(); as e) {
-              <div class="field-error" role="alert">{{ e }}</div>
-            }
-            <div id="flags-note" class="note">Applies to new and restarted agents.</div>
-          </div>
-        </div>
-      </section>
-
-      <section>
-        <h2>Notifications</h2>
-        <div class="group">
-          <div class="row">
-            <div class="text"><div class="label">Show banners</div><div class="note">When an agent needs you or finishes. The Dock badge is unaffected.</div></div>
-            <button type="button" role="switch" class="switch" aria-label="Show banners"
-              [attr.aria-checked]="local().banners" (click)="patch({ banners: !local().banners })"><span></span></button>
-          </div>
-          <div class="row" [class.off]="!local().banners">
-            <div class="text"><div class="label">Play sound</div><div class="note">With each banner.</div></div>
-            <button type="button" role="switch" class="switch" aria-label="Play sound"
-              [attr.aria-checked]="local().sound" (click)="patch({ sound: !local().sound })"><span></span></button>
-          </div>
-        </div>
-      </section>
-
-      <section>
-        <h2>Terminal</h2>
-        <div class="group">
-          <div class="row">
-            <div class="text"><div class="label">Font size</div><div class="note">Applies to the open pane at once.</div></div>
-            <div class="stepper" role="group" aria-label="Font size">
-              <button type="button" aria-label="Decrease font size" [disabled]="local().fontSize <= fontMin"
-                (click)="patch({ fontSize: local().fontSize - 1 })">−</button>
-              <span class="font-value" aria-live="polite">{{ local().fontSize }} pt</span>
-              <button type="button" aria-label="Increase font size" [disabled]="local().fontSize >= fontMax"
-                (click)="patch({ fontSize: local().fontSize + 1 })">+</button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section>
-        <h2>Claude Code hooks</h2>
-        <div class="group">
-          <div class="row">
-            <div class="text">
-              <div class="label hooks-state">
-                @if (hooks(); as h) {
-                  <span class="mark" [class.ok]="h.installed"></span>{{ h.installed ? 'Installed' : 'Not installed' }}
-                } @else {
-                  Checking…
-                }
-              </div>
-              <div class="note path" [title]="hooks()?.settingsPath ?? ''">
-                {{ hooks()?.settingsPath ?? 'Agmen adds hooks to Claude Code’s settings so it can see agent status.' }}
-              </div>
-              @if (hooksError(); as e) {
-                <div class="field-error" role="alert">{{ e }}</div>
+    <div
+      #dialog
+      class="dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="settings-title"
+      tabindex="-1"
+    >
+      <nav class="nav" aria-label="Settings sections">
+        <div id="settings-title" class="title">Settings</div>
+        @for (s of sections; track s.id) {
+          <button
+            type="button"
+            class="nav-item"
+            [class.active]="section() === s.id"
+            [attr.aria-current]="section() === s.id ? 'page' : null"
+            (click)="go(s.id)"
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              @switch (s.id) {
+                @case ('agents') { <path d="M8 2v3.2M8 10.8V14M2 8h3.2M10.8 8H14M3.8 3.8l2.2 2.2M10 10l2.2 2.2M12.2 3.8L10 6M6 10l-2.2 2.2"/> }
+                @case ('notifications') { <path d="M4 11V7a4 4 0 0 1 8 0v4l1.2 1.5H2.8zM6.5 14h3"/> }
+                @case ('terminal') { <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M4.5 6.5L6.5 8l-2 1.5M8 10h3"/> }
+                @case ('hooks') { <path d="M6.5 9.5l3-3M7 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M9 11.5l-1 1A2.5 2.5 0 0 1 4.5 9l1-1"/> }
+                @case ('about') { <circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v4M8 4.9v.1"/> }
               }
+            </svg>
+            <span>{{ s.label }}</span>
+          </button>
+        }
+      </nav>
+      <div class="content">
+        <header class="head">
+          <span class="save-state" [class.err]="save().kind === 'error'" aria-live="polite">
+            @switch (save().kind) {
+              @case ('saving') { Saving… }
+              @case ('saved') { Saved }
+              @case ('error') { Could not save: {{ saveError() }} }
+            }
+          </span>
+          <button type="button" class="close" title="Close (Esc)" aria-label="Close settings" (click)="close.emit()">
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </button>
+        </header>
+        <div class="body">
+        @switch (section()) {
+          @case ('agents') {
+          <section>
+            <h2>Agents</h2>
+            <div class="group">
+              <div class="row stack">
+                <label for="flags" class="label">Extra <code>claude</code> flags</label>
+                <input
+                  id="flags"
+                  class="flags"
+                  type="text"
+                  spellcheck="false"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  placeholder="--dangerously-skip-permissions"
+                  [attr.maxlength]="maxArgs + 1"
+                  [attr.aria-invalid]="argsError() ? 'true' : null"
+                  aria-describedby="flags-note"
+                  [value]="argsDraft()"
+                  (input)="onArgsInput($any($event.target).value)"
+                  (blur)="flushArgs()"
+                />
+                <code class="preview">claude{{ argsDraft().trim() ? ' ' + argsDraft().trim() : '' }}</code>
+                @if (argsError(); as e) {
+                  <div class="field-error" role="alert">{{ e }}</div>
+                }
+                <div id="flags-note" class="note">Applies to new and restarted agents.</div>
+              </div>
             </div>
-            <button type="button" class="reinstall" [disabled]="reinstalling()" (click)="reinstall()">
-              {{ reinstalling() ? 'Reinstalling…' : 'Reinstall hooks' }}
-            </button>
-          </div>
+          </section>
+          }
+          @case ('notifications') {
+          <section>
+            <h2>Notifications</h2>
+            <div class="group">
+              <div class="row">
+                <div class="text"><div class="label">Show banners</div><div class="note">When an agent needs you or finishes. The Dock badge is unaffected.</div></div>
+                <button type="button" role="switch" class="switch" aria-label="Show banners"
+                  [attr.aria-checked]="local().banners" (click)="patch({ banners: !local().banners })"><span></span></button>
+              </div>
+              <div class="row" [class.off]="!local().banners">
+                <div class="text"><div class="label">Play sound</div><div class="note">With each banner.</div></div>
+                <button type="button" role="switch" class="switch" aria-label="Play sound"
+                  [attr.aria-checked]="local().sound" (click)="patch({ sound: !local().sound })"><span></span></button>
+              </div>
+            </div>
+          </section>
+          }
+          @case ('terminal') {
+          <section>
+            <h2>Terminal</h2>
+            <div class="group">
+              <div class="row">
+                <div class="text"><div class="label">Font size</div><div class="note">Applies to the open pane at once.</div></div>
+                <div class="stepper" role="group" aria-label="Font size">
+                  <button type="button" aria-label="Decrease font size" [disabled]="local().fontSize <= fontMin"
+                    (click)="patch({ fontSize: local().fontSize - 1 })">−</button>
+                  <span class="font-value" aria-live="polite">{{ local().fontSize }} pt</span>
+                  <button type="button" aria-label="Increase font size" [disabled]="local().fontSize >= fontMax"
+                    (click)="patch({ fontSize: local().fontSize + 1 })">+</button>
+                </div>
+              </div>
+            </div>
+          </section>
+          }
+          @case ('hooks') {
+          <section>
+            <h2>Claude Code hooks</h2>
+            <div class="group">
+              <div class="row">
+                <div class="text">
+                  <div class="label hooks-state">
+                    @if (hooks(); as h) {
+                      <span class="mark" [class.ok]="h.installed"></span>{{ h.installed ? 'Installed' : 'Not installed' }}
+                    } @else {
+                      Checking…
+                    }
+                  </div>
+                  <div class="note path" [title]="hooks()?.settingsPath ?? ''">
+                    {{ hooks()?.settingsPath ?? 'Agmen adds hooks to Claude Code’s settings so it can see agent status.' }}
+                  </div>
+                  @if (hooksError(); as e) {
+                    <div class="field-error" role="alert">{{ e }}</div>
+                  }
+                </div>
+                <button type="button" class="reinstall" [disabled]="reinstalling()" (click)="reinstall()">
+                  {{ reinstalling() ? 'Reinstalling…' : 'Reinstall hooks' }}
+                </button>
+              </div>
+            </div>
+          </section>
+          }
+          @case ('about') {
+          <section>
+            <h2>About</h2>
+            <div class="group">
+              <div class="row">
+                <div class="label">Agmen</div>
+                <span class="version">{{ version() ? 'v' + version() : '—' }}</span>
+              </div>
+            </div>
+          </section>
+          }
+        }
         </div>
-      </section>
-
-      <section>
-        <h2>About</h2>
-        <div class="group">
-          <div class="row">
-            <div class="label">Agmen</div>
-            <span class="version">{{ version() ? 'v' + version() : '—' }}</span>
-          </div>
-        </div>
-      </section>
+      </div>
     </div>
   `,
   styles: `
-    :host { flex: 1; min-height: 0; display: flex; flex-direction: column; outline: none; }
+    /* The host is the backdrop: the pane stays mounted and visible behind it. */
+    :host {
+      position: fixed; inset: 0; z-index: 100; display: grid; place-items: center;
+      padding: 32px; box-sizing: border-box; background: rgba(0, 0, 0, 0.45);
+      animation: fade-in 140ms var(--ease);
+    }
     button { font: inherit; color: inherit; cursor: default; }
-    .head {
-      flex: none; display: flex; align-items: center; gap: 8px; box-sizing: border-box;
-      height: max(var(--titlebar-h), 36px); padding: 0 8px 0 16px; border-bottom: 1px solid var(--hairline);
+    .dialog {
+      display: flex; width: min(1000px, 100%); height: min(720px, 100%); overflow: hidden;
+      background: var(--sidebar-bg); border: 1px solid var(--hairline); border-radius: 12px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
+      outline: none; animation: pop-in 160ms var(--ease);
+    }
+    @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes pop-in { from { opacity: 0; transform: scale(0.98); } to { opacity: 1; transform: none; } }
+    .nav {
+      flex: none; width: 220px; box-sizing: border-box; padding: 16px 10px; overflow: auto;
+      display: flex; flex-direction: column; gap: 2px;
+      background: #1d1e21; border-right: 1px solid var(--hairline);
       user-select: none; -webkit-user-select: none;
     }
-    .title { font-weight: 600; }
+    .title { padding: 4px 10px 12px; font-size: 15px; font-weight: 600; color: var(--text); }
+    .nav-item {
+      display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border: none;
+      border-radius: 6px; background: transparent; color: var(--text-2); text-align: left;
+      transition: background-color 120ms var(--ease), color 120ms var(--ease);
+    }
+    .nav-item svg { flex: none; color: var(--text-3); }
+    .nav-item:hover { background: var(--hover); color: var(--text); }
+    .nav-item.active { background: var(--selected); color: var(--text); }
+    .nav-item.active svg { color: var(--text-2); }
+    .content { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .head {
+      flex: none; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 10px 0 28px;
+      user-select: none; -webkit-user-select: none;
+    }
     .save-state { flex: 1; text-align: right; font-size: 12px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .save-state.err { color: var(--danger); }
     .close {
-      flex: none; display: grid; place-items: center; width: 22px; height: 22px; padding: 0;
-      border: none; border-radius: 5px; background: transparent; color: var(--text-2);
+      flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0;
+      border: none; border-radius: 6px; background: transparent; color: var(--text-2);
     }
     .close:hover { background: var(--hover); color: var(--text); }
-    .body { flex: 1; min-height: 0; overflow: auto; padding: 16px 24px 24px; animation: fade-in 160ms var(--ease); }
-    @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
-    section { max-width: 560px; margin: 0 auto 24px; }
-    h2 { margin: 0 0 8px 4px; font-size: 11px; font-weight: 600; color: var(--text-3); }
-    .group { background: var(--sidebar-bg); border: 1px solid var(--hairline); border-radius: 8px; }
+    .body { flex: 1; min-height: 0; overflow: auto; padding: 0 28px 28px; }
+    section { max-width: 640px; }
+    h2 {
+      margin: 0 0 10px 2px; font-size: 11px; font-weight: 600; color: var(--text-3);
+      text-transform: uppercase; letter-spacing: 0.06em;
+    }
+    .group { background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
     .row {
       display: flex; align-items: center; justify-content: space-between; gap: 16px;
       min-height: 40px; box-sizing: border-box; padding: 10px 12px;
@@ -204,19 +297,20 @@ type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { k
     .mark.ok { background: var(--st-done); }
     .reinstall {
       flex: none; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--field-border);
-      background: var(--surface); transition: background-color 120ms var(--ease);
+      background: #35363b; transition: background-color 120ms var(--ease);
     }
-    .reinstall:hover:not(:disabled) { background: #35363b; }
+    .reinstall:hover:not(:disabled) { background: #3d3e44; }
     .reinstall:disabled { color: var(--text-3); }
     .version { color: var(--text-2); }
     button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     @media (prefers-reduced-motion: reduce) {
-      .body { animation: none; }
+      :host, .dialog { animation: none; }
+      .nav-item, .close { transition: none; }
       .switch, .switch span, input, .reinstall { transition: none; }
     }
   `,
 })
-export class SettingsPanelComponent implements OnInit, OnDestroy {
+export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy {
   /** The app's last saved settings; the panel's view resets to them when they change. */
   readonly settings = input.required<SettingsDto>();
   readonly version = input<string | null>(null);
@@ -230,6 +324,10 @@ export class SettingsPanelComponent implements OnInit, OnDestroy {
 
   private readonly api = inject(AgmenApi);
   private readonly el = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly dialog = viewChild.required<ElementRef<HTMLElement>>('dialog');
+  protected readonly sections = SETTINGS_SECTIONS;
+  /** The section shown on the right. */
+  readonly section = signal<SettingsSection>('agents');
   /** What the controls show: the saved settings plus an in-flight change. */
   protected readonly local = linkedSignal(() => this.settings());
   /** The flags field text. Kept while being edited so a save landing mid-typing can't clobber it. */
@@ -254,18 +352,61 @@ export class SettingsPanelComponent implements OnInit, OnDestroy {
   private destroyed = false;
 
   ngOnInit(): void {
-    this.el.nativeElement.focus({ preventScroll: true });
+    document.addEventListener('focusin', this.keepFocus, true);
     this.api.hooksStatus().then(
       (h) => this.hooks.set(h),
       (e: unknown) => this.hooksError.set(`Could not check hooks: ${errText(e)}`),
     );
   }
 
+  ngAfterViewInit(): void {
+    this.dialog().nativeElement.focus({ preventScroll: true });
+  }
+
   ngOnDestroy(): void {
+    document.removeEventListener('focusin', this.keepFocus, true);
     // Closing within the debounce still saves what was typed.
     this.flushArgs();
     this.destroyed = true;
     clearTimeout(this.savedTimer);
+  }
+
+  /** Show a section (a pending flags edit saves first: its field is going away). */
+  go(id: SettingsSection): void {
+    this.flushArgs();
+    this.section.set(id);
+  }
+
+  /** A click on the dimmed backdrop (not the dialog) closes. */
+  protected onBackdrop(e: MouseEvent): void {
+    if (e.target === this.el.nativeElement) this.close.emit();
+  }
+
+  /** Tab / ⇧Tab cycle within the dialog. */
+  protected trapTab(e: KeyboardEvent): void {
+    if (e.key !== 'Tab') return;
+    const items = this.focusables();
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey && (active === first || active === this.dialog().nativeElement)) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && active === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  /** Focus that lands outside the dialog (a click behind it, a stray script) comes back. */
+  private readonly keepFocus = (e: FocusEvent): void => {
+    const t = e.target as Node | null;
+    if (t && !this.el.nativeElement.contains(t)) this.dialog().nativeElement.focus({ preventScroll: true });
+  };
+
+  private focusables(): HTMLElement[] {
+    return Array.from(this.dialog().nativeElement.querySelectorAll<HTMLElement>(FOCUSABLE));
   }
 
   protected onArgsInput(value: string): void {
