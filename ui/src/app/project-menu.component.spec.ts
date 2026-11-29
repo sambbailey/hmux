@@ -1,0 +1,155 @@
+import { TestBed } from '@angular/core/testing';
+import { Component, signal } from '@angular/core';
+import { ProjectMenuComponent } from './project-menu.component';
+import { WorkspaceDto } from './api.service';
+
+const ws = (id: string, name: string, statuses: string[]): WorkspaceDto => ({
+  id,
+  name,
+  path: `/Users/me/dev/${id}`,
+  agents: statuses.map((s, i) => ({ id: `${id}-${i}`, name: `a${i}`, status: s })),
+});
+
+@Component({
+  imports: [ProjectMenuComponent],
+  template: `<hmx-project-menu
+    [workspaces]="wss()"
+    [selectedId]="sel()"
+    (select)="selected.push($event)"
+    (add)="adds = adds + 1"
+    (contextMenu)="menus.push($event)"
+  />`,
+})
+class Host {
+  wss = signal([
+    ws('w1', 'Remux', ['needs_you', 'needs_you', 'running']),
+    ws('w2', 'Scran', ['done']),
+    ws('w3', 'Census', ['running']),
+    ws('w4', 'Quiet', ['idle']),
+  ]);
+  sel = signal<string | null>('w2');
+  selected: string[] = [];
+  menus: WorkspaceDto[] = [];
+  adds = 0;
+}
+
+async function setup() {
+  const f = TestBed.createComponent(Host);
+  f.detectChanges();
+  await f.whenStable();
+  const el: HTMLElement = f.nativeElement;
+  const trigger = () => el.querySelector<HTMLButtonElement>('.trigger')!;
+  const panel = () => el.querySelector<HTMLElement>('.panel');
+  const rows = () => Array.from(el.querySelectorAll<HTMLElement>('.panel .row:not(.add)'));
+  const open = async () => {
+    trigger().click();
+    f.detectChanges();
+    await f.whenStable();
+  };
+  const key = async (k: string) => {
+    panel()!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    f.detectChanges();
+    await f.whenStable();
+  };
+  return { f, el, trigger, panel, rows, open, key, host: f.componentInstance };
+}
+
+describe('ProjectMenuComponent', () => {
+  it('shows the current project name on a closed trigger', async () => {
+    const { trigger, panel } = await setup();
+    expect(trigger().querySelector('.current')!.textContent).toBe('Scran');
+    expect(trigger().getAttribute('aria-expanded')).toBe('false');
+    expect(panel()).toBeNull();
+  });
+
+  it('flags another project needing you on the trigger', async () => {
+    const { f, trigger, host } = await setup();
+    expect(trigger().querySelector('.attn')).toBeTruthy();
+    host.sel.set('w1');
+    f.detectChanges();
+    expect(trigger().querySelector('.attn')).toBeNull();
+  });
+
+  it('lists projects with initials, tilded path, state and ⌘N hints', async () => {
+    const { open, rows, panel, trigger } = await setup();
+    await open();
+    expect(trigger().getAttribute('aria-expanded')).toBe('true');
+    expect(panel()!.getAttribute('role')).toBe('listbox');
+    expect(rows().map((r) => r.querySelector('.tile')!.textContent!.trim())).toEqual(['Re', 'Sc', 'Ce', 'Qu']);
+    expect(rows()[0].querySelector('.path')!.textContent).toBe('~/dev/w1');
+    expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌘1', '⌘2', '⌘3', '⌘4']);
+    expect(rows()[0].dataset['state']).toBe('needs_you');
+    expect(rows()[0].querySelector('.badge')!.textContent).toBe('2');
+    expect(rows()[1].querySelector('.done')).toBeTruthy();
+    expect(rows()[2].querySelector('.working')).toBeTruthy();
+    expect(rows()[3].querySelector('.badge, .done, .working')).toBeNull();
+    expect(rows()[0].getAttribute('aria-label')).toBe('Remux, 2 need you');
+  });
+
+  it('marks the current project and starts the keyboard on it', async () => {
+    const { open, rows } = await setup();
+    await open();
+    expect(rows().map((r) => r.classList.contains('current'))).toEqual([false, true, false, false]);
+    expect(rows()[1].getAttribute('aria-selected')).toBe('true');
+    expect(rows()[1].querySelector('.mark')).toBeTruthy();
+    expect(rows()[1].classList).toContain('active');
+  });
+
+  it('click selects and closes', async () => {
+    const { f, open, rows, panel, host } = await setup();
+    await open();
+    rows()[2].click();
+    f.detectChanges();
+    expect(host.selected).toEqual(['w3']);
+    expect(panel()).toBeNull();
+  });
+
+  it('arrows move, Enter picks, wrapping through "Add project…"', async () => {
+    const { open, key, rows, el, host } = await setup();
+    await open();
+    await key('ArrowDown');
+    expect(rows()[2].classList).toContain('active');
+    await key('ArrowUp');
+    await key('ArrowUp');
+    expect(rows()[0].classList).toContain('active');
+    await key('ArrowUp'); // wraps to "Add project…"
+    expect(el.querySelector('.row.add')!.classList).toContain('active');
+    await key('Enter');
+    expect(host.adds).toBe(1);
+    await open();
+    await key('ArrowDown');
+    await key('Enter');
+    expect(host.selected).toEqual(['w3']);
+  });
+
+  it('Esc closes and returns focus to the trigger', async () => {
+    const { open, key, panel, trigger } = await setup();
+    await open();
+    expect(document.activeElement).toBe(panel());
+    await key('Escape');
+    expect(panel()).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+  });
+
+  it('a click outside closes', async () => {
+    const { f, open, panel } = await setup();
+    await open();
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    f.detectChanges();
+    expect(panel()).toBeNull();
+  });
+
+  it('right-click and … emit contextMenu; Add project emits add', async () => {
+    const { f, open, rows, el, host } = await setup();
+    await open();
+    const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    rows()[0].dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    rows()[3].querySelector<HTMLButtonElement>('.more')!.click();
+    f.detectChanges();
+    expect(host.menus.map((w) => w.id)).toEqual(['w1', 'w4']);
+    expect(host.selected).toEqual([]);
+    el.querySelector<HTMLElement>('.row.add')!.click();
+    expect(host.adds).toBe(1);
+  });
+});
