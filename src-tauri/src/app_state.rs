@@ -20,6 +20,7 @@ use hmux_core::status::{on_viewed, Status};
 use hmux_core::store::{validate_workspace_name, AgentKind, Store, MAX_AGENT_NAME};
 use hmux_core::settings::Settings;
 use hmux_core::tmux::{agent_command, agent_command_with, shell_command, SessionSpec, Tmux};
+use hmux_core::usage::{self, Usage};
 use anyhow::{anyhow, Context};
 
 use crate::eventlog;
@@ -63,17 +64,39 @@ pub struct CoreState {
     /// User settings (`paths.settings`). Read at use time, so a change
     /// applies to the next spawn/restart/banner, never to running agents.
     pub settings: Mutex<Settings>,
+    /// Latest Claude plan usage (`paths.usage`), if any was ever observed.
+    pub usage: Mutex<Option<Usage>>,
 }
 
 impl CoreState {
     pub fn new(store: Store, paths: Paths, notifier: Box<dyn Notifier>) -> CoreState {
         CoreState {
             store: Mutex::new(store),
-            paths,
             view: Mutex::new(ViewState::default()),
             notifier,
             settings: Mutex::new(Settings::default()),
+            usage: Mutex::new(usage::load(&paths.usage)),
+            paths,
         }
+    }
+
+    /// The latest usage, if any.
+    pub fn usage(&self) -> Option<Usage> {
+        lock(&self.usage).clone()
+    }
+
+    /// Make `u` current and persist it, unless it is not newer than the
+    /// current observation. Returns whether it was applied.
+    pub fn apply_usage(&self, u: Usage) -> bool {
+        let mut cur = lock(&self.usage);
+        if !u.is_newer_than(cur.as_ref()) {
+            return false;
+        }
+        if let Err(e) = usage::save(&self.paths.usage, &u) {
+            eventlog::log(format!("usage save failed: {e:#}"));
+        }
+        *cur = Some(u);
+        true
     }
 
     /// Replace the in-memory settings (startup: the loaded file).

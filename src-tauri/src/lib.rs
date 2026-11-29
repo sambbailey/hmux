@@ -261,6 +261,7 @@ pub fn run() {
             commands::restart_agent,
             commands::app_version,
             commands::get_settings,
+            commands::get_usage,
             commands::update_settings,
             commands::hooks_status,
             commands::reinstall_hooks,

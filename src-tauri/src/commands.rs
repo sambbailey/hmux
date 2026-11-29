@@ -365,6 +365,46 @@ pub fn app_version() -> String {
 /// `sound`, `fontSize`) — the same shape as `settings.json`.
 pub type SettingsDto = Settings;
 
+/// One usage window for the UI.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageWindowDto {
+    pub pct: f64,
+    /// Unix seconds, if known.
+    pub resets_at: Option<u64>,
+}
+
+/// Claude plan usage as the UI sees it (`get_usage`, `usage-changed`).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageDto {
+    pub five_hour: Option<UsageWindowDto>,
+    pub seven_day: Option<UsageWindowDto>,
+    pub observed_ms: u64,
+}
+
+impl From<&hmux_core::usage::Usage> for UsageDto {
+    fn from(u: &hmux_core::usage::Usage) -> UsageDto {
+        let w = |w: &Option<hmux_core::usage::UsageWindow>| {
+            w.as_ref().map(|w| UsageWindowDto {
+                pct: w.pct,
+                resets_at: w.resets_at,
+            })
+        };
+        UsageDto {
+            five_hour: w(&u.five_hour),
+            seven_day: w(&u.seven_day),
+            observed_ms: u.observed_ms,
+        }
+    }
+}
+
+/// Latest plan usage, or `null` when none was ever observed.
+#[tauri::command]
+pub fn get_usage(state: State<'_, AppState>) -> Option<UsageDto> {
+    state.usage().as_ref().map(UsageDto::from)
+}
+
 #[tauri::command]
 pub fn get_settings(state: State<'_, AppState>) -> SettingsDto {
     state.settings()

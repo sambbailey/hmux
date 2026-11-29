@@ -9,11 +9,13 @@ use hmux_core::hook_event::{HookEvent, HookMessage};
 use hmux_core::ids::AgentId;
 use hmux_core::ipc::HookServer;
 use hmux_core::spool;
+use hmux_core::usage::Usage;
 use hmux_core::status::{should_banner, transition, Status, ViewCtx};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::app_state::{lock, now_ms, status_name, AppState, CoreState};
+use crate::commands::UsageDto;
 use crate::eventlog;
 use crate::notify::{banner_for, Banner};
 
@@ -30,6 +32,8 @@ pub trait EventSink {
     /// Workspaces were added, removed, renamed, reordered or selected; the
     /// UI refetches `get_state`.
     fn workspaces_changed(&mut self) {}
+    /// Newer plan usage arrived.
+    fn usage_changed(&mut self, _usage: &UsageDto) {}
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -102,6 +106,10 @@ impl EventSink for AppSink {
 
     fn workspaces_changed(&mut self) {
         self.emit("workspaces-changed", serde_json::json!({}));
+    }
+
+    fn usage_changed(&mut self, usage: &UsageDto) {
+        self.emit("usage-changed", usage.clone());
     }
 
     fn agent_status(&mut self, agent_id: &str, status: Status) {
@@ -195,6 +203,15 @@ pub fn handle_msg(state: &CoreState, msg: HookMessage, sink: &mut impl EventSink
     }
 }
 
+/// Apply a usage observation from `hmux-hook usage`: keep it if newer,
+/// persist, emit `usage-changed`. Older (out-of-order) updates are ignored.
+pub fn handle_usage(state: &CoreState, usage: Usage, sink: &mut impl EventSink) {
+    let dto = UsageDto::from(&usage);
+    if state.apply_usage(usage) {
+        sink.usage_changed(&dto);
+    }
+}
+
 /// Drain the spool (messages queued while the app was down) and process
 /// each one like a live message.
 pub fn drain_spool(state: &CoreState, sink: &mut impl EventSink) {
@@ -238,11 +255,16 @@ pub fn start(app: AppHandle) -> anyhow::Result<()> {
     ));
     let server_core = core.clone();
     let server_app = app.clone();
-    server.spawn(move |msg| {
-        let mut sink = AppSink(server_app.clone());
-        refresh_app_active(&server_app, &server_core);
-        handle_msg(&server_core, msg, &mut sink);
-    });
+    let usage_core = core.clone();
+    let usage_app = app.clone();
+    server.spawn_with(
+        move |msg| {
+            let mut sink = AppSink(server_app.clone());
+            refresh_app_active(&server_app, &server_core);
+            handle_msg(&server_core, msg, &mut sink);
+        },
+        move |usage| handle_usage(&usage_core, usage, &mut AppSink(usage_app.clone())),
+    );
     drain_spool(&core, &mut AppSink(app));
     Ok(())
 }
@@ -536,5 +558,60 @@ mod tests {
             reloaded.agent(&AgentId(f.agent.clone())).unwrap().status,
             Status::Idle
         );
+    }
+
+    #[derive(Default)]
+    struct UsageSink(Vec<UsageDto>);
+    impl EventSink for UsageSink {
+        fn agent_status(&mut self, _: &str, _: Status) {}
+        fn usage_changed(&mut self, u: &UsageDto) {
+            self.0.push(u.clone());
+        }
+    }
+
+    fn usage(ms: u64, pct: f64) -> Usage {
+        Usage {
+            five_hour: Some(hmux_core::usage::UsageWindow { pct, resets_at: Some(1_764_445_800) }),
+            seven_day: None,
+            observed_ms: ms,
+        }
+    }
+
+    #[test]
+    fn usage_applied_persisted_emitted_and_stale_ignored() {
+        let f = fixture();
+        assert_eq!(f.state.usage(), None);
+        let mut sink = UsageSink::default();
+        handle_usage(&f.state, usage(100, 26.0), &mut sink);
+        assert_eq!(f.state.usage(), Some(usage(100, 26.0)));
+        assert_eq!(hmux_core::usage::load(&f.state.paths.usage), Some(usage(100, 26.0)));
+        assert_eq!(sink.0.len(), 1);
+        let json = serde_json::to_value(&sink.0[0]).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "fiveHour": {"pct": 26.0, "resetsAt": 1_764_445_800u64},
+                "sevenDay": null,
+                "observedMs": 100
+            })
+        );
+        // Older (out of order) and equal observations are ignored.
+        handle_usage(&f.state, usage(50, 90.0), &mut sink);
+        handle_usage(&f.state, usage(100, 91.0), &mut sink);
+        assert_eq!(sink.0.len(), 1);
+        assert_eq!(f.state.usage(), Some(usage(100, 26.0)));
+        handle_usage(&f.state, usage(200, 30.0), &mut sink);
+        assert_eq!(sink.0.len(), 2);
+        assert_eq!(hmux_core::usage::load(&f.state.paths.usage), Some(usage(200, 30.0)));
+    }
+
+    #[test]
+    fn usage_loaded_on_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path());
+        hmux_core::usage::save(&paths.usage, &usage(7, 12.0)).unwrap();
+        let store = Store::load(&paths.store).unwrap();
+        let state = CoreState::new(store, paths, Box::new(FakeNotifier::default()));
+        assert_eq!(state.usage(), Some(usage(7, 12.0)));
     }
 }
