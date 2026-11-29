@@ -146,7 +146,7 @@ type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { k
     button { font: inherit; color: inherit; cursor: default; }
     .head {
       flex: none; display: flex; align-items: center; gap: 8px; box-sizing: border-box;
-      height: max(var(--titlebar-h), 32px); padding: 0 8px 0 16px; border-bottom: 1px solid var(--hairline);
+      height: max(var(--titlebar-h), 36px); padding: 0 8px 0 16px; border-bottom: 1px solid var(--hairline);
       user-select: none; -webkit-user-select: none;
     }
     .title { font-weight: 600; }

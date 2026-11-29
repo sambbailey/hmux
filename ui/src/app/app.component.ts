@@ -53,6 +53,19 @@ function typingInField(el: Element | null): boolean {
   imports: [TerminalPaneComponent, WorkspaceRailComponent, SettingsPanelComponent],
   host: { '[class.mac]': 'mac' },
   template: `
+    @if (mac) {
+      <!-- Full-width title bar: window controls live here, everything else sits below. -->
+      <div class="chrome" data-tauri-drag-region>
+        @if (workspace(); as w) {
+          <svg class="chrome-folder" width="16" height="14" viewBox="0 0 16 14" aria-hidden="true">
+            <path d="M1 2.5A1.5 1.5 0 0 1 2.5 1h3.6l1.6 1.8h5.8A1.5 1.5 0 0 1 15 4.3v7.2a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 11.5z" fill="#5aa9f0"/>
+            <path d="M1 4.6h14v6.9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 11.5z" fill="#7cc0fb"/>
+          </svg>
+          <span class="chrome-name" data-tauri-drag-region>{{ w.name }}</span>
+          <span class="chrome-path" data-tauri-drag-region [title]="w.path">{{ tilde(w.path) }}</span>
+        }
+      </div>
+    }
     @if (!workspace()) {
       <div class="titlebar-strip" data-tauri-drag-region></div>
       <div class="create">
@@ -79,7 +92,7 @@ function typingInField(el: Element | null): boolean {
         />
         <aside>
           <div class="titlebar" data-tauri-drag-region></div>
-          <div class="ws" data-tauri-drag-region>
+          <div class="ws" data-tauri-drag-region [class.in-chrome]="mac && editingWsId() !== workspace()!.id">
             @if (editingWsId() === workspace()!.id) {
               <input
                 #wsRename
@@ -176,8 +189,26 @@ function typingInField(el: Element | null): boolean {
   `,
   styles: [
     `
-      :host { display: block; position: relative; height: 100%; color: var(--text); background: var(--pane-bg); }
-      :host(.mac) { --titlebar-h: 44px; }
+      :host { display: block; position: relative; box-sizing: border-box; height: 100%; color: var(--text); background: var(--pane-bg); }
+      /* macOS: a 44px title bar across the whole window holds the traffic
+         lights (centred via trafficLightPosition); the app sits below it. */
+      :host(.mac) { padding-top: 52px; }
+      .chrome {
+        position: absolute; inset: 0 0 auto 0; height: 52px; box-sizing: border-box;
+        background: var(--sidebar-bg); border-bottom: 1px solid rgba(0, 0, 0, 0.55);
+        /* Clear of the traffic lights (x 20 + ~60pt); vertically centred on
+           them (trafficLightPosition y 28.5 → centre 26 = half of 52). */
+        display: flex; align-items: center; gap: 8px; padding: 0 16px 0 96px;
+        user-select: none; -webkit-user-select: none; white-space: nowrap; overflow: hidden;
+      }
+      .chrome-folder { flex: none; }
+      .chrome-name { flex: none; font-size: 13px; font-weight: 600; color: var(--text); }
+      .chrome-path { min-width: 0; font-size: 12px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
+      /* The title bar shows name and path on macOS (sidebar header returns
+         only while renaming). */
+      .ws.in-chrome { display: none; }
+      :host(.mac) .ws-path { display: none; }
+      .ws.in-chrome + .section { padding-top: 14px; }
       .layout { display: flex; height: 100%; }
       agm-workspace-rail { flex: none; }
       button { font: inherit; color: inherit; cursor: default; }
@@ -192,7 +223,6 @@ function typingInField(el: Element | null): boolean {
       }
       .titlebar { flex: none; height: var(--titlebar-h); }
       .ws { padding: 12px 16px 8px; }
-      :host(.mac) .ws { padding-top: 4px; }
       .ws-name { font-size: 13px; font-weight: 600; color: var(--text); }
       .ws-rename {
         display: block; box-sizing: border-box; width: calc(100% + 8px); margin: -3px -4px -2px;
@@ -236,7 +266,7 @@ function typingInField(el: Element | null): boolean {
       main { flex: 1; min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; background: var(--pane-bg); }
       .pane-head {
         flex: none; display: flex; align-items: center; gap: 8px; box-sizing: border-box;
-        height: max(var(--titlebar-h), 32px); padding: 0 16px; border-bottom: 1px solid var(--hairline);
+        height: max(var(--titlebar-h), 36px); padding: 0 16px; border-bottom: 1px solid var(--hairline);
         user-select: none; -webkit-user-select: none; white-space: nowrap; overflow: hidden;
       }
       /* No path here: the sidebar shows it under the workspace name. */

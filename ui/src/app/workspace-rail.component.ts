@@ -75,9 +75,15 @@ interface Tile {
       width: 56px;
       height: 100%;
       box-sizing: border-box;
-      background: #1b1c1f;
-      border-right: 1px solid var(--hairline);
+      position: relative;
+      /* The window controls straddle rail and sidebar: give the title-bar
+         band the sidebar colour and no divider so they sit on one surface. */
+      background: linear-gradient(var(--sidebar-bg) 0 var(--titlebar-h), #1b1c1f var(--titlebar-h));
       overflow: hidden;
+    }
+    :host::after {
+      content: ''; position: absolute; right: 0; top: var(--titlebar-h); bottom: 0;
+      width: 1px; background: var(--hairline); pointer-events: none;
     }
     /* Tiles scroll; the settings button stays pinned below them. */
     nav {
