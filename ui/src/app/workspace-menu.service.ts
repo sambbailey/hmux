@@ -14,7 +14,7 @@ export function removeMessage(ws: Pick<WorkspaceDto, 'name'>, agents: AgentDto[]
   const n = agents.length;
   const k = agents.filter((a) => a.status === 'running' || a.status === 'needs_you').length;
   return (
-    `Remove ${ws.name} from Agmen? Its ${n} agent(s) will be stopped. ` +
+    `Remove ${ws.name} from Mavvy? Its ${n} agent(s) will be stopped. ` +
     `Files on disk are not touched.` +
     (k > 0 ? ` ${k} are still working.` : '')
   );

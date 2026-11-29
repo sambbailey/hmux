@@ -56,7 +56,7 @@ export interface HooksStatus {
 type Unlisten = () => void;
 
 @Injectable({ providedIn: 'root' })
-export class AgmenApi {
+export class MavvyApi {
   appVersion(): Promise<string> {
     return invoke<string>('app_version');
   }

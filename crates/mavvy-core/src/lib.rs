@@ -1,4 +1,4 @@
-//! agmen-core: tmux control, store, hook protocol, status state machine,
+//! mavvy-core: tmux control, store, hook protocol, status state machine,
 //! IPC, spool, hook installer and PTY bridge. No Tauri dependency.
 
 pub mod claude_sessions;

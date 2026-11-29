@@ -3,12 +3,12 @@ import {
   provideBrowserGlobalErrorListeners,
   provideZonelessChangeDetection,
 } from '@angular/core';
-import { provideAgmenApi } from './api.provider';
+import { provideMavvyApi } from './api.provider';
 
 export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
     provideZonelessChangeDetection(),
-    ...provideAgmenApi(),
+    ...provideMavvyApi(),
   ],
 };

@@ -13,13 +13,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use agmen_core::ids::{AgentId, WorkspaceId};
-use agmen_core::paths::{login_path, Paths};
-use agmen_core::pty::{self, PtySession};
-use agmen_core::status::{on_viewed, Status};
-use agmen_core::store::{validate_workspace_name, AgentKind, Store, MAX_AGENT_NAME};
-use agmen_core::settings::Settings;
-use agmen_core::tmux::{agent_command, agent_command_with, shell_command, SessionSpec, Tmux};
+use mavvy_core::ids::{AgentId, WorkspaceId};
+use mavvy_core::paths::{login_path, Paths};
+use mavvy_core::pty::{self, PtySession};
+use mavvy_core::status::{on_viewed, Status};
+use mavvy_core::store::{validate_workspace_name, AgentKind, Store, MAX_AGENT_NAME};
+use mavvy_core::settings::Settings;
+use mavvy_core::tmux::{agent_command, agent_command_with, shell_command, SessionSpec, Tmux};
 use anyhow::{anyhow, Context};
 
 use crate::eventlog;
@@ -717,23 +717,23 @@ pub fn default_shell() -> String {
 /// Env injected into every agent session.
 pub fn agent_env(paths: &Paths, id: &AgentId) -> Vec<(String, String)> {
     vec![
-        ("AGMEN_AGENT_ID".into(), id.0.clone()),
+        ("MAVVY_AGENT_ID".into(), id.0.clone()),
         (
-            "AGMEN_SOCKET".into(),
+            "MAVVY_SOCKET".into(),
             paths.socket.to_string_lossy().into_owned(),
         ),
         (
-            "AGMEN_SPOOL".into(),
+            "MAVVY_SPOOL".into(),
             paths.spool.to_string_lossy().into_owned(),
         ),
         ("PATH".into(), login_path()),
     ]
 }
 
-/// Claude Code user settings: `AGMEN_CLAUDE_SETTINGS` if set and non-empty,
+/// Claude Code user settings: `MAVVY_CLAUDE_SETTINGS` if set and non-empty,
 /// else `~/.claude/settings.json`.
 pub fn settings_path() -> Option<PathBuf> {
-    settings_path_from(std::env::var_os("AGMEN_CLAUDE_SETTINGS"), dirs::home_dir())
+    settings_path_from(std::env::var_os("MAVVY_CLAUDE_SETTINGS"), dirs::home_dir())
 }
 
 pub fn settings_path_from(over: Option<OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
@@ -746,10 +746,10 @@ pub fn settings_path_from(over: Option<OsString>, home: Option<PathBuf>) -> Opti
 /// The bundled hook sidecar next to the running executable.
 pub fn sidecar_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    Some(exe.parent()?.join("agmen-hook"))
+    Some(exe.parent()?.join("mavvy-hook"))
 }
 
-/// Command for the autotest agent: `AGMEN_AUTOTEST_AGENT_CMD` run through
+/// Command for the autotest agent: `MAVVY_AUTOTEST_AGENT_CMD` run through
 /// the login shell, else the default (real claude).
 pub fn autotest_command(cmd: Option<String>) -> Vec<String> {
     match cmd.filter(|c| !c.trim().is_empty()) {
@@ -781,8 +781,8 @@ mod tests {
 
     #[test]
     fn autotest_command_override() {
-        let c = autotest_command(Some("/x/fake-claude.sh /y/agmen-hook".into()));
-        assert_eq!(c[1..], ["-l", "-c", "/x/fake-claude.sh /y/agmen-hook"]);
+        let c = autotest_command(Some("/x/fake-claude.sh /y/mavvy-hook".into()));
+        assert_eq!(c[1..], ["-l", "-c", "/x/fake-claude.sh /y/mavvy-hook"]);
         let d = autotest_command(None);
         assert_eq!(d.last().unwrap(), "exec claude");
     }
@@ -936,7 +936,7 @@ mod tests {
         }
 
         /// AppState on a private tmux socket (never the default server or
-        /// `agmen`); the server is killed on drop.
+        /// `mavvy`); the server is killed on drop.
         struct Fx {
             state: AppState,
             ws: WorkspaceId,
@@ -978,7 +978,7 @@ mod tests {
             let paths = Paths::at(dir.path());
             paths.ensure().unwrap();
             let socket = format!(
-                "agmen-test-actions-{}-{}",
+                "mavvy-test-actions-{}-{}",
                 std::process::id(),
                 N.fetch_add(1, Ordering::SeqCst)
             );
@@ -1103,7 +1103,7 @@ mod tests {
             let mut sink = RecSink::default();
             f.state.stop_agent(&a.0, &mut sink).unwrap();
             let out = f._dir.path().join("probe");
-            let probe = format!("pwd > {0}; echo $AGMEN_AGENT_ID >> {0}; sleep 30", out.display());
+            let probe = format!("pwd > {0}; echo $MAVVY_AGENT_ID >> {0}; sleep 30", out.display());
             let mut seen = Some("unset".to_string());
             f.state
                 .restart_agent(
@@ -1250,7 +1250,7 @@ mod tests {
             let bin = fx._dir.path().join("broken-tmux");
             std::fs::write(&bin, "#!/bin/sh\necho 'server exploded' >&2\nexit 1\n").unwrap();
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let fake = Tmux::with_bin("agmen-test-broken", fx._dir.path().join("conf"), bin);
+            let fake = Tmux::with_bin("mavvy-test-broken", fx._dir.path().join("conf"), bin);
             let real = std::mem::replace(&mut fx.state.tmux, fake);
             f(fx);
             fx.state.tmux = real;

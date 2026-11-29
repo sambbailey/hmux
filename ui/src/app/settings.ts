@@ -1,6 +1,6 @@
 import type { SettingsDto } from './api.service';
 
-/** Limits match the backend (agmen-core `settings.rs` `validate`). */
+/** Limits match the backend (mavvy-core `settings.rs` `validate`). */
 export const FONT_MIN = 10;
 export const FONT_MAX = 20;
 export const MAX_ARGS = 500;

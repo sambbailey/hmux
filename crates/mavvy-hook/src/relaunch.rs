@@ -1,7 +1,7 @@
-//! Relaunches the Agmen app in the background when it is not running.
+//! Relaunches the Mavvy app in the background when it is not running.
 //!
 //! `relaunch()` must return immediately (the hook has a < 1 s budget), so it
-//! spawns a detached copy of `agmen-hook --relaunch-worker`. The worker runs
+//! spawns a detached copy of `mavvy-hook --relaunch-worker`. The worker runs
 //! the launch command and retries until the app's socket accepts connections:
 //! a launch issued while a just-quit instance is still deregistering from
 //! LaunchServices is silently dropped by `open`, so one attempt is not enough.
@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const WORKER_ARG: &str = "--relaunch-worker";
-/// Product default; with `AGMEN_RELAUNCH_CMD` (tests) the default is 1.
+/// Product default; with `MAVVY_RELAUNCH_CMD` (tests) the default is 1.
 const DEFAULT_ATTEMPTS: u32 = 6;
 const WAIT_PER_ATTEMPT: Duration = Duration::from_millis(2000);
 const POLL: Duration = Duration::from_millis(100);
@@ -23,7 +23,7 @@ pub fn relaunch() {
     let exe = match std::env::current_exe() {
         Ok(e) => e,
         Err(e) => {
-            eprintln!("agmen-hook: relaunch failed: {e}");
+            eprintln!("mavvy-hook: relaunch failed: {e}");
             return;
         }
     };
@@ -31,17 +31,17 @@ pub fn relaunch() {
     cmd.arg(WORKER_ARG);
     detach(&mut cmd);
     if let Err(e) = cmd.spawn() {
-        eprintln!("agmen-hook: relaunch failed: {e}");
+        eprintln!("mavvy-hook: relaunch failed: {e}");
     }
 }
 
 fn attempts() -> u32 {
-    let default = if std::env::var("AGMEN_RELAUNCH_CMD").is_ok_and(|c| !c.is_empty()) {
+    let default = if std::env::var("MAVVY_RELAUNCH_CMD").is_ok_and(|c| !c.is_empty()) {
         1
     } else {
         DEFAULT_ATTEMPTS
     };
-    std::env::var("AGMEN_RELAUNCH_ATTEMPTS")
+    std::env::var("MAVVY_RELAUNCH_ATTEMPTS")
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|n: &u32| *n >= 1)
@@ -49,13 +49,13 @@ fn attempts() -> u32 {
 }
 
 fn app_up() -> bool {
-    std::env::var("AGMEN_SOCKET")
+    std::env::var("MAVVY_SOCKET")
         .ok()
         .filter(|s| !s.is_empty())
         .is_some_and(|s| UnixStream::connect(PathBuf::from(s)).is_ok())
 }
 
-/// Body of `agmen-hook --relaunch-worker`: launch, wait for the socket,
+/// Body of `mavvy-hook --relaunch-worker`: launch, wait for the socket,
 /// retry. Stops as soon as the app answers.
 pub fn worker() {
     for _ in 0..attempts() {
@@ -66,7 +66,7 @@ pub fn worker() {
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         match cmd.status() {
             Ok(_) => {}
-            Err(e) => eprintln!("agmen-hook: relaunch failed: {e}"),
+            Err(e) => eprintln!("mavvy-hook: relaunch failed: {e}"),
         }
         let start = Instant::now();
         while start.elapsed() < WAIT_PER_ATTEMPT {
@@ -89,11 +89,11 @@ fn detach(cmd: &mut Command) {
 
 /// The command that starts the app.
 ///
-/// - `AGMEN_RELAUNCH_CMD` set → run it via `sh -c` (tests, QA).
-/// - macOS → `open -g -b com.agmen.app --args --background`.
-/// - Linux → `AGMEN_APP_BIN` (or `agmen` on PATH) with `--background`.
+/// - `MAVVY_RELAUNCH_CMD` set → run it via `sh -c` (tests, QA).
+/// - macOS → `open -g -b com.mavvy.app --args --background`.
+/// - Linux → `MAVVY_APP_BIN` (or `mavvy` on PATH) with `--background`.
 fn launch_cmd() -> Command {
-    match std::env::var("AGMEN_RELAUNCH_CMD") {
+    match std::env::var("MAVVY_RELAUNCH_CMD") {
         Ok(c) if !c.is_empty() => {
             let mut sh = Command::new("/bin/sh");
             sh.arg("-c").arg(c);
@@ -106,16 +106,16 @@ fn launch_cmd() -> Command {
 #[cfg(target_os = "macos")]
 fn platform_cmd() -> Command {
     let mut c = Command::new("/usr/bin/open");
-    c.args(["-g", "-b", "com.agmen.app", "--args", "--background"]);
+    c.args(["-g", "-b", "com.mavvy.app", "--args", "--background"]);
     c
 }
 
 #[cfg(not(target_os = "macos"))]
 fn platform_cmd() -> Command {
-    let bin = std::env::var("AGMEN_APP_BIN")
+    let bin = std::env::var("MAVVY_APP_BIN")
         .ok()
         .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| "agmen".into());
+        .unwrap_or_else(|| "mavvy".into());
     let mut c = Command::new(bin);
     c.arg("--background");
     c

@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Agmen",
+  "productName": "Mavvy",
   "version": "0.2.0",
-  "identifier": "com.agmen.app",
+  "identifier": "com.mavvy.app",
   "build": {
     "devUrl": "http://localhost:4200",
     "frontendDist": "../ui/dist/ui/browser",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Agmen",
+        "title": "Mavvy",
         "width": 1200,
         "height": 800,
         "visible": false,
@@ -29,7 +29,7 @@
   "bundle": {
     "active": true,
     "targets": ["app"],
-    "externalBin": ["binaries/agmen-hook"],
+    "externalBin": ["binaries/mavvy-hook"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

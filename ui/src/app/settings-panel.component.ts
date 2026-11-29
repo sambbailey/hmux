@@ -13,7 +13,7 @@ import {
   viewChild,
   AfterViewInit,
 } from '@angular/core';
-import { AgmenApi, HooksStatus, SettingsDto } from './api.service';
+import { MavvyApi, HooksStatus, SettingsDto } from './api.service';
 import { FONT_MAX, FONT_MIN, MAX_ARGS, validateSettings } from './settings';
 
 const DEBOUNCE_MS = 400;
@@ -44,7 +44,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
  * app's (window keydown). Focus stays inside while open.
  */
 @Component({
-  selector: 'agm-settings-panel',
+  selector: 'mvy-settings-panel',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(click)': 'onBackdrop($event)',
@@ -175,7 +175,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
                     }
                   </div>
                   <div class="note path" [title]="hooks()?.settingsPath ?? ''">
-                    {{ hooks()?.settingsPath ?? 'Agmen adds hooks to Claude Code’s settings so it can see agent status.' }}
+                    {{ hooks()?.settingsPath ?? 'Mavvy adds hooks to Claude Code’s settings so it can see agent status.' }}
                   </div>
                   @if (hooksError(); as e) {
                     <div class="field-error" role="alert">{{ e }}</div>
@@ -193,7 +193,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
             <h2>About</h2>
             <div class="group">
               <div class="row">
-                <div class="label">Agmen</div>
+                <div class="label">Mavvy</div>
                 <span class="version">{{ version() ? 'v' + version() : '—' }}</span>
               </div>
             </div>
@@ -322,7 +322,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   protected readonly fontMax = FONT_MAX;
   protected readonly maxArgs = MAX_ARGS;
 
-  private readonly api = inject(AgmenApi);
+  private readonly api = inject(MavvyApi);
   private readonly el = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly dialog = viewChild.required<ElementRef<HTMLElement>>('dialog');
   protected readonly sections = SETTINGS_SECTIONS;

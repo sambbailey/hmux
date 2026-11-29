@@ -8,7 +8,7 @@ fn ensure_sidecar_placeholder() {
     let triple = std::env::var("TARGET").expect("TARGET set by cargo");
     let ext = if triple.contains("windows") { ".exe" } else { "" };
     let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("binaries");
-    let file = dir.join(format!("agmen-hook-{triple}{ext}"));
+    let file = dir.join(format!("mavvy-hook-{triple}{ext}"));
     if !file.exists() {
         std::fs::create_dir_all(&dir).expect("create binaries dir");
         std::fs::write(&file, "#!/bin/sh\nexit 0\n").expect("write sidecar placeholder");
@@ -20,7 +20,7 @@ fn ensure_sidecar_placeholder() {
     }
 }
 
-/// Expose the short git commit as `AGMEN_GIT_SHA` (shown next to the version).
+/// Expose the short git commit as `MAVVY_GIT_SHA` (shown next to the version).
 /// A "+" suffix marks a build with uncommitted changes.
 fn git_sha() {
     println!("cargo:rerun-if-changed=../.git/HEAD");
@@ -36,7 +36,7 @@ fn git_sha() {
     };
     if let Some(sha) = run(&["rev-parse", "--short", "HEAD"]) {
         let dirty = run(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
-        println!("cargo:rustc-env=AGMEN_GIT_SHA={sha}{}", if dirty { "+" } else { "" });
+        println!("cargo:rustc-env=MAVVY_GIT_SHA={sha}{}", if dirty { "+" } else { "" });
     }
 }
 
