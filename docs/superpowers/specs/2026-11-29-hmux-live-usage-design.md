@@ -24,11 +24,12 @@ Rejected: reading `Claude Code-credentials` from Keychain + calling `/api/oauth/
 - Read stdout until `{"type":"control_response","response":{"subtype":"success","request_id":"u1","response":{…}}}`; 15 s timeout; then close stdin and kill. Never send a user message.
 - Parse untyped JSON: `rate_limits_available`, `subscription_type`, `rate_limits.five_hour|seven_day.{utilization, resets_at (ISO8601)}`, optional `model_scoped[]`, `extra_usage`. Convert to hmux `Usage` (pct, epoch secs). Keep method name + parsing in ONE module (`usage_probe.rs`) — it's experimental and may change.
 
-## Poll policy
-- Trigger only if: no statusLine update for ≥ 5 min, OR a window just reset, OR the user opens/clicks the meter ("Refresh").
-- ≥ 5 min between polls; one in flight; skip if any statusLine push in the last few minutes.
-- Errors/429/`rate_limits: null`/missing method → exponential backoff 5 min → 2 h cap; log once, show nothing alarming.
-- Results go through the same `apply_usage` (newer-wins, window carry-over) and `usage-changed` event.
+## Poll policy (revised: owner wants it near-instant)
+- No inference tokens/quota are used (no model turn) — only the rate-limited usage endpoint, shared per account with Claude Code's own `/usage`.
+- **Foreground: every 60 s** while hmux is the active app or the usage card is open. **Background: every 5 min.** Setting: "Check usage every 1 / 2 / 5 min" (default 1).
+- Skip a poll if any statusLine push arrived within the interval (replies already keep it live); also poll right after a window resets and on ↻ Refresh (min 30 s between manual refreshes).
+- One poll in flight. On 429 / errors / `rate_limits: null` / missing method: exponential backoff 2 min → 2 h cap, honour `retry-after`; UI shows "next check in 4m".
+- Results go through `apply_usage` (newer-wins, window carry-over) and `usage-changed`.
 
 ## UI
 - Usage card footer: "Updated 3m ago · via statusline | Claude Code | desktop app"; a small ↻ Refresh in the card (respects the 5-min floor, shows "next check in 2m").
