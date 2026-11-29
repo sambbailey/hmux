@@ -63,6 +63,7 @@ function setup(
     stopAgent: vi.fn(async () => {}),
     getState: async () => state,
     appVersion: async () => '0.1.0 · abc1234',
+    appFlavor: async () => 'prod',
     createWorkspace: async () => ({}),
     createAgent: async () => ({}),
     getSettings: vi.fn(async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 13 })),
@@ -174,6 +175,21 @@ describe('AppComponent', () => {
     const el = f.nativeElement as HTMLElement;
     expect(el.querySelector('aside')).toBeNull();
     expect(el.querySelector('.version')).toBeNull();
+  });
+
+  it('shows no DEV tag in a prod build', async () => {
+    setup(twoAgents);
+    const f = await render();
+    await settle(f);
+    expect(f.nativeElement.querySelector('.dev-tag')).toBeNull();
+  });
+
+  it('shows a DEV tag next to the project dropdown in a dev build', async () => {
+    setup(twoAgents, { appFlavor: async () => 'dev' });
+    const f = await render();
+    await settle(f);
+    const tag = (f.nativeElement as HTMLElement).querySelector('.chrome hmx-project-menu + .dev-tag');
+    expect(tag?.textContent?.trim()).toBe('DEV');
   });
 
   describe('settings', () => {

@@ -3,6 +3,7 @@
 
 pub mod claude_sessions;
 pub mod env;
+pub mod flavor;
 pub mod hook_event;
 pub mod ids;
 pub mod installer;

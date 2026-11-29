@@ -13,6 +13,7 @@ pub mod notify;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use hmux_core::flavor::Flavor;
 use hmux_core::migrate;
 use hmux_core::paths::Paths;
 use hmux_core::settings::Settings;
@@ -24,6 +25,9 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use app_state::{autotest_command, lock, AppState, CoreState};
 use hooks_runtime::{AgentIdEvent, AppSink};
 use notify::{platform_notifier, ClickFn, LogFn};
+
+/// This build's flavour: cargo feature `dev` → hmux Dev, else prod.
+pub const FLAVOR: Flavor = if cfg!(feature = "dev") { Flavor::Dev } else { Flavor::Prod };
 
 /// Bring the main window forward focused on `agent_id` (banner click).
 pub fn focus_agent(app: &AppHandle, agent_id: String) {
@@ -41,23 +45,23 @@ pub fn focus_agent(app: &AppHandle, agent_id: String) {
 
 fn startup(app: &mut App) -> anyhow::Result<()> {
     // Mavvy (or Agmen) -> hmux data dir, before anything creates the new one. Skipped
-    // when the data dir is overridden (tests, e2e).
+    // when the data dir is overridden (tests, e2e), and always in dev.
     let data_migration = match (std::env::var_os("HMUX_DATA_DIR").filter(|d| !d.is_empty()), dirs::data_dir()) {
-        (None, Some(base)) => migrate::migrate_data_dir(&base),
+        (None, Some(base)) if FLAVOR.runs_legacy_migration() => migrate::migrate_data_dir(&base),
         _ => vec![],
     };
-    let paths = Paths::from_env()?;
+    let paths = Paths::from_env_for(FLAVOR)?;
     paths.ensure()?;
     eventlog::init(paths.event_log.clone());
-    eventlog::log(format!("startup data_dir {}", paths.data_dir.display()));
+    eventlog::log(format!("startup data_dir {} flavor {}", paths.data_dir.display(), FLAVOR.as_str()));
     for line in data_migration {
         eventlog::log(line);
     }
 
     let socket_override = std::env::var_os("HMUX_TMUX_SOCKET");
-    let mut socket = hmux_core::paths::tmux_socket_name(socket_override.clone());
+    let mut socket = hmux_core::paths::tmux_socket_name_for(socket_override.clone(), FLAVOR);
     let mut tmux = Tmux::new(&socket, paths.tmux_conf.clone())?;
-    if socket_override.is_none_or(|s| s.to_string_lossy().trim().is_empty()) {
+    if FLAVOR.runs_legacy_migration() && socket_override.is_none_or(|s| s.to_string_lossy().trim().is_empty()) {
         // Carry a live Mavvy (or Agmen) tmux server over to the `hmux` socket name.
         let dir = migrate::tmux_socket_dir(std::env::var_os("TMUX_TMPDIR"));
         let m = migrate::migrate_tmux_socket(&dir, |p| migrate::tmux_answers(tmux.bin(), p));
@@ -142,8 +146,7 @@ fn start_session_watch(app: AppHandle) {
 /// Startup install: leaves an already-correct install alone; failures are
 /// logged (Settings shows the status and offers a reinstall).
 fn install_hooks_step() {
-    let (settings, bin) = hooks_setup::real_paths();
-    let _ = hooks_setup::install_hooks_at(settings.as_deref(), bin.as_deref(), false);
+    let _ = hooks_setup::install_for(FLAVOR, false);
 }
 
 /// `HMUX_AUTOTEST_WORKSPACE=<dir>`: ensure workspace `autotest` at that dir
@@ -260,6 +263,7 @@ pub fn run() {
             commands::rename_agent,
             commands::restart_agent,
             commands::app_version,
+            commands::app_flavor,
             commands::get_settings,
             commands::get_usage,
             commands::update_settings,
@@ -268,12 +272,12 @@ pub fn run() {
         ])
         .setup(|app| {
             if let Err(e) = startup(app).and_then(|_| lifecycle::setup(app)) {
-                let msg = format!("hmux could not start:\n\n{e:#}");
+                let msg = format!("{} could not start:\n\n{e:#}", FLAVOR.product_name());
                 eventlog::log(format!("startup failed: {e:#}"));
                 let h = app.handle().clone();
                 app.dialog()
                     .message(msg)
-                    .title("hmux")
+                    .title(FLAVOR.product_name())
                     .kind(MessageDialogKind::Error)
                     .show(move |_| h.exit(1));
             }
@@ -300,4 +304,28 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building hmux")
         .run(|app, event| lifecycle::on_run_event(app, &event));
+}
+
+#[cfg(test)]
+mod flavor_tests {
+    use super::*;
+
+    #[test]
+    fn flavor_follows_the_dev_feature() {
+        assert_eq!(FLAVOR == Flavor::Dev, cfg!(feature = "dev"));
+    }
+
+    /// The hook relaunches whatever `HMUX_APP_ID` names, so each flavour
+    /// must stamp its own bundle id (and its own socket/spool) on agents.
+    #[test]
+    fn agents_carry_this_flavours_app_id() {
+        use hmux_core::ids::AgentId;
+        let paths = Paths::at(std::path::Path::new("/x"));
+        let env = app_state::agent_env(&paths, &AgentId("a1".into()));
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        let want = if cfg!(feature = "dev") { "com.hmux.app.dev" } else { "com.hmux.app" };
+        assert_eq!(get("HMUX_APP_ID").as_deref(), Some(want));
+        assert_eq!(get("HMUX_SOCKET").as_deref(), Some("/x/hmux.sock"));
+        assert_eq!(get("HMUX_SPOOL").as_deref(), Some("/x/spool.jsonl"));
+    }
 }

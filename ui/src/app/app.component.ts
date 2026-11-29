@@ -76,6 +76,9 @@ function typingInField(el: Element | null): boolean {
               (contextMenu)="openWorkspaceMenu($event)"
             />
           }
+          @if (devBuild()) {
+            <span class="dev-tag" title="hmux Dev build: separate data, tmux server and app from hmux">DEV</span>
+          }
           <span class="divider" aria-hidden="true"></span>
           <div class="tabs-wrap">
             <div
@@ -491,6 +494,8 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly selectedId = signal<string | null>(null);
   readonly error = signal<string | null>(null);
   readonly version = signal<string | null>(null);
+  /** hmux Dev build (compile-time flavour): shows a DEV tag in the title bar. */
+  readonly devBuild = signal(false);
   /** Settings is a modal over the pane (which stays mounted behind it). */
   readonly settingsOpen = signal(false);
   /** ⌘K command palette, also a modal over the pane. */
@@ -625,6 +630,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (this.destroyed) subs.forEach((u) => u());
     else this.unlisteners.push(...subs);
     this.api.appVersion().then((v) => this.version.set(v), () => {});
+    this.api.appFlavor().then((f) => this.devBuild.set(f === 'dev'), () => {});
     // Defaults until (or if never) loaded: a missing settings file is not an error.
     this.api.getSettings().then((s) => this.settings.set(s), () => {});
     // An event that raced ahead of this fetch is newer; keep it.

@@ -49,3 +49,11 @@ body {
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: transparent; border-radius: 4px; }
 *:hover::-webkit-scrollbar-thumb { background: #2a2a30; }
+
+/* "DEV" tag next to the project dropdown in hmux Dev builds (here, not in
+   AppComponent, whose component-style budget is nearly full). */
+.dev-tag {
+  flex: none; margin-left: 2px; padding: 3px 6px 2px; border-radius: 999px;
+  font-size: 10px; font-weight: 700; line-height: 1; letter-spacing: 0.06em;
+  background: #f5a524; color: #1b1407; user-select: none; -webkit-user-select: none;
+}

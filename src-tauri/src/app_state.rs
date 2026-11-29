@@ -749,6 +749,8 @@ pub fn agent_env(paths: &Paths, id: &AgentId) -> Vec<(String, String)> {
             "HMUX_SPOOL".into(),
             paths.spool.to_string_lossy().into_owned(),
         ),
+        // The hook's relaunch target, so a dev agent never relaunches prod.
+        ("HMUX_APP_ID".into(), crate::FLAVOR.app_id().into()),
         ("PATH".into(), login_path()),
     ]
 }

@@ -425,19 +425,23 @@ pub fn update_settings(
     Ok(saved)
 }
 
+/// `"prod"` or `"dev"` (the UI shows a DEV tag for dev builds).
 #[tauri::command]
-pub fn hooks_status() -> HooksStatus {
-    let (settings, bin) = hooks_setup::real_paths();
-    hooks_setup::hooks_status_at(settings.as_deref(), bin.as_deref())
+pub fn app_flavor() -> &'static str {
+    crate::FLAVOR.as_str()
 }
 
-/// Re-run the hook installer (forced), then report the status.
+#[tauri::command]
+pub fn hooks_status() -> HooksStatus {
+    hooks_setup::status_for(crate::FLAVOR)
+}
+
+/// Re-run the hook installer (forced), then report the status. Refused in
+/// dev builds, which never touch Claude Code's settings.
 #[tauri::command]
 pub fn reinstall_hooks() -> CmdResult<HooksStatus> {
-    let (settings, bin) = hooks_setup::real_paths();
-    hooks_setup::install_hooks_at(settings.as_deref(), bin.as_deref(), true)
-        .map_err(|e| format!("{e:#}"))?;
-    Ok(hooks_setup::hooks_status_at(settings.as_deref(), bin.as_deref()))
+    hooks_setup::install_for(crate::FLAVOR, true).map_err(|e| format!("{e:#}"))?;
+    Ok(hooks_setup::status_for(crate::FLAVOR))
 }
 
 #[cfg(test)]

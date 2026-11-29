@@ -60,6 +60,11 @@ pub fn on_second_instance(app: &AppHandle, args: Vec<String>, _cwd: String) {
 
 /// Setup step: tray, badge listener, initial window visibility.
 pub fn setup(app: &mut App) -> anyhow::Result<()> {
+    // tauri.conf.json's window title is prod's; the overlay can't patch one
+    // element of the windows array, so the flavour sets it here.
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_title(crate::FLAVOR.product_name());
+    }
     build_tray(app)?;
 
     let handle = app.handle().clone();
@@ -80,14 +85,15 @@ pub fn setup(app: &mut App) -> anyhow::Result<()> {
 }
 
 fn build_tray(app: &mut App) -> anyhow::Result<TrayIcon> {
-    let open = MenuItem::with_id(app, MENU_OPEN, "Open hmux", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, MENU_QUIT, "Quit hmux", true, None::<&str>)?;
+    let name = crate::FLAVOR.product_name();
+    let open = MenuItem::with_id(app, MENU_OPEN, format!("Open {name}"), true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, MENU_QUIT, format!("Quit {name}"), true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(tray_icon())
         .icon_as_template(true)
         .menu(&menu)
-        .tooltip("hmux")
+        .tooltip(name)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, ev| match ev.id().as_ref() {
             MENU_OPEN => show_main(app),

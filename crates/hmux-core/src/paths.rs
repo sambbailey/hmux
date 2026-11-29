@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 
+use crate::flavor::Flavor;
+
 const TMUX_CONF: &str = include_str!("../assets/hmux.tmux.conf");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,20 +50,41 @@ pub fn socket_path(dir: &Path) -> PathBuf {
 /// when set and non-blank, else `hmux`. The override lets the e2e script run
 /// on a throwaway server instead of the user's live one.
 pub fn tmux_socket_name(env: Option<std::ffi::OsString>) -> String {
+    tmux_socket_name_for(env, Flavor::Prod)
+}
+
+/// [`tmux_socket_name`] with the flavour's default (`hmux` / `hmux-dev`).
+pub fn tmux_socket_name_for(env: Option<std::ffi::OsString>, flavor: Flavor) -> String {
     env.and_then(|v| v.into_string().ok())
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "hmux".into())
+        .unwrap_or_else(|| flavor.tmux_socket().into())
 }
 
 impl Paths {
     /// `HMUX_DATA_DIR` if set and non-empty, else `dirs::data_dir()/hmux`.
     pub fn from_env() -> anyhow::Result<Paths> {
-        if let Some(dir) = std::env::var_os("HMUX_DATA_DIR").filter(|d| !d.is_empty()) {
+        Paths::from_env_for(Flavor::Prod)
+    }
+
+    /// `HMUX_DATA_DIR` if set and non-empty, else the flavour's dir under
+    /// `dirs::data_dir()` (`hmux` / `hmux-dev`).
+    pub fn from_env_for(flavor: Flavor) -> anyhow::Result<Paths> {
+        Paths::resolve(std::env::var_os("HMUX_DATA_DIR"), dirs::data_dir(), flavor)
+    }
+
+    /// [`Paths::from_env_for`] over explicit inputs (testable without the
+    /// process env): `over` wins when non-empty, else `<base>/<flavour dir>`.
+    pub fn resolve(
+        over: Option<std::ffi::OsString>,
+        base: Option<PathBuf>,
+        flavor: Flavor,
+    ) -> anyhow::Result<Paths> {
+        if let Some(dir) = over.filter(|d| !d.is_empty()) {
             return Ok(Paths::at(Path::new(&dir)));
         }
-        let base = dirs::data_dir().context("could not determine the user data directory")?;
-        Ok(Paths::at(&base.join("hmux")))
+        let base = base.context("could not determine the user data directory")?;
+        Ok(Paths::at(&base.join(flavor.data_dir_name())))
     }
 
     pub fn at(dir: &Path) -> Paths {
@@ -192,6 +215,34 @@ mod tests {
         assert_eq!(super::tmux_socket_name(Some("".into())), "hmux");
         assert_eq!(super::tmux_socket_name(Some("  ".into())), "hmux");
         assert_eq!(super::tmux_socket_name(Some("hmux-e2e-42".into())), "hmux-e2e-42");
+    }
+
+    #[test]
+    fn tmux_socket_per_flavour() {
+        use crate::flavor::Flavor;
+        assert_eq!(super::tmux_socket_name_for(None, Flavor::Prod), "hmux");
+        assert_eq!(super::tmux_socket_name_for(None, Flavor::Dev), "hmux-dev");
+        assert_eq!(super::tmux_socket_name_for(Some(" ".into()), Flavor::Dev), "hmux-dev");
+        // The e2e override still wins in either flavour.
+        assert_eq!(super::tmux_socket_name_for(Some("hmux-e2e-1".into()), Flavor::Dev), "hmux-e2e-1");
+    }
+
+    #[test]
+    fn data_dir_per_flavour() {
+        use crate::flavor::Flavor;
+        let base = Some(PathBuf::from("/Users/u/Library/Application Support"));
+        let prod = Paths::resolve(None, base.clone(), Flavor::Prod).unwrap();
+        assert_eq!(prod.data_dir, PathBuf::from("/Users/u/Library/Application Support/hmux"));
+        let dev = Paths::resolve(None, base.clone(), Flavor::Dev).unwrap();
+        assert_eq!(dev.data_dir, PathBuf::from("/Users/u/Library/Application Support/hmux-dev"));
+        assert_ne!(prod.socket, dev.socket);
+        assert_ne!(prod.spool, dev.spool);
+        // An empty override is ignored; a real one wins in either flavour.
+        let dev = Paths::resolve(Some("".into()), base.clone(), Flavor::Dev).unwrap();
+        assert!(dev.data_dir.ends_with("hmux-dev"));
+        let o = Paths::resolve(Some("/tmp/x".into()), base, Flavor::Dev).unwrap();
+        assert_eq!(o.data_dir, PathBuf::from("/tmp/x"));
+        assert!(Paths::resolve(None, None, Flavor::Dev).is_err());
     }
 
     use super::*;

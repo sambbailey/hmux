@@ -174,6 +174,9 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
                       Checking…
                     }
                   </div>
+                  @if (hooks()?.devBuild) {
+                    <div class="note dev-hooks">Dev build: uses the hooks installed by hmux. Install hmux to get agent status here.</div>
+                  }
                   <div class="note path" [title]="hooks()?.settingsPath ?? ''">
                     {{ hooks()?.settingsPath ?? 'hmux adds hooks to Claude Code’s settings so it can see agent status.' }}
                   </div>
@@ -181,7 +184,13 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
                     <div class="field-error" role="alert">{{ e }}</div>
                   }
                 </div>
-                <button type="button" class="reinstall" [disabled]="reinstalling()" (click)="reinstall()">
+                <button
+                  type="button"
+                  class="reinstall"
+                  [disabled]="reinstalling() || !!hooks()?.devBuild"
+                  [title]="hooks()?.devBuild ? 'Dev builds never change Claude Code’s settings' : ''"
+                  (click)="reinstall()"
+                >
                   {{ reinstalling() ? 'Reinstalling…' : 'Reinstall hooks' }}
                 </button>
               </div>
