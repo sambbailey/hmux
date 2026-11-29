@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- M1 Stacked dark: S5 squircle, two stacked terminal cards, green dot on the back card -->
+  <defs><filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur in="SourceAlpha" stdDeviation="12"/><feOffset dy="10"/><feComponentTransfer><feFuncA type="linear" slope="0.35"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter><filter id="card" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dy="8"/><feComponentTransfer><feFuncA type="linear" slope="0.45"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#16181d" filter="url(#shadow)"/>
+  <rect x="344" y="184" width="500" height="420" rx="80" fill="#454b57" filter="url(#card)"/>
+  <circle cx="758" cy="266" r="40" fill="#3ecf6e"/>
+  <rect x="180" y="380" width="590" height="464" rx="80" fill="#262a33" filter="url(#card)"/>
+  <path d="M292 500 L402 612 L292 724" fill="none" stroke="#fff" stroke-width="80" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="478" y1="724" x2="608" y2="724" stroke="#fff" stroke-width="80" stroke-linecap="round"/>
+</svg>

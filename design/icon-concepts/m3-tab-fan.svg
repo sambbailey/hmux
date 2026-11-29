@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- M3 Tab fan: dark squircle, three fanned tab cards; blue/amber dots behind, green on the front, >_ on the front -->
+  <defs><filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur in="SourceAlpha" stdDeviation="12"/><feOffset dy="10"/><feComponentTransfer><feFuncA type="linear" slope="0.35"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter><filter id="card" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dy="8"/><feComponentTransfer><feFuncA type="linear" slope="0.45"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#16181d" filter="url(#shadow)"/>
+  <g transform="rotate(7 536 400)">
+    <rect x="236" y="190" width="600" height="420" rx="70" fill="#4f5562" filter="url(#card)"/>
+    <circle cx="762" cy="242" r="26" fill="#4ea1ff"/>
+  </g>
+  <g transform="rotate(3.5 520 500)">
+    <rect x="206" y="290" width="630" height="420" rx="70" fill="#393e49" filter="url(#card)"/>
+    <circle cx="762" cy="342" r="26" fill="#f2b23a"/>
+  </g>
+  <rect x="176" y="392" width="672" height="456" rx="84" fill="#22262e" filter="url(#card)"/>
+  <circle cx="766" cy="464" r="32" fill="#3ecf6e"/>
+  <path d="M294 530 L404 642 L294 754" fill="none" stroke="#fff" stroke-width="80" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="480" y1="754" x2="610" y2="754" stroke="#fff" stroke-width="80" stroke-linecap="round"/>
+</svg>
