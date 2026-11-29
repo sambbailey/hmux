@@ -8,6 +8,10 @@ const term = vi.hoisted(() => ({
   onData: vi.fn(),
   focus: vi.fn(),
   attachCustomKeyEventHandler: vi.fn(),
+  parser: { registerOscHandler: vi.fn() },
+  hasSelection: vi.fn(() => false),
+  getSelection: vi.fn(() => ''),
+  paste: vi.fn(),
   cols: 100,
   rows: 30,
   textarea: undefined,
@@ -26,6 +30,7 @@ vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: class {} }));
 
 import { TestBed } from '@angular/core/testing';
 import { HmuxApi } from './api.service';
+import { PaneClipboard } from './clipboard';
 import { PANE_BG, TERMINAL_THEME, TerminalPaneComponent, quietTextInput } from './terminal-pane.component';
 
 class FakeRO {
@@ -43,14 +48,28 @@ describe('TerminalPaneComponent', () => {
     onPaneExited: vi.fn(async (..._a: unknown[]) => () => {}),
     onFocusAgent: vi.fn(async (..._a: unknown[]) => () => {}),
   };
+  const clip = {
+    writeText: vi.fn(async (_t: string) => {}),
+    readText: vi.fn(async () => 'pasted text'),
+  };
   beforeEach(() => {
     vi.stubGlobal('ResizeObserver', FakeRO);
+    Object.values(clip).forEach((m) => m.mockClear());
+    term.parser.registerOscHandler.mockClear();
+    term.paste.mockClear();
+    term.hasSelection.mockReturnValue(false);
+    term.getSelection.mockReturnValue('');
     Object.values(api).forEach((m) => m.mockClear());
     term.onData.mockClear();
     term.focus.mockClear();
     term.attachCustomKeyEventHandler.mockClear();
     api.attachPane.mockImplementation(async () => 5);
-    TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: HmuxApi, useValue: api },
+        { provide: PaneClipboard, useValue: clip },
+      ],
+    });
   });
 
   function make() {
@@ -267,5 +286,93 @@ describe('TerminalPaneComponent', () => {
     expect(key('KeyT')).toBe(true);
     expect(key('KeyA')).toBe(true);
     expect(key('Digit1')).toBe(true);
+  });
+
+  function keyHandler() {
+    return term.attachCustomKeyEventHandler.mock.calls.at(-1)![0] as (e: KeyboardEvent) => boolean;
+  }
+  const flush = () => new Promise((r) => setTimeout(r));
+
+  it('option_click_forces_native_selection', () => {
+    make();
+    expect((term.options as { macOptionClickForcesSelection: boolean }).macOptionClickForcesSelection).toBe(true);
+  });
+
+  it('cmd_c_copies_native_selection_and_flashes_copied', async () => {
+    const f = make();
+    term.hasSelection.mockReturnValue(true);
+    term.getSelection.mockReturnValue('selected words');
+    const ev = new KeyboardEvent('keydown', { key: 'c', metaKey: true, cancelable: true });
+    expect(keyHandler()(ev)).toBe(false);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(clip.writeText).toHaveBeenCalledWith('selected words');
+    await flush();
+    f.detectChanges();
+    expect((f.nativeElement as HTMLElement).querySelector('.copied')?.textContent).toBe('Copied');
+    f.destroy();
+  });
+
+  it('cmd_c_without_selection_passes_through', () => {
+    make();
+    const ev = new KeyboardEvent('keydown', { key: 'c', metaKey: true, cancelable: true });
+    expect(keyHandler()(ev)).toBe(true);
+    expect(ev.defaultPrevented).toBe(false);
+    expect(clip.writeText).not.toHaveBeenCalled();
+  });
+
+  it('cmd_v_pastes_clipboard_through_xterm_paste_once', async () => {
+    const f = make();
+    const down = new KeyboardEvent('keydown', { key: 'v', metaKey: true, cancelable: true });
+    expect(keyHandler()(down)).toBe(false);
+    expect(down.defaultPrevented).toBe(true);
+    // keypress/keyup for the same chord are swallowed without a 2nd paste.
+    expect(keyHandler()(new KeyboardEvent('keyup', { key: 'v', metaKey: true }))).toBe(false);
+    await flush();
+    expect(clip.readText).toHaveBeenCalledTimes(1);
+    expect(term.paste).toHaveBeenCalledTimes(1);
+    expect(term.paste).toHaveBeenCalledWith('pasted text');
+    // A menu paste event for the same keystroke is dropped (no double paste).
+    const host = (f.nativeElement as HTMLElement).querySelector('.host')!;
+    const inner = document.createElement('textarea');
+    host.appendChild(inner);
+    const seen = vi.fn();
+    inner.addEventListener('paste', seen);
+    const pe = new Event('paste', { bubbles: true, cancelable: true });
+    inner.dispatchEvent(pe);
+    expect(seen).not.toHaveBeenCalled();
+    expect(pe.defaultPrevented).toBe(true);
+    f.destroy();
+  });
+
+  it('menu_paste_without_cmd_v_reaches_xterm', () => {
+    const f = make();
+    const host = (f.nativeElement as HTMLElement).querySelector('.host')!;
+    const inner = document.createElement('textarea');
+    host.appendChild(inner);
+    const seen = vi.fn();
+    inner.addEventListener('paste', seen);
+    inner.dispatchEvent(new Event('paste', { bubbles: true, cancelable: true }));
+    expect(seen).toHaveBeenCalled();
+    f.destroy();
+  });
+
+  it('cmd_v_with_empty_clipboard_pastes_nothing', async () => {
+    clip.readText.mockResolvedValueOnce('');
+    make();
+    keyHandler()(new KeyboardEvent('keydown', { key: 'v', metaKey: true, cancelable: true }));
+    await flush();
+    expect(term.paste).not.toHaveBeenCalled();
+  });
+
+  it('osc52_copies_to_clipboard_and_refuses_reads', () => {
+    make();
+    expect(term.parser.registerOscHandler).toHaveBeenCalledWith(52, expect.any(Function));
+    const h = term.parser.registerOscHandler.mock.calls[0][1] as (d: string) => boolean;
+    expect(h(';SEVMTE9fQ0xJUF8xMjM=')).toBe(true);
+    expect(clip.writeText).toHaveBeenCalledWith('HELLO_CLIP_123');
+    clip.writeText.mockClear();
+    expect(h('c;?')).toBe(true);
+    expect(clip.writeText).not.toHaveBeenCalled();
+    expect(api.writePane).not.toHaveBeenCalled();
   });
 });

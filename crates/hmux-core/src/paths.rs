@@ -302,6 +302,21 @@ mod tests {
     }
 
     #[test]
+    fn conf_sends_copies_to_the_system_clipboard() {
+        // Mouse selections reach the macOS clipboard only via OSC 52: tmux
+        // must have the mouse, forward copies (set-clipboard) and know the
+        // outer terminal accepts them (clipboard feature).
+        let lines: Vec<&str> = TMUX_CONF.lines().map(str::trim).collect();
+        assert!(lines.contains(&"set -g mouse on"));
+        assert!(lines.contains(&"set -g set-clipboard on"));
+        assert!(lines.contains(&r#"set -as terminal-features ",xterm-256color:clipboard""#));
+        // Keep tmux's copy-and-cancel mouse bindings (drag-release, double
+        // and triple click): overriding them could leave panes in copy mode.
+        assert!(!lines.iter().any(|l| !l.starts_with('#') && l.contains("Click1Pane")));
+        assert!(!lines.iter().any(|l| !l.starts_with('#') && l.contains("MouseDragEnd1Pane")));
+    }
+
+    #[test]
     fn login_path_includes_interactive_rc_entries() {
         // PATH entries added only in ~/.zshrc (e.g. ~/.local/bin for claude)
         // must be found; a non-interactive login shell skips .zshrc.

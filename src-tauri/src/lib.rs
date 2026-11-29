@@ -2,6 +2,7 @@
 //! runtime and native notifications.
 
 pub mod app_state;
+pub mod clipboard;
 pub mod commands;
 pub mod eventlog;
 pub mod hooks_runtime;
@@ -248,6 +249,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(lifecycle::on_second_instance))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             commands::create_workspace,
@@ -273,6 +275,8 @@ pub fn run() {
             commands::update_settings,
             commands::hooks_status,
             commands::reinstall_hooks,
+            clipboard::clipboard_write_text,
+            clipboard::clipboard_read_text,
         ])
         .setup(|app| {
             if let Err(e) = startup(app).and_then(|_| lifecycle::setup(app)) {

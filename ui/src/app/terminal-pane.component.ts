@@ -14,6 +14,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { HmuxApi } from './api.service';
 import { matchShortcut } from './shortcuts';
+import { PaneClipboard, decodeOsc52, isCopyKey, isPasteKey } from './clipboard';
 
 /** Agent whose pane last reported focus to the backend (shared by panes). */
 let focusedPane: string | null = null;
@@ -77,17 +78,28 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
     @if (exited()) {
       <div class="ended">[session ended]</div>
     }
+    @for (n of copiedFlash(); track n) {
+      <div class="copied" role="status">Copied</div>
+    }
     @if (error(); as e) {
       <div class="ended error">[could not attach: {{ e }}]</div>
     }
   `,
   styles: [
     `
-      :host { display: flex; flex-direction: column; width: 100%; height: 100%; background: var(--pane-bg, #0a0a0b); }
+      :host { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; background: var(--pane-bg, #0a0a0b); }
       /* No padding or border: FitAddon measures this element. */
       .host { flex: 1; min-height: 0; padding: 0; border: 0; }
       .ended { font-family: ui-monospace, Menlo, monospace; padding: 4px; color: var(--text-2); }
       .ended.error { color: var(--danger); }
+      .copied {
+        position: absolute; top: 8px; right: 12px; z-index: 5; pointer-events: none;
+        padding: 2px 8px; border-radius: 4px; font: 500 11px/18px system-ui, sans-serif;
+        color: var(--text); background: var(--surface);
+        border: 1px solid var(--border);
+        animation: hmx-copied 1.2s ease-out forwards;
+      }
+      @keyframes hmx-copied { 0%, 70% { opacity: 1; } 100% { opacity: 0; } }
     `,
   ],
 })
@@ -97,8 +109,16 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
   readonly fontSize = input(13);
   readonly exited = signal(false);
   readonly error = signal<string | null>(null);
+  /** Brief "Copied" flash after a copy reached the clipboard; a new id per
+   * copy so a repeat copy restarts the animation. */
+  readonly copiedFlash = signal<number[]>([]);
+  private copies = 0;
 
   private readonly api = inject(HmuxApi);
+  private readonly clipboard = inject(PaneClipboard);
+  private copiedTimer?: ReturnType<typeof setTimeout>;
+  /** When ⌘V last pasted from the keyboard path (dedupes a menu paste). */
+  private keyPasteAt = 0;
   private readonly hostRef = viewChild.required<ElementRef<HTMLElement>>('host');
   private term?: Terminal;
   private fit?: FitAddon;
@@ -137,6 +157,9 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
       lineHeight: 1.15,
       scrollback: 0,
       theme: TERMINAL_THEME,
+      // tmux owns the mouse (drag selects in copy mode); ⌥-drag makes a
+      // native xterm selection instead, copied with ⌘C.
+      macOptionClickForcesSelection: true,
     }));
     const fit = (this.fit = new FitAddon());
     term.loadAddon(fit);
@@ -154,7 +177,29 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
 
     // ⌘1-9 / ⌥⌘1-9 / ⌘, belong to the app (window keydown handler): xterm must
     // not consume or echo them. Everything else goes to the terminal.
-    term.attachCustomKeyEventHandler((e) => matchShortcut(e) === null);
+    term.attachCustomKeyEventHandler((e) => this.onKey(e));
+
+    // OSC 52: tmux forwards its copies (mouse selections) this way, and apps
+    // like Claude Code use it to copy. Writes only; reads are refused.
+    term.parser.registerOscHandler(52, (data) => {
+      const text = decodeOsc52(data);
+      if (text !== null) this.copyText(text);
+      return true;
+    });
+
+    // ⌘V is handled on keydown (onKey). If the Edit menu's Paste still fires
+    // a paste event for the same keystroke, drop it so text lands once; a
+    // paste from the menu with the mouse goes through xterm as usual.
+    el.addEventListener(
+      'paste',
+      (ev) => {
+        if (Date.now() - this.keyPasteAt < 1000) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+        }
+      },
+      { capture: true },
+    );
 
     term.onData((d) => {
       this.api.writePane(id, d).catch(() => {});
@@ -234,6 +279,50 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
       });
   }
 
+  /**
+   * xterm key filter: false means xterm ignores the key. ⌘1-9 / ⌥⌘1-9 / ⌘,
+   * etc. belong to the app (window keydown handler). ⌘C copies a native
+   * (⌥-drag) selection, else passes through; ⌘V pastes the clipboard via
+   * term.paste() so bracketed paste reaches the app.
+   */
+  private onKey(e: KeyboardEvent): boolean {
+    const term = this.term;
+    if (term && isCopyKey(e) && term.hasSelection()) {
+      if (e.type === 'keydown') {
+        e.preventDefault();
+        this.copyText(term.getSelection());
+      }
+      return false;
+    }
+    if (term && isPasteKey(e)) {
+      if (e.type === 'keydown') {
+        e.preventDefault();
+        this.keyPasteAt = Date.now();
+        this.clipboard
+          .readText()
+          .then((text) => {
+            if (text && !this.destroyed) this.term?.paste(text);
+          })
+          .catch(() => {});
+      }
+      return false;
+    }
+    return matchShortcut(e) === null;
+  }
+
+  private copyText(text: string): void {
+    if (!text) return;
+    this.clipboard
+      .writeText(text)
+      .then(() => {
+        if (this.destroyed) return;
+        clearTimeout(this.copiedTimer);
+        this.copiedFlash.set([++this.copies]);
+        this.copiedTimer = setTimeout(() => this.copiedFlash.set([]), 1200);
+      })
+      .catch(() => {});
+  }
+
   private reportFocus(): void {
     focusedPane = this.id;
     this.api.setFocusedAgent(this.id).catch(() => {});
@@ -254,6 +343,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
   ngOnDestroy(): void {
     this.destroyed = true;
     clearTimeout(this.resizeTimer);
+    clearTimeout(this.copiedTimer);
     this.observer?.disconnect();
     this.unlistenExit?.();
     this.unlistenFocus?.();
