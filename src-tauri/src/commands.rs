@@ -41,6 +41,9 @@ pub struct AgentDto {
     /// Its full id (`claude-opus-5-5`); absent when unknown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    /// The user's model choice (alias or id); absent = Claude Code's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_choice: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -75,6 +78,7 @@ impl From<&Agent> for AgentDto {
             claude_active: a.claude_active,
             model: a.model.clone(),
             model_id: a.model_id.clone(),
+            model_choice: a.model_choice.clone(),
         }
     }
 }
@@ -335,6 +339,20 @@ pub fn rename_agent(
         .ok_or_else(|| format!("unknown agent {agent_id}"))
 }
 
+/// Record the user's model choice for the agent (the UI calls this as it
+/// types `/model <choice>`; `null` or `"default"` = Claude Code's default).
+/// Persists and emits `agent-model` with the new `modelChoice`.
+#[tauri::command]
+pub fn set_model_choice(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    agent_id: String,
+    choice: Option<String>,
+) -> CmdResult<()> {
+    let ev = crate::agent_model::set_choice(&state, &agent_id, choice.as_deref()).map_err(|e| format!("{e:#}"))?;
+    app.emit("agent-model", ev).map_err(err)
+}
+
 /// Kill and relaunch the agent's session: Claude agents resume their Claude
 /// session when known (`claude <flags> --resume <id>`, flags from Settings
 /// plus `--model` for the agent's last model, else the default model);
@@ -481,6 +499,7 @@ mod tests {
             claude_active: true,
             model: None,
             model_id: None,
+            model_choice: None,
         };
         let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
         assert_eq!(

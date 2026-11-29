@@ -268,6 +268,7 @@ pub fn run() {
             commands::stop_agent,
             commands::remove_agent,
             commands::rename_agent,
+            commands::set_model_choice,
             commands::restart_agent,
             commands::app_version,
             commands::app_flavor,

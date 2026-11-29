@@ -39,6 +39,12 @@ pub struct Agent {
     /// (see [`crate::models::launch_args`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    /// The model the user chose for this agent (an alias or full id, as
+    /// sent to `--model` / `/model`); `None` = Claude Code's default. Kept
+    /// apart from [`Agent::model`], which is only what Claude reports: the
+    /// statusline can't tell "default" from an explicit pick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_choice: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -307,6 +313,7 @@ impl Store {
             claude_active: false,
             model: None,
             model_id: None,
+            model_choice: None,
         });
         Ok(id)
     }
@@ -364,6 +371,24 @@ impl Store {
             }
         }
         changed
+    }
+
+    /// Record the user's model choice: `None`, blank or `"default"` mean
+    /// Claude Code's default; anything else must be a
+    /// [`crate::models::valid_model`]. Returns whether it changed.
+    pub fn set_model_choice(&mut self, id: &AgentId, choice: Option<&str>) -> anyhow::Result<bool> {
+        let choice = choice.map(str::trim).filter(|c| !c.is_empty() && *c != "default");
+        if let Some(c) = choice {
+            if !crate::models::valid_model(c) {
+                return Err(anyhow!("invalid model {c:?}"));
+            }
+        }
+        let a = self.agent_mut(id).ok_or_else(|| anyhow!("unknown agent {id}"))?;
+        if a.model_choice.as_deref() == choice {
+            return Ok(false);
+        }
+        a.model_choice = choice.map(str::to_string);
+        Ok(true)
     }
 
     pub fn remove_agent(&mut self, id: &AgentId) -> Option<Agent> {
@@ -542,6 +567,39 @@ mod tests {
         let ag = s2.agent(&a).unwrap();
         assert_eq!(ag.model.as_deref(), Some("Opus 5.5"));
         assert_eq!(ag.model_id.as_deref(), Some("claude-opus-5-5"));
+    }
+
+    #[test]
+    fn model_choice_defaults_to_none_and_round_trips() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("p", d.path()).unwrap().0;
+        let a = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
+        assert_eq!(s.agent(&a).unwrap().model_choice, None, "new agent: Default");
+        assert!(s.set_model_choice(&a, Some("claude-haiku-4-5")).unwrap());
+        assert!(!s.set_model_choice(&a, Some("claude-haiku-4-5")).unwrap(), "unchanged");
+        assert!(s.set_model_choice(&a, Some("opus")).unwrap());
+        assert!(s.set_model_choice(&a, Some("claude-x; rm -rf")).is_err());
+        assert!(s.set_model_choice(&AgentId("nope".into()), None).is_err());
+        assert_eq!(s.agent(&a).unwrap().model_choice.as_deref(), Some("opus"), "invalid left it alone");
+        s.save().unwrap();
+        let mut s2 = Store::load(&d.path().join("store.json")).unwrap();
+        assert_eq!(s2.agent(&a).unwrap().model_choice.as_deref(), Some("opus"));
+        assert!(s2.set_model_choice(&a, Some("default")).unwrap());
+        assert_eq!(s2.agent(&a).unwrap().model_choice, None);
+        assert!(!s2.set_model_choice(&a, None).unwrap());
+        assert!(!s2.set_model_choice(&a, Some(" ")).unwrap());
+    }
+
+    #[test]
+    fn model_choice_missing_from_older_store_is_default() {
+        let a: Agent = serde_json::from_value(serde_json::json!({
+            "id": "a1", "workspace_id": "w1", "name": "x", "kind": "claude", "session": "s",
+            "claude_session_id": null, "status": "idle", "status_changed_ms": 0,
+            "model": "Opus 5.5", "model_id": "claude-opus-5-5"
+        }))
+        .unwrap();
+        assert_eq!(a.model_choice, None);
     }
 
     #[test]

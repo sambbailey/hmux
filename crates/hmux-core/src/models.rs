@@ -44,6 +44,25 @@ pub fn has_model_flag(claude_args: &str) -> bool {
         .any(|t| t == "--model" || t.starts_with("--model="))
 }
 
+/// The model a new agent is explicitly launched with, for its
+/// `model_choice`: the user's own `--model` flag in `claude_args` when it
+/// is a [`valid_model`], else a valid `default_model`, else `None`
+/// (Claude Code's default). Mirrors [`launch_args`] for a fresh agent.
+pub fn initial_choice(claude_args: &str, default_model: Option<&str>) -> Option<String> {
+    let mut words = claude_args.split_whitespace();
+    while let Some(w) = words.next() {
+        let flag = if w == "--model" {
+            words.next()
+        } else {
+            w.strip_prefix("--model=")
+        };
+        if let Some(v) = flag {
+            return valid_model(v).then(|| v.to_string());
+        }
+    }
+    default_model.filter(|m| valid_model(m)).map(str::to_string)
+}
+
 /// The `claude` flags an agent launches with: the user's `claude_args`, plus
 /// `--model <model>` for the agent's last known model (`last_model_id`, on
 /// restart: the exact id when it is a [`valid_model`], else its family
@@ -79,6 +98,16 @@ mod tests {
         assert_eq!(alias_for("Claude-Haiku-4-5"), Some("haiku"));
         assert_eq!(alias_for("gpt-5"), None);
         assert_eq!(alias_for(""), None);
+    }
+
+    #[test]
+    fn initial_choice_from_flags_else_default() {
+        assert_eq!(initial_choice("", None), None);
+        assert_eq!(initial_choice("", Some("claude-opus-5-5")).as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(initial_choice("", Some("gpt")), None, "invalid default");
+        assert_eq!(initial_choice("--verbose --model sonnet", Some("opus")).as_deref(), Some("sonnet"));
+        assert_eq!(initial_choice("--model=haiku", None).as_deref(), Some("haiku"));
+        assert_eq!(initial_choice("--model weird", Some("opus")), None, "flag wins even if unknown");
     }
 
     #[test]

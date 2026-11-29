@@ -159,11 +159,21 @@ impl CoreState {
         hmux_core::models::launch_args(&s.claude_args, s.default_model.as_deref(), last_model_id)
     }
 
-    /// [`CoreState::launch_args`] for restarting `agent_id` (its last model).
+    /// The model choice a new Claude agent records: the model
+    /// [`CoreState::default_agent_command`] passes explicitly, or `None`
+    /// (Claude Code's default). See [`hmux_core::models::initial_choice`].
+    pub fn new_agent_choice(&self) -> Option<String> {
+        let s = lock(&self.settings);
+        hmux_core::models::initial_choice(&s.claude_args, s.default_model.as_deref())
+    }
+
+    /// [`CoreState::launch_args`] for restarting `agent_id`: its last
+    /// reported model, else the model the user chose, else the default.
+    /// The choice itself is kept as is.
     pub fn restart_args(&self, agent_id: &str) -> String {
         let last = lock(&self.store)
             .agent(&AgentId(agent_id.to_string()))
-            .and_then(|a| a.model_id.clone());
+            .and_then(|a| a.model_id.clone().or_else(|| a.model_choice.clone()));
         self.launch_args(last.as_deref())
     }
 
@@ -733,6 +743,12 @@ impl AppState {
             (AgentKind::Shell, None) => Some(shell_name.as_str()),
             (_, n) => n,
         };
+        // A Claude agent on the default command starts on Settings' model
+        // (or the user's own `--model`): that is its initial choice.
+        let choice = match (kind, &command) {
+            (AgentKind::Claude, None) => self.new_agent_choice(),
+            _ => None,
+        };
         let command = command.unwrap_or_else(|| match kind {
             AgentKind::Claude => self.default_agent_command(),
             AgentKind::Shell => shell_command(&default_shell()),
@@ -744,6 +760,7 @@ impl AppState {
             .path
             .clone();
         let id = store.add_agent(ws, name, kind)?;
+        store.agent_mut(&id).expect("just added").model_choice = choice;
         let session = store.agent(&id).expect("just added").session.clone();
         let spec = SessionSpec {
             name: session.clone(),
@@ -1012,6 +1029,26 @@ mod tests {
             assert_eq!(core.restart_args("gone"), "--model opus");
             let core = core.with_settings(Settings::default());
             assert_eq!(core.restart_args(&b.0), "");
+            lock(&core.store).set_model_choice(&b, Some("claude-sonnet-5")).unwrap();
+            assert_eq!(core.restart_args(&b.0), "--model claude-sonnet-5", "no model seen: the choice");
+        }
+
+        #[test]
+        fn new_agent_choice_follows_settings() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, _, _) = core(&dir);
+            assert_eq!(core.new_agent_choice(), None, "no default model: Default");
+            let core = core.with_settings(Settings {
+                default_model: Some("claude-opus-5-5".into()),
+                ..Settings::default()
+            });
+            assert_eq!(core.new_agent_choice().as_deref(), Some("claude-opus-5-5"));
+            let core = core.with_settings(Settings {
+                claude_args: "--model haiku".into(),
+                default_model: Some("claude-opus-5-5".into()),
+                ..Settings::default()
+            });
+            assert_eq!(core.new_agent_choice().as_deref(), Some("haiku"), "the user's flag wins");
         }
 
         #[test]
@@ -1224,6 +1261,7 @@ mod tests {
                 ag.claude_session_id = Some("sid-1".into());
                 ag.status = Status::NeedsYou;
                 ag.claude_active = true;
+                ag.model_choice = Some("claude-haiku-4-5".into());
             }
             let marker = f._dir.path().join("restarted");
             let probe = format!("touch {}; sleep 30", marker.display());
@@ -1247,6 +1285,11 @@ mod tests {
             wait_for(|| marker.exists());
             assert_eq!(reload(&f).agent(&a).unwrap().status, Status::Idle);
             assert!(!reload(&f).agent(&a).unwrap().claude_active);
+            assert_eq!(
+                reload(&f).agent(&a).unwrap().model_choice.as_deref(),
+                Some("claude-haiku-4-5"),
+                "restart keeps the model choice"
+            );
         }
 
         #[test]
