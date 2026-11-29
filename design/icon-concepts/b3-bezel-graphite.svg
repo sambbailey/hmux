@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- hmux icon concept B3 Graphite rim: S5 content (flat #16181d screen, white >_, green dot) inset in a rounded raised bezel, 50px, equal on all sides -->
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur in="SourceAlpha" stdDeviation="12"/><feOffset dy="10"/><feComponentTransfer><feFuncA type="linear" slope="0.35"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <linearGradient id="metal" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6e747e"/><stop offset="0.35" stop-color="#4a4f58"/><stop offset="0.75" stop-color="#363a41"/><stop offset="1" stop-color="#2a2d33"/></linearGradient>
+    <linearGradient id="hi" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.55"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.138"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <linearGradient id="lo" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="0.6" stop-color="#000" stop-opacity="0.200"/><stop offset="1" stop-color="#000" stop-opacity="0.5"/></linearGradient>
+    <filter id="soft" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="9.0"/></filter>
+    <filter id="inset" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="10"/><feOffset dy="8"/></filter>
+    <mask id="rim"><rect width="1024" height="1024" fill="#000"/><rect x="100" y="100" width="824" height="824" rx="185" fill="#fff"/><rect x="150" y="150" width="724" height="724" rx="145" fill="#000"/></mask>
+    <clipPath id="scr"><rect x="150" y="150" width="724" height="724" rx="145"/></clipPath>
+  </defs>
+  <!-- bezel body -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#metal)" filter="url(#shadow)"/>
+  <g mask="url(#rim)">
+    <!-- rounded profile: lit outer shoulder on top, shaded shoulder at the bottom, falloff into the screen -->
+    <rect x="115" y="115" width="794" height="794" rx="170" fill="none" stroke="url(#hi)" stroke-width="22" filter="url(#soft)"/>
+    <rect x="115" y="115" width="794" height="794" rx="170" fill="none" stroke="url(#lo)" stroke-width="25" filter="url(#soft)"/>
+    <rect x="150" y="150" width="724" height="724" rx="145" fill="none" stroke="#000" stroke-opacity="0.35" stroke-width="22" filter="url(#soft)"/>
+  </g>
+  <rect x="101" y="101" width="822" height="822" rx="184" fill="none" stroke="#0b0c0e" stroke-opacity="0.5" stroke-width="2"/>
+  <!-- screen -->
+  <rect x="150" y="150" width="724" height="724" rx="145" fill="#16181d"/>
+  <g clip-path="url(#scr)"><rect x="150" y="150" width="724" height="724" rx="145" fill="none" stroke="#000" stroke-opacity="0.7" stroke-width="16" filter="url(#inset)"/></g>
+  <rect x="149" y="149" width="726" height="726" rx="146" fill="none" stroke="#000" stroke-opacity="0.35" stroke-width="2"/>
+  <g transform="translate(512 512) scale(0.8786) translate(-512 -512)">
+    <path d="M300 336 L470 512 L300 688" fill="none" stroke="#fff" stroke-width="92" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="556" y1="688" x2="724" y2="688" stroke="#fff" stroke-width="92" stroke-linecap="round"/>
+    <circle cx="764" cy="260" r="62" fill="#3ecf6e"/>
+  </g>
+</svg>
