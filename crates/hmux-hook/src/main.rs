@@ -5,8 +5,12 @@
 //! always exits 0; finishes well under 1 s (a silent open stdin is abandoned
 //! after 500 ms; a still-streaming one is read for at most 3 s). Errors go to
 //! stderr only.
+//!
+//! `hmux-hook usage` is separate: fed the statusLine JSON, it forwards plan
+//! usage to the app (see [`usage`]). It ignores `HMUX_AGENT_ID`.
 
 mod relaunch;
+mod usage;
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -33,6 +37,10 @@ fn main() {
         relaunch::worker();
         std::process::exit(0);
     }
+    if std::env::args().nth(1).as_deref() == Some(usage::ARG) {
+        usage::run();
+        std::process::exit(0);
+    }
     run();
     // Exit explicitly: a stdin reader thread may still be blocked.
     std::process::exit(0);
@@ -52,7 +60,7 @@ fn run() {
         eprintln!("hmux-hook: missing event name");
         return;
     };
-    let Some(input) = read_stdin() else {
+    let Some(input) = read_stdin(STDIN_CAP) else {
         eprintln!("hmux-hook: stdin not finished (idle {STDIN_IDLE:?} / cap {STDIN_DEADLINE:?})");
         return;
     };
@@ -167,17 +175,17 @@ fn truncate_chars(s: &mut String, max: usize) {
     }
 }
 
-/// Read stdin to EOF (up to [`STDIN_CAP`]), or until it holds one complete
+/// Read stdin to EOF (up to `cap` bytes), or until it holds one complete
 /// JSON object (so a writer that never closes stdin, or a leaked copy of the
 /// pipe's write end, cannot cost the event). Gives up when no byte arrives
 /// for [`STDIN_IDLE`] (stdin held open but silent) or after
 /// [`STDIN_DEADLINE`] overall. A payload that is still streaming is not cut
 /// off by the idle window: under load a multi-MiB pipe transfer can take
 /// longer than it. `None` on timeout/error.
-fn read_stdin() -> Option<Vec<u8>> {
+pub(crate) fn read_stdin(cap: u64) -> Option<Vec<u8>> {
     let (tx, rx) = mpsc::channel::<std::io::Result<Option<Vec<u8>>>>();
     std::thread::spawn(move || {
-        let mut stdin = std::io::stdin().lock().take(STDIN_CAP);
+        let mut stdin = std::io::stdin().lock().take(cap);
         let mut chunk = vec![0u8; 64 * 1024];
         loop {
             match stdin.read(&mut chunk) {
@@ -224,7 +232,7 @@ fn is_complete_object(buf: &[u8]) -> bool {
         && serde_json::from_slice::<serde_json::Value>(t).is_ok()
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
