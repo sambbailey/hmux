@@ -40,7 +40,7 @@ pub fn focus_agent(app: &AppHandle, agent_id: String) {
 }
 
 fn startup(app: &mut App) -> anyhow::Result<()> {
-    // Agmen -> hmux data dir, before anything creates the new one. Skipped
+    // Mavvy (or Agmen) -> hmux data dir, before anything creates the new one. Skipped
     // when the data dir is overridden (tests, e2e).
     let data_migration = match (std::env::var_os("HMUX_DATA_DIR").filter(|d| !d.is_empty()), dirs::data_dir()) {
         (None, Some(base)) => migrate::migrate_data_dir(&base),
@@ -58,7 +58,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     let mut socket = hmux_core::paths::tmux_socket_name(socket_override.clone());
     let mut tmux = Tmux::new(&socket, paths.tmux_conf.clone())?;
     if socket_override.is_none_or(|s| s.to_string_lossy().trim().is_empty()) {
-        // Carry a live Agmen tmux server over to the `hmux` socket name.
+        // Carry a live Mavvy (or Agmen) tmux server over to the `hmux` socket name.
         let dir = migrate::tmux_socket_dir(std::env::var_os("TMUX_TMPDIR"));
         let m = migrate::migrate_tmux_socket(&dir, |p| migrate::tmux_answers(tmux.bin(), p));
         for line in m.log {
