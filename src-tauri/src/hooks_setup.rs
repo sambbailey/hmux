@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use hmux_core::flavor::Flavor;
 use hmux_core::installer::{hooks_installed, install_hooks};
 use anyhow::anyhow;
 use serde::Serialize;
@@ -20,12 +21,58 @@ pub struct HooksStatus {
     pub installed: bool,
     /// Claude Code settings file the hooks live in (none without a home dir).
     pub settings_path: Option<String>,
+    /// Dev build: hooks are prod's (installed by hmux), never touched here.
+    pub dev_build: bool,
 }
+
+/// Where `npm run install:prod` puts prod's sidecar. A dev build reports
+/// against it: dev agents run prod's installed hook (it routes by the
+/// agent's `HMUX_SOCKET`, so events still reach hmux Dev).
+pub const PROD_SIDECAR: &str = "/Applications/hmux.app/Contents/MacOS/hmux-hook";
 
 /// The real locations: Claude settings (`HMUX_CLAUDE_SETTINGS` override)
 /// and the bundled sidecar, if it exists.
 pub fn real_paths() -> (Option<PathBuf>, Option<PathBuf>) {
     (settings_path(), sidecar_path().filter(|p| p.is_file()))
+}
+
+/// Status for this flavour: prod checks its own sidecar; dev checks that
+/// prod's installed hooks are present.
+pub fn status_for(flavor: Flavor) -> HooksStatus {
+    let (settings, own) = real_paths();
+    let bin = if flavor.manages_hooks() {
+        own
+    } else {
+        Some(PathBuf::from(PROD_SIDECAR)).filter(|p| p.is_file())
+    };
+    status_for_at(flavor, settings.as_deref(), bin.as_deref())
+}
+
+pub fn status_for_at(flavor: Flavor, settings: Option<&Path>, bin: Option<&Path>) -> HooksStatus {
+    HooksStatus {
+        dev_build: !flavor.manages_hooks(),
+        ..hooks_status_at(settings, bin)
+    }
+}
+
+/// Install (startup) or reinstall (`force`, Settings) for this flavour.
+/// Dev never writes Claude Code's settings.
+pub fn install_for(flavor: Flavor, force: bool) -> anyhow::Result<bool> {
+    let (settings, bin) = real_paths();
+    install_for_at(flavor, settings.as_deref(), bin.as_deref(), force)
+}
+
+pub fn install_for_at(
+    flavor: Flavor,
+    settings: Option<&Path>,
+    bin: Option<&Path>,
+    force: bool,
+) -> anyhow::Result<bool> {
+    if !flavor.manages_hooks() {
+        eventlog::log("hooks not installed: dev build uses the hooks installed by hmux");
+        return Err(anyhow!("Dev build: uses the hooks installed by hmux"));
+    }
+    install_hooks_at(settings, bin, force)
 }
 
 pub fn hooks_status_at(settings: Option<&Path>, bin: Option<&Path>) -> HooksStatus {
@@ -36,6 +83,7 @@ pub fn hooks_status_at(settings: Option<&Path>, bin: Option<&Path>) -> HooksStat
     HooksStatus {
         installed,
         settings_path: settings.map(|p| p.to_string_lossy().into_owned()),
+        dev_build: false,
     }
 }
 
@@ -144,8 +192,43 @@ mod tests {
         let v = serde_json::to_value(HooksStatus {
             installed: true,
             settings_path: None,
+            dev_build: false,
         })
         .unwrap();
-        assert_eq!(v, serde_json::json!({"installed": true, "settingsPath": null}));
+        assert_eq!(v, serde_json::json!({"installed": true, "settingsPath": null, "devBuild": false}));
+    }
+
+    #[test]
+    fn dev_never_writes_claude_settings() {
+        let (_d, settings, bin) = fixture();
+        for force in [false, true] {
+            let err = install_for_at(Flavor::Dev, Some(&settings), Some(&bin), force).unwrap_err();
+            assert!(format!("{err}").contains("Dev build"), "{err}");
+        }
+        assert!(!settings.exists(), "dev created Claude settings");
+        // An existing file (prod's install) is left byte-for-byte alone.
+        install_hooks_at(Some(&settings), Some(&bin), false).unwrap();
+        let before = std::fs::read(&settings).unwrap();
+        assert!(install_for_at(Flavor::Dev, Some(&settings), Some(&bin), true).is_err());
+        assert_eq!(std::fs::read(&settings).unwrap(), before);
+    }
+
+    #[test]
+    fn prod_installs_as_before() {
+        let (_d, settings, bin) = fixture();
+        assert!(install_for_at(Flavor::Prod, Some(&settings), Some(&bin), false).unwrap());
+        let st = status_for_at(Flavor::Prod, Some(&settings), Some(&bin));
+        assert!(st.installed);
+        assert!(!st.dev_build);
+    }
+
+    #[test]
+    fn dev_status_reports_prods_hooks() {
+        let (_d, settings, bin) = fixture();
+        let st = status_for_at(Flavor::Dev, Some(&settings), Some(&bin));
+        assert!(st.dev_build);
+        assert!(!st.installed);
+        install_hooks_at(Some(&settings), Some(&bin), false).unwrap();
+        assert!(status_for_at(Flavor::Dev, Some(&settings), Some(&bin)).installed);
     }
 }
