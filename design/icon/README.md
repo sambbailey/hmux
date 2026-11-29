@@ -1,24 +1,22 @@
 # hmux icon
 
-The icon is a simple terminal glyph: a bold white `>_` prompt on a near-black
-(`#16181d`) inset screen, with a green done dot (`--st-done`, `#3ecf6e`) in the
-top-right corner, framed by a rounded dark graphite bezel of equal width on
-all sides.
+The icon is a small white `>_` prompt in the top-left of an otherwise empty
+near-black (`#16181d`) screen, framed by a rounded dark graphite bezel of equal
+width on all sides. It reads as a terminal window waiting for input.
 
-It was picked from the bezel round (`design/icon-concepts/`, option B3, built
-on S5). The sources are `b3-bezel-graphite.svg` there and `hmux.svg` here. The menu-bar
-tray glyph (`tray.svg`) is the same `>_` and dot as a one-colour template image.
+It was picked from the prompt round (P1 graphite), which kept the B3 bezel.
+The sources are `p1-prompt-graphite.svg` in `design/icon-concepts/` and
+`hmux.svg` here. The menu-bar tray glyph (`tray.svg`) is the same `>_` as a
+one-colour template image.
 
 The icon uses the macOS Big Sur+ grid: a 1024 canvas with an 824px rounded
-square body (radius 185) centred on it, a flat near-black fill, a faint rim highlight, and a soft drop shadow.
-There's no text. The colours are the app's own tokens: `--st-running`,
-`--st-needs-you` and `--st-done` from `ui/src/styles.css`, plus terracotta
-`#d97757`.
+square body (radius 185) centred on it, a graphite bezel with a soft rim highlight,
+and a soft drop shadow. There's no text.
 
 | File | What |
 | --- | --- |
 | `hmux.svg` → `hmux-1024.png` | App icon source. |
-| `tray.svg` | Menu bar template glyph (black on transparent, 18pt): two bars for the cards behind and an outlined front card with `>_`. |
+| `tray.svg` | Menu bar template glyph (black on transparent, 18pt): the `>_` prompt. |
 
 The previous "Agmen" icons (the A monogram and its concepts) are in git history.
 
