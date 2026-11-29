@@ -38,3 +38,6 @@ For people who don't want segregated workspaces: **Settings → Layout**
 - Overflow: trays collapse to one chip with mini status dots, furthest-from-focus first; strip scrolls as today.
 - Banners/nudge unchanged (already name the project).
 Mock: `docs/design/all-together-mock.html` (option 1). Build after the teams spike, sharing the tray component.
+
+
+> Part of the linked track: `2026-11-29-hmux-agents-track.md` (shared two-way socket, caller identity, pane model, tray component).

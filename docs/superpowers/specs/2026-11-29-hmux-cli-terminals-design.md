@@ -41,3 +41,6 @@ Agent-spawned *Claude* agents (`hmux spawn`, `wait`) — that's the agent-teams 
 3. UI: tabs appear live; tooltip "created by".
 4. Opt-in Claude skill/snippet.
 5. Saved setups `.hmux.json`.
+
+
+> Part of the linked track: `2026-11-29-hmux-agents-track.md` (shared two-way socket, caller identity, pane model, tray component).
