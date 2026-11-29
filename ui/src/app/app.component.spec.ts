@@ -101,8 +101,9 @@ const twoAgents: StateDto = {
   ],
 };
 
+/** Agent tabs in the title bar, in order. */
 function rows(f: { nativeElement: HTMLElement }): HTMLElement[] {
-  return Array.from(f.nativeElement.querySelectorAll('li.row'));
+  return Array.from(f.nativeElement.querySelectorAll('.chrome .tab'));
 }
 
 function renameInput(f: { nativeElement: HTMLElement }): HTMLInputElement {
@@ -117,7 +118,7 @@ async function settle(f: { detectChanges(): void; whenStable(): Promise<unknown>
   await f.whenStable();
 }
 
-/** Right-click row `i` and pick `action` from the (mocked) native menu. */
+/** Right-click tab `i` and pick `action` from the (mocked) native menu. */
 async function openMenu(f: any, i: number, action: AgentMenuAction) {
   rows(f)[i].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
   await settle(f);
@@ -145,10 +146,12 @@ describe('tildePath', () => {
 });
 
 describe('AppComponent', () => {
-  it('version_is_not_in_the_sidebar', async () => {
+  it('has_no_agent_sidebar', async () => {
     setup(twoAgents);
     const f = await render();
-    expect((f.nativeElement as HTMLElement).querySelector('aside .version')).toBeNull();
+    const el = f.nativeElement as HTMLElement;
+    expect(el.querySelector('aside')).toBeNull();
+    expect(el.querySelector('.version')).toBeNull();
   });
 
   describe('settings', () => {
@@ -170,13 +173,17 @@ describe('AppComponent', () => {
       await settle(f);
       expect(panel(f)).toBeTruthy();
       expect(pane(f)).toBeNull();
-      expect(el(f).querySelector('aside')).toBeTruthy();
+      // Tabs stay, but none is active while settings covers the pane.
+      expect(rows(f).length).toBe(2);
+      expect(rows(f).some((t) => t.classList.contains('selected'))).toBe(false);
+      expect(el(f).querySelectorAll('[role="tab"][aria-selected="true"]').length).toBe(0);
       expect(gear(f).classList).toContain('active');
       expect(el(f).querySelector('main .version')?.textContent).toContain('v0.1.0 · abc1234');
       gear(f).click();
       await settle(f);
       expect(panel(f)).toBeNull();
       expect(pane(f)).toBeTruthy();
+      expect(rows(f)[0].classList).toContain('selected');
     });
 
     it('cmd_comma_toggles_settings_even_while_typing', async () => {
@@ -210,7 +217,7 @@ describe('AppComponent', () => {
       f.destroy();
     });
 
-    it('escape_in_a_sidebar_rename_does_not_close_settings', async () => {
+    it('escape_in_a_tab_rename_does_not_close_settings', async () => {
       setup(twoAgents);
       const f = await render();
       gear(f).click();
@@ -268,13 +275,121 @@ describe('AppComponent', () => {
     });
   });
 
-  it('lists_agents_with_status', async () => {
+  it('lists_agents_as_tabs_with_status', async () => {
     setup(twoAgents);
     const f = await render();
-    const rows = Array.from((f.nativeElement as HTMLElement).querySelectorAll('li.row'));
-    expect(rows.length).toBe(2);
-    expect(rows[0].textContent).toContain('Running');
-    expect(rows[1].textContent).toContain('Needs you');
+    const el = f.nativeElement as HTMLElement;
+    const tabs = rows(f);
+    expect(tabs.length).toBe(2);
+    expect(el.querySelector('.chrome [role="tablist"]')).toBeTruthy();
+    expect(tabs[0].textContent).toContain('Running');
+    expect(tabs[1].textContent).toContain('Needs you');
+    expect(tabs[0].title).toBe('agent 1 — Running · ⌥⌘1');
+    expect(tabs[1].title).toBe('agent 2 — Needs you · ⌥⌘2');
+    expect(tabs[1].querySelector('.dot')?.classList).toContain('pulse');
+    // Tabs are not window-drag regions (clicks must reach them).
+    expect(tabs[0].hasAttribute('data-tauri-drag-region')).toBe(false);
+    expect(tabs[0].querySelector('[data-tauri-drag-region]')).toBeNull();
+    expect(el.querySelector('.chrome')?.hasAttribute('data-tauri-drag-region')).toBe(true);
+  });
+
+  it('active_tab_follows_selection', async () => {
+    setup(twoAgents);
+    const f = await render();
+    const btns = () => rows(f).map((t) => t.querySelector('[role="tab"]')!.getAttribute('aria-selected'));
+    expect(rows(f)[0].classList).toContain('selected');
+    expect(btns()).toEqual(['true', 'false']);
+    rows(f)[1].click();
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('a2');
+    expect(rows(f)[1].classList).toContain('selected');
+    expect(rows(f)[0].classList).not.toContain('selected');
+    expect(btns()).toEqual(['false', 'true']);
+  });
+
+  it('tab_button_click_selects_agent', async () => {
+    setup(twoAgents);
+    const f = await render();
+    rows(f)[1].querySelector<HTMLButtonElement>('[role="tab"]')!.click();
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('a2');
+    expect((f.nativeElement as HTMLElement).querySelector('.pane-head')?.textContent).toContain('agent 2');
+  });
+
+  it('double_click_tab_renames_inline', async () => {
+    const h = setup(twoAgents);
+    const f = await render();
+    rows(f)[1].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await settle(f);
+    const input = renameInput(f);
+    expect(rows(f)[1].contains(input)).toBe(true);
+    expect(input.value).toBe('agent 2');
+    expect(document.activeElement).toBe(input);
+    input.value = 'reviewer';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await settle(f);
+    expect(h.api.renameAgent).toHaveBeenCalledWith('a2', 'reviewer');
+    expect(rows(f)[1].textContent).toContain('reviewer');
+    // Esc cancels.
+    rows(f)[0].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await settle(f);
+    renameInput(f).value = 'nope';
+    renameInput(f).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await settle(f);
+    expect(h.api.renameAgent).toHaveBeenCalledTimes(1);
+    expect(rows(f)[0].textContent).toContain('agent 1');
+  });
+
+  it('close_button_removes_after_confirm', async () => {
+    const h = setup(twoAgents);
+    const f = await render();
+    rows(f)[0].querySelector<HTMLButtonElement>('button.close')!.click();
+    await settle(f);
+    expect(menu.confirmRemove).toHaveBeenCalledWith(expect.objectContaining({ id: 'a1' }));
+    expect(h.api.removeAgent).toHaveBeenCalledWith('a1');
+    expect(rows(f).length).toBe(1);
+    expect(f.componentInstance.selectedId()).toBe('a2');
+  });
+
+  it('close_button_cancelled_keeps_tab_and_selection', async () => {
+    const h = setup(twoAgents, {}, false);
+    const f = await render();
+    rows(f)[1].querySelector<HTMLButtonElement>('button.close')!.click();
+    await settle(f);
+    expect(menu.confirmRemove).toHaveBeenCalled();
+    expect(h.api.removeAgent).not.toHaveBeenCalled();
+    expect(rows(f).length).toBe(2);
+    // The × does not select the tab it sits on.
+    expect(f.componentInstance.selectedId()).toBe('a1');
+  });
+
+  it('overflowing_tab_strip_shows_a_scroll_indicator', async () => {
+    setup(twoAgents);
+    const f = await render();
+    const el = f.nativeElement as HTMLElement;
+    expect(el.querySelector('.scroll-ind')).toBeNull();
+    const strip = el.querySelector<HTMLElement>('.tabs')!;
+    Object.defineProperty(strip, 'scrollWidth', { value: 1000, configurable: true });
+    Object.defineProperty(strip, 'clientWidth', { value: 250, configurable: true });
+    strip.scrollLeft = 0;
+    strip.dispatchEvent(new Event('scroll'));
+    await settle(f);
+    const thumb = el.querySelector<HTMLElement>('.scroll-ind .thumb')!;
+    expect(thumb.style.width).toBe('25%');
+    expect(strip.classList).toContain('fade-r');
+    expect(strip.classList).not.toContain('fade-l');
+  });
+
+  it('plus_button_starts_a_new_agent_tab', async () => {
+    const createAgent = vi.fn(async () => ({ id: 'a9', name: 'agent 9', status: 'idle' }));
+    setup(twoAgents, { createAgent });
+    const f = await render();
+    (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
+    await settle(f);
+    expect(createAgent).toHaveBeenCalledWith('w1');
+    expect(rows(f).length).toBe(3);
+    expect(rows(f)[2].classList).toContain('selected');
+    expect(f.componentInstance.selectedId()).toBe('a9');
   });
 
   it('status_event_updates_row', async () => {
@@ -283,8 +398,8 @@ describe('AppComponent', () => {
     h['status']({ agentId: 'a1', status: 'done' });
     f.detectChanges();
     await f.whenStable();
-    const rows = (f.nativeElement as HTMLElement).querySelectorAll('li.row');
-    expect(rows[0].textContent).toContain('Done');
+    expect(rows(f)[0].textContent).toContain('Done');
+    expect(rows(f)[0].title).toBe('agent 1 — Done · ⌥⌘1');
   });
 
   it('focus_event_selects_agent', async () => {
@@ -465,8 +580,9 @@ describe('AppComponent', () => {
     const head = () => (f.nativeElement as HTMLElement).querySelector('.pane-head');
     expect(head()?.textContent).toContain('agent 1');
     expect(head()?.textContent).toContain('Running');
-    // The path lives in the sidebar only, so the name gets the room.
-    expect(head()?.textContent).not.toContain('/x');
+    // Then the project, path tilde'd.
+    expect(head()?.querySelector('.ws-name')?.textContent).toBe('Scran');
+    expect(head()?.querySelector('.ws-path')?.textContent).toBe('/x');
     h['status']({ agentId: 'a1', status: 'needs_you' });
     f.detectChanges();
     await f.whenStable();
@@ -480,9 +596,11 @@ describe('AppComponent', () => {
     const el = f.nativeElement as HTMLElement;
     const empty = el.querySelector('main .empty');
     expect(empty?.textContent).toContain('No agents yet');
-    // Said once, in the main empty state, not again in the sidebar.
-    expect(el.querySelector('aside')?.textContent).not.toContain('No agents yet');
-    expect(el.querySelector('.pane-head')).toBeNull();
+    // The pane header still names the project; the + tab button is there.
+    expect(el.querySelector('.pane-head .ws-name')?.textContent).toBe('Scran');
+    expect(el.querySelector('.pane-head .pane-name')).toBeNull();
+    expect(el.querySelector('.chrome button.new')).toBeTruthy();
+    expect(rows(f).length).toBe(0);
     (empty!.querySelector('button') as HTMLButtonElement).click();
     await settle(f);
     expect(createAgent).toHaveBeenCalledWith('w1');
@@ -540,7 +658,7 @@ describe('AppComponent', () => {
     const tiles = (f: any): HTMLButtonElement[] =>
       Array.from((f.nativeElement as HTMLElement).querySelectorAll('agm-workspace-rail .tile'));
     const wsName = (f: any) =>
-      (f.nativeElement as HTMLElement).querySelector('aside .ws-name')?.textContent?.trim();
+      (f.nativeElement as HTMLElement).querySelector('.pane-head .ws-name')?.textContent?.trim();
     const press = (code: string, mods: KeyboardEventInit) => {
       const ev = new KeyboardEvent('keydown', { code, bubbles: true, cancelable: true, ...mods });
       document.body.dispatchEvent(ev);
@@ -914,6 +1032,30 @@ describe('AppComponent', () => {
       await settle(f);
       expect(h.api.renameWorkspace).toHaveBeenCalledTimes(1);
       expect(wsName(f)).toBe('Remux 2');
+    });
+
+    it('rename_workspace_while_settings_open_shows_the_field', async () => {
+      setup(three);
+      const f = await render();
+      f.componentInstance.toggleSettings();
+      await settle(f);
+      tiles(f)[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      wsMenu.handlers!.rename();
+      await settle(f);
+      expect(f.componentInstance.settingsOpen()).toBe(false);
+      const input = f.nativeElement.querySelector('.pane-head input.ws-rename') as HTMLInputElement;
+      expect(input?.value).toBe('Scran');
+    });
+
+    it('empty_workspace_header_shows_project', async () => {
+      setup(three);
+      const f = await render();
+      tiles(f)[2].click();
+      await settle(f);
+      expect(wsName(f)).toBe('Census');
+      expect(rows(f).length).toBe(0);
+      expect(f.nativeElement.querySelector('main .empty')?.textContent).toContain('No agents yet');
     });
 
     it('reorder_calls_api_and_reorders_rail', async () => {
