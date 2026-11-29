@@ -53,7 +53,11 @@ export interface SettingsDto {
 export interface HooksStatus {
   installed: boolean;
   settingsPath: string | null;
+  /** Dev build: uses prod's installed hooks and never reinstalls them. */
+  devBuild?: boolean;
 }
+/** Compile-time build flavour (`hmux` vs `hmux Dev`). */
+export type AppFlavor = 'prod' | 'dev';
 
 type Unlisten = () => void;
 
@@ -61,6 +65,9 @@ type Unlisten = () => void;
 export class HmuxApi {
   appVersion(): Promise<string> {
     return invoke<string>('app_version');
+  }
+  appFlavor(): Promise<AppFlavor> {
+    return invoke<AppFlavor>('app_flavor');
   }
   getState(): Promise<StateDto> {
     return invoke<StateDto>('get_state');

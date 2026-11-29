@@ -75,6 +75,9 @@ function typingInField(el: Element | null): boolean {
               (contextMenu)="openWorkspaceMenu($event)"
             />
           }
+          @if (devBuild()) {
+            <span class="dev-tag" title="hmux Dev build: separate data, tmux server and app from hmux">DEV</span>
+          }
           <span class="divider" aria-hidden="true"></span>
           <div class="tabs-wrap">
             <div
@@ -294,6 +297,11 @@ function typingInField(el: Element | null): boolean {
       /* Clear of the traffic lights (x 20 + ~52pt of buttons). */
       :host(.mac) .chrome { padding-left: 80px; }
       button { font: inherit; color: inherit; cursor: default; }
+      .dev-tag {
+        flex: none; margin-left: 2px; padding: 3px 6px 2px; border-radius: 999px;
+        font-size: 10px; font-weight: 700; line-height: 1; letter-spacing: 0.06em;
+        background: #f5a524; color: #1b1407;
+      }
       .divider { flex: none; width: 1px; height: 18px; margin: 0 6px; background: var(--divider); }
       .spacer { flex: 1 1 0; min-width: 12px; align-self: stretch; }
       .ws-rename { width: 180px; height: 28px; box-sizing: border-box; font-weight: 600; }
@@ -489,6 +497,8 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly selectedId = signal<string | null>(null);
   readonly error = signal<string | null>(null);
   readonly version = signal<string | null>(null);
+  /** hmux Dev build (compile-time flavour): shows a DEV tag in the title bar. */
+  readonly devBuild = signal(false);
   /** Settings is a modal over the pane (which stays mounted behind it). */
   readonly settingsOpen = signal(false);
   /** ⌘K command palette, also a modal over the pane. */
@@ -620,6 +630,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (this.destroyed) subs.forEach((u) => u());
     else this.unlisteners.push(...subs);
     this.api.appVersion().then((v) => this.version.set(v), () => {});
+    this.api.appFlavor().then((f) => this.devBuild.set(f === 'dev'), () => {});
     // Defaults until (or if never) loaded: a missing settings file is not an error.
     this.api.getSettings().then((s) => this.settings.set(s), () => {});
     await this.refetch();

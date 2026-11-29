@@ -213,6 +213,28 @@ describe('SettingsPanelComponent', () => {
     expect(el.textContent).toContain('/u/.claude/settings.json');
   });
 
+  it('dev build: explains it uses hmux\'s hooks and cannot reinstall', async () => {
+    const { f, q, api } = setup({
+      hooksStatus: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json', devBuild: true })),
+    });
+    await settle(f);
+    await nav(f, 'Claude Code hooks');
+    expect(q('.dev-hooks').textContent).toContain('Dev build: uses the hooks installed by hmux');
+    const btn = q<HTMLButtonElement>('button.reinstall');
+    expect(btn.disabled).toBe(true);
+    btn.click();
+    await settle(f);
+    expect(api.reinstallHooks).not.toHaveBeenCalled();
+  });
+
+  it('prod build: no dev note, reinstall enabled', async () => {
+    const { f, el, q } = setup();
+    await settle(f);
+    await nav(f, 'Claude Code hooks');
+    expect(el.querySelector('.dev-hooks')).toBeNull();
+    expect(q<HTMLButtonElement>('button.reinstall').disabled).toBe(false);
+  });
+
   it('close button emits close', async () => {
     const { f, q, host } = setup();
     await settle(f);

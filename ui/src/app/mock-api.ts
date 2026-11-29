@@ -11,6 +11,7 @@ import type {
   AgentUpdatedEvent,
   HmuxApi,
   HooksStatus,
+  AppFlavor,
   SettingsDto,
   StateDto,
   WorkspaceDto,
@@ -234,6 +235,9 @@ export class MockHmuxApi implements Api {
 
   async appVersion(): Promise<string> {
     return '0.2.0 · mock';
+  }
+  async appFlavor(): Promise<AppFlavor> {
+    return 'prod';
   }
   async getState(): Promise<StateDto> {
     return structuredClone(this.state);
