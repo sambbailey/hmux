@@ -1,4 +1,4 @@
-//! Unix-socket IPC between `agmen-hook` and the app. Implemented in Task 5.
+//! Unix-socket IPC between `hootty-hook` and the app. Implemented in Task 5.
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -46,7 +46,7 @@ impl HookServer {
         if std::fs::symlink_metadata(socket).is_ok() {
             if UnixStream::connect(socket).is_ok() {
                 bail!(
-                    "another Agmen is running (socket {} is live)",
+                    "another Hootty is running (socket {} is live)",
                     socket.display()
                 );
             }
@@ -80,12 +80,12 @@ impl HookServer {
     ) -> std::thread::JoinHandle<()> {
         let on_msg: Arc<dyn Fn(HookMessage) + Send + Sync> = Arc::new(on_msg);
         std::thread::Builder::new()
-            .name("agmen-hook-server".into())
+            .name("hootty-hook-server".into())
             .spawn(move || {
                 for conn in self.listener.incoming() {
                     match conn {
                         Ok(stream) => handle_conn(stream, &on_msg),
-                        Err(e) => eprintln!("agmen ipc: accept failed: {e}"),
+                        Err(e) => eprintln!("hootty ipc: accept failed: {e}"),
                     }
                 }
             })
@@ -103,12 +103,12 @@ fn handle_conn(mut stream: UnixStream, on_msg: &OnMsg) {
     }
     let on_msg = on_msg.clone();
     let spawned = std::thread::Builder::new()
-        .name("agmen-hook-conn".into())
+        .name("hootty-hook-conn".into())
         .spawn(move || {
             read_lines(&mut stream, &mut buf, start + CLIENT_DEADLINE, &on_msg);
         });
     if let Err(e) = spawned {
-        eprintln!("agmen ipc: could not spawn connection thread: {e}");
+        eprintln!("hootty ipc: could not spawn connection thread: {e}");
     }
 }
 
@@ -139,7 +139,7 @@ fn read_lines(stream: &mut UnixStream, buf: &mut Vec<u8>, deadline: Instant, on_
                     deliver_line(&line, on_msg);
                 }
                 if buf.len() > MAX_LINE {
-                    eprintln!("agmen ipc: line over {MAX_LINE} bytes; dropping connection");
+                    eprintln!("hootty ipc: line over {MAX_LINE} bytes; dropping connection");
                     return true;
                 }
             }
@@ -148,7 +148,7 @@ fn read_lines(stream: &mut UnixStream, buf: &mut Vec<u8>, deadline: Instant, on_
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => {
-                eprintln!("agmen ipc: read failed: {e}");
+                eprintln!("hootty ipc: read failed: {e}");
                 return true;
             }
         }
@@ -161,7 +161,7 @@ fn deliver_line(line: &[u8], on_msg: &OnMsg) {
     }
     match serde_json::from_slice::<HookMessage>(line) {
         Ok(m) => on_msg(m),
-        Err(e) => eprintln!("agmen ipc: skipping malformed line: {e}"),
+        Err(e) => eprintln!("hootty ipc: skipping malformed line: {e}"),
     }
 }
 
@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn send_and_receive() {
         let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("agmen.sock");
+        let sock = dir.path().join("hootty.sock");
         let rx = collect(HookServer::bind(&sock).unwrap());
         for i in 0..3 {
             send(&sock, &msg(i), Duration::from_millis(300)).unwrap();
@@ -210,7 +210,7 @@ mod tests {
     fn socket_mode_is_0600() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("agmen.sock");
+        let sock = dir.path().join("hootty.sock");
         let _server = HookServer::bind(&sock).unwrap();
         let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
@@ -227,7 +227,7 @@ mod tests {
     fn bind_replaces_stale_socket() {
         let dir = tempfile::tempdir().unwrap();
         // Plain file at the path.
-        let sock = dir.path().join("agmen.sock");
+        let sock = dir.path().join("hootty.sock");
         std::fs::write(&sock, b"junk").unwrap();
         drop(HookServer::bind(&sock).expect("bind over plain file"));
         // Dead socket: bind a listener, drop it without unlinking.
@@ -242,11 +242,11 @@ mod tests {
     #[test]
     fn bind_refuses_live_server() {
         let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("agmen.sock");
+        let sock = dir.path().join("hootty.sock");
         let _live = HookServer::bind(&sock).unwrap();
         let err = HookServer::bind(&sock).unwrap_err();
         assert!(
-            err.to_string().contains("another Agmen is running"),
+            err.to_string().contains("another Hootty is running"),
             "{err}"
         );
         assert!(sock.exists(), "live socket must not be removed");
@@ -255,7 +255,7 @@ mod tests {
     #[test]
     fn stalled_clients_do_not_delay_messages() {
         let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("agmen.sock");
+        let sock = dir.path().join("hootty.sock");
         let rx = collect(HookServer::bind(&sock).unwrap());
         // Idle connections that never send anything (killed hook, half-open).
         let stalled: Vec<UnixStream> = (0..5).map(|_| UnixStream::connect(&sock).unwrap()).collect();
@@ -279,7 +279,7 @@ mod tests {
         // A client that sends a full line but keeps the connection open still
         // gets its message through (bounded by the per-connection deadline).
         let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("agmen.sock");
+        let sock = dir.path().join("hootty.sock");
         let rx = collect(HookServer::bind(&sock).unwrap());
         let mut s = UnixStream::connect(&sock).unwrap();
         let mut line = serde_json::to_vec(&msg(3)).unwrap();
@@ -293,7 +293,7 @@ mod tests {
     fn malformed_lines_skipped() {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("agmen.sock");
+        let sock = dir.path().join("hootty.sock");
         let rx = collect(HookServer::bind(&sock).unwrap());
         let mut s = std::os::unix::net::UnixStream::connect(&sock).unwrap();
         s.write_all(b"not json\n").unwrap();

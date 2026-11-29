@@ -40,9 +40,9 @@ impl fmt::Display for AgentId {
     }
 }
 
-/// `agm-{ws}-{a}`
+/// `hty-{ws}-{a}`
 pub fn session_name(ws: &WorkspaceId, a: &AgentId) -> String {
-    format!("agm-{ws}-{a}")
+    format!("hty-{ws}-{a}")
 }
 
 /// `prefix` + 6 random lowercase hex digits. With only 24 bits of entropy,
@@ -70,7 +70,7 @@ mod tests {
 
     #[test]
     fn session_name_format() {
-        let re = regex::Regex::new(r"^agm-w[0-9a-f]{6}-a[0-9a-f]{6}$").unwrap();
+        let re = regex::Regex::new(r"^hty-w[0-9a-f]{6}-a[0-9a-f]{6}$").unwrap();
         for _ in 0..50 {
             let name = session_name(&WorkspaceId::new(), &AgentId::new());
             assert!(re.is_match(&name), "bad session name {name}");

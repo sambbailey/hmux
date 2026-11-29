@@ -63,7 +63,7 @@ fn take(path: &Path, out: &mut Vec<HookMessage>) -> std::io::Result<()> {
         }
         match serde_json::from_slice::<HookMessage>(line) {
             Ok(m) => out.push(m),
-            Err(e) => eprintln!("agmen spool: skipping malformed line: {e}"),
+            Err(e) => eprintln!("hootty spool: skipping malformed line: {e}"),
         }
     }
     std::fs::remove_file(path)

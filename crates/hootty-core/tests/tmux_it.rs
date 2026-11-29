@@ -1,4 +1,4 @@
-use agmen_core::tmux::{SessionSpec, Tmux};
+use hootty_core::tmux::{SessionSpec, Tmux};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -20,9 +20,9 @@ fn rand_hex() -> String {
 
 fn setup() -> Guard {
     let dir = tempfile::tempdir().unwrap();
-    let conf = dir.path().join("agmen.tmux.conf");
-    std::fs::write(&conf, include_str!("../assets/agmen.tmux.conf")).unwrap();
-    let tmux = Tmux::new(&format!("agmen-test-{}", rand_hex()), conf).unwrap();
+    let conf = dir.path().join("hootty.tmux.conf");
+    std::fs::write(&conf, include_str!("../assets/hootty.tmux.conf")).unwrap();
+    let tmux = Tmux::new(&format!("hootty-test-{}", rand_hex()), conf).unwrap();
     Guard { tmux, dir }
 }
 
@@ -38,37 +38,37 @@ fn spec(name: &str, cmd: &[&str], env: Vec<(String, String)>) -> SessionSpec {
 #[test]
 fn create_list_kill() {
     let g = setup();
-    g.tmux.new_session(&spec("agm-wtest-a1", &["sleep", "30"], vec![])).unwrap();
-    assert!(g.tmux.has_session("agm-wtest-a1").unwrap());
-    assert!(g.tmux.list_sessions().unwrap().contains(&"agm-wtest-a1".to_string()));
-    g.tmux.kill_session("agm-wtest-a1").unwrap();
-    assert!(!g.tmux.has_session("agm-wtest-a1").unwrap());
+    g.tmux.new_session(&spec("hty-wtest-a1", &["sleep", "30"], vec![])).unwrap();
+    assert!(g.tmux.has_session("hty-wtest-a1").unwrap());
+    assert!(g.tmux.list_sessions().unwrap().contains(&"hty-wtest-a1".to_string()));
+    g.tmux.kill_session("hty-wtest-a1").unwrap();
+    assert!(!g.tmux.has_session("hty-wtest-a1").unwrap());
 }
 
 #[test]
 fn kill_session_if_exists_ignores_missing() {
     let g = setup();
     // No server yet.
-    assert!(!g.tmux.kill_session_if_exists("agm-wtest-k1").unwrap());
-    g.tmux.new_session(&spec("agm-wtest-k1", &["sleep", "30"], vec![])).unwrap();
-    g.tmux.new_session(&spec("agm-wtest-k2", &["sleep", "30"], vec![])).unwrap();
+    assert!(!g.tmux.kill_session_if_exists("hty-wtest-k1").unwrap());
+    g.tmux.new_session(&spec("hty-wtest-k1", &["sleep", "30"], vec![])).unwrap();
+    g.tmux.new_session(&spec("hty-wtest-k2", &["sleep", "30"], vec![])).unwrap();
     // Server up, wrong name.
-    assert!(!g.tmux.kill_session_if_exists("agm-wtest-nope").unwrap());
-    assert!(g.tmux.kill_session_if_exists("agm-wtest-k1").unwrap());
-    assert!(!g.tmux.has_session("agm-wtest-k1").unwrap());
-    assert!(!g.tmux.kill_session_if_exists("agm-wtest-k1").unwrap());
+    assert!(!g.tmux.kill_session_if_exists("hty-wtest-nope").unwrap());
+    assert!(g.tmux.kill_session_if_exists("hty-wtest-k1").unwrap());
+    assert!(!g.tmux.has_session("hty-wtest-k1").unwrap());
+    assert!(!g.tmux.kill_session_if_exists("hty-wtest-k1").unwrap());
 }
 
 #[test]
 fn env_is_injected() {
     let g = setup();
     let out = g.dir.path().join("out");
-    let cmd = format!("echo $AGMEN_AGENT_ID > {}; sleep 5", out.display());
+    let cmd = format!("echo $HOOTTY_AGENT_ID > {}; sleep 5", out.display());
     g.tmux
         .new_session(&spec(
-            "agm-wtest-env",
+            "hty-wtest-env",
             &["sh", "-c", &cmd],
-            vec![("AGMEN_AGENT_ID".into(), "a123456".into())],
+            vec![("HOOTTY_AGENT_ID".into(), "a123456".into())],
         ))
         .unwrap();
     let start = Instant::now();
@@ -91,9 +91,9 @@ fn list_empty_without_server() {
 #[test]
 fn remain_on_exit_keeps_session() {
     let g = setup();
-    g.tmux.new_session(&spec("agm-wtest-roe", &["true"], vec![])).unwrap();
+    g.tmux.new_session(&spec("hty-wtest-roe", &["true"], vec![])).unwrap();
     std::thread::sleep(Duration::from_millis(500));
-    assert!(g.tmux.has_session("agm-wtest-roe").unwrap());
+    assert!(g.tmux.has_session("hty-wtest-roe").unwrap());
 }
 
 #[test]
@@ -113,10 +113,10 @@ fn agent_shell_sources_interactive_rc() {
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(zdot.join(".zshrc"), format!("export PATH=\"{}:$PATH\"\n", bin.display())).unwrap();
     let out = g.dir.path().join("probe");
-    let mut cmd = agmen_core::tmux::agent_command("/bin/zsh");
+    let mut cmd = hootty_core::tmux::agent_command("/bin/zsh");
     *cmd.last_mut().unwrap() = format!("command -v qa-claude > {}; sleep 5", out.display());
     let s = SessionSpec {
-        name: "agm-wtest-rc".into(),
+        name: "hty-wtest-rc".into(),
         cwd: PathBuf::from("/tmp"),
         env: vec![
             ("ZDOTDIR".into(), zdot.to_string_lossy().into_owned()),
@@ -161,12 +161,12 @@ fn wait_file(path: &std::path::Path, needle: &str) -> String {
 }
 
 /// The server's global env comes from whatever started it (e.g. a Ghostty
-/// shell); sessions must still present Agmen's terminal identity.
+/// shell); sessions must still present Hootty's terminal identity.
 #[test]
-fn sessions_get_agmen_terminal_identity() {
+fn sessions_get_hootty_terminal_identity() {
     let g = setup();
     // Start the server, then pollute its global env like a Ghostty-launched one.
-    g.tmux.new_session(&spec("agm-wtest-keep", &["sleep", "30"], vec![])).unwrap();
+    g.tmux.new_session(&spec("hty-wtest-keep", &["sleep", "30"], vec![])).unwrap();
     let pollute = || {
         for (k, v) in [
             ("TERM_PROGRAM", "ghostty"),
@@ -188,16 +188,16 @@ fn sessions_get_agmen_terminal_identity() {
     assert_eq!(leaked, ["GHOSTTY_RESOURCES_DIR", "ITERM_SESSION_ID", "LC_TERMINAL", "TERMINFO"]);
     pollute();
     let out = g.dir.path().join("env");
-    let marker = "AGMEN_ENV_DUMP_DONE";
+    let marker = "HOOTTY_ENV_DUMP_DONE";
     let cmd = format!("env > {0}; echo {marker} >> {0}; sleep 5", out.display());
-    g.tmux.new_session(&spec("agm-wtest-ident", &["sh", "-c", &cmd], vec![])).unwrap();
+    g.tmux.new_session(&spec("hty-wtest-ident", &["sh", "-c", &cmd], vec![])).unwrap();
     let env = wait_file(&out, marker);
     let lines: Vec<&str> = env.lines().collect();
-    assert!(lines.contains(&"TERM_PROGRAM=Agmen"), "{env}");
+    assert!(lines.contains(&"TERM_PROGRAM=Hootty"), "{env}");
     assert!(lines.contains(&"COLORTERM=truecolor"), "{env}");
     // Claude Code caps itself at 256 colours when TMUX is set unless this is.
     assert!(lines.contains(&"CLAUDE_CODE_TMUX_TRUECOLOR=1"), "{env}");
-    let version = format!("TERM_PROGRAM_VERSION={}", agmen_core::version());
+    let version = format!("TERM_PROGRAM_VERSION={}", hootty_core::version());
     assert!(lines.contains(&version.as_str()), "{env}");
     assert!(lines.contains(&"TERM=tmux-256color"), "{env}");
     for bad in ["TERMINFO=", "GHOSTTY_", "ITERM_", "LC_TERMINAL="] {
@@ -209,7 +209,7 @@ fn sessions_get_agmen_terminal_identity() {
     for bad in ["TERMINFO=", "GHOSTTY_", "ITERM_", "LC_TERMINAL=", "TERM_PROGRAM=ghostty"] {
         assert!(!global.lines().any(|l| l.starts_with(bad)), "{bad} in global env: {global}");
     }
-    assert!(global.lines().any(|l| l == "TERM_PROGRAM=Agmen"), "{global}");
+    assert!(global.lines().any(|l| l == "TERM_PROGRAM=Hootty"), "{global}");
 }
 
 /// The agent's login shell still works through the identity wrapper.
@@ -222,23 +222,23 @@ fn agent_command_runs_with_identity() {
     let out = g.dir.path().join("probe");
     let zdot = g.dir.path().join("zdot");
     std::fs::create_dir_all(&zdot).unwrap();
-    let mut cmd = agmen_core::tmux::agent_command("/bin/zsh");
+    let mut cmd = hootty_core::tmux::agent_command("/bin/zsh");
     *cmd.last_mut().unwrap() = format!(
-        "echo \"tp=$TERM_PROGRAM ct=$COLORTERM id=$AGMEN_AGENT_ID\" > {}; sleep 5",
+        "echo \"tp=$TERM_PROGRAM ct=$COLORTERM id=$HOOTTY_AGENT_ID\" > {}; sleep 5",
         out.display()
     );
     let s = SessionSpec {
-        name: "agm-wtest-agid".into(),
+        name: "hty-wtest-agid".into(),
         cwd: PathBuf::from("/tmp"),
         env: vec![
             ("ZDOTDIR".into(), zdot.to_string_lossy().into_owned()),
-            ("AGMEN_AGENT_ID".into(), "a42".into()),
+            ("HOOTTY_AGENT_ID".into(), "a42".into()),
         ],
         command: cmd,
     };
     g.tmux.new_session(&s).unwrap();
     let got = wait_file(&out, "tp=");
-    assert_eq!(got.trim(), "tp=Agmen ct=truecolor id=a42");
+    assert_eq!(got.trim(), "tp=Hootty ct=truecolor id=a42");
 }
 
 /// `-e PATH=...` reaches the session command through the env wrapper.
@@ -248,20 +248,20 @@ fn injected_path_survives_identity_wrapper() {
     let g = setup();
     let out = g.dir.path().join("path");
     let cmd = format!("echo \"path=$PATH\" > {}; sleep 5", out.display());
-    let path = "/agmen/probe/bin:/usr/bin:/bin";
+    let path = "/hootty/probe/bin:/usr/bin:/bin";
     g.tmux
-        .new_session(&spec("agm-wtest-path", &["/bin/sh", "-c", &cmd], vec![("PATH".into(), path.into())]))
+        .new_session(&spec("hty-wtest-path", &["/bin/sh", "-c", &cmd], vec![("PATH".into(), path.into())]))
         .unwrap();
     let got = wait_file(&out, "path=");
     assert_eq!(got.trim(), format!("path={path}"));
 }
 
 /// The env wrapper alone (no tmux, no global scrub) strips foreign vars,
-/// including extra names passed in, and sets Agmen's identity.
+/// including extra names passed in, and sets Hootty's identity.
 #[test]
 fn identity_wrapper_alone_strips_foreign_env() {
     let cmd: Vec<String> = ["sh", "-c", "env"].iter().map(|s| s.to_string()).collect();
-    let argv = agmen_core::tmux::with_identity(&cmd, &["GHOSTTY_X".to_string()]).unwrap();
+    let argv = hootty_core::tmux::with_identity(&cmd, &["GHOSTTY_X".to_string()]).unwrap();
     let out = std::process::Command::new(&argv[0])
         .args(&argv[1..])
         .env("GHOSTTY_X", "1")
@@ -278,7 +278,7 @@ fn identity_wrapper_alone_strips_foreign_env() {
     for bad in ["GHOSTTY_X=", "TERMINFO=", "LC_TERMINAL="] {
         assert!(!lines.iter().any(|l| l.starts_with(bad)), "{bad} leaked: {env}");
     }
-    assert!(lines.contains(&"TERM_PROGRAM=Agmen"), "{env}");
+    assert!(lines.contains(&"TERM_PROGRAM=Hootty"), "{env}");
     assert!(lines.contains(&"COLORTERM=truecolor"), "{env}");
     assert!(lines.contains(&"KEEP_ME=yes"), "{env}");
 }
@@ -286,25 +286,25 @@ fn identity_wrapper_alone_strips_foreign_env() {
 #[test]
 fn new_session_rejects_missing_cwd() {
     let g = setup();
-    let mut s = spec("agm-wtest-nocwd", &["pwd"], vec![]);
+    let mut s = spec("hty-wtest-nocwd", &["pwd"], vec![]);
     s.cwd = g.dir.path().join("gone");
     let err = g.tmux.new_session(&s).unwrap_err();
     assert!(err.to_string().contains("does not exist"), "{err}");
-    assert!(!g.tmux.has_session("agm-wtest-nocwd").unwrap());
+    assert!(!g.tmux.has_session("hty-wtest-nocwd").unwrap());
 }
 
 #[test]
 fn live_sessions_excludes_dead_panes() {
     let g = setup();
-    g.tmux.new_session(&spec("agm-wtest-dead", &["sh", "-c", "exit 127"], vec![])).unwrap();
-    g.tmux.new_session(&spec("agm-wtest-live", &["sleep", "30"], vec![])).unwrap();
+    g.tmux.new_session(&spec("hty-wtest-dead", &["sh", "-c", "exit 127"], vec![])).unwrap();
+    g.tmux.new_session(&spec("hty-wtest-live", &["sleep", "30"], vec![])).unwrap();
     std::thread::sleep(Duration::from_millis(800));
     // Still listed (remain-on-exit keeps the pane visible)...
-    assert!(g.tmux.has_session("agm-wtest-dead").unwrap());
+    assert!(g.tmux.has_session("hty-wtest-dead").unwrap());
     // ...but not live.
     let live = g.tmux.live_sessions().unwrap();
-    assert!(live.contains(&"agm-wtest-live".to_string()), "{live:?}");
-    assert!(!live.contains(&"agm-wtest-dead".to_string()), "{live:?}");
+    assert!(live.contains(&"hty-wtest-live".to_string()), "{live:?}");
+    assert!(!live.contains(&"hty-wtest-dead".to_string()), "{live:?}");
 }
 
 #[test]
@@ -317,7 +317,7 @@ fn live_sessions_empty_without_server() {
 fn tmux_bin_resolves_without_path() {
     let old = std::env::var_os("PATH");
     std::env::set_var("PATH", "/usr/bin:/bin");
-    let r = Tmux::new("agmen-test-path", PathBuf::from("/nonexistent.conf"));
+    let r = Tmux::new("hootty-test-path", PathBuf::from("/nonexistent.conf"));
     match old {
         Some(p) => std::env::set_var("PATH", p),
         None => std::env::remove_var("PATH"),
@@ -328,7 +328,7 @@ fn tmux_bin_resolves_without_path() {
 #[test]
 fn uses_private_socket() {
     let g = setup();
-    let name = "agm-wtest-private";
+    let name = "hty-wtest-private";
     g.tmux.new_session(&spec(name, &["sleep", "30"], vec![])).unwrap();
     // Plain invocation = the user's default tmux server.
     let out = std::process::Command::new("tmux")
@@ -344,7 +344,7 @@ fn uses_private_socket() {
 
 mod pty_bridge {
     use super::*;
-    use agmen_core::pty;
+    use hootty_core::pty;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -381,17 +381,17 @@ mod pty_bridge {
     fn attach_streams_output() {
         let g = setup();
         g.tmux
-            .new_session(&spec("agm-wpty-a1", &["sh", "-c", "echo HELLO_AGMEN; sleep 30"], vec![]))
+            .new_session(&spec("hty-wpty-a1", &["sh", "-c", "echo HELLO_HOOTTY; sleep 30"], vec![]))
             .unwrap();
-        let (_s, buf, _) = attach(&g, "agm-wpty-a1", 80, 24);
-        assert!(wait_for(&buf, "HELLO_AGMEN", 2));
+        let (_s, buf, _) = attach(&g, "hty-wpty-a1", 80, 24);
+        assert!(wait_for(&buf, "HELLO_HOOTTY", 2));
     }
 
     #[test]
     fn write_reaches_session() {
         let g = setup();
-        g.tmux.new_session(&spec("agm-wpty-a2", &["cat"], vec![])).unwrap();
-        let (s, buf, _) = attach(&g, "agm-wpty-a2", 80, 24);
+        g.tmux.new_session(&spec("hty-wpty-a2", &["cat"], vec![])).unwrap();
+        let (s, buf, _) = attach(&g, "hty-wpty-a2", 80, 24);
         std::thread::sleep(Duration::from_millis(300));
         s.write(b"ping\r").unwrap();
         assert!(wait_for(&buf, "ping", 2));
@@ -400,12 +400,12 @@ mod pty_bridge {
     #[test]
     fn close_keeps_session_alive() {
         let g = setup();
-        g.tmux.new_session(&spec("agm-wpty-a3", &["sleep", "30"], vec![])).unwrap();
-        let (s, _, _) = attach(&g, "agm-wpty-a3", 80, 24);
+        g.tmux.new_session(&spec("hty-wpty-a3", &["sleep", "30"], vec![])).unwrap();
+        let (s, _, _) = attach(&g, "hty-wpty-a3", 80, 24);
         std::thread::sleep(Duration::from_millis(300));
         s.close();
         std::thread::sleep(Duration::from_millis(300));
-        assert!(g.tmux.has_session("agm-wpty-a3").unwrap());
+        assert!(g.tmux.has_session("hty-wpty-a3").unwrap());
     }
 
     /// Closing (or dropping) the attach must not type anything into the
@@ -435,34 +435,34 @@ mod pty_bridge {
 
     #[test]
     fn close_types_nothing_into_session() {
-        detach_writes_nothing("agm-wpty-q1", false);
+        detach_writes_nothing("hty-wpty-q1", false);
     }
 
     #[test]
     fn drop_types_nothing_into_session() {
-        detach_writes_nothing("agm-wpty-q2", true);
+        detach_writes_nothing("hty-wpty-q2", true);
     }
 
     #[test]
     fn reattach_repaints() {
         let g = setup();
         g.tmux
-            .new_session(&spec("agm-wpty-a4", &["sh", "-c", "echo HELLO_AGMEN; sleep 30"], vec![]))
+            .new_session(&spec("hty-wpty-a4", &["sh", "-c", "echo HELLO_HOOTTY; sleep 30"], vec![]))
             .unwrap();
-        let (s, buf, _) = attach(&g, "agm-wpty-a4", 80, 24);
-        assert!(wait_for(&buf, "HELLO_AGMEN", 2));
+        let (s, buf, _) = attach(&g, "hty-wpty-a4", 80, 24);
+        assert!(wait_for(&buf, "HELLO_HOOTTY", 2));
         s.close();
-        let (_s2, buf2, _) = attach(&g, "agm-wpty-a4", 80, 24);
-        assert!(wait_for(&buf2, "HELLO_AGMEN", 2));
+        let (_s2, buf2, _) = attach(&g, "hty-wpty-a4", 80, 24);
+        assert!(wait_for(&buf2, "HELLO_HOOTTY", 2));
     }
 
     #[test]
     fn pty_on_exit_fires_when_session_killed() {
         let g = setup();
-        g.tmux.new_session(&spec("agm-wpty-a5", &["sleep", "30"], vec![])).unwrap();
-        let (_s, _, exited) = attach(&g, "agm-wpty-a5", 80, 24);
+        g.tmux.new_session(&spec("hty-wpty-a5", &["sleep", "30"], vec![])).unwrap();
+        let (_s, _, exited) = attach(&g, "hty-wpty-a5", 80, 24);
         std::thread::sleep(Duration::from_millis(300));
-        g.tmux.kill_session("agm-wpty-a5").unwrap();
+        g.tmux.kill_session("hty-wpty-a5").unwrap();
         let start = Instant::now();
         while !exited.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(Duration::from_millis(50));
@@ -473,17 +473,17 @@ mod pty_bridge {
     #[test]
     fn resize_ok() {
         let g = setup();
-        g.tmux.new_session(&spec("agm-wpty-a6", &["sleep", "30"], vec![])).unwrap();
-        let (s, _, _) = attach(&g, "agm-wpty-a6", 80, 24);
+        g.tmux.new_session(&spec("hty-wpty-a6", &["sleep", "30"], vec![])).unwrap();
+        let (s, _, _) = attach(&g, "hty-wpty-a6", 80, 24);
         std::thread::sleep(Duration::from_millis(300));
         s.resize(120, 40).unwrap();
         // attach argv prefix is [bin, -L, sock, -f, conf].
-        let argv = g.tmux.attach_argv("agm-wpty-a6");
+        let argv = g.tmux.attach_argv("hty-wpty-a6");
         let start = Instant::now();
         loop {
             let out = std::process::Command::new(&argv[0])
                 .args(&argv[1..5])
-                .args(["display", "-p", "-t", "agm-wpty-a6", "#{window_width}"])
+                .args(["display", "-p", "-t", "hty-wpty-a6", "#{window_width}"])
                 .output()
                 .unwrap();
             if String::from_utf8_lossy(&out.stdout).trim() == "120" {

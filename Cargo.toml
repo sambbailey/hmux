@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/agmen-core", "crates/agmen-hook", "src-tauri"]
+members = ["crates/hootty-core", "crates/hootty-hook", "src-tauri"]
 
 [workspace.package]
 version = "0.2.0"
@@ -8,7 +8,7 @@ edition = "2021"
 license = "UNLICENSED"
 
 [workspace.dependencies]
-agmen-core = { path = "crates/agmen-core" }
+hootty-core = { path = "crates/hootty-core" }
 anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

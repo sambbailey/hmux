@@ -6,13 +6,13 @@
 # quit-leaves-agents-running, hook-relaunches-app, reattach, and (unless
 # SKIP_REAL_CLAUDE=1) a real Claude Code SessionStart hook.
 #
-# No step touches the real ~/.claude/settings.json: AGMEN_CLAUDE_SETTINGS
+# No step touches the real ~/.claude/settings.json: HOOTTY_CLAUDE_SETTINGS
 # points the installer at a temp file, and step 8 starts real `claude` with
-# `--settings <that file>` so it loads Agmen's hooks from there.
+# `--settings <that file>` so it loads Hootty's hooks from there.
 #
-# No step touches the real `agmen` tmux server either: AGMEN_TMUX_SOCKET puts
+# No step touches the real `hootty` tmux server either: HOOTTY_TMUX_SOCKET puts
 # every launched instance on a throwaway socket, whose server is killed at the
-# end. (Quitting Agmen does quit a running copy of this bundle; reopen it.)
+# end. (Quitting Hootty does quit a running copy of this bundle; reopen it.)
 #
 # Env knobs:
 #   SKIP_REAL_CLAUDE=1     skip step 8
@@ -25,12 +25,12 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
-BUNDLE="$root/target/debug/bundle/macos/Agmen.app"
-HOOK="$BUNDLE/Contents/MacOS/agmen-hook"
+BUNDLE="$root/target/debug/bundle/macos/Hootty.app"
+HOOK="$BUNDLE/Contents/MacOS/hootty-hook"
 FAKE="$root/tests/fixtures/fake-claude.sh"
-TMUX_SOCK="agmen-e2e-$$"
+TMUX_SOCK="hootty-e2e-$$"
 
-DIR="$(mktemp -d "${TMPDIR:-/tmp}/agmen-e2e.XXXXXX")"
+DIR="$(mktemp -d "${TMPDIR:-/tmp}/hootty-e2e.XXXXXX")"
 WS="$DIR/workspace"
 SETTINGS="$DIR/claude-settings.json"
 LOG="$DIR/events.log"
@@ -48,13 +48,13 @@ fail() {
 }
 step() { printf '\n== %s\n' "$*"; }
 
-# Anchored: the tmux server's argv contains ".../MacOS/agmen-hook", so an
+# Anchored: the tmux server's argv contains ".../MacOS/hootty-hook", so an
 # unanchored match would find (and pkill) the tmux server.
-APP_RE="^$BUNDLE/Contents/MacOS/agmen( |\$)"
+APP_RE="^$BUNDLE/Contents/MacOS/hootty( |\$)"
 app_running() { pgrep -f "$APP_RE" >/dev/null 2>&1; }
 
 quit_app() {
-  osascript -e 'quit app "Agmen"' >/dev/null 2>&1 || true
+  osascript -e 'quit app "Hootty"' >/dev/null 2>&1 || true
   for _ in $(seq 1 50); do app_running || return 0; sleep 0.2; done
   pkill -f "$APP_RE" 2>/dev/null || true
   sleep 0.5
@@ -85,7 +85,7 @@ wait_log_re() {
   return 1
 }
 
-session_for() { echo "agm-$1-$2"; }
+session_for() { echo "hty-$1-$2"; }
 
 kill_autotest_sessions() {
   local s
@@ -100,8 +100,8 @@ cleanup() {
   local rc=$?
   quit_app || true
   kill_autotest_sessions
-  # Throwaway server only (never the real `agmen` socket).
-  case "$TMUX_SOCK" in agmen-e2e-*) tmux -L "$TMUX_SOCK" kill-server 2>/dev/null || true ;; esac
+  # Throwaway server only (never the real `hootty` socket).
+  case "$TMUX_SOCK" in hootty-e2e-*) tmux -L "$TMUX_SOCK" kill-server 2>/dev/null || true ;; esac
   echo
   echo "data dir left at: $DIR"
   exit "$rc"
@@ -109,8 +109,8 @@ cleanup() {
 trap cleanup EXIT
 
 if app_running; then
-  echo "Agmen ($BUNDLE) is already running; quitting it first"
-  quit_app || fail "could not quit running Agmen"
+  echo "Hootty ($BUNDLE) is already running; quitting it first"
+  quit_app || fail "could not quit running Hootty"
 fi
 
 # ---------------------------------------------------------------------------
@@ -131,7 +131,7 @@ else
 fi
 [ -d "$BUNDLE" ] || fail "bundle missing: $BUNDLE"
 [ -x "$HOOK" ] || fail "sidecar missing: $HOOK"
-pass "bundle $BUNDLE (with agmen-hook)"
+pass "bundle $BUNDLE (with hootty-hook)"
 
 # ---------------------------------------------------------------------------
 step "3. launch with fake agent; hook pipeline"
@@ -139,11 +139,11 @@ step "3. launch with fake agent; hook pipeline"
 AGENT_CMD="'$FAKE' '$HOOK'; exec sleep 600"
 launch_fake() {
   open -n "$BUNDLE" \
-    --env "AGMEN_DATA_DIR=$DIR" \
-    --env "AGMEN_CLAUDE_SETTINGS=$SETTINGS" \
-    --env "AGMEN_TMUX_SOCKET=$TMUX_SOCK" \
-    --env "AGMEN_AUTOTEST_WORKSPACE=$WS" \
-    --env "AGMEN_AUTOTEST_AGENT_CMD=$AGENT_CMD" \
+    --env "HOOTTY_DATA_DIR=$DIR" \
+    --env "HOOTTY_CLAUDE_SETTINGS=$SETTINGS" \
+    --env "HOOTTY_TMUX_SOCKET=$TMUX_SOCK" \
+    --env "HOOTTY_AUTOTEST_WORKSPACE=$WS" \
+    --env "HOOTTY_AUTOTEST_AGENT_CMD=$AGENT_CMD" \
     --args --background
 }
 launch_fake
@@ -158,7 +158,7 @@ if ! wait_log 15 "startup data_dir" && ! app_running; then
 fi
 wait_log "$FIRST_LAUNCH_WAIT" "hooks installed" || fail "no 'hooks installed' in events.log after ${FIRST_LAUNCH_WAIT}s"
 pass "hooks installed (into temp settings $SETTINGS)"
-grep -qF "agmen-hook" "$SETTINGS" || fail "temp settings has no agmen-hook entries"
+grep -qF "hootty-hook" "$SETTINGS" || fail "temp settings has no hootty-hook entries"
 wait_log 10 "hook server listening" || fail "no 'hook server listening'"
 pass "hook server listening"
 wait_log_re 10 "autotest agent a[0-9a-f]{6}" || fail "autotest agent not created"
@@ -216,15 +216,15 @@ pass "session $SESSION survived quit"
 
 # ---------------------------------------------------------------------------
 step "6. hook while app is down → spool + relaunch"
-RELAUNCH="open -g '$BUNDLE' --env 'AGMEN_DATA_DIR=$DIR' --env 'AGMEN_CLAUDE_SETTINGS=$SETTINGS' --env 'AGMEN_TMUX_SOCKET=$TMUX_SOCK' --args --background"
+RELAUNCH="open -g '$BUNDLE' --env 'HOOTTY_DATA_DIR=$DIR' --env 'HOOTTY_CLAUDE_SETTINGS=$SETTINGS' --env 'HOOTTY_TMUX_SOCKET=$TMUX_SOCK' --args --background"
 log_lines_before="$(wc -l <"$LOG")"
 relaunch_line="$log_lines_before"
 printf '%s' '{"tool_name":"Bash"}' |
-  AGMEN_AGENT_ID="$AGENT_ID" \
-  AGMEN_SOCKET="$DIR/agmen.sock" \
-  AGMEN_SPOOL="$DIR/spool.jsonl" \
-  AGMEN_RELAUNCH_CMD="$RELAUNCH" \
-  AGMEN_RELAUNCH_ATTEMPTS=6 \
+  HOOTTY_AGENT_ID="$AGENT_ID" \
+  HOOTTY_SOCKET="$DIR/hootty.sock" \
+  HOOTTY_SPOOL="$DIR/spool.jsonl" \
+  HOOTTY_RELAUNCH_CMD="$RELAUNCH" \
+  HOOTTY_RELAUNCH_ATTEMPTS=6 \
   "$HOOK" PermissionRequest
 for _ in $(seq 1 100); do app_running && break; sleep 0.2; done
 app_running || fail "app not relaunched within 20 s"
@@ -285,11 +285,11 @@ else
   # (-p) skips the folder-trust prompt, which would otherwise block hooks (and
   # whose default answer is "No, exit"); a one-word prompt on haiku is cheap.
   open -n "$BUNDLE" \
-    --env "AGMEN_DATA_DIR=$DIR2" \
-    --env "AGMEN_CLAUDE_SETTINGS=$SETTINGS2" \
-    --env "AGMEN_TMUX_SOCKET=$TMUX_SOCK" \
-    --env "AGMEN_AUTOTEST_WORKSPACE=$CLAUDE_DIR" \
-    --env "AGMEN_AUTOTEST_AGENT_CMD=exec claude --settings '$SETTINGS2' --model haiku -p 'Reply with just: OK'" \
+    --env "HOOTTY_DATA_DIR=$DIR2" \
+    --env "HOOTTY_CLAUDE_SETTINGS=$SETTINGS2" \
+    --env "HOOTTY_TMUX_SOCKET=$TMUX_SOCK" \
+    --env "HOOTTY_AUTOTEST_WORKSPACE=$CLAUDE_DIR" \
+    --env "HOOTTY_AUTOTEST_AGENT_CMD=exec claude --settings '$SETTINGS2' --model haiku -p 'Reply with just: OK'" \
     --args --background
   wait_log "$FIRST_LAUNCH_WAIT" "hooks installed" || fail "real: hooks not installed"
   grep -F "hooks installed" "$LOG" | tail -1 | sed 's/^/  info: /'
@@ -303,7 +303,7 @@ else
     tmux -L "$TMUX_SOCK" capture-pane -p -t "$RS:" 2>/dev/null | grep -v '^$' | tail -30 || true
     fail "real: no SessionStart hook within 20 s"
   }
-  pass "real Claude SessionStart hook reached Agmen ($RA)"
+  pass "real Claude SessionStart hook reached Hootty ($RA)"
   # Bonus: the one-shot prompt should also drive running → done.
   if wait_log 40 "transition $RA running → done"; then
     pass "real Claude prompt drove status running → done"

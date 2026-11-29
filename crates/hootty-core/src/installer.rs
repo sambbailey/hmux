@@ -1,4 +1,4 @@
-//! Installs Agmen hooks into Claude Code's user settings
+//! Installs Hootty hooks into Claude Code's user settings
 //! (`~/.claude/settings.json`), merged non-destructively with a backup.
 
 use std::path::Path;
@@ -19,10 +19,10 @@ pub const HOOK_EVENTS: [&str; 8] = [
 ];
 
 /// File name of the hook binary; our commands invoke a path ending in it.
-const HOOK_BIN_NAME: &str = "agmen-hook";
+const HOOK_BIN_NAME: &str = "hootty-hook";
 
-/// Add Agmen's hook entry for every event in [`HOOK_EVENTS`] to a Claude Code
-/// settings file. Existing Agmen entries are removed first (handles a moved
+/// Add Hootty's hook entry for every event in [`HOOK_EVENTS`] to a Claude Code
+/// settings file. Existing Hootty entries are removed first (handles a moved
 /// binary); every other key and entry is preserved in order. Returns whether
 /// the file changed. A missing file is created; invalid JSON is an error and
 /// the file is left untouched. An existing file is backed up before change.
@@ -43,7 +43,7 @@ pub fn install_hooks(settings: &Path, hook_bin: &Path) -> anyhow::Result<bool> {
     store(settings, current.as_ref(), &root)
 }
 
-/// Remove every Agmen entry. Event arrays left empty by the removal are
+/// Remove every Hootty entry. Event arrays left empty by the removal are
 /// dropped, as is a `hooks` object left empty by it. Missing file → `Ok(false)`.
 pub fn uninstall_hooks(settings: &Path) -> anyhow::Result<bool> {
     let Some(current) = load(settings)? else {
@@ -76,7 +76,7 @@ pub fn uninstall_hooks(settings: &Path) -> anyhow::Result<bool> {
     store(settings, Some(&current), &root)
 }
 
-/// True iff every event in [`HOOK_EVENTS`] has exactly one Agmen entry and it
+/// True iff every event in [`HOOK_EVENTS`] has exactly one Hootty entry and it
 /// is the exact entry `install_hooks(settings, hook_bin)` would write.
 /// Missing file → `Ok(false)`.
 pub fn hooks_installed(settings: &Path, hook_bin: &Path) -> anyhow::Result<bool> {
@@ -138,7 +138,7 @@ fn parse_sq(s: &str) -> Option<(String, &str)> {
 }
 
 /// True iff `cmd` is exactly a command [`hook_command`] writes:
-/// `test -x '<.../agmen-hook>' && '<same>' <Event>; exit 0`.
+/// `test -x '<.../hootty-hook>' && '<same>' <Event>; exit 0`.
 fn is_our_command(cmd: &str) -> bool {
     let Some(rest) = cmd.strip_prefix("test -x ") else {
         return false;
@@ -166,7 +166,7 @@ fn is_our_hook(h: &Value) -> bool {
         .is_some_and(is_our_command)
 }
 
-/// An entry is ours iff any of its commands is one Agmen wrote.
+/// An entry is ours iff any of its commands is one Hootty wrote.
 fn is_ours(entry: &Value) -> bool {
     entry
         .get("hooks")
@@ -174,7 +174,7 @@ fn is_ours(entry: &Value) -> bool {
         .is_some_and(|hs| hs.iter().any(is_our_hook))
 }
 
-/// Remove Agmen's commands from every entry; an entry left with no commands
+/// Remove Hootty's commands from every entry; an entry left with no commands
 /// by that removal is dropped. Foreign commands sharing an entry stay.
 fn strip_ours(arr: &mut Vec<Value>) {
     arr.retain_mut(|e| {
@@ -218,18 +218,18 @@ fn hooks_obj<'a>(
         .ok_or_else(|| anyhow!("{}: \"hooks\" is not an object", settings.display()))
 }
 
-/// Copy `target` to a new `<settings>.agmen-bak-<ms>[-<n>]`, never
+/// Copy `target` to a new `<settings>.hootty-bak-<ms>[-<n>]`, never
 /// overwriting an existing backup (two installs in the same millisecond
-/// would otherwise replace the pre-Agmen original with an intermediate).
+/// would otherwise replace the pre-Hootty original with an intermediate).
 fn write_backup(settings: &Path, target: &Path, ms: u128) -> anyhow::Result<std::path::PathBuf> {
     use std::io::Write;
     let data = std::fs::read(target).with_context(|| format!("reading {}", target.display()))?;
     for n in 0u32.. {
         let mut name = settings.file_name().unwrap_or_default().to_os_string();
         if n == 0 {
-            name.push(format!(".agmen-bak-{ms}"));
+            name.push(format!(".hootty-bak-{ms}"));
         } else {
-            name.push(format!(".agmen-bak-{ms}-{n}"));
+            name.push(format!(".hootty-bak-{ms}-{n}"));
         }
         let backup = settings.with_file_name(name);
         let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(&backup) {
@@ -274,7 +274,7 @@ fn store(settings: &Path, old: Option<&Value>, new: &Value) -> anyhow::Result<bo
         settings.to_path_buf()
     };
     let mut tmp_name = target.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(format!(".agmen-tmp-{}", std::process::id()));
+    tmp_name.push(format!(".hootty-tmp-{}", std::process::id()));
     let tmp = target.with_file_name(tmp_name);
     std::fs::write(&tmp, &text).with_context(|| format!("writing {}", tmp.display()))?;
     if let Ok(meta) = std::fs::metadata(&target) {
@@ -291,7 +291,7 @@ mod tests {
     use serde_json::{json, Value};
     use std::path::PathBuf;
 
-    const BIN: &str = "/Applications/Agmen.app/Contents/MacOS/agmen-hook";
+    const BIN: &str = "/Applications/Hootty.app/Contents/MacOS/hootty-hook";
 
     fn read(p: &Path) -> Value {
         serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
@@ -343,7 +343,7 @@ mod tests {
                 p.file_name()
                     .unwrap()
                     .to_string_lossy()
-                    .starts_with("settings.json.agmen-bak-")
+                    .starts_with("settings.json.hootty-bak-")
             })
             .collect()
     }
@@ -356,7 +356,7 @@ mod tests {
             &p,
             &json!({"hooks": {"Stop": [{"hooks": [
                 {"type": "command", "command": "echo hi"},
-                {"type": "command", "command": expected_cmd("/x/agmen-hook", "Stop")}
+                {"type": "command", "command": expected_cmd("/x/hootty-hook", "Stop")}
             ]}]}}),
         );
         install_hooks(&p, Path::new(BIN)).unwrap();
@@ -379,9 +379,9 @@ mod tests {
 
     #[test]
     fn our_command_recognised_with_quoted_path() {
-        let bin = Path::new("/Users/o'brien/Agmen.app/Contents/MacOS/agmen-hook");
+        let bin = Path::new("/Users/o'brien/Hootty.app/Contents/MacOS/hootty-hook");
         assert!(is_our_command(&hook_command(bin, "Stop")));
-        assert!(!is_our_command("/x/agmen-hook Stop"));
+        assert!(!is_our_command("/x/hootty-hook Stop"));
         assert!(!is_our_command(&hook_command(Path::new("/x/other"), "Stop")));
     }
 
@@ -390,7 +390,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("settings.json");
         let foreign = json!({"hooks": {"Stop": [{"hooks": [
-            {"type": "command", "command": "cat ~/notes/agmen-hook-todo.txt"}
+            {"type": "command", "command": "cat ~/notes/hootty-hook-todo.txt"}
         ]}]}});
         write_json(&p, &foreign);
         install_hooks(&p, Path::new(BIN)).unwrap();
@@ -405,7 +405,7 @@ mod tests {
         let p = d.path().join("settings.json");
         write_json(&p, &json!({"orig": 1}));
         for i in 0..6 {
-            install_hooks(&p, Path::new(&format!("/b{i}/agmen-hook"))).unwrap();
+            install_hooks(&p, Path::new(&format!("/b{i}/hootty-hook"))).unwrap();
         }
         let b = backups(d.path());
         assert_eq!(b.len(), 6, "{b:?}");
@@ -479,14 +479,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = dir.path().join("settings.json");
         write_json(&s, &owner_fixture());
-        install_hooks(&s, Path::new("/old/place/agmen-hook")).unwrap();
+        install_hooks(&s, Path::new("/old/place/hootty-hook")).unwrap();
         assert!(install_hooks(&s, Path::new(BIN)).unwrap());
         let v = read(&s);
         let text = serde_json::to_string(&v).unwrap();
         assert!(!text.contains("/old/place"), "{text}");
         assert!(ours_per_event(&v).iter().all(|(_, n)| *n == 1));
         assert!(hooks_installed(&s, Path::new(BIN)).unwrap());
-        assert!(!hooks_installed(&s, Path::new("/old/place/agmen-hook")).unwrap());
+        assert!(!hooks_installed(&s, Path::new("/old/place/hootty-hook")).unwrap());
     }
 
     #[test]
@@ -503,7 +503,7 @@ mod tests {
             .file_name()
             .unwrap()
             .to_string_lossy()
-            .trim_start_matches("settings.json.agmen-bak-")
+            .trim_start_matches("settings.json.hootty-bak-")
             .to_string();
         assert!(suffix.parse::<u64>().is_ok(), "{suffix}");
     }
@@ -555,10 +555,10 @@ mod tests {
 
     #[test]
     fn command_quotes_paths_with_single_quotes() {
-        let c = hook_command(Path::new("/x/it's/agmen-hook"), "Stop");
+        let c = hook_command(Path::new("/x/it's/hootty-hook"), "Stop");
         assert_eq!(
             c,
-            r#"test -x '/x/it'\''s/agmen-hook' && '/x/it'\''s/agmen-hook' Stop; exit 0"#
+            r#"test -x '/x/it'\''s/hootty-hook' && '/x/it'\''s/hootty-hook' Stop; exit 0"#
         );
     }
 

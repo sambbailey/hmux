@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use agmen_core::status::Alert;
+use hootty_core::status::Alert;
 
 #[cfg(target_os = "linux")]
 pub mod linux;

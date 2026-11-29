@@ -112,12 +112,12 @@ impl Store {
                 name.push(format!(".corrupt-{}", now_ms()));
                 let dest = PathBuf::from(name);
                 eprintln!(
-                    "agmen: store {} is corrupt ({e}); moving to {} and starting empty",
+                    "hootty: store {} is corrupt ({e}); moving to {} and starting empty",
                     path.display(),
                     dest.display()
                 );
                 if let Err(re) = std::fs::rename(path, &dest) {
-                    eprintln!("agmen: could not move corrupt store aside: {re}");
+                    eprintln!("hootty: could not move corrupt store aside: {re}");
                 }
                 Ok(empty())
             }
@@ -338,7 +338,7 @@ impl Store {
         None
     }
 
-    /// Marks agents whose session is not live as Stopped; returns orphan `agm-` sessions.
+    /// Marks agents whose session is not live as Stopped; returns orphan `hty-` sessions.
     pub fn reconcile(&mut self, live_sessions: &[String]) -> Vec<String> {
         let now = now_ms();
         for a in self.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
@@ -349,7 +349,7 @@ impl Store {
         }
         live_sessions
             .iter()
-            .filter(|s| s.starts_with("agm-"))
+            .filter(|s| s.starts_with("hty-"))
             .filter(|s| {
                 !self
                     .workspaces
@@ -433,7 +433,7 @@ mod tests {
         assert_eq!(s.agent(&a3).unwrap().name, "agent 1");
         let a4 = s.add_agent(&ws, Some("custom"), AgentKind::Claude).unwrap();
         assert_eq!(s.agent(&a4).unwrap().name, "custom");
-        assert!(s.agent(&a4).unwrap().session.starts_with("agm-"));
+        assert!(s.agent(&a4).unwrap().session.starts_with("hty-"));
     }
 
     #[test]
@@ -473,8 +473,8 @@ mod tests {
     fn reconcile_returns_orphans() {
         let d = tempfile::tempdir().unwrap();
         let mut s = store_in(&d);
-        let live = vec!["agm-wxxxxxx-ayyyyyy".to_string(), "personal".to_string()];
-        assert_eq!(s.reconcile(&live), vec!["agm-wxxxxxx-ayyyyyy".to_string()]);
+        let live = vec!["hty-wxxxxxx-ayyyyyy".to_string(), "personal".to_string()];
+        assert_eq!(s.reconcile(&live), vec!["hty-wxxxxxx-ayyyyyy".to_string()]);
     }
 
     fn ids(s: &Store) -> Vec<WorkspaceId> {
@@ -656,7 +656,7 @@ mod tests {
         let p = d.path().join("store.json");
         let json = r#"{"workspaces":[{"id":"wabc123","name":"Remux","path":"/tmp","agents":[
             {"id":"aabc123","workspace_id":"wabc123","name":"agent 1","kind":"claude",
-             "session":"agm-wabc123-aabc123","claude_session_id":null,"status":"idle",
+             "session":"hty-wabc123-aabc123","claude_session_id":null,"status":"idle",
              "status_changed_ms":1}]}]}"#;
         std::fs::write(&p, json).unwrap();
         let s = Store::load(&p).unwrap();

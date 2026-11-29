@@ -1,19 +1,19 @@
 [package]
-name = "agmen"
+name = "hootty"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Agmen — desktop manager for Claude Code agents"
+description = "Hootty — desktop manager for Claude Code agents"
 
 [lib]
-name = "agmen_lib"
+name = "hootty_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-agmen-core.workspace = true
+hootty-core.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

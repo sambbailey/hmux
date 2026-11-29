@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 
-const TMUX_CONF: &str = include_str!("../assets/agmen.tmux.conf");
+const TMUX_CONF: &str = include_str!("../assets/hootty.tmux.conf");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
@@ -24,42 +24,42 @@ pub struct Paths {
 /// Unix socket paths are limited (`sun_path`, 104 bytes on macOS incl. NUL).
 pub const MAX_SOCKET_PATH: usize = 100;
 
-/// `<dir>/agmen.sock`, or — when that is too long for a unix socket — a short,
+/// `<dir>/hootty.sock`, or — when that is too long for a unix socket — a short,
 /// stable path under `/tmp` derived from a hash of `dir`, so a deep data dir
 /// can never stop the app from starting. The socket is chmod 0600 on bind.
 pub fn socket_path(dir: &Path) -> PathBuf {
-    let preferred = dir.join("agmen.sock");
+    let preferred = dir.join("hootty.sock");
     if preferred.as_os_str().len() <= MAX_SOCKET_PATH {
         return preferred;
     }
     // FNV-1a 64: stable across runs and processes (the hook recomputes nothing —
-    // it gets AGMEN_SOCKET — but the app must find the same path every launch).
+    // it gets HOOTTY_SOCKET — but the app must find the same path every launch).
     let mut h: u64 = 0xcbf29ce484222325;
     for b in dir.as_os_str().as_encoded_bytes() {
         h ^= u64::from(*b);
         h = h.wrapping_mul(0x100000001b3);
     }
-    PathBuf::from(format!("/tmp/agmen-{h:016x}.sock"))
+    PathBuf::from(format!("/tmp/hootty-{h:016x}.sock"))
 }
 
-/// The tmux socket (`tmux -L <name>`) agents live on: `AGMEN_TMUX_SOCKET`
-/// when set and non-blank, else `agmen`. The override lets the e2e script run
+/// The tmux socket (`tmux -L <name>`) agents live on: `HOOTTY_TMUX_SOCKET`
+/// when set and non-blank, else `hootty`. The override lets the e2e script run
 /// on a throwaway server instead of the user's live one.
 pub fn tmux_socket_name(env: Option<std::ffi::OsString>) -> String {
     env.and_then(|v| v.into_string().ok())
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "agmen".into())
+        .unwrap_or_else(|| "hootty".into())
 }
 
 impl Paths {
-    /// `AGMEN_DATA_DIR` if set and non-empty, else `dirs::data_dir()/Agmen`.
+    /// `HOOTTY_DATA_DIR` if set and non-empty, else `dirs::data_dir()/Hootty`.
     pub fn from_env() -> anyhow::Result<Paths> {
-        if let Some(dir) = std::env::var_os("AGMEN_DATA_DIR").filter(|d| !d.is_empty()) {
+        if let Some(dir) = std::env::var_os("HOOTTY_DATA_DIR").filter(|d| !d.is_empty()) {
             return Ok(Paths::at(Path::new(&dir)));
         }
         let base = dirs::data_dir().context("could not determine the user data directory")?;
-        Ok(Paths::at(&base.join("Agmen")))
+        Ok(Paths::at(&base.join("Hootty")))
     }
 
     pub fn at(dir: &Path) -> Paths {
@@ -69,7 +69,7 @@ impl Paths {
             settings: dir.join("settings.json"),
             socket: socket_path(dir),
             spool: dir.join("spool.jsonl"),
-            tmux_conf: dir.join("agmen.tmux.conf"),
+            tmux_conf: dir.join("hootty.tmux.conf"),
             event_log: dir.join("events.log"),
         }
     }
@@ -86,10 +86,10 @@ impl Paths {
 
 const LOGIN_PATH_TIMEOUT: Duration = Duration::from_secs(3);
 /// Marks where `$PATH` starts so rc-file chatter on stdout is ignored.
-const MARKER: &str = "__AGMEN_PATH__=";
+const MARKER: &str = "__HOOTTY_PATH__=";
 /// Marks where `$PATH` ends, so we can stop reading as soon as it arrives
 /// (a background process started by a profile may hold stdout open forever).
-const END_MARKER: &str = "__AGMEN_END__";
+const END_MARKER: &str = "__HOOTTY_END__";
 
 /// The user's interactive login-shell `PATH` (apps launched from Finder only
 /// get `/usr/bin:/bin:/usr/sbin:/sbin`). Interactive so entries added in
@@ -184,11 +184,11 @@ fn query_login_path_with(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn tmux_socket_defaults_to_agmen() {
-        assert_eq!(super::tmux_socket_name(None), "agmen");
-        assert_eq!(super::tmux_socket_name(Some("".into())), "agmen");
-        assert_eq!(super::tmux_socket_name(Some("  ".into())), "agmen");
-        assert_eq!(super::tmux_socket_name(Some("agmen-e2e-42".into())), "agmen-e2e-42");
+    fn tmux_socket_defaults_to_hootty() {
+        assert_eq!(super::tmux_socket_name(None), "hootty");
+        assert_eq!(super::tmux_socket_name(Some("".into())), "hootty");
+        assert_eq!(super::tmux_socket_name(Some("  ".into())), "hootty");
+        assert_eq!(super::tmux_socket_name(Some("hootty-e2e-42".into())), "hootty-e2e-42");
     }
 
     use super::*;
@@ -197,11 +197,11 @@ mod tests {
     fn at_layout() {
         let p = Paths::at(Path::new("/x"));
         assert_eq!(p.data_dir, PathBuf::from("/x"));
-        assert_eq!(p.socket, PathBuf::from("/x/agmen.sock"));
+        assert_eq!(p.socket, PathBuf::from("/x/hootty.sock"));
         assert_eq!(p.spool, PathBuf::from("/x/spool.jsonl"));
         assert_eq!(p.store, PathBuf::from("/x/store.json"));
         assert_eq!(p.settings, PathBuf::from("/x/settings.json"));
-        assert_eq!(p.tmux_conf, PathBuf::from("/x/agmen.tmux.conf"));
+        assert_eq!(p.tmux_conf, PathBuf::from("/x/hootty.tmux.conf"));
         assert_eq!(p.event_log, PathBuf::from("/x/events.log"));
     }
 
@@ -219,18 +219,18 @@ mod tests {
     #[test]
     fn from_env_honours_override() {
         let tmp = tempfile::tempdir().unwrap();
-        // Only this test touches AGMEN_DATA_DIR.
-        std::env::set_var("AGMEN_DATA_DIR", tmp.path());
+        // Only this test touches HOOTTY_DATA_DIR.
+        std::env::set_var("HOOTTY_DATA_DIR", tmp.path());
         let p = Paths::from_env().unwrap();
-        std::env::remove_var("AGMEN_DATA_DIR");
+        std::env::remove_var("HOOTTY_DATA_DIR");
         assert_eq!(p.data_dir, tmp.path());
-        assert_eq!(p.socket, tmp.path().join("agmen.sock"));
+        assert_eq!(p.socket, tmp.path().join("hootty.sock"));
     }
 
     #[test]
     fn ensure_writes_conf() {
         let tmp = tempfile::tempdir().unwrap();
-        let p = Paths::at(&tmp.path().join("nested").join("Agmen"));
+        let p = Paths::at(&tmp.path().join("nested").join("Hootty"));
         p.ensure().unwrap();
         assert!(p.data_dir.is_dir());
         let conf = std::fs::read_to_string(&p.tmux_conf).unwrap();
@@ -268,7 +268,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let sh = dir.path().join("fakeshell.sh");
-        std::fs::write(&sh, "#!/bin/sh\nsleep 20 &\nprintf '__AGMEN_PATH__=/fake/bin__AGMEN_END__'\n").unwrap();
+        std::fs::write(&sh, "#!/bin/sh\nsleep 20 &\nprintf '__HOOTTY_PATH__=/fake/bin__HOOTTY_END__'\n").unwrap();
         std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
         let start = Instant::now();
         let got = query_login_path_with(sh.to_str().unwrap(), &[], LOGIN_PATH_TIMEOUT);

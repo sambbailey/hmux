@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Builds agmen-hook (debug) and copies it to src-tauri/binaries/agmen-hook-<triple>
+# Builds hootty-hook (debug) and copies it to src-tauri/binaries/hootty-hook-<triple>
 # so Tauri bundles it as a sidecar (bundle.externalBin).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-profile="${AGMEN_HOOK_PROFILE:-debug}"
+profile="${HOOTTY_HOOK_PROFILE:-debug}"
 cd "$root"
 if [ "$profile" = "release" ]; then
-  cargo build -p agmen-hook --release
+  cargo build -p hootty-hook --release
 else
-  cargo build -p agmen-hook
+  cargo build -p hootty-hook
 fi
 triple="$(rustc -vV | sed -n 's/^host: //p')"
 mkdir -p src-tauri/binaries
-cp "target/$profile/agmen-hook" "src-tauri/binaries/agmen-hook-$triple"
-echo "copied agmen-hook -> src-tauri/binaries/agmen-hook-$triple"
+cp "target/$profile/hootty-hook" "src-tauri/binaries/hootty-hook-$triple"
+echo "copied hootty-hook -> src-tauri/binaries/hootty-hook-$triple"

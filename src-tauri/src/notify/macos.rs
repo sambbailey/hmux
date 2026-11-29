@@ -32,14 +32,14 @@ pub struct DelegateIvars {
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = AllocAnyThread]
-    #[name = "AgmenNotificationDelegate"]
+    #[name = "HoottyNotificationDelegate"]
     #[ivars = DelegateIvars]
-    pub struct AgmenNotificationDelegate;
+    pub struct HoottyNotificationDelegate;
 
-    unsafe impl NSObjectProtocol for AgmenNotificationDelegate {}
+    unsafe impl NSObjectProtocol for HoottyNotificationDelegate {}
 
-    unsafe impl UNUserNotificationCenterDelegate for AgmenNotificationDelegate {
-        /// Show banners even while Agmen is frontmost; suppression of banners
+    unsafe impl UNUserNotificationCenterDelegate for HoottyNotificationDelegate {
+        /// Show banners even while Hootty is frontmost; suppression of banners
         /// for the focused pane happens before `notify` is ever called.
         #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
         fn will_present(
@@ -78,7 +78,7 @@ define_class!(
     }
 );
 
-impl AgmenNotificationDelegate {
+impl HoottyNotificationDelegate {
     fn new(on_click: ClickFn, log: LogFn) -> Retained<Self> {
         let this = Self::alloc().set_ivars(DelegateIvars { on_click, log });
         // SAFETY: NSObject's designated initialiser.
@@ -105,7 +105,7 @@ fn agent_id_of(response: &UNNotificationResponse) -> Option<String> {
 
 /// Holds the delegate alive (the centre's `delegate` property is weak).
 struct DelegateHandle {
-    _delegate: Retained<AgmenNotificationDelegate>,
+    _delegate: Retained<HoottyNotificationDelegate>,
 }
 
 // SAFETY: the delegate is immutable after construction; its ivars are
@@ -132,7 +132,7 @@ impl MacNotifier {
                 delegate: None,
             };
         }
-        let delegate = AgmenNotificationDelegate::new(on_click, log.clone());
+        let delegate = HoottyNotificationDelegate::new(on_click, log.clone());
         let center = UNUserNotificationCenter::currentNotificationCenter();
         center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         Self {

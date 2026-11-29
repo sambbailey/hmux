@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18">
-  <!-- Agmen menu bar template glyph: the app-icon monogram, black on transparent.
+  <!-- Hootty menu bar template glyph: the app-icon monogram, black on transparent.
        macOS tints it for light/dark menu bars (icon_as_template). 18x18pt; render at 18px and 36px (@2x).
        No knockout at this size: a thin mask gap antialiases to half-alpha mush, while
        a solid overlap reads cleanly as an "A". -->

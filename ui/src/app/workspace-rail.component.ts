@@ -13,7 +13,7 @@ interface Tile {
 }
 
 @Component({
-  selector: 'agm-workspace-rail',
+  selector: 'hty-workspace-rail',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <nav aria-label="Projects">

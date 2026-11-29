@@ -1,6 +1,6 @@
-//! `agmen-hook <EventName>` — invoked by Claude Code hooks.
+//! `hootty-hook <EventName>` — invoked by Claude Code hooks.
 //!
-//! Contract: no-op instantly when `AGMEN_AGENT_ID` is unset/empty; never
+//! Contract: no-op instantly when `HOOTTY_AGENT_ID` is unset/empty; never
 //! writes to stdout (Claude parses hook stdout, e.g. for PermissionRequest);
 //! always exits 0; finishes well under 1 s (a silent open stdin is abandoned
 //! after 500 ms; a still-streaming one is read for at most 3 s). Errors go to
@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use agmen_core::hook_event::{parse_hook, HookEvent, HookMessage};
-use agmen_core::{ipc, spool};
+use hootty_core::hook_event::{parse_hook, HookEvent, HookMessage};
+use hootty_core::{ipc, spool};
 
 /// Generous cap: payloads carry whole tool inputs (a big Write can exceed
 /// 1 MiB). Anything cut off by the cap falls back to [`lenient_payload`].
@@ -43,15 +43,15 @@ fn env_nonempty(key: &str) -> Option<String> {
 }
 
 fn run() {
-    let Some(agent_id) = env_nonempty("AGMEN_AGENT_ID") else {
+    let Some(agent_id) = env_nonempty("HOOTTY_AGENT_ID") else {
         return;
     };
     let Some(event_name) = std::env::args().nth(1) else {
-        eprintln!("agmen-hook: missing event name");
+        eprintln!("hootty-hook: missing event name");
         return;
     };
     let Some(input) = read_stdin() else {
-        eprintln!("agmen-hook: stdin not finished (idle {STDIN_IDLE:?} / cap {STDIN_DEADLINE:?})");
+        eprintln!("hootty-hook: stdin not finished (idle {STDIN_IDLE:?} / cap {STDIN_DEADLINE:?})");
         return;
     };
     let payload = match serde_json::from_slice::<serde_json::Value>(&input) {
@@ -59,11 +59,11 @@ fn run() {
         // Truncated (over the cap) or otherwise broken object: salvage the
         // few fields we need rather than lose a permission prompt.
         Err(_) if input.trim_ascii_start().starts_with(b"{") => {
-            eprintln!("agmen-hook: stdin is not valid JSON; scanning for known fields");
+            eprintln!("hootty-hook: stdin is not valid JSON; scanning for known fields");
             lenient_payload(&input)
         }
         Err(_) => {
-            eprintln!("agmen-hook: stdin is not valid JSON");
+            eprintln!("hootty-hook: stdin is not valid JSON");
             return;
         }
     };
@@ -84,21 +84,21 @@ fn run() {
 /// Send to the app; if it is down, spool the message and relaunch the app for
 /// attention events.
 fn deliver(msg: &HookMessage) {
-    let sent = match env_nonempty("AGMEN_SOCKET") {
+    let sent = match env_nonempty("HOOTTY_SOCKET") {
         Some(sock) => ipc::send(&PathBuf::from(sock), msg, SEND_TIMEOUT),
-        None => Err(std::io::Error::other("AGMEN_SOCKET unset")),
+        None => Err(std::io::Error::other("HOOTTY_SOCKET unset")),
     };
     let Err(e) = sent else {
         return;
     };
-    eprintln!("agmen-hook: app unreachable ({e}); spooling");
-    match env_nonempty("AGMEN_SPOOL") {
+    eprintln!("hootty-hook: app unreachable ({e}); spooling");
+    match env_nonempty("HOOTTY_SPOOL") {
         Some(sp) => {
             if let Err(e) = spool::append(&PathBuf::from(sp), msg) {
-                eprintln!("agmen-hook: spool append failed: {e}");
+                eprintln!("hootty-hook: spool append failed: {e}");
             }
         }
-        None => eprintln!("agmen-hook: AGMEN_SPOOL unset; event dropped"),
+        None => eprintln!("hootty-hook: HOOTTY_SPOOL unset; event dropped"),
     }
     if msg.event.is_attention() {
         relaunch::relaunch();
