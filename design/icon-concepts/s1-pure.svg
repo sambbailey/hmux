@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- S1 Pure: navy tile, bold white >_ prompt -->
+  <defs><filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur in="SourceAlpha" stdDeviation="12"/><feOffset dy="10"/><feComponentTransfer><feFuncA type="linear" slope="0.35"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#00264d" filter="url(#shadow)"/>
+  <path d="M300 336 L470 512 L300 688" fill="none" stroke="#fff" stroke-width="92" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="556" y1="688" x2="724" y2="688" stroke="#fff" stroke-width="92" stroke-linecap="round"/>
+</svg>
