@@ -339,7 +339,8 @@ impl Store {
     }
 
     /// Marks agents whose session is not live as Stopped; returns orphan
-    /// hmux sessions (`hmx-`, or Agmen's `agm-`; see [`crate::ids::is_session_name`]).
+    /// hmux sessions (`hmx-`, or Mavvy's `mvy-` / Agmen's `agm-`; see
+    /// [`crate::ids::is_session_name`]).
     pub fn reconcile(&mut self, live_sessions: &[String]) -> Vec<String> {
         let now = now_ms();
         for a in self.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
@@ -478,10 +479,15 @@ mod tests {
             "hmx-wxxxxxx-ayyyyyy".to_string(),
             "personal".to_string(),
             "agm-wxxxxxx-azzzzzz".to_string(),
+            "mvy-wxxxxxx-awwwwww".to_string(),
         ];
         assert_eq!(
             s.reconcile(&live),
-            vec!["hmx-wxxxxxx-ayyyyyy".to_string(), "agm-wxxxxxx-azzzzzz".to_string()]
+            vec![
+                "hmx-wxxxxxx-ayyyyyy".to_string(),
+                "agm-wxxxxxx-azzzzzz".to_string(),
+                "mvy-wxxxxxx-awwwwww".to_string()
+            ]
         );
     }
 
@@ -508,6 +514,39 @@ mod tests {
         s.save().unwrap();
         let s2 = Store::load(&p).unwrap();
         assert_eq!(s2.agent(&old).unwrap().session, "agm-wabc123-aabc123");
+        assert_eq!(s2.agent(&new).unwrap().session, new_session);
+    }
+
+    /// Agents created by Mavvy keep their `mvy-` sessions alongside Agmen's
+    /// `agm-` and new `hmx-` ones.
+    #[test]
+    fn legacy_mvy_sessions_stay_valid() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("store.json");
+        let json = r#"{"workspaces":[{"id":"wabc123","name":"Remux","path":"/tmp","agents":[
+            {"id":"aabc123","workspace_id":"wabc123","name":"agent 1","kind":"claude",
+             "session":"agm-wabc123-aabc123","claude_session_id":null,"status":"running",
+             "status_changed_ms":1},
+            {"id":"adef456","workspace_id":"wabc123","name":"agent 2","kind":"claude",
+             "session":"mvy-wabc123-adef456","claude_session_id":null,"status":"running",
+             "status_changed_ms":1}]}]}"#;
+        std::fs::write(&p, json).unwrap();
+        let mut s = Store::load(&p).unwrap();
+        let ws = WorkspaceId("wabc123".into());
+        let new = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
+        let new_session = s.agent(&new).unwrap().session.clone();
+        assert!(new_session.starts_with("hmx-"), "{new_session}");
+        let live = vec![
+            "agm-wabc123-aabc123".to_string(),
+            "mvy-wabc123-adef456".to_string(),
+            new_session.clone(),
+        ];
+        assert!(s.reconcile(&live).is_empty(), "all are known, none orphaned");
+        let mvy = AgentId("adef456".into());
+        assert_eq!(s.agent(&mvy).unwrap().status, Status::Running);
+        s.save().unwrap();
+        let s2 = Store::load(&p).unwrap();
+        assert_eq!(s2.agent(&mvy).unwrap().session, "mvy-wabc123-adef456");
         assert_eq!(s2.agent(&new).unwrap().session, new_session);
     }
 
