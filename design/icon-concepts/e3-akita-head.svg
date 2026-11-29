@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- E3 (Hachi): flat geometric Akita head in terracotta and cream; underscore-cursor eyes and a block-cursor nose -->
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2d323c"/><stop offset="1" stop-color="#15171c"/></linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/><stop offset="0.35" stop-color="#ffffff" stop-opacity="0.04"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur in="SourceAlpha" stdDeviation="14"/><feOffset dy="12"/><feComponentTransfer><feFuncA type="linear" slope="0.45"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="lift" x="-20%" y="-20%" width="140%" height="160%"><feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dy="10"/><feComponentTransfer><feFuncA type="linear" slope="0.5"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f4f6fa"/><stop offset="1" stop-color="#d3d9e4"/></linearGradient>
+    <linearGradient id="pane" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16181d"/><stop offset="1" stop-color="#0e1013"/></linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#454a55"/><stop offset="1" stop-color="#33373f"/></linearGradient>
+    <linearGradient id="fur" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e2845f"/><stop offset="1" stop-color="#c96a4c"/></linearGradient>
+    <linearGradient id="cream" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f6ecdf"/><stop offset="1" stop-color="#e6d8c6"/></linearGradient>
+    <clipPath id="head"><path d="M330 262 L440 352 L584 352 L694 262 Q712 252 716 272 L776 470 C800 660 690 784 512 784 C334 784 224 660 248 470 L308 272 Q312 252 330 262 Z"/></clipPath>
+  </defs>
+  <g filter="url(#shadow)"><rect x="100" y="100" width="824" height="824" rx="185" fill="url(#body)"/></g>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <g filter="url(#lift)"><path d="M330 262 L440 352 L584 352 L694 262 Q712 252 716 272 L776 470 C800 660 690 784 512 784 C334 784 224 660 248 470 L308 272 Q312 252 330 262 Z" fill="url(#fur)" stroke="url(#fur)" stroke-width="36" stroke-linejoin="round"/></g>
+  <path d="M330 310 L404 370 L310 430 Z" fill="#a9553b" stroke="#a9553b" stroke-width="20" stroke-linejoin="round"/>
+  <path d="M694 310 L620 370 L714 430 Z" fill="#a9553b" stroke="#a9553b" stroke-width="20" stroke-linejoin="round"/>
+  <g clip-path="url(#head)"><path d="M200 680 C320 620 420 566 512 604 C604 566 704 620 824 680 L824 840 L200 840 Z" fill="url(#cream)"/></g>
+  <rect x="372" y="500" width="92" height="30" rx="10" fill="#15171c"/>
+  <rect x="560" y="500" width="92" height="30" rx="10" fill="#15171c"/>
+  <rect x="476" y="640" width="72" height="54" rx="14" fill="#15171c"/>
+</svg>

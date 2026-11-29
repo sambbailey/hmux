@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- E2 (Hachi): C1 tab cards with two terracotta ear triangles beside the >_ on the front terminal card -->
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2d323c"/><stop offset="1" stop-color="#15171c"/></linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/><stop offset="0.35" stop-color="#ffffff" stop-opacity="0.04"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur in="SourceAlpha" stdDeviation="14"/><feOffset dy="12"/><feComponentTransfer><feFuncA type="linear" slope="0.45"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="lift" x="-20%" y="-20%" width="140%" height="160%"><feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dy="10"/><feComponentTransfer><feFuncA type="linear" slope="0.5"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f4f6fa"/><stop offset="1" stop-color="#d3d9e4"/></linearGradient>
+    <linearGradient id="pane" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16181d"/><stop offset="1" stop-color="#0e1013"/></linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#454a55"/><stop offset="1" stop-color="#33373f"/></linearGradient>
+    <linearGradient id="fur" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e2845f"/><stop offset="1" stop-color="#c96a4c"/></linearGradient>
+    <linearGradient id="cream" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f6ecdf"/><stop offset="1" stop-color="#e6d8c6"/></linearGradient>
+  </defs>
+  <g filter="url(#shadow)"><rect x="100" y="100" width="824" height="824" rx="185" fill="url(#body)"/></g>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <g filter="url(#lift)"><rect x="296" y="262" width="432" height="330" rx="56" fill="#30343c"/></g>
+  <rect x="297.5" y="263.5" width="429" height="327" rx="54.5" fill="none" stroke="#fff" stroke-opacity="0.10" stroke-width="3"/>
+  <circle cx="356" cy="314" r="28" fill="#4c8dff"/>
+  <rect x="400" y="303" width="232" height="22" rx="11" fill="#fff" opacity="0.22"/>
+  <g filter="url(#lift)"><rect x="246" y="362" width="532" height="330" rx="56" fill="url(#card)"/></g>
+  <rect x="247.5" y="363.5" width="529" height="327" rx="54.5" fill="none" stroke="#fff" stroke-opacity="0.10" stroke-width="3"/>
+  <circle cx="306" cy="414" r="28" fill="#f5a623"/>
+  <rect x="350" y="403" width="196" height="22" rx="11" fill="#fff" opacity="0.22"/>
+  <g filter="url(#lift)"><path d="M252 462 H580 L620 382 Q628 368 636 382 L668 462 H684 L716 382 Q724 368 732 382 L770 462 H772 A56 56 0 0 1 828 518 V736 A56 56 0 0 1 772 792 H252 A56 56 0 0 1 196 736 V518 A56 56 0 0 1 252 462 Z" fill="url(#pane)"/></g>
+  <path d="M252 462 H580 L620 382 Q628 368 636 382 L668 462 H684 L716 382 Q724 368 732 382 L770 462 H772 A56 56 0 0 1 828 518 V736 A56 56 0 0 1 772 792 H252 A56 56 0 0 1 196 736 V518 A56 56 0 0 1 252 462 Z" fill="none" stroke="#fff" stroke-opacity="0.12" stroke-width="3" stroke-linejoin="round"/>
+  <circle cx="256" cy="514" r="32" fill="#3ecf6e"/>
+  <rect x="300" y="503" width="220" height="22" rx="11" fill="#fff" opacity="0.3"/>
+  <path d="M290 582 L375 667 L290 752" fill="none" stroke="url(#ink)" stroke-width="46" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="423" y="729" width="94" height="46" rx="12" fill="#d97757"/>
+</svg>
