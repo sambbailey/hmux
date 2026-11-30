@@ -40,6 +40,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     onAcpConfigError: vi.fn(() => Promise.resolve(() => {})),
     onAcpConfig: vi.fn((cb: (e: AcpConfigEvent) => void) => ((onConfig = cb), Promise.resolve(() => {}))),
     acpReload: vi.fn().mockResolvedValue(undefined),
+    setFocusedAgent: vi.fn().mockResolvedValue(undefined),
     authStatus: vi.fn().mockResolvedValue({ loggedIn: true, email: 'a@b.c', orgName: null, plan: null }),
     authLogin: vi.fn().mockResolvedValue({ type: 'done' }),
     authLogout: vi.fn().mockResolvedValue(undefined),
@@ -81,6 +82,12 @@ const key = (el: HTMLElement, k: string, extra: KeyboardEventInit = {}) =>
   input(el).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }));
 
 describe('ChatPaneComponent', () => {
+  it('reports itself as the focused agent, so a relaunch reopens this tab', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    expect(t.api.setFocusedAgent).toHaveBeenCalledWith('a1');
+  });
+
   it('shows the context pill under the message box once usage is reported', async () => {
     const t = setup({ type: 'ready' });
     await flush(t.f);

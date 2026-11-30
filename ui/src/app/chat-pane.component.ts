@@ -482,6 +482,9 @@ export class ChatPaneComponent implements OnInit {
 
   ngOnInit(): void {
     const id = this.agent().id;
+    // Like a terminal pane taking focus: the backend remembers this tab as its
+    // workspace's last one (reopened on relaunch) and marks a Done tab viewed.
+    this.api.setFocusedAgent(id).catch(() => {});
     this.draft.set(this.drafts.get(id));
     this.files.set(this.drafts.files(id));
     const subs = [
