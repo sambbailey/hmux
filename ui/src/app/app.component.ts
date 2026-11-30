@@ -405,7 +405,7 @@ function typingInField(el: Element | null): boolean {
       button { font: inherit; color: inherit; cursor: default; }
       .divider { flex: none; width: 1px; height: 18px; margin: 0 6px; background: var(--divider); }
       .spacer { flex: 1 1 0; min-width: 12px; align-self: stretch; }
-      .ws-rename { width: 180px; height: 28px; box-sizing: border-box; font-weight: 600; }
+      .ws-rename { width: 180px; min-height: 28px; box-sizing: border-box; font-weight: 600; }
 
       /* Agent tabs: they keep their size and the strip scrolls instead. The
          native scrollbar is an auto-hiding overlay on macOS, so a drawn
@@ -434,8 +434,8 @@ function typingInField(el: Element | null): boolean {
         --icon-cut: var(--pane-bg);
         position: relative; flex: none; box-sizing: border-box;
         display: flex; align-items: center; gap: 8px;
-        height: 30px; max-width: 260px; padding: 0 30px 0 12px;
-        border-radius: 8px; color: var(--text-2); font-size: 13px;
+        min-height: 30px; max-width: 260px; padding: 0 30px 0 12px;
+        border-radius: 8px; color: var(--text-2); font-size: calc(13px * var(--text-scale, 1));
         transition: background-color 120ms var(--ease), color 120ms var(--ease);
       }
       .tab:hover { --icon-cut: var(--hover); background: var(--hover); color: var(--text); }
@@ -452,10 +452,10 @@ function typingInField(el: Element | null): boolean {
         clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
       }
       .meta { flex: none; }
-      .elapsed { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+      .elapsed { font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); font-variant-numeric: tabular-nums; }
       .pill {
         min-width: 16px; box-sizing: border-box; padding: 0 5px; border-radius: 999px; text-align: center;
-        background: var(--st-needs-you); color: #0a0a0b; font-size: 11px; font-weight: 600; line-height: 16px;
+        background: var(--st-needs-you); color: #0a0a0b; font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; line-height: calc(16px * var(--text-scale, 1));
       }
       .check { color: var(--st-done); }
       /* × overlays the tab's right end on hover (no reserved gap), on the tab's own fill. */
@@ -481,24 +481,24 @@ function typingInField(el: Element | null): boolean {
       .icon-btn:active, .icon-btn.active { background: var(--selected); color: var(--text); }
       .settings { color: var(--text-3); }
       .palette-btn {
-        flex: none; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px;
+        flex: none; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 10px;
         border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text-3);
         transition: border-color 120ms var(--ease), color 120ms var(--ease);
       }
-      .palette-btn .mono { font-size: 11px; }
+      .palette-btn .mono { font-size: calc(11px * var(--text-scale, 1)); }
       .palette-btn:hover { border-color: #3a3a40; color: var(--text-2); }
 
       /* Pane */
       main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--pane-bg); }
       .status-line {
         flex: none; display: flex; align-items: center; gap: 6px; box-sizing: border-box;
-        height: 34px; padding: 0 24px; font-size: 12px; color: var(--text-3);
+        min-height: 34px; padding: 0 24px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3);
         user-select: none; -webkit-user-select: none; white-space: nowrap; overflow: hidden;
       }
       .st[data-status='needs_you'] { color: var(--st-needs-you); }
       .st[data-status='stopped'] { color: var(--st-stopped); }
-      .st-time { font-size: 11px; font-variant-numeric: tabular-nums; }
-      .ws-path { margin-left: auto; min-width: 0; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }
+      .st-time { font-size: calc(11px * var(--text-scale, 1)); font-variant-numeric: tabular-nums; }
+      .ws-path { margin-left: auto; min-width: 0; font-size: calc(11.5px * var(--text-scale, 1)); overflow: hidden; text-overflow: ellipsis; }
       .pane-body { flex: 1; min-height: 0; padding: 2px 20px 12px 24px; animation: fade-in 160ms var(--ease); }
       .pane-body.footed { padding-bottom: 6px; }
       @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
@@ -506,7 +506,7 @@ function typingInField(el: Element | null): boolean {
       /* Another agent needs you: a slim amber strip above the bottom edge. */
       .nudge {
         flex: none; display: flex; align-items: center; gap: 12px; box-sizing: border-box;
-        margin: 0 16px 12px; height: 40px; padding: 0 6px 0 14px; border-radius: 10px;
+        margin: 0 16px 12px; min-height: 40px; padding: 0 6px 0 14px; border-radius: 10px;
         background: #15120b; border: 1px solid rgba(245, 165, 36, 0.3);
         animation: fade-in 160ms var(--ease);
       }
@@ -514,10 +514,10 @@ function typingInField(el: Element | null): boolean {
       .n-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .n-text b { font-weight: 600; }
       .n-muted { color: var(--text-2); }
-      .n-more { margin-left: 8px; font-size: 12px; color: var(--text-3); }
+      .n-more { margin-left: 8px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
       .n-view {
-        flex: none; height: 28px; padding: 0 12px; border: 0; border-radius: 7px;
-        background: var(--primary-bg); color: var(--primary-fg); font-size: 12px; font-weight: 500;
+        flex: none; min-height: 28px; padding: 0 12px; border: 0; border-radius: 7px;
+        background: var(--primary-bg); color: var(--primary-fg); font-size: calc(12px * var(--text-scale, 1)); font-weight: 500;
       }
       .n-view:hover { background: #ffffff; }
 
@@ -527,11 +527,11 @@ function typingInField(el: Element | null): boolean {
         gap: 8px; padding: 24px; text-align: center; user-select: none; -webkit-user-select: none;
       }
       .glyph { color: var(--text-3); margin-bottom: 4px; }
-      .empty h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
+      .empty h2 { margin: 0; font-size: calc(15px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
       .empty p { margin: 0 0 8px; color: var(--text-2); }
       .actions { display: flex; gap: 8px; }
       .secondary {
-        height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--border); background: transparent;
+        min-height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--border); background: transparent;
         color: var(--text); font-weight: 500; transition: background-color 120ms var(--ease), border-color 120ms var(--ease);
       }
       .secondary:hover { background: var(--hover); border-color: #3a3a40; }
@@ -545,25 +545,25 @@ function typingInField(el: Element | null): boolean {
         box-shadow: var(--shadow-pop);
         position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
       }
-      .create h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+      .create h1 { margin: 0; font-size: calc(20px * var(--text-scale, 1)); font-weight: 600; letter-spacing: -0.01em; }
       .brand { display: block; margin-bottom: 4px; }
       .lede { margin: -4px 0 4px; color: var(--text-2); text-wrap: pretty; }
       input {
-        font: inherit; font-size: 13px; color: var(--text); background: #111113;
+        font: inherit; font-size: calc(13px * var(--text-scale, 1)); color: var(--text); background: #111113;
         border: 1px solid var(--field-border); border-radius: 6px; padding: 4px 8px; outline: none;
         transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
       }
       input:focus { border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
       .primary {
-        height: 30px; padding: 0 12px; border-radius: 8px; border: none; background: var(--primary-bg); color: var(--primary-fg);
+        min-height: 30px; padding: 0 12px; border-radius: 8px; border: none; background: var(--primary-bg); color: var(--primary-fg);
         font-weight: 500; transition: background-color 120ms var(--ease);
       }
-      .create .primary { margin-top: 4px; height: 34px; align-self: stretch; }
+      .create .primary { margin-top: 4px; min-height: 34px; align-self: stretch; }
       .primary:hover { background: #ffffff; }
       .primary:active { background: #d6d6da; }
       .icon-btn:focus-visible, .close:focus-visible, .primary:focus-visible, .secondary:focus-visible,
       .palette-btn:focus-visible, .n-view:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-      .error { flex: none; color: var(--danger); white-space: pre-wrap; padding: 8px 24px; font-size: 12px; border-bottom: 1px solid var(--hairline); }
+      .error { flex: none; color: var(--danger); white-space: pre-wrap; padding: 8px 24px; font-size: calc(12px * var(--text-scale, 1)); border-bottom: 1px solid var(--hairline); }
       .create .error { border: none; padding: 0; }
       @media (prefers-reduced-motion: reduce) {
         .pane-body, .nudge { animation: none; }
@@ -711,6 +711,10 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   constructor() {
+    // Appearance > Font size scales all UI text (CSS calc against --text-scale; 13pt = 1).
+    effect(() => {
+      document.documentElement.style.setProperty('--text-scale', String(this.settings().fontSize / 13));
+    });
     // Selecting a Claude tab: has the account changed meanwhile?
     effect(() => {
       if (this.selectedAgent()?.kind === 'acp') untracked(() => this.checkAccount());

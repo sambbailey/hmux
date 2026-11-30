@@ -116,31 +116,31 @@ export interface PaletteEntry extends PaletteItem {
     }
     @keyframes fade { from { opacity: 0; } }
     @keyframes pop { from { opacity: 0; transform: translateY(-6px) scale(0.99); } }
-    .field { flex: none; display: flex; align-items: center; gap: 10px; height: 50px; padding: 0 16px; border-bottom: 1px solid var(--hairline); color: var(--text-3); }
+    .field { flex: none; display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 0 16px; border-bottom: 1px solid var(--hairline); color: var(--text-3); }
     input {
       flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: none; background: none;
-      font: inherit; font-size: 14px; color: var(--text); user-select: text; -webkit-user-select: text;
+      font: inherit; font-size: calc(14px * var(--text-scale, 1)); color: var(--text); user-select: text; -webkit-user-select: text;
     }
     input::placeholder { color: var(--text-3); }
-    .esc { font-size: 11px; padding: 0 6px; line-height: 18px; border-radius: 5px; border: 1px solid var(--border); }
+    .esc { font-size: calc(11px * var(--text-scale, 1)); padding: 0 6px; line-height: calc(18px * var(--text-scale, 1)); border-radius: 5px; border: 1px solid var(--border); }
     .list { flex: 1; min-height: 0; overflow: hidden auto; padding: 6px; }
-    .group { padding: 10px 10px 4px; font-size: 11px; font-weight: 500; color: var(--text-3); }
+    .group { padding: 10px 10px 4px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
     .group:first-child { padding-top: 4px; }
     .item {
       --icon-cut: var(--sidebar-bg);
-      display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: 8px; color: var(--text-2);
+      display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 0 10px; border-radius: 8px; color: var(--text-2);
     }
     .item.active { --icon-cut: var(--selected); background: var(--selected); color: var(--text); }
     .lead { flex: none; display: grid; place-items: center; width: 18px; color: var(--text-3); }
     .lead .ic-claude { color: #c96f50; }
     .tile {
       display: grid; place-items: center; width: 18px; height: 18px; border-radius: 5px;
-      background: color-mix(in srgb, var(--tint) 13%, #0f0f11); color: var(--tint); font-size: 9px; font-weight: 600;
+      background: color-mix(in srgb, var(--tint) 13%, #0f0f11); color: var(--tint); font-size: calc(9px * var(--text-scale, 1)); font-weight: 600;
     }
     .label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .detail { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-3); }
-    .hint { flex: none; margin-left: auto; font-size: 12px; color: var(--text-3); }
-    .hint.mono { font-size: 11px; }
+    .detail { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
+    .hint { flex: none; margin-left: auto; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
+    .hint.mono { font-size: calc(11px * var(--text-scale, 1)); }
     .item.active .hint { color: var(--text-2); }
     .none { padding: 18px 10px; color: var(--text-3); text-align: center; }
     @media (prefers-reduced-motion: reduce) { .backdrop, .dialog { animation: none; } }

@@ -31,7 +31,7 @@ type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { k
 export const SETTINGS_SECTIONS = [
   { id: 'agents', label: 'Agents' },
   { id: 'notifications', label: 'Notifications' },
-  { id: 'terminal', label: 'Terminal' },
+  { id: 'appearance', label: 'Appearance' },
   { id: 'about', label: 'About' },
 ] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
@@ -75,7 +75,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
               @switch (s.id) {
                 @case ('agents') { <path d="M8 2v3.2M8 10.8V14M2 8h3.2M10.8 8H14M3.8 3.8l2.2 2.2M10 10l2.2 2.2M12.2 3.8L10 6M6 10l-2.2 2.2"/> }
                 @case ('notifications') { <path d="M4 11V7a4 4 0 0 1 8 0v4l1.2 1.5H2.8zM6.5 14h3"/> }
-                @case ('terminal') { <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M4.5 6.5L6.5 8l-2 1.5M8 10h3"/> }
+                @case ('appearance') { <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M4.5 6.5L6.5 8l-2 1.5M8 10h3"/> }
                 @case ('about') { <circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v4M8 4.9v.1"/> }
               }
             </svg>
@@ -274,12 +274,12 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
             </div>
           </section>
           }
-          @case ('terminal') {
+          @case ('appearance') {
           <section>
-            <h2>Terminal</h2>
+            <h2>Appearance</h2>
             <div class="group">
               <div class="row">
-                <div class="text"><div class="label">Font size</div><div class="note">Applies to the open pane at once.</div></div>
+                <div class="text"><div class="label">Font size</div><div class="note">Text size across hmux, including terminals.</div></div>
                 <div class="stepper" role="group" aria-label="Font size">
                   <button type="button" aria-label="Decrease font size" [disabled]="local().fontSize <= fontMin"
                     (click)="patch({ fontSize: local().fontSize - 1 })">−</button>
@@ -329,9 +329,9 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
       background: #0c0c0e; border-right: 1px solid var(--hairline);
       user-select: none; -webkit-user-select: none;
     }
-    .title { padding: 4px 10px 12px; font-size: 15px; font-weight: 600; color: var(--text); }
+    .title { padding: 4px 10px 12px; font-size: calc(15px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
     .nav-item {
-      display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border: none;
+      display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 10px; border: none;
       border-radius: 6px; background: transparent; color: var(--text-2); text-align: left;
       transition: background-color 120ms var(--ease), color 120ms var(--ease);
     }
@@ -341,10 +341,10 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
     .nav-item.active svg { color: var(--text-2); }
     .content { flex: 1; min-width: 0; display: flex; flex-direction: column; }
     .head {
-      flex: none; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 10px 0 28px;
+      flex: none; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 10px 0 28px;
       user-select: none; -webkit-user-select: none;
     }
-    .save-state { flex: 1; text-align: right; font-size: 12px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .save-state { flex: 1; text-align: right; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .save-state.err { color: var(--danger); }
     .close {
       flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0;
@@ -354,10 +354,10 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
     .body { flex: 1; min-height: 0; overflow: auto; padding: 0 28px 28px; }
     section { max-width: 640px; }
     h2 {
-      margin: 0 0 10px 2px; font-size: 11px; font-weight: 600; color: var(--text-3);
+      margin: 0 0 10px 2px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; color: var(--text-3);
       text-transform: uppercase; letter-spacing: 0.06em;
     }
-    h3.sub { margin: 0 0 8px 2px; font-size: 13px; font-weight: 600; color: var(--text); }
+    h3.sub { margin: 0 0 8px 2px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
     .group { background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
     .group + .group { margin-top: 12px; }
     .row {
@@ -369,11 +369,11 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
     .row.off .text { opacity: 0.55; }
     .text { min-width: 0; }
     .label { color: var(--text); }
-    .note { margin-top: 2px; font-size: 12px; color: var(--text-3); }
+    .note { margin-top: 2px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
     .row.stack .note { margin-top: 0; }
     .path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    code, .flags, .path, .version { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 12px; }
-    .label code { font-size: 12px; }
+    code, .flags, .path, .version { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: calc(12px * var(--text-scale, 1)); }
+    .label code { font-size: calc(12px * var(--text-scale, 1)); }
     input {
       color: var(--text); background: #0a0a0b; border: 1px solid var(--field-border); border-radius: 6px;
       padding: 6px 8px; outline: none; transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
@@ -381,7 +381,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
     input:focus { border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
     input[aria-invalid='true'] { border-color: var(--danger); }
     .preview { color: var(--text-2); overflow-wrap: anywhere; }
-    .field-error { font-size: 12px; color: var(--danger); }
+    .field-error { font-size: calc(12px * var(--text-scale, 1)); color: var(--danger); }
     .switch {
       flex: none; position: relative; width: 32px; height: 18px; padding: 0; border: none; border-radius: 9px;
       background: #2c2c32; transition: background-color 120ms var(--ease);
@@ -394,10 +394,10 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
     .switch[aria-checked='true'] span { transform: translateX(14px); }
     .switch:disabled { opacity: 0.4; }
     .stepper { flex: none; display: flex; align-items: center; border: 1px solid var(--field-border); border-radius: 6px; overflow: hidden; }
-    .stepper button { width: 26px; height: 24px; padding: 0; border: none; background: transparent; color: var(--text-2); font-size: 14px; }
+    .stepper button { width: 26px; min-height: 24px; padding: 0; border: none; background: transparent; color: var(--text-2); font-size: calc(14px * var(--text-scale, 1)); }
     .stepper button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
     .stepper button:disabled { color: var(--text-3); opacity: 0.5; }
-    .font-value { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; border-inline: 1px solid var(--hairline); line-height: 24px; }
+    .font-value { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; border-inline: 1px solid var(--hairline); line-height: calc(24px * var(--text-scale, 1)); }
     .hooks-state { display: flex; align-items: center; gap: 6px; }
     .mark { width: 8px; height: 8px; border-radius: 50%; background: var(--st-needs-you); }
     .mark.ok { background: var(--st-done); }

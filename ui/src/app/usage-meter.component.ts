@@ -117,7 +117,7 @@ const LEAVE_MS = 160;
       padding: 12px 14px; display: flex; flex-direction: column; gap: 14px;
     }
     .row { display: flex; flex-direction: column; gap: 7px; }
-    .row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 12.5px; }
+    .row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: calc(12.5px * var(--text-scale, 1)); }
     .title { color: var(--text); font-weight: 500; }
     .row-pct { color: var(--text-2); font-variant-numeric: tabular-nums; }
     .row[data-level='warn'] .row-pct, .row[data-level='crit'] .row-pct { color: var(--lvl); }

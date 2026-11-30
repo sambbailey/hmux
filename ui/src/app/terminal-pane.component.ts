@@ -99,7 +99,7 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
       .host { flex: 1; min-height: 0; padding: 0; border: 0; }
       .loading {
         position: absolute; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; gap: 10px;
-        pointer-events: none; color: var(--text-3); font: 12px system-ui, sans-serif; background: var(--pane-bg, #0a0a0b);
+        pointer-events: none; color: var(--text-3); font: calc(12px * var(--text-scale, 1)) system-ui, sans-serif; background: var(--pane-bg, #0a0a0b);
       }
       .spinner {
         width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--text-3);
@@ -111,7 +111,7 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
       .ended.error { color: var(--danger); }
       .copied {
         position: absolute; top: 8px; right: 12px; z-index: 5; pointer-events: none;
-        padding: 2px 8px; border-radius: 4px; font: 500 11px/18px system-ui, sans-serif;
+        padding: 2px 8px; border-radius: 4px; font: 500 calc(11px * var(--text-scale, 1))/calc(18px * var(--text-scale, 1)) system-ui, sans-serif;
         color: var(--text); background: var(--surface);
         border: 1px solid var(--border);
         animation: hmx-copied 1.2s ease-out forwards;

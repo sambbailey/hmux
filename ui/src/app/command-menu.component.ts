@@ -91,8 +91,8 @@ export interface MenuSection {
     }
     /* No row has details (the ⋯ menu): the list fills the menu, as before the card existed. */
     .wrap.plain .panel { width: 100%; max-width: 100%; }
-    .heading { padding: 8px 10px 4px; font-size: 11px; color: var(--text-3); }
-    .note { padding: 2px 10px 4px; font-size: 12px; color: var(--text-2); }
+    .heading { padding: 8px 10px 4px; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
+    .note { padding: 2px 10px 4px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); }
     .row { gap: 10px; }
     .label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .card {
@@ -100,7 +100,7 @@ export interface MenuSection {
       line-height: 1.45; user-select: text; -webkit-user-select: text; overflow-wrap: anywhere;
     }
     .d-desc { color: var(--text); }
-    .d-hint { margin-top: 6px; font-family: var(--mono, ui-monospace, monospace); font-size: 11.5px; color: var(--text-3); }
+    .d-hint { margin-top: 6px; font-family: var(--mono, ui-monospace, monospace); font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
     .d-desc:first-child + .d-hint { margin-top: 8px; }
     .d-hint:first-child { margin-top: 0; }
     @container (max-width: 520px) {

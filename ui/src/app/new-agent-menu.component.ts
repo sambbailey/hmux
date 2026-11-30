@@ -101,10 +101,10 @@ const ENTRIES: Entry[] = [
       box-shadow: var(--shadow-pop); animation: pop 140ms var(--ease);
     }
     @keyframes pop { from { opacity: 0; transform: translateY(-4px); } }
-    .head { padding: 6px 10px; font-size: 11px; font-weight: 500; color: var(--text-3); }
+    .head { padding: 6px 10px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
     .row {
-      display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px 0 8px; border-radius: 8px;
-      color: var(--text-2); font-size: 13px; font-weight: 500;
+      display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 0 10px 0 8px; border-radius: 8px;
+      color: var(--text-2); font-size: calc(13px * var(--text-scale, 1)); font-weight: 500;
     }
     .row.active { background: var(--selected); color: var(--text); }
     .lead { position: relative; flex: none; display: grid; place-items: center; width: 14px; height: 14px; }
@@ -118,7 +118,7 @@ const ENTRIES: Entry[] = [
     .ic-shell { color: #8a8a93; }
     .label { min-width: 0; white-space: nowrap; }
     .hint { margin-left: auto; }
-    .hint { flex: none; font-size: 11px; color: var(--text-3); }
+    .hint { flex: none; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
     @media (prefers-reduced-motion: reduce) { .panel { animation: none; } }
   `,
 })

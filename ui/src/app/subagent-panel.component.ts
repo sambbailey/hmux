@@ -66,19 +66,19 @@ const VERB_MS = 4000;
   `,
   styles: `
     :host { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--pane-bg); }
-    .head { flex: none; display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 14px; border-bottom: 1px solid var(--hairline); font-size: 12.5px; }
+    .head { flex: none; display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 14px; border-bottom: 1px solid var(--hairline); font-size: calc(12.5px * var(--text-scale, 1)); }
     .title { font-weight: 600; color: var(--text); }
     .meta { color: var(--text-3); }
     .spacer { flex: 1; }
-    button { font: inherit; font-size: 12px; color: var(--text-2); background: transparent; border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px; cursor: default; }
+    button { font: inherit; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); background: transparent; border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px; cursor: default; }
     button:hover { color: var(--text); border-color: var(--field-border); }
     .close-panel { border: 0; padding: 3px 8px; }
-    .note { flex: none; padding: 8px 14px; font-size: 12px; color: var(--text-3); }
+    .note { flex: none; padding: 8px 14px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
     .body { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 14px 14px; outline: none; }
-    .foot { flex: none; display: flex; align-items: center; gap: 14px; min-height: 28px; padding: 0 14px; border-top: 1px solid var(--hairline); font-size: 12px; color: var(--text-3); font-family: ui-monospace, 'SF Mono', Menlo, monospace; }
+    .foot { flex: none; display: flex; align-items: center; gap: 14px; min-height: 28px; padding: 0 14px; border-top: 1px solid var(--hairline); font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); font-family: ui-monospace, 'SF Mono', Menlo, monospace; }
     .foot:empty { display: none; }
     .stuck, .running-tool { color: #c8a86b; }
-    .loading { padding: 14px 0; color: var(--text-3); font-size: 12px; }
+    .loading { padding: 14px 0; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
   `,
 })
 export class SubagentPanelComponent implements OnInit {

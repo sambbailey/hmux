@@ -66,7 +66,7 @@ const PROMPT_LINES = 6;
     }
   `,
   styles: `
-    :host { display: block; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 12px; color: var(--text-2); }
+    :host { display: block; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); }
     .hidden-note { padding: 6px 0; color: var(--text-3); font-style: italic; }
     .prompt { background: var(--field-bg, rgba(255,255,255,.05)); border-radius: 6px; padding: 8px 12px; margin: 4px 0 10px; color: var(--text); }
     .prompt-text { white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }

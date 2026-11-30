@@ -512,6 +512,19 @@ describe('AppComponent', () => {
       f.destroy();
     });
 
+    it('font_size_sets_text_scale_on_the_document_root', async () => {
+      const h = setup(twoAgents, {
+        getSettings: async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 15, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1 }),
+      });
+      const f = await render();
+      const scale = () => Number(document.documentElement.style.getPropertyValue('--text-scale'));
+      expect(scale()).toBeCloseTo(15 / 13, 4);
+      h['settings']({ claudeArgs: '', banners: true, sound: true, fontSize: 13, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1 });
+      await settle(f);
+      expect(scale()).toBe(1);
+      f.destroy();
+    });
+
     it('passes_font_size_to_the_pane_and_follows_saves_and_events', async () => {
       const h = setup(twoAgents, {
         getSettings: async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 15, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1 }),
@@ -524,7 +537,7 @@ describe('AppComponent', () => {
       expect(size()).toBe(17);
       gear(f).click();
       await settle(f);
-      Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Terminal'))!.click();
+      Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Appearance'))!.click();
       await settle(f);
       el(f).querySelector<HTMLButtonElement>('button[aria-label="Increase font size"]')!.click();
       await settle(f);

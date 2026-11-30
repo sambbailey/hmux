@@ -14,12 +14,12 @@ export const PICKER_STYLES = `
   .busy { flex: none; padding: 10px 14px; border-bottom: 1px solid var(--hairline); }
   .list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px; outline: 0; }
   .row {
-    display: flex; align-items: center; gap: 6px; width: 100%; height: 30px; padding: 0 10px; box-sizing: border-box;
+    display: flex; align-items: center; gap: 6px; width: 100%; min-height: 30px; padding: 0 10px; box-sizing: border-box;
     border: 0; border-radius: 6px; background: transparent; text-align: left;
-    font: inherit; font-size: 12.5px; color: var(--text); cursor: default;
+    font: inherit; font-size: calc(12.5px * var(--text-scale, 1)); color: var(--text); cursor: default;
   }
   .row.active:not(:disabled) { background: #1f1f24; }
   .row:disabled { color: var(--text-3); }
   .label { font-weight: 500; }
-  .check { margin-left: auto; padding-left: 12px; color: var(--text-2); font-size: 11px; }
+  .check { margin-left: auto; padding-left: 12px; color: var(--text-2); font-size: calc(11px * var(--text-scale, 1)); }
 `;

@@ -134,7 +134,7 @@ interface Row {
     :host { position: relative; display: flex; flex: none; align-items: center; height: 100%; }
     button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: default; }
     .trigger {
-      display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 8px;
+      display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 10px; border-radius: 8px;
       font-weight: 600; color: var(--text); max-width: 220px;
       transition: background-color 120ms var(--ease);
     }
@@ -152,9 +152,9 @@ interface Row {
       box-shadow: var(--shadow-pop); animation: pop 140ms var(--ease);
     }
     @keyframes pop { from { opacity: 0; transform: translateY(-4px); } }
-    .head { padding: 6px 10px 6px; font-size: 11px; font-weight: 500; color: var(--text-3); }
+    .head { padding: 6px 10px 6px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
     .row {
-      display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 6px 0 8px; border-radius: 8px;
+      display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 6px 0 8px; border-radius: 8px;
       color: var(--text-2);
     }
     .row.active { background: var(--selected); color: var(--text); }
@@ -162,25 +162,25 @@ interface Row {
     .tile {
       flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px;
       background: color-mix(in srgb, var(--tint) 13%, #0f0f11); color: var(--tint);
-      font-size: 11px; font-weight: 600; letter-spacing: 0.02em;
+      font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; letter-spacing: 0.02em;
       box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 18%, transparent);
     }
     .tile.plus { --tint: #7c7c85; color: var(--text-2); background: transparent; box-shadow: inset 0 0 0 1px var(--border); }
     .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-    .name { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .name { display: flex; align-items: center; gap: 6px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .row.active .name { color: var(--text); }
     .mark { flex: none; color: var(--text-2); }
-    .path { font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .path { font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .status { flex: none; display: flex; align-items: center; }
     .badge {
-      min-width: 16px; height: 16px; padding: 0 5px; box-sizing: border-box; border-radius: 999px;
-      background: var(--st-needs-you); color: #0a0a0b; font-size: 11px; font-weight: 600; line-height: 16px; text-align: center;
+      min-width: 16px; min-height: 16px; padding: 0 5px; box-sizing: border-box; border-radius: 999px;
+      background: var(--st-needs-you); color: #0a0a0b; font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; line-height: calc(16px * var(--text-scale, 1)); text-align: center;
     }
     .done { color: var(--st-done); }
     .working { width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
     .pulse { animation: pulse 1.8s ease-in-out infinite; }
     @keyframes pulse { 50% { opacity: 0.3; } }
-    .hint { flex: none; width: 22px; text-align: right; font-size: 11px; color: var(--text-3); }
+    .hint { flex: none; width: 22px; text-align: right; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
     .more {
       flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--text-3);
       opacity: 0; transition: opacity 120ms var(--ease);
@@ -188,7 +188,7 @@ interface Row {
     .row.active .more { opacity: 1; }
     .more:hover { background: #232328; color: var(--text); }
     .sep { height: 1px; margin: 6px 4px; background: var(--hairline); }
-    .row.add { height: 36px; }
+    .row.add { min-height: 36px; }
     @media (prefers-reduced-motion: reduce) { .pulse, .panel { animation: none; } .trigger svg { transition: none; } }
   `,
 })

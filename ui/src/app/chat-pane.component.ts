@@ -217,20 +217,20 @@ export class ChatDrafts {
     /* The resting message box is narrower than the column; it widens to it when expanded. */
     .composer { max-width: clamp(640px, 62%, 1000px); transition: max-width 160ms var(--ease); }
     .composer.wide { max-width: clamp(720px, 70%, 1100px); }
-    hmx-transcript-blocks { font-size: 12.5px; line-height: 1.5; }
+    hmx-transcript-blocks { font-size: calc(12.5px * var(--text-scale, 1)); line-height: 1.5; }
     /* Empty conversation */
     .welcome {
       flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
       padding: 24px; text-align: center; user-select: none; -webkit-user-select: none; animation: fade-in 160ms var(--ease);
     }
     .logo { color: #c96f50; margin-bottom: 4px; }
-    .welcome h2 { margin: 0; display: inline-flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; color: var(--text); }
+    .welcome h2 { margin: 0; display: inline-flex; align-items: center; gap: 8px; font-size: calc(15px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
     .welcome p { margin: 0; max-width: 340px; color: var(--text-2); text-wrap: pretty; }
-    .loading { padding: 14px 0; color: var(--text-3); font-size: 12px; }
+    .loading { padding: 14px 0; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     /* A message sent while Claude starts: shown dimmed until Claude has it. */
     .pending {
       margin: 4px 0 10px; padding: 8px 12px; border-radius: 6px; background: rgba(255, 255, 255, 0.05);
-      color: var(--text-2); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; opacity: 0.7;
+      color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1)); white-space: pre-wrap; overflow-wrap: anywhere; opacity: 0.7;
     }
     /* Permission card: the same amber as the "needs you" strip. */
     .permission {
@@ -240,7 +240,7 @@ export class ChatDrafts {
     .p-head { display: flex; align-items: center; gap: 10px; color: var(--text); }
     .p-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-needs-you); box-shadow: 0 0 0 3px rgba(245, 165, 36, 0.16); }
     .p-text { min-width: 0; overflow-wrap: anywhere; }
-    .p-text b { font-weight: 600; font-family: var(--font-mono); font-size: 12px; }
+    .p-text b { font-weight: 600; font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); }
     .p-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0 16px; }
     /* Notices above the composer: not logged in, not installed, stopped. */
     .notice {
@@ -251,9 +251,9 @@ export class ChatDrafts {
     .n-main { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; }
     .n-title { font-weight: 600; color: var(--text); }
     .n-text { color: var(--text-2); }
-    .n-detail { flex-basis: 100%; margin-top: 6px; color: var(--text-3); font-size: 12px; }
+    .n-detail { flex-basis: 100%; margin-top: 6px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .n-detail summary { cursor: default; }
-    .n-detail pre { margin: 6px 0 0; max-height: 140px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 11.5px; color: var(--text-2); }
+    .n-detail pre { margin: 6px 0 0; max-height: 140px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-2); }
     /* Composer */
     .composer { flex: none; position: relative; }
     .slash { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 6px; z-index: 5; }
@@ -281,9 +281,9 @@ export class ChatDrafts {
     /* Attached files: one quiet chip each (icon, name, remove on hover). */
     .files { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
     .file {
-      display: inline-flex; align-items: center; gap: 6px; height: 24px; max-width: 260px; padding: 0 4px 0 8px;
+      display: inline-flex; align-items: center; gap: 6px; min-height: 24px; max-width: 260px; padding: 0 4px 0 8px;
       border-radius: 4px; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border); color: var(--text);
-      font-family: var(--font-mono); font-size: 12px; animation: fade-in 120ms var(--ease);
+      font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); animation: fade-in 120ms var(--ease);
     }
     .f-icon { flex: none; color: var(--text-3); }
     .f-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -300,7 +300,7 @@ export class ChatDrafts {
       flex: 1; min-width: 0; resize: none; border: 0; outline: none; background: transparent; color: var(--text);
       /* 20px lines from the top, level with the expand button's middle. */
       box-sizing: border-box; display: block; height: 20px; min-height: 60px; margin: 0; padding: 3px 0 0;
-      font: inherit; font-size: 13px; line-height: 20px; max-height: ${MAX_INPUT_PX}px; overflow-y: auto;
+      font: inherit; font-size: calc(13px * var(--text-scale, 1)); line-height: calc(20px * var(--text-scale, 1)); max-height: ${MAX_INPUT_PX}px; overflow-y: auto;
     }
     textarea::placeholder { color: var(--text-3); }
     .send, .stop {
@@ -312,12 +312,12 @@ export class ChatDrafts {
     .send:disabled { opacity: 0.25; }
     .stop { border: 1px solid var(--border); background: transparent; color: var(--text); }
     .stop:hover { background: var(--hover); border-color: var(--field-border); }
-    .foot { display: flex; align-items: center; gap: 12px; height: 26px; padding: 0 2px; font-size: 11.5px; color: var(--text-3); user-select: none; -webkit-user-select: none; }
+    .foot { display: flex; align-items: center; gap: 12px; min-height: 26px; padding: 0 2px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); user-select: none; -webkit-user-select: none; }
     .f-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .f-status.live { color: var(--text-2); }
     .f-hint { margin-left: auto; flex: none; }
     button { font: inherit; cursor: default; }
-    .primary, .secondary { height: 28px; padding: 0 12px; border-radius: 8px; font-size: 12.5px; font-weight: 500; transition: background-color 120ms var(--ease), border-color 120ms var(--ease); }
+    .primary, .secondary { min-height: 28px; padding: 0 12px; border-radius: 8px; font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; transition: background-color 120ms var(--ease), border-color 120ms var(--ease); }
     .primary { border: none; background: var(--primary-bg); color: var(--primary-fg); }
     .primary:hover { background: #ffffff; }
     .primary:active { background: #d6d6da; }

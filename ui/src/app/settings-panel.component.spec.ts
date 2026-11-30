@@ -67,7 +67,7 @@ describe('SettingsPanelComponent', () => {
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(el.querySelector('#settings-title')!.textContent).toBe('Settings');
     const items = Array.from(el.querySelectorAll('.nav-item')).map((b) => b.textContent!.trim());
-    expect(items).toEqual(['Agents', 'Notifications', 'Terminal', 'About']);
+    expect(items).toEqual(['Agents', 'Notifications', 'Appearance', 'About']);
     const heads = () => Array.from(el.querySelectorAll('h2')).map((h) => h.textContent!.trim());
     expect(heads()).toEqual(['Agents']);
     expect(el.querySelector('.nav-item.active')!.getAttribute('aria-current')).toBe('page');
@@ -118,7 +118,7 @@ describe('SettingsPanelComponent', () => {
     const input = q<HTMLInputElement>('input.flags');
     input.value = '--verbose';
     input.dispatchEvent(new Event('input'));
-    await nav(f, 'Terminal');
+    await nav(f, 'Appearance');
     expect(api.updateSettings).toHaveBeenCalledWith({ ...DEFAULT_SETTINGS, claudeArgs: '--verbose' });
   });
 
@@ -176,11 +176,19 @@ describe('SettingsPanelComponent', () => {
     expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, banners: false, sound: false });
   });
 
+  it('Appearance section holds the Font size control', async () => {
+    const { f, q } = setup();
+    await settle(f);
+    await nav(f, 'Appearance');
+    expect(q('h2').textContent!.trim()).toBe('Appearance');
+    expect(q('.label').textContent!.trim()).toBe('Font size');
+  });
+
   it('steps the font size within 10–20', async () => {
     const { f, q, api, host } = setup();
     host.settings.set({ ...DEFAULT_SETTINGS, fontSize: 19 });
     await settle(f);
-    await nav(f, 'Terminal');
+    await nav(f, 'Appearance');
     const up = q<HTMLButtonElement>('button[aria-label="Increase font size"]');
     up.click();
     await settle(f);

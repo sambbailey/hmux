@@ -143,13 +143,13 @@ export function matchesModel(m: ModelChoice, q: string): boolean {
     .model-btn.pending .name { opacity: 0.55; }
 
     .search {
-      flex: none; display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 14px;
+      flex: none; display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 14px;
       border-bottom: 1px solid var(--hairline); color: var(--text-3);
     }
     .search svg { flex: none; }
     .search input {
       flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent;
-      font: inherit; font-size: 12.5px; color: var(--text);
+      font: inherit; font-size: calc(12.5px * var(--text-scale, 1)); color: var(--text);
     }
     .search input::placeholder { color: var(--text-3); }
     .section + .section { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--hairline); }

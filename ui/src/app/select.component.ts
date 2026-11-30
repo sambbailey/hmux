@@ -72,8 +72,8 @@ export interface SelectOption {
     :host { position: relative; display: inline-flex; flex: none; }
     button { font: inherit; color: inherit; cursor: default; }
     .trigger {
-      display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; box-sizing: border-box;
-      font-size: 12.5px; color: var(--text); background: #0a0a0b;
+      display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 10px; box-sizing: border-box;
+      font-size: calc(12.5px * var(--text-scale, 1)); color: var(--text); background: #0a0a0b;
       border: 1px solid var(--field-border); border-radius: 6px;
       transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
     }
@@ -86,8 +86,8 @@ export interface SelectOption {
       max-height: 320px; overflow-y: auto; padding: 4px; outline: none;
     }
     .row {
-      display: flex; align-items: center; gap: 12px; height: 30px; padding: 0 10px; border-radius: 6px;
-      color: var(--text-2); font-size: 12.5px;
+      display: flex; align-items: center; gap: 12px; min-height: 30px; padding: 0 10px; border-radius: 6px;
+      color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1));
     }
     .row.active { background: #1f1f24; color: var(--text); }
     .label { flex: 1; white-space: nowrap; font-weight: 500; }
