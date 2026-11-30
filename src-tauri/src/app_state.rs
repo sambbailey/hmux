@@ -172,10 +172,11 @@ impl CoreState {
     /// Claude Code's own default. The last *reported* model is deliberately
     /// not reused, so an agent on Default keeps following the default.
     pub fn restart_args(&self, agent_id: &str) -> String {
-        let choice = lock(&self.store)
+        let (choice, effort) = lock(&self.store)
             .agent(&AgentId(agent_id.to_string()))
-            .and_then(|a| a.model_choice.clone());
-        self.launch_args(choice.as_deref())
+            .map(|a| (a.model_choice.clone(), a.effort.clone()))
+            .unwrap_or_default();
+        hmux_core::models::with_effort(&self.launch_args(choice.as_deref()), effort.as_deref())
     }
 
     /// Set (or clear) the focused agent; if the app window is active and
@@ -1082,6 +1083,32 @@ mod tests {
             assert_eq!(core.restart_args(&b.0), "--model claude-sonnet-5", "explicit choice wins");
             lock(&core.store).set_agent_model(&a, Some("claude-opus-5-5"), Some("Opus 5.5"));
             assert_eq!(core.restart_args(&a.0), "", "Default + no Settings default: no --model at all");
+        }
+
+        #[test]
+        fn restart_args_adds_last_effort() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, a, b) = core(&dir);
+            lock(&core.store).set_agent_effort(&a, "high");
+            assert_eq!(core.restart_args(&a.0), "--effort high");
+            assert_eq!(core.restart_args(&b.0), "", "no reported effort: no flag");
+            let core = core.with_settings(Settings {
+                default_model: Some("opus".into()),
+                ..Settings::default()
+            });
+            assert_eq!(core.restart_args(&a.0), "--model opus --effort high");
+        }
+
+        #[test]
+        fn restart_args_user_effort_flag_wins() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, a, _) = core(&dir);
+            let core = core.with_settings(Settings {
+                claude_args: "--effort=low".into(),
+                ..Settings::default()
+            });
+            lock(&core.store).set_agent_effort(&a, "high");
+            assert_eq!(core.restart_args(&a.0), "--effort=low");
         }
 
         #[test]

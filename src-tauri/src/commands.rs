@@ -49,6 +49,9 @@ pub struct AgentDto {
     /// Name of the agent that opened this tab with `hmux term new`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_by: Option<String>,
+    /// Last effort level Claude Code reported (`low` … `max`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -85,6 +88,7 @@ impl From<&Agent> for AgentDto {
             model_id: a.model_id.clone(),
             model_choice: a.model_choice.clone(),
             created_by: a.created_by.clone(),
+            effort: a.effort.clone(),
         }
     }
 }
@@ -524,6 +528,29 @@ pub fn reinstall_hooks() -> CmdResult<HooksStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_dto_includes_effort() {
+        let mut a = Agent {
+            id: hmux_core::ids::AgentId("a1".into()),
+            workspace_id: hmux_core::ids::WorkspaceId("w1".into()),
+            name: "x".into(),
+            kind: AgentKind::Claude,
+            session: "hmx-w1-a1".into(),
+            claude_session_id: None,
+            status: Status::Idle,
+            status_changed_ms: 5,
+            claude_active: false,
+            model: None,
+            model_id: None,
+            model_choice: None,
+            created_by: None,
+            effort: Some("xhigh".into()),
+        };
+        assert_eq!(serde_json::to_value(AgentDto::from(&a)).unwrap()["effort"], "xhigh");
+        a.effort = None;
+        assert!(serde_json::to_value(AgentDto::from(&a)).unwrap().get("effort").is_none());
+    }
 
     #[test]
     fn agent_dto_includes_created_by() {

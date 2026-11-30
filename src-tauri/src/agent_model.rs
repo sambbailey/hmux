@@ -28,6 +28,8 @@ pub struct AgentModelEvent {
     pub model_id: Option<String>,
     /// The user's choice (alias or id); `None` = Claude Code's default.
     pub model_choice: Option<String>,
+    /// Last effort level the agent reported (`low` … `max`).
+    pub effort: Option<String>,
 }
 
 impl AgentModelEvent {
@@ -37,6 +39,7 @@ impl AgentModelEvent {
             model: a.model.clone(),
             model_id: a.model_id.clone(),
             model_choice: a.model_choice.clone(),
+            effort: a.effort.clone(),
         }
     }
 }
@@ -56,22 +59,34 @@ pub fn set_choice(state: &CoreState, agent_id: &str, choice: Option<&str>) -> an
     Ok(ev)
 }
 
-/// Record the model `msg` reports for its agent. Persists and returns the
-/// event to emit only when it changed (the statusline repeats itself on
-/// every refresh); unknown agents and model-less lines give `None`.
+/// Record the model and effort `msg` reports for its agent. Persists and
+/// returns the event to emit only when either changed (the statusline
+/// repeats itself on every refresh); unknown agents and lines with neither
+/// give `None`.
 pub fn apply_model(state: &CoreState, msg: &UsageMessage) -> Option<AgentModelEvent> {
-    let (agent_id, model_id, display) = msg.agent_model()?;
-    let id = AgentId(agent_id.to_string());
     let mut store = lock(&state.store);
-    if !store.set_agent_model(&id, model_id, display) {
-        return None;
+    let mut agent = None;
+    let mut changed = false;
+    if let Some((agent_id, model_id, display)) = msg.agent_model() {
+        let id = AgentId(agent_id.to_string());
+        changed |= store.set_agent_model(&id, model_id, display);
+        agent = Some(id);
     }
+    if let Some((agent_id, level)) = msg.agent_effort() {
+        let id = AgentId(agent_id.to_string());
+        changed |= store.set_agent_effort(&id, level);
+        agent = Some(id);
+    }
+    let id = agent.filter(|_| changed)?;
     let ev = AgentModelEvent::of(store.agent(&id).expect("just updated"));
     if let Err(e) = store.save() {
         eventlog::log(format!("store save failed: {e:#}"));
     }
     drop(store);
-    eventlog::log(format!("model {agent_id} {:?} ({:?})", ev.model, ev.model_id));
+    eventlog::log(format!(
+        "model {id} {:?} ({:?}) effort {:?}",
+        ev.model, ev.model_id, ev.effort
+    ));
     Some(ev)
 }
 
@@ -123,7 +138,7 @@ mod tests {
         let ev = apply_model(&state, &line(&a.0, Some("claude-opus-5-5"), Some("Opus 5.5"))).unwrap();
         assert_eq!(
             serde_json::to_value(&ev).unwrap(),
-            serde_json::json!({"agentId": a.0, "model": "Opus 5.5", "modelId": "claude-opus-5-5", "modelChoice": null})
+            serde_json::json!({"agentId": a.0, "model": "Opus 5.5", "modelId": "claude-opus-5-5", "modelChoice": null, "effort": null})
         );
         assert_eq!(
             apply_model(&state, &line(&a.0, Some("claude-opus-5-5"), Some("Opus 5.5"))),
@@ -166,5 +181,59 @@ mod tests {
 
         assert!(set_choice(&state, &a.0, Some("bad model")).is_err());
         assert!(set_choice(&state, "nope", None).is_err());
+    }
+
+    fn effort_line(agent: &str, level: &str) -> UsageMessage {
+        UsageMessage { agent_id: Some(agent.into()), effort: Some(level.into()), ..Default::default() }
+    }
+
+    fn state_with_agent() -> (tempfile::TempDir, CoreState, String, Paths) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path());
+        let mut store = Store::load(&paths.store).unwrap();
+        let ws = store.add_workspace("p", dir.path()).unwrap().0;
+        let a = store.add_agent(&ws, None, AgentKind::Claude).unwrap();
+        let state = CoreState::new(store, paths.clone(), Box::new(NoBanners));
+        (dir, state, a.0, paths)
+    }
+
+    #[test]
+    fn effort_report_is_stored_and_emitted_once() {
+        let (_d, state, a, paths) = state_with_agent();
+        let ev = apply_model(&state, &effort_line(&a, "high")).unwrap();
+        assert_eq!(ev.effort.as_deref(), Some("high"));
+        assert_eq!(serde_json::to_value(&ev).unwrap()["effort"], "high");
+        assert_eq!(apply_model(&state, &effort_line(&a, "high")), None, "repeat: no event");
+        let reloaded = Store::load(&paths.store).unwrap();
+        assert_eq!(reloaded.agent(&AgentId(a.clone())).unwrap().effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn effort_only_change_emits_and_model_events_carry_it() {
+        let (_d, state, a, _p) = state_with_agent();
+        apply_model(&state, &effort_line(&a, "low")).unwrap();
+        let mut both = line(&a, Some("claude-opus-5-5"), Some("Opus 5.5"));
+        both.effort = Some("low".into());
+        let ev = apply_model(&state, &both).unwrap();
+        assert_eq!(ev.model.as_deref(), Some("Opus 5.5"));
+        assert_eq!(ev.effort.as_deref(), Some("low"), "model event carries the stored effort");
+        let ev = apply_model(&state, &effort_line(&a, "max")).unwrap();
+        assert_eq!((ev.effort.as_deref(), ev.model.as_deref()), (Some("max"), Some("Opus 5.5")));
+    }
+
+    #[test]
+    fn unknown_effort_not_stored() {
+        let (_d, state, a, _p) = state_with_agent();
+        assert_eq!(apply_model(&state, &effort_line(&a, "ultracode")), None);
+        assert_eq!(apply_model(&state, &effort_line("nope", "high")), None, "unknown agent");
+        assert_eq!(lock(&state.store).agent(&AgentId(a)).unwrap().effort, None);
+    }
+
+    #[test]
+    fn effort_dropped_from_a_line_keeps_the_stored_level() {
+        let (_d, state, a, _p) = state_with_agent();
+        apply_model(&state, &effort_line(&a, "high")).unwrap();
+        // Model switched to one without effort: the line has no effort field.
+        assert_eq!(apply_model(&state, &line(&a, Some("claude-haiku-4-5"), Some("Haiku 4.5"))).unwrap().effort.as_deref(), Some("high"));
     }
 }
