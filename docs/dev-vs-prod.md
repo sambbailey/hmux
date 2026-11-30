@@ -37,6 +37,18 @@ builds, the hook falls back to `com.hmux.app`.
 So dev needs prod installed once, from a build that includes this change. Until
 you do that, the old prod hook relaunches prod even for dev agents.
 
+## hmux QA (third flavour)
+
+`hmux QA` (`com.hmux.app.qa`, cargo feature `qa`, overlay `src-tauri/tauri.qa.conf.json`)
+is a third copy for testers. It has its own data dir
+(`~/Library/Application Support/hmux-qa`), tmux socket (`hmux-qa`) and bundle
+id, so it runs beside prod and dev (the app allows one running copy per bundle
+id). It behaves like dev: never touches Claude Code's settings, never migrates.
+The title bar shows a QA tag. `npm run build:qa` builds it; `npm run qa:app`
+builds and opens it, quitting only a running hmux QA. `HMUX_DATA_DIR` and
+`HMUX_TMUX_SOCKET` still override its data dir and socket, so a tester can give
+each run a throwaway one. It reuses the dev icon for now.
+
 ## Commands (repo root)
 
 | Command                 | What it does |

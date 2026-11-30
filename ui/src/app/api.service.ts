@@ -120,7 +120,7 @@ export interface HooksStatus {
   devBuild?: boolean;
 }
 /** Compile-time build flavour (`hmux` vs `hmux Dev`). */
-export type AppFlavor = 'prod' | 'dev';
+export type AppFlavor = 'prod' | 'dev' | 'qa';
 
 type Unlisten = () => void;
 

@@ -260,6 +260,15 @@ describe('AppComponent', () => {
     expect(f.nativeElement.querySelector('.dev-tag')).toBeNull();
   });
 
+  it('shows a QA tag, not DEV, in a qa build', async () => {
+    setup(twoAgents, { appFlavor: async () => 'qa' });
+    const f = await render();
+    const tag = (f.nativeElement as HTMLElement).querySelector('.chrome hmx-project-menu + .dev-tag');
+    expect(tag?.textContent?.trim()).toBe('QA');
+    expect(tag?.getAttribute('title')).toContain('hmux QA');
+    f.destroy();
+  });
+
   it('shows a DEV tag next to the project dropdown in a dev build', async () => {
     setup(twoAgents, { appFlavor: async () => 'dev' });
     const f = await render();

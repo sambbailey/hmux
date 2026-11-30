@@ -10,11 +10,15 @@
 pub const PROD_APP_ID: &str = "com.hmux.app";
 /// Bundle identifier of the dev app.
 pub const DEV_APP_ID: &str = "com.hmux.app.dev";
+/// Bundle identifier of the QA app: a third copy, so a tester can run it
+/// next to prod and dev (the app allows one running copy per bundle id).
+pub const QA_APP_ID: &str = "com.hmux.app.qa";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flavor {
     Prod,
     Dev,
+    Qa,
 }
 
 impl Flavor {
@@ -23,6 +27,7 @@ impl Flavor {
         match self {
             Flavor::Prod => "prod",
             Flavor::Dev => "dev",
+            Flavor::Qa => "qa",
         }
     }
 
@@ -31,6 +36,7 @@ impl Flavor {
         match self {
             Flavor::Prod => "hmux",
             Flavor::Dev => "hmux Dev",
+            Flavor::Qa => "hmux QA",
         }
     }
 
@@ -40,6 +46,7 @@ impl Flavor {
         match self {
             Flavor::Prod => PROD_APP_ID,
             Flavor::Dev => DEV_APP_ID,
+            Flavor::Qa => QA_APP_ID,
         }
     }
 
@@ -48,6 +55,7 @@ impl Flavor {
         match self {
             Flavor::Prod => "hmux",
             Flavor::Dev => "hmux-dev",
+            Flavor::Qa => "hmux-qa",
         }
     }
 
@@ -56,12 +64,13 @@ impl Flavor {
         match self {
             Flavor::Prod => "hmux",
             Flavor::Dev => "hmux-dev",
+            Flavor::Qa => "hmux-qa",
         }
     }
 
     /// Whether the app installs/repairs its hooks in Claude Code's settings.
-    /// Dev never does: it relies on prod's installed hook, which routes by
-    /// the agent's `HMUX_SOCKET`/`HMUX_SPOOL`, so it reaches the dev app.
+    /// Dev and QA never do: they rely on prod's installed hook, which routes
+    /// by the agent's `HMUX_SOCKET`/`HMUX_SPOOL`, so it reaches the right app.
     pub fn manages_hooks(self) -> bool {
         self == Flavor::Prod
     }
@@ -76,6 +85,24 @@ impl Flavor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qa_is_isolated_from_prod_and_dev() {
+        let f = Flavor::Qa;
+        assert_eq!(f.as_str(), "qa");
+        assert_eq!(f.product_name(), "hmux QA");
+        assert_eq!(f.app_id(), "com.hmux.app.qa");
+        assert_eq!(f.data_dir_name(), "hmux-qa");
+        assert_eq!(f.tmux_socket(), "hmux-qa");
+        assert!(!f.manages_hooks(), "never writes Claude Code's config");
+        assert!(!f.runs_legacy_migration());
+        for other in [Flavor::Prod, Flavor::Dev] {
+            assert_ne!(f.app_id(), other.app_id());
+            assert_ne!(f.data_dir_name(), other.data_dir_name());
+            assert_ne!(f.tmux_socket(), other.tmux_socket());
+            assert_ne!(f.product_name(), other.product_name());
+        }
+    }
 
     #[test]
     fn prod_is_todays_behaviour() {

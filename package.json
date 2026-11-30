@@ -11,8 +11,10 @@
     "install:prod": "scripts/install-prod.sh",
     "build:dev": "scripts/build-dev.sh",
     "dev:app": "scripts/build-dev.sh --open",
+    "build:qa": "scripts/build-qa.sh",
+    "qa:app": "scripts/build-qa.sh --open",
     "e2e": "scripts/e2e-phase1.sh",
-    "test": "cargo test --workspace && cargo test -p hmux --features dev && npm --prefix ui test -- --watch=false",
+    "test": "cargo test --workspace && cargo test -p hmux --features dev && cargo test -p hmux --features qa && npm --prefix ui test -- --watch=false",
     "tauri": "tauri"
   },
   "devDependencies": {

@@ -80,8 +80,8 @@ function typingInField(el: Element | null): boolean {
               (contextMenu)="openWorkspaceMenu($event)"
             />
           }
-          @if (devBuild()) {
-            <span class="dev-tag" title="hmux Dev build: separate data, tmux server and app from hmux">DEV</span>
+          @if (flavorTag(); as tag) {
+            <span class="dev-tag" [title]="tag.title">{{ tag.label }}</span>
           }
           <span class="divider" aria-hidden="true"></span>
           <div class="tabs-wrap">
@@ -513,7 +513,8 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly error = signal<string | null>(null);
   readonly version = signal<string | null>(null);
   /** hmux Dev build (compile-time flavour): shows a DEV tag in the title bar. */
-  readonly devBuild = signal(false);
+  /** Title-bar tag for the side-by-side builds (DEV / QA); none in prod. */
+  readonly flavorTag = signal<{ label: string; title: string } | null>(null);
   /** Settings is a modal over the pane (which stays mounted behind it). */
   readonly settingsOpen = signal(false);
   /** ⌘K command palette, also a modal over the pane. */
@@ -665,7 +666,18 @@ export class AppComponent implements OnInit, OnDestroy {
     if (this.destroyed) subs.forEach((u) => u());
     else this.unlisteners.push(...subs);
     this.api.appVersion().then((v) => this.version.set(v), () => {});
-    this.api.appFlavor().then((f) => this.devBuild.set(f === 'dev'), () => {});
+    this.api.appFlavor().then(
+      (f) => {
+        this.flavorTag.set(
+          f === 'dev'
+            ? { label: 'DEV', title: 'hmux Dev build: separate data, tmux server and app from hmux' }
+            : f === 'qa'
+              ? { label: 'QA', title: 'hmux QA build: its own data, tmux server and app, for testing' }
+              : null,
+        );
+      },
+      () => {},
+    );
     // Defaults until (or if never) loaded: a missing settings file is not an error.
     this.api.getSettings().then((s) => this.settings.set(s), () => {});
     this.api.getUsageStatus().then((s) => this.usageStatus.set(s), () => {});

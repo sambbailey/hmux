@@ -9,6 +9,9 @@ description = "hmux — desktop manager for Claude Code agents"
 # Build the "hmux Dev" flavour (own data dir, tmux socket and bundle id; no
 # hook install, no legacy migration). See docs/dev-vs-prod.md.
 dev = []
+# Build the "hmux QA" flavour: a third app (own bundle id, data dir and tmux
+# socket) that runs beside prod and dev, for testers. Behaves like dev.
+qa = []
 
 [lib]
 name = "hmux_lib"

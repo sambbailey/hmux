@@ -34,7 +34,16 @@ use hooks_runtime::{AgentIdEvent, AppSink};
 use notify::{platform_notifier, ClickFn, LogFn};
 
 /// This build's flavour: cargo feature `dev` → hmux Dev, else prod.
-pub const FLAVOR: Flavor = if cfg!(feature = "dev") { Flavor::Dev } else { Flavor::Prod };
+#[cfg(all(feature = "dev", feature = "qa"))]
+compile_error!("features `dev` and `qa` are mutually exclusive");
+
+pub const FLAVOR: Flavor = if cfg!(feature = "qa") {
+    Flavor::Qa
+} else if cfg!(feature = "dev") {
+    Flavor::Dev
+} else {
+    Flavor::Prod
+};
 
 /// Bring the main window forward focused on `agent_id` (banner click).
 pub fn focus_agent(app: &AppHandle, agent_id: String) {
@@ -350,6 +359,8 @@ mod flavor_tests {
     #[test]
     fn flavor_follows_the_dev_feature() {
         assert_eq!(FLAVOR == Flavor::Dev, cfg!(feature = "dev"));
+        assert_eq!(FLAVOR == Flavor::Qa, cfg!(feature = "qa"));
+        assert_eq!(FLAVOR == Flavor::Prod, !cfg!(feature = "dev") && !cfg!(feature = "qa"));
     }
 
     /// The hook relaunches whatever `HMUX_APP_ID` names, so each flavour
@@ -360,7 +371,14 @@ mod flavor_tests {
         let paths = Paths::at(std::path::Path::new("/x"));
         let env = app_state::agent_env(&paths, &AgentId("a1".into()));
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-        let want = if cfg!(feature = "dev") { "com.hmux.app.dev" } else { "com.hmux.app" };
+        // Spelled out from the cargo features, not from FLAVOR itself.
+        let want = if cfg!(feature = "qa") {
+            "com.hmux.app.qa"
+        } else if cfg!(feature = "dev") {
+            "com.hmux.app.dev"
+        } else {
+            "com.hmux.app"
+        };
         assert_eq!(get("HMUX_APP_ID").as_deref(), Some(want));
         assert_eq!(get("HMUX_SOCKET").as_deref(), Some("/x/hmux.sock"));
         assert_eq!(get("HMUX_SPOOL").as_deref(), Some("/x/spool.jsonl"));
