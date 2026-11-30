@@ -11,16 +11,22 @@ use serde::Serialize;
 const MAX_LINE: usize = 64 * 1024;
 /// Most bytes read per call.
 const CHUNK: u64 = 4 * 1024 * 1024;
-/// Longest text kept per row.
+/// Longest text kept per block.
 const MAX_TEXT: usize = 2000;
 /// Record types that carry whole prompts or tool schemas: skipped unparsed.
 const HEAVY: [&[u8]; 3] = [b"{\"type\":\"api-request", b"{\"type\":\"data-flow", b"{\"type\":\"attachment"];
 
+/// One piece of a subagent transcript. Tool calls and their results are
+/// separate blocks: the window pairs them by `tool_use_id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Row {
-    /// `user`, `assistant`, `tool_use` or `tool_result`.
-    pub kind: String,
-    pub text: String,
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Block {
+    /// The job the subagent was given (the first user text of the file).
+    Prompt { text: String },
+    Thinking { text: String },
+    Text { text: String },
+    ToolUse { id: String, name: String, arg: String, ts_ms: Option<u64> },
+    ToolResult { tool_use_id: String, is_error: bool, summary: String, text: String, ts_ms: Option<u64> },
 }
 
 fn clip(s: &str) -> String {
@@ -39,15 +45,16 @@ fn text_of(v: &serde_json::Value) -> String {
     }
 }
 
-fn tool_summary(name: &str, input: &serde_json::Value) -> String {
-    let arg = ["command", "file_path", "path", "pattern", "query", "url", "description", "prompt"]
-        .iter()
-        .find_map(|k| input.get(*k).and_then(|v| v.as_str()))
-        .unwrap_or("");
-    if arg.is_empty() { name.to_string() } else { format!("{name}: {arg}") }
+/// A user text: the first of the file is the prompt, later ones plain text.
+fn user_text(t: &str, first: &mut bool, out: &mut Vec<Block>) {
+    if t.is_empty() {
+        return;
+    }
+    let text = clip(t);
+    out.push(if std::mem::take(first) { Block::Prompt { text } } else { Block::Text { text } });
 }
 
-fn rows_of(line: &[u8]) -> Vec<Row> {
+fn blocks_of(line: &[u8], first: &mut bool) -> Vec<Block> {
     if HEAVY.iter().any(|h| line.starts_with(h)) || line.len() > MAX_LINE {
         return vec![];
     }
@@ -56,17 +63,20 @@ fn rows_of(line: &[u8]) -> Vec<Row> {
     let mut out = vec![];
     match v.get("type").and_then(|t| t.as_str()) {
         Some("user") => match content {
-            Some(serde_json::Value::String(t)) if !t.is_empty() => out.push(Row { kind: "user".into(), text: clip(t) }),
+            Some(serde_json::Value::String(t)) => user_text(t, first, &mut out),
             Some(serde_json::Value::Array(items)) => {
                 for it in items {
                     match it.get("type").and_then(|t| t.as_str()) {
-                        Some("tool_result") => {
-                            let t = text_of(it.get("content").unwrap_or(&serde_json::Value::Null));
-                            out.push(Row { kind: "tool_result".into(), text: clip(&t) });
-                        }
+                        Some("tool_result") => out.push(Block::ToolResult {
+                            tool_use_id: it.get("tool_use_id").and_then(|i| i.as_str()).unwrap_or("").to_string(),
+                            is_error: it.get("is_error").and_then(|e| e.as_bool()).unwrap_or(false),
+                            summary: String::new(),
+                            text: clip(&text_of(it.get("content").unwrap_or(&serde_json::Value::Null))),
+                            ts_ms: None,
+                        }),
                         Some("text") => {
                             if let Some(t) = it.get("text").and_then(|t| t.as_str()) {
-                                out.push(Row { kind: "user".into(), text: clip(t) });
+                                user_text(t, first, &mut out);
                             }
                         }
                         _ => {}
@@ -79,15 +89,21 @@ fn rows_of(line: &[u8]) -> Vec<Row> {
             for it in content.and_then(|c| c.as_array()).into_iter().flatten() {
                 match it.get("type").and_then(|t| t.as_str()) {
                     Some("text") => {
-                        if let Some(t) = it.get("text").and_then(|t| t.as_str()) {
-                            out.push(Row { kind: "assistant".into(), text: clip(t) });
+                        if let Some(t) = it.get("text").and_then(|t| t.as_str()).filter(|t| !t.trim().is_empty()) {
+                            out.push(Block::Text { text: clip(t) });
                         }
                     }
-                    Some("tool_use") => {
-                        let name = it.get("name").and_then(|n| n.as_str()).unwrap_or("tool");
-                        let input = it.get("input").unwrap_or(&serde_json::Value::Null);
-                        out.push(Row { kind: "tool_use".into(), text: clip(&tool_summary(name, input)) });
+                    Some("thinking") => {
+                        if let Some(t) = it.get("thinking").and_then(|t| t.as_str()).filter(|t| !t.trim().is_empty()) {
+                            out.push(Block::Thinking { text: clip(t) });
+                        }
                     }
+                    Some("tool_use") => out.push(Block::ToolUse {
+                        id: it.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string(),
+                        name: it.get("name").and_then(|n| n.as_str()).unwrap_or("tool").to_string(),
+                        arg: String::new(),
+                        ts_ms: None,
+                    }),
                     _ => {}
                 }
             }
@@ -97,10 +113,11 @@ fn rows_of(line: &[u8]) -> Vec<Row> {
     out
 }
 
-/// Rows of complete lines from byte `from` on, at most `max_rows` (the offset
-/// then stops right after the line that filled them), and the offset to
-/// continue from. An unfinished last line is left for the next call.
-pub fn read_rows(path: &Path, from: u64, max_rows: usize) -> (Vec<Row>, u64) {
+/// Blocks of complete lines from byte `from` on, at most `max_blocks` (the
+/// offset then stops right after the line that filled them), and the offset
+/// to continue from. An unfinished last line is left for the next call. A
+/// read from byte 0 makes the first user text the prompt.
+pub fn read_blocks(path: &Path, from: u64, max_blocks: usize) -> (Vec<Block>, u64) {
     let Ok(mut f) = std::fs::File::open(path) else { return (vec![], from) };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let from = from.min(len);
@@ -111,7 +128,8 @@ pub fn read_rows(path: &Path, from: u64, max_rows: usize) -> (Vec<Row>, u64) {
     if f.take(CHUNK).read_to_end(&mut buf).is_err() {
         return (vec![], from);
     }
-    let mut rows = Vec::new();
+    let mut first = from == 0;
+    let mut blocks = Vec::new();
     let mut pos = 0usize;
     while pos < buf.len() {
         let Some(nl) = buf[pos..].iter().position(|b| *b == b'\n') else {
@@ -122,17 +140,19 @@ pub fn read_rows(path: &Path, from: u64, max_rows: usize) -> (Vec<Row>, u64) {
             break;
         };
         let line = &buf[pos..pos + nl];
-        let new_rows = rows_of(line);
-        if !rows.is_empty() && rows.len() + new_rows.len() > max_rows {
+        let mut was_first = first;
+        let new_blocks = blocks_of(line, &mut was_first);
+        if !blocks.is_empty() && blocks.len() + new_blocks.len() > max_blocks {
             break;
         }
-        rows.extend(new_rows);
+        first = was_first;
+        blocks.extend(new_blocks);
         pos += nl + 1;
-        if rows.len() >= max_rows {
+        if blocks.len() >= max_blocks {
             break;
         }
     }
-    (rows, from + pos as u64)
+    (blocks, from + pos as u64)
 }
 
 fn safe_name(s: &str) -> bool {
@@ -141,7 +161,7 @@ fn safe_name(s: &str) -> bool {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Chunk {
-    pub rows: Vec<Row>,
+    pub blocks: Vec<Block>,
     /// Byte offset to pass back for the next call.
     pub offset: u64,
 }
@@ -227,6 +247,10 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    const SHORT: &str = include_str!("../testdata/subagent/short.jsonl");
+    const TOOL_ERROR: &str = include_str!("../testdata/subagent/tool_error.jsonl");
+    const PARALLEL: &str = include_str!("../testdata/subagent/parallel_tools.jsonl");
+
     fn write(dir: &std::path::Path, lines: &[String], partial: Option<&str>) -> std::path::PathBuf {
         let p = dir.join("agent-a1.jsonl");
         let mut f = std::fs::File::create(&p).unwrap();
@@ -238,42 +262,139 @@ mod tests {
         }
         p
     }
-
+    fn write_raw(dir: &std::path::Path, content: &str) -> std::path::PathBuf {
+        let p = dir.join("agent-a1.jsonl");
+        std::fs::write(&p, content).unwrap();
+        p
+    }
     fn user(text: &str) -> String {
         serde_json::json!({"type":"user","message":{"role":"user","content":text}}).to_string()
     }
     fn assistant(items: serde_json::Value) -> String {
         serde_json::json!({"type":"assistant","message":{"role":"assistant","content":items}}).to_string()
     }
+    /// `kind` of each block, to compare whole sequences.
+    fn kinds(blocks: &[Block]) -> Vec<&'static str> {
+        blocks
+            .iter()
+            .map(|b| match b {
+                Block::Prompt { .. } => "prompt",
+                Block::Thinking { .. } => "thinking",
+                Block::Text { .. } => "text",
+                Block::ToolUse { .. } => "tool_use",
+                Block::ToolResult { .. } => "tool_result",
+            })
+            .collect()
+    }
 
     #[test]
-    fn rows_keep_messages_and_tool_calls_and_skip_heavy_record_types() {
+    fn short_fixture_yields_prompt_then_text_and_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write_raw(dir.path(), SHORT);
+        let (blocks, off) = read_blocks(&p, 0, 100);
+        assert_eq!(
+            kinds(&blocks),
+            [
+                "prompt", "text", "text", "thinking", "tool_use", "tool_result", "thinking", "tool_use", "tool_result",
+                "thinking", "tool_use", "tool_result"
+            ]
+        );
+        assert!(matches!(&blocks[0], Block::Prompt { text } if text.starts_with("<scrubbed")));
+        assert!(matches!(&blocks[4], Block::ToolUse { name, id, .. } if name == "Read" && id.ends_with("uZpZyK")));
+        assert!(matches!(&blocks[5], Block::ToolResult { tool_use_id, is_error: false, .. } if tool_use_id.ends_with("uZpZyK")));
+        assert_eq!(off, std::fs::metadata(&p).unwrap().len());
+    }
+
+    #[test]
+    fn a_later_read_does_not_make_a_new_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = user("first");
+        let p = write(dir.path(), &[first.clone(), user("second")], None);
+        let (blocks, _) = read_blocks(&p, first.len() as u64 + 1, 100);
+        assert_eq!(kinds(&blocks), ["text"], "a read that starts mid-file never invents a prompt");
+    }
+
+    #[test]
+    fn tool_error_fixture_marks_the_result_as_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write_raw(dir.path(), TOOL_ERROR);
+        let (blocks, _) = read_blocks(&p, 0, 100);
+        assert_eq!(kinds(&blocks), ["prompt", "text", "tool_use", "tool_result", "tool_use", "tool_result", "text"]);
+        assert!(matches!(&blocks[3], Block::ToolResult { is_error: false, text, .. } if text.starts_with("File created")));
+        assert!(matches!(&blocks[5], Block::ToolResult { is_error: true, .. }));
+        assert!(matches!(&blocks[6], Block::Text { text } if text == "[Request interrupted by user]"));
+    }
+
+    #[test]
+    fn parallel_tools_fixture_emits_each_tool_use_before_its_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write_raw(dir.path(), PARALLEL);
+        let (blocks, _) = read_blocks(&p, 0, 100);
+        assert_eq!(
+            kinds(&blocks),
+            ["prompt", "tool_use", "tool_result", "tool_use", "tool_use", "tool_result", "tool_result", "thinking", "text"]
+        );
+        let mut seen = std::collections::HashSet::new();
+        for b in &blocks {
+            match b {
+                Block::ToolUse { id, .. } => {
+                    seen.insert(id.clone());
+                }
+                Block::ToolResult { tool_use_id, .. } => assert!(seen.contains(tool_use_id), "result {tool_use_id} before its call"),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn thinking_with_empty_text_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(
+            dir.path(),
+            &[
+                user("go"),
+                assistant(serde_json::json!([{"type":"thinking","thinking":"","signature":"abc"}])),
+                assistant(serde_json::json!([{"type":"thinking","thinking":"hmm"}])),
+            ],
+            None,
+        );
+        let (blocks, _) = read_blocks(&p, 0, 100);
+        assert_eq!(blocks, [Block::Prompt { text: "go".into() }, Block::Thinking { text: "hmm".into() }]);
+    }
+
+    #[test]
+    fn unknown_record_types_and_shapes_are_skipped_not_fatal() {
         let dir = tempfile::tempdir().unwrap();
         let lines = vec![
             r#"{"type":"api-request-blob","data":"AAAA"}"#.to_string(),
-            user("Review the branch"),
-            r#"{"type":"data-flow-records","x":1}"#.to_string(),
-            r#"{"type":"attachment","attachment":{"x":1}}"#.to_string(),
-            assistant(serde_json::json!([
-                {"type":"thinking","thinking":"hmm"},
-                {"type":"text","text":"Looking now"},
-                {"type":"tool_use","name":"Bash","input":{"command":"ls -la"}}
-            ])),
-            serde_json::json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"file.txt"}]}}).to_string(),
+            r#"{"type":"summary","summary":"x"}"#.to_string(),
+            r#"{"type":"user","message":{"content":42}}"#.to_string(),
+            r#"{"type":"user"}"#.to_string(),
+            assistant(serde_json::json!([{"type":"mystery","x":1}, {"type":"text","text":"ok"}])),
         ];
         let p = write(dir.path(), &lines, None);
-        let (rows, off) = read_rows(&p, 0, 100);
-        let got: Vec<(&str, &str)> = rows.iter().map(|r| (r.kind.as_str(), r.text.as_str())).collect();
-        assert_eq!(
-            got,
-            [
-                ("user", "Review the branch"),
-                ("assistant", "Looking now"),
-                ("tool_use", "Bash: ls -la"),
-                ("tool_result", "file.txt"),
-            ]
-        );
+        let (blocks, off) = read_blocks(&p, 0, 100);
+        assert_eq!(blocks, [Block::Text { text: "ok".into() }]);
         assert_eq!(off, std::fs::metadata(&p).unwrap().len());
+    }
+
+    #[test]
+    fn blocks_serialize_with_a_snake_case_kind_tag() {
+        let v = serde_json::to_value(Block::ToolUse { id: "t1".into(), name: "Bash".into(), arg: String::new(), ts_ms: None }).unwrap();
+        assert_eq!(v["kind"], "tool_use");
+        assert_eq!(v["id"], "t1");
+        assert!(v["ts_ms"].is_null());
+        let v = serde_json::to_value(Block::ToolResult {
+            tool_use_id: "t1".into(),
+            is_error: true,
+            summary: String::new(),
+            text: "x".into(),
+            ts_ms: None,
+        })
+        .unwrap();
+        assert_eq!(v["kind"], "tool_result");
+        assert_eq!(v["tool_use_id"], "t1");
+        assert_eq!(v["is_error"], true);
     }
 
     #[test]
@@ -283,13 +404,13 @@ mod tests {
         let second = user("second");
         let (head, tail) = second.split_at(second.len() / 2);
         let p = write(dir.path(), &[full.clone()], Some(head));
-        let (rows, off) = read_rows(&p, 0, 100);
-        assert_eq!(rows.len(), 1);
+        let (blocks, off) = read_blocks(&p, 0, 100);
+        assert_eq!(blocks.len(), 1);
         assert_eq!(off, full.len() as u64 + 1, "stops before the unfinished line");
         let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
         writeln!(f, "{tail}").unwrap();
-        let (rows2, off2) = read_rows(&p, off, 100);
-        assert_eq!(rows2.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["second"]);
+        let (b2, off2) = read_blocks(&p, off, 100);
+        assert_eq!(b2, [Block::Text { text: "second".into() }]);
         assert_eq!(off2, std::fs::metadata(&p).unwrap().len());
     }
 
@@ -304,22 +425,28 @@ mod tests {
         f.write_all(b"{\"type\":\"user\",\"message\":{\"content\":\"bad \xff\xfe byte\"}}\n").unwrap();
         writeln!(f, "{}", user("ok")).unwrap();
         drop(f);
-        let (rows, off) = read_rows(&p, 0, 100);
-        let texts: Vec<_> = rows.iter().map(|r| r.text.as_str()).collect();
+        let (blocks, off) = read_blocks(&p, 0, 100);
+        let texts: Vec<&str> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Prompt { text } | Block::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
         assert!(texts.contains(&"ok"), "{texts:?}");
         assert!(!texts.iter().any(|t| t.len() > 5000));
         assert_eq!(off, std::fs::metadata(&p).unwrap().len());
     }
 
     #[test]
-    fn max_rows_caps_and_the_offset_resumes_after_the_last_returned_row() {
+    fn max_blocks_caps_and_the_offset_resumes_after_the_last_returned_block() {
         let dir = tempfile::tempdir().unwrap();
         let lines: Vec<String> = (0..10).map(|i| user(&format!("m{i}"))).collect();
         let p = write(dir.path(), &lines, None);
-        let (rows, off) = read_rows(&p, 0, 4);
-        assert_eq!(rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["m0", "m1", "m2", "m3"]);
-        let (rest, _) = read_rows(&p, off, 100);
-        assert_eq!(rest.first().unwrap().text, "m4");
+        let (blocks, off) = read_blocks(&p, 0, 4);
+        assert_eq!(blocks.len(), 4);
+        let (rest, _) = read_blocks(&p, off, 100);
+        assert_eq!(rest.first(), Some(&Block::Text { text: "m4".into() }));
         assert_eq!(rest.len(), 6);
     }
 
@@ -327,8 +454,9 @@ mod tests {
     fn long_texts_are_truncated() {
         let dir = tempfile::tempdir().unwrap();
         let p = write(dir.path(), &[user(&"y".repeat(5_000))], None);
-        let (rows, _) = read_rows(&p, 0, 10);
-        assert_eq!(rows[0].text.chars().count(), 2000);
+        let (blocks, _) = read_blocks(&p, 0, 10);
+        let Block::Prompt { text } = &blocks[0] else { panic!("{blocks:?}") };
+        assert_eq!(text.chars().count(), 2000);
     }
 
     #[test]
