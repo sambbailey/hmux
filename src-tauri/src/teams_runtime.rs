@@ -35,6 +35,12 @@ pub struct Teammate {
     pub active: bool,
 }
 
+/// Whether any of this lead's teammates is actively working (idle or done
+/// teammates are waiting, not working).
+pub fn has_running(core: &CoreState, agent_id: &str) -> bool {
+    lock(&core.teammates).get(agent_id).is_some_and(|l| l.iter().any(|t| t.status == Status::Running && !t.done))
+}
+
 /// The lead's teammates now: members of `team` whose pane is live in tmux.
 /// `previous` carries `done` across ticks until the member is active again.
 pub fn reconcile(team: Option<&Team>, live: &[PaneInfo], previous: &[Teammate]) -> Vec<Teammate> {

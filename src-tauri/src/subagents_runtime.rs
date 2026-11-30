@@ -100,6 +100,13 @@ fn cap(s: &str) -> String {
     s.chars().take(LAST_MESSAGE_CAP).collect()
 }
 
+/// Whether this lead has a subagent still working (not finished, not stale).
+pub fn has_running(core: &CoreState, agent_id: &str, now: u64) -> bool {
+    lock(&core.subagents)
+        .get(agent_id)
+        .is_some_and(|l| l.all.iter().any(|s| s.running && now.saturating_sub(s.last_activity_ms) <= STALE_MS))
+}
+
 /// Recompute what the UI shows; emit when it changed.
 fn publish(l: &mut LeadSubs, agent_id: &str, now: u64, sink: &mut impl EventSink) {
     let mut shown: Vec<Subagent> = l
