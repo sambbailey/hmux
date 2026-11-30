@@ -313,6 +313,7 @@ pub fn run() {
             commands::acp_state,
             commands::acp_commands,
             commands::acp_resume,
+            commands::acp_reload,
             commands::acp_login,
             commands::create_workspace,
             commands::select_workspace,

@@ -156,6 +156,8 @@ struct Tab {
     stderr: VecDeque<u8>,
     /// Slash commands the adapter advertised; kept across stop/restart.
     commands: Vec<AcpCommand>,
+    /// A reload was asked for mid-turn: do it once the turn has ended.
+    reload_after_turn: bool,
 }
 
 impl Tab {
@@ -366,7 +368,46 @@ impl AcpRuntime {
             Self::kill(agent_id, tab);
             tab.queued = None;
             tab.permissions.clear();
+            tab.reload_after_turn = false;
             self.set_state(agent_id, tab, AcpTabState::NotStarted);
+        }
+    }
+
+    /// Start the tab over: end the adapter, clear the conversation and load
+    /// the stored session again (no stored session leaves it not started).
+    pub fn reload(&self, agent_id: &str) {
+        {
+            let mut tabs = lock(&self.0.tabs);
+            let Some(tab) = tabs.get_mut(agent_id) else { return };
+            Self::kill(agent_id, tab);
+            tab.queued = None;
+            tab.permissions.clear();
+            tab.reload_after_turn = false;
+            tab.conv = Conversation::default();
+            self.set_state(agent_id, tab, AcpTabState::NotStarted);
+        }
+        self.0.sink.blocks_changed(agent_id, 0);
+        // `resume` takes the tabs lock itself.
+        self.resume(agent_id);
+    }
+
+    /// After an account change: reload every live tab. A tab mid-turn is
+    /// reloaded when its turn ends, not killed under the user.
+    pub fn reload_all(&self) {
+        let mut now = Vec::new();
+        {
+            let mut tabs = lock(&self.0.tabs);
+            for (id, tab) in tabs.iter_mut() {
+                let busy = matches!(tab.state(), AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. });
+                if tab.conn.is_some() && busy {
+                    tab.reload_after_turn = true;
+                } else if tab.conn.is_some() || tab.state() == AcpTabState::NotLoggedIn {
+                    now.push(id.clone());
+                }
+            }
+        }
+        for id in now {
+            self.reload(&id);
         }
     }
 
@@ -491,6 +532,7 @@ impl AcpRuntime {
     /// no longer the tab's (stopped or replaced).
     fn on_message(&self, agent_id: &str, gen: u64, msg: &Value) -> bool {
         let mut hooks = Vec::new();
+        let mut reload = false;
         {
             let mut tabs = lock(&self.0.tabs);
             let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
@@ -561,6 +603,11 @@ impl AcpRuntime {
                     let kind = rpc.as_u64().and_then(|n| tab.conn.as_mut().and_then(|c| c.pending.remove(&n)));
                     if let Some(kind) = kind {
                         self.on_response(agent_id, tab, kind, msg, &mut hooks);
+                        // A reload asked for mid-turn runs once the tab is idle again.
+                        if tab.reload_after_turn && (tab.conn.is_none() || tab.state() == AcpTabState::Ready) {
+                            tab.reload_after_turn = false;
+                            reload = tab.conn.is_some();
+                        }
                     }
                 }
                 _ => {}
@@ -568,6 +615,9 @@ impl AcpRuntime {
         }
         for h in hooks {
             self.hook(agent_id, h);
+        }
+        if reload {
+            self.reload(agent_id);
         }
         true
     }

@@ -693,6 +693,13 @@ pub fn acp_state(state: State<'_, AppState>, agent_id: String) -> CmdResult<crat
     Ok(acp(&state)?.state(&agent_id))
 }
 
+/// Start a Claude tab over: end its adapter and load the stored session again.
+#[tauri::command]
+pub fn acp_reload(state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
+    acp(&state)?.reload(&agent_id);
+    Ok(())
+}
+
 /// The slash commands a Claude tab's adapter advertised.
 #[tauri::command]
 pub fn acp_commands(state: State<'_, AppState>, agent_id: String) -> CmdResult<Vec<crate::acp_runtime::AcpCommand>> {

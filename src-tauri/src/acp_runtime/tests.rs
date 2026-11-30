@@ -560,3 +560,39 @@ fn available_commands_are_stored_and_announced() {
     assert_eq!(lock(&f.sink.commands).last().unwrap().1.len(), 2);
     assert!(f.rt.blocks(&f.id, 0).iter().all(|b| !format!("{b:?}").contains("review")), "not a chat block");
 }
+
+#[test]
+fn reload_replays_history_once() {
+    let f = fx(Script { load: true, commands: vec![json!({"name": "compact", "description": "Compact"})], ..Script::default() });
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready && f.rt.blocks(&f.id, 0).len() == 2);
+    wait_for("commands", || !f.rt.commands(&f.id).is_empty());
+    f.rt.reload(&f.id);
+    assert!(!f.rt.commands(&f.id).is_empty(), "commands survive the reload");
+    wait_for("reloaded", || f.rt.state(&f.id) == AcpTabState::Ready && f.fake.launches.load(Ordering::SeqCst) == 2);
+    assert_eq!(f.rt.blocks(&f.id, 0).len(), 2, "history once, not twice");
+    assert_eq!(lock(&f.fake.seen).methods.iter().filter(|m| *m == "session/prompt").count(), 1, "no prompt resent");
+    assert!(!f.rt.commands(&f.id).is_empty());
+}
+
+#[test]
+fn reload_all_defers_busy_tab_until_turn_ends() {
+    let f = fx(Script { load: true, permission: true, ..Script::default() });
+    f.rt.prompt(&f.id, "go").unwrap();
+    wait_for("permission", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    f.rt.reload_all();
+    assert_eq!(f.fake.launches.load(Ordering::SeqCst), 1, "busy tab not killed");
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
+    f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
+    wait_for("reloaded after turn", || f.fake.launches.load(Ordering::SeqCst) == 2 && f.rt.state(&f.id) == AcpTabState::Ready);
+    assert!(lock(&f.sink.statuses).iter().any(|(_, s)| *s == Status::Done), "turn end emitted before the reload");
+}
+
+#[test]
+fn reload_all_clears_not_logged_in() {
+    let f = fx(Script { logged_out: true, ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("not logged in", || f.rt.state(&f.id) == AcpTabState::NotLoggedIn);
+    f.rt.reload_all();
+    wait_for("cleared", || f.rt.state(&f.id) != AcpTabState::NotLoggedIn);
+}
