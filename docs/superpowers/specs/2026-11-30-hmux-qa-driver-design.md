@@ -10,11 +10,11 @@ A QA agent (or a human with a shell) can operate and inspect the real `hmux QA` 
 - **Caller:** ops named `qa.*` need no agent id (any `agent_id` is accepted, e.g. `"qa"`); other ops are unchanged.
 - **Ops** (request `op`, JSON `args` → `data`):
   - `qa.eval {js}` → runs `js` in the main webview and returns its JSON-serialisable result (promises awaited); 10 s timeout; page errors come back as an error. This is the foundation for the next three.
-  - `qa.click {selector}`, `qa.text {selector}`, `qa.key {key, ctrl?, alt?, shift?, meta?, target?}` — thin wrappers over `qa.eval`; `click`/`key` fail with `not_found` when nothing matches; `text` returns the matched elements' text and attributes (`title`, `aria-label`, `aria-selected`, `class`).
-  - `qa.state {}` → the same state the UI loads (`get_state`): projects, agents, statuses, model, effort, usage.
+  - `qa.click {selector}`, `qa.text {selector}`, `qa.key {key, ctrl?, alt?, shift?, meta?, selector?}` — thin wrappers over `qa.eval`; `click`/`key` fail with `not_found` when nothing matches; `text` returns the matched elements' text and attributes (`title`, `aria-label`, `aria-selected`, `class`).
+  - `qa.state {}` → the same state the UI loads (`get_state`): projects, agents, statuses, model, effort (plan usage is not included; read it from the title-bar card with `qa.text`).
   - `qa.add_project {path}`, `qa.new_agent {workspace_id, kind}`, `qa.restart_agent {agent_id}`, `qa.select_agent {agent_id}`, `qa.quit {}` — call the same code paths as the commands/UI.
 - **Result path for `qa.eval`:** the app injects JS that calls a QA-only Tauri command `qa_result(id, ok, value)`; the request thread waits for it. No new network surface.
-- **CLI:** `hmux qa eval '<js>'`, `click`, `text`, `key`, `state`, `add-project`, `new-agent`, `restart-agent`, `select-agent`, `quit` (all `--json`). Exit codes as for `hmux term`; against a non-QA app the ops reply `unknown_op` (exit 1).
+- **CLI:** `hmux qa eval '<js>'`, `click`, `text`, `key`, `state`, `add-project`, `new-agent`, `restart-agent`, `select-agent`, `quit` (all `--json`). Exit codes as for `hmux term`; against a non-QA app the ops reply `unknown_op` (exit 1). The CLI only ever targets a QA socket (`--socket`, `HMUX_QA_SOCKET`, `HMUX_SOCKET` when it names a hmux-qa path, else the QA default).
 - **Screenshots** stay with the shell (`screencapture -l <window id>`), which QA already does; no driver op.
 - **Isolation for testers:** the QA app already has its own bundle id, data dir and tmux socket (`scripts/build-qa.sh --open`), so a tester can run it beside Dev and prod; `HMUX_DATA_DIR` / `HMUX_TMUX_SOCKET` give each run a throwaway state.
 - **Docs:** `docs/dev-vs-prod.md` gets a QA-driver section with a copy-paste smoke script.

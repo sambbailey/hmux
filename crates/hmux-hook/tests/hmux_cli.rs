@@ -302,16 +302,33 @@ fn qa_works_without_agent_env_and_resolves_the_socket_in_order() {
     let dir = tempfile::tempdir().unwrap();
     let (flag, rx_flag) = serve(&dir.path().join("flag"), |r| Response::ok(r.id, json!("flag")));
     let (qa_env, rx_qa) = serve(&dir.path().join("qaenv"), |r| Response::ok(r.id, json!("qaenv")));
-    let (plain, rx_plain) = serve(&dir.path().join("plain"), |r| Response::ok(r.id, json!("plain")));
-    let envs: [(&str, &Path); 2] = [("HMUX_QA_SOCKET", qa_env.as_path()), ("HMUX_SOCKET", plain.as_path())];
+    // HMUX_SOCKET is only honoured when it is a QA app's socket (inside a hmux QA tab).
+    let (own, rx_own) = serve(&dir.path().join("hmux-qa-tab"), |r| Response::ok(r.id, json!("own")));
+    let envs: [(&str, &Path); 2] = [("HMUX_QA_SOCKET", qa_env.as_path()), ("HMUX_SOCKET", own.as_path())];
     // flag beats both
     assert_eq!(stdout(&hmux_env(&["qa", "eval", "1", "--socket", flag.to_str().unwrap()], &envs)), "flag\n");
     // HMUX_QA_SOCKET beats HMUX_SOCKET
     assert_eq!(stdout(&hmux_env(&["qa", "eval", "1"], &envs)), "qaenv\n");
-    // HMUX_SOCKET alone; no HMUX_AGENT_ID needed
-    assert_eq!(stdout(&hmux_env(&["qa", "eval", "1"], &envs[1..])), "plain\n");
-    for rx in [&rx_flag, &rx_qa, &rx_plain] {
+    // HMUX_SOCKET alone, from inside a QA tab; no HMUX_AGENT_ID needed
+    assert_eq!(stdout(&hmux_env(&["qa", "eval", "1"], &envs[1..])), "own\n");
+    for rx in [&rx_flag, &rx_qa, &rx_own] {
         assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap().agent_id, "qa");
+    }
+}
+
+#[test]
+fn qa_never_follows_a_prod_or_dev_socket_from_the_environment() {
+    // Run from inside a prod or dev hmux tab: HMUX_SOCKET is that app's socket.
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["hmux", "hmux-dev"] {
+        let (sock, rx) = serve(&dir.path().join(name), |r| Response::ok(r.id, json!("WRONG APP")));
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // Point the default location at an empty home so the QA default does not exist.
+        let out = hmux_env(&["qa", "state"], &[("HMUX_SOCKET", sock.as_path()), ("HOME", home.as_path())]);
+        assert_eq!(out.status.code(), Some(2), "{name}: {}{}", stdout(&out), stderr(&out));
+        assert!(rx.try_recv().is_err(), "{name}: no request may reach a non-QA app");
+        assert!(stderr(&out).contains("hmux-qa/hmux.sock"), "the error names the QA socket it tried: {}", stderr(&out));
     }
 }
 

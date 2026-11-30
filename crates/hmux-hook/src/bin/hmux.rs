@@ -219,12 +219,14 @@ fn parse_qa(sub: &str, rest: &[String]) -> Result<Cmd, String> {
     Ok(Cmd { op, args, json: json_out, qa: true, socket })
 }
 
-/// The QA app's socket: `--socket`, `HMUX_QA_SOCKET`, `HMUX_SOCKET`, else
-/// `<platform data dir>/hmux-qa/hmux.sock`.
+/// The QA app's socket: `--socket`, `HMUX_QA_SOCKET`, `HMUX_SOCKET` (only when
+/// it is a QA app's socket, i.e. we run inside a hmux QA tab), else
+/// `<platform data dir>/hmux-qa/hmux.sock`. A prod or dev tab's `HMUX_SOCKET`
+/// is never followed: `hmux qa` must not talk to those apps.
 fn qa_socket(flag: Option<String>) -> Option<PathBuf> {
     flag.map(PathBuf::from)
         .or_else(|| std::env::var_os("HMUX_QA_SOCKET").filter(|v| !v.is_empty()).map(PathBuf::from))
-        .or_else(|| hmux_core::env::var("SOCKET").map(PathBuf::from))
+        .or_else(|| hmux_core::env::var("SOCKET").filter(|p| p.contains("hmux-qa")).map(PathBuf::from))
         .or_else(|| dirs::data_dir().map(|d| d.join("hmux-qa").join("hmux.sock")))
 }
 
@@ -301,6 +303,7 @@ fn main() {
     };
     let resp = match ipc::request(&socket, &req, deadline) {
         Ok(r) => r,
+        Err(e) if cmd.qa => die(2, format!("cannot reach the hmux QA app at {} ({e})", socket.display())),
         Err(e) => die(2, format!("cannot reach the hmux app ({e})")),
     };
     if !resp.ok {

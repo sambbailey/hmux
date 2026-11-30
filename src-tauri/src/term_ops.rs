@@ -31,6 +31,11 @@ struct Caller {
 }
 
 pub fn handle(state: &AppState, req: Request, sink: &mut impl EventSink) -> Response {
+    // `qa.*` belongs to the QA build's driver (answered before this point
+    // there); anywhere else it is a plain unknown op for every caller.
+    if req.op.starts_with("qa.") {
+        return Response::err(req.id, "unknown_op", "qa.* is only available in a hmux QA build");
+    }
     let caller = {
         let store = lock(&state.store);
         store.agent(&AgentId(req.agent_id.clone())).map(|a| Caller {
@@ -549,9 +554,14 @@ mod tests {
     #[test]
     fn qa_ops_are_refused_without_the_qa_feature() {
         let f = fx();
+        // The same plain answer for any caller, checked before who is asking.
         let (r, _) = call(&f, "qa", "qa.eval", json!({"js": "1"}));
-        assert_eq!(code(r), "unknown_agent");
+        assert_eq!(code(r), "unknown_op");
         let (r, _) = call(&f, &f.caller.0, "qa.eval", json!({"js": "1"}));
         assert_eq!(code(r), "unknown_op", "even a real agent cannot reach it");
+        let (r, _) = call(&f, "nobody", "qa.state", json!({}));
+        let e = r.error.unwrap();
+        assert_eq!(e.code, "unknown_op");
+        assert!(e.message.contains("QA"), "{}", e.message);
     }
 }

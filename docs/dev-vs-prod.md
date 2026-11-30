@@ -56,8 +56,9 @@ Only the QA build can be operated from a script, over its own request socket
 (`<data dir>/hmux.sock`, mode 0600). Prod and dev builds contain none of this
 code. `hmux qa …` (the `hmux-cli` binary; the QA app links it as
 `<data dir>/bin/hmux`) finds the socket with `--socket PATH`, else
-`HMUX_QA_SOCKET`, else `HMUX_SOCKET`, else `~/Library/Application
-Support/hmux-qa/hmux.sock`. Add `--json` for JSON output; exit codes are 0 ok,
+`HMUX_QA_SOCKET`, else `HMUX_SOCKET` (only when it is a QA app's socket, so
+run from a prod or dev tab it is ignored and never reaches those apps), else
+`~/Library/Application Support/hmux-qa/hmux.sock`. Add `--json` for JSON output; exit codes are 0 ok,
 1 error, 2 app unreachable, 3 nothing matched.
 
 | Command | Does |
