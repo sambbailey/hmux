@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Build | `1394429` (master), debug dev bundle `target/debug/bundle/macos/hmux Dev.app` (binaries built 09:29), app pid 87068, running throughout (never restarted by QA) |
+| Build | `1394429` (master), debug dev bundle `target/debug/bundle/macos/hmux Dev.app` (binaries built 09:29), app pid 87068 until **one owner-approved quit + relaunch at 09:44** (§6.4); no other restarts |
 | macOS | 27.0 (26A428) |
 | Claude Code | 2.1.332 |
 | Data dir / sockets | `~/Library/Application Support/hmux-dev`, `tmux -L hmux-dev`, `hmux-dev/hmux.sock` |
@@ -110,8 +110,20 @@ Legend: PASS, FAIL (bug filed), PARTIAL, UNTESTED (with reason).
 | 6.1 | Tab bar with many tabs (109) | PARTIAL: no lag in the app (CPU 0.2 % idle, 12.9 % during the new/close loop; RSS 130 → 146 MB; thread count stable at 23–24), but see O-13 (overflow) |
 | 6.2 | Long names truncated with an ellipsis | PASS (screenshot) |
 | 6.3 | GUI create/rename/close of agent and Terminal tabs, project dropdown, ⌥⌘1–9, restart/stop, status dots/timers, window resize | UNTESTED (needs GUI) |
-| 6.4 | Quit + relaunch with tabs persisting, tmux sessions surviving | UNTESTED: the lead held the restart (it would detach the owner's panes) |
+| 6.4 | Quit + relaunch with tabs persisting, tmux sessions surviving | **PASS** (one restart, approved by the owner, 09:44): see §6.4 below |
 | 6.5 | Leaked tmux servers / processes after the tests | PASS for QA: all 107 CLI tabs closed, no `hmx-w7083f2-*` sessions left except the owner's `agent 1`, no extra tmux servers. See O-14 for pre-existing test-suite debris |
+
+### §6.4 Quit + relaunch (done once, owner-approved)
+
+Method: `osascript -e 'tell application id "com.hmux.app.dev" to quit'` at 09:44:04, then `open ".../hmux Dev.app"` at 09:44:13. Before and after I recorded `store.json`, `tmux -L hmux-dev list-sessions` and `list-panes` (pane pids). Prod hmux (pid 92593) was untouched throughout.
+
+- Quit took 0.17 s. Log: `detach a8c7abb` / `exit: panes detached, tmux sessions left running`.
+- While Dev was down, all 5 sessions were alive (now unattached). `hmux term ls` exited **2** ("Connection refused"), as specified. The stale socket file is left behind; the relaunch rebinds it without problems.
+- Relaunch: `startup complete` after 0.82 s, CLI answering after 0.85 s, `reconciled 5 live session(s)`.
+- **tmux:** same 5 sessions (same names and creation times) and **identical pane pids**, so no process was restarted. The `attach` came back for the focused agent only (`a8c7abb`, 144x36).
+- **store.json:** no field changed for any agent. Tab order is the same in both projects, statuses (all idle), `status_changed_ms` (timers), model, effort, `selected_workspace_id` (hmux-qa-proj) and `last_agent_id` are all kept. The focused tab after relaunch is the one focused before (`a8c7abb`).
+- Screenshot `08-after-restart.png`: the project and tab are correct and the rings show. **The effort pill was missing** until the first statusline push 50 s later (`09-crop.png` shows "Medium" again). See O-17.
+- Not visible to me: the dots and timers of other tabs, and the agmen project's tabs (only the selected project is on screen).
 
 ## Bugs
 
@@ -174,10 +186,12 @@ Legend: PASS, FAIL (bug filed), PARTIAL, UNTESTED (with reason).
 - **O-15 Effort pill depended on the prod hook:** before 09:32 the installed prod `hmux-hook` had no effort support (`strings | grep -c effort` = 0). All Dev agents reported `effort: None` while Claude showed "medium · /effort". After the owner installed the new prod build, effort was reported within 2 minutes. This is known and documented in dev-vs-prod.md, but worth a hint in the UI.
 - **O-16 Title ring vs Claude's statusline:** the ring showed 13 % while Claude's own statusline showed `5h:12%` (and Week 78 % vs `wk:77%`). This comes from the never-decrease merge plus a fresher poll. Users comparing them may be confused.
 
+- **O-17 Effort pill disappears after an app relaunch until the agent's next statusline push.** Seen once: 50 s here; with Claude's `refreshInterval: 60` it can be up to a minute, longer for an agent that sits idle. The level is still stored (`effort: "medium"` in store.json), but the "live" flag isn't persisted (`effort_live` is absent from store.json), so `live_effort()` is None after startup. This matches the spec's "hidden until reported" rule, but the pill flickers away on every relaunch. The model pill does not.
+- **O-18 (capture artefact, not an app bug):** a screenshot of the Dev window while prod hmux covered it was blank grey (`07-before-restart.png`). WebKit stops painting occluded windows. I mention it only so nobody reads that screenshot as a crash.
+
 ## Not tested, and why
 
 - **Everything that needs clicks, keys or hover**, because this session had no computer-use tools: effort and model picker panels (rows, ✓, keyboard, outside click, focus return, busy hint, pending dimming, `/effort` typing), the usage card (freshness footer, ↻ Refresh floor, "next check in"), Settings → Claude Code toggles and the interval select, GUI create/rename/close of tabs and projects, the project dropdown, ⌥⌘1–9, restart/stop agent (so `--effort` on relaunch, B-5), status dots/timers, window resize, the tab tooltip "created by", and how odd and emoji names render in the tab bar.
-- **App quit + relaunch persistence:** held by the lead (it would detach the owner's panes).
 - **`close` refusing a GUI-created Terminal tab:** no owner-made Terminal tab existed in the throwaway project during testing; the code path (`created_by` is None → `forbidden`) is the same one as for the Claude agent, which was refused.
 - **Real Claude effort switching:** deliberately not done, to avoid spending the owner's quota.
 
