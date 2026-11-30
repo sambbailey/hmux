@@ -22,6 +22,8 @@ pub struct Member {
 pub struct Team {
     pub name: String,
     pub lead_session_id: String,
+    /// `leadProcess.pid`: the lead's Claude process (its pane's process in hmux).
+    pub lead_pid: Option<u32>,
     /// Only `backendType == "tmux"` members with a `%N` pane id.
     pub members: Vec<Member>,
 }
@@ -57,18 +59,33 @@ pub fn parse_team(json: &str) -> Option<Team> {
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(parse_member).collect())
         .unwrap_or_default();
-    Some(Team { name: str_of(&v, "name")?, lead_session_id: str_of(&v, "leadSessionId")?, members })
+    let lead_pid = v
+        .get("leadProcess")
+        .and_then(|p| p.get("pid"))
+        .and_then(Value::as_u64)
+        .and_then(|p| u32::try_from(p).ok());
+    Some(Team { name: str_of(&v, "name")?, lead_session_id: str_of(&v, "leadSessionId")?, lead_pid, members })
+}
+
+/// The team whose lead process is `pid`: how hmux finds a team when its stored
+/// Claude session id is stale.
+pub fn find_team_by_pid(teams_dir: &Path, pid: u32) -> Option<Team> {
+    read_teams(teams_dir).find(|t| t.lead_pid == Some(pid))
+}
+
+fn read_teams(teams_dir: &Path) -> impl Iterator<Item = Team> {
+    std::fs::read_dir(teams_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("config.json")).ok())
+        .filter_map(|c| parse_team(&c))
 }
 
 /// The team led by `lead_session_id`, scanning `<teams_dir>/*/config.json`.
 /// Unreadable or broken entries are skipped.
 pub fn find_team(teams_dir: &Path, lead_session_id: &str) -> Option<Team> {
-    std::fs::read_dir(teams_dir)
-        .ok()?
-        .flatten()
-        .filter_map(|e| std::fs::read_to_string(e.path().join("config.json")).ok())
-        .filter_map(|c| parse_team(&c))
-        .find(|t| t.lead_session_id == lead_session_id)
+    read_teams(teams_dir).find(|t| t.lead_session_id == lead_session_id)
 }
 
 #[cfg(test)]
@@ -108,6 +125,19 @@ mod tests {
         assert!(parse_team(r#"{"name":"x","members":[]}"#).is_none(), "no leadSessionId");
         let empty = parse_team(r#"{"name":"x","leadSessionId":"s","members":"nope"}"#).unwrap();
         assert!(empty.members.is_empty());
+    }
+
+    #[test]
+    fn find_team_by_pid_matches_the_lead_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("session-aaaa1111");
+        std::fs::create_dir_all(&p).unwrap();
+        let c = CONFIG.replace("\"members\"", "\"leadProcess\":{\"pid\":4242,\"x\":1},\"members\"");
+        std::fs::write(p.join("config.json"), &c).unwrap();
+        assert_eq!(parse_team(&c).unwrap().lead_pid, Some(4242));
+        assert_eq!(parse_team(CONFIG).unwrap().lead_pid, None);
+        assert!(find_team_by_pid(dir.path(), 4242).is_some());
+        assert!(find_team_by_pid(dir.path(), 1).is_none());
     }
 
     #[test]

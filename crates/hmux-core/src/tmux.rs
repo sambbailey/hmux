@@ -165,6 +165,8 @@ pub struct PaneInfo {
     pub dead: bool,
     /// Its window is zoomed on one pane.
     pub zoomed: bool,
+    /// The pane's process id (`#{pane_pid}`).
+    pub pid: u32,
 }
 
 const NOT_FOUND: &str = "tmux not found — install with: brew install tmux";
@@ -279,7 +281,7 @@ impl Tmux {
             "-t",
             &target,
             "-F",
-            "#{pane_id} #{pane_dead} #{window_zoomed_flag}",
+            "#{pane_id} #{pane_dead} #{window_zoomed_flag} #{pane_pid}",
         ])?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
@@ -296,6 +298,7 @@ impl Tmux {
                     id: it.next()?.to_string(),
                     dead: it.next()? == "1",
                     zoomed: it.next()? == "1",
+                    pid: it.next()?.parse().ok()?,
                 })
             })
             .collect())

@@ -7,12 +7,14 @@ use std::time::Duration;
 
 use hmux_core::status::Status;
 use hmux_core::store::AgentKind;
-use hmux_core::teams::{find_team, Team};
+use hmux_core::ids::AgentId;
+use hmux_core::teams::{find_team, find_team_by_pid, Team};
 use hmux_core::tmux::PaneInfo;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use crate::app_state::{lock, AppState, CoreState};
+use crate::eventlog;
 use crate::hooks_runtime::{AppSink, EventSink};
 
 /// A teammate shown under its lead's tab. Runtime only.
@@ -81,30 +83,52 @@ pub fn tick(
     sink: &mut impl EventSink,
 ) {
     let enabled = lock(&core.settings).agent_teams;
-    // (agent id, tmux session, claude session id). An agent without a known
-    // lead pane (made before it was recorded) has no way back to the lead, so
-    // it gets no teammate tabs.
-    let candidates: Vec<(String, String, String)> = if enabled {
+    // (agent id, tmux session, claude session id, lead pane). An agent without
+    // a known lead pane (made before it was recorded) has no way back to the
+    // lead, so it gets no teammate tabs.
+    let candidates: Vec<(String, String, Option<String>, String)> = if enabled {
         lock(&core.store)
             .workspaces
             .iter()
             .flat_map(|w| w.agents.iter())
             .filter(|a| (a.kind == AgentKind::Claude || a.claude_active) && a.status != Status::Stopped)
-            .filter(|a| a.lead_pane.is_some())
-            .filter_map(|a| Some((a.id.0.clone(), a.session.clone(), a.claude_session_id.clone()?)))
+            .filter_map(|a| {
+                Some((a.id.0.clone(), a.session.clone(), a.claude_session_id.clone(), a.lead_pane.clone()?))
+            })
             .collect()
     } else {
         vec![]
     };
-    // File and tmux reads happen before the teammates lock is taken.
-    let observed: Vec<(String, Option<Team>, Vec<PaneInfo>)> = candidates
-        .iter()
-        .map(|(id, session, sid)| {
-            let team = find_team(teams_dir, sid);
-            let live = if team.is_some() { list_panes(session) } else { vec![] };
-            (id.clone(), team, live)
-        })
-        .collect();
+    // File and tmux reads happen before the teammates lock is taken. A team is
+    // found by the stored session id, else by the lead pane's process id (the
+    // stored id can be stale); a team found the second way repairs the id.
+    let mut observed: Vec<(String, Option<Team>, Vec<PaneInfo>)> = Vec::new();
+    let mut heals: Vec<(String, String)> = Vec::new();
+    for (id, session, sid, lead_pane) in &candidates {
+        let live = list_panes(session);
+        let team = sid.as_deref().and_then(|s| find_team(teams_dir, s)).or_else(|| {
+            let pid = live.iter().find(|p| &p.id == lead_pane)?.pid;
+            find_team_by_pid(teams_dir, pid)
+        });
+        if let Some(t) = &team {
+            if sid.as_deref() != Some(t.lead_session_id.as_str()) {
+                heals.push((id.clone(), t.lead_session_id.clone()));
+            }
+        }
+        observed.push((id.clone(), team, live));
+    }
+    if !heals.is_empty() {
+        let mut store = lock(&core.store);
+        for (id, sid) in &heals {
+            if let Some(a) = store.agent_mut(&AgentId(id.clone())) {
+                eventlog::log(format!("claude session id of {id} repaired from its team: {sid}"));
+                a.claude_session_id = Some(sid.clone());
+            }
+        }
+        if let Err(e) = store.save() {
+            eventlog::log(format!("store save failed: {e:#}"));
+        }
+    }
     let mut map = lock(&core.teammates);
     let stale: Vec<String> =
         map.keys().filter(|k| !candidates.iter().any(|c| &c.0 == *k)).cloned().collect();
@@ -155,10 +179,10 @@ mod tests {
         }
     }
     fn team(members: Vec<Member>) -> Team {
-        Team { name: "t".into(), lead_session_id: "s".into(), members }
+        Team { name: "t".into(), lead_session_id: "s".into(), lead_pid: None, members }
     }
     fn pane(id: &str, dead: bool) -> PaneInfo {
-        PaneInfo { id: id.into(), dead, zoomed: false }
+        PaneInfo { id: id.into(), dead, zoomed: false, pid: 4242 }
     }
 
     #[test]
@@ -177,6 +201,25 @@ mod tests {
         let again = reconcile(Some(&still_active), &live, &mid);
         assert!(!again[0].done);
         assert_eq!(again[0].status, Status::Running);
+    }
+
+    #[test]
+    fn tick_matches_by_lead_process_and_repairs_a_corrupted_session_id() {
+        // Stored session id is wrong (a teammate's SessionStart overwrote it);
+        // the team still belongs to the lead because its process is the lead pane's.
+        let w = world(Some("not-the-leads"), true);
+        let cfg = CONFIG.replace("\"members\"", "\"leadProcess\":{\"pid\":4242},\"members\"");
+        std::fs::write(w.teams.join("session-1/config.json"), cfg).unwrap();
+        let mut rec = Rec::default();
+        let lead_pane_first = |_: &str| vec![pane("%0", false), pane("%1", false), pane("%2", false)];
+        tick(&w.core, &w.teams, &lead_pane_first, &mut rec);
+        assert_eq!(rec.0.len(), 1, "team found via pid");
+        let store = w.core.store.lock().unwrap();
+        assert_eq!(
+            store.agent(&AgentId(w.agent.clone())).unwrap().claude_session_id.as_deref(),
+            Some("sess"),
+            "session id healed from the team config"
+        );
     }
 
     #[test]
@@ -240,7 +283,6 @@ mod tests {
     // ---- tick ----
 
     use std::path::Path;
-    use hmux_core::ids::AgentId;
     use hmux_core::paths::Paths;
     use hmux_core::store::{AgentKind, Store};
 

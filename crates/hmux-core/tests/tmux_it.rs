@@ -61,6 +61,7 @@ fn list_panes_sees_split_panes_and_empty_for_missing() {
     assert_eq!(panes.len(), 2, "{panes:?}");
     assert!(panes.iter().all(|p| p.id.starts_with('%') && !p.dead && !p.zoomed), "{panes:?}");
     assert!(panes.iter().any(|p| p.id == first));
+    assert!(panes.iter().all(|p| p.pid > 1), "pane pids: {panes:?}");
     assert!(g.tmux.list_panes("hmx-wtest-nope").unwrap().is_empty());
 }
 
