@@ -1,0 +1,463 @@
+//! `term.*` requests from `hmux term …`: open, list, read, type into and
+//! close terminal tabs in the caller's own project.
+
+use std::path::{Path, PathBuf};
+
+use hmux_core::ids::{AgentId, WorkspaceId};
+use hmux_core::ipc::{Request, Response};
+use hmux_core::store::{validate_agent_name, AgentKind};
+use serde_json::{json, Value};
+
+use crate::app_state::{default_shell, lock, status_name, AppState};
+use crate::eventlog;
+use crate::hooks_runtime::EventSink;
+
+/// Lines returned by `term.read` when `tail` is not given.
+const DEFAULT_TAIL: usize = 200;
+/// Most lines one `term.read` may ask for.
+const MAX_TAIL: usize = 10_000;
+
+/// An error reply's `(code, message)`.
+type Fail = (&'static str, String);
+
+fn fail<T>(code: &'static str, msg: impl Into<String>) -> Result<T, Fail> {
+    Err((code, msg.into()))
+}
+
+/// Who is asking: their workspace and display name.
+struct Caller {
+    ws: WorkspaceId,
+    name: String,
+}
+
+pub fn handle(state: &AppState, req: Request, sink: &mut impl EventSink) -> Response {
+    let caller = {
+        let store = lock(&state.store);
+        store.agent(&AgentId(req.agent_id.clone())).map(|a| Caller {
+            ws: a.workspace_id.clone(),
+            name: a.name.clone(),
+        })
+    };
+    let Some(caller) = caller else {
+        return Response::err(req.id, "unknown_agent", format!("no agent {}", req.agent_id));
+    };
+    let out = match req.op.as_str() {
+        "term.new" => new(state, &caller, &req.args, sink),
+        "term.ls" => ls(state, &caller),
+        "term.read" => read(state, &caller, &req.args),
+        "term.send" => send(state, &caller, &req.args),
+        "term.close" => close(state, &caller, &req.args, sink),
+        other => fail("unknown_op", format!("unknown op {other}")),
+    };
+    match out {
+        Ok(data) => Response::ok(req.id, data),
+        Err((code, msg)) => Response::err(req.id, code, msg),
+    }
+}
+
+fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str)
+}
+
+/// `'…'` with embedded quotes escaped, safe inside `sh -c`.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// A login shell that runs `cmd` verbatim, then stays open as a login shell.
+fn shell_command_for(cmd: &[String]) -> Vec<String> {
+    let shell = default_shell();
+    let quoted: Vec<String> = cmd.iter().map(|a| sh_quote(a)).collect();
+    let script = format!("{}; exec {} -l", quoted.join(" "), sh_quote(&shell));
+    vec![shell, "-l".into(), "-c".into(), script]
+}
+
+/// `cwd` (relative to the project folder, or absolute) when it is an existing
+/// directory inside the project.
+fn project_cwd(root: &Path, cwd: &str) -> Result<PathBuf, Fail> {
+    let root = root.canonicalize().map_err(|e| ("tmux", format!("project folder: {e}")))?;
+    let want = if Path::new(cwd).is_absolute() { PathBuf::from(cwd) } else { root.join(cwd) };
+    match want.canonicalize() {
+        Ok(p) if p.is_dir() && p.starts_with(&root) => Ok(p),
+        _ => fail("bad_args", format!("cwd {cwd} is not a directory inside the project")),
+    }
+}
+
+fn new(state: &AppState, caller: &Caller, args: &Value, sink: &mut impl EventSink) -> Result<Value, Fail> {
+    let name = validate_agent_name(str_arg(args, "name").unwrap_or(""))
+        .map_err(|e| ("bad_args", format!("{e:#}")))?;
+    let cmd: Vec<String> = match args.get("cmd") {
+        None | Some(Value::Null) => vec![],
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|v| v.as_str().map(str::to_string))
+            .collect::<Option<_>>()
+            .ok_or(("bad_args", "cmd must be a list of strings".to_string()))?,
+        Some(_) => return fail("bad_args", "cmd must be a list of strings"),
+    };
+    let cwd = match str_arg(args, "cwd") {
+        None => None,
+        Some(c) => {
+            let root = lock(&state.store)
+                .workspace(&caller.ws)
+                .map(|w| w.path.clone())
+                .ok_or(("not_found", "project is gone".to_string()))?;
+            Some(project_cwd(&root, c)?)
+        }
+    };
+    let command = (!cmd.is_empty()).then(|| shell_command_for(&cmd));
+    let id = state
+        .spawn_agent_full(&caller.ws, Some(&name), AgentKind::Shell, command, cwd, Some(caller.name.clone()))
+        .map_err(|e| ("tmux", format!("{e:#}")))?;
+    eventlog::log(format!("term.new {id} '{name}' by {}", caller.name));
+    sink.workspaces_changed();
+    Ok(json!({"id": id.0, "name": name}))
+}
+
+fn ls(state: &AppState, caller: &Caller) -> Result<Value, Fail> {
+    let store = lock(&state.store);
+    let Some(w) = store.workspace(&caller.ws) else {
+        return fail("not_found", "project is gone");
+    };
+    let rows: Vec<Value> = w
+        .agents
+        .iter()
+        .map(|a| {
+            json!({
+                "id": a.id.0,
+                "name": a.name,
+                "kind": serde_json::to_value(a.kind).unwrap_or(Value::Null),
+                "status": status_name(a.status),
+            })
+        })
+        .collect();
+    Ok(Value::Array(rows))
+}
+
+/// The one tab of the caller's project that `target` (id or name) names:
+/// `(id, tmux session, kind, created via the CLI)`.
+fn resolve(state: &AppState, caller: &Caller, args: &Value) -> Result<(AgentId, String, AgentKind, bool), Fail> {
+    let Some(target) = str_arg(args, "target").filter(|t| !t.is_empty()) else {
+        return fail("bad_args", "target is required");
+    };
+    let store = lock(&state.store);
+    let found = store.find_in_workspace(&caller.ws, target);
+    match found.as_slice() {
+        [] => fail("not_found", format!("no terminal named or numbered {target}")),
+        [a] => Ok((a.id.clone(), a.session.clone(), a.kind, a.created_by.is_some())),
+        many => {
+            let ids: Vec<&str> = many.iter().map(|a| a.id.0.as_str()).collect();
+            fail("ambiguous", format!("{target} matches several tabs: {}", ids.join(", ")))
+        }
+    }
+}
+
+fn read(state: &AppState, caller: &Caller, args: &Value) -> Result<Value, Fail> {
+    let (_, session, _, _) = resolve(state, caller, args)?;
+    let tail = args
+        .get("tail")
+        .and_then(Value::as_u64)
+        .map_or(DEFAULT_TAIL, |n| n as usize)
+        .clamp(1, MAX_TAIL);
+    let text = state.tmux.capture_pane(&session, tail).map_err(|e| ("tmux", format!("{e:#}")))?;
+    Ok(json!({"text": text}))
+}
+
+fn send(state: &AppState, caller: &Caller, args: &Value) -> Result<Value, Fail> {
+    let (_, session, _, _) = resolve(state, caller, args)?;
+    let text = str_arg(args, "text").unwrap_or("");
+    let tmux = |e: anyhow::Error| ("tmux", format!("{e:#}"));
+    if !text.is_empty() {
+        state.tmux.send_literal(&session, text).map_err(tmux)?;
+    }
+    if args.get("enter").and_then(Value::as_bool).unwrap_or(false) {
+        state.tmux.send_enter(&session).map_err(tmux)?;
+    }
+    Ok(json!({}))
+}
+
+fn close(state: &AppState, caller: &Caller, args: &Value, sink: &mut impl EventSink) -> Result<Value, Fail> {
+    let (id, _, kind, by_cli) = resolve(state, caller, args)?;
+    if kind != AgentKind::Shell || !by_cli {
+        return fail("forbidden", "only terminals opened with `hmux term new` can be closed");
+    }
+    state.remove_agent(&id.0, sink).map_err(|e| ("tmux", format!("{e:#}")))?;
+    Ok(json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use hmux_core::ipc::{Request, Response, PROTOCOL_VERSION};
+    use hmux_core::paths::Paths;
+    use hmux_core::status::Status;
+    use hmux_core::store::{AgentKind, Store};
+    use hmux_core::tmux::Tmux;
+    use serde_json::json;
+
+    use super::*;
+    use crate::app_state::{lock, CoreState};
+    use crate::notify::{Banner, Notifier};
+    use hmux_core::ids::{AgentId, WorkspaceId};
+
+    struct NoNotify;
+    impl Notifier for NoNotify {
+        fn request_permission(&self) {}
+        fn notify(&self, _b: Banner) {}
+    }
+
+    #[derive(Default)]
+    struct Sink {
+        changed: usize,
+        removed: Vec<String>,
+    }
+    impl EventSink for Sink {
+        fn agent_status(&mut self, _: &str, _: Status, _: bool) {}
+        fn agent_removed(&mut self, id: &str) {
+            self.removed.push(id.to_string());
+        }
+        fn workspaces_changed(&mut self) {
+            self.changed += 1;
+        }
+    }
+
+    struct Fx {
+        state: AppState,
+        ws: WorkspaceId,
+        caller: AgentId,
+        dir: tempfile::TempDir,
+    }
+    impl Drop for Fx {
+        fn drop(&mut self) {
+            let _ = self.state.tmux.kill_server();
+        }
+    }
+
+    fn sleep_cmd() -> Option<Vec<String>> {
+        Some(vec!["sleep".into(), "60".into()])
+    }
+
+    fn fx() -> Fx {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path());
+        paths.ensure().unwrap();
+        let socket = format!("hmux-test-term-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst));
+        let tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
+        let mut store = Store::load(&paths.store).unwrap();
+        let ws = store.add_workspace("p", dir.path()).unwrap().0;
+        let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
+        let state = AppState::new(core, tmux);
+        let caller = state.spawn_agent(&ws, Some("boss"), sleep_cmd()).unwrap();
+        Fx { state, ws, caller, dir }
+    }
+
+    fn call(f: &Fx, who: &str, op: &str, args: serde_json::Value) -> (Response, Sink) {
+        let mut sink = Sink::default();
+        let req = Request {
+            v: PROTOCOL_VERSION,
+            id: 1,
+            agent_id: who.into(),
+            op: op.into(),
+            args,
+            pane: None,
+            session_id: None,
+        };
+        (handle(&f.state, req, &mut sink), sink)
+    }
+
+    fn ok(r: Response) -> serde_json::Value {
+        assert!(r.ok, "{:?}", r.error);
+        r.data.unwrap_or(json!(null))
+    }
+
+    fn code(r: Response) -> String {
+        assert!(!r.ok);
+        r.error.unwrap().code
+    }
+
+    fn read_until(f: &Fx, target: &str, needle: &str) -> String {
+        let start = Instant::now();
+        loop {
+            let (r, _) = call(f, &f.caller.0, "term.read", json!({"target": target}));
+            let text = r.data.as_ref().and_then(|d| d["text"].as_str()).unwrap_or("").to_string();
+            if text.contains(needle) {
+                return text;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "{needle:?} not in {text:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn unknown_agent_rejected() {
+        let f = fx();
+        assert_eq!(code(call(&f, "nobody", "term.ls", json!({})).0), "unknown_agent");
+    }
+
+    #[test]
+    fn unknown_op_rejected() {
+        let f = fx();
+        assert_eq!(code(call(&f, &f.caller.0, "term.bogus", json!({})).0), "unknown_op");
+    }
+
+    #[test]
+    fn new_creates_shell_tab_with_created_by_and_runs_cmd() {
+        let f = fx();
+        let (r, sink) = call(&f, &f.caller.0, "term.new", json!({"name": "dev", "cmd": ["sh", "-c", "echo hi"]}));
+        let d = ok(r);
+        assert_eq!(d["name"], "dev");
+        assert_eq!(sink.changed, 1);
+        let id = d["id"].as_str().unwrap().to_string();
+        {
+            let store = lock(&f.state.store);
+            let a = store.agent(&AgentId(id.clone())).unwrap();
+            assert_eq!(a.kind, AgentKind::Shell);
+            assert_eq!(a.created_by.as_deref(), Some("boss"));
+        }
+        read_until(&f, &id, "hi");
+    }
+
+    #[test]
+    fn new_cmd_with_quotes_and_semicolon_runs_verbatim() {
+        let f = fx();
+        let d = ok(call(&f, &f.caller.0, "term.new", json!({"name": "q", "cmd": ["echo", "a;b 'c'"]})).0);
+        read_until(&f, d["id"].as_str().unwrap(), "a;b 'c'");
+    }
+
+    #[test]
+    fn new_without_cmd_is_a_shell() {
+        let f = fx();
+        let d = ok(call(&f, &f.caller.0, "term.new", json!({"name": "sh"})).0);
+        let id = d["id"].as_str().unwrap();
+        let (r, _) = call(&f, &f.caller.0, "term.send", json!({"target": id, "text": "echo marker$((40+2))", "enter": true}));
+        ok(r);
+        read_until(&f, id, "marker42");
+    }
+
+    #[test]
+    fn new_cwd_outside_project_rejected() {
+        let f = fx();
+        let other = tempfile::tempdir().unwrap();
+        let (r, _) = call(&f, &f.caller.0, "term.new", json!({"name": "x", "cwd": other.path()}));
+        assert_eq!(code(r), "bad_args");
+        let sub = f.dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let (r, _) = call(&f, &f.caller.0, "term.new", json!({"name": "y", "cwd": "sub", "cmd": ["pwd"]}));
+        let d = ok(r);
+        read_until(&f, d["id"].as_str().unwrap(), "sub");
+        let (r, _) = call(&f, &f.caller.0, "term.new", json!({"name": "z", "cwd": "../.."}));
+        assert_eq!(code(r), "bad_args", "dot-dot escape");
+    }
+
+    #[test]
+    fn new_requires_a_name() {
+        let f = fx();
+        assert_eq!(code(call(&f, &f.caller.0, "term.new", json!({"name": "  "})).0), "bad_args");
+        assert_eq!(code(call(&f, &f.caller.0, "term.new", json!({})).0), "bad_args");
+    }
+
+    #[test]
+    fn new_does_not_change_selection() {
+        let f = fx();
+        let before = lock(&f.state.store).selected_workspace_id.clone();
+        let last = lock(&f.state.store).workspace(&f.ws).unwrap().last_agent_id.clone();
+        ok(call(&f, &f.caller.0, "term.new", json!({"name": "t"})).0);
+        let store = lock(&f.state.store);
+        assert_eq!(store.selected_workspace_id, before);
+        assert_eq!(store.workspace(&f.ws).unwrap().last_agent_id, last);
+    }
+
+    #[test]
+    fn ls_only_lists_callers_workspace() {
+        let f = fx();
+        let other = tempfile::tempdir().unwrap();
+        let w2 = lock(&f.state.store).add_workspace("p2", other.path()).unwrap().0;
+        f.state.spawn_agent(&w2, Some("elsewhere"), sleep_cmd()).unwrap();
+        ok(call(&f, &f.caller.0, "term.new", json!({"name": "dev"})).0);
+        let d = ok(call(&f, &f.caller.0, "term.ls", json!({})).0);
+        let names: Vec<&str> = d.as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
+        assert_eq!(names, vec!["boss", "dev"]);
+        assert_eq!(d[0]["kind"], "claude");
+        assert_eq!(d[1]["kind"], "shell");
+        assert!(d[0]["status"].is_string());
+    }
+
+    #[test]
+    fn read_ambiguous_name_lists_ids() {
+        let f = fx();
+        let a = ok(call(&f, &f.caller.0, "term.new", json!({"name": "dup"})).0)["id"].as_str().unwrap().to_string();
+        let b = ok(call(&f, &f.caller.0, "term.new", json!({"name": "dup"})).0)["id"].as_str().unwrap().to_string();
+        let (r, _) = call(&f, &f.caller.0, "term.read", json!({"target": "dup"}));
+        assert!(!r.ok);
+        let e = r.error.unwrap();
+        assert_eq!(e.code, "ambiguous");
+        assert!(e.message.contains(&a) && e.message.contains(&b), "{}", e.message);
+    }
+
+    #[test]
+    fn read_other_workspace_is_not_found() {
+        let f = fx();
+        let other = tempfile::tempdir().unwrap();
+        let w2 = lock(&f.state.store).add_workspace("p2", other.path()).unwrap().0;
+        let a2 = f.state.spawn_agent(&w2, Some("elsewhere"), sleep_cmd()).unwrap();
+        assert_eq!(code(call(&f, &f.caller.0, "term.read", json!({"target": "elsewhere"})).0), "not_found");
+        assert_eq!(code(call(&f, &f.caller.0, "term.read", json!({"target": a2.0})).0), "not_found");
+        assert_eq!(code(call(&f, &f.caller.0, "term.send", json!({"target": "elsewhere", "text": "x"})).0), "not_found");
+    }
+
+    #[test]
+    fn send_enter_flag() {
+        let f = fx();
+        let id = ok(call(&f, &f.caller.0, "term.new", json!({"name": "c", "cmd": ["cat"]})).0)["id"]
+            .as_str().unwrap().to_string();
+        ok(call(&f, &f.caller.0, "term.send", json!({"target": id, "text": "Enter C-c -n"})).0);
+        ok(call(&f, &f.caller.0, "term.send", json!({"target": "c", "text": "", "enter": true})).0);
+        // Typed once (tty echo), then once more when `cat` echoes the line.
+        let start = Instant::now();
+        loop {
+            let t = read_until(&f, &id, "Enter C-c -n");
+            if t.matches("Enter C-c -n").count() == 2 {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "never echoed by cat: {t:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn close_refuses_claude_agent_and_uncreated_shell() {
+        let f = fx();
+        assert_eq!(code(call(&f, &f.caller.0, "term.close", json!({"target": "boss"})).0), "forbidden");
+        let mine = f.state.spawn_agent_kind(&f.ws, Some("usertab"), AgentKind::Shell, sleep_cmd()).unwrap();
+        assert_eq!(code(call(&f, &f.caller.0, "term.close", json!({"target": mine.0})).0), "forbidden");
+    }
+
+    #[test]
+    fn close_removes_session_and_agent() {
+        let f = fx();
+        let id = ok(call(&f, &f.caller.0, "term.new", json!({"name": "gone"})).0)["id"].as_str().unwrap().to_string();
+        let session = lock(&f.state.store).agent(&AgentId(id.clone())).unwrap().session.clone();
+        let (r, sink) = call(&f, &f.caller.0, "term.close", json!({"target": "gone"}));
+        ok(r);
+        assert_eq!(sink.removed, vec![id.clone()]);
+        assert!(lock(&f.state.store).agent(&AgentId(id)).is_none());
+        assert!(!f.state.tmux.has_session(&session).unwrap());
+    }
+
+    #[test]
+    fn read_after_tab_gone_is_not_found() {
+        let f = fx();
+        let id = ok(call(&f, &f.caller.0, "term.new", json!({"name": "tmp"})).0)["id"].as_str().unwrap().to_string();
+        // Tab disappears from tmux behind the store's back.
+        let session = lock(&f.state.store).agent(&AgentId(id.clone())).unwrap().session.clone();
+        f.state.tmux.kill_session(&session).unwrap();
+        let (r, _) = call(&f, &f.caller.0, "term.read", json!({"target": id}));
+        assert!(matches!(code(r).as_str(), "not_found" | "tmux"));
+        let (r, _) = call(&f, &f.caller.0, "term.read", json!({"target": "zzz"}));
+        assert_eq!(code(r), "not_found");
+    }
+}

@@ -524,6 +524,7 @@ mod tests {
             model: None,
             model_id: None,
             model_choice: None,
+            created_by: None,
         };
         let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
         assert_eq!(

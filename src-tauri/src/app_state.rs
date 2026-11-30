@@ -739,6 +739,21 @@ impl AppState {
         kind: AgentKind,
         command: Option<Vec<String>>,
     ) -> anyhow::Result<AgentId> {
+        self.spawn_agent_full(ws, name, kind, command, None, None)
+    }
+
+    /// [`AppState::spawn_agent_kind`] with an optional start directory
+    /// (default: the workspace folder) and the name of the agent that
+    /// created the tab (`hmux term new`).
+    pub fn spawn_agent_full(
+        &self,
+        ws: &WorkspaceId,
+        name: Option<&str>,
+        kind: AgentKind,
+        command: Option<Vec<String>>,
+        cwd: Option<PathBuf>,
+        created_by: Option<String>,
+    ) -> anyhow::Result<AgentId> {
         let shell_name = shell_display_name(&default_shell());
         let name = match (kind, name) {
             (AgentKind::Shell, None) => Some(shell_name.as_str()),
@@ -755,13 +770,15 @@ impl AppState {
             AgentKind::Shell => shell_command(&default_shell()),
         });
         let mut store = lock(&self.store);
-        let cwd = store
+        let ws_path = store
             .workspace(ws)
             .ok_or_else(|| anyhow!("unknown workspace {ws}"))?
             .path
             .clone();
+        let cwd = cwd.unwrap_or(ws_path);
         let id = store.add_agent(ws, name, kind)?;
         store.agent_mut(&id).expect("just added").model_choice = choice;
+        store.agent_mut(&id).expect("just added").created_by = created_by;
         let session = store.agent(&id).expect("just added").session.clone();
         let spec = SessionSpec {
             name: session.clone(),

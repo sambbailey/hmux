@@ -10,6 +10,7 @@ pub mod hooks_runtime;
 pub mod hooks_setup;
 pub mod lifecycle;
 pub mod statusline_setup;
+pub mod term_ops;
 pub mod usage_poller;
 mod writing_tools;
 pub mod notify;
