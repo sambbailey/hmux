@@ -643,9 +643,12 @@ export class AppComponent implements OnInit, OnDestroy {
       this.api.onAgentModel((e) =>
         this.patchAgent(
           e.agentId,
-          e.modelChoice === undefined
-            ? { model: e.model, modelId: e.modelId }
-            : { model: e.model, modelId: e.modelId, modelChoice: e.modelChoice },
+          {
+            model: e.model,
+            modelId: e.modelId,
+            ...(e.modelChoice === undefined ? {} : { modelChoice: e.modelChoice }),
+            ...(e.effort === undefined ? {} : { effort: e.effort }),
+          },
         ),
       ),
       this.api.onWorkspacesChanged(() => void this.refetch()),

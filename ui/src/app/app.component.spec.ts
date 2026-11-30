@@ -202,6 +202,21 @@ describe('AppComponent', () => {
     f.destroy();
   });
 
+  it('agent_model_event_patches_effort', async () => {
+    const h = setup(twoAgents);
+    const f = await render();
+    const effort = () => (f.componentInstance as any).workspaces()[0].agents[0].effort;
+    expect(effort()).toBeUndefined();
+    h['model']({ agentId: 'a1', model: 'Opus 5.5', modelId: 'claude-opus-5-5', effort: 'high' });
+    await settle(f);
+    expect(effort()).toBe('high');
+    // An older backend's event leaves the level alone.
+    h['model']({ agentId: 'a1', model: 'Opus 5.5', modelId: 'claude-opus-5-5' });
+    await settle(f);
+    expect(effort()).toBe('high');
+    f.destroy();
+  });
+
   it('has_no_agent_sidebar', async () => {
     setup(twoAgents);
     const f = await render();

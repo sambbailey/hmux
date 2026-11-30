@@ -1,0 +1,81 @@
+import { Injectable, inject, signal } from '@angular/core';
+import { AgentDto, HmuxApi } from './api.service';
+import { ENTER_DELAY_MS, PENDING_MS, canSwitchModel, showsModel, sleep, writePaneWithRetry } from './model';
+
+/** One row of the effort picker: what `/effort <value>` gets, and its label. */
+export interface EffortChoice {
+  value: string;
+  label: string;
+}
+
+/** Claude Code's effort levels, lowest first (`/effort`, statusline `effort.level`). */
+export const EFFORTS: readonly EffortChoice[] = [
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'high', label: 'High' },
+  { value: 'xhigh', label: 'Extra high' },
+  { value: 'max', label: 'Max' },
+];
+
+export function effortByValue(value: string | null | undefined): EffortChoice | null {
+  return EFFORTS.find((e) => e.value === value) ?? null;
+}
+
+/** The pill is for Claude tabs that have reported a known effort level. */
+export function showsEffort(agent: AgentDto): boolean {
+  return showsModel(agent) && effortByValue(agent.effort) !== null;
+}
+
+/** An optimistic pick, shown dimmed until the statusline reports a different level. */
+interface PendingEffort {
+  value: string;
+  /** The level the agent reported when it was picked; any change confirms. */
+  from: string | null;
+  at: number;
+}
+
+/** What the pill shows. */
+export interface EffortDisplay {
+  label: string;
+  value: string;
+  /** An unconfirmed pick (shown dimmed). */
+  pending: boolean;
+}
+
+/** Switches an agent's effort by typing `/effort <level>` into its pane. */
+@Injectable({ providedIn: 'root' })
+export class EffortSwitcher {
+  private readonly api = inject(HmuxApi);
+  /** Optimistic picks by agent id. */
+  readonly pending = signal<Record<string, PendingEffort>>({});
+
+  /** The pending pick while unconfirmed and fresh, else the reported level. */
+  display(agent: AgentDto, now = Date.now()): EffortDisplay {
+    const p = this.pending()[agent.id];
+    const reported = agent.effort ?? null;
+    if (p && p.from === reported && now - p.at < PENDING_MS) {
+      return { label: effortByValue(p.value)!.label, value: p.value, pending: true };
+    }
+    const e = effortByValue(reported);
+    return { label: e?.label ?? 'Effort', value: e?.value ?? '', pending: false };
+  }
+
+  /**
+   * Type `/effort <level>` + Enter into the agent's pane. Refuses (false)
+   * unless the agent is idle or done, the level is one of {@link EFFORTS},
+   * and it differs from the reported one.
+   */
+  async choose(agent: AgentDto, level: string): Promise<boolean> {
+    if (!canSwitchModel(agent) || !effortByValue(level) || level === agent.effort) return false;
+    await writePaneWithRetry(this.api, agent.id, `/effort ${level}`);
+    await sleep(ENTER_DELAY_MS);
+    await this.api.writePane(agent.id, '\r');
+    const p: PendingEffort = { value: level, from: agent.effort ?? null, at: Date.now() };
+    this.pending.update((m) => ({ ...m, [agent.id]: p }));
+    setTimeout(() => {
+      if (this.pending()[agent.id] !== p) return;
+      this.pending.update(({ [agent.id]: _, ...rest }) => rest);
+    }, PENDING_MS);
+    return true;
+  }
+}

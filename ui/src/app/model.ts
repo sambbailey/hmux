@@ -107,13 +107,27 @@ export interface PendingModel {
 
 /** How long an unconfirmed pick is shown before falling back to the reported model. */
 export const PENDING_MS = 30_000;
-/** Text and Enter go in separate writes, so Claude Code sees a keypress, not a paste. */
-const ENTER_DELAY_MS = 60;
 /** A pane just selected may still be attaching: retry the write for up to ~2 s. */
 const ATTACH_RETRIES = 12;
 const ATTACH_RETRY_MS = 150;
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Text and Enter go in separate writes, so Claude Code sees a keypress, not a paste. */
+export const ENTER_DELAY_MS = 60;
+
+/** Write to an agent's pane, retrying while a just-selected pane is still attaching. */
+export async function writePaneWithRetry(api: HmuxApi, agentId: string, data: string): Promise<void> {
+  for (let i = 0; ; i++) {
+    try {
+      await api.writePane(agentId, data);
+      return;
+    } catch (e) {
+      if (i >= ATTACH_RETRIES || !String(e).includes('not attached')) throw e;
+      await sleep(ATTACH_RETRY_MS);
+    }
+  }
+}
 
 /** The footer pill: the model name, after a muted "Default ·" when the agent is on its default. */
 export interface ModelDisplay {
@@ -192,15 +206,7 @@ export class ModelSwitcher {
     return true;
   }
 
-  private async write(agentId: string, data: string): Promise<void> {
-    for (let i = 0; ; i++) {
-      try {
-        await this.api.writePane(agentId, data);
-        return;
-      } catch (e) {
-        if (i >= ATTACH_RETRIES || !String(e).includes('not attached')) throw e;
-        await sleep(ATTACH_RETRY_MS);
-      }
-    }
+  private write(agentId: string, data: string): Promise<void> {
+    return writePaneWithRetry(this.api, agentId, data);
   }
 }

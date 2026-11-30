@@ -27,6 +27,8 @@ export interface AgentDto {
   modelChoice?: string | null;
   /** Name of the agent that opened this tab with `hmux term new`. */
   createdBy?: string | null;
+  /** Last effort level Claude Code reported (`low` … `max`); absent = none yet. */
+  effort?: string | null;
 }
 export interface WorkspaceDto {
   id: string;
@@ -60,6 +62,8 @@ export interface AgentModelEvent {
   modelId: string | null;
   /** Absent (older backend) leaves the agent's choice unchanged. */
   modelChoice?: string | null;
+  /** Absent (older backend) leaves the agent's level unchanged. */
+  effort?: string | null;
 }
 export interface AgentUpdatedEvent {
   agentId: string;
