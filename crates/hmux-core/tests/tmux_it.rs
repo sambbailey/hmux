@@ -547,3 +547,22 @@ fn capture_unknown_session_errors() {
     assert!(g.tmux.capture_pane("nope", 10).is_err());
     assert!(g.tmux.send_literal("nope", "x").is_err());
 }
+
+#[test]
+fn capture_returns_exactly_the_last_n_lines() {
+    let g = setup();
+    g.tmux
+        .new_session(&spec("hmx-wtest-tail", &["sh", "-c", "seq 1 300; sleep 30"], vec![]))
+        .unwrap();
+    wait_capture(&g, "hmx-wtest-tail", "300");
+    let one = g.tmux.capture_pane("hmx-wtest-tail", 1).unwrap();
+    assert_eq!(one, "300", "the last line only, not the visible screen");
+    let five = g.tmux.capture_pane("hmx-wtest-tail", 5).unwrap();
+    assert_eq!(five.lines().collect::<Vec<_>>(), ["296", "297", "298", "299", "300"]);
+    let many = g.tmux.capture_pane("hmx-wtest-tail", 250).unwrap();
+    assert_eq!(many.lines().count(), 250, "more than one screen of history");
+    assert_eq!(many.lines().next(), Some("51"));
+    assert_eq!(g.tmux.capture_pane("hmx-wtest-tail", 0).unwrap(), "", "tail 0 is nothing");
+    let all = g.tmux.capture_pane("hmx-wtest-tail", 100_000).unwrap();
+    assert_eq!(all.lines().count(), 300, "asking for more than exists returns what exists");
+}

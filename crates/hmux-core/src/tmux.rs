@@ -321,8 +321,11 @@ impl Tmux {
         Ok(live)
     }
 
-    /// The last `tail` lines of the session's pane (scrollback included),
-    /// wrapped lines joined, trailing blank lines trimmed.
+    /// Exactly the last `tail` lines of the session's pane (scrollback
+    /// included), wrapped lines joined, trailing blank lines trimmed; fewer
+    /// when the pane has fewer, nothing for `tail == 0`. tmux's `-S -N`
+    /// starts N lines above the *visible* area, so the capture is trimmed to
+    /// the last `tail` lines here.
     pub fn capture_pane(&self, session: &str, tail: usize) -> anyhow::Result<String> {
         let start = format!("-{tail}");
         let target = format!("={session}:");
@@ -330,7 +333,10 @@ impl Tmux {
         if !out.status.success() {
             bail!("tmux capture-pane failed: {}", String::from_utf8_lossy(&out.stderr).trim());
         }
-        Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+        let text = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = text.trim_end().lines().collect();
+        let from = lines.len().saturating_sub(tail);
+        Ok(lines[from..].join("\n"))
     }
 
     /// Type `text` into the session's pane literally: tmux key names such as

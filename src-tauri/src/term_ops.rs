@@ -161,7 +161,7 @@ fn read(state: &AppState, caller: &Caller, args: &Value) -> Result<Value, Fail> 
         .get("tail")
         .and_then(Value::as_u64)
         .map_or(DEFAULT_TAIL, |n| n as usize)
-        .clamp(1, MAX_TAIL);
+        .min(MAX_TAIL);
     let text = state.tmux.capture_pane(&session, tail).map_err(|e| ("tmux", format!("{e:#}")))?;
     Ok(json!({"text": text}))
 }
@@ -526,5 +526,20 @@ mod tests {
         }
         let d = ok(call(&f, &f.caller.0, "term.ls", json!({})).0);
         assert_eq!(d.as_array().unwrap().len(), 1, "no tab was created");
+    }
+
+    #[test]
+    fn read_tail_is_exact_including_zero() {
+        let f = fx();
+        let id = ok(call(&f, &f.caller.0, "term.new", json!({"name": "seq", "cmd": ["seq", "1", "120"]})).0)["id"]
+            .as_str().unwrap().to_string();
+        read_until(&f, &id, "120");
+        let text = |tail: u64| {
+            ok(call(&f, &f.caller.0, "term.read", json!({"target": id, "tail": tail})).0)["text"]
+                .as_str().unwrap().to_string()
+        };
+        assert_eq!(text(3).lines().count(), 3, "exactly 3 lines: {:?}", text(3));
+        assert_eq!(text(0), "");
+        assert_eq!(text(1).lines().count(), 1);
     }
 }
