@@ -13,7 +13,7 @@ Rejected: reading `Claude Code-credentials` from Keychain + calling `/api/oauth/
 ## Sources, in priority order
 1. **statusLine push** (existing, primary): free, instant on every response.
 2. **Local reset clock** (existing): window past `resets_at` → 0% / "reset".
-3. **`get_usage` poll** (new): only when stale.
+3. **`get_usage` poll** (new): on its own schedule, whatever the pushes say.
 4. **Claude Desktop file** (optional, zero-cost): `~/Library/Application Support/Claude/plan-usage-history.json` (`samples[].u.{fh,sd,so,sn}`, `t` ms; v1/v2 shapes) when < 30 min old and same `org`; percentages only, keep last known reset times.
 
 ## Poll recipe (Rust, no Node)
@@ -27,7 +27,7 @@ Rejected: reading `Claude Code-credentials` from Keychain + calling `/api/oauth/
 ## Poll policy (revised: owner wants it near-instant)
 - No inference tokens/quota are used (no model turn) — only the rate-limited usage endpoint, shared per account with Claude Code's own `/usage`.
 - **Foreground: every 60 s** while hmux is the active app or the usage card is open. **Background: every 5 min.** Setting: "Check usage every 1 / 2 / 5 min" (default 1).
-- Skip a poll if any statusLine push arrived within the interval (replies already keep it live); also poll right after a window resets and on ↻ Refresh (min 30 s between manual refreshes).
+- Pushes do **not** suppress polls (amended 2026-11-30: a push is stamped on arrival but can carry a stale cached snapshot, and active sessions push every few seconds, which left the meter stuck): only the last poll gates the next. Also poll right after a window resets and on ↻ Refresh (min 30 s between manual refreshes).
 - One poll in flight. On 429 / errors / `rate_limits: null` / missing method: exponential backoff 2 min → 2 h cap, honour `retry-after`; UI shows "next check in 4m".
 - Results go through `apply_usage` (newer-wins, window carry-over) and `usage-changed`.
 
