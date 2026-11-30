@@ -19,6 +19,8 @@ BUNDLE="$root/target/debug/bundle/macos/hmux QA.app"
 id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$BUNDLE/Contents/Info.plist")"
 [ "$id" = "com.hmux.app.qa" ] || { echo "build-qa: unexpected bundle id $id" >&2; exit 1; }
 echo
+"$BUNDLE/Contents/MacOS/claude-agent-acp" --version >/dev/null 2>&1 || {
+  echo "build-qa: bundled claude-agent-acp does not start (signing/entitlements?)" >&2; exit 1; }
 echo "Built qa ($id): $BUNDLE"
 
 if [ "${1:-}" = "--open" ]; then

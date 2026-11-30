@@ -21,6 +21,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+libc = "0.2"
 hmux-core.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true

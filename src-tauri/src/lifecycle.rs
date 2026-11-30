@@ -143,15 +143,19 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) -> bool {
     false
 }
 
-/// App run-loop events: detach all PTYs on exit (tmux untouched); show the
+/// App run-loop events: detach all PTYs on exit (tmux untouched) and end
+/// every Claude (ACP) tab's adapter (they resume on the next open); show the
 /// window when the dock icon is clicked while hidden.
 pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
     match event {
         RunEvent::Exit => {
             if let Some(state) = app.try_state::<AppState>() {
                 state.detach_all();
+                if let Some(rt) = state.acp.get() {
+                    rt.stop_all();
+                }
             }
-            eventlog::log("exit: panes detached, tmux sessions left running");
+            eventlog::log("exit: panes detached, tmux sessions left running, Claude adapters stopped");
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show_main(app),

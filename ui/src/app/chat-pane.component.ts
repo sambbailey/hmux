@@ -1,0 +1,569 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  ElementRef,
+  Injectable,
+  OnInit,
+  afterRenderEffect,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
+import { AcpTabState, AgentDto, ChatBlock, HmuxApi, PermissionOption } from './api.service';
+import { TranscriptBlocksComponent } from './transcript-blocks.component';
+import { VERBS, formatElapsed } from './transcript-status';
+import { buildView } from './transcript-view';
+
+
+/** How long one spinner verb stays up. */
+const VERB_MS = 4000;
+/** The composer grows to this height, then scrolls. */
+const MAX_INPUT_PX = 200;
+
+/** Unsent drafts per Claude tab, so switching tabs keeps what you typed. */
+@Injectable({ providedIn: 'root' })
+export class ChatDrafts {
+  private readonly drafts = new Map<string, string>();
+  private readonly attached = new Map<string, string[]>();
+  files(id: string): string[] {
+    return this.attached.get(id) ?? [];
+  }
+  setFiles(id: string, files: string[]): void {
+    if (files.length) this.attached.set(id, files);
+    else this.attached.delete(id);
+  }
+  get(id: string): string {
+    return this.drafts.get(id) ?? '';
+  }
+  set(id: string, text: string): void {
+    if (text) this.drafts.set(id, text);
+    else this.drafts.delete(id);
+  }
+}
+
+/**
+ * hmux's own "Claude" tab (ACP): the conversation, drawn with the same blocks
+ * as the subagent view, a permission card when Claude asks, and a composer.
+ * Enter sends, Shift+Enter adds a line, Esc stops a running turn.
+ */
+@Component({
+  selector: 'hmx-chat-pane',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [TranscriptBlocksComponent],
+  template: `
+    <div #scroller class="body" tabindex="-1" aria-label="Conversation" aria-live="off">
+      @if (items().length === 0 && !pending()) {
+        @if (resuming()) {
+          <div class="loading" role="status">Loading conversation…</div>
+        } @else if (loaded()) {
+          <div class="welcome">
+            <svg class="logo" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="logo" fill="currentColor"/></svg>
+            <h2>Claude <span class="hmx-tag" data-tone="beta">Beta</span></h2>
+            <p>Ask Claude to work in this project. It asks before it runs a tool or changes a file.</p>
+          </div>
+        }
+      } @else {
+        <hmx-transcript-blocks [items]="items()" [running]="busy()" />
+      }
+      @if (pending(); as p) {
+        <div class="pending mono" aria-label="Sending">{{ p }}</div>
+      }
+      @if (permission(); as p) {
+        <div class="permission" role="group" aria-label="Permission request">
+          <div class="p-head">
+            <span class="p-dot" aria-hidden="true"></span>
+            <span class="p-text">Allow Claude to <b>{{ p.title }}</b>?</span>
+          </div>
+          <div class="p-actions">
+            @for (o of p.options; track o.id; let i = $index) {
+              <button type="button" [class.primary]="i === 0" [class.secondary]="i !== 0" [class.reject]="isReject(o)" (click)="answer(p.request_id, o)">{{ o.label }}</button>
+            }
+          </div>
+        </div>
+      }
+    </div>
+    @if (notice(); as n) {
+      <div class="notice" role="status" [attr.data-kind]="n.kind">
+        <div class="n-main">
+          <span class="n-title">{{ n.title }}</span>
+          <span class="n-text">{{ n.text }}</span>
+          @if (n.detail) {
+            <details class="n-detail">
+              <summary>Details</summary>
+              <pre>{{ n.detail }}</pre>
+            </details>
+          }
+        </div>
+        @if (n.kind === 'login') {
+          <button type="button" class="secondary" (click)="login.emit()">Log in</button>
+        } @else if (n.kind === 'crashed') {
+          <button type="button" class="secondary restart" (click)="restart()">Restart</button>
+        }
+      </div>
+    }
+    <div class="composer" [class.wide]="expanded()">
+      <div class="box" [class.busy]="busy()" [class.dropping]="dropping()" [class.expanded]="expanded()">
+        @if (files().length) {
+          <div class="files" role="list" aria-label="Attached files">
+            @for (f of files(); track f) {
+              <span class="file" role="listitem" [title]="f">
+                @if (isImage(f)) {
+                  <svg class="f-icon" data-kind="image" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.25" y="1.75" width="9.5" height="8.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.1"/><circle cx="4.2" cy="4.6" r="0.9" fill="currentColor"/><path d="M1.6 9.2 4.6 6.6l2 1.7 1.6-1.3 2.3 2" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>
+                } @else {
+                  <svg class="f-icon" data-kind="file" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1.25h4l2.5 2.5v7H3z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/><path d="M7 1.25v2.5h2.5M4.6 6h3M4.6 8h3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg>
+                }
+                <span class="f-name">{{ baseName(f) }}</span>
+                <button type="button" class="f-remove" [attr.aria-label]="'Remove ' + baseName(f)" (click)="removeFile(f)">
+                  <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+                </button>
+              </span>
+            }
+          </div>
+        }
+        <div class="row">
+        <textarea
+          #field
+          rows="1"
+          aria-label="Message Claude"
+          placeholder="Message Claude…"
+          [value]="draft()"
+          (input)="onInput($event)"
+          (keydown)="onKeydown($event)"
+        ></textarea>
+        <div class="actions">
+        <button
+          type="button"
+          class="expand"
+          [attr.aria-pressed]="expanded()"
+          [attr.aria-label]="expanded() ? 'Collapse message box' : 'Expand message box'"
+          [title]="expanded() ? 'Collapse (Esc)' : 'Expand'"
+          (click)="toggleExpanded()"
+        >
+          @if (expanded()) {
+            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M5 1.5V5H1.5M7 10.5V7h3.5M5 5 1 1M7 7l4 4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          } @else {
+            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 1.5h3v3M4.5 10.5h-3v-3M10.5 1.5 7 5M1.5 10.5 5 7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          }
+        </button>
+        @if (stoppable()) {
+          <button type="button" class="stop" title="Stop (Esc)" aria-label="Stop" (click)="cancel()">
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="1" y="1" width="8" height="8" rx="1.5" fill="currentColor"/></svg>
+          </button>
+        } @else {
+          <button type="button" class="send" title="Send (Enter)" aria-label="Send" [disabled]="!canSend()" (click)="send()">
+            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 10V2M2.5 5.5 6 2l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        }
+        </div>
+        </div>
+      </div>
+      <div class="foot mono">
+        <span class="f-status" [class.live]="busy()">{{ footStatus() }}</span>
+        <span class="f-hint">{{ footHint() }}</span>
+      </div>
+    </div>
+  `,
+  styles: `
+    :host { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--pane-bg); }
+    /* The tab body already insets 24px left / 20px right, like a terminal. */
+    .body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 12px; outline: none; display: flex; flex-direction: column; }
+    /* Prose reads badly at full window width: one left-aligned column. */
+    /* One centred column: conversation, cards and the message box. */
+    .body { align-items: center; }
+    hmx-transcript-blocks, .welcome, .pending, .permission, .notice, .composer { width: 100%; max-width: clamp(720px, 70%, 1100px); box-sizing: border-box; }
+    .notice, .composer { margin-left: auto; margin-right: auto; }
+    /* The resting message box is narrower than the column; it widens to it when expanded. */
+    .composer { max-width: clamp(640px, 62%, 1000px); transition: max-width 160ms var(--ease); }
+    .composer.wide { max-width: clamp(720px, 70%, 1100px); }
+    hmx-transcript-blocks { font-size: 12.5px; line-height: 1.5; }
+    /* Empty conversation */
+    .welcome {
+      flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+      padding: 24px; text-align: center; user-select: none; -webkit-user-select: none; animation: fade-in 160ms var(--ease);
+    }
+    .logo { color: #c96f50; margin-bottom: 4px; }
+    .welcome h2 { margin: 0; display: inline-flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; color: var(--text); }
+    .welcome p { margin: 0; max-width: 340px; color: var(--text-2); text-wrap: pretty; }
+    .loading { padding: 14px 0; color: var(--text-3); font-size: 12px; }
+    /* A message sent while Claude starts: shown dimmed until Claude has it. */
+    .pending {
+      margin: 4px 0 10px; padding: 8px 12px; border-radius: 6px; background: rgba(255, 255, 255, 0.05);
+      color: var(--text-2); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; opacity: 0.7;
+    }
+    /* Permission card: the same amber as the "needs you" strip. */
+    .permission {
+      flex: none; margin: 10px 0 4px; padding: 12px 14px; border-radius: 10px;
+      background: #15120b; border: 1px solid rgba(245, 165, 36, 0.3); animation: fade-in 160ms var(--ease);
+    }
+    .p-head { display: flex; align-items: center; gap: 10px; color: var(--text); }
+    .p-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-needs-you); box-shadow: 0 0 0 3px rgba(245, 165, 36, 0.16); }
+    .p-text { min-width: 0; overflow-wrap: anywhere; }
+    .p-text b { font-weight: 600; font-family: var(--font-mono); font-size: 12px; }
+    .p-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0 16px; }
+    /* Notices above the composer: not logged in, not installed, stopped. */
+    .notice {
+      flex: none; display: flex; align-items: center; gap: 12px; margin-bottom: 8px; padding: 10px 8px 10px 14px;
+      border-radius: 10px; background: var(--surface); border: 1px solid var(--border); animation: fade-in 160ms var(--ease);
+    }
+    .notice[data-kind='crashed'] { border-color: rgba(239, 106, 111, 0.3); }
+    .n-main { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; }
+    .n-title { font-weight: 600; color: var(--text); }
+    .n-text { color: var(--text-2); }
+    .n-detail { flex-basis: 100%; margin-top: 6px; color: var(--text-3); font-size: 12px; }
+    .n-detail summary { cursor: default; }
+    .n-detail pre { margin: 6px 0 0; max-height: 140px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 11.5px; color: var(--text-2); }
+    /* Composer */
+    .composer { flex: none; }
+    .box {
+      display: flex; flex-direction: column; gap: 6px; padding: 8px 8px 8px 14px; border-radius: 8px;
+      background: #111113; border: 1px solid var(--field-border);
+      transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
+    }
+    .box:focus-within { border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
+    /* Resting: a three-line area; expand at the top right, send at the bottom right. */
+    .row { display: flex; align-items: stretch; gap: 8px; min-height: 66px; }
+    .actions { flex: none; display: flex; flex-direction: column; justify-content: space-between; align-items: center; }
+    .expand {
+      flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 7px;
+      background: transparent; color: var(--text-3); cursor: default; transition: background-color 120ms var(--ease), color 120ms var(--ease);
+    }
+    .expand { border-radius: 5px; }
+    .expand:hover { background: var(--hover); color: var(--text); }
+    .expand:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    /* Expanded: a tall editor; expand at the top right, send at the bottom right. */
+    .box.expanded { height: min(52vh, 560px); }
+    .box.expanded .row { flex: 1; min-height: 0; align-items: stretch; }
+    .box.expanded textarea { max-height: none; height: auto; }
+
+    /* Attached files: one quiet chip each (icon, name, remove on hover). */
+    .files { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
+    .file {
+      display: inline-flex; align-items: center; gap: 6px; height: 24px; max-width: 260px; padding: 0 4px 0 8px;
+      border-radius: 4px; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border); color: var(--text);
+      font-family: var(--font-mono); font-size: 12px; animation: fade-in 120ms var(--ease);
+    }
+    .f-icon { flex: none; color: var(--text-3); }
+    .f-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .f-remove {
+      flex: none; display: grid; place-items: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 4px;
+      background: transparent; color: var(--text-3); opacity: 0; transition: opacity 120ms var(--ease);
+    }
+    .file:hover .f-remove, .f-remove:focus-visible { opacity: 1; }
+    .f-remove:hover { background: var(--hover); color: var(--text); }
+    .f-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    /* Files dragged over the window land here. */
+    .box.dropping { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(139, 139, 255, 0.18); }
+    textarea {
+      flex: 1; min-width: 0; resize: none; border: 0; outline: none; background: transparent; color: var(--text);
+      /* 20px lines from the top, level with the expand button's middle. */
+      box-sizing: border-box; display: block; height: 20px; min-height: 60px; margin: 0; padding: 3px 0 0;
+      font: inherit; font-size: 13px; line-height: 20px; max-height: ${MAX_INPUT_PX}px; overflow-y: auto;
+    }
+    textarea::placeholder { color: var(--text-3); }
+    .send, .stop {
+      flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border-radius: 5px; cursor: default;
+      transition: background-color 120ms var(--ease), opacity 120ms var(--ease);
+    }
+    .send { border: 0; background: var(--primary-bg); color: var(--primary-fg); }
+    .send:hover:not(:disabled) { background: #ffffff; }
+    .send:disabled { opacity: 0.25; }
+    .stop { border: 1px solid var(--border); background: transparent; color: var(--text); }
+    .stop:hover { background: var(--hover); border-color: var(--field-border); }
+    .foot { display: flex; align-items: center; gap: 12px; height: 26px; padding: 0 2px; font-size: 11.5px; color: var(--text-3); user-select: none; -webkit-user-select: none; }
+    .f-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .f-status.live { color: var(--text-2); }
+    .f-hint { margin-left: auto; flex: none; }
+    button { font: inherit; cursor: default; }
+    .primary, .secondary { height: 28px; padding: 0 12px; border-radius: 8px; font-size: 12.5px; font-weight: 500; transition: background-color 120ms var(--ease), border-color 120ms var(--ease); }
+    .primary { border: none; background: var(--primary-bg); color: var(--primary-fg); }
+    .primary:hover { background: #ffffff; }
+    .primary:active { background: #d6d6da; }
+    .secondary { border: 1px solid var(--border); background: transparent; color: var(--text); }
+    .secondary:hover { background: var(--hover); border-color: var(--field-border); }
+    .secondary:active { background: var(--selected); }
+    .secondary.reject { color: var(--text-2); }
+    .primary:focus-visible, .secondary:focus-visible, .send:focus-visible, .stop:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .welcome, .permission, .notice { animation: none; } }
+  `,
+})
+export class ChatPaneComponent implements OnInit {
+  readonly agent = input.required<AgentDto>();
+  /** The tab isn't logged in and the user asked to log in. */
+  readonly login = output<void>();
+
+  protected readonly logo = CLAUDE_LOGO;
+  protected readonly state = signal<AcpTabState>({ type: 'not_started' });
+  protected readonly blocks = signal<ChatBlock[]>([]);
+  protected readonly loaded = signal(false);
+  /** A stored conversation is being loaded (the tab was opened after a relaunch). */
+  protected readonly resuming = signal(false);
+  protected readonly draft = signal('');
+  protected readonly now = signal(Date.now());
+  /** Files are being dragged over the window. */
+  protected readonly dropping = signal(false);
+  /** The message box is a tall editor (long prompts). */
+  protected readonly expanded = signal(false);
+
+  protected readonly items = computed(() => buildView(this.blocks()));
+  /** Text just sent, until it shows up as a prompt block (or the send fails). */
+  protected readonly pending = signal<string | null>(null);
+  protected readonly busy = computed(() => ['starting', 'running', 'permission'].includes(this.state().type));
+  /** Files attached to the next message (absolute paths). */
+  protected readonly files = signal<string[]>([]);
+  protected readonly canSend = computed(() => !this.busy() && (this.draft().trim().length > 0 || this.files().length > 0));
+  /** A turn that Stop / Esc can end (not while the adapter is still starting). */
+  protected readonly stoppable = computed(() => ['running', 'permission'].includes(this.state().type));
+  protected readonly permission = computed(() => {
+    const s = this.state();
+    return s.type === 'permission' ? s : null;
+  });
+  protected readonly notice = computed<{ kind: 'login' | 'install' | 'crashed'; title: string; text: string; detail?: string } | null>(() => {
+    const s = this.state();
+    switch (s.type) {
+      case 'not_logged_in':
+        return { kind: 'login', title: "Claude isn't logged in.", text: 'Log in with Claude Code, then send your message again.' };
+      case 'claude_not_installed':
+        return { kind: 'install', title: "Claude Code isn't installed.", text: 'The Claude tab runs on your Claude Code install and login. Install Claude Code, then try again.' };
+      case 'crashed':
+        return { kind: 'crashed', title: 'Claude stopped.', text: 'Restart to continue this conversation.', detail: s.stderr_tail.trim() || undefined };
+      default:
+        return null;
+    }
+  });
+  protected readonly footStatus = computed(() => {
+    const s = this.state();
+    switch (s.type) {
+      case 'starting':
+        return 'Starting Claude…';
+      case 'running': {
+        const since = this.agent().statusChangedMs;
+        const verb = VERBS[Math.floor(this.now() / VERB_MS) % VERBS.length];
+        return since && this.agent().status === 'running' ? `${verb}… (${formatElapsed(this.now() - since)})` : `${verb}…`;
+      }
+      case 'permission':
+        return 'Waiting for your answer';
+      default:
+        return '';
+    }
+  });
+  protected readonly footHint = computed(() => {
+    if (this.stoppable()) return 'esc to stop';
+    if (this.busy()) return '';
+    return this.expanded() ? '⌘⏎ send · ⏎ new line' : '⏎ send · ⇧⏎ new line';
+  });
+
+  private readonly api = inject(HmuxApi);
+  private readonly drafts = inject(ChatDrafts);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
+  private readonly field = viewChild<ElementRef<HTMLTextAreaElement>>('field');
+  private stick = true;
+  /** Lowest block index an event asked for while a fetch ran. */
+  private pendingFrom: number | null = null;
+  private fetching = false;
+
+  constructor() {
+    afterRenderEffect(() => {
+      this.items();
+      this.permission();
+      const el = this.scroller()?.nativeElement;
+      if (el && this.stick) el.scrollTop = el.scrollHeight;
+    });
+    // Tick the elapsed time while a turn runs.
+    effect((onCleanup) => {
+      if (!this.busy()) return;
+      this.now.set(Date.now());
+      const t = setInterval(() => this.now.set(Date.now()), 1000);
+      onCleanup(() => clearInterval(t));
+    });
+  }
+
+  ngOnInit(): void {
+    const id = this.agent().id;
+    this.draft.set(this.drafts.get(id));
+    this.files.set(this.drafts.files(id));
+    const subs = [
+      this.api.onAcpBlocks((e) => {
+        if (e.agentId === this.agent().id) void this.fetch(e.from);
+      }),
+      this.api.onFileDrop((e) => {
+        this.dropping.set(e.type === 'enter' || e.type === 'over');
+        if (e.type === 'drop' && e.paths.length) this.attach(e.paths);
+      }),
+      this.api.onAcpState((e) => {
+        if (e.agentId !== this.agent().id) return;
+        this.state.set(e.state);
+        if (e.state.type !== 'starting') this.resuming.set(false);
+        // The prompt never went out (not logged in, crashed while starting): back to the composer.
+        const p = this.pending();
+        if (p !== null && ['not_logged_in', 'claude_not_installed', 'crashed'].includes(e.state.type)) {
+          this.pending.set(null);
+          if (!this.draft()) {
+            this.draft.set(p);
+            this.drafts.set(this.agent().id, p);
+          }
+        }
+      }),
+    ];
+    // Listen first, then take the snapshot: a change in between is then
+    // caught by an event instead of lost.
+    void Promise.all(subs)
+      .catch(() => {})
+      .then(() => {
+        void this.api
+          .acpState(id)
+          .then(async (s) => {
+            this.state.set(s);
+            if (s.type === 'not_started' && (await this.api.acpResume(id))) this.resuming.set(true);
+          })
+          .catch(() => {});
+        void this.fetch(0).finally(() => this.loaded.set(true));
+      });
+    this.destroyRef.onDestroy(() => subs.forEach((p) => void p.then((un) => un())));
+    setTimeout(() => {
+      this.field()?.nativeElement.focus({ preventScroll: true });
+      this.resize();
+    });
+  }
+
+  /** Fetch blocks from `from` and replace the tail from there. */
+  private async fetch(from: number): Promise<void> {
+    if (this.fetching) {
+      this.pendingFrom = Math.min(this.pendingFrom ?? from, from);
+      return;
+    }
+    this.fetching = true;
+    try {
+      const el = this.scroller()?.nativeElement;
+      if (el) this.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+      const start = Math.min(from, this.blocks().length);
+      const page = await this.api.acpBlocks(this.agent().id, start);
+      this.blocks.update((b) => [...b.slice(0, start), ...page.blocks]);
+      const p = this.pending();
+      if (p !== null && page.blocks.some((b) => b.kind === 'prompt' && b.text === p)) this.pending.set(null);
+    } catch {
+      // The next event fetches again.
+    } finally {
+      this.fetching = false;
+      const again = this.pendingFrom;
+      this.pendingFrom = null;
+      if (again !== null) await this.fetch(again);
+    }
+  }
+
+  protected onInput(e: Event): void {
+    const v = (e.target as HTMLTextAreaElement).value;
+    this.draft.set(v);
+    this.drafts.set(this.agent().id, v);
+    this.resize();
+  }
+
+  protected onKeydown(e: KeyboardEvent): void {
+    // Collapsed: Enter sends. Expanded (a tall editor): Enter is a new line, Cmd+Enter sends.
+    const sends = this.expanded() ? e.metaKey || e.ctrlKey : !e.shiftKey && !e.altKey;
+    if (e.key === 'Enter' && sends && !e.isComposing) {
+      e.preventDefault();
+      this.send();
+    } else if (e.key === 'Escape' && this.expanded()) {
+      e.preventDefault();
+      this.toggleExpanded();
+    } else if (e.key === 'Escape' && this.stoppable()) {
+      e.preventDefault();
+      this.cancel();
+    }
+  }
+
+  protected send(): void {
+    const text = this.draft().trim();
+    const files = this.files();
+    if ((!text && !files.length) || this.busy()) return;
+    this.draft.set('');
+    this.drafts.set(this.agent().id, '');
+    const el = this.field()?.nativeElement;
+    if (el) el.value = '';
+    this.resize();
+    this.stick = true;
+    this.expanded.set(false);
+    this.setFiles([]);
+    const shown = files.length ? [text, files.map((f) => `@${this.baseName(f)}`).join(' ')].filter(Boolean).join('\n\n') : text;
+    this.pending.set(shown);
+    void this.api.acpPrompt(this.agent().id, text, files).catch(() => {
+      // Busy or failed: give the text and files back.
+      this.pending.set(null);
+      this.setFiles(files);
+      this.draft.set(text);
+      this.drafts.set(this.agent().id, text);
+    });
+  }
+
+  /** Attach dropped files (no duplicates) and focus the box. */
+  private attach(paths: string[]): void {
+    const next = [...this.files()];
+    for (const p of paths) if (!next.includes(p)) next.push(p);
+    this.setFiles(next);
+    this.field()?.nativeElement.focus({ preventScroll: true });
+  }
+
+  protected removeFile(path: string): void {
+    this.setFiles(this.files().filter((f) => f !== path));
+    this.field()?.nativeElement.focus({ preventScroll: true });
+  }
+
+  private setFiles(files: string[]): void {
+    this.files.set(files);
+    this.drafts.setFiles(this.agent().id, files);
+  }
+
+  protected baseName(path: string): string {
+    return path.split('/').filter(Boolean).pop() ?? path;
+  }
+
+  protected isImage(path: string): boolean {
+    return /\.(png|jpe?g|gif|webp|heic|bmp|tiff?|svg)$/i.test(path);
+  }
+
+  protected toggleExpanded(): void {
+    this.expanded.update((v) => !v);
+    this.field()?.nativeElement.focus({ preventScroll: true });
+    // Let the box take its new size before measuring the text.
+    setTimeout(() => this.resize());
+  }
+
+  protected cancel(): void {
+    void this.api.acpCancel(this.agent().id);
+  }
+
+  protected answer(requestId: string, o: PermissionOption): void {
+    void this.api.acpPermission(this.agent().id, requestId, o.id);
+  }
+
+  protected isReject(o: PermissionOption): boolean {
+    return o.kind.startsWith('reject');
+  }
+
+  protected restart(): void {
+    void this.api.restartAgent(this.agent().id).then(() => this.state.set({ type: 'not_started' }));
+  }
+
+  private resize(): void {
+    const el = this.field()?.nativeElement;
+    if (!el) return;
+    if (this.expanded()) {
+      // The expanded box sizes the text area; it scrolls inside.
+      el.style.height = '';
+      return;
+    }
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_PX)}px`;
+  }
+}
+
+/** The Claude logo (same path as the tab icon). */
+const CLAUDE_LOGO =
+  'm4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z';

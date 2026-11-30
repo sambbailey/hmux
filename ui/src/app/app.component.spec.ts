@@ -86,6 +86,7 @@ function setup(
     onAgentStatus: async (cb: any) => ((handlers['status'] = cb), () => {}),
     onFocusAgent: async (cb: any) => ((handlers['focus'] = cb), () => {}),
     onPaneExited: async () => () => {},
+    onFileDrop: async (cb: any) => ((handlers['drop'] = cb), () => {}),
     onAgentRemoved: async (cb: any) => ((handlers['removed'] = cb), () => {}),
     onAgentUpdated: async (cb: any) => ((handlers['updated'] = cb), () => {}),
     onAgentModel: async (cb: any) => ((handlers['model'] = cb), () => {}),
@@ -346,14 +347,15 @@ describe('AppComponent', () => {
     setup(twoAgents);
     const f = await render();
     await settle(f);
-    expect(f.nativeElement.querySelector('.dev-tag')).toBeNull();
+    expect(f.nativeElement.querySelector('.chrome .hmx-tag')).toBeNull();
   });
 
   it('shows a QA tag, not DEV, in a qa build', async () => {
     setup(twoAgents, { appFlavor: async () => 'qa' });
     const f = await render();
-    const tag = (f.nativeElement as HTMLElement).querySelector('.chrome hmx-project-menu + .dev-tag');
+    const tag = (f.nativeElement as HTMLElement).querySelector('.chrome hmx-project-menu + .hmx-tag');
     expect(tag?.textContent?.trim()).toBe('QA');
+    expect(tag?.getAttribute('data-tone')).toBe('qa');
     expect(tag?.getAttribute('title')).toContain('hmux QA');
     f.destroy();
   });
@@ -362,8 +364,9 @@ describe('AppComponent', () => {
     setup(twoAgents, { appFlavor: async () => 'dev' });
     const f = await render();
     await settle(f);
-    const tag = (f.nativeElement as HTMLElement).querySelector('.chrome hmx-project-menu + .dev-tag');
-    expect(tag?.textContent?.trim()).toBe('DEV');
+    const tag = (f.nativeElement as HTMLElement).querySelector('.chrome hmx-project-menu + .hmx-tag');
+    expect(tag?.textContent?.trim()).toBe('Dev');
+    expect(tag?.getAttribute('data-tone')).toBe('dev');
   });
 
   describe('settings', () => {
@@ -740,7 +743,8 @@ describe('AppComponent', () => {
       const f = await render();
       (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
       await settle(f);
-      (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[1].click();
+      // Rows: Claude, Claude Code, Terminal.
+      (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[2].click();
       await settle(f);
       expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'shell');
       expect(rows(f).length).toBe(4);
@@ -943,12 +947,21 @@ describe('AppComponent', () => {
     const f = await render();
     (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
     await settle(f);
-    (f.nativeElement as HTMLElement).querySelector<HTMLElement>('.chrome .panel .row')!.click();
+    // Rows: Claude, Claude Code, Terminal.
+    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[1].click();
     await settle(f);
     expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'claude');
     expect(rows(f).length).toBe(3);
     expect(rows(f)[2].classList).toContain('selected');
     expect(f.componentInstance.selectedId()).toBe('a9');
+  });
+
+  it('dropping files on a terminal tab types their escaped paths', async () => {
+    const h = setup(twoAgents);
+    const f = await render();
+    h['drop']({ type: 'drop', paths: ['/x/My File.png'] });
+    await settle(f);
+    expect(h.api.writePane).toHaveBeenCalledWith(f.componentInstance.selectedId(), '/x/My\\ File.png ');
   });
 
   it('status_event_updates_row', async () => {
@@ -2033,7 +2046,7 @@ describe('AppComponent', () => {
       const ids = f.componentInstance.paletteItems().map((i) => i.id);
       expect(ids).toEqual([
         'agent:a1', 'agent:a2', 'agent:b1', 'agent:b2', 'ws:w1', 'ws:w2',
-        'new:claude', 'new:shell', 'add', 'settings',
+        'new:acp', 'new:claude', 'new:shell', 'add', 'settings',
       ]);
       expect(el(f).querySelector('hmx-command-palette input')).toBe(document.activeElement);
       press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);

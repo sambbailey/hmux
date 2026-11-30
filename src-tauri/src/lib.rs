@@ -1,6 +1,7 @@
 //! hmux Tauri app: wires hmux-core into commands, events, the hook
 //! runtime and native notifications.
 
+pub mod acp_runtime;
 pub mod agent_model;
 pub mod app_state;
 pub mod claude_skill_setup;
@@ -148,7 +149,12 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         let _ = claude_skill_setup::apply_for(FLAVOR, true);
     }
     let core = Arc::new(CoreState::new(store, paths, notifier).with_settings(settings));
-    app.manage(AppState::new(core, tmux));
+    app.manage(AppState::new(core.clone(), tmux));
+    let _ = app.state::<AppState>().acp.set(acp_runtime::AcpRuntime::new(
+        core,
+        Arc::new(acp_runtime::app::AppAcpSink(app.handle().clone())),
+        acp_runtime::app::real_launcher(FLAVOR),
+    ));
     #[cfg(feature = "qa")]
     app.manage(Arc::new(qa_driver::QaResults::new()));
 
@@ -300,6 +306,13 @@ pub fn run() {
             commands::focus_teammate,
             commands::subagent_transcript,
             commands::prefill_lead,
+            commands::acp_prompt,
+            commands::acp_cancel,
+            commands::acp_permission,
+            commands::acp_blocks,
+            commands::acp_state,
+            commands::acp_resume,
+            commands::acp_login,
             commands::create_workspace,
             commands::select_workspace,
             commands::rename_workspace,

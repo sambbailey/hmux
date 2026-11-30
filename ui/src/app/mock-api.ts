@@ -4,6 +4,11 @@
  * never active inside Tauri.
  */
 import type {
+  AcpBlocksEvent,
+  AcpBlocksPage,
+  AcpStateEvent,
+  AcpTabState,
+  ChatBlock,
   AgentDto,
   AgentIdEvent,
   AgentKind,
@@ -204,6 +209,8 @@ function initialState(scenario: MockScenario): StateDto {
           { id: 'a10', name: 'dev server', status: 'idle', kind: 'shell' },
           // A Terminal where the user ran `claude`: presented as Claude.
           { id: 'a12', name: 'scratch', status: 'running', kind: 'shell', claudeActive: true },
+          // hmux's own Claude tab (ACP), with a short conversation.
+          { id: 'a13', name: 'Claude', status: 'done', kind: 'acp' },
         ],
       },
       {
@@ -261,7 +268,7 @@ export class MockHmuxApi implements Api {
   private nextGen = 1;
   private ticker?: ReturnType<typeof setInterval>;
   private step = 0;
-  private nextId = 12;
+  private nextId = 100; // past every seeded agent id (a1–a13)
   private nextWs = 4;
   private settings: SettingsDto = { ...DEFAULT_SETTINGS };
 
@@ -340,7 +347,7 @@ export class MockHmuxApi implements Api {
   /** Like the backend: a shell is named after itself (zsh). */
   async createAgent(workspaceId: string, name?: string, kind: AgentKind = 'claude'): Promise<AgentDto> {
     const n = this.nextId++;
-    const fallback = kind === 'shell' ? 'zsh' : `agent ${n}`;
+    const fallback = kind === 'shell' ? 'zsh' : kind === 'acp' ? 'Claude' : `agent ${n}`;
     const agent: AgentDto = { id: `a${n}`, name: name ?? fallback, status: 'idle', kind, statusChangedMs: Date.now() };
     if (kind === 'claude') Object.assign(agent, mockModelFor(this.settings.defaultModel));
     this.state.workspaces.find((w) => w.id === workspaceId)?.agents.push(agent);
@@ -421,6 +428,138 @@ export class MockHmuxApi implements Api {
     return { ...a };
   }
   async focusTeammate(_agentId: string, _paneId: string | null): Promise<void> {}
+  // --- Claude (ACP) tabs: a scripted conversation ---------------------------
+  private acp = new Map<string, { blocks: ChatBlock[]; state: AcpTabState }>([
+    ['a13', { blocks: MOCK_CHAT, state: { type: 'ready' } }],
+  ]);
+  private acpTab(id: string) {
+    let t = this.acp.get(id);
+    if (!t) {
+      t = { blocks: [], state: { type: 'not_started' } };
+      this.acp.set(id, t);
+    }
+    return t;
+  }
+  private acpSet(id: string, state: AcpTabState): void {
+    this.acpTab(id).state = state;
+    this.emit('acp-state', { agentId: id, state } satisfies AcpStateEvent);
+  }
+  private acpPush(id: string, b: ChatBlock): void {
+    const t = this.acpTab(id);
+    t.blocks.push(b);
+    this.emit('acp-blocks', { agentId: id, from: t.blocks.length - 1 } satisfies AcpBlocksEvent);
+  }
+  /** Stream `text` into a new text block, a few words at a time. */
+  private acpStream(id: string, text: string, done: () => void): void {
+    const t = this.acpTab(id);
+    const words = text.split(/(?<= )/);
+    t.blocks.push({ kind: 'text', text: '' });
+    const at = t.blocks.length - 1;
+    let i = 0;
+    const step = () => {
+      if (t.state.type !== 'running') return;
+      const b = t.blocks[at] as { kind: 'text'; text: string };
+      b.text += words.slice(i, i + 3).join('');
+      i += 3;
+      this.emit('acp-blocks', { agentId: id, from: at });
+      if (i < words.length) setTimeout(step, 60);
+      else done();
+    };
+    setTimeout(step, 300);
+  }
+  private acpFinish(id: string): void {
+    this.acpSet(id, { type: 'ready' });
+    this.setStatus(id, 'done');
+  }
+  async acpPrompt(agentId: string, text: string, files: string[] = []): Promise<void> {
+    if (files.length) text = [text, files.map((f) => `@${f.split('/').pop()}`).join(' ')].filter(Boolean).join('\n\n');
+    const t = this.acpTab(agentId);
+    if (['starting', 'running', 'permission'].includes(t.state.type)) throw 'Claude is busy';
+    const fresh = t.state.type === 'not_started';
+    this.acpSet(agentId, { type: fresh ? 'starting' : 'running' });
+    setTimeout(() => {
+      this.acpSet(agentId, { type: 'running' });
+      this.setStatus(agentId, 'running');
+      this.acpPush(agentId, { kind: 'prompt', text });
+      const now = Date.now();
+      setTimeout(() => this.acpPush(agentId, { kind: 'tool_use', id: `r${now}`, name: 'Grep', arg: '"retry"', ts_ms: now }), 500);
+      setTimeout(() => this.acpPush(agentId, { kind: 'tool_result', tool_use_id: `r${now}`, is_error: false, summary: 'Found 4 files', text: 'src/sync.rs\nsrc/net/retry.rs\nsrc/net/mod.rs\ntests/retry_it.rs', ts_ms: now + 900 }), 1300);
+      setTimeout(() => this.acpPush(agentId, { kind: 'tool_use', id: `s${now}`, name: 'Read', arg: 'src/net/retry.rs', ts_ms: now + 1400 }), 1500);
+      setTimeout(() => this.acpPush(agentId, { kind: 'tool_result', tool_use_id: `s${now}`, is_error: false, summary: 'Read 88 lines', text: 'pub fn backoff(attempt: u32) -> Duration { … }', ts_ms: now + 2000 }), 2100);
+      if (/write|edit|fix|change/i.test(text)) {
+        setTimeout(() => {
+          if (t.state.type !== 'running') return;
+          this.acpPush(agentId, {
+            kind: 'tool_use', id: `e${now}`, name: 'Edit', arg: 'src/net/retry.rs', ts_ms: now + 2600,
+            diff: {
+              path: 'src/net/retry.rs',
+              old_text: 'use std::time::Duration;\n\n/// Delay before retry `attempt`.\npub fn backoff(attempt: u32) -> Duration {\n    Duration::from_millis(100 * attempt as u64)\n}',
+              new_text: 'use std::time::Duration;\n\n/// Delay before retry `attempt`: exponential, capped, with jitter.\npub fn backoff(attempt: u32) -> Duration {\n    let base = 100u64.saturating_mul(1 << attempt.min(6));\n    let jitter = rand::random::<u64>() % (base / 4 + 1);\n    Duration::from_millis(base + jitter)\n}',
+            },
+          });
+          this.acpSet(agentId, {
+            type: 'permission',
+            request_id: `p${now}`,
+            title: 'Edit src/net/retry.rs',
+            options: [
+              { id: 'allow-once', label: 'Yes', kind: 'allow_once' },
+              { id: 'allow-with-updates', label: 'Yes, allow all edits during this session', kind: 'allow_always' },
+              { id: 'reject', label: 'No', kind: 'reject_once' },
+            ],
+          });
+          this.setStatus(agentId, 'needs_you');
+        }, 2700);
+      } else {
+        setTimeout(() => this.acpStream(agentId, MOCK_REPLY, () => this.acpFinish(agentId)), 2300);
+      }
+    }, fresh ? 1200 : 0);
+  }
+  async acpCancel(agentId: string): Promise<void> {
+    const t = this.acpTab(agentId);
+    if (!['running', 'permission'].includes(t.state.type)) return;
+    this.acpSet(agentId, { type: 'ready' });
+    this.setStatus(agentId, 'idle');
+  }
+  async acpPermission(agentId: string, requestId: string, optionId: string): Promise<void> {
+    const t = this.acpTab(agentId);
+    if (t.state.type !== 'permission' || t.state.request_id !== requestId) throw 'that permission request is no longer open';
+    const use = [...t.blocks].reverse().find((b) => b.kind === 'tool_use');
+    const id = use && use.kind === 'tool_use' ? use.id : 'x';
+    this.acpSet(agentId, { type: 'running' });
+    this.setStatus(agentId, 'running');
+    if (optionId === 'reject') {
+      this.acpPush(agentId, { kind: 'tool_result', tool_use_id: id, is_error: true, summary: 'Error: User refused permission to run tool', text: 'User refused permission to run tool', ts_ms: Date.now() });
+      this.acpStream(agentId, "Okay, I won't change the file. Tell me if you want a different approach.", () => this.acpFinish(agentId));
+      return;
+    }
+    this.acpPush(agentId, { kind: 'tool_result', tool_use_id: id, is_error: false, summary: 'Updated src/net/retry.rs with 3 additions and 1 removal', text: '-    Duration::from_millis(100 * attempt)\n+    let base = 100u64.saturating_mul(1 << attempt.min(6));\n+    let jitter = rand::random::<u64>() % (base / 4 + 1);\n+    Duration::from_millis(base + jitter)', ts_ms: Date.now() });
+    this.acpStream(agentId, 'Done. The backoff is now exponential with up to 25% jitter, capped at 6.4 s. The existing retry tests still describe the old linear delays; want me to update them?', () => this.acpFinish(agentId));
+  }
+  async acpBlocks(agentId: string, from: number): Promise<AcpBlocksPage> {
+    const t = this.acpTab(agentId);
+    return { blocks: t.blocks.slice(from).map((b) => ({ ...b })), next: t.blocks.length };
+  }
+  async acpResume(_agentId: string): Promise<boolean> {
+    return false;
+  }
+  async acpState(agentId: string): Promise<AcpTabState> {
+    return this.acpTab(agentId).state;
+  }
+  async acpLogin(workspaceId: string): Promise<AgentDto> {
+    return this.createAgent(workspaceId, 'Claude login', 'shell');
+  }
+  /** No native drops in the browser: `window.hmuxMockDrop(paths)` fakes one. */
+  onFileDrop(cb: (e: import('./drop').FileDropEvent) => void): Promise<Unlisten> {
+    (globalThis as { hmuxMockDrop?: (p: string[]) => void }).hmuxMockDrop = (paths) =>
+      this.emit('file-drop', { type: 'drop', paths });
+    return this.on('file-drop', cb);
+  }
+  onAcpBlocks(cb: (e: AcpBlocksEvent) => void): Promise<Unlisten> {
+    return this.on('acp-blocks', cb);
+  }
+  onAcpState(cb: (e: AcpStateEvent) => void): Promise<Unlisten> {
+    return this.on('acp-state', cb);
+  }
   async prefillLead(_agentId: string, _text: string): Promise<void> {}
   async subagentTranscript(_a: string, _s: string, _o: number): Promise<TranscriptChunk> {
     return { blocks: [], stats: { first_ts_ms: null, last_ts_ms: null, out_tokens: 0, tool_count: 0 }, offset: 0 };
@@ -563,3 +702,21 @@ export class MockWorkspaceMenuService implements Pick<WorkspaceMenuService, keyo
     return window.confirm(removeMessage(ws, agents));
   }
 }
+
+/** The mock Claude tab's conversation so far. */
+const MOCK_CHAT: ChatBlock[] = [
+  { kind: 'prompt', text: 'Why do the sync retries hammer the server after a network blip?' },
+  { kind: 'tool_use', id: 'm1', name: 'Grep', arg: '"retry"', ts_ms: null },
+  { kind: 'tool_result', tool_use_id: 'm1', is_error: false, summary: 'Found 4 files', text: 'src/sync.rs\nsrc/net/retry.rs\nsrc/net/mod.rs\ntests/retry_it.rs', ts_ms: null },
+  { kind: 'tool_use', id: 'm2', name: 'Read', arg: 'src/net/retry.rs', ts_ms: null },
+  { kind: 'tool_result', tool_use_id: 'm2', is_error: false, summary: 'Read 88 lines', text: 'pub fn backoff(attempt: u32) -> Duration {\n    Duration::from_millis(100 * attempt as u64)\n}', ts_ms: null },
+  { kind: 'tool_use', id: 'm3', name: 'Bash', arg: 'cargo test -p sync retry', ts_ms: null },
+  { kind: 'tool_result', tool_use_id: 'm3', is_error: false, summary: 'test result: ok. 6 passed', text: 'running 6 tests\n......\ntest result: ok. 6 passed; 0 failed', ts_ms: null },
+  {
+    kind: 'text',
+    text: 'The backoff is linear and has no jitter: `backoff(attempt)` waits 100 ms × attempt, so every client that lost the connection at the same moment retries in lockstep (100 ms, 200 ms, 300 ms…).\n\nTwo changes would fix it:\n1. Make the delay exponential and cap it.\n2. Add random jitter so clients spread out.\n\nWant me to make the change?',
+  },
+];
+
+const MOCK_REPLY =
+  'Retries go through `backoff()` in src/net/retry.rs. It grows linearly with no jitter, so a burst of clients retries together. Ask me to fix it and I will make the delay exponential with jitter.';

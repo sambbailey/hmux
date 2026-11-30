@@ -6,7 +6,13 @@ import type { AgentDto, AgentKind } from './api.service';
  * exits. Menus that act on the agent (Restart) use the real `kind`.
  */
 export function effectiveKind(a: Pick<AgentDto, 'kind' | 'claudeActive'>): AgentKind {
+  if (a.kind === 'acp') return 'acp';
   return a.kind === 'shell' && !a.claudeActive ? 'shell' : 'claude';
+}
+
+/** A Claude tab of either sort (Claude Code, or hmux's own Claude): status dot, timer, nudges. */
+export function claudeLike(a: Pick<AgentDto, 'kind' | 'claudeActive'>): boolean {
+  return effectiveKind(a) !== 'shell';
 }
 
 const LABELS: Record<string, string> = {

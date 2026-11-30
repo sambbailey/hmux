@@ -32,4 +32,22 @@ describe('AgentIconComponent', () => {
   it('a running dot still pulses on its own', () => {
     expect(dot({ agent: { id: 'a', name: 'n', status: 'running' }, connecting: false })!.classList.contains('pulse')).toBe(true);
   });
+
+  it('claude_code_tab_has_terminal_mark_acp_does_not', () => {
+    const icon = (agent: AgentDto) => {
+      const f = TestBed.createComponent(Host);
+      f.componentInstance.agent = agent;
+      f.detectChanges();
+      return f.nativeElement as HTMLElement;
+    };
+    const code = icon({ id: 'a', name: 'n', status: 'idle', kind: 'claude' });
+    expect(code.querySelector('svg.ic-claude')).not.toBeNull();
+    expect(code.querySelector('.ic-term')).not.toBeNull();
+    const acp = icon({ id: 'b', name: 'n', status: 'idle', kind: 'acp' });
+    expect(acp.querySelector('svg.ic-claude')).not.toBeNull();
+    expect(acp.querySelector('.ic-term')).toBeNull();
+    expect(acp.querySelector('.dot')).not.toBeNull();
+    const shellRunningClaude = icon({ id: 'c', name: 'n', status: 'idle', kind: 'shell', claudeActive: true });
+    expect(shellRunningClaude.querySelector('.ic-term')).not.toBeNull();
+  });
 });

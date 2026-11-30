@@ -147,11 +147,8 @@ pub fn focus_teammate(
     agent_id: String,
     pane_id: Option<String>,
 ) -> CmdResult<()> {
-    let (session, lead_pane) = {
-        let store = lock(&state.store);
-        let a = store.agent(&AgentId(agent_id.clone())).ok_or_else(|| format!("unknown agent {agent_id}"))?;
-        (a.session.clone(), a.lead_pane.clone())
-    };
+    let session = state.tmux_session_of(&agent_id).map_err(|e| format!("{e:#}"))?;
+    let lead_pane = lock(&state.store).agent(&AgentId(agent_id.clone())).and_then(|a| a.lead_pane.clone());
     let known = lock(&state.teammates).get(&agent_id).cloned().unwrap_or_default();
     let (pane, zoom) = crate::teams_runtime::resolve_focus(&known, lead_pane.as_deref(), pane_id.as_deref())?;
     state.tmux.focus_pane(&session, &pane, zoom).map_err(|e| format!("{e:#}"))
@@ -170,11 +167,8 @@ pub fn validate_prefill(text: &str) -> Result<(), String> {
 #[tauri::command]
 pub fn prefill_lead(state: State<'_, AppState>, agent_id: String, text: String) -> CmdResult<()> {
     validate_prefill(&text)?;
-    let (session, lead_pane) = {
-        let store = lock(&state.store);
-        let a = store.agent(&AgentId(agent_id.clone())).ok_or_else(|| format!("unknown agent {agent_id}"))?;
-        (a.session.clone(), a.lead_pane.clone())
-    };
+    let session = state.tmux_session_of(&agent_id).map_err(|e| format!("{e:#}"))?;
+    let lead_pane = lock(&state.store).agent(&AgentId(agent_id.clone())).and_then(|a| a.lead_pane.clone());
     match lead_pane {
         Some(p) => state.tmux.send_literal_pane(&p, &text),
         None => state.tmux.send_literal(&session, &text),
@@ -347,10 +341,7 @@ pub fn attach_pane(
     rows: u16,
     on_data: Channel<InvokeResponseBody>,
 ) -> CmdResult<u64> {
-    let session = lock(&state.store)
-        .agent(&AgentId(agent_id.clone()))
-        .map(|a| a.session.clone())
-        .ok_or_else(|| format!("unknown agent {agent_id}"))?;
+    let session = state.tmux_session_of(&agent_id).map_err(|e| format!("{e:#}"))?;
     let argv = state.tmux.attach_argv(&session);
     let exit_id = agent_id.clone();
     let gen = state
@@ -644,6 +635,75 @@ pub fn reinstall_hooks() -> CmdResult<HooksStatus> {
     Ok(hooks_setup::status_for(crate::FLAVOR))
 }
 
+/// The ACP runtime (set at app setup).
+fn acp(state: &AppState) -> CmdResult<&crate::acp_runtime::AcpRuntime> {
+    state.acp.get().ok_or_else(|| "Claude tabs are not ready".to_string())
+}
+
+/// Send a prompt (and attached files) to a Claude (ACP) tab, starting its
+/// adapter if needed.
+#[tauri::command]
+pub fn acp_prompt(state: State<'_, AppState>, agent_id: String, text: String, files: Option<Vec<String>>) -> CmdResult<()> {
+    let files = files.unwrap_or_default();
+    if text.trim().is_empty() && files.is_empty() {
+        return Err("empty prompt".into());
+    }
+    if files.iter().any(|f| !std::path::Path::new(f).is_absolute()) {
+        return Err("attached files must be absolute paths".into());
+    }
+    acp(&state)?.prompt_with_files(&agent_id, text.trim(), &files).map_err(err)
+}
+
+/// Cancel a Claude tab's running turn.
+#[tauri::command]
+pub fn acp_cancel(state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
+    acp(&state)?.cancel(&agent_id);
+    Ok(())
+}
+
+/// Answer a Claude tab's open permission request.
+#[tauri::command]
+pub fn acp_permission(state: State<'_, AppState>, agent_id: String, request_id: String, option_id: String) -> CmdResult<()> {
+    acp(&state)?.answer_permission(&agent_id, &request_id, &option_id).map_err(err)
+}
+
+#[derive(Serialize)]
+pub struct AcpBlocksDto {
+    pub blocks: Vec<crate::acp_runtime::ChatBlock>,
+    pub next: usize,
+}
+
+/// A Claude tab's conversation from block `from`.
+#[tauri::command]
+pub fn acp_blocks(state: State<'_, AppState>, agent_id: String, from: usize) -> CmdResult<AcpBlocksDto> {
+    let (blocks, next) = acp(&state)?.blocks_page(&agent_id, from);
+    Ok(AcpBlocksDto { blocks, next })
+}
+
+/// Load a Claude tab's stored conversation without a prompt (opened after a
+/// relaunch); false when there is nothing to resume or it already runs.
+#[tauri::command]
+pub fn acp_resume(state: State<'_, AppState>, agent_id: String) -> CmdResult<bool> {
+    Ok(acp(&state)?.resume(&agent_id))
+}
+
+/// A Claude tab's state.
+#[tauri::command]
+pub fn acp_state(state: State<'_, AppState>, agent_id: String) -> CmdResult<crate::acp_runtime::AcpTabState> {
+    Ok(acp(&state)?.state(&agent_id))
+}
+
+/// Open a Terminal tab running the user's Claude Code so they can log in.
+#[tauri::command]
+pub fn acp_login(state: State<'_, AppState>, workspace_id: String) -> CmdResult<AgentDto> {
+    let path = hmux_core::paths::login_path();
+    let claude = crate::acp_runtime::launch::find_claude(Some(std::ffi::OsStr::new(&path)), dirs::home_dir().as_deref())
+        .ok_or_else(|| "Claude Code isn't installed".to_string())?;
+    let id = state.open_claude_login(&WorkspaceId(workspace_id), &claude).map_err(|e| format!("{e:#}"))?;
+    let store = lock(&state.store);
+    Ok(AgentDto::from(store.agent(&id).expect("just added")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -668,6 +728,7 @@ mod tests {
             effort_live: false,
             context_pct: Some(72),
             lead_pane: None,
+            acp: None,
         };
         assert_eq!(serde_json::to_value(AgentDto::from(&a)).unwrap()["contextPct"], 72);
         a.context_pct = Some(0);
@@ -767,6 +828,7 @@ mod tests {
             effort_live: true,
             context_pct: None,
             lead_pane: None,
+            acp: None,
         };
         assert_eq!(serde_json::to_value(AgentDto::from(&a)).unwrap()["effort"], "xhigh");
         a.effort_live = false;
@@ -796,6 +858,7 @@ mod tests {
             effort_live: false,
             context_pct: None,
             lead_pane: None,
+            acp: None,
         };
         let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
         assert_eq!(v["createdBy"], "agent 1");
@@ -824,6 +887,7 @@ mod tests {
             effort_live: false,
             context_pct: None,
             lead_pane: None,
+            acp: None,
         };
         let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
         assert_eq!(

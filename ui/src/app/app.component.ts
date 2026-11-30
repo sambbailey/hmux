@@ -22,7 +22,9 @@ import { CtxMeterComponent } from './ctx-meter.component';
 import { showsCtx } from './ctx';
 import { ModelChoice, ModelSwitcher, showsModel } from './model';
 import { TerminalPaneComponent } from './terminal-pane.component';
-import { effectiveKind, statusLabel } from './status';
+import { claudeLike, statusLabel } from './status';
+import { ChatPaneComponent } from './chat-pane.component';
+import { FileDropEvent, shellPaths } from './drop';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
 import { ProjectMenuComponent } from './project-menu.component';
@@ -61,7 +63,7 @@ function typingInField(el: Element | null): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, SubagentPanelComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent],
+  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, SubagentPanelComponent, ChatPaneComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()' },
   template: `
     @if (mac || workspace()) {
@@ -89,7 +91,7 @@ function typingInField(el: Element | null): boolean {
             />
           }
           @if (flavorTag(); as tag) {
-            <span class="dev-tag" [title]="tag.title">{{ tag.label }}</span>
+            <span class="hmx-tag" [attr.data-tone]="tag.tone" [title]="tag.title">{{ tag.label }}</span>
           }
           <span class="divider" aria-hidden="true"></span>
           <div class="tabs-wrap">
@@ -307,6 +309,12 @@ function typingInField(el: Element | null): boolean {
             <div class="pane-body sub-body">
               @for (k of [sb.id]; track k) {
                 <hmx-subagent-panel [agentId]="a.id" [sub]="sb" (closed)="closeSub()" (messageLead)="messageViaLead(a, sb)" />
+              }
+            </div>
+          } @else if (a.kind === 'acp') {
+            <div class="pane-body sub-body">
+              @for (k of [a.id]; track k) {
+                <hmx-chat-pane [agent]="a" (login)="claudeLogin()" />
               }
             </div>
           } @else {
@@ -595,7 +603,7 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly version = signal<string | null>(null);
   /** hmux Dev build (compile-time flavour): shows a DEV tag in the title bar. */
   /** Title-bar tag for the side-by-side builds (DEV / QA); none in prod. */
-  readonly flavorTag = signal<{ label: string; title: string } | null>(null);
+  readonly flavorTag = signal<{ label: string; tone: string; title: string } | null>(null);
   /** Settings is a modal over the pane (which stays mounted behind it). */
   readonly settingsOpen = signal(false);
   /** ⌘K command palette, also a modal over the pane. */
@@ -648,6 +656,7 @@ export class AppComponent implements OnInit, OnDestroy {
       run: () => this.pickWorkspace(w.id),
     }));
     const actions: PaletteEntry[] = [
+      { id: 'new:acp', group: 'Actions', label: 'New Claude tab', icon: 'claude', hint: '', run: () => void this.newAgent('acp') },
       { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌘T', run: () => void this.newAgent('claude') },
       { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => void this.newAgent('shell') },
       { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => void this.addWorkspace() },
@@ -752,6 +761,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.api.onTeammatesChanged((e) => this.onTeammates(e.agentId, e.teammates)),
       this.api.onSubagentsChanged((e) => this.patchAgent(e.agentId, { subagents: e.subagents })),
       this.api.onWorkspacesChanged(() => void this.refetch()),
+      this.api.onFileDrop((e) => this.onFileDrop(e)),
       this.api.onWorkspaceRemoved((e) => this.dropWorkspace(e.workspaceId)),
       this.api.onSettingsChanged((s) => this.settings.set(s)),
       this.api.onUsageChanged((u) => this.usage.set(u)),
@@ -764,9 +774,9 @@ export class AppComponent implements OnInit, OnDestroy {
       (f) => {
         this.flavorTag.set(
           f === 'dev'
-            ? { label: 'DEV', title: 'hmux Dev build: separate data, tmux server and app from hmux' }
+            ? { label: 'Dev', tone: 'dev', title: 'hmux Dev build: separate data, tmux server and app from hmux' }
             : f === 'qa'
-              ? { label: 'QA', title: 'hmux QA build: its own data, tmux server and app, for testing' }
+              ? { label: 'QA', tone: 'qa', title: 'hmux QA build: its own data, tmux server and app, for testing' }
               : null,
         );
       },
@@ -843,7 +853,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Presented as Claude: a Claude agent, or a Terminal running Claude Code. */
   isClaude(agent: AgentDto): boolean {
-    return effectiveKind(agent) === 'claude';
+    return claudeLike(agent);
   }
 
   /** Shells have no needs-you/done states: they show a dot only when stopped. */
@@ -1116,12 +1126,36 @@ export class AppComponent implements OnInit, OnDestroy {
       this.error.set(`Could not start ${kind === 'shell' ? 'terminal' : 'agent'}: ${errText(e)}`);
       return;
     }
+    this.addAndSelect(ws.id, agent);
+  }
+
+  /** A Claude tab isn't logged in: open a Terminal tab running Claude Code, where the user logs in. */
+  async claudeLogin(): Promise<void> {
+    const ws = this.workspace();
+    if (!ws) return;
+    try {
+      this.addAndSelect(ws.id, await this.api.acpLogin(ws.id));
+    } catch (e) {
+      this.error.set(`Could not open Claude Code to log in: ${errText(e)}`);
+    }
+  }
+
+  private addAndSelect(wsId: string, agent: AgentDto): void {
     this.error.set(null);
     this.settingsOpen.set(false);
-    this.workspaces.update((l) =>
-      l.map((w) => (w.id === ws.id ? { ...w, agents: [...w.agents, agent] } : w)),
-    );
+    this.workspaces.update((l) => l.map((w) => (w.id === wsId ? { ...w, agents: [...w.agents, agent] } : w)));
     this.select(agent.id);
+  }
+
+  /**
+   * Files dropped on a terminal tab (Claude Code or Terminal): type their
+   * escaped paths, as Terminal.app does. A Claude tab's chat pane handles
+   * its own drops; an open subagent panel takes none.
+   */
+  private onFileDrop(e: FileDropEvent): void {
+    const a = this.selectedAgent();
+    if (e.type !== 'drop' || !e.paths.length || !a || a.kind === 'acp' || this.openSubFor(a)) return;
+    void this.api.writePane(a.id, shellPaths(e.paths)).catch((err: unknown) => this.error.set(`Could not drop files: ${errText(err)}`));
   }
 
   paneKey(id: string): string {

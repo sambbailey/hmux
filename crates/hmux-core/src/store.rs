@@ -14,6 +14,19 @@ pub use crate::status::Status;
 pub enum AgentKind {
     Claude,
     Shell,
+    /// hmux's own "Claude" tab: an ACP agent (`claude-agent-acp`) that hmux
+    /// drives over stdio. It has no tmux session ([`Agent::has_tmux`]).
+    Acp,
+}
+
+/// What an [`AgentKind::Acp`] agent runs, and the ACP session to resume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpAgentInfo {
+    /// Which ACP agent (`"claude"`).
+    pub agent: String,
+    /// The ACP session id, once one was created; `session/load` resumes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,9 +82,18 @@ pub struct Agent {
     /// agents created before this was recorded (no filtering then).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead_pane: Option<String>,
+    /// Set for [`AgentKind::Acp`] agents only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<AcpAgentInfo>,
 }
 
 impl Agent {
+    /// Whether the agent runs in a tmux session (every kind but ACP; an ACP
+    /// agent's [`Agent::session`] is empty).
+    pub fn has_tmux(&self) -> bool {
+        self.kind != AgentKind::Acp
+    }
+
     /// The effort the agent is reporting now (see [`Agent::effort_live`]).
     pub fn live_effort(&self) -> Option<&str> {
         self.effort.as_deref().filter(|_| self.effort_live)
@@ -356,8 +378,32 @@ impl Store {
             effort_live: false,
             context_pct: None,
             lead_pane: None,
+            acp: None,
         });
         Ok(id)
+    }
+
+    /// Add an ACP agent (`agent`, e.g. `"claude"`) named `name`, or
+    /// "Claude" by default. It has no tmux session.
+    pub fn add_acp_agent(&mut self, ws: &WorkspaceId, name: Option<&str>, agent: &str) -> anyhow::Result<AgentId> {
+        let id = self.add_agent(ws, Some(name.unwrap_or("Claude")), AgentKind::Acp)?;
+        let a = self.agent_mut(&id).expect("just added");
+        a.session = String::new();
+        a.acp = Some(AcpAgentInfo { agent: agent.to_string(), session_id: None });
+        Ok(id)
+    }
+
+    /// Record the ACP session id of an ACP agent; true when it changed.
+    /// False for unknown and non-ACP agents.
+    pub fn set_acp_session_id(&mut self, id: &AgentId, session_id: Option<&str>) -> bool {
+        let Some(info) = self.agent_mut(id).and_then(|a| a.acp.as_mut()) else {
+            return false;
+        };
+        if info.session_id.as_deref() == session_id {
+            return false;
+        }
+        info.session_id = session_id.map(str::to_string);
+        true
     }
 
     /// Agents of workspace `ws` matching `key`: the one whose id equals it,
@@ -504,7 +550,8 @@ impl Store {
     pub fn reconcile(&mut self, live_sessions: &[String]) -> Vec<String> {
         let now = now_ms();
         for a in self.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
-            if !live_sessions.contains(&a.session) && a.status != Status::Stopped {
+            // Claude (ACP) tabs have no tmux session to be live.
+            if a.has_tmux() && !live_sessions.contains(&a.session) && a.status != Status::Stopped {
                 a.status = Status::Stopped;
                 a.status_changed_ms = now;
             }
@@ -553,6 +600,63 @@ mod tests {
         let s2 = Store::load(&d.path().join("store.json")).unwrap();
         assert_eq!(s2.workspaces, s.workspaces);
         assert_eq!(s2.agent(&a).unwrap().claude_session_id.as_deref(), Some("sid"));
+    }
+
+    #[test]
+    fn acp_agent_round_trips_through_json() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let a = s.add_acp_agent(&ws, None, "claude").unwrap();
+        s.save().unwrap();
+        let s2 = Store::load(&d.path().join("store.json")).unwrap();
+        let ag = s2.agent(&a).unwrap();
+        assert_eq!(ag.kind, AgentKind::Acp);
+        assert_eq!(ag.name, "Claude");
+        assert_eq!(ag.session, "");
+        assert!(!ag.has_tmux());
+        assert_eq!(ag.acp, Some(AcpAgentInfo { agent: "claude".into(), session_id: None }));
+        let raw = std::fs::read_to_string(d.path().join("store.json")).unwrap();
+        assert!(raw.contains("\"kind\": \"acp\""), "{raw}");
+    }
+
+    #[test]
+    fn old_store_without_acp_field_loads() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let a = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
+        s.save().unwrap();
+        let raw = std::fs::read_to_string(d.path().join("store.json")).unwrap();
+        assert!(!raw.contains("\"acp\""), "a Claude agent writes no acp key");
+        let s2 = Store::load(&d.path().join("store.json")).unwrap();
+        assert_eq!(s2.agent(&a).unwrap().acp, None);
+        assert!(s2.agent(&a).unwrap().has_tmux());
+    }
+
+    #[test]
+    fn set_acp_session_id_reports_change() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let a = s.add_acp_agent(&ws, Some("mine"), "claude").unwrap();
+        assert_eq!(s.agent(&a).unwrap().name, "mine");
+        assert!(s.set_acp_session_id(&a, Some("sid-1")));
+        assert!(!s.set_acp_session_id(&a, Some("sid-1")));
+        assert_eq!(s.agent(&a).unwrap().acp.as_ref().unwrap().session_id.as_deref(), Some("sid-1"));
+        let c = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
+        assert!(!s.set_acp_session_id(&c, Some("x")), "not an ACP agent");
+    }
+
+    #[test]
+    fn reconcile_at_startup_leaves_acp_agents_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let a = s.add_acp_agent(&ws, None, "claude").unwrap();
+        s.agent_mut(&a).unwrap().status = Status::Done;
+        s.reconcile(&[]);
+        assert_eq!(s.agent(&a).unwrap().status, Status::Done);
     }
 
     #[test]

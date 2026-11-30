@@ -38,20 +38,44 @@ describe('NewAgentMenuComponent', () => {
     expect(panel()).not.toBeNull();
   });
 
-  it('lists Claude Code and Terminal under an Agents heading with shortcuts and our own icons', async () => {
+  it('menu_offers_claude_then_claude_code_then_terminal', async () => {
     const { panel, rows, open } = await setup();
     await open();
     expect(panel()!.querySelector('.head')!.textContent).toBe('Agents');
-    expect(rows().map((r) => r.querySelector('.label')!.textContent)).toEqual(['Claude Code', 'Terminal']);
-    expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌘T', '⇧⌘T']);
+    expect(rows().map((r) => r.querySelector('.label')!.textContent)).toEqual(['Claude', 'Claude Code', 'Terminal']);
+    expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['', '⌘T', '⇧⌘T']);
     expect(rows()[0].querySelector('svg.ic-claude')).not.toBeNull();
-    expect(rows()[1].querySelector('svg.ic-shell')).not.toBeNull();
+    expect(rows()[0].querySelector('.ic-term')).toBeNull();
+    const beta = rows()[0].querySelector('.hmx-tag');
+    expect(beta?.textContent?.trim()).toBe('Beta');
+    expect(beta?.getAttribute('data-tone')).toBe('beta');
+    expect(rows()[1].querySelector('.hmx-tag')).toBeNull();
+    expect(rows()[1].querySelector('svg.ic-claude')).not.toBeNull();
+    expect(rows()[1].querySelector('.ic-term')).not.toBeNull();
+    expect(rows()[2].querySelector('svg.ic-shell')).not.toBeNull();
+  });
+
+  it('opens with Claude Code highlighted, so Enter still starts one', async () => {
+    const { panel, open, settle, host, rows } = await setup();
+    await open();
+    expect(rows()[1].classList).toContain('active');
+    panel()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await settle();
+    expect(host.picked).toEqual(['claude']);
+  });
+
+  it('picks the Claude (ACP) tab', async () => {
+    const { rows, open, settle, host } = await setup();
+    await open();
+    rows()[0].click();
+    await settle();
+    expect(host.picked).toEqual(['acp']);
   });
 
   it('click picks the kind and closes', async () => {
     const { rows, open, settle, host, panel } = await setup();
     await open();
-    rows()[1].click();
+    rows()[2].click();
     await settle();
     expect(host.picked).toEqual(['shell']);
     expect(panel()).toBeNull();

@@ -1,0 +1,27 @@
+# ACP Claude adapter spike: findings
+
+*2026-11-30 · claude-agent-acp v0.113.0 (standalone darwin-arm64) · Claude Code 2.1.332 installed · macOS · owner's Max login*
+
+Method: a scripted JSON-RPC client (Python, not committed) drove the adapter's standalone binary over stdio from a throwaway git dir containing a CLAUDE.md that said "Always answer in French". The adapter env had `CLAUDE*`, `ANTHROPIC*`, `HMUX_*` and `TMUX*` removed. Prompts were trivial, on Haiku. Recorded traffic (paths, ids and email scrubbed): `src-tauri/tests/fixtures/acp/{reply,permission,cancel,load}.jsonl` (`>>` = client to agent, `<<` = agent to client).
+
+## Versions to pin
+
+- Adapter: `claude-agent-acp` **v0.113.0**, GitHub release assets `claude-agent-acp-darwin-arm64.zip` (sha256 `68064a101b35cb4b671861270909435c083fdcd35701043394d6e376b192b482`) and `claude-agent-acp-darwin-x64.zip`. Each zip holds `claude-agent-acp` (88 MB) and `claude` (368 MB). Licence Apache-2.0. npm: `@agentclientprotocol/claude-agent-acp@0.113.0` (SDK 0.3.331).
+- Rust crate: `agent-client-protocol` is at **5.6.1** on crates.io (the ACP site's "1.0" refers to protocol/SDK maturity, not this crate's semver).
+- Protocol: v1 (`initialize` with `protocolVersion: 1`). The adapter also serves v2 (preview); stay on v1.
+
+## Answers
+
+1. **Login.** The adapter used the owner's existing Claude login with no extra step, also through its bundled `claude`. `initialize` returns `authMethods: []`. The adapter sends `auth/status_update` notifications (`{"state":"authenticated","accounts":[…]}`; otherwise `"unauthenticated"` or `"unknown"`, per `src/auth-status.ts`). When not logged in, session calls fail with ACP's auth-required error (`RequestError.authRequired`, code -32000) whose message includes "Sign in…" (`src/hide-claude-auth.ts`). Not exercised live: logging out would sign the owner out of Claude Code.
+2. **Resume.** `agentCapabilities.loadSession: true`. `session/load` replays the history as updates (`user_message_chunk`, `agent_message_chunk`, `tool_call`, `tool_call_update`) before it returns, and the session keeps its mode (`currentModeId: "default"`).
+3. **Permissions.** Modes come back on `session/new`: `default` (Manual: always ask), `acceptEdits`, `plan`, `auto`, `bypassPermissions`; `currentModeId` started as **`auto`** (taken from the owner's user settings even with `settingSources: []`). `session/set_mode {modeId:"default"}` switches to ask-every-time. A Write in default mode sent `session/request_permission` with options `allow-once` ("Yes", `allow_once`), `allow-with-updates` ("Yes, allow all edits during this session", `allow_always`) and `reject` ("No", `reject_once`). Rejecting gave `tool_call_update` with `status:"failed"` and "User refused permission to run tool", and no file was written. "Allow always" is scoped to the session ("during this session"), so nothing is written to the user's settings by the client side.
+4. **Isolation from the user's setup.** `session/new` `_meta.claudeCode.options` is spread into the SDK options after the adapter's defaults (`src/v1/acp-agent.ts`), so `{"settingSources": []}` overrides the default `["user","project","local"]`. Verified: with the French CLAUDE.md in the project, the reply was in English. The login still worked. `options.model` was not honoured for the main turn; use `session/set_config_option {configId:"model", value:…}` (that worked: Haiku).
+5. **Bundled vs installed `claude`.** They share the login (the bundled CLI read the same credentials without a login step). `CLAUDE_CODE_EXECUTABLE` makes the adapter run an installed `claude` instead.
+6. **Subagents.** Not run (quota). From the adapter docs (`docs/subagent-sessions.md`): a client that declares `clientCapabilities.subagents` gets each Agent/Task subagent as its **own child ACP session**, announced by `subagent_update` on the parent with state `running` / `requires_action` / `idle`; SendMessage traffic to a child appears as `session_message`. Without the capability, subagent updates carry `_meta.claudeCode.parentToolUseId`. This is the path for the next round (messaging subagents).
+7. **Update kinds seen:** `agent_message_chunk`, `user_message_chunk` (replay), `tool_call`, `tool_call_update` (with `status` pending/in_progress/completed/failed, `content` text or diff, `rawInput`, `rawOutput`), `available_commands_update`, `config_option_update`, `session_info_update`, `usage_update`. The `session/prompt` result carries `stopReason` (`end_turn`, `cancelled`) and `usage` (`inputTokens`, `outputTokens`, cached counts). `session/cancel` (a notification) ended a running `sleep 30` turn with `stopReason: "cancelled"`.
+
+## Effect on the plan
+
+- Task 3: ship the adapter **without** its bundled `claude`; set `CLAUDE_CODE_EXECUTABLE` to the user's installed Claude Code (resolved from `PATH`, `~/.local/bin/claude`, `~/.claude/local/claude`). Reason: `claude` is proprietary ("All rights reserved", Anthropic Commercial Terms), so hmux should not redistribute it; the adapter itself is Apache-2.0 and only 88 MB. No Claude Code found → the tab says "Claude Code isn't installed" with a link. "Log in" opens a Terminal tab running that same installed `claude`.
+- Task 5: after `session/new`, call `session/set_mode {modeId:"default"}`; pass `_meta: {claudeCode: {options: {settingSources: []}}}` on `session/new` and `session/load`. Use `auth/status_update` `unauthenticated` and the -32000 error for NotLoggedIn.
+- Task 8: load is supported, so take the replay path.

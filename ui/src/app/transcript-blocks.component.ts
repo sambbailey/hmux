@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, input, signal } from '@angular/core';
 import { CallView, GroupItem, Item, groupSummary } from './transcript-view';
+import { DiffRow, lineDiff } from './diff';
 
 /** Characters of a result shown before "show more" (the backend keeps at most 2000). */
 const PREVIEW = 600;
@@ -40,7 +41,18 @@ const PROMPT_LINES = 6;
           @if (isOpen(it)) {
             @for (c of it.calls; track c.id) {
               <button type="button" class="call" [attr.aria-expanded]="callOpen().has(c.id)" (click)="toggleCall(c.id)"><span class="dot" [class.run]="!c.result && running()">●</span> <span class="name">{{ c.name }}</span><span class="arg">({{ c.arg }})</span></button>
-              <div class="call-result" [class.err]="c.result?.isError">⎿ {{ c.result ? c.result.summary : running() ? 'running…' : 'no result' }}</div>
+              @if (c.diff) {
+                <div class="diff" role="table" [attr.aria-label]="'Changes to ' + c.diff.path">
+                  @for (r of diffRows(c); track $index) {
+                    @if (r.kind === 'gap') {
+                      <div class="d-gap" aria-hidden="true">⋯</div>
+                    } @else {
+                      <div class="d-row" role="row" [attr.data-kind]="r.kind"><span class="d-no">{{ r.no }}</span><span class="d-sign" aria-hidden="true">{{ r.kind === 'add' ? '+' : r.kind === 'del' ? '−' : ' ' }}</span><span class="d-text">{{ r.text }}</span></div>
+                    }
+                  }
+                </div>
+              }
+              <div class="call-result" [class.err]="c.result?.isError">⎿ {{ c.result ? resultLine(c) : running() ? 'running…' : 'no result' }}</div>
               @if (callOpen().has(c.id) && c.result; as r) {
                 <pre class="call-text">{{ shown(c) }}</pre>
                 @if (r.text.length > PREVIEW && !moreOpen().has(c.id)) {
@@ -77,6 +89,20 @@ const PROMPT_LINES = 6;
     .call-result.err { color: var(--danger); }
     .call-text { margin: 2px 0 2px 28px; padding: 6px 8px; background: rgba(255,255,255,.04); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); font: inherit; }
     .show-more { margin-left: 28px; }
+    /* A file change: numbered lines, additions green, removals red. */
+    .diff {
+      margin: 4px 0 4px 28px; max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: 4px;
+      background: rgba(255, 255, 255, 0.02); font: inherit; line-height: 1.55;
+    }
+    .d-row { display: flex; min-width: max-content; white-space: pre; }
+    .d-no { flex: none; width: 40px; padding-right: 8px; text-align: right; color: var(--text-3); opacity: 0.7; user-select: none; -webkit-user-select: none; }
+    .d-sign { flex: none; width: 14px; color: var(--text-3); user-select: none; -webkit-user-select: none; }
+    .d-text { flex: 1; padding-right: 12px; color: var(--text-2); }
+    .d-row[data-kind='add'] { background: rgba(69, 196, 110, 0.13); }
+    .d-row[data-kind='add'] .d-text, .d-row[data-kind='add'] .d-sign { color: #b9ecc8; }
+    .d-row[data-kind='del'] { background: rgba(239, 106, 111, 0.12); }
+    .d-row[data-kind='del'] .d-text, .d-row[data-kind='del'] .d-sign { color: #f3b8ba; }
+    .d-gap { padding-left: 54px; color: var(--text-3); line-height: 1.3; user-select: none; -webkit-user-select: none; }
   `,
 })
 export class TranscriptBlocksComponent {
@@ -99,9 +125,38 @@ export class TranscriptBlocksComponent {
   protected summary(g: GroupItem): string {
     return groupSummary(g.calls);
   }
-  /** The active group of a running subagent is always open; any other opens on click. */
+  /**
+   * The active group of a running turn is always open; a group that changed
+   * files opens by default (so the diff shows) and closes on click; any other
+   * opens on click.
+   */
   protected isOpen(g: GroupItem): boolean {
-    return (g.active && this.running()) || this.openGroups().has(g.calls[0].id);
+    if (g.active && this.running()) return true;
+    const toggled = this.openGroups().has(g.calls[0].id);
+    return g.calls.some((c) => c.diff) ? !toggled : toggled;
+  }
+
+  /** A file change's result reads as its size ("Added 3 lines, removed 1"); others as reported. */
+  protected resultLine(c: CallView): string {
+    const r = c.result!;
+    if (!c.diff || r.isError) return r.summary;
+    const rows = this.diffRows(c);
+    const add = rows.filter((x) => x.kind === 'add').length;
+    const del = rows.filter((x) => x.kind === 'del').length;
+    const n = (k: number) => `${k} line${k === 1 ? '' : 's'}`;
+    if (!add && !del) return 'No changes';
+    return [add ? `Added ${n(add)}` : '', del ? `${add ? 'removed' : 'Removed'} ${del}` : ''].filter(Boolean).join(', ');
+  }
+
+  private readonly diffCache = new WeakMap<object, DiffRow[]>();
+  protected diffRows(c: CallView): DiffRow[] {
+    const d = c.diff!;
+    let rows = this.diffCache.get(d);
+    if (!rows) {
+      rows = lineDiff(d.old_text, d.new_text);
+      this.diffCache.set(d, rows);
+    }
+    return rows;
   }
   protected toggleGroup(g: GroupItem): void {
     this.toggle(this.openGroups, g.calls[0].id);

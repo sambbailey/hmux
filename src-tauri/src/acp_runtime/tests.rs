@@ -1,0 +1,539 @@
+//! AcpRuntime against a scripted fake adapter over in-process pipes.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use hmux_core::ids::{AgentId, WorkspaceId};
+use hmux_core::paths::Paths;
+use hmux_core::store::{Status, Store};
+use serde_json::{json, Value};
+
+use super::*;
+use crate::app_state::{lock, CoreState};
+use crate::notify::{Banner, Notifier};
+
+/// How the fake adapter behaves.
+#[derive(Clone, Default)]
+struct Script {
+    /// Every session call fails with ACP's auth-required error.
+    logged_out: bool,
+    /// Advertise `loadSession`.
+    load: bool,
+    /// The prompt asks for permission before replying.
+    permission: bool,
+    /// The prompt never ends on its own (only a cancel ends it).
+    hang: bool,
+    /// The adapter exits mid-prompt after writing this to stderr.
+    crash_with: Option<String>,
+    /// The prompt asks for two permissions at once (parallel tool calls).
+    two_permissions: bool,
+}
+
+#[derive(Default)]
+struct Seen {
+    /// Every request/notification method the client sent, in order.
+    methods: Vec<String>,
+    /// Params of the last `session/new` / `session/load`.
+    session_params: Option<Value>,
+    /// The client's answers to permission requests.
+    permission_answers: Vec<Value>,
+    /// The `prompt` content of the last `session/prompt`.
+    last_prompt: Option<Value>,
+}
+
+struct Fake {
+    seen: Arc<Mutex<Seen>>,
+    launches: Arc<AtomicUsize>,
+    killed: Arc<AtomicBool>,
+}
+
+fn send(w: &mut impl Write, v: Value) {
+    writeln!(w, "{v}").unwrap();
+    w.flush().unwrap();
+}
+
+fn update(sid: &str, u: Value) -> Value {
+    json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": u}})
+}
+
+/// Runs one scripted adapter on the given pipe ends until its stdin closes.
+fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeReader, mut out: std::io::PipeWriter, mut err: std::io::PipeWriter) {
+    std::thread::spawn(move || {
+        let sid = "sess-1";
+        let mut prompt_id: Option<Value> = None;
+        let mut perm_sent = false;
+        for line in BufReader::new(input).lines() {
+            let Ok(line) = line else { break };
+            let m: Value = serde_json::from_str(&line).unwrap();
+            let method = m["method"].as_str().map(str::to_string);
+            if let Some(meth) = &method {
+                lock(&seen).methods.push(meth.clone());
+            }
+            let id = m.get("id").cloned();
+            match (method.as_deref(), id) {
+                (Some("initialize"), Some(id)) => send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {
+                    "protocolVersion": 1, "agentCapabilities": {"loadSession": script.load}, "authMethods": []}})),
+                (Some("session/new"), Some(id)) | (Some("session/load"), Some(id)) => {
+                    lock(&seen).session_params = Some(m["params"].clone());
+                    if script.logged_out {
+                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "Authentication required"}}));
+                    } else if method.as_deref() == Some("session/load") {
+                        send(&mut out, update(sid, json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "old question"}})));
+                        send(&mut out, update(sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "old answer"}})));
+                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {}}));
+                    } else {
+                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {"sessionId": sid}}));
+                    }
+                }
+                (Some("session/set_mode"), Some(id)) => send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {}})),
+                (Some("session/prompt"), Some(id)) => {
+                    lock(&seen).last_prompt = Some(m["params"]["prompt"].clone());
+                    if let Some(msg) = &script.crash_with {
+                        writeln!(err, "{msg}").unwrap();
+                        err.flush().unwrap();
+                        break;
+                    }
+                    prompt_id = Some(id.clone());
+                    if script.two_permissions {
+                        perm_sent = true;
+                        for (rid, tool) in [(900, "Bash"), (901, "Write")] {
+                            send(&mut out, json!({"jsonrpc": "2.0", "id": rid, "method": "session/request_permission", "params": {
+                                "sessionId": sid, "toolCall": {"toolCallId": format!("t{rid}"), "title": format!("{tool} secret-command --token abc")},
+                                "options": [{"optionId": "allow-once", "name": "Yes", "kind": "allow_once"}]}}));
+                        }
+                    } else if script.permission {
+                        perm_sent = true;
+                        send(&mut out, update(sid, json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Write a.txt",
+                            "_meta": {"claudeCode": {"toolName": "Write"}}, "status": "pending"})));
+                        send(&mut out, json!({"jsonrpc": "2.0", "id": 900, "method": "session/request_permission", "params": {
+                            "sessionId": sid, "toolCall": {"toolCallId": "t1", "title": "Write a.txt"},
+                            "options": [{"optionId": "allow-once", "name": "Yes", "kind": "allow_once"},
+                                        {"optionId": "reject", "name": "No", "kind": "reject_once"}]}}));
+                    } else if !script.hang {
+                        send(&mut out, update(sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hello"}})));
+                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}}));
+                        prompt_id = None;
+                    }
+                }
+                (Some("session/cancel"), None) => {
+                    if let Some(pid) = prompt_id.take() {
+                        send(&mut out, json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "cancelled"}}));
+                    }
+                }
+                (None, Some(id)) if script.two_permissions && (id == json!(900) || id == json!(901)) => {
+                    let mut seen = lock(&seen);
+                    seen.permission_answers.push(json!({"id": id, "result": m["result"].clone()}));
+                    if seen.permission_answers.len() == 2 {
+                        if let Some(pid) = prompt_id.take() {
+                            send(&mut out, json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}}));
+                        }
+                    }
+                }
+                (None, Some(id)) if perm_sent && id == json!(900) => {
+                    lock(&seen).permission_answers.push(m["result"].clone());
+                    perm_sent = false;
+                    if let Some(pid) = prompt_id.take() {
+                        if m["result"]["outcome"]["outcome"] == "selected" {
+                            send(&mut out, update(sid, json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed",
+                                "content": [{"type": "content", "content": {"type": "text", "text": "ok"}}]})));
+                            send(&mut out, update(sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "written"}})));
+                            send(&mut out, json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}}));
+                        } else {
+                            send(&mut out, json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "cancelled"}}));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
+fn launcher(script: Script) -> (Launcher, Fake) {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let launches = Arc::new(AtomicUsize::new(0));
+    let killed = Arc::new(AtomicBool::new(false));
+    let fake = Fake { seen: seen.clone(), launches: launches.clone(), killed: killed.clone() };
+    let l: Launcher = Arc::new(move |_agent: &str, _cwd: &Path| {
+        launches.fetch_add(1, Ordering::SeqCst);
+        let (c_in, a_out) = std::io::pipe().unwrap();
+        let (a_in, c_out) = std::io::pipe().unwrap();
+        let (c_err, a_err) = std::io::pipe().unwrap();
+        fake_adapter(script.clone(), seen.clone(), a_in, a_out, a_err);
+        let killed = killed.clone();
+        Ok(Spawned {
+            stdin: Box::new(c_out),
+            stdout: Box::new(c_in),
+            stderr: Box::new(c_err),
+            kill: Box::new(move || killed.store(true, Ordering::SeqCst)),
+        })
+    });
+    (l, fake)
+}
+
+#[derive(Default)]
+struct RecSink {
+    statuses: Mutex<Vec<(String, Status)>>,
+    states: Mutex<Vec<(String, AcpTabState)>>,
+    blocks: AtomicUsize,
+}
+
+impl AcpSink for RecSink {
+    fn blocks_changed(&self, _agent_id: &str, _from: usize) {
+        self.blocks.fetch_add(1, Ordering::SeqCst);
+    }
+    fn state_changed(&self, agent_id: &str, state: &AcpTabState) {
+        lock(&self.states).push((agent_id.into(), state.clone()));
+    }
+    fn agent_status(&self, agent_id: &str, status: Status) {
+        lock(&self.statuses).push((agent_id.into(), status));
+    }
+}
+
+#[derive(Default)]
+struct Banners(Mutex<Vec<String>>);
+struct RecNotify(Arc<Banners>);
+impl Notifier for RecNotify {
+    fn request_permission(&self) {}
+    fn notify(&self, b: Banner) {
+        lock(&self.0 .0).push(format!("{b:?}"));
+    }
+}
+
+struct Fx {
+    rt: AcpRuntime,
+    core: Arc<CoreState>,
+    sink: Arc<RecSink>,
+    banners: Arc<Banners>,
+    fake: Fake,
+    id: String,
+    _dir: tempfile::TempDir,
+}
+
+fn fx(script: Script) -> Fx {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::at(dir.path());
+    paths.ensure().unwrap();
+    let mut store = Store::load(&paths.store).unwrap();
+    let ws: WorkspaceId = store.add_workspace("p", dir.path()).unwrap().0;
+    let id = store.add_acp_agent(&ws, None, "claude").unwrap();
+    let banners = Arc::new(Banners::default());
+    let core = Arc::new(CoreState::new(store, paths, Box::new(RecNotify(banners.clone()))));
+    let sink = Arc::new(RecSink::default());
+    let (l, fake) = launcher(script);
+    let rt = AcpRuntime::new(core.clone(), sink.clone(), l);
+    Fx { rt, core, sink, banners, fake, id: id.0, _dir: dir }
+}
+
+fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn status(f: &Fx) -> Status {
+    lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().status
+}
+
+fn texts(f: &Fx) -> Vec<String> {
+    f.rt.blocks(&f.id, 0)
+        .into_iter()
+        .filter_map(|b| match b.block {
+            Block::Text { text } | Block::Prompt { text } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn prompt_streams_reply_and_ends_done() {
+    let f = fx(Script::default());
+    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted);
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("reply", || texts(&f) == ["hi", "hello"]);
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    wait_for("done", || status(&f) == Status::Done);
+    assert!(lock(&f.sink.statuses).iter().any(|(_, s)| *s == Status::Running));
+    assert_eq!(lock(&f.banners.0).len(), 1, "one Finished banner: {:?}", lock(&f.banners.0));
+    let seen = lock(&f.fake.seen);
+    assert_eq!(seen.methods, ["initialize", "session/new", "session/set_mode", "session/prompt"]);
+    let p = seen.session_params.as_ref().unwrap();
+    assert_eq!(p["_meta"]["claudeCode"]["options"]["settingSources"], json!([]));
+    let stored = lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.clone().unwrap();
+    assert_eq!(stored.session_id.as_deref(), Some("sess-1"));
+    assert!(f.sink.blocks.load(Ordering::SeqCst) >= 2);
+}
+
+#[test]
+fn permission_request_sets_needs_you_and_answer_resumes() {
+    let f = fx(Script { permission: true, ..Script::default() });
+    f.rt.prompt(&f.id, "write it").unwrap();
+    wait_for("permission card", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    let AcpTabState::Permission { request_id, title, options } = f.rt.state(&f.id) else { unreachable!() };
+    assert_eq!(title, "Write a.txt");
+    assert_eq!(options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["allow-once", "reject"]);
+    wait_for("needs you", || status(&f) == Status::NeedsYou);
+    assert!(matches!(f.rt.answer_permission(&f.id, "nope", "allow-once"), Err(AcpError::NoSuchPermission)));
+    f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
+    wait_for("written", || texts(&f).last().map(String::as_str) == Some("written"));
+    wait_for("done", || status(&f) == Status::Done);
+    assert_eq!(lock(&f.fake.seen).permission_answers, [json!({"outcome": {"outcome": "selected", "optionId": "allow-once"}})]);
+}
+
+#[test]
+fn cancel_answers_open_permission_as_cancelled() {
+    let f = fx(Script { permission: true, ..Script::default() });
+    f.rt.prompt(&f.id, "write it").unwrap();
+    wait_for("permission card", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    f.rt.cancel(&f.id);
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    assert_eq!(lock(&f.fake.seen).permission_answers, [json!({"outcome": {"outcome": "cancelled"}})]);
+    assert_ne!(status(&f), Status::NeedsYou);
+}
+
+#[test]
+fn second_prompt_while_running_is_rejected() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    f.rt.prompt(&f.id, "one").unwrap();
+    assert!(matches!(f.rt.prompt(&f.id, "two"), Err(AcpError::Busy)), "while starting");
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    assert!(matches!(f.rt.prompt(&f.id, "two"), Err(AcpError::Busy)), "while running");
+    f.rt.cancel(&f.id);
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    assert_eq!(lock(&f.fake.seen).methods.iter().filter(|m| *m == "session/prompt").count(), 1);
+}
+
+#[test]
+fn adapter_exit_mid_turn_stops_with_stderr_tail() {
+    let f = fx(Script { crash_with: Some("boom: adapter died".into()), ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("crashed", || matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
+    let AcpTabState::Crashed { stderr_tail } = f.rt.state(&f.id) else { unreachable!() };
+    assert!(stderr_tail.contains("boom: adapter died"), "{stderr_tail}");
+    wait_for("stopped", || status(&f) == Status::Stopped);
+    f.rt.prompt(&f.id, "again").unwrap();
+    assert_eq!(f.fake.launches.load(Ordering::SeqCst), 2, "a prompt after a crash starts a new adapter");
+}
+
+#[test]
+fn auth_required_sets_not_logged_in_without_alert() {
+    let f = fx(Script { logged_out: true, ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("not logged in", || f.rt.state(&f.id) == AcpTabState::NotLoggedIn);
+    wait_for("idle", || status(&f) == Status::Idle);
+    assert!(lock(&f.banners.0).is_empty(), "{:?}", lock(&f.banners.0));
+}
+
+#[test]
+fn claude_not_installed_is_its_own_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::at(dir.path());
+    paths.ensure().unwrap();
+    let mut store = Store::load(&paths.store).unwrap();
+    let ws = store.add_workspace("p", dir.path()).unwrap().0;
+    let id = store.add_acp_agent(&ws, None, "claude").unwrap().0;
+    let core = Arc::new(CoreState::new(store, paths, Box::new(RecNotify(Arc::new(Banners::default())))));
+    let l: Launcher = Arc::new(|_: &str, _: &Path| Err(LaunchError::ClaudeNotInstalled));
+    let rt = AcpRuntime::new(core, Arc::new(RecSink::default()), l);
+    rt.prompt(&id, "hi").unwrap();
+    assert_eq!(rt.state(&id), AcpTabState::ClaudeNotInstalled);
+}
+
+#[test]
+fn remove_kills_adapter_and_drops_events() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.forget(&f.id);
+    assert!(f.fake.killed.load(Ordering::SeqCst));
+    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted);
+    assert!(f.rt.blocks(&f.id, 0).is_empty());
+}
+
+#[test]
+fn restart_loads_stored_session_when_supported() {
+    let f = fx(Script { load: true, ..Script::default() });
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    f.rt.stop(&f.id);
+    f.rt.prompt(&f.id, "second").unwrap();
+    wait_for("second reply", || texts(&f).last().map(String::as_str) == Some("hello") && texts(&f).contains(&"second".to_string()));
+    let seen = lock(&f.fake.seen);
+    assert_eq!(seen.methods.iter().filter(|m| *m == "session/load").count(), 1, "{:?}", seen.methods);
+    assert_eq!(seen.session_params.as_ref().unwrap()["sessionId"], "sess-1");
+    drop(seen);
+    assert_eq!(texts(&f), ["old question", "old answer", "second", "hello"], "history replaced by the replay, then the new turn");
+}
+
+#[test]
+fn restart_starts_new_session_when_load_unsupported() {
+    let f = fx(Script::default());
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    f.rt.stop(&f.id);
+    f.rt.prompt(&f.id, "second").unwrap();
+    wait_for("ready again", || f.rt.state(&f.id) == AcpTabState::Ready && texts(&f).contains(&"second".to_string()));
+    let seen = lock(&f.fake.seen);
+    assert_eq!(seen.methods.iter().filter(|m| *m == "session/new").count(), 2);
+    assert!(!seen.methods.contains(&"session/load".to_string()));
+}
+
+#[test]
+fn unknown_agent_is_an_error() {
+    let f = fx(Script::default());
+    assert!(matches!(f.rt.prompt("nope", "hi"), Err(AcpError::UnknownAgent)));
+}
+
+#[test]
+fn blocks_page_returns_from_offset_and_next() {
+    let f = fx(Script::default());
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("reply", || texts(&f) == ["hi", "hello"]);
+    let (all, next) = f.rt.blocks_page(&f.id, 0);
+    assert_eq!((all.len(), next), (2, 2));
+    let (tail, next) = f.rt.blocks_page(&f.id, 1);
+    assert_eq!((tail.len(), next), (1, 2));
+    assert_eq!(f.rt.blocks_page(&f.id, 9), (vec![], 2));
+    assert_eq!(f.rt.blocks_page("nope", 0), (vec![], 0));
+}
+
+#[test]
+fn resume_loads_history_without_a_prompt() {
+    let f = fx(Script { load: true, ..Script::default() });
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    // A relaunch: a fresh runtime over the same store.
+    let (l, fake) = launcher(Script { load: true, ..Script::default() });
+    let rt = AcpRuntime::new(f.core.clone(), f.sink.clone(), l);
+    assert!(rt.resume(&f.id));
+    wait_for("history", || rt.state(&f.id) == AcpTabState::Ready && rt.blocks(&f.id, 0).len() == 2);
+    let seen = lock(&fake.seen);
+    assert_eq!(seen.methods, ["initialize", "session/load", "session/set_mode"], "no prompt sent");
+    drop(seen);
+    assert!(!rt.resume(&f.id), "already running: nothing to do");
+}
+
+#[test]
+fn resume_without_a_stored_session_does_nothing() {
+    let f = fx(Script::default());
+    assert!(!f.rt.resume(&f.id));
+    assert_eq!(f.fake.launches.load(Ordering::SeqCst), 0);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted);
+}
+
+/// The real adapter and the user's real Claude Code: one trivial prompt.
+/// Spends a little quota, so it only runs on request:
+/// `HMUX_ACP_ADAPTER=<path to claude-agent-acp> cargo test -p hmux --lib real_adapter -- --ignored`
+#[test]
+#[ignore]
+fn real_adapter_answers_a_prompt() {
+    let adapter = std::env::var_os("HMUX_ACP_ADAPTER").expect("set HMUX_ACP_ADAPTER");
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::at(dir.path());
+    paths.ensure().unwrap();
+    let mut store = Store::load(&paths.store).unwrap();
+    let ws = store.add_workspace("p", dir.path()).unwrap().0;
+    let id = store.add_acp_agent(&ws, None, "claude").unwrap().0;
+    let core = Arc::new(CoreState::new(store, paths, Box::new(RecNotify(Arc::new(Banners::default())))));
+    let sink = Arc::new(RecSink::default());
+    let adapter = std::path::PathBuf::from(adapter);
+    let launcher: Launcher = Arc::new(move |_: &str, cwd: &Path| {
+        let spec = launch::adapter_spec(&launch::LaunchInputs {
+            exe_dir: Path::new("/nonexistent"),
+            dev_override: Some(&adapter),
+            cwd,
+            base_env: std::env::vars_os().collect(),
+            path_env: Some(std::ffi::OsStr::new(&hmux_core::paths::login_path())),
+            home: dirs::home_dir().as_deref(),
+        })?;
+        Ok(app::spawn_adapter(spec.command()).unwrap())
+    });
+    let rt = AcpRuntime::new(core.clone(), sink, launcher);
+    rt.prompt(&id, "Reply with exactly the word: pong").unwrap();
+    let start = Instant::now();
+    while !(rt.state(&id) == AcpTabState::Ready && rt.blocks(&id, 0).len() >= 2) {
+        assert!(start.elapsed() < Duration::from_secs(90), "state {:?}", rt.state(&id));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let reply: String = rt.blocks(&id, 0).iter().filter_map(|b| match &b.block { Block::Text { text } => Some(text.clone()), _ => None }).collect();
+    assert!(reply.to_lowercase().contains("pong"), "{reply}");
+    let st = lock(&core.store).agent(&AgentId(id.clone())).unwrap().status;
+    assert!(matches!(st, Status::Done | Status::Idle), "{st:?}");
+    println!("REAL OK: reply={reply:?} status={st:?}");
+    rt.forget(&id);
+}
+
+#[test]
+fn starting_again_kills_a_still_open_connection() {
+    let f = fx(Script { logged_out: true, ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("not logged in", || f.rt.state(&f.id) == AcpTabState::NotLoggedIn);
+    assert!(!f.fake.killed.load(Ordering::SeqCst));
+    f.rt.prompt(&f.id, "again").unwrap();
+    assert_eq!(f.fake.launches.load(Ordering::SeqCst), 2);
+    assert!(f.fake.killed.load(Ordering::SeqCst), "the old adapter is ended, not orphaned");
+}
+
+#[test]
+fn an_adapter_that_exits_by_itself_is_reaped() {
+    let f = fx(Script { crash_with: Some("bye".into()), ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("crashed", || matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
+    assert!(f.fake.killed.load(Ordering::SeqCst), "kill (which waits) runs so the child is reaped");
+}
+
+#[test]
+fn concurrent_permission_requests_queue_and_cancel_answers_all() {
+    let f = fx(Script { two_permissions: true, ..Script::default() });
+    f.rt.prompt(&f.id, "go").unwrap();
+    wait_for("first card", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
+    assert_eq!(request_id, "900");
+    f.rt.answer_permission(&f.id, "900", "allow-once").unwrap();
+    wait_for("second card", || matches!(&f.rt.state(&f.id), AcpTabState::Permission { request_id, .. } if request_id == "901"));
+    f.rt.cancel(&f.id);
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    let answers = lock(&f.fake.seen).permission_answers.clone();
+    assert_eq!(answers.len(), 2);
+    assert_eq!(answers[1]["result"]["outcome"]["outcome"], "cancelled");
+}
+
+#[test]
+fn permission_banner_names_the_tool_never_its_command_text() {
+    let f = fx(Script { two_permissions: true, ..Script::default() });
+    f.rt.prompt(&f.id, "go").unwrap();
+    wait_for("needs you", || status(&f) == Status::NeedsYou);
+    let banners = lock(&f.banners.0).join("\n");
+    assert!(!banners.contains("secret-command"), "{banners}");
+    let log = std::fs::read_to_string(f.core.paths.data_dir.join("events.log")).unwrap_or_default();
+    assert!(!log.contains("secret-command"), "event log leaks: {log}");
+    f.rt.cancel(&f.id);
+}
+
+#[test]
+fn stop_all_ends_every_adapter() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.stop_all();
+    assert!(f.fake.killed.load(Ordering::SeqCst));
+}
+
+#[test]
+fn attached_files_go_as_resource_links_and_show_in_the_prompt() {
+    let f = fx(Script::default());
+    f.rt.prompt_with_files(&f.id, "look at these", &["/p/My File.txt".into(), "/p/a.png".into()]).unwrap();
+    wait_for("reply", || texts(&f).len() == 2);
+    let sent = lock(&f.fake.seen).last_prompt.clone().unwrap();
+    assert_eq!(sent, json!([
+        {"type": "text", "text": "look at these"},
+        {"type": "resource_link", "uri": "file:///p/My%20File.txt", "name": "My File.txt"},
+        {"type": "resource_link", "uri": "file:///p/a.png", "name": "a.png"},
+    ]));
+    assert_eq!(texts(&f)[0], "look at these\n\n@My File.txt @a.png");
+}

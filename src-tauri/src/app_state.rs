@@ -250,7 +250,8 @@ impl CoreState {
             let mut store = lock(&self.store);
             let now = now_ms();
             for a in store.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
-                if a.status == Status::Stopped
+                if !a.has_tmux()
+                    || a.status == Status::Stopped
                     || a.status_changed_ms > as_of_ms
                     || live.contains(&a.session)
                 {
@@ -276,6 +277,22 @@ impl CoreState {
         for id in changed {
             sink.agent_status(&id, Status::Stopped, false);
         }
+    }
+
+    /// Mark an agent `to`, persist and emit, without tmux (ACP agents, which
+    /// have no tmux session).
+    pub fn set_status_direct(&self, agent_id: &str, to: Status, why: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
+        let mut store = lock(&self.store);
+        if let Some(a) = store.agent_mut(&AgentId(agent_id.to_string())) {
+            eventlog::log(format!("transition {agent_id} {} → {} ({why})", status_name(a.status), status_name(to)));
+            a.status = to;
+            a.status_changed_ms = now_ms();
+            a.claude_active = false;
+        }
+        store.save()?;
+        drop(store);
+        sink.agent_status(agent_id, to, false);
+        Ok(())
     }
 
     /// Rename an agent (trimmed, 1–40 chars), persist and emit
@@ -448,6 +465,8 @@ pub struct AppState {
     /// Shared with each pane's exit callback so it can drop its own entry.
     pub ptys: Arc<Mutex<PaneMap>>,
     next_gen: AtomicU64,
+    /// Claude (ACP) tabs' adapters; set once at app setup.
+    pub acp: std::sync::OnceLock<crate::acp_runtime::AcpRuntime>,
 }
 
 impl Deref for AppState {
@@ -464,6 +483,7 @@ impl AppState {
             tmux,
             ptys: Arc::new(Mutex::new(HashMap::new())),
             next_gen: AtomicU64::new(1),
+            acp: std::sync::OnceLock::new(),
         }
     }
 
@@ -570,6 +590,42 @@ impl AppState {
         }
     }
 
+    /// The tmux session of a terminal tab; an error naming "not a terminal
+    /// tab" for an ACP agent, which has none.
+    pub fn tmux_session_of(&self, agent_id: &str) -> anyhow::Result<String> {
+        let store = lock(&self.store);
+        let a = store
+            .agent(&AgentId(agent_id.to_string()))
+            .ok_or_else(|| anyhow!("unknown agent {agent_id}"))?;
+        if !a.has_tmux() {
+            anyhow::bail!("{agent_id} is not a terminal tab");
+        }
+        Ok(a.session.clone())
+    }
+
+    /// Whether the agent is an ACP agent (no tmux session).
+    fn is_acp(&self, agent_id: &str) -> bool {
+        lock(&self.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .is_some_and(|a| !a.has_tmux())
+    }
+
+    /// End an ACP agent's adapter process, if one runs.
+    pub fn acp_stop(&self, agent_id: &str) {
+        if let Some(rt) = self.acp.get() {
+            rt.stop(agent_id);
+        }
+    }
+
+    /// End an ACP agent's adapter and forget its conversation (removed).
+    /// Never call with the store locked: the runtime locks tabs → store.
+    pub fn acp_forget(&self, agent_id: &str) {
+        debug_assert!(self.store.try_lock().is_ok(), "acp_forget with the store locked {agent_id}");
+        if let Some(rt) = self.acp.get() {
+            rt.forget(agent_id);
+        }
+    }
+
     /// The agent's tmux session name, read under a short store lock.
     fn session_of(&self, agent_id: &str) -> anyhow::Result<String> {
         lock(&self.store)
@@ -584,6 +640,10 @@ impl AppState {
     /// ended (and the exit callback drops the dead entry). The store is not
     /// locked while tmux runs, so hooks and get_state are not blocked.
     pub fn stop_agent(&self, agent_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
+        if self.is_acp(agent_id) {
+            self.acp_stop(agent_id);
+            return self.set_status_direct(agent_id, Status::Stopped, "stop", sink);
+        }
         let id = AgentId(agent_id.to_string());
         let session = self.session_of(agent_id)?;
         self.tmux.kill_session_if_exists(&session)?;
@@ -611,8 +671,12 @@ impl AppState {
     pub fn remove_agent(&self, agent_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
         let id = AgentId(agent_id.to_string());
         let session = self.session_of(agent_id)?;
-        self.detach(agent_id);
-        self.tmux.kill_session_if_exists(&session)?;
+        if self.is_acp(agent_id) {
+            self.acp_forget(agent_id);
+        } else {
+            self.detach(agent_id);
+            self.tmux.kill_session_if_exists(&session)?;
+        }
         let mut store = lock(&self.store);
         store.remove_agent(&id);
         store.save()?;
@@ -637,16 +701,21 @@ impl AppState {
     /// `agent-removed` per agent, `workspace-removed`, `workspaces-changed`.
     pub fn remove_workspace(&self, workspace_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
         let ws = WorkspaceId(workspace_id.to_string());
-        let agents: Vec<String> = {
+        let agents: Vec<(String, String, bool)> = {
             let mut store = lock(&self.store);
-            let agents: Vec<(String, String)> = store
+            let agents: Vec<(String, String, bool)> = store
                 .workspace(&ws)
                 .ok_or_else(|| anyhow!("unknown workspace {workspace_id}"))?
                 .agents
                 .iter()
-                .map(|a| (a.id.0.clone(), a.session.clone()))
+                .map(|a| (a.id.0.clone(), a.session.clone(), a.has_tmux()))
                 .collect();
-            for (id, session) in &agents {
+            for (id, session, has_tmux) in &agents {
+                if !has_tmux {
+                    // Forgotten below, once the store is unlocked (lock order).
+                    eventlog::log(format!("agent removed {id} (acp)"));
+                    continue;
+                }
                 self.detach(id);
                 match self.tmux.kill_session_if_exists(session) {
                     Ok(_) => eventlog::log(format!("agent removed {id} session {session}")),
@@ -657,8 +726,14 @@ impl AppState {
             }
             store.remove_workspace(&ws);
             store.save()?;
-            agents.into_iter().map(|(id, _)| id).collect()
+            agents
         };
+        for (id, _, has_tmux) in &agents {
+            if !has_tmux {
+                self.acp_forget(id);
+            }
+        }
+        let agents: Vec<String> = agents.into_iter().map(|(id, _, _)| id).collect();
         {
             let mut v = lock(&self.view);
             if v.focused_agent.as_ref().is_some_and(|f| agents.contains(f)) {
@@ -689,6 +764,11 @@ impl AppState {
         command: impl FnOnce(AgentKind, Option<&str>) -> Vec<String>,
         sink: &mut impl EventSink,
     ) -> anyhow::Result<()> {
+        if self.is_acp(agent_id) {
+            // The adapter starts again on the tab's next prompt (lazy start).
+            self.acp_stop(agent_id);
+            return self.set_status_direct(agent_id, Status::Idle, "restart", sink);
+        }
         self.detach(agent_id);
         let id = AgentId(agent_id.to_string());
         let mut store = lock(&self.store);
@@ -747,6 +827,14 @@ impl AppState {
         Ok(())
     }
 
+    /// Open a Terminal tab named "Claude login" running `claude`, for a
+    /// Claude tab whose adapter reports it isn't logged in. hmux never sees
+    /// the login itself.
+    pub fn open_claude_login(&self, ws: &WorkspaceId, claude: &Path) -> anyhow::Result<AgentId> {
+        let command = claude_login_command(&default_shell(), claude);
+        self.spawn_agent_full(ws, Some("Claude login"), AgentKind::Shell, Some(command), None, None)
+    }
+
     /// Add an agent to the store and start its tmux session running
     /// `command` (default: [`CoreState::default_agent_command`]). On tmux failure the
     /// agent is removed again.
@@ -784,6 +872,14 @@ impl AppState {
         cwd: Option<PathBuf>,
         created_by: Option<String>,
     ) -> anyhow::Result<AgentId> {
+        if kind == AgentKind::Acp {
+            // No tmux session: the adapter starts lazily (AcpRuntime).
+            let mut store = lock(&self.store);
+            let id = store.add_acp_agent(ws, name, "claude")?;
+            store.save()?;
+            eventlog::log(format!("agent created {id} (acp claude)"));
+            return Ok(id);
+        }
         let shell_name = shell_display_name(&default_shell());
         let name = match (kind, name) {
             (AgentKind::Shell, None) => Some(shell_name.as_str()),
@@ -798,6 +894,7 @@ impl AppState {
         let command = command.unwrap_or_else(|| match kind {
             AgentKind::Claude => self.default_agent_command(),
             AgentKind::Shell => shell_command(&default_shell()),
+            AgentKind::Acp => Vec::new(), // returned above
         });
         let mut store = lock(&self.store);
         let ws_path = store
@@ -902,6 +999,18 @@ pub fn sidecar_path() -> Option<PathBuf> {
     Some(exe.parent()?.join("hmux-hook"))
 }
 
+/// `s` as one single-quoted shell word.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// A Terminal tab that runs the user's Claude Code (so they can `/login`),
+/// then stays open as a login shell.
+pub fn claude_login_command(shell: &str, claude: &Path) -> Vec<String> {
+    let line = format!("{}; exec {} -l", sh_quote(&claude.to_string_lossy()), sh_quote(shell));
+    vec![shell.into(), "-l".into(), "-c".into(), line]
+}
+
 /// Command for the autotest agent: `HMUX_AUTOTEST_AGENT_CMD` run through
 /// the login shell, else the default (real claude).
 pub fn autotest_command(cmd: Option<String>) -> Vec<String> {
@@ -917,6 +1026,15 @@ mod tests {
     fn session_path_prepends_bin_dir() {
         assert_eq!(session_path("/usr/bin:/bin", Some(Path::new("/d/bin"))), "/d/bin:/usr/bin:/bin");
         assert_eq!(session_path("", Some(Path::new("/d/bin"))), "/d/bin");
+    }
+
+    #[test]
+    fn claude_login_command_runs_claude_then_a_shell() {
+        let c = claude_login_command("/bin/zsh", std::path::Path::new("/Users/x/my apps/claude"));
+        assert_eq!(c[..3], ["/bin/zsh", "-l", "-c"]);
+        assert_eq!(c[3], "'/Users/x/my apps/claude'; exec '/bin/zsh' -l");
+        let q = claude_login_command("/bin/sh", std::path::Path::new("/a/it's/claude"));
+        assert_eq!(q[3], "'/a/it'\\''s/claude'; exec '/bin/sh' -l");
     }
 
     #[test]
@@ -983,6 +1101,20 @@ mod tests {
             store.agent_mut(&a).unwrap().status = Status::NeedsYou;
             store.agent_mut(&b).unwrap().status = Status::Running;
             (CoreState::new(store, paths, Box::new(NoNotify)), a, b)
+        }
+
+        #[test]
+        fn reconcile_live_leaves_acp_agents_alone() {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = Paths::at(dir.path());
+            let mut store = Store::load(&paths.store).unwrap();
+            let ws = store.add_workspace("p", dir.path()).unwrap().0;
+            let a = store.add_acp_agent(&ws, None, "claude").unwrap();
+            let core = CoreState::new(store, paths, Box::new(NoNotify));
+            let mut sink = RecSink::default();
+            core.reconcile_live(&[], now_ms() + 1000, &mut sink);
+            assert!(sink.0.is_empty(), "{:?}", sink.0);
+            assert_eq!(lock(&core.store).agent(&a).unwrap().status, Status::Idle);
         }
 
         #[test]
@@ -1578,6 +1710,99 @@ mod tests {
             let real = std::mem::replace(&mut fx.state.tmux, fake);
             f(fx);
             fx.state.tmux = real;
+        }
+
+        fn spawn_acp(f: &Fx) -> AgentId {
+            f.state.spawn_agent_kind(&f.ws, None, AgentKind::Acp, None).unwrap()
+        }
+
+        #[test]
+        fn spawning_acp_creates_no_tmux_session() {
+            let mut f = fx();
+            with_failing_tmux(&mut f, |f| {
+                let a = spawn_acp(f);
+                let st = lock(&f.state.store);
+                let ag = st.agent(&a).unwrap();
+                assert_eq!(ag.kind, AgentKind::Acp);
+                assert_eq!(ag.status, Status::Idle);
+                assert_eq!(ag.name, "Claude");
+                assert!(reload(f).agent(&a).is_some(), "persisted");
+            });
+        }
+
+        #[test]
+        fn removing_acp_agent_touches_no_tmux() {
+            let mut f = fx();
+            with_failing_tmux(&mut f, |f| {
+                let a = spawn_acp(f);
+                let mut sink = RecSink::default();
+                f.state.remove_agent(&a.0, &mut sink).unwrap();
+                assert_eq!(sink.0, vec![Ev::Removed(a.0.clone())]);
+                assert!(reload(f).agent(&a).is_none());
+            });
+        }
+
+        #[test]
+        fn stopping_acp_marks_stopped_without_tmux() {
+            let mut f = fx();
+            with_failing_tmux(&mut f, |f| {
+                let a = spawn_acp(f);
+                let mut sink = RecSink::default();
+                f.state.stop_agent(&a.0, &mut sink).unwrap();
+                assert_eq!(sink.0, vec![Ev::Status(a.0.clone(), Status::Stopped)]);
+            });
+        }
+
+        #[test]
+        fn restarting_acp_goes_idle_without_tmux() {
+            let mut f = fx();
+            with_failing_tmux(&mut f, |f| {
+                let a = spawn_acp(f);
+                lock(&f.state.store).agent_mut(&a).unwrap().status = Status::Stopped;
+                let mut sink = RecSink::default();
+                f.state.restart_agent(&a.0, |_, _| vec!["never".into()], &mut sink).unwrap();
+                assert_eq!(sink.0, vec![Ev::Status(a.0.clone(), Status::Idle)]);
+            });
+        }
+
+        #[test]
+        fn tmux_session_of_rejects_acp() {
+            let f = fx();
+            let a = spawn_acp(&f);
+            let e = f.state.tmux_session_of(&a.0).unwrap_err();
+            assert!(format!("{e:#}").contains("not a terminal tab"), "{e:#}");
+            let (c, sc) = spawn(&f);
+            assert_eq!(f.state.tmux_session_of(&c.0).unwrap(), sc);
+        }
+
+        #[test]
+        fn open_claude_login_makes_a_terminal_tab() {
+            let f = fx();
+            let id = f.state.open_claude_login(&f.ws, std::path::Path::new("/bin/true")).unwrap();
+            let st = lock(&f.state.store);
+            let a = st.agent(&id).unwrap();
+            assert_eq!((a.kind, a.name.as_str()), (AgentKind::Shell, "Claude login"));
+        }
+
+        struct NoAcpSink;
+        impl crate::acp_runtime::AcpSink for NoAcpSink {
+            fn blocks_changed(&self, _: &str, _: usize) {}
+            fn state_changed(&self, _: &str, _: &crate::acp_runtime::AcpTabState) {}
+            fn agent_status(&self, _: &str, _: Status) {}
+        }
+
+        /// The ACP runtime locks tabs → store, so hmux must never call into it
+        /// with the store locked (`acp_forget` asserts that).
+        #[test]
+        fn removing_a_workspace_forgets_claude_tabs_without_the_store_locked() {
+            let f = fx();
+            let l: crate::acp_runtime::Launcher =
+                Arc::new(|_: &str, _: &Path| Err(crate::acp_runtime::LaunchError::ClaudeNotInstalled));
+            let _ = f.state.acp.set(crate::acp_runtime::AcpRuntime::new(f.state.core.clone(), Arc::new(NoAcpSink), l));
+            spawn_acp(&f);
+            let mut sink = RecSink::default();
+            f.state.remove_workspace(&f.ws.0, &mut sink).unwrap();
+            assert!(reload(&f).workspace(&f.ws).is_none());
         }
 
         #[test]

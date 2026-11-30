@@ -1,0 +1,409 @@
+//! ACP `session/update` notifications → the transcript [`Block`]s the
+//! subagent view already renders.
+//!
+//! The adapter's updates are parsed leniently from JSON: unknown kinds and
+//! fields are ignored, never an error, so adapter upgrades can't break a tab.
+
+use std::collections::HashMap;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::app_state::now_ms;
+pub use crate::subagent_transcript::{Block, MAX_TEXT};
+use crate::subagent_transcript::{arg_summary, result_summary};
+
+/// Bytes kept of each side of a file diff (the view shows a slice anyway).
+pub const MAX_DIFF_TEXT: usize = 64 * 1024;
+
+/// What a Write or Edit did to a file (ACP `diff` content); `old_text` is
+/// `None` for a new file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileDiff {
+    pub path: String,
+    pub old_text: Option<String>,
+    pub new_text: String,
+}
+
+/// A block plus, for a subagent's work, the tool call that launched it
+/// (`_meta.claudeCode.parentToolUseId`), and for a file-changing call, its diff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChatBlock {
+    #[serde(flatten)]
+    pub block: Block,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff: Option<FileDiff>,
+}
+
+/// The first `diff` item of a tool call's `content`, capped.
+fn diff_of(u: &Value) -> Option<FileDiff> {
+    let d = u.get("content")?.as_array()?.iter().find(|c| c.get("type").and_then(Value::as_str) == Some("diff"))?;
+    let cap = |s: &str| {
+        let mut end = s.len().min(MAX_DIFF_TEXT);
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s[..end].to_string()
+    };
+    Some(FileDiff {
+        path: d.get("path").and_then(Value::as_str).unwrap_or_default().to_string(),
+        old_text: d.get("oldText").and_then(Value::as_str).map(cap),
+        new_text: cap(d.get("newText").and_then(Value::as_str).unwrap_or_default()),
+    })
+}
+
+#[derive(Debug, Clone)]
+struct Call {
+    name: String,
+    use_at: usize,
+    result_at: Option<usize>,
+}
+
+/// One Claude tab's conversation, built from its updates.
+#[derive(Debug, Default)]
+pub struct Conversation {
+    blocks: Vec<ChatBlock>,
+    calls: HashMap<String, Call>,
+}
+
+fn clip(s: &str) -> String {
+    s.chars().take(MAX_TEXT).collect()
+}
+
+/// Text of an ACP content block, or of a tool call's `content` list.
+fn content_text(v: &Value) -> String {
+    match v {
+        Value::Array(items) => items.iter().map(content_text).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n"),
+        Value::Object(o) => match o.get("type").and_then(Value::as_str) {
+            Some("text") => o.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
+            Some("content") => o.get("content").map(content_text).unwrap_or_default(),
+            Some("diff") => o.get("path").and_then(Value::as_str).map(|p| format!("Edited {p}")).unwrap_or_default(),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+/// Text inside a ``` fence the adapter wraps tool output in, unwrapped.
+fn unfence(s: &str) -> &str {
+    let t = s.trim();
+    t.strip_prefix("```")
+        .and_then(|r| r.strip_suffix("```"))
+        .map(|r| r.split_once('\n').map_or(r, |(_, body)| body).trim_end_matches('\n'))
+        .unwrap_or(s)
+}
+
+impl Conversation {
+    pub fn len(&self) -> usize {
+        self.blocks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
+
+    pub fn blocks_from(&self, from: usize) -> &[ChatBlock] {
+        &self.blocks[from.min(self.blocks.len())..]
+    }
+
+    /// The user's own prompt (sent by hmux, so not echoed back live).
+    pub fn push_prompt(&mut self, text: &str) {
+        self.blocks.push(ChatBlock { block: Block::Prompt { text: text.to_string() }, parent: None, diff: None });
+    }
+
+    /// Apply one `session/update` `update` object; the indices of blocks it
+    /// added or changed.
+    pub fn apply(&mut self, u: &Value) -> Vec<usize> {
+        let parent = u
+            .pointer("/_meta/claudeCode/parentToolUseId")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        match u.get("sessionUpdate").and_then(Value::as_str) {
+            Some("agent_message_chunk") => self.chunk(u, parent, |t| Block::Text { text: t }),
+            Some("agent_thought_chunk") => self.chunk(u, parent, |t| Block::Thinking { text: t }),
+            Some("user_message_chunk") => self.chunk(u, parent, |t| Block::Prompt { text: t }),
+            Some("tool_call") | Some("tool_call_update") => self.tool(u, parent),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Append to the last block when it is the same kind for the same
+    /// parent, else start a new one.
+    fn chunk(&mut self, u: &Value, parent: Option<String>, make: fn(String) -> Block) -> Vec<usize> {
+        let text = u.get("content").map(content_text).unwrap_or_default();
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let fresh = make(String::new());
+        if let Some(last) = self.blocks.last_mut() {
+            if last.parent == parent && std::mem::discriminant(&last.block) == std::mem::discriminant(&fresh) {
+                match &mut last.block {
+                    Block::Text { text: t } | Block::Thinking { text: t } | Block::Prompt { text: t } => t.push_str(&text),
+                    _ => unreachable!("same discriminant as a text-like block"),
+                }
+                return vec![self.blocks.len() - 1];
+            }
+        }
+        self.blocks.push(ChatBlock { block: make(text), parent, diff: None });
+        vec![self.blocks.len() - 1]
+    }
+
+    fn tool(&mut self, u: &Value, parent: Option<String>) -> Vec<usize> {
+        let Some(id) = u.get("toolCallId").and_then(Value::as_str) else {
+            return Vec::new();
+        };
+        let named = u
+            .pointer("/_meta/claudeCode/toolName")
+            .or_else(|| u.get("name"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let title = u.get("title").and_then(Value::as_str).filter(|t| !t.is_empty());
+        let arg_of = |name: &str| {
+            let from_input = u.get("rawInput").map(|i| arg_summary(name, i)).unwrap_or_default();
+            if !from_input.is_empty() {
+                Some(from_input)
+            } else {
+                title.filter(|t| *t != name).map(clip)
+            }
+        };
+        let mut changed = Vec::new();
+        match self.calls.get(id).cloned() {
+            None => {
+                if u.get("sessionUpdate").and_then(Value::as_str) != Some("tool_call") {
+                    return Vec::new();
+                }
+                let name = named.or_else(|| title.map(str::to_string)).unwrap_or_else(|| "Tool".into());
+                let arg = arg_of(&name).unwrap_or_default();
+                self.blocks.push(ChatBlock {
+                    block: Block::ToolUse { id: id.to_string(), name: name.clone(), arg, ts_ms: Some(now_ms()) },
+                    parent,
+                    diff: diff_of(u),
+                });
+                let at = self.blocks.len() - 1;
+                self.calls.insert(id.to_string(), Call { name, use_at: at, result_at: None });
+                changed.push(at);
+            }
+            Some(call) => {
+                if let Some(d) = diff_of(u) {
+                    if self.blocks[call.use_at].diff.as_ref() != Some(&d) {
+                        self.blocks[call.use_at].diff = Some(d);
+                        changed.push(call.use_at);
+                    }
+                }
+                if let Some(arg) = arg_of(&call.name) {
+                    if let Block::ToolUse { arg: a, .. } = &mut self.blocks[call.use_at].block {
+                        if *a != arg {
+                            *a = arg;
+                            changed.push(call.use_at);
+                        }
+                    }
+                }
+            }
+        }
+        let status = u.get("status").and_then(Value::as_str);
+        if matches!(status, Some("completed") | Some("failed")) {
+            let call = self.calls.get(id).cloned().expect("registered above");
+            let is_error = status == Some("failed");
+            let raw = u.get("content").map(content_text).unwrap_or_default();
+            let raw = if raw.is_empty() {
+                u.get("rawOutput").and_then(Value::as_str).unwrap_or_default().to_string()
+            } else {
+                raw
+            };
+            let text = clip(unfence(&raw));
+            let summary = result_summary(&call.name, &Value::Null, &text, is_error, None);
+            let block = Block::ToolResult { tool_use_id: id.to_string(), is_error, summary, text, ts_ms: Some(now_ms()) };
+            let parent = self.blocks[call.use_at].parent.clone();
+            match call.result_at {
+                Some(at) => {
+                    self.blocks[at].block = block;
+                    changed.push(at);
+                }
+                None => {
+                    self.blocks.push(ChatBlock { block, parent, diff: None });
+                    let at = self.blocks.len() - 1;
+                    self.calls.get_mut(id).expect("registered").result_at = Some(at);
+                    changed.push(at);
+                }
+            }
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    /// The `update` objects of every `session/update` the agent sent.
+    fn updates(fixture: &str) -> Vec<Value> {
+        let path = format!("{}/tests/fixtures/acp/{fixture}.jsonl", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter_map(|l| l.strip_prefix("<< "))
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|m| m["method"] == "session/update")
+            .map(|m| m["params"]["update"].clone())
+            .collect()
+    }
+
+    fn run(fixture: &str) -> Conversation {
+        let mut c = Conversation::default();
+        for u in updates(fixture) {
+            c.apply(&u);
+        }
+        c
+    }
+
+    fn kinds(c: &Conversation) -> Vec<&'static str> {
+        c.blocks_from(0)
+            .iter()
+            .map(|b| match b.block {
+                Block::Prompt { .. } => "prompt",
+                Block::Thinking { .. } => "thinking",
+                Block::Text { .. } => "text",
+                Block::ToolUse { .. } => "tool_use",
+                Block::ToolResult { .. } => "tool_result",
+            })
+            .collect()
+    }
+
+    fn chunk(kind: &str, text: &str) -> Value {
+        json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}})
+    }
+
+    #[test]
+    fn plain_reply_becomes_one_text_block() {
+        let c = run("reply");
+        assert_eq!(kinds(&c), ["text"]);
+        assert_eq!(c.blocks_from(0)[0].block, Block::Text { text: "Hello".into() });
+    }
+
+    #[test]
+    fn streamed_chunks_merge_into_one_block() {
+        let c = run("permission");
+        let texts: Vec<_> = c.blocks_from(0).iter().filter(|b| matches!(b.block, Block::Text { .. })).collect();
+        assert_eq!(kinds(&c), ["tool_use", "tool_result", "text"], "22 streamed chunks after the call are one block");
+        assert_eq!(texts.len(), 1);
+        let mut c = Conversation::default();
+        assert_eq!(c.apply(&chunk("agent_message_chunk", "Hel")), vec![0]);
+        assert_eq!(c.apply(&chunk("agent_message_chunk", "lo")), vec![0]);
+        assert_eq!(c.blocks_from(0)[0].block, Block::Text { text: "Hello".into() });
+    }
+
+    #[test]
+    fn thought_chunks_become_thinking() {
+        let mut c = Conversation::default();
+        c.apply(&chunk("agent_thought_chunk", "hm"));
+        c.apply(&chunk("agent_thought_chunk", "m"));
+        c.apply(&chunk("agent_message_chunk", "ok"));
+        assert_eq!(kinds(&c), ["thinking", "text"]);
+        assert_eq!(c.blocks_from(0)[0].block, Block::Thinking { text: "hmm".into() });
+    }
+
+    #[test]
+    fn tool_call_then_completed_update_pairs_use_and_result() {
+        let mut c = Conversation::default();
+        c.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "_meta": {"claudeCode": {"toolName": "Bash"}},
+            "title": "Terminal", "rawInput": {}, "status": "pending"}));
+        c.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "rawInput": {"command": "ls"}, "title": "ls"}));
+        c.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "a.txt\nb.txt"}}]}));
+        assert_eq!(kinds(&c), ["tool_use", "tool_result"]);
+        match &c.blocks_from(0)[0].block {
+            Block::ToolUse { id, name, arg, .. } => assert_eq!((id.as_str(), name.as_str(), arg.as_str()), ("t1", "Bash", "ls")),
+            b => panic!("{b:?}"),
+        }
+        match &c.blocks_from(0)[1].block {
+            Block::ToolResult { tool_use_id, is_error, text, .. } => {
+                assert_eq!((tool_use_id.as_str(), *is_error, text.as_str()), ("t1", false, "a.txt\nb.txt"))
+            }
+            b => panic!("{b:?}"),
+        }
+    }
+
+    #[test]
+    fn failed_tool_update_is_error_result() {
+        let c = run("permission");
+        let r = c.blocks_from(0).iter().find_map(|b| match &b.block {
+            Block::ToolResult { is_error, text, .. } => Some((*is_error, text.clone())),
+            _ => None,
+        });
+        let (is_error, text) = r.expect("a result for the refused Write");
+        assert!(is_error);
+        assert!(text.contains("User refused permission"), "{text}");
+        let uses = c.blocks_from(0).iter().filter(|b| matches!(b.block, Block::ToolUse { .. })).count();
+        assert_eq!(uses, 1, "repeated tool_call for one id updates, not duplicates");
+    }
+
+    #[test]
+    fn oversized_tool_output_is_capped() {
+        let mut c = Conversation::default();
+        c.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "t", "title": "Read"}));
+        let big = "x".repeat(3_000_000);
+        c.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": big}}]}));
+        match &c.blocks_from(0)[1].block {
+            Block::ToolResult { text, .. } => assert!(text.chars().count() <= MAX_TEXT, "{}", text.len()),
+            b => panic!("{b:?}"),
+        }
+    }
+
+    #[test]
+    fn unknown_update_kind_is_ignored() {
+        let mut c = Conversation::default();
+        for u in [json!({"sessionUpdate": "usage_update", "used": 5}), json!({"sessionUpdate": "brand_new"}), json!(null), json!({})] {
+            assert!(c.apply(&u).is_empty());
+        }
+        c.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "never-started", "status": "completed"}));
+        assert_eq!(c.len(), 0, "an update for an unknown call adds nothing");
+    }
+
+    #[test]
+    fn replayed_user_message_is_a_prompt() {
+        let c = run("load");
+        assert_eq!(kinds(&c)[0], "prompt");
+        let mut c = Conversation::default();
+        c.push_prompt("hi");
+        c.apply(&chunk("agent_message_chunk", "yo"));
+        assert_eq!(kinds(&c), ["prompt", "text"]);
+    }
+
+    #[test]
+    fn parent_tool_use_id_is_kept() {
+        let mut c = Conversation::default();
+        c.apply(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "sub"},
+            "_meta": {"claudeCode": {"parentToolUseId": "toolu_p"}}}));
+        assert_eq!(c.blocks_from(0)[0].parent.as_deref(), Some("toolu_p"));
+    }
+
+    #[test]
+    fn edits_keep_their_diff_on_the_call() {
+        let mut c = Conversation::default();
+        c.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "w", "_meta": {"claudeCode": {"toolName": "Write"}},
+            "title": "Write a.txt", "content": []}));
+        c.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "w",
+            "content": [{"type": "diff", "path": "/p/a.txt", "oldText": null, "newText": "one\ntwo"}]}));
+        assert_eq!(c.blocks_from(0)[0].diff, Some(FileDiff { path: "/p/a.txt".into(), old_text: None, new_text: "one\ntwo".into() }));
+        c.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "e", "_meta": {"claudeCode": {"toolName": "Edit"}},
+            "content": [{"type": "diff", "path": "/p/a.txt", "oldText": "one", "newText": "uno"}]}));
+        assert_eq!(c.blocks_from(0)[1].diff.as_ref().unwrap().old_text.as_deref(), Some("one"));
+        let fixture = run("permission");
+        assert!(fixture.blocks_from(0)[0].diff.is_some(), "the recorded Write carries its diff");
+    }
+
+    #[test]
+    fn a_huge_diff_is_capped() {
+        let mut c = Conversation::default();
+        let big = "x\n".repeat(50_000);
+        c.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "w", "title": "Write",
+            "content": [{"type": "diff", "path": "/p/big", "oldText": big, "newText": big}]}));
+        let d = c.blocks_from(0)[0].diff.clone().unwrap();
+        assert!(d.new_text.len() <= MAX_DIFF_TEXT && d.old_text.unwrap().len() <= MAX_DIFF_TEXT);
+    }
+}

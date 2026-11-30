@@ -649,6 +649,9 @@ pub fn restart_command_with(
     match kind {
         crate::store::AgentKind::Claude => resume_command_with(shell, resume, args),
         crate::store::AgentKind::Shell => shell_command(shell),
+        // ACP agents have no tmux session and are never restarted through
+        // tmux; a login shell is the harmless answer if one ever asks.
+        crate::store::AgentKind::Acp => shell_command(shell),
     }
 }
 

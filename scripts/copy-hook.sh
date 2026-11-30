@@ -17,3 +17,6 @@ for bin in hmux-hook hmux-cli; do
   cp "target/$profile/$bin" "src-tauri/binaries/$bin-$triple"
   echo "copied $bin -> src-tauri/binaries/$bin-$triple"
 done
+
+# The Claude (ACP) tab's adapter sidecar.
+"$root/scripts/fetch-acp-adapter.sh"

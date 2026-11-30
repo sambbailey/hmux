@@ -296,7 +296,8 @@ fn new_agent(state: &AppState, args: &Value, sink: &mut impl EventSink) -> Resul
     let kind = match str_arg(args, "kind").unwrap_or("claude") {
         "claude" => AgentKind::Claude,
         "shell" => AgentKind::Shell,
-        other => return fail("bad_args", format!("kind must be claude or shell, not {other}")),
+        "acp" => AgentKind::Acp,
+        other => return fail("bad_args", format!("kind must be claude, shell or acp, not {other}")),
     };
     let name = match str_arg(args, "name") {
         Some(n) => Some(validate_agent_name(n).map_err(|e| ("bad_args", format!("{e:#}")))?),
