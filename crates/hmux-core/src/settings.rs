@@ -36,6 +36,8 @@ pub struct Settings {
     /// own default. A `--model` in `claude_args` wins.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
+    /// Show the plan-usage meter in the title bar. Off also stops usage polling.
+    pub usage_meter: bool,
     /// Keep polling Claude Code for plan usage while hmux is in the
     /// background (every 5 min). Foreground polling always runs.
     pub usage_background: bool,
@@ -52,6 +54,7 @@ impl Default for Settings {
             font_size: DEFAULT_FONT_SIZE,
             hmux_statusline: false,
             default_model: None,
+            usage_meter: true,
             usage_background: true,
             usage_poll_mins: DEFAULT_USAGE_POLL_MINS,
         }
@@ -170,7 +173,7 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "usageBackground": true, "usagePollMins": 1})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1})
         );
     }
 
@@ -186,6 +189,17 @@ mod tests {
         assert_eq!(s.usage_poll_mins, 1, "invalid value resets alone");
         assert!(!s.usage_background);
         assert!(!s.sound);
+    }
+
+    #[test]
+    fn usage_meter_defaults_on_and_older_files_keep_it() {
+        assert!(Settings::default().usage_meter);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, r#"{"sound": false}"#).unwrap();
+        assert!(Settings::load(&p).usage_meter, "files without the key show the meter");
+        std::fs::write(&p, r#"{"usageMeter": false}"#).unwrap();
+        assert!(!Settings::load(&p).usage_meter);
     }
 
     #[test]
@@ -252,6 +266,7 @@ mod tests {
             font_size: 16,
             hmux_statusline: true,
             default_model: Some("sonnet".into()),
+            usage_meter: false,
             usage_background: false,
             usage_poll_mins: 5,
         };

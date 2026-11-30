@@ -114,7 +114,7 @@ impl Poller {
     pub fn tick(&self, now_ms: u64, probe: ProbeFn, sink: &mut impl EventSink) {
         {
             let mut st = lock(&self.st);
-            if st.in_flight {
+            if st.in_flight || !self.core.settings().usage_meter {
                 return;
             }
             let due = st.force || usage_policy::is_due(&self.inputs(now_ms, &st));
@@ -374,6 +374,30 @@ mod tests {
         desktop_file(&d, T0 + 100_000, "o2", 99);
         p.tick(T0 + 2 * MIN, &bad, &mut sink);
         assert_eq!(core.usage().unwrap().five_hour.unwrap().pct, 21.0);
+    }
+
+    #[test]
+    fn meter_off_means_no_polling_at_all() {
+        let (_d, core, p) = setup(true);
+        let mut s = core.settings();
+        s.usage_meter = false;
+        *crate::app_state::lock(&core.settings) = s;
+        let mut sink = Rec::default();
+        let calls = Cell::new(0);
+        let probe = |_t: u64| {
+            calls.set(calls.get() + 1);
+            Ok(ProbeOutcome::Unavailable)
+        };
+        p.tick(T0, &probe, &mut sink);
+        p.set_card_open(true);
+        p.tick(T0 + 10 * MIN, &probe, &mut sink);
+        assert_eq!(calls.get(), 0);
+        // Turned back on: polls again.
+        let mut s = core.settings();
+        s.usage_meter = true;
+        *crate::app_state::lock(&core.settings) = s;
+        p.tick(T0 + 11 * MIN, &probe, &mut sink);
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]
