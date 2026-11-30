@@ -46,6 +46,9 @@ pub struct AgentDto {
     /// The user's model choice (alias or id); absent = Claude Code's default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_choice: Option<String>,
+    /// Name of the agent that opened this tab with `hmux term new`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -81,6 +84,7 @@ impl From<&Agent> for AgentDto {
             model: a.model.clone(),
             model_id: a.model_id.clone(),
             model_choice: a.model_choice.clone(),
+            created_by: a.created_by.clone(),
         }
     }
 }
@@ -508,6 +512,30 @@ pub fn reinstall_hooks() -> CmdResult<HooksStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_dto_includes_created_by() {
+        let mut a = Agent {
+            id: hmux_core::ids::AgentId("a1".into()),
+            workspace_id: hmux_core::ids::WorkspaceId("w1".into()),
+            name: "dev".into(),
+            kind: AgentKind::Shell,
+            session: "hmx-w1-a1".into(),
+            claude_session_id: None,
+            status: Status::Idle,
+            status_changed_ms: 5,
+            claude_active: false,
+            model: None,
+            model_id: None,
+            model_choice: None,
+            created_by: Some("agent 1".into()),
+        };
+        let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
+        assert_eq!(v["createdBy"], "agent 1");
+        a.created_by = None;
+        let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
+        assert!(v.get("createdBy").is_none(), "absent when not created by an agent");
+    }
 
     #[test]
     fn agent_dto_carries_claude_active_camel_case() {

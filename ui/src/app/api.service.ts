@@ -25,6 +25,8 @@ export interface AgentDto {
    * null = Claude Code's default. The reported `model` can't tell.
    */
   modelChoice?: string | null;
+  /** Name of the agent that opened this tab with `hmux term new`. */
+  createdBy?: string | null;
 }
 export interface WorkspaceDto {
   id: string;

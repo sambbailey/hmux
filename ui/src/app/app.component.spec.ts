@@ -179,6 +179,27 @@ describe('tildePath', () => {
 });
 
 describe('AppComponent', () => {
+  it('tab_title_mentions_creator', async () => {
+    setup({
+      workspaces: [
+        {
+          id: 'w1',
+          name: 'Scran',
+          path: '/x',
+          agents: [
+            { id: 'a1', name: 'agent 1', status: 'running' },
+            { id: 'a2', name: 'dev', status: 'idle', kind: 'shell', createdBy: 'agent 1' },
+          ],
+        },
+      ],
+    });
+    const f = await render();
+    const btn = (i: number) => rows(f)[i].querySelector<HTMLElement>('.tab-btn')!;
+    expect(btn(1).getAttribute('title')).toContain('created by agent 1');
+    expect(btn(0).getAttribute('title')).toBeNull();
+    f.destroy();
+  });
+
   it('has_no_agent_sidebar', async () => {
     setup(twoAgents);
     const f = await render();

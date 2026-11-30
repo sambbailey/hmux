@@ -126,6 +126,7 @@ function typingInField(el: Element | null): boolean {
                       class="tab-btn"
                       role="tab"
                       [attr.aria-selected]="a.id === selectedId()"
+                      [attr.title]="a.createdBy ? 'created by ' + a.createdBy : null"
                     >
                       <span class="name">{{ a.name }}</span>
                       <span class="sr">{{ statusText(a) }}</span>
