@@ -9,7 +9,7 @@ import { effectiveKind } from './status';
  * Dots: running pulses white, needs-you is amber with a soft ring, idle is
  * a subtle grey, stopped red, a live shell a hollow ring (a shell running
  * Claude Code gets Claude's icon and dots, see `effectiveKind`). Done has no dot:
- * the tab shows a green check instead.
+ * the tab shows a green check instead. While its pane connects the dot flashes.
  */
 @Component({
   selector: 'hmx-agent-icon',
@@ -26,7 +26,7 @@ import { effectiveKind } from './status';
         </svg>
       }
       @if (dot(); as d) {
-        <span class="dot" [attr.data-dot]="d" [class.pulse]="d === 'running'"></span>
+        <span class="dot" [attr.data-dot]="d" [class.pulse]="d === 'running' || connecting()"></span>
       }
     </span>
   `,
@@ -55,6 +55,8 @@ import { effectiveKind } from './status';
 })
 export class AgentIconComponent {
   readonly agent = input.required<AgentDto>();
+  /** The agent's pane is still connecting: the dot flashes whatever its status. */
+  readonly connecting = input(false);
 
   /** Presented kind: a Terminal running Claude shows the Claude icon. */
   protected readonly kind = computed(() => effectiveKind(this.agent()));

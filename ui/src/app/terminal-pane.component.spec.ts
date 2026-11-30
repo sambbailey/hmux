@@ -32,6 +32,7 @@ vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: class {} }));
 import { TestBed } from '@angular/core/testing';
 import { HmuxApi } from './api.service';
 import { PaneClipboard } from './clipboard';
+import { PaneLoading } from './pane-loading.service';
 import { PANE_BG, TERMINAL_THEME, TerminalPaneComponent, quietTextInput } from './terminal-pane.component';
 
 class FakeRO {
@@ -125,6 +126,33 @@ describe('TerminalPaneComponent', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('reports_the_agent_as_connecting_until_output_and_clears_it_on_destroy', async () => {
+    let onData: (b: Uint8Array) => void = () => {};
+    api.attachPane.mockImplementation(((...a: unknown[]) => {
+      onData = a[3] as (b: Uint8Array) => void;
+      return new Promise<number>(() => {});
+    }) as never);
+    const loading = TestBed.inject(PaneLoading);
+    const f = make();
+    expect(loading.ids().has('a1')).toBe(true);
+    onData(new Uint8Array([104]));
+    expect(loading.ids().has('a1')).toBe(false);
+
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: HmuxApi, useValue: api },
+        { provide: PaneClipboard, useValue: clip },
+      ],
+    });
+    const loading2 = TestBed.inject(PaneLoading);
+    const g = make();
+    expect(loading2.ids().has('a1')).toBe(true);
+    g.destroy();
+    expect(loading2.ids().has('a1')).toBe(false);
+    void f;
   });
 
   it('quiet_text_input_disables_macos_writing_helpers', () => {

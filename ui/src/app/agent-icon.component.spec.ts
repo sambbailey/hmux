@@ -1,0 +1,35 @@
+import { TestBed } from '@angular/core/testing';
+import { Component } from '@angular/core';
+import { AgentIconComponent } from './agent-icon.component';
+import { AgentDto } from './api.service';
+
+@Component({
+  imports: [AgentIconComponent],
+  template: `<hmx-agent-icon [agent]="agent" [connecting]="connecting" />`,
+})
+class Host {
+  agent: AgentDto = { id: 'a1', name: 'agent 1', status: 'idle' };
+  connecting = false;
+}
+
+describe('AgentIconComponent', () => {
+  function dot(h: Host) {
+    const f = TestBed.createComponent(Host);
+    Object.assign(f.componentInstance, h);
+    f.detectChanges();
+    return (f.nativeElement as HTMLElement).querySelector('.dot');
+  }
+
+  it('an idle dot is still while nothing is connecting', () => {
+    expect(dot({ agent: { id: 'a', name: 'n', status: 'idle' }, connecting: false })!.classList.contains('pulse')).toBe(false);
+  });
+
+  it('the dot flashes while the pane is connecting, whatever the status', () => {
+    expect(dot({ agent: { id: 'a', name: 'n', status: 'idle' }, connecting: true })!.classList.contains('pulse')).toBe(true);
+    expect(dot({ agent: { id: 'a', name: 'n', status: 'needs_you' }, connecting: true })!.classList.contains('pulse')).toBe(true);
+  });
+
+  it('a running dot still pulses on its own', () => {
+    expect(dot({ agent: { id: 'a', name: 'n', status: 'running' }, connecting: false })!.classList.contains('pulse')).toBe(true);
+  });
+});

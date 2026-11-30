@@ -30,6 +30,7 @@ import { NewAgentMenuComponent } from './new-agent-menu.component';
 import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
 import { chipState, subagentTitle } from './subagent-chips';
 import { SubagentPanelComponent } from './subagent-panel.component';
+import { PaneLoading } from './pane-loading.service';
 import { AgentIconComponent } from './agent-icon.component';
 import { CommandPaletteComponent, PaletteEntry } from './command-palette.component';
 import { formatElapsed } from './elapsed';
@@ -116,7 +117,7 @@ function typingInField(el: Element | null): boolean {
                   (dblclick)="editingId.set(a.id)"
                   (contextmenu)="openMenu($event, a)"
                 >
-                  <hmx-agent-icon [agent]="a" />
+                  <hmx-agent-icon [agent]="a" [connecting]="paneLoading.ids().has(a.id)" />
                   @if (editingId() === a.id) {
                     <input
                       #rename
@@ -564,6 +565,7 @@ function typingInField(el: Element | null): boolean {
 })
 export class AppComponent implements OnInit, OnDestroy {
   private readonly api = inject(HmuxApi);
+  protected readonly paneLoading = inject(PaneLoading);
   private readonly menu = inject(AgentMenuService);
   private readonly wsMenu = inject(WorkspaceMenuService);
   readonly maxName = MAX_NAME;

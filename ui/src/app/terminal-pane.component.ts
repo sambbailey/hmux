@@ -15,6 +15,7 @@ import { WebglAddon } from '@xterm/addon-webgl';
 import { HmuxApi } from './api.service';
 import { matchShortcut } from './shortcuts';
 import { PaneClipboard, decodeOsc52, isCopyKey, isPasteKey } from './clipboard';
+import { PaneLoading } from './pane-loading.service';
 
 /** How long "Connecting…" stays after attach when the pane prints nothing. */
 const LOADING_MAX_MS = 1500;
@@ -135,6 +136,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
 
   private readonly api = inject(HmuxApi);
   private readonly clipboard = inject(PaneClipboard);
+  private readonly paneLoading = inject(PaneLoading);
   private copiedTimer?: ReturnType<typeof setTimeout>;
   private loadingTimer?: ReturnType<typeof setTimeout>;
   /** When ⌘V last pasted from the keyboard path (dedupes a menu paste). */
@@ -170,6 +172,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     const id = (this.id = this.agentId());
+    this.paneLoading.set(id, true);
     const el = this.hostRef().nativeElement;
     const term = (this.term = new Terminal({
       fontFamily: TERMINAL_FONT,
@@ -278,7 +281,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
 
     this.api
       .attachPane(id, term.cols, term.rows, (bytes) => {
-        this.loading.set(false);
+        this.stopLoading();
         term.write(bytes);
       })
       .then((gen) => {
@@ -290,7 +293,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
         }
         this.attached = true;
         // A pane that prints nothing must not stay "Connecting…".
-        this.loadingTimer = setTimeout(() => this.loading.set(false), LOADING_MAX_MS);
+        this.loadingTimer = setTimeout(() => this.stopLoading(), LOADING_MAX_MS);
         // A resize debounced before attach finished was dropped; send now.
         try {
           fit.fit();
@@ -300,7 +303,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
         return this.api.resizePane(id, term.cols, term.rows).catch(() => {});
       })
       .catch((e: unknown) => {
-        this.loading.set(false);
+        this.stopLoading();
         if (!this.destroyed) this.error.set(errText(e));
       });
   }
@@ -385,11 +388,17 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     this.api.setFocusedAgent(null).catch(() => {});
   }
 
+  private stopLoading(): void {
+    this.loading.set(false);
+    this.paneLoading.set(this.id, false);
+  }
+
   ngOnDestroy(): void {
     this.destroyed = true;
     clearTimeout(this.resizeTimer);
     clearTimeout(this.copiedTimer);
     clearTimeout(this.loadingTimer);
+    this.stopLoading();
     this.observer?.disconnect();
     this.unlistenExit?.();
     this.unlistenFocus?.();
