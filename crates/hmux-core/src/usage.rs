@@ -55,17 +55,33 @@ impl Usage {
     /// sometimes omits a window (e.g. the 5-hour one right after it resets);
     /// keeping the last one lets the UI show it as reset (0%) instead of the
     /// gauge vanishing.
+    ///
+    /// Within one window usage only grows, but sources disagree: a session's
+    /// statusline snapshot can lag behind a fresher poll. So a window with
+    /// the same reset time (± [`SAME_WINDOW_SECS`]) never goes down; a new
+    /// reset time is a new window and is taken as is.
     pub fn merged_onto(mut self, prev: Option<&Usage>) -> Usage {
         if let Some(p) = prev {
-            if self.five_hour.is_none() {
-                self.five_hour = p.five_hour.clone();
-            }
-            if self.seven_day.is_none() {
-                self.seven_day = p.seven_day.clone();
-            }
+            self.five_hour = merge_window(self.five_hour.take(), p.five_hour.as_ref());
+            self.seven_day = merge_window(self.seven_day.take(), p.seven_day.as_ref());
         }
         self
     }
+}
+
+/// Reset times this close are the same window (sources round differently).
+pub const SAME_WINDOW_SECS: u64 = 60;
+
+fn merge_window(new: Option<UsageWindow>, prev: Option<&UsageWindow>) -> Option<UsageWindow> {
+    let (Some(mut n), Some(p)) = (new.clone(), prev) else {
+        return new.or_else(|| prev.cloned());
+    };
+    if let (Some(a), Some(b)) = (n.resets_at, p.resets_at) {
+        if a.abs_diff(b) <= SAME_WINDOW_SECS && p.pct > n.pct {
+            n.pct = p.pct;
+        }
+    }
+    Some(n)
 }
 
 /// Extract usage from a statusline payload. Tolerant: every field is
@@ -153,6 +169,36 @@ pub fn save_if_newer(path: &Path, usage: &Usage) -> anyhow::Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    fn w(pct: f64, resets_at: u64) -> Option<UsageWindow> {
+        Some(UsageWindow { pct, resets_at: Some(resets_at) })
+    }
+
+    fn at(observed_ms: u64, five: Option<UsageWindow>, week: Option<UsageWindow>) -> Usage {
+        Usage { five_hour: five, seven_day: week, observed_ms, source: UsageSource::Statusline }
+    }
+
+    #[test]
+    fn stale_lower_pct_in_the_same_window_never_wins() {
+        // A session's statusline snapshot lags (74%) behind the poll (76%), and
+        // its reset time is rounded by a second.
+        let prev = at(1, w(3.0, 1_796_043_600), w(76.0, 1_796_151_599));
+        let next = at(2, w(2.0, 1_796_043_600), w(74.0, 1_796_151_600));
+        let m = next.merged_onto(Some(&prev));
+        assert_eq!(m.seven_day.unwrap().pct, 76.0);
+        assert_eq!(m.five_hour.unwrap().pct, 3.0);
+        assert_eq!(m.observed_ms, 2);
+    }
+
+    #[test]
+    fn higher_pct_and_new_windows_are_taken() {
+        let prev = at(1, w(3.0, 1_796_043_600), w(76.0, 1_796_151_599));
+        let up = at(2, w(4.0, 1_796_043_600), w(77.0, 1_796_151_600)).merged_onto(Some(&prev));
+        assert_eq!((up.five_hour.unwrap().pct, up.seven_day.unwrap().pct), (4.0, 77.0));
+        // The 5 h window rolled over: a lower percentage is real.
+        let rolled = at(3, w(1.0, 1_796_043_600 + 18_000), w(76.0, 1_796_151_599)).merged_onto(Some(&prev));
+        assert_eq!(rolled.five_hour.unwrap().pct, 1.0);
+    }
+
     #[test]
     fn old_usage_json_without_source_loads_as_statusline() {
         let u: Usage = serde_json::from_str(
