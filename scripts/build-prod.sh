@@ -13,4 +13,6 @@ BUNDLE="$root/target/release/bundle/macos/hmux.app"
 id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$BUNDLE/Contents/Info.plist")"
 [ "$id" = "com.hmux.app" ] || { echo "build-prod: unexpected bundle id $id" >&2; exit 1; }
 echo
+"$BUNDLE/Contents/MacOS/claude-agent-acp" --version >/dev/null 2>&1 || {
+  echo "build-prod: bundled claude-agent-acp does not start (signing/entitlements?)" >&2; exit 1; }
 echo "Built prod ($id): $BUNDLE"

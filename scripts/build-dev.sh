@@ -15,6 +15,10 @@ BUNDLE="$root/target/debug/bundle/macos/hmux Dev.app"
 [ -d "$BUNDLE" ] || { echo "build-dev: bundle missing: $BUNDLE" >&2; exit 1; }
 id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$BUNDLE/Contents/Info.plist")"
 [ "$id" = "com.hmux.app.dev" ] || { echo "build-dev: unexpected bundle id $id" >&2; exit 1; }
+# The Claude tab's adapter must survive signing (it needs the JIT
+# entitlements in src-tauri/entitlements.plist); fail the build if not.
+"$BUNDLE/Contents/MacOS/claude-agent-acp" --version >/dev/null 2>&1 || {
+  echo "build-dev: bundled claude-agent-acp does not start (signing/entitlements?)" >&2; exit 1; }
 echo
 echo "Built dev ($id): $BUNDLE"
 
