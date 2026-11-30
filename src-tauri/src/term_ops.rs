@@ -542,4 +542,16 @@ mod tests {
         assert_eq!(text(0), "");
         assert_eq!(text(1).lines().count(), 1);
     }
+
+    /// Prod and dev builds have no QA driver: `qa.*` is just an unknown
+    /// caller there, and nothing is evaluated anywhere.
+    #[cfg(not(feature = "qa"))]
+    #[test]
+    fn qa_ops_are_refused_without_the_qa_feature() {
+        let f = fx();
+        let (r, _) = call(&f, "qa", "qa.eval", json!({"js": "1"}));
+        assert_eq!(code(r), "unknown_agent");
+        let (r, _) = call(&f, &f.caller.0, "qa.eval", json!({"js": "1"}));
+        assert_eq!(code(r), "unknown_op", "even a real agent cannot reach it");
+    }
 }

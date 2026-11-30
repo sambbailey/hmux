@@ -16,7 +16,7 @@ use hmux_core::ipc::{Request, Response};
 use hmux_core::store::{validate_agent_name, AgentKind};
 use serde_json::{json, Value};
 
-use crate::app_state::{lock as lock_store, AppState};
+use crate::app_state::AppState;
 use crate::commands::{AgentDto, WorkspaceDto};
 use crate::hooks_runtime::EventSink;
 
@@ -121,6 +121,30 @@ pub trait Ui {
     fn focus_agent(&self, agent_id: &str);
     /// Exit the app shortly, after the reply went out.
     fn quit_soon(&self);
+}
+
+/// The real window and process.
+pub struct AppUi(pub tauri::AppHandle);
+
+impl Ui for AppUi {
+    fn eval(&self, script: String) -> Result<(), String> {
+        use tauri::Manager;
+        let w = self.0.get_webview_window("main").ok_or_else(|| "no main window".to_string())?;
+        w.eval(script).map_err(|e| e.to_string())
+    }
+
+    fn focus_agent(&self, agent_id: &str) {
+        use tauri::Emitter;
+        let _ = self.0.emit("focus-agent", crate::hooks_runtime::AgentIdEvent { agent_id: agent_id.to_string() });
+    }
+
+    fn quit_soon(&self) {
+        let app = self.0.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            app.exit(0);
+        });
+    }
 }
 
 /// How long a `qa.eval` waits for the page.

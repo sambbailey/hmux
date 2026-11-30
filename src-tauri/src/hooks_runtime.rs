@@ -339,6 +339,17 @@ pub fn start(app: AppHandle) -> anyhow::Result<()> {
         move |msg| crate::agent_model::handle(&usage_core, msg, &usage_app),
         move |req| {
             let state = request_app.state::<AppState>();
+            // The QA build answers `qa.*` first; every other build has no such code.
+            #[cfg(feature = "qa")]
+            {
+                let results = request_app.state::<Arc<crate::qa_driver::QaResults>>();
+                let ui = crate::qa_driver::AppUi(request_app.clone());
+                if let Some(resp) =
+                    crate::qa_driver::handle(&ui, &state, &results, req.clone(), &mut AppSink(request_app.clone()))
+                {
+                    return resp;
+                }
+            }
             crate::term_ops::handle(&state, req, &mut AppSink(request_app.clone()))
         },
     );

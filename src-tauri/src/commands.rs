@@ -395,6 +395,18 @@ pub fn restart_agent_for(
     )
 }
 
+/// QA build only: the page reports a `qa.eval` result back.
+#[cfg(feature = "qa")]
+#[tauri::command]
+pub fn qa_result(
+    results: State<'_, std::sync::Arc<crate::qa_driver::QaResults>>,
+    id: u64,
+    ok: bool,
+    value: serde_json::Value,
+) {
+    results.deliver(id, ok, value);
+}
+
 /// `"<version> · <git sha>"`, or just the version when the sha is unknown.
 pub fn version_string(version: &str, sha: Option<&str>) -> String {
     match sha.filter(|s| !s.is_empty()) {

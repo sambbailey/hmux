@@ -146,6 +146,8 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     }
     let core = Arc::new(CoreState::new(store, paths, notifier).with_settings(settings));
     app.manage(AppState::new(core, tmux));
+    #[cfg(feature = "qa")]
+    app.manage(Arc::new(qa_driver::QaResults::new()));
 
     hooks_runtime::start(app.handle().clone())?;
     let mut poller = usage_poller::Poller::new(app.state::<AppState>().core.clone());
@@ -287,6 +289,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .invoke_handler(tauri::generate_handler![
+            #[cfg(feature = "qa")]
+            commands::qa_result,
             commands::get_state,
             commands::create_workspace,
             commands::select_workspace,
