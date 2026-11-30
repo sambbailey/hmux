@@ -3,6 +3,7 @@
 //! the user's own Claude Code and reads what it prints.
 
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -70,7 +71,6 @@ pub fn run_auth(claude: &Path, args: &[&str], timeout: Duration) -> Result<Outpu
     let mut env = scrub_env(std::env::vars_os());
     env.retain(|(k, _)| k != "PATH");
     env.push(("PATH".into(), hmux_core::paths::login_path().into()));
-    use std::os::unix::process::CommandExt;
     let mut child = Command::new(claude)
         .args(args)
         .env_clear()
@@ -102,7 +102,13 @@ pub fn run_auth(claude: &Path, args: &[&str], timeout: Duration) -> Result<Outpu
     let start = Instant::now();
     let status = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
-            Some(s) => break s,
+            Some(s) => {
+                // The child is done; end anything it left running so the
+                // pipes close.
+                // SAFETY: plain signal to the process group we created.
+                unsafe { libc::killpg(pgid, libc::SIGKILL) };
+                break s;
+            }
             None if start.elapsed() >= timeout => {
                 kill_group(&mut child);
                 return Err("timed out".into());
@@ -110,8 +116,7 @@ pub fn run_auth(claude: &Path, args: &[&str], timeout: Duration) -> Result<Outpu
             None => std::thread::sleep(Duration::from_millis(50)),
         }
     };
-    // A helper the child started may still hold the pipes open: wait for
-    // them only until the deadline.
+    // Wait for the pipes only until the deadline.
     let left = |start: Instant| timeout.saturating_sub(start.elapsed());
     let stdout = out_rx.recv_timeout(left(start));
     let stderr = err_rx.recv_timeout(left(start));
@@ -119,8 +124,6 @@ pub fn run_auth(claude: &Path, args: &[&str], timeout: Duration) -> Result<Outpu
         kill_group(&mut child);
         return Err("timed out".into());
     }
-    // The child is done; end anything it left running.
-    unsafe { libc::killpg(pgid, libc::SIGKILL) };
     Ok(Output { status, stdout: stdout.unwrap_or_default(), stderr: stderr.unwrap_or_default() })
 }
 
@@ -195,10 +198,12 @@ mod tests {
     #[test]
     fn auth_run_returns_even_if_a_helper_holds_the_pipes() {
         let d = tempfile::tempdir().unwrap();
-        let c = script(d.path(), "#!/bin/sh\nsleep 30 &\nexit 0\n");
+        let c = script(d.path(), "#!/bin/sh\nsleep 30 &\necho hello\nexit 0\n");
         let t = Instant::now();
-        let _ = run_auth(&c, &[], Duration::from_millis(500));
-        assert!(t.elapsed() < Duration::from_secs(3), "took {:?}", t.elapsed());
+        let out = run_auth(&c, &[], Duration::from_secs(10)).unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello");
+        assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
     }
     #[test]
     fn auth_run_timeout_kills_grandchildren() {
