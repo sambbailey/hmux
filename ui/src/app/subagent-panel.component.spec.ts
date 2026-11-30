@@ -1,7 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 import { Component } from '@angular/core';
-import { HmuxApi, SubagentDto } from './api.service';
+import { HmuxApi, SubagentDto, TranscriptBlock, TranscriptChunk, TranscriptStats } from './api.service';
 import { SubagentPanelComponent } from './subagent-panel.component';
+import { VERBS } from './transcript-status';
 
 const sub: SubagentDto = { id: 's1', agentType: 'general-purpose', label: 'Review the branch', startedMs: 1, running: true };
 
@@ -15,12 +16,20 @@ class Host {
   msg = 0;
 }
 
-function setup(chunks: { rows: { kind: string; text: string }[]; offset: number }[]) {
+const stats = (first: number | null = null, last: number | null = null, tokens = 0): TranscriptStats => ({ first_ts_ms: first, last_ts_ms: last, out_tokens: tokens, tool_count: 0 });
+const chunk = (blocks: TranscriptBlock[], offset: number, s: TranscriptStats = stats()): TranscriptChunk => ({ blocks, stats: s, offset });
+const prompt = (text: string): TranscriptBlock => ({ kind: 'prompt', text });
+const text = (t: string): TranscriptBlock => ({ kind: 'text', text: t });
+const use = (id: string, name: string, arg = ''): TranscriptBlock => ({ kind: 'tool_use', id, name, arg, ts_ms: null });
+const res = (id: string, summary: string, body = summary): TranscriptBlock => ({ kind: 'tool_result', tool_use_id: id, is_error: false, summary, text: body, ts_ms: null });
+
+function setup(chunks: TranscriptChunk[], dto: SubagentDto = sub) {
   const fn = vi.fn();
   chunks.forEach((c) => fn.mockResolvedValueOnce(c));
-  fn.mockResolvedValue({ rows: [], offset: chunks.at(-1)?.offset ?? 0 });
+  fn.mockResolvedValue(chunk([], chunks.at(-1)?.offset ?? 0));
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: { subagentTranscript: fn } }] });
   const f = TestBed.createComponent(Host);
+  f.componentInstance.sub = dto;
   return { f, fn, el: f.nativeElement as HTMLElement };
 }
 async function flush(f: { detectChanges(): void; whenStable(): Promise<unknown> }) {
@@ -30,35 +39,152 @@ async function flush(f: { detectChanges(): void; whenStable(): Promise<unknown> 
   await Promise.resolve();
   f.detectChanges();
 }
+const q = (el: HTMLElement, sel: string) => el.querySelector<HTMLElement>(sel);
+const qa = (el: HTMLElement, sel: string) => Array.from(el.querySelectorAll<HTMLElement>(sel));
 
 describe('SubagentPanelComponent', () => {
   afterEach(() => vi.useRealTimers());
 
-  it('shows the label and the first rows, and read-only: no input field', async () => {
-    const { f, el } = setup([{ rows: [{ kind: 'user', text: 'Do it' }, { kind: 'tool_use', text: 'Bash: ls' }], offset: 40 }]);
+  it('header reads "From main · <label>", shows the meta, and has no input field', async () => {
+    const { f, el } = setup([chunk([prompt('Do it')], 10)]);
     f.detectChanges();
     await flush(f);
-    expect(el.querySelector('.title')!.textContent).toContain('Review the branch');
-    expect(Array.from(el.querySelectorAll('.row')).map((r) => r.textContent!.trim())).toEqual([
-      expect.stringContaining('Do it'),
-      expect.stringContaining('Bash: ls'),
-    ]);
+    expect(q(el, '.title')!.textContent).toContain('From main · Review the branch');
+    expect(q(el, '.meta')!.textContent).toContain('running');
     expect(el.querySelector('input, textarea')).toBeNull();
   });
 
-  it('polls every second from the returned offset, appending rows, and stops when destroyed', async () => {
+  it('clips a long prompt and offers an expand control', async () => {
+    const long = Array.from({ length: 12 }, (_, i) => `line ${i}`).join('\n');
+    const { f, el } = setup([chunk([prompt(long)], 10)]);
+    f.detectChanges();
+    await flush(f);
+    expect(q(el, '.prompt-text')!.textContent).toContain('line 0');
+    expect(q(el, '.prompt')!.classList.contains('open')).toBe(false);
+    q(el, '.expand-prompt')!.click();
+    f.detectChanges();
+    expect(q(el, '.prompt')!.classList.contains('open')).toBe(true);
+  });
+
+  it('a short prompt has no expand control', async () => {
+    const { f, el } = setup([chunk([prompt('short one')], 5)]);
+    f.detectChanges();
+    await flush(f);
+    expect(q(el, '.expand-prompt')).toBeNull();
+  });
+
+  it('a finished group shows a summary and expands to ● Name(arg) with an indented ⎿ result', async () => {
+    const { f, el } = setup([chunk([prompt('go'), use('a', 'Bash', 'ls'), res('a', 'file.txt'), use('b', 'Bash', 'pwd'), res('b', '/tmp')], 99)], { ...sub, running: false });
+    f.detectChanges();
+    await flush(f);
+    expect(q(el, '.group-head')!.textContent).toContain('Ran 2 shell commands');
+    expect(qa(el, '.call')).toHaveLength(0);
+    q(el, '.group-head')!.click();
+    f.detectChanges();
+    const calls = qa(el, '.call');
+    expect(calls).toHaveLength(2);
+    expect(calls[0].textContent).toContain('●');
+    expect(calls[0].textContent).toContain('Bash(ls)');
+    expect(qa(el, '.call-result')[0].textContent).toContain('⎿ file.txt');
+  });
+
+  it('the active group is expanded and shows the running tool', async () => {
+    const { f, el } = setup([chunk([prompt('go'), use('a', 'Bash', 'sleep 25')], 20)]);
+    f.detectChanges();
+    await flush(f);
+    expect(qa(el, '.call')).toHaveLength(1);
+    expect(q(el, '.call')!.textContent).toContain('Bash(sleep 25)');
+    expect(q(el, '.call-result')!.textContent).toContain('running');
+  });
+
+  it('thinking is collapsed by default', async () => {
+    const { f, el } = setup([chunk([prompt('go'), { kind: 'thinking', text: 'pondering things' }], 20)]);
+    f.detectChanges();
+    await flush(f);
+    const d = q(el, 'details.thinking') as HTMLDetailsElement;
+    expect(d).not.toBeNull();
+    expect(d.open).toBe(false);
+  });
+
+  it('a long result shows only a preview with "show more"', async () => {
+    const body = 'x'.repeat(2000);
+    const { f, el } = setup([chunk([prompt('go'), use('a', 'Bash', 'cat big'), res('a', 'xxxx', body)], 40)], { ...sub, running: false });
+    f.detectChanges();
+    await flush(f);
+    q(el, '.group-head')!.click();
+    f.detectChanges();
+    q(el, '.call')!.click();
+    f.detectChanges();
+    expect(q(el, '.call-text')!.textContent!.length).toBeLessThan(2000);
+    q(el, '.show-more')!.click();
+    f.detectChanges();
+    expect(q(el, '.call-text')!.textContent!.length).toBe(2000);
+    expect(q(el, '.show-more')).toBeNull();
+  });
+
+  it('status line shows "<verb>… (elapsed · ↓ tokens)" while running', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(40_000);
+    const { f, el } = setup([chunk([prompt('go')], 10, stats(0, 30_000, 77_100))]);
+    f.detectChanges();
+    await flush(f);
+    const line = q(el, '.status')!.textContent!;
+    expect(line).toMatch(/… \(40s · ↓ 77\.1k\)/);
+    expect(VERBS.some((v) => line.startsWith(v))).toBe(true);
+  });
+
+  it('status line shows "Done in … · … tokens" when finished', async () => {
+    const { f, el } = setup([chunk([prompt('go')], 10, stats(0, 40_000, 77_100))], { ...sub, running: false });
+    f.detectChanges();
+    await flush(f);
+    expect(q(el, '.status')!.textContent).toContain('Done in 40s · 77.1k tokens');
+  });
+
+  it('shows no status line before any timestamp is known', async () => {
+    const { f, el } = setup([chunk([prompt('go')], 10)]);
+    f.detectChanges();
+    await flush(f);
+    expect(q(el, '.status')).toBeNull();
+  });
+
+  it('shows "no activity for Ns" when running and the last record is older than 30 s', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(100_000);
+    const { f, el } = setup([chunk([prompt('go')], 10, stats(0, 40_000, 5))]);
+    f.detectChanges();
+    await flush(f);
+    expect(q(el, '.stuck')!.textContent).toContain('no activity for 1m 00s');
+    TestBed.resetTestingModule();
+    const fresh = setup([chunk([prompt('go')], 10, stats(0, 95_000, 5))]);
+    fresh.f.detectChanges();
+    await flush(fresh.f);
+    expect(q(fresh.el, '.stuck')).toBeNull();
+  });
+
+  it('keeps the prompt and only the latest 1000 blocks, with a hidden-blocks marker', async () => {
+    const many: TranscriptBlock[] = [prompt('the job'), ...Array.from({ length: 1005 }, (_, i) => text(`t${i}`))];
+    const { f, el } = setup([chunk(many, 1000)]);
+    f.detectChanges();
+    await flush(f);
+    expect(q(el, '.prompt-text')!.textContent).toContain('the job');
+    expect(q(el, '.hidden-note')!.textContent).toContain('5 earlier blocks hidden');
+    const texts = qa(el, '.text-block').map((e) => e.textContent!.trim());
+    expect(texts).toHaveLength(1000);
+    expect(texts[0]).toBe('t5');
+    expect(texts.at(-1)).toBe('t1004');
+  });
+
+  it('polls every 500 ms from the returned offset, appending blocks, and stops when destroyed', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-    const { f, fn, el } = setup([
-      { rows: [{ kind: 'user', text: 'first' }], offset: 10 },
-      { rows: [{ kind: 'assistant', text: 'second' }], offset: 25 },
-    ]);
+    const { f, fn, el } = setup([chunk([prompt('first')], 10), chunk([text('second')], 25)]);
     f.detectChanges();
     await flush(f);
     expect(fn).toHaveBeenLastCalledWith('a1', 's1', 0);
-    vi.advanceTimersByTime(1000);
+    vi.advanceTimersByTime(500);
     await flush(f);
     expect(fn).toHaveBeenLastCalledWith('a1', 's1', 10);
-    expect(el.querySelectorAll('.row').length).toBe(2);
+    expect(q(el, '.prompt-text')!.textContent).toContain('first');
+    expect(q(el, '.text-block')!.textContent).toContain('second');
     f.destroy();
     const calls = fn.mock.calls.length;
     vi.advanceTimersByTime(5000);
@@ -66,7 +192,7 @@ describe('SubagentPanelComponent', () => {
   });
 
   it('close and Message via lead emit', async () => {
-    const { f, el } = setup([{ rows: [], offset: 0 }]);
+    const { f, el } = setup([chunk([], 0)]);
     f.detectChanges();
     await flush(f);
     el.querySelector<HTMLButtonElement>('button.msg-lead')!.click();

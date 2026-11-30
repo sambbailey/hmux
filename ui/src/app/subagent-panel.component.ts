@@ -5,33 +5,40 @@ import {
   OnInit,
   ElementRef,
   afterRenderEffect,
+  computed,
   inject,
   input,
   output,
   signal,
   viewChild,
 } from '@angular/core';
-import { HmuxApi, SubagentDto } from './api.service';
+import { HmuxApi, SubagentDto, TranscriptBlock } from './api.service';
+import { TranscriptBlocksComponent } from './transcript-blocks.component';
+import { EMPTY_TOTALS, Totals, VERBS, addStats, formatElapsed, statusLine, stuckFor } from './transcript-status';
+import { buildView } from './transcript-view';
 
-interface Row {
-  kind: string;
-  text: string;
-}
-
-/** Most rows kept in memory (oldest dropped). */
+/** Blocks kept besides the pinned prompt (the oldest are dropped). */
 const KEEP = 1000;
+/** Poll period while the panel is open. */
+const POLL_MS = 500;
+/** A running subagent whose transcript has not moved for this long looks stuck. */
+const STUCK_MS = 30_000;
+/** How long one spinner verb stays up. */
+const VERB_MS = 4000;
 
 /**
- * Read-only live view of a background subagent's transcript. There is no
- * input: a subagent can only be steered through its lead, so "Message via
- * lead" just hands the owner back to the lead's prompt.
+ * Live view of a background subagent's transcript: the prompt, tool calls
+ * grouped like Claude Code's own view, a status line and a stuck hint. There
+ * is no input: a subagent can only be steered through its lead, so "Message
+ * via lead" just hands the owner back to the lead's prompt.
  */
 @Component({
   selector: 'hmx-subagent-panel',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [TranscriptBlocksComponent],
   template: `
     <header class="head">
-      <span class="title">{{ sub().label || sub().agentType }}</span>
+      <span class="title">From main · {{ sub().label || sub().agentType }}</span>
       <span class="meta">{{ sub().agentType }} · {{ sub().running ? 'running' : 'finished' }} · read-only</span>
       <span class="spacer"></span>
       <button type="button" class="msg-lead" (click)="messageLead.emit()">Message via lead</button>
@@ -40,14 +47,17 @@ const KEEP = 1000;
     @if (note(); as n) {
       <div class="note">{{ n }}</div>
     }
-    <div #scroller class="rows" tabindex="0" aria-label="Subagent transcript" aria-live="off">
-      @for (r of rows(); track $index) {
-        <div class="row" [attr.data-kind]="r.kind">
-          <span class="kind">{{ label(r.kind) }}</span>
-          <span class="text">{{ r.text }}</span>
-        </div>
-      }
+    <div #scroller class="body" tabindex="0" aria-label="Subagent transcript" aria-live="off">
+      <hmx-transcript-blocks [items]="items()" [hiddenCount]="hidden()" />
     </div>
+    <footer class="foot">
+      @if (stuck(); as s) {
+        <span class="stuck">no activity for {{ elapsed(s) }}</span>
+      }
+      @if (status(); as st) {
+        <span class="status">{{ st }}</span>
+      }
+    </footer>
   `,
   styles: `
     :host { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--pane-bg); }
@@ -59,13 +69,10 @@ const KEEP = 1000;
     button:hover { color: var(--text); border-color: var(--field-border); }
     .close-panel { border: 0; padding: 3px 8px; }
     .note { flex: none; padding: 8px 14px; font-size: 12px; color: var(--text-3); }
-    .rows { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 14px 14px; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 12px; outline: none; }
-    .row { display: flex; gap: 12px; padding: 3px 0; }
-    .kind { flex: none; width: 64px; color: var(--text-3); }
-    .text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); }
-    .row[data-kind='assistant'] .text { color: var(--text); }
-    .row[data-kind='tool_use'] .text { color: #c8a86b; }
-    .row[data-kind='tool_result'] .text { color: var(--text-3); }
+    .body { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 14px 14px; outline: none; }
+    .foot { flex: none; display: flex; align-items: center; gap: 14px; min-height: 28px; padding: 0 14px; border-top: 1px solid var(--hairline); font-size: 12px; color: var(--text-3); font-family: ui-monospace, 'SF Mono', Menlo, monospace; }
+    .foot:empty { display: none; }
+    .stuck { color: #c8a86b; }
   `,
 })
 export class SubagentPanelComponent implements OnInit {
@@ -74,8 +81,18 @@ export class SubagentPanelComponent implements OnInit {
   readonly closed = output<void>();
   readonly messageLead = output<void>();
 
-  protected readonly rows = signal<Row[]>([]);
+  protected readonly blocks = signal<TranscriptBlock[]>([]);
+  protected readonly hidden = signal(0);
+  protected readonly totals = signal<Totals>(EMPTY_TOTALS);
+  protected readonly now = signal(Date.now());
   protected readonly note = signal<string | null>(null);
+
+  protected readonly items = computed(() => buildView(this.blocks()));
+  protected readonly status = computed(() =>
+    statusLine(this.totals(), this.sub().running, this.now(), VERBS[Math.floor(this.now() / VERB_MS) % VERBS.length]),
+  );
+  protected readonly stuck = computed(() => stuckFor(this.totals(), this.sub().running, this.now(), STUCK_MS));
+  protected readonly elapsed = formatElapsed;
 
   private readonly api = inject(HmuxApi);
   private readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
@@ -87,20 +104,28 @@ export class SubagentPanelComponent implements OnInit {
 
   ngOnInit(): void {
     void this.poll();
-    const timer = setInterval(() => void this.poll(), 1000);
+    const timer = setInterval(() => void this.poll(), POLL_MS);
     this.destroyRef.onDestroy(() => clearInterval(timer));
   }
 
   constructor() {
     afterRenderEffect(() => {
-      this.rows();
+      this.items();
       const el = this.scroller()?.nativeElement;
       if (el && this.stick) el.scrollTop = el.scrollHeight;
     });
   }
 
-  protected label(kind: string): string {
-    return ({ user: 'prompt', assistant: 'agent', tool_use: 'tool', tool_result: 'result' } as Record<string, string>)[kind] ?? kind;
+  /** Append blocks, keeping the pinned prompt plus the latest KEEP. */
+  private append(more: TranscriptBlock[]): void {
+    const all = [...this.blocks(), ...more];
+    const pinned = all[0]?.kind === 'prompt' ? [all[0]] : [];
+    let rest = pinned.length ? all.slice(1) : all;
+    if (rest.length > KEEP) {
+      this.hidden.update((h) => h + rest.length - KEEP);
+      rest = rest.slice(-KEEP);
+    }
+    this.blocks.set([...pinned, ...rest]);
   }
 
   private async poll(): Promise<void> {
@@ -112,7 +137,9 @@ export class SubagentPanelComponent implements OnInit {
       const c = await this.api.subagentTranscript(this.agentId(), this.sub().id, this.offset);
       this.note.set(null);
       this.offset = c.offset;
-      if (c.rows.length) this.rows.update((r) => [...r, ...c.rows].slice(-KEEP));
+      this.now.set(Date.now());
+      this.totals.update((t) => addStats(t, c.stats));
+      if (c.blocks.length) this.append(c.blocks);
     } catch (e) {
       this.note.set(typeof e === 'string' ? e : 'Could not read the transcript.');
     } finally {
