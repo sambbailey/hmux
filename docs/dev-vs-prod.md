@@ -49,6 +49,32 @@ builds and opens it, quitting only a running hmux QA. `HMUX_DATA_DIR` and
 `HMUX_TMUX_SOCKET` still override its data dir and socket, so a tester can give
 each run a throwaway one. It reuses the dev icon for now.
 
+### QA driver (`hmux qa`, QA build only)
+
+Only the QA build can be operated from a script, over its own request socket
+(`<data dir>/hmux.sock`, mode 0600). Prod and dev builds contain none of this
+code. `hmux qa …` (the `hmux-cli` binary; the QA app links it as
+`<data dir>/bin/hmux`) finds the socket with `--socket PATH`, else
+`HMUX_QA_SOCKET`, else `HMUX_SOCKET`, else `~/Library/Application
+Support/hmux-qa/hmux.sock`. Add `--json` for JSON output; exit codes are 0 ok,
+1 error, 2 app unreachable, 3 nothing matched.
+
+| Command | Does |
+|---|---|
+| `hmux qa eval '<js>'` | Runs JS in the window and prints its (JSON) result; 10 s timeout |
+| `hmux qa click '<css>' [--index N]` | Clicks the Nth match |
+| `hmux qa text '<css>'` | Text, title, aria-label/selected/expanded, class and disabled of each match |
+| `hmux qa key <key> [--ctrl --alt --shift --meta] [--selector '<css>']` | Sends keydown/keyup to the element (default: the focused one) |
+| `hmux qa state` | Projects, agents, statuses, model, effort (what the UI loads) |
+| `hmux qa add-project <path> [--name N]` | Adds and selects a project (use instead of the folder picker) |
+| `hmux qa new-agent <project id> [--kind claude\|shell] [--name N]` | Opens a tab |
+| `hmux qa restart-agent <id>`, `select-agent <id>`, `quit` | App-level actions |
+
+Example: `hmux qa add-project /tmp/proj && hmux qa click '.effort-btn' && hmux qa text '.effort-btn + .panel .row'`.
+`scripts/qa-smoke.sh` runs a short check against a running hmux QA. Screenshots
+stay with the shell (`screencapture -l <window id>`). Not covered: native menus
+and dialogs, and OS-level mouse or keyboard input.
+
 ## Commands (repo root)
 
 | Command                 | What it does |
