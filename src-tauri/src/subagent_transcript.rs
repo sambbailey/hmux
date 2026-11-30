@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+mod iso;
+
 /// Longest line parsed; bigger ones (whole prompts, blobs) are skipped.
 const MAX_LINE: usize = 64 * 1024;
 /// Most bytes read per call.
@@ -27,6 +29,24 @@ pub enum Block {
     Text { text: String },
     ToolUse { id: String, name: String, arg: String, ts_ms: Option<u64> },
     ToolResult { tool_use_id: String, is_error: bool, summary: String, text: String, ts_ms: Option<u64> },
+}
+
+/// What one read saw, for the status line: the first and last record
+/// timestamps, output tokens (each API message once) and tool calls.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Stats {
+    pub first_ts_ms: Option<u64>,
+    pub last_ts_ms: Option<u64>,
+    pub out_tokens: u64,
+    pub tool_count: u64,
+}
+
+/// What a record adds to `Stats`.
+#[derive(Default)]
+struct LineInfo {
+    ts_ms: Option<u64>,
+    /// `(message id, output tokens)`: one API message spans several records.
+    usage: Option<(String, u64)>,
 }
 
 fn clip(s: &str) -> String {
@@ -118,23 +138,29 @@ pub fn result_summary(name: &str, tool_use_result: &serde_json::Value, content: 
 /// scanning the file for it.
 struct Names<'a> {
     path: &'a Path,
-    map: std::collections::HashMap<String, String>,
+    map: std::collections::HashMap<String, Call>,
+}
+
+#[derive(Clone, Default)]
+struct Call {
+    name: String,
+    ts_ms: Option<u64>,
 }
 
 impl Names<'_> {
-    fn name_of(&mut self, id: &str) -> String {
-        if let Some(n) = self.map.get(id) {
-            return n.clone();
+    fn call_of(&mut self, id: &str) -> Call {
+        if let Some(c) = self.map.get(id) {
+            return c.clone();
         }
-        let n = find_tool_name(self.path, id).unwrap_or_default();
-        self.map.insert(id.to_string(), n.clone());
-        n
+        let c = find_call(self.path, id).unwrap_or_default();
+        self.map.insert(id.to_string(), c.clone());
+        c
     }
 }
 
-/// The name of the tool call `id`, from the first assistant record of the
-/// file that holds it.
-fn find_tool_name(path: &Path, id: &str) -> Option<String> {
+/// The tool call `id` (name and start time), from the first assistant record
+/// of the file that holds it.
+fn find_call(path: &Path, id: &str) -> Option<Call> {
     use std::io::{BufRead, BufReader};
     let mut r = BufReader::new(std::fs::File::open(path).ok()?);
     let mut line = Vec::new();
@@ -150,17 +176,21 @@ fn find_tool_name(path: &Path, id: &str) -> Option<String> {
         let items = v.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_array());
         for it in items.into_iter().flatten() {
             if it.get("type").and_then(|t| t.as_str()) == Some("tool_use") && it.get("id").and_then(|i| i.as_str()) == Some(id) {
-                return it.get("name").and_then(|n| n.as_str()).map(str::to_string);
+                let name = it.get("name").and_then(|n| n.as_str())?.to_string();
+                let ts_ms = v.get("timestamp").and_then(|t| t.as_str()).and_then(iso::parse_iso_ms);
+                return Some(Call { name, ts_ms });
             }
         }
     }
 }
 
-fn blocks_of(line: &[u8], first: &mut bool, names: &mut Names) -> Vec<Block> {
+fn blocks_of(line: &[u8], first: &mut bool, names: &mut Names) -> (Vec<Block>, LineInfo) {
     if HEAVY.iter().any(|h| line.starts_with(h)) || line.len() > MAX_LINE {
-        return vec![];
+        return (vec![], LineInfo::default());
     }
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else { return vec![] };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else { return (vec![], LineInfo::default()) };
+    let ts_ms = v.get("timestamp").and_then(|t| t.as_str()).and_then(iso::parse_iso_ms);
+    let mut info = LineInfo::default();
     let content = v.get("message").and_then(|m| m.get("content"));
     let mut out = vec![];
     match v.get("type").and_then(|t| t.as_str()) {
@@ -174,12 +204,14 @@ fn blocks_of(line: &[u8], first: &mut bool, names: &mut Names) -> Vec<Block> {
                             let is_error = it.get("is_error").and_then(|e| e.as_bool()).unwrap_or(false);
                             let full = text_of(it.get("content").unwrap_or(&serde_json::Value::Null));
                             let tur = v.get("toolUseResult").unwrap_or(&serde_json::Value::Null);
+                            let call = names.call_of(id);
+                            let ms = ts_ms.zip(call.ts_ms).and_then(|(end, start)| end.checked_sub(start));
                             out.push(Block::ToolResult {
                                 tool_use_id: id.to_string(),
                                 is_error,
-                                summary: result_summary(&names.name_of(id), tur, &full, is_error, None),
+                                summary: result_summary(&call.name, tur, &full, is_error, ms),
                                 text: clip(&full),
-                                ts_ms: None,
+                                ts_ms,
                             });
                         }
                         Some("text") => {
@@ -194,6 +226,11 @@ fn blocks_of(line: &[u8], first: &mut bool, names: &mut Names) -> Vec<Block> {
             _ => {}
         },
         Some("assistant") => {
+            let m = v.get("message");
+            let tokens = m.and_then(|m| m.get("usage")).and_then(|u| u.get("output_tokens")).and_then(|t| t.as_u64());
+            if let (Some(id), Some(t)) = (m.and_then(|m| m.get("id")).and_then(|i| i.as_str()), tokens) {
+                info.usage = Some((id.to_string(), t));
+            }
             for it in content.and_then(|c| c.as_array()).into_iter().flatten() {
                 match it.get("type").and_then(|t| t.as_str()) {
                     Some("text") => {
@@ -210,8 +247,8 @@ fn blocks_of(line: &[u8], first: &mut bool, names: &mut Names) -> Vec<Block> {
                         let id = it.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
                         let name = it.get("name").and_then(|n| n.as_str()).unwrap_or("tool").to_string();
                         let arg = arg_summary(&name, it.get("input").unwrap_or(&serde_json::Value::Null));
-                        names.map.insert(id.clone(), name.clone());
-                        out.push(Block::ToolUse { id, name, arg, ts_ms: None });
+                        names.map.insert(id.clone(), Call { name: name.clone(), ts_ms });
+                        out.push(Block::ToolUse { id, name, arg, ts_ms });
                     }
                     _ => {}
                 }
@@ -219,27 +256,29 @@ fn blocks_of(line: &[u8], first: &mut bool, names: &mut Names) -> Vec<Block> {
         }
         _ => {}
     }
-    out
+    (out, LineInfo { ts_ms, ..info })
 }
 
-/// Blocks of complete lines from byte `from` on, at most `max_blocks` (the
+/// Blocks and `Stats` of complete lines from byte `from` on, at most `max_blocks` (the
 /// offset then stops right after the line that filled them), and the offset
 /// to continue from. An unfinished last line is left for the next call. A
 /// read from byte 0 makes the first user text the prompt.
-pub fn read_blocks(path: &Path, from: u64, max_blocks: usize) -> (Vec<Block>, u64) {
-    let Ok(mut f) = std::fs::File::open(path) else { return (vec![], from) };
+pub fn read_blocks(path: &Path, from: u64, max_blocks: usize) -> (Vec<Block>, Stats, u64) {
+    let Ok(mut f) = std::fs::File::open(path) else { return (vec![], Stats::default(), from) };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let from = from.min(len);
     if f.seek(SeekFrom::Start(from)).is_err() {
-        return (vec![], from);
+        return (vec![], Stats::default(), from);
     }
     let mut buf = Vec::new();
     if f.take(CHUNK).read_to_end(&mut buf).is_err() {
-        return (vec![], from);
+        return (vec![], Stats::default(), from);
     }
     let mut first = from == 0;
     let mut names = Names { path, map: Default::default() };
     let mut blocks = Vec::new();
+    let mut stats = Stats::default();
+    let mut tokens: std::collections::HashMap<String, u64> = Default::default();
     let mut pos = 0usize;
     while pos < buf.len() {
         let Some(nl) = buf[pos..].iter().position(|b| *b == b'\n') else {
@@ -251,18 +290,29 @@ pub fn read_blocks(path: &Path, from: u64, max_blocks: usize) -> (Vec<Block>, u6
         };
         let line = &buf[pos..pos + nl];
         let mut was_first = first;
-        let new_blocks = blocks_of(line, &mut was_first, &mut names);
+        let (new_blocks, info) = blocks_of(line, &mut was_first, &mut names);
         if !blocks.is_empty() && blocks.len() + new_blocks.len() > max_blocks {
             break;
         }
+        // Only a consumed line counts: one cut by `max_blocks` is read again next time.
         first = was_first;
+        if let Some(t) = info.ts_ms {
+            stats.first_ts_ms = Some(stats.first_ts_ms.map_or(t, |f| f.min(t)));
+            stats.last_ts_ms = Some(stats.last_ts_ms.map_or(t, |l| l.max(t)));
+        }
+        if let Some((id, t)) = info.usage {
+            let e = tokens.entry(id).or_insert(0);
+            *e = (*e).max(t);
+        }
+        stats.tool_count += new_blocks.iter().filter(|b| matches!(b, Block::ToolUse { .. })).count() as u64;
         blocks.extend(new_blocks);
         pos += nl + 1;
         if blocks.len() >= max_blocks {
             break;
         }
     }
-    (blocks, from + pos as u64)
+    stats.out_tokens = tokens.values().sum();
+    (blocks, stats, from + pos as u64)
 }
 
 fn safe_name(s: &str) -> bool {
@@ -272,6 +322,7 @@ fn safe_name(s: &str) -> bool {
 #[derive(Debug, Clone, Serialize)]
 pub struct Chunk {
     pub blocks: Vec<Block>,
+    pub stats: Stats,
     /// Byte offset to pass back for the next call.
     pub offset: u64,
 }
@@ -401,7 +452,7 @@ mod tests {
     fn short_fixture_yields_prompt_then_text_and_tools() {
         let dir = tempfile::tempdir().unwrap();
         let p = write_raw(dir.path(), SHORT);
-        let (blocks, off) = read_blocks(&p, 0, 100);
+        let (blocks, _, off) = read_blocks(&p, 0, 100);
         assert_eq!(
             kinds(&blocks),
             [
@@ -420,7 +471,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let first = user("first");
         let p = write(dir.path(), &[first.clone(), user("second")], None);
-        let (blocks, _) = read_blocks(&p, first.len() as u64 + 1, 100);
+        let (blocks, _, _) = read_blocks(&p, first.len() as u64 + 1, 100);
         assert_eq!(kinds(&blocks), ["text"], "a read that starts mid-file never invents a prompt");
     }
 
@@ -428,7 +479,7 @@ mod tests {
     fn tool_error_fixture_marks_the_result_as_error() {
         let dir = tempfile::tempdir().unwrap();
         let p = write_raw(dir.path(), TOOL_ERROR);
-        let (blocks, _) = read_blocks(&p, 0, 100);
+        let (blocks, _, _) = read_blocks(&p, 0, 100);
         assert_eq!(kinds(&blocks), ["prompt", "text", "tool_use", "tool_result", "tool_use", "tool_result", "text"]);
         assert!(matches!(&blocks[3], Block::ToolResult { is_error: false, text, .. } if text.starts_with("File created")));
         assert!(matches!(&blocks[5], Block::ToolResult { is_error: true, .. }));
@@ -439,7 +490,7 @@ mod tests {
     fn parallel_tools_fixture_emits_each_tool_use_before_its_result() {
         let dir = tempfile::tempdir().unwrap();
         let p = write_raw(dir.path(), PARALLEL);
-        let (blocks, _) = read_blocks(&p, 0, 100);
+        let (blocks, _, _) = read_blocks(&p, 0, 100);
         assert_eq!(
             kinds(&blocks),
             ["prompt", "tool_use", "tool_result", "tool_use", "tool_use", "tool_result", "tool_result", "thinking", "text"]
@@ -468,7 +519,7 @@ mod tests {
             ],
             None,
         );
-        let (blocks, _) = read_blocks(&p, 0, 100);
+        let (blocks, _, _) = read_blocks(&p, 0, 100);
         assert_eq!(blocks, [Block::Prompt { text: "go".into() }, Block::Thinking { text: "hmm".into() }]);
     }
 
@@ -483,7 +534,7 @@ mod tests {
             assistant(serde_json::json!([{"type":"mystery","x":1}, {"type":"text","text":"ok"}])),
         ];
         let p = write(dir.path(), &lines, None);
-        let (blocks, off) = read_blocks(&p, 0, 100);
+        let (blocks, _, off) = read_blocks(&p, 0, 100);
         assert_eq!(blocks, [Block::Text { text: "ok".into() }]);
         assert_eq!(off, std::fs::metadata(&p).unwrap().len());
     }
@@ -559,7 +610,7 @@ mod tests {
     fn read_blocks_fills_args_and_summaries_from_the_record() {
         let dir = tempfile::tempdir().unwrap();
         let p = write_raw(dir.path(), SHORT);
-        let (blocks, _) = read_blocks(&p, 0, 100);
+        let (blocks, _, _) = read_blocks(&p, 0, 100);
         assert!(matches!(&blocks[4], Block::ToolUse { arg, .. } if arg.starts_with("/Users/test/Developer/Remux")));
         assert!(matches!(&blocks[5], Block::ToolResult { summary, .. } if summary == "Read 362 lines"));
         assert!(matches!(&blocks[7], Block::ToolUse { name, arg, .. } if name == "Bash" && arg == "<scrubbed 652 chars>"));
@@ -577,10 +628,85 @@ mod tests {
             .to_string(),
         ];
         let p = write(dir.path(), &lines, None);
-        let (first, off) = read_blocks(&p, 0, 2);
+        let (first, _, off) = read_blocks(&p, 0, 2);
         assert_eq!(kinds(&first), ["prompt", "tool_use"]);
-        let (rest, _) = read_blocks(&p, off, 100);
+        let (rest, _, _) = read_blocks(&p, off, 100);
         assert!(matches!(&rest[0], Block::ToolResult { summary, .. } if summary == "Read 120 lines"), "{rest:?}");
+    }
+
+    /// A record with a timestamp, and optionally an API message id and usage.
+    fn stamped(kind: &str, ts: &str, msg_id: Option<&str>, tokens: u64, items: serde_json::Value) -> String {
+        let mut message = serde_json::json!({"role": kind, "content": items});
+        if let Some(id) = msg_id {
+            message["id"] = id.into();
+            message["usage"] = serde_json::json!({"output_tokens": tokens});
+        }
+        serde_json::json!({"type": kind, "timestamp": ts, "message": message}).to_string()
+    }
+
+    #[test]
+    fn stats_of_the_short_fixture_count_each_api_message_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write_raw(dir.path(), SHORT);
+        let (_, stats, _) = read_blocks(&p, 0, 100);
+        assert!(stats.first_ts_ms.unwrap() <= stats.last_ts_ms.unwrap());
+        assert_eq!(stats.out_tokens, 170 + 11887 + 7414, "thinking + tool_use records of one message share usage");
+        assert_eq!(stats.tool_count, 3);
+    }
+
+    #[test]
+    fn stats_of_the_parallel_fixture() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write_raw(dir.path(), PARALLEL);
+        let (_, stats, _) = read_blocks(&p, 0, 100);
+        assert_eq!(stats.out_tokens, 913 + 1996);
+        assert_eq!(stats.tool_count, 3);
+    }
+
+    #[test]
+    fn a_file_without_timestamps_has_empty_stats() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(dir.path(), &[user("x"), assistant(serde_json::json!([{"type":"text","text":"y"}]))], None);
+        let (_, stats, _) = read_blocks(&p, 0, 100);
+        assert_eq!(stats, Stats::default());
+    }
+
+    #[test]
+    fn blocks_carry_their_record_timestamps() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write_raw(dir.path(), SHORT);
+        let (blocks, _, _) = read_blocks(&p, 0, 100);
+        assert!(matches!(&blocks[4], Block::ToolUse { ts_ms: Some(_), .. }));
+        assert!(matches!(&blocks[5], Block::ToolResult { ts_ms: Some(_), .. }));
+    }
+
+    #[test]
+    fn a_search_result_reports_how_long_its_call_took() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = stamped("assistant", "2026-11-30T14:52:08.000Z", Some("m1"), 5, serde_json::json!([{"type":"tool_use","id":"w1","name":"WebSearch","input":{"query":"q"}}]));
+        let result = stamped("user", "2026-11-30T14:52:13.000Z", None, 0, serde_json::json!([{"type":"tool_result","tool_use_id":"w1","content":"hits"}]));
+        let p = write(dir.path(), &[user("go"), call, result], None);
+        let (blocks, _, _) = read_blocks(&p, 0, 100);
+        assert!(matches!(&blocks[2], Block::ToolResult { summary, .. } if summary == "Did 1 search in 5s"), "{blocks:?}");
+    }
+
+    #[test]
+    fn a_line_cut_by_max_blocks_is_counted_once_across_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let lines = vec![
+            stamped("user", "2026-11-30T14:00:01.000Z", None, 0, serde_json::json!([{"type":"text","text":"go"}])),
+            stamped("assistant", "2026-11-30T14:00:02.000Z", Some("mA"), 10, serde_json::json!([{"type":"text","text":"a"}])),
+            stamped("assistant", "2026-11-30T14:00:03.000Z", Some("mB"), 20, serde_json::json!([{"type":"text","text":"b"}])),
+        ];
+        let p = write(dir.path(), &lines, None);
+        let (first, s1, off) = read_blocks(&p, 0, 2);
+        assert_eq!(first.len(), 2);
+        assert_eq!(s1.out_tokens, 10);
+        assert_eq!(s1.last_ts_ms, iso::parse_iso_ms("2026-11-30T14:00:02.000Z"));
+        let (rest, s2, _) = read_blocks(&p, off, 100);
+        assert_eq!(rest.len(), 1);
+        assert_eq!(s2.out_tokens, 20);
+        assert_eq!(s2.first_ts_ms, iso::parse_iso_ms("2026-11-30T14:00:03.000Z"));
     }
 
     #[test]
@@ -590,12 +716,12 @@ mod tests {
         let second = user("second");
         let (head, tail) = second.split_at(second.len() / 2);
         let p = write(dir.path(), &[full.clone()], Some(head));
-        let (blocks, off) = read_blocks(&p, 0, 100);
+        let (blocks, _, off) = read_blocks(&p, 0, 100);
         assert_eq!(blocks.len(), 1);
         assert_eq!(off, full.len() as u64 + 1, "stops before the unfinished line");
         let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
         writeln!(f, "{tail}").unwrap();
-        let (b2, off2) = read_blocks(&p, off, 100);
+        let (b2, _, off2) = read_blocks(&p, off, 100);
         assert_eq!(b2, [Block::Text { text: "second".into() }]);
         assert_eq!(off2, std::fs::metadata(&p).unwrap().len());
     }
@@ -611,7 +737,7 @@ mod tests {
         f.write_all(b"{\"type\":\"user\",\"message\":{\"content\":\"bad \xff\xfe byte\"}}\n").unwrap();
         writeln!(f, "{}", user("ok")).unwrap();
         drop(f);
-        let (blocks, off) = read_blocks(&p, 0, 100);
+        let (blocks, _, off) = read_blocks(&p, 0, 100);
         let texts: Vec<&str> = blocks
             .iter()
             .filter_map(|b| match b {
@@ -629,9 +755,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let lines: Vec<String> = (0..10).map(|i| user(&format!("m{i}"))).collect();
         let p = write(dir.path(), &lines, None);
-        let (blocks, off) = read_blocks(&p, 0, 4);
+        let (blocks, _, off) = read_blocks(&p, 0, 4);
         assert_eq!(blocks.len(), 4);
-        let (rest, _) = read_blocks(&p, off, 100);
+        let (rest, _, _) = read_blocks(&p, off, 100);
         assert_eq!(rest.first(), Some(&Block::Text { text: "m4".into() }));
         assert_eq!(rest.len(), 6);
     }
@@ -640,7 +766,7 @@ mod tests {
     fn long_texts_are_truncated() {
         let dir = tempfile::tempdir().unwrap();
         let p = write(dir.path(), &[user(&"y".repeat(5_000))], None);
-        let (blocks, _) = read_blocks(&p, 0, 10);
+        let (blocks, _, _) = read_blocks(&p, 0, 10);
         let Block::Prompt { text } = &blocks[0] else { panic!("{blocks:?}") };
         assert_eq!(text.chars().count(), 2000);
     }

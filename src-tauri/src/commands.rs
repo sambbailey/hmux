@@ -194,8 +194,8 @@ pub fn subagent_transcript(
         .map(|d| d.join("projects"))
         .ok_or_else(|| "no Claude config directory".to_string())?;
     let path = crate::subagent_transcript::resolve(&state, &projects, &agent_id, &sub_id)?;
-    let (blocks, offset) = crate::subagent_transcript::read_blocks(&path, from_offset.unwrap_or(0), 500);
-    Ok(crate::subagent_transcript::Chunk { blocks, offset })
+    let (blocks, stats, offset) = crate::subagent_transcript::read_blocks(&path, from_offset.unwrap_or(0), 500);
+    Ok(crate::subagent_transcript::Chunk { blocks, stats, offset })
 }
 
 /// Attach each lead's visible background subagents to its agent row.
