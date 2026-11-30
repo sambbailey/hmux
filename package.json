@@ -9,6 +9,7 @@
     "build": "tauri build --debug --bundles app",
     "build:prod": "scripts/build-prod.sh",
     "install:prod": "scripts/install-prod.sh",
+    "build:dmg": "scripts/build-dmg.sh",
     "build:dev": "scripts/build-dev.sh",
     "dev:app": "scripts/build-dev.sh --open",
     "build:qa": "scripts/build-qa.sh",

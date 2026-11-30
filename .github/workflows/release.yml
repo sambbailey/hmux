@@ -11,9 +11,16 @@
 # A push to master whose version already has a release does nothing (the cheap
 # check job ends it), so macOS minutes are only spent on real releases.
 #
-# The .dmg is ad-hoc signed and not notarized: macOS shows its "unidentified
-# developer" warning on first open (right-click → Open). Signing with a
-# Developer ID certificate and notarizing needs Apple secrets.
+# Signing: with the Apple secrets below set as repository secrets, the app is
+# signed with a Developer ID Application certificate and notarized by Apple
+# (no Gatekeeper warning). Without them it falls back to ad-hoc signing and
+# macOS shows its "could not verify" warning on first open.
+#   APPLE_CERTIFICATE            base64 of the exported Developer ID .p12
+#   APPLE_CERTIFICATE_PASSWORD   the .p12 password
+#   APPLE_SIGNING_IDENTITY       e.g. Developer ID Application: Name (TEAMID)
+#   APPLE_ID                     Apple ID email used for notarization
+#   APPLE_PASSWORD               app-specific password for that Apple ID
+#   APPLE_TEAM_ID                the 10-character team id
 name: Release dmg
 
 on:
@@ -109,30 +116,53 @@ jobs:
       - name: Build the release hook and CLI sidecars
         run: HMUX_HOOK_PROFILE=release scripts/copy-hook.sh
 
-      - name: Build the .dmg
+      - name: Build and sign the app
         shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           # The checked-in macOS config names a personal Apple Development
-          # certificate that does not exist on the runner: sign ad-hoc instead.
-          cfg='{"bundle":{"macOS":{"signingIdentity":"-"}}}'
-          # hdiutil sometimes fails to unmount its temporary image ("Resource
-          # busy"): detach leftovers and try again, up to three times.
-          for attempt in 1 2 3; do
-            if npx tauri build --bundles dmg --config "$cfg"; then exit 0; fi
-            echo "dmg build failed (attempt $attempt)"
-            for d in $(hdiutil info | awk '/^\/dev\/disk[0-9]+\t/ {print $1}' | sort -u); do
-              hdiutil detach "$d" -force || true
+          # certificate that does not exist on the runner. Use the Developer
+          # ID identity from the secrets (and notarize), else sign ad-hoc.
+          if [ -n "$APPLE_SIGNING_IDENTITY" ] && [ -n "$APPLE_CERTIFICATE" ]; then
+            for v in APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+              if [ -z "${!v}" ]; then
+                echo "::error::signing is configured but $v is missing: refusing to ship an un-notarized build"
+                exit 1
+              fi
             done
-            rm -f target/release/bundle/macos/rw.*.dmg
-            sleep 5
-          done
-          exit 1
+            echo "Signing with: $APPLE_SIGNING_IDENTITY (and notarizing)"
+            cfg=$(node -e 'console.log(JSON.stringify({bundle:{macOS:{signingIdentity:process.env.APPLE_SIGNING_IDENTITY}}}))')
+          else
+            echo "::warning::no Apple signing secrets: ad-hoc signed, not notarized (Gatekeeper will warn)"
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+            cfg='{"bundle":{"macOS":{"signingIdentity":"-"}}}'
+          fi
+          npx tauri build --bundles app --config "$cfg"
+
+      - name: Build the drag-to-install .dmg
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        shell: bash
+        run: |
+          # Tauri's own dmg step lays the icons out by scripting Finder, which a
+          # headless runner does not have: build the dmg from the app + the
+          # saved window layout instead (scripts/make-dmg.sh). The dmg itself is
+          # not signed: Gatekeeper judges the notarized, stapled app inside it.
+          app=target/release/bundle/macos/hmux.app
+          [ -d "$app" ] || { echo "::error::no app bundle at $app"; exit 1; }
+          scripts/make-dmg.sh "$app" "dist/hmux_${VERSION}_aarch64.dmg"
 
       - name: Find the .dmg
         id: dmg
         shell: bash
         run: |
-          dmg=$(ls target/release/bundle/dmg/*.dmg | head -n 1)
+          dmg=$(ls dist/*.dmg | head -n 1)
           [ -f "$dmg" ] || { echo "::error::no .dmg was produced"; exit 1; }
           echo "path=$dmg" >> "$GITHUB_OUTPUT"
           echo "name=$(basename "$dmg")" >> "$GITHUB_OUTPUT"
