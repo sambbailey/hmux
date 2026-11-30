@@ -250,7 +250,8 @@ impl CoreState {
             let mut store = lock(&self.store);
             let now = now_ms();
             for a in store.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
-                if a.status == Status::Stopped
+                if !a.has_tmux()
+                    || a.status == Status::Stopped
                     || a.status_changed_ms > as_of_ms
                     || live.contains(&a.session)
                 {
@@ -570,6 +571,47 @@ impl AppState {
         }
     }
 
+    /// The tmux session of a terminal tab; an error naming "not a terminal
+    /// tab" for an ACP agent, which has none.
+    pub fn tmux_session_of(&self, agent_id: &str) -> anyhow::Result<String> {
+        let store = lock(&self.store);
+        let a = store
+            .agent(&AgentId(agent_id.to_string()))
+            .ok_or_else(|| anyhow!("unknown agent {agent_id}"))?;
+        if !a.has_tmux() {
+            anyhow::bail!("{agent_id} is not a terminal tab");
+        }
+        Ok(a.session.clone())
+    }
+
+    /// Whether the agent is an ACP agent (no tmux session).
+    fn is_acp(&self, agent_id: &str) -> bool {
+        lock(&self.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .is_some_and(|a| !a.has_tmux())
+    }
+
+    /// End an ACP agent's adapter process, if one runs.
+    pub fn acp_stop(&self, _agent_id: &str) {
+        // Task 5: AcpRuntime::stop.
+    }
+
+    /// Mark an agent `to`, persist and emit (for ACP agents, which have no
+    /// tmux session to act on).
+    fn set_status_without_tmux(&self, agent_id: &str, to: Status, why: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
+        let mut store = lock(&self.store);
+        if let Some(a) = store.agent_mut(&AgentId(agent_id.to_string())) {
+            eventlog::log(format!("transition {agent_id} {} → {} ({why})", status_name(a.status), status_name(to)));
+            a.status = to;
+            a.status_changed_ms = now_ms();
+            a.claude_active = false;
+        }
+        store.save()?;
+        drop(store);
+        sink.agent_status(agent_id, to, false);
+        Ok(())
+    }
+
     /// The agent's tmux session name, read under a short store lock.
     fn session_of(&self, agent_id: &str) -> anyhow::Result<String> {
         lock(&self.store)
@@ -584,6 +626,10 @@ impl AppState {
     /// ended (and the exit callback drops the dead entry). The store is not
     /// locked while tmux runs, so hooks and get_state are not blocked.
     pub fn stop_agent(&self, agent_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
+        if self.is_acp(agent_id) {
+            self.acp_stop(agent_id);
+            return self.set_status_without_tmux(agent_id, Status::Stopped, "stop", sink);
+        }
         let id = AgentId(agent_id.to_string());
         let session = self.session_of(agent_id)?;
         self.tmux.kill_session_if_exists(&session)?;
@@ -611,8 +657,12 @@ impl AppState {
     pub fn remove_agent(&self, agent_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
         let id = AgentId(agent_id.to_string());
         let session = self.session_of(agent_id)?;
-        self.detach(agent_id);
-        self.tmux.kill_session_if_exists(&session)?;
+        if self.is_acp(agent_id) {
+            self.acp_stop(agent_id);
+        } else {
+            self.detach(agent_id);
+            self.tmux.kill_session_if_exists(&session)?;
+        }
         let mut store = lock(&self.store);
         store.remove_agent(&id);
         store.save()?;
@@ -639,14 +689,19 @@ impl AppState {
         let ws = WorkspaceId(workspace_id.to_string());
         let agents: Vec<String> = {
             let mut store = lock(&self.store);
-            let agents: Vec<(String, String)> = store
+            let agents: Vec<(String, String, bool)> = store
                 .workspace(&ws)
                 .ok_or_else(|| anyhow!("unknown workspace {workspace_id}"))?
                 .agents
                 .iter()
-                .map(|a| (a.id.0.clone(), a.session.clone()))
+                .map(|a| (a.id.0.clone(), a.session.clone(), a.has_tmux()))
                 .collect();
-            for (id, session) in &agents {
+            for (id, session, has_tmux) in &agents {
+                if !has_tmux {
+                    self.acp_stop(id);
+                    eventlog::log(format!("agent removed {id} (acp)"));
+                    continue;
+                }
                 self.detach(id);
                 match self.tmux.kill_session_if_exists(session) {
                     Ok(_) => eventlog::log(format!("agent removed {id} session {session}")),
@@ -657,7 +712,7 @@ impl AppState {
             }
             store.remove_workspace(&ws);
             store.save()?;
-            agents.into_iter().map(|(id, _)| id).collect()
+            agents.into_iter().map(|(id, _, _)| id).collect()
         };
         {
             let mut v = lock(&self.view);
@@ -689,6 +744,11 @@ impl AppState {
         command: impl FnOnce(AgentKind, Option<&str>) -> Vec<String>,
         sink: &mut impl EventSink,
     ) -> anyhow::Result<()> {
+        if self.is_acp(agent_id) {
+            // The adapter starts again on the tab's next prompt (lazy start).
+            self.acp_stop(agent_id);
+            return self.set_status_without_tmux(agent_id, Status::Idle, "restart", sink);
+        }
         self.detach(agent_id);
         let id = AgentId(agent_id.to_string());
         let mut store = lock(&self.store);
@@ -785,7 +845,12 @@ impl AppState {
         created_by: Option<String>,
     ) -> anyhow::Result<AgentId> {
         if kind == AgentKind::Acp {
-            anyhow::bail!("ACP agents are not spawned yet"); // Task 2
+            // No tmux session: the adapter starts lazily (AcpRuntime).
+            let mut store = lock(&self.store);
+            let id = store.add_acp_agent(ws, name, "claude")?;
+            store.save()?;
+            eventlog::log(format!("agent created {id} (acp claude)"));
+            return Ok(id);
         }
         let shell_name = shell_display_name(&default_shell());
         let name = match (kind, name) {
@@ -801,7 +866,7 @@ impl AppState {
         let command = command.unwrap_or_else(|| match kind {
             AgentKind::Claude => self.default_agent_command(),
             AgentKind::Shell => shell_command(&default_shell()),
-            AgentKind::Acp => Vec::new(), // Task 2: handled above
+            AgentKind::Acp => Vec::new(), // returned above
         });
         let mut store = lock(&self.store);
         let ws_path = store
@@ -987,6 +1052,20 @@ mod tests {
             store.agent_mut(&a).unwrap().status = Status::NeedsYou;
             store.agent_mut(&b).unwrap().status = Status::Running;
             (CoreState::new(store, paths, Box::new(NoNotify)), a, b)
+        }
+
+        #[test]
+        fn reconcile_live_leaves_acp_agents_alone() {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = Paths::at(dir.path());
+            let mut store = Store::load(&paths.store).unwrap();
+            let ws = store.add_workspace("p", dir.path()).unwrap().0;
+            let a = store.add_acp_agent(&ws, None, "claude").unwrap();
+            let core = CoreState::new(store, paths, Box::new(NoNotify));
+            let mut sink = RecSink::default();
+            core.reconcile_live(&[], now_ms() + 1000, &mut sink);
+            assert!(sink.0.is_empty(), "{:?}", sink.0);
+            assert_eq!(lock(&core.store).agent(&a).unwrap().status, Status::Idle);
         }
 
         #[test]
@@ -1582,6 +1661,69 @@ mod tests {
             let real = std::mem::replace(&mut fx.state.tmux, fake);
             f(fx);
             fx.state.tmux = real;
+        }
+
+        fn spawn_acp(f: &Fx) -> AgentId {
+            f.state.spawn_agent_kind(&f.ws, None, AgentKind::Acp, None).unwrap()
+        }
+
+        #[test]
+        fn spawning_acp_creates_no_tmux_session() {
+            let mut f = fx();
+            with_failing_tmux(&mut f, |f| {
+                let a = spawn_acp(f);
+                let st = lock(&f.state.store);
+                let ag = st.agent(&a).unwrap();
+                assert_eq!(ag.kind, AgentKind::Acp);
+                assert_eq!(ag.status, Status::Idle);
+                assert_eq!(ag.name, "Claude");
+                assert!(reload(f).agent(&a).is_some(), "persisted");
+            });
+        }
+
+        #[test]
+        fn removing_acp_agent_touches_no_tmux() {
+            let mut f = fx();
+            with_failing_tmux(&mut f, |f| {
+                let a = spawn_acp(f);
+                let mut sink = RecSink::default();
+                f.state.remove_agent(&a.0, &mut sink).unwrap();
+                assert_eq!(sink.0, vec![Ev::Removed(a.0.clone())]);
+                assert!(reload(f).agent(&a).is_none());
+            });
+        }
+
+        #[test]
+        fn stopping_acp_marks_stopped_without_tmux() {
+            let mut f = fx();
+            with_failing_tmux(&mut f, |f| {
+                let a = spawn_acp(f);
+                let mut sink = RecSink::default();
+                f.state.stop_agent(&a.0, &mut sink).unwrap();
+                assert_eq!(sink.0, vec![Ev::Status(a.0.clone(), Status::Stopped)]);
+            });
+        }
+
+        #[test]
+        fn restarting_acp_goes_idle_without_tmux() {
+            let mut f = fx();
+            with_failing_tmux(&mut f, |f| {
+                let a = spawn_acp(f);
+                lock(&f.state.store).agent_mut(&a).unwrap().status = Status::Stopped;
+                let mut sink = RecSink::default();
+                f.state.restart_agent(&a.0, |_, _| vec!["never".into()], &mut sink).unwrap();
+                assert_eq!(sink.0, vec![Ev::Status(a.0.clone(), Status::Idle)]);
+            });
+        }
+
+        #[test]
+        fn tmux_session_of_rejects_acp() {
+            let f = fx();
+            let a = spawn_acp(&f);
+            let e = f.state.tmux_session_of(&a.0).unwrap_err();
+            assert!(format!("{e:#}").contains("not a terminal tab"), "{e:#}");
+            let (c, sc) = spawn(&f);
+            assert_eq!(f.state.tmux_session_of(&c.0).unwrap(), sc);
         }
 
         #[test]

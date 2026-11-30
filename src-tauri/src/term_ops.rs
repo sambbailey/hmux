@@ -160,8 +160,17 @@ fn resolve(state: &AppState, caller: &Caller, args: &Value) -> Result<(AgentId, 
     }
 }
 
+/// [`resolve`] for ops that need a tmux session: a Claude (ACP) tab has none.
+fn resolve_terminal(state: &AppState, caller: &Caller, args: &Value) -> Result<String, Fail> {
+    let (id, session, kind, _) = resolve(state, caller, args)?;
+    if kind == AgentKind::Acp {
+        return fail("not_terminal", format!("{id} is not a terminal tab"));
+    }
+    Ok(session)
+}
+
 fn read(state: &AppState, caller: &Caller, args: &Value) -> Result<Value, Fail> {
-    let (_, session, _, _) = resolve(state, caller, args)?;
+    let session = resolve_terminal(state, caller, args)?;
     let tail = args
         .get("tail")
         .and_then(Value::as_u64)
@@ -172,7 +181,7 @@ fn read(state: &AppState, caller: &Caller, args: &Value) -> Result<Value, Fail> 
 }
 
 fn send(state: &AppState, caller: &Caller, args: &Value) -> Result<Value, Fail> {
-    let (_, session, _, _) = resolve(state, caller, args)?;
+    let session = resolve_terminal(state, caller, args)?;
     let text = str_arg(args, "text").unwrap_or("");
     let tmux = |e: anyhow::Error| ("tmux", format!("{e:#}"));
     if !text.is_empty() {
@@ -406,6 +415,22 @@ mod tests {
         let e = r.error.unwrap();
         assert_eq!(e.code, "ambiguous");
         assert!(e.message.contains(&a) && e.message.contains(&b), "{}", e.message);
+    }
+
+    #[test]
+    fn read_and_send_refuse_a_claude_acp_tab() {
+        let f = fx();
+        f.state.spawn_agent_kind(&f.ws, Some("chat"), AgentKind::Acp, None).unwrap();
+        for op in ["term.read", "term.send"] {
+            let (r, _) = call(&f, &f.caller.0, op, json!({"target": "chat", "text": "x"}));
+            assert!(!r.ok, "{op}");
+            let e = r.error.unwrap();
+            assert_eq!(e.code, "not_terminal", "{op}");
+            assert!(e.message.contains("not a terminal tab"), "{}", e.message);
+        }
+        let (r, _) = call(&f, &f.caller.0, "term.ls", json!({}));
+        let rows = ok(r);
+        assert!(rows.as_array().unwrap().iter().any(|t| t["name"] == "chat" && t["kind"] == "acp"));
     }
 
     #[test]

@@ -147,11 +147,8 @@ pub fn focus_teammate(
     agent_id: String,
     pane_id: Option<String>,
 ) -> CmdResult<()> {
-    let (session, lead_pane) = {
-        let store = lock(&state.store);
-        let a = store.agent(&AgentId(agent_id.clone())).ok_or_else(|| format!("unknown agent {agent_id}"))?;
-        (a.session.clone(), a.lead_pane.clone())
-    };
+    let session = state.tmux_session_of(&agent_id).map_err(|e| format!("{e:#}"))?;
+    let lead_pane = lock(&state.store).agent(&AgentId(agent_id.clone())).and_then(|a| a.lead_pane.clone());
     let known = lock(&state.teammates).get(&agent_id).cloned().unwrap_or_default();
     let (pane, zoom) = crate::teams_runtime::resolve_focus(&known, lead_pane.as_deref(), pane_id.as_deref())?;
     state.tmux.focus_pane(&session, &pane, zoom).map_err(|e| format!("{e:#}"))
@@ -170,11 +167,8 @@ pub fn validate_prefill(text: &str) -> Result<(), String> {
 #[tauri::command]
 pub fn prefill_lead(state: State<'_, AppState>, agent_id: String, text: String) -> CmdResult<()> {
     validate_prefill(&text)?;
-    let (session, lead_pane) = {
-        let store = lock(&state.store);
-        let a = store.agent(&AgentId(agent_id.clone())).ok_or_else(|| format!("unknown agent {agent_id}"))?;
-        (a.session.clone(), a.lead_pane.clone())
-    };
+    let session = state.tmux_session_of(&agent_id).map_err(|e| format!("{e:#}"))?;
+    let lead_pane = lock(&state.store).agent(&AgentId(agent_id.clone())).and_then(|a| a.lead_pane.clone());
     match lead_pane {
         Some(p) => state.tmux.send_literal_pane(&p, &text),
         None => state.tmux.send_literal(&session, &text),
@@ -347,10 +341,7 @@ pub fn attach_pane(
     rows: u16,
     on_data: Channel<InvokeResponseBody>,
 ) -> CmdResult<u64> {
-    let session = lock(&state.store)
-        .agent(&AgentId(agent_id.clone()))
-        .map(|a| a.session.clone())
-        .ok_or_else(|| format!("unknown agent {agent_id}"))?;
+    let session = state.tmux_session_of(&agent_id).map_err(|e| format!("{e:#}"))?;
     let argv = state.tmux.attach_argv(&session);
     let exit_id = agent_id.clone();
     let gen = state
