@@ -106,7 +106,7 @@ export class ChatDrafts {
         }
       </div>
     }
-    <div class="composer">
+    <div class="composer" [class.wide]="expanded()">
       <div class="box" [class.busy]="busy()" [class.dropping]="dropping()" [class.expanded]="expanded()">
         @if (files().length) {
           <div class="files" role="list" aria-label="Attached files">
@@ -177,6 +177,9 @@ export class ChatDrafts {
     .body { align-items: center; }
     hmx-transcript-blocks, .welcome, .pending, .permission, .notice, .composer { width: 100%; max-width: 940px; box-sizing: border-box; }
     .notice, .composer { margin-left: auto; margin-right: auto; }
+    /* The resting message box is narrower than the column; it widens to it when expanded. */
+    .composer { max-width: 720px; transition: max-width 160ms var(--ease); }
+    .composer.wide { max-width: 940px; }
     hmx-transcript-blocks { font-size: 12.5px; line-height: 1.5; }
     /* Empty conversation */
     .welcome {
@@ -217,13 +220,13 @@ export class ChatDrafts {
     /* Composer */
     .composer { flex: none; }
     .box {
-      display: flex; flex-direction: column; gap: 6px; padding: 8px 8px 8px 14px; border-radius: 10px;
+      display: flex; flex-direction: column; gap: 6px; padding: 7px 7px 7px 14px; border-radius: 10px;
       background: #111113; border: 1px solid var(--field-border);
       transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
     }
     .box:focus-within { border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
     /* Collapsed: text and buttons on one centred line. */
-    .row { display: flex; align-items: center; gap: 8px; }
+    .row { display: flex; align-items: center; gap: 8px; min-height: 26px; }
     .actions { flex: none; display: flex; align-items: center; gap: 4px; }
     .expand {
       flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 7px;
@@ -256,7 +259,9 @@ export class ChatDrafts {
     .box.dropping { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(139, 139, 255, 0.18); }
     textarea {
       flex: 1; min-width: 0; resize: none; border: 0; outline: none; background: transparent; color: var(--text);
-      font: inherit; font-size: 13px; line-height: 20px; padding: 3px 0; max-height: ${MAX_INPUT_PX}px; overflow-y: auto;
+      /* Exactly one 20px line (no padding), centred on the 26px buttons. */
+      box-sizing: border-box; display: block; height: 20px; margin: 0; padding: 0;
+      font: inherit; font-size: 13px; line-height: 20px; max-height: ${MAX_INPUT_PX}px; overflow-y: auto;
     }
     textarea::placeholder { color: var(--text-3); }
     .send, .stop {
