@@ -5,6 +5,9 @@
 pub const MANUAL_FLOOR_MS: u64 = 30_000;
 /// Background poll interval.
 pub const BACKGROUND_MS: u64 = 5 * 60_000;
+/// Longest gap between polls, however steadily statusLine pushes arrive:
+/// a push is stamped on arrival but may carry a stale cached snapshot.
+pub const MAX_POLL_GAP_MS: u64 = 5 * 60_000;
 /// First backoff step and the cap, in seconds.
 pub const BACKOFF_FIRST_SECS: u64 = 120;
 pub const BACKOFF_CAP_SECS: u64 = 2 * 3600;
@@ -49,6 +52,9 @@ pub fn is_due(i: &PollInputs) -> bool {
     if i.window_reset {
         return true;
     }
+    if i.last_poll_ms.is_none_or(|t| i.now_ms.saturating_sub(t) >= MAX_POLL_GAP_MS) {
+        return true;
+    }
     let interval = poll_interval_ms(i.foreground, i.interval_min);
     let recent = |t: Option<u64>| t.is_some_and(|t| i.now_ms.saturating_sub(t) < interval);
     !recent(i.last_push_ms) && !recent(i.last_poll_ms)
@@ -70,13 +76,17 @@ pub fn backoff_delay_secs(consecutive_failures: u32, retry_after_secs: Option<u6
 /// Epoch ms of the next poll if nothing changes (for "next check in 4m").
 pub fn next_check_ms(i: &PollInputs) -> u64 {
     let interval = poll_interval_ms(i.foreground, i.interval_min);
-    [i.last_poll_ms, i.last_push_ms]
+    let gate = [i.last_poll_ms, i.last_push_ms]
         .into_iter()
         .flatten()
         .map(|t| t + interval)
-        .chain(i.backoff_until_ms)
-        .max()
-        .unwrap_or(i.now_ms)
+        .max();
+    // Pushes never hold polling off for more than MAX_POLL_GAP_MS.
+    let gate = match (gate, i.last_poll_ms) {
+        (Some(g), Some(p)) => Some(g.min(p + MAX_POLL_GAP_MS)),
+        (g, _) => g,
+    };
+    [gate, i.backoff_until_ms].into_iter().flatten().max().unwrap_or(i.now_ms)
 }
 
 #[cfg(test)]
@@ -209,5 +219,35 @@ mod tests {
         i.last_push_ms = None;
         i.last_poll_ms = None;
         assert_eq!(next_check_ms(&i), i.now_ms, "never polled → now");
+    }
+
+    #[test]
+    fn steady_pushes_cannot_suppress_polling_forever() {
+        // A statusLine push is stamped when it arrives, but it can carry a
+        // stale cached snapshot; sessions push every few seconds, so polling
+        // must still happen once the last poll is MAX_POLL_GAP_MS old.
+        let mut i = base();
+        i.last_push_ms = Some(10 * MIN - 5_000);
+        i.last_poll_ms = Some(10 * MIN - MAX_POLL_GAP_MS + 1);
+        assert!(!is_due(&i));
+        i.last_poll_ms = Some(10 * MIN - MAX_POLL_GAP_MS);
+        assert!(is_due(&i));
+        i.foreground = false;
+        assert!(is_due(&i), "in the background too");
+        i.last_poll_ms = None;
+        assert!(is_due(&i), "never polled, however fresh the pushes");
+    }
+
+    #[test]
+    fn next_check_is_capped_by_the_poll_gap() {
+        let mut i = base();
+        i.last_poll_ms = Some(9 * MIN);
+        i.last_push_ms = Some(10 * MIN - 1_000); // would gate until 11 min
+        assert_eq!(next_check_ms(&i), 11 * MIN - 1_000);
+        i.last_poll_ms = Some(10 * MIN - MAX_POLL_GAP_MS - 1);
+        i.backoff_until_ms = None;
+        assert_eq!(next_check_ms(&i), 10 * MIN - 1, "already overdue");
+        i.backoff_until_ms = Some(20 * MIN);
+        assert_eq!(next_check_ms(&i), 20 * MIN, "backoff still wins");
     }
 }
