@@ -148,6 +148,35 @@ impl EventSink for AppSink {
     }
 }
 
+/// A hook from a teammate's pane updates that teammate (not the lead):
+/// activity → running, Stop → idle + done, SessionEnd → gone. Unknown panes
+/// and other events change nothing.
+fn route_teammate(state: &CoreState, agent_id: &str, pane: &str, event: &HookEvent, sink: &mut impl EventSink) {
+    let mut map = lock(&state.teammates);
+    let Some(list) = map.get_mut(agent_id) else { return };
+    let Some(i) = list.iter().position(|t| t.pane_id == pane) else { return };
+    match event {
+        HookEvent::PromptSubmitted | HookEvent::ToolStarting { .. } | HookEvent::ToolFinished => {
+            list[i].status = Status::Running;
+            list[i].done = false;
+        }
+        HookEvent::Stopped { .. } => {
+            list[i].status = Status::Idle;
+            list[i].done = true;
+        }
+        HookEvent::SessionEnded { .. } => {
+            list.remove(i);
+        }
+        _ => return,
+    }
+    let snapshot = list.clone();
+    if snapshot.is_empty() {
+        map.remove(agent_id);
+    }
+    drop(map);
+    sink.teammates_changed(agent_id, &snapshot);
+}
+
 /// Apply one hook message: record Claude session id, run the state machine,
 /// persist, emit, and post a banner when the transition alerts and the user
 /// is not already looking at that agent.
@@ -214,9 +243,11 @@ pub fn handle_msg_with(
     if let (Some(lead), Some(pane)) = (agent.lead_pane.as_deref(), msg.pane.as_deref()) {
         if lead != pane {
             eventlog::log(format!(
-                "hook for {} from teammate pane {pane} (lead pane {lead}) ignored",
+                "hook for {} from teammate pane {pane} (lead pane {lead}) not the lead's",
                 msg.agent_id
             ));
+            drop(store);
+            route_teammate(state, &msg.agent_id, pane, &msg.event, sink);
             return;
         }
     }
@@ -623,6 +654,76 @@ mod tests {
         let a = store.agent(&AgentId(f.agent.clone())).unwrap();
         assert_eq!(a.status, Status::Running);
         assert_eq!(a.claude_session_id, None);
+    }
+
+    fn with_teammates(f: &Fixture, list: Vec<crate::teams_runtime::Teammate>) {
+        set_lead_pane(f, Some("%0"));
+        f.state.teammates.lock().unwrap().insert(f.agent.clone(), list);
+    }
+
+    fn tm(pane: &str, name: &str, status: Status) -> crate::teams_runtime::Teammate {
+        crate::teams_runtime::Teammate {
+            pane_id: pane.into(),
+            name: name.into(),
+            color: None,
+            status,
+            done: false,
+        }
+    }
+
+    #[derive(Default)]
+    struct TmSink(Vec<Vec<(String, Status, bool)>>);
+    impl EventSink for TmSink {
+        fn agent_status(&mut self, _: &str, _: Status, _: bool) {}
+        fn teammates_changed(&mut self, _: &str, t: &[crate::teams_runtime::Teammate]) {
+            self.0.push(t.iter().map(|m| (m.name.clone(), m.status, m.done)).collect());
+        }
+    }
+
+    fn lead_status(f: &Fixture) -> Status {
+        f.state.store.lock().unwrap().agent(&AgentId(f.agent.clone())).unwrap().status
+    }
+
+    #[test]
+    fn teammate_hook_sets_teammate_running_not_lead() {
+        let f = fixture();
+        with_teammates(&f, vec![tm("%1", "alpha", Status::Idle), tm("%2", "beta", Status::Idle)]);
+        let mut sink = TmSink::default();
+        let before = lead_status(&f);
+        handle_msg(
+            &f.state,
+            msg_pane(&f.agent, HookEvent::ToolStarting { tool_name: "Write".into() }, "%2"),
+            &mut sink,
+        );
+        assert_eq!(lead_status(&f), before);
+        assert_eq!(sink.0.last().unwrap(), &vec![("alpha".to_string(), Status::Idle, false), ("beta".to_string(), Status::Running, false)]);
+    }
+
+    #[test]
+    fn teammate_stop_marks_done_and_session_end_removes() {
+        let f = fixture();
+        with_teammates(&f, vec![tm("%1", "alpha", Status::Running)]);
+        let mut sink = TmSink::default();
+        handle_msg(&f.state, msg_pane(&f.agent, HookEvent::Stopped { last_message: None }, "%1"), &mut sink);
+        assert_eq!(sink.0.last().unwrap(), &vec![("alpha".to_string(), Status::Idle, true)]);
+        handle_msg(
+            &f.state,
+            msg_pane(&f.agent, HookEvent::SessionEnded { reason: "other".into() }, "%1"),
+            &mut sink,
+        );
+        assert!(sink.0.last().unwrap().is_empty());
+        assert!(f.state.teammates.lock().unwrap().get(&f.agent).map_or(true, |v| v.is_empty()));
+    }
+
+    #[test]
+    fn unknown_pane_hook_changes_nothing() {
+        let f = fixture();
+        with_teammates(&f, vec![tm("%1", "alpha", Status::Idle)]);
+        let mut sink = TmSink::default();
+        let before = lead_status(&f);
+        handle_msg(&f.state, msg_pane(&f.agent, HookEvent::PromptSubmitted, "%9"), &mut sink);
+        assert!(sink.0.is_empty());
+        assert_eq!(lead_status(&f), before);
     }
 
     #[test]
