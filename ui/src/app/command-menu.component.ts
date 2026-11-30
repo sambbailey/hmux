@@ -27,6 +27,7 @@ export interface MenuSection {
   selector: 'hmx-command-menu',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
+    <div class="wrap">
     <div
       class="hmx-pop panel"
       role="listbox"
@@ -34,6 +35,7 @@ export interface MenuSection {
       tabindex="-1"
       [attr.aria-label]="ariaLabel()"
       [attr.aria-activedescendant]="activeDomId()"
+      [attr.aria-describedby]="detail() ? detailId() : null"
       (keydown)="onKey($event)"
     >
       @for (s of sections(); track $index) {
@@ -61,32 +63,48 @@ export interface MenuSection {
               (click)="r.enabled && picked.emit(r.id)"
             >
               <span class="label" [class.mono]="r.mono">{{ r.label }}</span>
-              @if (r.description) {
-                <span class="desc">{{ r.description }}</span>
-              }
-              @if (r.hint) {
-                <span class="hint">{{ r.hint }}</span>
-              }
             </button>
           }
         </div>
       }
     </div>
+    @if (detail(); as d) {
+      <div class="hmx-pop card" [id]="detailId()">
+        @if (d.description) {
+          <div class="d-desc">{{ d.description }}</div>
+        }
+        @if (d.hint) {
+          <div class="d-hint">{{ d.label }} {{ d.hint }}</div>
+        }
+      </div>
+    }
+    </div>
   `,
   styles: [
     PICKER_STYLES,
     `
-    :host { display: block; position: relative; }
-    .panel { position: static; width: 100%; max-height: 50vh; overflow-y: auto; padding: 4px; outline: 0; box-sizing: border-box; }
+    :host { display: block; position: relative; container-type: inline-size; }
+    .wrap { display: flex; align-items: flex-start; gap: 8px; }
+    .panel {
+      position: static; flex: 0 1 auto; width: fit-content; min-width: min(200px, 100%); max-width: 50%;
+      max-height: 50vh; overflow-y: auto; padding: 4px; outline: 0; box-sizing: border-box;
+    }
     .heading { padding: 8px 10px 4px; font-size: 11px; color: var(--text-3); }
     .note { padding: 2px 10px 4px; font-size: 12px; color: var(--text-2); }
-    /* One line per row: the name never wraps, the description takes what is left, a long hint is cut. */
     .row { gap: 10px; }
-    .label { flex: none; white-space: nowrap; }
-    .desc { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); }
-    .hint {
-      margin-left: auto; padding-left: 12px; flex: 0 1 auto; min-width: 0; max-width: 30%;
-      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 11px;
+    .label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .card {
+      position: static; flex: 1 1 0; min-width: 0; max-height: 50vh; overflow-y: auto; padding: 10px 12px;
+      line-height: 1.45; user-select: text; -webkit-user-select: text; overflow-wrap: anywhere;
+    }
+    .d-desc { color: var(--text); }
+    .d-hint { margin-top: 6px; font-family: var(--mono, ui-monospace, monospace); font-size: 11.5px; color: var(--text-3); }
+    .d-desc:first-child + .d-hint { margin-top: 8px; }
+    .d-hint:first-child { margin-top: 0; }
+    @container (max-width: 520px) {
+      .wrap { flex-direction: column; }
+      .panel { max-width: 100%; }
+      .card { flex: none; width: 100%; max-height: 25vh; }
     }
   `,
   ],
@@ -104,6 +122,14 @@ export class CommandMenuComponent {
   protected readonly activeId = this.active.asReadonly();
   /** DOM id of the active row, for `aria-activedescendant` on a textarea that keeps focus. */
   readonly activeDomId = computed(() => (this.active() ? 'hmx-cmd-' + this.active() : null));
+
+  /** Row whose description/hint the card shows; null when it has neither. */
+  protected readonly detail = computed(() => {
+    const id = this.active();
+    const r = id ? this.sections().flatMap((s) => s.rows).find((x) => x.id === id) : undefined;
+    return r && (r.description || r.hint) ? r : null;
+  });
+  protected readonly detailId = computed(() => this.listId() + '-detail');
 
   constructor() {
     // New sections: back to the first enabled row.

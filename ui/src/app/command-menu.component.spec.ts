@@ -73,7 +73,6 @@ describe('CommandMenuComponent', () => {
     const { el } = setup();
     expect(el.textContent).toContain('Commands');
     expect(el.querySelector('.note')!.textContent).toContain('Signed in as a@b.c');
-    expect(el.querySelector('.hint')!.textContent).toContain('h');
     expect(el.querySelector('[data-id=d] .label')!.classList.contains('mono')).toBe(true);
   });
 
@@ -119,5 +118,29 @@ describe('CommandMenuComponent', () => {
     menu.focus();
     expect(document.activeElement).toBe(el.querySelector('[role=listbox]'));
     el.remove();
+  });
+
+  it('rows show the label only', () => {
+    const { el } = setup();
+    expect(el.querySelector('[data-id=d]')!.textContent!.trim()).toBe('d');
+    expect(el.querySelector('[data-id=b]')!.textContent!.trim()).toBe('b');
+  });
+
+  it('card shows the active row hint with its label, follows move, and is linked', () => {
+    const { f, el, menu } = setup();
+    const lb = el.querySelector('[role=listbox]')!;
+    const card = () => el.querySelector<HTMLElement>('.card');
+    expect(card()!.textContent).toContain('b h');
+    expect(lb.getAttribute('aria-describedby')).toBe(card()!.id);
+    menu.move(1);
+    f.detectChanges();
+    expect(card()!.textContent).toContain('desc');
+    expect(card()!.textContent).not.toContain('b h');
+  });
+
+  it('no card when the active row has neither description nor hint', () => {
+    const { el } = setup([{ rows: [{ id: 'x', label: 'x', enabled: true }] }]);
+    expect(el.querySelector('.card')).toBeNull();
+    expect(el.querySelector('[role=listbox]')!.hasAttribute('aria-describedby')).toBe(false);
   });
 });
