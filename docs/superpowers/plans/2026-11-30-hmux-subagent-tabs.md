@@ -20,7 +20,7 @@
 
 ## Global Constraints
 
-- Opt-in with the existing Settings → Agents → Claude Code switch "Show agent teams as tabs"? **No**: subagent chips are always on when a lead has background subagents (they are plain Claude behaviour); only the transcript panel reads files.
+- Not behind a setting: subagent chips are plain Claude behaviour and appear whenever a lead has background subagents. Only the transcript panel reads files, and only when opened.
 - Runtime only: nothing persisted. Transcript content is never logged (not to eventlog, not to events.log) and never sent over the hook socket.
 - `meta.json` is undocumented: every read tolerates missing/extra/wrong-typed fields.
 - Transcript reads skip `api-request*`, `data-flow-records` and `attachment` lines by `type` without full parse, cap rows (500) and line size (64 KiB), and read incrementally by byte offset.
