@@ -245,6 +245,47 @@ describe('AppComponent', () => {
     f.destroy();
   });
 
+  it('agent_model_event_patches_context', async () => {
+    const h = setup(twoAgents);
+    const f = await render();
+    const ctx = () => (f.componentInstance as any).workspaces()[0].agents[0].contextPct;
+    expect(ctx()).toBeUndefined();
+    h['model']({ agentId: 'a1', model: 'Opus 5.5', modelId: 'claude-opus-5-5', contextPct: 42 });
+    await settle(f);
+    expect(ctx()).toBe(42);
+    // An older backend's event leaves it alone.
+    h['model']({ agentId: 'a1', model: 'Opus 5.5', modelId: 'claude-opus-5-5' });
+    await settle(f);
+    expect(ctx()).toBe(42);
+    f.destroy();
+  });
+
+  it('footer_shows_ctx_left_of_the_model_pill_only_when_reported', async () => {
+    const h = setup(twoAgents);
+    const f = await render();
+    const q = (sel: string) => (f.nativeElement as HTMLElement).querySelector<HTMLElement>(sel);
+    expect(q('.pf-right hmx-ctx-meter')).toBeNull();
+    h['model']({ agentId: 'a1', model: 'Opus 5.5', modelId: 'claude-opus-5-5', contextPct: 6 });
+    await settle(f);
+    expect(q('.pf-right hmx-ctx-meter .ctx')!.textContent!.trim()).toBe('ctx 6%');
+    const kids = Array.from(q('.pf-right')!.children).map((c) => c.tagName.toLowerCase());
+    expect(kids.indexOf('hmx-ctx-meter')).toBeLessThan(kids.indexOf('hmx-model-picker'));
+    f.destroy();
+  });
+
+  it('ctx_disappears_when_the_event_carries_null', async () => {
+    const h = setup(twoAgents);
+    const f = await render();
+    const meter = () => (f.nativeElement as HTMLElement).querySelector('.pf-right hmx-ctx-meter');
+    h['model']({ agentId: 'a1', model: 'Opus 5.5', modelId: 'claude-opus-5-5', contextPct: 55 });
+    await settle(f);
+    expect(meter()).not.toBeNull();
+    h['model']({ agentId: 'a1', model: 'Opus 5.5', modelId: 'claude-opus-5-5', contextPct: null });
+    await settle(f);
+    expect(meter()).toBeNull();
+    f.destroy();
+  });
+
   it('has_no_agent_sidebar', async () => {
     setup(twoAgents);
     const f = await render();

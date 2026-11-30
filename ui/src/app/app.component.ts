@@ -17,6 +17,8 @@ import { UsageMeterComponent } from './usage-meter.component';
 import { ModelPickerComponent } from './model-picker.component';
 import { EffortPickerComponent } from './effort-picker.component';
 import { showsEffort } from './effort';
+import { CtxMeterComponent } from './ctx-meter.component';
+import { showsCtx } from './ctx';
 import { ModelChoice, ModelSwitcher, showsModel } from './model';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { effectiveKind, statusLabel } from './status';
@@ -53,7 +55,7 @@ function typingInField(el: Element | null): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [TerminalPaneComponent, ProjectMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent, ModelPickerComponent, EffortPickerComponent],
+  imports: [TerminalPaneComponent, ProjectMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()' },
   template: `
     @if (mac || workspace()) {
@@ -245,6 +247,9 @@ function typingInField(el: Element | null): boolean {
             <div class="pane-footer">
               <div class="pf-left"></div>
               <div class="pf-right">
+                @if (showsCtx(a)) {
+                  <hmx-ctx-meter [agent]="a" />
+                }
                 <hmx-model-picker [agent]="a" (picked)="focusPane()" />
                 @if (showsEffort(a)) {
                   <hmx-effort-picker [agent]="a" (picked)="focusPane()" />
@@ -654,6 +659,7 @@ export class AppComponent implements OnInit, OnDestroy {
             modelId: e.modelId,
             ...(e.modelChoice === undefined ? {} : { modelChoice: e.modelChoice }),
             ...(e.effort === undefined ? {} : { effort: e.effort }),
+            ...(e.contextPct === undefined ? {} : { contextPct: e.contextPct }),
           },
         ),
       ),
@@ -937,6 +943,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   readonly showsModel = showsModel;
   readonly showsEffort = showsEffort;
+  readonly showsCtx = showsCtx;
   private readonly models = inject(ModelSwitcher);
 
   /** Hand the keyboard back to the terminal (after the model picker). */

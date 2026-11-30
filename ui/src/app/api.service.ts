@@ -29,6 +29,8 @@ export interface AgentDto {
   createdBy?: string | null;
   /** Last effort level Claude Code reported (`low` … `max`); absent = none yet. */
   effort?: string | null;
+  /** Context window used, whole percent, as last reported; absent = unknown. */
+  contextPct?: number | null;
 }
 export interface WorkspaceDto {
   id: string;
@@ -64,6 +66,8 @@ export interface AgentModelEvent {
   modelChoice?: string | null;
   /** Absent (older backend) leaves the agent's level unchanged. */
   effort?: string | null;
+  /** Absent (older backend) leaves the readout unchanged; null clears it. */
+  contextPct?: number | null;
 }
 export interface AgentUpdatedEvent {
   agentId: string;
