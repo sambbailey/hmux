@@ -43,6 +43,12 @@ pub struct HookMessage {
     pub agent_id: String,
     pub event: HookEvent,
     pub ts_ms: u64,
+    /// The tmux pane (`$TMUX_PANE`, e.g. `%0`) the hook ran in. Agent-team
+    /// teammates run in their own panes of the lead's session and inherit the
+    /// lead's `HMUX_AGENT_ID`, so the pane is what tells them apart. Absent
+    /// from older hook binaries and spool files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<String>,
 }
 
 impl HookEvent {
@@ -309,9 +315,19 @@ mod tests {
                 message: "m".into(),
             },
             ts_ms: 42,
+            pane: Some("%3".into()),
         };
         let s = serde_json::to_string(&m).unwrap();
         assert!(s.contains("\"type\":\"notification\""), "{s}");
         assert_eq!(serde_json::from_str::<HookMessage>(&s).unwrap(), m);
+    }
+
+    #[test]
+    fn hook_message_without_pane_still_parses_and_omits_it() {
+        // Spool files and older hook binaries have no `pane`.
+        let old = r#"{"agent_id":"a1","event":{"type":"prompt_submitted"},"ts_ms":7}"#;
+        let m = serde_json::from_str::<HookMessage>(old).unwrap();
+        assert_eq!(m.pane, None);
+        assert!(!serde_json::to_string(&m).unwrap().contains("pane"));
     }
 }

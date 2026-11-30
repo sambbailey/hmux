@@ -96,6 +96,7 @@ mod tests {
                 tool_name: "Bash".into(),
             },
             ts_ms: i,
+            pane: None,
         }
     }
 

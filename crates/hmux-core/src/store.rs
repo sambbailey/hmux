@@ -63,6 +63,12 @@ pub struct Agent {
     /// message, after an app relaunch). Never persisted.
     #[serde(skip)]
     pub context_pct: Option<u8>,
+    /// tmux pane id (`%0`) of the agent's own Claude, captured when its
+    /// session was created. Agent-team teammates are other panes of the same
+    /// session; their hooks must not drive this agent's status. `None` for
+    /// agents created before this was recorded (no filtering then).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_pane: Option<String>,
 }
 
 impl Agent {
@@ -349,6 +355,7 @@ impl Store {
             effort: None,
             effort_live: false,
             context_pct: None,
+            lead_pane: None,
         });
         Ok(id)
     }

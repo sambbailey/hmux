@@ -97,6 +97,7 @@ fn run() {
         agent_id,
         event,
         ts_ms: now_ms(),
+        pane: std::env::var("TMUX_PANE").ok().filter(|p| !p.is_empty()),
     };
     deliver(&msg);
 }

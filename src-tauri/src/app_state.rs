@@ -682,7 +682,11 @@ impl AppState {
             command: command(a.kind, a.claude_session_id.as_deref()),
         };
         self.tmux.kill_session_if_exists(&spec.name)?;
-        if let Err(e) = self.tmux.new_session(&spec) {
+        let pane = self.tmux.new_session(&spec);
+        if let Ok(p) = &pane {
+            store.agent_mut(&id).expect("checked above").lead_pane = Some(p.clone()).filter(|p| !p.is_empty());
+        }
+        if let Err(e) = pane {
             let a = store.agent_mut(&id).expect("checked above");
             let was = a.status;
             if was != Status::Stopped {
@@ -787,9 +791,14 @@ impl AppState {
             env: agent_env(&self.paths, &id),
             command,
         };
-        if let Err(e) = self.tmux.new_session(&spec) {
-            store.remove_agent(&id);
-            return Err(e).context("starting agent tmux session");
+        match self.tmux.new_session(&spec) {
+            Ok(pane) => {
+                store.agent_mut(&id).expect("just added").lead_pane = Some(pane).filter(|p| !p.is_empty());
+            }
+            Err(e) => {
+                store.remove_agent(&id);
+                return Err(e).context("starting agent tmux session");
+            }
         }
         store.save()?;
         eventlog::log(format!(

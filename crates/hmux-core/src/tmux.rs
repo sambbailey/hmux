@@ -221,7 +221,8 @@ impl Tmux {
         output_with_timeout(c, self.timeout, &format!("tmux {}", args.join(" ")))
     }
 
-    pub fn new_session(&self, s: &SessionSpec) -> anyhow::Result<()> {
+    /// Create the detached session; returns its first pane's id (`%0`).
+    pub fn new_session(&self, s: &SessionSpec) -> anyhow::Result<String> {
         // tmux silently falls back to $HOME for a missing -c directory.
         if !s.cwd.is_dir() {
             bail!("workspace directory {} does not exist", s.cwd.display());
@@ -230,7 +231,7 @@ impl Tmux {
         // as GHOSTTY_*) are also unset by this session's wrapper.
         let leaked = self.scrub_global_env().unwrap_or_default();
         let mut c = self.cmd();
-        c.args(["new-session", "-d", "-s", &s.name, "-c"])
+        c.args(["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", &s.name, "-c"])
             .arg(&s.cwd)
             .args(["-x", "200", "-y", "50"]);
         for (k, v) in &s.env {
@@ -246,7 +247,7 @@ impl Tmux {
         if !out.status.success() {
             bail!("tmux new-session failed: {}", String::from_utf8_lossy(&out.stderr).trim());
         }
-        Ok(())
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
     /// Remove foreign terminal vars from the running server's global env and

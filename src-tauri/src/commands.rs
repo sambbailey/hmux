@@ -572,6 +572,7 @@ mod tests {
             effort: None,
             effort_live: false,
             context_pct: Some(72),
+            lead_pane: None,
         };
         assert_eq!(serde_json::to_value(AgentDto::from(&a)).unwrap()["contextPct"], 72);
         a.context_pct = Some(0);
@@ -599,6 +600,7 @@ mod tests {
             effort: Some("xhigh".into()),
             effort_live: true,
             context_pct: None,
+            lead_pane: None,
         };
         assert_eq!(serde_json::to_value(AgentDto::from(&a)).unwrap()["effort"], "xhigh");
         a.effort_live = false;
@@ -627,6 +629,7 @@ mod tests {
             effort: None,
             effort_live: false,
             context_pct: None,
+            lead_pane: None,
         };
         let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
         assert_eq!(v["createdBy"], "agent 1");
@@ -654,6 +657,7 @@ mod tests {
             effort: None,
             effort_live: false,
             context_pct: None,
+            lead_pane: None,
         };
         let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
         assert_eq!(

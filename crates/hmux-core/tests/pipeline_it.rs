@@ -206,6 +206,27 @@ fn noop_without_agent_id() {
 }
 
 #[test]
+fn hook_forwards_its_tmux_pane() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("hmux.sock");
+    let rx = collect(HookServer::bind(&sock).unwrap());
+    let env = |pane: &'static str| {
+        [
+            ("HMUX_AGENT_ID", AGENT.to_string()),
+            ("HMUX_SOCKET", sock.display().to_string()),
+            ("HMUX_SPOOL", dir.path().join("spool.jsonl").display().to_string()),
+            ("HMUX_RELAUNCH_CMD", "true".to_string()),
+            ("TMUX_PANE", pane.to_string()),
+        ]
+    };
+    run_hook("UserPromptSubmit", "{}", &env("%4"));
+    run_hook("UserPromptSubmit", "{}", &env(""));
+    let got = recv_n(&rx, 2, Duration::from_secs(5));
+    assert_eq!(got[0].pane.as_deref(), Some("%4"));
+    assert_eq!(got[1].pane, None, "an empty TMUX_PANE is no pane");
+}
+
+#[test]
 fn stdout_always_empty() {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("hmux.sock");

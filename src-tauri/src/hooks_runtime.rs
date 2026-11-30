@@ -193,6 +193,17 @@ pub fn handle_msg_with(
         }
         eventlog::log(format!("revive {} (stopped but session live)", msg.agent_id));
     }
+    // Agent-team teammates run in other panes of this agent's session with
+    // the lead's HMUX_AGENT_ID: their hooks are not the lead's.
+    if let (Some(lead), Some(pane)) = (agent.lead_pane.as_deref(), msg.pane.as_deref()) {
+        if lead != pane {
+            eventlog::log(format!(
+                "hook for {} from teammate pane {pane} (lead pane {lead}) ignored",
+                msg.agent_id
+            ));
+            return;
+        }
+    }
     if let HookEvent::SessionStart { claude_session_id } = &msg.event {
         agent.claude_session_id = Some(claude_session_id.clone());
     }
@@ -427,7 +438,17 @@ mod tests {
             agent_id: agent.to_string(),
             event,
             ts_ms: 1,
+            pane: None,
         }
+    }
+
+    fn msg_pane(agent: &str, event: HookEvent, pane: &str) -> HookMessage {
+        HookMessage { pane: Some(pane.into()), ..msg(agent, event) }
+    }
+
+    fn set_lead_pane(f: &Fixture, pane: Option<&str>) {
+        let mut store = f.state.store.lock().unwrap();
+        store.agent_mut(&AgentId(f.agent.clone())).unwrap().lead_pane = pane.map(String::from);
     }
 
     fn perm() -> HookEvent {
@@ -563,6 +584,59 @@ mod tests {
             store.agent(&AgentId(f.agent.clone())).unwrap().status,
             Status::Stopped
         );
+    }
+
+    #[test]
+    fn teammate_pane_hooks_do_not_touch_the_lead() {
+        let f = fixture();
+        set_lead_pane(&f, Some("%0"));
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg_pane(&f.agent, HookEvent::PromptSubmitted, "%0"), &mut sink);
+        let before = sink.0.len();
+        // A teammate's tool call, stop and session start/end: all from %1.
+        for e in [
+            HookEvent::ToolStarting { tool_name: "Write".into() },
+            HookEvent::Stopped { last_message: None },
+            HookEvent::SessionStart { claude_session_id: "teammate-sess".into() },
+            HookEvent::SessionEnded { reason: "other".into() },
+        ] {
+            handle_msg(&f.state, msg_pane(&f.agent, e, "%1"), &mut sink);
+        }
+        assert_eq!(sink.0.len(), before, "teammate events must not emit lead status");
+        let store = f.state.store.lock().unwrap();
+        let a = store.agent(&AgentId(f.agent.clone())).unwrap();
+        assert_eq!(a.status, Status::Running);
+        assert_eq!(a.claude_session_id, None);
+    }
+
+    #[test]
+    fn lead_pane_hooks_still_apply() {
+        let f = fixture();
+        set_lead_pane(&f, Some("%0"));
+        let mut sink = RecSink::default();
+        handle_msg(
+            &f.state,
+            msg_pane(&f.agent, HookEvent::SessionStart { claude_session_id: "lead".into() }, "%0"),
+            &mut sink,
+        );
+        handle_msg(&f.state, msg_pane(&f.agent, HookEvent::PromptSubmitted, "%0"), &mut sink);
+        let store = f.state.store.lock().unwrap();
+        let a = store.agent(&AgentId(f.agent.clone())).unwrap();
+        assert_eq!(a.status, Status::Running);
+        assert_eq!(a.claude_session_id.as_deref(), Some("lead"));
+    }
+
+    #[test]
+    fn hooks_without_a_pane_or_without_a_known_lead_pane_apply_as_before() {
+        let f = fixture();
+        let mut sink = RecSink::default();
+        // No lead pane known (agent from before this feature): pane ignored.
+        handle_msg(&f.state, msg_pane(&f.agent, HookEvent::PromptSubmitted, "%7"), &mut sink);
+        assert_eq!(f.state.store.lock().unwrap().agent(&AgentId(f.agent.clone())).unwrap().status, Status::Running);
+        // Lead pane known but an old hook binary sent no pane.
+        set_lead_pane(&f, Some("%0"));
+        handle_msg(&f.state, msg(&f.agent, HookEvent::Stopped { last_message: None }), &mut sink);
+        assert_ne!(f.state.store.lock().unwrap().agent(&AgentId(f.agent.clone())).unwrap().status, Status::Running);
     }
 
     #[test]

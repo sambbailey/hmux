@@ -441,6 +441,7 @@ mod tests {
             agent_id: "a000001".into(),
             event: HookEvent::PromptSubmitted,
             ts_ms: i,
+            pane: None,
         }
     }
 
