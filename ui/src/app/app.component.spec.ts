@@ -1257,6 +1257,34 @@ describe('AppComponent', () => {
         }
       });
 
+      it('the open subagent chip is marked active and the lead tab is not, until the panel closes', async () => {
+        setup(withSubs(2));
+        const f = await render();
+        expect(rows(f)[0].classList).toContain('selected');
+        chips(f)[1].click();
+        await settle(f);
+        expect(chips(f)[1].classList).toContain('selected');
+        expect(chips(f)[1].getAttribute('aria-pressed')).toBe('true');
+        expect(chips(f)[0].classList).not.toContain('selected');
+        expect(rows(f)[0].classList).not.toContain('selected');
+        rows(f)[0].click();
+        await settle(f);
+        expect(chips(f)[1].classList).not.toContain('selected');
+        expect(rows(f)[0].classList).toContain('selected');
+      });
+
+      it('subagents behind +N can be opened from the overflow list', async () => {
+        setup(withSubs(7));
+        const f = await render();
+        const el: HTMLElement = f.nativeElement;
+        el.querySelector<HTMLButtonElement>('.chrome .chip-more')!.click();
+        await settle(f);
+        el.querySelectorAll<HTMLElement>('.chrome .chip-pop li')[0].click();
+        await settle(f);
+        expect(el.querySelector('hmx-subagent-panel')).not.toBeNull();
+        expect(el.querySelector('.chrome .chip-pop')).toBeNull();
+      });
+
       it('Message via lead types a prefix into the lead prompt without Enter and returns to the lead', async () => {
         const h = setup(withSubs(2));
         const f = await render();

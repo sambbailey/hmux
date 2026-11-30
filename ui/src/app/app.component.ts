@@ -108,7 +108,7 @@ function typingInField(el: Element | null): boolean {
                 <div
                   class="tab"
                   role="presentation"
-                  [class.selected]="a.id === selectedId() && !focusedPane()[a.id]"
+                  [class.selected]="a.id === selectedId() && !focusedPane()[a.id] && !openSubFor(a)"
                   [class.editing]="editingId() === a.id"
                   [attr.data-status]="a.status"
                   [title]="tabTitle(a, i)"
@@ -209,7 +209,7 @@ function typingInField(el: Element | null): boolean {
                   @let cs = chipState(a);
                   @if (cs.chips.length) {
                     @for (c of cs.chips; track c.id) {
-                      <button type="button" class="chip" [class.done]="!c.running" (click)="openSubagent(a, c)" [title]="subagentTitle(c)" [attr.aria-label]="subagentTitle(c)">
+                      <button type="button" class="chip" [class.done]="!c.running" [class.selected]="openSubFor(a)?.id === c.id" [attr.aria-pressed]="openSubFor(a)?.id === c.id" (click)="openSubagent(a, c)" [title]="subagentTitle(c)" [attr.aria-label]="subagentTitle(c)">
                         <span class="chip-dot" aria-hidden="true"></span>
                         <span class="name">{{ c.label || c.agentType }}</span>
                         @if (c.running) {
@@ -225,7 +225,7 @@ function typingInField(el: Element | null): boolean {
                         @if (chipsOpen() === a.id) {
                           <ul class="chip-pop hmx-pop">
                             @for (c of cs.overflow; track c.id) {
-                              <li [title]="subagentTitle(c)">{{ c.label || c.agentType }} <span class="mono">{{ c.running ? sinceStart(c.startedMs) : '✓' }}</span></li>
+                              <li [title]="subagentTitle(c)" (click)="chipsOpen.set(null); openSubagent(a, c)">{{ c.label || c.agentType }} <span class="mono">{{ c.running ? sinceStart(c.startedMs) : '✓' }}</span></li>
                             }
                           </ul>
                         }

@@ -146,3 +146,7 @@ body {
 .chrome button.chip { border: 0; background: transparent; font: inherit; font-size: 11.5px; cursor: default; }
 .chrome button.chip:hover { background: var(--hover); color: var(--text); }
 .sub-body { padding: 0; display: flex; }
+
+.chrome button.chip.selected { background: var(--selected); color: var(--text); }
+.chrome .chip-pop li { cursor: default; }
+.chrome .chip-pop li:hover { background: var(--hover); color: var(--text); }
