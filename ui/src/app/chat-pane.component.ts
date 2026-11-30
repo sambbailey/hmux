@@ -292,14 +292,6 @@ export class ChatPaneComponent implements OnInit {
   ngOnInit(): void {
     const id = this.agent().id;
     this.draft.set(this.drafts.get(id));
-    void this.api
-      .acpState(id)
-      .then(async (s) => {
-        this.state.set(s);
-        if (s.type === 'not_started' && (await this.api.acpResume(id))) this.resuming.set(true);
-      })
-      .catch(() => {});
-    void this.fetch(0).finally(() => this.loaded.set(true));
     const subs = [
       this.api.onAcpBlocks((e) => {
         if (e.agentId === this.agent().id) void this.fetch(e.from);
@@ -319,6 +311,20 @@ export class ChatPaneComponent implements OnInit {
         }
       }),
     ];
+    // Listen first, then take the snapshot: a change in between is then
+    // caught by an event instead of lost.
+    void Promise.all(subs)
+      .catch(() => {})
+      .then(() => {
+        void this.api
+          .acpState(id)
+          .then(async (s) => {
+            this.state.set(s);
+            if (s.type === 'not_started' && (await this.api.acpResume(id))) this.resuming.set(true);
+          })
+          .catch(() => {});
+        void this.fetch(0).finally(() => this.loaded.set(true));
+      });
     this.destroyRef.onDestroy(() => subs.forEach((p) => void p.then((un) => un())));
     setTimeout(() => {
       this.field()?.nativeElement.focus({ preventScroll: true });

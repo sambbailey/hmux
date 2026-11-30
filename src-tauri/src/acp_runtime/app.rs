@@ -47,6 +47,37 @@ impl AcpSink for AppAcpSink {
     }
 }
 
+/// Start `cmd` piped, in its own process group, so that killing it also
+/// ends what it started (`claude`, and the tools `claude` runs): SIGTERM to
+/// the group, a short grace, then SIGKILL; then reap.
+pub fn spawn_adapter(mut cmd: Command) -> std::io::Result<Spawned> {
+    use std::os::unix::process::CommandExt;
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    let mut child = cmd.spawn()?;
+    let pgid = child.id() as i32;
+    let stdin = child.stdin.take().expect("piped");
+    let stdout = child.stdout.take().expect("piped");
+    let stderr = child.stderr.take().expect("piped");
+    let child = Arc::new(Mutex::new(child));
+    Ok(Spawned {
+        stdin: Box::new(stdin),
+        stdout: Box::new(stdout),
+        stderr: Box::new(stderr),
+        kill: Box::new(move || {
+            let mut c = crate::app_state::lock(&child);
+            // SAFETY: plain syscall; pgid is the group this child leads.
+            unsafe { libc::killpg(pgid, libc::SIGTERM) };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while std::time::Instant::now() < deadline && matches!(c.try_wait(), Ok(None)) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            // SAFETY: as above; whatever ignored SIGTERM goes now.
+            unsafe { libc::killpg(pgid, libc::SIGKILL) };
+            let _ = c.wait();
+        }),
+    })
+}
+
 /// Starts the bundled adapter (or the Dev/QA override) as a child process.
 pub fn real_launcher(flavor: Flavor) -> Launcher {
     Arc::new(move |_agent_id: &str, cwd: &Path| {
@@ -63,22 +94,41 @@ pub fn real_launcher(flavor: Flavor) -> Launcher {
             path_env: Some(std::ffi::OsStr::new(&path)),
             home: home.as_deref(),
         })?;
-        let mut cmd: Command = spec.command();
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| super::LaunchError::AdapterMissing(format!("{}: {e}", spec.program.display()).into()))?;
-        let stdin = child.stdin.take().expect("piped");
-        let stdout = child.stdout.take().expect("piped");
-        let stderr = child.stderr.take().expect("piped");
-        let child = Arc::new(Mutex::new(child));
-        Ok(Spawned {
-            stdin: Box::new(stdin),
-            stdout: Box::new(stdout),
-            stderr: Box::new(stderr),
-            kill: Box::new(move || {
-                let mut c = crate::app_state::lock(&child);
-                let _ = c.kill();
-                let _ = c.wait();
-            }),
-        })
+        spawn_adapter(spec.command()).map_err(|e| super::LaunchError::AdapterMissing(format!("{}: {e}", spec.program.display()).into()))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn alive(pid: i32) -> bool {
+        std::process::Command::new("kill").args(["-0", &pid.to_string()]).status().is_ok_and(|s| s.success())
+    }
+
+    /// Stop must end what the adapter started too (claude, its tools), not
+    /// just the adapter process.
+    #[test]
+    fn kill_ends_the_whole_process_group() {
+        let d = tempfile::tempdir().unwrap();
+        let pidfile = d.path().join("grandchild.pid");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c").arg(format!("sleep 300 & echo $! > {}; wait", pidfile.display()));
+        let mut sp = spawn_adapter(cmd).unwrap();
+        let start = std::time::Instant::now();
+        let pid = loop {
+            if let Some(p) = std::fs::read_to_string(&pidfile).ok().and_then(|s| s.trim().parse::<i32>().ok()) {
+                break p;
+            }
+            assert!(start.elapsed().as_secs() < 5, "no grandchild pid");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert!(alive(pid));
+        (sp.kill)();
+        let start = std::time::Instant::now();
+        while alive(pid) {
+            assert!(start.elapsed().as_secs() < 5, "grandchild {pid} survived the kill");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
 }

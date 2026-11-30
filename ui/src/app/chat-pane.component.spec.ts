@@ -44,7 +44,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
 }
 
 async function flush(f: { detectChanges(): void; whenStable(): Promise<unknown> }) {
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 6; i++) {
     await Promise.resolve();
     f.detectChanges();
     await f.whenStable();
@@ -256,5 +256,19 @@ describe('ChatPaneComponent', () => {
     await flush(t.f);
     expect(q(t.el, '.welcome')).not.toBeNull();
     expect(q(t.el, '.loading')).toBeNull();
+  });
+
+  it('listens for updates before taking its first snapshot, so a change in between is not lost', async () => {
+    const t = setup({ type: 'running' });
+    let release: (u: () => void) => void = () => {};
+    t.api.onAcpState.mockImplementation(() => new Promise((r) => (release = r)));
+    t.f.detectChanges();
+    await Promise.resolve();
+    expect(t.api.acpState).not.toHaveBeenCalled();
+    expect(t.api.acpBlocks).not.toHaveBeenCalled();
+    release(() => {});
+    await flush(t.f);
+    expect(t.api.acpState).toHaveBeenCalled();
+    expect(t.api.acpBlocks).toHaveBeenCalled();
   });
 });

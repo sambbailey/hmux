@@ -128,8 +128,9 @@ struct Tab {
     conn: Option<Conn>,
     /// A prompt typed while the adapter starts, sent once it is ready.
     queued: Option<String>,
-    /// The open permission request: its JSON-RPC id.
-    permission_rpc: Option<Value>,
+    /// Open permission requests, oldest first: JSON-RPC id and the card.
+    /// The view shows the first; parallel tool calls can ask at once.
+    permissions: VecDeque<(Value, AcpTabState)>,
     stderr: VecDeque<u8>,
 }
 
@@ -234,6 +235,9 @@ impl AcpRuntime {
 
     /// Launch the adapter and send `initialize`; the reader takes it from there.
     fn start(&self, agent_id: &str, tab: &mut Tab, cwd: &Path) {
+        // A connection can outlive its usefulness (not logged in): end it first.
+        Self::kill(agent_id, tab);
+        tab.permissions.clear();
         tab.stderr.clear();
         match (self.0.launcher)(agent_id, cwd) {
             Ok(sp) => {
@@ -280,13 +284,16 @@ impl AcpRuntime {
         let Some(tab) = tabs.get_mut(agent_id) else { return };
         let sid = self.session_id(agent_id);
         let Some(conn) = tab.conn.as_mut() else { return };
-        if let Some(rpc) = tab.permission_rpc.take() {
+        let had_cards = !tab.permissions.is_empty();
+        for (rpc, _) in tab.permissions.drain(..) {
             Self::write(conn, &json!({"jsonrpc": "2.0", "id": rpc, "result": {"outcome": {"outcome": "cancelled"}}}));
         }
         if let Some(sid) = sid {
             Self::write(conn, &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}));
         }
-        if matches!(tab.state(), AcpTabState::Permission { .. }) {
+        if had_cards {
+            // Leave Needs you now, not when the cancelled turn finally ends.
+            self.hook(agent_id, HookEvent::ToolFinished);
             self.set_state(agent_id, tab, AcpTabState::Running);
         }
         eventlog::log(format!("acp {agent_id} cancel"));
@@ -304,12 +311,15 @@ impl AcpRuntime {
         if tab.conn.is_none() {
             return Err(AcpError::NoSuchPermission);
         }
-        let rpc = tab.permission_rpc.take().ok_or(AcpError::NoSuchPermission)?;
-        // Status first: the reply that follows the answer must land after it.
-        self.hook(agent_id, HookEvent::ToolFinished);
+        let (rpc, _) = tab.permissions.pop_front().ok_or(AcpError::NoSuchPermission)?;
+        let next = tab.permissions.front().map(|(_, card)| card.clone());
+        if next.is_none() {
+            // Status first: the reply that follows the answer must land after it.
+            self.hook(agent_id, HookEvent::ToolFinished);
+        }
         let conn = tab.conn.as_mut().expect("checked above");
         Self::write(conn, &json!({"jsonrpc": "2.0", "id": rpc, "result": {"outcome": {"outcome": "selected", "optionId": option_id}}}));
-        self.set_state(agent_id, tab, AcpTabState::Running);
+        self.set_state(agent_id, tab, next.unwrap_or(AcpTabState::Running));
         Ok(())
     }
 
@@ -320,8 +330,16 @@ impl AcpRuntime {
         if let Some(tab) = tabs.get_mut(agent_id) {
             Self::kill(agent_id, tab);
             tab.queued = None;
-            tab.permission_rpc = None;
+            tab.permissions.clear();
             self.set_state(agent_id, tab, AcpTabState::NotStarted);
+        }
+    }
+
+    /// App exit: end every adapter.
+    pub fn stop_all(&self) {
+        let ids: Vec<String> = lock(&self.0.tabs).keys().cloned().collect();
+        for id in ids {
+            self.stop(&id);
         }
     }
 
@@ -471,14 +489,20 @@ impl AcpRuntime {
                             Block::ToolUse { id, name, .. } if Some(id.as_str()) == p.pointer("/toolCall/toolCallId").and_then(Value::as_str) => Some(name.clone()),
                             _ => None,
                         })
-                        .unwrap_or_else(|| title.clone());
-                    tab.permission_rpc = Some(rpc.clone());
+                        // Never the title: for Bash it is the command, and the
+                        // tool name reaches banners and the event log.
+                        .unwrap_or_else(|| "a tool".to_string());
                     let request_id = match rpc {
                         Value::String(s) => s.clone(),
                         other => other.to_string(),
                     };
-                    self.set_state(agent_id, tab, AcpTabState::Permission { request_id, title, options });
-                    hooks.push(HookEvent::PermissionRequested { tool_name: tool });
+                    let card = AcpTabState::Permission { request_id, title, options };
+                    let first = tab.permissions.is_empty();
+                    tab.permissions.push_back((rpc.clone(), card.clone()));
+                    if first {
+                        self.set_state(agent_id, tab, card);
+                        hooks.push(HookEvent::PermissionRequested { tool_name: tool });
+                    }
                 }
                 (Some(_), Some(rpc)) => {
                     // A client method we don't offer.
@@ -576,7 +600,7 @@ impl AcpRuntime {
                 }
             }
             Pending::Prompt => {
-                tab.permission_rpc = None;
+                tab.permissions.clear();
                 self.set_state(agent_id, tab, AcpTabState::Ready);
                 let last = tab.conv.blocks_from(0).iter().rev().find_map(|b| match &b.block {
                     Block::Text { text } => Some(text.clone()),
@@ -628,9 +652,12 @@ impl AcpRuntime {
             let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
                 return;
             };
-            tab.conn = None;
+            // Reap the exited child (kill on an exited process is harmless, and waits).
+            if let Some(mut conn) = tab.conn.take() {
+                (conn.kill)();
+            }
             tab.queued = None;
-            tab.permission_rpc = None;
+            tab.permissions.clear();
             if matches!(tab.state(), AcpTabState::NotLoggedIn | AcpTabState::ClaudeNotInstalled) {
                 false
             } else {

@@ -550,7 +550,8 @@ impl Store {
     pub fn reconcile(&mut self, live_sessions: &[String]) -> Vec<String> {
         let now = now_ms();
         for a in self.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
-            if !live_sessions.contains(&a.session) && a.status != Status::Stopped {
+            // Claude (ACP) tabs have no tmux session to be live.
+            if a.has_tmux() && !live_sessions.contains(&a.session) && a.status != Status::Stopped {
                 a.status = Status::Stopped;
                 a.status_changed_ms = now;
             }
@@ -645,6 +646,17 @@ mod tests {
         assert_eq!(s.agent(&a).unwrap().acp.as_ref().unwrap().session_id.as_deref(), Some("sid-1"));
         let c = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
         assert!(!s.set_acp_session_id(&c, Some("x")), "not an ACP agent");
+    }
+
+    #[test]
+    fn reconcile_at_startup_leaves_acp_agents_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let a = s.add_acp_agent(&ws, None, "claude").unwrap();
+        s.agent_mut(&a).unwrap().status = Status::Done;
+        s.reconcile(&[]);
+        assert_eq!(s.agent(&a).unwrap().status, Status::Done);
     }
 
     #[test]

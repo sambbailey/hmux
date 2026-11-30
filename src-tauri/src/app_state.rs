@@ -618,7 +618,9 @@ impl AppState {
     }
 
     /// End an ACP agent's adapter and forget its conversation (removed).
+    /// Never call with the store locked: the runtime locks tabs → store.
     pub fn acp_forget(&self, agent_id: &str) {
+        debug_assert!(self.store.try_lock().is_ok(), "acp_forget with the store locked {agent_id}");
         if let Some(rt) = self.acp.get() {
             rt.forget(agent_id);
         }
@@ -699,7 +701,7 @@ impl AppState {
     /// `agent-removed` per agent, `workspace-removed`, `workspaces-changed`.
     pub fn remove_workspace(&self, workspace_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
         let ws = WorkspaceId(workspace_id.to_string());
-        let agents: Vec<String> = {
+        let agents: Vec<(String, String, bool)> = {
             let mut store = lock(&self.store);
             let agents: Vec<(String, String, bool)> = store
                 .workspace(&ws)
@@ -710,7 +712,7 @@ impl AppState {
                 .collect();
             for (id, session, has_tmux) in &agents {
                 if !has_tmux {
-                    self.acp_forget(id);
+                    // Forgotten below, once the store is unlocked (lock order).
                     eventlog::log(format!("agent removed {id} (acp)"));
                     continue;
                 }
@@ -724,8 +726,14 @@ impl AppState {
             }
             store.remove_workspace(&ws);
             store.save()?;
-            agents.into_iter().map(|(id, _, _)| id).collect()
+            agents
         };
+        for (id, _, has_tmux) in &agents {
+            if !has_tmux {
+                self.acp_forget(id);
+            }
+        }
+        let agents: Vec<String> = agents.into_iter().map(|(id, _, _)| id).collect();
         {
             let mut v = lock(&self.view);
             if v.focused_agent.as_ref().is_some_and(|f| agents.contains(f)) {
@@ -1774,6 +1782,27 @@ mod tests {
             let st = lock(&f.state.store);
             let a = st.agent(&id).unwrap();
             assert_eq!((a.kind, a.name.as_str()), (AgentKind::Shell, "Claude login"));
+        }
+
+        struct NoAcpSink;
+        impl crate::acp_runtime::AcpSink for NoAcpSink {
+            fn blocks_changed(&self, _: &str, _: usize) {}
+            fn state_changed(&self, _: &str, _: &crate::acp_runtime::AcpTabState) {}
+            fn agent_status(&self, _: &str, _: Status) {}
+        }
+
+        /// The ACP runtime locks tabs → store, so hmux must never call into it
+        /// with the store locked (`acp_forget` asserts that).
+        #[test]
+        fn removing_a_workspace_forgets_claude_tabs_without_the_store_locked() {
+            let f = fx();
+            let l: crate::acp_runtime::Launcher =
+                Arc::new(|_: &str, _: &Path| Err(crate::acp_runtime::LaunchError::ClaudeNotInstalled));
+            let _ = f.state.acp.set(crate::acp_runtime::AcpRuntime::new(f.state.core.clone(), Arc::new(NoAcpSink), l));
+            spawn_acp(&f);
+            let mut sink = RecSink::default();
+            f.state.remove_workspace(&f.ws.0, &mut sink).unwrap();
+            assert!(reload(&f).workspace(&f.ws).is_none());
         }
 
         #[test]

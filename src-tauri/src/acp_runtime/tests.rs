@@ -28,6 +28,8 @@ struct Script {
     hang: bool,
     /// The adapter exits mid-prompt after writing this to stderr.
     crash_with: Option<String>,
+    /// The prompt asks for two permissions at once (parallel tool calls).
+    two_permissions: bool,
 }
 
 #[derive(Default)]
@@ -92,7 +94,14 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                         break;
                     }
                     prompt_id = Some(id.clone());
-                    if script.permission {
+                    if script.two_permissions {
+                        perm_sent = true;
+                        for (rid, tool) in [(900, "Bash"), (901, "Write")] {
+                            send(&mut out, json!({"jsonrpc": "2.0", "id": rid, "method": "session/request_permission", "params": {
+                                "sessionId": sid, "toolCall": {"toolCallId": format!("t{rid}"), "title": format!("{tool} secret-command --token abc")},
+                                "options": [{"optionId": "allow-once", "name": "Yes", "kind": "allow_once"}]}}));
+                        }
+                    } else if script.permission {
                         perm_sent = true;
                         send(&mut out, update(sid, json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Write a.txt",
                             "_meta": {"claudeCode": {"toolName": "Write"}}, "status": "pending"})));
@@ -109,6 +118,15 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                 (Some("session/cancel"), None) => {
                     if let Some(pid) = prompt_id.take() {
                         send(&mut out, json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "cancelled"}}));
+                    }
+                }
+                (None, Some(id)) if script.two_permissions && (id == json!(900) || id == json!(901)) => {
+                    let mut seen = lock(&seen);
+                    seen.permission_answers.push(json!({"id": id, "result": m["result"].clone()}));
+                    if seen.permission_answers.len() == 2 {
+                        if let Some(pid) = prompt_id.take() {
+                            send(&mut out, json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}}));
+                        }
                     }
                 }
                 (None, Some(id)) if perm_sent && id == json!(900) => {
@@ -454,4 +472,60 @@ fn real_adapter_answers_a_prompt() {
     assert!(matches!(st, Status::Done | Status::Idle), "{st:?}");
     println!("REAL OK: reply={reply:?} status={st:?}");
     rt.forget(&id);
+}
+
+#[test]
+fn starting_again_kills_a_still_open_connection() {
+    let f = fx(Script { logged_out: true, ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("not logged in", || f.rt.state(&f.id) == AcpTabState::NotLoggedIn);
+    assert!(!f.fake.killed.load(Ordering::SeqCst));
+    f.rt.prompt(&f.id, "again").unwrap();
+    assert_eq!(f.fake.launches.load(Ordering::SeqCst), 2);
+    assert!(f.fake.killed.load(Ordering::SeqCst), "the old adapter is ended, not orphaned");
+}
+
+#[test]
+fn an_adapter_that_exits_by_itself_is_reaped() {
+    let f = fx(Script { crash_with: Some("bye".into()), ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("crashed", || matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
+    assert!(f.fake.killed.load(Ordering::SeqCst), "kill (which waits) runs so the child is reaped");
+}
+
+#[test]
+fn concurrent_permission_requests_queue_and_cancel_answers_all() {
+    let f = fx(Script { two_permissions: true, ..Script::default() });
+    f.rt.prompt(&f.id, "go").unwrap();
+    wait_for("first card", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
+    assert_eq!(request_id, "900");
+    f.rt.answer_permission(&f.id, "900", "allow-once").unwrap();
+    wait_for("second card", || matches!(&f.rt.state(&f.id), AcpTabState::Permission { request_id, .. } if request_id == "901"));
+    f.rt.cancel(&f.id);
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    let answers = lock(&f.fake.seen).permission_answers.clone();
+    assert_eq!(answers.len(), 2);
+    assert_eq!(answers[1]["result"]["outcome"]["outcome"], "cancelled");
+}
+
+#[test]
+fn permission_banner_names_the_tool_never_its_command_text() {
+    let f = fx(Script { two_permissions: true, ..Script::default() });
+    f.rt.prompt(&f.id, "go").unwrap();
+    wait_for("needs you", || status(&f) == Status::NeedsYou);
+    let banners = lock(&f.banners.0).join("\n");
+    assert!(!banners.contains("secret-command"), "{banners}");
+    let log = std::fs::read_to_string(f.core.paths.data_dir.join("events.log")).unwrap_or_default();
+    assert!(!log.contains("secret-command"), "event log leaks: {log}");
+    f.rt.cancel(&f.id);
+}
+
+#[test]
+fn stop_all_ends_every_adapter() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.stop_all();
+    assert!(f.fake.killed.load(Ordering::SeqCst));
 }
