@@ -122,6 +122,13 @@ pub enum WireMessage {
 /// How long a connection is read on the accept thread before it is moved to
 /// its own thread (keeps arrival order for normal hooks).
 const INLINE_BUDGET: Duration = Duration::from_millis(25);
+/// After this many connections in a row sent nothing within the inline
+/// budget, stop waiting inline for [`IDLE_WINDOW`]: a flood of silent
+/// clients must not cost [`INLINE_BUDGET`] each on the accept thread.
+const IDLE_STRIKES: u32 = 3;
+/// How long the inline wait stays off after [`IDLE_STRIKES`] idle clients
+/// (measured from the last idle one).
+const IDLE_WINDOW: Duration = Duration::from_secs(1);
 /// Overall deadline for one connection, however slowly it trickles bytes.
 const CLIENT_DEADLINE: Duration = Duration::from_secs(2);
 /// Longest accepted line.
@@ -257,14 +264,46 @@ impl HookServer {
         std::thread::Builder::new()
             .name("hmux-hook-server".into())
             .spawn(move || {
+                let mut idle = IdleState::default();
                 for conn in self.listener.incoming() {
                     match conn {
-                        Ok(stream) => handle_conn(stream, &h),
+                        Ok(stream) => handle_conn(stream, &h, &mut idle),
                         Err(e) => eprintln!("hmux ipc: accept failed: {e}"),
                     }
                 }
             })
             .expect("spawn hook server thread")
+    }
+}
+
+/// Idle-client bookkeeping for the accept thread (see [`IDLE_STRIKES`]).
+#[derive(Default)]
+struct IdleState {
+    strikes: u32,
+    last: Option<Instant>,
+}
+
+impl IdleState {
+    /// The inline read budget for the next connection.
+    fn budget(&self, now: Instant) -> Duration {
+        let recent = self.last.is_some_and(|t| now.duration_since(t) < IDLE_WINDOW);
+        if self.strikes >= IDLE_STRIKES && recent {
+            Duration::ZERO
+        } else {
+            INLINE_BUDGET
+        }
+    }
+
+    /// A connection was read inline: finished (`true`) or still open and
+    /// silent (`false`, one more strike).
+    fn record(&mut self, finished: bool, now: Instant) {
+        if finished {
+            self.strikes = 0;
+        } else {
+            let stale = self.last.is_none_or(|t| now.duration_since(t) >= IDLE_WINDOW);
+            self.strikes = if stale { 1 } else { self.strikes + 1 };
+            self.last = Some(now);
+        }
     }
 }
 
@@ -277,10 +316,16 @@ struct Handlers {
 /// How long a reply may take to write.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 
-fn handle_conn(mut stream: UnixStream, h: &Arc<Handlers>) {
+fn handle_conn(mut stream: UnixStream, h: &Arc<Handlers>, idle: &mut IdleState) {
     let start = Instant::now();
     let mut buf = Vec::new();
-    if read_lines(&mut stream, &mut buf, start + INLINE_BUDGET, h) {
+    let budget = idle.budget(start);
+    let finished = read_lines(&mut stream, &mut buf, start + budget, h);
+    // A zero budget learns nothing about the client: only real waits count.
+    if !budget.is_zero() {
+        idle.record(finished, Instant::now());
+    }
+    if finished {
         return;
     }
     let h = h.clone();
@@ -717,5 +762,44 @@ mod tests {
         assert_eq!(mk(Some("a1"), None).agent_effort(), None);
         assert_eq!(mk(Some("a1"), Some("ultracode")).agent_effort(), None);
         assert_eq!(mk(Some("a1"), Some("")).agent_effort(), None);
+    }
+
+    #[test]
+    fn many_idle_clients_do_not_delay_a_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("hmux.sock");
+        let _rx = echo_server(&sock, Duration::ZERO);
+        // 100 clients that connect and never send a byte.
+        let idle: Vec<UnixStream> = (0..100).map(|_| UnixStream::connect(&sock).unwrap()).collect();
+        let start = Instant::now();
+        let r = request(&sock, &req(1, "echo", serde_json::json!(null)), Duration::from_secs(5)).unwrap();
+        assert!(r.ok);
+        assert!(start.elapsed() < Duration::from_millis(500), "reply took {:?}", start.elapsed());
+        drop(idle);
+    }
+
+    #[test]
+    fn hooks_still_arrive_in_order_after_idle_clients_settle() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("hmux.sock");
+        let rx = collect(HookServer::bind(&sock).unwrap());
+        let idle: Vec<UnixStream> = (0..10).map(|_| UnixStream::connect(&sock).unwrap()).collect();
+        for i in 0..5 {
+            send(&sock, &msg(i), Duration::from_millis(300)).unwrap();
+        }
+        let mut got = vec![];
+        for _ in 0..5 {
+            got.push(rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        }
+        got.sort_by_key(|m| m.ts_ms);
+        assert_eq!(got, (0..5).map(msg).collect::<Vec<_>>(), "every hook delivered");
+        drop(idle);
+        // After a quiet second the server reads inline again: order preserved.
+        std::thread::sleep(Duration::from_millis(1100));
+        for i in 10..15 {
+            send(&sock, &msg(i), Duration::from_millis(300)).unwrap();
+        }
+        let got: Vec<u64> = (0..5).map(|_| rx.recv_timeout(Duration::from_secs(2)).unwrap().ts_ms).collect();
+        assert_eq!(got, vec![10, 11, 12, 13, 14], "arrival order after the strike window");
     }
 }
