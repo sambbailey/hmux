@@ -80,6 +80,53 @@ describe('TerminalPaneComponent', () => {
     return f;
   }
 
+  it('shows_connecting_until_the_first_output_arrives', async () => {
+    let onData: (b: Uint8Array) => void = () => {};
+    let attached: (gen: number) => void = () => {};
+    api.attachPane.mockImplementation(((...a: unknown[]) => {
+      onData = a[3] as (b: Uint8Array) => void;
+      return new Promise<number>((res) => (attached = res));
+    }) as never);
+    const f = make();
+    const el = f.nativeElement as HTMLElement;
+    expect(el.querySelector('.loading')?.textContent).toContain('Connecting');
+    onData(new Uint8Array([104]));
+    f.detectChanges();
+    expect(el.querySelector('.loading')).toBeNull();
+    attached(5);
+    f.destroy();
+  });
+
+  it('clears_connecting_when_the_attach_fails_and_shows_the_error', async () => {
+    api.attachPane.mockImplementation((async () => {
+      throw new Error('no such agent');
+    }) as never);
+    const f = make();
+    await Promise.resolve();
+    await Promise.resolve();
+    f.detectChanges();
+    const el = f.nativeElement as HTMLElement;
+    expect(el.querySelector('.loading')).toBeNull();
+    expect(el.querySelector('.error')?.textContent).toContain('no such agent');
+  });
+
+  it('clears_connecting_shortly_after_attach_even_if_the_pane_prints_nothing', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const f = make();
+      await Promise.resolve();
+      await Promise.resolve();
+      f.detectChanges();
+      const el = f.nativeElement as HTMLElement;
+      expect(el.querySelector('.loading')).not.toBeNull();
+      vi.advanceTimersByTime(1500);
+      f.detectChanges();
+      expect(el.querySelector('.loading')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('quiet_text_input_disables_macos_writing_helpers', () => {
     const ta = document.createElement('textarea');
     quietTextInput(ta);

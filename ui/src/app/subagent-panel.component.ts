@@ -48,6 +48,9 @@ const VERB_MS = 4000;
       <div class="note">{{ n }}</div>
     }
     <div #scroller class="body" tabindex="0" aria-label="Subagent transcript" aria-live="off">
+      @if (!loaded()) {
+        <div class="loading" role="status">Loading transcript…</div>
+      }
       <hmx-transcript-blocks [items]="items()" [hiddenCount]="hidden()" [running]="sub().running" />
     </div>
     <footer class="foot">
@@ -75,6 +78,7 @@ const VERB_MS = 4000;
     .foot { flex: none; display: flex; align-items: center; gap: 14px; min-height: 28px; padding: 0 14px; border-top: 1px solid var(--hairline); font-size: 12px; color: var(--text-3); font-family: ui-monospace, 'SF Mono', Menlo, monospace; }
     .foot:empty { display: none; }
     .stuck, .running-tool { color: #c8a86b; }
+    .loading { padding: 14px 0; color: var(--text-3); font-size: 12px; }
   `,
 })
 export class SubagentPanelComponent implements OnInit {
@@ -88,6 +92,8 @@ export class SubagentPanelComponent implements OnInit {
   protected readonly totals = signal<Totals>(EMPTY_TOTALS);
   protected readonly now = signal(Date.now());
   protected readonly note = signal<string | null>(null);
+  /** False until the first read has come back (success or failure). */
+  protected readonly loaded = signal(false);
 
   protected readonly items = computed(() => buildView(this.blocks()));
   protected readonly status = computed(() =>
@@ -152,6 +158,7 @@ export class SubagentPanelComponent implements OnInit {
     } catch (e) {
       this.note.set(typeof e === 'string' ? e : 'Could not read the transcript.');
     } finally {
+      this.loaded.set(true);
       this.busy = false;
     }
   }

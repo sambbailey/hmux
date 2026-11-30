@@ -46,6 +46,36 @@ const qa = (el: HTMLElement, sel: string) => Array.from(el.querySelectorAll<HTML
 describe('SubagentPanelComponent', () => {
   afterEach(() => vi.useRealTimers());
 
+  it('shows "Loading transcript…" until the first read returns', async () => {
+    let finish: (c: TranscriptChunk) => void = () => {};
+    const fn = vi.fn().mockImplementationOnce(() => new Promise<TranscriptChunk>((res) => (finish = res)));
+    fn.mockResolvedValue(chunk([], 10));
+    TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: { subagentTranscript: fn } }] });
+    const f = TestBed.createComponent(Host);
+    f.detectChanges();
+    const el = f.nativeElement as HTMLElement;
+    expect(q(el, '.loading')!.textContent).toContain('Loading transcript');
+    finish(chunk([prompt('go')], 10));
+    await flush(f);
+    expect(q(el, '.loading')).toBeNull();
+    expect(q(el, '.prompt-text')!.textContent).toContain('go');
+  });
+
+  it('an empty transcript stops loading and a failed first read shows the note instead', async () => {
+    const empty = setup([chunk([], 0)]);
+    empty.f.detectChanges();
+    await flush(empty.f);
+    expect(q(empty.el, '.loading')).toBeNull();
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: { subagentTranscript: vi.fn().mockRejectedValue('transcript not found') } }] });
+    const f = TestBed.createComponent(Host);
+    f.detectChanges();
+    await flush(f);
+    const el = f.nativeElement as HTMLElement;
+    expect(q(el, '.loading')).toBeNull();
+    expect(q(el, '.note')!.textContent).toContain('transcript not found');
+  });
+
   it('header reads "From main · <label>", shows the meta, and has no input field', async () => {
     const { f, el } = setup([chunk([prompt('Do it')], 10)]);
     f.detectChanges();

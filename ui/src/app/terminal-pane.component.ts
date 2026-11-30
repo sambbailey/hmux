@@ -16,6 +16,9 @@ import { HmuxApi } from './api.service';
 import { matchShortcut } from './shortcuts';
 import { PaneClipboard, decodeOsc52, isCopyKey, isPasteKey } from './clipboard';
 
+/** How long "Connecting…" stays after attach when the pane prints nothing. */
+const LOADING_MAX_MS = 1500;
+
 /** Agent whose pane last reported focus to the backend (shared by panes). */
 let focusedPane: string | null = null;
 
@@ -75,6 +78,9 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
   selector: 'hmx-terminal-pane',
   template: `
     <div #host class="host"></div>
+    @if (loading()) {
+      <div class="loading" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>Connecting…</div>
+    }
     @if (exited()) {
       <div class="ended">[session ended]</div>
     }
@@ -90,6 +96,16 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
       :host { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; background: var(--pane-bg, #0a0a0b); }
       /* No padding or border: FitAddon measures this element. */
       .host { flex: 1; min-height: 0; padding: 0; border: 0; }
+      .loading {
+        position: absolute; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; gap: 10px;
+        pointer-events: none; color: var(--text-3); font: 12px system-ui, sans-serif; background: var(--pane-bg, #0a0a0b);
+      }
+      .spinner {
+        width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--text-3);
+        animation: hmx-spin 0.8s linear infinite;
+      }
+      @keyframes hmx-spin { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
       .ended { font-family: ui-monospace, Menlo, monospace; padding: 4px; color: var(--text-2); }
       .ended.error { color: var(--danger); }
       .copied {
@@ -109,6 +125,9 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
   readonly fontSize = input(13);
   readonly exited = signal(false);
   readonly error = signal<string | null>(null);
+  /** True from creation until the pane shows something (first output, a failed
+   * attach, or a short wait after attach when the pane prints nothing). */
+  readonly loading = signal(true);
   /** Brief "Copied" flash after a copy reached the clipboard; a new id per
    * copy so a repeat copy restarts the animation. */
   readonly copiedFlash = signal<number[]>([]);
@@ -117,6 +136,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
   private readonly api = inject(HmuxApi);
   private readonly clipboard = inject(PaneClipboard);
   private copiedTimer?: ReturnType<typeof setTimeout>;
+  private loadingTimer?: ReturnType<typeof setTimeout>;
   /** When ⌘V last pasted from the keyboard path (dedupes a menu paste). */
   private keyPasteAt = 0;
   private readonly hostRef = viewChild.required<ElementRef<HTMLElement>>('host');
@@ -257,7 +277,10 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     this.reportFocus();
 
     this.api
-      .attachPane(id, term.cols, term.rows, (bytes) => term.write(bytes))
+      .attachPane(id, term.cols, term.rows, (bytes) => {
+        this.loading.set(false);
+        term.write(bytes);
+      })
       .then((gen) => {
         this.gen = gen;
         if (this.destroyed) {
@@ -266,6 +289,8 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
           return;
         }
         this.attached = true;
+        // A pane that prints nothing must not stay "Connecting…".
+        this.loadingTimer = setTimeout(() => this.loading.set(false), LOADING_MAX_MS);
         // A resize debounced before attach finished was dropped; send now.
         try {
           fit.fit();
@@ -275,6 +300,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
         return this.api.resizePane(id, term.cols, term.rows).catch(() => {});
       })
       .catch((e: unknown) => {
+        this.loading.set(false);
         if (!this.destroyed) this.error.set(errText(e));
       });
   }
@@ -363,6 +389,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     this.destroyed = true;
     clearTimeout(this.resizeTimer);
     clearTimeout(this.copiedTimer);
+    clearTimeout(this.loadingTimer);
     this.observer?.disconnect();
     this.unlistenExit?.();
     this.unlistenFocus?.();
