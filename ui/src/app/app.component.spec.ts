@@ -1298,6 +1298,24 @@ describe('AppComponent', () => {
         expect(el.querySelector('hmx-subagent-panel')).toBeNull();
       });
 
+      it('a failed Message via lead shows an error that the next successful one clears', async () => {
+        const h = setup(withSubs(2));
+        h.api.prefillLead.mockRejectedValueOnce('tmux gone');
+        const f = await render();
+        const el: HTMLElement = f.nativeElement;
+        chips(f)[1].click();
+        await settle(f);
+        el.querySelector<HTMLButtonElement>('button.msg-lead')!.click();
+        await settle(f);
+        expect(el.querySelector('.error')?.textContent).toContain('Could not type into the lead');
+        chips(f)[1].click();
+        await settle(f);
+        el.querySelector<HTMLButtonElement>('button.msg-lead')!.click();
+        await settle(f);
+        expect(h.api.prefillLead).toHaveBeenCalledTimes(2);
+        expect(el.querySelector('.error')).toBeNull();
+      });
+
       it('a subagents-changed event updates and clears the chips', async () => {
         const h = setup(withSubs(2));
         const f = await render();
