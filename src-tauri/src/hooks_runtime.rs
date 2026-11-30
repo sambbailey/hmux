@@ -187,7 +187,7 @@ fn route_teammate(state: &CoreState, agent_id: &str, pane: &str, event: &HookEve
     let Some(list) = map.get_mut(agent_id) else { return };
     let Some(i) = list.iter().position(|t| t.pane_id == pane) else { return };
     match event {
-        HookEvent::PromptSubmitted | HookEvent::ToolStarting { .. } | HookEvent::ToolFinished => {
+        HookEvent::PromptSubmitted | HookEvent::TaskNotification | HookEvent::ToolStarting { .. } | HookEvent::ToolFinished => {
             list[i].status = Status::Running;
             list[i].done = false;
         }

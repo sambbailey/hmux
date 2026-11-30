@@ -32,7 +32,7 @@ pub fn transition(current: Status, ev: &HookEvent, view: ViewCtx) -> (Status, Op
     let needs = |reason: String| (Status::NeedsYou, Some(Alert::NeedsYou { reason }));
     let (new, alert) = match ev {
         HookEvent::SessionStart { .. } => (Status::Idle, None),
-        HookEvent::PromptSubmitted | HookEvent::ToolFinished => (Status::Running, None),
+        HookEvent::PromptSubmitted | HookEvent::TaskNotification | HookEvent::ToolFinished => (Status::Running, None),
         HookEvent::ToolStarting { tool_name } if tool_name == "AskUserQuestion" => {
             needs("Has a question for you".to_string())
         }
