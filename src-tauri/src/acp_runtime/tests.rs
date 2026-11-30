@@ -404,3 +404,54 @@ fn resume_without_a_stored_session_does_nothing() {
     assert_eq!(f.fake.launches.load(Ordering::SeqCst), 0);
     assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted);
 }
+
+/// The real adapter and the user's real Claude Code: one trivial prompt.
+/// Spends a little quota, so it only runs on request:
+/// `HMUX_ACP_ADAPTER=<path to claude-agent-acp> cargo test -p hmux --lib real_adapter -- --ignored`
+#[test]
+#[ignore]
+fn real_adapter_answers_a_prompt() {
+    let adapter = std::env::var_os("HMUX_ACP_ADAPTER").expect("set HMUX_ACP_ADAPTER");
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::at(dir.path());
+    paths.ensure().unwrap();
+    let mut store = Store::load(&paths.store).unwrap();
+    let ws = store.add_workspace("p", dir.path()).unwrap().0;
+    let id = store.add_acp_agent(&ws, None, "claude").unwrap().0;
+    let core = Arc::new(CoreState::new(store, paths, Box::new(RecNotify(Arc::new(Banners::default())))));
+    let sink = Arc::new(RecSink::default());
+    let adapter = std::path::PathBuf::from(adapter);
+    let launcher: Launcher = Arc::new(move |_: &str, cwd: &Path| {
+        let spec = launch::adapter_spec(&launch::LaunchInputs {
+            exe_dir: Path::new("/nonexistent"),
+            dev_override: Some(&adapter),
+            cwd,
+            base_env: std::env::vars_os().collect(),
+            path_env: Some(std::ffi::OsStr::new(&hmux_core::paths::login_path())),
+            home: dirs::home_dir().as_deref(),
+        })?;
+        let mut child = spec
+            .command()
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (i, o, e) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let child = Arc::new(Mutex::new(child));
+        Ok(Spawned { stdin: Box::new(i), stdout: Box::new(o), stderr: Box::new(e), kill: Box::new(move || { let _ = lock(&child).kill(); }) })
+    });
+    let rt = AcpRuntime::new(core.clone(), sink, launcher);
+    rt.prompt(&id, "Reply with exactly the word: pong").unwrap();
+    let start = Instant::now();
+    while !(rt.state(&id) == AcpTabState::Ready && rt.blocks(&id, 0).len() >= 2) {
+        assert!(start.elapsed() < Duration::from_secs(90), "state {:?}", rt.state(&id));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let reply: String = rt.blocks(&id, 0).iter().filter_map(|b| match &b.block { Block::Text { text } => Some(text.clone()), _ => None }).collect();
+    assert!(reply.to_lowercase().contains("pong"), "{reply}");
+    let st = lock(&core.store).agent(&AgentId(id.clone())).unwrap().status;
+    assert!(matches!(st, Status::Done | Status::Idle), "{st:?}");
+    println!("REAL OK: reply={reply:?} status={st:?}");
+    rt.forget(&id);
+}
