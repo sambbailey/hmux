@@ -41,13 +41,70 @@ impl UsageMessage {
     }
 }
 
+/// Wire protocol version carried in [`Request::v`].
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// `hmux` → app: one JSON line, answered with one [`Response`] line on the
+/// same connection. `agent_id` is the caller's `HMUX_AGENT_ID`; `pane` and
+/// `session_id` (tmux pane / Claude session) are optional caller identity
+/// for pane-level features. Unknown fields are ignored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Request {
+    pub v: u32,
+    pub id: u64,
+    pub agent_id: String,
+    pub op: String,
+    #[serde(default)]
+    pub args: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ErrorBody {
+    pub code: String,
+    pub message: String,
+}
+
+/// App → `hmux`: `{"id":…,"ok":true,"data":…}` or
+/// `{"id":…,"ok":false,"error":{"code":…,"message":…}}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Response {
+    pub id: u64,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorBody>,
+}
+
+impl Response {
+    pub fn ok(id: u64, data: serde_json::Value) -> Response {
+        Response { id, ok: true, data: Some(data), error: None }
+    }
+
+    pub fn err(id: u64, code: &str, message: impl Into<String>) -> Response {
+        Response {
+            id,
+            ok: false,
+            data: None,
+            error: Some(ErrorBody { code: code.into(), message: message.into() }),
+        }
+    }
+}
+
 /// Every line the server accepts. Untagged: a hook line has `agent_id`,
-/// `event` and `ts_ms`; anything else is a usage line (all fields
-/// optional), so old hooks keep working unchanged.
+/// `event` and `ts_ms`; a request has `v`, `id`, `agent_id` and `op`;
+/// anything else is a usage line (all fields optional), so old hooks keep
+/// working unchanged. `Request` must stay before `Usage`, which matches
+/// any object.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(untagged)]
 pub enum WireMessage {
     Hook(HookMessage),
+    Request(Request),
     Usage(UsageMessage),
 }
 
@@ -71,6 +128,43 @@ pub fn send<T: Serialize>(socket: &Path, msg: &T, timeout: Duration) -> std::io:
     stream.write_all(&line)?;
     stream.flush()?;
     stream.shutdown(std::net::Shutdown::Write)
+}
+
+/// Send `req` and wait up to `timeout` for the one-line reply.
+pub fn request(socket: &Path, req: &Request, timeout: Duration) -> std::io::Result<Response> {
+    let deadline = Instant::now() + timeout;
+    let mut line = serde_json::to_vec(req).map_err(std::io::Error::other)?;
+    line.push(b'\n');
+    let mut stream = UnixStream::connect(socket)?;
+    stream.set_write_timeout(Some(timeout))?;
+    stream.write_all(&line)?;
+    stream.flush()?;
+    stream.shutdown(std::net::Shutdown::Write)?;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::Error::new(ErrorKind::TimedOut, "no reply from hmux"));
+        }
+        let _ = stream.set_read_timeout(Some(left));
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.contains(&b'\n') {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return Err(std::io::Error::new(ErrorKind::TimedOut, "no reply from hmux"));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    serde_json::from_slice(buf.trim_ascii())
+        .map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e))
 }
 
 #[derive(Debug)]
@@ -130,6 +224,7 @@ impl HookServer {
     ) -> std::thread::JoinHandle<()> {
         let on_msg: OnMsg = Arc::new(move |m: WireMessage| match m {
             WireMessage::Hook(h) => on_hook(h),
+            WireMessage::Request(_) => {}
             WireMessage::Usage(u) => on_usage(u),
         });
         std::thread::Builder::new()
@@ -419,5 +514,36 @@ mod tests {
         drop(s);
         send(&sock, &msg(9), Duration::from_millis(300)).unwrap();
         assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), msg(9));
+    }
+
+    #[test]
+    fn request_round_trips_through_wire_message() {
+        let line = r#"{"v":1,"id":7,"agent_id":"a1","op":"term.ls","args":{"x":1}}"#;
+        let WireMessage::Request(r) = serde_json::from_str(line).unwrap() else {
+            panic!("not a request")
+        };
+        assert_eq!((r.v, r.id, r.agent_id.as_str(), r.op.as_str()), (1, 7, "a1", "term.ls"));
+        assert_eq!(r.args["x"], 1);
+        assert_eq!(r.pane, None);
+        let h: WireMessage = serde_json::from_slice(&serde_json::to_vec(&msg(2)).unwrap()).unwrap();
+        assert_eq!(h, WireMessage::Hook(msg(2)));
+        assert!(matches!(serde_json::from_str::<WireMessage>("{}").unwrap(), WireMessage::Usage(_)));
+    }
+
+    #[test]
+    fn request_ignores_unknown_fields() {
+        let line = r#"{"v":1,"id":1,"agent_id":"a","op":"x","future":true}"#;
+        assert!(matches!(serde_json::from_str::<WireMessage>(line).unwrap(), WireMessage::Request(_)));
+    }
+
+    #[test]
+    fn response_err_shape() {
+        let r = Response::err(3, "not_found", "no such tab");
+        assert!(!r.ok);
+        assert_eq!(r.id, 3);
+        assert_eq!(r.error.as_ref().unwrap().code, "not_found");
+        let ok = Response::ok(4, serde_json::json!({"a": 1}));
+        assert!(ok.ok && ok.error.is_none());
+        assert_eq!(ok.data.unwrap()["a"], 1);
     }
 }
