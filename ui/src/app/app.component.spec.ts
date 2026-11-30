@@ -76,6 +76,7 @@ function setup(
     getUsage: vi.fn(async (): Promise<unknown> => null),
     writePane: vi.fn(async () => {}),
     setModelChoice: vi.fn(async () => {}),
+    authStatus: vi.fn(async () => ({ loggedIn: true, email: 'a@b.c', orgName: null, plan: null })),
     ...over,
     onUsageChanged: async (cb: any) => ((handlers['usage'] = cb), () => {}),
     onUsageStatus: async () => () => {},
@@ -965,6 +966,48 @@ describe('AppComponent', () => {
     h['drop']({ type: 'drop', paths: ['/x/My File.png'] });
     await settle(f);
     expect(h.api.writePane).toHaveBeenCalledWith(f.componentInstance.selectedId(), '/x/My\\ File.png ');
+  });
+
+  describe('account check', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it('window focus asks for the login status, at most once per 2 s', async () => {
+      const h = setup(twoAgents);
+      const f = await render();
+      let now = 1_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      window.dispatchEvent(new Event('focus'));
+      expect(h.api.authStatus).toHaveBeenCalledTimes(1);
+      now += 500;
+      window.dispatchEvent(new Event('focus'));
+      expect(h.api.authStatus).toHaveBeenCalledTimes(1);
+      now += 2000;
+      window.dispatchEvent(new Event('focus'));
+      expect(h.api.authStatus).toHaveBeenCalledTimes(2);
+      f.destroy();
+    });
+
+    it('becoming visible asks too; a failure is ignored', async () => {
+      const h = setup(twoAgents, { authStatus: vi.fn(async () => { throw new Error('nope'); }) });
+      const f = await render();
+      vi.spyOn(Date, 'now').mockReturnValue(5_000_000);
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(h.api.authStatus).toHaveBeenCalledTimes(1);
+      await settle(f);
+      f.destroy();
+    });
+
+    it('selecting a Claude tab asks', async () => {
+      const withAcp = { ...twoAgents, workspaces: [{ ...twoAgents.workspaces[0], agents: [...twoAgents.workspaces[0].agents, { id: 'c1', name: 'Claude', status: 'idle', kind: 'acp' as const }] }] };
+      const h = setup(withAcp, { acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false, onAcpBlocks: async () => () => {}, onAcpState: async () => () => {}, onAcpCommands: async () => () => {}, acpCommands: async () => [] });
+      const f = await render();
+      const before = h.api.authStatus.mock.calls.length;
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+      f.componentInstance.select('c1');
+      await settle(f);
+      expect(h.api.authStatus.mock.calls.length).toBeGreaterThan(before);
+      f.destroy();
+    });
   });
 
   it('no tab gets a Beta tag of its own', async () => {

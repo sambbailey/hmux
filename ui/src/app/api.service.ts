@@ -369,11 +369,7 @@ export class HmuxApi {
   acpReload(agentId: string): Promise<void> {
     return invoke<void>('acp_reload', { agentId });
   }
-  /** Reload every Claude tab (after the account changed outside hmux's own login). */
-  acpReloadAll(): Promise<void> {
-    return invoke<void>('acp_reload_all');
-  }
-  /** Whether Claude Code is logged in, and as whom. */
+  /** Whether Claude Code is logged in, and as whom. Rust reloads the Claude tabs if the account changed since the last call. */
   authStatus(): Promise<AuthStatus> {
     return invoke<AuthStatus>('acp_auth_status');
   }

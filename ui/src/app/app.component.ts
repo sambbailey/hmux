@@ -6,6 +6,7 @@ import {
   afterRenderEffect,
   OnDestroy,
   OnInit,
+  HostListener,
   computed,
   effect,
   untracked,
@@ -680,7 +681,40 @@ export class AppComponent implements OnInit, OnDestroy {
   private unlisteners: (() => void)[] = [];
   private destroyed = false;
 
+  /** When the account was last checked (ms), to throttle the checks. */
+  private authCheckedAt = 0;
+
+  /**
+   * Ask Rust for the login status. It reloads the Claude tabs when the account
+   * changed, so a login done in a Terminal tab or outside hmux is noticed even
+   * with no chat pane mounted. At most once per 2 s; errors ignored.
+   */
+  private checkAccount(): void {
+    const now = Date.now();
+    if (now - this.authCheckedAt < 2000) return;
+    this.authCheckedAt = now;
+    try {
+      this.api.authStatus().catch(() => {});
+    } catch {
+      // not available
+    }
+  }
+
+  @HostListener('window:focus')
+  protected onWindowFocus(): void {
+    this.checkAccount();
+  }
+
+  @HostListener('document:visibilitychange')
+  protected onVisibility(): void {
+    if (document.visibilityState === 'visible') this.checkAccount();
+  }
+
   constructor() {
+    // Selecting a Claude tab: has the account changed meanwhile?
+    effect(() => {
+      if (this.selectedAgent()?.kind === 'acp') untracked(() => this.checkAccount());
+    });
     // Focus and select an inline rename field when it appears.
     effect(() => {
       const el = this.renameRef()?.nativeElement ?? this.wsRenameRef()?.nativeElement;

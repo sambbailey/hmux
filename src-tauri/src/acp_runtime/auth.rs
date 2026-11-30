@@ -39,6 +39,20 @@ pub fn parse_status(json: &str) -> Result<AuthStatus, String> {
     Ok(AuthStatus { logged_in: r.logged_in, email: r.email, org_name: r.org_name, plan: r.subscription_type })
 }
 
+/// The account identity hmux last saw: logged in, and as whom.
+pub type Who = (bool, Option<String>);
+
+/// The identity of a status, as compared between observations.
+pub fn who(s: &AuthStatus) -> Who {
+    (s.logged_in, s.email.clone())
+}
+
+/// Whether the account differs from the last one seen. The first observation
+/// (`None`) is never a change.
+pub fn account_changed(prev: &Option<Who>, now: &AuthStatus) -> bool {
+    prev.as_ref().is_some_and(|p| *p != who(now))
+}
+
 /// What `claude auth login` did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -159,6 +173,21 @@ mod tests {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
     use std::path::PathBuf;
+
+    fn st(logged_in: bool, email: Option<&str>) -> AuthStatus {
+        AuthStatus { logged_in, email: email.map(String::from), org_name: None, plan: None }
+    }
+
+    #[test]
+    fn account_changed_cases() {
+        let a = Some((true, Some("a@x.com".to_string())));
+        assert!(!account_changed(&None, &st(true, Some("a@x.com"))));
+        assert!(!account_changed(&a, &st(true, Some("a@x.com"))));
+        assert!(!account_changed(&a, &AuthStatus { org_name: Some("o".into()), plan: Some("max".into()), ..st(true, Some("a@x.com")) }));
+        assert!(account_changed(&a, &st(true, Some("b@x.com"))));
+        assert!(account_changed(&a, &st(false, None)));
+        assert!(account_changed(&Some((false, None)), &st(true, Some("a@x.com"))));
+    }
 
     fn fake_output(code: i32, stdout: &str, stderr: &str) -> Output {
         Output {

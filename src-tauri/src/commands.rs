@@ -1,7 +1,7 @@
 //! `#[tauri::command]` handlers. Names are exact — the UI relies on them.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use hmux_core::ids::{AgentId, WorkspaceId};
 use hmux_core::status::Status;
@@ -732,22 +732,43 @@ async fn run_claude_auth(args: &'static [&'static str], timeout: std::time::Dura
         .map_err(|e| e.to_string())?
 }
 
-/// Who Claude Code is logged in as.
-#[tauri::command]
-pub async fn acp_auth_status() -> CmdResult<crate::acp_runtime::auth::AuthStatus> {
+/// Run `claude auth status --json`.
+async fn fetch_auth_status() -> CmdResult<crate::acp_runtime::auth::AuthStatus> {
     let out = run_claude_auth(&["auth", "status", "--json"], std::time::Duration::from_secs(10)).await?;
     crate::acp_runtime::auth::parse_status(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// The account hmux last saw. A change seen by `acp_auth_status` (a login in a
+/// Terminal tab, or outside hmux) reloads every Claude tab.
+static LAST_ACCOUNT: Mutex<Option<crate::acp_runtime::auth::Who>> = Mutex::new(None);
+
+/// After hmux's own login/logout reloaded the tabs: remember the new account so
+/// the next `acp_auth_status` doesn't reload them again.
+async fn remember_account() {
+    if let Ok(s) = fetch_auth_status().await {
+        *lock(&LAST_ACCOUNT) = Some(crate::acp_runtime::auth::who(&s));
+    }
+}
+
+/// Who Claude Code is logged in as. Reloads every Claude tab if that changed
+/// since the last look.
+#[tauri::command]
+pub async fn acp_auth_status(state: State<'_, AppState>) -> CmdResult<crate::acp_runtime::auth::AuthStatus> {
+    let s = fetch_auth_status().await?;
+    let changed = {
+        let mut last = lock(&LAST_ACCOUNT);
+        let c = crate::acp_runtime::auth::account_changed(&last, &s);
+        *last = Some(crate::acp_runtime::auth::who(&s));
+        c
+    };
+    if changed {
+        acp(&state)?.reload_all();
+    }
+    Ok(s)
+}
+
 /// Set while `claude auth login` or `logout` runs; one at a time app-wide.
 static AUTH_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Reload every Claude tab (after the account changed outside hmux's own login).
-#[tauri::command]
-pub fn acp_reload_all(state: State<'_, AppState>) -> CmdResult<()> {
-    acp(&state)?.reload_all();
-    Ok(())
-}
 
 /// Run `claude auth login`; on success every Claude tab reloads with the new account.
 #[tauri::command]
@@ -757,6 +778,7 @@ pub async fn acp_auth_login(state: State<'_, AppState>) -> CmdResult<crate::acp_
     let outcome = crate::acp_runtime::auth::login_outcome(&out)?;
     if outcome == crate::acp_runtime::auth::LoginOutcome::Done {
         acp(&state)?.reload_all();
+        remember_account().await;
     }
     Ok(outcome)
 }
@@ -771,6 +793,7 @@ pub async fn acp_auth_logout(state: State<'_, AppState>) -> CmdResult<()> {
         return Err(if e.is_empty() { "logout failed".into() } else { e });
     }
     acp(&state)?.reload_all();
+    remember_account().await;
     Ok(())
 }
 

@@ -3,7 +3,6 @@ import {
   Component,
   DestroyRef,
   ElementRef,
-  HostListener,
   Injectable,
   OnInit,
   afterRenderEffect,
@@ -575,15 +574,6 @@ export class ChatPaneComponent implements OnInit {
     if (el) this.caret.set(el.selectionStart ?? el.value.length);
   }
 
-  /** The window came back: a login done in a Terminal tab shows up without opening a menu. */
-  @HostListener('window:focus')
-  protected onWindowFocus(): void {
-    void this.refreshAuth();
-  }
-
-  /** An hmux action is refreshing the account itself (its Rust side already reloaded the tabs). */
-  private ownChange = false;
-
   private refreshAuth(): Promise<void> {
     return this.api
       .authStatus()
@@ -593,9 +583,6 @@ export class ChatPaneComponent implements OnInit {
         const same = c && c.loggedIn === a.loggedIn && c.email === a.email && c.orgName === a.orgName && c.plan === a.plan;
         if (same) return;
         this.auth.set(a);
-        // The account changed outside hmux's own login (e.g. in a Terminal tab): running tabs hold the old one.
-        const who = (x: AuthStatus) => (x.loggedIn ? (x.email ?? '') : null);
-        if (c && who(c) !== who(a) && !this.ownChange) void this.api.acpReloadAll().catch(() => {});
       })
       .catch(() => {});
   }
@@ -663,11 +650,7 @@ export class ChatPaneComponent implements OnInit {
     } finally {
       this.acting.set(null);
     }
-    if (id !== 'reload') {
-      this.ownChange = true;
-      await this.refreshAuth();
-      this.ownChange = false;
-    }
+    if (id !== 'reload') await this.refreshAuth();
   }
 
   protected onKeydown(e: KeyboardEvent): void {
