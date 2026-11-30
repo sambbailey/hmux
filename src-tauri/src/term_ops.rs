@@ -460,4 +460,29 @@ mod tests {
         let (r, _) = call(&f, &f.caller.0, "term.read", json!({"target": "zzz"}));
         assert_eq!(code(r), "not_found");
     }
+
+    #[test]
+    fn request_over_socket_lists_callers_tabs() {
+        use hmux_core::ipc::{request, HookServer};
+        let f = fx();
+        let state = Arc::new(f);
+        let st = state.clone();
+        let _h = HookServer::bind(&state.state.paths.socket).unwrap().spawn_full(
+            |_| {},
+            |_| {},
+            move |req| handle(&st.state, req, &mut Sink::default()),
+        );
+        let req = Request {
+            v: PROTOCOL_VERSION,
+            id: 9,
+            agent_id: state.caller.0.clone(),
+            op: "term.ls".into(),
+            args: json!({}),
+            pane: Some("%3".into()),
+            session_id: None,
+        };
+        let r = request(&state.state.paths.socket, &req, Duration::from_secs(3)).unwrap();
+        assert_eq!(r.id, 9);
+        assert_eq!(ok(r)[0]["name"], "boss");
+    }
 }

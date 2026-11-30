@@ -328,7 +328,8 @@ pub fn start(app: AppHandle) -> anyhow::Result<()> {
     let server_app = app.clone();
     let usage_core = core.clone();
     let usage_app = app.clone();
-    server.spawn_with(
+    let request_app = app.clone();
+    server.spawn_full(
         move |msg| {
             let mut sink = AppSink(server_app.clone());
             refresh_app_active(&server_app, &server_core);
@@ -336,6 +337,10 @@ pub fn start(app: AppHandle) -> anyhow::Result<()> {
             handle_msg_with(&server_core, msg, &mut sink, &live);
         },
         move |msg| crate::agent_model::handle(&usage_core, msg, &usage_app),
+        move |req| {
+            let state = request_app.state::<AppState>();
+            crate::term_ops::handle(&state, req, &mut AppSink(request_app.clone()))
+        },
     );
     let live = |s: &str| tmux_session_live(&app, s);
     drain_spool(&core, &mut AppSink(app.clone()), &live);
