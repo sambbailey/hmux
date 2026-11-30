@@ -362,7 +362,20 @@ pub fn handle_msg_with(
     if agent.kind == AgentKind::Shell {
         agent.claude_active = !matches!(msg.event, HookEvent::SessionEnded { .. });
     }
-    let (new, alert) = transition(base, &msg.event, view);
+    let (mut new, mut alert) = transition(base, &msg.event, view);
+    // The lead ending its own turn while its background subagents or running
+    // teammates are still working is not "done": it stays idle (plan decision
+    // 2) and raises no Finished banner. The final Stop, with none running,
+    // is the one that finishes.
+    if matches!(msg.event, HookEvent::Stopped { .. })
+        && new == Status::Done
+        && (crate::subagents_runtime::has_running(state, &msg.agent_id, now_ms())
+            || crate::teams_runtime::has_running(state, &msg.agent_id))
+    {
+        eventlog::log(format!("stop for {} with subagents/teammates running: idle, no banner", msg.agent_id));
+        new = Status::Idle;
+        alert = None;
+    }
     let claude_active = agent.claude_active;
     if claude_active != was_active {
         eventlog::log(format!("claude_active {} {was_active} → {claude_active}", msg.agent_id));
@@ -860,6 +873,74 @@ mod tests {
         let a = store.agent(&AgentId(f.agent.clone())).unwrap();
         assert_eq!(a.status, Status::Running);
         assert_eq!(a.claude_session_id, None);
+    }
+
+    fn stop() -> HookEvent {
+        HookEvent::Stopped { last_message: Some("Both launched. Waiting.".into()) }
+    }
+
+    fn start_sub(f: &Fixture, sink: &mut RecSink) {
+        handle_msg(&f.state, msg_sub(&f.agent, HookEvent::SubagentStarted), sink);
+    }
+
+    #[test]
+    fn lead_stop_with_running_subagent_goes_idle_without_banner() {
+        let f = fixture();
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        start_sub(&f, &mut sink);
+        handle_msg(&f.state, msg(&f.agent, stop()), &mut sink);
+        assert_eq!(lead_status(&f), Status::Idle);
+        assert!(f.banners.lock().unwrap().is_empty(), "no Finished banner while a subagent runs");
+    }
+
+    #[test]
+    fn one_finished_banner_when_the_last_subagent_is_done() {
+        let f = fixture();
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        start_sub(&f, &mut sink);
+        handle_msg(&f.state, msg(&f.agent, stop()), &mut sink);
+        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        handle_msg(&f.state, msg_sub(&f.agent, HookEvent::SubagentStopped { last_message: None, transcript_path: None }), &mut sink);
+        handle_msg(&f.state, msg(&f.agent, stop()), &mut sink);
+        assert_eq!(lead_status(&f), Status::Done);
+        assert_eq!(f.banners.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_stale_subagent_does_not_hold_the_lead_back() {
+        let f = fixture();
+        let mut sink = RecSink::default();
+        start_sub(&f, &mut sink);
+        f.state.subagents.lock().unwrap().get_mut(&f.agent).unwrap().all[0].last_activity_ms = 0;
+        handle_msg(&f.state, msg(&f.agent, stop()), &mut sink);
+        assert_eq!(lead_status(&f), Status::Done);
+        assert_eq!(f.banners.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn lead_stop_with_a_running_teammate_goes_idle_but_idle_teammates_do_not_hold_it() {
+        let f = fixture();
+        with_teammates(&f, vec![tm("%1", "alpha", Status::Running)]);
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg_pane(&f.agent, stop(), "%0"), &mut sink);
+        assert_eq!(lead_status(&f), Status::Idle);
+        assert!(f.banners.lock().unwrap().is_empty());
+        with_teammates(&f, vec![tm("%1", "alpha", Status::Idle)]);
+        handle_msg(&f.state, msg_pane(&f.agent, stop(), "%0"), &mut sink);
+        assert_eq!(lead_status(&f), Status::Done);
+        assert_eq!(f.banners.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn needs_you_banners_are_unaffected_by_running_subagents() {
+        let f = fixture();
+        let mut sink = RecSink::default();
+        start_sub(&f, &mut sink);
+        handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
+        assert_eq!(lead_status(&f), Status::NeedsYou);
+        assert_eq!(f.banners.lock().unwrap().len(), 1);
     }
 
     #[test]

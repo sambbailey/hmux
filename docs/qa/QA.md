@@ -46,12 +46,12 @@ Legend: PASS · FAIL(bug) · PARTIAL · UNTESTED (reason). Detail per case in th
 - O-16 Title ring can differ from Claude's own statusline (`merge_window` plus fresher poll).
 - O-17 After an app relaunch the effort pill is hidden until the agent's next statusline push (~50 s): the live flag isn't persisted (by design: hidden until reported). Model pill unaffected.
 - O-18 A blank Dev screenshot came from capturing a covered window, not a crash.
-- O-19 Lead tab shows Done/check right after spawning a team while teammates still run; teammate label flips finished -> idle.
+- O-19 Lead tab shows Done/check right after spawning a team while teammates still run; teammate label flips finished -> idle. FIXED in c52e1b3 (lead goes Idle, not Done, while teammates run); re-verify.
 - O-20 `hmux qa key` sends no `code` and no xterm input, so ⌥⌘←/→ and typing need `eval` workarounds (KeyboardEvent with code; input event on `.xterm-helper-textarea`).
 - O-21 QA screenshots taken while the window is not frontmost show a blank terminal; activate it first.
 - O-22 Claude's trust dialog blocks fresh throwaway projects with project hooks.
 - From the effort review (deferred minors): `/effort`/`/model` typed into a half-typed prompt; picker specs use real sleeps; mock-api has no effort; no focus ring in the effort list when busy.
-- O-23 Global agent-teams env makes named background agents teammates (no Subagent hooks); O-24 panel shows injected system-reminder prompt row; O-25 one "Finished" banner per lead wake-up while subagents run; O-26 synthetic task-notification prompt clears done chips; O-27 lead shows Done not Idle while subagents run; O-28 SubagentStop has no last_assistant_message.
+- O-23 Global agent-teams env makes named background agents teammates (no Subagent hooks); O-24 panel shows injected system-reminder prompt row; O-25 one "Finished" banner per lead wake-up while subagents run [FIXED in c52e1b3, re-verify]; O-26 synthetic task-notification prompt clears done chips; O-27 lead shows Done not Idle while subagents run [FIXED in c52e1b3, re-verify]; O-28 SubagentStop has no last_assistant_message.
 
 ## Fixed (re-verify on the next run)
 | ID | Fix |
