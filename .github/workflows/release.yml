@@ -1,0 +1,122 @@
+# Builds the prod hmux .dmg (Apple Silicon) and attaches it to a GitHub
+# release named after the version. Trigger: push a tag like `v0.2.3` (the tag
+# must match the version in Cargo.toml and src-tauri/tauri.conf.json), or run
+# it by hand (workflow_dispatch) to get the .dmg as a build artifact only.
+#
+# The .dmg is ad-hoc signed and not notarized: macOS shows its "unidentified
+# developer" warning on first open (right-click → Open). Signing with a
+# Developer ID certificate and notarizing needs Apple secrets; see README.
+name: Release dmg
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  dmg:
+    name: Build and release the .dmg
+    runs-on: macos-14 # Apple Silicon
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the version and check it
+        id: version
+        shell: bash
+        run: |
+          conf=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          cargo=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          pkg=$(node -p "require('./package.json').version")
+          echo "version=$conf" >> "$GITHUB_OUTPUT"
+          echo "hmux $conf (Cargo $cargo, package.json $pkg)"
+          if [ "$conf" != "$cargo" ] || [ "$conf" != "$pkg" ]; then
+            echo "::error::version mismatch: tauri.conf.json $conf, Cargo.toml $cargo, package.json $pkg"
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/v* && "$GITHUB_REF_NAME" != "v$conf" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version v$conf"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ui/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix ui
+
+      - name: Build the release hook and CLI sidecars
+        run: HMUX_HOOK_PROFILE=release scripts/copy-hook.sh
+
+      - name: Build the .dmg
+        shell: bash
+        run: |
+          # The checked-in macOS config names a personal Apple Development
+          # certificate that does not exist on the runner: sign ad-hoc instead.
+          cfg='{"bundle":{"macOS":{"signingIdentity":"-"}}}'
+          # hdiutil sometimes fails to unmount its temporary image ("Resource
+          # busy"): detach leftovers and try again, up to three times.
+          for attempt in 1 2 3; do
+            if npx tauri build --bundles dmg --config "$cfg"; then exit 0; fi
+            echo "dmg build failed (attempt $attempt)"
+            for d in $(hdiutil info | awk '/^\/dev\/disk[0-9]+\t/ {print $1}' | sort -u); do
+              hdiutil detach "$d" -force || true
+            done
+            rm -f target/release/bundle/macos/rw.*.dmg
+            sleep 5
+          done
+          exit 1
+
+      - name: Find the .dmg
+        id: dmg
+        shell: bash
+        run: |
+          dmg=$(ls target/release/bundle/dmg/*.dmg | head -n 1)
+          [ -f "$dmg" ] || { echo "::error::no .dmg was produced"; exit 1; }
+          echo "path=$dmg" >> "$GITHUB_OUTPUT"
+          echo "name=$(basename "$dmg")" >> "$GITHUB_OUTPUT"
+          shasum -a 256 "$dmg"
+
+      - name: Keep the .dmg as a build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.dmg.outputs.name }}
+          path: ${{ steps.dmg.outputs.path }}
+          if-no-files-found: error
+
+      - name: Publish the release (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          DMG: ${{ steps.dmg.outputs.path }}
+        shell: bash
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DMG" --clobber
+          else
+            gh release create "$TAG" "$DMG" \
+              --title "hmux $TAG" \
+              --generate-notes \
+              --verify-tag
+          fi
