@@ -33,9 +33,23 @@ pub struct UsageMessage {
     /// Statusline `effort.level` (`low` … `max`), when the model reports one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Statusline `context_window.used_percentage` (0–100), when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_pct: Option<f64>,
 }
 
 impl UsageMessage {
+    /// The agent and its context-window usage. `Some((id, Some(pct)))` for a
+    /// reported (finite) value; `Some((id, None))` for a line that carries
+    /// the agent's model but no usable value (it has none: clear it); `None`
+    /// when the line says nothing about the agent.
+    pub fn agent_context(&self) -> Option<(&str, Option<f64>)> {
+        let id = self.agent_id.as_deref().filter(|s| !s.is_empty())?;
+        let pct = self.context_pct.filter(|p| p.is_finite());
+        let has_model = self.model_id.is_some() || self.model_display.is_some();
+        (has_model || self.context_pct.is_some()).then_some((id, pct))
+    }
+
     /// The agent and its effort level, when this message carries both and
     /// the level is a known one.
     pub fn agent_effort(&self) -> Option<(&str, &str)> {
@@ -801,5 +815,35 @@ mod tests {
         }
         let got: Vec<u64> = (0..5).map(|_| rx.recv_timeout(Duration::from_secs(2)).unwrap().ts_ms).collect();
         assert_eq!(got, vec![10, 11, 12, 13, 14], "arrival order after the strike window");
+    }
+
+    #[test]
+    fn usage_wire_with_context_round_trips() {
+        let line = r#"{"agent_id":"a1","model_display":"Opus 5.5","context_pct":6.5}"#;
+        let WireMessage::Usage(u) = serde_json::from_str(line).unwrap() else {
+            panic!("not a usage line")
+        };
+        assert_eq!(u.context_pct, Some(6.5));
+        assert_eq!(serde_json::to_string(&u).unwrap(), line);
+        let old = UsageMessage { agent_id: Some("a1".into()), ..Default::default() };
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"agent_id":"a1"}"#, "left out when unset");
+    }
+
+    #[test]
+    fn agent_context_needs_agent_and_a_model_or_context_line() {
+        let mk = |agent: Option<&str>, model: Option<&str>, ctx: Option<f64>| UsageMessage {
+            agent_id: agent.map(str::to_string),
+            model_display: model.map(str::to_string),
+            context_pct: ctx,
+            ..Default::default()
+        };
+        assert_eq!(mk(Some("a1"), Some("Opus"), Some(6.0)).agent_context(), Some(("a1", Some(6.0))));
+        assert_eq!(mk(Some("a1"), Some("Opus"), None).agent_context(), Some(("a1", None)), "model line, no value: clear");
+        assert_eq!(mk(Some("a1"), None, Some(70.0)).agent_context(), Some(("a1", Some(70.0))), "context alone counts");
+        assert_eq!(mk(Some("a1"), None, None).agent_context(), None, "nothing about the agent");
+        assert_eq!(mk(None, Some("Opus"), Some(6.0)).agent_context(), None);
+        assert_eq!(mk(Some(""), Some("Opus"), Some(6.0)).agent_context(), None);
+        assert_eq!(mk(Some("a1"), Some("Opus"), Some(f64::NAN)).agent_context(), Some(("a1", None)), "NaN is missing");
+        assert_eq!(mk(Some("a1"), Some("Opus"), Some(f64::INFINITY)).agent_context(), Some(("a1", None)));
     }
 }

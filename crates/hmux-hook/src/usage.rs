@@ -64,7 +64,17 @@ pub fn message(input: &[u8], agent_id: Option<String>, now_ms: u64) -> Option<Us
             .and_then(|l| l.as_str())
             .filter(|l| hmux_core::models::valid_effort(l))
             .map(str::to_string);
-        if msg.model_id.is_some() || msg.model_display.is_some() || msg.effort.is_some() {
+        msg.context_pct = v
+            .get("context_window")
+            .and_then(|c| c.get("used_percentage"))
+            .and_then(|p| p.as_f64())
+            .filter(|p| p.is_finite() && *p >= 0.0)
+            .map(|p| p.min(100.0));
+        if msg.model_id.is_some()
+            || msg.model_display.is_some()
+            || msg.effort.is_some()
+            || msg.context_pct.is_some()
+        {
             msg.agent_id = Some(id);
         }
     }
@@ -237,5 +247,45 @@ mod tests {
         assert_eq!(m.usage, None);
         assert_eq!(m.agent_id.as_deref(), Some("a1"));
         assert_eq!(m.effort.as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn context_percentage_is_forwarded_with_agent_id() {
+        let p = br#"{"model":{"id":"claude-opus-5-5","display_name":"Opus 5.5"},"context_window":{"used_percentage":6.4}}"#;
+        let m = message(p, Some("a1".into()), 1).unwrap();
+        assert_eq!(m.context_pct, Some(6.4));
+        assert_eq!(m.agent_id.as_deref(), Some("a1"));
+        assert_eq!(m.model_display.as_deref(), Some("Opus 5.5"));
+    }
+
+    #[test]
+    fn context_without_agent_id_is_dropped() {
+        let p = br#"{"context_window":{"used_percentage":50},"rate_limits":{"five_hour":{"used_percentage":1,"resets_at":5}}}"#;
+        let m = message(p, None, 1).unwrap();
+        assert_eq!((m.context_pct, m.agent_id), (None, None));
+    }
+
+    #[test]
+    fn context_null_string_nan_negative_over_100() {
+        let line = |ctx: &str| format!(r#"{{"model":{{"display_name":"Opus"}},"context_window":{{"used_percentage":{ctx}}}}}"#);
+        for (raw, want) in [("null", None), ("\"x\"", None), ("-5", None), ("140", Some(100.0)), ("0", Some(0.0)), ("100", Some(100.0))] {
+            let m = message(line(raw).as_bytes(), Some("a1".into()), 1).unwrap();
+            assert_eq!(m.context_pct, want, "{raw}");
+            assert_eq!(m.model_display.as_deref(), Some("Opus"), "the model still travels: {raw}");
+        }
+    }
+
+    #[test]
+    fn payload_without_context_window_leaves_it_unset() {
+        let m = message(br#"{"model":{"display_name":"Opus"}}"#, Some("a1".into()), 1).unwrap();
+        assert_eq!(m.context_pct, None);
+        let m = message(br#"{"model":{"display_name":"Opus"},"context_window":{}}"#, Some("a1".into()), 1).unwrap();
+        assert_eq!(m.context_pct, None);
+    }
+
+    #[test]
+    fn context_only_line_still_carries_agent_id() {
+        let m = message(br#"{"context_window":{"used_percentage":12}}"#, Some("a1".into()), 1).unwrap();
+        assert_eq!((m.agent_id.as_deref(), m.context_pct, m.usage), (Some("a1"), Some(12.0), None));
     }
 }
