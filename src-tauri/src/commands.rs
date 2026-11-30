@@ -157,6 +157,22 @@ pub fn focus_teammate(
     state.tmux.focus_pane(&session, &pane, zoom).map_err(|e| format!("{e:#}"))
 }
 
+/// A slice of a background subagent's transcript, from byte `from_offset`.
+#[tauri::command]
+pub fn subagent_transcript(
+    state: State<'_, AppState>,
+    agent_id: String,
+    sub_id: String,
+    from_offset: Option<u64>,
+) -> CmdResult<crate::subagent_transcript::Chunk> {
+    let projects = crate::claude_skill_setup::real_claude_dir()
+        .map(|d| d.join("projects"))
+        .ok_or_else(|| "no Claude config directory".to_string())?;
+    let path = crate::subagent_transcript::resolve(&state, &projects, &agent_id, &sub_id)?;
+    let (rows, offset) = crate::subagent_transcript::read_rows(&path, from_offset.unwrap_or(0), 500);
+    Ok(crate::subagent_transcript::Chunk { rows, offset })
+}
+
 /// Attach each lead's visible background subagents to its agent row.
 pub fn fill_subagents(
     dto: &mut StateDto,

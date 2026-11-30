@@ -47,6 +47,12 @@ export interface SubagentDto {
   lastTool?: string | null;
   lastMessage?: string | null;
 }
+/** A slice of a subagent's transcript (read-only). */
+export interface TranscriptChunk {
+  rows: { kind: string; text: string }[];
+  /** Byte offset to pass to the next call. */
+  offset: number;
+}
 export interface SubagentsEvent {
   agentId: string;
   subagents: SubagentDto[];
@@ -245,6 +251,10 @@ export class HmuxApi {
   }
   restartAgent(agentId: string): Promise<void> {
     return invoke('restart_agent', { agentId });
+  }
+  /** Rows of a background subagent's transcript from byte `fromOffset`. */
+  subagentTranscript(agentId: string, subId: string, fromOffset: number): Promise<TranscriptChunk> {
+    return invoke<TranscriptChunk>('subagent_transcript', { agentId, subId, fromOffset });
   }
   /** Show a teammate (`paneId`) in the lead's terminal; `null` returns to the lead. */
   focusTeammate(agentId: string, paneId: string | null): Promise<void> {

@@ -10,6 +10,7 @@ import type {
   AgentModelEvent,
   TeammatesEvent,
   SubagentsEvent,
+  TranscriptChunk,
   AgentStatusEvent,
   AgentUpdatedEvent,
   HmuxApi,
@@ -420,6 +421,9 @@ export class MockHmuxApi implements Api {
     return { ...a };
   }
   async focusTeammate(_agentId: string, _paneId: string | null): Promise<void> {}
+  async subagentTranscript(_a: string, _s: string, _o: number): Promise<TranscriptChunk> {
+    return { rows: [], offset: 0 };
+  }
   onSubagentsChanged(cb: (e: SubagentsEvent) => void): Promise<Unlisten> {
     return this.on('subagents-changed', cb);
   }

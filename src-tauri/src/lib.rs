@@ -12,6 +12,7 @@ pub mod hooks_runtime;
 pub mod hooks_setup;
 pub mod lifecycle;
 pub mod statusline_setup;
+pub mod subagent_transcript;
 pub mod subagents_runtime;
 pub mod teams_runtime;
 pub mod term_ops;
@@ -297,6 +298,7 @@ pub fn run() {
             commands::qa_result,
             commands::get_state,
             commands::focus_teammate,
+            commands::subagent_transcript,
             commands::create_workspace,
             commands::select_workspace,
             commands::rename_workspace,

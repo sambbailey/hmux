@@ -12,7 +12,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { AgentDto, AgentKind, HmuxApi, SettingsDto, StateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
+import { AgentDto, AgentKind, HmuxApi, SubagentDto, SettingsDto, StateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { ModelPickerComponent } from './model-picker.component';
 import { EffortPickerComponent } from './effort-picker.component';
@@ -28,6 +28,7 @@ import { ProjectMenuComponent } from './project-menu.component';
 import { NewAgentMenuComponent } from './new-agent-menu.component';
 import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
 import { chipState, subagentTitle } from './subagent-chips';
+import { SubagentPanelComponent } from './subagent-panel.component';
 import { AgentIconComponent } from './agent-icon.component';
 import { CommandPaletteComponent, PaletteEntry } from './command-palette.component';
 import { formatElapsed } from './elapsed';
@@ -58,7 +59,7 @@ function typingInField(el: Element | null): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent],
+  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, SubagentPanelComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()' },
   template: `
     @if (mac || workspace()) {
@@ -207,7 +208,7 @@ function typingInField(el: Element | null): boolean {
                   @let cs = chipState(a);
                   @if (cs.chips.length) {
                     @for (c of cs.chips; track c.id) {
-                      <span class="chip" [class.done]="!c.running" [title]="subagentTitle(c)" [attr.aria-label]="subagentTitle(c)">
+                      <button type="button" class="chip" [class.done]="!c.running" (click)="openSubagent(a, c)" [title]="subagentTitle(c)" [attr.aria-label]="subagentTitle(c)">
                         <span class="chip-dot" aria-hidden="true"></span>
                         <span class="name">{{ c.label || c.agentType }}</span>
                         @if (c.running) {
@@ -215,7 +216,7 @@ function typingInField(el: Element | null): boolean {
                         } @else {
                           <svg class="chip-check" aria-hidden="true" width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
                         }
-                      </span>
+                      </button>
                     }
                     @if (cs.overflow.length) {
                       <span class="chip-more-wrap">
@@ -300,12 +301,18 @@ function typingInField(el: Element | null): boolean {
           <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
         </div>
         @if (selectedAgent(); as a) {
+          @if (openSubFor(a); as sb) {
+            <div class="pane-body sub-body">
+              <hmx-subagent-panel [agentId]="a.id" [sub]="sb" (closed)="closeSub()" (messageLead)="messageViaLead(a, sb)" />
+            </div>
+          } @else {
           <div class="pane-body" [class.footed]="showsModel(a)">
             @for (k of [paneKey(a.id)]; track k) {
               <hmx-terminal-pane #pane [agentId]="a.id" [fontSize]="settings().fontSize" />
             }
           </div>
-          @if (showsModel(a)) {
+          }
+          @if (showsModel(a) && !openSubFor(a)) {
             <div class="pane-footer">
               <div class="pf-left"></div>
               <div class="pf-right">
@@ -931,7 +938,36 @@ export class AppComponent implements OnInit, OnDestroy {
 
   pickAgent(id: string): void {
     this.settingsOpen.set(false);
+    this.closeSub();
     this.select(id);
+  }
+
+  /** The subagent whose transcript panel is open (agent id + subagent id). */
+  private readonly openSub = signal<{ agentId: string; subId: string } | null>(null);
+
+  /** The open subagent for lead `a`, live from its list (null once it is gone). */
+  protected openSubFor(a: AgentDto): SubagentDto | null {
+    const o = this.openSub();
+    return o && o.agentId === a.id ? (a.subagents ?? []).find((s) => s.id === o.subId) ?? null : null;
+  }
+
+  protected openSubagent(a: AgentDto, s: SubagentDto): void {
+    this.pickAgent(a.id);
+    this.openSub.set({ agentId: a.id, subId: s.id });
+  }
+
+  protected closeSub(): void {
+    this.openSub.set(null);
+  }
+
+  /** Type a prefix into the lead's prompt (no Enter) and go back to it. */
+  protected messageViaLead(a: AgentDto, s: SubagentDto): void {
+    const label = (s.label || s.agentType).replace(/[\u0000-\u001f"]/g, ' ').trim().slice(0, 60);
+    this.api
+      .writePane(a.id, `Tell the "${label}" agent: `)
+      .catch((e: unknown) => this.error.set(`Could not type into the lead: ${errText(e)}`));
+    this.closeSub();
+    this.focusPane();
   }
 
   /** Project menu pick: show it (closing settings, even for the tile already shown). */

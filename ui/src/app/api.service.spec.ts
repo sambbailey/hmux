@@ -55,6 +55,13 @@ describe('HmuxApi', () => {
     ]);
   });
 
+  it('subagentTranscript invokes subagent_transcript with the offset', async () => {
+    invoke.mockResolvedValueOnce({ rows: [], offset: 3 } as never);
+    const got = await new HmuxApi().subagentTranscript('a1', 's1', 7);
+    expect(invoke.mock.calls).toEqual([['subagent_transcript', { agentId: 'a1', subId: 's1', fromOffset: 7 }]]);
+    expect(got).toEqual({ rows: [], offset: 3 });
+  });
+
   it('listens for teammates-changed', async () => {
     listen.mockClear();
     const got: unknown[] = [];

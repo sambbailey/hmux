@@ -91,6 +91,7 @@ function setup(
     onAgentModel: async (cb: any) => ((handlers['model'] = cb), () => {}),
     onTeammatesChanged: async (cb: any) => ((handlers['teammates'] = cb), () => {}),
     onSubagentsChanged: async (cb: any) => ((handlers['subagents'] = cb), () => {}),
+    subagentTranscript: vi.fn(async () => ({ rows: [{ kind: 'user', text: 'Do it' }], offset: 5 })),
     focusTeammate: vi.fn(async () => {}),
     onWorkspacesChanged: async (cb: any) => ((handlers['wsChanged'] = cb), () => {}),
     onWorkspaceRemoved: async (cb: any) => ((handlers['wsRemoved'] = cb), () => {}),
@@ -1104,6 +1105,32 @@ describe('AppComponent', () => {
           expect.stringContaining('task 5'),
           expect.stringContaining('task 6'),
         ]);
+      });
+
+      it('clicking a chip opens the read-only panel in place of the terminal; the lead tab closes it', async () => {
+        const h = setup(withSubs(2));
+        const f = await render();
+        chips(f)[0].click();
+        await settle(f);
+        const el: HTMLElement = f.nativeElement;
+        expect(el.querySelector('hmx-subagent-panel')).not.toBeNull();
+        expect(el.querySelector('hmx-terminal-pane')).toBeNull();
+        expect(h.api.subagentTranscript).toHaveBeenCalledWith('a1', 's0', 0);
+        rows(f)[0].click();
+        await settle(f);
+        expect(el.querySelector('hmx-subagent-panel')).toBeNull();
+      });
+
+      it('Message via lead types a prefix into the lead prompt without Enter and returns to the lead', async () => {
+        const h = setup(withSubs(2));
+        const f = await render();
+        chips(f)[1].click();
+        await settle(f);
+        const el: HTMLElement = f.nativeElement;
+        el.querySelector<HTMLButtonElement>('button.msg-lead')!.click();
+        await settle(f);
+        expect(h.api.writePane).toHaveBeenCalledWith('a1', 'Tell the "task 1" agent: ');
+        expect(el.querySelector('hmx-subagent-panel')).toBeNull();
       });
 
       it('a subagents-changed event updates and clears the chips', async () => {
