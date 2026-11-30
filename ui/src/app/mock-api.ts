@@ -6,7 +6,11 @@
 import type {
   AcpBlocksEvent,
   AcpBlocksPage,
+  AcpCommand,
+  AcpCommandsEvent,
   AcpStateEvent,
+  AuthStatus,
+  LoginOutcome,
   AcpTabState,
   ChatBlock,
   AgentDto,
@@ -35,6 +39,8 @@ import { DEFAULT_MODEL, modelByValue, type ModelChoice } from './model';
 
 type Unlisten = () => void;
 type Api = Pick<HmuxApi, keyof HmuxApi>;
+
+const MOCK_AUTH: AuthStatus = { loggedIn: true, email: 'you@example.com', orgName: 'Example Team', plan: 'team' };
 
 const ESC = '\x1b[';
 const rgb = (r: number, g: number, b: number) => `${ESC}38;2;${r};${g};${b}m`;
@@ -548,6 +554,24 @@ export class MockHmuxApi implements Api {
   async acpLogin(workspaceId: string): Promise<AgentDto> {
     return this.createAgent(workspaceId, 'Claude login', 'shell');
   }
+  async acpCommands(_agentId: string): Promise<AcpCommand[]> {
+    return [
+      { name: 'review', description: 'Review the current diff', hint: 'target' },
+      { name: 'compact', description: 'Compact the conversation', hint: null },
+    ];
+  }
+  async acpReload(_agentId: string): Promise<void> {}
+  private auth: AuthStatus = { ...MOCK_AUTH };
+  async authStatus(): Promise<AuthStatus> {
+    return { ...this.auth };
+  }
+  async authLogin(): Promise<LoginOutcome> {
+    this.auth = { ...MOCK_AUTH };
+    return { type: 'done' };
+  }
+  async authLogout(): Promise<void> {
+    this.auth = { loggedIn: false, email: null, orgName: null, plan: null };
+  }
   /** No native drops in the browser: `window.hmuxMockDrop(paths)` fakes one. */
   onFileDrop(cb: (e: import('./drop').FileDropEvent) => void): Promise<Unlisten> {
     (globalThis as { hmuxMockDrop?: (p: string[]) => void }).hmuxMockDrop = (paths) =>
@@ -559,6 +583,9 @@ export class MockHmuxApi implements Api {
   }
   onAcpState(cb: (e: AcpStateEvent) => void): Promise<Unlisten> {
     return this.on('acp-state', cb);
+  }
+  onAcpCommands(cb: (e: AcpCommandsEvent) => void): Promise<Unlisten> {
+    return this.on('acp-commands', cb);
   }
   async prefillLead(_agentId: string, _text: string): Promise<void> {}
   async subagentTranscript(_a: string, _s: string, _o: number): Promise<TranscriptChunk> {

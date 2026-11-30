@@ -98,6 +98,26 @@ export interface AcpStateEvent {
   agentId: string;
   state: AcpTabState;
 }
+/** A slash command a Claude tab's adapter advertises. */
+export interface AcpCommand {
+  name: string;
+  description: string;
+  /** What the command takes after its name, if anything. */
+  hint: string | null;
+}
+export interface AcpCommandsEvent {
+  agentId: string;
+  commands: AcpCommand[];
+}
+/** The Claude Code login the app sees (from `claude auth status`). */
+export interface AuthStatus {
+  loggedIn: boolean;
+  email: string | null;
+  orgName: string | null;
+  plan: string | null;
+}
+/** `done` = logged in from the app; `needs_terminal` = finish the login in a terminal tab. */
+export type LoginOutcome = { type: 'done' } | { type: 'needs_terminal' };
 /** What one read of a transcript saw (the panel sums them). */
 export interface TranscriptStats {
   first_ts_ms: number | null;
@@ -341,6 +361,25 @@ export class HmuxApi {
   acpLogin(workspaceId: string): Promise<AgentDto> {
     return invoke<AgentDto>('acp_login', { workspaceId });
   }
+  /** Commands Claude Code advertises for this tab (empty until its adapter starts). */
+  acpCommands(agentId: string): Promise<AcpCommand[]> {
+    return invoke<AcpCommand[]>('acp_commands', { agentId });
+  }
+  /** Restart a Claude tab's adapter so it picks up a changed login or settings. */
+  acpReload(agentId: string): Promise<void> {
+    return invoke<void>('acp_reload', { agentId });
+  }
+  /** Whether Claude Code is logged in, and as whom. */
+  authStatus(): Promise<AuthStatus> {
+    return invoke<AuthStatus>('acp_auth_status');
+  }
+  /** Log Claude Code in; `needs_terminal` means a Terminal tab was opened to finish it. */
+  authLogin(): Promise<LoginOutcome> {
+    return invoke<LoginOutcome>('acp_auth_login');
+  }
+  authLogout(): Promise<void> {
+    return invoke<void>('acp_auth_logout');
+  }
   /** Files dragged over / dropped on the window (paths; Tauri takes the drop from the page). */
   onFileDrop(cb: (e: FileDropEvent) => void): Promise<Unlisten> {
     return getCurrentWebview().onDragDropEvent((e) => {
@@ -353,6 +392,10 @@ export class HmuxApi {
   }
   onAcpState(cb: (e: AcpStateEvent) => void): Promise<Unlisten> {
     return this.on('acp-state', cb);
+  }
+  /** A Claude tab's advertised slash commands changed. */
+  onAcpCommands(cb: (e: AcpCommandsEvent) => void): Promise<Unlisten> {
+    return this.on('acp-commands', cb);
   }
   /** Rows of a background subagent's transcript from byte `fromOffset`. */
   subagentTranscript(agentId: string, subId: string, fromOffset: number): Promise<TranscriptChunk> {
