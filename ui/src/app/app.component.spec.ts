@@ -232,6 +232,19 @@ describe('AppComponent', () => {
     f.destroy();
   });
 
+  it('footer_effort_pill_goes_when_the_model_has_no_effort', async () => {
+    const h = setup(twoAgents);
+    const f = await render();
+    const pill = () => (f.nativeElement as HTMLElement).querySelector('.pf-right hmx-effort-picker');
+    h['model']({ agentId: 'a1', model: 'Opus 5.5', modelId: 'claude-opus-5-5', effort: 'high' });
+    await settle(f);
+    expect(pill()).not.toBeNull();
+    h['model']({ agentId: 'a1', model: 'Haiku 4.5', modelId: 'claude-haiku-4-5', effort: null });
+    await settle(f);
+    expect(pill()).toBeNull();
+    f.destroy();
+  });
+
   it('has_no_agent_sidebar', async () => {
     setup(twoAgents);
     const f = await render();

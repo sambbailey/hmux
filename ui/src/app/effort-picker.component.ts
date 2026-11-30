@@ -4,6 +4,7 @@ import {
   ElementRef,
   afterRenderEffect,
   computed,
+  effect,
   inject,
   input,
   output,
@@ -117,12 +118,14 @@ export class EffortPickerComponent {
     this.switcher.pending();
     return this.switcher.display(this.agent());
   });
-  /** The level the ✓ is on: the pending pick, else the reported level. */
-  readonly current = computed(() => this.shown().value);
+  /** The level the ✓ is on: always the one the statusline reports, never a pending pick. */
+  readonly current = computed(() => this.agent().effort ?? '');
 
   constructor() {
     // The list takes the keyboard when the panel opens (there is no search field).
     afterRenderEffect(() => this.listEl()?.nativeElement.focus());
+    // A pick the statusline has answered is over.
+    effect(() => this.switcher.settle(this.agent()));
   }
 
   toggle(): void {

@@ -49,7 +49,8 @@ pub struct AgentDto {
     /// Name of the agent that opened this tab with `hmux term new`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_by: Option<String>,
-    /// Last effort level Claude Code reported (`low` … `max`).
+    /// Effort Claude Code is reporting now (`low` … `max`); absent when the
+    /// model has none or nothing was reported since launch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
 }
@@ -88,7 +89,7 @@ impl From<&Agent> for AgentDto {
             model_id: a.model_id.clone(),
             model_choice: a.model_choice.clone(),
             created_by: a.created_by.clone(),
-            effort: a.effort.clone(),
+            effort: a.live_effort().map(str::to_string),
         }
     }
 }
@@ -546,10 +547,14 @@ mod tests {
             model_choice: None,
             created_by: None,
             effort: Some("xhigh".into()),
+            effort_live: true,
         };
         assert_eq!(serde_json::to_value(AgentDto::from(&a)).unwrap()["effort"], "xhigh");
-        a.effort = None;
-        assert!(serde_json::to_value(AgentDto::from(&a)).unwrap().get("effort").is_none());
+        a.effort_live = false;
+        assert!(
+            serde_json::to_value(AgentDto::from(&a)).unwrap().get("effort").is_none(),
+            "remembered but not reported now: hidden"
+        );
     }
 
     #[test]
@@ -569,6 +574,7 @@ mod tests {
             model_choice: None,
             created_by: Some("agent 1".into()),
             effort: None,
+            effort_live: false,
         };
         let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
         assert_eq!(v["createdBy"], "agent 1");
@@ -594,6 +600,7 @@ mod tests {
             model_choice: None,
             created_by: None,
             effort: None,
+            effort_live: false,
         };
         let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
         assert_eq!(

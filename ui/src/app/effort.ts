@@ -61,12 +61,25 @@ export class EffortSwitcher {
   }
 
   /**
+   * Drop the agent's pending pick once its reported level differs from the
+   * one it had when picked: the statusline answered, so the pick is over and
+   * must not come back if the level changes again.
+   */
+  settle(agent: AgentDto): void {
+    const p = this.pending()[agent.id];
+    if (!p || p.from === (agent.effort ?? null)) return;
+    this.pending.update(({ [agent.id]: _, ...rest }) => rest);
+  }
+
+  /**
    * Type `/effort <level>` + Enter into the agent's pane. Refuses (false)
    * unless the agent is idle or done, the level is one of {@link EFFORTS},
    * and it differs from the reported one.
    */
   async choose(agent: AgentDto, level: string): Promise<boolean> {
-    if (!canSwitchModel(agent) || !effortByValue(level) || level === agent.effort) return false;
+    if (!canSwitchModel(agent) || !effortByValue(level)) return false;
+    // The reported level is a no-op, unless a pick is pending: then it undoes it.
+    if (level === agent.effort && !this.pending()[agent.id]) return false;
     await writePaneWithRetry(this.api, agent.id, `/effort ${level}`);
     await sleep(ENTER_DELAY_MS);
     await this.api.writePane(agent.id, '\r');

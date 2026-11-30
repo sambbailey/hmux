@@ -159,4 +159,41 @@ describe('EffortPickerComponent', () => {
     const own = (ModelPickerComponent as unknown as { ɵcmp: { styles: string[] } }).ɵcmp.styles.join('\n');
     expect(own.split('#1f1f24').length - 1).toBe(1);
   });
+
+  it('check_stays_on_the_reported_level_while_a_pick_is_pending', async () => {
+    const { row, rows, openPanel, settle, btn } = await setup();
+    await openPanel();
+    row('max').click();
+    await settle();
+    await new Promise((r) => setTimeout(r, 120));
+    await settle();
+    expect(btn().textContent).toContain('Max'); // the pill shows the pick, dimmed
+    await openPanel();
+    expect(rows().filter((r) => r.querySelector('.check')!.textContent!.trim() === '✓').map((r) => r.dataset['value'])).toEqual(['medium']);
+    expect(row('medium').getAttribute('aria-selected')).toBe('true');
+    expect(row('max').getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('a_confirmed_pick_does_not_come_back_when_the_level_changes_again', async () => {
+    const { f, btn, row, openPanel, settle } = await setup();
+    await openPanel();
+    row('max').click();
+    await settle();
+    await new Promise((r) => setTimeout(r, 120));
+    f.componentInstance.agent.set({ ...medium, effort: 'max' }); // confirmed
+    await settle();
+    f.componentInstance.agent.set({ ...medium, effort: 'medium' }); // user typed /effort medium
+    await settle();
+    expect(btn().classList).not.toContain('pending');
+    expect(btn().textContent).toContain('Medium');
+  });
+
+  it('busy_pick_is_ignored_even_when_called_directly', async () => {
+    const { f, api, key, openPanel, settle } = await setup({ ...medium, status: 'running' });
+    await openPanel();
+    await key('Enter');
+    await settle();
+    expect(api.writePane).not.toHaveBeenCalled();
+    expect(f.componentInstance.picked).toBe(0);
+  });
 });

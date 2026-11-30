@@ -53,6 +53,18 @@ pub struct Agent {
     /// `max`, see [`crate::models::EFFORT_LEVELS`]); restarts reuse it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// The statusline is reporting [`Agent::effort`] right now: false after a
+    /// line from a model without effort, and after an app relaunch until the
+    /// next report. Not persisted; the UI shows effort only while live.
+    #[serde(skip)]
+    pub effort_live: bool,
+}
+
+impl Agent {
+    /// The effort the agent is reporting now (see [`Agent::effort_live`]).
+    pub fn live_effort(&self) -> Option<&str> {
+        self.effort.as_deref().filter(|_| self.effort_live)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -324,6 +336,7 @@ impl Store {
             model_choice: None,
             created_by: None,
             effort: None,
+            effort_live: false,
         });
         Ok(id)
     }
@@ -395,8 +408,9 @@ impl Store {
         changed
     }
 
-    /// Record the effort level the agent's Claude Code reports. True only
-    /// when it is a valid level and differs from the stored one.
+    /// Record the effort level the agent's Claude Code reports, and mark it
+    /// live. True when the level is valid and the stored level or the live
+    /// flag changed.
     pub fn set_agent_effort(&mut self, id: &AgentId, level: &str) -> bool {
         if !crate::models::valid_effort(level) {
             return false;
@@ -404,11 +418,23 @@ impl Store {
         let Some(a) = self.agent_mut(id) else {
             return false;
         };
-        if a.effort.as_deref() == Some(level) {
-            return false;
-        }
+        let changed = a.effort.as_deref() != Some(level) || !a.effort_live;
         a.effort = Some(level.to_string());
-        true
+        a.effort_live = true;
+        changed
+    }
+
+    /// The agent's latest statusline line had a model but no effort (a model
+    /// without effort): keep the last level for restarts, stop showing it.
+    /// True when it was live.
+    pub fn clear_agent_effort_live(&mut self, id: &AgentId) -> bool {
+        match self.agent_mut(id) {
+            Some(a) if a.effort_live => {
+                a.effort_live = false;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Record the user's model choice: `None`, blank or `"default"` mean
@@ -999,7 +1025,7 @@ mod tests {
         let a = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
         assert_eq!(s.agent(&a).unwrap().effort, None);
         assert!(s.set_agent_effort(&a, "high"));
-        assert!(!s.set_agent_effort(&a, "high"), "same level: no change");
+        assert!(!s.set_agent_effort(&a, "high"), "same level, already live: no change");
         assert!(!s.set_agent_effort(&a, "ultracode"), "unknown level ignored");
         assert!(!s.set_agent_effort(&AgentId("nope".into()), "low"));
         assert_eq!(s.agent(&a).unwrap().effort.as_deref(), Some("high"));
@@ -1019,5 +1045,34 @@ mod tests {
         s.set_agent_effort(&a, "low");
         s.save().unwrap();
         assert_eq!(store_in(&d).agent(&a).unwrap().effort.as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn effort_is_live_only_while_reported() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let a = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
+        assert_eq!(s.agent(&a).unwrap().live_effort(), None);
+        s.set_agent_effort(&a, "high");
+        assert_eq!(s.agent(&a).unwrap().live_effort(), Some("high"));
+        assert!(s.clear_agent_effort_live(&a), "was live");
+        assert!(!s.clear_agent_effort_live(&a), "already not live");
+        let ag = s.agent(&a).unwrap();
+        assert_eq!((ag.live_effort(), ag.effort.as_deref()), (None, Some("high")), "kept for restart");
+        assert!(s.set_agent_effort(&a, "high"), "reported again: live flips back, so a change");
+        assert_eq!(s.agent(&a).unwrap().live_effort(), Some("high"));
+    }
+
+    #[test]
+    fn live_flag_is_not_persisted() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let a = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
+        s.set_agent_effort(&a, "low");
+        s.save().unwrap();
+        let ag = store_in(&d).agent(&a).unwrap().clone();
+        assert_eq!((ag.effort.as_deref(), ag.live_effort()), (Some("low"), None), "after a relaunch: remembered, not live");
     }
 }

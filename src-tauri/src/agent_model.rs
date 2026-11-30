@@ -28,7 +28,8 @@ pub struct AgentModelEvent {
     pub model_id: Option<String>,
     /// The user's choice (alias or id); `None` = Claude Code's default.
     pub model_choice: Option<String>,
-    /// Last effort level the agent reported (`low` … `max`).
+    /// Effort the agent is reporting now (`low` … `max`); `None` when its
+    /// model has none or it has not reported yet.
     pub effort: Option<String>,
 }
 
@@ -39,7 +40,7 @@ impl AgentModelEvent {
             model: a.model.clone(),
             model_id: a.model_id.clone(),
             model_choice: a.model_choice.clone(),
-            effort: a.effort.clone(),
+            effort: a.live_effort().map(str::to_string),
         }
     }
 }
@@ -76,6 +77,10 @@ pub fn apply_model(state: &CoreState, msg: &UsageMessage) -> Option<AgentModelEv
         let id = AgentId(agent_id.to_string());
         changed |= store.set_agent_effort(&id, level);
         agent = Some(id);
+    } else if let (Some((agent_id, ..)), None) = (msg.agent_model(), msg.agent_effort()) {
+        // A model line without effort: that model has none, so hide the pill.
+        let id = AgentId(agent_id.to_string());
+        changed |= store.clear_agent_effort_live(&id);
     }
     let id = agent.filter(|_| changed)?;
     let ev = AgentModelEvent::of(store.agent(&id).expect("just updated"));
@@ -230,10 +235,28 @@ mod tests {
     }
 
     #[test]
-    fn effort_dropped_from_a_line_keeps_the_stored_level() {
+    fn model_line_without_effort_hides_it_but_keeps_it_for_restart() {
         let (_d, state, a, _p) = state_with_agent();
         apply_model(&state, &effort_line(&a, "high")).unwrap();
-        // Model switched to one without effort: the line has no effort field.
-        assert_eq!(apply_model(&state, &line(&a, Some("claude-haiku-4-5"), Some("Haiku 4.5"))).unwrap().effort.as_deref(), Some("high"));
+        // Model switched to one without effort: its line carries a model and no effort.
+        let ev = apply_model(&state, &line(&a, Some("claude-haiku-4-5"), Some("Haiku 4.5"))).unwrap();
+        assert_eq!(ev.effort, None, "the pill must go");
+        assert_eq!(serde_json::to_value(&ev).unwrap()["effort"], serde_json::Value::Null);
+        assert_eq!(apply_model(&state, &line(&a, Some("claude-haiku-4-5"), Some("Haiku 4.5"))), None, "repeat: no event");
+        let store = lock(&state.store);
+        assert_eq!(store.agent(&AgentId(a.clone())).unwrap().effort.as_deref(), Some("high"), "kept for restart");
+        drop(store);
+        // A model with effort again: shown again.
+        let mut both = line(&a, Some("claude-opus-5-5"), Some("Opus 5.5"));
+        both.effort = Some("high".into());
+        assert_eq!(apply_model(&state, &both).unwrap().effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn usage_only_lines_do_not_change_effort() {
+        let (_d, state, a, _p) = state_with_agent();
+        apply_model(&state, &effort_line(&a, "high")).unwrap();
+        assert_eq!(apply_model(&state, &UsageMessage::default()), None);
+        assert_eq!(lock(&state.store).agent(&AgentId(a)).unwrap().live_effort(), Some("high"));
     }
 }

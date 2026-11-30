@@ -77,4 +77,31 @@ describe('EffortSwitcher', () => {
     await sw.choose(a, 'max');
     expect(sw.display(a, Date.now() + PENDING_MS + 1)).toEqual({ label: 'Medium', value: 'medium', pending: false });
   });
+
+  it('pending_is_dropped_once_the_report_changes_and_never_comes_back', async () => {
+    const { sw } = setup();
+    const a = agent({ effort: 'medium' });
+    await sw.choose(a, 'max');
+    sw.settle({ ...a, effort: 'max' }); // confirmed
+    expect(sw.pending()['a1']).toBeUndefined();
+    // The user later types /effort medium themselves: not the old pick resurfacing.
+    expect(sw.display({ ...a, effort: 'medium' })).toEqual({ label: 'Medium', value: 'medium', pending: false });
+  });
+
+  it('settle_keeps_a_pick_while_the_report_is_unchanged', async () => {
+    const { sw } = setup();
+    const a = agent({ effort: 'medium' });
+    await sw.choose(a, 'max');
+    sw.settle(a);
+    expect(sw.pending()['a1']?.value).toBe('max');
+  });
+
+  it('can_pick_the_reported_level_to_undo_a_pending_pick', async () => {
+    const { sw, writePane } = setup();
+    const a = agent({ effort: 'medium' });
+    await sw.choose(a, 'max');
+    writePane.mockClear();
+    expect(await sw.choose(a, 'medium')).toBe(true);
+    expect(writePane.mock.calls.map((c) => c[1])).toEqual(['/effort medium', '\r']);
+  });
 });
