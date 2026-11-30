@@ -14,7 +14,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { AgentDto, AgentKind, HmuxApi, SubagentDto, SettingsDto, StateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
+import { AgentDto, AgentKind, HmuxApi, SubagentDto, SettingsDto, StateDto, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { ModelPickerComponent } from './model-picker.component';
 import { EffortPickerComponent } from './effort-picker.component';
@@ -57,9 +57,14 @@ function errText(e: unknown): string {
 export { tildePath } from './paths';
 
 /** Typing in a real text field (inline rename) owns the keyboard; xterm's helper textarea does not. */
+/**
+ * A form field that owns ⌘-digit etc. Not xterm's hidden textarea or a Claude
+ * tab's message box (`data-app-shortcuts`): those always have focus in their
+ * tab, so tab and workspace shortcuts must still work there.
+ */
 function typingInField(el: Element | null): boolean {
   if (el instanceof HTMLInputElement) return true;
-  return el instanceof HTMLTextAreaElement && !el.classList.contains('xterm-helper-textarea');
+  return el instanceof HTMLTextAreaElement && !el.classList.contains('xterm-helper-textarea') && !('appShortcuts' in el.dataset);
 }
 
 @Component({
@@ -247,6 +252,20 @@ function typingInField(el: Element | null): boolean {
           </div>
           <hmx-new-agent-menu (pick)="newAgent($event)" />
           <div class="spacer" data-tauri-drag-region></div>
+          @if (update(); as u) {
+            <button
+              type="button"
+              class="hmx-pill update-btn"
+              [class.busy]="updating()"
+              [disabled]="updating()"
+              [title]="updating() ? 'Downloading hmux ' + u.version + '; hmux restarts when it is installed' : 'hmux ' + u.version + ' is available. Click to install and restart'"
+              [attr.aria-label]="updating() ? 'Updating hmux' : 'Update hmux to ' + u.version"
+              (click)="installUpdate()"
+            >
+              <span class="update-mark" aria-hidden="true"></span>
+              {{ updating() ? 'Updating' : 'Update' }}
+            </button>
+          }
           @if (settings().usageMeter) {
             <hmx-usage-meter [usage]="usage()" [status]="usageStatus()" />
           }
@@ -487,6 +506,15 @@ function typingInField(el: Element | null): boolean {
       }
       .palette-btn .mono { font-size: calc(11px * var(--text-scale, 1)); }
       .palette-btn:hover { border-color: #3a3a40; color: var(--text-2); }
+      .update-btn { gap: 7px; cursor: pointer; }
+      .update-btn:hover:not(:disabled) { color: var(--text-2); }
+      .update-btn.busy { cursor: default; }
+      .update-mark { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-done); box-sizing: border-box; }
+      .update-btn.busy .update-mark {
+        width: 10px; height: 10px; background: none;
+        border: 1.5px solid var(--border); border-top-color: var(--text-2); animation: update-spin 0.8s linear infinite;
+      }
+      @keyframes update-spin { to { transform: rotate(360deg); } }
 
       /* Pane */
       main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--pane-bg); }
@@ -616,6 +644,10 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly usage = signal<UsageDto | null>(null);
   /** Usage poll state for the card's footer. */
   readonly usageStatus = signal<UsageStatusDto | null>(null);
+  /** A newer hmux ready to install: shows the title bar's Update pill. */
+  readonly update = signal<UpdateDto | null>(null);
+  /** Downloading and installing; the app relaunches when done. */
+  readonly updating = signal(false);
   /** The workspace on screen: the selected one, else the first (never a stale id). */
   readonly workspace = computed(() => {
     const list = this.workspaces();
@@ -804,6 +836,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.api.onSettingsChanged((s) => this.settings.set(s)),
       this.api.onUsageChanged((u) => this.usage.set(u)),
       this.api.onUsageStatus((s) => this.usageStatus.set(s)),
+      this.api.onUpdateAvailable((u) => this.update.set(u)),
     ]);
     if (this.destroyed) subs.forEach((u) => u());
     else this.unlisteners.push(...subs);
@@ -823,6 +856,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // Defaults until (or if never) loaded: a missing settings file is not an error.
     this.api.getSettings().then((s) => this.settings.set(s), () => {});
     this.api.getUsageStatus().then((s) => this.usageStatus.set(s), () => {});
+    this.api.updateAvailable().then((u) => u && this.update.set(u), () => {});
     // An event that raced ahead of this fetch is newer; keep it.
     this.api.getUsage().then((u) => {
       if (u && (this.usage()?.observedMs ?? -1) < u.observedMs) this.usage.set(u);
@@ -914,6 +948,18 @@ export class AppComponent implements OnInit, OnDestroy {
   elapsed(agent: AgentDto): string | null {
     if (agent.statusChangedMs == null) return null;
     return formatElapsed(this.now() - agent.statusChangedMs);
+  }
+
+  /** Download, install and relaunch. On success the app restarts, so this only returns on failure. */
+  async installUpdate(): Promise<void> {
+    if (this.updating()) return;
+    this.updating.set(true);
+    try {
+      await this.api.installUpdate();
+    } catch (e) {
+      this.updating.set(false);
+      this.error.set(String(e));
+    }
   }
 
   togglePalette(): void {

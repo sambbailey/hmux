@@ -15,7 +15,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { AcpCommand, AcpConfigOption, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, PermissionOption } from './api.service';
+import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, PermissionOption } from './api.service';
 import { ClaudeActionId, actionsMenu, lockAccountRows, slashMenu } from './claude-actions';
 import { ChatFooterComponent } from './chat-footer.component';
 import { CommandMenuComponent } from './command-menu.component';
@@ -77,7 +77,7 @@ export class ChatDrafts {
         <hmx-command-menu #amenu [sections]="actionSections()" ariaLabel="Claude actions" listId="hmx-actions-list" (picked)="onActionPick($event)" (closed)="closeActions(true)" />
       </div>
     }
-    <div #scroller class="body" tabindex="-1" aria-label="Conversation" aria-live="off">
+    <div #scroller class="body" tabindex="-1" aria-label="Conversation" aria-live="off" (scroll)="onScroll()" (wheel)="onWheel($event)">
       @if (items().length === 0 && !pending()) {
         @if (resuming()) {
           <div class="loading" role="status">Loading conversation…</div>
@@ -135,7 +135,37 @@ export class ChatDrafts {
           <hmx-command-menu #menu [sections]="slashSections()" ariaLabel="Commands" listId="hmx-slash-list" (picked)="onPick($event)" (closed)="slashDismissed.set(true)" />
         </div>
       }
-      <div class="box" [class.busy]="busy()" [class.dropping]="dropping()" [class.expanded]="expanded()">
+      @if (queue().length) {
+        <div class="queue" [class.open]="queueOpen()">
+          <div class="q-head">
+            <button type="button" class="q-toggle" [attr.aria-expanded]="queueOpen()" (click)="queueOpen.set(!queueOpen())">
+              <svg class="q-chev" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 3.75 5 6.25l2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span class="q-count">{{ queue().length }} queued</span>
+            </button>
+            <button type="button" class="q-btn q-clear" (click)="clearQueue()">Clear all</button>
+          </div>
+          @if (queueOpen()) {
+            <div class="q-list" role="list" aria-label="Queued messages">
+              @for (m of queue(); track m.id; let first = $first) {
+                <div class="q-item" role="listitem" [class.next]="first">
+                  <span class="q-dot" aria-hidden="true"></span>
+                  <span class="q-text" [title]="queuedText(m)">{{ queuedText(m) }}</span>
+                  <span class="q-actions">
+                    <button type="button" class="q-icon q-remove" aria-label="Remove queued message" title="Remove" (click)="removeQueued(m)">
+                      <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 3.25h8M4.75 3.25V2.1h2.5v1.15M3.1 3.25l.5 6.65h4.8l.5-6.65" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    </button>
+                    <button type="button" class="q-icon q-edit" aria-label="Edit queued message" title="Edit" (click)="editQueued(m)">
+                      <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.6 2.1 9.9 4.4 4.3 10H2v-2.3zM6.6 3.1l2.3 2.3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>
+                    </button>
+                    <button type="button" class="q-now" title="Stop Claude and send this now" (click)="sendNow(m)">Send now</button>
+                  </span>
+                </div>
+              }
+            </div>
+          }
+        </div>
+      }
+      <div class="box" [class.joined]="queue().length > 0" [class.busy]="busy()" [class.dropping]="dropping()" [class.expanded]="expanded()">
         @if (files().length) {
           <div class="files" role="list" aria-label="Attached files">
             @for (f of files(); track f) {
@@ -156,6 +186,7 @@ export class ChatDrafts {
         <div class="row">
         <textarea
           #field
+          data-app-shortcuts
           rows="1"
           aria-label="Message Claude"
           placeholder="Message Claude…"
@@ -183,12 +214,12 @@ export class ChatDrafts {
             <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 1.5h3v3M4.5 10.5h-3v-3M10.5 1.5 7 5M1.5 10.5 5 7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
           }
         </button>
-        @if (stoppable()) {
+        @if (stoppable() && !hasDraft()) {
           <button type="button" class="stop" title="Stop (Esc)" aria-label="Stop" (click)="cancel()">
             <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="1" y="1" width="8" height="8" rx="1.5" fill="currentColor"/></svg>
           </button>
         } @else {
-          <button type="button" class="send" title="Send (Enter)" aria-label="Send" [disabled]="!canSend()" (click)="send()">
+          <button type="button" class="send" [title]="busy() ? 'Queue (Enter): sent when Claude finishes' : 'Send (Enter)'" [attr.aria-label]="busy() ? 'Queue message' : 'Send'" [disabled]="!canSend()" (click)="send()">
             <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 10V2M2.5 5.5 6 2l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
         }
@@ -209,14 +240,10 @@ export class ChatDrafts {
     .actions-pop { position: absolute; top: 36px; right: 8px; z-index: 7; width: 260px; }
     /* The tab body already insets 24px left / 20px right, like a terminal. */
     .body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 28px; outline: none; display: flex; flex-direction: column; }
-    /* Prose reads badly at full window width: one left-aligned column. */
-    /* One centred column: conversation, cards and the message box. */
+    /* One centred column, nearly the full width like Claude Code; capped only on very wide windows. */
     .body { align-items: center; }
-    hmx-transcript-blocks, .welcome, .pending, .permission, .notice, .composer { width: 100%; max-width: clamp(720px, 70%, 1100px); box-sizing: border-box; }
+    hmx-transcript-blocks, .welcome, .pending, .permission, .notice, .composer { width: 100%; max-width: min(100%, 1600px); box-sizing: border-box; }
     .notice, .composer { margin-left: auto; margin-right: auto; }
-    /* The resting message box is narrower than the column; it widens to it when expanded. */
-    .composer { max-width: clamp(640px, 62%, 1000px); transition: max-width 160ms var(--ease); }
-    .composer.wide { max-width: clamp(720px, 70%, 1100px); }
     hmx-transcript-blocks { font-size: calc(12.5px * var(--text-scale, 1)); line-height: 1.5; }
     /* Empty conversation */
     .welcome {
@@ -312,6 +339,46 @@ export class ChatDrafts {
     .send:disabled { opacity: 0.25; }
     .stop { border: 1px solid var(--border); background: transparent; color: var(--text); }
     .stop:hover { background: var(--hover); border-color: var(--field-border); }
+    /* Messages waiting for the turn to end: a panel joined to the top of the message box. */
+    .queue {
+      background: #111113; border: 1px solid var(--field-border); border-bottom: 0; border-radius: 8px 8px 0 0;
+      font-size: calc(12.5px * var(--text-scale, 1)); animation: fade-in 120ms var(--ease);
+    }
+    .box.joined { border-top-left-radius: 0; border-top-right-radius: 0; }
+    .q-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; padding: 0 6px 0 8px; }
+    .queue.open .q-head { border-bottom: 1px solid var(--border); }
+    .q-toggle {
+      display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; border: 0; border-radius: 5px; background: transparent;
+      color: var(--text-3); font: inherit; font-size: calc(11.5px * var(--text-scale, 1)); cursor: default;
+    }
+    .q-toggle:hover { color: var(--text); }
+    .q-chev { transition: transform 120ms var(--ease); transform: rotate(-90deg); }
+    .queue.open .q-chev { transform: none; }
+    .q-btn {
+      min-height: 22px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent;
+      color: var(--text-3); font: inherit; font-size: calc(11.5px * var(--text-scale, 1)); cursor: default;
+    }
+    .q-btn:hover { background: var(--hover); color: var(--text); }
+    .q-list { display: flex; flex-direction: column; padding: 3px 0; max-height: 168px; overflow-y: auto; }
+    .q-item { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 0 6px 0 12px; }
+    .q-item:hover { background: rgba(255, 255, 255, 0.025); }
+    .q-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); opacity: 0.6; }
+    .q-item.next .q-dot { background: var(--accent); opacity: 1; }
+    .q-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+    .q-item.next .q-text { color: var(--text); }
+    /* Actions show on hover or keyboard focus, and always for the next message. */
+    .q-actions { flex: none; display: inline-flex; align-items: center; gap: 2px; opacity: 0; transition: opacity 120ms var(--ease); }
+    .q-item:hover .q-actions, .q-item:focus-within .q-actions, .q-item.next .q-actions { opacity: 1; }
+    .q-icon {
+      width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 5px;
+      background: transparent; color: var(--text-3); cursor: default;
+    }
+    .q-icon:hover { background: var(--hover); color: var(--text); }
+    .q-now {
+      margin-left: 4px; min-height: 22px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px; background: transparent;
+      color: var(--text-2); font: inherit; font-size: calc(11.5px * var(--text-scale, 1)); cursor: default;
+    }
+    .q-now:hover { background: var(--hover); color: var(--text); }
     .foot { display: flex; align-items: center; gap: 12px; min-height: 26px; padding: 0 2px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); user-select: none; -webkit-user-select: none; }
     .f-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .f-status.live { color: var(--text-2); }
@@ -354,7 +421,12 @@ export class ChatPaneComponent implements OnInit {
   protected readonly busy = computed(() => ['starting', 'running', 'permission'].includes(this.state().type));
   /** Files attached to the next message (absolute paths). */
   protected readonly files = signal<string[]>([]);
-  protected readonly canSend = computed(() => !this.busy() && (this.draft().trim().length > 0 || this.files().length > 0));
+  protected readonly hasDraft = computed(() => this.draft().trim().length > 0 || this.files().length > 0);
+  /** Mid-turn a message is queued (the backend sends it when the turn ends). */
+  protected readonly canSend = computed(() => this.hasDraft());
+  /** Messages waiting for the turn to end, oldest first. */
+  protected readonly queue = signal<AcpQueued[]>([]);
+  protected readonly queueOpen = signal(true);
   /** A turn that Stop / Esc can end (not while the adapter is still starting). */
   protected readonly stoppable = computed(() => ['running', 'permission'].includes(this.state().type));
   protected readonly permission = computed(() => {
@@ -425,7 +497,7 @@ export class ChatPaneComponent implements OnInit {
     }
   });
   protected readonly footHint = computed(() => {
-    if (this.stoppable()) return 'esc to stop';
+    if (this.stoppable()) return this.hasDraft() ? '⏎ queue · esc to stop' : 'esc to stop';
     if (this.busy()) return '';
     return this.expanded() ? '⌘⏎ send · ⏎ new line' : '⏎ send · ⇧⏎ new line';
   });
@@ -444,6 +516,7 @@ export class ChatPaneComponent implements OnInit {
     afterRenderEffect(() => {
       this.items();
       this.permission();
+      this.pending();
       const el = this.scroller()?.nativeElement;
       if (el && this.stick) el.scrollTop = el.scrollHeight;
     });
@@ -497,6 +570,9 @@ export class ChatPaneComponent implements OnInit {
       this.api.onAcpConfig((e) => {
         if (e.agentId === this.agent().id) this.config.set(e.options);
       }),
+      this.api.onAcpQueue((e) => {
+        if (e.agentId === this.agent().id) this.queue.set(e.queue);
+      }),
       this.api.onFileDrop((e) => {
         this.dropping.set(e.type === 'enter' || e.type === 'over');
         if (e.type === 'drop' && e.paths.length) this.attach(e.paths);
@@ -531,6 +607,7 @@ export class ChatPaneComponent implements OnInit {
           .catch(() => {});
         void this.api.acpCommands(id).then((c) => this.adapterCommands.update((cur) => (cur.length ? cur : c))).catch(() => {});
         void this.api.acpConfig(id).then((c) => this.config.update((cur) => (cur.length ? cur : c))).catch(() => {});
+        void this.api.acpQueue(id).then((q) => this.queue.update((cur) => (cur.length ? cur : q))).catch(() => {});
         this.refreshAuth();
         void this.fetch(0).finally(() => this.loaded.set(true));
       });
@@ -549,8 +626,6 @@ export class ChatPaneComponent implements OnInit {
     }
     this.fetching = true;
     try {
-      const el = this.scroller()?.nativeElement;
-      if (el) this.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
       const start = Math.min(from, this.blocks().length);
       const page = await this.api.acpBlocks(this.agent().id, start);
       this.blocks.update((b) => [...b.slice(0, start), ...page.blocks]);
@@ -705,7 +780,9 @@ export class ChatPaneComponent implements OnInit {
   protected send(): void {
     const text = this.draft().trim();
     const files = this.files();
-    if ((!text && !files.length) || this.busy()) return;
+    if (!text && !files.length) return;
+    // Mid-turn the backend queues it; it shows in the queue, not as "sending".
+    const queued = ['running', 'permission'].includes(this.state().type) || (this.state().type === 'starting' && this.pending() !== null);
     this.draft.set('');
     this.drafts.set(this.agent().id, '');
     const el = this.field()?.nativeElement;
@@ -714,6 +791,14 @@ export class ChatPaneComponent implements OnInit {
     this.stick = true;
     this.expanded.set(false);
     this.setFiles([]);
+    this.scrollToBottom();
+    if (queued) {
+      void this.api.acpPrompt(this.agent().id, text, files).catch(() => {
+        this.setFiles(files);
+        this.setDraft(text);
+      });
+      return;
+    }
     const shown = files.length ? [text, files.map((f) => `@${this.baseName(f)}`).join(' ')].filter(Boolean).join('\n\n') : text;
     this.pending.set(shown);
     void this.api.acpPrompt(this.agent().id, text, files).catch(() => {
@@ -723,6 +808,53 @@ export class ChatPaneComponent implements OnInit {
       this.draft.set(text);
       this.drafts.set(this.agent().id, text);
     });
+  }
+
+  /** Follow the reply only while the user is at the bottom. */
+  protected onScroll(): void {
+    const el = this.scroller()?.nativeElement;
+    if (el) this.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+  }
+
+  /** Scrolling up wins at once, even if a reply chunk renders before the scroll event. */
+  protected onWheel(e: WheelEvent): void {
+    if (e.deltaY < 0) this.stick = false;
+  }
+
+  private scrollToBottom(): void {
+    this.stick = true;
+    const el = this.scroller()?.nativeElement;
+    if (el) el.scrollTop = el.scrollHeight;
+  }
+
+  protected queuedText(m: AcpQueued): string {
+    const mentions = m.files.map((f) => `@${this.baseName(f)}`).join(' ');
+    return [m.text, mentions].filter(Boolean).join(' ');
+  }
+
+  protected sendNow(m: AcpQueued): void {
+    this.scrollToBottom();
+    void this.api.acpSendNow(this.agent().id, m.id).catch(() => {});
+  }
+
+  protected clearQueue(): void {
+    for (const m of this.queue()) void this.api.acpUnqueue(this.agent().id, m.id).catch(() => {});
+  }
+
+  protected removeQueued(m: AcpQueued): void {
+    void this.api.acpUnqueue(this.agent().id, m.id).catch(() => {});
+  }
+
+  /** Back into the message box, after anything already typed. */
+  protected async editQueued(m: AcpQueued): Promise<void> {
+    const got = await this.api.acpUnqueue(this.agent().id, m.id).catch(() => null);
+    if (!got) return;
+    const cur = this.draft().trim();
+    this.setDraft(cur ? `${cur}\n\n${got.text}` : got.text);
+    const next = [...this.files()];
+    for (const f of got.files) if (!next.includes(f)) next.push(f);
+    this.setFiles(next);
+    this.field()?.nativeElement.focus({ preventScroll: true });
   }
 
   /** Attach dropped files (no duplicates) and focus the box. */

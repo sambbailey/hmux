@@ -10,7 +10,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use super::launch::{adapter_spec, dev_override_for, LaunchInputs, ADAPTER_OVERRIDE_ENV};
-use super::{AcpCommand, AcpConfigOption, AcpSink, AcpTabState, Launcher, Spawned};
+use super::{AcpCommand, AcpConfigOption, AcpQueued, AcpSink, AcpTabState, Launcher, Spawned};
 use crate::eventlog;
 use crate::hooks_runtime::{AppSink, EventSink};
 
@@ -33,6 +33,13 @@ pub struct AcpStateEvent {
 pub struct AcpCommandsEvent {
     pub agent_id: String,
     pub commands: Vec<AcpCommand>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpQueueEvent {
+    pub agent_id: String,
+    pub queue: Vec<AcpQueued>,
 }
 
 #[derive(Clone, Serialize)]
@@ -85,6 +92,16 @@ impl AcpSink for AppAcpSink {
     }
     fn agent_status(&self, agent_id: &str, status: Status) {
         AppSink(self.0.clone()).agent_status(agent_id, status, false);
+    }
+    fn queue_changed(&self, agent_id: &str, queue: &[AcpQueued]) {
+        if let Err(e) = self.0.emit("acp-queue", AcpQueueEvent { agent_id: agent_id.into(), queue: queue.to_vec() }) {
+            eventlog::log(format!("emit acp-queue failed: {e}"));
+        }
+    }
+    fn settings_changed(&self, settings: &hmux_core::settings::Settings) {
+        if let Err(e) = self.0.emit("settings-changed", settings.clone()) {
+            eventlog::log(format!("emit settings-changed failed: {e}"));
+        }
     }
 }
 

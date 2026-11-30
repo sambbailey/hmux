@@ -77,7 +77,10 @@ function setup(
     writePane: vi.fn(async () => {}),
     setModelChoice: vi.fn(async () => {}),
     authStatus: vi.fn(async () => ({ loggedIn: true, email: 'a@b.c', orgName: null, plan: null })),
+    updateAvailable: vi.fn(async (): Promise<unknown> => null),
+    installUpdate: vi.fn(async () => {}),
     ...over,
+    onUpdateAvailable: async (cb: any) => ((handlers['update'] = cb), () => {}),
     onUsageChanged: async (cb: any) => ((handlers['usage'] = cb), () => {}),
     onUsageStatus: async () => () => {},
     getUsageStatus: async () => ({ nextCheckMs: null, backingOff: false }),
@@ -371,6 +374,66 @@ describe('AppComponent', () => {
     const tag = (f.nativeElement as HTMLElement).querySelector('.chrome hmx-project-menu + .hmx-tag');
     expect(tag?.textContent?.trim()).toBe('Dev');
     expect(tag?.getAttribute('data-tone')).toBe('dev');
+  });
+
+  describe('update', () => {
+    const pill = (f: any) => (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome .update-btn');
+
+    it('shows no Update pill when there is no update', async () => {
+      setup(twoAgents);
+      const f = await render();
+      await settle(f);
+      expect(pill(f)).toBeNull();
+    });
+
+    it('shows an Update pill when an update is pending on load', async () => {
+      setup(twoAgents, { updateAvailable: vi.fn(async () => ({ version: '9.9.9' })) });
+      const f = await render();
+      await settle(f);
+      expect(pill(f)?.textContent?.trim()).toBe('Update');
+      expect(pill(f)?.title).toContain('9.9.9');
+    });
+
+    it('shows the pill when the background check finds an update', async () => {
+      const h = setup(twoAgents);
+      const f = await render();
+      await settle(f);
+      h['update']({ version: '9.9.9' });
+      await settle(f);
+      expect(pill(f)?.textContent?.trim()).toBe('Update');
+    });
+
+    it('goes into an Updating state on click and installs', async () => {
+      let finish!: () => void;
+      const installUpdate = vi.fn(() => new Promise<void>((r) => (finish = r)));
+      const h = setup(twoAgents, { updateAvailable: vi.fn(async () => ({ version: '9.9.9' })), installUpdate });
+      const f = await render();
+      await settle(f);
+      pill(f)!.click();
+      await settle(f);
+      expect(h.api.installUpdate).toHaveBeenCalledTimes(1);
+      expect(pill(f)?.textContent?.trim()).toBe('Updating');
+      expect(pill(f)?.disabled).toBe(true);
+      pill(f)!.click();
+      expect(h.api.installUpdate).toHaveBeenCalledTimes(1);
+      finish();
+    });
+
+    it('goes back to Update and shows the error when the install fails', async () => {
+      setup(twoAgents, {
+        updateAvailable: vi.fn(async () => ({ version: '9.9.9' })),
+        installUpdate: vi.fn(async () => {
+          throw 'Could not install the update: offline';
+        }),
+      });
+      const f = await render();
+      await settle(f);
+      pill(f)!.click();
+      await settle(f);
+      expect(pill(f)?.textContent?.trim()).toBe('Update');
+      expect(pill(f)?.disabled).toBe(false);
+      expect((f.nativeElement as HTMLElement).querySelector('.error')?.textContent).toContain('offline');
+    });
   });
 
   describe('settings', () => {
@@ -1012,7 +1075,7 @@ describe('AppComponent', () => {
 
     it('selecting a Claude tab asks', async () => {
       const withAcp = { ...twoAgents, workspaces: [{ ...twoAgents.workspaces[0], agents: [...twoAgents.workspaces[0].agents, { id: 'c1', name: 'Claude', status: 'idle', kind: 'acp' as const }] }] };
-      const h = setup(withAcp, { acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false, onAcpBlocks: async () => () => {}, onAcpState: async () => () => {}, onAcpCommands: async () => () => {}, acpCommands: async () => [], onAcpConfig: async () => () => {}, onAcpConfigError: async () => () => {}, acpConfig: async () => [] });
+      const h = setup(withAcp, { acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false, onAcpBlocks: async () => () => {}, onAcpState: async () => () => {}, onAcpCommands: async () => () => {}, acpCommands: async () => [], onAcpConfig: async () => () => {}, onAcpConfigError: async () => () => {}, acpConfig: async () => [], onAcpQueue: async () => () => {}, acpQueue: async () => [] });
       const f = await render();
       const before = h.api.authStatus.mock.calls.length;
       vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
@@ -1025,7 +1088,7 @@ describe('AppComponent', () => {
 
   it('no tab gets a Beta tag of its own', async () => {
     const withAcp = { ...twoAgents, workspaces: [{ ...twoAgents.workspaces[0], agents: [...twoAgents.workspaces[0].agents, { id: 'c1', name: 'Claude', status: 'idle', kind: 'acp' as const }] }] };
-    setup(withAcp, { acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false, onAcpBlocks: async () => () => {}, onAcpState: async () => () => {}, onAcpCommands: async () => () => {}, acpCommands: async () => [], onAcpConfig: async () => () => {}, onAcpConfigError: async () => () => {}, acpConfig: async () => [], authStatus: async () => ({ loggedIn: true, email: null, orgName: null, plan: null }) });
+    setup(withAcp, { acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false, onAcpBlocks: async () => () => {}, onAcpState: async () => () => {}, onAcpCommands: async () => () => {}, acpCommands: async () => [], onAcpConfig: async () => () => {}, onAcpConfigError: async () => () => {}, acpConfig: async () => [], onAcpQueue: async () => () => {}, acpQueue: async () => [], authStatus: async () => ({ loggedIn: true, email: null, orgName: null, plan: null }) });
     const f = await render();
     f.componentInstance.select('c1');
     await settle(f);
@@ -1779,6 +1842,16 @@ describe('AppComponent', () => {
       await settle(f);
       expect(wsName(f)).toBe('Remux');
       ta.remove();
+      // Nor does a Claude tab's message box, which always has focus there.
+      const box = document.createElement('textarea');
+      box.dataset['appShortcuts'] = '';
+      document.body.appendChild(box);
+      box.focus();
+      const ev2 = press('Digit2', { metaKey: true, altKey: true });
+      await settle(f);
+      expect(ev2.defaultPrevented).toBe(true);
+      expect(wsName(f)).not.toBe('Remux');
+      box.remove();
       f.destroy();
     });
 

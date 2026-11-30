@@ -114,7 +114,7 @@ export interface AcpConfigChoice {
   value: string;
   name: string;
 }
-/** A session config option of a Claude tab (model: category "model", effort: "thought_level"). */
+/** A session config option of a Claude tab (model: category "model", effort: "thought_level", permission mode: "mode"). */
 export interface AcpConfigOption {
   id: string;
   name: string;
@@ -129,6 +129,17 @@ export interface AcpConfigEvent {
 export interface AcpConfigErrorEvent {
   agentId: string;
   message: string;
+}
+/** A message typed while Claude was busy; sent when the turn ends. */
+export interface AcpQueued {
+  id: number;
+  text: string;
+  /** Attached files (absolute paths). */
+  files: string[];
+}
+export interface AcpQueueEvent {
+  agentId: string;
+  queue: AcpQueued[];
 }
 /** The Claude Code login the app sees (from `claude auth status`). */
 export interface AuthStatus {
@@ -235,6 +246,8 @@ export interface SettingsDto {
   usagePollMins: number;
   /** Show agent-team teammates as tabs (launches Claude in tmux teammate mode). */
   agentTeams: boolean;
+  /** Permission mode Claude tabs start in (the last one picked in a tab's footer); `default` = Manual. */
+  claudeMode?: string;
 }
 /** One Claude plan rate-limit window. */
 export interface UsageWindowDto {
@@ -251,6 +264,10 @@ export interface UsageStatusDto {
   nextCheckMs: number | null;
   /** The last check failed; waiting before retrying. */
   backingOff: boolean;
+}
+/** A newer hmux ready to install (`update_available`, `update-available`). */
+export interface UpdateDto {
+  version: string;
 }
 /** Claude plan usage (`get_usage`, `usage-changed`). */
 export interface UsageDto {
@@ -301,6 +318,10 @@ export class HmuxApi {
   }
   revealWorkspace(workspaceId: string): Promise<void> {
     return invoke('reveal_workspace', { workspaceId });
+  }
+  /** Opens an http(s) or mailto link in the default browser. */
+  openUrl(url: string): Promise<void> {
+    return invoke('open_url', { url });
   }
   /** Native folder picker; null when cancelled. */
   async pickFolder(): Promise<string | null> {
@@ -361,8 +382,20 @@ export class HmuxApi {
     return invoke('acp_prompt', { agentId, text, files });
   }
   /** Cancel a Claude tab's running turn (answers an open permission card as cancelled). */
+  /** Stops the turn; queued messages stay queued. */
   acpCancel(agentId: string): Promise<void> {
     return invoke('acp_cancel', { agentId });
+  }
+  acpQueue(agentId: string): Promise<AcpQueued[]> {
+    return invoke('acp_queue', { agentId });
+  }
+  /** Takes a queued message out (to edit or drop it); null if it already went. */
+  acpUnqueue(agentId: string, id: number): Promise<AcpQueued | null> {
+    return invoke('acp_unqueue', { agentId, id });
+  }
+  /** Stops the running turn and sends this queued message next. */
+  acpSendNow(agentId: string, id: number): Promise<void> {
+    return invoke('acp_send_now', { agentId, id });
   }
   acpPermission(agentId: string, requestId: string, optionId: string): Promise<void> {
     return invoke('acp_permission', { agentId, requestId, optionId });
@@ -434,6 +467,9 @@ export class HmuxApi {
   onAcpConfigError(cb: (e: AcpConfigErrorEvent) => void): Promise<Unlisten> {
     return this.on('acp-config-error', cb);
   }
+  onAcpQueue(cb: (e: AcpQueueEvent) => void): Promise<Unlisten> {
+    return this.on('acp-queue', cb);
+  }
   /** Rows of a background subagent's transcript from byte `fromOffset`. */
   subagentTranscript(agentId: string, subId: string, fromOffset: number): Promise<TranscriptChunk> {
     return invoke<TranscriptChunk>('subagent_transcript', { agentId, subId, fromOffset });
@@ -469,6 +505,17 @@ export class HmuxApi {
   }
   onUsageStatus(cb: (e: UsageStatusDto) => void): Promise<Unlisten> {
     return this.on<UsageStatusDto>('usage-status', cb);
+  }
+  /** A newer hmux found by the background check (prod release builds only). */
+  updateAvailable(): Promise<UpdateDto | null> {
+    return invoke<UpdateDto | null>('update_available');
+  }
+  /** Downloads and installs the pending update, then the app relaunches. Rejects on failure. */
+  installUpdate(): Promise<void> {
+    return invoke('install_update');
+  }
+  onUpdateAvailable(cb: (e: UpdateDto) => void): Promise<Unlisten> {
+    return this.on<UpdateDto>('update-available', cb);
   }
   hooksStatus(): Promise<HooksStatus> {
     return invoke<HooksStatus>('hooks_status');

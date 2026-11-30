@@ -40,6 +40,8 @@ struct Script {
     config_error: Option<String>,
     /// `session/set_config_option` is accepted but changes nothing.
     config_noop: bool,
+    /// `session/set_mode` fails (e.g. a mode this install doesn't allow).
+    mode_error: bool,
 }
 
 #[derive(Default)]
@@ -54,6 +56,8 @@ struct Seen {
     last_prompt: Option<Value>,
     /// Params of the last `session/set_config_option`.
     set_config: Option<Value>,
+    /// Params of the last `session/set_mode`.
+    set_mode: Option<Value>,
 }
 
 struct Fake {
@@ -127,7 +131,14 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                     send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {"configOptions": cfg}}));
                     send(&mut out, update(sid, json!({"sessionUpdate": "config_option_update", "configOptions": cfg})));
                 }
-                (Some("session/set_mode"), Some(id)) => send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {}})),
+                (Some("session/set_mode"), Some(id)) => {
+                    lock(&seen).set_mode = Some(m["params"].clone());
+                    if script.mode_error {
+                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "mode not allowed"}}));
+                    } else {
+                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {}}));
+                    }
+                }
                 (Some("session/prompt"), Some(id)) => {
                     lock(&seen).last_prompt = Some(m["params"]["prompt"].clone());
                     if let Some(msg) = &script.crash_with {
@@ -222,6 +233,8 @@ struct RecSink {
     contexts: Mutex<Vec<(String, Option<u8>)>>,
     configs: Mutex<Vec<(String, Vec<AcpConfigOption>)>>,
     config_errors: Mutex<Vec<(String, String)>>,
+    settings: Mutex<Vec<hmux_core::settings::Settings>>,
+    queues: Mutex<Vec<(String, Vec<AcpQueued>)>>,
 }
 
 impl AcpSink for RecSink {
@@ -245,6 +258,12 @@ impl AcpSink for RecSink {
     }
     fn agent_status(&self, agent_id: &str, status: Status) {
         lock(&self.statuses).push((agent_id.into(), status));
+    }
+    fn settings_changed(&self, s: &hmux_core::settings::Settings) {
+        lock(&self.settings).push(s.clone());
+    }
+    fn queue_changed(&self, agent_id: &str, queue: &[AcpQueued]) {
+        lock(&self.queues).push((agent_id.into(), queue.to_vec()));
     }
 }
 
@@ -352,15 +371,16 @@ fn cancel_answers_open_permission_as_cancelled() {
 }
 
 #[test]
-fn second_prompt_while_running_is_rejected() {
+fn stop_keeps_queued_prompts_waiting_instead_of_sending_them() {
     let f = fx(Script { hang: true, ..Script::default() });
     f.rt.prompt(&f.id, "one").unwrap();
-    assert!(matches!(f.rt.prompt(&f.id, "two"), Err(AcpError::Busy)), "while starting");
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
-    assert!(matches!(f.rt.prompt(&f.id, "two"), Err(AcpError::Busy)), "while running");
+    f.rt.prompt(&f.id, "two").unwrap();
     f.rt.cancel(&f.id);
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    std::thread::sleep(Duration::from_millis(50));
     assert_eq!(lock(&f.fake.seen).methods.iter().filter(|m| *m == "session/prompt").count(), 1);
+    assert_eq!(queued_texts(&f), ["two"]);
 }
 
 #[test]
@@ -789,4 +809,133 @@ fn set_config_accepted_with_an_unchanged_list_still_announces() {
     let before = lock(&f.sink.configs).len();
     f.rt.set_config(&f.id, "model", "opus").unwrap();
     wait_for("announce", || lock(&f.sink.configs).len() > before);
+}
+
+fn mode_script() -> Script {
+    Script {
+        config: vec![json!({"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
+            "options": [{"value": "default", "name": "Manual"}, {"value": "bypassPermissions", "name": "Bypass permissions"}]})],
+        ..Script::default()
+    }
+}
+
+#[test]
+fn session_starts_in_manual_mode_by_default() {
+    let f = fx(Script::default());
+    ready(&f);
+    assert_eq!(lock(&f.fake.seen).set_mode, Some(json!({"sessionId": "sess-1", "modeId": "default"})));
+}
+
+#[test]
+fn session_starts_in_the_saved_claude_mode() {
+    let f = fx(Script::default());
+    f.core.update_settings(hmux_core::settings::Settings { claude_mode: "bypassPermissions".into(), ..f.core.settings() }).unwrap();
+    ready(&f);
+    assert_eq!(lock(&f.fake.seen).set_mode, Some(json!({"sessionId": "sess-1", "modeId": "bypassPermissions"})));
+}
+
+#[test]
+fn picking_a_mode_saves_it_for_the_next_session_and_announces_settings() {
+    let f = fx(mode_script());
+    ready(&f);
+    f.rt.set_config(&f.id, "mode", "bypassPermissions").unwrap();
+    wait_for("saved", || f.core.settings().claude_mode == "bypassPermissions");
+    assert_eq!(lock(&f.sink.settings).last().unwrap().claude_mode, "bypassPermissions");
+    assert_eq!(hmux_core::settings::Settings::load(&f.core.paths.settings).claude_mode, "bypassPermissions");
+}
+
+#[test]
+fn picking_a_model_does_not_touch_the_saved_mode() {
+    let f = fx(cfg_script());
+    ready(&f);
+    f.rt.set_config(&f.id, "model", "opus").unwrap();
+    wait_for("model opus", || f.rt.config(&f.id)[0].current == "opus");
+    assert!(lock(&f.sink.settings).is_empty());
+    assert_eq!(f.core.settings().claude_mode, "default");
+}
+
+#[test]
+fn a_refused_mode_is_not_fatal_and_the_prompt_still_goes() {
+    let f = fx(Script { mode_error: true, ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("reply", || texts(&f) == ["hi", "hello"]);
+    assert_eq!(f.fake.launches.load(Ordering::SeqCst), 1);
+}
+
+fn prompt_texts(f: &Fx) -> Vec<String> {
+    f.rt.blocks(&f.id, 0)
+        .into_iter()
+        .filter_map(|b| match b.block {
+            Block::Prompt { text } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+fn queued_texts(f: &Fx) -> Vec<String> {
+    f.rt.queue(&f.id).into_iter().map(|q| q.text).collect()
+}
+
+#[test]
+fn a_prompt_sent_mid_turn_is_queued_and_goes_out_when_the_turn_ends() {
+    let f = fx(Script { permission: true, ..Script::default() });
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("permission", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    f.rt.prompt_with_files(&f.id, "second", &["/a/b.txt".to_string()]).unwrap();
+    assert_eq!(queued_texts(&f), ["second"]);
+    assert_eq!(f.rt.queue(&f.id)[0].files, ["/a/b.txt"]);
+    assert_eq!(lock(&f.sink.queues).last().unwrap().1.len(), 1, "announced");
+    assert_eq!(prompt_texts(&f), ["first"], "not sent yet");
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
+    f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
+    wait_for("second sent", || prompt_texts(&f) == ["first", "second\n\n@b.txt"]);
+    assert!(f.rt.queue(&f.id).is_empty());
+    assert!(lock(&f.sink.queues).last().unwrap().1.is_empty(), "announced empty");
+}
+
+#[test]
+fn a_prompt_while_loading_a_session_waits_for_it() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    f.rt.prompt(&f.id, "first").unwrap();
+    // Starting with a prompt already waiting: the next one queues behind it.
+    f.rt.prompt(&f.id, "second").unwrap();
+    wait_for("first sent", || prompt_texts(&f) == ["first"]);
+    assert_eq!(queued_texts(&f), ["second"]);
+}
+
+#[test]
+fn send_now_stops_the_turn_and_sends_that_message_next() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.prompt(&f.id, "a").unwrap();
+    f.rt.prompt(&f.id, "b").unwrap();
+    let b = f.rt.queue(&f.id)[1].id;
+    f.rt.send_now(&f.id, b).unwrap();
+    wait_for("b sent", || prompt_texts(&f) == ["first", "b"]);
+    assert_eq!(queued_texts(&f), ["a"]);
+    assert!(lock(&f.fake.seen).methods.iter().any(|m| m == "session/cancel"));
+}
+
+#[test]
+fn send_now_while_idle_sends_at_once() {
+    let f = fx(Script::default());
+    ready(&f);
+    // Queued while busy, then the tab went idle with it still waiting (e.g. after a crash and restart).
+    lock(&f.rt.0.tabs).get_mut(&f.id).unwrap().queue.push_back(AcpQueued { id: 7, text: "later".into(), files: vec![] });
+    f.rt.send_now(&f.id, 7).unwrap();
+    wait_for("sent", || prompt_texts(&f) == ["hi", "later"]);
+    assert!(f.rt.queue(&f.id).is_empty());
+}
+
+#[test]
+fn unqueue_removes_and_returns_the_message() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.prompt(&f.id, "oops").unwrap();
+    let id = f.rt.queue(&f.id)[0].id;
+    assert_eq!(f.rt.unqueue(&f.id, id).unwrap().text, "oops");
+    assert!(f.rt.queue(&f.id).is_empty());
+    assert!(f.rt.unqueue(&f.id, id).is_none());
+    assert!(matches!(f.rt.send_now(&f.id, id), Err(AcpError::NotQueued)));
 }

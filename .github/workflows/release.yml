@@ -21,6 +21,12 @@
 #   APPLE_ID                     Apple ID email used for notarization
 #   APPLE_PASSWORD               app-specific password for that Apple ID
 #   APPLE_TEAM_ID                the 10-character team id
+#
+# In-app updates (src-tauri/src/updater.rs): with TAURI_SIGNING_PRIVATE_KEY set
+# (the minisign key whose public half is plugins.updater.pubkey in
+# tauri.conf.json; TAURI_SIGNING_PRIVATE_KEY_PASSWORD if it has one), the build
+# also makes a signed hmux.app.tar.gz, and the release gets it plus the
+# latest.json the app polls (releases/latest/download/latest.json).
 name: Release dmg
 
 on:
@@ -125,6 +131,8 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           # The checked-in macOS config names a personal Apple Development
           # certificate that does not exist on the runner. Use the Developer
@@ -137,12 +145,22 @@ jobs:
               fi
             done
             echo "Signing with: $APPLE_SIGNING_IDENTITY (and notarizing)"
-            cfg=$(node -e 'console.log(JSON.stringify({bundle:{macOS:{signingIdentity:process.env.APPLE_SIGNING_IDENTITY}}}))')
+            export IDENTITY="$APPLE_SIGNING_IDENTITY"
           else
             echo "::warning::no Apple signing secrets: ad-hoc signed, not notarized (Gatekeeper will warn)"
             unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
-            cfg='{"bundle":{"macOS":{"signingIdentity":"-"}}}'
+            export IDENTITY="-"
           fi
+          # The signed update tarball needs the updater key; without it the
+          # release ships the .dmg only and installed apps see no update.
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            export UPDATER=true
+          else
+            echo "::warning::no TAURI_SIGNING_PRIVATE_KEY: no in-app update for this release"
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+            export UPDATER=false
+          fi
+          cfg=$(node -e 'console.log(JSON.stringify({bundle:{createUpdaterArtifacts:process.env.UPDATER==="true",macOS:{signingIdentity:process.env.IDENTITY}}}))')
           npx tauri build --bundles app --config "$cfg"
 
       - name: Build the drag-to-install .dmg
@@ -168,6 +186,34 @@ jobs:
           echo "name=$(basename "$dmg")" >> "$GITHUB_OUTPUT"
           shasum -a 256 "$dmg"
 
+      - name: Prepare the in-app update (tarball + latest.json)
+        id: upd
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        shell: bash
+        run: |
+          src=target/release/bundle/macos/hmux.app.tar.gz
+          if [ ! -f "$src" ]; then
+            echo "no updater tarball (no signing key): skipping"
+            echo "files=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [ -f "$src.sig" ] || { echo "::error::updater tarball has no .sig"; exit 1; }
+          tgz="dist/hmux_${VERSION}_aarch64.app.tar.gz"
+          cp "$src" "$tgz"
+          export URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/$(basename "$tgz")"
+          export SIG="$(cat "$src.sig")"
+          node -e '
+            const fs = require("fs");
+            fs.writeFileSync("dist/latest.json", JSON.stringify({
+              version: process.env.VERSION,
+              pub_date: new Date().toISOString(),
+              platforms: { "darwin-aarch64": { signature: process.env.SIG, url: process.env.URL } },
+            }, null, 2));'
+          cat dist/latest.json
+          echo "files=$tgz dist/latest.json" >> "$GITHUB_OUTPUT"
+
       - name: Keep the .dmg as a build artifact
         uses: actions/upload-artifact@v4
         with:
@@ -181,15 +227,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.tag }}
           DMG: ${{ steps.dmg.outputs.path }}
+          UPDATE_FILES: ${{ steps.upd.outputs.files }}
         shell: bash
         run: |
+          # shellcheck disable=SC2086 # UPDATE_FILES is a space-separated list
           if gh release view "$TAG" >/dev/null 2>&1; then
-            # The release exists (e.g. a tag pushed by hand): replace the .dmg.
-            gh release upload "$TAG" "$DMG" --clobber
+            # The release exists (e.g. a tag pushed by hand): replace the assets.
+            gh release upload "$TAG" "$DMG" $UPDATE_FILES --clobber
             gh release edit "$TAG" --latest
           else
             # Creates the tag at this commit when it does not exist yet.
-            gh release create "$TAG" "$DMG" \
+            gh release create "$TAG" "$DMG" $UPDATE_FILES \
               --target "$GITHUB_SHA" \
               --title "hmux $TAG" \
               --generate-notes \

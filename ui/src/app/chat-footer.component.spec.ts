@@ -17,7 +17,8 @@ class Host {
 const CFG: AcpConfigOption[] = [
   { id: 'model', name: 'Model', category: 'model', current: 'opus', options: [{ value: 'default', name: 'Default' }, { value: 'opus', name: 'Opus' }] },
   { id: 'effort', name: 'Effort', category: 'thought_level', current: 'medium', options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }] },
-  { id: 'mode', name: 'Mode', category: 'mode', current: 'a', options: [{ value: 'a', name: 'A' }] },
+  { id: 'mode', name: 'Mode', category: 'mode', current: 'default', options: [{ value: 'default', name: 'Manual' }, { value: 'bypassPermissions', name: 'Bypass permissions' }] },
+  { id: 'agent', name: 'Agent', category: null, current: 'x', options: [{ value: 'x', name: 'X' }] },
 ];
 let fireError: (e: { agentId: string; message: string }) => void = () => {};
 const api = {
@@ -82,12 +83,22 @@ describe('ChatFooterComponent', () => {
       return { ...r, pills };
     }
 
-    it('show the current names from config, model first; other categories are ignored', async () => {
+    it('show the current names from config: model, effort, mode; other categories are ignored', async () => {
       const { pills } = await withCfg(CFG);
-      expect(pills().map((p) => p.textContent!.trim())).toEqual(['Opus', 'Medium']);
+      expect(pills().map((p) => p.textContent!.trim())).toEqual(['Opus', 'Medium', 'Manual']);
     });
 
-    it('before config: dimmed disabled Default with a hint, both pickers', async () => {
+    it('picking a permission mode calls acpSetConfig with the mode', async () => {
+      const { f, pills, el } = await withCfg(CFG);
+      pills()[2].click();
+      f.detectChanges();
+      el.querySelector<HTMLElement>('[data-value="bypassPermissions"]')!.click();
+      f.detectChanges();
+      await f.whenStable();
+      expect(api.acpSetConfig).toHaveBeenCalledWith('a1', 'mode', 'bypassPermissions');
+    });
+
+    it('before config: dimmed disabled Default with a hint for model and effort; no mode picker', async () => {
       const { pills } = await withCfg([]);
       expect(pills().map((p) => p.textContent!.trim())).toEqual(['Default', 'Default']);
       for (const p of pills()) {

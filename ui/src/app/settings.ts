@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   usageBackground: true,
   usagePollMins: 1,
   agentTeams: false,
+  claudeMode: 'default',
 };
 
 /** Why the settings would be rejected, or null when they are valid. Never clamps. */

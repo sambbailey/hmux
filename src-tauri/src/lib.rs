@@ -17,6 +17,7 @@ pub mod subagent_transcript;
 pub mod subagents_runtime;
 pub mod teams_runtime;
 pub mod term_ops;
+pub mod updater;
 pub mod usage_poller;
 mod writing_tools;
 pub mod notify;
@@ -299,6 +300,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             #[cfg(feature = "qa")]
             commands::qa_result,
@@ -308,6 +310,9 @@ pub fn run() {
             commands::prefill_lead,
             commands::acp_prompt,
             commands::acp_cancel,
+            commands::acp_queue,
+            commands::acp_unqueue,
+            commands::acp_send_now,
             commands::acp_permission,
             commands::acp_blocks,
             commands::acp_state,
@@ -326,6 +331,7 @@ pub fn run() {
             commands::reorder_workspaces,
             commands::remove_workspace,
             commands::reveal_workspace,
+            commands::open_url,
             commands::create_agent,
             commands::attach_pane,
             commands::write_pane,
@@ -349,8 +355,11 @@ pub fn run() {
             commands::reinstall_hooks,
             clipboard::clipboard_write_text,
             clipboard::clipboard_read_text,
+            updater::update_available,
+            updater::install_update,
         ])
         .setup(|app| {
+            updater::start(app.handle());
             if let Err(e) = startup(app).and_then(|_| lifecycle::setup(app)) {
                 let msg = format!("{} could not start:\n\n{e:#}", FLAVOR.product_name());
                 eventlog::log(format!("startup failed: {e:#}"));

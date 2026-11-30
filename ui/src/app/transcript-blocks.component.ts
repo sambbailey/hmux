@@ -1,6 +1,8 @@
-import { ChangeDetectionStrategy, Component, computed, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
 import { CallView, GroupItem, Item, groupSummary } from './transcript-view';
 import { DiffRow, lineDiff } from './diff';
+import { HmuxApi } from './api.service';
+import { SAFE_HREF, renderMarkdown } from './markdown';
 
 /** Characters of a result shown before "show more" (the backend keeps at most 2000). */
 const PREVIEW = 600;
@@ -12,6 +14,7 @@ const PROMPT_LINES = 6;
 @Component({
   selector: 'hmx-transcript-blocks',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { '(click)': 'onLinkClick($event)' },
   template: `
     @for (it of items(); track $index) {
       @if (hiddenCount() > 0 && $index === markerAt()) {
@@ -25,11 +28,11 @@ const PROMPT_LINES = 6;
           }
         </div>
       } @else if (it.type === 'text') {
-        <div class="text-block">{{ it.text }}</div>
+        <div class="text-block md" [innerHTML]="md(it.text)"></div>
       } @else if (it.type === 'thinking') {
         <details class="thinking">
           <summary>Thinking</summary>
-          <div class="thinking-text">{{ it.text }}</div>
+          <div class="thinking-text md" [innerHTML]="md(it.text)"></div>
         </details>
       } @else if (it.type === 'orphan_result') {
         <div class="call-result" [class.err]="it.isError">⎿ {{ it.summary }}</div>
@@ -73,10 +76,10 @@ const PROMPT_LINES = 6;
     .prompt.open .prompt-text { display: block; -webkit-line-clamp: unset; }
     button { font: inherit; color: var(--text-3); background: transparent; border: 0; padding: 2px 0; cursor: default; text-align: left; }
     button:hover { color: var(--text); }
-    .text-block { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); padding: 6px 0; }
+    .text-block { color: var(--text); padding: 6px 0; }
     .thinking { color: var(--text-3); padding: 2px 0; }
     .thinking summary { cursor: default; }
-    .thinking-text { white-space: pre-wrap; padding: 4px 0 4px 12px; }
+    .thinking-text { padding: 4px 0 4px 12px; }
     .group { padding: 4px 0; }
     .group-head { color: var(--text-3); }
     .chev { display: inline-block; width: 12px; }
@@ -112,6 +115,7 @@ export class TranscriptBlocksComponent {
   /** False once the subagent has finished: an unresolved call is then "no result", not running. */
   readonly running = input(true);
 
+  private readonly api = inject(HmuxApi);
   protected readonly PREVIEW = PREVIEW;
   protected readonly promptOpen = signal(false);
   protected readonly openGroups = signal<ReadonlySet<string>>(new Set());
@@ -146,6 +150,27 @@ export class TranscriptBlocksComponent {
     const n = (k: number) => `${k} line${k === 1 ? '' : 's'}`;
     if (!add && !del) return 'No changes';
     return [add ? `Added ${n(add)}` : '', del ? `${add ? 'removed' : 'Removed'} ${del}` : ''].filter(Boolean).join(', ');
+  }
+
+  /** Last rendered text per block text; a streaming block re-renders only when it grows. */
+  private readonly mdCache = new Map<string, string>();
+  protected md(text: string): string {
+    let html = this.mdCache.get(text);
+    if (html === undefined) {
+      html = renderMarkdown(text);
+      if (this.mdCache.size > 500) this.mdCache.clear();
+      this.mdCache.set(text, html);
+    }
+    return html;
+  }
+
+  /** A link in Claude's text opens in the browser; the app's webview never navigates. */
+  protected onLinkClick(e: MouseEvent): void {
+    const a = (e.target as Element | null)?.closest?.('.md a');
+    if (!a) return;
+    e.preventDefault();
+    const href = a.getAttribute('href') ?? '';
+    if (SAFE_HREF.test(href)) void this.api.openUrl(href).catch(() => {});
   }
 
   private readonly diffCache = new WeakMap<object, DiffRow[]>();

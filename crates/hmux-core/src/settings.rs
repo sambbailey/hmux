@@ -16,6 +16,10 @@ pub const MAX_CLAUDE_ARGS: usize = 500;
 /// Allowed foreground usage check intervals (minutes).
 pub const USAGE_POLL_MINS: [u8; 3] = [1, 2, 5];
 pub const DEFAULT_USAGE_POLL_MINS: u8 = 1;
+/// Claude tab permission modes (the ACP adapter's `session/set_mode` ids).
+pub const CLAUDE_MODES: [&str; 5] = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
+/// Manual: ask before every tool use.
+pub const DEFAULT_CLAUDE_MODE: &str = "default";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -49,6 +53,9 @@ pub struct Settings {
     /// Show Claude agent-team teammates as tabs: launches Claude with
     /// `--teammate-mode tmux` and teams enabled, and watches team configs.
     pub agent_teams: bool,
+    /// Permission mode Claude (ACP) tabs start in, one of [`CLAUDE_MODES`].
+    /// The last mode picked in a Claude tab's footer.
+    pub claude_mode: String,
 }
 
 impl Default for Settings {
@@ -65,6 +72,7 @@ impl Default for Settings {
             usage_background: true,
             usage_poll_mins: DEFAULT_USAGE_POLL_MINS,
             agent_teams: false,
+            claude_mode: DEFAULT_CLAUDE_MODE.into(),
         }
     }
 }
@@ -97,6 +105,13 @@ fn check_usage_poll_mins(m: u8) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn check_claude_mode(m: &str) -> anyhow::Result<()> {
+    if !CLAUDE_MODES.contains(&m) {
+        return Err(anyhow!("unknown Claude permission mode {m}"));
+    }
+    Ok(())
+}
+
 fn check_font_size(size: u8) -> anyhow::Result<()> {
     if !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&size) {
         return Err(anyhow!(
@@ -112,6 +127,7 @@ impl Settings {
         check_font_size(self.font_size)?;
         check_default_model(self.default_model.as_deref())?;
         check_usage_poll_mins(self.usage_poll_mins)?;
+        check_claude_mode(&self.claude_mode)?;
         check_claude_args(&self.claude_args)
     }
 
@@ -144,6 +160,9 @@ impl Settings {
         if check_usage_poll_mins(s.usage_poll_mins).is_err() {
             s.usage_poll_mins = d.usage_poll_mins;
         }
+        if check_claude_mode(&s.claude_mode).is_err() {
+            s.claude_mode = d.claude_mode;
+        }
         s
     }
 
@@ -167,6 +186,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn claude_mode_defaults_to_manual_and_rejects_unknown_modes() {
+        assert_eq!(Settings::default().claude_mode, "default");
+        for m in CLAUDE_MODES {
+            assert!(Settings { claude_mode: m.into(), ..Settings::default() }.validate().is_ok(), "{m}");
+        }
+        assert!(Settings { claude_mode: "yolo".into(), ..Settings::default() }.validate().is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, r#"{"claudeMode":"yolo","sound":false}"#).unwrap();
+        let s = Settings::load(&p);
+        assert_eq!(s.claude_mode, "default", "bad mode alone falls back");
+        assert!(!s.sound);
+        std::fs::write(&p, r#"{"claudeMode":"bypassPermissions"}"#).unwrap();
+        assert_eq!(Settings::load(&p).claude_mode, "bypassPermissions");
+    }
+
+    #[test]
     fn defaults() {
         let s = Settings::default();
         assert_eq!(s.claude_args, "");
@@ -183,7 +219,7 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default"})
         );
     }
 
@@ -282,6 +318,7 @@ mod tests {
             usage_background: false,
             usage_poll_mins: 5,
             agent_teams: true,
+            claude_mode: "acceptEdits".into(),
         };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);

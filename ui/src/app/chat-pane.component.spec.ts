@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { Component, signal, viewChild } from '@angular/core';
-import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpStateEvent, AcpTabState, AgentDto, ChatBlock, HmuxApi } from './api.service';
+import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpTabState, AgentDto, ChatBlock, HmuxApi } from './api.service';
 import { ChatPaneComponent } from './chat-pane.component';
 
 const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status, kind: 'acp', statusChangedMs: Date.now() });
@@ -24,7 +24,12 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
   let onCommands: (e: AcpCommandsEvent) => void = () => {};
   let onConfig: (e: AcpConfigEvent) => void = () => {};
   let onDrop: (e: { type: string; paths: string[] }) => void = () => {};
+  let onQueue: (e: AcpQueueEvent) => void = () => {};
   const api = {
+    acpQueue: vi.fn().mockResolvedValue([] as AcpQueued[]),
+    acpUnqueue: vi.fn().mockResolvedValue(null),
+    acpSendNow: vi.fn().mockResolvedValue(undefined),
+    onAcpQueue: vi.fn((cb: (e: AcpQueueEvent) => void) => ((onQueue = cb), Promise.resolve(() => {}))),
     acpState: vi.fn().mockResolvedValue(state),
     acpBlocks: vi.fn().mockResolvedValue({ blocks, next: blocks.length }),
     acpPrompt: vi.fn().mockResolvedValue(undefined),
@@ -60,6 +65,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     pushCommands: (agentId: string, commands: AcpCommand[]) => onCommands({ agentId, commands }),
     pushConfig: (agentId: string, options: AcpConfigOption[]) => onConfig({ agentId, options }),
     drop: (type: string, paths: string[] = []) => onDrop({ type, paths }),
+    pushQueue: (queue: AcpQueued[]) => onQueue({ agentId: 'a1', queue }),
   };
 }
 
@@ -125,26 +131,96 @@ describe('ChatPaneComponent', () => {
     expect(t.api.acpPrompt).not.toHaveBeenCalled();
   });
 
-  it('input_disabled_while_running_or_permission_pending', async () => {
+  it('a message sent mid-turn is queued, not shown as sending', async () => {
     const t = setup({ type: 'running' });
     await flush(t.f);
-    type(t.el, 'more');
-    key(t.el, 'Enter');
-    await flush(t.f);
-    expect(t.api.acpPrompt).not.toHaveBeenCalled();
     expect(q(t.el, '.send')).toBeNull();
     expect(q(t.el, '.stop')).not.toBeNull();
-    t.pushState({ type: 'permission', request_id: '9', title: 'Write a.txt', options: [] });
+    type(t.el, 'more');
     await flush(t.f);
-    key(t.el, 'Enter');
-    expect(t.api.acpPrompt).not.toHaveBeenCalled();
-    t.pushState({ type: 'ready' });
-    await flush(t.f);
-    // The draft survives the turn.
-    expect(input(t.el).value).toBe('more');
+    // With a draft, the box offers send (queue); Esc still stops.
+    expect(q(t.el, '.send')).not.toBeNull();
     key(t.el, 'Enter');
     await flush(t.f);
     expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'more', []);
+    expect(input(t.el).value).toBe('');
+    expect(q(t.el, '.pending')).toBeNull();
+    t.pushState({ type: 'permission', request_id: '9', title: 'Write a.txt', options: [] });
+    await flush(t.f);
+    type(t.el, 'and this');
+    key(t.el, 'Enter');
+    expect(t.api.acpPrompt).toHaveBeenLastCalledWith('a1', 'and this', []);
+  });
+
+  it('shows queued messages with send now, edit and remove', async () => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    t.pushQueue([{ id: 1, text: 'first thing', files: [] }, { id: 2, text: 'second', files: ['/a/x.png'] }]);
+    await flush(t.f);
+    const items = qa(t.el, '.queue .q-item');
+    expect(items.map((i) => q(i, '.q-text')!.textContent!.trim())).toEqual(['first thing', 'second @x.png']);
+    q(items[1], '.q-now')!.click();
+    expect(t.api.acpSendNow).toHaveBeenCalledWith('a1', 2);
+    q(items[0], '.q-remove')!.click();
+    expect(t.api.acpUnqueue).toHaveBeenCalledWith('a1', 1);
+    t.api.acpUnqueue.mockResolvedValueOnce({ id: 2, text: 'second', files: ['/a/x.png'] });
+    q(items[1], '.q-edit')!.click();
+    await flush(t.f);
+    expect(input(t.el).value).toBe('second');
+    expect(qa(t.el, '.file .f-name').map((e) => e.textContent)).toEqual(['x.png']);
+    t.pushQueue([]);
+    await flush(t.f);
+    expect(q(t.el, '.queue')).toBeNull();
+  });
+
+  it('the queue panel counts, collapses and clears', async () => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    t.pushQueue([{ id: 1, text: 'a', files: [] }, { id: 2, text: 'b', files: [] }]);
+    await flush(t.f);
+    expect(q(t.el, '.q-count')!.textContent).toBe('2 queued');
+    expect(q(t.el, '.box')!.classList).toContain('joined');
+    expect(qa(t.el, '.q-item')[0].classList).toContain('next');
+    q(t.el, '.q-toggle')!.click();
+    await flush(t.f);
+    expect(qa(t.el, '.q-item')).toHaveLength(0);
+    expect(q(t.el, '.q-toggle')!.getAttribute('aria-expanded')).toBe('false');
+    q(t.el, '.q-clear')!.click();
+    expect(t.api.acpUnqueue.mock.calls).toEqual([['a1', 1], ['a1', 2]]);
+  });
+
+  it('loads the queue on open', async () => {
+    const t = setup({ type: 'running' }, [], { acpQueue: vi.fn().mockResolvedValue([{ id: 3, text: 'waiting', files: [] }]) });
+    await flush(t.f);
+    expect(q(t.el, '.queue .q-text')!.textContent!.trim()).toBe('waiting');
+  });
+
+  it('scrolling up mid-reply stays put; sending jumps back to the bottom', async () => {
+    const t = setup({ type: 'running' }, [prompt('go'), text('a')]);
+    await flush(t.f);
+    const body = q(t.el, '.body')!;
+    let top = 0;
+    Object.defineProperty(body, 'scrollHeight', { configurable: true, get: () => 2000 });
+    Object.defineProperty(body, 'clientHeight', { configurable: true, get: () => 400 });
+    Object.defineProperty(body, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => (top = v) });
+    // Streaming keeps it pinned to the bottom.
+    t.api.acpBlocks.mockResolvedValue({ blocks: [prompt('go'), text('ab')], next: 2 });
+    t.pushBlocks(1);
+    await flush(t.f);
+    expect(top).toBe(2000);
+    // The user scrolls up: the next chunk doesn't pull them down.
+    body.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 }));
+    top = 900;
+    body.dispatchEvent(new Event('scroll'));
+    t.api.acpBlocks.mockResolvedValue({ blocks: [prompt('go'), text('abc')], next: 2 });
+    t.pushBlocks(1);
+    await flush(t.f);
+    expect(top).toBe(900);
+    // Sending a message goes back to the bottom.
+    type(t.el, 'next');
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(top).toBe(2000);
   });
 
   it('esc_cancels_running_turn', async () => {

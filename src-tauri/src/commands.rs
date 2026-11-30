@@ -309,6 +309,21 @@ pub fn reveal_workspace(
     app.opener().reveal_item_in_dir(&path).map_err(err)
 }
 
+/// Open a link from a transcript in the default browser. Only web and mail links.
+#[tauri::command]
+pub fn open_url(app: AppHandle, url: String) -> CmdResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    if !is_openable_url(&url) {
+        return Err(format!("refusing to open {url}"));
+    }
+    app.opener().open_url(&url, None::<&str>).map_err(err)
+}
+
+fn is_openable_url(url: &str) -> bool {
+    let lower = url.trim_start().to_ascii_lowercase();
+    ["http://", "https://", "mailto:"].iter().any(|p| lower.starts_with(p))
+}
+
 #[tauri::command]
 pub fn create_agent(
     state: State<'_, AppState>,
@@ -661,6 +676,24 @@ pub fn acp_cancel(state: State<'_, AppState>, agent_id: String) -> CmdResult<()>
     Ok(())
 }
 
+/// Messages typed while a Claude tab was busy, waiting for the turn to end.
+#[tauri::command]
+pub fn acp_queue(state: State<'_, AppState>, agent_id: String) -> CmdResult<Vec<crate::acp_runtime::AcpQueued>> {
+    Ok(acp(&state)?.queue(&agent_id))
+}
+
+/// Take a queued message out (to edit or drop it); `null` if it already went.
+#[tauri::command]
+pub fn acp_unqueue(state: State<'_, AppState>, agent_id: String, id: u64) -> CmdResult<Option<crate::acp_runtime::AcpQueued>> {
+    Ok(acp(&state)?.unqueue(&agent_id, id))
+}
+
+/// Send a queued message now: stops the running turn, then sends it.
+#[tauri::command]
+pub fn acp_send_now(state: State<'_, AppState>, agent_id: String, id: u64) -> CmdResult<()> {
+    acp(&state)?.send_now(&agent_id, id).map_err(err)
+}
+
 /// Answer a Claude tab's open permission request.
 #[tauri::command]
 pub fn acp_permission(state: State<'_, AppState>, agent_id: String, request_id: String, option_id: String) -> CmdResult<()> {
@@ -812,6 +845,16 @@ pub async fn acp_auth_logout(state: State<'_, AppState>) -> CmdResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_url_allows_only_web_and_mail_links() {
+        assert!(is_openable_url("https://tauri.app"));
+        assert!(is_openable_url("HTTP://example.com"));
+        assert!(is_openable_url("mailto:a@b.c"));
+        assert!(!is_openable_url("file:///etc/passwd"));
+        assert!(!is_openable_url("javascript:alert(1)"));
+        assert!(!is_openable_url("/Applications/Calculator.app"));
+    }
 
     #[test]
     fn agent_dto_includes_context_pct() {
@@ -1029,7 +1072,7 @@ mod tests {
         let v = serde_json::to_value(SettingsDto::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default"})
         );
         let d: SettingsDto =
             serde_json::from_value(serde_json::json!({"claudeArgs": "--x", "fontSize": 15}))

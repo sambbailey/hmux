@@ -9,6 +9,8 @@ import type {
   AcpCommand,
   AcpCommandsEvent,
   AcpConfigErrorEvent,
+  AcpQueued,
+  AcpQueueEvent,
   AcpConfigEvent,
   AcpConfigOption,
   AcpStateEvent,
@@ -31,6 +33,7 @@ import type {
   SettingsDto,
   StateDto,
   UsageDto,
+  UpdateDto,
   UsageStatusDto,
   WorkspaceDto,
   WorkspaceIdEvent,
@@ -349,6 +352,9 @@ export class MockHmuxApi implements Api {
     this.emit('workspaces-changed', {});
   }
   async revealWorkspace(): Promise<void> {}
+  async openUrl(url: string): Promise<void> {
+    window.open(url, '_blank', 'noopener');
+  }
   /** No native picker in the browser: a new folder each time. */
   async pickFolder(): Promise<string | null> {
     return `/Users/you/Development/project-${this.nextWs}`;
@@ -478,12 +484,49 @@ export class MockHmuxApi implements Api {
   }
   private acpFinish(id: string): void {
     this.acpSet(id, { type: 'ready' });
+    const next = this.queueOf(id).shift();
+    if (next) {
+      this.emit('acp-queue', { agentId: id, queue: [...this.queueOf(id)] } satisfies AcpQueueEvent);
+      void this.acpPrompt(id, next.text, next.files);
+      return;
+    }
     this.setStatus(id, 'done');
   }
-  async acpPrompt(agentId: string, text: string, files: string[] = []): Promise<void> {
-    if (files.length) text = [text, files.map((f) => `@${f.split('/').pop()}`).join(' ')].filter(Boolean).join('\n\n');
+  private acpQueues = new Map<string, AcpQueued[]>();
+  private queueSeq = 0;
+  private queueOf(id: string): AcpQueued[] {
+    let q = this.acpQueues.get(id);
+    if (!q) this.acpQueues.set(id, (q = []));
+    return q;
+  }
+  async acpQueue(agentId: string): Promise<AcpQueued[]> {
+    return [...this.queueOf(agentId)];
+  }
+  async acpUnqueue(agentId: string, id: number): Promise<AcpQueued | null> {
+    const q = this.queueOf(agentId);
+    const at = q.findIndex((x) => x.id === id);
+    if (at < 0) return null;
+    const [item] = q.splice(at, 1);
+    this.emit('acp-queue', { agentId, queue: [...q] } satisfies AcpQueueEvent);
+    return item;
+  }
+  async acpSendNow(agentId: string, id: number): Promise<void> {
+    const q = this.queueOf(agentId);
+    const at = q.findIndex((x) => x.id === id);
+    if (at < 0) throw 'that message is no longer queued';
+    q.unshift(...q.splice(at, 1));
+    this.emit('acp-queue', { agentId, queue: [...q] } satisfies AcpQueueEvent);
     const t = this.acpTab(agentId);
-    if (['starting', 'running', 'permission'].includes(t.state.type)) throw 'Claude is busy';
+    if (['running', 'permission'].includes(t.state.type)) this.acpFinish(agentId);
+  }
+  async acpPrompt(agentId: string, text: string, files: string[] = []): Promise<void> {
+    const t = this.acpTab(agentId);
+    if (['starting', 'running', 'permission'].includes(t.state.type)) {
+      this.queueOf(agentId).push({ id: ++this.queueSeq, text, files });
+      this.emit('acp-queue', { agentId, queue: [...this.queueOf(agentId)] } satisfies AcpQueueEvent);
+      return;
+    }
+    if (files.length) text = [text, files.map((f) => `@${f.split('/').pop()}`).join(' ')].filter(Boolean).join('\n\n');
     const fresh = t.state.type === 'not_started';
     this.acpSet(agentId, { type: fresh ? 'starting' : 'running' });
     setTimeout(() => {
@@ -574,6 +617,10 @@ export class MockHmuxApi implements Api {
         { id: 'effort', name: 'Effort', category: 'thought_level', current: 'medium', options: [
           { value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' },
         ] },
+        { id: 'mode', name: 'Mode', category: 'mode', current: 'default', options: [
+          { value: 'default', name: 'Manual' }, { value: 'acceptEdits', name: 'Accept edits' }, { value: 'plan', name: 'Plan' },
+          { value: 'auto', name: 'Auto' }, { value: 'bypassPermissions', name: 'Bypass permissions' },
+        ] },
       ];
       this.acpCfg.set(id, c);
     }
@@ -620,6 +667,9 @@ export class MockHmuxApi implements Api {
   onAcpConfigError(cb: (e: AcpConfigErrorEvent) => void): Promise<Unlisten> {
     return this.on('acp-config-error', cb);
   }
+  onAcpQueue(cb: (e: AcpQueueEvent) => void): Promise<Unlisten> {
+    return this.on('acp-queue', cb);
+  }
   async prefillLead(_agentId: string, _text: string): Promise<void> {}
   async subagentTranscript(_a: string, _s: string, _o: number): Promise<TranscriptChunk> {
     return { blocks: [], stats: { first_ts_ms: null, last_ts_ms: null, out_tokens: 0, tool_count: 0 }, offset: 0 };
@@ -657,6 +707,15 @@ export class MockHmuxApi implements Api {
   }
   onUsageStatus(cb: (e: UsageStatusDto) => void): Promise<Unlisten> {
     return this.on('usage-status', cb);
+  }
+  async updateAvailable(): Promise<UpdateDto | null> {
+    return null;
+  }
+  async installUpdate(): Promise<void> {
+    throw new Error('No update in the browser mock.');
+  }
+  onUpdateAvailable(cb: (e: UpdateDto) => void): Promise<Unlisten> {
+    return this.on('update-available', cb);
   }
   async hooksStatus(): Promise<HooksStatus> {
     return { installed: true, settingsPath: '/Users/you/.claude/settings.json' };
@@ -774,7 +833,7 @@ const MOCK_CHAT: ChatBlock[] = [
   { kind: 'tool_result', tool_use_id: 'm3', is_error: false, summary: 'test result: ok. 6 passed', text: 'running 6 tests\n......\ntest result: ok. 6 passed; 0 failed', ts_ms: null },
   {
     kind: 'text',
-    text: 'The backoff is linear and has no jitter: `backoff(attempt)` waits 100 ms × attempt, so every client that lost the connection at the same moment retries in lockstep (100 ms, 200 ms, 300 ms…).\n\nTwo changes would fix it:\n1. Make the delay exponential and cap it.\n2. Add random jitter so clients spread out.\n\nWant me to make the change?',
+    text: 'The backoff is **linear and has no jitter**: `backoff(attempt)` waits 100 ms × attempt, so every client that lost the connection at the same moment retries in lockstep (100 ms, 200 ms, 300 ms…).\n\n## Fix\n\nTwo changes would fix it:\n1. **Exponential.** Make the delay exponential and cap it.\n2. **Jitter.** Add random jitter so clients spread out.\n   - Full jitter is simplest: `rand(0..cap)`.\n\n```rust\nlet cap = Duration::from_secs(30).min(base * 2u32.pow(attempt));\nlet delay = rng.gen_range(Duration::ZERO..cap);\n```\n\n| Attempt | Now | After |\n|---|---|---|\n| 1 | 100 ms | 0–200 ms |\n| 5 | 500 ms | 0–3.2 s |\n\nSee [AWS on backoff](https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/). Want me to make the change?',
   },
 ];
 

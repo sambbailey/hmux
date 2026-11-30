@@ -8,9 +8,9 @@ import { GaugeRingComponent } from './gauge-ring.component';
 const NOT_STARTED_HINT = 'Starts with your first message';
 
 /**
- * The row under a Claude (ACP) tab's message box: the Model and Effort
- * pickers on the left (the adapter's `model` and `thought_level` config
- * options), the context-window pill on the right, styled like the usage
+ * The row under a Claude (ACP) tab's message box: the Model, Effort and
+ * Mode pickers on the left (the adapter's `model`, `thought_level` and
+ * `mode` config options; a mode pick also becomes the mode new tabs start in), the context-window pill on the right, styled like the usage
  * meter's gauges. A pick shows dimmed until the config the adapter reports
  * confirms it; if it fails the pick is dropped and `failed` carries why.
  */
@@ -87,9 +87,9 @@ export class ChatFooterComponent {
   protected readonly pickers = computed(() => {
     const cfg = this.config();
     const picks = this.picks();
-    const mk = (category: string, label: string) => {
+    const mk = (category: string, label: string, beforeStart = true) => {
       const opt = cfg.find((o) => o.category === category);
-      if (cfg.length && !opt) return null;
+      if (cfg.length ? !opt : !beforeStart) return null;
       const pick = opt ? picks[opt.id] : undefined;
       const notStarted = cfg.length === 0;
       return {
@@ -102,7 +102,8 @@ export class ChatFooterComponent {
         hint: notStarted ? NOT_STARTED_HINT : BUSY_HINT,
       };
     };
-    return [mk('model', 'Model'), mk('thought_level', 'Effort')].filter((p) => p !== null);
+    // The permission mode has no sensible placeholder: it shows once the session reports it.
+    return [mk('model', 'Model'), mk('thought_level', 'Effort'), mk('mode', 'Mode', false)].filter((p) => p !== null);
   });
 
   protected async choose(opt: AcpConfigOption, value: string): Promise<void> {

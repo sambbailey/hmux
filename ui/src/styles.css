@@ -160,3 +160,33 @@ body {
 .chrome button.chip.selected { background: var(--selected); color: var(--text); }
 .chrome .chip-pop li { cursor: default; }
 .chrome .chip-pop li:hover { background: var(--hover); color: var(--text); }
+
+/* Claude's markdown in the transcript (rendered via innerHTML, so styled globally). Prose is sans; code stays mono. */
+.md { font-family: var(--font-sans); font-size: 1.08em; line-height: 1.6; overflow-wrap: anywhere; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md pre, .md blockquote, .md table { margin: 0 0 0.75em; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 1.1em 0 0.5em; color: var(--text); font-weight: 600; line-height: 1.3; }
+.md h1 { font-size: 1.3em; }
+.md h2 { font-size: 1.18em; }
+.md h3 { font-size: 1.06em; }
+.md h4, .md h5, .md h6 { font-size: 1em; }
+.md strong { font-weight: 600; color: var(--text); }
+.md ul, .md ol { padding-left: 1.5em; }
+.md li { margin: 0.2em 0; }
+.md li > ul, .md li > ol { margin: 0.2em 0 0; }
+.md li > p { margin: 0 0 0.4em; }
+.md code { font-family: var(--font-mono); font-size: 0.88em; padding: 0.1em 0.35em; border-radius: 4px; background: rgba(255, 255, 255, 0.07); }
+.md pre {
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 255, 255, 0.03);
+  overflow-x: auto; line-height: 1.5;
+}
+.md pre code { padding: 0; background: transparent; font-size: 0.88em; white-space: pre; overflow-wrap: normal; }
+.md a { color: var(--accent, #8ab4f8); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.md blockquote { padding-left: 10px; border-left: 3px solid var(--border); color: var(--text-2); }
+.md hr { margin: 1em 0; border: 0; border-top: 1px solid var(--border); }
+.md table { border-collapse: collapse; display: block; max-width: 100%; overflow-x: auto; }
+.md th, .md td { padding: 4px 10px; border: 1px solid var(--border); text-align: left; }
+.md th { font-weight: 600; color: var(--text); }
+.thinking .md { color: var(--text-3); }
+.thinking .md strong { color: var(--text-2); }

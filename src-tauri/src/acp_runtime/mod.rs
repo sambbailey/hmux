@@ -65,6 +65,8 @@ pub enum AcpError {
     Busy,
     UnknownAgent,
     NoSuchPermission,
+    /// That queued message was already sent or removed.
+    NotQueued,
     Io(String),
 }
 
@@ -74,12 +76,22 @@ impl std::fmt::Display for AcpError {
             AcpError::Busy => write!(f, "Claude is busy"),
             AcpError::UnknownAgent => write!(f, "not a Claude tab"),
             AcpError::NoSuchPermission => write!(f, "that permission request is no longer open"),
+            AcpError::NotQueued => write!(f, "that message is no longer queued"),
             AcpError::Io(e) => write!(f, "{e}"),
         }
     }
 }
 
 impl std::error::Error for AcpError {}
+
+/// A message typed while Claude was busy, sent when the turn ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AcpQueued {
+    pub id: u64,
+    pub text: String,
+    /// Attached files (absolute paths).
+    pub files: Vec<String>,
+}
 
 /// A slash command the adapter advertises (`available_commands_update`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -164,6 +176,10 @@ pub trait AcpSink: Send + Sync {
     fn context_changed(&self, ev: crate::agent_model::AgentModelEvent);
     /// The agent's status changed (as `agent-status`).
     fn agent_status(&self, agent_id: &str, status: Status);
+    /// A mode pick was saved as the default for Claude tabs (as `settings-changed`).
+    fn settings_changed(&self, settings: &hmux_core::settings::Settings);
+    /// The tab's queue of messages waiting for the turn to end changed.
+    fn queue_changed(&self, agent_id: &str, queue: &[AcpQueued]);
 }
 
 /// A started adapter: its pipes and a way to end it.
@@ -216,6 +232,15 @@ struct Tab {
     config: Vec<AcpConfigOption>,
     /// A reload was asked for mid-turn: do it once the turn has ended.
     reload_after_turn: bool,
+    /// A permission-mode pick awaiting the adapter's answer; saved as the
+    /// default mode once accepted.
+    mode_pick: Option<String>,
+    /// Messages typed mid-turn, oldest first; the next goes out when a turn
+    /// ends. Kept across stop, crash and restart.
+    queue: VecDeque<AcpQueued>,
+    next_queued_id: u64,
+    /// The user stopped the turn: leave the queue waiting when it ends.
+    hold_queue: bool,
 }
 
 impl Tab {
@@ -280,7 +305,9 @@ impl AcpRuntime {
             AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. } => return Err(AcpError::Busy),
             _ => {}
         }
+        let is_mode = tab.config.iter().any(|o| o.id == config_id && o.category.as_deref() == Some("mode"));
         let conn = tab.conn.as_mut().ok_or(AcpError::UnknownAgent)?;
+        tab.mode_pick = is_mode.then(|| value.to_string());
         Self::request(conn, "session/set_config_option", Pending::SetConfig, json!({"sessionId": sid, "configId": config_id, "value": value}));
         Ok(())
     }
@@ -324,7 +351,17 @@ impl AcpRuntime {
         let mut tabs = lock(&self.0.tabs);
         let tab = tabs.entry(agent_id.to_string()).or_default();
         match tab.state() {
-            AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. } => return Err(AcpError::Busy),
+            AcpTabState::Starting if tab.queued.is_none() => {
+                // Loading a stored session: the prompt goes out once it's ready.
+                tab.queued = Some((text.to_string(), files.to_vec()));
+                return Ok(());
+            }
+            AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. } => {
+                tab.next_queued_id += 1;
+                tab.queue.push_back(AcpQueued { id: tab.next_queued_id, text: text.to_string(), files: files.to_vec() });
+                self.0.sink.queue_changed(agent_id, tab.queue.make_contiguous());
+                return Ok(());
+            }
             AcpTabState::Ready if tab.conn.is_some() => {
                 self.send_prompt(agent_id, tab, text.to_string(), files.to_vec());
                 return Ok(());
@@ -335,6 +372,59 @@ impl AcpRuntime {
         tab.queued = Some((text.to_string(), files.to_vec()));
         self.start(agent_id, tab, &cwd);
         Ok(())
+    }
+
+    /// Messages waiting for the turn to end, oldest first.
+    pub fn queue(&self, agent_id: &str) -> Vec<AcpQueued> {
+        lock(&self.0.tabs).get(agent_id).map(|t| t.queue.iter().cloned().collect()).unwrap_or_default()
+    }
+
+    /// Take a message out of the queue (to edit or drop it).
+    pub fn unqueue(&self, agent_id: &str, id: u64) -> Option<AcpQueued> {
+        let mut tabs = lock(&self.0.tabs);
+        let tab = tabs.get_mut(agent_id)?;
+        let at = tab.queue.iter().position(|q| q.id == id)?;
+        let q = tab.queue.remove(at);
+        self.0.sink.queue_changed(agent_id, tab.queue.make_contiguous());
+        q
+    }
+
+    /// Send a queued message next: a running turn is stopped first, and the
+    /// message goes out as soon as it has ended.
+    pub fn send_now(&self, agent_id: &str, id: u64) -> Result<(), AcpError> {
+        let busy = {
+            let mut tabs = lock(&self.0.tabs);
+            let tab = tabs.get_mut(agent_id).ok_or(AcpError::NotQueued)?;
+            let at = tab.queue.iter().position(|q| q.id == id).ok_or(AcpError::NotQueued)?;
+            let q = tab.queue.remove(at).expect("found above");
+            tab.queue.push_front(q);
+            self.0.sink.queue_changed(agent_id, tab.queue.make_contiguous());
+            tab.hold_queue = false;
+            match tab.state() {
+                AcpTabState::Running | AcpTabState::Permission { .. } => true,
+                AcpTabState::Starting => return Ok(()),
+                AcpTabState::Ready if tab.conn.is_some() => {
+                    self.send_next(agent_id, tab);
+                    return Ok(());
+                }
+                _ => false,
+            }
+        };
+        if busy {
+            self.cancel_turn(agent_id, false);
+            return Ok(());
+        }
+        // Not running (stopped, crashed): start it; the queue goes once it's ready.
+        let Some(q) = self.unqueue(agent_id, id) else { return Ok(()) };
+        self.prompt_with_files(agent_id, &q.text, &q.files)
+    }
+
+    /// Send the next queued message (the tab is ready).
+    fn send_next(&self, agent_id: &str, tab: &mut Tab) -> bool {
+        let Some(q) = tab.queue.pop_front() else { return false };
+        self.0.sink.queue_changed(agent_id, tab.queue.make_contiguous());
+        self.send_prompt(agent_id, tab, q.text, q.files);
+        true
     }
 
     /// Start a tab's adapter just to load its stored conversation (after an
@@ -403,9 +493,15 @@ impl AcpRuntime {
 
     /// Cancel the running turn; an open permission request is answered as
     /// cancelled.
+    /// Queued messages stay queued.
     pub fn cancel(&self, agent_id: &str) {
+        self.cancel_turn(agent_id, true);
+    }
+
+    fn cancel_turn(&self, agent_id: &str, hold_queue: bool) {
         let mut tabs = lock(&self.0.tabs);
         let Some(tab) = tabs.get_mut(agent_id) else { return };
+        tab.hold_queue = hold_queue;
         let sid = self.session_id(agent_id);
         let Some(conn) = tab.conn.as_mut() else { return };
         let had_cards = !tab.permissions.is_empty();
@@ -739,7 +835,15 @@ impl AcpRuntime {
                 // A refused pick (e.g. an unavailable model) is not a crash.
                 let text = err.get("message").and_then(Value::as_str).unwrap_or("error");
                 eventlog::log(format!("acp {agent_id} SetConfig error: {text}"));
+                tab.mode_pick = None;
                 self.0.sink.config_error(agent_id, text);
+                return;
+            }
+            if kind == Pending::SetMode {
+                // E.g. bypass is turned off by policy: stay in the adapter's mode.
+                let text = err.get("message").and_then(Value::as_str).unwrap_or("error");
+                eventlog::log(format!("acp {agent_id} SetMode error: {text}"));
+                self.mode_set(agent_id, tab);
                 return;
             }
             let code = err.get("code").and_then(Value::as_i64);
@@ -792,6 +896,9 @@ impl AcpRuntime {
             }
             Pending::SetConfig => {
                 self.apply_config(agent_id, tab, &result["configOptions"]);
+                if let Some(mode) = tab.mode_pick.take() {
+                    self.save_mode(&mode);
+                }
                 // Always answer the pick, even when nothing changed, so the UI settles.
                 self.0.sink.config_changed(agent_id, &tab.config);
             }
@@ -815,15 +922,15 @@ impl AcpRuntime {
                 }
                 self.set_mode(agent_id, tab);
             }
-            Pending::SetMode => {
-                self.set_state(agent_id, tab, AcpTabState::Ready);
-                if let Some((text, files)) = tab.queued.take() {
-                    self.send_prompt(agent_id, tab, text, files);
-                }
-            }
+            Pending::SetMode => self.mode_set(agent_id, tab),
             Pending::Prompt => {
                 tab.permissions.clear();
                 self.set_state(agent_id, tab, AcpTabState::Ready);
+                // The next queued message continues the work: no Finished in between.
+                let hold = std::mem::take(&mut tab.hold_queue);
+                if !hold && !tab.reload_after_turn && self.send_next(agent_id, tab) {
+                    return;
+                }
                 let last = tab.conv.blocks_from(0).iter().rev().find_map(|b| match &b.block {
                     Block::Text { text } => Some(text.clone()),
                     _ => None,
@@ -849,11 +956,34 @@ impl AcpRuntime {
         }
     }
 
+    /// Start the session in the saved Claude tab mode (Manual unless picked).
     fn set_mode(&self, agent_id: &str, tab: &mut Tab) {
         let Some(sid) = self.session_id(agent_id) else { return };
+        let mode = self.0.core.settings().claude_mode;
         if let Some(conn) = tab.conn.as_mut() {
-            // Ask before every tool use (the spec's "ask each time").
-            Self::request(conn, "session/set_mode", Pending::SetMode, json!({"sessionId": sid, "modeId": "default"}));
+            Self::request(conn, "session/set_mode", Pending::SetMode, json!({"sessionId": sid, "modeId": mode}));
+        }
+    }
+
+    /// The session's mode is settled: ready, and send what was typed meanwhile.
+    fn mode_set(&self, agent_id: &str, tab: &mut Tab) {
+        self.set_state(agent_id, tab, AcpTabState::Ready);
+        if let Some((text, files)) = tab.queued.take() {
+            self.send_prompt(agent_id, tab, text, files);
+        } else if !tab.hold_queue {
+            self.send_next(agent_id, tab);
+        }
+    }
+
+    /// A mode picked in a tab becomes the mode new and restarted tabs start in.
+    fn save_mode(&self, mode: &str) {
+        let cur = self.0.core.settings();
+        if cur.claude_mode == mode {
+            return;
+        }
+        match self.0.core.update_settings(hmux_core::settings::Settings { claude_mode: mode.to_string(), ..cur }) {
+            Ok(saved) => self.0.sink.settings_changed(&saved),
+            Err(e) => eventlog::log(format!("saving claude mode {mode} failed: {e:#}")),
         }
     }
 
