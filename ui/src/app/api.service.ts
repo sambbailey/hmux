@@ -74,6 +74,8 @@ export interface SettingsDto {
   fontSize: number;
   /** hmux's own Claude Code statusline is installed (prod only; off by default). */
   hmuxStatusline: boolean;
+  /** Install the Claude skill that teaches `hmux term …` (prod only). */
+  hmuxSkill: boolean;
   /** `opus` / `sonnet` / `haiku` for new agents (`--model`); absent or null = Claude Code's default. */
   defaultModel?: string | null;
   /** Show the plan-usage meter in the title bar; off also stops usage polling. */

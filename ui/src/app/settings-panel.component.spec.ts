@@ -259,6 +259,22 @@ describe('SettingsPanelComponent', () => {
     expect(q<HTMLButtonElement>('button.reinstall').disabled).toBe(false);
   });
 
+  it('skill toggle saves hmuxSkill and is off for dev builds', async () => {
+    const { f, q, api } = setup();
+    await settle(f);
+    await nav(f, 'Claude Code');
+    const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Teach Claude about hmux terminals"]');
+    expect(sw().getAttribute('aria-checked')).toBe('false');
+    expect(q('.skill').textContent).toContain('hmux term');
+    sw().click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, hmuxSkill: true });
+    expect(sw().getAttribute('aria-checked')).toBe('true');
+    sw().click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, hmuxSkill: false });
+  });
+
   it('statusline toggle saves hmuxStatusline on and off', async () => {
     const { f, q, api, host } = setup();
     await settle(f);

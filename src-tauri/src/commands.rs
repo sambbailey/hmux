@@ -481,11 +481,23 @@ pub fn update_settings(
     settings: SettingsDto,
 ) -> CmdResult<SettingsDto> {
     let backup = state.paths.statusline_backup.clone();
+    // The opt-in Claude skill is installed first and put back if saving fails.
+    let skill_was = state.settings().hmux_skill;
+    let skill_toggled = skill_was != settings.hmux_skill;
+    if skill_toggled {
+        crate::claude_skill_setup::apply_for(crate::FLAVOR, settings.hmux_skill)
+            .map_err(|e| format!("{e:#}"))?;
+    }
     let saved = state
         .update_settings_with(settings, |enabled| {
             crate::statusline_setup::apply_for(crate::FLAVOR, &backup, enabled).map(|_| ())
         })
-        .map_err(|e| format!("{e:#}"))?;
+        .map_err(|e| {
+            if skill_toggled {
+                let _ = crate::claude_skill_setup::apply_for(crate::FLAVOR, skill_was);
+            }
+            format!("{e:#}")
+        })?;
     let _ = app.emit("settings-changed", saved.clone());
     Ok(saved)
 }
@@ -589,7 +601,7 @@ mod tests {
         let v = serde_json::to_value(SettingsDto::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1})
         );
         let d: SettingsDto =
             serde_json::from_value(serde_json::json!({"claudeArgs": "--x", "fontSize": 15}))

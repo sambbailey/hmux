@@ -31,6 +31,9 @@ pub struct Settings {
     /// hmux's own Claude Code statusLine is installed (prod only). Off for
     /// new users; the user's own statusline is restored when turned off.
     pub hmux_statusline: bool,
+    /// Claude Code skill teaching `hmux term …` is installed in `~/.claude`
+    /// (prod only, opt-in).
+    pub hmux_skill: bool,
     /// Model alias (`opus`/`sonnet`/`haiku`, see [`crate::models`]) new
     /// Claude agents start with (`--model <alias>`); `None` = Claude Code's
     /// own default. A `--model` in `claude_args` wins.
@@ -53,6 +56,7 @@ impl Default for Settings {
             sound: true,
             font_size: DEFAULT_FONT_SIZE,
             hmux_statusline: false,
+            hmux_skill: false,
             default_model: None,
             usage_meter: true,
             usage_background: true,
@@ -166,6 +170,7 @@ mod tests {
         assert!(s.sound);
         assert_eq!(s.font_size, 13);
         assert!(!s.hmux_statusline, "off for new users");
+        assert!(!s.hmux_skill, "the Claude skill is opt-in");
     }
 
     #[test]
@@ -173,7 +178,7 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1})
         );
     }
 
@@ -238,6 +243,7 @@ mod tests {
         assert!(s.banners);
         assert_eq!(s.font_size, 13);
         assert!(!s.hmux_statusline, "older settings files: off");
+        assert!(!s.hmux_skill, "older settings files: skill off");
     }
 
     #[test]
@@ -265,6 +271,7 @@ mod tests {
             sound: false,
             font_size: 16,
             hmux_statusline: true,
+            hmux_skill: true,
             default_model: Some("sonnet".into()),
             usage_meter: false,
             usage_background: false,

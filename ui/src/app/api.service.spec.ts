@@ -114,7 +114,7 @@ describe('HmuxApi', () => {
 
   it('settings commands invoke the right commands', async () => {
     const api = new HmuxApi();
-    const settings = { claudeArgs: '--x', banners: true, sound: false, fontSize: 14, hmuxStatusline: true, usageMeter: true, usageBackground: true, usagePollMins: 2 };
+    const settings = { claudeArgs: '--x', banners: true, sound: false, fontSize: 14, hmuxStatusline: true, hmuxSkill: false, usageMeter: true, usageBackground: true, usagePollMins: 2 };
     await api.getSettings();
     await api.updateSettings(settings);
     await api.hooksStatus();

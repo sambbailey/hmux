@@ -3,6 +3,7 @@
 
 pub mod agent_model;
 pub mod app_state;
+pub mod claude_skill_setup;
 pub mod cli_link;
 pub mod clipboard;
 pub mod commands;
@@ -128,6 +129,10 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     // Setting on but our statusLine missing or at an old path (app moved
     // or updated): put it back. Dev never touches Claude Code's settings.
     let _ = statusline_setup::repair_for(FLAVOR, &paths.statusline_backup, settings.hmux_statusline);
+    // Skill opted in: keep it in place (prod only; failures are not fatal).
+    if settings.hmux_skill {
+        let _ = claude_skill_setup::apply_for(FLAVOR, true);
+    }
     let core = Arc::new(CoreState::new(store, paths, notifier).with_settings(settings));
     app.manage(AppState::new(core, tmux));
 

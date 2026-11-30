@@ -10,6 +10,7 @@ export const USAGE_POLL_MINS = [1, 2, 5];
 export const DEFAULT_SETTINGS: SettingsDto = {
   claudeArgs: '', banners: true, sound: true, fontSize: 13,
   hmuxStatusline: false,
+  hmuxSkill: false,
   usageMeter: true,
   usageBackground: true,
   usagePollMins: 1,

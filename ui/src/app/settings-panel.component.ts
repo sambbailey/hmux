@@ -233,6 +233,23 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
                   [attr.aria-checked]="local().hmuxStatusline" (click)="patch({ hmuxStatusline: !local().hmuxStatusline })"><span></span></button>
               </div>
             </div>
+            <div class="group skill">
+              <div class="row">
+                <div class="text">
+                  <div class="label">Teach Claude about hmux terminals</div>
+                  <div class="note">
+                    Adds a Claude Code skill so agents can open, read and type into terminal tabs in their
+                    project with <code>hmux term</code>.
+                  </div>
+                  @if (hooks()?.devBuild) {
+                    <div class="note">Dev build: never changes Claude Code’s config. Turn this on in hmux.</div>
+                  }
+                </div>
+                <button type="button" role="switch" class="switch" aria-label="Teach Claude about hmux terminals"
+                  [disabled]="!!hooks()?.devBuild"
+                  [attr.aria-checked]="local().hmuxSkill" (click)="patch({ hmuxSkill: !local().hmuxSkill })"><span></span></button>
+              </div>
+            </div>
             <div class="group usage-poll">
               <div class="row">
                 <div class="text">
