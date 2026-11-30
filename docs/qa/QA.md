@@ -26,7 +26,6 @@ Legend: PASS · FAIL(bug) · PARTIAL · UNTESTED (reason). Detail per case in th
 | ID | Sev | Title | Status |
 |---|---|---|---|
 | B-6 | Major | Subagent panel "Message via lead" fails: `pane not attached`, nothing typed (2/2) | open |
-| B-7 | Minor | Subagent chip timer freezes while the lead is not running | open |
 | U-1 | Minor (unconfirmed) | Beta tab click right after alpha once selected the lead instead (not reproduced) | open: single sighting |
 | B-5 | Minor (unconfirmed) | Restart passes `--effort <old level>` after the model moved to one without effort | open: verify claude's behaviour first |
 
@@ -61,6 +60,8 @@ Legend: PASS · FAIL(bug) · PARTIAL · UNTESTED (reason). Detail per case in th
 | B-2 | `67b2066` `read --tail N` returns exactly N lines; `--tail 0` is empty |
 | B-3 | `92fa5f3` `send` chunks text (200 KB tested) |
 | B-4 | `5219163` accept thread stops waiting inline after 3 idle clients in a row |
+| B-7 | `1f2dc24` chip timer ticks while any chip runs, whatever the lead's status (QA ran on `5bbf7eb`, before it; spec 'chip timers keep ticking while the lead is idle') |
+| O-26 | task-notification wake-up prompts no longer clear done chips (`TaskNotification` hook event; real owner prompt still does) |
 | O-14 | `98257bf` `kill_server` removes the socket file; tests no longer leak |
 
 ## Run history

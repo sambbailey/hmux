@@ -60,6 +60,10 @@ pub struct LeadSubs {
     pub dismissed: std::collections::HashSet<String>,
     /// The subagent whose permission prompt currently has the lead at needs-you.
     pub prompting: Option<String>,
+    /// The lead's current turn was woken by a synthetic `<task-notification>`
+    /// (a subagent finished), not by the owner: it must not clear done chips.
+    /// Reset by the owner's next real prompt.
+    pub synthetic_turn: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,11 +165,24 @@ pub fn apply_event(
 /// of a turn after the subagent finished. Finished chips go away; running
 /// ones stay.
 pub fn lead_activity(core: &CoreState, agent_id: &str, event: &HookEvent, now: u64, sink: &mut impl EventSink) {
-    if !matches!(event, HookEvent::PromptSubmitted | HookEvent::ToolStarting { .. } | HookEvent::Stopped { .. }) {
+    if !matches!(
+        event,
+        HookEvent::PromptSubmitted | HookEvent::TaskNotification | HookEvent::ToolStarting { .. } | HookEvent::Stopped { .. }
+    ) {
         return;
     }
     let mut map = lock(&core.subagents);
+    if matches!(event, HookEvent::TaskNotification) {
+        map.entry(agent_id.to_string()).or_default().synthetic_turn = true;
+        return;
+    }
     let Some(l) = map.get_mut(agent_id) else { return };
+    if matches!(event, HookEvent::PromptSubmitted) {
+        l.synthetic_turn = false;
+    } else if l.synthetic_turn {
+        // The lead reacting to a task-notification is not the owner moving on.
+        return;
+    }
     let before = l.all.len();
     // A chip that finished only just now belongs to the turn already ending.
     let moved_past = |s: &Subagent| !s.running && s.finished_ms.is_none_or(|f| now.saturating_sub(f) >= SEEN_AFTER_MS);
@@ -534,6 +551,28 @@ mod tests {
         tick(&w.core, &w.projects, t0 + 6_000, &mut rec);
         tick(&w.core, &w.projects, t0 + 9_000, &mut rec);
         assert!(shown(&w).is_empty(), "the finished agent must not reappear as running");
+    }
+
+    #[test]
+    fn a_task_notification_wake_up_does_not_clear_done_chips_but_a_real_prompt_does() {
+        let w = world();
+        write_meta(&w, "fin", BG);
+        let t0 = real_now();
+        let mut rec = Rec::default();
+        apply_event(&w.core, &w.agent, &sref("fin"), &HookEvent::SubagentStarted, t0, &mut rec);
+        apply_event(
+            &w.core, &w.agent, &sref("fin"),
+            &HookEvent::SubagentStopped { last_message: None, transcript_path: None },
+            t0 + 3_000, &mut rec,
+        );
+        tick(&w.core, &w.projects, t0 + 3_500, &mut rec);
+        assert_eq!(shown(&w).len(), 1);
+        lead_activity(&w.core, &w.agent, &HookEvent::TaskNotification, t0 + 10_000, &mut rec);
+        lead_activity(&w.core, &w.agent, &HookEvent::ToolStarting { tool_name: "Read".into() }, t0 + 11_000, &mut rec);
+        lead_activity(&w.core, &w.agent, &HookEvent::Stopped { last_message: None }, t0 + 12_000, &mut rec);
+        assert_eq!(shown(&w).len(), 1, "synthetic wake-up turn keeps the done chip");
+        lead_activity(&w.core, &w.agent, &HookEvent::PromptSubmitted, t0 + 20_000, &mut rec);
+        assert!(shown(&w).is_empty());
     }
 
     #[test]

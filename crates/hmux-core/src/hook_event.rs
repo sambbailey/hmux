@@ -19,6 +19,10 @@ pub enum HookEvent {
         claude_session_id: String,
     },
     PromptSubmitted,
+    /// A `UserPromptSubmit` whose prompt is Claude Code's own synthetic
+    /// `<task-notification>` wake-up (a background subagent finished), not
+    /// something the owner typed. Behaves like `PromptSubmitted` for status.
+    TaskNotification,
     ToolStarting {
         tool_name: String,
     },
@@ -137,7 +141,14 @@ pub fn parse_hook(event_name: &str, payload: &serde_json::Value) -> Option<HookE
         "SessionStart" => HookEvent::SessionStart {
             claude_session_id: str_field(payload, "session_id"),
         },
-        "UserPromptSubmit" => HookEvent::PromptSubmitted,
+        "UserPromptSubmit" => {
+            // Shape unconfirmed from fixtures: detect defensively.
+            if payload.get("prompt").and_then(|v| v.as_str()).is_some_and(|p| p.trim_start().starts_with("<task-notification>")) {
+                HookEvent::TaskNotification
+            } else {
+                HookEvent::PromptSubmitted
+            }
+        }
         "PreToolUse" => HookEvent::ToolStarting {
             tool_name: str_field(payload, "tool_name"),
         },
@@ -238,6 +249,18 @@ mod tests {
         assert_eq!(
             parse_hook("Stop", &json!({})),
             Some(HookEvent::Stopped { last_message: None })
+        );
+    }
+
+    #[test]
+    fn task_notification_prompt_is_distinguished() {
+        assert_eq!(
+            parse_hook("UserPromptSubmit", &json!({"prompt": "  \n<task-notification>\n<task-id>x</task-id></task-notification>"})),
+            Some(HookEvent::TaskNotification)
+        );
+        assert_eq!(
+            parse_hook("UserPromptSubmit", &json!({"prompt": "explain <task-notification> tags"})),
+            Some(HookEvent::PromptSubmitted)
         );
     }
 
