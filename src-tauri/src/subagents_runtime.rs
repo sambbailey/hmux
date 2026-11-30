@@ -19,6 +19,9 @@ const SHOW_AFTER_MS: u64 = 2_000;
 /// (killed or abandoned agents never get `finished`).
 const STALE_MS: u64 = 120_000;
 const LAST_MESSAGE_CAP: usize = 500;
+/// A lead turn counts as having seen a subagent's result only if it came
+/// this long after the subagent finished.
+const SEEN_AFTER_MS: u64 = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -154,18 +157,21 @@ pub fn apply_event(
     publish(l, agent_id, now, sink);
 }
 
-/// The lead did something of its own: a new prompt or a tool start. Finished
-/// chips go away; running ones stay.
+/// The lead did something of its own: a new prompt, a tool start, or the end
+/// of a turn after the subagent finished. Finished chips go away; running
+/// ones stay.
 pub fn lead_activity(core: &CoreState, agent_id: &str, event: &HookEvent, now: u64, sink: &mut impl EventSink) {
-    if !matches!(event, HookEvent::PromptSubmitted | HookEvent::ToolStarting { .. }) {
+    if !matches!(event, HookEvent::PromptSubmitted | HookEvent::ToolStarting { .. } | HookEvent::Stopped { .. }) {
         return;
     }
     let mut map = lock(&core.subagents);
     let Some(l) = map.get_mut(agent_id) else { return };
     let before = l.all.len();
-    let dismissed: Vec<String> = l.all.iter().filter(|s| !s.running).map(|s| s.id.clone()).collect();
+    // A chip that finished only just now belongs to the turn already ending.
+    let moved_past = |s: &Subagent| !s.running && s.finished_ms.is_none_or(|f| now.saturating_sub(f) >= SEEN_AFTER_MS);
+    let dismissed: Vec<String> = l.all.iter().filter(|s| moved_past(s)).map(|s| s.id.clone()).collect();
     l.dismissed.extend(dismissed);
-    l.all.retain(|s| s.running);
+    l.all.retain(|s| !moved_past(s));
     if l.all.len() != before {
         publish(l, agent_id, now, sink);
     }
@@ -528,6 +534,28 @@ mod tests {
         tick(&w.core, &w.projects, t0 + 6_000, &mut rec);
         tick(&w.core, &w.projects, t0 + 9_000, &mut rec);
         assert!(shown(&w).is_empty(), "the finished agent must not reappear as running");
+    }
+
+    #[test]
+    fn a_finished_chip_clears_when_the_lead_finishes_a_turn_after_it_but_not_one_that_ended_just_before() {
+        let w = world();
+        write_meta(&w, "fin", BG);
+        let t0 = real_now();
+        let mut rec = Rec::default();
+        apply_event(&w.core, &w.agent, &sref("fin"), &HookEvent::SubagentStarted, t0, &mut rec);
+        apply_event(
+            &w.core, &w.agent, &sref("fin"),
+            &HookEvent::SubagentStopped { last_message: None, transcript_path: None },
+            t0 + 3_000, &mut rec,
+        );
+        tick(&w.core, &w.projects, t0 + 3_100, &mut rec);
+        assert_eq!(shown(&w).len(), 1);
+        // The lead's Stop right at the finish is the turn that was already ending.
+        lead_activity(&w.core, &w.agent, &HookEvent::Stopped { last_message: None }, t0 + 3_200, &mut rec);
+        assert_eq!(shown(&w).len(), 1);
+        // The lead answered the result and stopped: nothing left to show.
+        lead_activity(&w.core, &w.agent, &HookEvent::Stopped { last_message: None }, t0 + 9_000, &mut rec);
+        assert!(shown(&w).is_empty());
     }
 
     #[test]
