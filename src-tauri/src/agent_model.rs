@@ -31,6 +31,8 @@ pub struct AgentModelEvent {
     /// Effort the agent is reporting now (`low` … `max`); `None` when its
     /// model has none or it has not reported yet.
     pub effort: Option<String>,
+    /// Context window used, whole percent; `None` when not reported.
+    pub context_pct: Option<u8>,
 }
 
 impl AgentModelEvent {
@@ -41,6 +43,7 @@ impl AgentModelEvent {
             model_id: a.model_id.clone(),
             model_choice: a.model_choice.clone(),
             effort: a.live_effort().map(str::to_string),
+            context_pct: a.context_pct,
         }
     }
 }
@@ -81,6 +84,11 @@ pub fn apply_model(state: &CoreState, msg: &UsageMessage) -> Option<AgentModelEv
         // A model line without effort: that model has none, so hide the pill.
         let id = AgentId(agent_id.to_string());
         changed |= store.clear_agent_effort_live(&id);
+    }
+    if let Some((agent_id, pct)) = msg.agent_context() {
+        let id = AgentId(agent_id.to_string());
+        changed |= store.set_agent_context(&id, pct);
+        agent = Some(id);
     }
     let id = agent.filter(|_| changed)?;
     let ev = AgentModelEvent::of(store.agent(&id).expect("just updated"));
@@ -143,7 +151,7 @@ mod tests {
         let ev = apply_model(&state, &line(&a.0, Some("claude-opus-5-5"), Some("Opus 5.5"))).unwrap();
         assert_eq!(
             serde_json::to_value(&ev).unwrap(),
-            serde_json::json!({"agentId": a.0, "model": "Opus 5.5", "modelId": "claude-opus-5-5", "modelChoice": null, "effort": null})
+            serde_json::json!({"agentId": a.0, "model": "Opus 5.5", "modelId": "claude-opus-5-5", "modelChoice": null, "effort": null, "contextPct": null})
         );
         assert_eq!(
             apply_model(&state, &line(&a.0, Some("claude-opus-5-5"), Some("Opus 5.5"))),
@@ -258,5 +266,59 @@ mod tests {
         apply_model(&state, &effort_line(&a, "high")).unwrap();
         assert_eq!(apply_model(&state, &UsageMessage::default()), None);
         assert_eq!(lock(&state.store).agent(&AgentId(a)).unwrap().live_effort(), Some("high"));
+    }
+
+    fn ctx_line(agent: &str, display: Option<&str>, pct: Option<f64>) -> UsageMessage {
+        UsageMessage {
+            agent_id: Some(agent.into()),
+            model_display: display.map(Into::into),
+            context_pct: pct,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn context_report_is_stored_and_emitted_once() {
+        let (_d, state, a, paths) = state_with_agent();
+        let ev = apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), Some(6.4))).unwrap();
+        assert_eq!(ev.context_pct, Some(6));
+        assert_eq!(serde_json::to_value(&ev).unwrap()["contextPct"], 6);
+        assert_eq!(apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), Some(6.4))), None, "repeat: no event");
+        assert_eq!(apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), Some(6.2))), None, "same whole percent: no event");
+        assert_eq!(apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), Some(7.0))).unwrap().context_pct, Some(7));
+        let reloaded = Store::load(&paths.store).unwrap();
+        assert_eq!(reloaded.agent(&AgentId(a)).unwrap().context_pct, None, "not persisted");
+    }
+
+    #[test]
+    fn model_line_with_null_context_clears_it() {
+        let (_d, state, a, _p) = state_with_agent();
+        apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), Some(50.0))).unwrap();
+        let ev = apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), None)).unwrap();
+        assert_eq!(ev.context_pct, None, "after /clear the statusline sends null");
+        assert_eq!(serde_json::to_value(&ev).unwrap()["contextPct"], serde_json::Value::Null);
+        assert_eq!(apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), None)), None, "already clear");
+    }
+
+    #[test]
+    fn usage_only_line_does_not_touch_context() {
+        let (_d, state, a, _p) = state_with_agent();
+        apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), Some(33.0))).unwrap();
+        assert_eq!(apply_model(&state, &UsageMessage::default()), None);
+        assert_eq!(lock(&state.store).agent(&AgentId(a)).unwrap().context_pct, Some(33));
+    }
+
+    #[test]
+    fn unknown_agent_context_ignored() {
+        let (_d, state, _a, _p) = state_with_agent();
+        assert_eq!(apply_model(&state, &ctx_line("nope", Some("Opus"), Some(5.0))), None);
+    }
+
+    #[test]
+    fn context_rides_along_on_model_and_effort_events() {
+        let (_d, state, a, _p) = state_with_agent();
+        apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), Some(10.0))).unwrap();
+        let ev = apply_model(&state, &effort_line(&a, "high")).unwrap();
+        assert_eq!((ev.effort.as_deref(), ev.context_pct), (Some("high"), Some(10)));
     }
 }

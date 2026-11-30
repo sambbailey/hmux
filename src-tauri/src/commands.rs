@@ -53,6 +53,9 @@ pub struct AgentDto {
     /// model has none or nothing was reported since launch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Context window used, whole percent, as last reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_pct: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -90,6 +93,7 @@ impl From<&Agent> for AgentDto {
             model_choice: a.model_choice.clone(),
             created_by: a.created_by.clone(),
             effort: a.live_effort().map(str::to_string),
+            context_pct: a.context_pct,
         }
     }
 }
@@ -550,6 +554,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn agent_dto_includes_context_pct() {
+        let mut a = Agent {
+            id: hmux_core::ids::AgentId("a1".into()),
+            workspace_id: hmux_core::ids::WorkspaceId("w1".into()),
+            name: "x".into(),
+            kind: AgentKind::Claude,
+            session: "hmx-w1-a1".into(),
+            claude_session_id: None,
+            status: Status::Idle,
+            status_changed_ms: 5,
+            claude_active: false,
+            model: None,
+            model_id: None,
+            model_choice: None,
+            created_by: None,
+            effort: None,
+            effort_live: false,
+            context_pct: Some(72),
+        };
+        assert_eq!(serde_json::to_value(AgentDto::from(&a)).unwrap()["contextPct"], 72);
+        a.context_pct = Some(0);
+        assert_eq!(serde_json::to_value(AgentDto::from(&a)).unwrap()["contextPct"], 0, "0% is shown");
+        a.context_pct = None;
+        assert!(serde_json::to_value(AgentDto::from(&a)).unwrap().get("contextPct").is_none());
+    }
+
+    #[test]
     fn agent_dto_includes_effort() {
         let mut a = Agent {
             id: hmux_core::ids::AgentId("a1".into()),
@@ -567,6 +598,7 @@ mod tests {
             created_by: None,
             effort: Some("xhigh".into()),
             effort_live: true,
+            context_pct: None,
         };
         assert_eq!(serde_json::to_value(AgentDto::from(&a)).unwrap()["effort"], "xhigh");
         a.effort_live = false;
@@ -594,6 +626,7 @@ mod tests {
             created_by: Some("agent 1".into()),
             effort: None,
             effort_live: false,
+            context_pct: None,
         };
         let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
         assert_eq!(v["createdBy"], "agent 1");
@@ -620,6 +653,7 @@ mod tests {
             created_by: None,
             effort: None,
             effort_live: false,
+            context_pct: None,
         };
         let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
         assert_eq!(

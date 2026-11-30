@@ -58,6 +58,11 @@ pub struct Agent {
     /// next report. Not persisted; the UI shows effort only while live.
     #[serde(skip)]
     pub effort_live: bool,
+    /// Context window used, in whole percent, as the statusline last
+    /// reported it; `None` when unreported (after `/clear`, before the first
+    /// message, after an app relaunch). Never persisted.
+    #[serde(skip)]
+    pub context_pct: Option<u8>,
 }
 
 impl Agent {
@@ -343,6 +348,7 @@ impl Store {
             created_by: None,
             effort: None,
             effort_live: false,
+            context_pct: None,
         });
         Ok(id)
     }
@@ -427,6 +433,18 @@ impl Store {
         let changed = a.effort.as_deref() != Some(level) || !a.effort_live;
         a.effort = Some(level.to_string());
         a.effort_live = true;
+        changed
+    }
+
+    /// Record the agent's context-window usage (whole percent; `None` = not
+    /// reported). True when the stored value changed.
+    pub fn set_agent_context(&mut self, id: &AgentId, pct: Option<f64>) -> bool {
+        let Some(a) = self.agent_mut(id) else {
+            return false;
+        };
+        let pct = pct.map(|p| p.round().clamp(0.0, 100.0) as u8);
+        let changed = a.context_pct != pct;
+        a.context_pct = pct;
         changed
     }
 
@@ -1102,5 +1120,37 @@ mod tests {
         let a = s.add_agent(&ws, Some("ok"), AgentKind::Shell).unwrap();
         assert!(s.rename_agent(&a, "bad\nname").is_err());
         assert_eq!(s.agent(&a).unwrap().name, "ok");
+    }
+
+    #[test]
+    fn set_agent_context_rounds_and_reports_change_only() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let a = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
+        assert_eq!(s.agent(&a).unwrap().context_pct, None);
+        assert!(s.set_agent_context(&a, Some(6.4)));
+        assert_eq!(s.agent(&a).unwrap().context_pct, Some(6), "whole percent");
+        assert!(!s.set_agent_context(&a, Some(6.3)), "rounds to the same value: no change");
+        assert!(s.set_agent_context(&a, Some(6.6)));
+        assert_eq!(s.agent(&a).unwrap().context_pct, Some(7));
+        assert!(s.set_agent_context(&a, Some(0.0)), "0% is a value, not none");
+        assert_eq!(s.agent(&a).unwrap().context_pct, Some(0));
+        assert!(s.set_agent_context(&a, None), "cleared");
+        assert!(!s.set_agent_context(&a, None), "already none");
+        assert!(!s.set_agent_context(&AgentId("nope".into()), Some(5.0)));
+    }
+
+    #[test]
+    fn context_is_not_persisted() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let a = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
+        s.set_agent_context(&a, Some(42.0));
+        s.save().unwrap();
+        let raw = std::fs::read_to_string(d.path().join("store.json")).unwrap();
+        assert!(!raw.contains("context"), "never written: {raw}");
+        assert_eq!(store_in(&d).agent(&a).unwrap().context_pct, None);
     }
 }
