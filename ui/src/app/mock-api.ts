@@ -421,6 +421,7 @@ export class MockHmuxApi implements Api {
     return { ...a };
   }
   async focusTeammate(_agentId: string, _paneId: string | null): Promise<void> {}
+  async prefillLead(_agentId: string, _text: string): Promise<void> {}
   async subagentTranscript(_a: string, _s: string, _o: number): Promise<TranscriptChunk> {
     return { rows: [], offset: 0 };
   }

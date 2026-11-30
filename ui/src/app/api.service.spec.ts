@@ -55,6 +55,11 @@ describe('HmuxApi', () => {
     ]);
   });
 
+  it('prefillLead invokes prefill_lead', async () => {
+    await new HmuxApi().prefillLead('a1', 'Tell the "x" agent: ');
+    expect(invoke.mock.calls).toEqual([['prefill_lead', { agentId: 'a1', text: 'Tell the "x" agent: ' }]]);
+  });
+
   it('subagentTranscript invokes subagent_transcript with the offset', async () => {
     invoke.mockResolvedValueOnce({ rows: [], offset: 3 } as never);
     const got = await new HmuxApi().subagentTranscript('a1', 's1', 7);

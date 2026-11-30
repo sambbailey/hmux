@@ -18,11 +18,14 @@ Legend: PASS · FAIL(bug) · PARTIAL · UNTESTED (reason). Detail per case in th
 | Settings → Claude Code (dev toggles disabled) | 5.x | UNTESTED (no GUI) |
 | Regression sweep: tabs, project dropdown, shortcuts, restart/stop, resize | 6.x | UNTESTED (no GUI) |
 | Persistence across quit/relaunch (§6.4) | 6.4 | PASS (sessions, store, statuses survive; O-17) |
+| Subagent chips (real run): chips/labels, badge, no flap, done retention, read-only panel, Message via lead, panel close | 8.x | a (timer B-7), b, c, d-panel, e PASS; Message via lead FAIL (B-6); overflow, liveness, nested, E3 UNTESTED |
 | Agent teams tray, real 2-teammate team: 7a tray/names/dots/status, 7b click-zoom + typing + lead unzoom, 7c ⌥⌘←/→, 7d collapse + relaunch, 7e teardown, 7f lead status/needs_you, 7g layout/console | 7.x | 7a-d,f PASS; 7e,g PARTIAL (zoomed-at-teardown, long names, console errors untested) |
 
 ## Open bugs
 | ID | Sev | Title | Status |
 |---|---|---|---|
+| B-6 | Major | Subagent panel "Message via lead" fails: `pane not attached`, nothing typed (2/2) | open |
+| B-7 | Minor | Subagent chip timer freezes while the lead is not running | open |
 | U-1 | Minor (unconfirmed) | Beta tab click right after alpha once selected the lead instead (not reproduced) | open: single sighting |
 | B-5 | Minor (unconfirmed) | Restart passes `--effort <old level>` after the model moved to one without effort | open: verify claude's behaviour first |
 
@@ -48,6 +51,7 @@ Legend: PASS · FAIL(bug) · PARTIAL · UNTESTED (reason). Detail per case in th
 - O-21 QA screenshots taken while the window is not frontmost show a blank terminal; activate it first.
 - O-22 Claude's trust dialog blocks fresh throwaway projects with project hooks.
 - From the effort review (deferred minors): `/effort`/`/model` typed into a half-typed prompt; picker specs use real sleeps; mock-api has no effort; no focus ring in the effort list when busy.
+- O-23 Global agent-teams env makes named background agents teammates (no Subagent hooks); O-24 panel shows injected system-reminder prompt row; O-25 one "Finished" banner per lead wake-up while subagents run; O-26 synthetic task-notification prompt clears done chips; O-27 lead shows Done not Idle while subagents run; O-28 SubagentStop has no last_assistant_message.
 
 ## Fixed (re-verify on the next run)
 | ID | Fix |
@@ -63,3 +67,4 @@ Legend: PASS · FAIL(bug) · PARTIAL · UNTESTED (reason). Detail per case in th
 |---|---|---|---|---|
 | 2026-11-30 | hmux Dev (build 1394429), no GUI control | CLI, protocol, effort pill, usage polling | 0 Blocker, 0 Critical, 1 Major, 4 Minor, 16 observations | `docs/qa/2026-11-30-hmux-dev-qa-report.md` |
 | 2026-11-30 | hmux QA (master d181e74) | Agent teams UI with a real 2-teammate Claude team | 0 confirmed bugs, 1 unconfirmed Minor; (a)(b)(c)(d)(f) PASS, (e)(g) PARTIAL | `docs/qa/2026-11-30-agent-teams-qa-report.md` |
+| 2026-11-30 | hmux QA (master 5bbf7eb) | Subagent chips with a real 2-background-subagent run | 0 Blocker, 0 Critical, 1 Major (B-6), 1 Minor (B-7), 6 observations | `docs/qa/2026-11-30-subagent-chips-qa-report.md` |

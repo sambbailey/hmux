@@ -252,6 +252,10 @@ export class HmuxApi {
   restartAgent(agentId: string): Promise<void> {
     return invoke('restart_agent', { agentId });
   }
+  /** Type `text` into the agent's lead pane without pressing Enter. */
+  prefillLead(agentId: string, text: string): Promise<void> {
+    return invoke('prefill_lead', { agentId, text });
+  }
   /** Rows of a background subagent's transcript from byte `fromOffset`. */
   subagentTranscript(agentId: string, subId: string, fromOffset: number): Promise<TranscriptChunk> {
     return invoke<TranscriptChunk>('subagent_transcript', { agentId, subId, fromOffset });

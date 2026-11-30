@@ -102,6 +102,23 @@ fn focus_pane_rejects_unknown_and_malformed_ids() {
 }
 
 #[test]
+fn send_literal_pane_types_into_that_pane_only_and_rejects_bad_ids() {
+    let g = setup();
+    let lead = g.tmux.new_session(&spec("hmx-wtest-sp", &["cat"], vec![])).unwrap();
+    g.tmux.raw(&["split-window", "-d", "-t", "=hmx-wtest-sp:", "cat"]).unwrap();
+    let other = g.tmux.list_panes("hmx-wtest-sp").unwrap().into_iter().map(|p| p.id).find(|id| *id != lead).unwrap();
+    g.tmux.send_literal_pane(&lead, "typed-in-lead").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let lead_text = g.tmux.raw(&["capture-pane", "-p", "-t", &lead]).unwrap();
+    let other_text = g.tmux.raw(&["capture-pane", "-p", "-t", &other]).unwrap();
+    assert!(lead_text.contains("typed-in-lead"), "{lead_text}");
+    assert!(!other_text.contains("typed-in-lead"));
+    assert!(g.tmux.send_literal_pane("%1;kill-server", "x").is_err());
+    assert!(g.tmux.send_literal_pane("-t", "x").is_err());
+    assert!(g.tmux.has_session("hmx-wtest-sp").unwrap());
+}
+
+#[test]
 fn kill_session_if_exists_ignores_missing() {
     let g = setup();
     // No server yet.

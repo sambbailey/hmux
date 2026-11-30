@@ -157,6 +157,31 @@ pub fn focus_teammate(
     state.tmux.focus_pane(&session, &pane, zoom).map_err(|e| format!("{e:#}"))
 }
 
+/// Plain single-line text (no control characters, so no Enter or escapes), short.
+pub fn validate_prefill(text: &str) -> Result<(), String> {
+    if text.is_empty() || text.chars().count() > 200 || text.chars().any(|c| c.is_control()) {
+        return Err("not plain single-line text".into());
+    }
+    Ok(())
+}
+
+/// Type `text` into the agent's lead pane without pressing Enter (the pane
+/// needs no attached view). Used by "Message via lead".
+#[tauri::command]
+pub fn prefill_lead(state: State<'_, AppState>, agent_id: String, text: String) -> CmdResult<()> {
+    validate_prefill(&text)?;
+    let (session, lead_pane) = {
+        let store = lock(&state.store);
+        let a = store.agent(&AgentId(agent_id.clone())).ok_or_else(|| format!("unknown agent {agent_id}"))?;
+        (a.session.clone(), a.lead_pane.clone())
+    };
+    match lead_pane {
+        Some(p) => state.tmux.send_literal_pane(&p, &text),
+        None => state.tmux.send_literal(&session, &text),
+    }
+    .map_err(|e| format!("{e:#}"))
+}
+
 /// A slice of a background subagent's transcript, from byte `from_offset`.
 #[tauri::command]
 pub fn subagent_transcript(
@@ -652,6 +677,15 @@ mod tests {
     }
 
     #[test]
+    fn prefill_text_must_be_plain_single_line_text() {
+        assert!(validate_prefill("Tell the \"Review\" agent: ").is_ok());
+        assert!(validate_prefill("").is_err());
+        for bad in ["a\nb", "a\rb", "a\x1bb", "a\x7fb", "a\u{85}b", &"x".repeat(300)] {
+            assert!(validate_prefill(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn state_dto_carries_visible_subagents() {
         use crate::subagents_runtime::{LeadSubs, Subagent};
         let dir = tempfile::tempdir().unwrap();
@@ -671,9 +705,10 @@ mod tests {
             last_activity_ms: 5,
             finished_ms: None,
             transcript: None,
+            stale_done: false,
         };
         let mut map = std::collections::HashMap::new();
-        map.insert(lead.0.clone(), LeadSubs { session: "s".into(), all: vec![s.clone()], shown: vec![s] });
+        map.insert(lead.0.clone(), LeadSubs { session: "s".into(), all: vec![s.clone()], shown: vec![s], ..Default::default() });
         fill_subagents(&mut dto, &map);
         let v = serde_json::to_value(&dto.workspaces[0].agents[0]).unwrap();
         assert_eq!(v["subagents"][0]["label"], "Review");

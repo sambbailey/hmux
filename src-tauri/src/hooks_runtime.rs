@@ -164,6 +164,21 @@ impl EventSink for AppSink {
     }
 }
 
+/// The event for the log: never a message body (those can be long and private).
+pub fn event_for_log(ev: &HookEvent) -> String {
+    match ev {
+        HookEvent::Stopped { last_message } => {
+            format!("Stopped {{ last_message: {} chars }}", last_message.as_deref().map_or(0, |m| m.chars().count()))
+        }
+        HookEvent::SubagentStopped { last_message, transcript_path } => format!(
+            "SubagentStopped {{ last_message: {} chars, transcript_path: {:?} }}",
+            last_message.as_deref().map_or(0, |m| m.chars().count()),
+            transcript_path
+        ),
+        other => format!("{other:?}"),
+    }
+}
+
 /// A hook from a teammate's pane updates that teammate (not the lead):
 /// activity → running, Stop → idle + done, SessionEnd → gone. Unknown panes
 /// and other events change nothing.
@@ -211,7 +226,7 @@ pub fn handle_msg_with(
     sink: &mut impl EventSink,
     session_live: &dyn Fn(&str) -> bool,
 ) {
-    eventlog::log(format!("hook {} {:?}", msg.agent_id, msg.event));
+    eventlog::log(format!("hook {} {}", msg.agent_id, event_for_log(&msg.event)));
     let id = AgentId(msg.agent_id.clone());
     let view = {
         let v = lock(&state.view);
@@ -263,11 +278,32 @@ pub fn handle_msg_with(
             HookEvent::PermissionRequested { .. }
                 | HookEvent::Notification { kind: hmux_core::hook_event::NotificationKind::PermissionPrompt, .. }
         );
-        if !needs_owner {
+        if needs_owner {
+            lock(&state.subagents).entry(msg.agent_id.clone()).or_default().prompting = Some(s.id.clone());
+        } else {
+            // The subagent that raised a permission prompt moving on means the
+            // owner answered: the lead is no longer waiting on them.
+            let answered = lock(&state.subagents)
+                .get_mut(&msg.agent_id)
+                .is_some_and(|l| l.prompting.as_deref() == Some(s.id.as_str()) && l.prompting.take().is_some());
             // A teammate's own subagents ran in a teammate pane: not this lead's.
             let foreign = matches!((agent.lead_pane.as_deref(), msg.pane.as_deref()), (Some(l), Some(p)) if l != p);
+            let recovered = answered && agent.status == Status::NeedsYou;
+            let claude_active = agent.claude_active;
+            if recovered {
+                agent.status = Status::Running;
+                agent.status_changed_ms = now_ms();
+            }
+            if recovered {
+                if let Err(e) = store.save() {
+                    eventlog::log(format!("store save failed: {e:#}"));
+                }
+            }
             eventlog::log(format!("hook for {} from subagent {} ({}) not the lead's", msg.agent_id, s.id, s.agent_type));
             drop(store);
+            if recovered {
+                sink.agent_status(&msg.agent_id, Status::Running, claude_active);
+            }
             if !foreign {
                 crate::subagents_runtime::apply_event(state, &msg.agent_id, s, &msg.event, now_ms(), sink);
             }
@@ -807,6 +843,46 @@ mod tests {
         let m = HookMessage { pane: Some("%0".into()), ..msg_sub(&f.agent, HookEvent::SubagentStarted) };
         handle_msg(&f.state, m, &mut sink);
         assert_eq!(f.state.subagents.lock().unwrap().get(&f.agent).unwrap().all.len(), 1);
+    }
+
+    #[test]
+    fn the_lead_recovers_from_a_subagents_permission_prompt_on_that_subagents_next_event() {
+        let f = fixture();
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        handle_msg(&f.state, msg_sub(&f.agent, perm()), &mut sink);
+        assert_eq!(lead_status(&f), Status::NeedsYou);
+        // An unrelated subagent's event does not clear it.
+        let other = HookMessage {
+            sub: Some(hmux_core::hook_event::SubRef { id: "other".into(), agent_type: "x".into() }),
+            ..msg(&f.agent, HookEvent::ToolFinished)
+        };
+        handle_msg(&f.state, other, &mut sink);
+        assert_eq!(lead_status(&f), Status::NeedsYou);
+        // The subagent that asked moves on: the owner answered.
+        handle_msg(&f.state, msg_sub(&f.agent, HookEvent::ToolFinished), &mut sink);
+        assert_eq!(lead_status(&f), Status::Running);
+        assert_eq!(sink.0.last().unwrap().1, Status::Running);
+    }
+
+    #[test]
+    fn a_leads_own_needs_you_is_not_cleared_by_subagent_events() {
+        let f = fixture();
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
+        handle_msg(&f.state, msg_sub(&f.agent, HookEvent::ToolFinished), &mut sink);
+        assert_eq!(lead_status(&f), Status::NeedsYou);
+    }
+
+    #[test]
+    fn event_log_text_never_carries_a_message_body() {
+        let ev = HookEvent::SubagentStopped { last_message: Some("SECRET body".into()), transcript_path: Some("/p/x.jsonl".into()) };
+        let s = event_for_log(&ev);
+        assert!(!s.contains("SECRET"), "{s}");
+        assert!(s.contains("SubagentStopped"));
+        let ev = HookEvent::Stopped { last_message: Some("SECRET body".into()) };
+        assert!(!event_for_log(&ev).contains("SECRET"));
+        assert!(event_for_log(&HookEvent::ToolStarting { tool_name: "Bash".into() }).contains("Bash"));
     }
 
     #[test]

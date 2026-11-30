@@ -212,9 +212,9 @@ mod resolve_tests {
         std::fs::write(sd.join("agent-a2.jsonl"), "{}\n").unwrap();
         let sa = |id: &str| Subagent {
             id: id.into(), agent_type: "t".into(), label: None, started_ms: 0, running: true, last_tool: None,
-            last_message: None, background: true, last_activity_ms: 0, finished_ms: None, transcript: None,
+            last_message: None, background: true, last_activity_ms: 0, finished_ms: None, transcript: None, stale_done: false,
         };
-        core.subagents.lock().unwrap().insert(id.0.clone(), LeadSubs { session: "sess".into(), all: vec![sa("a1")], shown: vec![] });
+        core.subagents.lock().unwrap().insert(id.0.clone(), LeadSubs { session: "sess".into(), all: vec![sa("a1")], shown: vec![], ..Default::default() });
         assert!(resolve(&core, &projects, &id.0, "a1").is_ok());
         assert!(resolve(&core, &projects, &id.0, "a2").is_err(), "on disk but not tracked");
         assert!(resolve(&core, &projects, "other", "a1").is_err(), "not this lead's");

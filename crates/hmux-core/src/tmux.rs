@@ -461,6 +461,19 @@ impl Tmux {
         Ok(())
     }
 
+    /// Like [`Tmux::send_literal`] but into one pane (`%N`), e.g. an agent's
+    /// lead pane while a teammate is zoomed. Nothing is interpreted.
+    pub fn send_literal_pane(&self, pane: &str, text: &str) -> anyhow::Result<()> {
+        let valid = pane.strip_prefix('%').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        if !valid {
+            bail!("not a tmux pane id: {pane:?}");
+        }
+        for part in text_chunks(text, SEND_CHUNK_BYTES) {
+            self.raw(&["send-keys", "-t", pane, "-l", "--", part])?;
+        }
+        Ok(())
+    }
+
     /// Press Enter in the session's pane.
     pub fn send_enter(&self, session: &str) -> anyhow::Result<()> {
         let target = format!("={session}:");

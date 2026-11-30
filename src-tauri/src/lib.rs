@@ -299,6 +299,7 @@ pub fn run() {
             commands::get_state,
             commands::focus_teammate,
             commands::subagent_transcript,
+            commands::prefill_lead,
             commands::create_workspace,
             commands::select_workspace,
             commands::rename_workspace,

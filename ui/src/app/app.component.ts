@@ -303,7 +303,9 @@ function typingInField(el: Element | null): boolean {
         @if (selectedAgent(); as a) {
           @if (openSubFor(a); as sb) {
             <div class="pane-body sub-body">
-              <hmx-subagent-panel [agentId]="a.id" [sub]="sb" (closed)="closeSub()" (messageLead)="messageViaLead(a, sb)" />
+              @for (k of [sb.id]; track k) {
+                <hmx-subagent-panel [agentId]="a.id" [sub]="sb" (closed)="closeSub()" (messageLead)="messageViaLead(a, sb)" />
+              }
             </div>
           } @else {
           <div class="pane-body" [class.footed]="showsModel(a)">
@@ -690,10 +692,13 @@ export class AppComponent implements OnInit, OnDestroy {
       tab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
       this.measureStrip();
     });
-    // Tick once a second, but only while a running Claude tab shows its timer.
+    // Tick once a second, but only while a running Claude tab (or a running
+    // subagent chip) shows its timer.
     effect((onCleanup) => {
       const live = this.workspace()?.agents.some(
-        (a) => a.status === 'running' && this.isClaude(a) && a.statusChangedMs != null,
+        (a) =>
+          this.isClaude(a) &&
+          ((a.status === 'running' && a.statusChangedMs != null) || a.subagents?.some((s) => s.running)),
       );
       if (!live) return;
       this.now.set(Date.now());
@@ -962,12 +967,13 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Type a prefix into the lead's prompt (no Enter) and go back to it. */
   protected messageViaLead(a: AgentDto, s: SubagentDto): void {
-    const label = (s.label || s.agentType).replace(/[\u0000-\u001f"]/g, ' ').trim().slice(0, 60);
+    const label = (s.label || s.agentType).replace(/[\u0000-\u001f\u007f-\u009f"]/g, ' ').trim().slice(0, 60);
+    // Straight into the lead's tmux pane: the terminal view is not mounted while the panel is open.
     this.api
-      .writePane(a.id, `Tell the "${label}" agent: `)
+      .prefillLead(a.id, `Tell the "${label}" agent: `)
       .catch((e: unknown) => this.error.set(`Could not type into the lead: ${errText(e)}`));
     this.closeSub();
-    this.focusPane();
+    setTimeout(() => this.focusPane());
   }
 
   /** Project menu pick: show it (closing settings, even for the tile already shown). */

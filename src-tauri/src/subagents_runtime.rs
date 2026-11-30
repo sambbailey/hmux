@@ -40,6 +40,10 @@ pub struct Subagent {
     pub finished_ms: Option<u64>,
     #[serde(skip)]
     pub transcript: Option<String>,
+    /// Marked done only because it went quiet (not stopped, not `finished`):
+    /// a later hook from it revives it (a long tool call).
+    #[serde(skip)]
+    pub stale_done: bool,
 }
 
 /// Everything tracked for one lead, and the part of it the UI shows.
@@ -49,6 +53,10 @@ pub struct LeadSubs {
     pub session: String,
     pub all: Vec<Subagent>,
     pub shown: Vec<Subagent>,
+    /// Ids the lead has moved past (finished chips cleared): never rediscovered.
+    pub dismissed: std::collections::HashSet<String>,
+    /// The subagent whose permission prompt currently has the lead at needs-you.
+    pub prompting: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +89,7 @@ fn blank(sub: &SubRef, now: u64) -> Subagent {
         last_activity_ms: now,
         finished_ms: None,
         transcript: None,
+        stale_done: false,
     }
 }
 
@@ -126,6 +135,11 @@ pub fn apply_event(
         s.agent_type = sub.agent_type.clone();
     }
     s.last_activity_ms = now;
+    if s.stale_done && !matches!(event, HookEvent::SubagentStopped { .. }) {
+        s.running = true;
+        s.finished_ms = None;
+        s.stale_done = false;
+    }
     match event {
         HookEvent::SubagentStarted if s.finished_ms.is_none() => s.running = true,
         HookEvent::ToolStarting { tool_name } => s.last_tool = Some(tool_name.clone()),
@@ -149,6 +163,8 @@ pub fn lead_activity(core: &CoreState, agent_id: &str, event: &HookEvent, now: u
     let mut map = lock(&core.subagents);
     let Some(l) = map.get_mut(agent_id) else { return };
     let before = l.all.len();
+    let dismissed: Vec<String> = l.all.iter().filter(|s| !s.running).map(|s| s.id.clone()).collect();
+    l.dismissed.extend(dismissed);
     l.all.retain(|s| s.running);
     if l.all.len() != before {
         publish(l, agent_id, now, sink);
@@ -190,6 +206,8 @@ pub fn tick(core: &CoreState, projects: &Path, now: u64, sink: &mut impl EventSi
         if l.session != session {
             if !l.session.is_empty() {
                 l.all.clear();
+                l.dismissed.clear();
+                l.prompting = None;
             }
             l.session = session.clone();
         }
@@ -213,7 +231,7 @@ pub fn tick(core: &CoreState, projects: &Path, now: u64, sink: &mut impl EventSi
                 let Some(agent) = name.strip_prefix("agent-").and_then(|n| n.strip_suffix(".meta.json")) else {
                     continue;
                 };
-                if l.all.iter().any(|s| s.id == agent) {
+                if l.all.iter().any(|s| s.id == agent) || l.dismissed.contains(agent) {
                     continue;
                 }
                 let Some(m) = read_meta(&e.path()) else { continue };
@@ -230,6 +248,7 @@ pub fn tick(core: &CoreState, projects: &Path, now: u64, sink: &mut impl EventSi
             if s.running && now.saturating_sub(s.last_activity_ms) > STALE_MS {
                 s.running = false;
                 s.finished_ms = Some(now);
+                s.stale_done = true;
             }
         }
         publish(l, &id, now, sink);
@@ -464,6 +483,51 @@ mod tests {
         // Lead events that are not a prompt or tool start do not clear.
         lead_activity(&w.core, &w.agent, &HookEvent::Stopped { last_message: None }, t0 + 5_000, &mut rec);
         assert_eq!(shown(&w).len(), 1);
+    }
+
+    #[test]
+    fn a_stale_done_agent_comes_back_when_it_acts_again_but_a_stopped_one_does_not() {
+        let w = world();
+        write_meta(&w, "slow", BG);
+        write_meta(&w, "stopped", BG);
+        let t0 = real_now();
+        let mut rec = Rec::default();
+        for id in ["slow", "stopped"] {
+            apply_event(&w.core, &w.agent, &sref(id), &HookEvent::SubagentStarted, t0, &mut rec);
+        }
+        apply_event(
+            &w.core, &w.agent, &sref("stopped"),
+            &HookEvent::SubagentStopped { last_message: None, transcript_path: None },
+            t0 + 1_000, &mut rec,
+        );
+        tick(&w.core, &w.projects, t0 + 130_000, &mut rec);
+        let running = |id: &str| shown(&w).iter().find(|s| s.id == id).map(|s| s.running);
+        assert_eq!(running("slow"), Some(false), "no activity for 120 s: done (a long tool call)");
+        apply_event(&w.core, &w.agent, &sref("slow"), &HookEvent::ToolFinished, t0 + 131_000, &mut rec);
+        apply_event(&w.core, &w.agent, &sref("stopped"), &HookEvent::ToolFinished, t0 + 131_000, &mut rec);
+        tick(&w.core, &w.projects, t0 + 132_000, &mut rec);
+        assert_eq!(running("slow"), Some(true), "it was only slow");
+        assert_eq!(running("stopped"), Some(false), "a late event after SubagentStop must not revive it");
+    }
+
+    #[test]
+    fn a_dismissed_chip_is_not_rediscovered_from_disk() {
+        let w = world();
+        write_meta(&w, "a1", BG); // meta has no `finished` yet
+        let t0 = real_now();
+        let mut rec = Rec::default();
+        apply_event(&w.core, &w.agent, &sref("a1"), &HookEvent::SubagentStarted, t0, &mut rec);
+        apply_event(
+            &w.core, &w.agent, &sref("a1"),
+            &HookEvent::SubagentStopped { last_message: None, transcript_path: None },
+            t0 + 3_000, &mut rec,
+        );
+        tick(&w.core, &w.projects, t0 + 3_500, &mut rec);
+        lead_activity(&w.core, &w.agent, &HookEvent::PromptSubmitted, t0 + 4_000, &mut rec);
+        assert!(shown(&w).is_empty());
+        tick(&w.core, &w.projects, t0 + 6_000, &mut rec);
+        tick(&w.core, &w.projects, t0 + 9_000, &mut rec);
+        assert!(shown(&w).is_empty(), "the finished agent must not reappear as running");
     }
 
     #[test]

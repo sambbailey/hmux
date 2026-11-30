@@ -438,3 +438,34 @@ Record for each: the raw hook log, `ls -la …/subagents/`, the meta before and 
 | No way to attach to or message a subagent directly from outside | V (no pane/pid) + G (no public API) |
 | Named agents become teammates when teams are enabled | D (E9) |
 | Teammates' own subagents report via the teammate pane | G (E7) |
+
+## Verification (real run, 2026-11-30, master 5bbf7eb, hmux QA flavour)
+
+Setup: throwaway project with a project-local `.claude/settings.local.json` (the installed prod hook has no `sub` field or Subagent events, and `~/.claude/settings.json` was not touched). It registered `target/debug/hmux-hook` for SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, Notification, Stop, SessionEnd, SubagentStart, SubagentStop, with `HMUX_AGENT_ID=""` in the project env (blanks the prod hook so no pane-less duplicate event arrives) and the agent id recovered from the tmux session name. A second logging hook wrote the raw stdin of every event to a scratch file. Claude 2.1.332, Sonnet 5.5, lead in auto mode. QA launched with all `CLAUDE*`/`ANTHROPIC*` env unset.
+
+Finding (E9, confirmed): the owner's `~/.claude/settings.json` sets `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`. With it, two background `Agent` calls that were **named** ("quick-ls", "slow-sleep") became tmux **teammates** (panes %1/%2, own `SessionStart`, `~/.claude/teams/session-<id>/`), and **no `SubagentStart`/`SubagentStop` fired at all**. For the real run the project env was set to `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=0` (project env overrides user env) and the agents were launched without a `name`; they then were plain background subagents.
+
+Raw payloads (real, unedited apart from line breaks; two background agents, lead pane `%3`):
+
+`SubagentStart` (E1, fires per agent at spawn; no description, no transcript path):
+```
+{"session_id":"6ad4f1ac-4360-4f48-8964-29bcdf48b09c","transcript_path":"/Users/sambailey/.claude/projects/-private-tmp-hmux-subqa-proj-aiJM/6ad4f1ac-4360-4f48-8964-29bcdf48b09c.jsonl","cwd":"/private/tmp/hmux-subqa-proj.aiJM","scratchpad_dir":"/private/tmp/claude-501/-private-tmp-hmux-subqa-proj-aiJM/6ad4f1ac-4360-4f48-8964-29bcdf48b09c/scratchpad","prompt_id":"ed76c11a-68a2-45e5-bf07-5cb6f85ff286","agent_id":"a9dc34c580590be21","agent_type":"general-purpose","hook_event_name":"SubagentStart"}
+```
+`PreToolUse` fired inside a subagent (E1: `agent_id`/`agent_type` present; same `session_id` as the lead, same `TMUX_PANE`):
+```
+{"session_id":"6ad4f1ac-…","transcript_path":"…/6ad4f1ac-….jsonl","cwd":"/private/tmp/hmux-subqa-proj.aiJM","scratchpad_dir":"…","prompt_id":"ed76c11a-…","permission_mode":"auto","agent_id":"a9dc34c580590be21","agent_type":"general-purpose","effort":{"level":"medium"},"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"},"tool_use_id":"toolu_017g6S4inGfETtfvRFUjnVnH"}
+```
+A lead-own tool event carries no `agent_id` (the lead's `PreToolUse(Agent)` payloads had none).
+
+`SubagentStop` (first agent; note `background_tasks` with `description`, `agent_transcript_path`, and **no `last_assistant_message`**):
+```
+{"session_id":"6ad4f1ac-…","transcript_path":"…/6ad4f1ac-….jsonl","cwd":"…","scratchpad_dir":"…","prompt_id":"93f6e2cf-3ff5-4a7f-bb30-3bc814c7ab6b","permission_mode":"auto","agent_id":"a9dc34c580590be21","agent_type":"general-purpose","effort":{"level":"medium"},"hook_event_name":"SubagentStop","stop_hook_active":false,"agent_transcript_path":"/Users/sambailey/.claude/projects/-private-tmp-hmux-subqa-proj-aiJM/6ad4f1ac-4360-4f48-8964-29bcdf48b09c/subagents/agent-a9dc34c580590be21.jsonl","background_tasks":[{"id":"a9dc34c580590be21","type":"subagent","status":"running","description":"List repo files","agent_type":"general-purpose"},{"id":"a9ceeae532a3724f9","type":"subagent","status":"running","description":"Slow counter","agent_type":"general-purpose"}],"session_crons":[]}
+```
+Facts closed:
+- E1 (partly: background, not foreground): `agent_id` is the bare id (`a9dc34c…`); the file is `subagents/agent-<id>.jsonl`, so the `agent-` prefix is added to build the path. `agent_transcript_path` is given on Stop only. Start has no label; the label comes from `meta.json` (hmux showed "List repo files", "Slow counter", the Agent `description`).
+- E2: `SubagentStop.background_tasks` lists every agent still `running`, **including the one that is stopping** (its own status is still `running`), with `description`. A subagent finishing triggers a lead `UserPromptSubmit` (the synthetic task notification, 70-80 ms **before** `SubagentStop`) and a lead turn ending in `Stop`. `PostToolUse` of the subagent's last tool (`SubagentHandback`) precedes both.
+- E3 (permission inside a subagent): **not run**; the lead was in auto mode, no prompt appeared. Still open.
+- `last_assistant_message` was absent on `SubagentStop`, so `last_message` in the chip tooltip stays `None` with these payloads (events.log: `SubagentStopped { last_message: None, … }`).
+- Lead `SessionStart` is the only SessionStart (agents do not fire one); subagent events reuse the lead's `session_id` and pane, so `sub` (from `agent_id`) is the only way to tell them apart.
+
+Cleanup of this run is listed in `docs/qa/2026-11-30-subagent-chips-qa-report.md`.

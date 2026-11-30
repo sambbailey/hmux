@@ -92,6 +92,7 @@ function setup(
     onTeammatesChanged: async (cb: any) => ((handlers['teammates'] = cb), () => {}),
     onSubagentsChanged: async (cb: any) => ((handlers['subagents'] = cb), () => {}),
     subagentTranscript: vi.fn(async () => ({ rows: [{ kind: 'user', text: 'Do it' }], offset: 5 })),
+    prefillLead: vi.fn(async () => {}),
     focusTeammate: vi.fn(async () => {}),
     onWorkspacesChanged: async (cb: any) => ((handlers['wsChanged'] = cb), () => {}),
     onWorkspaceRemoved: async (cb: any) => ((handlers['wsRemoved'] = cb), () => {}),
@@ -1121,6 +1122,32 @@ describe('AppComponent', () => {
         expect(el.querySelector('hmx-subagent-panel')).toBeNull();
       });
 
+      it('switching from one chip to another restarts the transcript from the start', async () => {
+        const h = setup(withSubs(2));
+        const f = await render();
+        chips(f)[0].click();
+        await settle(f);
+        // Back to the lead, then the other chip: a fresh panel for s1 reads from offset 0.
+        chips(f)[1].click();
+        await settle(f);
+        expect(h.api.subagentTranscript).toHaveBeenLastCalledWith('a1', 's1', 0);
+      });
+
+      it('chip timers keep ticking while the lead is idle', async () => {
+        vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+        vi.setSystemTime(1_000 + 5_000);
+        try {
+          setup(withSubs(1));
+          const f = await render();
+          expect(chips(f)[0].querySelector('.chip-time')!.textContent).toBe('0:05');
+          vi.advanceTimersByTime(3_000);
+          await settle(f);
+          expect(chips(f)[0].querySelector('.chip-time')!.textContent).toBe('0:08');
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
       it('Message via lead types a prefix into the lead prompt without Enter and returns to the lead', async () => {
         const h = setup(withSubs(2));
         const f = await render();
@@ -1129,7 +1156,8 @@ describe('AppComponent', () => {
         const el: HTMLElement = f.nativeElement;
         el.querySelector<HTMLButtonElement>('button.msg-lead')!.click();
         await settle(f);
-        expect(h.api.writePane).toHaveBeenCalledWith('a1', 'Tell the "task 1" agent: ');
+        expect(h.api.prefillLead).toHaveBeenCalledWith('a1', 'Tell the "task 1" agent: ');
+        expect(h.api.writePane).not.toHaveBeenCalled();
         expect(el.querySelector('hmx-subagent-panel')).toBeNull();
       });
 

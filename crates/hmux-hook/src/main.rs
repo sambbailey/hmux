@@ -90,7 +90,7 @@ fn run() {
     let Some(mut event) = parse_hook(&event_name, &payload) else {
         return;
     };
-    if let HookEvent::Stopped { last_message: Some(m) } = &mut event {
+    if let HookEvent::Stopped { last_message: Some(m) } | HookEvent::SubagentStopped { last_message: Some(m), .. } = &mut event {
         truncate_chars(m, LAST_MESSAGE_CAP);
     }
     let msg = HookMessage {
