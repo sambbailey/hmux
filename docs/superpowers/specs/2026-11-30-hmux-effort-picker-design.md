@@ -11,7 +11,7 @@ Switch an agent's reasoning effort from the pane footer, as the model pill switc
 - `claude --effort <level>` sets it at launch.
 
 ## Decided
-- **Second pill** right of the model pill ("high ⌃"), same look, opening a small upward panel with the five levels. No search field.
+- **Second pill, built to match the model selector exactly.** It sits right of the model pill and reuses its look: the shared `.hmx-pill` / `.hmx-pop` styles, the same panel (opens upward, anchored to the pill, same width rules, padding, row height, `#1f1f24` active highlight, muted disabled rows, ✓ at the right edge of the selected row), the same chevron, the same dimmed "pending" text, and the same keyboard behaviour (↑/↓ move, Enter picks, Esc closes, click outside closes, focus returns to the pane). Same listbox/option ARIA, with aria-label "Effort: high. Change effort". The only differences: five rows (low, medium, high, xhigh, max), no search field, no "Favorites"/section titles. Panel row and pill styles that are currently private to `model-picker.component.ts` move into shared styles so both pickers use one definition, not a copy.
 - **Selected (✓) = the level the statusline reports.** Unlike the model (where the statusline can't tell "default" from a pick, so hmux stores a choice), effort is reported directly, so no separate choice is stored.
 - **Switching types `/effort <level>` into the pane**, only while the agent is idle or done; otherwise rows are disabled with the same hint as the model pill. After picking, the new level shows dimmed ("pending") until the statusline confirms it, then normal. If it never confirms the dimmed state reverts to the reported level on the next statusline push.
 - **Hidden** when the agent has not reported an effort (model without effort, or no statusline push yet). Same source as the model name, so the same prerequisite: the usage/statusline hook runs for that agent.
@@ -30,4 +30,4 @@ A) Mirror the model pill — chosen. B) One combined model+effort pill — crowd
 - UI: `hmx-effort-picker` beside `hmx-model-picker`; reuses the idle/done gate and busy hint.
 
 ## Left to the builder
-Exact pill/panel styling (reuse `hmx-pill`, `hmx-pop`); level labels and order (low → max); where the statusline text shows effort, if anywhere.
+Level labels and order (low → max); where the statusline text shows effort, if anywhere.
