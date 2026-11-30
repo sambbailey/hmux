@@ -75,7 +75,8 @@ advertised commands with their descriptions. Picking an hmux action runs
 it and clears the box; picking an adapter command fills `/name ` into the
 box for arguments. Enter with the menu closed sends as today.
 
-**`⋯` menu**: button top-right of the Claude tab, opposite the Beta tag.
+**`⋯` menu**: button floating top-right of the chat pane (the tab has no
+header bar).
 
 ```
 Account
@@ -83,9 +84,10 @@ Account
   Log In… / Switch Account…
   Log Out
 Agent
-  Model ▸                  (existing model choices)
   Reload Agent             (restart adapter, resume conversation)
 ```
+
+(Model ▸ dropped: Claude tabs have no model switching yet.)
 
 **Backend**:
 - Store the latest `available_commands_update` per Claude tab; expose it
