@@ -8,6 +8,10 @@ license.workspace = true
 name = "hmux-hook"
 path = "src/main.rs"
 
+[[bin]]
+name = "hmux"
+path = "src/bin/hmux.rs"
+
 [dependencies]
 hmux-core.workspace = true
 anyhow.workspace = true
