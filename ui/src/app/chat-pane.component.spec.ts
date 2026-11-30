@@ -1,0 +1,237 @@
+import { TestBed } from '@angular/core/testing';
+import { Component, signal } from '@angular/core';
+import { AcpBlocksEvent, AcpStateEvent, AcpTabState, AgentDto, ChatBlock, HmuxApi } from './api.service';
+import { ChatPaneComponent } from './chat-pane.component';
+
+const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status, kind: 'acp', statusChangedMs: Date.now() });
+
+@Component({
+  imports: [ChatPaneComponent],
+  template: `<hmx-chat-pane [agent]="agent()" (login)="logins = logins + 1" />`,
+})
+class Host {
+  agent = signal(agent());
+  logins = 0;
+}
+
+const text = (t: string): ChatBlock => ({ kind: 'text', text: t });
+const prompt = (t: string): ChatBlock => ({ kind: 'prompt', text: t });
+
+function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[] = []) {
+  let onBlocks: (e: AcpBlocksEvent) => void = () => {};
+  let onState: (e: AcpStateEvent) => void = () => {};
+  const api = {
+    acpState: vi.fn().mockResolvedValue(state),
+    acpBlocks: vi.fn().mockResolvedValue({ blocks, next: blocks.length }),
+    acpPrompt: vi.fn().mockResolvedValue(undefined),
+    acpCancel: vi.fn().mockResolvedValue(undefined),
+    acpPermission: vi.fn().mockResolvedValue(undefined),
+    restartAgent: vi.fn().mockResolvedValue(undefined),
+    onAcpBlocks: vi.fn((cb: (e: AcpBlocksEvent) => void) => ((onBlocks = cb), Promise.resolve(() => {}))),
+    onAcpState: vi.fn((cb: (e: AcpStateEvent) => void) => ((onState = cb), Promise.resolve(() => {}))),
+  };
+  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
+  const f = TestBed.createComponent(Host);
+  const el = f.nativeElement as HTMLElement;
+  return {
+    f,
+    el,
+    api,
+    pushState: (s: AcpTabState) => onState({ agentId: 'a1', state: s }),
+    pushBlocks: (from: number) => onBlocks({ agentId: 'a1', from }),
+  };
+}
+
+async function flush(f: { detectChanges(): void; whenStable(): Promise<unknown> }) {
+  for (let i = 0; i < 3; i++) {
+    await Promise.resolve();
+    f.detectChanges();
+    await f.whenStable();
+  }
+}
+const q = (el: HTMLElement, sel: string) => el.querySelector<HTMLElement>(sel);
+const qa = (el: HTMLElement, sel: string) => Array.from(el.querySelectorAll<HTMLElement>(sel));
+const input = (el: HTMLElement) => q(el, 'textarea')! as HTMLTextAreaElement;
+function type(el: HTMLElement, value: string) {
+  const t = input(el);
+  t.value = value;
+  t.dispatchEvent(new Event('input'));
+}
+const key = (el: HTMLElement, k: string, extra: KeyboardEventInit = {}) =>
+  input(el).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }));
+
+describe('ChatPaneComponent', () => {
+  it('enter_sends_prompt_and_clears_input', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    type(t.el, '  fix the tests  ');
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'fix the tests');
+    expect(input(t.el).value).toBe('');
+  });
+
+  it('shift_enter_inserts_newline', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    type(t.el, 'line one');
+    key(t.el, 'Enter', { shiftKey: true });
+    await flush(t.f);
+    expect(t.api.acpPrompt).not.toHaveBeenCalled();
+  });
+
+  it('does not send an empty or whitespace prompt', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    type(t.el, '   ');
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpPrompt).not.toHaveBeenCalled();
+  });
+
+  it('input_disabled_while_running_or_permission_pending', async () => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    type(t.el, 'more');
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpPrompt).not.toHaveBeenCalled();
+    expect(q(t.el, '.send')).toBeNull();
+    expect(q(t.el, '.stop')).not.toBeNull();
+    t.pushState({ type: 'permission', request_id: '9', title: 'Write a.txt', options: [] });
+    await flush(t.f);
+    key(t.el, 'Enter');
+    expect(t.api.acpPrompt).not.toHaveBeenCalled();
+    t.pushState({ type: 'ready' });
+    await flush(t.f);
+    // The draft survives the turn.
+    expect(input(t.el).value).toBe('more');
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'more');
+  });
+
+  it('esc_cancels_running_turn', async () => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    key(t.el, 'Escape');
+    expect(t.api.acpCancel).toHaveBeenCalledWith('a1');
+    q(t.el, '.stop')!.click();
+    expect(t.api.acpCancel).toHaveBeenCalledTimes(2);
+  });
+
+  it('permission_card_shows_options_and_answers', async () => {
+    const t = setup({
+      type: 'permission',
+      request_id: '900',
+      title: 'Write a.txt',
+      options: [
+        { id: 'allow-once', label: 'Yes', kind: 'allow_once' },
+        { id: 'allow-with-updates', label: 'Yes, allow all edits during this session', kind: 'allow_always' },
+        { id: 'reject', label: 'No', kind: 'reject_once' },
+      ],
+    });
+    await flush(t.f);
+    const card = q(t.el, '.permission')!;
+    expect(card.textContent).toContain('Write a.txt');
+    const buttons = qa(card, 'button');
+    expect(buttons.map((b) => b.textContent!.trim())).toEqual(['Yes', 'Yes, allow all edits during this session', 'No']);
+    expect(buttons[0].classList).toContain('primary');
+    buttons[2].click();
+    expect(t.api.acpPermission).toHaveBeenCalledWith('a1', '900', 'reject');
+  });
+
+  it('not_logged_in_shows_log_in_button', async () => {
+    const t = setup({ type: 'not_logged_in' });
+    await flush(t.f);
+    const n = q(t.el, '.notice')!;
+    expect(n.textContent).toContain("Claude isn't logged in");
+    q(n, 'button')!.click();
+    expect(t.f.componentInstance.logins).toBe(1);
+  });
+
+  it('claude_not_installed_explains', async () => {
+    const t = setup({ type: 'claude_not_installed' });
+    await flush(t.f);
+    expect(q(t.el, '.notice')!.textContent).toContain("Claude Code isn't installed");
+  });
+
+  it('crashed_shows_stderr_and_restart', async () => {
+    const t = setup({ type: 'crashed', stderr_tail: 'boom: adapter died' });
+    await flush(t.f);
+    const n = q(t.el, '.notice')!;
+    expect(n.textContent).toContain('Claude stopped');
+    expect(q(n, 'details')!.textContent).toContain('boom: adapter died');
+    q(n, 'button.restart')!.click();
+    expect(t.api.restartAgent).toHaveBeenCalledWith('a1');
+  });
+
+  it('new_blocks_event_fetches_from_offset', async () => {
+    const t = setup({ type: 'running' }, [prompt('hi'), text('hel')]);
+    await flush(t.f);
+    expect(t.el.textContent).toContain('hel');
+    t.api.acpBlocks.mockResolvedValueOnce({ blocks: [text('hello'), text('again')], next: 3 });
+    t.pushBlocks(1);
+    await flush(t.f);
+    expect(t.api.acpBlocks).toHaveBeenLastCalledWith('a1', 1);
+    const shown = qa(t.el, '.text-block').map((b) => b.textContent);
+    // Block 1 replaced in place, block 2 appended.
+    expect(shown).toEqual(['hello', 'again']);
+  });
+
+  it('ignores events for other tabs', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    t.api.acpBlocks.mockClear();
+    t.api.onAcpBlocks.mock.calls[0][0]({ agentId: 'other', from: 0 });
+    await flush(t.f);
+    expect(t.api.acpBlocks).not.toHaveBeenCalled();
+  });
+
+  it('empty conversation shows a welcome and the hint', async () => {
+    const t = setup({ type: 'not_started' });
+    await flush(t.f);
+    expect(q(t.el, '.welcome')!.textContent).toContain('Claude');
+    expect(input(t.el).placeholder).toContain('Message Claude');
+  });
+
+  it('shows starting while the adapter starts', async () => {
+    const t = setup({ type: 'starting' });
+    await flush(t.f);
+    expect(q(t.el, '.foot')!.textContent).toContain('Starting Claude');
+  });
+
+  it('shows a sent message at once, until Claude echoes it', async () => {
+    const t = setup({ type: 'not_started' });
+    await flush(t.f);
+    type(t.el, 'hello');
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(q(t.el, '.pending')!.textContent).toBe('hello');
+    expect(q(t.el, '.welcome')).toBeNull();
+    t.api.acpBlocks.mockResolvedValueOnce({ blocks: [prompt('hello')], next: 1 });
+    t.pushBlocks(0);
+    await flush(t.f);
+    expect(q(t.el, '.pending')).toBeNull();
+  });
+
+  it('a message that never went out returns to the composer', async () => {
+    const t = setup({ type: 'not_started' });
+    await flush(t.f);
+    type(t.el, 'hello');
+    key(t.el, 'Enter');
+    await flush(t.f);
+    t.pushState({ type: 'not_logged_in' });
+    await flush(t.f);
+    expect(q(t.el, '.pending')).toBeNull();
+    expect(input(t.el).value).toBe('hello');
+  });
+
+  it('no stop button while Claude is still starting', async () => {
+    const t = setup({ type: 'starting' });
+    await flush(t.f);
+    expect(q(t.el, '.stop')).toBeNull();
+    key(t.el, 'Escape');
+    expect(t.api.acpCancel).not.toHaveBeenCalled();
+  });
+});

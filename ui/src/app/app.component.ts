@@ -22,7 +22,8 @@ import { CtxMeterComponent } from './ctx-meter.component';
 import { showsCtx } from './ctx';
 import { ModelChoice, ModelSwitcher, showsModel } from './model';
 import { TerminalPaneComponent } from './terminal-pane.component';
-import { effectiveKind, statusLabel } from './status';
+import { claudeLike, statusLabel } from './status';
+import { ChatPaneComponent } from './chat-pane.component';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
 import { ProjectMenuComponent } from './project-menu.component';
@@ -61,7 +62,7 @@ function typingInField(el: Element | null): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, SubagentPanelComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent],
+  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, SubagentPanelComponent, ChatPaneComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()' },
   template: `
     @if (mac || workspace()) {
@@ -307,6 +308,12 @@ function typingInField(el: Element | null): boolean {
             <div class="pane-body sub-body">
               @for (k of [sb.id]; track k) {
                 <hmx-subagent-panel [agentId]="a.id" [sub]="sb" (closed)="closeSub()" (messageLead)="messageViaLead(a, sb)" />
+              }
+            </div>
+          } @else if (a.kind === 'acp') {
+            <div class="pane-body sub-body">
+              @for (k of [a.id]; track k) {
+                <hmx-chat-pane [agent]="a" (login)="claudeLogin()" />
               }
             </div>
           } @else {
@@ -648,6 +655,7 @@ export class AppComponent implements OnInit, OnDestroy {
       run: () => this.pickWorkspace(w.id),
     }));
     const actions: PaletteEntry[] = [
+      { id: 'new:acp', group: 'Actions', label: 'New Claude tab', icon: 'claude', hint: '', run: () => void this.newAgent('acp') },
       { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌘T', run: () => void this.newAgent('claude') },
       { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => void this.newAgent('shell') },
       { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => void this.addWorkspace() },
@@ -843,7 +851,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Presented as Claude: a Claude agent, or a Terminal running Claude Code. */
   isClaude(agent: AgentDto): boolean {
-    return effectiveKind(agent) === 'claude';
+    return claudeLike(agent);
   }
 
   /** Shells have no needs-you/done states: they show a dot only when stopped. */
@@ -1116,11 +1124,24 @@ export class AppComponent implements OnInit, OnDestroy {
       this.error.set(`Could not start ${kind === 'shell' ? 'terminal' : 'agent'}: ${errText(e)}`);
       return;
     }
+    this.addAndSelect(ws.id, agent);
+  }
+
+  /** A Claude tab isn't logged in: open a Terminal tab running Claude Code, where the user logs in. */
+  async claudeLogin(): Promise<void> {
+    const ws = this.workspace();
+    if (!ws) return;
+    try {
+      this.addAndSelect(ws.id, await this.api.acpLogin(ws.id));
+    } catch (e) {
+      this.error.set(`Could not open Claude Code to log in: ${errText(e)}`);
+    }
+  }
+
+  private addAndSelect(wsId: string, agent: AgentDto): void {
     this.error.set(null);
     this.settingsOpen.set(false);
-    this.workspaces.update((l) =>
-      l.map((w) => (w.id === ws.id ? { ...w, agents: [...w.agents, agent] } : w)),
-    );
+    this.workspaces.update((l) => l.map((w) => (w.id === wsId ? { ...w, agents: [...w.agents, agent] } : w)));
     this.select(agent.id);
   }
 

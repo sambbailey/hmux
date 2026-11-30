@@ -3,8 +3,11 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 
-/** `claude` runs Claude Code; `shell` is a plain login shell (Terminal). */
-export type AgentKind = 'claude' | 'shell';
+/**
+ * `claude` runs Claude Code in a terminal; `shell` is a plain login shell
+ * (Terminal); `acp` is hmux's own "Claude" tab (chat view, no terminal).
+ */
+export type AgentKind = 'claude' | 'shell' | 'acp';
 
 export interface AgentDto {
   id: string;
@@ -54,6 +57,39 @@ export type TranscriptBlock =
   | { kind: 'text'; text: string }
   | { kind: 'tool_use'; id: string; name: string; arg: string; ts_ms: number | null }
   | { kind: 'tool_result'; tool_use_id: string; is_error: boolean; summary: string; text: string; ts_ms: number | null };
+/** A block of a Claude (ACP) tab's conversation; `parent` is set inside a subagent's work. */
+export type ChatBlock = TranscriptBlock & { parent?: string };
+/** One option on a Claude tab's permission card. */
+export interface PermissionOption {
+  id: string;
+  label: string;
+  /** `allow_once`, `allow_always`, `reject_once`, `reject_always`. */
+  kind: string;
+}
+/** Where a Claude (ACP) tab is. */
+export type AcpTabState =
+  | { type: 'not_started' }
+  | { type: 'starting' }
+  | { type: 'ready' }
+  | { type: 'running' }
+  | { type: 'permission'; request_id: string; title: string; options: PermissionOption[] }
+  | { type: 'not_logged_in' }
+  | { type: 'claude_not_installed' }
+  | { type: 'crashed'; stderr_tail: string };
+export interface AcpBlocksPage {
+  blocks: ChatBlock[];
+  /** Ask from here next time. */
+  next: number;
+}
+export interface AcpBlocksEvent {
+  agentId: string;
+  /** Blocks from this index on were added or changed. */
+  from: number;
+}
+export interface AcpStateEvent {
+  agentId: string;
+  state: AcpTabState;
+}
 /** What one read of a transcript saw (the panel sums them). */
 export interface TranscriptStats {
   first_ts_ms: number | null;
@@ -270,6 +306,34 @@ export class HmuxApi {
   /** Type `text` into the agent's lead pane without pressing Enter. */
   prefillLead(agentId: string, text: string): Promise<void> {
     return invoke('prefill_lead', { agentId, text });
+  }
+  /** Send a prompt to a Claude (ACP) tab, starting its adapter if needed. */
+  acpPrompt(agentId: string, text: string): Promise<void> {
+    return invoke('acp_prompt', { agentId, text });
+  }
+  /** Cancel a Claude tab's running turn (answers an open permission card as cancelled). */
+  acpCancel(agentId: string): Promise<void> {
+    return invoke('acp_cancel', { agentId });
+  }
+  acpPermission(agentId: string, requestId: string, optionId: string): Promise<void> {
+    return invoke('acp_permission', { agentId, requestId, optionId });
+  }
+  /** A Claude tab's conversation from block `from`. */
+  acpBlocks(agentId: string, from: number): Promise<AcpBlocksPage> {
+    return invoke<AcpBlocksPage>('acp_blocks', { agentId, from });
+  }
+  acpState(agentId: string): Promise<AcpTabState> {
+    return invoke<AcpTabState>('acp_state', { agentId });
+  }
+  /** Open a Terminal tab running the user's Claude Code, to log in. */
+  acpLogin(workspaceId: string): Promise<AgentDto> {
+    return invoke<AgentDto>('acp_login', { workspaceId });
+  }
+  onAcpBlocks(cb: (e: AcpBlocksEvent) => void): Promise<Unlisten> {
+    return this.on('acp-blocks', cb);
+  }
+  onAcpState(cb: (e: AcpStateEvent) => void): Promise<Unlisten> {
+    return this.on('acp-state', cb);
   }
   /** Rows of a background subagent's transcript from byte `fromOffset`. */
   subagentTranscript(agentId: string, subId: string, fromOffset: number): Promise<TranscriptChunk> {
