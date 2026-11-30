@@ -448,16 +448,7 @@ fn real_adapter_answers_a_prompt() {
             path_env: Some(std::ffi::OsStr::new(&hmux_core::paths::login_path())),
             home: dirs::home_dir().as_deref(),
         })?;
-        let mut child = spec
-            .command()
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let (i, o, e) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
-        let child = Arc::new(Mutex::new(child));
-        Ok(Spawned { stdin: Box::new(i), stdout: Box::new(o), stderr: Box::new(e), kill: Box::new(move || { let _ = lock(&child).kill(); }) })
+        Ok(app::spawn_adapter(spec.command()).unwrap())
     });
     let rt = AcpRuntime::new(core.clone(), sink, launcher);
     rt.prompt(&id, "Reply with exactly the word: pong").unwrap();
