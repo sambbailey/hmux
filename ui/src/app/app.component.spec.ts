@@ -964,6 +964,19 @@ describe('AppComponent', () => {
     expect(h.api.writePane).toHaveBeenCalledWith(f.componentInstance.selectedId(), '/x/My\\ File.png ');
   });
 
+  it('a Claude (ACP) tab shows a Beta tag at the top left of its view; other tabs do not', async () => {
+    const withAcp = { ...twoAgents, workspaces: [{ ...twoAgents.workspaces[0], agents: [...twoAgents.workspaces[0].agents, { id: 'c1', name: 'Claude', status: 'idle', kind: 'acp' as const }] }] };
+    setup(withAcp, { acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false, onAcpBlocks: async () => () => {}, onAcpState: async () => () => {} });
+    const f = await render();
+    expect((f.nativeElement as HTMLElement).querySelector('main .status-line .hmx-tag')).toBeNull();
+    f.componentInstance.select('c1');
+    await settle(f);
+    const tag = (f.nativeElement as HTMLElement).querySelector('main .status-line .hmx-tag');
+    expect(tag?.textContent?.trim()).toBe('Beta');
+    expect(tag?.getAttribute('data-tone')).toBe('beta');
+    f.destroy();
+  });
+
   it('status_event_updates_row', async () => {
     const h = setup(twoAgents);
     const f = await render();

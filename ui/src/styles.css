@@ -65,6 +65,7 @@ body {
 .hmx-tag[data-tone='qa'] { --tag: #a78bfa; }
 .hmx-tag[data-tone='beta'] { --tag: #d9805f; }
 .chrome hmx-project-menu + .hmx-tag { margin-left: 4px; }
+main .status-line .hmx-tag { margin-left: 4px; }
 
 /* Shared "pill + popover" look: the title-bar usage meter and the pane
    footer's model picker use these classes so both stay identical. Components
