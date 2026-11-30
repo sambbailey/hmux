@@ -59,24 +59,27 @@ fn spawn(c: &mut Command) -> Child {
 }
 
 /// `hmux-hook` lives in another package, so `CARGO_BIN_EXE_*` is unavailable:
-/// build it once into this test's target dir and use that.
+/// build it (same profile as this test) and take its path from Cargo's own
+/// report, which holds whatever the target/build-dir layout is.
 fn hook_bin() -> &'static Path {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
-        let exe = std::env::current_exe().unwrap();
-        let profile_dir = exe.parent().unwrap().parent().unwrap().to_path_buf(); // target/<profile>
-        let target_dir = profile_dir.parent().unwrap();
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let mut c = Command::new(cargo);
-        c.args(["build", "-q", "-p", "hmux-hook", "--target-dir"])
-            .arg(target_dir)
-            .current_dir(env!("CARGO_MANIFEST_DIR"));
-        if profile_dir.file_name().unwrap() == "release" {
+        c.args(["build", "-q", "-p", "hmux-hook", "--message-format=json"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .stdout(Stdio::piped());
+        if !cfg!(debug_assertions) {
             c.arg("--release");
         }
-        let st = spawn(&mut c).wait().expect("run cargo build -p hmux-hook");
-        assert!(st.success(), "cargo build -p hmux-hook failed");
-        let bin = profile_dir.join("hmux-hook");
+        let out = c.output().expect("run cargo build -p hmux-hook");
+        assert!(out.status.success(), "cargo build -p hmux-hook failed");
+        let bin = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == "hmux-hook")
+            .find_map(|m| m["executable"].as_str().map(PathBuf::from))
+            .expect("cargo reported no hmux-hook executable");
         assert!(bin.is_file(), "{} missing", bin.display());
         // The build usually relinks the binary, and the first exec of a
         // freshly linked binary is slowed by macOS's security scan. Pay that
