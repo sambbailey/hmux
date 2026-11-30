@@ -865,6 +865,49 @@ describe('AppComponent', () => {
     }
   });
 
+  it('a strip scrolled to the end stays at the end while its content grows; one mid-way stays put', async () => {
+    let fire: () => void = () => {};
+    class FakeRO {
+      constructor(cb: () => void) {
+        fire = cb;
+      }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    }
+    vi.stubGlobal('ResizeObserver', FakeRO);
+    try {
+      setup(twoAgents);
+      const f = await render();
+      const el = f.nativeElement as HTMLElement;
+      const strip = el.querySelector<HTMLElement>('.tabs')!;
+      const dims = (sw: number) => {
+        Object.defineProperty(strip, 'scrollWidth', { value: sw, configurable: true });
+        Object.defineProperty(strip, 'clientWidth', { value: 300, configurable: true });
+      };
+      dims(600);
+      strip.scrollLeft = 300; // the user scrolled to the end
+      strip.dispatchEvent(new Event('scroll'));
+      await settle(f);
+      expect(strip.classList).not.toContain('fade-r');
+      dims(650); // a timer gained a digit / a chip appeared
+      fire();
+      await settle(f);
+      expect(strip.scrollLeft).toBe(350);
+      expect(strip.classList).not.toContain('fade-r');
+      // Mid-way: growth leaves the position alone.
+      strip.scrollLeft = 100;
+      strip.dispatchEvent(new Event('scroll'));
+      dims(700);
+      fire();
+      await settle(f);
+      expect(strip.scrollLeft).toBe(100);
+      expect(strip.classList).toContain('fade-r');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('plus_button_starts_a_new_agent_tab', async () => {
     const createAgent = vi.fn(async () => ({ id: 'a9', name: 'agent 9', status: 'idle' }));
     setup(twoAgents, { createAgent });

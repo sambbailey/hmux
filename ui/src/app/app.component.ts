@@ -707,7 +707,7 @@ export class AppComponent implements OnInit, OnDestroy {
     });
     afterNextRender(() => {
       if (typeof ResizeObserver === 'undefined') return;
-      this.stripObserver = new ResizeObserver(() => this.measureStrip());
+      this.stripObserver = new ResizeObserver(() => this.measureStrip(true));
       effect(
         () => {
           this.workspace(); // tabs added, removed or changed: observe the new groups
@@ -799,13 +799,23 @@ export class AppComponent implements OnInit, OnDestroy {
     if (ws && id) this.lastAgent[ws.id] = id;
   }
 
-  /** Recompute the drawn scroll indicator for the tab strip. */
-  measureStrip(): void {
+  /** The strip was scrolled to its end the last time it was measured. */
+  private stripAtEnd = false;
+
+  /**
+   * Recompute the drawn scroll indicator for the tab strip. When the content
+   * itself changed (`contentChanged`: a timer gained a digit, a chip came or
+   * went) and the owner was at the end, stay at the end instead of letting
+   * the growth push it out of reach.
+   */
+  measureStrip(contentChanged = false): void {
     const el = this.stripRef()?.nativeElement;
     if (!el || el.scrollWidth <= el.clientWidth + 1) {
+      this.stripAtEnd = false;
       if (this.stripScroll()) this.stripScroll.set(null);
       return;
     }
+    if (contentChanged && this.stripAtEnd) el.scrollLeft = el.scrollWidth - el.clientWidth;
     const { scrollLeft, scrollWidth, clientWidth } = el;
     const next = {
       left: (scrollLeft / scrollWidth) * 100,
@@ -813,6 +823,7 @@ export class AppComponent implements OnInit, OnDestroy {
       atStart: scrollLeft <= 1,
       atEnd: scrollLeft + clientWidth >= scrollWidth - 1,
     };
+    this.stripAtEnd = next.atEnd;
     const cur = this.stripScroll();
     if (!cur || Object.entries(next).some(([k, v]) => cur[k as keyof typeof next] !== v)) this.stripScroll.set(next);
   }
