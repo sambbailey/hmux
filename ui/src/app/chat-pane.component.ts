@@ -64,7 +64,7 @@ export class ChatDrafts {
       type="button"
       class="more"
       aria-label="More actions"
-      aria-haspopup="menu"
+      aria-haspopup="listbox"
       [attr.aria-expanded]="actionsOpen()"
       title="More actions"
       (click)="toggleActions()"

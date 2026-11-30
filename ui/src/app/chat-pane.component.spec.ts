@@ -531,7 +531,7 @@ describe('ChatPaneComponent', () => {
     it('⋯ opens Account and Agent sections', async () => {
       const t = setup({ type: 'ready' });
       await flush(t.f);
-      expect(more(t.el).getAttribute('aria-haspopup')).toBe('menu');
+      expect(more(t.el).getAttribute('aria-haspopup')).toBe('listbox');
       expect(more(t.el).getAttribute('aria-expanded')).toBe('false');
       expect(q(t.el, '[role=listbox]')).toBeNull();
       await open(t);
@@ -602,7 +602,7 @@ describe('ChatPaneComponent', () => {
     });
 
     it('a refresh returning the same status keeps the active row', async () => {
-      const t = setup({ type: 'ready' });
+      const t = setup({ type: 'ready' }, [], { authStatus: vi.fn().mockImplementation(async () => ({ loggedIn: true, email: 'a@b.c', orgName: null, plan: null })) });
       await flush(t.f);
       await open(t);
       q(t.el, '[role=listbox]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
