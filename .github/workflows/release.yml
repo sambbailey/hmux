@@ -1,15 +1,13 @@
 # Builds the prod hmux .dmg (Apple Silicon) and publishes it as the latest
 # GitHub release, named after the version.
 #
-#   * Push to master with a version that has no release yet (bump it in
-#     Cargo.toml, package.json and src-tauri/tauri.conf.json): CI builds the
-#     .dmg, creates the tag v<version> and the release, marks it Latest.
-#   * Push a tag v<version> by hand: same build; the release is created or the
-#     .dmg replaced on the existing one.
+#   * Runs only after CI (ci.yml) passes for a push to master, on that exact
+#     commit: a red build never ships. If its version has no release yet (bump
+#     it in Cargo.toml, package.json and src-tauri/tauri.conf.json), it builds
+#     the .dmg, creates the tag v<version> and the release, marks it Latest.
+#     Otherwise the cheap Linux check ends it: no macOS runner is used.
 #   * Run it by hand (workflow_dispatch): builds the .dmg as a build artifact
 #     only, no release.
-# A push to master whose version already has a release does nothing (the cheap
-# check job ends it), so macOS minutes are only spent on real releases.
 #
 # Signing: with the Apple secrets below set as repository secrets, the app is
 # signed with a Developer ID Application certificate and notarized by Apple
@@ -30,21 +28,22 @@
 name: Release dmg
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [master]
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
   contents: write
 
-concurrency:
-  group: release
-  cancel-in-progress: false
-
 jobs:
   plan:
     name: Decide whether to release
+    # Only a green CI run for a push (not a PR) can release.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -53,7 +52,10 @@ jobs:
       build: ${{ steps.p.outputs.build }}
       publish: ${{ steps.p.outputs.publish }}
     steps:
+      # The commit CI tested (github.sha is master's head, which may be newer).
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - name: Read the version, check it, decide
         id: p
         env:
@@ -63,7 +65,7 @@ jobs:
           conf=$(node -p "require('./src-tauri/tauri.conf.json').version")
           cargo=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
           pkg=$(node -p "require('./package.json').version")
-          echo "hmux $conf (Cargo $cargo, package.json $pkg), event $GITHUB_EVENT_NAME, ref $GITHUB_REF"
+          echo "hmux $conf (Cargo $cargo, package.json $pkg), event $GITHUB_EVENT_NAME"
           if [ "$conf" != "$cargo" ] || [ "$conf" != "$pkg" ]; then
             echo "::error::version mismatch: tauri.conf.json $conf, Cargo.toml $cargo, package.json $pkg"
             exit 1
@@ -72,14 +74,8 @@ jobs:
           case "$GITHUB_EVENT_NAME" in
             workflow_dispatch)
               build=true ;;                       # artifact only
-            push)
-              if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-                if [ "$GITHUB_REF_NAME" != "v$conf" ]; then
-                  echo "::error::tag $GITHUB_REF_NAME does not match version v$conf"
-                  exit 1
-                fi
-                build=true; publish=true
-              elif gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            workflow_run)
+              if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
                 echo "release $tag already exists: nothing to do"
               else
                 build=true; publish=true
@@ -95,10 +91,19 @@ jobs:
     name: Build and release the .dmg
     needs: plan
     if: needs.plan.outputs.build == 'true'
+    # One build per version at a time. Only real builds get here, so a no-op
+    # run can never cancel a queued release.
+    concurrency:
+      group: release-${{ needs.plan.outputs.tag }}
+      cancel-in-progress: false
     runs-on: macos-latest # Apple Silicon (arm64)
     timeout-minutes: 60
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
 
       - uses: actions/setup-node@v4
         with:
@@ -232,13 +237,13 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # UPDATE_FILES is a space-separated list
           if gh release view "$TAG" >/dev/null 2>&1; then
-            # The release exists (e.g. a tag pushed by hand): replace the assets.
+            # The release exists (a re-run): replace the assets.
             gh release upload "$TAG" "$DMG" $UPDATE_FILES --clobber
             gh release edit "$TAG" --latest
           else
             # Creates the tag at this commit when it does not exist yet.
             gh release create "$TAG" "$DMG" $UPDATE_FILES \
-              --target "$GITHUB_SHA" \
+              --target "$SHA" \
               --title "hmux $TAG" \
               --generate-notes \
               --latest

@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A newer push supersedes CI still running for an older commit (Release runs
+# after CI, so the newest green commit is the one that ships).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   rust:
     runs-on: macos-latest
