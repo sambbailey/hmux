@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 /// Fake app: records each request, answers with `reply(&request)`.
 fn serve(dir: &Path, reply: impl Fn(&Request) -> Response + Send + Sync + 'static) -> (std::path::PathBuf, mpsc::Receiver<Request>) {
+    std::fs::create_dir_all(dir).unwrap();
     let sock = dir.join("hmux.sock");
     let (tx, rx) = mpsc::channel();
     let tx = Mutex::new(tx);
@@ -186,4 +187,164 @@ fn ls_plain_neutralises_control_characters_in_names_from_older_stores() {
     assert_eq!(text.lines().count(), 1, "one row, no forged lines: {text:?}");
     assert_eq!(text.matches('\t').count(), 3, "only the three column separators: {text:?}");
     assert!(!text.contains('\u{1b}'), "no raw escape: {text:?}");
+}
+
+// ---- hmux qa ----
+
+/// Run `hmux …` with a clean env plus `env`.
+fn hmux_env(args: &[&str], env: &[(&str, &Path)]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hmux-cli"));
+    cmd.args(args);
+    for p in ["HMUX_", "MAVVY_", "AGMEN_"] {
+        for s in ["AGENT_ID", "SOCKET", "SPOOL", "QA_SOCKET"] {
+            cmd.env_remove(format!("{p}{s}"));
+        }
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.stdin(Stdio::null()).output().unwrap()
+}
+
+#[test]
+fn qa_eval_sends_js_and_prints_a_string_raw() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, rx) = serve(dir.path(), |r| Response::ok(r.id, json!("hello world")));
+    let out = hmux_env(&["qa", "eval", "document.title", "--socket", sock.to_str().unwrap()], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "hello world\n");
+    let r = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!((r.op.as_str(), r.agent_id.as_str()), ("qa.eval", "qa"));
+    assert_eq!(r.args, json!({"js": "document.title"}));
+}
+
+#[test]
+fn qa_eval_json_prints_json_and_plain_prints_non_strings_as_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, _rx) = serve(dir.path(), |r| Response::ok(r.id, json!({"n": [1, "x"]})));
+    let s = sock.to_str().unwrap();
+    assert_eq!(stdout(&hmux_env(&["qa", "eval", "1", "--socket", s], &[])), "{\"n\":[1,\"x\"]}\n");
+    let (sock2, _rx2) = serve(&dir.path().join("b"), |r| Response::ok(r.id, json!("txt")));
+    let o = hmux_env(&["qa", "eval", "1", "--json", "--socket", sock2.to_str().unwrap()], &[]);
+    assert_eq!(stdout(&o), "\"txt\"\n", "--json always JSON");
+}
+
+#[test]
+fn qa_eval_js_may_start_with_a_dash_after_double_dash() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, rx) = serve(dir.path(), |r| Response::ok(r.id, json!(-1)));
+    let out = hmux_env(&["qa", "eval", "--socket", sock.to_str().unwrap(), "--", "-1"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap().args, json!({"js": "-1"}));
+}
+
+#[test]
+fn qa_click_sends_selector_and_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, rx) = serve(dir.path(), |r| Response::ok(r.id, json!({"clicked": true})));
+    let s = sock.to_str().unwrap();
+    hmux_env(&["qa", "click", ".b", "--socket", s], &[]);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap().args, json!({"selector": ".b", "index": 0}));
+    let out = hmux_env(&["qa", "click", ".b", "--index", "3", "--socket", s], &[]);
+    assert_eq!(stdout(&out), "{\"clicked\":true}\n");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap().args, json!({"selector": ".b", "index": 3}));
+}
+
+#[test]
+fn qa_key_sends_modifiers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, rx) = serve(dir.path(), |r| Response::ok(r.id, json!({"dispatched": true})));
+    let s = sock.to_str().unwrap();
+    hmux_env(&["qa", "key", "t", "--meta", "--shift", "--selector", "body", "--socket", s], &[]);
+    let r = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(r.op, "qa.key");
+    assert_eq!(r.args, json!({"key": "t", "meta": true, "shift": true, "selector": "body"}));
+    hmux_env(&["qa", "key", "Escape", "--socket", s], &[]);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap().args, json!({"key": "Escape"}));
+}
+
+#[test]
+fn qa_text_prints_json_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let rows = json!([{"text": "High", "ariaLabel": "Effort: High"}]);
+    let r2 = rows.clone();
+    let (sock, rx) = serve(dir.path(), move |r| Response::ok(r.id, r2.clone()));
+    let out = hmux_env(&["qa", "text", ".effort-btn", "--socket", sock.to_str().unwrap()], &[]);
+    assert_eq!(serde_json::from_str::<Value>(&stdout(&out)).unwrap(), rows);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap().args, json!({"selector": ".effort-btn"}));
+}
+
+#[test]
+fn qa_app_ops_send_their_args() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, rx) = serve(dir.path(), |r| Response::ok(r.id, json!({})));
+    let s = sock.to_str().unwrap();
+    let mut seen = |args: &[&str]| {
+        let mut full: Vec<&str> = vec!["qa"];
+        full.extend_from_slice(args);
+        full.extend_from_slice(&["--socket", s]);
+        assert_eq!(hmux_env(&full, &[]).status.code(), Some(0), "{args:?}");
+        let r = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        (r.op, r.args)
+    };
+    assert_eq!(seen(&["state"]), ("qa.state".into(), json!({})));
+    assert_eq!(seen(&["add-project", "/tmp/x", "--name", "X"]), ("qa.add_project".into(), json!({"path": "/tmp/x", "name": "X"})));
+    assert_eq!(seen(&["add-project", "/tmp/x"]), ("qa.add_project".into(), json!({"path": "/tmp/x"})));
+    assert_eq!(seen(&["new-agent", "w1"]), ("qa.new_agent".into(), json!({"workspace_id": "w1", "kind": "claude"})));
+    assert_eq!(seen(&["new-agent", "w1", "--kind", "shell", "--name", "t"]), ("qa.new_agent".into(), json!({"workspace_id": "w1", "kind": "shell", "name": "t"})));
+    assert_eq!(seen(&["restart-agent", "a1"]), ("qa.restart_agent".into(), json!({"agent_id": "a1"})));
+    assert_eq!(seen(&["select-agent", "a1"]), ("qa.select_agent".into(), json!({"agent_id": "a1"})));
+    assert_eq!(seen(&["quit"]), ("qa.quit".into(), json!({})));
+}
+
+#[test]
+fn qa_works_without_agent_env_and_resolves_the_socket_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let (flag, rx_flag) = serve(&dir.path().join("flag"), |r| Response::ok(r.id, json!("flag")));
+    let (qa_env, rx_qa) = serve(&dir.path().join("qaenv"), |r| Response::ok(r.id, json!("qaenv")));
+    let (plain, rx_plain) = serve(&dir.path().join("plain"), |r| Response::ok(r.id, json!("plain")));
+    let envs: [(&str, &Path); 2] = [("HMUX_QA_SOCKET", qa_env.as_path()), ("HMUX_SOCKET", plain.as_path())];
+    // flag beats both
+    assert_eq!(stdout(&hmux_env(&["qa", "eval", "1", "--socket", flag.to_str().unwrap()], &envs)), "flag\n");
+    // HMUX_QA_SOCKET beats HMUX_SOCKET
+    assert_eq!(stdout(&hmux_env(&["qa", "eval", "1"], &envs)), "qaenv\n");
+    // HMUX_SOCKET alone; no HMUX_AGENT_ID needed
+    assert_eq!(stdout(&hmux_env(&["qa", "eval", "1"], &envs[1..])), "plain\n");
+    for rx in [&rx_flag, &rx_qa, &rx_plain] {
+        assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap().agent_id, "qa");
+    }
+}
+
+#[test]
+fn qa_not_found_exits_3_and_other_errors_1() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, _rx) = serve(dir.path(), |r| match r.op.as_str() {
+        "qa.click" => Response::err(r.id, "not_found", "nothing matched"),
+        _ => Response::err(r.id, "js_error", "boom"),
+    });
+    let s = sock.to_str().unwrap();
+    let out = hmux_env(&["qa", "click", ".x", "--socket", s], &[]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(stderr(&out).contains("nothing matched"));
+    let out = hmux_env(&["qa", "eval", "x", "--socket", s], &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("boom"));
+}
+
+#[test]
+fn qa_dead_socket_exits_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let none = dir.path().join("none.sock");
+    let out = hmux_env(&["qa", "state", "--socket", none.to_str().unwrap()], &[]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("hmux"), "{}", stderr(&out));
+}
+
+#[test]
+fn qa_usage_errors_exit_1() {
+    for args in [&["qa"][..], &["qa", "bogus"], &["qa", "eval"], &["qa", "click"], &["qa", "click", ".a", "--index", "x"], &["qa", "key"], &["qa", "add-project"], &["qa", "new-agent"], &["qa", "new-agent", "w", "--kind", "weird"], &["qa", "restart-agent"], &["qa", "state", "extra"]] {
+        let out = hmux_env(args, &[]);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {}", stderr(&out));
+        assert!(stderr(&out).contains("usage"), "{args:?}");
+    }
 }

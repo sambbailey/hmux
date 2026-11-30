@@ -14,7 +14,12 @@ use serde_json::{json, Value};
 
 const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 
+const QA_DEADLINE: Duration = Duration::from_secs(15);
+
 const USAGE: &str = "usage:
+  hmux qa <eval JS | click SEL [--index N] | text SEL | key KEY [--ctrl --alt --shift --meta --selector SEL]
+          | state | add-project PATH [--name N] | new-agent WS [--kind claude|shell] [--name N]
+          | restart-agent ID | select-agent ID | quit> [--socket PATH] [--json] [-- extra]   (hmux QA build only)
   hmux term new <name> [--cwd DIR] [--json] [-- cmd…]
   hmux term ls [--json]
   hmux term read <name|id> [--tail N] [--json]
@@ -27,12 +32,18 @@ struct Cmd {
     op: &'static str,
     args: Value,
     json: bool,
+    /// `hmux qa …`: no agent id, own socket resolution.
+    qa: bool,
+    socket: Option<String>,
 }
 
 fn parse(args: &[String]) -> Result<Cmd, String> {
     let [group, sub, rest @ ..] = args else {
         return Err("expected a command".into());
     };
+    if group == "qa" {
+        return parse_qa(sub, rest);
+    }
     if group != "term" {
         return Err(format!("unknown command {group}"));
     }
@@ -108,7 +119,113 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
         }
         other => return Err(format!("unknown term command {other}")),
     };
-    Ok(Cmd { op, args, json: json_out })
+    Ok(Cmd { op, args, json: json_out, qa: false, socket: None })
+}
+
+/// `hmux qa <sub> …` (the QA build's driver).
+fn parse_qa(sub: &str, rest: &[String]) -> Result<Cmd, String> {
+    // Everything after a bare `--` is positional data (e.g. JS starting with `-`).
+    let (flags, tail) = match rest.iter().position(|a| a == "--") {
+        Some(i) => (&rest[..i], Some(rest[i + 1..].join(" "))),
+        None => (rest, None),
+    };
+    let mut positional: Vec<String> = vec![];
+    let mut json_out = false;
+    let mut socket: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut kind: Option<String> = None;
+    let mut selector: Option<String> = None;
+    let mut index: Option<u64> = None;
+    let (mut ctrl, mut alt, mut shift, mut meta) = (false, false, false, false);
+    let mut it = flags.iter();
+    while let Some(a) = it.next() {
+        let mut value = |what: &str| it.next().cloned().ok_or(format!("{a} needs {what}"));
+        match a.as_str() {
+            "--json" => json_out = true,
+            "--socket" => socket = Some(value("a path")?),
+            "--name" if matches!(sub, "add-project" | "new-agent") => name = Some(value("a name")?),
+            "--kind" if sub == "new-agent" => kind = Some(value("claude or shell")?),
+            "--selector" if sub == "key" => selector = Some(value("a selector")?),
+            "--index" if sub == "click" => {
+                let n = value("a number")?;
+                index = Some(n.parse().map_err(|_| format!("--index: {n} is not a number"))?);
+            }
+            "--ctrl" if sub == "key" => ctrl = true,
+            "--alt" if sub == "key" => alt = true,
+            "--shift" if sub == "key" => shift = true,
+            "--meta" if sub == "key" => meta = true,
+            f if f.starts_with('-') && f.len() > 1 => return Err(format!("unknown option {f}")),
+            p => positional.push(p.to_string()),
+        }
+    }
+    if let Some(t) = tail.filter(|t| !t.is_empty()) {
+        positional.push(t);
+    }
+    let one = |what: &str| -> Result<String, String> {
+        match positional.as_slice() {
+            [x] => Ok(x.clone()),
+            _ => Err(format!("expected {what}")),
+        }
+    };
+    let none = || -> Result<(), String> {
+        if positional.is_empty() { Ok(()) } else { Err("expected no arguments".into()) }
+    };
+    let (op, args) = match sub {
+        "eval" => ("qa.eval", json!({"js": one("the JS to run")?})),
+        "click" => ("qa.click", json!({"selector": one("a CSS selector")?, "index": index.unwrap_or(0)})),
+        "text" => ("qa.text", json!({"selector": one("a CSS selector")?})),
+        "key" => {
+            let mut a = json!({"key": one("a key, e.g. Enter or t")?});
+            for (flag, on) in [("ctrl", ctrl), ("alt", alt), ("shift", shift), ("meta", meta)] {
+                if on {
+                    a[flag] = json!(true);
+                }
+            }
+            if let Some(sel) = selector {
+                a["selector"] = json!(sel);
+            }
+            ("qa.key", a)
+        }
+        "state" => {
+            none()?;
+            ("qa.state", json!({}))
+        }
+        "add-project" => {
+            let mut a = json!({"path": one("a folder path")?});
+            if let Some(n) = name {
+                a["name"] = json!(n);
+            }
+            ("qa.add_project", a)
+        }
+        "new-agent" => {
+            let k = kind.unwrap_or_else(|| "claude".into());
+            if k != "claude" && k != "shell" {
+                return Err(format!("--kind must be claude or shell, not {k}"));
+            }
+            let mut a = json!({"workspace_id": one("a project id")?, "kind": k});
+            if let Some(n) = name {
+                a["name"] = json!(n);
+            }
+            ("qa.new_agent", a)
+        }
+        "restart-agent" => ("qa.restart_agent", json!({"agent_id": one("an agent id")?})),
+        "select-agent" => ("qa.select_agent", json!({"agent_id": one("an agent id")?})),
+        "quit" => {
+            none()?;
+            ("qa.quit", json!({}))
+        }
+        other => return Err(format!("unknown qa command {other}")),
+    };
+    Ok(Cmd { op, args, json: json_out, qa: true, socket })
+}
+
+/// The QA app's socket: `--socket`, `HMUX_QA_SOCKET`, `HMUX_SOCKET`, else
+/// `<platform data dir>/hmux-qa/hmux.sock`.
+fn qa_socket(flag: Option<String>) -> Option<PathBuf> {
+    flag.map(PathBuf::from)
+        .or_else(|| std::env::var_os("HMUX_QA_SOCKET").filter(|v| !v.is_empty()).map(PathBuf::from))
+        .or_else(|| hmux_core::env::var("SOCKET").map(PathBuf::from))
+        .or_else(|| dirs::data_dir().map(|d| d.join("hmux-qa").join("hmux.sock")))
 }
 
 fn now_ms() -> u64 {
@@ -159,11 +276,19 @@ fn main() {
             exit(1);
         }
     };
-    let Some(agent_id) = hmux_core::env::var("AGENT_ID") else {
-        die(2, "not running inside hmux (HMUX_AGENT_ID unset)");
-    };
-    let Some(socket) = hmux_core::env::var("SOCKET") else {
-        die(2, "not running inside hmux (HMUX_SOCKET unset)");
+    let (agent_id, socket, deadline) = if cmd.qa {
+        let Some(socket) = qa_socket(cmd.socket.clone()) else {
+            die(2, "no socket: pass --socket or set HMUX_QA_SOCKET");
+        };
+        ("qa".to_string(), socket, QA_DEADLINE)
+    } else {
+        let Some(agent_id) = hmux_core::env::var("AGENT_ID") else {
+            die(2, "not running inside hmux (HMUX_AGENT_ID unset)");
+        };
+        let Some(socket) = hmux_core::env::var("SOCKET") else {
+            die(2, "not running inside hmux (HMUX_SOCKET unset)");
+        };
+        (agent_id, PathBuf::from(socket), REQUEST_DEADLINE)
     };
     let req = Request {
         v: PROTOCOL_VERSION,
@@ -174,7 +299,7 @@ fn main() {
         pane: std::env::var("TMUX_PANE").ok().filter(|p| !p.is_empty()),
         session_id: None,
     };
-    let resp = match ipc::request(&PathBuf::from(socket), &req, REQUEST_DEADLINE) {
+    let resp = match ipc::request(&socket, &req, deadline) {
         Ok(r) => r,
         Err(e) => die(2, format!("cannot reach the hmux app ({e})")),
     };
@@ -185,6 +310,12 @@ fn main() {
     let data = resp.data.unwrap_or(Value::Null);
     if cmd.json {
         println!("{data}");
+    } else if cmd.qa {
+        // A string prints raw, anything else as compact JSON.
+        match &data {
+            Value::String(t) => println!("{t}"),
+            other => println!("{other}"),
+        }
     } else {
         print!("{}", render(cmd.op, &data));
     }
