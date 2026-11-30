@@ -515,4 +515,16 @@ mod tests {
         ok(call(&f, &f.caller.0, "term.send", json!({"target": id, "text": "echo alive$((1+1))", "enter": true})).0);
         read_until(&f, &id, "alive2");
     }
+
+    #[test]
+    fn new_rejects_control_characters_in_the_name() {
+        let f = fx();
+        for bad in ["r3\nFAKE\tshell\tidle", "esc\u{1b}[31mRED", "tab\there", "bell\u{7}"] {
+            let (r, sink) = call(&f, &f.caller.0, "term.new", json!({"name": bad}));
+            assert_eq!(code(r), "bad_args", "{bad:?}");
+            assert_eq!(sink.changed, 0);
+        }
+        let d = ok(call(&f, &f.caller.0, "term.ls", json!({})).0);
+        assert_eq!(d.as_array().unwrap().len(), 1, "no tab was created");
+    }
 }

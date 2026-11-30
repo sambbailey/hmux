@@ -126,13 +126,22 @@ fn die(code: i32, msg: impl std::fmt::Display) -> ! {
 /// What a successful reply prints in plain mode.
 fn render(op: &str, data: &Value) -> String {
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+    // Names from older stores may hold control characters: never let one
+    // forge a row (`\n`, `\t`) or send an escape sequence to the terminal.
+    let cell = |v: &Value| {
+        v.as_str()
+            .unwrap_or("")
+            .chars()
+            .map(|c| if c.is_control() { '?' } else { c })
+            .collect::<String>()
+    };
     match op {
         "term.new" => format!("{}\n", s(&data["id"])),
         "term.ls" => data
             .as_array()
             .map(|rows| {
                 rows.iter()
-                    .map(|r| format!("{}\t{}\t{}\t{}\n", s(&r["id"]), s(&r["name"]), s(&r["kind"]), s(&r["status"])))
+                    .map(|r| format!("{}\t{}\t{}\t{}\n", cell(&r["id"]), cell(&r["name"]), cell(&r["kind"]), cell(&r["status"])))
                     .collect()
             })
             .unwrap_or_default(),

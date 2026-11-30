@@ -98,7 +98,8 @@ struct StoreFile {
 /// Longest agent name accepted by [`Store::rename_agent`], in characters.
 pub const MAX_AGENT_NAME: usize = 40;
 
-/// Trimmed name, or an error when empty or longer than [`MAX_AGENT_NAME`].
+/// Trimmed name, or an error when empty, longer than [`MAX_AGENT_NAME`] or
+/// containing control characters.
 pub fn validate_agent_name(name: &str) -> anyhow::Result<String> {
     validate_name("agent", name)
 }
@@ -115,6 +116,11 @@ fn validate_name(what: &str, name: &str) -> anyhow::Result<String> {
     }
     if name.chars().count() > MAX_AGENT_NAME {
         return Err(anyhow!("{what} name is longer than {MAX_AGENT_NAME} characters"));
+    }
+    // Names end up in tab-separated CLI output, log lines and terminal
+    // titles: no newlines, tabs, escapes or other control characters.
+    if name.chars().any(char::is_control) {
+        return Err(anyhow!("{what} name cannot contain control characters"));
     }
     Ok(name.to_string())
 }
@@ -1074,5 +1080,27 @@ mod tests {
         s.save().unwrap();
         let ag = store_in(&d).agent(&a).unwrap().clone();
         assert_eq!((ag.effort.as_deref(), ag.live_effort()), (Some("low"), None), "after a relaunch: remembered, not live");
+    }
+
+    #[test]
+    fn names_with_control_characters_are_rejected() {
+        for bad in ["a\nb", "a\tb", "esc\x1b[31mRED", "bell\x07", "del\x7f", "nel\u{85}x", "nul\0x", "cr\rx"] {
+            assert!(validate_agent_name(bad).is_err(), "agent {bad:?}");
+            assert!(validate_workspace_name(bad).is_err(), "workspace {bad:?}");
+        }
+        for ok in ["dev server", "ünïcode ✓", "emoji 🚀", "tabs-and-spaces", "  padded  "] {
+            assert!(validate_agent_name(ok).is_ok(), "{ok:?}");
+        }
+        assert_eq!(validate_agent_name("  trimmed \n").unwrap(), "trimmed", "edge whitespace still trims");
+    }
+
+    #[test]
+    fn rename_rejects_control_characters() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let a = s.add_agent(&ws, Some("ok"), AgentKind::Shell).unwrap();
+        assert!(s.rename_agent(&a, "bad\nname").is_err());
+        assert_eq!(s.agent(&a).unwrap().name, "ok");
     }
 }

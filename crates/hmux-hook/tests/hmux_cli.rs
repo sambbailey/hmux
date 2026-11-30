@@ -175,3 +175,15 @@ fn usage_errors_exit_1() {
         assert!(stderr(&out).contains("usage"), "{args:?}");
     }
 }
+
+#[test]
+fn ls_plain_neutralises_control_characters_in_names_from_older_stores() {
+    let dir = tempfile::tempdir().unwrap();
+    let rows = json!([{"id": "a1", "name": "x\nFAKE\tshell\tidle\u{1b}[31m", "kind": "shell", "status": "idle"}]);
+    let (sock, _rx) = serve(dir.path(), move |r| Response::ok(r.id, rows.clone()));
+    let (out, _) = hmux(Some(&sock), Some("a1"), &["term", "ls"]);
+    let text = stdout(&out);
+    assert_eq!(text.lines().count(), 1, "one row, no forged lines: {text:?}");
+    assert_eq!(text.matches('\t').count(), 3, "only the three column separators: {text:?}");
+    assert!(!text.contains('\u{1b}'), "no raw escape: {text:?}");
+}
