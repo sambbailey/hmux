@@ -13,6 +13,9 @@ pub const MAX_FONT_SIZE: u8 = 20;
 pub const DEFAULT_FONT_SIZE: u8 = 13;
 /// Max length (in characters) of the extra `claude` flags.
 pub const MAX_CLAUDE_ARGS: usize = 500;
+/// Allowed foreground usage check intervals (minutes).
+pub const USAGE_POLL_MINS: [u8; 3] = [1, 2, 5];
+pub const DEFAULT_USAGE_POLL_MINS: u8 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -33,6 +36,11 @@ pub struct Settings {
     /// own default. A `--model` in `claude_args` wins.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
+    /// Keep polling Claude Code for plan usage while hmux is in the
+    /// background (every 5 min). Foreground polling always runs.
+    pub usage_background: bool,
+    /// Foreground usage check interval in minutes: 1, 2 or 5.
+    pub usage_poll_mins: u8,
 }
 
 impl Default for Settings {
@@ -44,6 +52,8 @@ impl Default for Settings {
             font_size: DEFAULT_FONT_SIZE,
             hmux_statusline: false,
             default_model: None,
+            usage_background: true,
+            usage_poll_mins: DEFAULT_USAGE_POLL_MINS,
         }
     }
 }
@@ -69,6 +79,13 @@ fn check_default_model(m: Option<&str>) -> anyhow::Result<()> {
     }
 }
 
+fn check_usage_poll_mins(m: u8) -> anyhow::Result<()> {
+    if !USAGE_POLL_MINS.contains(&m) {
+        return Err(anyhow!("usage check interval must be 1, 2 or 5 minutes"));
+    }
+    Ok(())
+}
+
 fn check_font_size(size: u8) -> anyhow::Result<()> {
     if !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&size) {
         return Err(anyhow!(
@@ -83,6 +100,7 @@ impl Settings {
     pub fn validate(&self) -> anyhow::Result<()> {
         check_font_size(self.font_size)?;
         check_default_model(self.default_model.as_deref())?;
+        check_usage_poll_mins(self.usage_poll_mins)?;
         check_claude_args(&self.claude_args)
     }
 
@@ -111,6 +129,9 @@ impl Settings {
         }
         if check_default_model(s.default_model.as_deref()).is_err() {
             s.default_model = None;
+        }
+        if check_usage_poll_mins(s.usage_poll_mins).is_err() {
+            s.usage_poll_mins = d.usage_poll_mins;
         }
         s
     }
@@ -149,8 +170,32 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "usageBackground": true, "usagePollMins": 1})
         );
+    }
+
+    #[test]
+    fn usage_settings_default_and_load_fallback() {
+        let d = Settings::default();
+        assert!(d.usage_background, "background polling defaults on");
+        assert_eq!(d.usage_poll_mins, 1);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, r#"{"usagePollMins": 7, "usageBackground": false, "sound": false}"#).unwrap();
+        let s = Settings::load(&p);
+        assert_eq!(s.usage_poll_mins, 1, "invalid value resets alone");
+        assert!(!s.usage_background);
+        assert!(!s.sound);
+    }
+
+    #[test]
+    fn usage_poll_mins_rejects_other_than_1_2_5() {
+        for ok in [1, 2, 5] {
+            assert!(Settings { usage_poll_mins: ok, ..Settings::default() }.validate().is_ok());
+        }
+        for bad in [0, 3, 4, 6, 60] {
+            assert!(Settings { usage_poll_mins: bad, ..Settings::default() }.validate().is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -207,6 +252,8 @@ mod tests {
             font_size: 16,
             hmux_statusline: true,
             default_model: Some("sonnet".into()),
+            usage_background: false,
+            usage_poll_mins: 5,
         };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);
