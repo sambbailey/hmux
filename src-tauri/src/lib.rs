@@ -121,7 +121,11 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     app.manage(AppState::new(core, tmux));
 
     hooks_runtime::start(app.handle().clone())?;
-    let poller = Arc::new(usage_poller::Poller::new(app.state::<AppState>().core.clone()));
+    let mut poller = usage_poller::Poller::new(app.state::<AppState>().core.clone());
+    if let Some(p) = hmux_core::usage_desktop::default_path() {
+        poller = poller.with_desktop_path(p);
+    }
+    let poller = Arc::new(poller);
     app.manage(poller.clone());
     usage_poller::start(app.handle().clone(), poller);
     start_session_watch(app.handle().clone());

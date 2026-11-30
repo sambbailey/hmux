@@ -5,10 +5,12 @@
 //! result through [`handle_usage`] and tracks backoff. The thread in
 //! [`start`] just calls it once a second. Tests inject the probe and clock.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hmux_core::usage::UsageSource;
+use hmux_core::usage::{Usage, UsageSource};
+use hmux_core::usage_desktop::read_desktop_usage;
 use hmux_core::usage_policy::{self, PollInputs};
 use hmux_core::usage_probe::{run_probe, ProbeConfig, ProbeOutcome};
 use serde::Serialize;
@@ -36,11 +38,15 @@ struct PollerState {
     backoff_until_ms: Option<u64>,
     card_open: bool,
     force: bool,
+    /// Org of the first desktop sample used; later samples must match.
+    desktop_org: Option<String>,
 }
 
 pub struct Poller {
     core: Arc<CoreState>,
     st: Mutex<PollerState>,
+    /// Claude Desktop's `plan-usage-history.json`, the fallback when a probe fails.
+    desktop_path: Option<PathBuf>,
 }
 
 /// One probe: given the probe start time (ms, stamped as `observed_ms`).
@@ -48,7 +54,24 @@ pub type ProbeFn<'a> = &'a dyn Fn(u64) -> anyhow::Result<ProbeOutcome>;
 
 impl Poller {
     pub fn new(core: Arc<CoreState>) -> Poller {
-        Poller { core, st: Mutex::new(PollerState::default()) }
+        Poller { core, st: Mutex::new(PollerState::default()), desktop_path: None }
+    }
+
+    /// Use Claude Desktop's usage file as a fallback when the probe fails.
+    pub fn with_desktop_path(mut self, path: PathBuf) -> Poller {
+        self.desktop_path = Some(path);
+        self
+    }
+
+    /// The desktop file's newest fresh sample, pinning its org on first use.
+    fn desktop_fallback(&self, now_ms: u64) -> Option<Usage> {
+        let path = self.desktop_path.as_ref()?;
+        let org = lock(&self.st).desktop_org.clone();
+        let read = read_desktop_usage(path, now_ms, self.core.usage().as_ref(), org.as_deref())?;
+        if org.is_none() {
+            lock(&self.st).desktop_org = read.org;
+        }
+        Some(read.usage)
     }
 
     /// The usage card opened/closed: an open card counts as foreground.
@@ -133,6 +156,8 @@ impl Poller {
                 _ => None,
             }
         };
+        // Last resort: the probe failed, so try Claude Desktop's file.
+        let usage = usage.or_else(|| self.desktop_fallback(now_ms));
         if let Some(u) = usage {
             handle_usage(&self.core, u, sink);
         }
@@ -304,6 +329,51 @@ mod tests {
         let rl = |_t: u64| Ok(ProbeOutcome::RateLimited { retry_after_secs: Some(3600) });
         p.tick(T0 + 14 * MIN, &rl, &mut sink);
         assert_eq!(p.status(T0 + 14 * MIN).next_check_ms, Some(T0 + 14 * MIN + 60 * MIN));
+    }
+
+    fn desktop_file(dir: &tempfile::TempDir, t: u64, org: &str, fh: u32) -> std::path::PathBuf {
+        let p = dir.path().join("plan-usage-history.json");
+        std::fs::write(
+            &p,
+            format!(r#"{{"version":2,"samples":[{{"t":{t},"org":"{org}","u":{{"fh":{fh},"sd":44}}}}]}}"#),
+        )
+        .unwrap();
+        p
+    }
+
+    #[test]
+    fn desktop_file_fills_in_when_the_probe_fails() {
+        let (d, core, p) = setup(true);
+        let p = p.with_desktop_path(desktop_file(&d, T0 - MIN, "o1", 21));
+        let mut sink = Rec::default();
+        p.tick(T0, &|_| Ok(ProbeOutcome::Unavailable), &mut sink);
+        let cur = core.usage().unwrap();
+        assert_eq!((cur.source, cur.five_hour.unwrap().pct), (UsageSource::Desktop, 21.0));
+        assert_eq!(sink.usage.len(), 1);
+        assert!(sink.status.last().unwrap().backing_off, "the failed probe still backs off");
+    }
+
+    #[test]
+    fn desktop_file_is_not_read_when_the_probe_succeeds() {
+        let (d, core, p) = setup(true);
+        let p = p.with_desktop_path(desktop_file(&d, T0 - MIN, "o1", 21));
+        let mut sink = Rec::default();
+        p.tick(T0, &ok(5.0), &mut sink);
+        assert_eq!(core.usage().unwrap().source, UsageSource::ClaudeCode);
+    }
+
+    #[test]
+    fn desktop_org_is_pinned_to_the_first_one_seen() {
+        let (d, core, p) = setup(true);
+        let path = desktop_file(&d, T0 - 2 * MIN, "o1", 21);
+        let p = p.with_desktop_path(path);
+        let mut sink = Rec::default();
+        let bad = |_: u64| Ok(ProbeOutcome::Unavailable);
+        p.tick(T0, &bad, &mut sink);
+        // Another org's newer sample must not replace it.
+        desktop_file(&d, T0 + 100_000, "o2", 99);
+        p.tick(T0 + 2 * MIN, &bad, &mut sink);
+        assert_eq!(core.usage().unwrap().five_hour.unwrap().pct, 21.0);
     }
 
     #[test]
