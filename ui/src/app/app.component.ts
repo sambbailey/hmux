@@ -652,7 +652,7 @@ export class AppComponent implements OnInit, OnDestroy {
       group: 'Projects' as const,
       label: w.name,
       detail: tildePath(w.path),
-      hint: i < 9 ? `⌘${i + 1}` : undefined,
+      hint: i < 9 ? `⌥⌘${i + 1}` : undefined,
       tile: { initials: initials(w.name), colour: tileColour(w.id) },
       run: () => this.pickWorkspace(w.id),
     }));
@@ -730,7 +730,7 @@ export class AppComponent implements OnInit, OnDestroy {
       if (wasOpen && !open) this.paneRef()?.focus();
       wasOpen = open;
     });
-    // Keep the selected tab in view when the strip overflows (⌥⌘N, banners).
+    // Keep the selected tab in view when the strip overflows (⌘N, banners).
     afterRenderEffect(() => {
       this.selectedId();
       const tab = this.stripRef()?.nativeElement.querySelector<HTMLElement>('.tab.selected');
@@ -924,9 +924,9 @@ export class AppComponent implements OnInit, OnDestroy {
     this.focusAgent(agentId);
   }
 
-  /** Tab tooltip: name, status, its ⌥⌘N shortcut (first nine only) and the agent that opened it. */
+  /** Tab tooltip: name, status, its ⌘N shortcut (first nine only) and the agent that opened it. */
   tabTitle(agent: AgentDto, index: number): string {
-    const key = index < 9 ? ` · ⌥⌘${index + 1}` : '';
+    const key = index < 9 ? ` · ⌘${index + 1}` : '';
     const by = agent.createdBy ? ` · created by ${agent.createdBy}` : '';
     return `${agent.name} — ${this.statusText(agent)}${key}${by}`;
   }
@@ -1268,7 +1268,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * ⌘1-9 -> workspace N, ⌥⌘1-9 -> agent N, ⌘T / ⇧⌘T -> new agent / terminal
+   * ⌘1-9 -> agent N in the current workspace, ⌥⌘1-9 -> workspace N, ⌘T / ⇧⌘T -> new agent / terminal
    * (not while typing in a field);
    * ⌘, toggles settings and ⌘K the palette anywhere; Esc closes settings unless a tab
    * rename field has it.

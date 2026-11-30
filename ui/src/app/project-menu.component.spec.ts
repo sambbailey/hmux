@@ -70,14 +70,14 @@ describe('ProjectMenuComponent', () => {
     expect(trigger().querySelector('.attn')).toBeNull();
   });
 
-  it('lists projects with initials, tilded path, state and ⌘N hints', async () => {
+  it('lists projects with initials, tilded path, state and ⌥⌘N hints', async () => {
     const { open, rows, panel, trigger } = await setup();
     await open();
     expect(trigger().getAttribute('aria-expanded')).toBe('true');
     expect(panel()!.getAttribute('role')).toBe('listbox');
     expect(rows().map((r) => r.querySelector('.tile')!.textContent!.trim())).toEqual(['Re', 'Sc', 'Ce', 'Qu']);
     expect(rows()[0].querySelector('.path')!.textContent).toBe('~/dev/w1');
-    expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌘1', '⌘2', '⌘3', '⌘4']);
+    expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌥⌘1', '⌥⌘2', '⌥⌘3', '⌥⌘4']);
     expect(rows()[0].dataset['state']).toBe('needs_you');
     expect(rows()[0].querySelector('.badge')!.textContent).toBe('2');
     expect(rows()[1].querySelector('.done')).toBeTruthy();
