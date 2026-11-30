@@ -4,6 +4,15 @@
 //! the method name, the process framing. See `docs/usage-probe-spike.md`.
 //! hmux never reads tokens; Claude Code resolves its own login.
 
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context};
+
 use serde_json::Value;
 
 use crate::usage::{number, Usage, UsageSource, UsageWindow};
@@ -25,6 +34,118 @@ pub struct ModelScoped {
     pub name: String,
     pub pct: f64,
     pub resets_at: Option<u64>,
+}
+
+/// How to spawn the probe.
+#[derive(Debug, Clone)]
+pub struct ProbeConfig {
+    /// The `claude` executable.
+    pub claude_bin: PathBuf,
+    /// `PATH` for the child (the user's login PATH).
+    pub path_env: String,
+    /// Neutral working directory (the app data dir).
+    pub cwd: PathBuf,
+    /// Whole-probe deadline.
+    pub timeout: Duration,
+}
+
+impl ProbeConfig {
+    /// `claude` on the login PATH, 15 s timeout.
+    pub fn new(cwd: &Path) -> ProbeConfig {
+        ProbeConfig {
+            claude_bin: PathBuf::from("claude"),
+            path_env: crate::paths::login_path(),
+            cwd: cwd.to_path_buf(),
+            timeout: Duration::from_secs(15),
+        }
+    }
+}
+
+const INIT_REQUEST: &str =
+    r#"{"type":"control_request","request_id":"init1","request":{"subtype":"initialize"}}"#;
+const USAGE_REQUEST: &str = r#"{"type":"control_request","request_id":"u1","request":{"subtype":"get_usage","skip_behaviors":true}}"#;
+
+/// Kills the child's process group and reaps it, whatever path we leave by.
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        // process_group(0) made the child its own group leader.
+        unsafe { libc::killpg(self.0.id() as i32, libc::SIGKILL) };
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Spawn `claude`, send `initialize` then `get_usage`, return the parsed
+/// outcome. `now_ms` stamps `observed_ms` at probe start. Always kills the
+/// child; never sends a user message.
+pub fn run_probe(cfg: &ProbeConfig, now_ms: impl Fn() -> u64) -> anyhow::Result<ProbeOutcome> {
+    let observed_ms = now_ms();
+    let deadline = Instant::now() + cfg.timeout;
+    let mut cmd = Command::new(&cfg.claude_bin);
+    cmd.args([
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--strict-mcp-config",
+        "--settings",
+        r#"{"disableAllHooks":true}"#,
+    ])
+    .current_dir(&cfg.cwd)
+    .env("PATH", &cfg.path_env)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .process_group(0);
+    for (k, _) in std::env::vars_os() {
+        let name = k.to_string_lossy();
+        if ["HMUX_", "MAVVY_", "AGMEN_"].iter().any(|p| name.starts_with(p)) {
+            cmd.env_remove(&k);
+        }
+    }
+    let mut child = ChildGuard(
+        cmd.spawn()
+            .with_context(|| format!("spawning {}", cfg.claude_bin.display()))?,
+    );
+    let stdout = child.0.stdout.take().context("no stdout")?;
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    {
+        let stdin = child.0.stdin.as_mut().context("no stdin")?;
+        writeln!(stdin, "{INIT_REQUEST}")
+            .and_then(|_| writeln!(stdin, "{USAGE_REQUEST}"))
+            .and_then(|_| stdin.flush())
+            .context("claude closed stdin before the requests were sent")?;
+    }
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let line = match rx.recv_timeout(left) {
+            Ok(l) => l,
+            Err(RecvTimeoutError::Timeout) => bail!("claude did not answer get_usage in {:?}", cfg.timeout),
+            Err(RecvTimeoutError::Disconnected) => bail!("claude exited without a get_usage reply"),
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        let resp = &v["response"];
+        if v["type"] != "control_response" || resp["request_id"] != "u1" {
+            continue;
+        }
+        return Ok(if resp["subtype"] == "success" {
+            parse_reply(&resp["response"], observed_ms)
+        } else {
+            parse_error(resp["error"].as_str().unwrap_or(&line))
+        });
+    }
 }
 
 /// Turn the inner `response` object of a successful `get_usage` reply into an
