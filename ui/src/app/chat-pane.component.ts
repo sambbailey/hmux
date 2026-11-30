@@ -3,6 +3,7 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  HostListener,
   Injectable,
   OnInit,
   afterRenderEffect,
@@ -376,7 +377,7 @@ export class ChatPaneComponent implements OnInit {
     if (caret < 1 || (end !== -1 && caret > end)) return null;
     return d.slice(1, caret);
   });
-  protected readonly menuShown = computed(() => this.slashQuery() !== null && !this.slashDismissed());
+  protected readonly menuShown = computed(() => this.slashQuery() !== null && !this.slashDismissed() && this.slashSections().length > 0);
   protected readonly slashSections = computed(() => lockAccountRows(slashMenu(this.slashQuery() ?? '', this.auth(), this.adapterCommands()), this.acting() !== null));
   protected readonly menu = viewChild<CommandMenuComponent>('menu');
   protected readonly actionsOpen = signal(false);
@@ -391,7 +392,11 @@ export class ChatPaneComponent implements OnInit {
     const fallback = note ? { kind: 'action' as const, title: '', text: note } : null;
     switch (s.type) {
       case 'not_logged_in':
-        return { kind: 'login', title: "Claude isn't logged in.", text: 'Log in with Claude Code, then send your message again.' };
+        return {
+          kind: 'login',
+          title: "Claude isn't logged in.",
+          text: this.acting() === 'login' ? 'Finish logging in in your browser…' : 'Log in with Claude Code, then send your message again.',
+        };
       case 'claude_not_installed':
         return { kind: 'install', title: "Claude Code isn't installed.", text: 'The Claude tab runs on your Claude Code install and login. Install Claude Code, then try again.' };
       case 'crashed':
@@ -570,14 +575,27 @@ export class ChatPaneComponent implements OnInit {
     if (el) this.caret.set(el.selectionStart ?? el.value.length);
   }
 
-  private refreshAuth(): void {
-    void this.api
+  /** The window came back: a login done in a Terminal tab shows up without opening a menu. */
+  @HostListener('window:focus')
+  protected onWindowFocus(): void {
+    void this.refreshAuth();
+  }
+
+  /** An hmux action is refreshing the account itself (its Rust side already reloaded the tabs). */
+  private ownChange = false;
+
+  private refreshAuth(): Promise<void> {
+    return this.api
       .authStatus()
       .then((a) => {
         // A new object would re-render the open menus and snap their active row to the first.
         const c = this.auth();
         const same = c && c.loggedIn === a.loggedIn && c.email === a.email && c.orgName === a.orgName && c.plan === a.plan;
-        if (!same) this.auth.set(a);
+        if (same) return;
+        this.auth.set(a);
+        // The account changed outside hmux's own login (e.g. in a Terminal tab): running tabs hold the old one.
+        const who = (x: AuthStatus) => (x.loggedIn ? (x.email ?? '') : null);
+        if (c && who(c) !== who(a) && !this.ownChange) void this.api.acpReloadAll().catch(() => {});
       })
       .catch(() => {});
   }
@@ -627,7 +645,7 @@ export class ChatPaneComponent implements OnInit {
   /** Run a Claude account/agent action (from the `/` menu or the `⋯` menu). */
   protected async runAction(id: ClaudeActionId): Promise<void> {
     const verb = { login: 'log in', logout: 'log out', reload: 'reload' }[id];
-    if (this.acting() !== null && id !== 'reload') return;
+    if (this.acting() !== null) return;
     this.acting.set(id);
     this.actionNote.set(id === 'login' ? 'Finish logging in in your browser…' : null);
     try {
@@ -645,7 +663,11 @@ export class ChatPaneComponent implements OnInit {
     } finally {
       this.acting.set(null);
     }
-    if (id !== 'reload') this.refreshAuth();
+    if (id !== 'reload') {
+      this.ownChange = true;
+      await this.refreshAuth();
+      this.ownChange = false;
+    }
   }
 
   protected onKeydown(e: KeyboardEvent): void {
@@ -662,6 +684,11 @@ export class ChatPaneComponent implements OnInit {
         return;
       } else if ((e.key === 'Enter' && plain) || (e.key === 'Tab' && plain)) {
         if (menu?.pickActive()) {
+          e.preventDefault();
+          return;
+        }
+        // A disabled hmux row (login while one runs, logout while out): never send it to Claude as a prompt.
+        if (e.key === 'Enter' && /^\/(login|logout)$/i.test(this.draft().trimStart().split(/\s/)[0])) {
           e.preventDefault();
           return;
         }

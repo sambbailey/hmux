@@ -35,6 +35,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     onAcpState: vi.fn((cb: (e: AcpStateEvent) => void) => ((onState = cb), Promise.resolve(() => {}))),
     acpCommands: vi.fn().mockResolvedValue([{ name: 'compact', description: 'Compact the conversation', hint: null }] as AcpCommand[]),
     acpReload: vi.fn().mockResolvedValue(undefined),
+    acpReloadAll: vi.fn().mockResolvedValue(undefined),
     authStatus: vi.fn().mockResolvedValue({ loggedIn: true, email: 'a@b.c', orgName: null, plan: null }),
     authLogin: vi.fn().mockResolvedValue({ type: 'done' }),
     authLogout: vi.fn().mockResolvedValue(undefined),
@@ -652,6 +653,104 @@ describe('ChatPaneComponent', () => {
       key(t.el, 'Enter');
       await flush(t.f);
       expect((q(t.el, '.notice button') as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it('reload during a pending login does nothing and keeps the note', async () => {
+      const t = setup({ type: 'ready' }, [], { authLogin: vi.fn().mockReturnValue(new Promise(() => {})) });
+      await flush(t.f);
+      type(t.el, '/login');
+      await flush(t.f);
+      key(t.el, 'Enter');
+      await flush(t.f);
+      await open(t);
+      expect(row(t.el, 'action:reload').disabled).toBe(true);
+      void (t.f.componentInstance.pane() as unknown as { runAction(id: string): Promise<void> }).runAction('reload');
+      await flush(t.f);
+      expect(t.api.acpReload).not.toHaveBeenCalled();
+      expect(q(t.el, '.notice')!.textContent).toContain('Finish logging in in your browser…');
+    });
+
+    it('Enter on a disabled /login row does not send it as a prompt', async () => {
+      const t = setup({ type: 'ready' }, [], { authLogin: vi.fn().mockReturnValue(new Promise(() => {})) });
+      await flush(t.f);
+      type(t.el, '/login');
+      await flush(t.f);
+      key(t.el, 'Enter');
+      await flush(t.f);
+      type(t.el, '/Login');
+      await flush(t.f);
+      key(t.el, 'Enter');
+      await flush(t.f);
+      type(t.el, '/logout');
+      await flush(t.f);
+      key(t.el, 'Enter');
+      await flush(t.f);
+      expect(t.api.acpPrompt).not.toHaveBeenCalled();
+    });
+
+    it('typing a path does not open an empty menu', async () => {
+      const t = setup({ type: 'ready' });
+      await flush(t.f);
+      type(t.el, '/Users/sam');
+      await flush(t.f);
+      expect(q(t.el, '[role=listbox]')).toBeNull();
+      expect(input(t.el).getAttribute('aria-expanded')).toBe('false');
+    });
+
+    it('the not-logged-in notice reads as pending while a login runs', async () => {
+      const t = setup({ type: 'not_logged_in' }, [], { authLogin: vi.fn().mockReturnValue(new Promise(() => {})) });
+      await flush(t.f);
+      type(t.el, '/login');
+      await flush(t.f);
+      key(t.el, 'Enter');
+      await flush(t.f);
+      expect(q(t.el, '.notice')!.textContent).toContain('Finish logging in in your browser…');
+    });
+
+    describe('account change observed', () => {
+      const refresh = (t: ReturnType<typeof setup>) => (t.f.componentInstance.pane() as unknown as { refreshAuth(): void }).refreshAuth();
+      const acct = (email: string | null) => ({ loggedIn: email !== null, email, orgName: null, plan: null });
+
+      it('first load does not reload; a later change calls acpReloadAll once', async () => {
+        const status = vi.fn().mockResolvedValue(acct('a@b.c'));
+        const t = setup({ type: 'ready' }, [], { authStatus: status });
+        await flush(t.f);
+        expect(t.api.acpReloadAll).not.toHaveBeenCalled();
+        refresh(t);
+        await flush(t.f);
+        expect(t.api.acpReloadAll).not.toHaveBeenCalled();
+        status.mockResolvedValue(acct('x@y.z'));
+        refresh(t);
+        await flush(t.f);
+        refresh(t);
+        await flush(t.f);
+        expect(t.api.acpReloadAll).toHaveBeenCalledTimes(1);
+      });
+
+      it('a change this pane caused (login) does not reload again', async () => {
+        const status = vi.fn().mockResolvedValue(acct('a@b.c'));
+        const login = vi.fn().mockImplementation(async () => {
+          status.mockResolvedValue(acct('x@y.z'));
+          return { type: 'done' };
+        });
+        const t = setup({ type: 'ready' }, [], { authStatus: status, authLogin: login });
+        await flush(t.f);
+        type(t.el, '/login');
+        await flush(t.f);
+        key(t.el, 'Enter');
+        await flush(t.f);
+        expect(t.api.authLogin).toHaveBeenCalled();
+        expect(t.api.acpReloadAll).not.toHaveBeenCalled();
+      });
+
+      it('window focus refreshes the account', async () => {
+        const t = setup({ type: 'ready' });
+        await flush(t.f);
+        const n = t.api.authStatus.mock.calls.length;
+        window.dispatchEvent(new Event('focus'));
+        await flush(t.f);
+        expect(t.api.authStatus.mock.calls.length).toBe(n + 1);
+      });
     });
   });
 });

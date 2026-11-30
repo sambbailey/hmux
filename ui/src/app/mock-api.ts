@@ -561,6 +561,7 @@ export class MockHmuxApi implements Api {
     ];
   }
   async acpReload(_agentId: string): Promise<void> {}
+  async acpReloadAll(): Promise<void> {}
   private auth: AuthStatus = { ...MOCK_AUTH };
   async authStatus(): Promise<AuthStatus> {
     return { ...this.auth };
