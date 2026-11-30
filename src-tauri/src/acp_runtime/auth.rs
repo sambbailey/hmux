@@ -70,6 +70,7 @@ pub fn run_auth(claude: &Path, args: &[&str], timeout: Duration) -> Result<Outpu
     let mut env = scrub_env(std::env::vars_os());
     env.retain(|(k, _)| k != "PATH");
     env.push(("PATH".into(), hmux_core::paths::login_path().into()));
+    use std::os::unix::process::CommandExt;
     let mut child = Command::new(claude)
         .args(args)
         .env_clear()
@@ -77,34 +78,50 @@ pub fn run_auth(claude: &Path, args: &[&str], timeout: Duration) -> Result<Outpu
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .process_group(0)
         .spawn()
         .map_err(|e| format!("couldn't run Claude Code: {e}"))?;
+    let pgid = child.id() as libc::pid_t;
+    let kill_group = |child: &mut std::process::Child| {
+        // SAFETY: plain signal to the process group we created above.
+        unsafe { libc::killpg(pgid, libc::SIGKILL) };
+        let _ = child.kill();
+        let _ = child.wait();
+    };
     let drain = |mut r: Box<dyn Read + Send>| {
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let _ = r.read_to_end(&mut buf);
-            buf
-        })
+            let _ = tx.send(buf);
+        });
+        rx
     };
-    let out_h = drain(Box::new(child.stdout.take().expect("piped")));
-    let err_h = drain(Box::new(child.stderr.take().expect("piped")));
+    let out_rx = drain(Box::new(child.stdout.take().expect("piped")));
+    let err_rx = drain(Box::new(child.stderr.take().expect("piped")));
     let start = Instant::now();
     let status = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(s) => break s,
             None if start.elapsed() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_group(&mut child);
                 return Err("timed out".into());
             }
             None => std::thread::sleep(Duration::from_millis(50)),
         }
     };
-    Ok(Output {
-        status,
-        stdout: out_h.join().unwrap_or_default(),
-        stderr: err_h.join().unwrap_or_default(),
-    })
+    // A helper the child started may still hold the pipes open: wait for
+    // them only until the deadline.
+    let left = |start: Instant| timeout.saturating_sub(start.elapsed());
+    let stdout = out_rx.recv_timeout(left(start));
+    let stderr = err_rx.recv_timeout(left(start));
+    if stdout.is_err() || stderr.is_err() {
+        kill_group(&mut child);
+        return Err("timed out".into());
+    }
+    // The child is done; end anything it left running.
+    unsafe { libc::killpg(pgid, libc::SIGKILL) };
+    Ok(Output { status, stdout: stdout.unwrap_or_default(), stderr: stderr.unwrap_or_default() })
 }
 
 #[cfg(test)]
@@ -173,5 +190,25 @@ mod tests {
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.contains("PATH="), "login PATH is set");
         assert!(!text.contains("CLAUDE_HMUX_LEAK_TEST"));
+    }
+
+    #[test]
+    fn auth_run_returns_even_if_a_helper_holds_the_pipes() {
+        let d = tempfile::tempdir().unwrap();
+        let c = script(d.path(), "#!/bin/sh\nsleep 30 &\nexit 0\n");
+        let t = Instant::now();
+        let _ = run_auth(&c, &[], Duration::from_millis(500));
+        assert!(t.elapsed() < Duration::from_secs(3), "took {:?}", t.elapsed());
+    }
+    #[test]
+    fn auth_run_timeout_kills_grandchildren() {
+        let d = tempfile::tempdir().unwrap();
+        let pidfile = d.path().join("pid");
+        let c = script(d.path(), &format!("#!/bin/sh\nsleep 30 &\necho $! > {}\nsleep 30\n", pidfile.display()));
+        assert_eq!(run_auth(&c, &[], Duration::from_millis(500)).unwrap_err(), "timed out");
+        let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        // SAFETY: signal 0 only checks the process exists.
+        assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "sleeper {pid} still alive");
     }
 }
