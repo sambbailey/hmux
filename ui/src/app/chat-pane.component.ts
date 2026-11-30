@@ -175,11 +175,11 @@ export class ChatDrafts {
     /* Prose reads badly at full window width: one left-aligned column. */
     /* One centred column: conversation, cards and the message box. */
     .body { align-items: center; }
-    hmx-transcript-blocks, .welcome, .pending, .permission, .notice, .composer { width: 100%; max-width: 940px; box-sizing: border-box; }
+    hmx-transcript-blocks, .welcome, .pending, .permission, .notice, .composer { width: 100%; max-width: clamp(720px, 70%, 1100px); box-sizing: border-box; }
     .notice, .composer { margin-left: auto; margin-right: auto; }
     /* The resting message box is narrower than the column; it widens to it when expanded. */
-    .composer { max-width: 720px; transition: max-width 160ms var(--ease); }
-    .composer.wide { max-width: 940px; }
+    .composer { max-width: clamp(640px, 62%, 1000px); transition: max-width 160ms var(--ease); }
+    .composer.wide { max-width: clamp(720px, 70%, 1100px); }
     hmx-transcript-blocks { font-size: 12.5px; line-height: 1.5; }
     /* Empty conversation */
     .welcome {
@@ -220,14 +220,14 @@ export class ChatDrafts {
     /* Composer */
     .composer { flex: none; }
     .box {
-      display: flex; flex-direction: column; gap: 6px; padding: 7px 7px 7px 14px; border-radius: 10px;
+      display: flex; flex-direction: column; gap: 6px; padding: 8px 8px 8px 14px; border-radius: 12px;
       background: #111113; border: 1px solid var(--field-border);
       transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
     }
     .box:focus-within { border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
-    /* Collapsed: text and buttons on one centred line. */
-    .row { display: flex; align-items: center; gap: 8px; min-height: 26px; }
-    .actions { flex: none; display: flex; align-items: center; gap: 4px; }
+    /* Resting: a three-line area; expand at the top right, send at the bottom right. */
+    .row { display: flex; align-items: stretch; gap: 8px; min-height: 66px; }
+    .actions { flex: none; display: flex; flex-direction: column; justify-content: space-between; align-items: center; }
     .expand {
       flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 7px;
       background: transparent; color: var(--text-3); cursor: default; transition: background-color 120ms var(--ease), color 120ms var(--ease);
@@ -238,7 +238,7 @@ export class ChatDrafts {
     .box.expanded { height: min(52vh, 560px); }
     .box.expanded .row { flex: 1; min-height: 0; align-items: stretch; }
     .box.expanded textarea { max-height: none; height: auto; }
-    .box.expanded .actions { flex-direction: column; justify-content: space-between; }
+
     /* Attached files: one quiet chip each (icon, name, remove on hover). */
     .files { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
     .file {
@@ -259,8 +259,8 @@ export class ChatDrafts {
     .box.dropping { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(139, 139, 255, 0.18); }
     textarea {
       flex: 1; min-width: 0; resize: none; border: 0; outline: none; background: transparent; color: var(--text);
-      /* Exactly one 20px line (no padding), centred on the 26px buttons. */
-      box-sizing: border-box; display: block; height: 20px; margin: 0; padding: 0;
+      /* 20px lines from the top, level with the expand button's middle. */
+      box-sizing: border-box; display: block; height: 20px; min-height: 60px; margin: 0; padding: 3px 0 0;
       font: inherit; font-size: 13px; line-height: 20px; max-height: ${MAX_INPUT_PX}px; overflow-y: auto;
     }
     textarea::placeholder { color: var(--text-3); }
