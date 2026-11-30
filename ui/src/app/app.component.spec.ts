@@ -735,7 +735,7 @@ describe('AppComponent', () => {
       const f = await render();
       (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
       await settle(f);
-      menu.pickNew!('shell');
+      (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[1].click();
       await settle(f);
       expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'shell');
       expect(rows(f).length).toBe(4);
@@ -757,6 +757,29 @@ describe('AppComponent', () => {
       press({ code: 'KeyT', metaKey: true, shiftKey: true });
       await settle(f);
       expect(createAgent).toHaveBeenLastCalledWith('w1', undefined, 'shell');
+      f.destroy();
+    });
+
+    it('cmd_r_restarts_the_selected_agent_without_reloading_the_page', async () => {
+      const h = setup(twoAgents);
+      const f = await render();
+      const id = f.componentInstance.selectedId();
+      const ev = press({ code: 'KeyR', metaKey: true });
+      await settle(f);
+      expect(ev.defaultPrevented).toBe(true);
+      expect(h.api.restartAgent).toHaveBeenCalledTimes(1);
+      expect(h.api.restartAgent).toHaveBeenCalledWith(id);
+      f.destroy();
+    });
+
+    it('cmd_r_ignored_while_renaming', async () => {
+      const h = setup(twoAgents);
+      const f = await render();
+      rows(f)[0].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      await settle(f);
+      press({ code: 'KeyR', metaKey: true }, renameInput(f));
+      await settle(f);
+      expect(h.api.restartAgent).not.toHaveBeenCalled();
       f.destroy();
     });
 
@@ -806,8 +829,7 @@ describe('AppComponent', () => {
     const f = await render();
     (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
     await settle(f);
-    expect(menu.showNew).toHaveBeenCalledTimes(1);
-    menu.pickNew!('claude');
+    (f.nativeElement as HTMLElement).querySelector<HTMLElement>('.chrome .panel .row')!.click();
     await settle(f);
     expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'claude');
     expect(rows(f).length).toBe(3);

@@ -16,6 +16,7 @@ import {
 import { HmuxApi, HooksStatus, SettingsDto } from './api.service';
 import { FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
 import { DEFAULT_MODEL_CHOICES } from './model';
+import { SelectComponent, SelectOption } from './select.component';
 
 const DEBOUNCE_MS = 400;
 const SAVED_MS = 1600;
@@ -31,7 +32,6 @@ export const SETTINGS_SECTIONS = [
   { id: 'agents', label: 'Agents' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'terminal', label: 'Terminal' },
-  { id: 'hooks', label: 'Claude Code' },
   { id: 'about', label: 'About' },
 ] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
@@ -46,6 +46,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
  */
 @Component({
   selector: 'hmx-settings-panel',
+  imports: [SelectComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(click)': 'onBackdrop($event)',
@@ -75,7 +76,6 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
                 @case ('agents') { <path d="M8 2v3.2M8 10.8V14M2 8h3.2M10.8 8H14M3.8 3.8l2.2 2.2M10 10l2.2 2.2M12.2 3.8L10 6M6 10l-2.2 2.2"/> }
                 @case ('notifications') { <path d="M4 11V7a4 4 0 0 1 8 0v4l1.2 1.5H2.8zM6.5 14h3"/> }
                 @case ('terminal') { <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M4.5 6.5L6.5 8l-2 1.5M8 10h3"/> }
-                @case ('hooks') { <path d="M6.5 9.5l3-3M7 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M9 11.5l-1 1A2.5 2.5 0 0 1 4.5 9l1-1"/> }
                 @case ('about') { <circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v4M8 4.9v.1"/> }
               }
             </svg>
@@ -101,6 +101,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
           @case ('agents') {
           <section>
             <h2>Agents</h2>
+            <h3 class="sub">Claude Code</h3>
             <div class="group">
               <div class="row stack">
                 <label for="flags" class="label">Extra <code>claude</code> flags</label>
@@ -130,56 +131,14 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
                   <div class="label">Default model</div>
                   <div class="note">For new agents. A restart keeps the agent's last model; a <code>--model</code> flag above wins.</div>
                 </div>
-                <select
-                  class="select"
-                  aria-label="Default model"
-                  (change)="patch({ defaultModel: $any($event.target).value || null })"
-                >
-                  @for (m of defaultModels; track m.label) {
-                    <option [value]="m.value ?? ''" [selected]="(local().defaultModel ?? null) === m.value">{{ m.label }}</option>
-                  }
-                </select>
+                <hmx-select
+                  ariaLabel="Default model"
+                  [options]="defaultModelOptions"
+                  [value]="local().defaultModel ?? ''"
+                  (changed)="patch({ defaultModel: $event || null })"
+                />
               </div>
             </div>
-          </section>
-          }
-          @case ('notifications') {
-          <section>
-            <h2>Notifications</h2>
-            <div class="group">
-              <div class="row">
-                <div class="text"><div class="label">Show banners</div><div class="note">When an agent needs you or finishes. The Dock badge is unaffected.</div></div>
-                <button type="button" role="switch" class="switch" aria-label="Show banners"
-                  [attr.aria-checked]="local().banners" (click)="patch({ banners: !local().banners })"><span></span></button>
-              </div>
-              <div class="row" [class.off]="!local().banners">
-                <div class="text"><div class="label">Play sound</div><div class="note">With each banner.</div></div>
-                <button type="button" role="switch" class="switch" aria-label="Play sound"
-                  [attr.aria-checked]="local().sound" (click)="patch({ sound: !local().sound })"><span></span></button>
-              </div>
-            </div>
-          </section>
-          }
-          @case ('terminal') {
-          <section>
-            <h2>Terminal</h2>
-            <div class="group">
-              <div class="row">
-                <div class="text"><div class="label">Font size</div><div class="note">Applies to the open pane at once.</div></div>
-                <div class="stepper" role="group" aria-label="Font size">
-                  <button type="button" aria-label="Decrease font size" [disabled]="local().fontSize <= fontMin"
-                    (click)="patch({ fontSize: local().fontSize - 1 })">−</button>
-                  <span class="font-value" aria-live="polite">{{ local().fontSize }} pt</span>
-                  <button type="button" aria-label="Increase font size" [disabled]="local().fontSize >= fontMax"
-                    (click)="patch({ fontSize: local().fontSize + 1 })">+</button>
-                </div>
-              </div>
-            </div>
-          </section>
-          }
-          @case ('hooks') {
-          <section>
-            <h2>Claude Code</h2>
             <div class="group">
               <div class="row">
                 <div class="text">
@@ -275,12 +234,46 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
                   <div class="label">Check usage every</div>
                   <div class="note">While hmux is the active app or the usage card is open.</div>
                 </div>
-                <select class="select" aria-label="Check usage every"
-                  (change)="patch({ usagePollMins: +$any($event.target).value })">
-                  @for (m of usagePollChoices; track m) {
-                    <option [value]="m" [selected]="local().usagePollMins === m">{{ m }} min</option>
-                  }
-                </select>
+                <hmx-select
+                  ariaLabel="Check usage every"
+                  [options]="usagePollOptions"
+                  [value]="'' + local().usagePollMins"
+                  (changed)="patch({ usagePollMins: +$event })"
+                />
+              </div>
+            </div>
+          </section>
+          }
+          @case ('notifications') {
+          <section>
+            <h2>Notifications</h2>
+            <div class="group">
+              <div class="row">
+                <div class="text"><div class="label">Show banners</div><div class="note">When an agent needs you or finishes. The Dock badge is unaffected.</div></div>
+                <button type="button" role="switch" class="switch" aria-label="Show banners"
+                  [attr.aria-checked]="local().banners" (click)="patch({ banners: !local().banners })"><span></span></button>
+              </div>
+              <div class="row" [class.off]="!local().banners">
+                <div class="text"><div class="label">Play sound</div><div class="note">With each banner.</div></div>
+                <button type="button" role="switch" class="switch" aria-label="Play sound"
+                  [attr.aria-checked]="local().sound" (click)="patch({ sound: !local().sound })"><span></span></button>
+              </div>
+            </div>
+          </section>
+          }
+          @case ('terminal') {
+          <section>
+            <h2>Terminal</h2>
+            <div class="group">
+              <div class="row">
+                <div class="text"><div class="label">Font size</div><div class="note">Applies to the open pane at once.</div></div>
+                <div class="stepper" role="group" aria-label="Font size">
+                  <button type="button" aria-label="Decrease font size" [disabled]="local().fontSize <= fontMin"
+                    (click)="patch({ fontSize: local().fontSize - 1 })">−</button>
+                  <span class="font-value" aria-live="polite">{{ local().fontSize }} pt</span>
+                  <button type="button" aria-label="Increase font size" [disabled]="local().fontSize >= fontMax"
+                    (click)="patch({ fontSize: local().fontSize + 1 })">+</button>
+                </div>
               </div>
             </div>
           </section>
@@ -351,6 +344,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
       margin: 0 0 10px 2px; font-size: 11px; font-weight: 600; color: var(--text-3);
       text-transform: uppercase; letter-spacing: 0.06em;
     }
+    h3.sub { margin: 0 0 8px 2px; font-size: 13px; font-weight: 600; color: var(--text); }
     .group { background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
     .group + .group { margin-top: 12px; }
     .row {
@@ -371,11 +365,6 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
       color: var(--text); background: #0a0a0b; border: 1px solid var(--field-border); border-radius: 6px;
       padding: 6px 8px; outline: none; transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
     }
-    .select {
-      flex: none; font: inherit; font-size: 12.5px; color: var(--text); background: #0a0a0b;
-      border: 1px solid var(--field-border); border-radius: 6px; padding: 4px 8px; outline: none;
-    }
-    .select:focus-visible { border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
     input:focus { border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
     input[aria-invalid='true'] { border-color: var(--danger); }
     .preview { color: var(--text-2); overflow-wrap: anywhere; }
@@ -425,8 +414,11 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   protected readonly fontMin = FONT_MIN;
   protected readonly fontMax = FONT_MAX;
   protected readonly maxArgs = MAX_ARGS;
-  protected readonly defaultModels = DEFAULT_MODEL_CHOICES;
-  protected readonly usagePollChoices = USAGE_POLL_MINS;
+  protected readonly defaultModelOptions: SelectOption[] = DEFAULT_MODEL_CHOICES.map((m) => ({
+    value: m.value ?? '',
+    label: m.label,
+  }));
+  protected readonly usagePollOptions: SelectOption[] = USAGE_POLL_MINS.map((m) => ({ value: '' + m, label: `${m} min` }));
   /** ` --model <alias>` the preview adds for the default model, unless the flags pick one. */
   protected readonly modelFlag = computed(() => {
     const m = this.local().defaultModel;

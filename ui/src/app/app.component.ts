@@ -25,6 +25,7 @@ import { effectiveKind, statusLabel } from './status';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
 import { ProjectMenuComponent } from './project-menu.component';
+import { NewAgentMenuComponent } from './new-agent-menu.component';
 import { AgentIconComponent } from './agent-icon.component';
 import { CommandPaletteComponent, PaletteEntry } from './command-palette.component';
 import { formatElapsed } from './elapsed';
@@ -55,7 +56,7 @@ function typingInField(el: Element | null): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [TerminalPaneComponent, ProjectMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent],
+  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()' },
   template: `
     @if (mac || workspace()) {
@@ -170,16 +171,7 @@ function typingInField(el: Element | null): boolean {
               </div>
             }
           </div>
-          <button
-            type="button"
-            class="icon-btn new"
-            title="New agent (⌘T) or terminal (⇧⌘T)"
-            aria-label="New agent"
-            aria-haspopup="menu"
-            (click)="openNewMenu()"
-          >
-            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
-          </button>
+          <hmx-new-agent-menu (pick)="newAgent($event)" />
           <div class="spacer" data-tauri-drag-region></div>
           @if (settings().usageMeter) {
             <hmx-usage-meter [usage]="usage()" [status]="usageStatus()" />
@@ -200,7 +192,7 @@ function typingInField(el: Element | null): boolean {
             type="button"
             class="icon-btn settings"
             [class.active]="settingsOpen()"
-            title="Settings (⌘,)"
+            title="Settings (⌘S)"
             aria-label="Settings"
             [attr.aria-pressed]="settingsOpen()"
             (click)="toggleSettings()"
@@ -320,8 +312,8 @@ function typingInField(el: Element | null): boolean {
         display: flex; align-items: center; gap: 6px; padding: 0 12px 0 14px;
         user-select: none; -webkit-user-select: none; white-space: nowrap;
       }
-      /* Clear of the traffic lights (x 20 + ~52pt of buttons). */
-      :host(.mac) .chrome { padding-left: 80px; }
+      /* Clear of the traffic lights (x 20 + ~52pt of buttons, plus a 24px gap). */
+      :host(.mac) .chrome { padding-left: 96px; }
       button { font: inherit; color: inherit; cursor: default; }
       .divider { flex: none; width: 1px; height: 18px; margin: 0 6px; background: var(--divider); }
       .spacer { flex: 1 1 0; min-width: 12px; align-self: stretch; }
@@ -354,7 +346,7 @@ function typingInField(el: Element | null): boolean {
         --icon-cut: var(--pane-bg);
         position: relative; flex: none; box-sizing: border-box;
         display: flex; align-items: center; gap: 8px;
-        height: 30px; max-width: 240px; padding: 0 12px;
+        height: 30px; max-width: 260px; padding: 0 30px 0 12px;
         border-radius: 8px; color: var(--text-2); font-size: 13px;
         transition: background-color 120ms var(--ease), color 120ms var(--ease);
       }
@@ -387,7 +379,7 @@ function typingInField(el: Element | null): boolean {
       }
       .tab:hover .close { opacity: 1; }
       .close:hover { background: #26262b; color: var(--text); }
-      .tab.editing { padding-right: 8px; }
+      .tab.editing { padding-right: 12px; }
       .rename {
         flex: 1; min-width: 0; width: 140px; padding: 2px 4px; margin: 0 -4px; font-size: inherit;
         border-radius: 4px; user-select: text; -webkit-user-select: text;
@@ -399,7 +391,6 @@ function typingInField(el: Element | null): boolean {
       }
       .icon-btn:hover { background: var(--hover); color: var(--text); }
       .icon-btn:active, .icon-btn.active { background: var(--selected); color: var(--text); }
-      .new { margin-left: 2px; }
       .settings { color: var(--text-3); }
       .palette-btn {
         flex: none; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px;
@@ -580,7 +571,7 @@ export class AppComponent implements OnInit, OnDestroy {
       { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌘T', run: () => void this.newAgent('claude') },
       { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => void this.newAgent('shell') },
       { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => void this.addWorkspace() },
-      { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => this.settingsOpen.set(true) },
+      { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘S', run: () => this.settingsOpen.set(true) },
     ];
     return [...agents, ...projects, ...actions];
   });
@@ -785,13 +776,6 @@ export class AppComponent implements OnInit, OnDestroy {
     const key = index < 9 ? ` · ⌥⌘${index + 1}` : '';
     const by = agent.createdBy ? ` · created by ${agent.createdBy}` : '';
     return `${agent.name} — ${this.statusText(agent)}${key}${by}`;
-  }
-
-  /** + button: native menu of Claude Code (⌘T) and Terminal (⇧⌘T). */
-  openNewMenu(): void {
-    this.menu
-      .showNew((kind) => void this.newAgent(kind))
-      .catch((e: unknown) => this.error.set(`Could not open menu: ${errText(e)}`));
   }
 
   /** Tab ×: same as the menu's Remove (confirm first). */
@@ -1036,6 +1020,9 @@ export class AppComponent implements OnInit, OnDestroy {
     e.preventDefault();
     if (s.kind === 'new') {
       void this.newAgent(s.agent);
+    } else if (s.kind === 'restart') {
+      const agent = this.selectedAgent();
+      if (agent) void this.onMenuAction('restart', agent);
     } else if (s.kind === 'workspace') {
       const ws = this.workspaces()[s.index];
       if (ws) this.pickWorkspace(ws.id);

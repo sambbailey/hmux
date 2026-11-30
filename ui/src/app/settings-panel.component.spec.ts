@@ -67,7 +67,7 @@ describe('SettingsPanelComponent', () => {
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(el.querySelector('#settings-title')!.textContent).toBe('Settings');
     const items = Array.from(el.querySelectorAll('.nav-item')).map((b) => b.textContent!.trim());
-    expect(items).toEqual(['Agents', 'Notifications', 'Terminal', 'Claude Code', 'About']);
+    expect(items).toEqual(['Agents', 'Notifications', 'Terminal', 'About']);
     const heads = () => Array.from(el.querySelectorAll('h2')).map((h) => h.textContent!.trim());
     expect(heads()).toEqual(['Agents']);
     expect(el.querySelector('.nav-item.active')!.getAttribute('aria-current')).toBe('page');
@@ -122,24 +122,39 @@ describe('SettingsPanelComponent', () => {
     expect(api.updateSettings).toHaveBeenCalledWith({ ...DEFAULT_SETTINGS, claudeArgs: '--verbose' });
   });
 
-  it('default model select saves defaultModel (null for Claude Code default) and shows it in the preview', async () => {
-    const { f, q, api } = setup();
+  it('Agents page holds a Claude Code sub-section with the flags, model and hooks settings', async () => {
+    const { f, el } = await setup();
+    await nav(f, 'Agents');
+    expect(el.querySelector('h3.sub')!.textContent).toBe('Claude Code');
+    expect(el.querySelector('#flags')).not.toBeNull();
+    expect(el.querySelector('.hooks-state')).not.toBeNull();
+    expect(el.querySelector('.statusline')).not.toBeNull();
+  });
+
+  it('default model dropdown saves defaultModel (null for Claude Code default) and shows it in the preview', async () => {
+    const { f, q, api, el } = setup();
     await settle(f);
-    const sel = q<HTMLSelectElement>('select[aria-label="Default model"]');
+    const trig = () => q<HTMLButtonElement>('hmx-select button[aria-label="Default model"]');
+    const pick = async (label: string) => {
+      trig().click();
+      await settle(f);
+      Array.from(el.querySelectorAll<HTMLElement>('.panel .row'))
+        .find((r) => r.querySelector('.label')!.textContent === label)!
+        .click();
+      await settle(f);
+    };
     // The picker's list: Default (= null) first, then every model.
-    expect(Array.from(sel.options).map((o) => o.textContent!.trim())).toEqual(
+    trig().click();
+    await settle(f);
+    expect(Array.from(el.querySelectorAll('.panel .row .label')).map((o) => o.textContent)).toEqual(
       MODELS.map((m) => (m.note ? `${m.label} (${m.note})` : m.label)),
     );
-    expect(Array.from(sel.options).map((o) => o.value)).toEqual(['', ...MODELS.slice(1).map((m) => m.value)]);
-    expect(sel.value).toBe('');
-    sel.value = 'claude-sonnet-5-5';
-    sel.dispatchEvent(new Event('change'));
+    trig().click();
     await settle(f);
+    await pick('Sonnet 5.5');
     expect(api.updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ defaultModel: 'claude-sonnet-5-5' }));
     expect(q('.preview').textContent).toBe('claude --model claude-sonnet-5-5');
-    sel.value = '';
-    sel.dispatchEvent(new Event('change'));
-    await settle(f);
+    await pick('Default (recommended)');
     expect(api.updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ defaultModel: null }));
     expect(q('.preview').textContent).toBe('claude');
   });
@@ -228,7 +243,7 @@ describe('SettingsPanelComponent', () => {
       hooksStatus: vi.fn(async () => ({ installed: false, settingsPath: null })),
     });
     await settle(f);
-    await nav(f, 'Claude Code');
+    await nav(f, 'Agents');
     expect(q('.hooks-state').textContent).toContain('Not installed');
     q<HTMLButtonElement>('button.reinstall').click();
     await settle(f);
@@ -242,7 +257,7 @@ describe('SettingsPanelComponent', () => {
       hooksStatus: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json', devBuild: true })),
     });
     await settle(f);
-    await nav(f, 'Claude Code');
+    await nav(f, 'Agents');
     expect(q('.dev-hooks').textContent).toContain('Dev build: uses the hooks installed by hmux');
     const btn = q<HTMLButtonElement>('button.reinstall');
     expect(btn.disabled).toBe(true);
@@ -254,7 +269,7 @@ describe('SettingsPanelComponent', () => {
   it('prod build: no dev note, reinstall enabled', async () => {
     const { f, el, q } = setup();
     await settle(f);
-    await nav(f, 'Claude Code');
+    await nav(f, 'Agents');
     expect(el.querySelector('.dev-hooks')).toBeNull();
     expect(q<HTMLButtonElement>('button.reinstall').disabled).toBe(false);
   });
@@ -262,7 +277,7 @@ describe('SettingsPanelComponent', () => {
   it('skill toggle saves hmuxSkill and is off for dev builds', async () => {
     const { f, q, api } = setup();
     await settle(f);
-    await nav(f, 'Claude Code');
+    await nav(f, 'Agents');
     const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Teach Claude about hmux terminals"]');
     expect(sw().getAttribute('aria-checked')).toBe('false');
     expect(q('.skill').textContent).toContain('hmux term');
@@ -278,7 +293,7 @@ describe('SettingsPanelComponent', () => {
   it('statusline toggle saves hmuxStatusline on and off', async () => {
     const { f, q, api, host } = setup();
     await settle(f);
-    await nav(f, 'Claude Code');
+    await nav(f, 'Agents');
     const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Use hmux statusline"]');
     expect(sw().getAttribute('aria-checked')).toBe('false');
     expect(sw().disabled).toBe(false);
@@ -297,7 +312,7 @@ describe('SettingsPanelComponent', () => {
   it('usage meter toggle saves usageMeter on and off', async () => {
     const { f, q, api } = setup();
     await settle(f);
-    await nav(f, 'Claude Code');
+    await nav(f, 'Agents');
     const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Show usage in the title bar"]');
     expect(sw().getAttribute('aria-checked')).toBe('true');
     sw().click();
@@ -312,17 +327,16 @@ describe('SettingsPanelComponent', () => {
   it('usage polling: background toggle and interval select save the settings', async () => {
     const { f, q, api, el } = setup();
     await settle(f);
-    await nav(f, 'Claude Code');
+    await nav(f, 'Agents');
     const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Check usage in the background"]');
     expect(sw().getAttribute('aria-checked')).toBe('true');
     sw().click();
     await settle(f);
     expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, usageBackground: false });
-    const sel = q<HTMLSelectElement>('select[aria-label="Check usage every"]');
-    expect(Array.from(sel.options).map((o) => o.value)).toEqual(['1', '2', '5']);
-    expect(sel.value).toBe('1');
-    sel.value = '5';
-    sel.dispatchEvent(new Event('change'));
+    q<HTMLButtonElement>('hmx-select button[aria-label="Check usage every"]').click();
+    await settle(f);
+    expect(Array.from(el.querySelectorAll('.panel .row .label')).map((o) => o.textContent)).toEqual(['1 min', '2 min', '5 min']);
+    Array.from(el.querySelectorAll<HTMLElement>('.panel .row')).find((r) => r.textContent!.includes('5 min'))!.click();
     await settle(f);
     expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, usageBackground: false, usagePollMins: 5 });
     expect(el.querySelector('.usage-poll')).not.toBeNull();
@@ -335,7 +349,7 @@ describe('SettingsPanelComponent', () => {
       }),
     });
     await settle(f);
-    await nav(f, 'Claude Code');
+    await nav(f, 'Agents');
     q<HTMLButtonElement>('button[role=switch][aria-label="Use hmux statusline"]').click();
     await settle(f);
     expect(q('.save-state').textContent).toContain('not valid JSON');
@@ -346,7 +360,7 @@ describe('SettingsPanelComponent', () => {
   it('usage hint: shown with no usage and the statusline off, hidden otherwise', async () => {
     const { f, el, q, host } = setup();
     await settle(f);
-    await nav(f, 'Claude Code');
+    await nav(f, 'Agents');
     expect(q('.usage-hint').textContent).toContain('hmux-hook usage');
     host.settings.set({ ...DEFAULT_SETTINGS, hmuxStatusline: true });
     await settle(f);
@@ -356,7 +370,7 @@ describe('SettingsPanelComponent', () => {
       getUsage: vi.fn(async () => ({ fiveHour: { pct: 4, resetsAt: null }, sevenDay: null, observedMs: 1 })),
     });
     await settle(seen.f);
-    await nav(seen.f, 'Claude Code');
+    await nav(seen.f, 'Agents');
     expect(seen.el.querySelector('.usage-hint')).toBeNull();
   });
 
@@ -365,7 +379,7 @@ describe('SettingsPanelComponent', () => {
       hooksStatus: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json', devBuild: true })),
     });
     await settle(f);
-    await nav(f, 'Claude Code');
+    await nav(f, 'Agents');
     const sw = q<HTMLButtonElement>('button[role=switch][aria-label="Use hmux statusline"]');
     expect(sw.disabled).toBe(true);
     expect(q('.dev-statusline').textContent).toContain('Dev build');
