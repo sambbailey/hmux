@@ -21,6 +21,7 @@ const chunk = (blocks: TranscriptBlock[], offset: number, s: TranscriptStats = s
 const prompt = (text: string): TranscriptBlock => ({ kind: 'prompt', text });
 const text = (t: string): TranscriptBlock => ({ kind: 'text', text: t });
 const use = (id: string, name: string, arg = ''): TranscriptBlock => ({ kind: 'tool_use', id, name, arg, ts_ms: null });
+const useAt = (id: string, name: string, arg: string, ts: number): TranscriptBlock => ({ kind: 'tool_use', id, name, arg, ts_ms: ts });
 const res = (id: string, summary: string, body = summary): TranscriptBlock => ({ kind: 'tool_result', tool_use_id: id, is_error: false, summary, text: body, ts_ms: null });
 
 function setup(chunks: TranscriptChunk[], dto: SubagentDto = sub) {
@@ -159,6 +160,52 @@ describe('SubagentPanelComponent', () => {
     fresh.f.detectChanges();
     await flush(fresh.f);
     expect(q(fresh.el, '.stuck')).toBeNull();
+  });
+
+  it('names the running tool and how long it has run instead of "no activity" while a call is in flight', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(100_000);
+    const { f, el } = setup([chunk([prompt('go'), useAt('a', 'Bash', 'sleep 60', 40_000)], 10, stats(0, 40_000, 5))]);
+    f.detectChanges();
+    await flush(f);
+    expect(q(el, '.running-tool')!.textContent).toContain('Bash running for 1m 00s');
+    expect(q(el, '.stuck')).toBeNull();
+  });
+
+  it('shows no running tool for a finished subagent', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(100_000);
+    const { f, el } = setup([chunk([prompt('go'), useAt('a', 'Bash', 'sleep 60', 40_000)], 10, stats(0, 40_000, 5))], { ...sub, running: false });
+    f.detectChanges();
+    await flush(f);
+    expect(q(el, '.running-tool')).toBeNull();
+  });
+
+  it('a finished subagent never shows a call as running, and its last group is not forced open', async () => {
+    const { f, el } = setup([chunk([prompt('go'), use('a', 'Bash', 'sleep 60')], 10)], { ...sub, running: false });
+    f.detectChanges();
+    await flush(f);
+    expect(qa(el, '.call')).toHaveLength(0);
+    q(el, '.group-head')!.click();
+    f.detectChanges();
+    expect(q(el, '.call-result')!.textContent).toContain('no result');
+    expect(q(el, '.call-result')!.textContent).not.toContain('running');
+    expect(q(el, '.dot')!.classList.contains('run')).toBe(false);
+  });
+
+  it('call lines are buttons that report whether their result is open', async () => {
+    const { f, el } = setup([chunk([prompt('go'), use('a', 'Bash', 'ls'), res('a', 'ok', 'full output')], 10)], { ...sub, running: false });
+    f.detectChanges();
+    await flush(f);
+    q(el, '.group-head')!.click();
+    f.detectChanges();
+    const call = q(el, '.call')!;
+    expect(call.tagName).toBe('BUTTON');
+    expect(call.getAttribute('aria-expanded')).toBe('false');
+    call.click();
+    f.detectChanges();
+    expect(q(el, '.call')!.getAttribute('aria-expanded')).toBe('true');
+    expect(q(el, '.call-text')!.textContent).toContain('full output');
   });
 
   it('keeps the prompt and only the latest 1000 blocks, with a hidden-blocks marker', async () => {

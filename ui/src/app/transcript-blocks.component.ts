@@ -39,8 +39,8 @@ const PROMPT_LINES = 6;
           </button>
           @if (isOpen(it)) {
             @for (c of it.calls; track c.id) {
-              <div class="call" (click)="toggleCall(c.id)"><span class="dot" [class.run]="!c.result">●</span> <span class="name">{{ c.name }}</span><span class="arg">({{ c.arg }})</span></div>
-              <div class="call-result" [class.err]="c.result?.isError">⎿ {{ c.result ? c.result.summary : 'running…' }}</div>
+              <button type="button" class="call" [attr.aria-expanded]="callOpen().has(c.id)" (click)="toggleCall(c.id)"><span class="dot" [class.run]="!c.result && running()">●</span> <span class="name">{{ c.name }}</span><span class="arg">({{ c.arg }})</span></button>
+              <div class="call-result" [class.err]="c.result?.isError">⎿ {{ c.result ? c.result.summary : running() ? 'running…' : 'no result' }}</div>
               @if (callOpen().has(c.id) && c.result; as r) {
                 <pre class="call-text">{{ shown(c) }}</pre>
                 @if (r.text.length > PREVIEW && !moreOpen().has(c.id)) {
@@ -68,7 +68,7 @@ const PROMPT_LINES = 6;
     .group { padding: 4px 0; }
     .group-head { color: var(--text-3); }
     .chev { display: inline-block; width: 12px; }
-    .call { padding: 2px 0 0 14px; color: var(--text); cursor: default; }
+    .call { display: block; width: 100%; padding: 2px 0 0 14px; color: var(--text); cursor: default; }
     .dot { color: #6bb27b; }
     .dot.run { color: #c8a86b; }
     .name { font-weight: 600; }
@@ -83,6 +83,8 @@ export class TranscriptBlocksComponent {
   readonly items = input.required<Item[]>();
   /** Blocks dropped from the front by the cap; the marker sits after the pinned prompt. */
   readonly hiddenCount = input(0);
+  /** False once the subagent has finished: an unresolved call is then "no result", not running. */
+  readonly running = input(true);
 
   protected readonly PREVIEW = PREVIEW;
   protected readonly promptOpen = signal(false);
@@ -97,9 +99,9 @@ export class TranscriptBlocksComponent {
   protected summary(g: GroupItem): string {
     return groupSummary(g.calls);
   }
-  /** The active group is always open; a finished one opens on click. */
+  /** The active group of a running subagent is always open; any other opens on click. */
   protected isOpen(g: GroupItem): boolean {
-    return g.active || this.openGroups().has(g.calls[0].id);
+    return (g.active && this.running()) || this.openGroups().has(g.calls[0].id);
   }
   protected toggleGroup(g: GroupItem): void {
     this.toggle(this.openGroups, g.calls[0].id);

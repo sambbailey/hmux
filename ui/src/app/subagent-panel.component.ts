@@ -15,7 +15,7 @@ import {
 import { HmuxApi, SubagentDto, TranscriptBlock } from './api.service';
 import { TranscriptBlocksComponent } from './transcript-blocks.component';
 import { EMPTY_TOTALS, Totals, VERBS, addStats, formatElapsed, statusLine, stuckFor } from './transcript-status';
-import { buildView } from './transcript-view';
+import { GroupItem, buildView } from './transcript-view';
 
 /** Blocks kept besides the pinned prompt (the oldest are dropped). */
 const KEEP = 1000;
@@ -48,10 +48,12 @@ const VERB_MS = 4000;
       <div class="note">{{ n }}</div>
     }
     <div #scroller class="body" tabindex="0" aria-label="Subagent transcript" aria-live="off">
-      <hmx-transcript-blocks [items]="items()" [hiddenCount]="hidden()" />
+      <hmx-transcript-blocks [items]="items()" [hiddenCount]="hidden()" [running]="sub().running" />
     </div>
     <footer class="foot">
-      @if (stuck(); as s) {
+      @if (runningTool(); as r) {
+        <span class="running-tool">{{ r.name }} running for {{ elapsed(now() - r.since) }}</span>
+      } @else if (stuck(); as s) {
         <span class="stuck">no activity for {{ elapsed(s) }}</span>
       }
       @if (status(); as st) {
@@ -72,7 +74,7 @@ const VERB_MS = 4000;
     .body { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 14px 14px; outline: none; }
     .foot { flex: none; display: flex; align-items: center; gap: 14px; min-height: 28px; padding: 0 14px; border-top: 1px solid var(--hairline); font-size: 12px; color: var(--text-3); font-family: ui-monospace, 'SF Mono', Menlo, monospace; }
     .foot:empty { display: none; }
-    .stuck { color: #c8a86b; }
+    .stuck, .running-tool { color: #c8a86b; }
   `,
 })
 export class SubagentPanelComponent implements OnInit {
@@ -91,6 +93,13 @@ export class SubagentPanelComponent implements OnInit {
   protected readonly status = computed(() =>
     statusLine(this.totals(), this.sub().running, this.now(), VERBS[Math.floor(this.now() / VERB_MS) % VERBS.length]),
   );
+  /** The call in flight in the last group of a running subagent: busy, not stuck. */
+  protected readonly runningTool = computed(() => {
+    if (!this.sub().running) return null;
+    const last = [...this.items()].reverse().find((i): i is GroupItem => i.type === 'group');
+    const call = last?.active ? last.calls.filter((c) => !c.result && c.startedMs !== null).at(-1) : undefined;
+    return call ? { name: call.name, since: call.startedMs! } : null;
+  });
   protected readonly stuck = computed(() => stuckFor(this.totals(), this.sub().running, this.now(), STUCK_MS));
   protected readonly elapsed = formatElapsed;
 
