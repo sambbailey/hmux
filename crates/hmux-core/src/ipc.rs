@@ -216,23 +216,39 @@ impl HookServer {
     }
 
     /// [`HookServer::spawn`], also passing usage lines (plan usage and/or an
-    /// agent's model) to `on_usage`.
+    /// agent's model) to `on_usage`. Requests are answered `unsupported`.
     pub fn spawn_with(
         self,
         on_hook: impl Fn(HookMessage) + Send + Sync + 'static,
         on_usage: impl Fn(UsageMessage) + Send + Sync + 'static,
     ) -> std::thread::JoinHandle<()> {
-        let on_msg: OnMsg = Arc::new(move |m: WireMessage| match m {
-            WireMessage::Hook(h) => on_hook(h),
-            WireMessage::Request(_) => {}
-            WireMessage::Usage(u) => on_usage(u),
+        self.spawn_full(on_hook, on_usage, |r| {
+            Response::err(r.id, "unsupported", "this hmux does not serve requests")
+        })
+    }
+
+    /// [`HookServer::spawn_with`], also answering [`Request`]s: each runs
+    /// `on_request` on its own thread (handlers may call tmux), never on the
+    /// accept thread, and its [`Response`] is written back on the connection.
+    /// A request whose `v` is not [`PROTOCOL_VERSION`] is answered with a
+    /// `version` error without calling `on_request`.
+    pub fn spawn_full(
+        self,
+        on_hook: impl Fn(HookMessage) + Send + Sync + 'static,
+        on_usage: impl Fn(UsageMessage) + Send + Sync + 'static,
+        on_request: impl Fn(Request) -> Response + Send + Sync + 'static,
+    ) -> std::thread::JoinHandle<()> {
+        let h = Arc::new(Handlers {
+            on_hook: Box::new(on_hook),
+            on_usage: Box::new(on_usage),
+            on_request: Box::new(on_request),
         });
         std::thread::Builder::new()
             .name("hmux-hook-server".into())
             .spawn(move || {
                 for conn in self.listener.incoming() {
                     match conn {
-                        Ok(stream) => handle_conn(stream, &on_msg),
+                        Ok(stream) => handle_conn(stream, &h),
                         Err(e) => eprintln!("hmux ipc: accept failed: {e}"),
                     }
                 }
@@ -241,19 +257,26 @@ impl HookServer {
     }
 }
 
-type OnMsg = Arc<dyn Fn(WireMessage) + Send + Sync>;
+struct Handlers {
+    on_hook: Box<dyn Fn(HookMessage) + Send + Sync>,
+    on_usage: Box<dyn Fn(UsageMessage) + Send + Sync>,
+    on_request: Box<dyn Fn(Request) -> Response + Send + Sync>,
+}
 
-fn handle_conn(mut stream: UnixStream, on_msg: &OnMsg) {
+/// How long a reply may take to write.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn handle_conn(mut stream: UnixStream, h: &Arc<Handlers>) {
     let start = Instant::now();
     let mut buf = Vec::new();
-    if read_lines(&mut stream, &mut buf, start + INLINE_BUDGET, on_msg) {
+    if read_lines(&mut stream, &mut buf, start + INLINE_BUDGET, h) {
         return;
     }
-    let on_msg = on_msg.clone();
+    let h = h.clone();
     let spawned = std::thread::Builder::new()
         .name("hmux-hook-conn".into())
         .spawn(move || {
-            read_lines(&mut stream, &mut buf, start + CLIENT_DEADLINE, &on_msg);
+            read_lines(&mut stream, &mut buf, start + CLIENT_DEADLINE, &h);
         });
     if let Err(e) = spawned {
         eprintln!("hmux ipc: could not spawn connection thread: {e}");
@@ -263,7 +286,7 @@ fn handle_conn(mut stream: UnixStream, on_msg: &OnMsg) {
 /// Read until EOF or `deadline`, delivering each complete line as it
 /// arrives. Returns true when the connection is finished (EOF, error, or
 /// deadline), false when the deadline passed with the client still open.
-fn read_lines(stream: &mut UnixStream, buf: &mut Vec<u8>, deadline: Instant, on_msg: &OnMsg) -> bool {
+fn read_lines(stream: &mut UnixStream, buf: &mut Vec<u8>, deadline: Instant, h: &Arc<Handlers>) -> bool {
     let mut chunk = [0u8; 8192];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -277,14 +300,14 @@ fn read_lines(stream: &mut UnixStream, buf: &mut Vec<u8>, deadline: Instant, on_
             Ok(0) => {
                 // EOF: a final line without a trailing newline counts too.
                 let rest = std::mem::take(buf);
-                deliver_line(&rest, on_msg);
+                deliver_line(&rest, stream, h);
                 return true;
             }
             Ok(n) => {
                 buf.extend_from_slice(&chunk[..n]);
                 while let Some(i) = buf.iter().position(|b| *b == b'\n') {
                     let line: Vec<u8> = buf.drain(..=i).collect();
-                    deliver_line(&line, on_msg);
+                    deliver_line(&line, stream, h);
                 }
                 if buf.len() > MAX_LINE {
                     eprintln!("hmux ipc: line over {MAX_LINE} bytes; dropping connection");
@@ -303,12 +326,35 @@ fn read_lines(stream: &mut UnixStream, buf: &mut Vec<u8>, deadline: Instant, on_
     }
 }
 
-fn deliver_line(line: &[u8], on_msg: &OnMsg) {
+fn deliver_line(line: &[u8], stream: &UnixStream, h: &Arc<Handlers>) {
     if line.iter().all(u8::is_ascii_whitespace) {
         return;
     }
     match serde_json::from_slice::<WireMessage>(line) {
-        Ok(m) => on_msg(m),
+        Ok(WireMessage::Hook(m)) => (h.on_hook)(m),
+        Ok(WireMessage::Usage(m)) => (h.on_usage)(m),
+        Ok(WireMessage::Request(r)) => {
+            let Ok(mut out) = stream.try_clone() else {
+                eprintln!("hmux ipc: cannot clone stream for reply");
+                return;
+            };
+            let h = h.clone();
+            let spawned = std::thread::Builder::new().name("hmux-request".into()).spawn(move || {
+                let resp = if r.v != PROTOCOL_VERSION {
+                    Response::err(r.id, "version", format!("unsupported protocol version {}", r.v))
+                } else {
+                    (h.on_request)(r)
+                };
+                let Ok(mut bytes) = serde_json::to_vec(&resp) else { return };
+                bytes.push(b'\n');
+                let _ = out.set_write_timeout(Some(REPLY_TIMEOUT));
+                let _ = out.write_all(&bytes);
+                let _ = out.flush();
+            });
+            if let Err(e) = spawned {
+                eprintln!("hmux ipc: could not spawn request thread: {e}");
+            }
+        }
         Err(e) => eprintln!("hmux ipc: skipping malformed line: {e}"),
     }
 }
@@ -545,5 +591,92 @@ mod tests {
         let ok = Response::ok(4, serde_json::json!({"a": 1}));
         assert!(ok.ok && ok.error.is_none());
         assert_eq!(ok.data.unwrap()["a"], 1);
+    }
+
+    fn req(id: u64, op: &str, args: serde_json::Value) -> Request {
+        Request { v: PROTOCOL_VERSION, id, agent_id: "a1".into(), op: op.into(), args, pane: None, session_id: None }
+    }
+
+    fn echo_server(sock: &Path, delay: Duration) -> mpsc::Receiver<HookMessage> {
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let _h = HookServer::bind(sock).unwrap().spawn_full(
+            move |m| {
+                let _ = tx.lock().unwrap().send(m);
+            },
+            |_| {},
+            move |r| {
+                std::thread::sleep(delay);
+                Response::ok(r.id, r.args)
+            },
+        );
+        rx
+    }
+
+    #[test]
+    fn request_gets_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("hmux.sock");
+        let _rx = echo_server(&sock, Duration::ZERO);
+        let r = request(&sock, &req(5, "echo", serde_json::json!({"k": "v"})), Duration::from_secs(2)).unwrap();
+        assert!(r.ok);
+        assert_eq!((r.id, r.data.unwrap()["k"].clone()), (5, serde_json::json!("v")));
+    }
+
+    #[test]
+    fn slow_request_does_not_block_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("hmux.sock");
+        let rx = echo_server(&sock, Duration::from_millis(500));
+        let s2 = sock.clone();
+        let t = std::thread::spawn(move || request(&s2, &req(1, "echo", serde_json::json!(null)), Duration::from_secs(3)));
+        std::thread::sleep(Duration::from_millis(100));
+        let start = Instant::now();
+        send(&sock, &msg(1), Duration::from_millis(300)).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), msg(1));
+        assert!(start.elapsed() < Duration::from_millis(100), "{:?}", start.elapsed());
+        assert!(t.join().unwrap().unwrap().ok);
+    }
+
+    #[test]
+    fn wrong_version_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("hmux.sock");
+        let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let c = called.clone();
+        let _h = HookServer::bind(&sock).unwrap().spawn_full(
+            |_| {},
+            |_| {},
+            move |r| {
+                c.store(true, std::sync::atomic::Ordering::SeqCst);
+                Response::ok(r.id, serde_json::json!(null))
+            },
+        );
+        let mut bad = req(2, "echo", serde_json::json!(null));
+        bad.v = 99;
+        let r = request(&sock, &bad, Duration::from_secs(2)).unwrap();
+        assert!(!r.ok);
+        assert_eq!(r.error.unwrap().code, "version");
+        assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn hung_handler_times_out_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("hmux.sock");
+        let _rx = echo_server(&sock, Duration::from_secs(3));
+        let start = Instant::now();
+        let e = request(&sock, &req(1, "echo", serde_json::json!(null)), Duration::from_millis(300)).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn spawn_with_answers_requests_unsupported() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("hmux.sock");
+        let _h = HookServer::bind(&sock).unwrap().spawn_with(|_| {}, |_| {});
+        let r = request(&sock, &req(1, "x", serde_json::json!(null)), Duration::from_secs(2)).unwrap();
+        assert_eq!(r.error.unwrap().code, "unsupported");
     }
 }
