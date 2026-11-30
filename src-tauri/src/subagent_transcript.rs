@@ -800,7 +800,7 @@ mod tests {
         let full = user("first");
         let second = user("second");
         let (head, tail) = second.split_at(second.len() / 2);
-        let p = write(dir.path(), &[full.clone()], Some(head));
+        let p = write(dir.path(), std::slice::from_ref(&full), Some(head));
         let (blocks, _, off) = read_blocks(&p, 0, 100);
         assert_eq!(blocks.len(), 1);
         assert_eq!(off, full.len() as u64 + 1, "stops before the unfinished line");

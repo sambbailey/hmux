@@ -2,6 +2,11 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "hmux Dev",
   "identifier": "com.hmux.app.dev",
+  "app": {
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost http://localhost:4200 ws://localhost:4200"
+    }
+  },
   "bundle": {
     "icon": [
       "icons-dev/32x32.png",

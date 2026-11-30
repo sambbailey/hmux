@@ -81,7 +81,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
                 eventlog::log(format!("hmux cli link skipped: {e}"));
             }
         }
-        None => eventlog::log("hmux cli link skipped: no executable dir".to_string()),
+        None => eventlog::log("hmux cli link skipped: no executable dir"),
     }
     eventlog::log(format!("startup data_dir {} flavor {}", paths.data_dir.display(), FLAVOR.as_str()));
     for line in data_migration {

@@ -825,7 +825,7 @@ mod tests {
             &mut sink,
         );
         assert!(sink.0.last().unwrap().is_empty());
-        assert!(f.state.teammates.lock().unwrap().get(&f.agent).map_or(true, |v| v.is_empty()));
+        assert!(f.state.teammates.lock().unwrap().get(&f.agent).is_none_or(|v| v.is_empty()));
     }
 
     #[test]
@@ -869,7 +869,7 @@ mod tests {
         let mut sink = RecSink::default();
         let m = HookMessage { pane: Some("%3".into()), ..msg_sub(&f.agent, HookEvent::SubagentStarted) };
         handle_msg(&f.state, m, &mut sink);
-        assert!(f.state.subagents.lock().unwrap().get(&f.agent).map_or(true, |l| l.all.is_empty()));
+        assert!(f.state.subagents.lock().unwrap().get(&f.agent).is_none_or(|l| l.all.is_empty()));
         // The same event from the lead's own pane is tracked.
         let m = HookMessage { pane: Some("%0".into()), ..msg_sub(&f.agent, HookEvent::SubagentStarted) };
         handle_msg(&f.state, m, &mut sink);
@@ -1340,7 +1340,7 @@ mod tests {
         assert_eq!(lead_status(&f), Status::Running);
         assert_eq!(sink.0.len(), events);
         assert!(f.banners.lock().unwrap().is_empty());
-        assert!(f.state.subagents.lock().unwrap().get(&f.agent).map_or(true, |l| l.all.is_empty()));
+        assert!(f.state.subagents.lock().unwrap().get(&f.agent).is_none_or(|l| l.all.is_empty()));
         // The lead's own events still apply.
         handle_msg(&f.state, from_lead(msg_pane(&f.agent, HookEvent::Stopped { last_message: None }, "%0")), &mut sink);
         assert_eq!(lead_status(&f), Status::Done);

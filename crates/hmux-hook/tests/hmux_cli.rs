@@ -279,7 +279,7 @@ fn qa_app_ops_send_their_args() {
     let dir = tempfile::tempdir().unwrap();
     let (sock, rx) = serve(dir.path(), |r| Response::ok(r.id, json!({})));
     let s = sock.to_str().unwrap();
-    let mut seen = |args: &[&str]| {
+    let seen = |args: &[&str]| {
         let mut full: Vec<&str> = vec!["qa"];
         full.extend_from_slice(args);
         full.extend_from_slice(&["--socket", s]);
