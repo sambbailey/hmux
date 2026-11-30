@@ -19,3 +19,19 @@ the "created by agent 3" tooltip in the Dev window. Automated: UI spec
 `tab_title_mentions_creator`; Rust `new_does_not_change_selection`.
 Not exercised from inside a real Claude tab (PATH injection) yet: only the
 symlink and `session_path` unit tests cover it.
+
+## Context readout — hmux QA with the driver (2026-11-30)
+
+Build: `scripts/build-qa.sh --open`; driven with `hmux qa …`. A throwaway project and a Claude-kind tab (`ctx-agent`) in the QA app; statusline pushes simulated with `target/debug/hmux-hook usage` (agent id + QA socket).
+
+| Push | Footer `.pf-right` | Result |
+|---|---|---|
+| none yet | model pill only | no `ctx` pill |
+| 6.4 | `ctx 6%`, no colour class | PASS |
+| 69.6 / 72 / 89 | `ctx 70%` / 72% / 89%, `warn` | PASS (70 = rounded 69.6) |
+| 95 | `ctx 95%`, `danger`, colour rgb(239,106,111) | PASS |
+| 0 | `ctx 0%` | PASS |
+| `null`, or no `context_window` | pill gone | PASS |
+| back to 55 | `ctx 55%` | PASS |
+
+Order is ctx, model picker, effort picker; the pill is 30px high like its neighbours; tooltip `Context window: N% used`. Screenshot checked by eye: red `ctx 95%` left of `Default · Opus 5.5 ⌃` and `High ⌃`. The throwaway agent sat at Claude's folder-trust prompt (not answered); the QA app, its tmux server, its store and the temp project were removed afterwards.
