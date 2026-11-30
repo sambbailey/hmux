@@ -1,0 +1,177 @@
+//! `claude auth status|login|logout`, run by hmux so the Claude tab can show
+//! the account and switch it. hmux never handles credentials: it only runs
+//! the user's own Claude Code and reads what it prints.
+
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use super::launch::scrub_env;
+
+/// Who Claude Code is logged in as.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthStatus {
+    pub logged_in: bool,
+    pub email: Option<String>,
+    pub org_name: Option<String>,
+    /// The subscription type (`pro`, `max`, `team`, ...).
+    pub plan: Option<String>,
+}
+
+/// The fields of `claude auth status --json` hmux uses; the rest is ignored.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawStatus {
+    logged_in: bool,
+    email: Option<String>,
+    org_name: Option<String>,
+    subscription_type: Option<String>,
+}
+
+/// Parse the output of `claude auth status --json`.
+pub fn parse_status(json: &str) -> Result<AuthStatus, String> {
+    let r: RawStatus = serde_json::from_str(json).map_err(|e| format!("couldn't read the login status: {e}"))?;
+    Ok(AuthStatus { logged_in: r.logged_in, email: r.email, org_name: r.org_name, plan: r.subscription_type })
+}
+
+/// What `claude auth login` did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LoginOutcome {
+    Done,
+    /// Claude Code needs a real terminal to log in.
+    NeedsTerminal,
+}
+
+/// How much of stderr an error keeps.
+const STDERR_TAIL: usize = 500;
+
+/// Read what a finished `claude auth login` means.
+pub fn login_outcome(out: &Output) -> Result<LoginOutcome, String> {
+    if out.status.success() {
+        return Ok(LoginOutcome::Done);
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let lower = stderr.to_lowercase();
+    if ["tty", "raw mode", "interactive"].iter().any(|k| lower.contains(k)) {
+        return Ok(LoginOutcome::NeedsTerminal);
+    }
+    let chars: Vec<char> = stderr.trim().chars().collect();
+    Err(chars[chars.len().saturating_sub(STDERR_TAIL)..].iter().collect())
+}
+
+/// Run `claude` with `args`: no stdin, a scrubbed environment plus the login
+/// `PATH`. Killed after `timeout` (error `"timed out"`).
+pub fn run_auth(claude: &Path, args: &[&str], timeout: Duration) -> Result<Output, String> {
+    let mut env = scrub_env(std::env::vars_os());
+    env.retain(|(k, _)| k != "PATH");
+    env.push(("PATH".into(), hmux_core::paths::login_path().into()));
+    let mut child = Command::new(claude)
+        .args(args)
+        .env_clear()
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("couldn't run Claude Code: {e}"))?;
+    let drain = |mut r: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = r.read_to_end(&mut buf);
+            buf
+        })
+    };
+    let out_h = drain(Box::new(child.stdout.take().expect("piped")));
+    let err_h = drain(Box::new(child.stderr.take().expect("piped")));
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(s) => break s,
+            None if start.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("timed out".into());
+            }
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    Ok(Output {
+        status,
+        stdout: out_h.join().unwrap_or_default(),
+        stderr: err_h.join().unwrap_or_default(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+    use std::path::PathBuf;
+
+    fn fake_output(code: i32, stdout: &str, stderr: &str) -> Output {
+        Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        }
+    }
+
+    fn script(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join("claude");
+        std::fs::write(&p, body).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    #[test]
+    fn parse_status_reads_account() {
+        let s = parse_status(r#"{"loggedIn":true,"email":"a@b.c","orgName":"Acme","subscriptionType":"team","authMethod":"claude.ai"}"#).unwrap();
+        assert_eq!(s, AuthStatus { logged_in: true, email: Some("a@b.c".into()), org_name: Some("Acme".into()), plan: Some("team".into()) });
+    }
+    #[test]
+    fn parse_status_logged_out_has_no_account() {
+        assert_eq!(parse_status(r#"{"loggedIn":false}"#).unwrap(), AuthStatus { logged_in: false, email: None, org_name: None, plan: None });
+    }
+    #[test]
+    fn parse_status_rejects_garbage() {
+        assert!(parse_status("nope").is_err());
+    }
+
+    #[test]
+    fn login_falls_back_when_no_tty() {
+        let out = fake_output(1, "", "Error: Raw mode is not supported on the current process.stdin");
+        assert_eq!(login_outcome(&out).unwrap(), LoginOutcome::NeedsTerminal);
+    }
+    #[test]
+    fn login_success_is_done() {
+        assert_eq!(login_outcome(&fake_output(0, "Logged in", "")).unwrap(), LoginOutcome::Done);
+    }
+    #[test]
+    fn login_other_failure_is_error() {
+        assert!(login_outcome(&fake_output(1, "", "network down")).unwrap_err().contains("network down"));
+    }
+
+    #[test]
+    fn auth_run_times_out() {
+        let d = tempfile::tempdir().unwrap();
+        let slow = script(d.path(), "#!/bin/sh\nsleep 5\n");
+        let e = run_auth(&slow, &["auth", "login"], Duration::from_millis(200)).unwrap_err();
+        assert_eq!(e, "timed out");
+    }
+    #[test]
+    fn auth_run_does_not_leak_claude_env() {
+        let d = tempfile::tempdir().unwrap();
+        let env_dump = script(d.path(), "#!/bin/sh\nenv\n");
+        std::env::set_var("CLAUDE_HMUX_LEAK_TEST", "leak");
+        let out = run_auth(&env_dump, &[], Duration::from_secs(5)).unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("PATH="), "login PATH is set");
+        assert!(!text.contains("CLAUDE_HMUX_LEAK_TEST"));
+    }
+}

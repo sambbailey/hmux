@@ -10,6 +10,7 @@
 //! focus handling as a Claude Code tab. Conversation text is never logged.
 
 pub mod app;
+pub mod auth;
 pub mod blocks;
 pub mod launch;
 

@@ -717,6 +717,51 @@ pub fn acp_login(state: State<'_, AppState>, workspace_id: String) -> CmdResult<
     Ok(AgentDto::from(store.agent(&id).expect("just added")))
 }
 
+/// The installed Claude Code, found with the login `PATH`.
+fn claude_binary() -> CmdResult<std::path::PathBuf> {
+    let path = hmux_core::paths::login_path();
+    crate::acp_runtime::launch::find_claude(Some(std::ffi::OsStr::new(&path)), dirs::home_dir().as_deref())
+        .ok_or_else(|| "Claude Code isn't installed".to_string())
+}
+
+/// Run `claude <args>` off the async runtime's threads.
+async fn run_claude_auth(args: &'static [&'static str], timeout: std::time::Duration) -> CmdResult<std::process::Output> {
+    let claude = claude_binary()?;
+    tauri::async_runtime::spawn_blocking(move || crate::acp_runtime::auth::run_auth(&claude, args, timeout))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Who Claude Code is logged in as.
+#[tauri::command]
+pub async fn acp_auth_status() -> CmdResult<crate::acp_runtime::auth::AuthStatus> {
+    let out = run_claude_auth(&["auth", "status", "--json"], std::time::Duration::from_secs(10)).await?;
+    crate::acp_runtime::auth::parse_status(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Run `claude auth login`; on success every Claude tab reloads with the new account.
+#[tauri::command]
+pub async fn acp_auth_login(state: State<'_, AppState>) -> CmdResult<crate::acp_runtime::auth::LoginOutcome> {
+    let out = run_claude_auth(&["auth", "login"], std::time::Duration::from_secs(300)).await?;
+    let outcome = crate::acp_runtime::auth::login_outcome(&out)?;
+    if outcome == crate::acp_runtime::auth::LoginOutcome::Done {
+        acp(&state)?.reload_all();
+    }
+    Ok(outcome)
+}
+
+/// Run `claude auth logout`, then reload every Claude tab.
+#[tauri::command]
+pub async fn acp_auth_logout(state: State<'_, AppState>) -> CmdResult<()> {
+    let out = run_claude_auth(&["auth", "logout"], std::time::Duration::from_secs(10)).await?;
+    if !out.status.success() {
+        let e = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if e.is_empty() { "logout failed".into() } else { e });
+    }
+    acp(&state)?.reload_all();
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
