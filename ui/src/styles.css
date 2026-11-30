@@ -50,13 +50,21 @@ body {
 ::-webkit-scrollbar-thumb { background: transparent; border-radius: 4px; }
 *:hover::-webkit-scrollbar-thumb { background: #2a2a30; }
 
-/* "DEV" tag next to the project dropdown in hmux Dev builds (here, not in
-   AppComponent, whose component-style budget is nearly full). */
-.dev-tag {
-  flex: none; margin-left: 2px; padding: 3px 6px 2px; border-radius: 999px;
-  font-size: 10px; font-weight: 700; line-height: 1; letter-spacing: 0.06em;
-  background: #f5a524; color: #1b1407; user-select: none; -webkit-user-select: none;
+/* Small status tags: the build next to the project dropdown (Dev, QA) and
+   the Claude tab's Beta. One quiet look: a tinted hairline pill in tight
+   caps; the tone sets the colour. (Global: AppComponent's style budget is
+   nearly full, and the menu and chat pane use it too.) */
+.hmx-tag {
+  --tag: #a1a1a8;
+  flex: none; display: inline-flex; align-items: center; height: 15px; padding: 0 5px; box-sizing: border-box;
+  border-radius: 3px; border: 1px solid color-mix(in srgb, var(--tag) 40%, transparent); background: transparent;
+  color: var(--tag); font-family: var(--font-sans); font-size: 9px; font-weight: 600; line-height: 1;
+  letter-spacing: 0.08em; text-transform: uppercase; white-space: nowrap; user-select: none; -webkit-user-select: none;
 }
+.hmx-tag[data-tone='dev'] { --tag: #f5a524; }
+.hmx-tag[data-tone='qa'] { --tag: #a78bfa; }
+.hmx-tag[data-tone='beta'] { --tag: #d9805f; }
+.chrome hmx-project-menu + .hmx-tag { margin-left: 4px; }
 
 /* Shared "pill + popover" look: the title-bar usage meter and the pane
    footer's model picker use these classes so both stay identical. Components

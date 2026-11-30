@@ -63,7 +63,7 @@ export class ChatDrafts {
         } @else if (loaded()) {
           <div class="welcome">
             <svg class="logo" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="logo" fill="currentColor"/></svg>
-            <h2>Claude</h2>
+            <h2>Claude <span class="hmx-tag" data-tone="beta">Beta</span></h2>
             <p>Ask Claude to work in this project. It asks before it runs a tool or changes a file.</p>
           </div>
         }
@@ -187,7 +187,7 @@ export class ChatDrafts {
       padding: 24px; text-align: center; user-select: none; -webkit-user-select: none; animation: fade-in 160ms var(--ease);
     }
     .logo { color: #c96f50; margin-bottom: 4px; }
-    .welcome h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
+    .welcome h2 { margin: 0; display: inline-flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; color: var(--text); }
     .welcome p { margin: 0; max-width: 340px; color: var(--text-2); text-wrap: pretty; }
     .loading { padding: 14px 0; color: var(--text-3); font-size: 12px; }
     /* A message sent while Claude starts: shown dimmed until Claude has it. */
@@ -220,7 +220,7 @@ export class ChatDrafts {
     /* Composer */
     .composer { flex: none; }
     .box {
-      display: flex; flex-direction: column; gap: 6px; padding: 8px 8px 8px 14px; border-radius: 12px;
+      display: flex; flex-direction: column; gap: 6px; padding: 8px 8px 8px 14px; border-radius: 8px;
       background: #111113; border: 1px solid var(--field-border);
       transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
     }
@@ -232,6 +232,7 @@ export class ChatDrafts {
       flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 7px;
       background: transparent; color: var(--text-3); cursor: default; transition: background-color 120ms var(--ease), color 120ms var(--ease);
     }
+    .expand { border-radius: 5px; }
     .expand:hover { background: var(--hover); color: var(--text); }
     .expand:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     /* Expanded: a tall editor; expand at the top right, send at the bottom right. */
@@ -243,7 +244,7 @@ export class ChatDrafts {
     .files { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
     .file {
       display: inline-flex; align-items: center; gap: 6px; height: 24px; max-width: 260px; padding: 0 4px 0 8px;
-      border-radius: 6px; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border); color: var(--text);
+      border-radius: 4px; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border); color: var(--text);
       font-family: var(--font-mono); font-size: 12px; animation: fade-in 120ms var(--ease);
     }
     .f-icon { flex: none; color: var(--text-3); }
@@ -265,7 +266,7 @@ export class ChatDrafts {
     }
     textarea::placeholder { color: var(--text-3); }
     .send, .stop {
-      flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border-radius: 7px; cursor: default;
+      flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border-radius: 5px; cursor: default;
       transition: background-color 120ms var(--ease), opacity 120ms var(--ease);
     }
     .send { border: 0; background: var(--primary-bg); color: var(--primary-fg); }

@@ -91,7 +91,7 @@ function typingInField(el: Element | null): boolean {
             />
           }
           @if (flavorTag(); as tag) {
-            <span class="dev-tag" [title]="tag.title">{{ tag.label }}</span>
+            <span class="hmx-tag" [attr.data-tone]="tag.tone" [title]="tag.title">{{ tag.label }}</span>
           }
           <span class="divider" aria-hidden="true"></span>
           <div class="tabs-wrap">
@@ -603,7 +603,7 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly version = signal<string | null>(null);
   /** hmux Dev build (compile-time flavour): shows a DEV tag in the title bar. */
   /** Title-bar tag for the side-by-side builds (DEV / QA); none in prod. */
-  readonly flavorTag = signal<{ label: string; title: string } | null>(null);
+  readonly flavorTag = signal<{ label: string; tone: string; title: string } | null>(null);
   /** Settings is a modal over the pane (which stays mounted behind it). */
   readonly settingsOpen = signal(false);
   /** ⌘K command palette, also a modal over the pane. */
@@ -774,9 +774,9 @@ export class AppComponent implements OnInit, OnDestroy {
       (f) => {
         this.flavorTag.set(
           f === 'dev'
-            ? { label: 'DEV', title: 'hmux Dev build: separate data, tmux server and app from hmux' }
+            ? { label: 'Dev', tone: 'dev', title: 'hmux Dev build: separate data, tmux server and app from hmux' }
             : f === 'qa'
-              ? { label: 'QA', title: 'hmux QA build: its own data, tmux server and app, for testing' }
+              ? { label: 'QA', tone: 'qa', title: 'hmux QA build: its own data, tmux server and app, for testing' }
               : null,
         );
       },

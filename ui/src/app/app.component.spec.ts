@@ -347,14 +347,15 @@ describe('AppComponent', () => {
     setup(twoAgents);
     const f = await render();
     await settle(f);
-    expect(f.nativeElement.querySelector('.dev-tag')).toBeNull();
+    expect(f.nativeElement.querySelector('.chrome .hmx-tag')).toBeNull();
   });
 
   it('shows a QA tag, not DEV, in a qa build', async () => {
     setup(twoAgents, { appFlavor: async () => 'qa' });
     const f = await render();
-    const tag = (f.nativeElement as HTMLElement).querySelector('.chrome hmx-project-menu + .dev-tag');
+    const tag = (f.nativeElement as HTMLElement).querySelector('.chrome hmx-project-menu + .hmx-tag');
     expect(tag?.textContent?.trim()).toBe('QA');
+    expect(tag?.getAttribute('data-tone')).toBe('qa');
     expect(tag?.getAttribute('title')).toContain('hmux QA');
     f.destroy();
   });
@@ -363,8 +364,9 @@ describe('AppComponent', () => {
     setup(twoAgents, { appFlavor: async () => 'dev' });
     const f = await render();
     await settle(f);
-    const tag = (f.nativeElement as HTMLElement).querySelector('.chrome hmx-project-menu + .dev-tag');
-    expect(tag?.textContent?.trim()).toBe('DEV');
+    const tag = (f.nativeElement as HTMLElement).querySelector('.chrome hmx-project-menu + .hmx-tag');
+    expect(tag?.textContent?.trim()).toBe('Dev');
+    expect(tag?.getAttribute('data-tone')).toBe('dev');
   });
 
   describe('settings', () => {
