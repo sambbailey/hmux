@@ -279,6 +279,22 @@ impl CoreState {
         }
     }
 
+    /// Mark an agent `to`, persist and emit, without tmux (ACP agents, which
+    /// have no tmux session).
+    pub fn set_status_direct(&self, agent_id: &str, to: Status, why: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
+        let mut store = lock(&self.store);
+        if let Some(a) = store.agent_mut(&AgentId(agent_id.to_string())) {
+            eventlog::log(format!("transition {agent_id} {} → {} ({why})", status_name(a.status), status_name(to)));
+            a.status = to;
+            a.status_changed_ms = now_ms();
+            a.claude_active = false;
+        }
+        store.save()?;
+        drop(store);
+        sink.agent_status(agent_id, to, false);
+        Ok(())
+    }
+
     /// Rename an agent (trimmed, 1–40 chars), persist and emit
     /// `agent-updated`. Returns the stored name.
     pub fn rename_agent(
@@ -449,6 +465,8 @@ pub struct AppState {
     /// Shared with each pane's exit callback so it can drop its own entry.
     pub ptys: Arc<Mutex<PaneMap>>,
     next_gen: AtomicU64,
+    /// Claude (ACP) tabs' adapters; set once at app setup.
+    pub acp: std::sync::OnceLock<crate::acp_runtime::AcpRuntime>,
 }
 
 impl Deref for AppState {
@@ -465,6 +483,7 @@ impl AppState {
             tmux,
             ptys: Arc::new(Mutex::new(HashMap::new())),
             next_gen: AtomicU64::new(1),
+            acp: std::sync::OnceLock::new(),
         }
     }
 
@@ -592,24 +611,17 @@ impl AppState {
     }
 
     /// End an ACP agent's adapter process, if one runs.
-    pub fn acp_stop(&self, _agent_id: &str) {
-        // Task 5: AcpRuntime::stop.
+    pub fn acp_stop(&self, agent_id: &str) {
+        if let Some(rt) = self.acp.get() {
+            rt.stop(agent_id);
+        }
     }
 
-    /// Mark an agent `to`, persist and emit (for ACP agents, which have no
-    /// tmux session to act on).
-    fn set_status_without_tmux(&self, agent_id: &str, to: Status, why: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
-        let mut store = lock(&self.store);
-        if let Some(a) = store.agent_mut(&AgentId(agent_id.to_string())) {
-            eventlog::log(format!("transition {agent_id} {} → {} ({why})", status_name(a.status), status_name(to)));
-            a.status = to;
-            a.status_changed_ms = now_ms();
-            a.claude_active = false;
+    /// End an ACP agent's adapter and forget its conversation (removed).
+    pub fn acp_forget(&self, agent_id: &str) {
+        if let Some(rt) = self.acp.get() {
+            rt.forget(agent_id);
         }
-        store.save()?;
-        drop(store);
-        sink.agent_status(agent_id, to, false);
-        Ok(())
     }
 
     /// The agent's tmux session name, read under a short store lock.
@@ -628,7 +640,7 @@ impl AppState {
     pub fn stop_agent(&self, agent_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
         if self.is_acp(agent_id) {
             self.acp_stop(agent_id);
-            return self.set_status_without_tmux(agent_id, Status::Stopped, "stop", sink);
+            return self.set_status_direct(agent_id, Status::Stopped, "stop", sink);
         }
         let id = AgentId(agent_id.to_string());
         let session = self.session_of(agent_id)?;
@@ -658,7 +670,7 @@ impl AppState {
         let id = AgentId(agent_id.to_string());
         let session = self.session_of(agent_id)?;
         if self.is_acp(agent_id) {
-            self.acp_stop(agent_id);
+            self.acp_forget(agent_id);
         } else {
             self.detach(agent_id);
             self.tmux.kill_session_if_exists(&session)?;
@@ -698,7 +710,7 @@ impl AppState {
                 .collect();
             for (id, session, has_tmux) in &agents {
                 if !has_tmux {
-                    self.acp_stop(id);
+                    self.acp_forget(id);
                     eventlog::log(format!("agent removed {id} (acp)"));
                     continue;
                 }
@@ -747,7 +759,7 @@ impl AppState {
         if self.is_acp(agent_id) {
             // The adapter starts again on the tab's next prompt (lazy start).
             self.acp_stop(agent_id);
-            return self.set_status_without_tmux(agent_id, Status::Idle, "restart", sink);
+            return self.set_status_direct(agent_id, Status::Idle, "restart", sink);
         }
         self.detach(agent_id);
         let id = AgentId(agent_id.to_string());

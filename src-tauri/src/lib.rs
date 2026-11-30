@@ -149,7 +149,12 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         let _ = claude_skill_setup::apply_for(FLAVOR, true);
     }
     let core = Arc::new(CoreState::new(store, paths, notifier).with_settings(settings));
-    app.manage(AppState::new(core, tmux));
+    app.manage(AppState::new(core.clone(), tmux));
+    let _ = app.state::<AppState>().acp.set(acp_runtime::AcpRuntime::new(
+        core,
+        Arc::new(acp_runtime::app::AppAcpSink(app.handle().clone())),
+        acp_runtime::app::real_launcher(FLAVOR),
+    ));
     #[cfg(feature = "qa")]
     app.manage(Arc::new(qa_driver::QaResults::new()));
 
