@@ -990,6 +990,7 @@ export class AppComponent implements OnInit, OnDestroy {
   protected messageViaLead(a: AgentDto, s: SubagentDto): void {
     const label = (s.label || s.agentType).replace(/[\u0000-\u001f\u007f-\u009f"]/g, ' ').trim().slice(0, 60);
     // Straight into the lead's tmux pane: the terminal view is not mounted while the panel is open.
+    this.error.set(null);
     this.api
       .prefillLead(a.id, `Tell the "${label}" agent: `)
       .catch((e: unknown) => this.error.set(`Could not type into the lead: ${errText(e)}`));
