@@ -1,0 +1,27 @@
+# Lints the macOS-only code (notifications, relaunch, lifecycle, ...) that the
+# Linux CI job doesn't compile. Not a release gate: Release waits for CI only,
+# and the release build itself compiles everything on macOS.
+name: macOS check
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  clippy:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
