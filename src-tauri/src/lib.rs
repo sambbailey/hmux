@@ -312,6 +312,8 @@ pub fn run() {
             commands::acp_blocks,
             commands::acp_state,
             commands::acp_commands,
+            commands::acp_config,
+            commands::acp_set_config,
             commands::acp_resume,
             commands::acp_reload,
             commands::acp_login,

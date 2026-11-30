@@ -10,7 +10,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use super::launch::{adapter_spec, dev_override_for, LaunchInputs, ADAPTER_OVERRIDE_ENV};
-use super::{AcpCommand, AcpSink, AcpTabState, Launcher, Spawned};
+use super::{AcpCommand, AcpConfigOption, AcpSink, AcpTabState, Launcher, Spawned};
 use crate::eventlog;
 use crate::hooks_runtime::{AppSink, EventSink};
 
@@ -35,7 +35,14 @@ pub struct AcpCommandsEvent {
     pub commands: Vec<AcpCommand>,
 }
 
-/// Emits `acp-blocks`, `acp-state`, `acp-commands` and `agent-status`.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpConfigEvent {
+    pub agent_id: String,
+    pub options: Vec<AcpConfigOption>,
+}
+
+/// Emits `acp-blocks`, `acp-state`, `acp-commands`, `acp-config` and `agent-status`.
 pub struct AppAcpSink(pub AppHandle);
 
 impl AcpSink for AppAcpSink {
@@ -52,6 +59,11 @@ impl AcpSink for AppAcpSink {
     fn commands_changed(&self, agent_id: &str, commands: &[AcpCommand]) {
         if let Err(e) = self.0.emit("acp-commands", AcpCommandsEvent { agent_id: agent_id.into(), commands: commands.to_vec() }) {
             eventlog::log(format!("emit acp-commands failed: {e}"));
+        }
+    }
+    fn config_changed(&self, agent_id: &str, options: &[AcpConfigOption]) {
+        if let Err(e) = self.0.emit("acp-config", AcpConfigEvent { agent_id: agent_id.into(), options: options.to_vec() }) {
+            eventlog::log(format!("emit acp-config failed: {e}"));
         }
     }
     fn context_changed(&self, ev: crate::agent_model::AgentModelEvent) {

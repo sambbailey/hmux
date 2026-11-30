@@ -706,6 +706,18 @@ pub fn acp_commands(state: State<'_, AppState>, agent_id: String) -> CmdResult<V
     Ok(acp(&state)?.commands(&agent_id))
 }
 
+/// The session config options (model, effort, ...) a Claude tab's adapter reported.
+#[tauri::command]
+pub fn acp_config(state: State<'_, AppState>, agent_id: String) -> CmdResult<Vec<crate::acp_runtime::AcpConfigOption>> {
+    Ok(acp(&state)?.config(&agent_id))
+}
+
+/// Set a Claude tab's config option (model, effort); only while the tab is idle.
+#[tauri::command]
+pub fn acp_set_config(state: State<'_, AppState>, agent_id: String, config_id: String, value: String) -> CmdResult<()> {
+    acp(&state)?.set_config(&agent_id, &config_id, &value).map_err(|e| e.to_string())
+}
+
 /// Open a Terminal tab running the user's Claude Code so they can log in.
 #[tauri::command]
 pub fn acp_login(state: State<'_, AppState>, workspace_id: String) -> CmdResult<AgentDto> {

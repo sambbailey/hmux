@@ -101,6 +101,54 @@ impl AcpCommand {
     }
 }
 
+/// One choice of a session config option.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AcpConfigChoice {
+    pub value: String,
+    pub name: String,
+}
+
+/// A session config option the adapter reports (`configOptions[]`): the
+/// model (`category` "model"), effort ("thought_level"), and others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AcpConfigOption {
+    pub id: String,
+    pub name: String,
+    pub category: Option<String>,
+    pub current: String,
+    pub options: Vec<AcpConfigChoice>,
+}
+
+impl AcpConfigOption {
+    /// Parse one select option; none without an id, a current value, or choices.
+    fn parse(v: &Value) -> Option<AcpConfigOption> {
+        if v.get("type").and_then(Value::as_str).is_some_and(|t| t != "select") {
+            return None;
+        }
+        let options: Vec<AcpConfigChoice> = v
+            .get("options")?
+            .as_array()?
+            .iter()
+            .filter_map(|o| {
+                let value = o.get("value")?.as_str()?.to_string();
+                let name = o.get("name").and_then(Value::as_str).unwrap_or(&value).to_string();
+                Some(AcpConfigChoice { value, name })
+            })
+            .collect();
+        Some(AcpConfigOption {
+            id: v.get("id")?.as_str()?.to_string(),
+            name: v.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+            category: v.get("category").and_then(Value::as_str).map(str::to_string),
+            current: v.get("currentValue")?.as_str()?.to_string(),
+            options,
+        })
+    }
+
+    fn parse_all(v: &Value) -> Option<Vec<AcpConfigOption>> {
+        Some(v.as_array()?.iter().filter_map(AcpConfigOption::parse).collect())
+    }
+}
+
 /// What the runtime tells the UI.
 pub trait AcpSink: Send + Sync {
     /// Blocks from index `from` on were added or changed.
@@ -108,6 +156,8 @@ pub trait AcpSink: Send + Sync {
     fn state_changed(&self, agent_id: &str, state: &AcpTabState);
     /// The adapter advertised a new list of slash commands.
     fn commands_changed(&self, agent_id: &str, commands: &[AcpCommand]);
+    /// The adapter reported new session config options (model, effort, ...).
+    fn config_changed(&self, agent_id: &str, options: &[AcpConfigOption]);
     /// The agent's context-window usage changed (as `agent-model`).
     fn context_changed(&self, ev: crate::agent_model::AgentModelEvent);
     /// The agent's status changed (as `agent-status`).
@@ -132,6 +182,7 @@ enum Pending {
     New,
     Load,
     SetMode,
+    SetConfig,
     Prompt,
 }
 
@@ -159,6 +210,8 @@ struct Tab {
     stderr: VecDeque<u8>,
     /// Slash commands the adapter advertised; kept across stop/restart.
     commands: Vec<AcpCommand>,
+    /// Session config options (model, effort, ...); kept across stop/restart.
+    config: Vec<AcpConfigOption>,
     /// A reload was asked for mid-turn: do it once the turn has ended.
     reload_after_turn: bool,
 }
@@ -208,6 +261,35 @@ impl AcpRuntime {
     /// The slash commands the tab's adapter advertised.
     pub fn commands(&self, agent_id: &str) -> Vec<AcpCommand> {
         lock(&self.0.tabs).get(agent_id).map(|t| t.commands.clone()).unwrap_or_default()
+    }
+
+    /// The session config options the tab's adapter reported.
+    pub fn config(&self, agent_id: &str) -> Vec<AcpConfigOption> {
+        lock(&self.0.tabs).get(agent_id).map(|t| t.config.clone()).unwrap_or_default()
+    }
+
+    /// Ask the adapter to set a config option (model, effort). The new list
+    /// arrives with the response and as a `config_option_update`.
+    pub fn set_config(&self, agent_id: &str, config_id: &str, value: &str) -> Result<(), AcpError> {
+        let sid = self.session_id(agent_id).ok_or(AcpError::UnknownAgent)?;
+        let mut tabs = lock(&self.0.tabs);
+        let tab = tabs.get_mut(agent_id).ok_or(AcpError::UnknownAgent)?;
+        match tab.state() {
+            AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. } => return Err(AcpError::Busy),
+            _ => {}
+        }
+        let conn = tab.conn.as_mut().ok_or(AcpError::UnknownAgent)?;
+        Self::request(conn, "session/set_config_option", Pending::SetConfig, json!({"sessionId": sid, "configId": config_id, "value": value}));
+        Ok(())
+    }
+
+    fn apply_config(&self, agent_id: &str, tab: &mut Tab, v: &Value) {
+        if let Some(opts) = AcpConfigOption::parse_all(v) {
+            if opts != tab.config {
+                tab.config = opts;
+                self.0.sink.config_changed(agent_id, &tab.config);
+            }
+        }
     }
 
     /// The tab's blocks from index `from`.
@@ -562,6 +644,8 @@ impl AcpRuntime {
                         if u["sessionUpdate"] == "available_commands_update" {
                             tab.commands = u["availableCommands"].as_array().map(|a| a.iter().filter_map(AcpCommand::parse).collect()).unwrap_or_default();
                             self.0.sink.commands_changed(agent_id, &tab.commands);
+                        } else if u["sessionUpdate"] == "config_option_update" {
+                            self.apply_config(agent_id, tab, &u["configOptions"]);
                         } else if u["sessionUpdate"] == "usage_update" {
                             let pct = match (u["used"].as_f64(), u["size"].as_f64()) {
                                 (Some(used), Some(size)) if size > 0.0 && used.is_finite() => Some(used / size * 100.0),
@@ -697,7 +781,9 @@ impl AcpRuntime {
                     None => self.new_session(agent_id, tab),
                 }
             }
+            Pending::SetConfig => self.apply_config(agent_id, tab, &result["configOptions"]),
             Pending::New => {
+                self.apply_config(agent_id, tab, &result["configOptions"]);
                 let sid = result.get("sessionId").and_then(Value::as_str).unwrap_or_default().to_string();
                 {
                     let mut store = lock(&self.0.core.store);
@@ -710,6 +796,7 @@ impl AcpRuntime {
                 self.set_mode(agent_id, tab);
             }
             Pending::Load => {
+                self.apply_config(agent_id, tab, &result["configOptions"]);
                 if !tab.conv.is_empty() {
                     self.0.sink.blocks_changed(agent_id, 0);
                 }

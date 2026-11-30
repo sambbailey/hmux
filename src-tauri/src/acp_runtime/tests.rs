@@ -34,6 +34,8 @@ struct Script {
     commands: Vec<Value>,
     /// `usage_update` payloads (`used`/`size`) sent after the session is set up.
     usage: Vec<Value>,
+    /// `configOptions` the adapter reports from `session/new` / `session/load`.
+    config: Vec<Value>,
 }
 
 #[derive(Default)]
@@ -46,6 +48,8 @@ struct Seen {
     permission_answers: Vec<Value>,
     /// The `prompt` content of the last `session/prompt`.
     last_prompt: Option<Value>,
+    /// Params of the last `session/set_config_option`.
+    set_config: Option<Value>,
 }
 
 struct Fake {
@@ -69,6 +73,7 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
         let sid = "sess-1";
         let mut prompt_id: Option<Value> = None;
         let mut perm_sent = false;
+        let mut cfg = script.config.clone();
         for line in BufReader::new(input).lines() {
             let Ok(line) = line else { break };
             let m: Value = serde_json::from_str(&line).unwrap();
@@ -87,9 +92,9 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                     } else if method.as_deref() == Some("session/load") {
                         send(&mut out, update(sid, json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "old question"}})));
                         send(&mut out, update(sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "old answer"}})));
-                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {}}));
+                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {"configOptions": cfg}}));
                     } else {
-                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {"sessionId": sid}}));
+                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {"sessionId": sid, "configOptions": cfg}}));
                     }
                     if !script.commands.is_empty() {
                         send(&mut out, update(sid, json!({"sessionUpdate": "available_commands_update", "availableCommands": script.commands})));
@@ -99,6 +104,16 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                         u["sessionUpdate"] = json!("usage_update");
                         send(&mut out, update(sid, u));
                     }
+                }
+                (Some("session/set_config_option"), Some(id)) => {
+                    lock(&seen).set_config = Some(m["params"].clone());
+                    for o in cfg.iter_mut() {
+                        if o["id"] == m["params"]["configId"] {
+                            o["currentValue"] = m["params"]["value"].clone();
+                        }
+                    }
+                    send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {"configOptions": cfg}}));
+                    send(&mut out, update(sid, json!({"sessionUpdate": "config_option_update", "configOptions": cfg})));
                 }
                 (Some("session/set_mode"), Some(id)) => send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {}})),
                 (Some("session/prompt"), Some(id)) => {
@@ -193,6 +208,7 @@ struct RecSink {
     blocks: AtomicUsize,
     commands: Mutex<Vec<(String, Vec<AcpCommand>)>>,
     contexts: Mutex<Vec<(String, Option<u8>)>>,
+    configs: Mutex<Vec<(String, Vec<AcpConfigOption>)>>,
 }
 
 impl AcpSink for RecSink {
@@ -204,6 +220,9 @@ impl AcpSink for RecSink {
     }
     fn commands_changed(&self, agent_id: &str, commands: &[AcpCommand]) {
         lock(&self.commands).push((agent_id.into(), commands.to_vec()));
+    }
+    fn config_changed(&self, agent_id: &str, options: &[AcpConfigOption]) {
+        lock(&self.configs).push((agent_id.into(), options.to_vec()));
     }
     fn context_changed(&self, ev: crate::agent_model::AgentModelEvent) {
         lock(&self.contexts).push((ev.agent_id, ev.context_pct));
@@ -657,4 +676,77 @@ fn reload_all_during_start_reloads_once_ready() {
     f.rt.prompt(&f.id, "hi").unwrap();
     f.rt.reload_all();
     wait_for("reloaded", || f.fake.launches.load(Ordering::SeqCst) == 2 && f.rt.state(&f.id) == AcpTabState::Ready);
+}
+
+fn cfg_script() -> Script {
+    Script {
+        config: vec![
+            json!({"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "default",
+                   "options": [{"value": "default", "name": "Default"}, {"value": "opus", "name": "Opus"}]}),
+            json!({"id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": "medium",
+                   "options": [{"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"}]}),
+        ],
+        ..Script::default()
+    }
+}
+
+fn ready(f: &Fx) {
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready && !f.rt.blocks(&f.id, 0).is_empty() && status(f) == Status::Done);
+}
+
+#[test]
+fn config_options_are_stored_and_announced_from_session_new() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let c = f.rt.config(&f.id);
+    assert_eq!(c.len(), 2);
+    assert_eq!(c[0], AcpConfigOption {
+        id: "model".into(), name: "Model".into(), category: Some("model".into()), current: "default".into(),
+        options: vec![AcpConfigChoice { value: "default".into(), name: "Default".into() }, AcpConfigChoice { value: "opus".into(), name: "Opus".into() }],
+    });
+    assert_eq!(c[1].category.as_deref(), Some("thought_level"));
+    assert_eq!(lock(&f.sink.configs).last().unwrap().1.len(), 2);
+}
+
+#[test]
+fn set_config_sends_the_request_and_updates_current() {
+    let f = fx(cfg_script());
+    ready(&f);
+    f.rt.set_config(&f.id, "model", "opus").unwrap();
+    wait_for("model opus", || f.rt.config(&f.id)[0].current == "opus");
+    let seen = lock(&f.fake.seen);
+    assert_eq!(seen.set_config, Some(json!({"sessionId": "sess-1", "configId": "model", "value": "opus"})));
+    drop(seen);
+    assert_eq!(lock(&f.sink.configs).last().unwrap().1[0].current, "opus");
+}
+
+#[test]
+fn set_config_while_running_is_busy() {
+    let f = fx(Script { hang: true, ..cfg_script() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    assert!(matches!(f.rt.set_config(&f.id, "model", "opus"), Err(AcpError::Busy)));
+}
+
+#[test]
+fn set_config_without_a_session_is_unknown_agent() {
+    let f = fx(cfg_script());
+    assert!(matches!(f.rt.set_config(&f.id, "model", "opus"), Err(AcpError::UnknownAgent)));
+}
+
+#[test]
+fn config_option_update_replaces_the_list_and_survives_a_reload() {
+    let f = fx(Script { load: true, ..cfg_script() });
+    ready(&f);
+    // The adapter pushes a new effort ladder (e.g. after a model switch).
+    let gen = lock(&f.rt.0.tabs)[&f.id].conn.as_ref().unwrap().gen;
+    f.rt.on_message(&f.id, gen, &json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess-1", "update": {
+        "sessionUpdate": "config_option_update", "configOptions": [
+            {"id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": "high",
+             "options": [{"value": "high", "name": "High"}]}]}}}));
+    assert_eq!(f.rt.config(&f.id).len(), 1);
+    assert_eq!(f.rt.config(&f.id)[0].current, "high");
+    f.rt.reload(&f.id);
+    assert_eq!(f.rt.config(&f.id).len(), 1, "kept across stop");
 }
