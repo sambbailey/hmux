@@ -41,7 +41,7 @@ const NOT_STARTED_HINT = 'Starts with your first message';
     }
   `,
   styles: `
-    :host { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; margin-top: 6px; }
+    :host { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; margin-top: 12px; }
     .left { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .ctx { margin-left: auto; gap: 6px; }
     /* Not interactive: no hover border. */
