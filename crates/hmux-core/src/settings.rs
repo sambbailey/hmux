@@ -46,6 +46,9 @@ pub struct Settings {
     pub usage_background: bool,
     /// Foreground usage check interval in minutes: 1, 2 or 5.
     pub usage_poll_mins: u8,
+    /// Show Claude agent-team teammates as tabs: launches Claude with
+    /// `--teammate-mode tmux` and teams enabled, and watches team configs.
+    pub agent_teams: bool,
 }
 
 impl Default for Settings {
@@ -61,6 +64,7 @@ impl Default for Settings {
             usage_meter: true,
             usage_background: true,
             usage_poll_mins: DEFAULT_USAGE_POLL_MINS,
+            agent_teams: false,
         }
     }
 }
@@ -171,6 +175,7 @@ mod tests {
         assert_eq!(s.font_size, 13);
         assert!(!s.hmux_statusline, "off for new users");
         assert!(!s.hmux_skill, "the Claude skill is opt-in");
+        assert!(!s.agent_teams, "agent teams are opt-in");
     }
 
     #[test]
@@ -178,7 +183,7 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false})
         );
     }
 
@@ -276,6 +281,7 @@ mod tests {
             usage_meter: false,
             usage_background: false,
             usage_poll_mins: 5,
+            agent_teams: true,
         };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);

@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   usageMeter: true,
   usageBackground: true,
   usagePollMins: 1,
+  agentTeams: false,
 };
 
 /** Why the settings would be rejected, or null when they are valid. Never clamps. */

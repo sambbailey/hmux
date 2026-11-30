@@ -162,3 +162,26 @@ Also: attaching the hmux terminal to the session now shows all three panes in on
 - How the hmux terminal view behaves while the session has 3 panes (rendering, scroll, size negotiation): I only inspected via tmux, I took no screenshot of the QA window.
 - Whether `tmuxPaneId` is reliably written for every backend; only `tmux` and `in-process` seen (plus legacy in-process teams on disk).
 - Only 2 teammates, ~2 minutes, one model (Sonnet 5.5).
+
+## Verification after fix (commit 746d04f, 2026-11-30)
+
+Re-ran the same 2-teammate team (alpha: `ls`, beta: Write a file; Manual mode; QA flavour, debug build from `scripts/build-qa.sh`, relaunched with `CLAUDE*`/`ANTHROPIC*` unset). Prod and Dev untouched, `~/.claude/settings.json` not edited.
+
+**Setup.** `~/.claude/settings.json` hooks all point at the prod binary `/Applications/hmux.app/Contents/MacOS/hmux-hook`, which does not send `pane`, and QA has no hook installer of its own. So the throwaway project's `.claude/settings.local.json` got a second hook set calling `target/debug/hmux-hook` (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, Notification, Stop, SessionEnd), plus `teammateMode: tmux` and the agent-teams env var.
+
+**Run 1: prod + debug hooks both firing.** Every event reached hmux twice (the pane-less prod copy, then the debug copy). Only the debug copy was filtered (`hook for ae11ae6 from teammate pane %1 (lead pane %0) ignored`). The unfiltered prod copy still did the old damage: teammate SessionStart changed the lead `running -> idle`, a teammate Write flipped `done -> running`, and `claude_session_id` ended up as beta's session id (a later `restart-agent` then `--resume`d beta's session). So until the installed prod hook sends `pane`, the fix has no effect for real use.
+
+**Run 2: isolating the new hook.** The project settings `env` blanks `HMUX_AGENT_ID` (the prod hook then exits at once) and each debug hook command sets `HMUX_AGENT_ID=<lead id>` itself. New lead agent, same prompt. Evidence from `events.log`:
+- `lead_pane` recorded: `%0` in `store.json`.
+- 25+ lines `hook … from teammate pane %1|%2 (lead pane %0) ignored`: teammate SessionStart (x2), PreToolUse/PostToolUse (Bash, Write, ToolSearch, SendMessage), Stop (x4), SessionEnd (x2, `reason: other`).
+- No status flapping from teammates: after the lead's own `Stopped` (`running -> done`) the teammate `ToolStarting Bash/Write` events produced no `transition` line. The two teammate `SessionEnded` produced no transition either (the lead stayed `done`).
+- `claude_session_id` in `store.json` = `410584cf…` = the lead's session (matches the `~/.claude/teams/session-410584cf` team name), never a teammate's.
+- Permission: lead pane showed "Create file · from the beta agent"; `Notification(permission_prompt)` from `%0` gave `done -> needs_you`, banner "Needs permission". After Enter in `%0` it went `needs_you -> running` on the lead's own next hook. PASS.
+
+**Still unfiltered.**
+- The prod-installed hook (no `pane`) until the app/hook is rebuilt and reinstalled: unfiltered, same bugs as before the fix.
+- A new lead-pane Notification `worker_permission_prompt` ("beta needs permission for Write", fired from `%0` just before the real `permission_prompt`). It is parsed as `Other("worker_permission_prompt")` and caused no transition, so harmless today, but it is a ready-made teammate-name signal for the "which teammate needs me" label.
+- Lead's own events during teammate activity are, correctly, not filtered. Hooks without `TMUX_PANE` (pane `None`) are not filtered by design.
+- Not verified: statusline (context/model) updates from teammates (statusline off in QA).
+
+Cleanup: QA quit via driver, `hmux-qa` tmux server killed, temp project, its `~/.claude/projects` transcripts, and the new `~/.claude/tasks/session-*` dirs removed; the throwaway workspace was dropped from the QA `store.json`. (The spike's own workspace `spike` is left in the QA store.)

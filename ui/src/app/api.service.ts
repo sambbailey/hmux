@@ -92,6 +92,8 @@ export interface SettingsDto {
   usageBackground: boolean;
   /** Foreground usage check interval in minutes: 1, 2 or 5. */
   usagePollMins: number;
+  /** Show agent-team teammates as tabs (launches Claude in tmux teammate mode). */
+  agentTeams: boolean;
 }
 /** One Claude plan rate-limit window. */
 export interface UsageWindowDto {
