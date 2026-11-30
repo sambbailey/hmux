@@ -969,7 +969,7 @@ describe('AppComponent', () => {
 
   it('no tab gets a Beta tag of its own', async () => {
     const withAcp = { ...twoAgents, workspaces: [{ ...twoAgents.workspaces[0], agents: [...twoAgents.workspaces[0].agents, { id: 'c1', name: 'Claude', status: 'idle', kind: 'acp' as const }] }] };
-    setup(withAcp, { acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false, onAcpBlocks: async () => () => {}, onAcpState: async () => () => {} });
+    setup(withAcp, { acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false, onAcpBlocks: async () => () => {}, onAcpState: async () => () => {}, onAcpCommands: async () => () => {}, acpCommands: async () => [], authStatus: async () => ({ loggedIn: true, email: null, orgName: null, plan: null }) });
     const f = await render();
     f.componentInstance.select('c1');
     await settle(f);

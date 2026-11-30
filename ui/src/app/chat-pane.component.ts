@@ -8,13 +8,16 @@ import {
   afterRenderEffect,
   computed,
   effect,
+  untracked,
   inject,
   input,
   output,
   signal,
   viewChild,
 } from '@angular/core';
-import { AcpTabState, AgentDto, ChatBlock, HmuxApi, PermissionOption } from './api.service';
+import { AcpCommand, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, PermissionOption } from './api.service';
+import { ClaudeActionId, slashMenu } from './claude-actions';
+import { CommandMenuComponent } from './command-menu.component';
 import { TranscriptBlocksComponent } from './transcript-blocks.component';
 import { VERBS, formatElapsed } from './transcript-status';
 import { buildView } from './transcript-view';
@@ -54,7 +57,7 @@ export class ChatDrafts {
 @Component({
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [TranscriptBlocksComponent],
+  imports: [TranscriptBlocksComponent, CommandMenuComponent],
   template: `
     <div #scroller class="body" tabindex="-1" aria-label="Conversation" aria-live="off">
       @if (items().length === 0 && !pending()) {
@@ -90,7 +93,9 @@ export class ChatDrafts {
     @if (notice(); as n) {
       <div class="notice" role="status" [attr.data-kind]="n.kind">
         <div class="n-main">
-          <span class="n-title">{{ n.title }}</span>
+          @if (n.title) {
+            <span class="n-title">{{ n.title }}</span>
+          }
           <span class="n-text">{{ n.text }}</span>
           @if (n.detail) {
             <details class="n-detail">
@@ -107,6 +112,11 @@ export class ChatDrafts {
       </div>
     }
     <div class="composer" [class.wide]="expanded()">
+      @if (menuShown()) {
+        <div class="slash">
+          <hmx-command-menu #menu [sections]="slashSections()" ariaLabel="Commands" listId="hmx-slash-list" (picked)="onPick($event)" (closed)="slashDismissed.set(true)" />
+        </div>
+      }
       <div class="box" [class.busy]="busy()" [class.dropping]="dropping()" [class.expanded]="expanded()">
         @if (files().length) {
           <div class="files" role="list" aria-label="Attached files">
@@ -132,7 +142,12 @@ export class ChatDrafts {
           aria-label="Message Claude"
           placeholder="Message Claude…"
           [value]="draft()"
+          [attr.aria-expanded]="menuShown()"
+          [attr.aria-controls]="menuShown() ? 'hmx-slash-list' : null"
+          [attr.aria-activedescendant]="menuShown() ? (menu()?.activeDomId() ?? null) : null"
           (input)="onInput($event)"
+          (keyup)="syncCaret()"
+          (click)="syncCaret()"
           (keydown)="onKeydown($event)"
         ></textarea>
         <div class="actions">
@@ -218,7 +233,8 @@ export class ChatDrafts {
     .n-detail summary { cursor: default; }
     .n-detail pre { margin: 6px 0 0; max-height: 140px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 11.5px; color: var(--text-2); }
     /* Composer */
-    .composer { flex: none; }
+    .composer { flex: none; position: relative; }
+    .slash { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 6px; z-index: 5; }
     .box {
       display: flex; flex-direction: column; gap: 6px; padding: 8px 8px 8px 14px; border-radius: 8px;
       background: #111113; border: 1px solid var(--field-border);
@@ -323,7 +339,27 @@ export class ChatPaneComponent implements OnInit {
     const s = this.state();
     return s.type === 'permission' ? s : null;
   });
-  protected readonly notice = computed<{ kind: 'login' | 'install' | 'crashed'; title: string; text: string; detail?: string } | null>(() => {
+  protected readonly adapterCommands = signal<AcpCommand[]>([]);
+  protected readonly auth = signal<AuthStatus | null>(null);
+  protected readonly slashDismissed = signal(false);
+  private readonly caret = signal(0);
+  /** Progress or failure of the last menu action (login, logout, reload). */
+  private readonly actionNote = signal<string | null>(null);
+  /** The text after `/` up to the caret, while the caret is in the first word of a draft that starts with `/`. */
+  protected readonly slashQuery = computed<string | null>(() => {
+    const d = this.draft();
+    if (!d.startsWith('/')) return null;
+    const caret = Math.min(this.caret(), d.length);
+    const end = d.search(/\s/);
+    if (caret < 1 || (end !== -1 && caret > end)) return null;
+    return d.slice(1, caret);
+  });
+  protected readonly menuShown = computed(() => this.slashQuery() !== null && !this.slashDismissed());
+  protected readonly slashSections = computed(() => slashMenu(this.slashQuery() ?? '', this.auth(), this.adapterCommands()));
+  protected readonly menu = viewChild(CommandMenuComponent);
+  protected readonly notice = computed<{ kind: 'login' | 'install' | 'crashed' | 'action'; title: string; text: string; detail?: string } | null>(() => {
+    const note = this.actionNote();
+    if (note) return { kind: 'action', title: '', text: note };
     const s = this.state();
     switch (s.type) {
       case 'not_logged_in':
@@ -375,6 +411,14 @@ export class ChatPaneComponent implements OnInit {
       const el = this.scroller()?.nativeElement;
       if (el && this.stick) el.scrollTop = el.scrollHeight;
     });
+    // Dismissal lasts until the `/` word is gone.
+    effect(() => {
+      if (this.slashQuery() === null) untracked(() => this.slashDismissed.set(false));
+    });
+    // Fresh account line whenever the menu opens.
+    effect(() => {
+      if (this.menuShown()) untracked(() => this.refreshAuth());
+    });
     // Tick the elapsed time while a turn runs.
     effect((onCleanup) => {
       if (!this.busy()) return;
@@ -391,6 +435,9 @@ export class ChatPaneComponent implements OnInit {
     const subs = [
       this.api.onAcpBlocks((e) => {
         if (e.agentId === this.agent().id) void this.fetch(e.from);
+      }),
+      this.api.onAcpCommands((e) => {
+        if (e.agentId === this.agent().id) this.adapterCommands.set(e.commands);
       }),
       this.api.onFileDrop((e) => {
         this.dropping.set(e.type === 'enter' || e.type === 'over');
@@ -423,6 +470,8 @@ export class ChatPaneComponent implements OnInit {
             if (s.type === 'not_started' && (await this.api.acpResume(id))) this.resuming.set(true);
           })
           .catch(() => {});
+        void this.api.acpCommands(id).then((c) => this.adapterCommands.update((cur) => (cur.length ? cur : c))).catch(() => {});
+        this.refreshAuth();
         void this.fetch(0).finally(() => this.loaded.set(true));
       });
     this.destroyRef.onDestroy(() => subs.forEach((p) => void p.then((un) => un())));
@@ -461,10 +510,81 @@ export class ChatPaneComponent implements OnInit {
     const v = (e.target as HTMLTextAreaElement).value;
     this.draft.set(v);
     this.drafts.set(this.agent().id, v);
+    this.caret.set((e.target as HTMLTextAreaElement).selectionStart ?? v.length);
     this.resize();
   }
 
+  protected syncCaret(): void {
+    const el = this.field()?.nativeElement;
+    if (el) this.caret.set(el.selectionStart ?? el.value.length);
+  }
+
+  private refreshAuth(): void {
+    void this.api.authStatus().then((a) => this.auth.set(a)).catch(() => {});
+  }
+
+  protected onPick(id: string): void {
+    if (id.startsWith('action:')) {
+      this.setDraft('');
+      void this.runAction(id.slice('action:'.length) as ClaudeActionId);
+    } else if (id.startsWith('cmd:')) {
+      this.setDraft(`/${id.slice('cmd:'.length)} `);
+    }
+    this.field()?.nativeElement.focus({ preventScroll: true });
+  }
+
+  /** Replace the draft (and its stored copy), caret at the end. */
+  private setDraft(v: string): void {
+    this.draft.set(v);
+    this.drafts.set(this.agent().id, v);
+    this.caret.set(v.length);
+    const el = this.field()?.nativeElement;
+    if (el) {
+      el.value = v;
+      el.setSelectionRange(v.length, v.length);
+    }
+    this.resize();
+  }
+
+  /** Run a Claude account/agent action (from the `/` menu or the `⋯` menu). */
+  protected async runAction(id: ClaudeActionId): Promise<void> {
+    const verb = { login: 'log in', logout: 'log out', reload: 'reload' }[id];
+    this.actionNote.set(id === 'login' ? 'Finish logging in in your browser…' : null);
+    try {
+      if (id === 'login') {
+        const r = await this.api.authLogin();
+        if (r.type === 'needs_terminal') this.login.emit();
+      } else if (id === 'logout') {
+        await this.api.authLogout();
+      } else {
+        await this.api.acpReload(this.agent().id);
+      }
+      this.actionNote.set(null);
+    } catch (e) {
+      this.actionNote.set(`Couldn't ${verb}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (id !== 'reload') this.refreshAuth();
+  }
+
   protected onKeydown(e: KeyboardEvent): void {
+    if (this.menuShown() && !e.isComposing) {
+      const menu = this.menu();
+      const plain = !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        this.slashDismissed.set(true);
+        return;
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        menu?.move(e.key === 'ArrowDown' ? 1 : -1);
+        return;
+      } else if ((e.key === 'Enter' && plain) || (e.key === 'Tab' && plain)) {
+        if (menu?.pickActive()) {
+          e.preventDefault();
+          return;
+        }
+      }
+    }
     // Collapsed: Enter sends. Expanded (a tall editor): Enter is a new line, Cmd+Enter sends.
     const sends = this.expanded() ? e.metaKey || e.ctrlKey : !e.shiftKey && !e.altKey;
     if (e.key === 'Enter' && sends && !e.isComposing) {

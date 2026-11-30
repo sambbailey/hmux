@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, ElementRef, effect, input, output, signal, untracked, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, computed, effect, input, output, signal, untracked, inject } from '@angular/core';
 import { PICKER_STYLES } from './picker-styles';
 
 export interface MenuRow {
@@ -30,9 +30,10 @@ export interface MenuSection {
     <div
       class="hmx-pop panel"
       role="listbox"
+      [id]="listId()"
       tabindex="-1"
       [attr.aria-label]="ariaLabel()"
-      [attr.aria-activedescendant]="activeId() ? 'hmx-cmd-' + activeId() : null"
+      [attr.aria-activedescendant]="activeDomId()"
       (keydown)="onKey($event)"
     >
       @for (s of sections(); track $index) {
@@ -86,6 +87,8 @@ export interface MenuSection {
 })
 export class CommandMenuComponent {
   readonly sections = input.required<MenuSection[]>();
+  /** DOM id of the listbox, for `aria-controls` on a textarea that keeps focus. */
+  readonly listId = input<string>('hmx-cmd-list');
   readonly ariaLabel = input<string>('Commands');
   readonly picked = output<string>();
   readonly closed = output<void>();
@@ -93,6 +96,8 @@ export class CommandMenuComponent {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   protected readonly active = signal<string | null>(null);
   protected readonly activeId = this.active.asReadonly();
+  /** DOM id of the active row, for `aria-activedescendant` on a textarea that keeps focus. */
+  readonly activeDomId = computed(() => (this.active() ? 'hmx-cmd-' + this.active() : null));
 
   constructor() {
     // New sections: back to the first enabled row.

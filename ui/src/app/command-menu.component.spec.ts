@@ -102,4 +102,14 @@ describe('CommandMenuComponent', () => {
     f.detectChanges();
     expect(active()).toBe('b');
   });
+
+  it('exposes the active row dom id for aria-activedescendant', () => {
+    const { f, el, menu } = setup();
+    expect(menu.activeDomId()).toBe('hmx-cmd-b');
+    expect(el.querySelector('#hmx-cmd-b')).not.toBeNull();
+    menu.move(1);
+    f.detectChanges();
+    expect(menu.activeDomId()).toBe('hmx-cmd-d');
+    expect(el.querySelector('[role=listbox]')!.id).toBe(menu.listId());
+  });
 });

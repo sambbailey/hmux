@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { Component, signal } from '@angular/core';
-import { AcpBlocksEvent, AcpStateEvent, AcpTabState, AgentDto, ChatBlock, HmuxApi } from './api.service';
+import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpStateEvent, AcpTabState, AgentDto, ChatBlock, HmuxApi } from './api.service';
 import { ChatPaneComponent } from './chat-pane.component';
 
 const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status, kind: 'acp', statusChangedMs: Date.now() });
@@ -17,9 +17,10 @@ class Host {
 const text = (t: string): ChatBlock => ({ kind: 'text', text: t });
 const prompt = (t: string): ChatBlock => ({ kind: 'prompt', text: t });
 
-function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[] = []) {
+function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[] = [], over: Record<string, unknown> = {}) {
   let onBlocks: (e: AcpBlocksEvent) => void = () => {};
   let onState: (e: AcpStateEvent) => void = () => {};
+  let onCommands: (e: AcpCommandsEvent) => void = () => {};
   let onDrop: (e: { type: string; paths: string[] }) => void = () => {};
   const api = {
     acpState: vi.fn().mockResolvedValue(state),
@@ -31,6 +32,13 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     restartAgent: vi.fn().mockResolvedValue(undefined),
     onAcpBlocks: vi.fn((cb: (e: AcpBlocksEvent) => void) => ((onBlocks = cb), Promise.resolve(() => {}))),
     onAcpState: vi.fn((cb: (e: AcpStateEvent) => void) => ((onState = cb), Promise.resolve(() => {}))),
+    acpCommands: vi.fn().mockResolvedValue([{ name: 'compact', description: 'Compact the conversation', hint: null }] as AcpCommand[]),
+    acpReload: vi.fn().mockResolvedValue(undefined),
+    authStatus: vi.fn().mockResolvedValue({ loggedIn: true, email: 'a@b.c', orgName: null, plan: null }),
+    authLogin: vi.fn().mockResolvedValue({ type: 'done' }),
+    authLogout: vi.fn().mockResolvedValue(undefined),
+    onAcpCommands: vi.fn((cb: (e: AcpCommandsEvent) => void) => ((onCommands = cb), Promise.resolve(() => {}))),
+    ...over,
     onFileDrop: vi.fn((cb: (e: { type: string; paths: string[] }) => void) => ((onDrop = cb), Promise.resolve(() => {}))),
   };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
@@ -42,6 +50,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     api,
     pushState: (s: AcpTabState) => onState({ agentId: 'a1', state: s }),
     pushBlocks: (from: number) => onBlocks({ agentId: 'a1', from }),
+    pushCommands: (agentId: string, commands: AcpCommand[]) => onCommands({ agentId, commands }),
     drop: (type: string, paths: string[] = []) => onDrop({ type, paths }),
   };
 }
@@ -366,5 +375,114 @@ describe('ChatPaneComponent', () => {
     const results = qa(t.el, '.call-result').map((r) => r.textContent!.trim());
     expect(results).toContain('⎿ Added 2 lines');
     expect(results).toContain('⎿ Added 1 line, removed 1');
+  });
+
+  describe('/ menu', () => {
+    const ids = (el: HTMLElement) => qa(el, '[role=option]').map((r) => r.getAttribute('data-id'));
+
+    it('typing / opens menu with hmux and adapter commands', async () => {
+      const t = setup({ type: 'ready' });
+      await flush(t.f);
+      expect(q(t.el, '[role=listbox]')).toBeNull();
+      type(t.el, '/');
+      await flush(t.f);
+      expect(ids(t.el)).toEqual(['action:login', 'action:logout', 'cmd:compact']);
+      expect(input(t.el).getAttribute('aria-expanded')).toBe('true');
+      expect(input(t.el).getAttribute('aria-activedescendant')).toBe('hmx-cmd-action:login');
+      expect(t.api.authStatus).toHaveBeenCalled();
+    });
+
+    it('shows only hmux commands before adapter commands arrive', async () => {
+      const t = setup({ type: 'ready' }, [], { acpCommands: vi.fn().mockResolvedValue([]) });
+      await flush(t.f);
+      type(t.el, '/');
+      await flush(t.f);
+      expect(ids(t.el)).toEqual(['action:login', 'action:logout']);
+      t.pushCommands('a1', [{ name: 'compact', description: 'c', hint: null }]);
+      await flush(t.f);
+      expect(ids(t.el)).toContain('cmd:compact');
+    });
+
+    it('enter on /login runs authLogin and clears draft', async () => {
+      const t = setup({ type: 'ready' });
+      await flush(t.f);
+      type(t.el, '/login');
+      await flush(t.f);
+      key(t.el, 'Enter');
+      await flush(t.f);
+      expect(t.api.authLogin).toHaveBeenCalled();
+      expect(t.api.acpPrompt).not.toHaveBeenCalled();
+      expect(input(t.el).value).toBe('');
+      expect(t.f.componentInstance.logins).toBe(0);
+    });
+
+    it('needs_terminal emits login', async () => {
+      const t = setup({ type: 'ready' }, [], { authLogin: vi.fn().mockResolvedValue({ type: 'needs_terminal' }) });
+      await flush(t.f);
+      type(t.el, '/login');
+      await flush(t.f);
+      key(t.el, 'Enter');
+      await flush(t.f);
+      expect(t.f.componentInstance.logins).toBe(1);
+    });
+
+    it('shows a notice while login is pending and on failure', async () => {
+      let rej: (e: unknown) => void = () => {};
+      const t = setup({ type: 'ready' }, [], { authLogin: vi.fn().mockReturnValue(new Promise((_, r) => (rej = r))) });
+      await flush(t.f);
+      type(t.el, '/login');
+      await flush(t.f);
+      key(t.el, 'Enter');
+      await flush(t.f);
+      expect(q(t.el, '.notice')!.textContent).toContain('Finish logging in in your browser…');
+      rej('boom');
+      await flush(t.f);
+      expect(q(t.el, '.notice')!.textContent).toContain("Couldn't log in: boom");
+    });
+
+    it('picking adapter command fills /name and space', async () => {
+      const t = setup({ type: 'ready' });
+      await flush(t.f);
+      type(t.el, '/comp');
+      await flush(t.f);
+      expect(ids(t.el)).toEqual(['cmd:compact']);
+      key(t.el, 'Tab');
+      await flush(t.f);
+      expect(input(t.el).value).toBe('/compact ');
+      expect(t.api.acpPrompt).not.toHaveBeenCalled();
+      expect(q(t.el, '[role=listbox]')).toBeNull();
+    });
+
+    it('esc closes menu without cancelling', async () => {
+      const t = setup({ type: 'running' });
+      await flush(t.f);
+      type(t.el, '/');
+      await flush(t.f);
+      key(t.el, 'Escape');
+      await flush(t.f);
+      expect(q(t.el, '[role=listbox]')).toBeNull();
+      expect(t.api.acpCancel).not.toHaveBeenCalled();
+      expect(input(t.el).value).toBe('/');
+    });
+
+    it('menu closes once a space follows the command', async () => {
+      const t = setup({ type: 'ready' });
+      await flush(t.f);
+      type(t.el, '/compact');
+      await flush(t.f);
+      expect(q(t.el, '[role=listbox]')).not.toBeNull();
+      type(t.el, '/compact ');
+      await flush(t.f);
+      expect(q(t.el, '[role=listbox]')).toBeNull();
+    });
+
+    it('acp-commands event for another agent is ignored', async () => {
+      const t = setup({ type: 'ready' }, [], { acpCommands: vi.fn().mockResolvedValue([]) });
+      await flush(t.f);
+      t.pushCommands('other', [{ name: 'zzz', description: 'z', hint: null }]);
+      type(t.el, '/');
+      await flush(t.f);
+      expect(ids(t.el)).not.toContain('cmd:zzz');
+    });
   });
 });
