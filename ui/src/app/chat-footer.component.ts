@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, inject, input, output, signal } from '@angular/core';
 import { AcpConfigOption, AgentDto, HmuxApi } from './api.service';
 import { BUSY_HINT } from './model';
 import { OptionPickerComponent } from './option-picker.component';
@@ -68,6 +68,15 @@ export class ChatFooterComponent {
   private readonly picks = signal<Record<string, string>>({});
 
   constructor() {
+    // The adapter refused a pick: drop the dimmed values and say why.
+    const un = this.api.onAcpConfigError((e) => {
+      if (e.agentId !== this.agent().id) return;
+      const picked = this.config().filter((o) => o.id in this.picks());
+      this.picks.set({});
+      const what = picked.map((o) => o.name).join(' and ') || 'the setting';
+      this.failed.emit(`Couldn't change ${what}: ${e.message}`);
+    });
+    inject(DestroyRef).onDestroy(() => void un.then((f) => f()));
     // Whatever the adapter reports next settles every pick.
     effect(() => {
       this.config();
@@ -103,7 +112,7 @@ export class ChatFooterComponent {
       await this.api.acpSetConfig(this.agent().id, opt.id, value);
     } catch (e) {
       this.picks.update(({ [opt.id]: _, ...rest }) => rest);
-      this.failed.emit(`Couldn't set ${opt.name}: ${e instanceof Error ? e.message : String(e)}`);
+      this.failed.emit(`Couldn't change ${opt.name}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
   /** Whole percent, or null until the first usage is reported. */

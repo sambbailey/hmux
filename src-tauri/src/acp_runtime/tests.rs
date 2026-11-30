@@ -36,6 +36,10 @@ struct Script {
     usage: Vec<Value>,
     /// `configOptions` the adapter reports from `session/new` / `session/load`.
     config: Vec<Value>,
+    /// `session/set_config_option` fails with this message.
+    config_error: Option<String>,
+    /// `session/set_config_option` is accepted but changes nothing.
+    config_noop: bool,
 }
 
 #[derive(Default)]
@@ -107,6 +111,14 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                 }
                 (Some("session/set_config_option"), Some(id)) => {
                     lock(&seen).set_config = Some(m["params"].clone());
+                    if let Some(msg) = &script.config_error {
+                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": msg}}));
+                        continue;
+                    }
+                    if script.config_noop {
+                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {"configOptions": cfg}}));
+                        continue;
+                    }
                     for o in cfg.iter_mut() {
                         if o["id"] == m["params"]["configId"] {
                             o["currentValue"] = m["params"]["value"].clone();
@@ -209,6 +221,7 @@ struct RecSink {
     commands: Mutex<Vec<(String, Vec<AcpCommand>)>>,
     contexts: Mutex<Vec<(String, Option<u8>)>>,
     configs: Mutex<Vec<(String, Vec<AcpConfigOption>)>>,
+    config_errors: Mutex<Vec<(String, String)>>,
 }
 
 impl AcpSink for RecSink {
@@ -223,6 +236,9 @@ impl AcpSink for RecSink {
     }
     fn config_changed(&self, agent_id: &str, options: &[AcpConfigOption]) {
         lock(&self.configs).push((agent_id.into(), options.to_vec()));
+    }
+    fn config_error(&self, agent_id: &str, message: &str) {
+        lock(&self.config_errors).push((agent_id.into(), message.into()));
     }
     fn context_changed(&self, ev: crate::agent_model::AgentModelEvent) {
         lock(&self.contexts).push((ev.agent_id, ev.context_pct));
@@ -749,4 +765,28 @@ fn config_option_update_replaces_the_list_and_survives_a_reload() {
     assert_eq!(f.rt.config(&f.id)[0].current, "high");
     f.rt.reload(&f.id);
     assert_eq!(f.rt.config(&f.id).len(), 1, "kept across stop");
+}
+
+#[test]
+fn set_config_adapter_error_is_not_fatal_and_is_announced() {
+    let f = fx(Script { config_error: Some("Invalid value for config option model".into()), ..cfg_script() });
+    ready(&f);
+    let launches = f.fake.launches.load(Ordering::SeqCst);
+    f.rt.set_config(&f.id, "model", "nope").unwrap();
+    wait_for("config error", || !lock(&f.sink.config_errors).is_empty());
+    assert_eq!(lock(&f.sink.config_errors)[0], (f.id.clone(), "Invalid value for config option model".to_string()));
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
+    assert_eq!(f.fake.launches.load(Ordering::SeqCst), launches);
+    assert_eq!(f.rt.config(&f.id)[0].current, "default");
+    // Still usable.
+    f.rt.set_config(&f.id, "model", "opus").unwrap();
+}
+
+#[test]
+fn set_config_accepted_with_an_unchanged_list_still_announces() {
+    let f = fx(Script { config_noop: true, ..cfg_script() });
+    ready(&f);
+    let before = lock(&f.sink.configs).len();
+    f.rt.set_config(&f.id, "model", "opus").unwrap();
+    wait_for("announce", || lock(&f.sink.configs).len() > before);
 }

@@ -19,7 +19,11 @@ const CFG: AcpConfigOption[] = [
   { id: 'effort', name: 'Effort', category: 'thought_level', current: 'medium', options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }] },
   { id: 'mode', name: 'Mode', category: 'mode', current: 'a', options: [{ value: 'a', name: 'A' }] },
 ];
-const api = { acpSetConfig: vi.fn().mockResolvedValue(undefined) };
+let fireError: (e: { agentId: string; message: string }) => void = () => {};
+const api = {
+  acpSetConfig: vi.fn().mockResolvedValue(undefined),
+  onAcpConfigError: vi.fn((cb: (e: { agentId: string; message: string }) => void) => ((fireError = cb), Promise.resolve(() => {}))),
+};
 beforeEach(() => {
   api.acpSetConfig.mockReset().mockResolvedValue(undefined);
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
@@ -124,7 +128,25 @@ describe('ChatFooterComponent', () => {
       f.detectChanges();
       expect(pills()[1].textContent!.trim()).toBe('Medium');
       expect(pills()[1].classList).not.toContain('pending');
-      expect(f.componentInstance.errors).toEqual(["Couldn't set Effort: Finish or stop the current task first"]);
+      expect(f.componentInstance.errors).toEqual(["Couldn't change Effort: Finish or stop the current task first"]);
+    });
+
+    it('an adapter error event reverts the dimmed pick and reports it; another agent is ignored', async () => {
+      const { f, pills, el } = await withCfg(CFG);
+      pills()[0].click();
+      f.detectChanges();
+      el.querySelector<HTMLElement>('[data-value="default"]')!.click();
+      f.detectChanges();
+      await f.whenStable();
+      expect(pills()[0].classList).toContain('pending');
+      fireError({ agentId: 'other', message: 'x' });
+      f.detectChanges();
+      expect(pills()[0].classList).toContain('pending');
+      fireError({ agentId: 'a1', message: 'Invalid value for config option model' });
+      f.detectChanges();
+      expect(pills()[0].textContent!.trim()).toBe('Opus');
+      expect(pills()[0].classList).not.toContain('pending');
+      expect(f.componentInstance.errors).toEqual(["Couldn't change Model: Invalid value for config option model"]);
     });
 
     it('are disabled while the tab is busy, with the busy hint', async () => {

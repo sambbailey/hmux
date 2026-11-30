@@ -1790,6 +1790,7 @@ mod tests {
             fn state_changed(&self, _: &str, _: &crate::acp_runtime::AcpTabState) {}
             fn commands_changed(&self, _: &str, _: &[crate::acp_runtime::AcpCommand]) {}
             fn config_changed(&self, _: &str, _: &[crate::acp_runtime::AcpConfigOption]) {}
+            fn config_error(&self, _: &str, _: &str) {}
             fn context_changed(&self, _: crate::agent_model::AgentModelEvent) {}
             fn agent_status(&self, _: &str, _: Status) {}
         }

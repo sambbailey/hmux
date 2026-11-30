@@ -8,6 +8,7 @@ import type {
   AcpBlocksPage,
   AcpCommand,
   AcpCommandsEvent,
+  AcpConfigErrorEvent,
   AcpConfigEvent,
   AcpConfigOption,
   AcpStateEvent,
@@ -615,6 +616,9 @@ export class MockHmuxApi implements Api {
   }
   onAcpConfig(cb: (e: AcpConfigEvent) => void): Promise<Unlisten> {
     return this.on('acp-config', cb);
+  }
+  onAcpConfigError(cb: (e: AcpConfigErrorEvent) => void): Promise<Unlisten> {
+    return this.on('acp-config-error', cb);
   }
   async prefillLead(_agentId: string, _text: string): Promise<void> {}
   async subagentTranscript(_a: string, _s: string, _o: number): Promise<TranscriptChunk> {

@@ -158,6 +158,8 @@ pub trait AcpSink: Send + Sync {
     fn commands_changed(&self, agent_id: &str, commands: &[AcpCommand]);
     /// The adapter reported new session config options (model, effort, ...).
     fn config_changed(&self, agent_id: &str, options: &[AcpConfigOption]);
+    /// The adapter refused a `session/set_config_option`.
+    fn config_error(&self, agent_id: &str, message: &str);
     /// The agent's context-window usage changed (as `agent-model`).
     fn context_changed(&self, ev: crate::agent_model::AgentModelEvent);
     /// The agent's status changed (as `agent-status`).
@@ -733,6 +735,13 @@ impl AcpRuntime {
 
     fn on_response(&self, agent_id: &str, tab: &mut Tab, kind: Pending, msg: &Value, hooks: &mut Vec<HookEvent>) {
         if let Some(err) = msg.get("error") {
+            if kind == Pending::SetConfig {
+                // A refused pick (e.g. an unavailable model) is not a crash.
+                let text = err.get("message").and_then(Value::as_str).unwrap_or("error");
+                eventlog::log(format!("acp {agent_id} SetConfig error: {text}"));
+                self.0.sink.config_error(agent_id, text);
+                return;
+            }
             let code = err.get("code").and_then(Value::as_i64);
             eventlog::log(format!("acp {agent_id} {kind:?} error {code:?}"));
             if kind == Pending::Load {
@@ -781,7 +790,11 @@ impl AcpRuntime {
                     None => self.new_session(agent_id, tab),
                 }
             }
-            Pending::SetConfig => self.apply_config(agent_id, tab, &result["configOptions"]),
+            Pending::SetConfig => {
+                self.apply_config(agent_id, tab, &result["configOptions"]);
+                // Always answer the pick, even when nothing changed, so the UI settles.
+                self.0.sink.config_changed(agent_id, &tab.config);
+            }
             Pending::New => {
                 self.apply_config(agent_id, tab, &result["configOptions"]);
                 let sid = result.get("sessionId").and_then(Value::as_str).unwrap_or_default().to_string();

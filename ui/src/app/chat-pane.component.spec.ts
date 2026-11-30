@@ -37,6 +37,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     acpCommands: vi.fn().mockResolvedValue([{ name: 'compact', description: 'Compact the conversation', hint: null }] as AcpCommand[]),
     acpConfig: vi.fn().mockResolvedValue([] as AcpConfigOption[]),
     acpSetConfig: vi.fn().mockResolvedValue(undefined),
+    onAcpConfigError: vi.fn(() => Promise.resolve(() => {})),
     onAcpConfig: vi.fn((cb: (e: AcpConfigEvent) => void) => ((onConfig = cb), Promise.resolve(() => {}))),
     acpReload: vi.fn().mockResolvedValue(undefined),
     authStatus: vi.fn().mockResolvedValue({ loggedIn: true, email: 'a@b.c', orgName: null, plan: null }),
@@ -762,7 +763,7 @@ describe('ChatPaneComponent', () => {
       await flush(t.f);
       q(t.el, '[data-value="default"]')!.click();
       await flush(t.f);
-      expect(q(t.el, '.notice')!.textContent).toContain("Couldn't set Model: nope");
+      expect(q(t.el, '.notice')!.textContent).toContain("Couldn't change Model: nope");
     });
   });
 });

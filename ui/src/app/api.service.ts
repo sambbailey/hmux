@@ -126,6 +126,10 @@ export interface AcpConfigEvent {
   agentId: string;
   options: AcpConfigOption[];
 }
+export interface AcpConfigErrorEvent {
+  agentId: string;
+  message: string;
+}
 /** The Claude Code login the app sees (from `claude auth status`). */
 export interface AuthStatus {
   loggedIn: boolean;
@@ -425,6 +429,10 @@ export class HmuxApi {
   /** A Claude tab's config options (model, effort) changed. */
   onAcpConfig(cb: (e: AcpConfigEvent) => void): Promise<Unlisten> {
     return this.on('acp-config', cb);
+  }
+  /** The adapter refused a config change (e.g. an unavailable model). */
+  onAcpConfigError(cb: (e: AcpConfigErrorEvent) => void): Promise<Unlisten> {
+    return this.on('acp-config-error', cb);
   }
   /** Rows of a background subagent's transcript from byte `fromOffset`. */
   subagentTranscript(agentId: string, subId: string, fromOffset: number): Promise<TranscriptChunk> {

@@ -37,6 +37,13 @@ pub struct AcpCommandsEvent {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AcpConfigErrorEvent {
+    pub agent_id: String,
+    pub message: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AcpConfigEvent {
     pub agent_id: String,
     pub options: Vec<AcpConfigOption>,
@@ -64,6 +71,11 @@ impl AcpSink for AppAcpSink {
     fn config_changed(&self, agent_id: &str, options: &[AcpConfigOption]) {
         if let Err(e) = self.0.emit("acp-config", AcpConfigEvent { agent_id: agent_id.into(), options: options.to_vec() }) {
             eventlog::log(format!("emit acp-config failed: {e}"));
+        }
+    }
+    fn config_error(&self, agent_id: &str, message: &str) {
+        if let Err(e) = self.0.emit("acp-config-error", AcpConfigErrorEvent { agent_id: agent_id.into(), message: message.into() }) {
+            eventlog::log(format!("emit acp-config-error failed: {e}"));
         }
     }
     fn context_changed(&self, ev: crate::agent_model::AgentModelEvent) {
