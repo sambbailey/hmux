@@ -13,9 +13,9 @@
 ## Global Constraints
 
 - UI name of the new tab is **"Claude"**; terminal tabs stay **"Claude Code"**.
-- hmux never collects, stores or forwards Claude credentials or tokens. Not logged in → message plus a **Log in** button that opens a Terminal tab running the bundled `claude` (the user runs `/login` there).
+- hmux never collects, stores or forwards Claude credentials or tokens. Not logged in → message plus a **Log in** button that opens a Terminal tab running the user's installed `claude` (the user runs `/login` there). No Claude Code installed → "Claude Code isn't installed" message.
 - A Claude tab does not load the user's Claude Code settings, CLAUDE.md, skills or plugins, and starts in the ask-before-acting permission mode. "Always allow" never writes into `~/.claude` or project `.claude/` settings.
-- Adapter: the bundled standalone binary per macOS architecture, pinned per hmux release; no network access at launch. A dev-only override path is allowed.
+- Adapter: `claude-agent-acp` v0.113.0 standalone binary per macOS architecture, bundled **without** its `claude` (proprietary; not redistributed), run with `CLAUDE_CODE_EXECUTABLE` = the user's installed Claude Code; no network access at launch. A dev-only override path is allowed. (Spike: `docs/acp-claude-spike.md`.)
 - Adapter env: hmux's env minus `CLAUDE*`, `ANTHROPIC*`, `HMUX_*`, `TMUX*`.
 - No keystroke injection. Never log conversation text.
 - Claude Code tabs, their hooks and behaviour are unchanged.
@@ -97,7 +97,7 @@ git commit -m "docs: ACP Claude adapter spike findings and fixtures"
 ### Task 3: Bundled adapter and launch environment
 
 **Files:**
-- Create: `scripts/fetch-acp-adapter.sh` (downloads the pinned version from Task 0 for arm64 and x86_64 into `src-tauri/binaries/claude-agent-acp-<target-triple>/`, verifies a pinned SHA-256)
+- Create: `scripts/fetch-acp-adapter.sh` (downloads v0.113.0 `claude-agent-acp-darwin-{arm64,x64}.zip`, verifies pinned SHA-256s (arm64 `68064a101b35cb4b671861270909435c083fdcd35701043394d6e376b192b482`; x64 recorded on first fetch), extracts only `claude-agent-acp` into `src-tauri/resources/acp/<arch>/`)
 - Modify: `src-tauri/tauri.conf.json` (`bundle.resources` for the adapter directory), `scripts/build-dev.sh`, `scripts/build-qa.sh`, `scripts/build-prod.sh` (call the fetch script; skip when present and checksum matches)
 - Create: `src-tauri/src/acp_runtime/launch.rs`
 - Test: `src-tauri/src/acp_runtime/launch.rs` tests
@@ -106,9 +106,10 @@ git commit -m "docs: ACP Claude adapter spike findings and fixtures"
 - Produces:
   - `pub fn adapter_command(resource_dir: &Path, dev_override: Option<&Path>, cwd: &Path) -> anyhow::Result<std::process::Command>`: bundled binary (or override in dev/QA builds only), `current_dir(cwd)`, scrubbed env, args/env for isolation and ask mode exactly as Task 0 found.
   - `pub fn scrub_env(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)>`: drops keys starting with `CLAUDE`, `ANTHROPIC`, `HMUX_`, `TMUX`.
-  - `pub fn bundled_claude(resource_dir: &Path) -> PathBuf`: the `claude` inside the adapter bundle (for Log in).
+  - `pub fn find_claude(path_env: Option<&OsStr>, home: Option<&Path>) -> Option<PathBuf>`: the user's installed Claude Code (`PATH` entries, then `~/.local/bin/claude`, then `~/.claude/local/claude`); set as `CLAUDE_CODE_EXECUTABLE` on the adapter and used by Log in.
+  - `adapter_command` returns `Err(LaunchError::ClaudeNotInstalled)` when `find_claude` is `None` (typed error: `pub enum LaunchError { AdapterMissing(PathBuf), ClaudeNotInstalled }`).
 
-- [ ] **Step 1:** Failing tests: `scrub_env_drops_claude_anthropic_hmux_tmux` (keeps `PATH`, `HOME`, `LANG`; drops `CLAUDE_CODE_SESSION_ID`, `ANTHROPIC_API_KEY`, `HMUX_AGENT_ID`, `TMUX`, `TMUX_PANE`); `adapter_command_uses_bundle_and_cwd`; `dev_override_ignored_in_prod_flavor`; `missing_bundle_is_a_clear_error` (message names the path).
+- [ ] **Step 1:** Failing tests: `scrub_env_drops_claude_anthropic_hmux_tmux` (keeps `PATH`, `HOME`, `LANG`; drops `CLAUDE_CODE_SESSION_ID`, `ANTHROPIC_API_KEY`, `HMUX_AGENT_ID`, `TMUX`, `TMUX_PANE`); `adapter_command_uses_bundle_and_cwd`; `dev_override_ignored_in_prod_flavor`; `missing_bundle_is_a_clear_error` (message names the path); `find_claude_prefers_path_then_local_bin`; `no_claude_is_claude_not_installed`; `adapter_env_sets_claude_code_executable`.
 - [ ] **Step 2:** `cargo test -p hmux acp_runtime::launch` → FAIL.
 - [ ] **Step 3:** Implement; fetch script pins version and checksums from `docs/acp-claude-spike.md`.
 - [ ] **Step 4:** Tests PASS; `scripts/build-dev.sh` (no `--open`) builds and the bundle contains the adapter (`ls "target/debug/bundle/macos/hmux Dev.app/Contents/Resources/"`).
@@ -144,14 +145,14 @@ git commit -m "docs: ACP Claude adapter spike findings and fixtures"
 **Interfaces:**
 - Consumes: Tasks 1–4; `hooks_runtime::EventSink` (`agent_status`), the existing alert and banner path (Needs you, Finished, focus → Idle rule, and the "no Finished banner while subagents/teammates run" rule).
 - Produces `pub struct AcpRuntime` with:
-  - `pub async fn prompt(&self, agent_id: &str, text: &str) -> anyhow::Result<()>`: lazy start (spawn via `adapter_command`, `initialize`, `session/load` if a stored session id and the agent supports it, else `session/new`; store the session id via `Store::set_acp_session_id`); errors with `AcpError::Busy` if a turn is running or a permission is pending.
+  - `pub async fn prompt(&self, agent_id: &str, text: &str) -> anyhow::Result<()>`: lazy start (spawn via `adapter_command`, `initialize` with protocol v1, `session/load` if a stored session id and `loadSession`, else `session/new`; both with `_meta: {"claudeCode": {"options": {"settingSources": []}}}`; then `session/set_mode {modeId: "default"}`; store the session id via `Store::set_acp_session_id`); errors with `AcpError::Busy` if a turn is running or a permission is pending.
   - `pub async fn cancel(&self, agent_id: &str)`: `session/cancel`, and answers any open permission request as cancelled.
   - `pub fn answer_permission(&self, agent_id: &str, request_id: &str, option_id: &str) -> anyhow::Result<()>`.
   - `pub fn blocks(&self, agent_id: &str, from: usize) -> Vec<ChatBlock>`.
   - `pub fn stop(&self, agent_id: &str)`: kill the process, forget the connection, keep the stored session id.
-  - `pub fn state(&self, agent_id: &str) -> AcpTabState` where `pub enum AcpTabState { NotStarted, Starting, Ready, Running, Permission { request_id: String, title: String, options: Vec<PermissionOption /* id, label, kind */> }, NotLoggedIn, Crashed { stderr_tail: String } }`.
+  - `pub fn state(&self, agent_id: &str) -> AcpTabState` where `pub enum AcpTabState { NotStarted, Starting, Ready, Running, Permission { request_id: String, title: String, options: Vec<PermissionOption /* id, label, kind */> }, NotLoggedIn, ClaudeNotInstalled, Crashed { stderr_tail: String } }`.
   - Sink trait for UI events: `pub trait AcpSink { fn blocks_changed(&mut self, agent_id: &str, from: usize); fn state_changed(&mut self, agent_id: &str, state: &AcpTabState); }`.
-  - Status mapping: prompt sent → Running; permission pending → NeedsYou (+ Needs-you alert); prompt response → Done (Idle if focused) with the Finished alert; process exit outside `stop` → Stopped and `Crashed` with the last 4 KiB of stderr (lossy UTF-8); auth-required error (shape from Task 0) → `NotLoggedIn`, status Idle, no alert.
+  - Status mapping: prompt sent → Running; permission pending → NeedsYou (+ Needs-you alert); prompt response → Done (Idle if focused) with the Finished alert; process exit outside `stop` → Stopped and `Crashed` with the last 4 KiB of stderr (lossy UTF-8); auth-required error (JSON-RPC code -32000) or an `auth/status_update` with `state: "unauthenticated"` → `NotLoggedIn`, status Idle, no alert; `LaunchError::ClaudeNotInstalled` → `AcpTabState::ClaudeNotInstalled`.
 
 - [ ] **Step 1:** Failing tests against the fake agent: `prompt_streams_reply_and_ends_done`, `permission_request_sets_needs_you_and_answer_resumes`, `cancel_answers_open_permission_as_cancelled`, `second_prompt_while_running_is_rejected`, `adapter_exit_mid_turn_stops_with_stderr_tail`, `auth_required_sets_not_logged_in_without_alert`, `remove_kills_adapter_and_drops_events`, `restart_loads_stored_session_when_supported` (fake advertises load) and `restart_starts_new_session_when_load_unsupported`.
 - [ ] **Step 2:** `cargo test -p hmux acp_runtime` → FAIL.
@@ -167,9 +168,9 @@ git commit -m "docs: ACP Claude adapter spike findings and fixtures"
 
 **Interfaces:**
 - Consumes: Task 5.
-- Produces commands: `acp_prompt(agent_id, text)`, `acp_cancel(agent_id)`, `acp_permission(agent_id, request_id, option_id)`, `acp_blocks(agent_id, from) -> { blocks: ChatBlock[], next: number }`, `acp_state(agent_id) -> AcpTabState`, `acp_login(workspace_id) -> AgentDto` (creates a Terminal tab named "Claude login" whose command is `bundled_claude(resource_dir)`). Events: `acp-blocks {agentId, from}`, `acp-state {agentId, state}` (state serialised with `#[serde(tag = "type", rename_all = "snake_case")]`).
+- Produces commands: `acp_prompt(agent_id, text)`, `acp_cancel(agent_id)`, `acp_permission(agent_id, request_id, option_id)`, `acp_blocks(agent_id, from) -> { blocks: ChatBlock[], next: number }`, `acp_state(agent_id) -> AcpTabState`, `acp_login(workspace_id) -> AgentDto` (creates a Terminal tab named "Claude login" whose command is `find_claude(...)`). Events: `acp-blocks {agentId, from}`, `acp-state {agentId, state}` (state serialised with `#[serde(tag = "type", rename_all = "snake_case")]`).
 
-- [ ] **Step 1:** Failing tests: `acp_blocks_returns_from_offset_and_next`, `acp_login_opens_terminal_running_bundled_claude` (fake tmux sees the bundled path as the command), `acp_commands_reject_non_acp_agent`.
+- [ ] **Step 1:** Failing tests: `acp_blocks_returns_from_offset_and_next`, `acp_login_opens_terminal_running_installed_claude` (fake tmux sees the found path as the command), `acp_commands_reject_non_acp_agent`.
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** `cargo test --workspace` → PASS.
 - [ ] **Step 5:** Commit `feat(acp): commands and events for Claude tabs`.
 
@@ -192,13 +193,13 @@ git commit -m "docs: ACP Claude adapter spike findings and fixtures"
 
 ### Task 8: Resume after relaunch
 
-Shape depends on Task 0 answer 2.
+Spike: `session/load` is supported and replays history as updates before it returns, so this is the replay path.
 
 **Files:**
 - Modify: `src-tauri/src/acp_runtime/mod.rs`, `ui/src/app/chat-pane.component.ts`
 - Test: both test files
 
-- [ ] **Step 1:** Failing tests: if load is supported, `relaunch_replays_history_without_duplicates` (Rust: replayed updates rebuild the `Conversation` once; UI: shows "Loading history…" until the first `acp-blocks` after start); if not, `relaunch_shows_not_restored_note` (UI note "Previous conversation not restored", new session id stored).
+- [ ] **Step 1:** Failing tests: `relaunch_replays_history_without_duplicates` (Rust: replayed updates, including `user_message_chunk` as Prompt blocks, rebuild the `Conversation` once), `load_failure_starts_new_session_with_note` (stored id rejected → `session/new`, `AcpTabState` carries `restored: false`); UI: `shows_loading_history_while_starting_with_stored_session` and `shows_not_restored_note`.
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** Rust + UI suites PASS.
 - [ ] **Step 5:** Commit `feat(acp): resume Claude tabs after relaunch`.
 
