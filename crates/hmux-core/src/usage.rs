@@ -18,6 +18,19 @@ pub struct UsageWindow {
     pub resets_at: Option<u64>,
 }
 
+/// Where an observation came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageSource {
+    /// Pushed by Claude Code's statusLine (`hmux-hook usage`).
+    #[default]
+    Statusline,
+    /// Polled from Claude Code's own `get_usage` control request.
+    ClaudeCode,
+    /// Read from Claude Desktop's `plan-usage-history.json`.
+    Desktop,
+}
+
 /// Latest observed usage.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
@@ -27,6 +40,9 @@ pub struct Usage {
     pub seven_day: Option<UsageWindow>,
     /// Unix ms when the statusline payload was read.
     pub observed_ms: u64,
+    /// Where this observation came from; old files lack it.
+    #[serde(default)]
+    pub source: UsageSource,
 }
 
 impl Usage {
@@ -73,6 +89,7 @@ pub fn from_statusline_value(v: &Value, observed_ms: u64) -> Option<Usage> {
         five_hour,
         seven_day,
         observed_ms,
+        source: UsageSource::Statusline,
     })
 }
 
@@ -93,7 +110,7 @@ fn window(v: Option<&Value>) -> Option<UsageWindow> {
     })
 }
 
-fn number(v: &Value) -> Option<f64> {
+pub(crate) fn number(v: &Value) -> Option<f64> {
     let n = match v {
         Value::Number(n) => n.as_f64()?,
         Value::String(s) => s.trim().parse::<f64>().ok()?,
@@ -137,16 +154,29 @@ pub fn save_if_newer(path: &Path, usage: &Usage) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn old_usage_json_without_source_loads_as_statusline() {
+        let u: Usage = serde_json::from_str(
+            r#"{"five_hour":{"pct":5.0,"resets_at":9},"seven_day":null,"observed_ms":3}"#,
+        )
+        .unwrap();
+        assert_eq!(u.source, UsageSource::Statusline);
+        let json = serde_json::to_string(&Usage { source: UsageSource::ClaudeCode, ..u }).unwrap();
+        assert!(json.contains(r#""source":"claude_code""#), "{json}");
+    }
+
+    #[test]
     fn missing_window_is_carried_over_from_previous() {
         let prev = Usage {
             five_hour: Some(UsageWindow { pct: 26.0, resets_at: Some(100) }),
             seven_day: Some(UsageWindow { pct: 70.0, resets_at: Some(200) }),
             observed_ms: 1,
+            source: UsageSource::default(),
         };
         let next = Usage {
             five_hour: None,
             seven_day: Some(UsageWindow { pct: 74.0, resets_at: Some(200) }),
             observed_ms: 2,
+            source: UsageSource::default(),
         };
         let m = next.merged_onto(Some(&prev));
         assert_eq!(m.five_hour, prev.five_hour);
@@ -173,6 +203,7 @@ mod tests {
                 five_hour: Some(UsageWindow { pct: 26.4, resets_at: Some(1764445800) }),
                 seven_day: Some(UsageWindow { pct: 71.0, resets_at: Some(1764576000) }),
                 observed_ms: 42,
+                source: UsageSource::default(),
             }
         );
     }

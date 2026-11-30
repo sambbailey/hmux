@@ -362,6 +362,7 @@ mod tests {
             five_hour: Some(UsageWindow { pct: 26.0, resets_at: Some(1_764_445_800) }),
             seven_day: None,
             observed_ms: 99,
+            source: crate::usage::UsageSource::default(),
         };
         let um = UsageMessage { usage: Some(usage), ..Default::default() };
         send(&sock, &um, Duration::from_millis(300)).unwrap();

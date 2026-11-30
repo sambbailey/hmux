@@ -811,6 +811,7 @@ mod tests {
             five_hour: Some(hmux_core::usage::UsageWindow { pct, resets_at: Some(1_764_445_800) }),
             seven_day: None,
             observed_ms: ms,
+            source: hmux_core::usage::UsageSource::default(),
         }
     }
 
@@ -819,9 +820,9 @@ mod tests {
         let f = fixture();
         let mut sink = UsageSink::default();
         let w = |p| Some(hmux_core::usage::UsageWindow { pct: p, resets_at: Some(4_000_000_000) });
-        handle_usage(&f.state, Usage { five_hour: w(8.0), seven_day: w(75.0), observed_ms: 1 }, &mut sink);
+        handle_usage(&f.state, Usage { five_hour: w(8.0), seven_day: w(75.0), observed_ms: 1, source: hmux_core::usage::UsageSource::default() }, &mut sink);
         // e.g. right after /model: the statusline line has no five_hour.
-        handle_usage(&f.state, Usage { five_hour: None, seven_day: w(76.0), observed_ms: 2 }, &mut sink);
+        handle_usage(&f.state, Usage { five_hour: None, seven_day: w(76.0), observed_ms: 2, source: hmux_core::usage::UsageSource::default() }, &mut sink);
         let last = sink.0.last().unwrap();
         assert_eq!(last.five_hour.as_ref().map(|x| x.pct), Some(8.0), "{last:?}");
         assert_eq!(last.seven_day.as_ref().map(|x| x.pct), Some(76.0));

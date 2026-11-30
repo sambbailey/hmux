@@ -117,6 +117,7 @@ mod tests {
             five_hour: Some(UsageWindow { pct: 26.0, resets_at: Some(1_764_445_800) }),
             seven_day: Some(UsageWindow { pct: 71.0, resets_at: None }),
             observed_ms: ms,
+            source: usage::UsageSource::default(),
         }
     }
 
