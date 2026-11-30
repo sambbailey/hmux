@@ -1,0 +1,394 @@
+//! Background `get_usage` polling (see `docs/superpowers/specs/2026-11-29-hmux-live-usage-design.md`).
+//!
+//! [`Poller::tick`] is the whole policy loop body: it decides whether a poll
+//! is due ([`hmux_core::usage_policy`]), runs the injected probe, applies the
+//! result through [`handle_usage`] and tracks backoff. The thread in
+//! [`start`] just calls it once a second. Tests inject the probe and clock.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use hmux_core::usage::UsageSource;
+use hmux_core::usage_policy::{self, PollInputs};
+use hmux_core::usage_probe::{run_probe, ProbeConfig, ProbeOutcome};
+use serde::Serialize;
+use tauri::{AppHandle, Manager};
+
+use crate::app_state::{lock, now_ms, AppState, CoreState};
+use crate::eventlog;
+use crate::hooks_runtime::{handle_usage, AppSink, EventSink};
+
+/// Poll state the UI shows ("next check in 4m").
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageStatusDto {
+    /// Epoch ms of the next poll if nothing changes.
+    pub next_check_ms: Option<u64>,
+    /// The last poll failed and we are waiting before retrying.
+    pub backing_off: bool,
+}
+
+#[derive(Default)]
+struct PollerState {
+    last_poll_ms: Option<u64>,
+    in_flight: bool,
+    failures: u32,
+    backoff_until_ms: Option<u64>,
+    card_open: bool,
+    force: bool,
+}
+
+pub struct Poller {
+    core: Arc<CoreState>,
+    st: Mutex<PollerState>,
+}
+
+/// One probe: given the probe start time (ms, stamped as `observed_ms`).
+pub type ProbeFn<'a> = &'a dyn Fn(u64) -> anyhow::Result<ProbeOutcome>;
+
+impl Poller {
+    pub fn new(core: Arc<CoreState>) -> Poller {
+        Poller { core, st: Mutex::new(PollerState::default()) }
+    }
+
+    /// The usage card opened/closed: an open card counts as foreground.
+    pub fn set_card_open(&self, open: bool) {
+        lock(&self.st).card_open = open;
+    }
+
+    /// Manual ↻ Refresh. `Err("next check in Ns")` inside the 30 s floor or
+    /// during backoff; `Err` while a poll is running.
+    pub fn request_refresh(&self, now_ms: u64) -> Result<(), String> {
+        let mut st = lock(&self.st);
+        if st.in_flight {
+            return Err("a check is already running".to_string());
+        }
+        let floor_left = match st.last_poll_ms {
+            Some(t) if !usage_policy::manual_refresh_allowed(now_ms, Some(t)) => {
+                usage_policy::MANUAL_FLOOR_MS - now_ms.saturating_sub(t)
+            }
+            _ => 0,
+        };
+        let backoff_left = st.backoff_until_ms.map_or(0, |b| b.saturating_sub(now_ms));
+        let left = floor_left.max(backoff_left);
+        if left > 0 {
+            return Err(format!("next check in {}s", left.div_ceil(1000)));
+        }
+        st.force = true;
+        Ok(())
+    }
+
+    pub fn status(&self, now_ms: u64) -> UsageStatusDto {
+        let st = lock(&self.st);
+        let i = self.inputs(now_ms, &st);
+        UsageStatusDto {
+            next_check_ms: Some(usage_policy::next_check_ms(&i)),
+            backing_off: i.backoff_until_ms.is_some_and(|b| b > now_ms),
+        }
+    }
+
+    /// Run one policy step; polls (synchronously) when due or forced.
+    pub fn tick(&self, now_ms: u64, probe: ProbeFn, sink: &mut impl EventSink) {
+        {
+            let mut st = lock(&self.st);
+            if st.in_flight {
+                return;
+            }
+            let due = st.force || usage_policy::is_due(&self.inputs(now_ms, &st));
+            if !due {
+                return;
+            }
+            st.force = false;
+            st.in_flight = true;
+            st.last_poll_ms = Some(now_ms);
+        }
+        // `now_ms` is the probe start: a statusLine push that lands while the
+        // probe runs is newer than its result and wins in `apply_usage`.
+        let outcome = probe(now_ms);
+        let usage = {
+            let mut st = lock(&self.st);
+            st.in_flight = false;
+            let retry_after = match &outcome {
+                Ok(ProbeOutcome::Usage(_)) => None,
+                Ok(ProbeOutcome::RateLimited { retry_after_secs }) => Some(*retry_after_secs),
+                Ok(ProbeOutcome::Unavailable) => Some(None),
+                Err(e) => {
+                    eventlog::log(format!("usage probe failed: {e:#}"));
+                    Some(None)
+                }
+            };
+            match retry_after {
+                None => {
+                    st.failures = 0;
+                    st.backoff_until_ms = None;
+                }
+                Some(ra) => {
+                    st.failures = st.failures.saturating_add(1);
+                    let secs = usage_policy::backoff_delay_secs(st.failures, ra);
+                    st.backoff_until_ms = Some(now_ms + secs * 1000);
+                }
+            }
+            match outcome {
+                Ok(ProbeOutcome::Usage(u)) => Some(u),
+                _ => None,
+            }
+        };
+        if let Some(u) = usage {
+            handle_usage(&self.core, u, sink);
+        }
+        sink.usage_status(&self.status(now_ms));
+    }
+
+    fn inputs(&self, now_ms: u64, st: &PollerState) -> PollInputs {
+        let settings = self.core.settings();
+        let usage = self.core.usage();
+        let last_push_ms = usage
+            .as_ref()
+            .filter(|u| u.source == UsageSource::Statusline)
+            .map(|u| u.observed_ms);
+        // A window whose reset time passed since we last polled: refresh now,
+        // once (after that poll `last_poll_ms` is past the reset).
+        let window_reset = usage.as_ref().is_some_and(|u| {
+            [&u.five_hour, &u.seven_day]
+                .into_iter()
+                .flatten()
+                .filter_map(|w| w.resets_at)
+                .map(|r| r * 1000)
+                .any(|r| r <= now_ms && st.last_poll_ms.is_none_or(|p| p < r))
+        });
+        PollInputs {
+            now_ms,
+            last_push_ms,
+            last_poll_ms: st.last_poll_ms,
+            foreground: lock(&self.core.view).app_active || st.card_open,
+            interval_min: settings.usage_poll_mins,
+            background_enabled: settings.usage_background,
+            backoff_until_ms: st.backoff_until_ms,
+            window_reset,
+            in_flight: st.in_flight,
+        }
+    }
+}
+
+/// Spawn the polling thread: one policy step per second.
+pub fn start(app: AppHandle, poller: Arc<Poller>) {
+    let data_dir = app.state::<AppState>().paths.data_dir.clone();
+    std::thread::spawn(move || {
+        let mut cfg = ProbeConfig::new(&data_dir);
+        if let Some(bin) = std::env::var_os("HMUX_USAGE_CLAUDE_BIN").filter(|b| !b.is_empty()) {
+            cfg.claude_bin = bin.into(); // tests / dev: a fake claude
+        }
+        let probe = move |started: u64| run_probe(&cfg, || started);
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            poller.tick(now_ms(), &probe, &mut AppSink(app.clone()));
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use hmux_core::paths::Paths;
+    use hmux_core::store::Store;
+    use hmux_core::usage::{Usage, UsageSource, UsageWindow};
+
+    use super::*;
+    use crate::commands::UsageDto;
+    use crate::notify::{Banner, Notifier};
+
+    const MIN: u64 = 60_000;
+    const T0: u64 = 1_000 * MIN;
+
+    struct NoNotifier;
+    impl Notifier for NoNotifier {
+        fn request_permission(&self) {}
+        fn notify(&self, _b: Banner) {}
+    }
+
+    #[derive(Default)]
+    struct Rec {
+        usage: Vec<UsageDto>,
+        status: Vec<UsageStatusDto>,
+    }
+    impl EventSink for Rec {
+        fn agent_status(&mut self, _: &str, _: hmux_core::status::Status, _: bool) {}
+        fn usage_changed(&mut self, u: &UsageDto) {
+            self.usage.push(u.clone());
+        }
+        fn usage_status(&mut self, s: &UsageStatusDto) {
+            self.status.push(s.clone());
+        }
+    }
+
+    fn setup(active: bool) -> (tempfile::TempDir, Arc<CoreState>, Poller) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path());
+        let store = Store::load(&paths.store).unwrap();
+        let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotifier)));
+        core.view.lock().unwrap().app_active = active;
+        let p = Poller::new(core.clone());
+        (dir, core, p)
+    }
+
+    fn usage(observed_ms: u64, pct: f64, source: UsageSource, resets_at: u64) -> Usage {
+        Usage {
+            five_hour: Some(UsageWindow { pct, resets_at: Some(resets_at) }),
+            seven_day: None,
+            observed_ms,
+            source,
+        }
+    }
+
+    fn far() -> u64 {
+        4_000_000_000
+    }
+
+    fn ok(pct: f64) -> impl Fn(u64) -> anyhow::Result<ProbeOutcome> {
+        move |t| Ok(ProbeOutcome::Usage(usage(t, pct, UsageSource::ClaudeCode, far())))
+    }
+
+    #[test]
+    fn success_emits_usage_changed_with_claude_code_source() {
+        let (_d, core, p) = setup(true);
+        let mut sink = Rec::default();
+        p.tick(T0, &ok(33.0), &mut sink);
+        assert_eq!(sink.usage.len(), 1);
+        assert_eq!(sink.usage[0].five_hour.as_ref().unwrap().pct, 33.0);
+        assert_eq!(core.usage().unwrap().source, UsageSource::ClaudeCode);
+        assert_eq!(core.usage().unwrap().observed_ms, T0);
+        assert!(!sink.status.is_empty(), "status emitted after a poll");
+        assert!(!sink.status.last().unwrap().backing_off);
+    }
+
+    #[test]
+    fn poll_result_never_beats_newer_push() {
+        let (_d, core, p) = setup(true);
+        let mut sink = Rec::default();
+        let probe = |t: u64| {
+            // A statusLine push lands while the probe is running.
+            core.apply_usage(usage(t + 500, 50.0, UsageSource::Statusline, far()));
+            Ok(ProbeOutcome::Usage(usage(t, 10.0, UsageSource::ClaudeCode, far())))
+        };
+        p.tick(T0, &probe, &mut sink);
+        let cur = core.usage().unwrap();
+        assert_eq!((cur.source, cur.five_hour.unwrap().pct), (UsageSource::Statusline, 50.0));
+    }
+
+    #[test]
+    fn failure_sets_backoff_and_status() {
+        let (_d, _core, p) = setup(true);
+        let mut sink = Rec::default();
+        let calls = Cell::new(0);
+        let bad = |_t: u64| {
+            calls.set(calls.get() + 1);
+            Ok(ProbeOutcome::Unavailable)
+        };
+        p.tick(T0, &bad, &mut sink);
+        assert_eq!(calls.get(), 1);
+        let s = sink.status.last().unwrap();
+        assert!(s.backing_off);
+        assert_eq!(s.next_check_ms, Some(T0 + 2 * MIN));
+        // Inside backoff: no probe, even after the 1-minute interval.
+        p.tick(T0 + 90_000, &bad, &mut sink);
+        assert_eq!(calls.get(), 1);
+        // Second failure doubles it.
+        p.tick(T0 + 2 * MIN, &bad, &mut sink);
+        assert_eq!(calls.get(), 2);
+        assert_eq!(p.status(T0 + 2 * MIN).next_check_ms, Some(T0 + 2 * MIN + 4 * MIN));
+        // Errors back off too; rate limit honours retry-after.
+        let err = |_t: u64| Err(anyhow::anyhow!("boom"));
+        p.tick(T0 + 6 * MIN, &err, &mut sink);
+        assert_eq!(p.status(T0 + 6 * MIN).next_check_ms, Some(T0 + 6 * MIN + 8 * MIN));
+        let rl = |_t: u64| Ok(ProbeOutcome::RateLimited { retry_after_secs: Some(3600) });
+        p.tick(T0 + 14 * MIN, &rl, &mut sink);
+        assert_eq!(p.status(T0 + 14 * MIN).next_check_ms, Some(T0 + 14 * MIN + 60 * MIN));
+    }
+
+    #[test]
+    fn success_clears_backoff() {
+        let (_d, _core, p) = setup(true);
+        let mut sink = Rec::default();
+        p.tick(T0, &|_| Ok(ProbeOutcome::Unavailable), &mut sink);
+        p.tick(T0 + 2 * MIN, &ok(5.0), &mut sink);
+        assert!(!p.status(T0 + 2 * MIN).backing_off);
+        assert_eq!(p.status(T0 + 2 * MIN).next_check_ms, Some(T0 + 3 * MIN));
+    }
+
+    #[test]
+    fn manual_refresh_inside_floor_is_rejected() {
+        let (_d, _core, p) = setup(true);
+        let mut sink = Rec::default();
+        p.tick(T0, &ok(1.0), &mut sink);
+        assert_eq!(p.request_refresh(T0 + 10_000), Err("next check in 20s".to_string()));
+        assert_eq!(p.request_refresh(T0 + 30_000), Ok(()));
+        // The forced poll runs on the next tick, before the 60 s interval.
+        let calls = Cell::new(0);
+        let probe = |t: u64| {
+            calls.set(calls.get() + 1);
+            Ok(ProbeOutcome::Usage(usage(t, 2.0, UsageSource::ClaudeCode, far())))
+        };
+        p.tick(T0 + 31_000, &probe, &mut sink);
+        assert_eq!(calls.get(), 1);
+        p.tick(T0 + 32_000, &probe, &mut sink);
+        assert_eq!(calls.get(), 1, "force is consumed");
+    }
+
+    #[test]
+    fn manual_refresh_during_backoff_is_rejected() {
+        let (_d, _core, p) = setup(true);
+        let mut sink = Rec::default();
+        p.tick(T0, &|_| Ok(ProbeOutcome::Unavailable), &mut sink);
+        assert_eq!(p.request_refresh(T0 + 45_000), Err("next check in 75s".to_string()));
+    }
+
+    #[test]
+    fn background_toggle_off_stops_background_polls() {
+        let (_d, core, p) = setup(false);
+        let mut sink = Rec::default();
+        let calls = Cell::new(0);
+        let probe = |t: u64| {
+            calls.set(calls.get() + 1);
+            Ok(ProbeOutcome::Usage(usage(t, 2.0, UsageSource::ClaudeCode, far())))
+        };
+        // Background, setting on: every 5 min.
+        p.tick(T0, &probe, &mut sink);
+        p.tick(T0 + 4 * MIN, &probe, &mut sink);
+        assert_eq!(calls.get(), 1);
+        p.tick(T0 + 5 * MIN, &probe, &mut sink);
+        assert_eq!(calls.get(), 2);
+        // Setting off: never in the background…
+        let mut s = core.settings();
+        s.usage_background = false;
+        *crate::app_state::lock(&core.settings) = s;
+        p.tick(T0 + 20 * MIN, &probe, &mut sink);
+        assert_eq!(calls.get(), 2);
+        // …but an open card is foreground.
+        p.set_card_open(true);
+        p.tick(T0 + 20 * MIN, &probe, &mut sink);
+        assert_eq!(calls.get(), 3);
+    }
+
+    #[test]
+    fn reset_triggers_one_poll_not_a_loop() {
+        let (_d, core, p) = setup(true);
+        let mut sink = Rec::default();
+        p.tick(T0 - 20_000, &ok(10.0), &mut sink);
+        // A window reset 10 s ago; a push landed 5 s ago. Poll (20 s ago) and
+        // push are both inside the 60 s interval: only the reset makes it due.
+        core.apply_usage(usage(T0 - 5_000, 80.0, UsageSource::Statusline, (T0 - 10_000) / 1000));
+        let calls = Cell::new(0);
+        let probe = |t: u64| {
+            calls.set(calls.get() + 1);
+            // Still reports the old window: the reset is not visible yet.
+            Ok(ProbeOutcome::Usage(usage(t, 80.0, UsageSource::ClaudeCode, (T0 - 10_000) / 1000)))
+        };
+        p.tick(T0, &probe, &mut sink);
+        assert_eq!(calls.get(), 1, "reset → poll now");
+        for s in 1..=30 {
+            p.tick(T0 + s * 1_000, &probe, &mut sink);
+        }
+        assert_eq!(calls.get(), 1, "no loop: one poll per reset");
+    }
+}

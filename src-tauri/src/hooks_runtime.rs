@@ -37,6 +37,8 @@ pub trait EventSink {
     fn workspaces_changed(&mut self) {}
     /// Newer plan usage arrived.
     fn usage_changed(&mut self, _usage: &UsageDto) {}
+    /// Usage poll state (next check, backoff) changed.
+    fn usage_status(&mut self, _status: &crate::usage_poller::UsageStatusDto) {}
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,6 +116,10 @@ impl EventSink for AppSink {
 
     fn usage_changed(&mut self, usage: &UsageDto) {
         self.emit("usage-changed", usage.clone());
+    }
+
+    fn usage_status(&mut self, status: &crate::usage_poller::UsageStatusDto) {
+        self.emit("usage-status", status.clone());
     }
 
     fn agent_status(&mut self, agent_id: &str, status: Status, claude_active: bool) {
@@ -843,7 +849,8 @@ mod tests {
             serde_json::json!({
                 "fiveHour": {"pct": 26.0, "resetsAt": 1_764_445_800u64},
                 "sevenDay": null,
-                "observedMs": 100
+                "observedMs": 100,
+                "source": "statusline"
             })
         );
         // Older (out of order) and equal observations are ignored.

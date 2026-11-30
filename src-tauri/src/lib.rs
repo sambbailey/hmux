@@ -10,6 +10,7 @@ pub mod hooks_runtime;
 pub mod hooks_setup;
 pub mod lifecycle;
 pub mod statusline_setup;
+pub mod usage_poller;
 mod writing_tools;
 pub mod notify;
 
@@ -120,6 +121,9 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     app.manage(AppState::new(core, tmux));
 
     hooks_runtime::start(app.handle().clone())?;
+    let poller = Arc::new(usage_poller::Poller::new(app.state::<AppState>().core.clone()));
+    app.manage(poller.clone());
+    usage_poller::start(app.handle().clone(), poller);
     start_session_watch(app.handle().clone());
 
     autotest_step(app.handle());
@@ -274,6 +278,9 @@ pub fn run() {
             commands::app_flavor,
             commands::get_settings,
             commands::get_usage,
+            commands::get_usage_status,
+            commands::refresh_usage,
+            commands::set_usage_card_open,
             commands::update_settings,
             commands::hooks_status,
             commands::reinstall_hooks,

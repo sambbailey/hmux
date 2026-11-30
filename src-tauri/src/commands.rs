@@ -1,6 +1,7 @@
 //! `#[tauri::command]` handlers. Names are exact — the UI relies on them.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use hmux_core::ids::{AgentId, WorkspaceId};
 use hmux_core::status::Status;
@@ -11,7 +12,8 @@ use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::app_state::{default_shell, lock, AppState};
+use crate::app_state::{default_shell, lock, now_ms, AppState};
+use crate::usage_poller::{Poller, UsageStatusDto};
 use crate::eventlog;
 use crate::hooks_runtime::{AgentIdEvent, AppSink};
 use crate::hooks_setup::{self, HooksStatus};
@@ -411,6 +413,8 @@ pub struct UsageDto {
     pub five_hour: Option<UsageWindowDto>,
     pub seven_day: Option<UsageWindowDto>,
     pub observed_ms: u64,
+    /// `"statusline" | "claude_code" | "desktop"`.
+    pub source: hmux_core::usage::UsageSource,
 }
 
 impl From<&hmux_core::usage::Usage> for UsageDto {
@@ -425,6 +429,7 @@ impl From<&hmux_core::usage::Usage> for UsageDto {
             five_hour: w(&u.five_hour),
             seven_day: w(&u.seven_day),
             observed_ms: u.observed_ms,
+            source: u.source,
         }
     }
 }
@@ -433,6 +438,25 @@ impl From<&hmux_core::usage::Usage> for UsageDto {
 #[tauri::command]
 pub fn get_usage(state: State<'_, AppState>) -> Option<UsageDto> {
     state.usage().as_ref().map(UsageDto::from)
+}
+
+/// Poll state for the usage card ("next check in 4m").
+#[tauri::command]
+pub fn get_usage_status(poller: State<'_, Arc<Poller>>) -> UsageStatusDto {
+    poller.status(now_ms())
+}
+
+/// ↻ Refresh: ask for a usage check now. `Err("next check in Ns")` inside
+/// the 30 s floor or during backoff.
+#[tauri::command]
+pub fn refresh_usage(poller: State<'_, Arc<Poller>>) -> CmdResult<()> {
+    poller.request_refresh(now_ms())
+}
+
+/// The usage card opened/closed; open counts as foreground for polling.
+#[tauri::command]
+pub fn set_usage_card_open(poller: State<'_, Arc<Poller>>, open: bool) {
+    poller.set_card_open(open);
 }
 
 #[tauri::command]
@@ -518,6 +542,17 @@ mod tests {
         })
         .unwrap();
         assert_eq!(v, serde_json::json!({"agentId": "a1", "status": "idle", "claudeActive": false}));
+    }
+
+    #[test]
+    fn usage_dto_carries_the_source() {
+        use hmux_core::usage::{Usage, UsageSource};
+        let mk = |source| Usage { five_hour: None, seven_day: None, observed_ms: 5, source };
+        let v = serde_json::to_value(UsageDto::from(&mk(UsageSource::ClaudeCode))).unwrap();
+        assert_eq!(v["source"], "claude_code");
+        assert_eq!(v["observedMs"], 5);
+        let v = serde_json::to_value(UsageDto::from(&mk(UsageSource::Statusline))).unwrap();
+        assert_eq!(v["source"], "statusline");
     }
 
     #[test]
