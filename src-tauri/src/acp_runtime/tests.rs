@@ -32,6 +32,8 @@ struct Script {
     two_permissions: bool,
     /// `availableCommands` the adapter advertises after the session is set up.
     commands: Vec<Value>,
+    /// `usage_update` payloads (`used`/`size`) sent after the session is set up.
+    usage: Vec<Value>,
 }
 
 #[derive(Default)]
@@ -91,6 +93,11 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                     }
                     if !script.commands.is_empty() {
                         send(&mut out, update(sid, json!({"sessionUpdate": "available_commands_update", "availableCommands": script.commands})));
+                    }
+                    for u in &script.usage {
+                        let mut u = u.clone();
+                        u["sessionUpdate"] = json!("usage_update");
+                        send(&mut out, update(sid, u));
                     }
                 }
                 (Some("session/set_mode"), Some(id)) => send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {}})),
@@ -185,6 +192,7 @@ struct RecSink {
     states: Mutex<Vec<(String, AcpTabState)>>,
     blocks: AtomicUsize,
     commands: Mutex<Vec<(String, Vec<AcpCommand>)>>,
+    contexts: Mutex<Vec<(String, Option<u8>)>>,
 }
 
 impl AcpSink for RecSink {
@@ -196,6 +204,9 @@ impl AcpSink for RecSink {
     }
     fn commands_changed(&self, agent_id: &str, commands: &[AcpCommand]) {
         lock(&self.commands).push((agent_id.into(), commands.to_vec()));
+    }
+    fn context_changed(&self, ev: crate::agent_model::AgentModelEvent) {
+        lock(&self.contexts).push((ev.agent_id, ev.context_pct));
     }
     fn agent_status(&self, agent_id: &str, status: Status) {
         lock(&self.statuses).push((agent_id.into(), status));
@@ -559,6 +570,26 @@ fn available_commands_are_stored_and_announced() {
     assert_eq!(f.rt.commands(&f.id)[1].hint, None);
     assert_eq!(lock(&f.sink.commands).last().unwrap().1.len(), 2);
     assert!(f.rt.blocks(&f.id, 0).iter().all(|b| !format!("{b:?}").contains("review")), "not a chat block");
+}
+
+#[test]
+fn usage_update_sets_context_pct_and_announces_it() {
+    let f = fx(Script { usage: vec![json!({"used": 56000, "size": 200000})], ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("context", || !lock(&f.sink.contexts).is_empty());
+    assert_eq!(lock(&f.sink.contexts).last().unwrap(), &(f.id.clone(), Some(28)));
+    assert_eq!(lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().context_pct, Some(28));
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    assert!(f.rt.blocks(&f.id, 0).iter().all(|b| !format!("{b:?}").contains("56000")), "not a chat block");
+}
+
+#[test]
+fn usage_update_without_a_window_size_is_ignored() {
+    let f = fx(Script { usage: vec![json!({"used": 5, "size": 0}), json!({"used": 5}), json!({"size": 100}), json!({"used": 500, "size": 100})], ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("last update", || !lock(&f.sink.contexts).is_empty());
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    assert_eq!(*lock(&f.sink.contexts), vec![(f.id.clone(), Some(100))], "only the valid one, clamped");
 }
 
 #[test]

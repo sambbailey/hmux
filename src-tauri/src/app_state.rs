@@ -1789,6 +1789,7 @@ mod tests {
             fn blocks_changed(&self, _: &str, _: usize) {}
             fn state_changed(&self, _: &str, _: &crate::acp_runtime::AcpTabState) {}
             fn commands_changed(&self, _: &str, _: &[crate::acp_runtime::AcpCommand]) {}
+            fn context_changed(&self, _: crate::agent_model::AgentModelEvent) {}
             fn agent_status(&self, _: &str, _: Status) {}
         }
 

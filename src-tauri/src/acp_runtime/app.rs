@@ -54,6 +54,11 @@ impl AcpSink for AppAcpSink {
             eventlog::log(format!("emit acp-commands failed: {e}"));
         }
     }
+    fn context_changed(&self, ev: crate::agent_model::AgentModelEvent) {
+        if let Err(e) = self.0.emit("agent-model", ev) {
+            eventlog::log(format!("emit agent-model failed: {e}"));
+        }
+    }
     fn agent_status(&self, agent_id: &str, status: Status) {
         AppSink(self.0.clone()).agent_status(agent_id, status, false);
     }

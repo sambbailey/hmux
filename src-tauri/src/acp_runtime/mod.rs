@@ -108,6 +108,8 @@ pub trait AcpSink: Send + Sync {
     fn state_changed(&self, agent_id: &str, state: &AcpTabState);
     /// The adapter advertised a new list of slash commands.
     fn commands_changed(&self, agent_id: &str, commands: &[AcpCommand]);
+    /// The agent's context-window usage changed (as `agent-model`).
+    fn context_changed(&self, ev: crate::agent_model::AgentModelEvent);
     /// The agent's status changed (as `agent-status`).
     fn agent_status(&self, agent_id: &str, status: Status);
 }
@@ -560,6 +562,14 @@ impl AcpRuntime {
                         if u["sessionUpdate"] == "available_commands_update" {
                             tab.commands = u["availableCommands"].as_array().map(|a| a.iter().filter_map(AcpCommand::parse).collect()).unwrap_or_default();
                             self.0.sink.commands_changed(agent_id, &tab.commands);
+                        } else if u["sessionUpdate"] == "usage_update" {
+                            let pct = match (u["used"].as_f64(), u["size"].as_f64()) {
+                                (Some(used), Some(size)) if size > 0.0 && used.is_finite() => Some(used / size * 100.0),
+                                _ => None,
+                            };
+                            if let Some(ev) = pct.and_then(|p| crate::agent_model::apply_context(&self.0.core, agent_id, p)) {
+                                self.0.sink.context_changed(ev);
+                            }
                         } else if let Some(&first) = tab.conv.apply(u).iter().min() {
                             self.0.sink.blocks_changed(agent_id, first);
                         }

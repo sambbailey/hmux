@@ -75,6 +75,15 @@ const key = (el: HTMLElement, k: string, extra: KeyboardEventInit = {}) =>
   input(el).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }));
 
 describe('ChatPaneComponent', () => {
+  it('shows the context pill under the message box once usage is reported', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    expect(q(t.el, 'hmx-chat-footer .ctx')).toBeNull();
+    t.f.componentInstance.agent.set({ ...agent(), contextPct: 28 });
+    await flush(t.f);
+    expect(q(t.el, 'hmx-chat-footer .ctx .pct')!.textContent).toBe('28%');
+  });
+
   it('enter_sends_prompt_and_clears_input', async () => {
     const t = setup({ type: 'ready' });
     await flush(t.f);

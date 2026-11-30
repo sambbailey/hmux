@@ -17,6 +17,7 @@ import {
 } from '@angular/core';
 import { AcpCommand, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, PermissionOption } from './api.service';
 import { ClaudeActionId, actionsMenu, lockAccountRows, slashMenu } from './claude-actions';
+import { ChatFooterComponent } from './chat-footer.component';
 import { CommandMenuComponent } from './command-menu.component';
 import { TranscriptBlocksComponent } from './transcript-blocks.component';
 import { VERBS, formatElapsed } from './transcript-status';
@@ -57,7 +58,7 @@ export class ChatDrafts {
 @Component({
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [TranscriptBlocksComponent, CommandMenuComponent],
+  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent],
   template: `
     <button
       #moreBtn
@@ -198,6 +199,7 @@ export class ChatDrafts {
         <span class="f-status" [class.live]="busy()">{{ footStatus() }}</span>
         <span class="f-hint">{{ footHint() }}</span>
       </div>
+      <hmx-chat-footer [agent]="agent()" />
     </div>
   `,
   styles: `

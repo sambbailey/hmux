@@ -103,6 +103,17 @@ pub fn apply_model(state: &CoreState, msg: &UsageMessage) -> Option<AgentModelEv
     Some(ev)
 }
 
+/// Record an ACP tab's context usage (`pct` is unrounded); the event to
+/// emit when the stored whole percent changed. Not persisted, not saved.
+pub fn apply_context(state: &CoreState, agent_id: &str, pct: f64) -> Option<AgentModelEvent> {
+    let id = AgentId(agent_id.to_string());
+    let mut store = lock(&state.store);
+    if !store.set_agent_context(&id, Some(pct)) {
+        return None;
+    }
+    Some(AgentModelEvent::of(store.agent(&id)?))
+}
+
 /// One usage line from the hook server: the agent's model (if any), then
 /// the plan usage (if any).
 pub fn handle(state: &CoreState, msg: UsageMessage, app: &AppHandle) {

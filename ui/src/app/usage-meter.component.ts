@@ -11,15 +11,13 @@ import {
   untracked,
 } from '@angular/core';
 import { HmuxApi, type UsageDto, type UsageStatusDto } from './api.service';
+import { GaugeRingComponent } from './gauge-ring.component';
 import { freshnessFooter, gauges, hasUsage, isStale } from './usage';
 
 /** How often the reset countdowns refresh while nothing else changes. */
 const TICK_MS = 30_000;
 /** Grace before a hover-opened card closes, so the pointer can cross to it. */
 const LEAVE_MS = 160;
-/** Ring geometry: 14px box, 2px stroke. */
-const R = 6;
-const CIRC = 2 * Math.PI * R;
 
 /**
  * Title-bar Claude plan usage: a ring + percent per window (session, week)
@@ -30,6 +28,7 @@ const CIRC = 2 * Math.PI * R;
 @Component({
   selector: 'hmx-usage-meter',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [GaugeRingComponent],
   host: {
     '[class.hidden]': '!visible()',
     '(document:pointerdown)': 'onDocPointer($event)',
@@ -51,17 +50,7 @@ const CIRC = 2 * Math.PI * R;
       >
         @for (g of gauges(); track g.key; let last = $last) {
           <span class="gauge" [attr.data-level]="g.level" [attr.data-key]="g.key">
-            <svg class="ring" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-              <circle class="track" cx="7" cy="7" r="${R}" />
-              <circle
-                class="fill"
-                cx="7"
-                cy="7"
-                r="${R}"
-                [attr.stroke-dasharray]="dash(g.pct)"
-                transform="rotate(-90 7 7)"
-              />
-            </svg>
+            <hmx-gauge-ring [pct]="g.pct" />
             <span class="pct">{{ g.pct }}%</span>
             <span class="label">{{ g.label }}</span>
           </span>
@@ -110,9 +99,6 @@ const CIRC = 2 * Math.PI * R;
     .pill.stale { opacity: 0.55; }
     .pill.stale:hover, .pill.stale.open { opacity: 0.85; }
     .gauge { display: flex; align-items: center; gap: 6px; }
-    .ring { flex: none; display: block; }
-    .track { fill: none; stroke: #26262b; stroke-width: 2; }
-    .fill { fill: none; stroke: var(--lvl); stroke-width: 2; stroke-linecap: round; transition: stroke-dasharray 300ms var(--ease); }
     [data-level] { --lvl: #ededef; }
     [data-level='warn'] { --lvl: #f5a524; }
     [data-level='crit'] { --lvl: #ef6a6f; }
@@ -189,11 +175,6 @@ export class UsageMeterComponent implements OnDestroy {
     const f = this.footer();
     return `Claude plan usage. ${parts.join('. ')}${f ? `. ${f}` : ''}`;
   });
-
-  dash(pct: number): string {
-    const len = (CIRC * pct) / 100;
-    return `${len.toFixed(2)} ${CIRC.toFixed(2)}`;
-  }
 
   async refresh(): Promise<void> {
     if (!this.api) return;
