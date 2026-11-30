@@ -59,17 +59,20 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
 
-/// `'…'` with embedded quotes escaped, safe inside `sh -c`.
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
-/// A login shell that runs `cmd` verbatim, then stays open as a login shell.
+/// `/bin/sh` runs `cmd` as an argument vector (no quoting, whatever `$SHELL`
+/// is), then replaces itself with a login shell so the tab stays open.
+/// `trap : INT` lets Ctrl-C stop the command (which keeps the default
+/// handler) without ending the wrapper that shares its process group.
 fn shell_command_for(cmd: &[String]) -> Vec<String> {
-    let shell = default_shell();
-    let quoted: Vec<String> = cmd.iter().map(|a| sh_quote(a)).collect();
-    let script = format!("{}; exec {} -l", quoted.join(" "), sh_quote(&shell));
-    vec![shell, "-l".into(), "-c".into(), script]
+    let mut v: Vec<String> = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        r#"trap : INT; shell=$1; shift; "$@"; exec "$shell" -l"#.into(),
+        "sh".into(),
+        default_shell(),
+    ];
+    v.extend(cmd.iter().cloned());
+    v
 }
 
 /// `cwd` (relative to the project folder, or absolute) when it is an existing
@@ -225,6 +228,7 @@ mod tests {
     }
 
     struct Fx {
+        socket: String,
         state: AppState,
         ws: WorkspaceId,
         caller: AgentId,
@@ -247,12 +251,13 @@ mod tests {
         paths.ensure().unwrap();
         let socket = format!("hmux-test-term-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst));
         let tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
+        let socket_name = socket.clone();
         let mut store = Store::load(&paths.store).unwrap();
         let ws = store.add_workspace("p", dir.path()).unwrap().0;
         let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
         let state = AppState::new(core, tmux);
         let caller = state.spawn_agent(&ws, Some("boss"), sleep_cmd()).unwrap();
-        Fx { state, ws, caller, dir }
+        Fx { socket: socket_name, state, ws, caller, dir }
     }
 
     fn call(f: &Fx, who: &str, op: &str, args: serde_json::Value) -> (Response, Sink) {
@@ -484,5 +489,30 @@ mod tests {
         let r = request(&state.state.paths.socket, &req, Duration::from_secs(3)).unwrap();
         assert_eq!(r.id, 9);
         assert_eq!(ok(r)[0]["name"], "boss");
+        // The server thread keeps its Arc clone for the life of the process,
+        // so `Fx::drop` never runs: stop tmux (and remember the data dir
+        // is a TempDir that would be dropped with it) explicitly.
+        state.state.tmux.kill_server().unwrap();
+    }
+
+    #[test]
+    fn ctrl_c_stops_the_command_but_leaves_a_shell() {
+        let f = fx();
+        let id = ok(call(&f, &f.caller.0, "term.new", json!({"name": "srv", "cmd": ["sleep", "60"]})).0)["id"]
+            .as_str().unwrap().to_string();
+        let session = lock(&f.state.store).agent(&AgentId(id.clone())).unwrap().session.clone();
+        std::thread::sleep(Duration::from_millis(800));
+        let st = std::process::Command::new(f.state.tmux.bin())
+            .args(["-L", &f.socket, "send-keys", "-t", &format!("={session}:"), "C-c"])
+            .status()
+            .unwrap();
+        assert!(st.success());
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(
+            f.state.tmux.live_sessions().unwrap().contains(&session),
+            "the tab must stay open as a shell after Ctrl-C"
+        );
+        ok(call(&f, &f.caller.0, "term.send", json!({"target": id, "text": "echo alive$((1+1))", "enter": true})).0);
+        read_until(&f, &id, "alive2");
     }
 }

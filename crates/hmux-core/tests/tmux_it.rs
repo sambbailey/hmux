@@ -521,8 +521,16 @@ fn send_literal_is_not_key_names() {
     g.tmux.new_session(&spec("hmx-wtest-lit", &["cat"], vec![])).unwrap();
     g.tmux.send_literal("hmx-wtest-lit", "Enter").unwrap();
     g.tmux.send_enter("hmx-wtest-lit").unwrap();
-    let got = wait_capture(&g, "hmx-wtest-lit", "Enter");
-    assert_eq!(got.matches("Enter").count(), 2, "typed + echoed by cat: {got:?}");
+    // Typed (tty echo) first, then echoed again by `cat` once Enter is read.
+    let start = Instant::now();
+    loop {
+        let got = wait_capture(&g, "hmx-wtest-lit", "Enter");
+        if got.matches("Enter").count() == 2 {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(3), "never echoed by cat: {got:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
