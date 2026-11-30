@@ -489,7 +489,14 @@ export class MockHmuxApi implements Api {
       if (/write|edit|fix|change/i.test(text)) {
         setTimeout(() => {
           if (t.state.type !== 'running') return;
-          this.acpPush(agentId, { kind: 'tool_use', id: `e${now}`, name: 'Edit', arg: 'src/net/retry.rs', ts_ms: now + 2600 });
+          this.acpPush(agentId, {
+            kind: 'tool_use', id: `e${now}`, name: 'Edit', arg: 'src/net/retry.rs', ts_ms: now + 2600,
+            diff: {
+              path: 'src/net/retry.rs',
+              old_text: 'use std::time::Duration;\n\n/// Delay before retry `attempt`.\npub fn backoff(attempt: u32) -> Duration {\n    Duration::from_millis(100 * attempt as u64)\n}',
+              new_text: 'use std::time::Duration;\n\n/// Delay before retry `attempt`: exponential, capped, with jitter.\npub fn backoff(attempt: u32) -> Duration {\n    let base = 100u64.saturating_mul(1 << attempt.min(6));\n    let jitter = rand::random::<u64>() % (base / 4 + 1);\n    Duration::from_millis(base + jitter)\n}',
+            },
+          });
           this.acpSet(agentId, {
             type: 'permission',
             request_id: `p${now}`,

@@ -351,4 +351,20 @@ describe('ChatPaneComponent', () => {
     await flush(t.f);
     expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'line one', []);
   });
+
+  it('file changes show inline as a numbered diff, open by default', async () => {
+    const write: ChatBlock = { kind: 'tool_use', id: 'w', name: 'Write', arg: '/p/a.txt', ts_ms: null, diff: { path: '/p/a.txt', old_text: null, new_text: 'one\ntwo' } };
+    const edit: ChatBlock = { kind: 'tool_use', id: 'e', name: 'Edit', arg: '/p/a.txt', ts_ms: null, diff: { path: '/p/a.txt', old_text: 'one\ntwo', new_text: 'one\nTWO' } };
+    const ok = (id: string): ChatBlock => ({ kind: 'tool_result', tool_use_id: id, is_error: false, summary: 'ok', text: 'ok', ts_ms: null });
+    const t = setup({ type: 'ready' }, [prompt('go'), write, ok('w'), text('done'), edit, ok('e')]);
+    await flush(t.f);
+    const diffs = qa(t.el, '.diff');
+    expect(diffs.length).toBe(2);
+    const rows = (d: HTMLElement) => qa(d, '.d-row').map((r) => `${r.dataset['kind']}:${q(r, '.d-no')!.textContent!.trim()}:${q(r, '.d-text')!.textContent}`);
+    expect(rows(diffs[0])).toEqual(['add:1:one', 'add:2:two']);
+    expect(rows(diffs[1])).toEqual(['ctx:1:one', 'del:2:two', 'add:2:TWO']);
+    const results = qa(t.el, '.call-result').map((r) => r.textContent!.trim());
+    expect(results).toContain('⎿ Added 2 lines');
+    expect(results).toContain('⎿ Added 1 line, removed 1');
+  });
 });

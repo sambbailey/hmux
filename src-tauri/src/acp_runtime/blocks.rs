@@ -13,14 +13,45 @@ use crate::app_state::now_ms;
 pub use crate::subagent_transcript::{Block, MAX_TEXT};
 use crate::subagent_transcript::{arg_summary, result_summary};
 
+/// Bytes kept of each side of a file diff (the view shows a slice anyway).
+pub const MAX_DIFF_TEXT: usize = 64 * 1024;
+
+/// What a Write or Edit did to a file (ACP `diff` content); `old_text` is
+/// `None` for a new file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileDiff {
+    pub path: String,
+    pub old_text: Option<String>,
+    pub new_text: String,
+}
+
 /// A block plus, for a subagent's work, the tool call that launched it
-/// (`_meta.claudeCode.parentToolUseId`).
+/// (`_meta.claudeCode.parentToolUseId`), and for a file-changing call, its diff.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ChatBlock {
     #[serde(flatten)]
     pub block: Block,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff: Option<FileDiff>,
+}
+
+/// The first `diff` item of a tool call's `content`, capped.
+fn diff_of(u: &Value) -> Option<FileDiff> {
+    let d = u.get("content")?.as_array()?.iter().find(|c| c.get("type").and_then(Value::as_str) == Some("diff"))?;
+    let cap = |s: &str| {
+        let mut end = s.len().min(MAX_DIFF_TEXT);
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s[..end].to_string()
+    };
+    Some(FileDiff {
+        path: d.get("path").and_then(Value::as_str).unwrap_or_default().to_string(),
+        old_text: d.get("oldText").and_then(Value::as_str).map(cap),
+        new_text: cap(d.get("newText").and_then(Value::as_str).unwrap_or_default()),
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -79,7 +110,7 @@ impl Conversation {
 
     /// The user's own prompt (sent by hmux, so not echoed back live).
     pub fn push_prompt(&mut self, text: &str) {
-        self.blocks.push(ChatBlock { block: Block::Prompt { text: text.to_string() }, parent: None });
+        self.blocks.push(ChatBlock { block: Block::Prompt { text: text.to_string() }, parent: None, diff: None });
     }
 
     /// Apply one `session/update` `update` object; the indices of blocks it
@@ -115,7 +146,7 @@ impl Conversation {
                 return vec![self.blocks.len() - 1];
             }
         }
-        self.blocks.push(ChatBlock { block: make(text), parent });
+        self.blocks.push(ChatBlock { block: make(text), parent, diff: None });
         vec![self.blocks.len() - 1]
     }
 
@@ -148,12 +179,19 @@ impl Conversation {
                 self.blocks.push(ChatBlock {
                     block: Block::ToolUse { id: id.to_string(), name: name.clone(), arg, ts_ms: Some(now_ms()) },
                     parent,
+                    diff: diff_of(u),
                 });
                 let at = self.blocks.len() - 1;
                 self.calls.insert(id.to_string(), Call { name, use_at: at, result_at: None });
                 changed.push(at);
             }
             Some(call) => {
+                if let Some(d) = diff_of(u) {
+                    if self.blocks[call.use_at].diff.as_ref() != Some(&d) {
+                        self.blocks[call.use_at].diff = Some(d);
+                        changed.push(call.use_at);
+                    }
+                }
                 if let Some(arg) = arg_of(&call.name) {
                     if let Block::ToolUse { arg: a, .. } = &mut self.blocks[call.use_at].block {
                         if *a != arg {
@@ -184,7 +222,7 @@ impl Conversation {
                     changed.push(at);
                 }
                 None => {
-                    self.blocks.push(ChatBlock { block, parent });
+                    self.blocks.push(ChatBlock { block, parent, diff: None });
                     let at = self.blocks.len() - 1;
                     self.calls.get_mut(id).expect("registered").result_at = Some(at);
                     changed.push(at);
@@ -342,5 +380,30 @@ mod tests {
         c.apply(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "sub"},
             "_meta": {"claudeCode": {"parentToolUseId": "toolu_p"}}}));
         assert_eq!(c.blocks_from(0)[0].parent.as_deref(), Some("toolu_p"));
+    }
+
+    #[test]
+    fn edits_keep_their_diff_on_the_call() {
+        let mut c = Conversation::default();
+        c.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "w", "_meta": {"claudeCode": {"toolName": "Write"}},
+            "title": "Write a.txt", "content": []}));
+        c.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "w",
+            "content": [{"type": "diff", "path": "/p/a.txt", "oldText": null, "newText": "one\ntwo"}]}));
+        assert_eq!(c.blocks_from(0)[0].diff, Some(FileDiff { path: "/p/a.txt".into(), old_text: None, new_text: "one\ntwo".into() }));
+        c.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "e", "_meta": {"claudeCode": {"toolName": "Edit"}},
+            "content": [{"type": "diff", "path": "/p/a.txt", "oldText": "one", "newText": "uno"}]}));
+        assert_eq!(c.blocks_from(0)[1].diff.as_ref().unwrap().old_text.as_deref(), Some("one"));
+        let fixture = run("permission");
+        assert!(fixture.blocks_from(0)[0].diff.is_some(), "the recorded Write carries its diff");
+    }
+
+    #[test]
+    fn a_huge_diff_is_capped() {
+        let mut c = Conversation::default();
+        let big = "x\n".repeat(50_000);
+        c.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "w", "title": "Write",
+            "content": [{"type": "diff", "path": "/p/big", "oldText": big, "newText": big}]}));
+        let d = c.blocks_from(0)[0].diff.clone().unwrap();
+        assert!(d.new_text.len() <= MAX_DIFF_TEXT && d.old_text.unwrap().len() <= MAX_DIFF_TEXT);
     }
 }

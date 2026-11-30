@@ -1,4 +1,4 @@
-import { TranscriptBlock } from './api.service';
+import { TranscriptBlock, FileDiffDto } from './api.service';
 
 /** What a tool call is for; groups are summarised by it. */
 export type Category = 'search' | 'read' | 'shell' | 'edit' | 'web' | 'other';
@@ -11,6 +11,8 @@ export interface CallView {
   /** Null while the call has no result yet (it is still running). */
   result: { isError: boolean; summary: string; text: string } | null;
   startedMs: number | null;
+  /** A file change (Claude tab Write/Edit calls), shown as a diff. */
+  diff?: FileDiffDto;
 }
 
 export type GroupItem = { type: 'group'; calls: CallView[]; active: boolean };
@@ -63,6 +65,8 @@ export function buildView(blocks: TranscriptBlock[]): Item[] {
           items.push(group);
         }
         const call: CallView = { id: b.id, name: b.name, arg: b.arg, category: categoryOf(b.name), result: null, startedMs: b.ts_ms };
+        const diff = (b as { diff?: FileDiffDto }).diff;
+        if (diff) call.diff = diff;
         group.calls.push(call);
         calls.set(b.id, call);
         break;

@@ -60,7 +60,13 @@ export type TranscriptBlock =
   | { kind: 'tool_use'; id: string; name: string; arg: string; ts_ms: number | null }
   | { kind: 'tool_result'; tool_use_id: string; is_error: boolean; summary: string; text: string; ts_ms: number | null };
 /** A block of a Claude (ACP) tab's conversation; `parent` is set inside a subagent's work. */
-export type ChatBlock = TranscriptBlock & { parent?: string };
+/** What a Write or Edit did to a file; `old_text` null = a new file. */
+export interface FileDiffDto {
+  path: string;
+  old_text: string | null;
+  new_text: string;
+}
+export type ChatBlock = TranscriptBlock & { parent?: string; diff?: FileDiffDto };
 /** One option on a Claude tab's permission card. */
 export interface PermissionOption {
   id: string;
