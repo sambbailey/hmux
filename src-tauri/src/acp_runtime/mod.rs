@@ -377,9 +377,22 @@ impl AcpRuntime {
     /// Start the tab over: end the adapter, clear the conversation and load
     /// the stored session again (no stored session leaves it not started).
     pub fn reload(&self, agent_id: &str) {
+        self.reload_inner(agent_id, false);
+    }
+
+    /// Reload only if the tab is idle right now (checked under the lock), so a
+    /// prompt that slipped in since the caller decided isn't killed.
+    fn reload_if_idle(&self, agent_id: &str) {
+        self.reload_inner(agent_id, true);
+    }
+
+    fn reload_inner(&self, agent_id: &str, only_if_idle: bool) {
         {
             let mut tabs = lock(&self.0.tabs);
             let Some(tab) = tabs.get_mut(agent_id) else { return };
+            if only_if_idle && !matches!(tab.state(), AcpTabState::Ready | AcpTabState::NotStarted | AcpTabState::NotLoggedIn) {
+                return;
+            }
             Self::kill(agent_id, tab);
             tab.queued = None;
             tab.permissions.clear();
@@ -606,8 +619,9 @@ impl AcpRuntime {
                         self.on_response(agent_id, tab, kind, msg, &mut hooks);
                         // A reload asked for mid-turn runs once the tab is idle again.
                         if tab.reload_after_turn && (tab.conn.is_none() || tab.state() == AcpTabState::Ready) {
-                            tab.reload_after_turn = false;
+                            // The flag stays set until the reload really runs.
                             reload = tab.conn.is_some();
+                            tab.reload_after_turn = reload;
                         }
                     }
                 }
@@ -618,7 +632,7 @@ impl AcpRuntime {
             self.hook(agent_id, h);
         }
         if reload {
-            self.reload(agent_id);
+            self.reload_if_idle(agent_id);
         }
         true
     }
@@ -756,6 +770,7 @@ impl AcpRuntime {
             }
             tab.queued = None;
             tab.permissions.clear();
+            tab.reload_after_turn = false;
             if matches!(tab.state(), AcpTabState::NotLoggedIn | AcpTabState::ClaudeNotInstalled) {
                 false
             } else {

@@ -596,3 +596,34 @@ fn reload_all_clears_not_logged_in() {
     f.rt.reload_all();
     wait_for("cleared", || f.rt.state(&f.id) != AcpTabState::NotLoggedIn);
 }
+
+#[test]
+fn reload_flag_does_not_survive_a_crash() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    f.rt.prompt(&f.id, "go").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.reload_all();
+    let gen = lock(&f.rt.0.tabs).get(&f.id).unwrap().conn.as_ref().unwrap().gen;
+    assert!(lock(&f.rt.0.tabs).get(&f.id).unwrap().reload_after_turn);
+    f.rt.on_exit(&f.id, gen);
+    assert!(matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
+    assert!(!lock(&f.rt.0.tabs).get(&f.id).unwrap().reload_after_turn, "stale flag would reload a later turn");
+}
+
+#[test]
+fn reload_if_idle_leaves_a_busy_tab_alone() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    f.rt.prompt(&f.id, "go").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.reload_if_idle(&f.id);
+    assert_eq!(f.fake.launches.load(Ordering::SeqCst), 1, "busy tab not killed");
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+}
+
+#[test]
+fn reload_all_during_start_reloads_once_ready() {
+    let f = fx(Script { load: true, ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    f.rt.reload_all();
+    wait_for("reloaded", || f.fake.launches.load(Ordering::SeqCst) == 2 && f.rt.state(&f.id) == AcpTabState::Ready);
+}
