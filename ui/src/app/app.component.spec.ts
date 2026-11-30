@@ -286,6 +286,49 @@ describe('AppComponent', () => {
     f.destroy();
   });
 
+  describe('first load', () => {
+    const create = (f: any) => (f.nativeElement as HTMLElement).querySelector('.create');
+
+    it('first_run_card_is_not_shown_while_the_state_is_still_loading', async () => {
+      let resolve!: (s: StateDto) => void;
+      const pending = new Promise<StateDto>((r) => (resolve = r));
+      setup(twoAgents, { getState: () => pending });
+      const f = TestBed.createComponent(AppComponent);
+      f.detectChanges();
+      await new Promise((r) => setTimeout(r));
+      f.detectChanges();
+      expect(create(f), 'no card flash before the state arrives').toBeNull();
+      resolve(twoAgents);
+      await settle(f);
+      expect(create(f)).toBeNull();
+      expect((f.nativeElement as HTMLElement).querySelectorAll('.chrome .tab').length).toBe(2);
+      f.destroy();
+    });
+
+    it('first_run_card_appears_once_loaded_with_no_projects', async () => {
+      let resolve!: (s: StateDto) => void;
+      const pending = new Promise<StateDto>((r) => (resolve = r));
+      setup({ workspaces: [] }, { getState: () => pending });
+      const f = TestBed.createComponent(AppComponent);
+      f.detectChanges();
+      await new Promise((r) => setTimeout(r));
+      f.detectChanges();
+      expect(create(f)).toBeNull();
+      resolve({ workspaces: [] });
+      await settle(f);
+      expect(create(f)?.textContent).toContain('Choose folder');
+      f.destroy();
+    });
+
+    it('a_failed_load_shows_the_card_with_the_error_not_a_blank_window', async () => {
+      setup(twoAgents, { getState: async () => { throw new Error('boom'); } });
+      const f = await render();
+      await settle(f);
+      expect(create(f)?.textContent).toContain('Could not load projects');
+      f.destroy();
+    });
+  });
+
   it('has_no_agent_sidebar', async () => {
     setup(twoAgents);
     const f = await render();

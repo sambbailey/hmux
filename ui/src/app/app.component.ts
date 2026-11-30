@@ -214,6 +214,7 @@ function typingInField(el: Element | null): boolean {
       </div>
     }
     @if (!workspace()) {
+      @if (loaded()) {
       <div class="create">
         <img class="brand" src="icon.png" width="48" height="48" alt="" />
         <h1>hmux</h1>
@@ -223,6 +224,7 @@ function typingInField(el: Element | null): boolean {
           <div class="error">{{ e }}</div>
         }
       </div>
+      }
     } @else {
       <main>
         @if (error(); as e) {
@@ -512,6 +514,9 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Tab strip overflow: thumb position/size in % of the strip, or null when it all fits. */
   readonly stripScroll = signal<{ left: number; width: number; atStart: boolean; atEnd: boolean } | null>(null);
   readonly workspaces = signal<WorkspaceDto[]>([]);
+  /** The first state load finished (or failed): until then there is nothing to
+   * show, and the first-run card must not flash while projects are on their way. */
+  readonly loaded = signal(false);
   readonly selectedWorkspaceId = signal<string | null>(null);
   /** Selected agent of the selected workspace. */
   readonly selectedId = signal<string | null>(null);
@@ -1060,10 +1065,12 @@ export class AppComponent implements OnInit, OnDestroy {
       state = await this.api.getState();
     } catch (e) {
       this.error.set(`Could not load projects: ${errText(e)}`);
+      this.loaded.set(true);
       return;
     }
     if (seq !== this.stateSeq || this.destroyed) return;
     this.applyState(state, seq);
+    this.loaded.set(true);
   }
 
   private applyState(state: StateDto, appliedSeq: number): void {
