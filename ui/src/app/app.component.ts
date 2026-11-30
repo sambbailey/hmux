@@ -591,7 +591,7 @@ export class AppComponent implements OnInit, OnDestroy {
         group: 'Agents' as const,
         label: a.name,
         detail: w.name,
-        hint: this.statusText(a),
+        hint: this.paletteStatus(a),
         agent: a,
         run: () => this.focusAgent(a.id),
       })),
@@ -793,6 +793,12 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /** Running time since the last status change ("4:12"), or null when unknown. */
+  /** Palette status: a running Claude agent also shows how long it has been running, like its tab. */
+  private paletteStatus(a: AgentDto): string {
+    const t = this.isClaude(a) && a.status === 'running' ? this.elapsed(a) : null;
+    return t ? `${this.statusText(a)} · ${t}` : this.statusText(a);
+  }
+
   elapsed(agent: AgentDto): string | null {
     if (agent.statusChangedMs == null) return null;
     return formatElapsed(this.now() - agent.statusChangedMs);

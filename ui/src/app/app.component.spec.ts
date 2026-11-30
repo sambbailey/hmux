@@ -1811,6 +1811,25 @@ describe('AppComponent', () => {
       expect(nudge()).toBeNull();
     });
 
+    it('palette_shows_how_long_a_running_agent_has_been_running', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+      vi.setSystemTime(1_000_000 + 252_000);
+      try {
+        setup(multi);
+        const f = await render();
+        const hints = Object.fromEntries(
+          f.componentInstance.paletteItems().filter((i) => i.agent).map((i) => [i.agent!.id, i.hint]),
+        );
+        const running = f.componentInstance.workspaces().flatMap((w) => w.agents).filter((a) => a.status === 'running');
+        expect(running.length).toBeGreaterThan(0);
+        for (const a of running) expect(hints[a.id]).toBe('Running · 4:12');
+        const others = f.componentInstance.workspaces().flatMap((w) => w.agents).filter((a) => a.status !== 'running');
+        for (const a of others) expect(hints[a.id]).not.toContain('·');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('tabs_show_done_check_and_elapsed_for_running', async () => {
       vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
       vi.setSystemTime(1_000_000 + 252_000);

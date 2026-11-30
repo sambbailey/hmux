@@ -185,3 +185,7 @@ Re-ran the same 2-teammate team (alpha: `ls`, beta: Write a file; Manual mode; Q
 - Not verified: statusline (context/model) updates from teammates (statusline off in QA).
 
 Cleanup: QA quit via driver, `hmux-qa` tmux server killed, temp project, its `~/.claude/projects` transcripts, and the new `~/.claude/tasks/session-*` dirs removed; the throwaway workspace was dropped from the QA `store.json`. (The spike's own workspace `spike` is left in the QA store.)
+
+## Verification of the tray UI (d181e74, 2026-11-30)
+
+Real 2-teammate team in the QA flavour with the new Settings toggle on (`claude --teammate-mode tmux` launch confirmed): tray, click-to-zoom with typing, ⌥⌘←/→, collapse persistence across relaunch, teardown and lead status/needs_you all behaved as designed. Details, setup (project-local hook with the tmux-derived agent id, blank `HMUX_AGENT_ID`) and observations: `docs/qa/2026-11-30-agent-teams-qa-report.md`.
