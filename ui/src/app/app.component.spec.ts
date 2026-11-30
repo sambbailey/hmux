@@ -828,6 +828,43 @@ describe('AppComponent', () => {
     expect(strip.classList).not.toContain('fade-l');
   });
 
+  it('the scroll indicator follows the tabs content, not just the strip (timers and chips change its width)', async () => {
+    const observed: Element[] = [];
+    let fire: () => void = () => {};
+    class FakeRO {
+      constructor(cb: () => void) {
+        fire = cb;
+      }
+      observe(e: Element) {
+        observed.push(e);
+      }
+      disconnect() {
+        observed.length = 0;
+      }
+      unobserve() {}
+    }
+    vi.stubGlobal('ResizeObserver', FakeRO);
+    try {
+      setup(twoAgents);
+      const f = await render();
+      const el = f.nativeElement as HTMLElement;
+      const strip = el.querySelector<HTMLElement>('.tabs')!;
+      expect(observed).toContain(strip);
+      for (const g of Array.from(el.querySelectorAll('.tabs .grp'))) expect(observed).toContain(g);
+      // Content grows (a timer gains a digit): a resize of a group re-measures.
+      Object.defineProperty(strip, 'scrollWidth', { value: 600, configurable: true });
+      Object.defineProperty(strip, 'clientWidth', { value: 300, configurable: true });
+      strip.scrollLeft = 300; // scrolled to the end
+      fire();
+      await settle(f);
+      expect(el.querySelector<HTMLElement>('.scroll-ind .thumb')!.style.width).toBe('50%');
+      expect(strip.classList).not.toContain('fade-r');
+      expect(strip.classList).toContain('fade-l');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('plus_button_starts_a_new_agent_tab', async () => {
     const createAgent = vi.fn(async () => ({ id: 'a9', name: 'agent 9', status: 'idle' }));
     setup(twoAgents, { createAgent });

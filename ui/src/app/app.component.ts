@@ -710,9 +710,14 @@ export class AppComponent implements OnInit, OnDestroy {
       this.stripObserver = new ResizeObserver(() => this.measureStrip());
       effect(
         () => {
+          this.workspace(); // tabs added, removed or changed: observe the new groups
           this.stripObserver?.disconnect();
           const el = this.stripRef()?.nativeElement;
-          if (el) this.stripObserver?.observe(el);
+          if (!el) return;
+          this.stripObserver?.observe(el);
+          // The strip's own width is fixed; what changes is its content (a
+          // timer gaining a digit, a chip appearing), so watch the groups too.
+          el.querySelectorAll('.grp').forEach((g) => this.stripObserver?.observe(g));
         },
         { injector: this.injector },
       );
