@@ -61,8 +61,35 @@ pub fn login_outcome(out: &Output) -> Result<LoginOutcome, String> {
     if ["tty", "raw mode", "interactive"].iter().any(|k| lower.contains(k)) {
         return Ok(LoginOutcome::NeedsTerminal);
     }
-    let chars: Vec<char> = stderr.trim().chars().collect();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let text = [stderr.trim(), stdout.trim()].into_iter().find(|t| !t.is_empty());
+    let Some(text) = text else {
+        return Err(match out.status.code() {
+            Some(c) => format!("login failed (exit {c})"),
+            None => "login failed".into(),
+        });
+    };
+    let chars: Vec<char> = text.chars().collect();
     Err(chars[chars.len().saturating_sub(STDERR_TAIL)..].iter().collect())
+}
+
+/// Holds a "login or logout is running" flag until dropped.
+pub struct BusyGuard<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl<'a> BusyGuard<'a> {
+    /// Take the flag, or fail if another login/logout holds it.
+    pub fn acquire(flag: &'a std::sync::atomic::AtomicBool) -> Result<Self, String> {
+        use std::sync::atomic::Ordering;
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| BusyGuard(flag))
+            .map_err(|_| "A login is already in progress".to_string())
+    }
+}
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// Run `claude` with `args`: no stdin, a scrubbed environment plus the login
@@ -171,6 +198,19 @@ mod tests {
     #[test]
     fn login_success_is_done() {
         assert_eq!(login_outcome(&fake_output(0, "Logged in", "")).unwrap(), LoginOutcome::Done);
+    }
+    #[test]
+    fn login_failure_with_empty_stderr_uses_stdout_then_exit_code() {
+        assert_eq!(login_outcome(&fake_output(1, "bad things\n", "  \n")).unwrap_err(), "bad things");
+        assert_eq!(login_outcome(&fake_output(3, "", "")).unwrap_err(), "login failed (exit 3)");
+    }
+    #[test]
+    fn busy_guard_allows_one_holder_and_releases_on_drop() {
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let g = BusyGuard::acquire(&flag).unwrap();
+        assert_eq!(BusyGuard::acquire(&flag).err().unwrap(), "A login is already in progress");
+        drop(g);
+        assert!(BusyGuard::acquire(&flag).is_ok());
     }
     #[test]
     fn login_other_failure_is_error() {

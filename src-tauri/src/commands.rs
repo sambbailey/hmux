@@ -739,9 +739,20 @@ pub async fn acp_auth_status() -> CmdResult<crate::acp_runtime::auth::AuthStatus
     crate::acp_runtime::auth::parse_status(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// Set while `claude auth login` or `logout` runs; one at a time app-wide.
+static AUTH_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Reload every Claude tab (after the account changed outside hmux's own login).
+#[tauri::command]
+pub fn acp_reload_all(state: State<'_, AppState>) -> CmdResult<()> {
+    acp(&state)?.reload_all();
+    Ok(())
+}
+
 /// Run `claude auth login`; on success every Claude tab reloads with the new account.
 #[tauri::command]
 pub async fn acp_auth_login(state: State<'_, AppState>) -> CmdResult<crate::acp_runtime::auth::LoginOutcome> {
+    let _busy = crate::acp_runtime::auth::BusyGuard::acquire(&AUTH_BUSY)?;
     let out = run_claude_auth(&["auth", "login"], std::time::Duration::from_secs(300)).await?;
     let outcome = crate::acp_runtime::auth::login_outcome(&out)?;
     if outcome == crate::acp_runtime::auth::LoginOutcome::Done {
@@ -753,6 +764,7 @@ pub async fn acp_auth_login(state: State<'_, AppState>) -> CmdResult<crate::acp_
 /// Run `claude auth logout`, then reload every Claude tab.
 #[tauri::command]
 pub async fn acp_auth_logout(state: State<'_, AppState>) -> CmdResult<()> {
+    let _busy = crate::acp_runtime::auth::BusyGuard::acquire(&AUTH_BUSY)?;
     let out = run_claude_auth(&["auth", "logout"], std::time::Duration::from_secs(10)).await?;
     if !out.status.success() {
         let e = String::from_utf8_lossy(&out.stderr).trim().to_string();

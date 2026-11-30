@@ -314,6 +314,7 @@ pub fn run() {
             commands::acp_commands,
             commands::acp_resume,
             commands::acp_reload,
+            commands::acp_reload_all,
             commands::acp_login,
             commands::acp_auth_status,
             commands::acp_auth_login,
