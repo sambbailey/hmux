@@ -22,10 +22,6 @@ Legend: PASS · FAIL(bug) · PARTIAL · UNTESTED (reason). Detail per case in th
 ## Open bugs
 | ID | Sev | Title | Status |
 |---|---|---|---|
-| B-1 | Major | Control characters accepted in tab names (forged `ls` rows, ANSI, split log lines) | fix in progress |
-| B-2 | Minor | `term read --tail N` returns N lines plus the visible screen; `--tail 0` = 1 | fix in progress |
-| B-3 | Minor | `term send` fails above ~16–32 KB ("command too long") | fix in progress |
-| B-4 | Minor | Each idle socket client stalls the accept thread ~25 ms | fix in progress |
 | B-5 | Minor (unconfirmed) | Restart passes `--effort <old level>` after the model moved to one without effort | open: verify claude's behaviour first |
 
 ## Observations backlog (not bugs; owner's call)
@@ -41,15 +37,20 @@ Legend: PASS · FAIL(bug) · PARTIAL · UNTESTED (reason). Detail per case in th
 - O-10 Malformed request-shaped lines get no reply (fall into the `Usage` variant); a 1 MB `agent_id` is echoed back whole.
 - O-11 Effort pending state: re-picking the reported level while pending dims for 30 s; reverts on timeout, not on the next push.
 - O-13 Tab overflow: only ~5 tabs visible, no count/menu/fade cue; an agent can bury the owner's tabs.
-- O-14 Test debris: `/private/tmp/tmux-501` accumulates `hmux-test-*` socket files from cargo tests (cleanup planned with the B-1..B-4 fixes).
 - O-15 Effort pill depends on an up-to-date `hmux-hook`; hint in the UI would help.
 - O-16 Title ring can differ from Claude's own statusline (`merge_window` plus fresher poll).
 - O-17 After an app relaunch the effort pill is hidden until the agent's next statusline push (~50 s): the live flag isn't persisted (by design: hidden until reported). Model pill unaffected.
 - O-18 A blank Dev screenshot came from capturing a covered window, not a crash.
 - From the effort review (deferred minors): `/effort`/`/model` typed into a half-typed prompt; picker specs use real sleeps; mock-api has no effort; no focus ring in the effort list when busy.
 
-## Fixed
-(none yet)
+## Fixed (re-verify on the next run)
+| ID | Fix |
+|---|---|
+| B-1 | `f539896` names reject control characters; CLI `ls` neutralises old ones |
+| B-2 | `67b2066` `read --tail N` returns exactly N lines; `--tail 0` is empty |
+| B-3 | `92fa5f3` `send` chunks text (200 KB tested) |
+| B-4 | `5219163` accept thread stops waiting inline after 3 idle clients in a row |
+| O-14 | `98257bf` `kill_server` removes the socket file; tests no longer leak |
 
 ## Run history
 | Date | Target | Scope | Result | Report |
