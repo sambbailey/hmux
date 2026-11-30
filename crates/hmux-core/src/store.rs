@@ -45,6 +45,10 @@ pub struct Agent {
     /// statusline can't tell "default" from an explicit pick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_choice: Option<String>,
+    /// Display name of the agent that created this tab through `hmux term
+    /// new`; `None` for tabs the user made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,8 +318,21 @@ impl Store {
             model: None,
             model_id: None,
             model_choice: None,
+            created_by: None,
         });
         Ok(id)
+    }
+
+    /// Agents of workspace `ws` matching `key`: the one whose id equals it,
+    /// else every one whose name equals it (names may repeat).
+    pub fn find_in_workspace(&self, ws: &WorkspaceId, key: &str) -> Vec<&Agent> {
+        let Some(w) = self.workspaces.iter().find(|w| &w.id == ws) else {
+            return vec![];
+        };
+        if let Some(a) = w.agents.iter().find(|a| a.id.0 == key) {
+            return vec![a];
+        }
+        w.agents.iter().filter(|a| a.name == key).collect()
     }
 
     pub fn agent(&self, id: &AgentId) -> Option<&Agent> {
@@ -891,5 +908,65 @@ mod tests {
     fn status_serializes_snake() {
         assert_eq!(serde_json::to_string(&Status::NeedsYou).unwrap(), "\"needs_you\"");
         assert_eq!(serde_json::to_string(&Status::Idle).unwrap(), "\"idle\"");
+    }
+
+    #[test]
+    fn old_store_without_created_by_loads() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let a = s.add_agent(&ws, None, AgentKind::Shell).unwrap();
+        s.save().unwrap();
+        let raw = std::fs::read_to_string(d.path().join("store.json")).unwrap();
+        assert!(!raw.contains("created_by"), "None is not written");
+        let s2 = store_in(&d);
+        assert_eq!(s2.agent(&a).unwrap().created_by, None);
+    }
+
+    #[test]
+    fn created_by_round_trips() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let a = s.add_agent(&ws, None, AgentKind::Shell).unwrap();
+        s.agent_mut(&a).unwrap().created_by = Some("agent 1".into());
+        s.save().unwrap();
+        assert_eq!(store_in(&d).agent(&a).unwrap().created_by.as_deref(), Some("agent 1"));
+    }
+
+    #[test]
+    fn find_in_workspace_by_id_beats_name() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let a = s.add_agent(&ws, Some("one"), AgentKind::Shell).unwrap();
+        let b = s.add_agent(&ws, Some(&a.0), AgentKind::Shell).unwrap();
+        let found = s.find_in_workspace(&ws, &a.0);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, a);
+        assert_ne!(found[0].id, b);
+    }
+
+    #[test]
+    fn find_in_workspace_ignores_other_workspaces() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let w1 = s.add_workspace("p1", d.path()).unwrap().0;
+        let d2 = tempfile::tempdir().unwrap();
+        let w2 = s.add_workspace("p2", d2.path()).unwrap().0;
+        s.add_agent(&w2, Some("logs"), AgentKind::Shell).unwrap();
+        assert!(s.find_in_workspace(&w1, "logs").is_empty());
+        assert_eq!(s.find_in_workspace(&w2, "logs").len(), 1);
+    }
+
+    #[test]
+    fn find_in_workspace_returns_all_duplicate_names() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        s.add_agent(&ws, Some("dev"), AgentKind::Shell).unwrap();
+        s.add_agent(&ws, Some("dev"), AgentKind::Shell).unwrap();
+        assert_eq!(s.find_in_workspace(&ws, "dev").len(), 2);
+        assert!(s.find_in_workspace(&ws, "nope").is_empty());
     }
 }
