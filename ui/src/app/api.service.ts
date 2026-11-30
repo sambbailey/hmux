@@ -74,6 +74,10 @@ export interface SettingsDto {
   hmuxStatusline: boolean;
   /** `opus` / `sonnet` / `haiku` for new agents (`--model`); absent or null = Claude Code's default. */
   defaultModel?: string | null;
+  /** Keep checking plan usage while hmux is in the background (every 5 min). */
+  usageBackground: boolean;
+  /** Foreground usage check interval in minutes: 1, 2 or 5. */
+  usagePollMins: number;
 }
 /** One Claude plan rate-limit window. */
 export interface UsageWindowDto {
@@ -82,12 +86,22 @@ export interface UsageWindowDto {
   /** Unix seconds when the window resets, if known. */
   resetsAt: number | null;
 }
-/** Claude plan usage tapped from the statusline (`get_usage`, `usage-changed`). */
+/** Where a usage observation came from. */
+export type UsageSource = 'statusline' | 'claude_code' | 'desktop';
+/** Usage poll state for the card (`get_usage_status`, `usage-status`). */
+export interface UsageStatusDto {
+  /** Unix ms of the next check if nothing changes. */
+  nextCheckMs: number | null;
+  /** The last check failed; waiting before retrying. */
+  backingOff: boolean;
+}
+/** Claude plan usage (`get_usage`, `usage-changed`). */
 export interface UsageDto {
   fiveHour: UsageWindowDto | null;
   sevenDay: UsageWindowDto | null;
   /** Unix ms when it was observed. */
   observedMs: number;
+  source: UsageSource;
 }
 export interface HooksStatus {
   installed: boolean;
@@ -194,6 +208,20 @@ export class HmuxApi {
   }
   onUsageChanged(cb: (e: UsageDto) => void): Promise<Unlisten> {
     return this.on<UsageDto>('usage-changed', cb);
+  }
+  /** ↻ Refresh. Rejects with "next check in Ns" inside the 30 s floor or while backing off. */
+  refreshUsage(): Promise<void> {
+    return invoke<void>('refresh_usage');
+  }
+  /** The usage card opened/closed; open counts as foreground for polling. */
+  setUsageCardOpen(open: boolean): Promise<void> {
+    return invoke<void>('set_usage_card_open', { open });
+  }
+  getUsageStatus(): Promise<UsageStatusDto> {
+    return invoke<UsageStatusDto>('get_usage_status');
+  }
+  onUsageStatus(cb: (e: UsageStatusDto) => void): Promise<Unlisten> {
+    return this.on<UsageStatusDto>('usage-status', cb);
   }
   hooksStatus(): Promise<HooksStatus> {
     return invoke<HooksStatus>('hooks_status');

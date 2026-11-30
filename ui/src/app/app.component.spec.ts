@@ -69,7 +69,7 @@ function setup(
     appFlavor: async () => 'prod',
     createWorkspace: async () => ({}),
     createAgent: async () => ({}),
-    getSettings: vi.fn(async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 13, hmuxStatusline: false })),
+    getSettings: vi.fn(async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 13, hmuxStatusline: false, usageBackground: true, usagePollMins: 1 })),
     updateSettings: vi.fn(async (x: unknown) => x),
     hooksStatus: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
     reinstallHooks: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
@@ -78,6 +78,10 @@ function setup(
     setModelChoice: vi.fn(async () => {}),
     ...over,
     onUsageChanged: async (cb: any) => ((handlers['usage'] = cb), () => {}),
+    onUsageStatus: async () => () => {},
+    getUsageStatus: async () => ({ nextCheckMs: null, backingOff: false }),
+    setUsageCardOpen: async () => {},
+    refreshUsage: async () => {},
     onSettingsChanged: async (cb: any) => ((handlers['settings'] = cb), () => {}),
     onAgentStatus: async (cb: any) => ((handlers['status'] = cb), () => {}),
     onFocusAgent: async (cb: any) => ((handlers['focus'] = cb), () => {}),
@@ -323,12 +327,12 @@ describe('AppComponent', () => {
 
     it('passes_font_size_to_the_pane_and_follows_saves_and_events', async () => {
       const h = setup(twoAgents, {
-        getSettings: async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 15, hmuxStatusline: false }),
+        getSettings: async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 15, hmuxStatusline: false, usageBackground: true, usagePollMins: 1 }),
       });
       const f = await render();
       const size = () => f.debugElement.query((d) => d.name === 'hmx-terminal-pane')!.componentInstance.fontSize();
       expect(size()).toBe(15);
-      h['settings']({ claudeArgs: '', banners: true, sound: true, fontSize: 17, hmuxStatusline: false });
+      h['settings']({ claudeArgs: '', banners: true, sound: true, fontSize: 17, hmuxStatusline: false, usageBackground: true, usagePollMins: 1 });
       await settle(f);
       expect(size()).toBe(17);
       gear(f).click();
@@ -337,7 +341,7 @@ describe('AppComponent', () => {
       await settle(f);
       el(f).querySelector<HTMLButtonElement>('button[aria-label="Increase font size"]')!.click();
       await settle(f);
-      expect(h.api.updateSettings).toHaveBeenCalledWith({ claudeArgs: '', banners: true, sound: true, fontSize: 18, hmuxStatusline: false });
+      expect(h.api.updateSettings).toHaveBeenCalledWith({ claudeArgs: '', banners: true, sound: true, fontSize: 18, hmuxStatusline: false, usageBackground: true, usagePollMins: 1 });
       gear(f).click();
       await settle(f);
       expect(size()).toBe(18);

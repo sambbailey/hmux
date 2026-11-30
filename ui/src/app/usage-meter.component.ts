@@ -4,12 +4,14 @@ import {
   ElementRef,
   OnDestroy,
   computed,
+  effect,
   inject,
   input,
   signal,
+  untracked,
 } from '@angular/core';
-import type { UsageDto } from './api.service';
-import { gauges, hasUsage, isStale, staleFooter } from './usage';
+import { HmuxApi, type UsageDto, type UsageStatusDto } from './api.service';
+import { freshnessFooter, gauges, hasUsage, isStale } from './usage';
 
 /** How often the reset countdowns refresh while nothing else changes. */
 const TICK_MS = 30_000;
@@ -83,7 +85,20 @@ const CIRC = 2 * Math.PI * R;
             </div>
           }
           @if (footer(); as f) {
-            <div class="footer hmx-pop-muted">{{ f }}</div>
+            <div class="footer hmx-pop-muted">
+              <span class="fresh">{{ f }}</span>
+              <button
+                type="button"
+                class="refresh"
+                aria-label="Check usage now"
+                title="Check usage now"
+                [disabled]="refreshing()"
+                (click)="refresh()"
+              >↻</button>
+            </div>
+            @if (refreshNote(); as n) {
+              <div class="refresh-note hmx-pop-muted">{{ n }}</div>
+            }
           }
         </div>
       }
@@ -124,14 +139,21 @@ const CIRC = 2 * Math.PI * R;
     .bar-fill { height: 100%; border-radius: 2px; background: var(--lvl); min-width: 0; }
     .row[data-level='ok'] .bar-fill { background: #a1a1a8; }
     .resets { font-variant-numeric: tabular-nums; }
-    .footer { margin-top: -2px; padding-top: 10px; border-top: 1px solid var(--hairline, #1c1c20); }
+    .footer { margin-top: -2px; padding-top: 10px; border-top: 1px solid var(--hairline, #1c1c20); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .refresh { flex: none; border: 0; background: none; color: var(--text-3); font: inherit; cursor: pointer; padding: 0 2px; border-radius: 4px; }
+    .refresh:hover:not(:disabled) { color: var(--text); }
+    .refresh:disabled { opacity: 0.4; cursor: default; }
+    .refresh-note { margin-top: -8px; }
   `,
 })
 export class UsageMeterComponent implements OnDestroy {
   readonly usage = input<UsageDto | null>(null);
   /** Fixed clock (tests); null follows the wall clock. */
   readonly now = input<number | null>(null);
+  /** Poll state ("next check in 4m" while backing off). */
+  readonly status = input<UsageStatusDto | null>(null);
 
+  private readonly api = inject(HmuxApi, { optional: true });
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly clock = signal(Date.now());
   private readonly ticker = setInterval(() => this.clock.set(Date.now()), TICK_MS);
@@ -140,6 +162,17 @@ export class UsageMeterComponent implements OnDestroy {
   private pinned = false;
 
   readonly open = signal(false);
+  readonly refreshing = signal(false);
+  /** Why the last ↻ was refused ("next check in 20s"), until the next try. */
+  readonly refreshNote = signal<string | null>(null);
+
+  constructor() {
+    // An open card counts as foreground for polling.
+    effect(() => {
+      const open = this.open();
+      untracked(() => void this.api?.setUsageCardOpen(open)?.catch(() => {}));
+    });
+  }
   private readonly t = computed(() => this.now() ?? this.clock());
   readonly visible = computed(() => hasUsage(this.usage()));
   readonly gauges = computed(() => gauges(this.usage(), this.t()));
@@ -149,7 +182,7 @@ export class UsageMeterComponent implements OnDestroy {
   });
   readonly footer = computed(() => {
     const u = this.usage();
-    return u ? staleFooter(u, this.t()) : null;
+    return u ? freshnessFooter(u, this.status(), this.t()) : null;
   });
   readonly ariaLabel = computed(() => {
     const parts = this.gauges().map((g) => g.aria);
@@ -160,6 +193,19 @@ export class UsageMeterComponent implements OnDestroy {
   dash(pct: number): string {
     const len = (CIRC * pct) / 100;
     return `${len.toFixed(2)} ${CIRC.toFixed(2)}`;
+  }
+
+  async refresh(): Promise<void> {
+    if (!this.api) return;
+    this.refreshing.set(true);
+    this.refreshNote.set(null);
+    try {
+      await this.api.refreshUsage();
+    } catch (e) {
+      this.refreshNote.set(String(e));
+    } finally {
+      this.refreshing.set(false);
+    }
   }
 
   toggle(): void {

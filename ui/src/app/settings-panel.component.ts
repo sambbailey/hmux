@@ -14,7 +14,7 @@ import {
   AfterViewInit,
 } from '@angular/core';
 import { HmuxApi, HooksStatus, SettingsDto } from './api.service';
-import { FONT_MAX, FONT_MIN, MAX_ARGS, validateSettings } from './settings';
+import { FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
 import { DEFAULT_MODEL_CHOICES } from './model';
 
 const DEBOUNCE_MS = 400;
@@ -233,6 +233,31 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
                   [attr.aria-checked]="local().hmuxStatusline" (click)="patch({ hmuxStatusline: !local().hmuxStatusline })"><span></span></button>
               </div>
             </div>
+            <div class="group usage-poll">
+              <div class="row">
+                <div class="text">
+                  <div class="label">Check usage in the background</div>
+                  <div class="note">
+                    Asks Claude Code for your plan usage so the meter stays fresh while idle. No model turn, no quota
+                    used. Checks every 5 minutes when hmux is in the background.
+                  </div>
+                </div>
+                <button type="button" role="switch" class="switch" aria-label="Check usage in the background"
+                  [attr.aria-checked]="local().usageBackground" (click)="patch({ usageBackground: !local().usageBackground })"><span></span></button>
+              </div>
+              <div class="row">
+                <div class="text">
+                  <div class="label">Check usage every</div>
+                  <div class="note">While hmux is the active app or the usage card is open.</div>
+                </div>
+                <select class="select" aria-label="Check usage every"
+                  (change)="patch({ usagePollMins: +$any($event.target).value })">
+                  @for (m of usagePollChoices; track m) {
+                    <option [value]="m" [selected]="local().usagePollMins === m">{{ m }} min</option>
+                  }
+                </select>
+              </div>
+            </div>
           </section>
           }
           @case ('about') {
@@ -376,6 +401,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   protected readonly fontMax = FONT_MAX;
   protected readonly maxArgs = MAX_ARGS;
   protected readonly defaultModels = DEFAULT_MODEL_CHOICES;
+  protected readonly usagePollChoices = USAGE_POLL_MINS;
   /** ` --model <alias>` the preview adds for the default model, unless the flags pick one. */
   protected readonly modelFlag = computed(() => {
     const m = this.local().defaultModel;

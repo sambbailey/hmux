@@ -1,7 +1,8 @@
-import type { UsageDto } from './api.service';
+import type { UsageDto, UsageStatusDto } from './api.service';
 import {
   effectivePct,
   formatCountdown,
+  freshnessFooter,
   formatWhen,
   gauges,
   hasUsage,
@@ -23,6 +24,7 @@ const usage = (over: Partial<UsageDto> = {}): UsageDto => ({
   fiveHour: { pct: 26.4, resetsAt: sec(NOW + 72 * MIN) },
   sevenDay: { pct: 71, resetsAt: sec(MON_9) },
   observedMs: NOW - 30_000,
+  source: 'statusline',
   ...over,
 });
 
@@ -92,5 +94,29 @@ describe('usage formatting', () => {
     expect(isStale(old, NOW)).toBe(true);
     expect(staleFooter(old, NOW)).toBe('Updated 14:37');
     expect(staleFooter(usage({ observedMs: NOW - 30 * HOUR }), NOW)).toBe('Updated Fri 14:38');
+  });
+
+  it('freshness footer: age and source', () => {
+    const f = (over: Partial<UsageDto>, status = null as UsageStatusDto | null, now = NOW) =>
+      freshnessFooter(usage(over), status, now);
+    expect(f({})).toBe('Updated just now · via statusline');
+    expect(f({ observedMs: NOW - 3 * MIN - 10_000, source: 'claude_code' })).toBe('Updated 3m ago · via Claude Code');
+    expect(f({ observedMs: NOW - 2 * HOUR - 5 * MIN, source: 'desktop' })).toBe('Updated 2h ago · via desktop app');
+  });
+
+  it('freshness footer: backoff shows the next check, otherwise omitted', () => {
+    const u = usage({ source: 'claude_code' });
+    expect(freshnessFooter(u, { nextCheckMs: NOW + 4 * MIN + 5_000, backingOff: true }, NOW)).toBe(
+      'Updated just now · via Claude Code · next check in 4m',
+    );
+    expect(freshnessFooter(u, { nextCheckMs: NOW + 4 * MIN, backingOff: false }, NOW)).toBe(
+      'Updated just now · via Claude Code',
+    );
+    expect(freshnessFooter(u, { nextCheckMs: null, backingOff: true }, NOW)).toBe('Updated just now · via Claude Code');
+  });
+
+  it('freshness footer: stale data keeps the plain "Updated <time>" footer', () => {
+    const old = usage({ observedMs: NOW - 7 * HOUR, source: 'claude_code' });
+    expect(freshnessFooter(old, null, NOW)).toBe('Updated 13:38');
   });
 });

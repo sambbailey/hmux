@@ -16,6 +16,7 @@ import type {
   SettingsDto,
   StateDto,
   UsageDto,
+  UsageStatusDto,
   WorkspaceDto,
   WorkspaceIdEvent,
 } from './api.service';
@@ -239,6 +240,7 @@ export function mockUsage(kind: MockUsage, now = Date.now()): UsageDto | null {
     fiveHour: { pct: s, resetsAt: session },
     sevenDay: { pct: w, resetsAt: week },
     observedMs: kind === 'stale' ? now - 7 * 60 * 60_000 : now - 40_000,
+    source: 'claude_code',
   };
 }
 
@@ -434,6 +436,14 @@ export class MockHmuxApi implements Api {
   }
   onUsageChanged(cb: (e: UsageDto) => void): Promise<Unlisten> {
     return this.on('usage-changed', cb);
+  }
+  async refreshUsage(): Promise<void> {}
+  async setUsageCardOpen(_open: boolean): Promise<void> {}
+  async getUsageStatus(): Promise<UsageStatusDto> {
+    return { nextCheckMs: Date.now() + 60_000, backingOff: false };
+  }
+  onUsageStatus(cb: (e: UsageStatusDto) => void): Promise<Unlisten> {
+    return this.on('usage-status', cb);
   }
   async hooksStatus(): Promise<HooksStatus> {
     return { installed: true, settingsPath: '/Users/you/.claude/settings.json' };

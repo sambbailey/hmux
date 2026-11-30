@@ -114,7 +114,7 @@ describe('HmuxApi', () => {
 
   it('settings commands invoke the right commands', async () => {
     const api = new HmuxApi();
-    const settings = { claudeArgs: '--x', banners: true, sound: false, fontSize: 14, hmuxStatusline: true };
+    const settings = { claudeArgs: '--x', banners: true, sound: false, fontSize: 14, hmuxStatusline: true, usageBackground: true, usagePollMins: 2 };
     await api.getSettings();
     await api.updateSettings(settings);
     await api.hooksStatus();
@@ -136,6 +136,22 @@ describe('HmuxApi', () => {
     await new HmuxApi().onUsageChanged((e) => got.push(e));
     expect(listen.mock.calls[0][0]).toBe('usage-changed');
     const payload = { fiveHour: { pct: 26, resetsAt: 1 }, sevenDay: null, observedMs: 2 };
+    (listen.mock.calls[0][1] as (e: unknown) => void)({ payload });
+    expect(got).toEqual([payload]);
+  });
+
+  it('usage poll: refresh_usage, set_usage_card_open, get_usage_status, usage-status', async () => {
+    invoke.mockClear();
+    listen.mockClear();
+    const api = new HmuxApi();
+    await api.refreshUsage();
+    await api.setUsageCardOpen(true);
+    await api.getUsageStatus();
+    expect(invoke.mock.calls).toEqual([['refresh_usage'], ['set_usage_card_open', { open: true }], ['get_usage_status']]);
+    const got: unknown[] = [];
+    await api.onUsageStatus((e) => got.push(e));
+    expect(listen.mock.calls[0][0]).toBe('usage-status');
+    const payload = { nextCheckMs: 5, backingOff: false };
     (listen.mock.calls[0][1] as (e: unknown) => void)({ payload });
     expect(got).toEqual([payload]);
   });

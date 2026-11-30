@@ -17,6 +17,13 @@ describe('validateSettings', () => {
     expect(validateSettings({ ...ok, fontSize: NaN })).toMatch(/font size/i);
   });
 
+  it('usage poll interval: 1, 2 or 5 minutes only', () => {
+    expect(DEFAULT_SETTINGS.usageBackground).toBe(true);
+    expect(DEFAULT_SETTINGS.usagePollMins).toBe(1);
+    for (const m of [1, 2, 5]) expect(validateSettings({ ...ok, usagePollMins: m })).toBeNull();
+    for (const m of [0, 3, 10, 1.5, NaN]) expect(validateSettings({ ...ok, usagePollMins: m })).toMatch(/usage/i);
+  });
+
   it('rejects long flags and newlines', () => {
     expect(validateSettings({ ...ok, claudeArgs: 'x'.repeat(501) })).toMatch(/500/);
     expect(validateSettings({ ...ok, claudeArgs: 'a\nb' })).toMatch(/newline/i);

@@ -278,6 +278,25 @@ describe('SettingsPanelComponent', () => {
     expect(sw().getAttribute('aria-checked')).toBe('false');
   });
 
+  it('usage polling: background toggle and interval select save the settings', async () => {
+    const { f, q, api, el } = setup();
+    await settle(f);
+    await nav(f, 'Claude Code');
+    const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Check usage in the background"]');
+    expect(sw().getAttribute('aria-checked')).toBe('true');
+    sw().click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, usageBackground: false });
+    const sel = q<HTMLSelectElement>('select[aria-label="Check usage every"]');
+    expect(Array.from(sel.options).map((o) => o.value)).toEqual(['1', '2', '5']);
+    expect(sel.value).toBe('1');
+    sel.value = '5';
+    sel.dispatchEvent(new Event('change'));
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, usageBackground: false, usagePollMins: 5 });
+    expect(el.querySelector('.usage-poll')).not.toBeNull();
+  });
+
   it('statusline toggle reverts when the install fails', async () => {
     const { f, q, host } = setup({
       updateSettings: vi.fn(async () => {

@@ -12,7 +12,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { AgentDto, AgentKind, HmuxApi, SettingsDto, StateDto, UsageDto, WorkspaceDto } from './api.service';
+import { AgentDto, AgentKind, HmuxApi, SettingsDto, StateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { ModelPickerComponent } from './model-picker.component';
 import { ModelChoice, ModelSwitcher, showsModel } from './model';
@@ -177,7 +177,7 @@ function typingInField(el: Element | null): boolean {
             <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
           </button>
           <div class="spacer" data-tauri-drag-region></div>
-          <hmx-usage-meter [usage]="usage()" />
+          <hmx-usage-meter [usage]="usage()" [status]="usageStatus()" />
           <button
             type="button"
             class="palette-btn"
@@ -516,6 +516,8 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly settings = signal<SettingsDto>({ ...DEFAULT_SETTINGS });
   /** Claude plan usage (title-bar meter); null until any was observed. */
   readonly usage = signal<UsageDto | null>(null);
+  /** Usage poll state for the card's footer. */
+  readonly usageStatus = signal<UsageStatusDto | null>(null);
   /** The workspace on screen: the selected one, else the first (never a stale id). */
   readonly workspace = computed(() => {
     const list = this.workspaces();
@@ -648,6 +650,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.api.onWorkspaceRemoved((e) => this.dropWorkspace(e.workspaceId)),
       this.api.onSettingsChanged((s) => this.settings.set(s)),
       this.api.onUsageChanged((u) => this.usage.set(u)),
+      this.api.onUsageStatus((s) => this.usageStatus.set(s)),
     ]);
     if (this.destroyed) subs.forEach((u) => u());
     else this.unlisteners.push(...subs);
@@ -655,6 +658,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.api.appFlavor().then((f) => this.devBuild.set(f === 'dev'), () => {});
     // Defaults until (or if never) loaded: a missing settings file is not an error.
     this.api.getSettings().then((s) => this.settings.set(s), () => {});
+    this.api.getUsageStatus().then((s) => this.usageStatus.set(s), () => {});
     // An event that raced ahead of this fetch is newer; keep it.
     this.api.getUsage().then((u) => {
       if (u && (this.usage()?.observedMs ?? -1) < u.observedMs) this.usage.set(u);

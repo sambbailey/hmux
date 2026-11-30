@@ -1,4 +1,4 @@
-import type { UsageDto, UsageWindowDto } from './api.service';
+import type { UsageDto, UsageStatusDto, UsageWindowDto } from './api.service';
 
 /** Amber at/above this percentage. */
 export const WARN_PCT = 70;
@@ -111,4 +111,32 @@ export function gauges(u: UsageDto | null | undefined, nowMs: number): Gauge[] {
 /** Popover footer for stale data ("Updated 14:02"), else null. */
 export function staleFooter(u: UsageDto, nowMs: number): string | null {
   return isStale(u, nowMs) ? `Updated ${formatWhen(u.observedMs, nowMs)}` : null;
+}
+
+const SOURCE_LABEL: Record<UsageDto['source'], string> = {
+  statusline: 'statusline',
+  claude_code: 'Claude Code',
+  desktop: 'desktop app',
+};
+
+/** "just now", "3m ago", "2h ago". */
+function ago(ms: number): string {
+  if (ms < 60_000) return 'just now';
+  const mins = Math.floor(ms / 60_000);
+  return mins < 60 ? `${mins}m ago` : `${Math.floor(mins / 60)}h ago`;
+}
+
+/**
+ * Card footer: "Updated 3m ago · via Claude Code", plus "· next check in 4m"
+ * while polling is backing off. Data over 6 h old keeps the plain
+ * "Updated <time>" ([`staleFooter`]).
+ */
+export function freshnessFooter(u: UsageDto, status: UsageStatusDto | null, nowMs: number): string {
+  const stale = staleFooter(u, nowMs);
+  if (stale) return stale;
+  let out = `Updated ${ago(Math.max(0, nowMs - u.observedMs))} · via ${SOURCE_LABEL[u.source]}`;
+  if (status?.backingOff && status.nextCheckMs != null) {
+    out += ` · next check in ${formatCountdown(Math.max(0, status.nextCheckMs - nowMs))}`;
+  }
+  return out;
 }

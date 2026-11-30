@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { Component, signal } from '@angular/core';
-import type { UsageDto } from './api.service';
+import { vi } from 'vitest';
+import { HmuxApi, type UsageDto, type UsageStatusDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 
 const NOW = new Date(2026, 10, 28, 20, 38).getTime();
@@ -12,19 +13,27 @@ const sample = (over: Partial<UsageDto> = {}): UsageDto => ({
   fiveHour: { pct: 26, resetsAt: sec(NOW + 72 * MIN) },
   sevenDay: { pct: 71, resetsAt: sec(new Date(2026, 10, 30, 9, 0).getTime()) },
   observedMs: NOW - 10_000,
+  source: 'statusline',
   ...over,
 });
 
 @Component({
   imports: [UsageMeterComponent],
-  template: `<hmx-usage-meter [usage]="usage()" [now]="now" /><button class="outside">x</button>`,
+  template: `<hmx-usage-meter [usage]="usage()" [status]="status()" [now]="now" /><button class="outside">x</button>`,
 })
 class Host {
   usage = signal<UsageDto | null>(sample());
+  status = signal<UsageStatusDto | null>(null);
   now = NOW;
 }
 
-async function setup(u: UsageDto | null = sample()) {
+async function setup(u: UsageDto | null = sample(), apiOver: Record<string, unknown> = {}) {
+  const api = {
+    refreshUsage: vi.fn(async () => {}),
+    setUsageCardOpen: vi.fn(async () => {}),
+    ...apiOver,
+  };
+  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
   const f = TestBed.createComponent(Host);
   f.componentInstance.usage.set(u);
   f.detectChanges();
@@ -37,7 +46,7 @@ async function setup(u: UsageDto | null = sample()) {
     f.detectChanges();
     await f.whenStable();
   };
-  return { f, el, host, pill, card, settle };
+  return { f, el, host, pill, card, settle, api };
 }
 
 describe('UsageMeterComponent', () => {
@@ -91,7 +100,7 @@ describe('UsageMeterComponent', () => {
       'resets Mon 09:00',
     ]);
     expect(rows[0].querySelector<HTMLElement>('.bar-fill')!.style.width).toBe('26%');
-    expect(t.card()!.querySelector('.footer')).toBeNull();
+    expect(t.card()!.querySelector('.fresh')!.textContent).toBe('Updated just now · via statusline');
     // Pinned by the click: leaving does not close it.
     t.host().dispatchEvent(new PointerEvent('pointerleave'));
     await new Promise((r) => setTimeout(r, 200));
@@ -141,12 +150,47 @@ describe('UsageMeterComponent', () => {
     expect(t.pill()!.classList).toContain('stale');
     t.pill()!.click();
     await t.settle();
-    expect(t.card()!.querySelector('.footer')!.textContent).toBe('Updated 13:39');
+    expect(t.card()!.querySelector('.fresh')!.textContent).toBe('Updated 13:39');
     expect(t.pill()!.getAttribute('aria-label')).toContain('Updated 13:39');
   });
 
   it('fresh data is not dimmed', async () => {
     const t = await setup();
     expect(t.pill()!.classList).not.toContain('stale');
+  });
+
+  it('opening and closing the card tells the backend (open counts as foreground)', async () => {
+    const t = await setup();
+    t.pill()!.click();
+    await t.settle();
+    expect(t.api.setUsageCardOpen).toHaveBeenLastCalledWith(true);
+    t.pill()!.click();
+    await t.settle();
+    expect(t.api.setUsageCardOpen).toHaveBeenLastCalledWith(false);
+  });
+
+  it('↻ Refresh asks for a check; a rejection shows when the next one is', async () => {
+    const t = await setup();
+    t.pill()!.click();
+    await t.settle();
+    const btn = () => t.card()!.querySelector<HTMLButtonElement>('button.refresh')!;
+    btn().click();
+    await new Promise((r) => setTimeout(r));
+    await t.settle();
+    expect(t.api.refreshUsage).toHaveBeenCalledTimes(1);
+    expect(t.card()!.querySelector('.refresh-note')).toBeNull();
+    t.api.refreshUsage.mockRejectedValueOnce('next check in 20s');
+    btn().click();
+    await new Promise((r) => setTimeout(r));
+    await t.settle();
+    expect(t.card()!.querySelector('.refresh-note')!.textContent).toBe('next check in 20s');
+  });
+
+  it('shows the next check while backing off', async () => {
+    const t = await setup(sample({ source: 'claude_code' }));
+    t.f.componentInstance.status.set({ nextCheckMs: NOW + 4 * MIN + 1_000, backingOff: true });
+    t.pill()!.click();
+    await t.settle();
+    expect(t.card()!.querySelector('.fresh')!.textContent).toBe('Updated just now · via Claude Code · next check in 4m');
   });
 });
