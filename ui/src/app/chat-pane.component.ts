@@ -208,7 +208,7 @@ export class ChatDrafts {
     .more:hover, .more[aria-expanded='true'] { background: var(--hover, rgba(255, 255, 255, 0.08)); color: var(--text); }
     .actions-pop { position: absolute; top: 36px; right: 8px; z-index: 7; width: 260px; }
     /* The tab body already insets 24px left / 20px right, like a terminal. */
-    .body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 12px; outline: none; display: flex; flex-direction: column; }
+    .body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 28px; outline: none; display: flex; flex-direction: column; }
     /* Prose reads badly at full window width: one left-aligned column. */
     /* One centred column: conversation, cards and the message box. */
     .body { align-items: center; }
