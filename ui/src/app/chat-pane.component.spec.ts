@@ -484,5 +484,37 @@ describe('ChatPaneComponent', () => {
       await flush(t.f);
       expect(ids(t.el)).not.toContain('cmd:zzz');
     });
+    it('a pending login does not hide the crashed notice and its Restart', async () => {
+      const t = setup({ type: 'crashed', stderr_tail: '' }, [], { authLogin: vi.fn().mockReturnValue(new Promise(() => {})) });
+      await flush(t.f);
+      type(t.el, '/login');
+      await flush(t.f);
+      key(t.el, 'Enter');
+      await flush(t.f);
+      expect(q(t.el, '.notice')!.textContent).toContain('Claude stopped.');
+      expect(q(t.el, '.restart')).not.toBeNull();
+    });
+
+    it('a failure note clears on the next state change and on input', async () => {
+      const t = setup({ type: 'ready' }, [], { authLogout: vi.fn().mockRejectedValue('nope') });
+      await flush(t.f);
+      type(t.el, '/logout');
+      await flush(t.f);
+      key(t.el, 'Enter');
+      await flush(t.f);
+      expect(q(t.el, '.notice')!.textContent).toContain("Couldn't log out: nope");
+      t.pushState({ type: 'running' });
+      await flush(t.f);
+      expect(q(t.el, '.notice')).toBeNull();
+      t.pushState({ type: 'ready' });
+      type(t.el, '/logout');
+      await flush(t.f);
+      key(t.el, 'Enter');
+      await flush(t.f);
+      expect(q(t.el, '.notice')).not.toBeNull();
+      type(t.el, 'hi');
+      await flush(t.f);
+      expect(q(t.el, '.notice')).toBeNull();
+    });
   });
 });

@@ -345,6 +345,8 @@ export class ChatPaneComponent implements OnInit {
   private readonly caret = signal(0);
   /** Progress or failure of the last menu action (login, logout, reload). */
   private readonly actionNote = signal<string | null>(null);
+  /** An action is in flight (its note is progress, not a failure). */
+  private acting = false;
   /** The text after `/` up to the caret, while the caret is in the first word of a draft that starts with `/`. */
   protected readonly slashQuery = computed<string | null>(() => {
     const d = this.draft();
@@ -358,9 +360,10 @@ export class ChatPaneComponent implements OnInit {
   protected readonly slashSections = computed(() => slashMenu(this.slashQuery() ?? '', this.auth(), this.adapterCommands()));
   protected readonly menu = viewChild(CommandMenuComponent);
   protected readonly notice = computed<{ kind: 'login' | 'install' | 'crashed' | 'action'; title: string; text: string; detail?: string } | null>(() => {
-    const note = this.actionNote();
-    if (note) return { kind: 'action', title: '', text: note };
     const s = this.state();
+    const note = this.actionNote();
+    // State notices (log in, install, restart) carry buttons; the action note never replaces them.
+    const fallback = note ? { kind: 'action' as const, title: '', text: note } : null;
     switch (s.type) {
       case 'not_logged_in':
         return { kind: 'login', title: "Claude isn't logged in.", text: 'Log in with Claude Code, then send your message again.' };
@@ -369,7 +372,7 @@ export class ChatPaneComponent implements OnInit {
       case 'crashed':
         return { kind: 'crashed', title: 'Claude stopped.', text: 'Restart to continue this conversation.', detail: s.stderr_tail.trim() || undefined };
       default:
-        return null;
+        return fallback;
     }
   });
   protected readonly footStatus = computed(() => {
@@ -446,6 +449,7 @@ export class ChatPaneComponent implements OnInit {
       this.api.onAcpState((e) => {
         if (e.agentId !== this.agent().id) return;
         this.state.set(e.state);
+        this.clearFailure();
         if (e.state.type !== 'starting') this.resuming.set(false);
         // The prompt never went out (not logged in, crashed while starting): back to the composer.
         const p = this.pending();
@@ -511,7 +515,13 @@ export class ChatPaneComponent implements OnInit {
     this.draft.set(v);
     this.drafts.set(this.agent().id, v);
     this.caret.set((e.target as HTMLTextAreaElement).selectionStart ?? v.length);
+    this.clearFailure();
     this.resize();
+  }
+
+  /** Drop a failed action's note (not the progress note of one still running). */
+  private clearFailure(): void {
+    if (!this.acting) this.actionNote.set(null);
   }
 
   protected syncCaret(): void {
@@ -549,6 +559,7 @@ export class ChatPaneComponent implements OnInit {
   /** Run a Claude account/agent action (from the `/` menu or the `⋯` menu). */
   protected async runAction(id: ClaudeActionId): Promise<void> {
     const verb = { login: 'log in', logout: 'log out', reload: 'reload' }[id];
+    this.acting = true;
     this.actionNote.set(id === 'login' ? 'Finish logging in in your browser…' : null);
     try {
       if (id === 'login') {
@@ -562,6 +573,8 @@ export class ChatPaneComponent implements OnInit {
       this.actionNote.set(null);
     } catch (e) {
       this.actionNote.set(`Couldn't ${verb}: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      this.acting = false;
     }
     if (id !== 'reload') this.refreshAuth();
   }
