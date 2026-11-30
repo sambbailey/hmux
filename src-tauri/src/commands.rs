@@ -60,6 +60,9 @@ pub struct AgentDto {
     /// team is running. Filled from `CoreState.teammates`, not the store.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub teammates: Vec<crate::teams_runtime::Teammate>,
+    /// Running/finished background subagents (quiet chips); see `subagents_runtime`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<crate::subagents_runtime::Subagent>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -99,6 +102,7 @@ impl From<&Agent> for AgentDto {
             effort: a.live_effort().map(str::to_string),
             context_pct: a.context_pct,
             teammates: Vec::new(),
+            subagents: Vec::new(),
         }
     }
 }
@@ -131,6 +135,7 @@ pub fn state_dto(store: &Store) -> StateDto {
 pub fn get_state(state: State<'_, AppState>) -> StateDto {
     let mut dto = state_dto(&lock(&state.store));
     fill_teammates(&mut dto, &lock(&state.teammates));
+    fill_subagents(&mut dto, &lock(&state.subagents));
     dto
 }
 
@@ -150,6 +155,18 @@ pub fn focus_teammate(
     let known = lock(&state.teammates).get(&agent_id).cloned().unwrap_or_default();
     let (pane, zoom) = crate::teams_runtime::resolve_focus(&known, lead_pane.as_deref(), pane_id.as_deref())?;
     state.tmux.focus_pane(&session, &pane, zoom).map_err(|e| format!("{e:#}"))
+}
+
+/// Attach each lead's visible background subagents to its agent row.
+pub fn fill_subagents(
+    dto: &mut StateDto,
+    subagents: &std::collections::HashMap<String, crate::subagents_runtime::LeadSubs>,
+) {
+    for a in dto.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
+        if let Some(l) = subagents.get(&a.id) {
+            a.subagents = l.shown.clone();
+        }
+    }
 }
 
 /// Attach each lead's current teammates to its agent row.
@@ -616,6 +633,36 @@ mod tests {
         assert_eq!(serde_json::to_value(AgentDto::from(&a)).unwrap()["contextPct"], 0, "0% is shown");
         a.context_pct = None;
         assert!(serde_json::to_value(AgentDto::from(&a)).unwrap().get("contextPct").is_none());
+    }
+
+    #[test]
+    fn state_dto_carries_visible_subagents() {
+        use crate::subagents_runtime::{LeadSubs, Subagent};
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(&dir.path().join("store.json")).unwrap();
+        let ws = store.add_workspace("W", dir.path()).unwrap().0;
+        let lead = store.add_agent(&ws, Some("lead"), AgentKind::Claude).unwrap();
+        let mut dto = state_dto(&store);
+        let s = Subagent {
+            id: "a1".into(),
+            agent_type: "general-purpose".into(),
+            label: Some("Review".into()),
+            started_ms: 5,
+            running: true,
+            last_tool: Some("Bash".into()),
+            last_message: None,
+            background: true,
+            last_activity_ms: 5,
+            finished_ms: None,
+            transcript: None,
+        };
+        let mut map = std::collections::HashMap::new();
+        map.insert(lead.0.clone(), LeadSubs { session: "s".into(), all: vec![s.clone()], shown: vec![s] });
+        fill_subagents(&mut dto, &map);
+        let v = serde_json::to_value(&dto.workspaces[0].agents[0]).unwrap();
+        assert_eq!(v["subagents"][0]["label"], "Review");
+        assert_eq!(v["subagents"][0]["lastTool"], "Bash");
+        assert!(v["subagents"][0].get("background").is_none(), "internal fields stay out of the DTO");
     }
 
     #[test]

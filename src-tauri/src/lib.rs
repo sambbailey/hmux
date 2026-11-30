@@ -12,6 +12,7 @@ pub mod hooks_runtime;
 pub mod hooks_setup;
 pub mod lifecycle;
 pub mod statusline_setup;
+pub mod subagents_runtime;
 pub mod teams_runtime;
 pub mod term_ops;
 pub mod usage_poller;
@@ -159,6 +160,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     app.manage(poller.clone());
     usage_poller::start(app.handle().clone(), poller);
     teams_runtime::start(app.handle().clone());
+    subagents_runtime::start(app.handle().clone());
     start_session_watch(app.handle().clone());
 
     autotest_step(app.handle());

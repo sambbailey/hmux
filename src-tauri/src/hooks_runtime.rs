@@ -41,6 +41,15 @@ pub trait EventSink {
     fn usage_status(&mut self, _status: &crate::usage_poller::UsageStatusDto) {}
     /// The lead agent's teammates changed (the whole current list).
     fn teammates_changed(&mut self, _agent_id: &str, _teammates: &[crate::teams_runtime::Teammate]) {}
+    /// The lead agent's visible background subagents changed (the whole list).
+    fn subagents_changed(&mut self, _agent_id: &str, _subagents: &[crate::subagents_runtime::Subagent]) {}
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentsEvent {
+    pub agent_id: String,
+    pub subagents: Vec<crate::subagents_runtime::Subagent>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -131,6 +140,13 @@ impl EventSink for AppSink {
         self.emit("usage-status", status.clone());
     }
 
+    fn subagents_changed(&mut self, agent_id: &str, subagents: &[crate::subagents_runtime::Subagent]) {
+        self.emit(
+            "subagents-changed",
+            SubagentsEvent { agent_id: agent_id.to_string(), subagents: subagents.to_vec() },
+        );
+    }
+
     fn teammates_changed(&mut self, agent_id: &str, teammates: &[crate::teams_runtime::Teammate]) {
         self.emit(
             "teammates-changed",
@@ -147,9 +163,6 @@ impl EventSink for AppSink {
         self.emit("agent-status", ev);
     }
 }
-
-/// A hook from inside a subagent updates that subagent's chip (Task 2).
-fn route_subagent(_state: &CoreState, _agent_id: &str, _sub: &hmux_core::hook_event::SubRef, _event: &HookEvent) {}
 
 /// A hook from a teammate's pane updates that teammate (not the lead):
 /// activity → running, Stop → idle + done, SessionEnd → gone. Unknown panes
@@ -251,9 +264,13 @@ pub fn handle_msg_with(
                 | HookEvent::Notification { kind: hmux_core::hook_event::NotificationKind::PermissionPrompt, .. }
         );
         if !needs_owner {
+            // A teammate's own subagents ran in a teammate pane: not this lead's.
+            let foreign = matches!((agent.lead_pane.as_deref(), msg.pane.as_deref()), (Some(l), Some(p)) if l != p);
             eventlog::log(format!("hook for {} from subagent {} ({}) not the lead's", msg.agent_id, s.id, s.agent_type));
             drop(store);
-            route_subagent(state, &msg.agent_id, s, &msg.event);
+            if !foreign {
+                crate::subagents_runtime::apply_event(state, &msg.agent_id, s, &msg.event, now_ms(), sink);
+            }
             return;
         }
     }
@@ -305,6 +322,7 @@ pub fn handle_msg_with(
     }
     drop(store);
 
+    crate::subagents_runtime::lead_activity(state, &msg.agent_id, &msg.event, now_ms(), sink);
     sink.agent_status(&msg.agent_id, new, claude_active);
 
     if let Some(alert) = alert {
@@ -775,6 +793,20 @@ mod tests {
         let a = store.agent(&AgentId(f.agent.clone())).unwrap();
         assert_eq!(a.status, Status::Running);
         assert_eq!(a.claude_session_id, None);
+    }
+
+    #[test]
+    fn a_teammates_own_subagent_events_are_not_the_leads_subagents() {
+        let f = fixture();
+        set_lead_pane(&f, Some("%0"));
+        let mut sink = RecSink::default();
+        let m = HookMessage { pane: Some("%3".into()), ..msg_sub(&f.agent, HookEvent::SubagentStarted) };
+        handle_msg(&f.state, m, &mut sink);
+        assert!(f.state.subagents.lock().unwrap().get(&f.agent).map_or(true, |l| l.all.is_empty()));
+        // The same event from the lead's own pane is tracked.
+        let m = HookMessage { pane: Some("%0".into()), ..msg_sub(&f.agent, HookEvent::SubagentStarted) };
+        handle_msg(&f.state, m, &mut sink);
+        assert_eq!(f.state.subagents.lock().unwrap().get(&f.agent).unwrap().all.len(), 1);
     }
 
     #[test]
