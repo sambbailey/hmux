@@ -47,9 +47,24 @@ export interface SubagentDto {
   lastTool?: string | null;
   lastMessage?: string | null;
 }
+/** One piece of a subagent transcript; a call and its result are separate blocks. */
+export type TranscriptBlock =
+  | { kind: 'prompt'; text: string }
+  | { kind: 'thinking'; text: string }
+  | { kind: 'text'; text: string }
+  | { kind: 'tool_use'; id: string; name: string; arg: string; ts_ms: number | null }
+  | { kind: 'tool_result'; tool_use_id: string; is_error: boolean; summary: string; text: string; ts_ms: number | null };
+/** What one read of a transcript saw (the panel sums them). */
+export interface TranscriptStats {
+  first_ts_ms: number | null;
+  last_ts_ms: number | null;
+  out_tokens: number;
+  tool_count: number;
+}
 /** A slice of a subagent's transcript (read-only). */
 export interface TranscriptChunk {
-  rows: { kind: string; text: string }[];
+  blocks: TranscriptBlock[];
+  stats: TranscriptStats;
   /** Byte offset to pass to the next call. */
   offset: number;
 }

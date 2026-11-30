@@ -423,7 +423,7 @@ export class MockHmuxApi implements Api {
   async focusTeammate(_agentId: string, _paneId: string | null): Promise<void> {}
   async prefillLead(_agentId: string, _text: string): Promise<void> {}
   async subagentTranscript(_a: string, _s: string, _o: number): Promise<TranscriptChunk> {
-    return { rows: [], offset: 0 };
+    return { blocks: [], stats: { first_ts_ms: null, last_ts_ms: null, out_tokens: 0, tool_count: 0 }, offset: 0 };
   }
   onSubagentsChanged(cb: (e: SubagentsEvent) => void): Promise<Unlisten> {
     return this.on('subagents-changed', cb);
