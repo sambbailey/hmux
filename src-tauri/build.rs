@@ -3,12 +3,13 @@ use std::path::PathBuf;
 /// tauri-build validates that every `bundle.externalBin` exists. During a plain
 /// `cargo build --workspace` the real sidecar may not have been copied yet
 /// (`scripts/copy-hook.sh` does that for `npm run dev/build`), so drop in a
-/// harmless placeholder that exits 0. The copy script always overwrites it.
+/// harmless placeholder that exits 0. The copy script always overwrites it
+/// (`scripts/fetch-acp-adapter.sh` for the ACP adapter).
 fn ensure_sidecar_placeholder() {
     let triple = std::env::var("TARGET").expect("TARGET set by cargo");
     let ext = if triple.contains("windows") { ".exe" } else { "" };
     let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("binaries");
-    for name in ["hmux-hook", "hmux-cli"] {
+    for name in ["hmux-hook", "hmux-cli", "claude-agent-acp"] {
         let file = dir.join(format!("{name}-{triple}{ext}"));
         if !file.exists() {
             std::fs::create_dir_all(&dir).expect("create binaries dir");
