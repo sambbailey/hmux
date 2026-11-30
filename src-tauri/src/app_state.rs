@@ -784,6 +784,9 @@ impl AppState {
         cwd: Option<PathBuf>,
         created_by: Option<String>,
     ) -> anyhow::Result<AgentId> {
+        if kind == AgentKind::Acp {
+            anyhow::bail!("ACP agents are not spawned yet"); // Task 2
+        }
         let shell_name = shell_display_name(&default_shell());
         let name = match (kind, name) {
             (AgentKind::Shell, None) => Some(shell_name.as_str()),
@@ -798,6 +801,7 @@ impl AppState {
         let command = command.unwrap_or_else(|| match kind {
             AgentKind::Claude => self.default_agent_command(),
             AgentKind::Shell => shell_command(&default_shell()),
+            AgentKind::Acp => Vec::new(), // Task 2: handled above
         });
         let mut store = lock(&self.store);
         let ws_path = store
