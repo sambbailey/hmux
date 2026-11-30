@@ -17,6 +17,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      # Agents run in tmux; the runner image doesn't ship it.
+      - run: brew install tmux
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - name: Dependency advisories
