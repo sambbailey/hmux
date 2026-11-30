@@ -78,10 +78,16 @@ export interface MenuSection {
     `
     :host { display: block; position: relative; }
     .panel { position: static; width: 100%; max-height: 50vh; overflow-y: auto; padding: 4px; outline: 0; box-sizing: border-box; }
-    .heading { padding: 6px 10px 2px; font-size: 11px; color: var(--text-3); }
+    .heading { padding: 8px 10px 4px; font-size: 11px; color: var(--text-3); }
     .note { padding: 2px 10px 4px; font-size: 12px; color: var(--text-2); }
-    .desc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); }
-    .hint { margin-left: auto; padding-left: 12px; flex: none; color: var(--text-3); font-size: 11px; }
+    /* One line per row: the name never wraps, the description takes what is left, a long hint is cut. */
+    .row { gap: 10px; }
+    .label { flex: none; white-space: nowrap; }
+    .desc { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); }
+    .hint {
+      margin-left: auto; padding-left: 12px; flex: 0 1 auto; min-width: 0; max-width: 30%;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 11px;
+    }
   `,
   ],
 })
