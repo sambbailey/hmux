@@ -11,7 +11,7 @@ export type Shortcut =
 type KeyLike = Pick<KeyboardEvent, 'code' | 'metaKey' | 'altKey' | 'ctrlKey' | 'shiftKey'>;
 
 /**
- * ⌘1-9 -> agent (tab) N-1 in the current workspace; ⌥⌘1-9 -> workspace N-1; ⌘, or ⌘S -> settings;
+ * ⌘1-9 -> agent (tab) N-1 in the current workspace; ⌥⌘1-9 -> workspace N-1; ⌘, -> settings;
  * ⌘K -> command palette; ⌘R -> restart the selected agent; ⌥⌘←/→ -> previous/next teammate; ⌘T -> new Claude Code agent; ⇧⌘T -> new Terminal; anything else null.
  */
 export function matchShortcut(e: KeyLike): Shortcut | null {
@@ -22,7 +22,7 @@ export function matchShortcut(e: KeyLike): Shortcut | null {
     return { kind: 'teammate', dir: e.code === 'ArrowRight' ? 1 : -1 };
   }
   if (e.code === 'KeyR') return e.altKey ? null : { kind: 'restart' };
-  if (e.code === 'Comma' || e.code === 'KeyS') return e.altKey ? null : { kind: 'settings' };
+  if (e.code === 'Comma') return e.altKey ? null : { kind: 'settings' };
   if (e.code === 'KeyK') return e.altKey ? null : { kind: 'palette' };
   const m = /^Digit([1-9])$/.exec(e.code);
   if (!m) return null;

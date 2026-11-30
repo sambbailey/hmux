@@ -266,7 +266,7 @@ function typingInField(el: Element | null): boolean {
             type="button"
             class="icon-btn settings"
             [class.active]="settingsOpen()"
-            title="Settings (⌘S)"
+            title="Settings (⌘,)"
             aria-label="Settings"
             [attr.aria-pressed]="settingsOpen()"
             (click)="toggleSettings()"
@@ -661,7 +661,7 @@ export class AppComponent implements OnInit, OnDestroy {
       { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌘T', run: () => void this.newAgent('claude') },
       { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => void this.newAgent('shell') },
       { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => void this.addWorkspace() },
-      { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘S', run: () => this.settingsOpen.set(true) },
+      { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => this.settingsOpen.set(true) },
     ];
     return [...agents, ...projects, ...actions];
   });

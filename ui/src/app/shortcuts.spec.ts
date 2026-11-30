@@ -18,7 +18,7 @@ describe('matchShortcut', () => {
     [k('Digit0', { metaKey: true }), null],
     [k('KeyA', { metaKey: true }), null],
     [k('Comma', { metaKey: true }), { kind: 'settings' }],
-    [k('KeyS', { metaKey: true }), { kind: 'settings' }],
+    [k('KeyS', { metaKey: true }), null],
     [k('KeyS'), null],
     [k('KeyS', { metaKey: true, shiftKey: true }), null],
     [k('KeyS', { metaKey: true, altKey: true }), null],
