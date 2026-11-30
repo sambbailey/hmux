@@ -317,6 +317,15 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
       }
       return false;
     }
+    // ⌃⌫ sends a bare ^H, which apps read as a single backspace. ^W is the
+    // delete-word-back every shell and Claude Code's input honour.
+    if (term && e.key === 'Backspace' && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+      if (e.type === 'keydown') {
+        e.preventDefault();
+        term.input('\x17', true);
+      }
+      return false;
+    }
     return matchShortcut(e) === null;
   }
 

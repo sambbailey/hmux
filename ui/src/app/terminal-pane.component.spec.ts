@@ -12,6 +12,7 @@ const term = vi.hoisted(() => ({
   hasSelection: vi.fn(() => false),
   getSelection: vi.fn(() => ''),
   paste: vi.fn(),
+  input: vi.fn(),
   cols: 100,
   rows: 30,
   textarea: undefined,
@@ -292,6 +293,19 @@ describe('TerminalPaneComponent', () => {
     return term.attachCustomKeyEventHandler.mock.calls.at(-1)![0] as (e: KeyboardEvent) => boolean;
   }
   const flush = () => new Promise((r) => setTimeout(r));
+
+  it('ctrl_backspace_deletes_a_word_back_via_ctrl_w', () => {
+    make();
+    term.input.mockClear();
+    const ev = new KeyboardEvent('keydown', { key: 'Backspace', ctrlKey: true, cancelable: true });
+    expect(keyHandler()(ev)).toBe(false);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(term.input).toHaveBeenCalledWith('\x17', true);
+    // plain Backspace is left to xterm
+    term.input.mockClear();
+    expect(keyHandler()(new KeyboardEvent('keydown', { key: 'Backspace' }))).toBe(true);
+    expect(term.input).not.toHaveBeenCalled();
+  });
 
   it('option_click_forces_native_selection', () => {
     make();
