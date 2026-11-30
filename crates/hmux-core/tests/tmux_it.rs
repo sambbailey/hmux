@@ -53,6 +53,18 @@ fn new_session_returns_the_first_pane_id() {
 }
 
 #[test]
+fn list_panes_sees_split_panes_and_empty_for_missing() {
+    let g = setup();
+    let first = g.tmux.new_session(&spec("hmx-wtest-lp", &["sleep", "30"], vec![])).unwrap();
+    g.tmux.raw(&["split-window", "-d", "-t", "=hmx-wtest-lp:", "sleep", "30"]).unwrap();
+    let panes = g.tmux.list_panes("hmx-wtest-lp").unwrap();
+    assert_eq!(panes.len(), 2, "{panes:?}");
+    assert!(panes.iter().all(|p| p.id.starts_with('%') && !p.dead && !p.zoomed), "{panes:?}");
+    assert!(panes.iter().any(|p| p.id == first));
+    assert!(g.tmux.list_panes("hmx-wtest-nope").unwrap().is_empty());
+}
+
+#[test]
 fn kill_session_if_exists_ignores_missing() {
     let g = setup();
     // No server yet.

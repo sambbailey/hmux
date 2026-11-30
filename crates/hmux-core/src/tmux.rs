@@ -158,6 +158,15 @@ pub fn with_identity(command: &[String], extra_unset: &[String]) -> anyhow::Resu
     Ok(argv)
 }
 
+/// One tmux pane as `list-panes` reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneInfo {
+    pub id: String,
+    pub dead: bool,
+    /// Its window is zoomed on one pane.
+    pub zoomed: bool,
+}
+
 const NOT_FOUND: &str = "tmux not found — install with: brew install tmux";
 
 pub fn resolve_bin() -> Option<PathBuf> {
@@ -248,6 +257,48 @@ impl Tmux {
             bail!("tmux new-session failed: {}", String::from_utf8_lossy(&out.stderr).trim());
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    /// Run an arbitrary tmux command on this server; stdout on success.
+    /// For tests and one-off queries; prefer the typed methods.
+    pub fn raw(&self, args: &[&str]) -> anyhow::Result<String> {
+        let out = self.run(args)?;
+        if !out.status.success() {
+            bail!("tmux {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+    }
+
+    /// Every pane of `session` (all its windows). A missing session or server
+    /// is an empty list.
+    pub fn list_panes(&self, session: &str) -> anyhow::Result<Vec<PaneInfo>> {
+        let target = format!("={session}:");
+        let out = self.run(&[
+            "list-panes",
+            "-s",
+            "-t",
+            &target,
+            "-F",
+            "#{pane_id} #{pane_dead} #{window_zoomed_flag}",
+        ])?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            if is_no_server(&err) || err.contains("can't find") {
+                return Ok(vec![]);
+            }
+            bail!("tmux list-panes failed: {}", err.trim());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| {
+                let mut it = l.split(' ');
+                Some(PaneInfo {
+                    id: it.next()?.to_string(),
+                    dead: it.next()? == "1",
+                    zoomed: it.next()? == "1",
+                })
+            })
+            .collect())
     }
 
     /// Remove foreign terminal vars from the running server's global env and
