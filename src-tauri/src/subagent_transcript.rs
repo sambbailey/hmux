@@ -15,7 +15,7 @@ const MAX_LINE: usize = 64 * 1024;
 /// Most bytes read per call.
 const CHUNK: u64 = 4 * 1024 * 1024;
 /// Longest text kept per block.
-const MAX_TEXT: usize = 2000;
+pub const MAX_TEXT: usize = 2000;
 /// Record types that carry whole prompts or tool schemas: skipped unparsed.
 const HEAVY: [&[u8]; 3] = [b"{\"type\":\"api-request", b"{\"type\":\"data-flow", b"{\"type\":\"attachment"];
 
