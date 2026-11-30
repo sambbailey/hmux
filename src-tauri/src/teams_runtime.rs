@@ -27,6 +27,10 @@ pub struct Teammate {
     pub status: Status,
     /// Finished its work (a Stop was seen) and not active since.
     pub done: bool,
+    /// The team config's `isActive` as last seen (not sent to the UI); a
+    /// `done` mark is cleared only when this flips inactive → active.
+    #[serde(skip)]
+    pub active: bool,
 }
 
 /// The lead's teammates now: members of `team` whose pane is live in tmux.
@@ -36,18 +40,25 @@ pub fn reconcile(team: Option<&Team>, live: &[PaneInfo], previous: &[Teammate]) 
     team.members
         .iter()
         .filter(|m| live.iter().any(|p| p.id == m.pane_id && !p.dead))
-        .map(|m| Teammate {
-            pane_id: m.pane_id.clone(),
-            name: m.name.clone(),
-            color: m.color.clone(),
-            status: if m.is_active { Status::Running } else { Status::Idle },
-            done: !m.is_active && previous.iter().any(|p| p.pane_id == m.pane_id && p.done),
+        .map(|m| {
+            let prev = previous.iter().find(|p| p.pane_id == m.pane_id);
+            let flipped_active = m.is_active && !prev.is_some_and(|p| p.active);
+            let done = prev.is_some_and(|p| p.done) && !flipped_active;
+            Teammate {
+                pane_id: m.pane_id.clone(),
+                name: m.name.clone(),
+                color: m.color.clone(),
+                status: if m.is_active && !done { Status::Running } else { Status::Idle },
+                done,
+                active: m.is_active,
+            }
         })
         .collect()
 }
 
-/// Which pane to focus: a known teammate (zoomed) or, for `None`, the lead
-/// (unzoomed). Returns `(pane id, zoom)`.
+/// Which pane to show: a known teammate or, for `None`, the lead. Always
+/// zoomed, so the terminal view shows one pane at a time (the teammates are
+/// separate tabs, not splits). Returns `(pane id, zoom)`.
 pub fn resolve_focus(
     known: &[Teammate],
     lead_pane: Option<&str>,
@@ -56,7 +67,7 @@ pub fn resolve_focus(
     match requested {
         Some(p) if known.iter().any(|t| t.pane_id == p) => Ok((p.to_string(), true)),
         Some(p) => Err(format!("{p} is not a teammate of this agent")),
-        None => lead_pane.map(|l| (l.to_string(), false)).ok_or_else(|| "the lead's pane is unknown".to_string()),
+        None => lead_pane.map(|l| (l.to_string(), true)).ok_or_else(|| "the lead's pane is unknown".to_string()),
     }
 }
 
@@ -70,18 +81,30 @@ pub fn tick(
     sink: &mut impl EventSink,
 ) {
     let enabled = lock(&core.settings).agent_teams;
-    // (agent id, tmux session, claude session id)
+    // (agent id, tmux session, claude session id). An agent without a known
+    // lead pane (made before it was recorded) has no way back to the lead, so
+    // it gets no teammate tabs.
     let candidates: Vec<(String, String, String)> = if enabled {
         lock(&core.store)
             .workspaces
             .iter()
             .flat_map(|w| w.agents.iter())
             .filter(|a| (a.kind == AgentKind::Claude || a.claude_active) && a.status != Status::Stopped)
+            .filter(|a| a.lead_pane.is_some())
             .filter_map(|a| Some((a.id.0.clone(), a.session.clone(), a.claude_session_id.clone()?)))
             .collect()
     } else {
         vec![]
     };
+    // File and tmux reads happen before the teammates lock is taken.
+    let observed: Vec<(String, Option<Team>, Vec<PaneInfo>)> = candidates
+        .iter()
+        .map(|(id, session, sid)| {
+            let team = find_team(teams_dir, sid);
+            let live = if team.is_some() { list_panes(session) } else { vec![] };
+            (id.clone(), team, live)
+        })
+        .collect();
     let mut map = lock(&core.teammates);
     let stale: Vec<String> =
         map.keys().filter(|k| !candidates.iter().any(|c| &c.0 == *k)).cloned().collect();
@@ -89,9 +112,7 @@ pub fn tick(
         map.remove(&k);
         sink.teammates_changed(&k, &[]);
     }
-    for (id, session, sid) in candidates {
-        let team = find_team(teams_dir, &sid);
-        let live = if team.is_some() { list_panes(&session) } else { vec![] };
+    for (id, team, live) in observed {
         let prev = map.get(&id).cloned().unwrap_or_default();
         let new = reconcile(team.as_ref(), &live, &prev);
         if new != prev {
@@ -141,10 +162,37 @@ mod tests {
     }
 
     #[test]
+    fn done_survives_a_config_that_still_says_active_until_it_flips_inactive_to_active() {
+        let live = [pane("%1", false)];
+        let done = [Teammate { pane_id: "%1".into(), name: "alpha".into(), color: None, status: Status::Idle, done: true, active: true }];
+        // Stop hook set done; config still active on the next tick: stay done/idle.
+        let still_active = team(vec![member("alpha", "%1", true)]);
+        let got = reconcile(Some(&still_active), &live, &done);
+        assert!(got[0].done);
+        assert_eq!(got[0].status, Status::Idle);
+        // Config goes inactive, then active again: that transition clears done.
+        let inactive = team(vec![member("alpha", "%1", false)]);
+        let mid = reconcile(Some(&inactive), &live, &got);
+        assert!(mid[0].done && !mid[0].active);
+        let again = reconcile(Some(&still_active), &live, &mid);
+        assert!(!again[0].done);
+        assert_eq!(again[0].status, Status::Running);
+    }
+
+    #[test]
+    fn tick_skips_agents_without_a_lead_pane() {
+        let w = world(Some("sess"), true);
+        w.core.store.lock().unwrap().agent_mut(&AgentId(w.agent.clone())).unwrap().lead_pane = None;
+        let mut rec = Rec::default();
+        tick(&w.core, &w.teams, &panes, &mut rec);
+        assert!(rec.0.is_empty(), "no lead pane: no way back to the lead, so no teammate tabs");
+    }
+
+    #[test]
     fn resolve_focus_only_accepts_known_teammates_or_the_lead() {
-        let known = [Teammate { pane_id: "%1".into(), name: "a".into(), color: None, status: Status::Idle, done: false }];
+        let known = [Teammate { pane_id: "%1".into(), name: "a".into(), color: None, status: Status::Idle, done: false, active: false }];
         assert_eq!(resolve_focus(&known, Some("%0"), Some("%1")), Ok(("%1".to_string(), true)));
-        assert_eq!(resolve_focus(&known, Some("%0"), None), Ok(("%0".to_string(), false)));
+        assert_eq!(resolve_focus(&known, Some("%0"), None), Ok(("%0".to_string(), true)));
         assert!(resolve_focus(&known, Some("%0"), Some("%7")).is_err(), "not a teammate");
         assert!(resolve_focus(&known, None, None).is_err(), "lead pane unknown");
     }
@@ -169,7 +217,7 @@ mod tests {
 
     #[test]
     fn reconcile_none_team_clears() {
-        let prev = [Teammate { pane_id: "%1".into(), name: "a".into(), color: None, status: Status::Idle, done: false }];
+        let prev = [Teammate { pane_id: "%1".into(), name: "a".into(), color: None, status: Status::Idle, done: false, active: false }];
         assert!(reconcile(None, &[pane("%1", false)], &prev).is_empty());
     }
 
@@ -183,7 +231,7 @@ mod tests {
     fn reconcile_keeps_done_until_the_member_is_active_again() {
         let t = team(vec![member("alpha", "%1", false)]);
         let live = [pane("%1", false)];
-        let done = [Teammate { pane_id: "%1".into(), name: "alpha".into(), color: None, status: Status::Idle, done: true }];
+        let done = [Teammate { pane_id: "%1".into(), name: "alpha".into(), color: None, status: Status::Idle, done: true, active: false }];
         assert!(reconcile(Some(&t), &live, &done)[0].done);
         let t2 = team(vec![member("alpha", "%1", true)]);
         assert!(!reconcile(Some(&t2), &live, &done)[0].done);
@@ -192,8 +240,6 @@ mod tests {
     // ---- tick ----
 
     use std::path::Path;
-    use std::sync::Mutex;
-
     use hmux_core::ids::AgentId;
     use hmux_core::paths::Paths;
     use hmux_core::store::{AgentKind, Store};
@@ -235,6 +281,7 @@ mod tests {
         let ws = store.add_workspace("W", dir.path()).unwrap().0;
         let id = store.add_agent(&ws, Some("lead"), AgentKind::Claude).unwrap();
         store.agent_mut(&id).unwrap().claude_session_id = session_id.map(String::from);
+        store.agent_mut(&id).unwrap().lead_pane = Some("%0".into());
         let core = CoreState::new(store, paths, Box::new(NoNotifier));
         core.settings.lock().unwrap().agent_teams = enabled;
         let teams = dir.path().join("teams");
@@ -300,6 +347,5 @@ mod tests {
         assert!(rec.0[1].1.is_empty());
         tick(&w.core, &w.teams, &panes, &mut rec);
         assert_eq!(rec.0.len(), 2, "off and already clear: quiet");
-        let _ = Mutex::new(0);
     }
 }

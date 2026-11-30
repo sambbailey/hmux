@@ -1059,6 +1059,36 @@ describe('AppComponent', () => {
       expect(mateTabs(f).length).toBe(1);
     });
 
+    it('clicking the lead always asks for its pane, even if hmux thinks it is already showing (stale zoom)', async () => {
+      const h = setup(teamState);
+      const f = await render();
+      rows(f)[0].click();
+      await settle(f);
+      expect(h.api.focusTeammate).toHaveBeenCalledWith('a1', null);
+    });
+
+    it('a new teammate pane re-asserts the current view (tmux unzooms on split)', async () => {
+      const h = setup(teamState);
+      const f = await render();
+      h.api.focusTeammate.mockClear();
+      h['teammates']({ agentId: 'a1', teammates: [...mates, { paneId: '%3', name: 'gamma', color: null, status: 'idle', done: false }] });
+      await settle(f);
+      expect(h.api.focusTeammate).toHaveBeenCalledWith('a1', null);
+    });
+
+    it('all teammates leaving resets locally without a failing focus call', async () => {
+      const h = setup(teamState);
+      const f = await render();
+      mateTabs(f)[0].click();
+      await settle(f);
+      h.api.focusTeammate.mockClear();
+      h['teammates']({ agentId: 'a1', teammates: [] });
+      await settle(f);
+      expect(h.api.focusTeammate).not.toHaveBeenCalled();
+      expect(f.componentInstance['error']()).toBeNull();
+      expect(rows(f)[0].classList).toContain('selected');
+    });
+
     it('long and odd teammate names are truncated by the tab, not passed anywhere', async () => {
       const long = { paneId: '%3', name: '🚀 ' + 'x'.repeat(200), color: null, status: 'idle', done: false };
       setup({ ...teamState, workspaces: [{ ...teamState.workspaces[0], agents: [{ ...teamState.workspaces[0].agents[0], teammates: [long] }] }] });

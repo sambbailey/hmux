@@ -845,18 +845,23 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Click on a lead tab: select it and, if a teammate was showing, go back to the lead. */
   protected pickLead(a: AgentDto): void {
     this.pickAgent(a.id);
-    this.showPane(a.id, null);
+    // With a team, always ask: tmux's own zoom may have changed behind our back.
+    if (a.teammates?.length) this.showPane(a.id, null, true);
   }
 
   protected pickTeammate(a: AgentDto, paneId: string): void {
     this.pickAgent(a.id);
-    this.showPane(a.id, paneId);
+    this.showPane(a.id, paneId, true);
   }
 
-  /** Show `paneId` (null = the lead) in the lead's terminal. */
-  private showPane(leadId: string, paneId: string | null): void {
+  /**
+   * Show `paneId` (null = the lead) in the lead's terminal: hmux zooms one
+   * pane at a time, so teammates are tabs, never tmux splits. `force` asks
+   * tmux even if we think it already shows that pane.
+   */
+  private showPane(leadId: string, paneId: string | null, force = false): void {
     const current = this.focusedPane()[leadId] ?? null;
-    if (current === paneId) return;
+    if (current === paneId && !force) return;
     this.focusedPane.update((m) => ({ ...m, [leadId]: paneId }));
     this.api
       .focusTeammate(leadId, paneId)
@@ -865,11 +870,19 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** teammates-changed: store them; a focused teammate that vanished sends the view back. */
   private onTeammates(leadId: string, teammates: AgentDto['teammates']): void {
+    const before = this.workspaceOf(leadId)?.agents.find((a) => a.id === leadId)?.teammates ?? [];
     this.patchAgent(leadId, { teammates });
-    const focused = this.focusedPane()[leadId] ?? null;
-    if (focused !== null && !(teammates ?? []).some((t) => t.paneId === focused)) {
-      this.showPane(leadId, null);
+    const list = teammates ?? [];
+    if (list.length === 0) {
+      // The team is gone (tmux returns the lone pane to full size itself).
+      this.focusedPane.update((m) => ({ ...m, [leadId]: null }));
+      return;
     }
+    const focused = this.focusedPane()[leadId] ?? null;
+    const target = focused !== null && list.some((t) => t.paneId === focused) ? focused : null;
+    // A new pane splits the window and unzooms it: show the current view again.
+    const grew = list.some((t) => !before.some((b) => b.paneId === t.paneId));
+    if (grew || target !== focused) this.showPane(leadId, target, true);
   }
 
   pickAgent(id: string): void {
@@ -1111,7 +1124,7 @@ export class AppComponent implements OnInit, OnDestroy {
     } else if (s.kind === 'teammate') {
       const agent = this.selectedAgent();
       if (agent?.teammates?.length) {
-        this.showPane(agent.id, nextTarget(agent, this.focusedPane()[agent.id] ?? null, s.dir));
+        this.showPane(agent.id, nextTarget(agent, this.focusedPane()[agent.id] ?? null, s.dir), true);
       }
     } else if (s.kind === 'restart') {
       const agent = this.selectedAgent();

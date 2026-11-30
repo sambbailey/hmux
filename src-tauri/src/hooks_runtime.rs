@@ -668,6 +668,7 @@ mod tests {
             color: None,
             status,
             done: false,
+            active: false,
         }
     }
 

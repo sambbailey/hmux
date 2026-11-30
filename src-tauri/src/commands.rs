@@ -636,6 +636,7 @@ mod tests {
                 color: Some("blue".into()),
                 status: hmux_core::status::Status::Running,
                 done: false,
+                active: false,
             }],
         );
         fill_teammates(&mut dto, &map);
