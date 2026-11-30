@@ -18,6 +18,7 @@ pub mod status;
 pub mod store;
 pub mod tmux;
 pub mod usage;
+pub mod usage_policy;
 pub mod usage_probe;
 
 /// Crate version.
