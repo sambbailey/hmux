@@ -27,7 +27,7 @@ export interface MenuSection {
   selector: 'hmx-command-menu',
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="wrap">
+    <div class="wrap" [class.plain]="!hasDetails()">
     <div
       class="hmx-pop panel"
       role="listbox"
@@ -89,6 +89,8 @@ export interface MenuSection {
       position: static; flex: 0 1 auto; width: fit-content; min-width: min(200px, 100%); max-width: 50%;
       max-height: 50vh; overflow-y: auto; padding: 4px; outline: 0; box-sizing: border-box;
     }
+    /* No row has details (the ⋯ menu): the list fills the menu, as before the card existed. */
+    .wrap.plain .panel { width: 100%; max-width: 100%; }
     .heading { padding: 8px 10px 4px; font-size: 11px; color: var(--text-3); }
     .note { padding: 2px 10px 4px; font-size: 12px; color: var(--text-2); }
     .row { gap: 10px; }
@@ -130,6 +132,10 @@ export class CommandMenuComponent {
     return r && (r.description || r.hint) ? r : null;
   });
   protected readonly detailId = computed(() => this.listId() + '-detail');
+  /** Some row has a description or hint, so the list leaves room for the card. */
+  protected readonly hasDetails = computed(() =>
+    this.sections().some((s) => s.rows.some((r) => r.description || r.hint)),
+  );
 
   constructor() {
     // New sections: back to the first enabled row.
