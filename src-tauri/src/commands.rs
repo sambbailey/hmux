@@ -56,6 +56,10 @@ pub struct AgentDto {
     /// Context window used, whole percent, as last reported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_pct: Option<u8>,
+    /// Agent-team teammates (panes of this agent's session); empty unless a
+    /// team is running. Filled from `CoreState.teammates`, not the store.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub teammates: Vec<crate::teams_runtime::Teammate>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -94,6 +98,7 @@ impl From<&Agent> for AgentDto {
             created_by: a.created_by.clone(),
             effort: a.live_effort().map(str::to_string),
             context_pct: a.context_pct,
+            teammates: Vec::new(),
         }
     }
 }
@@ -124,7 +129,21 @@ pub fn state_dto(store: &Store) -> StateDto {
 
 #[tauri::command]
 pub fn get_state(state: State<'_, AppState>) -> StateDto {
-    state_dto(&lock(&state.store))
+    let mut dto = state_dto(&lock(&state.store));
+    fill_teammates(&mut dto, &lock(&state.teammates));
+    dto
+}
+
+/// Attach each lead's current teammates to its agent row.
+pub fn fill_teammates(
+    dto: &mut StateDto,
+    teammates: &std::collections::HashMap<String, Vec<crate::teams_runtime::Teammate>>,
+) {
+    for a in dto.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
+        if let Some(t) = teammates.get(&a.id) {
+            a.teammates = t.clone();
+        }
+    }
 }
 
 fn workspace_dto(state: &AppState, id: &WorkspaceId) -> CmdResult<WorkspaceDto> {
@@ -579,6 +598,36 @@ mod tests {
         assert_eq!(serde_json::to_value(AgentDto::from(&a)).unwrap()["contextPct"], 0, "0% is shown");
         a.context_pct = None;
         assert!(serde_json::to_value(AgentDto::from(&a)).unwrap().get("contextPct").is_none());
+    }
+
+    #[test]
+    fn state_dto_carries_teammates_only_for_leads_that_have_them() {
+        use crate::teams_runtime::Teammate;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(&dir.path().join("store.json")).unwrap();
+        let ws = store.add_workspace("W", dir.path()).unwrap().0;
+        let lead = store.add_agent(&ws, Some("lead"), AgentKind::Claude).unwrap();
+        let other = store.add_agent(&ws, Some("other"), AgentKind::Claude).unwrap();
+        let mut dto = state_dto(&store);
+        let mut map = std::collections::HashMap::new();
+        map.insert(
+            lead.0.clone(),
+            vec![Teammate {
+                pane_id: "%1".into(),
+                name: "alpha".into(),
+                color: Some("blue".into()),
+                status: hmux_core::status::Status::Running,
+                done: false,
+            }],
+        );
+        fill_teammates(&mut dto, &map);
+        let agents = &dto.workspaces[0].agents;
+        let l = serde_json::to_value(agents.iter().find(|a| a.id == lead.0).unwrap()).unwrap();
+        assert_eq!(l["teammates"][0]["paneId"], "%1");
+        assert_eq!(l["teammates"][0]["name"], "alpha");
+        assert_eq!(l["teammates"][0]["status"], "running");
+        let o = serde_json::to_value(agents.iter().find(|a| a.id == other.0).unwrap()).unwrap();
+        assert!(o.get("teammates").is_none());
     }
 
     #[test]

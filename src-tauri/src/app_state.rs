@@ -66,6 +66,8 @@ pub struct CoreState {
     pub settings: Mutex<Settings>,
     /// Latest Claude plan usage (`paths.usage`), if any was ever observed.
     pub usage: Mutex<Option<Usage>>,
+    /// Agent-team teammates per lead agent id (runtime only, see `teams_runtime`).
+    pub teammates: Mutex<std::collections::HashMap<String, Vec<crate::teams_runtime::Teammate>>>,
 }
 
 impl CoreState {
@@ -76,6 +78,7 @@ impl CoreState {
             notifier,
             settings: Mutex::new(Settings::default()),
             usage: Mutex::new(usage::load(&paths.usage)),
+            teammates: Mutex::new(Default::default()),
             paths,
         }
     }

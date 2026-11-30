@@ -39,6 +39,15 @@ pub trait EventSink {
     fn usage_changed(&mut self, _usage: &UsageDto) {}
     /// Usage poll state (next check, backoff) changed.
     fn usage_status(&mut self, _status: &crate::usage_poller::UsageStatusDto) {}
+    /// The lead agent's teammates changed (the whole current list).
+    fn teammates_changed(&mut self, _agent_id: &str, _teammates: &[crate::teams_runtime::Teammate]) {}
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeammatesEvent {
+    pub agent_id: String,
+    pub teammates: Vec<crate::teams_runtime::Teammate>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -120,6 +129,13 @@ impl EventSink for AppSink {
 
     fn usage_status(&mut self, status: &crate::usage_poller::UsageStatusDto) {
         self.emit("usage-status", status.clone());
+    }
+
+    fn teammates_changed(&mut self, agent_id: &str, teammates: &[crate::teams_runtime::Teammate]) {
+        self.emit(
+            "teammates-changed",
+            TeammatesEvent { agent_id: agent_id.to_string(), teammates: teammates.to_vec() },
+        );
     }
 
     fn agent_status(&mut self, agent_id: &str, status: Status, claude_active: bool) {

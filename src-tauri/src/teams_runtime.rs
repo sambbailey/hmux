@@ -2,10 +2,18 @@
 //! session, discovered from Claude's team config and checked against tmux
 //! (see `docs/agent-teams-spike.md`). Never persisted.
 
+use std::path::Path;
+use std::time::Duration;
+
 use hmux_core::status::Status;
-use hmux_core::teams::Team;
+use hmux_core::store::AgentKind;
+use hmux_core::teams::{find_team, Team};
 use hmux_core::tmux::PaneInfo;
 use serde::Serialize;
+use tauri::{AppHandle, Manager};
+
+use crate::app_state::{lock, AppState, CoreState};
+use crate::hooks_runtime::{AppSink, EventSink};
 
 /// A teammate shown under its lead's tab. Runtime only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -36,6 +44,64 @@ pub fn reconcile(team: Option<&Team>, live: &[PaneInfo], previous: &[Teammate]) 
             done: !m.is_active && previous.iter().any(|p| p.pane_id == m.pane_id && p.done),
         })
         .collect()
+}
+
+/// One poll: for every running Claude agent with a known session id, find
+/// its team, check the panes in tmux and publish changes. With the setting
+/// off everything is cleared (once).
+pub fn tick(
+    core: &CoreState,
+    teams_dir: &Path,
+    list_panes: &dyn Fn(&str) -> Vec<PaneInfo>,
+    sink: &mut impl EventSink,
+) {
+    let enabled = lock(&core.settings).agent_teams;
+    // (agent id, tmux session, claude session id)
+    let candidates: Vec<(String, String, String)> = if enabled {
+        lock(&core.store)
+            .workspaces
+            .iter()
+            .flat_map(|w| w.agents.iter())
+            .filter(|a| (a.kind == AgentKind::Claude || a.claude_active) && a.status != Status::Stopped)
+            .filter_map(|a| Some((a.id.0.clone(), a.session.clone(), a.claude_session_id.clone()?)))
+            .collect()
+    } else {
+        vec![]
+    };
+    let mut map = lock(&core.teammates);
+    let stale: Vec<String> =
+        map.keys().filter(|k| !candidates.iter().any(|c| &c.0 == *k)).cloned().collect();
+    for k in stale {
+        map.remove(&k);
+        sink.teammates_changed(&k, &[]);
+    }
+    for (id, session, sid) in candidates {
+        let team = find_team(teams_dir, &sid);
+        let live = if team.is_some() { list_panes(&session) } else { vec![] };
+        let prev = map.get(&id).cloned().unwrap_or_default();
+        let new = reconcile(team.as_ref(), &live, &prev);
+        if new != prev {
+            if new.is_empty() {
+                map.remove(&id);
+            } else {
+                map.insert(id.clone(), new.clone());
+            }
+            sink.teammates_changed(&id, &new);
+        }
+    }
+}
+
+/// Poll every 2 s on a background thread.
+pub fn start(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(2));
+        let state = app.state::<AppState>();
+        let Some(dir) = crate::claude_skill_setup::real_claude_dir().map(|d| d.join("teams")) else {
+            continue;
+        };
+        let list = |session: &str| state.tmux.list_panes(session).unwrap_or_default();
+        tick(&state.core, &dir, &list, &mut AppSink(app.clone()));
+    });
 }
 
 #[cfg(test)]
@@ -98,5 +164,119 @@ mod tests {
         assert!(reconcile(Some(&t), &live, &done)[0].done);
         let t2 = team(vec![member("alpha", "%1", true)]);
         assert!(!reconcile(Some(&t2), &live, &done)[0].done);
+    }
+
+    // ---- tick ----
+
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    use hmux_core::ids::AgentId;
+    use hmux_core::paths::Paths;
+    use hmux_core::store::{AgentKind, Store};
+
+    use crate::app_state::CoreState;
+    use crate::hooks_runtime::EventSink;
+    use crate::notify::{Banner, Notifier};
+
+    struct NoNotifier;
+    impl Notifier for NoNotifier {
+        fn request_permission(&self) {}
+        fn notify(&self, _b: Banner) {}
+    }
+
+    #[derive(Default)]
+    struct Rec(Vec<(String, Vec<Teammate>)>);
+    impl EventSink for Rec {
+        fn agent_status(&mut self, _: &str, _: Status, _: bool) {}
+        fn teammates_changed(&mut self, agent_id: &str, t: &[Teammate]) {
+            self.0.push((agent_id.to_string(), t.to_vec()));
+        }
+    }
+
+    const CONFIG: &str = r#"{"name":"session-1","leadSessionId":"sess","members":[
+      {"name":"alpha","color":"blue","tmuxPaneId":"%1","backendType":"tmux","isActive":true},
+      {"name":"beta","tmuxPaneId":"%2","backendType":"tmux","isActive":false}]}"#;
+
+    struct World {
+        dir: tempfile::TempDir,
+        teams: std::path::PathBuf,
+        core: CoreState,
+        agent: String,
+    }
+
+    fn world(session_id: Option<&str>, enabled: bool) -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::at(dir.path());
+        let mut store = Store::load(&paths.store).unwrap();
+        let ws = store.add_workspace("W", dir.path()).unwrap().0;
+        let id = store.add_agent(&ws, Some("lead"), AgentKind::Claude).unwrap();
+        store.agent_mut(&id).unwrap().claude_session_id = session_id.map(String::from);
+        let core = CoreState::new(store, paths, Box::new(NoNotifier));
+        core.settings.lock().unwrap().agent_teams = enabled;
+        let teams = dir.path().join("teams");
+        std::fs::create_dir_all(teams.join("session-1")).unwrap();
+        std::fs::write(teams.join("session-1/config.json"), CONFIG).unwrap();
+        World { dir, teams, core, agent: id.0 }
+    }
+
+    fn panes(_session: &str) -> Vec<PaneInfo> {
+        vec![pane("%0", false), pane("%1", false), pane("%2", false)]
+    }
+
+    #[test]
+    fn tick_emits_once_then_stays_quiet() {
+        let w = world(Some("sess"), true);
+        let mut rec = Rec::default();
+        tick(&w.core, &w.teams, &panes, &mut rec);
+        assert_eq!(rec.0.len(), 1);
+        assert_eq!(rec.0[0].0, w.agent);
+        let names: Vec<_> = rec.0[0].1.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["alpha", "beta"]);
+        tick(&w.core, &w.teams, &panes, &mut rec);
+        assert_eq!(rec.0.len(), 1, "unchanged list must not re-emit");
+        assert_eq!(w.core.teammates.lock().unwrap().get(&w.agent).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn tick_clears_when_the_agent_is_stopped() {
+        let w = world(Some("sess"), true);
+        let mut rec = Rec::default();
+        tick(&w.core, &w.teams, &panes, &mut rec);
+        w.core.store.lock().unwrap().agent_mut(&AgentId(w.agent.clone())).unwrap().status = Status::Stopped;
+        tick(&w.core, &w.teams, &panes, &mut rec);
+        assert_eq!(rec.0.len(), 2);
+        assert!(rec.0[1].1.is_empty());
+    }
+
+    #[test]
+    fn tick_ignores_agents_without_a_claude_session_id() {
+        let w = world(None, true);
+        let mut rec = Rec::default();
+        tick(&w.core, &w.teams, &panes, &mut rec);
+        assert!(rec.0.is_empty());
+    }
+
+    #[test]
+    fn tick_survives_an_unreadable_teams_dir() {
+        let w = world(Some("sess"), true);
+        let mut rec = Rec::default();
+        tick(&w.core, Path::new("/nonexistent/teams"), &panes, &mut rec);
+        assert!(rec.0.is_empty());
+        let _ = &w.dir;
+    }
+
+    #[test]
+    fn tick_clears_everything_when_the_setting_is_turned_off() {
+        let w = world(Some("sess"), true);
+        let mut rec = Rec::default();
+        tick(&w.core, &w.teams, &panes, &mut rec);
+        w.core.settings.lock().unwrap().agent_teams = false;
+        tick(&w.core, &w.teams, &panes, &mut rec);
+        assert_eq!(rec.0.len(), 2);
+        assert!(rec.0[1].1.is_empty());
+        tick(&w.core, &w.teams, &panes, &mut rec);
+        assert_eq!(rec.0.len(), 2, "off and already clear: quiet");
+        let _ = Mutex::new(0);
     }
 }

@@ -158,6 +158,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     let poller = Arc::new(poller);
     app.manage(poller.clone());
     usage_poller::start(app.handle().clone(), poller);
+    teams_runtime::start(app.handle().clone());
     start_session_watch(app.handle().clone());
 
     autotest_step(app.handle());
