@@ -70,6 +70,31 @@ pub(crate) fn output_with_timeout(mut c: Command, timeout: Duration, what: &str)
     })
 }
 
+/// Most bytes of text given to one `tmux send-keys` call.
+const SEND_CHUNK_BYTES: usize = 4096;
+
+/// `text` in pieces of at most `max` bytes, never splitting a character
+/// (a character longer than `max` is its own piece). Empty text → no pieces.
+pub(crate) fn text_chunks(text: &str, max: usize) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let mut end = max.min(rest.len());
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end == 0 {
+            // `max` is smaller than the first character: take it whole.
+            end = rest.chars().next().map_or(rest.len(), char::len_utf8);
+        }
+        let (head, tail) = rest.split_at(end);
+        rest = tail;
+        Some(head)
+    })
+}
+
 /// Terminal-identity vars set for every session process, whatever the
 /// server's global env says: programs (Claude Code) style their output for
 /// the terminal they think they run in, and hmux's xterm.js does truecolor.
@@ -341,11 +366,20 @@ impl Tmux {
 
     /// Type `text` into the session's pane literally: tmux key names such as
     /// `Enter` or `C-c` are not interpreted, and a leading `-` is text.
+    /// Long text goes in [`SEND_CHUNK_BYTES`] pieces, because tmux refuses
+    /// one very long argument ("command too long").
     pub fn send_literal(&self, session: &str, text: &str) -> anyhow::Result<()> {
         let target = format!("={session}:");
-        let out = self.run(&["send-keys", "-t", &target, "-l", "--", text])?;
-        if !out.status.success() {
-            bail!("tmux send-keys failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        let mut parts = text_chunks(text, SEND_CHUNK_BYTES).peekable();
+        if parts.peek().is_none() {
+            // Nothing to type, but an unknown session is still an error.
+            return self.has_session(session)?.then_some(()).ok_or_else(|| anyhow!("no session {session}"));
+        }
+        for part in parts {
+            let out = self.run(&["send-keys", "-t", &target, "-l", "--", part])?;
+            if !out.status.success() {
+                bail!("tmux send-keys failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+            }
         }
         Ok(())
     }
@@ -694,5 +728,24 @@ mod tests {
         assert!(with_identity(&[], &[]).is_err());
         // '=' in later arguments is fine: env only parses leading assignments.
         assert!(with_identity(&argv(&["sh", "-c", "X=1 true"]), &[]).is_ok());
+    }
+
+    #[test]
+    fn text_chunks_respect_size_and_char_boundaries() {
+        assert_eq!(text_chunks("", 8).count(), 0);
+        assert_eq!(text_chunks("abc", 8).collect::<Vec<_>>(), ["abc"]);
+        let long = "x".repeat(20);
+        let parts: Vec<&str> = text_chunks(&long, 8).collect();
+        assert_eq!(parts.iter().map(|p| p.len()).collect::<Vec<_>>(), [8, 8, 4]);
+        assert_eq!(parts.concat(), long);
+        // 3-byte characters never split, whatever the limit.
+        let uni = "€".repeat(10);
+        for max in [1, 2, 3, 4, 5, 7] {
+            let parts: Vec<&str> = text_chunks(&uni, max).collect();
+            assert_eq!(parts.concat(), uni, "max {max}");
+            assert!(parts.iter().all(|p| !p.is_empty() && p.len() <= max.max(3)), "max {max}: {parts:?}");
+        }
+        let emoji = "a🚀b🚀🚀c";
+        assert_eq!(text_chunks(emoji, 5).collect::<Vec<_>>().concat(), emoji);
     }
 }

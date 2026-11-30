@@ -566,3 +566,28 @@ fn capture_returns_exactly_the_last_n_lines() {
     let all = g.tmux.capture_pane("hmx-wtest-tail", 100_000).unwrap();
     assert_eq!(all.lines().count(), 300, "asking for more than exists returns what exists");
 }
+
+#[test]
+fn send_literal_accepts_text_far_beyond_one_tmux_argument() {
+    let g = setup();
+    let out = g.dir.path().join("big.txt");
+    // `head -c N` exits after exactly N bytes: no need to type Ctrl-D.
+    let cmd = format!("head -c 200000 > {}; sleep 30", out.display());
+    g.tmux.new_session(&spec("hmx-wtest-big", &["sh", "-c", &cmd], vec![])).unwrap();
+    // 200 000 bytes in 80-byte lines (stay under the tty's line limit).
+    let line = format!("{}\n", "y".repeat(79));
+    let text = line.repeat(2500);
+    assert_eq!(text.len(), 200_000);
+    g.tmux.send_literal("hmx-wtest-big", &text).unwrap();
+    let start = Instant::now();
+    loop {
+        let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+        if size == 200_000 {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(15), "only {size} bytes arrived");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let got = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(got, text, "every byte, in order");
+}
