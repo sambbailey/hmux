@@ -194,9 +194,11 @@ describe('AppComponent', () => {
       ],
     });
     const f = await render();
-    const btn = (i: number) => rows(f)[i].querySelector<HTMLElement>('.tab-btn')!;
-    expect(btn(1).getAttribute('title')).toContain('created by agent 1');
-    expect(btn(0).getAttribute('title')).toBeNull();
+    // One tooltip for the whole tab: name, kind, shortcut and the creator.
+    const tip = (i: number) => rows(f)[i].getAttribute('title');
+    expect(tip(1)).toBe('dev — Terminal · ⌥⌘2 · created by agent 1');
+    expect(tip(0)).not.toContain('created by');
+    expect(rows(f)[1].querySelector('.tab-btn')!.getAttribute('title')).toBeNull();
     f.destroy();
   });
 

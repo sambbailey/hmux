@@ -126,7 +126,6 @@ function typingInField(el: Element | null): boolean {
                       class="tab-btn"
                       role="tab"
                       [attr.aria-selected]="a.id === selectedId()"
-                      [attr.title]="a.createdBy ? 'created by ' + a.createdBy : null"
                     >
                       <span class="name">{{ a.name }}</span>
                       <span class="sr">{{ statusText(a) }}</span>
@@ -750,10 +749,11 @@ export class AppComponent implements OnInit, OnDestroy {
     this.focusAgent(agentId);
   }
 
-  /** Tab tooltip: name, status and its ⌥⌘N shortcut (first nine only). */
+  /** Tab tooltip: name, status, its ⌥⌘N shortcut (first nine only) and the agent that opened it. */
   tabTitle(agent: AgentDto, index: number): string {
     const key = index < 9 ? ` · ⌥⌘${index + 1}` : '';
-    return `${agent.name} — ${this.statusText(agent)}${key}`;
+    const by = agent.createdBy ? ` · created by ${agent.createdBy}` : '';
+    return `${agent.name} — ${this.statusText(agent)}${key}${by}`;
   }
 
   /** + button: native menu of Claude Code (⌘T) and Terminal (⇧⌘T). */
