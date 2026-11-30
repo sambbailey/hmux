@@ -1,0 +1,146 @@
+import { ChangeDetectionStrategy, Component, ElementRef, effect, input, output, signal, untracked, inject } from '@angular/core';
+import { PICKER_STYLES } from './picker-styles';
+
+export interface MenuRow {
+  id: string;
+  label: string;
+  description?: string;
+  hint?: string;
+  enabled: boolean;
+  mono?: boolean;
+}
+
+export interface MenuSection {
+  heading?: string;
+  rows: MenuRow[];
+  /** Plain non-clickable line under the heading (e.g. the account line). */
+  note?: string;
+}
+
+/**
+ * Popover list of rows in sections, shared by the `/` command menu and the
+ * `⋯` actions menu. The parent may forward keys through `move()` /
+ * `pickActive()` (textarea keeps focus), or the menu handles its own keys
+ * when focused. No wrap; disabled rows are skipped.
+ */
+@Component({
+  selector: 'hmx-command-menu',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <div
+      class="hmx-pop panel"
+      role="listbox"
+      tabindex="-1"
+      [attr.aria-label]="ariaLabel()"
+      [attr.aria-activedescendant]="activeId() ? 'hmx-cmd-' + activeId() : null"
+      (keydown)="onKey($event)"
+    >
+      @for (s of sections(); track $index) {
+        <div class="section">
+          @if (s.heading) {
+            <div class="heading">{{ s.heading }}</div>
+          }
+          @if (s.note) {
+            <div class="note">{{ s.note }}</div>
+          }
+          @for (r of s.rows; track r.id) {
+            <button
+              type="button"
+              role="option"
+              tabindex="-1"
+              class="row"
+              [id]="'hmx-cmd-' + r.id"
+              [attr.data-id]="r.id"
+              [class.active]="r.id === activeId()"
+              [attr.aria-selected]="r.id === activeId()"
+              [attr.aria-disabled]="!r.enabled"
+              [disabled]="!r.enabled"
+              (pointermove)="r.enabled && active.set(r.id)"
+              (mousedown)="$event.preventDefault()"
+              (click)="r.enabled && picked.emit(r.id)"
+            >
+              <span class="label" [class.mono]="r.mono">{{ r.label }}</span>
+              @if (r.description) {
+                <span class="desc">{{ r.description }}</span>
+              }
+              @if (r.hint) {
+                <span class="hint">{{ r.hint }}</span>
+              }
+            </button>
+          }
+        </div>
+      }
+    </div>
+  `,
+  styles: [
+    PICKER_STYLES,
+    `
+    :host { display: block; position: relative; }
+    .panel { position: static; width: 100%; max-height: 50vh; overflow-y: auto; padding: 4px; outline: 0; box-sizing: border-box; }
+    .heading { padding: 6px 10px 2px; font-size: 11px; color: var(--text-3); }
+    .note { padding: 2px 10px 4px; font-size: 12px; color: var(--text-2); }
+    .desc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); }
+    .hint { margin-left: auto; padding-left: 12px; flex: none; color: var(--text-3); font-size: 11px; }
+  `,
+  ],
+})
+export class CommandMenuComponent {
+  readonly sections = input.required<MenuSection[]>();
+  readonly ariaLabel = input<string>('Commands');
+  readonly picked = output<string>();
+  readonly closed = output<void>();
+
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  protected readonly active = signal<string | null>(null);
+  protected readonly activeId = this.active.asReadonly();
+
+  constructor() {
+    // New sections: back to the first enabled row.
+    effect(() => {
+      this.sections();
+      untracked(() => this.reset());
+    });
+    // Keep the active row visible.
+    effect(() => {
+      const id = this.active();
+      if (!id) return;
+      queueMicrotask(() => this.host.nativeElement.querySelector(`[data-id="${CSS.escape(id)}"]`)?.scrollIntoView?.({ block: 'nearest' }));
+    });
+  }
+
+  private enabledIds(): string[] {
+    return this.sections().flatMap((s) => s.rows.filter((r) => r.enabled).map((r) => r.id));
+  }
+
+  reset(): void {
+    this.active.set(this.enabledIds()[0] ?? null);
+  }
+
+  move(delta: 1 | -1): void {
+    const ids = this.enabledIds();
+    if (!ids.length) return;
+    const i = ids.indexOf(this.active() ?? '');
+    const next = i < 0 ? 0 : Math.min(ids.length - 1, Math.max(0, i + delta));
+    this.active.set(ids[next]);
+  }
+
+  pickActive(): boolean {
+    const id = this.active();
+    if (!id) return false;
+    this.picked.emit(id);
+    return true;
+  }
+
+  onKey(e: KeyboardEvent): void {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      this.move(e.key === 'ArrowDown' ? 1 : -1);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      this.pickActive();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      this.closed.emit();
+    }
+  }
+}

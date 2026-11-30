@@ -1,0 +1,105 @@
+import { Component, signal, viewChild } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { CommandMenuComponent, MenuSection } from './command-menu.component';
+
+const sections = (): MenuSection[] => [
+  {
+    heading: 'Commands',
+    note: 'Signed in as a@b.c',
+    rows: [
+      { id: 'a', label: 'a', enabled: false },
+      { id: 'b', label: 'b', enabled: true, hint: 'h' },
+      { id: 'c', label: 'c', enabled: false },
+      { id: 'd', label: 'd', enabled: true, mono: true, description: 'desc' },
+    ],
+  },
+];
+
+@Component({
+  imports: [CommandMenuComponent],
+  template: `<hmx-command-menu [sections]="s()" (picked)="got.push($event)" (closed)="closed = closed + 1" />`,
+})
+class Host {
+  s = signal<MenuSection[]>(sections());
+  got: string[] = [];
+  closed = 0;
+  menu = viewChild.required(CommandMenuComponent);
+}
+
+function setup(s: MenuSection[] = sections()) {
+  const f = TestBed.createComponent(Host);
+  f.componentInstance.s.set(s);
+  f.detectChanges();
+  const el: HTMLElement = f.nativeElement;
+  const active = () => el.querySelector('[role=option].active')?.getAttribute('data-id');
+  return { f, el, host: f.componentInstance, menu: f.componentInstance.menu(), active };
+}
+
+describe('CommandMenuComponent', () => {
+  it('starts on first enabled row', () => {
+    const { active, el } = setup();
+    expect(active()).toBe('b');
+    expect(el.querySelector('[role=listbox]')).toBeTruthy();
+    expect(el.querySelector('[data-id=b]')!.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('move skips disabled rows and stops at ends', () => {
+    const { f, active, menu } = setup();
+    menu.move(1);
+    f.detectChanges();
+    expect(active()).toBe('d');
+    menu.move(1);
+    f.detectChanges();
+    expect(active()).toBe('d');
+    menu.move(-1);
+    menu.move(-1);
+    f.detectChanges();
+    expect(active()).toBe('b');
+  });
+
+  it('pickActive emits the active id', () => {
+    const { host, menu } = setup();
+    expect(menu.pickActive()).toBe(true);
+    expect(host.got).toEqual(['b']);
+  });
+
+  it('pickActive is false when no row is enabled', () => {
+    const { host, menu } = setup([{ rows: [{ id: 'x', label: 'x', enabled: false }] }]);
+    expect(menu.pickActive()).toBe(false);
+    expect(host.got).toEqual([]);
+  });
+
+  it('renders headings and note', () => {
+    const { el } = setup();
+    expect(el.textContent).toContain('Commands');
+    expect(el.querySelector('.note')!.textContent).toContain('Signed in as a@b.c');
+    expect(el.querySelector('.hint')!.textContent).toContain('h');
+    expect(el.querySelector('[data-id=d] .label')!.classList.contains('mono')).toBe(true);
+  });
+
+  it('Esc emits closed when focused', () => {
+    const { f, el, host } = setup();
+    el.querySelector<HTMLElement>('[role=listbox]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    f.detectChanges();
+    expect(host.closed).toBe(1);
+  });
+
+  it('own keydown moves and picks', () => {
+    const { f, el, host } = setup();
+    const lb = el.querySelector<HTMLElement>('[role=listbox]')!;
+    lb.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    lb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    f.detectChanges();
+    expect(host.got).toEqual(['d']);
+  });
+
+  it('resets active row when sections change', () => {
+    const { f, host, active, menu } = setup();
+    menu.move(1);
+    f.detectChanges();
+    expect(active()).toBe('d');
+    host.s.set(sections());
+    f.detectChanges();
+    expect(active()).toBe('b');
+  });
+});
