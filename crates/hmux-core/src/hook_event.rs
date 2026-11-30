@@ -36,6 +36,27 @@ pub enum HookEvent {
     SessionEnded {
         reason: String,
     },
+    /// A subagent began (`SubagentStart`); its identity is the message's `sub`.
+    SubagentStarted,
+    /// A subagent finished (`SubagentStop`).
+    SubagentStopped {
+        last_message: Option<String>,
+        transcript_path: Option<String>,
+    },
+}
+
+/// The subagent a hook ran in (Claude puts `agent_id`/`agent_type` on every
+/// hook payload fired inside a subagent, and on SubagentStart/Stop).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubRef {
+    pub id: String,
+    pub agent_type: String,
+}
+
+/// The subagent identity in a hook payload; `None` for the lead's own hooks.
+pub fn sub_ref(payload: &serde_json::Value) -> Option<SubRef> {
+    let id = payload.get("agent_id")?.as_str().filter(|s| !s.is_empty())?;
+    Some(SubRef { id: id.to_string(), agent_type: str_field(payload, "agent_type") })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +70,9 @@ pub struct HookMessage {
     /// from older hook binaries and spool files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<String>,
+    /// Set when the hook ran inside a subagent (not the lead itself).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub: Option<SubRef>,
 }
 
 impl HookEvent {
@@ -118,6 +142,17 @@ pub fn parse_hook(event_name: &str, payload: &serde_json::Value) -> Option<HookE
         },
         "SessionEnd" => HookEvent::SessionEnded {
             reason: str_field(payload, "reason"),
+        },
+        "SubagentStart" => HookEvent::SubagentStarted,
+        "SubagentStop" => HookEvent::SubagentStopped {
+            last_message: payload
+                .get("last_assistant_message")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            transcript_path: payload
+                .get("agent_transcript_path")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
         },
         _ => return None,
     };
@@ -216,8 +251,57 @@ mod tests {
     }
 
     #[test]
+    fn parse_subagent_events() {
+        assert_eq!(
+            parse_hook("SubagentStart", &json!({"agent_id": "a1", "agent_type": "Explore"})),
+            Some(HookEvent::SubagentStarted)
+        );
+        assert_eq!(
+            parse_hook(
+                "SubagentStop",
+                &json!({"agent_id": "a1", "last_assistant_message": "done", "agent_transcript_path": "/p/agent-a1.jsonl"})
+            ),
+            Some(HookEvent::SubagentStopped {
+                last_message: Some("done".into()),
+                transcript_path: Some("/p/agent-a1.jsonl".into())
+            })
+        );
+        assert_eq!(
+            parse_hook("SubagentStop", &json!({})),
+            Some(HookEvent::SubagentStopped { last_message: None, transcript_path: None })
+        );
+    }
+
+    #[test]
+    fn sub_ref_needs_an_agent_id_and_tolerates_a_missing_type() {
+        assert_eq!(
+            sub_ref(&json!({"agent_id": "a9", "agent_type": "general-purpose"})),
+            Some(SubRef { id: "a9".into(), agent_type: "general-purpose".into() })
+        );
+        assert_eq!(sub_ref(&json!({"agent_id": "a9"})), Some(SubRef { id: "a9".into(), agent_type: String::new() }));
+        assert_eq!(sub_ref(&json!({"agent_type": "x"})), None);
+        assert_eq!(sub_ref(&json!({"agent_id": ""})), None);
+        assert_eq!(sub_ref(&json!({"agent_id": 5})), None);
+    }
+
+    #[test]
+    fn hook_message_with_sub_roundtrips() {
+        let m = HookMessage {
+            agent_id: "a1".into(),
+            event: HookEvent::ToolFinished,
+            ts_ms: 1,
+            pane: None,
+            sub: Some(SubRef { id: "s1".into(), agent_type: "Explore".into() }),
+        };
+        let s = serde_json::to_string(&m).unwrap();
+        assert_eq!(serde_json::from_str::<HookMessage>(&s).unwrap(), m);
+        let lead = HookMessage { sub: None, ..m };
+        assert!(!serde_json::to_string(&lead).unwrap().contains("\"sub\""));
+    }
+
+    #[test]
     fn parse_unknown_is_none() {
-        assert_eq!(parse_hook("SubagentStop", &json!({})), None);
+        assert_eq!(parse_hook("Bogus", &json!({})), None);
         assert_eq!(parse_hook("", &json!({})), None);
     }
 
@@ -316,6 +400,7 @@ mod tests {
             },
             ts_ms: 42,
             pane: Some("%3".into()),
+            sub: None,
         };
         let s = serde_json::to_string(&m).unwrap();
         assert!(s.contains("\"type\":\"notification\""), "{s}");

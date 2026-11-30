@@ -61,6 +61,8 @@ pub fn transition(current: Status, ev: &HookEvent, view: ViewCtx) -> (Status, Op
         // the pane (and often Claude) lives on. Stopped comes only from the
         // tmux session going away or the user's Stop.
         HookEvent::SessionEnded { .. } => (Status::Idle, None),
+        // A subagent starting or stopping says nothing about the lead.
+        HookEvent::SubagentStarted | HookEvent::SubagentStopped { .. } => (current, None),
     };
     if new == current {
         (new, None)
@@ -98,6 +100,19 @@ pub fn on_viewed(current: Status) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subagent_start_and_stop_leave_the_leads_status_alone() {
+        for cur in [Status::Idle, Status::Running, Status::NeedsYou, Status::Done] {
+            for ev in [
+                HookEvent::SubagentStarted,
+                HookEvent::SubagentStopped { last_message: None, transcript_path: None },
+            ] {
+                assert_eq!(transition(cur, &ev, ViewCtx::default()), (cur, None));
+            }
+        }
+    }
+
 
     const AWAY: ViewCtx = ViewCtx { pane_focused: false, app_active: false };
     const HERE: ViewCtx = ViewCtx { pane_focused: true, app_active: true };

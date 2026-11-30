@@ -206,6 +206,27 @@ fn noop_without_agent_id() {
 }
 
 #[test]
+fn hook_forwards_the_subagent_identity_but_not_for_the_lead() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("hmux.sock");
+    let rx = collect(HookServer::bind(&sock).unwrap());
+    let env = [
+        ("HMUX_AGENT_ID", AGENT.to_string()),
+        ("HMUX_SOCKET", sock.display().to_string()),
+        ("HMUX_SPOOL", dir.path().join("spool.jsonl").display().to_string()),
+        ("HMUX_RELAUNCH_CMD", "true".to_string()),
+    ];
+    run_hook("PreToolUse", r#"{"tool_name":"Bash","agent_id":"a77","agent_type":"Explore"}"#, &env);
+    run_hook("PreToolUse", r#"{"tool_name":"Bash"}"#, &env);
+    run_hook("SubagentStart", r#"{"agent_id":"a78","agent_type":"general-purpose"}"#, &env);
+    let got = recv_n(&rx, 3, Duration::from_secs(5));
+    assert_eq!(got[0].sub.as_ref().map(|s| (s.id.as_str(), s.agent_type.as_str())), Some(("a77", "Explore")));
+    assert_eq!(got[1].sub, None);
+    assert_eq!(got[2].event, HookEvent::SubagentStarted);
+    assert_eq!(got[2].sub.as_ref().map(|s| s.id.as_str()), Some("a78"));
+}
+
+#[test]
 fn hook_forwards_its_tmux_pane() {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("hmux.sock");
@@ -244,7 +265,7 @@ fn stdout_always_empty() {
         assert!(out.stdout.is_empty(), "{ev}: stdout {:?}", out.stdout);
     }
     // Garbage / unknown input still exits 0 silently.
-    for (ev, payload) in [("Stop", "not json"), ("SubagentStop", "{}"), ("Stop", "")] {
+    for (ev, payload) in [("Stop", "not json"), ("Bogus", "{}"), ("Stop", "")] {
         let out = run_hook(ev, payload, &env);
         assert!(out.status.success(), "{ev} {payload:?}");
         assert!(out.stdout.is_empty(), "{ev} {payload:?}");

@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hmux_core::hook_event::{parse_hook, HookEvent, HookMessage};
+use hmux_core::hook_event::{parse_hook, sub_ref, HookEvent, HookMessage};
 use hmux_core::{ipc, spool};
 
 /// Generous cap: payloads carry whole tool inputs (a big Write can exceed
@@ -98,6 +98,7 @@ fn run() {
         event,
         ts_ms: now_ms(),
         pane: std::env::var("TMUX_PANE").ok().filter(|p| !p.is_empty()),
+        sub: sub_ref(&payload),
     };
     deliver(&msg);
 }
@@ -127,13 +128,16 @@ fn deliver(msg: &HookMessage) {
 }
 
 /// Fields `parse_hook` reads.
-const KNOWN_FIELDS: [&str; 6] = [
+const KNOWN_FIELDS: [&str; 9] = [
     "session_id",
     "tool_name",
     "notification_type",
     "message",
     "last_assistant_message",
     "reason",
+    "agent_id",
+    "agent_type",
+    "agent_transcript_path",
 ];
 
 /// Best-effort payload from invalid/truncated JSON: the first complete

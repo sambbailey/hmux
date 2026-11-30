@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, bail, Context};
 use serde_json::{json, Map, Value};
 
-pub const HOOK_EVENTS: [&str; 8] = [
+pub const HOOK_EVENTS: [&str; 10] = [
     "SessionStart",
     "UserPromptSubmit",
     "PreToolUse",
@@ -16,6 +16,8 @@ pub const HOOK_EVENTS: [&str; 8] = [
     "Notification",
     "Stop",
     "SessionEnd",
+    "SubagentStart",
+    "SubagentStop",
 ];
 
 /// File names of the hook binary, current first; our commands invoke a path
@@ -479,6 +481,11 @@ mod tests {
         })
     }
 
+    #[test]
+    fn hook_events_include_the_subagent_events() {
+        assert!(HOOK_EVENTS.contains(&"SubagentStart") && HOOK_EVENTS.contains(&"SubagentStop"));
+    }
+
     fn write_json(p: &Path, v: &Value) {
         std::fs::write(p, serde_json::to_string_pretty(v).unwrap()).unwrap();
     }
@@ -669,7 +676,7 @@ mod tests {
         let s = dir.path().join("settings.json");
         let (fixture, old) = agmen_fixture();
         write_json(&s, &fixture);
-        assert_eq!(ours_per_event(&read(&s)).iter().map(|(_, n)| n).sum::<usize>(), 8);
+        assert_eq!(ours_per_event(&read(&s)).iter().map(|(_, n)| n).sum::<usize>(), HOOK_EVENTS.len());
         assert!(!hooks_installed(&s, Path::new(BIN)).unwrap());
 
         assert!(install_hooks(&s, Path::new(BIN)).unwrap());
@@ -708,7 +715,7 @@ mod tests {
             write_json(&s, &legacy_fixture(bins));
             assert_eq!(
                 ours_per_event(&read(&s)).iter().map(|(_, n)| n).sum::<usize>(),
-                8 * bins.len()
+                HOOK_EVENTS.len() * bins.len()
             );
             assert!(!hooks_installed(&s, Path::new(BIN)).unwrap());
 

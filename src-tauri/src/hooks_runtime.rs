@@ -148,6 +148,9 @@ impl EventSink for AppSink {
     }
 }
 
+/// A hook from inside a subagent updates that subagent's chip (Task 2).
+fn route_subagent(_state: &CoreState, _agent_id: &str, _sub: &hmux_core::hook_event::SubRef, _event: &HookEvent) {}
+
 /// A hook from a teammate's pane updates that teammate (not the lead):
 /// activity → running, Stop → idle + done, SessionEnd → gone. Unknown panes
 /// and other events change nothing.
@@ -237,6 +240,22 @@ pub fn handle_msg_with(
             return;
         }
         eventlog::log(format!("revive {} (stopped but session live)", msg.agent_id));
+    }
+    // A hook that ran inside a subagent is not the lead's: it never drives the
+    // lead's status or session id. Permission prompts still need the owner on
+    // the lead tab, so they fall through.
+    if let Some(s) = &msg.sub {
+        let needs_owner = matches!(
+            msg.event,
+            HookEvent::PermissionRequested { .. }
+                | HookEvent::Notification { kind: hmux_core::hook_event::NotificationKind::PermissionPrompt, .. }
+        );
+        if !needs_owner {
+            eventlog::log(format!("hook for {} from subagent {} ({}) not the lead's", msg.agent_id, s.id, s.agent_type));
+            drop(store);
+            route_subagent(state, &msg.agent_id, s, &msg.event);
+            return;
+        }
     }
     // Agent-team teammates run in other panes of this agent's session with
     // the lead's HMUX_AGENT_ID: their hooks are not the lead's.
@@ -486,11 +505,19 @@ mod tests {
             event,
             ts_ms: 1,
             pane: None,
+            sub: None,
         }
     }
 
     fn msg_pane(agent: &str, event: HookEvent, pane: &str) -> HookMessage {
         HookMessage { pane: Some(pane.into()), ..msg(agent, event) }
+    }
+
+    fn msg_sub(agent: &str, event: HookEvent) -> HookMessage {
+        HookMessage {
+            sub: Some(hmux_core::hook_event::SubRef { id: "s1".into(), agent_type: "Explore".into() }),
+            ..msg(agent, event)
+        }
     }
 
     fn set_lead_pane(f: &Fixture, pane: Option<&str>) {
@@ -725,6 +752,37 @@ mod tests {
         handle_msg(&f.state, msg_pane(&f.agent, HookEvent::PromptSubmitted, "%9"), &mut sink);
         assert!(sink.0.is_empty());
         assert_eq!(lead_status(&f), before);
+    }
+
+    #[test]
+    fn subagent_events_never_change_the_leads_status_or_session_id() {
+        let f = fixture();
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        let before = sink.0.len();
+        for e in [
+            HookEvent::ToolStarting { tool_name: "Bash".into() },
+            HookEvent::ToolFinished,
+            HookEvent::SessionStart { claude_session_id: "sub-sess".into() },
+            HookEvent::Stopped { last_message: None },
+            HookEvent::SubagentStarted,
+            HookEvent::SubagentStopped { last_message: None, transcript_path: None },
+        ] {
+            handle_msg(&f.state, msg_sub(&f.agent, e), &mut sink);
+        }
+        assert_eq!(sink.0.len(), before, "no lead status events from a subagent");
+        let store = f.state.store.lock().unwrap();
+        let a = store.agent(&AgentId(f.agent.clone())).unwrap();
+        assert_eq!(a.status, Status::Running);
+        assert_eq!(a.claude_session_id, None);
+    }
+
+    #[test]
+    fn a_subagents_permission_prompt_still_needs_you_on_the_lead() {
+        let f = fixture();
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg_sub(&f.agent, perm()), &mut sink);
+        assert_eq!(sink.0.last().unwrap().1, Status::NeedsYou);
     }
 
     #[test]

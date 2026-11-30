@@ -442,6 +442,7 @@ mod tests {
             event: HookEvent::PromptSubmitted,
             ts_ms: i,
             pane: None,
+            sub: None,
         }
     }
 
