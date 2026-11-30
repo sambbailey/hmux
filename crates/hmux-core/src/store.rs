@@ -49,6 +49,10 @@ pub struct Agent {
     /// new`; `None` for tabs the user made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<String>,
+    /// Last effort level Claude Code reported for this agent (`low` …
+    /// `max`, see [`crate::models::EFFORT_LEVELS`]); restarts reuse it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,6 +323,7 @@ impl Store {
             model_id: None,
             model_choice: None,
             created_by: None,
+            effort: None,
         });
         Ok(id)
     }
@@ -388,6 +393,22 @@ impl Store {
             }
         }
         changed
+    }
+
+    /// Record the effort level the agent's Claude Code reports. True only
+    /// when it is a valid level and differs from the stored one.
+    pub fn set_agent_effort(&mut self, id: &AgentId, level: &str) -> bool {
+        if !crate::models::valid_effort(level) {
+            return false;
+        }
+        let Some(a) = self.agent_mut(id) else {
+            return false;
+        };
+        if a.effort.as_deref() == Some(level) {
+            return false;
+        }
+        a.effort = Some(level.to_string());
+        true
     }
 
     /// Record the user's model choice: `None`, blank or `"default"` mean
@@ -968,5 +989,35 @@ mod tests {
         s.add_agent(&ws, Some("dev"), AgentKind::Shell).unwrap();
         assert_eq!(s.find_in_workspace(&ws, "dev").len(), 2);
         assert!(s.find_in_workspace(&ws, "nope").is_empty());
+    }
+
+    #[test]
+    fn set_agent_effort_only_on_change_and_valid() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let a = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
+        assert_eq!(s.agent(&a).unwrap().effort, None);
+        assert!(s.set_agent_effort(&a, "high"));
+        assert!(!s.set_agent_effort(&a, "high"), "same level: no change");
+        assert!(!s.set_agent_effort(&a, "ultracode"), "unknown level ignored");
+        assert!(!s.set_agent_effort(&AgentId("nope".into()), "low"));
+        assert_eq!(s.agent(&a).unwrap().effort.as_deref(), Some("high"));
+        assert!(s.set_agent_effort(&a, "max"));
+    }
+
+    #[test]
+    fn old_store_without_effort_loads() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let a = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
+        s.save().unwrap();
+        let raw = std::fs::read_to_string(d.path().join("store.json")).unwrap();
+        assert!(!raw.contains("\"effort\""), "None is not written");
+        assert_eq!(store_in(&d).agent(&a).unwrap().effort, None);
+        s.set_agent_effort(&a, "low");
+        s.save().unwrap();
+        assert_eq!(store_in(&d).agent(&a).unwrap().effort.as_deref(), Some("low"));
     }
 }

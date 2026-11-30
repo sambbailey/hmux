@@ -87,6 +87,38 @@ pub fn launch_args(
     }
 }
 
+/// Claude Code's effort levels (`--effort`, `/effort`), lowest first.
+pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// True for one of [`EFFORT_LEVELS`].
+pub fn valid_effort(level: &str) -> bool {
+    EFFORT_LEVELS.contains(&level)
+}
+
+/// True when the user's `claude` flags already set an effort
+/// (`--effort x` or `--effort=x`).
+pub fn has_effort_flag(claude_args: &str) -> bool {
+    claude_args
+        .split_whitespace()
+        .any(|t| t == "--effort" || t.starts_with("--effort="))
+}
+
+/// `args` plus `--effort <level>` for a valid `effort`, unless the user's own
+/// flags already set one.
+pub fn with_effort(args: &str, effort: Option<&str>) -> String {
+    let args = args.trim();
+    match effort.filter(|e| valid_effort(e)) {
+        Some(e) if !has_effort_flag(args) => {
+            if args.is_empty() {
+                format!("--effort {e}")
+            } else {
+                format!("{args} --effort {e}")
+            }
+        }
+        _ => args.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,5 +196,35 @@ mod tests {
             "--model opus",
             "unknown last model → default"
         );
+    }
+
+    #[test]
+    fn effort_levels_validate() {
+        for ok in ["low", "medium", "high", "xhigh", "max"] {
+            assert!(valid_effort(ok), "{ok}");
+        }
+        for bad in ["", "ultracode", "High", "high ", "extra", "--effort"] {
+            assert!(!valid_effort(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn effort_flag_detection() {
+        assert!(has_effort_flag("--effort high"));
+        assert!(has_effort_flag("--verbose --effort=low"));
+        assert!(!has_effort_flag("--efforts x"));
+        assert!(!has_effort_flag("--model opus"));
+        assert!(!has_effort_flag(""));
+    }
+
+    #[test]
+    fn with_effort_appends_unless_user_set() {
+        assert_eq!(with_effort("", Some("high")), "--effort high");
+        assert_eq!(with_effort("--verbose", Some("max")), "--verbose --effort max");
+        assert_eq!(with_effort("  --verbose ", Some("low")), "--verbose --effort low");
+        assert_eq!(with_effort("--effort=low", Some("high")), "--effort=low");
+        assert_eq!(with_effort("--verbose", None), "--verbose");
+        assert_eq!(with_effort("--verbose", Some("bogus")), "--verbose");
+        assert_eq!(with_effort("", None), "");
     }
 }

@@ -541,6 +541,7 @@ mod tests {
             model_id: None,
             model_choice: None,
             created_by: Some("agent 1".into()),
+            effort: None,
         };
         let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
         assert_eq!(v["createdBy"], "agent 1");
@@ -565,6 +566,7 @@ mod tests {
             model_id: None,
             model_choice: None,
             created_by: None,
+            effort: None,
         };
         let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
         assert_eq!(
