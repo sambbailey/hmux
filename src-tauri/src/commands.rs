@@ -370,22 +370,29 @@ pub fn set_model_choice(
 /// shell agents get a login shell. Emits `agent-status` idle.
 #[tauri::command]
 pub fn restart_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
-    let args = state.restart_args(&agent_id);
-    state
-        .restart_agent(
-            &agent_id,
-            |kind, resume| {
-                // A session that never got a prompt has no transcript and
-                // `--resume` would fail ("No conversation found"): start fresh.
-                let resume = claude_sessions::resumable(resume);
-                if resume.is_none() {
-                    eventlog::log(format!("restart {agent_id}: no transcript to resume, starting fresh"));
-                }
-                restart_command_with(kind, &default_shell(), resume, &args)
-            },
-            &mut AppSink(app),
-        )
-        .map_err(|e| format!("{e:#}"))
+    restart_agent_for(&state, &agent_id, &mut AppSink(app)).map_err(|e| format!("{e:#}"))
+}
+
+/// The restart behind [`restart_agent`], shared with the QA driver.
+pub fn restart_agent_for(
+    state: &AppState,
+    agent_id: &str,
+    sink: &mut impl crate::hooks_runtime::EventSink,
+) -> anyhow::Result<()> {
+    let args = state.restart_args(agent_id);
+    state.restart_agent(
+        agent_id,
+        |kind, resume| {
+            // A session that never got a prompt has no transcript and
+            // `--resume` would fail ("No conversation found"): start fresh.
+            let resume = claude_sessions::resumable(resume);
+            if resume.is_none() {
+                eventlog::log(format!("restart {agent_id}: no transcript to resume, starting fresh"));
+            }
+            restart_command_with(kind, &default_shell(), resume, &args)
+        },
+        sink,
+    )
 }
 
 /// `"<version> · <git sha>"`, or just the version when the sha is unknown.
