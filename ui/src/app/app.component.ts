@@ -24,6 +24,7 @@ import { ModelChoice, ModelSwitcher, showsModel } from './model';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { claudeLike, statusLabel } from './status';
 import { ChatPaneComponent } from './chat-pane.component';
+import { FileDropEvent, shellPaths } from './drop';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
 import { ProjectMenuComponent } from './project-menu.component';
@@ -760,6 +761,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.api.onTeammatesChanged((e) => this.onTeammates(e.agentId, e.teammates)),
       this.api.onSubagentsChanged((e) => this.patchAgent(e.agentId, { subagents: e.subagents })),
       this.api.onWorkspacesChanged(() => void this.refetch()),
+      this.api.onFileDrop((e) => this.onFileDrop(e)),
       this.api.onWorkspaceRemoved((e) => this.dropWorkspace(e.workspaceId)),
       this.api.onSettingsChanged((s) => this.settings.set(s)),
       this.api.onUsageChanged((u) => this.usage.set(u)),
@@ -1143,6 +1145,17 @@ export class AppComponent implements OnInit, OnDestroy {
     this.settingsOpen.set(false);
     this.workspaces.update((l) => l.map((w) => (w.id === wsId ? { ...w, agents: [...w.agents, agent] } : w)));
     this.select(agent.id);
+  }
+
+  /**
+   * Files dropped on a terminal tab (Claude Code or Terminal): type their
+   * escaped paths, as Terminal.app does. A Claude tab's chat pane handles
+   * its own drops; an open subagent panel takes none.
+   */
+  private onFileDrop(e: FileDropEvent): void {
+    const a = this.selectedAgent();
+    if (e.type !== 'drop' || !e.paths.length || !a || a.kind === 'acp' || this.openSubFor(a)) return;
+    void this.api.writePane(a.id, shellPaths(e.paths)).catch((err: unknown) => this.error.set(`Could not drop files: ${errText(err)}`));
   }
 
   paneKey(id: string): string {

@@ -127,7 +127,7 @@ struct Tab {
     conv: Conversation,
     conn: Option<Conn>,
     /// A prompt typed while the adapter starts, sent once it is ready.
-    queued: Option<String>,
+    queued: Option<(String, Vec<String>)>,
     /// Open permission requests, oldest first: JSON-RPC id and the card.
     /// The view shows the first; parallel tool calls can ask at once.
     permissions: VecDeque<(Value, AcpTabState)>,
@@ -192,6 +192,12 @@ impl AcpRuntime {
 
     /// Send a prompt, starting the adapter first if needed.
     pub fn prompt(&self, agent_id: &str, text: &str) -> Result<(), AcpError> {
+        self.prompt_with_files(agent_id, text, &[])
+    }
+
+    /// [`AcpRuntime::prompt`] with files attached (absolute paths), sent as
+    /// ACP `resource_link`s after the text.
+    pub fn prompt_with_files(&self, agent_id: &str, text: &str, files: &[String]) -> Result<(), AcpError> {
         let cwd = {
             let store = lock(&self.0.core.store);
             let a = store.agent(&AgentId(agent_id.to_string())).filter(|a| a.acp.is_some()).ok_or(AcpError::UnknownAgent)?;
@@ -202,13 +208,13 @@ impl AcpRuntime {
         match tab.state() {
             AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. } => return Err(AcpError::Busy),
             AcpTabState::Ready if tab.conn.is_some() => {
-                self.send_prompt(agent_id, tab, text.to_string());
+                self.send_prompt(agent_id, tab, text.to_string(), files.to_vec());
                 return Ok(());
             }
             _ => {}
         }
         // Not running: start the adapter; the prompt goes out once it's ready.
-        tab.queued = Some(text.to_string());
+        tab.queued = Some((text.to_string(), files.to_vec()));
         self.start(agent_id, tab, &cwd);
         Ok(())
     }
@@ -394,7 +400,7 @@ impl AcpRuntime {
         handle_msg_with(&self.0.core, msg, &mut StatusSink(&*self.0.sink), &|_| true);
     }
 
-    fn send_prompt(&self, agent_id: &str, tab: &mut Tab, text: String) {
+    fn send_prompt(&self, agent_id: &str, tab: &mut Tab, text: String, files: Vec<String>) {
         let Some(sid) = self.session_id(agent_id) else { return };
         if tab.conn.is_none() {
             return;
@@ -402,10 +408,19 @@ impl AcpRuntime {
         // Status first: the turn's end must land after its start.
         self.hook(agent_id, HookEvent::PromptSubmitted);
         let conn = tab.conn.as_mut().expect("checked above");
-        Self::request(conn, "session/prompt", Pending::Prompt, json!({
-            "sessionId": sid, "prompt": [{"type": "text", "text": text}],
-        }));
-        tab.conv.push_prompt(&text);
+        let mut content = Vec::new();
+        if !text.is_empty() {
+            content.push(json!({"type": "text", "text": text}));
+        }
+        content.extend(files.iter().map(|f| json!({"type": "resource_link", "uri": file_uri(f), "name": file_name(f)})));
+        Self::request(conn, "session/prompt", Pending::Prompt, json!({"sessionId": sid, "prompt": content}));
+        let mentions: Vec<String> = files.iter().map(|f| format!("@{}", file_name(f))).collect();
+        let shown = match (text.is_empty(), mentions.is_empty()) {
+            (_, true) => text,
+            (true, false) => mentions.join(" "),
+            (false, false) => format!("{text}\n\n{}", mentions.join(" ")),
+        };
+        tab.conv.push_prompt(&shown);
         let at = tab.conv.len() - 1;
         self.set_state(agent_id, tab, AcpTabState::Running);
         self.0.sink.blocks_changed(agent_id, at);
@@ -595,8 +610,8 @@ impl AcpRuntime {
             }
             Pending::SetMode => {
                 self.set_state(agent_id, tab, AcpTabState::Ready);
-                if let Some(text) = tab.queued.take() {
-                    self.send_prompt(agent_id, tab, text);
+                if let Some((text, files)) = tab.queued.take() {
+                    self.send_prompt(agent_id, tab, text, files);
                 }
             }
             Pending::Prompt => {
@@ -671,6 +686,25 @@ impl AcpRuntime {
             let _ = self.0.core.set_status_direct(agent_id, Status::Stopped, "adapter exited", &mut StatusSink(&*self.0.sink));
         }
     }
+}
+
+/// A file's name (the last path component).
+fn file_name(path: &str) -> String {
+    Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
+}
+
+/// `file://` URI of an absolute path, percent-encoding all but unreserved
+/// characters and `/`.
+fn file_uri(path: &str) -> String {
+    let mut out = String::from("file://");
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// `_meta` for `session/new` and `session/load`: load none of the user's

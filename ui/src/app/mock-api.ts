@@ -471,7 +471,8 @@ export class MockHmuxApi implements Api {
     this.acpSet(id, { type: 'ready' });
     this.setStatus(id, 'done');
   }
-  async acpPrompt(agentId: string, text: string): Promise<void> {
+  async acpPrompt(agentId: string, text: string, files: string[] = []): Promise<void> {
+    if (files.length) text = [text, files.map((f) => `@${f.split('/').pop()}`).join(' ')].filter(Boolean).join('\n\n');
     const t = this.acpTab(agentId);
     if (['starting', 'running', 'permission'].includes(t.state.type)) throw 'Claude is busy';
     const fresh = t.state.type === 'not_started';
@@ -539,6 +540,12 @@ export class MockHmuxApi implements Api {
   }
   async acpLogin(workspaceId: string): Promise<AgentDto> {
     return this.createAgent(workspaceId, 'Claude login', 'shell');
+  }
+  /** No native drops in the browser: `window.hmuxMockDrop(paths)` fakes one. */
+  onFileDrop(cb: (e: import('./drop').FileDropEvent) => void): Promise<Unlisten> {
+    (globalThis as { hmuxMockDrop?: (p: string[]) => void }).hmuxMockDrop = (paths) =>
+      this.emit('file-drop', { type: 'drop', paths });
+    return this.on('file-drop', cb);
   }
   onAcpBlocks(cb: (e: AcpBlocksEvent) => void): Promise<Unlisten> {
     return this.on('acp-blocks', cb);

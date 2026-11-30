@@ -20,6 +20,7 @@ const prompt = (t: string): ChatBlock => ({ kind: 'prompt', text: t });
 function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[] = []) {
   let onBlocks: (e: AcpBlocksEvent) => void = () => {};
   let onState: (e: AcpStateEvent) => void = () => {};
+  let onDrop: (e: { type: string; paths: string[] }) => void = () => {};
   const api = {
     acpState: vi.fn().mockResolvedValue(state),
     acpBlocks: vi.fn().mockResolvedValue({ blocks, next: blocks.length }),
@@ -30,6 +31,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     restartAgent: vi.fn().mockResolvedValue(undefined),
     onAcpBlocks: vi.fn((cb: (e: AcpBlocksEvent) => void) => ((onBlocks = cb), Promise.resolve(() => {}))),
     onAcpState: vi.fn((cb: (e: AcpStateEvent) => void) => ((onState = cb), Promise.resolve(() => {}))),
+    onFileDrop: vi.fn((cb: (e: { type: string; paths: string[] }) => void) => ((onDrop = cb), Promise.resolve(() => {}))),
   };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
   const f = TestBed.createComponent(Host);
@@ -40,6 +42,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     api,
     pushState: (s: AcpTabState) => onState({ agentId: 'a1', state: s }),
     pushBlocks: (from: number) => onBlocks({ agentId: 'a1', from }),
+    drop: (type: string, paths: string[] = []) => onDrop({ type, paths }),
   };
 }
 
@@ -68,7 +71,7 @@ describe('ChatPaneComponent', () => {
     type(t.el, '  fix the tests  ');
     key(t.el, 'Enter');
     await flush(t.f);
-    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'fix the tests');
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'fix the tests', []);
     expect(input(t.el).value).toBe('');
   });
 
@@ -109,7 +112,7 @@ describe('ChatPaneComponent', () => {
     expect(input(t.el).value).toBe('more');
     key(t.el, 'Enter');
     await flush(t.f);
-    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'more');
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'more', []);
   });
 
   it('esc_cancels_running_turn', async () => {
@@ -270,5 +273,40 @@ describe('ChatPaneComponent', () => {
     await flush(t.f);
     expect(t.api.acpState).toHaveBeenCalled();
     expect(t.api.acpBlocks).toHaveBeenCalled();
+  });
+
+  it('dropped files become chips in the message box, sent as attachments', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    type(t.el, 'look at');
+    t.drop('over');
+    await flush(t.f);
+    expect(q(t.el, '.box')!.classList).toContain('dropping');
+    t.drop('drop', ['/a/My File.txt', '/b/shot.png', '/a/My File.txt']);
+    await flush(t.f);
+    expect(q(t.el, '.box')!.classList).not.toContain('dropping');
+    const chips = qa(t.el, '.files .file');
+    expect(chips.map((c) => q(c, '.f-name')!.textContent)).toEqual(['My File.txt', 'shot.png']);
+    expect(chips[0].getAttribute('title')).toBe('/a/My File.txt');
+    expect(q(chips[1], '.f-icon')!.dataset['kind']).toBe('image');
+    expect(input(t.el).value).toBe('look at');
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'look at', ['/a/My File.txt', '/b/shot.png']);
+    expect(qa(t.el, '.files .file')).toEqual([]);
+  });
+
+  it('a chip can be removed, and files alone can be sent', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    t.drop('drop', ['/a/one.txt', '/a/two.txt']);
+    await flush(t.f);
+    q(t.el, '.files .file .f-remove')!.click();
+    await flush(t.f);
+    expect(qa(t.el, '.files .f-name').map((c) => c.textContent)).toEqual(['two.txt']);
+    expect((q(t.el, '.send') as HTMLButtonElement).disabled).toBe(false);
+    q(t.el, '.send')!.click();
+    await flush(t.f);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', '', ['/a/two.txt']);
   });
 });

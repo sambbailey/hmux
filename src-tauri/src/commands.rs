@@ -640,13 +640,18 @@ fn acp(state: &AppState) -> CmdResult<&crate::acp_runtime::AcpRuntime> {
     state.acp.get().ok_or_else(|| "Claude tabs are not ready".to_string())
 }
 
-/// Send a prompt to a Claude (ACP) tab, starting its adapter if needed.
+/// Send a prompt (and attached files) to a Claude (ACP) tab, starting its
+/// adapter if needed.
 #[tauri::command]
-pub fn acp_prompt(state: State<'_, AppState>, agent_id: String, text: String) -> CmdResult<()> {
-    if text.trim().is_empty() {
+pub fn acp_prompt(state: State<'_, AppState>, agent_id: String, text: String, files: Option<Vec<String>>) -> CmdResult<()> {
+    let files = files.unwrap_or_default();
+    if text.trim().is_empty() && files.is_empty() {
         return Err("empty prompt".into());
     }
-    acp(&state)?.prompt(&agent_id, &text).map_err(err)
+    if files.iter().any(|f| !std::path::Path::new(f).is_absolute()) {
+        return Err("attached files must be absolute paths".into());
+    }
+    acp(&state)?.prompt_with_files(&agent_id, text.trim(), &files).map_err(err)
 }
 
 /// Cancel a Claude tab's running turn.

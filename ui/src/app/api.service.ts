@@ -1,6 +1,8 @@
 import { Injectable } from '@angular/core';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import type { FileDropEvent } from './drop';
 import { open } from '@tauri-apps/plugin-dialog';
 
 /**
@@ -308,8 +310,8 @@ export class HmuxApi {
     return invoke('prefill_lead', { agentId, text });
   }
   /** Send a prompt to a Claude (ACP) tab, starting its adapter if needed. */
-  acpPrompt(agentId: string, text: string): Promise<void> {
-    return invoke('acp_prompt', { agentId, text });
+  acpPrompt(agentId: string, text: string, files: string[] = []): Promise<void> {
+    return invoke('acp_prompt', { agentId, text, files });
   }
   /** Cancel a Claude tab's running turn (answers an open permission card as cancelled). */
   acpCancel(agentId: string): Promise<void> {
@@ -332,6 +334,13 @@ export class HmuxApi {
   /** Open a Terminal tab running the user's Claude Code, to log in. */
   acpLogin(workspaceId: string): Promise<AgentDto> {
     return invoke<AgentDto>('acp_login', { workspaceId });
+  }
+  /** Files dragged over / dropped on the window (paths; Tauri takes the drop from the page). */
+  onFileDrop(cb: (e: FileDropEvent) => void): Promise<Unlisten> {
+    return getCurrentWebview().onDragDropEvent((e) => {
+      const p = e.payload;
+      cb({ type: p.type, paths: 'paths' in p ? p.paths : [] });
+    });
   }
   onAcpBlocks(cb: (e: AcpBlocksEvent) => void): Promise<Unlisten> {
     return this.on('acp-blocks', cb);

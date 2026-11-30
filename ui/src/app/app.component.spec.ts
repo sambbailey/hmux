@@ -86,6 +86,7 @@ function setup(
     onAgentStatus: async (cb: any) => ((handlers['status'] = cb), () => {}),
     onFocusAgent: async (cb: any) => ((handlers['focus'] = cb), () => {}),
     onPaneExited: async () => () => {},
+    onFileDrop: async (cb: any) => ((handlers['drop'] = cb), () => {}),
     onAgentRemoved: async (cb: any) => ((handlers['removed'] = cb), () => {}),
     onAgentUpdated: async (cb: any) => ((handlers['updated'] = cb), () => {}),
     onAgentModel: async (cb: any) => ((handlers['model'] = cb), () => {}),
@@ -951,6 +952,14 @@ describe('AppComponent', () => {
     expect(rows(f).length).toBe(3);
     expect(rows(f)[2].classList).toContain('selected');
     expect(f.componentInstance.selectedId()).toBe('a9');
+  });
+
+  it('dropping files on a terminal tab types their escaped paths', async () => {
+    const h = setup(twoAgents);
+    const f = await render();
+    h['drop']({ type: 'drop', paths: ['/x/My File.png'] });
+    await settle(f);
+    expect(h.api.writePane).toHaveBeenCalledWith(f.componentInstance.selectedId(), '/x/My\\ File.png ');
   });
 
   it('status_event_updates_row', async () => {

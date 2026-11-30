@@ -40,6 +40,8 @@ struct Seen {
     session_params: Option<Value>,
     /// The client's answers to permission requests.
     permission_answers: Vec<Value>,
+    /// The `prompt` content of the last `session/prompt`.
+    last_prompt: Option<Value>,
 }
 
 struct Fake {
@@ -88,6 +90,7 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                 }
                 (Some("session/set_mode"), Some(id)) => send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {}})),
                 (Some("session/prompt"), Some(id)) => {
+                    lock(&seen).last_prompt = Some(m["params"]["prompt"].clone());
                     if let Some(msg) = &script.crash_with {
                         writeln!(err, "{msg}").unwrap();
                         err.flush().unwrap();
@@ -519,4 +522,18 @@ fn stop_all_ends_every_adapter() {
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.stop_all();
     assert!(f.fake.killed.load(Ordering::SeqCst));
+}
+
+#[test]
+fn attached_files_go_as_resource_links_and_show_in_the_prompt() {
+    let f = fx(Script::default());
+    f.rt.prompt_with_files(&f.id, "look at these", &["/p/My File.txt".into(), "/p/a.png".into()]).unwrap();
+    wait_for("reply", || texts(&f).len() == 2);
+    let sent = lock(&f.fake.seen).last_prompt.clone().unwrap();
+    assert_eq!(sent, json!([
+        {"type": "text", "text": "look at these"},
+        {"type": "resource_link", "uri": "file:///p/My%20File.txt", "name": "My File.txt"},
+        {"type": "resource_link", "uri": "file:///p/a.png", "name": "a.png"},
+    ]));
+    assert_eq!(texts(&f)[0], "look at these\n\n@My File.txt @a.png");
 }

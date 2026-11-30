@@ -19,6 +19,7 @@ import { TranscriptBlocksComponent } from './transcript-blocks.component';
 import { VERBS, formatElapsed } from './transcript-status';
 import { buildView } from './transcript-view';
 
+
 /** How long one spinner verb stays up. */
 const VERB_MS = 4000;
 /** The composer grows to this height, then scrolls. */
@@ -28,6 +29,14 @@ const MAX_INPUT_PX = 200;
 @Injectable({ providedIn: 'root' })
 export class ChatDrafts {
   private readonly drafts = new Map<string, string>();
+  private readonly attached = new Map<string, string[]>();
+  files(id: string): string[] {
+    return this.attached.get(id) ?? [];
+  }
+  setFiles(id: string, files: string[]): void {
+    if (files.length) this.attached.set(id, files);
+    else this.attached.delete(id);
+  }
   get(id: string): string {
     return this.drafts.get(id) ?? '';
   }
@@ -98,7 +107,25 @@ export class ChatDrafts {
       </div>
     }
     <div class="composer">
-      <div class="box" [class.busy]="busy()">
+      <div class="box" [class.busy]="busy()" [class.dropping]="dropping()">
+        @if (files().length) {
+          <div class="files" role="list" aria-label="Attached files">
+            @for (f of files(); track f) {
+              <span class="file" role="listitem" [title]="f">
+                @if (isImage(f)) {
+                  <svg class="f-icon" data-kind="image" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.25" y="1.75" width="9.5" height="8.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.1"/><circle cx="4.2" cy="4.6" r="0.9" fill="currentColor"/><path d="M1.6 9.2 4.6 6.6l2 1.7 1.6-1.3 2.3 2" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>
+                } @else {
+                  <svg class="f-icon" data-kind="file" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1.25h4l2.5 2.5v7H3z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/><path d="M7 1.25v2.5h2.5M4.6 6h3M4.6 8h3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg>
+                }
+                <span class="f-name">{{ baseName(f) }}</span>
+                <button type="button" class="f-remove" [attr.aria-label]="'Remove ' + baseName(f)" (click)="removeFile(f)">
+                  <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+                </button>
+              </span>
+            }
+          </div>
+        }
+        <div class="row">
         <textarea
           #field
           rows="1"
@@ -117,6 +144,7 @@ export class ChatDrafts {
             <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 10V2M2.5 5.5 6 2l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
         }
+        </div>
       </div>
       <div class="foot mono">
         <span class="f-status" [class.live]="busy()">{{ footStatus() }}</span>
@@ -170,11 +198,30 @@ export class ChatDrafts {
     /* Composer */
     .composer { flex: none; }
     .box {
-      display: flex; align-items: flex-end; gap: 8px; padding: 7px 7px 7px 12px; border-radius: 10px;
+      display: flex; flex-direction: column; gap: 6px; padding: 7px 7px 7px 12px; border-radius: 10px;
       background: #111113; border: 1px solid var(--field-border);
       transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
     }
     .box:focus-within { border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
+    .row { display: flex; align-items: flex-end; gap: 8px; }
+    /* Attached files: one quiet chip each (icon, name, remove on hover). */
+    .files { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
+    .file {
+      display: inline-flex; align-items: center; gap: 6px; height: 24px; max-width: 260px; padding: 0 4px 0 8px;
+      border-radius: 6px; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border); color: var(--text);
+      font-family: var(--font-mono); font-size: 12px; animation: fade-in 120ms var(--ease);
+    }
+    .f-icon { flex: none; color: var(--text-3); }
+    .f-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .f-remove {
+      flex: none; display: grid; place-items: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 4px;
+      background: transparent; color: var(--text-3); opacity: 0; transition: opacity 120ms var(--ease);
+    }
+    .file:hover .f-remove, .f-remove:focus-visible { opacity: 1; }
+    .f-remove:hover { background: var(--hover); color: var(--text); }
+    .f-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    /* Files dragged over the window land here. */
+    .box.dropping { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(139, 139, 255, 0.18); }
     textarea {
       flex: 1; min-width: 0; resize: none; border: 0; outline: none; background: transparent; color: var(--text);
       font: inherit; font-size: 13px; line-height: 20px; padding: 3px 0; max-height: ${MAX_INPUT_PX}px; overflow-y: auto;
@@ -220,12 +267,16 @@ export class ChatPaneComponent implements OnInit {
   protected readonly resuming = signal(false);
   protected readonly draft = signal('');
   protected readonly now = signal(Date.now());
+  /** Files are being dragged over the window. */
+  protected readonly dropping = signal(false);
 
   protected readonly items = computed(() => buildView(this.blocks()));
   /** Text just sent, until it shows up as a prompt block (or the send fails). */
   protected readonly pending = signal<string | null>(null);
   protected readonly busy = computed(() => ['starting', 'running', 'permission'].includes(this.state().type));
-  protected readonly canSend = computed(() => !this.busy() && this.draft().trim().length > 0);
+  /** Files attached to the next message (absolute paths). */
+  protected readonly files = signal<string[]>([]);
+  protected readonly canSend = computed(() => !this.busy() && (this.draft().trim().length > 0 || this.files().length > 0));
   /** A turn that Stop / Esc can end (not while the adapter is still starting). */
   protected readonly stoppable = computed(() => ['running', 'permission'].includes(this.state().type));
   protected readonly permission = computed(() => {
@@ -292,9 +343,14 @@ export class ChatPaneComponent implements OnInit {
   ngOnInit(): void {
     const id = this.agent().id;
     this.draft.set(this.drafts.get(id));
+    this.files.set(this.drafts.files(id));
     const subs = [
       this.api.onAcpBlocks((e) => {
         if (e.agentId === this.agent().id) void this.fetch(e.from);
+      }),
+      this.api.onFileDrop((e) => {
+        this.dropping.set(e.type === 'enter' || e.type === 'over');
+        if (e.type === 'drop' && e.paths.length) this.attach(e.paths);
       }),
       this.api.onAcpState((e) => {
         if (e.agentId !== this.agent().id) return;
@@ -376,20 +432,50 @@ export class ChatPaneComponent implements OnInit {
 
   protected send(): void {
     const text = this.draft().trim();
-    if (!text || this.busy()) return;
+    const files = this.files();
+    if ((!text && !files.length) || this.busy()) return;
     this.draft.set('');
     this.drafts.set(this.agent().id, '');
     const el = this.field()?.nativeElement;
     if (el) el.value = '';
     this.resize();
     this.stick = true;
-    this.pending.set(text);
-    void this.api.acpPrompt(this.agent().id, text).catch(() => {
-      // Busy or failed: give the text back.
+    this.setFiles([]);
+    const shown = files.length ? [text, files.map((f) => `@${this.baseName(f)}`).join(' ')].filter(Boolean).join('\n\n') : text;
+    this.pending.set(shown);
+    void this.api.acpPrompt(this.agent().id, text, files).catch(() => {
+      // Busy or failed: give the text and files back.
       this.pending.set(null);
+      this.setFiles(files);
       this.draft.set(text);
       this.drafts.set(this.agent().id, text);
     });
+  }
+
+  /** Attach dropped files (no duplicates) and focus the box. */
+  private attach(paths: string[]): void {
+    const next = [...this.files()];
+    for (const p of paths) if (!next.includes(p)) next.push(p);
+    this.setFiles(next);
+    this.field()?.nativeElement.focus({ preventScroll: true });
+  }
+
+  protected removeFile(path: string): void {
+    this.setFiles(this.files().filter((f) => f !== path));
+    this.field()?.nativeElement.focus({ preventScroll: true });
+  }
+
+  private setFiles(files: string[]): void {
+    this.files.set(files);
+    this.drafts.setFiles(this.agent().id, files);
+  }
+
+  protected baseName(path: string): string {
+    return path.split('/').filter(Boolean).pop() ?? path;
+  }
+
+  protected isImage(path: string): boolean {
+    return /\.(png|jpe?g|gif|webp|heic|bmp|tiff?|svg)$/i.test(path);
   }
 
   protected cancel(): void {
