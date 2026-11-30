@@ -9,7 +9,8 @@ use serde::Serialize;
 
 mod iso;
 
-/// Longest line parsed; bigger ones (whole prompts, blobs) are skipped.
+/// Longest line parsed; bigger ones (whole prompts, blobs) are skipped, except
+/// tool results, which are read for their id only (`oversized_result`).
 const MAX_LINE: usize = 64 * 1024;
 /// Most bytes read per call.
 const CHUNK: u64 = 4 * 1024 * 1024;
@@ -149,6 +150,9 @@ struct Call {
 
 impl Names<'_> {
     fn call_of(&mut self, id: &str) -> Call {
+        if id.is_empty() {
+            return Call::default();
+        }
         if let Some(c) = self.map.get(id) {
             return c.clone();
         }
@@ -162,6 +166,9 @@ impl Names<'_> {
 /// of the file that holds it.
 fn find_call(path: &Path, id: &str) -> Option<Call> {
     use std::io::{BufRead, BufReader};
+    if id.is_empty() {
+        return None;
+    }
     let mut r = BufReader::new(std::fs::File::open(path).ok()?);
     let mut line = Vec::new();
     loop {
@@ -184,9 +191,35 @@ fn find_call(path: &Path, id: &str) -> Option<Call> {
     }
 }
 
-fn blocks_of(line: &[u8], first: &mut bool, names: &mut Names) -> (Vec<Block>, LineInfo) {
-    if HEAVY.iter().any(|h| line.starts_with(h)) || line.len() > MAX_LINE {
+/// Text after the last `pattern` up to the next quote.
+fn quoted_after<'a>(line: &'a [u8], pattern: &[u8]) -> Option<&'a str> {
+    let at = line.windows(pattern.len()).rposition(|w| w == pattern)? + pattern.len();
+    let end = line[at..].iter().position(|b| *b == b'"')?;
+    std::str::from_utf8(&line[at..at + end]).ok()
+}
+
+/// A tool result over `MAX_LINE` (a whole file read, say) is not parsed, but
+/// its call must still resolve: pick the id, the error flag and the time out
+/// of the bytes and say the output was too large to show.
+fn oversized_result(line: &[u8]) -> (Vec<Block>, LineInfo) {
+    let has = |pat: &[u8]| line.windows(pat.len()).any(|w| w == pat);
+    if !line.starts_with(b"{\"") || !has(b"\"type\":\"tool_result\"") {
         return (vec![], LineInfo::default());
+    }
+    let id = quoted_after(line, b"\"tool_use_id\":\"").unwrap_or("");
+    let is_error = has(b"\"is_error\":true");
+    let ts_ms = quoted_after(line, b"\"timestamp\":\"").and_then(iso::parse_iso_ms);
+    let summary = if is_error { "Error: output too large to show" } else { "Output too large to show" };
+    let block = Block::ToolResult { tool_use_id: id.to_string(), is_error, summary: summary.into(), text: String::new(), ts_ms };
+    (vec![block], LineInfo { ts_ms, usage: None })
+}
+
+fn blocks_of(line: &[u8], first: &mut bool, names: &mut Names) -> (Vec<Block>, LineInfo) {
+    if HEAVY.iter().any(|h| line.starts_with(h)) {
+        return (vec![], LineInfo::default());
+    }
+    if line.len() > MAX_LINE {
+        return oversized_result(line);
     }
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else { return (vec![], LineInfo::default()) };
     let ts_ms = v.get("timestamp").and_then(|t| t.as_str()).and_then(iso::parse_iso_ms);
@@ -707,6 +740,58 @@ mod tests {
         assert_eq!(rest.len(), 1);
         assert_eq!(s2.out_tokens, 20);
         assert_eq!(s2.first_ts_ms, iso::parse_iso_ms("2026-11-30T14:00:03.000Z"));
+    }
+
+    #[test]
+    fn a_tool_result_without_an_id_does_not_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let lines = vec![
+            user("go"),
+            assistant(serde_json::json!([{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}])),
+            serde_json::json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"x"}]}}).to_string(),
+        ];
+        let p = write(dir.path(), &lines, None);
+        let (blocks, _, _) = read_blocks(&p, 0, 100);
+        assert_eq!(kinds(&blocks), ["prompt", "tool_use", "tool_result"]);
+        assert!(matches!(&blocks[2], Block::ToolResult { tool_use_id, .. } if tool_use_id.is_empty()));
+    }
+
+    fn big_result(id: &str, is_error: bool, ts: &str) -> String {
+        let mut item = serde_json::json!({"type":"tool_result","tool_use_id":id,"content":"x".repeat(100_000)});
+        if is_error {
+            item["is_error"] = true.into();
+        }
+        serde_json::json!({"type":"user","timestamp":ts,"message":{"role":"user","content":[item]}}).to_string()
+    }
+
+    #[test]
+    fn an_oversized_result_line_still_resolves_its_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let lines = vec![
+            user("go"),
+            assistant(serde_json::json!([{"type":"tool_use","id":"r1","name":"Read","input":{"file_path":"/f"}}])),
+            big_result("r1", false, "2026-11-30T14:00:05.000Z"),
+        ];
+        assert!(lines[2].len() > MAX_LINE);
+        let p = write(dir.path(), &lines, None);
+        let (blocks, stats, off) = read_blocks(&p, 0, 100);
+        assert_eq!(kinds(&blocks), ["prompt", "tool_use", "tool_result"]);
+        let Block::ToolResult { tool_use_id, is_error, summary, text, ts_ms } = &blocks[2] else { panic!("{blocks:?}") };
+        assert_eq!(tool_use_id, "r1");
+        assert!(!is_error);
+        assert_eq!(summary, "Output too large to show");
+        assert!(text.is_empty());
+        assert_eq!(*ts_ms, iso::parse_iso_ms("2026-11-30T14:00:05.000Z"));
+        assert_eq!(stats.last_ts_ms, *ts_ms);
+        assert_eq!(off, std::fs::metadata(&p).unwrap().len());
+    }
+
+    #[test]
+    fn an_oversized_error_result_is_marked_as_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write(dir.path(), &[user("go"), big_result("r2", true, "2026-11-30T14:00:05.000Z")], None);
+        let (blocks, _, _) = read_blocks(&p, 0, 100);
+        assert!(matches!(&blocks[1], Block::ToolResult { tool_use_id, is_error: true, summary, .. } if tool_use_id == "r2" && summary.starts_with("Error")), "{blocks:?}");
     }
 
     #[test]
