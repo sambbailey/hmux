@@ -51,7 +51,6 @@ export function actionsMenu(auth: AuthStatus | null): MenuSection[] {
   const row = (a: ClaudeAction): MenuRow => ({
     id: `action:${a.id}`,
     label: a.label(auth),
-    description: a.description,
     enabled: a.enabled(auth),
   });
   return [
@@ -83,7 +82,7 @@ function rankRows(items: { name: string; row: MenuRow }[], query: string): MenuR
 export function slashMenu(query: string, auth: AuthStatus | null, adapter: AcpCommand[]): MenuSection[] {
   const q = query.toLowerCase();
   const hmuxActions = CLAUDE_ACTIONS.filter((a): a is ClaudeAction & { slash: string } => a.slash !== undefined);
-  const owned = new Set(hmuxActions.map((a) => a.slash));
+  const owned = new Set(hmuxActions.map((a) => a.slash.toLowerCase()));
 
   const hmuxRows = rankRows(
     hmuxActions.map((a) => ({
@@ -101,7 +100,7 @@ export function slashMenu(query: string, auth: AuthStatus | null, adapter: AcpCo
 
   const adapterRows = rankRows(
     adapter
-      .filter((c) => !owned.has(c.name))
+      .filter((c) => !owned.has(c.name.toLowerCase()))
       .map((c) => ({
         name: c.name,
         row: {

@@ -86,6 +86,25 @@ describe('claude actions', () => {
     expect(slashMenu('zzz', signedIn, adapter)).toEqual([]);
   });
 
+  it('accountLine falls back to Logged in when signed in with no email, org or plan', () => {
+    expect(accountLine({ loggedIn: true, email: null, orgName: null, plan: null })).toBe('Logged in');
+  });
+
+  it('actionsMenu rows carry no description', () => {
+    const rows = actionsMenu(signedIn).flatMap((s) => s.rows);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const r of rows) expect(r.description).toBeUndefined();
+  });
+
+  it('hmux owns login case-insensitively over adapter Login', () => {
+    const out = slashMenu('', signedIn, [
+      { name: 'Login', description: 'Adapter login', hint: null },
+      { name: 'review', description: 'Review a pull request', hint: null },
+    ]);
+    const ids = out.flatMap((s) => s.rows.map((r) => r.id));
+    expect(ids).toEqual(['action:login', 'action:logout', 'cmd:review']);
+  });
+
   it('exposes reload with no slash', () => {
     const reload = CLAUDE_ACTIONS.find((a) => a.id === 'reload');
     expect(reload?.slash).toBeUndefined();
