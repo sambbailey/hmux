@@ -196,7 +196,7 @@ describe('ChatPaneComponent', () => {
     const t = setup({ type: 'not_started' });
     await flush(t.f);
     expect(q(t.el, '.welcome')!.textContent).toContain('Claude');
-    expect(q(t.el, '.welcome .hmx-tag')!.textContent!.trim()).toBe('Beta');
+    expect(q(t.el, '.welcome .hmx-tag')).toBeNull();
     expect(input(t.el).placeholder).toContain('Message Claude');
   });
 

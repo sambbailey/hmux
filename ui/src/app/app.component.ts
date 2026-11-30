@@ -301,9 +301,6 @@ function typingInField(el: Element | null): boolean {
             @if (isClaude(a) && a.status === 'running' && elapsed(a); as t) {
               <span class="st-time mono">· {{ t }}</span>
             }
-            @if (a.kind === 'acp') {
-              <span class="hmx-tag" data-tone="beta" title="The Claude tab is new and still settling">Beta</span>
-            }
           }
           <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
         </div>
@@ -780,7 +777,7 @@ export class AppComponent implements OnInit, OnDestroy {
             ? { label: 'Dev', tone: 'dev', title: 'hmux Dev build: separate data, tmux server and app from hmux' }
             : f === 'qa'
               ? { label: 'QA', tone: 'qa', title: 'hmux QA build: its own data, tmux server and app, for testing' }
-              : null,
+              : { label: 'Beta', tone: 'beta', title: 'hmux is in beta' },
         );
       },
       () => {},

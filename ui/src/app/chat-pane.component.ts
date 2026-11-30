@@ -63,7 +63,7 @@ export class ChatDrafts {
         } @else if (loaded()) {
           <div class="welcome">
             <svg class="logo" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="logo" fill="currentColor"/></svg>
-            <h2>Claude <span class="hmx-tag" data-tone="beta">Beta</span></h2>
+            <h2>Claude</h2>
             <p>Ask Claude to work in this project. It asks before it runs a tool or changes a file.</p>
           </div>
         }

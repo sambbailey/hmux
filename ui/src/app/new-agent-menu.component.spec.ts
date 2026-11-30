@@ -46,10 +46,7 @@ describe('NewAgentMenuComponent', () => {
     expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['', '⌘T', '⇧⌘T']);
     expect(rows()[0].querySelector('svg.ic-claude')).not.toBeNull();
     expect(rows()[0].querySelector('.ic-term')).toBeNull();
-    const beta = rows()[0].querySelector('.hmx-tag');
-    expect(beta?.textContent?.trim()).toBe('Beta');
-    expect(beta?.getAttribute('data-tone')).toBe('beta');
-    expect(rows()[1].querySelector('.hmx-tag')).toBeNull();
+    expect(rows()[0].querySelector('.hmx-tag')).toBeNull();
     expect(rows()[1].querySelector('svg.ic-claude')).not.toBeNull();
     expect(rows()[1].querySelector('.ic-term')).not.toBeNull();
     expect(rows()[2].querySelector('svg.ic-shell')).not.toBeNull();

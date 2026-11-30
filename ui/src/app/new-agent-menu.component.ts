@@ -77,9 +77,6 @@ const ENTRIES: Entry[] = [
               }
             </span>
             <span class="label">{{ e.label }}</span>
-            @if (e.kind === 'acp') {
-              <span class="hmx-tag" data-tone="beta" title="hmux's own Claude view: new, still settling">Beta</span>
-            }
             <span class="hint mono" aria-hidden="true">{{ e.hint }}</span>
           </div>
         }

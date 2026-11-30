@@ -343,11 +343,14 @@ describe('AppComponent', () => {
     expect(el.querySelector('.version')).toBeNull();
   });
 
-  it('shows no DEV tag in a prod build', async () => {
-    setup(twoAgents);
+  it('shows a Beta tag, not Dev, next to the project dropdown in a prod build', async () => {
+    setup(twoAgents, { appFlavor: async () => 'prod' });
     const f = await render();
     await settle(f);
-    expect(f.nativeElement.querySelector('.chrome .hmx-tag')).toBeNull();
+    const tags = Array.from((f.nativeElement as HTMLElement).querySelectorAll('.chrome .hmx-tag'));
+    expect(tags.map((t) => t.textContent!.trim())).toEqual(['Beta']);
+    const tag = (f.nativeElement as HTMLElement).querySelector('.chrome hmx-project-menu + .hmx-tag');
+    expect(tag?.getAttribute('data-tone')).toBe('beta');
   });
 
   it('shows a QA tag, not DEV, in a qa build', async () => {
@@ -964,16 +967,13 @@ describe('AppComponent', () => {
     expect(h.api.writePane).toHaveBeenCalledWith(f.componentInstance.selectedId(), '/x/My\\ File.png ');
   });
 
-  it('a Claude (ACP) tab shows a Beta tag at the top left of its view; other tabs do not', async () => {
+  it('no tab gets a Beta tag of its own', async () => {
     const withAcp = { ...twoAgents, workspaces: [{ ...twoAgents.workspaces[0], agents: [...twoAgents.workspaces[0].agents, { id: 'c1', name: 'Claude', status: 'idle', kind: 'acp' as const }] }] };
     setup(withAcp, { acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false, onAcpBlocks: async () => () => {}, onAcpState: async () => () => {} });
     const f = await render();
-    expect((f.nativeElement as HTMLElement).querySelector('main .status-line .hmx-tag')).toBeNull();
     f.componentInstance.select('c1');
     await settle(f);
-    const tag = (f.nativeElement as HTMLElement).querySelector('main .status-line .hmx-tag');
-    expect(tag?.textContent?.trim()).toBe('Beta');
-    expect(tag?.getAttribute('data-tone')).toBe('beta');
+    expect((f.nativeElement as HTMLElement).querySelector('main .hmx-tag')).toBeNull();
     f.destroy();
   });
 
