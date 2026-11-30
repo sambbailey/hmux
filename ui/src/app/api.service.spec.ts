@@ -16,7 +16,13 @@ vi.mock('@tauri-apps/api/event', () => ({ listen }));
 const open = vi.hoisted(() => vi.fn(async (..._a: unknown[]): Promise<unknown> => null));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open }));
 
-import { HmuxApi } from './api.service';
+// Imported after the mocks with a fresh module cache: in a full run another
+// spec may already have loaded api.service against the real Tauri modules.
+let HmuxApi: typeof import('./api.service').HmuxApi;
+beforeAll(async () => {
+  vi.resetModules();
+  ({ HmuxApi } = await import('./api.service'));
+});
 
 describe('HmuxApi', () => {
   beforeEach(() => {

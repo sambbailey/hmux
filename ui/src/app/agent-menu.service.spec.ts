@@ -22,7 +22,15 @@ vi.mock('@tauri-apps/api/menu', () => ({
 const ask = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => true));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ ask }));
 
-import { AgentMenuService, agentMenuEntries, modelMenuEntries } from './agent-menu.service';
+// Imported after the mocks with a fresh module cache: in a full run another
+// spec may already have loaded agent-menu.service against the real Tauri modules.
+let AgentMenuService: typeof import('./agent-menu.service').AgentMenuService;
+let agentMenuEntries: typeof import('./agent-menu.service').agentMenuEntries;
+let modelMenuEntries: typeof import('./agent-menu.service').modelMenuEntries;
+beforeAll(async () => {
+  vi.resetModules();
+  ({ AgentMenuService, agentMenuEntries, modelMenuEntries } = await import('./agent-menu.service'));
+});
 import { BUSY_HINT, MENU_MODEL_COUNT, MODELS } from './model';
 
 const agent = { id: 'a1', name: 'agent 1', status: 'running' };
