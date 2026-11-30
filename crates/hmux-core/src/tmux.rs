@@ -431,8 +431,38 @@ impl Tmux {
         ]
     }
 
-    /// Kills the server on this socket. Succeeds if none is running.
+    /// Path of this server's socket file, or `None` when no server runs.
+    pub fn socket_path(&self) -> anyhow::Result<Option<PathBuf>> {
+        let out = self.run(&["display-message", "-p", "#{socket_path}"])?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            if is_no_server(&err) {
+                return Ok(None);
+            }
+            bail!("tmux display-message failed: {}", err.trim());
+        }
+        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok((!p.is_empty()).then(|| PathBuf::from(p)))
+    }
+
+    /// Kills the server on this socket and removes its socket file (tmux
+    /// leaves it behind, also when the server exits by itself). Succeeds if
+    /// none is running.
     pub fn kill_server(&self) -> anyhow::Result<()> {
+        let res = self.kill_server_inner();
+        if res.is_ok() {
+            // No server answers on it any more: the file is only debris.
+            let _ = std::fs::remove_file(self.socket_file());
+        }
+        res
+    }
+
+    /// Where tmux keeps this socket: `<tmux dir>/<socket name>`.
+    fn socket_file(&self) -> PathBuf {
+        crate::migrate::tmux_socket_dir(std::env::var_os("TMUX_TMPDIR")).join(&self.socket_name)
+    }
+
+    fn kill_server_inner(&self) -> anyhow::Result<()> {
         let out = self.run(&["kill-server"])?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);

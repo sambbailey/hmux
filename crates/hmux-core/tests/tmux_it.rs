@@ -591,3 +591,31 @@ fn send_literal_accepts_text_far_beyond_one_tmux_argument() {
     let got = std::fs::read_to_string(&out).unwrap();
     assert_eq!(got, text, "every byte, in order");
 }
+
+#[test]
+fn kill_server_removes_its_socket_file() {
+    let g = setup();
+    assert_eq!(g.tmux.socket_path().unwrap(), None, "no server yet");
+    g.tmux.new_session(&spec("hmx-wtest-sock", &["sleep", "30"], vec![])).unwrap();
+    let path = g.tmux.socket_path().unwrap().expect("server running");
+    assert!(path.exists(), "{}", path.display());
+    g.tmux.kill_server().unwrap();
+    assert!(!path.exists(), "socket file left behind: {}", path.display());
+    g.tmux.kill_server().unwrap(); // idempotent
+}
+
+#[test]
+fn kill_server_removes_the_stale_socket_left_when_the_server_exited_by_itself() {
+    let g = setup();
+    g.tmux.new_session(&spec("hmx-wtest-stale", &["sleep", "30"], vec![])).unwrap();
+    let path = g.tmux.socket_path().unwrap().expect("server running");
+    g.tmux.kill_session("hmx-wtest-stale").unwrap(); // last session: the server exits on its own
+    let start = Instant::now();
+    while g.tmux.socket_path().unwrap().is_some() {
+        assert!(start.elapsed() < Duration::from_secs(3), "server did not exit");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(path.exists(), "precondition: tmux leaves the socket file when it exits by itself");
+    g.tmux.kill_server().unwrap();
+    assert!(!path.exists(), "stale socket file kept: {}", path.display());
+}
