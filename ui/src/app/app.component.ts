@@ -177,7 +177,9 @@ function typingInField(el: Element | null): boolean {
             <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
           </button>
           <div class="spacer" data-tauri-drag-region></div>
-          <hmx-usage-meter [usage]="usage()" [status]="usageStatus()" />
+          @if (settings().usageMeter) {
+            <hmx-usage-meter [usage]="usage()" [status]="usageStatus()" />
+          }
           <button
             type="button"
             class="palette-btn"

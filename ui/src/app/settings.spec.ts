@@ -18,6 +18,7 @@ describe('validateSettings', () => {
   });
 
   it('usage poll interval: 1, 2 or 5 minutes only', () => {
+    expect(DEFAULT_SETTINGS.usageMeter).toBe(true);
     expect(DEFAULT_SETTINGS.usageBackground).toBe(true);
     expect(DEFAULT_SETTINGS.usagePollMins).toBe(1);
     for (const m of [1, 2, 5]) expect(validateSettings({ ...ok, usagePollMins: m })).toBeNull();

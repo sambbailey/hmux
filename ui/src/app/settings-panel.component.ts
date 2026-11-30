@@ -236,6 +236,14 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
             <div class="group usage-poll">
               <div class="row">
                 <div class="text">
+                  <div class="label">Show usage in the title bar</div>
+                  <div class="note">The session and week rings at the top right. Off also stops checking usage.</div>
+                </div>
+                <button type="button" role="switch" class="switch" aria-label="Show usage in the title bar"
+                  [attr.aria-checked]="local().usageMeter" (click)="patch({ usageMeter: !local().usageMeter })"><span></span></button>
+              </div>
+              <div class="row">
+                <div class="text">
                   <div class="label">Check usage in the background</div>
                   <div class="note">
                     Asks Claude Code for your plan usage so the meter stays fresh while idle. No model turn, no quota

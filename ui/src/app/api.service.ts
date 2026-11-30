@@ -74,6 +74,8 @@ export interface SettingsDto {
   hmuxStatusline: boolean;
   /** `opus` / `sonnet` / `haiku` for new agents (`--model`); absent or null = Claude Code's default. */
   defaultModel?: string | null;
+  /** Show the plan-usage meter in the title bar; off also stops usage polling. */
+  usageMeter: boolean;
   /** Keep checking plan usage while hmux is in the background (every 5 min). */
   usageBackground: boolean;
   /** Foreground usage check interval in minutes: 1, 2 or 5. */

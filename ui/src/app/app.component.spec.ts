@@ -69,7 +69,7 @@ function setup(
     appFlavor: async () => 'prod',
     createWorkspace: async () => ({}),
     createAgent: async () => ({}),
-    getSettings: vi.fn(async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 13, hmuxStatusline: false, usageBackground: true, usagePollMins: 1 })),
+    getSettings: vi.fn(async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 13, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1 })),
     updateSettings: vi.fn(async (x: unknown) => x),
     hooksStatus: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
     reinstallHooks: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
@@ -316,6 +316,22 @@ describe('AppComponent', () => {
       f.destroy();
     });
 
+    it('usage_meter_is_removed_when_the_setting_is_off_and_back_when_on', async () => {
+      const h = setup(twoAgents, {
+        getUsage: async () => ({ fiveHour: { pct: 40, resetsAt: null }, sevenDay: null, observedMs: Date.now(), source: 'statusline' }),
+      });
+      const f = await render();
+      expect(el(f).querySelector('hmx-usage-meter')).not.toBeNull();
+      const base = { claudeArgs: '', banners: true, sound: true, fontSize: 13, hmuxStatusline: false, usageBackground: true, usagePollMins: 1 };
+      h['settings']({ ...base, usageMeter: false });
+      await settle(f);
+      expect(el(f).querySelector('hmx-usage-meter')).toBeNull();
+      h['settings']({ ...base, usageMeter: true });
+      await settle(f);
+      expect(el(f).querySelector('hmx-usage-meter')).not.toBeNull();
+      f.destroy();
+    });
+
     it('usage_meter_uses_fetched_usage_on_start', async () => {
       setup(twoAgents, {
         getUsage: async () => ({ fiveHour: { pct: 40, resetsAt: null }, sevenDay: null, observedMs: Date.now() }),
@@ -327,12 +343,12 @@ describe('AppComponent', () => {
 
     it('passes_font_size_to_the_pane_and_follows_saves_and_events', async () => {
       const h = setup(twoAgents, {
-        getSettings: async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 15, hmuxStatusline: false, usageBackground: true, usagePollMins: 1 }),
+        getSettings: async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 15, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1 }),
       });
       const f = await render();
       const size = () => f.debugElement.query((d) => d.name === 'hmx-terminal-pane')!.componentInstance.fontSize();
       expect(size()).toBe(15);
-      h['settings']({ claudeArgs: '', banners: true, sound: true, fontSize: 17, hmuxStatusline: false, usageBackground: true, usagePollMins: 1 });
+      h['settings']({ claudeArgs: '', banners: true, sound: true, fontSize: 17, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1 });
       await settle(f);
       expect(size()).toBe(17);
       gear(f).click();
@@ -341,7 +357,7 @@ describe('AppComponent', () => {
       await settle(f);
       el(f).querySelector<HTMLButtonElement>('button[aria-label="Increase font size"]')!.click();
       await settle(f);
-      expect(h.api.updateSettings).toHaveBeenCalledWith({ claudeArgs: '', banners: true, sound: true, fontSize: 18, hmuxStatusline: false, usageBackground: true, usagePollMins: 1 });
+      expect(h.api.updateSettings).toHaveBeenCalledWith({ claudeArgs: '', banners: true, sound: true, fontSize: 18, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1 });
       gear(f).click();
       await settle(f);
       expect(size()).toBe(18);

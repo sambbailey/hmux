@@ -278,6 +278,21 @@ describe('SettingsPanelComponent', () => {
     expect(sw().getAttribute('aria-checked')).toBe('false');
   });
 
+  it('usage meter toggle saves usageMeter on and off', async () => {
+    const { f, q, api } = setup();
+    await settle(f);
+    await nav(f, 'Claude Code');
+    const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Show usage in the title bar"]');
+    expect(sw().getAttribute('aria-checked')).toBe('true');
+    sw().click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, usageMeter: false });
+    expect(sw().getAttribute('aria-checked')).toBe('false');
+    sw().click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, usageMeter: true });
+  });
+
   it('usage polling: background toggle and interval select save the settings', async () => {
     const { f, q, api, el } = setup();
     await settle(f);
