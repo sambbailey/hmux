@@ -635,6 +635,63 @@ pub fn reinstall_hooks() -> CmdResult<HooksStatus> {
     Ok(hooks_setup::status_for(crate::FLAVOR))
 }
 
+/// The ACP runtime (set at app setup).
+fn acp(state: &AppState) -> CmdResult<&crate::acp_runtime::AcpRuntime> {
+    state.acp.get().ok_or_else(|| "Claude tabs are not ready".to_string())
+}
+
+/// Send a prompt to a Claude (ACP) tab, starting its adapter if needed.
+#[tauri::command]
+pub fn acp_prompt(state: State<'_, AppState>, agent_id: String, text: String) -> CmdResult<()> {
+    if text.trim().is_empty() {
+        return Err("empty prompt".into());
+    }
+    acp(&state)?.prompt(&agent_id, &text).map_err(err)
+}
+
+/// Cancel a Claude tab's running turn.
+#[tauri::command]
+pub fn acp_cancel(state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
+    acp(&state)?.cancel(&agent_id);
+    Ok(())
+}
+
+/// Answer a Claude tab's open permission request.
+#[tauri::command]
+pub fn acp_permission(state: State<'_, AppState>, agent_id: String, request_id: String, option_id: String) -> CmdResult<()> {
+    acp(&state)?.answer_permission(&agent_id, &request_id, &option_id).map_err(err)
+}
+
+#[derive(Serialize)]
+pub struct AcpBlocksDto {
+    pub blocks: Vec<crate::acp_runtime::ChatBlock>,
+    pub next: usize,
+}
+
+/// A Claude tab's conversation from block `from`.
+#[tauri::command]
+pub fn acp_blocks(state: State<'_, AppState>, agent_id: String, from: usize) -> CmdResult<AcpBlocksDto> {
+    let (blocks, next) = acp(&state)?.blocks_page(&agent_id, from);
+    Ok(AcpBlocksDto { blocks, next })
+}
+
+/// A Claude tab's state.
+#[tauri::command]
+pub fn acp_state(state: State<'_, AppState>, agent_id: String) -> CmdResult<crate::acp_runtime::AcpTabState> {
+    Ok(acp(&state)?.state(&agent_id))
+}
+
+/// Open a Terminal tab running the user's Claude Code so they can log in.
+#[tauri::command]
+pub fn acp_login(state: State<'_, AppState>, workspace_id: String) -> CmdResult<AgentDto> {
+    let path = hmux_core::paths::login_path();
+    let claude = crate::acp_runtime::launch::find_claude(Some(std::ffi::OsStr::new(&path)), dirs::home_dir().as_deref())
+        .ok_or_else(|| "Claude Code isn't installed".to_string())?;
+    let id = state.open_claude_login(&WorkspaceId(workspace_id), &claude).map_err(|e| format!("{e:#}"))?;
+    let store = lock(&state.store);
+    Ok(AgentDto::from(store.agent(&id).expect("just added")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -367,3 +367,16 @@ fn unknown_agent_is_an_error() {
     let f = fx(Script::default());
     assert!(matches!(f.rt.prompt("nope", "hi"), Err(AcpError::UnknownAgent)));
 }
+
+#[test]
+fn blocks_page_returns_from_offset_and_next() {
+    let f = fx(Script::default());
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("reply", || texts(&f) == ["hi", "hello"]);
+    let (all, next) = f.rt.blocks_page(&f.id, 0);
+    assert_eq!((all.len(), next), (2, 2));
+    let (tail, next) = f.rt.blocks_page(&f.id, 1);
+    assert_eq!((tail.len(), next), (1, 2));
+    assert_eq!(f.rt.blocks_page(&f.id, 9), (vec![], 2));
+    assert_eq!(f.rt.blocks_page("nope", 0), (vec![], 0));
+}

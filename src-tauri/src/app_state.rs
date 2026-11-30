@@ -819,6 +819,14 @@ impl AppState {
         Ok(())
     }
 
+    /// Open a Terminal tab named "Claude login" running `claude`, for a
+    /// Claude tab whose adapter reports it isn't logged in. hmux never sees
+    /// the login itself.
+    pub fn open_claude_login(&self, ws: &WorkspaceId, claude: &Path) -> anyhow::Result<AgentId> {
+        let command = claude_login_command(&default_shell(), claude);
+        self.spawn_agent_full(ws, Some("Claude login"), AgentKind::Shell, Some(command), None, None)
+    }
+
     /// Add an agent to the store and start its tmux session running
     /// `command` (default: [`CoreState::default_agent_command`]). On tmux failure the
     /// agent is removed again.
@@ -983,6 +991,18 @@ pub fn sidecar_path() -> Option<PathBuf> {
     Some(exe.parent()?.join("hmux-hook"))
 }
 
+/// `s` as one single-quoted shell word.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// A Terminal tab that runs the user's Claude Code (so they can `/login`),
+/// then stays open as a login shell.
+pub fn claude_login_command(shell: &str, claude: &Path) -> Vec<String> {
+    let line = format!("{}; exec {} -l", sh_quote(&claude.to_string_lossy()), sh_quote(shell));
+    vec![shell.into(), "-l".into(), "-c".into(), line]
+}
+
 /// Command for the autotest agent: `HMUX_AUTOTEST_AGENT_CMD` run through
 /// the login shell, else the default (real claude).
 pub fn autotest_command(cmd: Option<String>) -> Vec<String> {
@@ -998,6 +1018,15 @@ mod tests {
     fn session_path_prepends_bin_dir() {
         assert_eq!(session_path("/usr/bin:/bin", Some(Path::new("/d/bin"))), "/d/bin:/usr/bin:/bin");
         assert_eq!(session_path("", Some(Path::new("/d/bin"))), "/d/bin");
+    }
+
+    #[test]
+    fn claude_login_command_runs_claude_then_a_shell() {
+        let c = claude_login_command("/bin/zsh", std::path::Path::new("/Users/x/my apps/claude"));
+        assert_eq!(c[..3], ["/bin/zsh", "-l", "-c"]);
+        assert_eq!(c[3], "'/Users/x/my apps/claude'; exec '/bin/zsh' -l");
+        let q = claude_login_command("/bin/sh", std::path::Path::new("/a/it's/claude"));
+        assert_eq!(q[3], "'/a/it'\\''s/claude'; exec '/bin/sh' -l");
     }
 
     #[test]
@@ -1736,6 +1765,15 @@ mod tests {
             assert!(format!("{e:#}").contains("not a terminal tab"), "{e:#}");
             let (c, sc) = spawn(&f);
             assert_eq!(f.state.tmux_session_of(&c.0).unwrap(), sc);
+        }
+
+        #[test]
+        fn open_claude_login_makes_a_terminal_tab() {
+            let f = fx();
+            let id = f.state.open_claude_login(&f.ws, std::path::Path::new("/bin/true")).unwrap();
+            let st = lock(&f.state.store);
+            let a = st.agent(&id).unwrap();
+            assert_eq!((a.kind, a.name.as_str()), (AgentKind::Shell, "Claude login"));
         }
 
         #[test]

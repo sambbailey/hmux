@@ -180,6 +180,15 @@ impl AcpRuntime {
         lock(&self.0.tabs).get(agent_id).map(|t| t.conv.blocks_from(from).to_vec()).unwrap_or_default()
     }
 
+    /// The tab's blocks from `from`, and the index to ask from next.
+    pub fn blocks_page(&self, agent_id: &str, from: usize) -> (Vec<ChatBlock>, usize) {
+        let tabs = lock(&self.0.tabs);
+        match tabs.get(agent_id) {
+            Some(t) => (t.conv.blocks_from(from).to_vec(), t.conv.len()),
+            None => (Vec::new(), 0),
+        }
+    }
+
     /// Send a prompt, starting the adapter first if needed.
     pub fn prompt(&self, agent_id: &str, text: &str) -> Result<(), AcpError> {
         let cwd = {
