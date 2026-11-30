@@ -90,6 +90,7 @@ function setup(
     onAgentUpdated: async (cb: any) => ((handlers['updated'] = cb), () => {}),
     onAgentModel: async (cb: any) => ((handlers['model'] = cb), () => {}),
     onTeammatesChanged: async (cb: any) => ((handlers['teammates'] = cb), () => {}),
+    onSubagentsChanged: async (cb: any) => ((handlers['subagents'] = cb), () => {}),
     focusTeammate: vi.fn(async () => {}),
     onWorkspacesChanged: async (cb: any) => ((handlers['wsChanged'] = cb), () => {}),
     onWorkspaceRemoved: async (cb: any) => ((handlers['wsRemoved'] = cb), () => {}),
@@ -1046,6 +1047,76 @@ describe('AppComponent', () => {
       press({ code: 'ArrowLeft', metaKey: true, altKey: true });
       await settle(f);
       expect(h.api.focusTeammate).toHaveBeenLastCalledWith('a1', '%1');
+    });
+
+    describe('subagent chips', () => {
+      const subs = (n: number, running = n) =>
+        Array.from({ length: n }, (_, i) => ({
+          id: `s${i}`,
+          agentType: 'general-purpose',
+          label: `task ${i}`,
+          startedMs: 1_000,
+          running: i < running,
+          lastTool: i === 0 ? 'Bash' : undefined,
+        }));
+      const withSubs = (n: number, running = n, extra: Record<string, unknown> = {}): StateDto => ({
+        workspaces: [
+          {
+            id: 'w1',
+            name: 'Scran',
+            path: '/x',
+            agents: [{ id: 'a1', name: 'lead', status: 'idle', subagents: subs(n, running), ...extra }, { id: 'a2', name: 'solo', status: 'idle' }],
+          },
+        ],
+        selectedWorkspaceId: 'w1',
+      });
+      const chips = (f: { nativeElement: HTMLElement }) =>
+        Array.from(f.nativeElement.querySelectorAll<HTMLElement>('.chrome .chip'));
+
+      it('two running subagents are two quiet chips and a ◯ 2 badge while the lead stays idle', async () => {
+        setup(withSubs(2));
+        const f = await render();
+        expect(chips(f).map((c) => c.querySelector('.name')!.textContent)).toEqual(['task 0', 'task 1']);
+        expect(chips(f)[0].title).toContain('Bash');
+        expect(rows(f)[0].getAttribute('data-status')).toBe('idle');
+        expect(rows(f)[0].querySelector('.sub-badge')!.textContent!.trim()).toBe('◯ 2');
+        expect(f.nativeElement.querySelector('.chrome .tray')).not.toBeNull();
+      });
+
+      it('no badge when nothing is running, but finished chips stay', async () => {
+        setup(withSubs(2, 0));
+        const f = await render();
+        expect(chips(f).length).toBe(2);
+        expect(rows(f)[0].querySelector('.sub-badge')).toBeNull();
+        expect(chips(f)[0].classList).toContain('done');
+      });
+
+      it('seven subagents show five chips and a +2 overflow that lists the rest', async () => {
+        setup(withSubs(7));
+        const f = await render();
+        expect(chips(f).length).toBe(5);
+        const el: HTMLElement = f.nativeElement;
+        const more = el.querySelector<HTMLButtonElement>('.chrome .chip-more')!;
+        expect(more.textContent!.trim()).toBe('+2');
+        more.click();
+        await settle(f);
+        expect(Array.from(el.querySelectorAll('.chrome .chip-pop li')).map((l) => l.textContent!.trim())).toEqual([
+          expect.stringContaining('task 5'),
+          expect.stringContaining('task 6'),
+        ]);
+      });
+
+      it('a subagents-changed event updates and clears the chips', async () => {
+        const h = setup(withSubs(2));
+        const f = await render();
+        h['subagents']({ agentId: 'a1', subagents: subs(3) });
+        await settle(f);
+        expect(chips(f).length).toBe(3);
+        h['subagents']({ agentId: 'a1', subagents: [] });
+        await settle(f);
+        expect(chips(f).length).toBe(0);
+        expect(f.nativeElement.querySelector('.chrome .tray')).toBeNull();
+      });
     });
 
     it('a focused teammate that disappears sends the view back to the lead', async () => {

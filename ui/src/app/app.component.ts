@@ -27,6 +27,7 @@ import { WorkspaceMenuService } from './workspace-menu.service';
 import { ProjectMenuComponent } from './project-menu.component';
 import { NewAgentMenuComponent } from './new-agent-menu.component';
 import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
+import { chipState, subagentTitle } from './subagent-chips';
 import { AgentIconComponent } from './agent-icon.component';
 import { CommandPaletteComponent, PaletteEntry } from './command-palette.component';
 import { formatElapsed } from './elapsed';
@@ -101,7 +102,7 @@ function typingInField(el: Element | null): boolean {
               (wheel)="onStripWheel($event)"
             >
               @for (a of w.agents; track a.id; let i = $index) {
-                <div class="grp" [class.tray]="a.teammates?.length">
+                <div class="grp" [class.tray]="a.teammates?.length || a.subagents?.length">
                 <div
                   class="tab"
                   role="presentation"
@@ -138,6 +139,9 @@ function typingInField(el: Element | null): boolean {
                       <span class="sr">{{ statusText(a) }}</span>
                     </button>
                     @if (isClaude(a)) {
+                      @if (chipState(a).running > 0) {
+                        <span class="meta sub-badge mono" [title]="chipState(a).running + ' background agents running'" aria-hidden="true">◯ {{ chipState(a).running }}</span>
+                      }
                       @switch (a.status) {
                         @case ('running') {
                           @if (elapsed(a); as t) {
@@ -198,6 +202,32 @@ function typingInField(el: Element | null): boolean {
                           <svg class="meta check" aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
                         }
                       </div>
+                    }
+                  }
+                  @let cs = chipState(a);
+                  @if (cs.chips.length) {
+                    @for (c of cs.chips; track c.id) {
+                      <span class="chip" [class.done]="!c.running" [title]="subagentTitle(c)" [attr.aria-label]="subagentTitle(c)">
+                        <span class="chip-dot" aria-hidden="true"></span>
+                        <span class="name">{{ c.label || c.agentType }}</span>
+                        @if (c.running) {
+                          <span class="chip-time mono" aria-hidden="true">{{ sinceStart(c.startedMs) }}</span>
+                        } @else {
+                          <svg class="chip-check" aria-hidden="true" width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
+                        }
+                      </span>
+                    }
+                    @if (cs.overflow.length) {
+                      <span class="chip-more-wrap">
+                        <button type="button" class="chip-more" [attr.aria-expanded]="chipsOpen() === a.id" aria-label="More subagents" (click)="chipsOpen.set(chipsOpen() === a.id ? null : a.id)">+{{ cs.overflow.length }}</button>
+                        @if (chipsOpen() === a.id) {
+                          <ul class="chip-pop hmx-pop">
+                            @for (c of cs.overflow; track c.id) {
+                              <li [title]="subagentTitle(c)">{{ c.label || c.agentType }} <span class="mono">{{ c.running ? sinceStart(c.startedMs) : '✓' }}</span></li>
+                            }
+                          </ul>
+                        }
+                      </span>
                     }
                   }
                 </div>
@@ -698,6 +728,7 @@ export class AppComponent implements OnInit, OnDestroy {
         ),
       ),
       this.api.onTeammatesChanged((e) => this.onTeammates(e.agentId, e.teammates)),
+      this.api.onSubagentsChanged((e) => this.patchAgent(e.agentId, { subagents: e.subagents })),
       this.api.onWorkspacesChanged(() => void this.refetch()),
       this.api.onWorkspaceRemoved((e) => this.dropWorkspace(e.workspaceId)),
       this.api.onSettingsChanged((s) => this.settings.set(s)),
@@ -837,6 +868,13 @@ export class AppComponent implements OnInit, OnDestroy {
     return trayState(a, this.isCol(a.id));
   }
   protected readonly mateColor = mateColor;
+  protected readonly chipState = chipState;
+  protected readonly subagentTitle = subagentTitle;
+  protected readonly chipsOpen = signal<string | null>(null);
+
+  protected sinceStart(startedMs: number): string {
+    return formatElapsed(this.now() - startedMs);
+  }
 
   protected isCol(leadId: string): boolean {
     return this.collapsedLeads()[leadId] ?? isCollapsed(leadId);

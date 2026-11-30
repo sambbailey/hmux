@@ -120,3 +120,26 @@ body {
 .chrome .mate-dot[data-status='running'] { opacity: 1; animation: mate-pulse 1.8s ease-in-out infinite; }
 @keyframes mate-pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .chrome .mate-dot[data-status='running'] { animation: none; } }
+
+/* Subagent chips: quiet, smaller than tabs, no colour. */
+.chrome .chip {
+  flex: none; display: flex; align-items: center; gap: 6px; height: 22px; max-width: 170px; padding: 0 8px;
+  border-radius: 6px; font-size: 11.5px; color: var(--text-3);
+}
+.chrome .chip .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chrome .chip-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; border: 1px solid currentColor; box-sizing: border-box; }
+.chrome .chip:not(.done) .chip-dot { background: var(--st-running); border-color: var(--st-running); animation: mate-pulse 1.8s ease-in-out infinite; }
+.chrome .chip.done { opacity: 0.7; }
+.chrome .chip-time { flex: none; font-size: 10.5px; }
+.chrome .chip-check { flex: none; color: var(--st-done); }
+.chrome .sub-badge { font-size: 11px; color: var(--text-3); }
+.chrome .chip-more-wrap { position: relative; flex: none; }
+.chrome .chip-more {
+  height: 22px; padding: 0 7px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3);
+  font: inherit; font-size: 11.5px; cursor: default;
+}
+.chrome .chip-more:hover { background: var(--hover); color: var(--text); }
+.chrome .chip-pop {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; margin: 0; padding: 6px; list-style: none; min-width: 180px;
+}
+.chrome .chip-pop li { display: flex; justify-content: space-between; gap: 12px; padding: 5px 8px; border-radius: 6px; color: var(--text-2); font-size: 12px; white-space: nowrap; }

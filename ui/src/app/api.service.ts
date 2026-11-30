@@ -33,6 +33,23 @@ export interface AgentDto {
   contextPct?: number | null;
   /** Agent-team teammates of this (lead) agent; absent when no team runs. */
   teammates?: TeammateDto[];
+  /** Background subagents of this agent (running first); absent when none. */
+  subagents?: SubagentDto[];
+}
+/** A background subagent, shown as a quiet chip in its lead's tray. */
+export interface SubagentDto {
+  id: string;
+  agentType: string;
+  /** Claude's short description of the job. */
+  label?: string | null;
+  startedMs: number;
+  running: boolean;
+  lastTool?: string | null;
+  lastMessage?: string | null;
+}
+export interface SubagentsEvent {
+  agentId: string;
+  subagents: SubagentDto[];
 }
 /** A teammate: another pane of the lead's tmux session. */
 export interface TeammateDto {
@@ -281,6 +298,9 @@ export class HmuxApi {
   }
   onAgentModel(cb: (e: AgentModelEvent) => void): Promise<Unlisten> {
     return this.on<AgentModelEvent>('agent-model', cb);
+  }
+  onSubagentsChanged(cb: (e: SubagentsEvent) => void): Promise<Unlisten> {
+    return this.on<SubagentsEvent>('subagents-changed', cb);
   }
   onTeammatesChanged(cb: (e: TeammatesEvent) => void): Promise<Unlisten> {
     return this.on<TeammatesEvent>('teammates-changed', cb);

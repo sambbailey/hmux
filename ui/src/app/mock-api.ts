@@ -9,6 +9,7 @@ import type {
   AgentKind,
   AgentModelEvent,
   TeammatesEvent,
+  SubagentsEvent,
   AgentStatusEvent,
   AgentUpdatedEvent,
   HmuxApi,
@@ -419,6 +420,9 @@ export class MockHmuxApi implements Api {
     return { ...a };
   }
   async focusTeammate(_agentId: string, _paneId: string | null): Promise<void> {}
+  onSubagentsChanged(cb: (e: SubagentsEvent) => void): Promise<Unlisten> {
+    return this.on('subagents-changed', cb);
+  }
   onTeammatesChanged(cb: (e: TeammatesEvent) => void): Promise<Unlisten> {
     return this.on('teammates-changed', cb);
   }
