@@ -16,7 +16,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { AcpCommand, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, PermissionOption } from './api.service';
-import { ClaudeActionId, slashMenu } from './claude-actions';
+import { ClaudeActionId, actionsMenu, lockAccountRows, slashMenu } from './claude-actions';
 import { CommandMenuComponent } from './command-menu.component';
 import { TranscriptBlocksComponent } from './transcript-blocks.component';
 import { VERBS, formatElapsed } from './transcript-status';
@@ -59,6 +59,23 @@ export class ChatDrafts {
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [TranscriptBlocksComponent, CommandMenuComponent],
   template: `
+    <button
+      #moreBtn
+      type="button"
+      class="more"
+      aria-label="More actions"
+      aria-haspopup="menu"
+      [attr.aria-expanded]="actionsOpen()"
+      title="More actions"
+      (click)="toggleActions()"
+    >
+      <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="2.5" cy="7" r="1.15" fill="currentColor"/><circle cx="7" cy="7" r="1.15" fill="currentColor"/><circle cx="11.5" cy="7" r="1.15" fill="currentColor"/></svg>
+    </button>
+    @if (actionsOpen()) {
+      <div #actionsPop class="actions-pop">
+        <hmx-command-menu #amenu [sections]="actionSections()" ariaLabel="Claude actions" listId="hmx-actions-list" (picked)="onActionPick($event)" (closed)="closeActions(true)" />
+      </div>
+    }
     <div #scroller class="body" tabindex="-1" aria-label="Conversation" aria-live="off">
       @if (items().length === 0 && !pending()) {
         @if (resuming()) {
@@ -105,7 +122,7 @@ export class ChatDrafts {
           }
         </div>
         @if (n.kind === 'login') {
-          <button type="button" class="secondary" (click)="login.emit()">Log in</button>
+          <button type="button" class="secondary" [disabled]="acting() === 'login'" (click)="login.emit()">Log in</button>
         } @else if (n.kind === 'crashed') {
           <button type="button" class="secondary restart" (click)="restart()">Restart</button>
         }
@@ -184,7 +201,10 @@ export class ChatDrafts {
     </div>
   `,
   styles: `
-    :host { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--pane-bg); }
+    :host { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--pane-bg); position: relative; }
+    .more { position: absolute; top: 6px; right: 8px; z-index: 6; width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }
+    .more:hover, .more[aria-expanded='true'] { background: var(--hover, rgba(255, 255, 255, 0.08)); color: var(--text); }
+    .actions-pop { position: absolute; top: 36px; right: 8px; z-index: 7; width: 260px; }
     /* The tab body already insets 24px left / 20px right, like a terminal. */
     .body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 12px; outline: none; display: flex; flex-direction: column; }
     /* Prose reads badly at full window width: one left-aligned column. */
@@ -346,7 +366,7 @@ export class ChatPaneComponent implements OnInit {
   /** Progress or failure of the last menu action (login, logout, reload). */
   private readonly actionNote = signal<string | null>(null);
   /** An action is in flight (its note is progress, not a failure). */
-  private acting = false;
+  protected readonly acting = signal<ClaudeActionId | null>(null);
   /** The text after `/` up to the caret, while the caret is in the first word of a draft that starts with `/`. */
   protected readonly slashQuery = computed<string | null>(() => {
     const d = this.draft();
@@ -357,8 +377,13 @@ export class ChatPaneComponent implements OnInit {
     return d.slice(1, caret);
   });
   protected readonly menuShown = computed(() => this.slashQuery() !== null && !this.slashDismissed());
-  protected readonly slashSections = computed(() => slashMenu(this.slashQuery() ?? '', this.auth(), this.adapterCommands()));
-  protected readonly menu = viewChild(CommandMenuComponent);
+  protected readonly slashSections = computed(() => lockAccountRows(slashMenu(this.slashQuery() ?? '', this.auth(), this.adapterCommands()), this.acting() !== null));
+  protected readonly menu = viewChild<CommandMenuComponent>('menu');
+  protected readonly actionsOpen = signal(false);
+  protected readonly actionSections = computed(() => lockAccountRows(actionsMenu(this.auth()), this.acting() !== null));
+  private readonly amenu = viewChild<CommandMenuComponent>('amenu');
+  private readonly moreBtn = viewChild<ElementRef<HTMLElement>>('moreBtn');
+  private readonly actionsPop = viewChild<ElementRef<HTMLElement>>('actionsPop');
   protected readonly notice = computed<{ kind: 'login' | 'install' | 'crashed' | 'action'; title: string; text: string; detail?: string } | null>(() => {
     const s = this.state();
     const note = this.actionNote();
@@ -421,6 +446,22 @@ export class ChatPaneComponent implements OnInit {
     // Fresh account line whenever the menu opens.
     effect(() => {
       if (this.menuShown()) untracked(() => this.refreshAuth());
+    });
+    // Focus the ⋯ menu when it opens.
+    effect(() => {
+      const m = this.amenu();
+      if (m) untracked(() => m.focus());
+    });
+    // Outside click closes the ⋯ menu.
+    effect((onCleanup) => {
+      if (!this.actionsOpen()) return;
+      const h = (e: Event) => {
+        const t = e.target as Node | null;
+        if (t && (this.moreBtn()?.nativeElement.contains(t) || this.actionsPop()?.nativeElement.contains(t))) return;
+        this.closeActions(false);
+      };
+      document.addEventListener('pointerdown', h, true);
+      onCleanup(() => document.removeEventListener('pointerdown', h, true));
     });
     // Tick the elapsed time while a turn runs.
     effect((onCleanup) => {
@@ -521,7 +562,7 @@ export class ChatPaneComponent implements OnInit {
 
   /** Drop a failed action's note (not the progress note of one still running). */
   private clearFailure(): void {
-    if (!this.acting) this.actionNote.set(null);
+    if (this.acting() === null) this.actionNote.set(null);
   }
 
   protected syncCaret(): void {
@@ -530,7 +571,34 @@ export class ChatPaneComponent implements OnInit {
   }
 
   private refreshAuth(): void {
-    void this.api.authStatus().then((a) => this.auth.set(a)).catch(() => {});
+    void this.api
+      .authStatus()
+      .then((a) => {
+        // A new object would re-render the open menus and snap their active row to the first.
+        const c = this.auth();
+        const same = c && c.loggedIn === a.loggedIn && c.email === a.email && c.orgName === a.orgName && c.plan === a.plan;
+        if (!same) this.auth.set(a);
+      })
+      .catch(() => {});
+  }
+
+  protected toggleActions(): void {
+    if (this.actionsOpen()) {
+      this.closeActions(true);
+      return;
+    }
+    this.refreshAuth();
+    this.actionsOpen.set(true);
+  }
+
+  protected closeActions(refocus: boolean): void {
+    this.actionsOpen.set(false);
+    if (refocus) this.moreBtn()?.nativeElement.focus({ preventScroll: true });
+  }
+
+  protected onActionPick(id: string): void {
+    this.closeActions(true);
+    void this.runAction(id.slice('action:'.length) as ClaudeActionId);
   }
 
   protected onPick(id: string): void {
@@ -559,7 +627,8 @@ export class ChatPaneComponent implements OnInit {
   /** Run a Claude account/agent action (from the `/` menu or the `⋯` menu). */
   protected async runAction(id: ClaudeActionId): Promise<void> {
     const verb = { login: 'log in', logout: 'log out', reload: 'reload' }[id];
-    this.acting = true;
+    if (this.acting() !== null && id !== 'reload') return;
+    this.acting.set(id);
     this.actionNote.set(id === 'login' ? 'Finish logging in in your browser…' : null);
     try {
       if (id === 'login') {
@@ -574,7 +643,7 @@ export class ChatPaneComponent implements OnInit {
     } catch (e) {
       this.actionNote.set(`Couldn't ${verb}: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
-      this.acting = false;
+      this.acting.set(null);
     }
     if (id !== 'reload') this.refreshAuth();
   }

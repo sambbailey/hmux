@@ -117,6 +117,11 @@ export class CommandMenuComponent {
     return this.sections().flatMap((s) => s.rows.filter((r) => r.enabled).map((r) => r.id));
   }
 
+  /** Focus the listbox so the menu handles its own keys. */
+  focus(): void {
+    this.host.nativeElement.querySelector<HTMLElement>('[role=listbox]')?.focus({ preventScroll: true });
+  }
+
   reset(): void {
     this.active.set(this.enabledIds()[0] ?? null);
   }

@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { Component, signal } from '@angular/core';
+import { Component, signal, viewChild } from '@angular/core';
 import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpStateEvent, AcpTabState, AgentDto, ChatBlock, HmuxApi } from './api.service';
 import { ChatPaneComponent } from './chat-pane.component';
 
@@ -12,6 +12,7 @@ const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status
 class Host {
   agent = signal(agent());
   logins = 0;
+  pane = viewChild.required(ChatPaneComponent);
 }
 
 const text = (t: string): ChatBlock => ({ kind: 'text', text: t });
@@ -515,6 +516,142 @@ describe('ChatPaneComponent', () => {
       type(t.el, 'hi');
       await flush(t.f);
       expect(q(t.el, '.notice')).toBeNull();
+    });
+  });
+
+  describe('⋯ menu', () => {
+    const more = (el: HTMLElement) => q(el, 'button[aria-label="More actions"]')!;
+    const ids = (el: HTMLElement) => qa(el, '[role=option]').map((r) => r.getAttribute('data-id'));
+    const open = async (t: ReturnType<typeof setup>) => {
+      more(t.el).click();
+      await flush(t.f);
+    };
+    const row = (el: HTMLElement, id: string) => q(el, `[role=option][data-id="${id}"]`) as HTMLButtonElement;
+
+    it('⋯ opens Account and Agent sections', async () => {
+      const t = setup({ type: 'ready' });
+      await flush(t.f);
+      expect(more(t.el).getAttribute('aria-haspopup')).toBe('menu');
+      expect(more(t.el).getAttribute('aria-expanded')).toBe('false');
+      expect(q(t.el, '[role=listbox]')).toBeNull();
+      await open(t);
+      expect(more(t.el).getAttribute('aria-expanded')).toBe('true');
+      expect(qa(t.el, '.heading').map((h) => h.textContent)).toEqual(['Account', 'Agent']);
+      expect(ids(t.el)).toEqual(['action:login', 'action:logout', 'action:reload']);
+      expect(t.api.authStatus).toHaveBeenCalled();
+      expect(document.activeElement).toBe(q(t.el, '[role=listbox]'));
+    });
+
+    it('account line shows email and org', async () => {
+      const t = setup({ type: 'ready' }, [], { authStatus: vi.fn().mockResolvedValue({ loggedIn: true, email: 'a@b.c', orgName: 'Acme', plan: null }) });
+      await flush(t.f);
+      await open(t);
+      expect(q(t.el, '.note')!.textContent).toBe('a@b.c · Acme');
+    });
+
+    it('Switch Account… when logged in', async () => {
+      const t = setup({ type: 'ready' });
+      await flush(t.f);
+      await open(t);
+      expect(row(t.el, 'action:login').textContent).toContain('Switch Account…');
+    });
+
+    it('Log In… when not logged in', async () => {
+      const t = setup({ type: 'ready' }, [], { authStatus: vi.fn().mockResolvedValue({ loggedIn: false }) });
+      await flush(t.f);
+      await open(t);
+      expect(row(t.el, 'action:login').textContent).toContain('Log In…');
+    });
+
+    it('Log Out disabled when logged out', async () => {
+      const t = setup({ type: 'ready' }, [], { authStatus: vi.fn().mockResolvedValue({ loggedIn: false }) });
+      await flush(t.f);
+      await open(t);
+      expect(row(t.el, 'action:logout').disabled).toBe(true);
+    });
+
+    it('Reload Agent calls acpReload and closes the menu', async () => {
+      const t = setup({ type: 'ready' });
+      await flush(t.f);
+      await open(t);
+      row(t.el, 'action:reload').click();
+      await flush(t.f);
+      expect(t.api.acpReload).toHaveBeenCalledWith('a1');
+      expect(q(t.el, '[role=listbox]')).toBeNull();
+    });
+
+    it('outside click, Esc and a second click close it', async () => {
+      const t = setup({ type: 'ready' });
+      await flush(t.f);
+      await open(t);
+      input(t.el).dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      await flush(t.f);
+      expect(q(t.el, '[role=listbox]')).toBeNull();
+      await open(t);
+      q(t.el, '[role=listbox]')!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      await flush(t.f);
+      expect(q(t.el, '[role=listbox]')).not.toBeNull();
+      q(t.el, '[role=listbox]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await flush(t.f);
+      expect(q(t.el, '[role=listbox]')).toBeNull();
+      await open(t);
+      more(t.el).dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      more(t.el).click();
+      await flush(t.f);
+      expect(q(t.el, '[role=listbox]')).toBeNull();
+    });
+
+    it('a refresh returning the same status keeps the active row', async () => {
+      const t = setup({ type: 'ready' });
+      await flush(t.f);
+      await open(t);
+      q(t.el, '[role=listbox]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      await flush(t.f);
+      expect(q(t.el, '[role=option].active')!.getAttribute('data-id')).toBe('action:logout');
+      (t.f.componentInstance.pane() as unknown as { refreshAuth(): void }).refreshAuth();
+      await flush(t.f);
+      expect(q(t.el, '[role=option].active')!.getAttribute('data-id')).toBe('action:logout');
+    });
+
+    it('a second /login while the first is pending does not call authLogin again', async () => {
+      const t = setup({ type: 'ready' }, [], { authLogin: vi.fn().mockReturnValue(new Promise(() => {})) });
+      await flush(t.f);
+      type(t.el, '/login');
+      await flush(t.f);
+      key(t.el, 'Enter');
+      await flush(t.f);
+      type(t.el, '/login');
+      await flush(t.f);
+      expect(row(t.el, 'action:login').disabled).toBe(true);
+      key(t.el, 'Enter');
+      await flush(t.f);
+      expect(t.api.authLogin).toHaveBeenCalledTimes(1);
+      await open(t);
+      expect(row(t.el, 'action:login').disabled).toBe(true);
+      expect(row(t.el, 'action:logout').disabled).toBe(true);
+    });
+
+    it('a state event during an in-flight action keeps the pending note', async () => {
+      const t = setup({ type: 'ready' }, [], { authLogin: vi.fn().mockReturnValue(new Promise(() => {})) });
+      await flush(t.f);
+      type(t.el, '/login');
+      await flush(t.f);
+      key(t.el, 'Enter');
+      await flush(t.f);
+      t.pushState({ type: 'running' });
+      await flush(t.f);
+      expect(q(t.el, '.notice')!.textContent).toContain('Finish logging in in your browser…');
+    });
+
+    it('the not-logged-in Log in button is disabled while a login is in flight', async () => {
+      const t = setup({ type: 'not_logged_in' }, [], { authLogin: vi.fn().mockReturnValue(new Promise(() => {})) });
+      await flush(t.f);
+      expect((q(t.el, '.notice button') as HTMLButtonElement).disabled).toBe(false);
+      type(t.el, '/login');
+      await flush(t.f);
+      key(t.el, 'Enter');
+      await flush(t.f);
+      expect((q(t.el, '.notice button') as HTMLButtonElement).disabled).toBe(true);
     });
   });
 });

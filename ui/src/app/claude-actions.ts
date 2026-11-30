@@ -120,3 +120,12 @@ export function slashMenu(query: string, auth: AuthStatus | null, adapter: AcpCo
     { heading: 'Claude Code', rows: adapterRows },
   ].filter((s) => s.rows.length > 0);
 }
+
+/** Disable the account rows while an action is in flight. */
+export function lockAccountRows(sections: MenuSection[], locked: boolean): MenuSection[] {
+  if (!locked) return sections;
+  return sections.map((s) => ({
+    ...s,
+    rows: s.rows.map((r) => (r.id === 'action:login' || r.id === 'action:logout' ? { ...r, enabled: false } : r)),
+  }));
+}

@@ -112,4 +112,12 @@ describe('CommandMenuComponent', () => {
     expect(menu.activeDomId()).toBe('hmx-cmd-d');
     expect(el.querySelector('[role=listbox]')!.id).toBe(menu.listId());
   });
+
+  it('focus() focuses the listbox', () => {
+    const { el, menu } = setup();
+    document.body.appendChild(el);
+    menu.focus();
+    expect(document.activeElement).toBe(el.querySelector('[role=listbox]'));
+    el.remove();
+  });
 });
