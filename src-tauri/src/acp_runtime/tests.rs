@@ -380,3 +380,27 @@ fn blocks_page_returns_from_offset_and_next() {
     assert_eq!(f.rt.blocks_page(&f.id, 9), (vec![], 2));
     assert_eq!(f.rt.blocks_page("nope", 0), (vec![], 0));
 }
+
+#[test]
+fn resume_loads_history_without_a_prompt() {
+    let f = fx(Script { load: true, ..Script::default() });
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    // A relaunch: a fresh runtime over the same store.
+    let (l, fake) = launcher(Script { load: true, ..Script::default() });
+    let rt = AcpRuntime::new(f.core.clone(), f.sink.clone(), l);
+    assert!(rt.resume(&f.id));
+    wait_for("history", || rt.state(&f.id) == AcpTabState::Ready && rt.blocks(&f.id, 0).len() == 2);
+    let seen = lock(&fake.seen);
+    assert_eq!(seen.methods, ["initialize", "session/load", "session/set_mode"], "no prompt sent");
+    drop(seen);
+    assert!(!rt.resume(&f.id), "already running: nothing to do");
+}
+
+#[test]
+fn resume_without_a_stored_session_does_nothing() {
+    let f = fx(Script::default());
+    assert!(!f.rt.resume(&f.id));
+    assert_eq!(f.fake.launches.load(Ordering::SeqCst), 0);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted);
+}

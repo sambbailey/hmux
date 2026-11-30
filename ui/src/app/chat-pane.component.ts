@@ -49,7 +49,9 @@ export class ChatDrafts {
   template: `
     <div #scroller class="body" tabindex="-1" aria-label="Conversation" aria-live="off">
       @if (items().length === 0 && !pending()) {
-        @if (loaded()) {
+        @if (resuming()) {
+          <div class="loading" role="status">Loading conversation…</div>
+        } @else if (loaded()) {
           <div class="welcome">
             <svg class="logo" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="logo" fill="currentColor"/></svg>
             <h2>Claude</h2>
@@ -137,6 +139,7 @@ export class ChatDrafts {
     .logo { color: #c96f50; margin-bottom: 4px; }
     .welcome h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
     .welcome p { margin: 0; max-width: 340px; color: var(--text-2); text-wrap: pretty; }
+    .loading { padding: 14px 0; color: var(--text-3); font-size: 12px; }
     /* A message sent while Claude starts: shown dimmed until Claude has it. */
     .pending {
       margin: 4px 0 10px; padding: 8px 12px; border-radius: 6px; background: rgba(255, 255, 255, 0.05);
@@ -213,6 +216,8 @@ export class ChatPaneComponent implements OnInit {
   protected readonly state = signal<AcpTabState>({ type: 'not_started' });
   protected readonly blocks = signal<ChatBlock[]>([]);
   protected readonly loaded = signal(false);
+  /** A stored conversation is being loaded (the tab was opened after a relaunch). */
+  protected readonly resuming = signal(false);
   protected readonly draft = signal('');
   protected readonly now = signal(Date.now());
 
@@ -287,7 +292,13 @@ export class ChatPaneComponent implements OnInit {
   ngOnInit(): void {
     const id = this.agent().id;
     this.draft.set(this.drafts.get(id));
-    void this.api.acpState(id).then((s) => this.state.set(s)).catch(() => {});
+    void this.api
+      .acpState(id)
+      .then(async (s) => {
+        this.state.set(s);
+        if (s.type === 'not_started' && (await this.api.acpResume(id))) this.resuming.set(true);
+      })
+      .catch(() => {});
     void this.fetch(0).finally(() => this.loaded.set(true));
     const subs = [
       this.api.onAcpBlocks((e) => {
@@ -296,6 +307,7 @@ export class ChatPaneComponent implements OnInit {
       this.api.onAcpState((e) => {
         if (e.agentId !== this.agent().id) return;
         this.state.set(e.state);
+        if (e.state.type !== 'starting') this.resuming.set(false);
         // The prompt never went out (not logged in, crashed while starting): back to the composer.
         const p = this.pending();
         if (p !== null && ['not_logged_in', 'claude_not_installed', 'crashed'].includes(e.state.type)) {

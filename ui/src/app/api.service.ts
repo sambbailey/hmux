@@ -322,6 +322,10 @@ export class HmuxApi {
   acpBlocks(agentId: string, from: number): Promise<AcpBlocksPage> {
     return invoke<AcpBlocksPage>('acp_blocks', { agentId, from });
   }
+  /** Load a Claude tab's stored conversation (after a relaunch) without a prompt; false = nothing to resume. */
+  acpResume(agentId: string): Promise<boolean> {
+    return invoke<boolean>('acp_resume', { agentId });
+  }
   acpState(agentId: string): Promise<AcpTabState> {
     return invoke<AcpTabState>('acp_state', { agentId });
   }

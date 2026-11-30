@@ -675,6 +675,13 @@ pub fn acp_blocks(state: State<'_, AppState>, agent_id: String, from: usize) -> 
     Ok(AcpBlocksDto { blocks, next })
 }
 
+/// Load a Claude tab's stored conversation without a prompt (opened after a
+/// relaunch); false when there is nothing to resume or it already runs.
+#[tauri::command]
+pub fn acp_resume(state: State<'_, AppState>, agent_id: String) -> CmdResult<bool> {
+    Ok(acp(&state)?.resume(&agent_id))
+}
+
 /// A Claude tab's state.
 #[tauri::command]
 pub fn acp_state(state: State<'_, AppState>, agent_id: String) -> CmdResult<crate::acp_runtime::AcpTabState> {

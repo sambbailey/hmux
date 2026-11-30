@@ -531,6 +531,9 @@ export class MockHmuxApi implements Api {
     const t = this.acpTab(agentId);
     return { blocks: t.blocks.slice(from).map((b) => ({ ...b })), next: t.blocks.length };
   }
+  async acpResume(_agentId: string): Promise<boolean> {
+    return false;
+  }
   async acpState(agentId: string): Promise<AcpTabState> {
     return this.acpTab(agentId).state;
   }

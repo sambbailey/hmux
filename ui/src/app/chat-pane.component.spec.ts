@@ -26,6 +26,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     acpPrompt: vi.fn().mockResolvedValue(undefined),
     acpCancel: vi.fn().mockResolvedValue(undefined),
     acpPermission: vi.fn().mockResolvedValue(undefined),
+    acpResume: vi.fn().mockResolvedValue(false),
     restartAgent: vi.fn().mockResolvedValue(undefined),
     onAcpBlocks: vi.fn((cb: (e: AcpBlocksEvent) => void) => ((onBlocks = cb), Promise.resolve(() => {}))),
     onAcpState: vi.fn((cb: (e: AcpStateEvent) => void) => ((onState = cb), Promise.resolve(() => {}))),
@@ -233,5 +234,27 @@ describe('ChatPaneComponent', () => {
     expect(q(t.el, '.stop')).toBeNull();
     key(t.el, 'Escape');
     expect(t.api.acpCancel).not.toHaveBeenCalled();
+  });
+
+  it('opening a tab resumes its stored conversation and shows loading until it arrives', async () => {
+    const t = setup({ type: 'not_started' });
+    t.api.acpResume.mockResolvedValue(true);
+    await flush(t.f);
+    expect(t.api.acpResume).toHaveBeenCalledWith('a1');
+    expect(q(t.el, '.welcome')).toBeNull();
+    expect(q(t.el, '.loading')!.textContent).toContain('Loading conversation');
+    t.api.acpBlocks.mockResolvedValueOnce({ blocks: [prompt('old'), text('answer')], next: 2 });
+    t.pushBlocks(0);
+    t.pushState({ type: 'ready' });
+    await flush(t.f);
+    expect(q(t.el, '.loading')).toBeNull();
+    expect(t.el.textContent).toContain('answer');
+  });
+
+  it('nothing to resume: the welcome shows', async () => {
+    const t = setup({ type: 'not_started' });
+    await flush(t.f);
+    expect(q(t.el, '.welcome')).not.toBeNull();
+    expect(q(t.el, '.loading')).toBeNull();
   });
 });

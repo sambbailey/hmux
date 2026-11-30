@@ -208,8 +208,34 @@ impl AcpRuntime {
         }
         // Not running: start the adapter; the prompt goes out once it's ready.
         tab.queued = Some(text.to_string());
+        self.start(agent_id, tab, &cwd);
+        Ok(())
+    }
+
+    /// Start a tab's adapter just to load its stored conversation (after an
+    /// app relaunch), without sending anything to the model. False when there
+    /// is nothing to resume or the adapter already runs.
+    pub fn resume(&self, agent_id: &str) -> bool {
+        let Some(_) = self.session_id(agent_id) else { return false };
+        let cwd = {
+            let store = lock(&self.0.core.store);
+            let Some(a) = store.agent(&AgentId(agent_id.to_string())) else { return false };
+            let Some(w) = store.workspace(&a.workspace_id) else { return false };
+            w.path.clone()
+        };
+        let mut tabs = lock(&self.0.tabs);
+        let tab = tabs.entry(agent_id.to_string()).or_default();
+        if tab.conn.is_some() || tab.state() != AcpTabState::NotStarted {
+            return false;
+        }
+        self.start(agent_id, tab, &cwd);
+        true
+    }
+
+    /// Launch the adapter and send `initialize`; the reader takes it from there.
+    fn start(&self, agent_id: &str, tab: &mut Tab, cwd: &Path) {
         tab.stderr.clear();
-        match (self.0.launcher)(agent_id, &cwd) {
+        match (self.0.launcher)(agent_id, cwd) {
             Ok(sp) => {
                 let gen = {
                     let mut g = lock(&self.0.next_gen);
@@ -234,7 +260,6 @@ impl AcpRuntime {
                 self.set_state(agent_id, tab, AcpTabState::Starting);
                 eventlog::log(format!("acp {agent_id} start gen {gen}"));
                 self.spawn_readers(agent_id, gen, sp.stdout, sp.stderr);
-                Ok(())
             }
             Err(e) => {
                 eventlog::log(format!("acp {agent_id} launch failed: {e}"));
@@ -244,7 +269,6 @@ impl AcpRuntime {
                     LaunchError::AdapterMissing(_) => AcpTabState::Crashed { stderr_tail: e.to_string() },
                 };
                 self.set_state(agent_id, tab, state);
-                Ok(())
             }
         }
     }
