@@ -294,6 +294,7 @@ pub fn run() {
             #[cfg(feature = "qa")]
             commands::qa_result,
             commands::get_state,
+            commands::focus_teammate,
             commands::create_workspace,
             commands::select_workspace,
             commands::rename_workspace,

@@ -301,6 +301,28 @@ impl Tmux {
             .collect())
     }
 
+    /// Make `pane` (a `%N` id in `session`) the active pane, zoomed to fill
+    /// the window when `zoom` (and the window has other panes), else unzoomed.
+    /// Used to show an agent-team teammate in the lead's terminal view.
+    pub fn focus_pane(&self, session: &str, pane: &str, zoom: bool) -> anyhow::Result<()> {
+        let valid = pane.strip_prefix('%').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        if !valid {
+            bail!("not a tmux pane id: {pane:?}");
+        }
+        let panes = self.list_panes(session)?;
+        if !panes.iter().any(|p| p.id == pane) {
+            bail!("pane {pane} is not in session {session}");
+        }
+        if panes.iter().any(|p| p.zoomed) {
+            self.raw(&["resize-pane", "-Z", "-t", pane])?;
+        }
+        self.raw(&["select-pane", "-t", pane])?;
+        if zoom && panes.len() > 1 {
+            self.raw(&["resize-pane", "-Z", "-t", pane])?;
+        }
+        Ok(())
+    }
+
     /// Remove foreign terminal vars from the running server's global env and
     /// set [`identity_env`] there. Returns the names removed. No server: Ok,
     /// nothing to do (a server started by [`Tmux`] inherits a clean env).

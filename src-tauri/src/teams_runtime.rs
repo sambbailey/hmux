@@ -46,6 +46,20 @@ pub fn reconcile(team: Option<&Team>, live: &[PaneInfo], previous: &[Teammate]) 
         .collect()
 }
 
+/// Which pane to focus: a known teammate (zoomed) or, for `None`, the lead
+/// (unzoomed). Returns `(pane id, zoom)`.
+pub fn resolve_focus(
+    known: &[Teammate],
+    lead_pane: Option<&str>,
+    requested: Option<&str>,
+) -> Result<(String, bool), String> {
+    match requested {
+        Some(p) if known.iter().any(|t| t.pane_id == p) => Ok((p.to_string(), true)),
+        Some(p) => Err(format!("{p} is not a teammate of this agent")),
+        None => lead_pane.map(|l| (l.to_string(), false)).ok_or_else(|| "the lead's pane is unknown".to_string()),
+    }
+}
+
 /// One poll: for every running Claude agent with a known session id, find
 /// its team, check the panes in tmux and publish changes. With the setting
 /// off everything is cleared (once).
@@ -124,6 +138,15 @@ mod tests {
     }
     fn pane(id: &str, dead: bool) -> PaneInfo {
         PaneInfo { id: id.into(), dead, zoomed: false }
+    }
+
+    #[test]
+    fn resolve_focus_only_accepts_known_teammates_or_the_lead() {
+        let known = [Teammate { pane_id: "%1".into(), name: "a".into(), color: None, status: Status::Idle, done: false }];
+        assert_eq!(resolve_focus(&known, Some("%0"), Some("%1")), Ok(("%1".to_string(), true)));
+        assert_eq!(resolve_focus(&known, Some("%0"), None), Ok(("%0".to_string(), false)));
+        assert!(resolve_focus(&known, Some("%0"), Some("%7")).is_err(), "not a teammate");
+        assert!(resolve_focus(&known, None, None).is_err(), "lead pane unknown");
     }
 
     #[test]

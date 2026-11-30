@@ -134,6 +134,24 @@ pub fn get_state(state: State<'_, AppState>) -> StateDto {
     dto
 }
 
+/// Show a teammate in the lead's terminal (select + zoom its pane), or with
+/// no `pane_id` return to the lead (unzoomed).
+#[tauri::command]
+pub fn focus_teammate(
+    state: State<'_, AppState>,
+    agent_id: String,
+    pane_id: Option<String>,
+) -> CmdResult<()> {
+    let (session, lead_pane) = {
+        let store = lock(&state.store);
+        let a = store.agent(&AgentId(agent_id.clone())).ok_or_else(|| format!("unknown agent {agent_id}"))?;
+        (a.session.clone(), a.lead_pane.clone())
+    };
+    let known = lock(&state.teammates).get(&agent_id).cloned().unwrap_or_default();
+    let (pane, zoom) = crate::teams_runtime::resolve_focus(&known, lead_pane.as_deref(), pane_id.as_deref())?;
+    state.tmux.focus_pane(&session, &pane, zoom).map_err(|e| format!("{e:#}"))
+}
+
 /// Attach each lead's current teammates to its agent row.
 pub fn fill_teammates(
     dto: &mut StateDto,

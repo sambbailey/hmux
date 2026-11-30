@@ -64,6 +64,42 @@ fn list_panes_sees_split_panes_and_empty_for_missing() {
     assert!(g.tmux.list_panes("hmx-wtest-nope").unwrap().is_empty());
 }
 
+fn active_and_zoomed(g: &Guard, session: &str) -> (String, bool) {
+    let out = g
+        .tmux
+        .raw(&["display-message", "-p", "-t", &format!("={session}:"), "#{pane_id} #{window_zoomed_flag}"])
+        .unwrap();
+    let (id, z) = out.split_once(' ').unwrap();
+    (id.to_string(), z == "1")
+}
+
+#[test]
+fn focus_pane_zooms_a_teammate_then_returns_to_the_lead_unzoomed() {
+    let g = setup();
+    let lead = g.tmux.new_session(&spec("hmx-wtest-fp", &["sleep", "30"], vec![])).unwrap();
+    g.tmux.raw(&["split-window", "-d", "-t", "=hmx-wtest-fp:", "sleep", "30"]).unwrap();
+    let other = g.tmux.list_panes("hmx-wtest-fp").unwrap().into_iter().map(|p| p.id).find(|id| *id != lead).unwrap();
+    g.tmux.focus_pane("hmx-wtest-fp", &other, true).unwrap();
+    assert_eq!(active_and_zoomed(&g, "hmx-wtest-fp"), (other.clone(), true));
+    // Zoomed on one pane, jump to another zoomed pane, then back unzoomed.
+    g.tmux.focus_pane("hmx-wtest-fp", &lead, true).unwrap();
+    assert_eq!(active_and_zoomed(&g, "hmx-wtest-fp"), (lead.clone(), true));
+    g.tmux.focus_pane("hmx-wtest-fp", &lead, false).unwrap();
+    assert_eq!(active_and_zoomed(&g, "hmx-wtest-fp"), (lead, false));
+    g.tmux.focus_pane("hmx-wtest-fp", &other, false).unwrap();
+    assert_eq!(active_and_zoomed(&g, "hmx-wtest-fp"), (other, false));
+}
+
+#[test]
+fn focus_pane_rejects_unknown_and_malformed_ids() {
+    let g = setup();
+    g.tmux.new_session(&spec("hmx-wtest-fq", &["sleep", "30"], vec![])).unwrap();
+    assert!(g.tmux.focus_pane("hmx-wtest-fq", "%999", true).is_err());
+    assert!(g.tmux.focus_pane("hmx-wtest-fq", "%1;kill-server", true).is_err());
+    assert!(g.tmux.focus_pane("hmx-wtest-fq", "-t", true).is_err());
+    assert!(g.tmux.has_session("hmx-wtest-fq").unwrap(), "server untouched");
+}
+
 #[test]
 fn kill_session_if_exists_ignores_missing() {
     let g = setup();
