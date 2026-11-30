@@ -1,0 +1,171 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  afterRenderEffect,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
+import { PICKER_STYLES } from './picker-styles';
+
+export interface OptionChoice {
+  value: string;
+  name: string;
+}
+
+/** Gap between the pill and the panel above it. */
+const GAP = 6;
+
+/**
+ * A generic footer picker over a list of `{ value, name }` choices: the same
+ * pill and upward panel as the terminal model/effort pickers (PICKER_STYLES),
+ * with the same keyboard behaviour — ↑/↓ move (wrapping), Enter picks, Esc or
+ * a click outside closes. It does no switching itself: it emits `pick`.
+ * While `disabled` it is dimmed, does not open, and shows `disabledHint` as
+ * its title. `pending` dims the shown name (a pick awaiting confirmation).
+ */
+@Component({
+  selector: 'hmx-option-picker',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    '(document:pointerdown)': 'onDocPointer($event)',
+    '(document:keydown.escape)': 'onEscape()',
+    '(window:resize)': 'close()',
+  },
+  template: `
+    <button
+      #btn
+      type="button"
+      class="hmx-pill opt-btn"
+      [class.pending]="pending()"
+      [class.open]="open()"
+      [disabled]="disabled()"
+      [attr.title]="disabled() ? disabledHint() : null"
+      aria-haspopup="listbox"
+      [attr.aria-expanded]="open()"
+      [attr.aria-label]="label() + ': ' + shownName() + '. Change ' + label().toLowerCase()"
+      (click)="toggle()"
+    >
+      <span class="name">{{ shownName() }}</span>
+      <svg class="chev" width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
+        <path d="M1.5 5l2.5-2.5L6.5 5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+    </button>
+    @if (open()) {
+      <div class="hmx-pop up panel" [style.bottom.px]="pos().bottom" [style.left.px]="pos().left">
+        <div
+          #list
+          class="list"
+          role="listbox"
+          [attr.aria-label]="label()"
+          tabindex="-1"
+          [attr.aria-activedescendant]="'hmx-opt-' + label() + '-' + choices()[active()]?.value"
+          (keydown)="onKey($event)"
+        >
+          @for (c of choices(); track c.value; let i = $index) {
+            <button
+              type="button"
+              role="option"
+              tabindex="-1"
+              class="row"
+              [id]="'hmx-opt-' + label() + '-' + c.value"
+              [attr.data-value]="c.value"
+              [class.active]="i === active()"
+              [attr.aria-selected]="c.value === current()"
+              (pointermove)="active.set(i)"
+              (click)="choose(c.value)"
+            >
+              <span class="label">{{ c.name }}</span>
+              <span class="check" aria-hidden="true">{{ c.value === current() ? '✓' : '' }}</span>
+            </button>
+          }
+        </div>
+      </div>
+    }
+  `,
+  styles: [
+    PICKER_STYLES,
+    `
+    .opt-btn { gap: 6px; }
+    .opt-btn.pending .name { opacity: 0.55; }
+    .opt-btn:disabled { opacity: 0.55; cursor: default; }
+    .panel { width: 188px; }
+  `,
+  ],
+})
+export class OptionPickerComponent {
+  /** "Model" / "Effort": names the pill and the list for assistive tech. */
+  readonly label = input.required<string>();
+  readonly choices = input<OptionChoice[]>([]);
+  /** The value the ✓ is on. */
+  readonly current = input('');
+  /** Shown when `current` is not among the choices (e.g. before they arrive). */
+  readonly fallbackName = input('Default');
+  readonly disabled = input(false);
+  readonly disabledHint = input('');
+  /** The shown name is a pick not yet confirmed. */
+  readonly pending = input(false);
+  readonly pick = output<string>();
+
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly btn = viewChild.required<ElementRef<HTMLButtonElement>>('btn');
+  private readonly listEl = viewChild<ElementRef<HTMLElement>>('list');
+
+  readonly open = signal(false);
+  readonly active = signal(0);
+  /** Distance from the window's bottom / left edges: the panel grows upward from the pill. */
+  readonly pos = signal({ bottom: 0, left: 0 });
+  protected readonly shownName = computed(() => this.choices().find((c) => c.value === this.current())?.name ?? this.fallbackName());
+
+  constructor() {
+    // The list takes the keyboard when the panel opens.
+    afterRenderEffect(() => this.listEl()?.nativeElement.focus());
+  }
+
+  toggle(): void {
+    if (this.open()) {
+      this.close();
+      return;
+    }
+    if (this.disabled()) return;
+    const r = this.btn().nativeElement.getBoundingClientRect();
+    this.pos.set({ bottom: Math.round(window.innerHeight - r.top + GAP), left: Math.round(r.left) });
+    this.active.set(Math.max(0, this.choices().findIndex((c) => c.value === this.current())));
+    this.open.set(true);
+  }
+
+  close(): void {
+    this.open.set(false);
+  }
+
+  onKey(e: KeyboardEvent): void {
+    const n = this.choices().length;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (n) this.active.update((i) => (i + (e.key === 'ArrowDown' ? 1 : n - 1)) % n);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const c = this.choices()[this.active()];
+      if (c) this.choose(c.value);
+    }
+  }
+
+  onEscape(): void {
+    if (!this.open()) return;
+    this.close();
+    this.btn().nativeElement.focus();
+  }
+
+  choose(value: string): void {
+    this.close();
+    this.pick.emit(value);
+  }
+
+  onDocPointer(e: Event): void {
+    if (this.open() && !this.host.nativeElement.contains(e.target as Node)) this.close();
+  }
+}

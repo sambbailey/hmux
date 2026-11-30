@@ -1,19 +1,37 @@
-import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
-import type { AgentDto } from './api.service';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import { AcpConfigOption, AgentDto, HmuxApi } from './api.service';
+import { BUSY_HINT } from './model';
+import { OptionPickerComponent } from './option-picker.component';
 import { ctxLevel } from './ctx';
 import { GaugeRingComponent } from './gauge-ring.component';
 
+const NOT_STARTED_HINT = 'Starts with your first message';
+
 /**
- * The row under a Claude (ACP) tab's message box: the context-window pill,
- * right-aligned and styled like the usage meter's gauges. The left slot is
- * for the model and effort pickers.
+ * The row under a Claude (ACP) tab's message box: the Model and Effort
+ * pickers on the left (the adapter's `model` and `thought_level` config
+ * options), the context-window pill on the right, styled like the usage
+ * meter's gauges. A pick shows dimmed until the config the adapter reports
+ * confirms it; if it fails the pick is dropped and `failed` carries why.
  */
 @Component({
   selector: 'hmx-chat-footer',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [GaugeRingComponent],
+  imports: [GaugeRingComponent, OptionPickerComponent],
   template: `
-    <div class="left"><ng-content /></div>
+    <div class="left">
+      @for (p of pickers(); track p.category) {
+        <hmx-option-picker
+          [label]="p.label"
+          [choices]="p.opt?.options ?? []"
+          [current]="p.current"
+          [pending]="p.pending"
+          [disabled]="p.disabled"
+          [disabledHint]="p.hint"
+          (pick)="choose(p.opt!, $event)"
+        />
+      }
+    </div>
     @if (pct() !== null) {
       <span class="hmx-pill ctx" [attr.data-level]="level()" [attr.title]="label()" [attr.aria-label]="label()">
         <hmx-gauge-ring [pct]="pct()!" />
@@ -38,6 +56,56 @@ import { GaugeRingComponent } from './gauge-ring.component';
 })
 export class ChatFooterComponent {
   readonly agent = input.required<AgentDto>();
+  /** The session config options the adapter reported (empty before it starts). */
+  readonly config = input<AcpConfigOption[]>([]);
+  /** The tab is mid-turn: config can't change now. */
+  readonly busy = input(false);
+  /** A pick the adapter refused, as a sentence for the pane's notice line. */
+  readonly failed = output<string>();
+
+  private readonly api = inject(HmuxApi);
+  /** Picks awaiting confirmation: option id -> picked value. */
+  private readonly picks = signal<Record<string, string>>({});
+
+  constructor() {
+    // Whatever the adapter reports next settles every pick.
+    effect(() => {
+      this.config();
+      this.picks.set({});
+    });
+  }
+
+  protected readonly pickers = computed(() => {
+    const cfg = this.config();
+    const picks = this.picks();
+    const mk = (category: string, label: string) => {
+      const opt = cfg.find((o) => o.category === category);
+      if (cfg.length && !opt) return null;
+      const pick = opt ? picks[opt.id] : undefined;
+      const notStarted = cfg.length === 0;
+      return {
+        category,
+        label,
+        opt,
+        current: pick ?? opt?.current ?? '',
+        pending: pick !== undefined,
+        disabled: notStarted || this.busy(),
+        hint: notStarted ? NOT_STARTED_HINT : BUSY_HINT,
+      };
+    };
+    return [mk('model', 'Model'), mk('thought_level', 'Effort')].filter((p) => p !== null);
+  });
+
+  protected async choose(opt: AcpConfigOption, value: string): Promise<void> {
+    if (value === opt.current) return;
+    this.picks.update((p) => ({ ...p, [opt.id]: value }));
+    try {
+      await this.api.acpSetConfig(this.agent().id, opt.id, value);
+    } catch (e) {
+      this.picks.update(({ [opt.id]: _, ...rest }) => rest);
+      this.failed.emit(`Couldn't set ${opt.name}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
   /** Whole percent, or null until the first usage is reported. */
   protected readonly pct = computed(() => {
     const a = this.agent();

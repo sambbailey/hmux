@@ -8,6 +8,8 @@ import type {
   AcpBlocksPage,
   AcpCommand,
   AcpCommandsEvent,
+  AcpConfigEvent,
+  AcpConfigOption,
   AcpStateEvent,
   AuthStatus,
   LoginOutcome,
@@ -560,6 +562,30 @@ export class MockHmuxApi implements Api {
       { name: 'compact', description: 'Compact the conversation', hint: null },
     ];
   }
+  private acpCfg = new Map<string, AcpConfigOption[]>();
+  private cfg(id: string): AcpConfigOption[] {
+    let c = this.acpCfg.get(id);
+    if (!c) {
+      c = [
+        { id: 'model', name: 'Model', category: 'model', current: 'default', options: [
+          { value: 'default', name: 'Default' }, { value: 'opus', name: 'Opus' }, { value: 'sonnet', name: 'Sonnet' }, { value: 'haiku', name: 'Haiku' },
+        ] },
+        { id: 'effort', name: 'Effort', category: 'thought_level', current: 'medium', options: [
+          { value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' },
+        ] },
+      ];
+      this.acpCfg.set(id, c);
+    }
+    return c;
+  }
+  async acpConfig(agentId: string): Promise<AcpConfigOption[]> {
+    return this.cfg(agentId).map((o) => ({ ...o }));
+  }
+  async acpSetConfig(agentId: string, configId: string, value: string): Promise<void> {
+    const c = this.cfg(agentId).map((o) => (o.id === configId ? { ...o, current: value } : o));
+    this.acpCfg.set(agentId, c);
+    this.emit('acp-config', { agentId, options: c } satisfies AcpConfigEvent);
+  }
   async acpReload(_agentId: string): Promise<void> {}
   private auth: AuthStatus = { ...MOCK_AUTH };
   async authStatus(): Promise<AuthStatus> {
@@ -586,6 +612,9 @@ export class MockHmuxApi implements Api {
   }
   onAcpCommands(cb: (e: AcpCommandsEvent) => void): Promise<Unlisten> {
     return this.on('acp-commands', cb);
+  }
+  onAcpConfig(cb: (e: AcpConfigEvent) => void): Promise<Unlisten> {
+    return this.on('acp-config', cb);
   }
   async prefillLead(_agentId: string, _text: string): Promise<void> {}
   async subagentTranscript(_a: string, _s: string, _o: number): Promise<TranscriptChunk> {

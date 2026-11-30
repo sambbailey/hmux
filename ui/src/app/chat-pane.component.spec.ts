@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { Component, signal, viewChild } from '@angular/core';
-import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpStateEvent, AcpTabState, AgentDto, ChatBlock, HmuxApi } from './api.service';
+import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpStateEvent, AcpTabState, AgentDto, ChatBlock, HmuxApi } from './api.service';
 import { ChatPaneComponent } from './chat-pane.component';
 
 const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status, kind: 'acp', statusChangedMs: Date.now() });
@@ -22,6 +22,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
   let onBlocks: (e: AcpBlocksEvent) => void = () => {};
   let onState: (e: AcpStateEvent) => void = () => {};
   let onCommands: (e: AcpCommandsEvent) => void = () => {};
+  let onConfig: (e: AcpConfigEvent) => void = () => {};
   let onDrop: (e: { type: string; paths: string[] }) => void = () => {};
   const api = {
     acpState: vi.fn().mockResolvedValue(state),
@@ -34,6 +35,9 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     onAcpBlocks: vi.fn((cb: (e: AcpBlocksEvent) => void) => ((onBlocks = cb), Promise.resolve(() => {}))),
     onAcpState: vi.fn((cb: (e: AcpStateEvent) => void) => ((onState = cb), Promise.resolve(() => {}))),
     acpCommands: vi.fn().mockResolvedValue([{ name: 'compact', description: 'Compact the conversation', hint: null }] as AcpCommand[]),
+    acpConfig: vi.fn().mockResolvedValue([] as AcpConfigOption[]),
+    acpSetConfig: vi.fn().mockResolvedValue(undefined),
+    onAcpConfig: vi.fn((cb: (e: AcpConfigEvent) => void) => ((onConfig = cb), Promise.resolve(() => {}))),
     acpReload: vi.fn().mockResolvedValue(undefined),
     authStatus: vi.fn().mockResolvedValue({ loggedIn: true, email: 'a@b.c', orgName: null, plan: null }),
     authLogin: vi.fn().mockResolvedValue({ type: 'done' }),
@@ -52,6 +56,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     pushState: (s: AcpTabState) => onState({ agentId: 'a1', state: s }),
     pushBlocks: (from: number) => onBlocks({ agentId: 'a1', from }),
     pushCommands: (agentId: string, commands: AcpCommand[]) => onCommands({ agentId, commands }),
+    pushConfig: (agentId: string, options: AcpConfigOption[]) => onConfig({ agentId, options }),
     drop: (type: string, paths: string[] = []) => onDrop({ type, paths }),
   };
 }
@@ -713,6 +718,51 @@ describe('ChatPaneComponent', () => {
       key(t.el, 'Enter');
       await flush(t.f);
       expect(q(t.el, '.notice')!.textContent).toContain('Finish logging in in your browser…');
+    });
+  });
+
+  describe('model and effort pickers', () => {
+    const CFG: AcpConfigOption[] = [
+      { id: 'model', name: 'Model', category: 'model', current: 'opus', options: [{ value: 'default', name: 'Default' }, { value: 'opus', name: 'Opus' }] },
+      { id: 'effort', name: 'Effort', category: 'thought_level', current: 'medium', options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }] },
+    ];
+    const names = (el: HTMLElement) => Array.from(el.querySelectorAll('hmx-option-picker .hmx-pill')).map((p) => p.textContent!.trim());
+
+    it('loads the config on init and follows acp-config events for this agent only', async () => {
+      const t = setup({ type: 'ready' }, [], { acpConfig: vi.fn().mockResolvedValue(CFG) });
+      await flush(t.f);
+      expect(t.api.acpConfig).toHaveBeenCalledWith('a1');
+      expect(names(t.el)).toEqual(['Opus', 'Medium']);
+      t.pushConfig('other', [{ ...CFG[0], current: 'default' }]);
+      await flush(t.f);
+      expect(names(t.el)).toEqual(['Opus', 'Medium']);
+      t.pushConfig('a1', [{ ...CFG[0], current: 'default' }, CFG[1]]);
+      await flush(t.f);
+      expect(names(t.el)).toEqual(['Default', 'Medium']);
+    });
+
+    it('sit directly under the message box, above the status line', async () => {
+      const t = setup({ type: 'ready' });
+      await flush(t.f);
+      const footer = q(t.el, 'hmx-chat-footer')!;
+      const foot = q(t.el, '.foot')!;
+      expect(footer.compareDocumentPosition(foot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('are disabled while a turn runs', async () => {
+      const t = setup({ type: 'running' }, [], { acpConfig: vi.fn().mockResolvedValue(CFG) });
+      await flush(t.f);
+      expect(Array.from(t.el.querySelectorAll<HTMLButtonElement>('hmx-option-picker .hmx-pill')).every((b) => b.disabled)).toBe(true);
+    });
+
+    it('a failed pick shows the error in the action notice', async () => {
+      const t = setup({ type: 'ready' }, [], { acpConfig: vi.fn().mockResolvedValue(CFG), acpSetConfig: vi.fn().mockRejectedValue('nope') });
+      await flush(t.f);
+      q(t.el, 'hmx-option-picker .hmx-pill')!.click();
+      await flush(t.f);
+      q(t.el, '[data-value="default"]')!.click();
+      await flush(t.f);
+      expect(q(t.el, '.notice')!.textContent).toContain("Couldn't set Model: nope");
     });
   });
 });

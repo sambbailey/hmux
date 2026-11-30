@@ -109,6 +109,23 @@ export interface AcpCommandsEvent {
   agentId: string;
   commands: AcpCommand[];
 }
+/** One choice of a session config option. */
+export interface AcpConfigChoice {
+  value: string;
+  name: string;
+}
+/** A session config option of a Claude tab (model: category "model", effort: "thought_level"). */
+export interface AcpConfigOption {
+  id: string;
+  name: string;
+  category: string | null;
+  current: string;
+  options: AcpConfigChoice[];
+}
+export interface AcpConfigEvent {
+  agentId: string;
+  options: AcpConfigOption[];
+}
 /** The Claude Code login the app sees (from `claude auth status`). */
 export interface AuthStatus {
   loggedIn: boolean;
@@ -365,6 +382,14 @@ export class HmuxApi {
   acpCommands(agentId: string): Promise<AcpCommand[]> {
     return invoke<AcpCommand[]>('acp_commands', { agentId });
   }
+  /** Session config options (model, effort) the adapter reported; empty until it starts. */
+  acpConfig(agentId: string): Promise<AcpConfigOption[]> {
+    return invoke<AcpConfigOption[]>('acp_config', { agentId });
+  }
+  /** Set a config option (model, effort); rejects while the tab is busy. */
+  acpSetConfig(agentId: string, configId: string, value: string): Promise<void> {
+    return invoke<void>('acp_set_config', { agentId, configId, value });
+  }
   /** Restart a Claude tab's adapter so it picks up a changed login or settings. */
   acpReload(agentId: string): Promise<void> {
     return invoke<void>('acp_reload', { agentId });
@@ -396,6 +421,10 @@ export class HmuxApi {
   /** A Claude tab's advertised slash commands changed. */
   onAcpCommands(cb: (e: AcpCommandsEvent) => void): Promise<Unlisten> {
     return this.on('acp-commands', cb);
+  }
+  /** A Claude tab's config options (model, effort) changed. */
+  onAcpConfig(cb: (e: AcpConfigEvent) => void): Promise<Unlisten> {
+    return this.on('acp-config', cb);
   }
   /** Rows of a background subagent's transcript from byte `fromOffset`. */
   subagentTranscript(agentId: string, subId: string, fromOffset: number): Promise<TranscriptChunk> {

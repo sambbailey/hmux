@@ -1,12 +1,29 @@
 import { TestBed } from '@angular/core/testing';
 import { Component, signal } from '@angular/core';
-import { AgentDto } from './api.service';
+import { AcpConfigOption, AgentDto, HmuxApi } from './api.service';
 import { ChatFooterComponent } from './chat-footer.component';
 
-@Component({ imports: [ChatFooterComponent], template: `<hmx-chat-footer [agent]="agent()" />` })
+@Component({
+  imports: [ChatFooterComponent],
+  template: `<hmx-chat-footer [agent]="agent()" [config]="config()" [busy]="busy()" (failed)="errors.push($event)" />`,
+})
 class Host {
   agent = signal<AgentDto>({ id: 'a1', name: 'Claude', status: 'idle', kind: 'acp' });
+  config = signal<AcpConfigOption[]>([]);
+  busy = signal(false);
+  errors: string[] = [];
 }
+
+const CFG: AcpConfigOption[] = [
+  { id: 'model', name: 'Model', category: 'model', current: 'opus', options: [{ value: 'default', name: 'Default' }, { value: 'opus', name: 'Opus' }] },
+  { id: 'effort', name: 'Effort', category: 'thought_level', current: 'medium', options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }] },
+  { id: 'mode', name: 'Mode', category: 'mode', current: 'a', options: [{ value: 'a', name: 'A' }] },
+];
+const api = { acpSetConfig: vi.fn().mockResolvedValue(undefined) };
+beforeEach(() => {
+  api.acpSetConfig.mockReset().mockResolvedValue(undefined);
+  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
+});
 
 async function setup(pct: number | null | undefined, kind: AgentDto['kind'] = 'acp') {
   const f = TestBed.createComponent(Host);
@@ -48,5 +65,84 @@ describe('ChatFooterComponent', () => {
 
   it('only for acp tabs', async () => {
     expect((await setup(28, 'claude')).pill()).toBeNull();
+  });
+
+  describe('model and effort pickers', () => {
+    async function withCfg(config: AcpConfigOption[], busy = false) {
+      const r = await setup(null);
+      r.f.componentInstance.config.set(config);
+      r.f.componentInstance.busy.set(busy);
+      r.f.detectChanges();
+      await r.f.whenStable();
+      const pills = () => Array.from(r.el.querySelectorAll<HTMLElement>('hmx-option-picker .hmx-pill'));
+      return { ...r, pills };
+    }
+
+    it('show the current names from config, model first; other categories are ignored', async () => {
+      const { pills } = await withCfg(CFG);
+      expect(pills().map((p) => p.textContent!.trim())).toEqual(['Opus', 'Medium']);
+    });
+
+    it('before config: dimmed disabled Default with a hint, both pickers', async () => {
+      const { pills } = await withCfg([]);
+      expect(pills().map((p) => p.textContent!.trim())).toEqual(['Default', 'Default']);
+      for (const p of pills()) {
+        expect((p as HTMLButtonElement).disabled).toBe(true);
+        expect(p.getAttribute('title')).toBe('Starts with your first message');
+      }
+    });
+
+    it('a picker is hidden when its option is absent', async () => {
+      const { pills } = await withCfg([CFG[1]]);
+      expect(pills().map((p) => p.textContent!.trim())).toEqual(['Medium']);
+    });
+
+    it('picking calls acpSetConfig with the option id and value', async () => {
+      const { f, pills, el } = await withCfg(CFG);
+      pills()[0].click();
+      f.detectChanges();
+      el.querySelector<HTMLElement>('[data-value="default"]')!.click();
+      f.detectChanges();
+      await f.whenStable();
+      expect(api.acpSetConfig).toHaveBeenCalledWith('a1', 'model', 'default');
+      // Optimistic: shown dimmed until the config event confirms.
+      expect(pills()[0].textContent!.trim()).toBe('Default');
+      expect(pills()[0].classList).toContain('pending');
+      f.componentInstance.config.set([{ ...CFG[0], current: 'default' }, CFG[1]]);
+      f.detectChanges();
+      expect(pills()[0].classList).not.toContain('pending');
+    });
+
+    it('a failed pick reverts and reports the error', async () => {
+      api.acpSetConfig.mockRejectedValue('Finish or stop the current task first');
+      const { f, pills, el } = await withCfg(CFG);
+      pills()[1].click();
+      f.detectChanges();
+      el.querySelector<HTMLElement>('[data-value="low"]')!.click();
+      f.detectChanges();
+      await f.whenStable();
+      f.detectChanges();
+      expect(pills()[1].textContent!.trim()).toBe('Medium');
+      expect(pills()[1].classList).not.toContain('pending');
+      expect(f.componentInstance.errors).toEqual(["Couldn't set Effort: Finish or stop the current task first"]);
+    });
+
+    it('are disabled while the tab is busy, with the busy hint', async () => {
+      const { pills } = await withCfg(CFG, true);
+      for (const p of pills()) {
+        expect((p as HTMLButtonElement).disabled).toBe(true);
+        expect(p.getAttribute('title')).toBe('Finish or stop the current task first');
+      }
+    });
+
+    it('effort choices follow a config event that replaces them', async () => {
+      const { f, pills, el } = await withCfg(CFG);
+      f.componentInstance.config.set([CFG[0], { ...CFG[1], current: 'high', options: [{ value: 'high', name: 'High' }, { value: 'max', name: 'Max' }] }]);
+      f.detectChanges();
+      pills()[1].click();
+      f.detectChanges();
+      expect(pills()[1].textContent!.trim()).toBe('High');
+      expect(Array.from(el.querySelectorAll('[role=option]')).map((o) => o.getAttribute('data-value'))).toEqual(['high', 'max']);
+    });
   });
 });

@@ -15,7 +15,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { AcpCommand, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, PermissionOption } from './api.service';
+import { AcpCommand, AcpConfigOption, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, PermissionOption } from './api.service';
 import { ClaudeActionId, actionsMenu, lockAccountRows, slashMenu } from './claude-actions';
 import { ChatFooterComponent } from './chat-footer.component';
 import { CommandMenuComponent } from './command-menu.component';
@@ -195,11 +195,11 @@ export class ChatDrafts {
         </div>
         </div>
       </div>
+      <hmx-chat-footer [agent]="agent()" [config]="config()" [busy]="busy()" (failed)="actionNote.set($event)" />
       <div class="foot mono">
         <span class="f-status" [class.live]="busy()">{{ footStatus() }}</span>
         <span class="f-hint">{{ footHint() }}</span>
       </div>
-      <hmx-chat-footer [agent]="agent()" />
     </div>
   `,
   styles: `
@@ -362,11 +362,13 @@ export class ChatPaneComponent implements OnInit {
     return s.type === 'permission' ? s : null;
   });
   protected readonly adapterCommands = signal<AcpCommand[]>([]);
+  /** The adapter's session config options (model, effort). */
+  protected readonly config = signal<AcpConfigOption[]>([]);
   protected readonly auth = signal<AuthStatus | null>(null);
   protected readonly slashDismissed = signal(false);
   private readonly caret = signal(0);
   /** Progress or failure of the last menu action (login, logout, reload). */
-  private readonly actionNote = signal<string | null>(null);
+  protected readonly actionNote = signal<string | null>(null);
   /** An action is in flight (its note is progress, not a failure). */
   protected readonly acting = signal<ClaudeActionId | null>(null);
   /** The text after `/` up to the caret, while the caret is in the first word of a draft that starts with `/`. */
@@ -489,6 +491,9 @@ export class ChatPaneComponent implements OnInit {
       this.api.onAcpCommands((e) => {
         if (e.agentId === this.agent().id) this.adapterCommands.set(e.commands);
       }),
+      this.api.onAcpConfig((e) => {
+        if (e.agentId === this.agent().id) this.config.set(e.options);
+      }),
       this.api.onFileDrop((e) => {
         this.dropping.set(e.type === 'enter' || e.type === 'over');
         if (e.type === 'drop' && e.paths.length) this.attach(e.paths);
@@ -522,6 +527,7 @@ export class ChatPaneComponent implements OnInit {
           })
           .catch(() => {});
         void this.api.acpCommands(id).then((c) => this.adapterCommands.update((cur) => (cur.length ? cur : c))).catch(() => {});
+        void this.api.acpConfig(id).then((c) => this.config.update((cur) => (cur.length ? cur : c))).catch(() => {});
         this.refreshAuth();
         void this.fetch(0).finally(() => this.loaded.set(true));
       });
