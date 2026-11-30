@@ -8,6 +8,7 @@ import {
   OnInit,
   computed,
   effect,
+  untracked,
   inject,
   signal,
   viewChild,
@@ -690,7 +691,9 @@ export class AppComponent implements OnInit, OnDestroy {
       const tab = this.stripRef()?.nativeElement.querySelector<HTMLElement>('.tab.selected');
       this.workspace();
       tab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-      this.measureStrip();
+      // Not tracked: measuring reads the scroll-indicator signal, and re-running
+      // this effect on every scroll would snap the strip back to the selected tab.
+      untracked(() => this.measureStrip());
     });
     // Tick once a second, but only while a running Claude tab (or a running
     // subagent chip) shows its timer.

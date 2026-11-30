@@ -908,6 +908,35 @@ describe('AppComponent', () => {
     }
   });
 
+  it('scrolling the strip away from the selected tab is not undone (no snap back)', async () => {
+    const siv = vi.fn();
+    const proto = Element.prototype as unknown as { scrollIntoView?: () => void };
+    const orig = proto.scrollIntoView;
+    proto.scrollIntoView = siv;
+    try {
+      setup(twoAgents);
+      const f = await render();
+      const strip = (f.nativeElement as HTMLElement).querySelector<HTMLElement>('.tabs')!;
+      Object.defineProperty(strip, 'scrollWidth', { value: 1000, configurable: true });
+      Object.defineProperty(strip, 'clientWidth', { value: 250, configurable: true });
+      strip.scrollLeft = 750;
+      strip.dispatchEvent(new Event('scroll'));
+      await settle(f);
+      const before = siv.mock.calls.length;
+      // The user scrolls back toward the start: a scroll must never re-run the keep-selected-in-view logic.
+      strip.scrollLeft = 300;
+      strip.dispatchEvent(new Event('scroll'));
+      await settle(f);
+      strip.scrollLeft = 0;
+      strip.dispatchEvent(new Event('scroll'));
+      await settle(f);
+      expect(siv.mock.calls.length).toBe(before);
+      expect(strip.scrollLeft).toBe(0);
+    } finally {
+      proto.scrollIntoView = orig;
+    }
+  });
+
   it('plus_button_starts_a_new_agent_tab', async () => {
     const createAgent = vi.fn(async () => ({ id: 'a9', name: 'agent 9', status: 'idle' }));
     setup(twoAgents, { createAgent });
