@@ -95,3 +95,28 @@ body {
   user-select: none; -webkit-user-select: none;
 }
 .pane-footer .pf-left, .pane-footer .pf-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+
+/* Agent teams: a lead's tab and its teammates sit in one rounded tray.
+   (Here, not in AppComponent, whose style budget is nearly full.) */
+.chrome .grp { display: contents; }
+.chrome .grp.tray {
+  display: flex; flex: none; align-items: center; gap: 2px; height: 34px; padding: 0 3px;
+  border-radius: 11px; background: rgba(255, 255, 255, 0.035); box-shadow: inset 0 0 0 1px var(--hairline);
+}
+.chrome .tray-toggle {
+  flex: none; display: grid; place-items: center; width: 16px; height: 22px; padding: 0; border: 0;
+  border-radius: 5px; background: transparent; color: var(--text-3); cursor: default;
+}
+.chrome .tray-toggle:hover { background: var(--hover); color: var(--text); }
+.chrome .mini-dot {
+  flex: none; width: 7px; height: 7px; margin: 0 2px; border-radius: 50%; background: var(--c, #8a8a93);
+  opacity: 0.55;
+}
+.chrome .mini-dot[data-status='running'] { opacity: 1; }
+.chrome .tab.mate { padding: 0 12px 0 9px; max-width: 200px; }
+.chrome .mate-dot {
+  flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--c, #8a8a93); opacity: 0.55;
+}
+.chrome .mate-dot[data-status='running'] { opacity: 1; animation: mate-pulse 1.8s ease-in-out infinite; }
+@keyframes mate-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .chrome .mate-dot[data-status='running'] { animation: none; } }

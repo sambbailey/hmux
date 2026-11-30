@@ -26,6 +26,7 @@ import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
 import { ProjectMenuComponent } from './project-menu.component';
 import { NewAgentMenuComponent } from './new-agent-menu.component';
+import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
 import { AgentIconComponent } from './agent-icon.component';
 import { CommandPaletteComponent, PaletteEntry } from './command-palette.component';
 import { formatElapsed } from './elapsed';
@@ -100,14 +101,15 @@ function typingInField(el: Element | null): boolean {
               (wheel)="onStripWheel($event)"
             >
               @for (a of w.agents; track a.id; let i = $index) {
+                <div class="grp" [class.tray]="a.teammates?.length">
                 <div
                   class="tab"
                   role="presentation"
-                  [class.selected]="a.id === selectedId()"
+                  [class.selected]="a.id === selectedId() && !focusedPane()[a.id]"
                   [class.editing]="editingId() === a.id"
                   [attr.data-status]="a.status"
                   [title]="tabTitle(a, i)"
-                  (click)="pickAgent(a.id)"
+                  (click)="pickLead(a)"
                   (dblclick)="editingId.set(a.id)"
                   (contextmenu)="openMenu($event, a)"
                 >
@@ -161,6 +163,42 @@ function typingInField(el: Element | null): boolean {
                     >
                       <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
                     </button>
+                  }
+                </div>
+              
+                  @let ts = tray(a);
+                  @if (ts.team) {
+                    <button
+                      type="button"
+                      class="tray-toggle"
+                      [attr.aria-expanded]="!isCol(a.id)"
+                      [attr.aria-label]="(isCol(a.id) ? 'Show' : 'Hide') + ' teammates of ' + a.name"
+                      (click)="toggleTray(a.id)"
+                    >
+                      <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path [attr.d]="isCol(a.id) ? 'M2.5 1.5L5.5 4l-3 2.5' : 'M1.5 2.5L4 5.5l2.5-3'" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    </button>
+                    @for (d of ts.dots; track $index) {
+                      <span class="mini-dot" [attr.data-status]="d.status" [style.--c]="mateColor(d.color)" aria-hidden="true"></span>
+                    }
+                    @for (t of ts.visible; track t.paneId) {
+                      <div
+                        class="tab mate"
+                        role="presentation"
+                        [class.selected]="a.id === selectedId() && focusedPane()[a.id] === t.paneId"
+                        [attr.data-status]="t.status"
+                        [title]="t.name + ' — ' + (t.done ? 'finished' : t.status)"
+                        (click)="pickTeammate(a, t.paneId)"
+                      >
+                        <span class="mate-dot" [attr.data-status]="t.status" [style.--c]="mateColor(t.color)" aria-hidden="true"></span>
+                        <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="a.id === selectedId() && focusedPane()[a.id] === t.paneId">
+                          <span class="name">{{ t.name }}</span>
+                          <span class="sr">{{ t.done ? 'finished' : t.status }}</span>
+                        </button>
+                        @if (t.done) {
+                          <svg class="meta check" aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
+                        }
+                      </div>
+                    }
                   }
                 </div>
               }
@@ -659,7 +697,7 @@ export class AppComponent implements OnInit, OnDestroy {
           },
         ),
       ),
-      this.api.onTeammatesChanged((e) => this.patchAgent(e.agentId, { teammates: e.teammates })),
+      this.api.onTeammatesChanged((e) => this.onTeammates(e.agentId, e.teammates)),
       this.api.onWorkspacesChanged(() => void this.refetch()),
       this.api.onWorkspaceRemoved((e) => this.dropWorkspace(e.workspaceId)),
       this.api.onSettingsChanged((s) => this.settings.set(s)),
@@ -785,6 +823,55 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /** Tab click: show it (closing settings). */
+  /** Teammate pane shown in each lead's terminal (`null`/absent = the lead). */
+  protected readonly focusedPane = signal<Record<string, string | null>>({});
+  private readonly collapsedLeads = signal<Record<string, boolean>>({});
+
+  protected tray(a: AgentDto) {
+    return trayState(a, this.isCol(a.id));
+  }
+  protected readonly mateColor = mateColor;
+
+  protected isCol(leadId: string): boolean {
+    return this.collapsedLeads()[leadId] ?? isCollapsed(leadId);
+  }
+
+  protected toggleTray(leadId: string): void {
+    const next = !this.isCol(leadId);
+    setCollapsed(leadId, next);
+    this.collapsedLeads.update((m) => ({ ...m, [leadId]: next }));
+  }
+
+  /** Click on a lead tab: select it and, if a teammate was showing, go back to the lead. */
+  protected pickLead(a: AgentDto): void {
+    this.pickAgent(a.id);
+    this.showPane(a.id, null);
+  }
+
+  protected pickTeammate(a: AgentDto, paneId: string): void {
+    this.pickAgent(a.id);
+    this.showPane(a.id, paneId);
+  }
+
+  /** Show `paneId` (null = the lead) in the lead's terminal. */
+  private showPane(leadId: string, paneId: string | null): void {
+    const current = this.focusedPane()[leadId] ?? null;
+    if (current === paneId) return;
+    this.focusedPane.update((m) => ({ ...m, [leadId]: paneId }));
+    this.api
+      .focusTeammate(leadId, paneId)
+      .catch((e: unknown) => this.error.set(`Could not switch pane: ${errText(e)}`));
+  }
+
+  /** teammates-changed: store them; a focused teammate that vanished sends the view back. */
+  private onTeammates(leadId: string, teammates: AgentDto['teammates']): void {
+    this.patchAgent(leadId, { teammates });
+    const focused = this.focusedPane()[leadId] ?? null;
+    if (focused !== null && !(teammates ?? []).some((t) => t.paneId === focused)) {
+      this.showPane(leadId, null);
+    }
+  }
+
   pickAgent(id: string): void {
     this.settingsOpen.set(false);
     this.select(id);
@@ -1021,6 +1108,11 @@ export class AppComponent implements OnInit, OnDestroy {
     e.preventDefault();
     if (s.kind === 'new') {
       void this.newAgent(s.agent);
+    } else if (s.kind === 'teammate') {
+      const agent = this.selectedAgent();
+      if (agent?.teammates?.length) {
+        this.showPane(agent.id, nextTarget(agent, this.focusedPane()[agent.id] ?? null, s.dir));
+      }
     } else if (s.kind === 'restart') {
       const agent = this.selectedAgent();
       if (agent) void this.onMenuAction('restart', agent);

@@ -964,6 +964,111 @@ describe('AppComponent', () => {
     expect(f.componentInstance.selectedId()).toBe('a1');
   });
 
+  describe('agent teams', () => {
+    const mates = [
+      { paneId: '%1', name: 'alpha', color: 'blue', status: 'running', done: false },
+      { paneId: '%2', name: 'beta', color: 'green', status: 'idle', done: false },
+    ];
+    const teamState: StateDto = {
+      workspaces: [
+        {
+          id: 'w1',
+          name: 'Scran',
+          path: '/x',
+          agents: [
+            { id: 'a1', name: 'lead', status: 'running', teammates: mates },
+            { id: 'a2', name: 'solo', status: 'idle' },
+          ],
+        },
+      ],
+      selectedWorkspaceId: 'w1',
+    };
+    const press = (init: KeyboardEventInit) => {
+      const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+      document.body.dispatchEvent(ev);
+      return ev;
+    };
+    const mateTabs = (f: { nativeElement: HTMLElement }) =>
+      Array.from(f.nativeElement.querySelectorAll<HTMLElement>('.chrome .tab.mate'));
+    beforeEach(() => localStorage.removeItem('hmux.teamCollapsed'));
+
+    it('a lead with teammates is a tray: lead tab then one tab per teammate', async () => {
+      setup(teamState);
+      const f = await render();
+      const el: HTMLElement = f.nativeElement;
+      expect(el.querySelectorAll('.chrome .tray').length).toBe(1);
+      expect(mateTabs(f).map((t) => t.querySelector('.name')!.textContent)).toEqual(['alpha', 'beta']);
+      expect(rows(f).length).toBe(4);
+      expect(el.querySelector('.tray')!.contains(rows(f)[0])).toBe(true);
+    });
+
+    it('collapse hides the teammate tabs, shows a mini dot each, and is remembered', async () => {
+      setup(teamState);
+      const f = await render();
+      const el: HTMLElement = f.nativeElement;
+      el.querySelector<HTMLButtonElement>('.chrome .tray-toggle')!.click();
+      await settle(f);
+      expect(mateTabs(f).length).toBe(0);
+      expect(el.querySelectorAll('.chrome .mini-dot').length).toBe(2);
+      expect(JSON.parse(localStorage.getItem('hmux.teamCollapsed')!)).toEqual(['a1']);
+      el.querySelector<HTMLButtonElement>('.chrome .tray-toggle')!.click();
+      await settle(f);
+      expect(mateTabs(f).length).toBe(2);
+    });
+
+    it('clicking a teammate shows its pane; clicking the lead goes back', async () => {
+      const h = setup(teamState);
+      const f = await render();
+      mateTabs(f)[1].click();
+      await settle(f);
+      expect(h.api.focusTeammate).toHaveBeenLastCalledWith('a1', '%2');
+      expect(f.componentInstance.selectedId()).toBe('a1');
+      expect(mateTabs(f)[1].classList).toContain('selected');
+      expect(rows(f)[0].classList).not.toContain('selected');
+      rows(f)[0].click();
+      await settle(f);
+      expect(h.api.focusTeammate).toHaveBeenLastCalledWith('a1', null);
+      expect(mateTabs(f)[1].classList).not.toContain('selected');
+    });
+
+    it('alt_cmd_arrows_cycle_lead_and_teammates', async () => {
+      const h = setup(teamState);
+      const f = await render();
+      rows(f)[0].click();
+      await settle(f);
+      const ev = press({ code: 'ArrowRight', metaKey: true, altKey: true });
+      await settle(f);
+      expect(ev.defaultPrevented).toBe(true);
+      expect(h.api.focusTeammate).toHaveBeenLastCalledWith('a1', '%1');
+      press({ code: 'ArrowRight', metaKey: true, altKey: true });
+      await settle(f);
+      expect(h.api.focusTeammate).toHaveBeenLastCalledWith('a1', '%2');
+      press({ code: 'ArrowLeft', metaKey: true, altKey: true });
+      await settle(f);
+      expect(h.api.focusTeammate).toHaveBeenLastCalledWith('a1', '%1');
+    });
+
+    it('a focused teammate that disappears sends the view back to the lead', async () => {
+      const h = setup(teamState);
+      const f = await render();
+      mateTabs(f)[0].click();
+      await settle(f);
+      h['teammates']({ agentId: 'a1', teammates: [mates[1]] });
+      await settle(f);
+      expect(h.api.focusTeammate).toHaveBeenLastCalledWith('a1', null);
+      expect(mateTabs(f).length).toBe(1);
+    });
+
+    it('long and odd teammate names are truncated by the tab, not passed anywhere', async () => {
+      const long = { paneId: '%3', name: '🚀 ' + 'x'.repeat(200), color: null, status: 'idle', done: false };
+      setup({ ...teamState, workspaces: [{ ...teamState.workspaces[0], agents: [{ ...teamState.workspaces[0].agents[0], teammates: [long] }] }] });
+      const f = await render();
+      const name = mateTabs(f)[0].querySelector<HTMLElement>('.name')!;
+      expect(name.textContent).toContain('🚀');
+      expect(getComputedStyle(name).textOverflow).toBe('ellipsis');
+    });
+  });
+
   it('teammates_changed_updates_only_that_agents_teammates', async () => {
     const h = setup(twoAgents);
     const f = await render();

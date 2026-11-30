@@ -5,18 +5,22 @@ export type Shortcut =
   | { kind: 'settings' }
   | { kind: 'palette' }
   | { kind: 'restart' }
+  | { kind: 'teammate'; dir: 1 | -1 }
   | { kind: 'new'; agent: AgentKind };
 
 type KeyLike = Pick<KeyboardEvent, 'code' | 'metaKey' | 'altKey' | 'ctrlKey' | 'shiftKey'>;
 
 /**
  * ⌘1-9 -> workspace N-1; ⌥⌘1-9 -> agent N-1; ⌘, or ⌘S -> settings;
- * ⌘K -> command palette; ⌘R -> restart the selected agent; ⌘T -> new Claude Code agent; ⇧⌘T -> new Terminal; anything else null.
+ * ⌘K -> command palette; ⌘R -> restart the selected agent; ⌥⌘←/→ -> previous/next teammate; ⌘T -> new Claude Code agent; ⇧⌘T -> new Terminal; anything else null.
  */
 export function matchShortcut(e: KeyLike): Shortcut | null {
   if (!e.metaKey || e.ctrlKey) return null;
   if (e.code === 'KeyT' && !e.altKey) return { kind: 'new', agent: e.shiftKey ? 'shell' : 'claude' };
   if (e.shiftKey) return null;
+  if ((e.code === 'ArrowLeft' || e.code === 'ArrowRight') && e.altKey) {
+    return { kind: 'teammate', dir: e.code === 'ArrowRight' ? 1 : -1 };
+  }
   if (e.code === 'KeyR') return e.altKey ? null : { kind: 'restart' };
   if (e.code === 'Comma' || e.code === 'KeyS') return e.altKey ? null : { kind: 'settings' };
   if (e.code === 'KeyK') return e.altKey ? null : { kind: 'palette' };
