@@ -16,7 +16,8 @@ Legend: PASS · FAIL(bug) · PARTIAL · UNTESTED (reason). Detail per case in th
 | Model picker regression (style refactor) | 3.x | UNTESTED (no GUI) |
 | Usage meter: polling fg/bg with pushes arriving, card, Refresh, settings | 4.x | polling PASS; card/Refresh/settings UNTESTED (no GUI) |
 | Settings → Claude Code (dev toggles disabled) | 5.x | UNTESTED (no GUI) |
-| Regression sweep: tabs, project dropdown, shortcuts, restart/stop, resize, persistence across quit/relaunch | 6.x | UNTESTED (no GUI; relaunch held by owner) |
+| Regression sweep: tabs, project dropdown, shortcuts, restart/stop, resize | 6.x | UNTESTED (no GUI) |
+| Persistence across quit/relaunch (§6.4) | 6.4 | PASS (sessions, store, statuses survive; O-17) |
 
 ## Open bugs
 | ID | Sev | Title | Status |
@@ -43,6 +44,8 @@ Legend: PASS · FAIL(bug) · PARTIAL · UNTESTED (reason). Detail per case in th
 - O-14 Test debris: `/private/tmp/tmux-501` accumulates `hmux-test-*` socket files from cargo tests (cleanup planned with the B-1..B-4 fixes).
 - O-15 Effort pill depends on an up-to-date `hmux-hook`; hint in the UI would help.
 - O-16 Title ring can differ from Claude's own statusline (`merge_window` plus fresher poll).
+- O-17 After an app relaunch the effort pill is hidden until the agent's next statusline push (~50 s): the live flag isn't persisted (by design: hidden until reported). Model pill unaffected.
+- O-18 A blank Dev screenshot came from capturing a covered window, not a crash.
 - From the effort review (deferred minors): `/effort`/`/model` typed into a half-typed prompt; picker specs use real sleeps; mock-api has no effort; no focus ring in the effort list when busy.
 
 ## Fixed
