@@ -30,9 +30,20 @@ pub struct UsageMessage {
     /// Statusline `model.display_name`, e.g. `Opus 5.5`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_display: Option<String>,
+    /// Statusline `effort.level` (`low` … `max`), when the model reports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 impl UsageMessage {
+    /// The agent and its effort level, when this message carries both and
+    /// the level is a known one.
+    pub fn agent_effort(&self) -> Option<(&str, &str)> {
+        let id = self.agent_id.as_deref().filter(|s| !s.is_empty())?;
+        let level = self.effort.as_deref().filter(|l| crate::models::valid_effort(l))?;
+        Some((id, level))
+    }
+
     /// The agent and its model, when this message carries both.
     pub fn agent_model(&self) -> Option<(&str, Option<&str>, Option<&str>)> {
         let id = self.agent_id.as_deref().filter(|s| !s.is_empty())?;
@@ -678,5 +689,33 @@ mod tests {
         let _h = HookServer::bind(&sock).unwrap().spawn_with(|_| {}, |_| {});
         let r = request(&sock, &req(1, "x", serde_json::json!(null)), Duration::from_secs(2)).unwrap();
         assert_eq!(r.error.unwrap().code, "unsupported");
+    }
+
+    #[test]
+    fn usage_wire_with_effort_round_trips() {
+        let line = r#"{"agent_id":"a1","effort":"high"}"#;
+        let WireMessage::Usage(u) = serde_json::from_str(line).unwrap() else {
+            panic!("not a usage line")
+        };
+        assert_eq!(u.effort.as_deref(), Some("high"));
+        assert_eq!(serde_json::to_string(&u).unwrap(), line);
+        // Absent on older hooks, and left out when unset.
+        let old = UsageMessage { agent_id: Some("a1".into()), ..Default::default() };
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"agent_id":"a1"}"#);
+    }
+
+    #[test]
+    fn agent_effort_needs_agent_and_valid_level() {
+        let mk = |agent: Option<&str>, effort: Option<&str>| UsageMessage {
+            agent_id: agent.map(str::to_string),
+            effort: effort.map(str::to_string),
+            ..Default::default()
+        };
+        assert_eq!(mk(Some("a1"), Some("xhigh")).agent_effort(), Some(("a1", "xhigh")));
+        assert_eq!(mk(None, Some("high")).agent_effort(), None);
+        assert_eq!(mk(Some(""), Some("high")).agent_effort(), None);
+        assert_eq!(mk(Some("a1"), None).agent_effort(), None);
+        assert_eq!(mk(Some("a1"), Some("ultracode")).agent_effort(), None);
+        assert_eq!(mk(Some("a1"), Some("")).agent_effort(), None);
     }
 }

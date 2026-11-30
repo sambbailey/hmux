@@ -58,7 +58,13 @@ pub fn message(input: &[u8], agent_id: Option<String>, now_ms: u64) -> Option<Us
     if let Some(id) = agent_id.filter(|id| !id.is_empty()) {
         msg.model_id = text("id");
         msg.model_display = text("display_name");
-        if msg.model_id.is_some() || msg.model_display.is_some() {
+        msg.effort = v
+            .get("effort")
+            .and_then(|e| e.get("level"))
+            .and_then(|l| l.as_str())
+            .filter(|l| hmux_core::models::valid_effort(l))
+            .map(str::to_string);
+        if msg.model_id.is_some() || msg.model_display.is_some() || msg.effort.is_some() {
             msg.agent_id = Some(id);
         }
     }
@@ -199,5 +205,37 @@ mod tests {
         deliver(&sample(3), &sock, &file);
         assert_eq!(usage::load(&file), Some(sample(10)), "older ignored");
         assert!(!dir.path().join("spool.jsonl").exists(), "never spools");
+    }
+
+    #[test]
+    fn effort_level_is_forwarded_with_agent_id() {
+        let p = br#"{"model":{"id":"claude-opus-5-5","display_name":"Opus 5.5"},"effort":{"level":"xhigh"}}"#;
+        let m = message(p, Some("a1".into()), 1).unwrap();
+        assert_eq!(m.effort.as_deref(), Some("xhigh"));
+        assert_eq!(m.agent_id.as_deref(), Some("a1"));
+        assert_eq!(m.model_display.as_deref(), Some("Opus 5.5"));
+    }
+
+    #[test]
+    fn effort_without_agent_id_is_dropped() {
+        let p = br#"{"effort":{"level":"high"},"rate_limits":{"five_hour":{"used_percentage":1,"resets_at":5}}}"#;
+        let m = message(p, None, 1).unwrap();
+        assert_eq!(m.effort, None);
+        assert_eq!(m.agent_id, None);
+    }
+
+    #[test]
+    fn unknown_effort_level_is_ignored() {
+        for bad in [r#"{"effort":{"level":"ultracode"}}"#, r#"{"effort":{"level":""}}"#, r#"{"effort":{"level":3}}"#, r#"{"effort":"high"}"#, r#"{"effort":{}}"#] {
+            assert_eq!(message(bad.as_bytes(), Some("a1".into()), 1), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn effort_only_line_still_carries_agent_id() {
+        let m = message(br#"{"effort":{"level":"low"}}"#, Some("a1".into()), 1).unwrap();
+        assert_eq!(m.usage, None);
+        assert_eq!(m.agent_id.as_deref(), Some("a1"));
+        assert_eq!(m.effort.as_deref(), Some("low"));
     }
 }
