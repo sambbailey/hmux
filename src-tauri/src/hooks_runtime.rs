@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use hmux_core::hook_event::{HookEvent, HookMessage};
+use hmux_core::hook_event::{HookEvent, HookMessage, Origin};
 use hmux_core::ids::AgentId;
 use hmux_core::ipc::HookServer;
 use hmux_core::spool;
@@ -208,6 +208,24 @@ fn route_teammate(state: &CoreState, agent_id: &str, pane: &str, event: &HookEve
     sink.teammates_changed(agent_id, &snapshot);
 }
 
+/// Whether a hook from `origin` is the lead's, recording its process as the
+/// lead's. A `claude` started inside the agent's tab (e.g. `claude -p` from
+/// the lead's Bash tool) inherits the tab's env and pane, so its hooks look
+/// like the lead's; but it runs under the lead's process. So a hook whose
+/// Claude process has the known lead among its ancestors is not the lead's.
+/// Any other new process becomes the lead: the agent was restarted, a
+/// Terminal agent ran another `claude`, or a nested one was seen first.
+fn claim_lead(leads: &mut std::collections::HashMap<String, u32>, agent_id: &str, origin: &Origin) -> bool {
+    match leads.get(agent_id) {
+        Some(&lead) if lead == origin.claude_pid => true,
+        Some(lead) if origin.ancestors.contains(lead) => false,
+        _ => {
+            leads.insert(agent_id.to_string(), origin.claude_pid);
+            true
+        }
+    }
+}
+
 /// Apply one hook message: record Claude session id, run the state machine,
 /// persist, emit, and post a banner when the transition alerts and the user
 /// is not already looking at that agent.
@@ -268,6 +286,18 @@ pub fn handle_msg_with(
             return;
         }
         eventlog::log(format!("revive {} (stopped but session live)", msg.agent_id));
+    }
+    // A `claude` nested in the lead's tab: none of its hooks are the lead's
+    // (teammate panes are routed below, by pane).
+    let teammate_pane = matches!((agent.lead_pane.as_deref(), msg.pane.as_deref()), (Some(l), Some(p)) if l != p);
+    if let (false, Some(origin)) = (teammate_pane, &msg.origin) {
+        if !claim_lead(&mut lock(&state.lead_claude), &msg.agent_id, origin) {
+            eventlog::log(format!(
+                "hook for {} from nested claude pid {} not the lead's; dropped",
+                msg.agent_id, origin.claude_pid
+            ));
+            return;
+        }
     }
     // A hook that ran inside a subagent is not the lead's: it never drives the
     // lead's status or session id. Permission prompts still need the owner on
@@ -560,6 +590,7 @@ mod tests {
             ts_ms: 1,
             pane: None,
             sub: None,
+            origin: None,
         }
     }
 
@@ -958,7 +989,7 @@ mod tests {
         );
     }
 
-    fn start(id: &str) -> HookEvent {
+    fn session_start(id: &str) -> HookEvent {
         HookEvent::SessionStart {
             claude_session_id: id.into(),
         }
@@ -984,7 +1015,7 @@ mod tests {
     fn claude_in_a_shell_marks_it_claude_active_and_follows_hooks() {
         let f = fixture_of(AgentKind::Shell);
         let mut sink = RecSink::default();
-        handle_msg(&f.state, msg(&f.agent, start("s-1")), &mut sink);
+        handle_msg(&f.state, msg(&f.agent, session_start("s-1")), &mut sink);
         assert!(stored(&f).claude_active);
         handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
         handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
@@ -1007,7 +1038,7 @@ mod tests {
     fn claude_exiting_a_shell_leaves_it_idle_and_trackable() {
         let f = fixture_of(AgentKind::Shell);
         let mut sink = RecSink::default();
-        handle_msg(&f.state, msg(&f.agent, start("s-1")), &mut sink);
+        handle_msg(&f.state, msg(&f.agent, session_start("s-1")), &mut sink);
         handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
         handle_msg(&f.state, msg(&f.agent, ended()), &mut sink);
         let a = stored(&f);
@@ -1019,7 +1050,7 @@ mod tests {
         let reloaded = Store::load(&f.state.paths.store).unwrap();
         assert!(!reloaded.agent(&AgentId(f.agent.clone())).unwrap().claude_active);
         // Running claude again in the same terminal is tracked.
-        handle_msg(&f.state, msg(&f.agent, start("s-2")), &mut sink);
+        handle_msg(&f.state, msg(&f.agent, session_start("s-2")), &mut sink);
         handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
         let a = stored(&f);
         assert!(a.claude_active);
@@ -1032,7 +1063,7 @@ mod tests {
         // Real log: SessionEnded{reason:"clear"} then SessionStart 90 ms later.
         let f = fixture();
         let mut sink = RecSink::default();
-        handle_msg(&f.state, msg(&f.agent, start("s-1")), &mut sink);
+        handle_msg(&f.state, msg(&f.agent, session_start("s-1")), &mut sink);
         handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
         handle_msg(
             &f.state,
@@ -1043,7 +1074,7 @@ mod tests {
         assert_eq!(a.status, Status::Idle, "Claude is still alive in the pane");
         assert!(!a.claude_active, "claude-kind agents never set the flag");
         assert_eq!(a.claude_session_id.as_deref(), Some("s-1"), "kept until the next start");
-        handle_msg(&f.state, msg(&f.agent, start("s-2")), &mut sink);
+        handle_msg(&f.state, msg(&f.agent, session_start("s-2")), &mut sink);
         handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
         let a = stored(&f);
         assert_eq!(a.status, Status::Running);
@@ -1068,7 +1099,7 @@ mod tests {
         let session = stored(&f).session;
         let live = |s: &str| s == session;
         let mut sink = RecSink::default();
-        handle_msg_with(&f.state, msg(&f.agent, start("s-9")), &mut sink, &live);
+        handle_msg_with(&f.state, msg(&f.agent, session_start("s-9")), &mut sink, &live);
         assert_eq!(stored(&f).status, Status::Idle);
         assert_eq!(stored(&f).claude_session_id.as_deref(), Some("s-9"));
         handle_msg_with(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink, &live);
@@ -1110,7 +1141,7 @@ mod tests {
         let f = fixture();
         set_stopped(&f);
         let mut sink = RecSink::default();
-        handle_msg_with(&f.state, msg(&f.agent, start("s-9")), &mut sink, &|_: &str| false);
+        handle_msg_with(&f.state, msg(&f.agent, session_start("s-9")), &mut sink, &|_: &str| false);
         handle_msg_with(&f.state, msg(&f.agent, perm()), &mut sink, &|_: &str| false);
         assert_eq!(stored(&f).status, Status::Stopped);
         assert!(sink.0.is_empty());
@@ -1245,5 +1276,117 @@ mod tests {
         let store = Store::load(&paths.store).unwrap();
         let state = CoreState::new(store, paths, Box::new(FakeNotifier::default()));
         assert_eq!(state.usage(), Some(usage(7, 12.0)));
+    }
+
+    // --- A `claude` started inside the agent's tab (nested) ---------------
+
+    /// The lead claude is pid 100 (the pane process, under tmux 50).
+    const LEAD_PID: u32 = 100;
+
+    fn from_pid(m: HookMessage, pid: u32, ancestors: &[u32]) -> HookMessage {
+        HookMessage {
+            origin: Some(hmux_core::hook_event::Origin { claude_pid: pid, ancestors: ancestors.to_vec() }),
+            ..m
+        }
+    }
+
+    fn from_lead(m: HookMessage) -> HookMessage {
+        from_pid(m, LEAD_PID, &[50, 1])
+    }
+
+    /// A `claude -p` run by the lead's Bash tool: lead → zsh 150 → claude 200.
+    fn from_nested(m: HookMessage) -> HookMessage {
+        from_pid(m, 200, &[150, LEAD_PID, 50, 1])
+    }
+
+    fn session_id(f: &Fixture) -> Option<String> {
+        f.state.store.lock().unwrap().agent(&AgentId(f.agent.clone())).unwrap().claude_session_id.clone()
+    }
+
+    #[test]
+    fn a_nested_claudes_session_start_does_not_replace_the_leads_session_id() {
+        let f = fixture();
+        set_lead_pane(&f, Some("%0"));
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, from_lead(msg_pane(&f.agent, session_start("s-lead"), "%0")), &mut sink);
+        handle_msg(&f.state, from_lead(msg_pane(&f.agent, HookEvent::PromptSubmitted, "%0")), &mut sink);
+        let events = sink.0.len();
+        handle_msg(&f.state, from_nested(msg_pane(&f.agent, session_start("s-foreign"), "%0")), &mut sink);
+        assert_eq!(session_id(&f).as_deref(), Some("s-lead"));
+        assert_eq!(lead_status(&f), Status::Running);
+        assert_eq!(sink.0.len(), events, "no status event from a nested claude");
+    }
+
+    #[test]
+    fn a_nested_claudes_activity_never_drives_the_lead() {
+        let f = fixture();
+        set_lead_pane(&f, Some("%0"));
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, from_lead(msg_pane(&f.agent, session_start("s-lead"), "%0")), &mut sink);
+        handle_msg(&f.state, from_lead(msg_pane(&f.agent, HookEvent::PromptSubmitted, "%0")), &mut sink);
+        let events = sink.0.len();
+        for e in [
+            HookEvent::PromptSubmitted,
+            HookEvent::ToolStarting { tool_name: "Bash".into() },
+            perm(),
+            HookEvent::Stopped { last_message: None },
+            HookEvent::SessionEnded { reason: "other".into() },
+        ] {
+            handle_msg(&f.state, from_nested(msg_pane(&f.agent, e, "%0")), &mut sink);
+        }
+        // Its own subagents are not the lead's either.
+        let sub = HookMessage { pane: Some("%0".into()), ..msg_sub(&f.agent, HookEvent::SubagentStarted) };
+        handle_msg(&f.state, from_nested(sub), &mut sink);
+        assert_eq!(lead_status(&f), Status::Running);
+        assert_eq!(sink.0.len(), events);
+        assert!(f.banners.lock().unwrap().is_empty());
+        assert!(f.state.subagents.lock().unwrap().get(&f.agent).map_or(true, |l| l.all.is_empty()));
+        // The lead's own events still apply.
+        handle_msg(&f.state, from_lead(msg_pane(&f.agent, HookEvent::Stopped { last_message: None }, "%0")), &mut sink);
+        assert_eq!(lead_status(&f), Status::Done);
+    }
+
+    #[test]
+    fn the_leads_own_new_session_after_clear_is_recorded() {
+        let f = fixture();
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, from_lead(msg(&f.agent, session_start("s-1"))), &mut sink);
+        handle_msg(&f.state, from_lead(msg(&f.agent, session_start("s-2"))), &mut sink);
+        assert_eq!(session_id(&f).as_deref(), Some("s-2"));
+    }
+
+    #[test]
+    fn hooks_without_an_origin_are_still_the_leads() {
+        let f = fixture();
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, from_lead(msg(&f.agent, session_start("s-1"))), &mut sink);
+        // An older hook binary (or spool file) sends no origin.
+        handle_msg(&f.state, msg(&f.agent, session_start("s-legacy")), &mut sink);
+        assert_eq!(session_id(&f).as_deref(), Some("s-legacy"));
+    }
+
+    #[test]
+    fn a_new_claude_that_is_not_nested_in_the_lead_becomes_the_lead() {
+        // e.g. the agent was restarted, or a Terminal agent's claude exited
+        // and the user ran another one.
+        let f = fixture_of(AgentKind::Shell);
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, from_pid(msg(&f.agent, session_start("s-1")), 300, &[250, 50, 1]), &mut sink);
+        handle_msg(&f.state, from_pid(msg(&f.agent, session_start("s-2")), 400, &[250, 50, 1]), &mut sink);
+        assert_eq!(session_id(&f).as_deref(), Some("s-2"));
+        // And a claude nested in that one is not.
+        handle_msg(&f.state, from_pid(msg(&f.agent, session_start("s-3")), 500, &[450, 400, 250, 50, 1]), &mut sink);
+        assert_eq!(session_id(&f).as_deref(), Some("s-2"));
+    }
+
+    #[test]
+    fn a_nested_claude_seen_first_gives_way_to_the_lead() {
+        // After an app restart the nested claude's hook may arrive first.
+        let f = fixture();
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, from_nested(msg(&f.agent, session_start("s-foreign"))), &mut sink);
+        handle_msg(&f.state, from_lead(msg(&f.agent, session_start("s-lead"))), &mut sink);
+        handle_msg(&f.state, from_nested(msg(&f.agent, session_start("s-foreign"))), &mut sink);
+        assert_eq!(session_id(&f).as_deref(), Some("s-lead"));
     }
 }

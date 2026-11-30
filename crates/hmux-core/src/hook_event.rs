@@ -73,6 +73,21 @@ pub struct HookMessage {
     /// Set when the hook ran inside a subagent (not the lead itself).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub: Option<SubRef>,
+    /// Which Claude Code process ran the hook. A `claude` started inside an
+    /// agent's tab (e.g. `claude -p` from the lead's Bash tool) inherits the
+    /// tab's env and pane, so only its process tells it apart from the lead.
+    /// Absent from older hook binaries and spool files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+}
+
+/// The Claude Code process a hook ran under: hmux-hook's first ancestor that
+/// is not a shell, and that process's own ancestors (nearest first).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    pub claude_pid: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ancestors: Vec<u32>,
 }
 
 impl HookEvent {
@@ -292,6 +307,7 @@ mod tests {
             ts_ms: 1,
             pane: None,
             sub: Some(SubRef { id: "s1".into(), agent_type: "Explore".into() }),
+            origin: None,
         };
         let s = serde_json::to_string(&m).unwrap();
         assert_eq!(serde_json::from_str::<HookMessage>(&s).unwrap(), m);
@@ -401,6 +417,7 @@ mod tests {
             ts_ms: 42,
             pane: Some("%3".into()),
             sub: None,
+            origin: None,
         };
         let s = serde_json::to_string(&m).unwrap();
         assert!(s.contains("\"type\":\"notification\""), "{s}");

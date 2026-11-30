@@ -70,6 +70,9 @@ pub struct CoreState {
     pub teammates: Mutex<std::collections::HashMap<String, Vec<crate::teams_runtime::Teammate>>>,
     /// Background subagents per lead agent id (runtime only, see `subagents_runtime`).
     pub subagents: Mutex<std::collections::HashMap<String, crate::subagents_runtime::LeadSubs>>,
+    /// Pid of each agent's lead Claude Code process, as last seen in its
+    /// hooks (runtime only, see `hooks_runtime::claim_lead`).
+    pub lead_claude: Mutex<std::collections::HashMap<String, u32>>,
 }
 
 impl CoreState {
@@ -82,6 +85,7 @@ impl CoreState {
             usage: Mutex::new(usage::load(&paths.usage)),
             teammates: Mutex::new(Default::default()),
             subagents: Mutex::new(Default::default()),
+            lead_claude: Mutex::new(Default::default()),
             paths,
         }
     }

@@ -443,6 +443,7 @@ mod tests {
             ts_ms: i,
             pane: None,
             sub: None,
+            origin: None,
         }
     }
 

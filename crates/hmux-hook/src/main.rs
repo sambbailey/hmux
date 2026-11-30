@@ -14,6 +14,7 @@
 //! usage the same way, then prints one status line to stdout (see
 //! [`statusline`]).
 
+mod origin;
 mod relaunch;
 mod statusline;
 mod usage;
@@ -99,6 +100,7 @@ fn run() {
         ts_ms: now_ms(),
         pane: std::env::var("TMUX_PANE").ok().filter(|p| !p.is_empty()),
         sub: sub_ref(&payload),
+        origin: origin::current(),
     };
     deliver(&msg);
 }
