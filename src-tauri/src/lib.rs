@@ -16,6 +16,8 @@ pub mod term_ops;
 pub mod usage_poller;
 mod writing_tools;
 pub mod notify;
+#[cfg(feature = "qa")]
+pub mod qa_driver;
 
 use std::path::PathBuf;
 use std::sync::Arc;
