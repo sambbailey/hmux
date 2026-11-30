@@ -1,6 +1,6 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { AgentDto, HmuxApi } from './api.service';
-import { ENTER_DELAY_MS, PENDING_MS, canSwitchModel, showsModel, sleep, writePaneWithRetry } from './model';
+import { PENDING_MS, canSwitchModel, showsModel, typeSlashCommand } from './model';
 
 /** One row of the effort picker: what `/effort <value>` gets, and its label. */
 export interface EffortChoice {
@@ -80,9 +80,7 @@ export class EffortSwitcher {
     if (!canSwitchModel(agent) || !effortByValue(level)) return false;
     // The reported level is a no-op, unless a pick is pending: then it undoes it.
     if (level === agent.effort && !this.pending()[agent.id]) return false;
-    await writePaneWithRetry(this.api, agent.id, `/effort ${level}`);
-    await sleep(ENTER_DELAY_MS);
-    await this.api.writePane(agent.id, '\r');
+    await typeSlashCommand(this.api, agent.id, `/effort ${level}`);
     const p: PendingEffort = { value: level, from: agent.effort ?? null, at: Date.now() };
     this.pending.update((m) => ({ ...m, [agent.id]: p }));
     setTimeout(() => {

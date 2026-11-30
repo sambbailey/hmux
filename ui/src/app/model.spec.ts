@@ -2,6 +2,8 @@ import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { HmuxApi } from './api.service';
 import {
+  STASH_MARK,
+  slashCommandWrites,
   DEFAULT_MODEL,
   DEFAULT_MODEL_CHOICES,
   FAVORITE_MODELS,
@@ -98,7 +100,7 @@ describe('ModelSwitcher', () => {
       const done = sw.choose({ id: 'a1', name: 'a', status: 'idle' }, { value: 'opus', label: 'Opus' });
       await vi.advanceTimersByTimeAsync(1000);
       expect(await done).toBe(true);
-      expect(writePane.mock.calls.map((c) => c[1])).toEqual(['/model opus', '/model opus', '/model opus', '\r']);
+      expect(writePane.mock.calls.map((c) => c[1])).toEqual([STASH_MARK, STASH_MARK, ...slashCommandWrites('/model opus')]);
     } finally {
       vi.useRealTimers();
     }
@@ -110,7 +112,12 @@ describe('ModelSwitcher', () => {
     const sw = TestBed.inject(ModelSwitcher);
     const agent = { id: 'a1', name: 'a', status: 'idle', model: 'Opus 5.5', modelId: 'claude-opus-5-5' };
     await sw.choose(agent, modelByValue('claude-opus-5-5')!);
-    expect(writePane).toHaveBeenCalledTimes(2);
+    expect(writePane).toHaveBeenCalledTimes(5);
     expect(sw.display(agent)).toEqual({ label: 'Opus 5.5', pending: false, isDefault: false });
+  });
+
+  it('stashes a half-typed draft around the command, so the draft is never submitted with it', () => {
+    // Ctrl+E + marker (so Ctrl+S never pops an older stash), Ctrl+S, command, Enter, Backspace the restored marker.
+    expect(slashCommandWrites('/model opus')).toEqual(['\x05x', '\x13', '/model opus', '\r', '\x7f']);
   });
 });

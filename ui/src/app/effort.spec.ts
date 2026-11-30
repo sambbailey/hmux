@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { AgentDto, HmuxApi } from './api.service';
 import { EFFORTS, EffortSwitcher, showsEffort } from './effort';
-import { PENDING_MS } from './model';
+import { slashCommandWrites, PENDING_MS } from './model';
 
 const agent = (over: Partial<AgentDto> = {}): AgentDto => ({ id: 'a1', name: 'a', status: 'idle', effort: 'medium', ...over });
 
@@ -38,7 +38,7 @@ describe('EffortSwitcher', () => {
   it('pick_types_effort_command_then_enter', async () => {
     const { sw, writePane } = setup();
     expect(await sw.choose(agent(), 'high')).toBe(true);
-    expect(writePane.mock.calls).toEqual([['a1', '/effort high'], ['a1', '\r']]);
+    expect(writePane.mock.calls).toEqual(slashCommandWrites('/effort high').map((d) => ['a1', d]));
   });
 
   it('pick_while_busy_types_nothing', async () => {
@@ -102,6 +102,6 @@ describe('EffortSwitcher', () => {
     await sw.choose(a, 'max');
     writePane.mockClear();
     expect(await sw.choose(a, 'medium')).toBe(true);
-    expect(writePane.mock.calls.map((c) => c[1])).toEqual(['/effort medium', '\r']);
+    expect(writePane.mock.calls.map((c) => c[1])).toEqual(slashCommandWrites('/effort medium'));
   });
 });

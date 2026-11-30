@@ -116,6 +116,46 @@ export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Text and Enter go in separate writes, so Claude Code sees a keypress, not a paste. */
 export const ENTER_DELAY_MS = 60;
 
+/**
+ * Ctrl+E (end of line) and a marker character, so the prompt is never empty
+ * when Ctrl+S runs: Claude Code's Ctrl+S stashes a non-empty prompt, but on an
+ * empty (or whitespace-only) one it pops an older stash back into the box.
+ */
+export const STASH_MARK = '\x05x';
+/** Claude Code's `chat:stash` key: stashes the prompt, restored after the next submit. */
+export const STASH_KEY = '\x13';
+export const BACKSPACE = '\x7f';
+/** Claude Code restores the stash within ~60 ms of the submit (2.1.332); wait well past that. */
+export const RESTORE_DELAY_MS = 300;
+
+/**
+ * The writes {@link typeSlashCommand} makes, in order: mark and stash the
+ * prompt (whatever the user was half way through typing), type the command,
+ * Enter, then (once the stash is restored) Backspace the marker away.
+ */
+export function slashCommandWrites(command: string): string[] {
+  return [STASH_MARK, STASH_KEY, command, '\r', BACKSPACE];
+}
+
+/**
+ * Type a slash command into a Claude pane without touching the user's draft:
+ * the draft is stashed (Ctrl+S) and Claude Code puts it back after the command
+ * runs, so the command is never appended to it and submitted with it. Retries
+ * the first write while a just-selected pane is still attaching.
+ */
+export async function typeSlashCommand(api: HmuxApi, agentId: string, command: string): Promise<void> {
+  const [mark, stash, cmd, enter, backspace] = slashCommandWrites(command);
+  await writePaneWithRetry(api, agentId, mark);
+  await sleep(ENTER_DELAY_MS);
+  await api.writePane(agentId, stash);
+  await sleep(ENTER_DELAY_MS);
+  await api.writePane(agentId, cmd);
+  await sleep(ENTER_DELAY_MS);
+  await api.writePane(agentId, enter);
+  await sleep(RESTORE_DELAY_MS);
+  await api.writePane(agentId, backspace);
+}
+
 /** Write to an agent's pane, retrying while a just-selected pane is still attaching. */
 export async function writePaneWithRetry(api: HmuxApi, agentId: string, data: string): Promise<void> {
   for (let i = 0; ; i++) {
@@ -182,9 +222,7 @@ export class ModelSwitcher {
    */
   async choose(agent: AgentDto, choice: ModelChoice): Promise<boolean> {
     if (!canSwitchModel(agent)) return false;
-    await this.write(agent.id, `/model ${choice.value}`);
-    await sleep(ENTER_DELAY_MS);
-    await this.api.writePane(agent.id, '\r');
+    await typeSlashCommand(this.api, agent.id, `/model ${choice.value}`);
     const isDefault = choice.value === DEFAULT_MODEL;
     if (!isDefault && choice.value !== listedModel(agent.modelId, agent.model)?.value) {
       const p: PendingModel = { value: choice.value, label: choice.label, from: agent.model ?? null, at: Date.now() };
@@ -206,7 +244,4 @@ export class ModelSwitcher {
     return true;
   }
 
-  private write(agentId: string, data: string): Promise<void> {
-    return writePaneWithRetry(this.api, agentId, data);
-  }
 }

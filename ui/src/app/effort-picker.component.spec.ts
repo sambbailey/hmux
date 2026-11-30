@@ -5,7 +5,7 @@ import { AgentDto, HmuxApi } from './api.service';
 import { EffortPickerComponent } from './effort-picker.component';
 import { ModelPickerComponent } from './model-picker.component';
 import { PICKER_STYLES } from './picker-styles';
-import { BUSY_HINT } from './model';
+import { BUSY_HINT, slashCommandWrites } from './model';
 
 const medium: AgentDto = { id: 'a1', name: 'agent 1', status: 'idle', effort: 'medium' };
 
@@ -83,8 +83,8 @@ describe('EffortPickerComponent', () => {
     await openPanel();
     row('max').click();
     await settle();
-    await new Promise((r) => setTimeout(r, 120));
-    expect(api.writePane.mock.calls).toEqual([['a1', '/effort max'], ['a1', '\r']]);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(api.writePane.mock.calls).toEqual(slashCommandWrites('/effort max').map((d) => ['a1', d]));
     expect(f.componentInstance.picked).toBe(1);
     expect(panel()).toBeNull();
   });
@@ -102,8 +102,8 @@ describe('EffortPickerComponent', () => {
     await key('ArrowDown');
     await key('ArrowDown');
     await key('Enter');
-    await new Promise((r) => setTimeout(r, 120));
-    expect(api.writePane.mock.calls.map((c) => c[1])).toEqual(['/effort high', '\r']);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(api.writePane.mock.calls.map((c) => c[1])).toEqual(slashCommandWrites('/effort high'));
     expect(f.componentInstance.picked).toBe(1);
   });
 
@@ -135,7 +135,7 @@ describe('EffortPickerComponent', () => {
     await openPanel();
     row('max').click();
     await settle();
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 600));
     await settle();
     expect(btn().classList).toContain('pending');
     expect(btn().textContent).toContain('Max');
@@ -165,7 +165,7 @@ describe('EffortPickerComponent', () => {
     await openPanel();
     row('max').click();
     await settle();
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 600));
     await settle();
     expect(btn().textContent).toContain('Max'); // the pill shows the pick, dimmed
     await openPanel();
@@ -179,7 +179,7 @@ describe('EffortPickerComponent', () => {
     await openPanel();
     row('max').click();
     await settle();
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 600));
     f.componentInstance.agent.set({ ...medium, effort: 'max' }); // confirmed
     await settle();
     f.componentInstance.agent.set({ ...medium, effort: 'medium' }); // user typed /effort medium

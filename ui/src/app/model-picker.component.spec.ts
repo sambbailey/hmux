@@ -3,7 +3,7 @@ import { Component, signal } from '@angular/core';
 import { vi } from 'vitest';
 import { AgentDto, HmuxApi } from './api.service';
 import { ModelPickerComponent, matchesModel } from './model-picker.component';
-import { BUSY_HINT, MODELS, ModelSwitcher, modelByValue } from './model';
+import { BUSY_HINT, slashCommandWrites, MODELS, ModelSwitcher, modelByValue } from './model';
 
 const opus: AgentDto = { id: 'a1', name: 'agent 1', status: 'idle', model: 'Opus 5.5', modelId: 'claude-opus-5-5' };
 
@@ -205,12 +205,9 @@ describe('ModelPickerComponent', () => {
       await t.key('ArrowDown');
       expect(active()).toBe('all-claude-sonnet-5');
       await t.key('Enter');
-      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(600);
       t.f.detectChanges();
-      expect(t.api.writePane.mock.calls).toEqual([
-        ['a1', '/model claude-sonnet-5'],
-        ['a1', '\r'],
-      ]);
+      expect(t.api.writePane.mock.calls).toEqual(slashCommandWrites('/model claude-sonnet-5').map((d) => ['a1', d]));
       expect(t.panel()).toBeNull();
       expect(t.f.componentInstance.picked).toBe(1);
     } finally {
@@ -242,12 +239,9 @@ describe('ModelPickerComponent', () => {
       const t = await setup();
       await t.openPanel();
       t.row('all-claude-fable-5-2').click();
-      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(600);
       t.f.detectChanges();
-      expect(t.api.writePane.mock.calls).toEqual([
-        ['a1', '/model claude-fable-5-2'],
-        ['a1', '\r'],
-      ]);
+      expect(t.api.writePane.mock.calls).toEqual(slashCommandWrites('/model claude-fable-5-2').map((d) => ['a1', d]));
       expect(t.btn().textContent!.trim()).toBe('Fable 5.2');
       expect(t.btn().classList).toContain('pending');
       await t.openPanel();
@@ -269,7 +263,7 @@ describe('ModelPickerComponent', () => {
       const t = await setup();
       await t.openPanel();
       t.row('all-claude-haiku-4-5').click();
-      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(600);
       t.f.detectChanges();
       expect(t.btn().textContent!.trim()).toBe('Haiku 4.5');
       await vi.advanceTimersByTimeAsync(31_000);
@@ -304,9 +298,9 @@ describe('ModelPickerComponent', () => {
       const t = await setup({ ...opus, modelChoice: 'claude-opus-5-5' });
       await t.openPanel();
       t.row('fav-default').click();
-      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(600);
       t.f.detectChanges();
-      expect(t.api.writePane.mock.calls[0]).toEqual(['a1', '/model default']);
+      expect(t.api.writePane.mock.calls[2]).toEqual(['a1', '/model default']);
       expect(t.api.setModelChoice).toHaveBeenLastCalledWith('a1', null);
       // Optimistic: Default before the backend's event arrives, never dimmed.
       expect(t.btn().querySelector('.def')!.textContent).toBe('Default ·');
@@ -316,7 +310,7 @@ describe('ModelPickerComponent', () => {
       expect(t.row('fav-default').querySelector('.check')!.textContent).toBe('✓');
       expect(t.row('all-claude-opus-5-5').querySelector('.check')!.textContent).toBe('');
       t.row('all-claude-sonnet-5').click();
-      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(600);
       t.f.detectChanges();
       expect(t.api.setModelChoice).toHaveBeenLastCalledWith('a1', 'claude-sonnet-5');
       await t.openPanel();
