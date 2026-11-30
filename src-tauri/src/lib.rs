@@ -3,6 +3,7 @@
 
 pub mod agent_model;
 pub mod app_state;
+pub mod cli_link;
 pub mod clipboard;
 pub mod commands;
 pub mod eventlog;
@@ -58,6 +59,15 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     let paths = Paths::from_env_for(FLAVOR)?;
     paths.ensure()?;
     eventlog::init(paths.event_log.clone());
+    // `hmux` for agents: link it next to the data, never fatal.
+    match std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+        Some(dir) => {
+            if let Err(e) = cli_link::ensure(&paths.data_dir, &dir) {
+                eventlog::log(format!("hmux cli link skipped: {e}"));
+            }
+        }
+        None => eventlog::log("hmux cli link skipped: no executable dir".to_string()),
+    }
     eventlog::log(format!("startup data_dir {} flavor {}", paths.data_dir.display(), FLAVOR.as_str()));
     for line in data_migration {
         eventlog::log(line);
@@ -349,5 +359,10 @@ mod flavor_tests {
         assert_eq!(get("HMUX_APP_ID").as_deref(), Some(want));
         assert_eq!(get("HMUX_SOCKET").as_deref(), Some("/x/hmux.sock"));
         assert_eq!(get("HMUX_SPOOL").as_deref(), Some("/x/spool.jsonl"));
+        assert!(
+            get("PATH").unwrap().starts_with("/x/bin:"),
+            "hmux's bin dir leads PATH: {:?}",
+            get("PATH")
+        );
     }
 }

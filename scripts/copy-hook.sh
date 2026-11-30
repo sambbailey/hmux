@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds hmux-hook (debug) and copies it to src-tauri/binaries/hmux-hook-<triple>
-# so Tauri bundles it as a sidecar (bundle.externalBin).
+# Builds hmux-hook and hmux-cli (debug) and copies them to
+# src-tauri/binaries/<name>-<triple> so Tauri bundles them as sidecars
+# (bundle.externalBin). The app links `hmux` -> hmux-cli at startup.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 profile="${HMUX_HOOK_PROFILE:-debug}"
@@ -12,5 +13,7 @@ else
 fi
 triple="$(rustc -vV | sed -n 's/^host: //p')"
 mkdir -p src-tauri/binaries
-cp "target/$profile/hmux-hook" "src-tauri/binaries/hmux-hook-$triple"
-echo "copied hmux-hook -> src-tauri/binaries/hmux-hook-$triple"
+for bin in hmux-hook hmux-cli; do
+  cp "target/$profile/$bin" "src-tauri/binaries/$bin-$triple"
+  echo "copied $bin -> src-tauri/binaries/$bin-$triple"
+done

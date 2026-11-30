@@ -8,14 +8,16 @@ fn ensure_sidecar_placeholder() {
     let triple = std::env::var("TARGET").expect("TARGET set by cargo");
     let ext = if triple.contains("windows") { ".exe" } else { "" };
     let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("binaries");
-    let file = dir.join(format!("hmux-hook-{triple}{ext}"));
-    if !file.exists() {
-        std::fs::create_dir_all(&dir).expect("create binaries dir");
-        std::fs::write(&file, "#!/bin/sh\nexit 0\n").expect("write sidecar placeholder");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for name in ["hmux-hook", "hmux-cli"] {
+        let file = dir.join(format!("{name}-{triple}{ext}"));
+        if !file.exists() {
+            std::fs::create_dir_all(&dir).expect("create binaries dir");
+            std::fs::write(&file, "#!/bin/sh\nexit 0\n").expect("write sidecar placeholder");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
         }
     }
 }

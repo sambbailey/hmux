@@ -27,7 +27,7 @@ fn serve(dir: &Path, reply: impl Fn(&Request) -> Response + Send + Sync + 'stati
 }
 
 fn hmux(sock: Option<&Path>, agent: Option<&str>, args: &[&str]) -> (Output, Duration) {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hmux"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hmux-cli"));
     cmd.args(args);
     for p in ["HMUX_", "MAVVY_", "AGMEN_"] {
         for s in ["AGENT_ID", "SOCKET", "SPOOL"] {

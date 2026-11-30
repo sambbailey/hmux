@@ -816,6 +816,17 @@ pub fn default_shell() -> String {
         .unwrap_or_else(|| "/bin/zsh".to_string())
 }
 
+/// `login` with `bin_dir` (where `hmux` lives) in front, once.
+pub fn session_path(login: &str, bin_dir: Option<&Path>) -> String {
+    let Some(dir) = bin_dir.map(|d| d.to_string_lossy().into_owned()) else {
+        return login.to_string();
+    };
+    if login.split(':').next() == Some(dir.as_str()) {
+        return login.to_string();
+    }
+    if login.is_empty() { dir } else { format!("{dir}:{login}") }
+}
+
 /// Env injected into every agent session.
 pub fn agent_env(paths: &Paths, id: &AgentId) -> Vec<(String, String)> {
     vec![
@@ -830,7 +841,10 @@ pub fn agent_env(paths: &Paths, id: &AgentId) -> Vec<(String, String)> {
         ),
         // The hook's relaunch target, so a dev agent never relaunches prod.
         ("HMUX_APP_ID".into(), crate::FLAVOR.app_id().into()),
-        ("PATH".into(), login_path()),
+        (
+            "PATH".into(),
+            session_path(&login_path(), Some(&crate::cli_link::bin_dir(&paths.data_dir))),
+        ),
     ]
 }
 
@@ -864,6 +878,22 @@ pub fn autotest_command(cmd: Option<String>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn session_path_prepends_bin_dir() {
+        assert_eq!(session_path("/usr/bin:/bin", Some(Path::new("/d/bin"))), "/d/bin:/usr/bin:/bin");
+        assert_eq!(session_path("", Some(Path::new("/d/bin"))), "/d/bin");
+    }
+
+    #[test]
+    fn session_path_no_duplicate() {
+        assert_eq!(session_path("/d/bin:/usr/bin", Some(Path::new("/d/bin"))), "/d/bin:/usr/bin");
+    }
+
+    #[test]
+    fn session_path_without_bin_dir_is_login_path() {
+        assert_eq!(session_path("/usr/bin", None), "/usr/bin");
+    }
+
     use super::*;
 
     #[test]

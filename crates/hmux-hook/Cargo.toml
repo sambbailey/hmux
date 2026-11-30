@@ -9,7 +9,7 @@ name = "hmux-hook"
 path = "src/main.rs"
 
 [[bin]]
-name = "hmux"
+name = "hmux-cli"
 path = "src/bin/hmux.rs"
 
 [dependencies]
