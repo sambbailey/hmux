@@ -107,7 +107,7 @@ export class ChatDrafts {
       </div>
     }
     <div class="composer">
-      <div class="box" [class.busy]="busy()" [class.dropping]="dropping()">
+      <div class="box" [class.busy]="busy()" [class.dropping]="dropping()" [class.expanded]="expanded()">
         @if (files().length) {
           <div class="files" role="list" aria-label="Attached files">
             @for (f of files(); track f) {
@@ -135,6 +135,21 @@ export class ChatDrafts {
           (input)="onInput($event)"
           (keydown)="onKeydown($event)"
         ></textarea>
+        <div class="actions">
+        <button
+          type="button"
+          class="expand"
+          [attr.aria-pressed]="expanded()"
+          [attr.aria-label]="expanded() ? 'Collapse message box' : 'Expand message box'"
+          [title]="expanded() ? 'Collapse (Esc)' : 'Expand'"
+          (click)="toggleExpanded()"
+        >
+          @if (expanded()) {
+            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M5 1.5V5H1.5M7 10.5V7h3.5M5 5 1 1M7 7l4 4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          } @else {
+            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 1.5h3v3M4.5 10.5h-3v-3M10.5 1.5 7 5M1.5 10.5 5 7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          }
+        </button>
         @if (stoppable()) {
           <button type="button" class="stop" title="Stop (Esc)" aria-label="Stop" (click)="cancel()">
             <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="1" y="1" width="8" height="8" rx="1.5" fill="currentColor"/></svg>
@@ -144,6 +159,7 @@ export class ChatDrafts {
             <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 10V2M2.5 5.5 6 2l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
         }
+        </div>
         </div>
       </div>
       <div class="foot mono">
@@ -157,7 +173,10 @@ export class ChatDrafts {
     /* The tab body already insets 24px left / 20px right, like a terminal. */
     .body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 12px; outline: none; display: flex; flex-direction: column; }
     /* Prose reads badly at full window width: one left-aligned column. */
+    /* One centred column: conversation, cards and the message box. */
+    .body { align-items: center; }
     hmx-transcript-blocks, .welcome, .pending, .permission, .notice, .composer { width: 100%; max-width: 940px; box-sizing: border-box; }
+    .notice, .composer { margin-left: auto; margin-right: auto; }
     hmx-transcript-blocks { font-size: 12.5px; line-height: 1.5; }
     /* Empty conversation */
     .welcome {
@@ -185,7 +204,7 @@ export class ChatDrafts {
     .p-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0 16px; }
     /* Notices above the composer: not logged in, not installed, stopped. */
     .notice {
-      flex: none; display: flex; align-items: center; gap: 12px; margin: 0 0 8px; padding: 10px 8px 10px 14px;
+      flex: none; display: flex; align-items: center; gap: 12px; margin-bottom: 8px; padding: 10px 8px 10px 14px;
       border-radius: 10px; background: var(--surface); border: 1px solid var(--border); animation: fade-in 160ms var(--ease);
     }
     .notice[data-kind='crashed'] { border-color: rgba(239, 106, 111, 0.3); }
@@ -198,12 +217,25 @@ export class ChatDrafts {
     /* Composer */
     .composer { flex: none; }
     .box {
-      display: flex; flex-direction: column; gap: 6px; padding: 7px 7px 7px 12px; border-radius: 10px;
+      display: flex; flex-direction: column; gap: 6px; padding: 8px 8px 8px 14px; border-radius: 10px;
       background: #111113; border: 1px solid var(--field-border);
       transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
     }
     .box:focus-within { border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
-    .row { display: flex; align-items: flex-end; gap: 8px; }
+    /* Collapsed: text and buttons on one centred line. */
+    .row { display: flex; align-items: center; gap: 8px; }
+    .actions { flex: none; display: flex; align-items: center; gap: 4px; }
+    .expand {
+      flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 7px;
+      background: transparent; color: var(--text-3); cursor: default; transition: background-color 120ms var(--ease), color 120ms var(--ease);
+    }
+    .expand:hover { background: var(--hover); color: var(--text); }
+    .expand:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    /* Expanded: a tall editor; expand at the top right, send at the bottom right. */
+    .box.expanded { height: min(52vh, 560px); }
+    .box.expanded .row { flex: 1; min-height: 0; align-items: stretch; }
+    .box.expanded textarea { max-height: none; height: auto; }
+    .box.expanded .actions { flex-direction: column; justify-content: space-between; }
     /* Attached files: one quiet chip each (icon, name, remove on hover). */
     .files { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
     .file {
@@ -269,6 +301,8 @@ export class ChatPaneComponent implements OnInit {
   protected readonly now = signal(Date.now());
   /** Files are being dragged over the window. */
   protected readonly dropping = signal(false);
+  /** The message box is a tall editor (long prompts). */
+  protected readonly expanded = signal(false);
 
   protected readonly items = computed(() => buildView(this.blocks()));
   /** Text just sent, until it shows up as a prompt block (or the send fails). */
@@ -312,7 +346,11 @@ export class ChatPaneComponent implements OnInit {
         return '';
     }
   });
-  protected readonly footHint = computed(() => (this.stoppable() ? 'esc to stop' : this.busy() ? '' : '⏎ send · ⇧⏎ new line'));
+  protected readonly footHint = computed(() => {
+    if (this.stoppable()) return 'esc to stop';
+    if (this.busy()) return '';
+    return this.expanded() ? '⌘⏎ send · ⏎ new line' : '⏎ send · ⇧⏎ new line';
+  });
 
   private readonly api = inject(HmuxApi);
   private readonly drafts = inject(ChatDrafts);
@@ -421,9 +459,14 @@ export class ChatPaneComponent implements OnInit {
   }
 
   protected onKeydown(e: KeyboardEvent): void {
-    if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.isComposing) {
+    // Collapsed: Enter sends. Expanded (a tall editor): Enter is a new line, Cmd+Enter sends.
+    const sends = this.expanded() ? e.metaKey || e.ctrlKey : !e.shiftKey && !e.altKey;
+    if (e.key === 'Enter' && sends && !e.isComposing) {
       e.preventDefault();
       this.send();
+    } else if (e.key === 'Escape' && this.expanded()) {
+      e.preventDefault();
+      this.toggleExpanded();
     } else if (e.key === 'Escape' && this.stoppable()) {
       e.preventDefault();
       this.cancel();
@@ -440,6 +483,7 @@ export class ChatPaneComponent implements OnInit {
     if (el) el.value = '';
     this.resize();
     this.stick = true;
+    this.expanded.set(false);
     this.setFiles([]);
     const shown = files.length ? [text, files.map((f) => `@${this.baseName(f)}`).join(' ')].filter(Boolean).join('\n\n') : text;
     this.pending.set(shown);
@@ -478,6 +522,13 @@ export class ChatPaneComponent implements OnInit {
     return /\.(png|jpe?g|gif|webp|heic|bmp|tiff?|svg)$/i.test(path);
   }
 
+  protected toggleExpanded(): void {
+    this.expanded.update((v) => !v);
+    this.field()?.nativeElement.focus({ preventScroll: true });
+    // Let the box take its new size before measuring the text.
+    setTimeout(() => this.resize());
+  }
+
   protected cancel(): void {
     void this.api.acpCancel(this.agent().id);
   }
@@ -497,6 +548,11 @@ export class ChatPaneComponent implements OnInit {
   private resize(): void {
     const el = this.field()?.nativeElement;
     if (!el) return;
+    if (this.expanded()) {
+      // The expanded box sizes the text area; it scrolls inside.
+      el.style.height = '';
+      return;
+    }
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_PX)}px`;
   }

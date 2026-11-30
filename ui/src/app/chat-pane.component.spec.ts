@@ -309,4 +309,45 @@ describe('ChatPaneComponent', () => {
     await flush(t.f);
     expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', '', ['/a/two.txt']);
   });
+
+  it('the message box expands into a tall editor and back (button or Esc)', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    const btn = () => q(t.el, '.expand') as HTMLButtonElement;
+    expect(q(t.el, '.box')!.classList).not.toContain('expanded');
+    expect(btn().getAttribute('aria-pressed')).toBe('false');
+    btn().click();
+    await flush(t.f);
+    expect(q(t.el, '.box')!.classList).toContain('expanded');
+    expect(btn().getAttribute('aria-pressed')).toBe('true');
+    expect(btn().getAttribute('aria-label')).toBe('Collapse message box');
+    key(t.el, 'Escape');
+    await flush(t.f);
+    expect(q(t.el, '.box')!.classList).not.toContain('expanded');
+  });
+
+  it('sending collapses an expanded box', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    (q(t.el, '.expand') as HTMLButtonElement).click();
+    type(t.el, 'long prompt');
+    key(t.el, 'Enter', { metaKey: true });
+    await flush(t.f);
+    expect(q(t.el, '.box')!.classList).not.toContain('expanded');
+  });
+
+  it('in the tall editor Enter is a new line and Cmd+Enter sends', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    (q(t.el, '.expand') as HTMLButtonElement).click();
+    await flush(t.f);
+    expect(q(t.el, '.f-hint')!.textContent).toBe('⌘⏎ send · ⏎ new line');
+    type(t.el, 'line one');
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpPrompt).not.toHaveBeenCalled();
+    key(t.el, 'Enter', { metaKey: true });
+    await flush(t.f);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'line one', []);
+  });
 });
