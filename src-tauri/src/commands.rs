@@ -693,6 +693,12 @@ pub fn acp_state(state: State<'_, AppState>, agent_id: String) -> CmdResult<crat
     Ok(acp(&state)?.state(&agent_id))
 }
 
+/// The slash commands a Claude tab's adapter advertised.
+#[tauri::command]
+pub fn acp_commands(state: State<'_, AppState>, agent_id: String) -> CmdResult<Vec<crate::acp_runtime::AcpCommand>> {
+    Ok(acp(&state)?.commands(&agent_id))
+}
+
 /// Open a Terminal tab running the user's Claude Code so they can log in.
 #[tauri::command]
 pub fn acp_login(state: State<'_, AppState>, workspace_id: String) -> CmdResult<AgentDto> {

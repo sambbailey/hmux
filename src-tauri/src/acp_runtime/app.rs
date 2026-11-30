@@ -10,7 +10,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use super::launch::{adapter_spec, dev_override_for, LaunchInputs, ADAPTER_OVERRIDE_ENV};
-use super::{AcpSink, AcpTabState, Launcher, Spawned};
+use super::{AcpCommand, AcpSink, AcpTabState, Launcher, Spawned};
 use crate::eventlog;
 use crate::hooks_runtime::{AppSink, EventSink};
 
@@ -28,7 +28,14 @@ pub struct AcpStateEvent {
     pub state: AcpTabState,
 }
 
-/// Emits `acp-blocks`, `acp-state` and `agent-status`.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpCommandsEvent {
+    pub agent_id: String,
+    pub commands: Vec<AcpCommand>,
+}
+
+/// Emits `acp-blocks`, `acp-state`, `acp-commands` and `agent-status`.
 pub struct AppAcpSink(pub AppHandle);
 
 impl AcpSink for AppAcpSink {
@@ -40,6 +47,11 @@ impl AcpSink for AppAcpSink {
     fn state_changed(&self, agent_id: &str, state: &AcpTabState) {
         if let Err(e) = self.0.emit("acp-state", AcpStateEvent { agent_id: agent_id.into(), state: state.clone() }) {
             eventlog::log(format!("emit acp-state failed: {e}"));
+        }
+    }
+    fn commands_changed(&self, agent_id: &str, commands: &[AcpCommand]) {
+        if let Err(e) = self.0.emit("acp-commands", AcpCommandsEvent { agent_id: agent_id.into(), commands: commands.to_vec() }) {
+            eventlog::log(format!("emit acp-commands failed: {e}"));
         }
     }
     fn agent_status(&self, agent_id: &str, status: Status) {

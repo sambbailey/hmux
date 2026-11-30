@@ -311,6 +311,7 @@ pub fn run() {
             commands::acp_permission,
             commands::acp_blocks,
             commands::acp_state,
+            commands::acp_commands,
             commands::acp_resume,
             commands::acp_login,
             commands::create_workspace,

@@ -30,6 +30,8 @@ struct Script {
     crash_with: Option<String>,
     /// The prompt asks for two permissions at once (parallel tool calls).
     two_permissions: bool,
+    /// `availableCommands` the adapter advertises after the session is set up.
+    commands: Vec<Value>,
 }
 
 #[derive(Default)]
@@ -86,6 +88,9 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                         send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {}}));
                     } else {
                         send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {"sessionId": sid}}));
+                    }
+                    if !script.commands.is_empty() {
+                        send(&mut out, update(sid, json!({"sessionUpdate": "available_commands_update", "availableCommands": script.commands})));
                     }
                 }
                 (Some("session/set_mode"), Some(id)) => send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {}})),
@@ -179,6 +184,7 @@ struct RecSink {
     statuses: Mutex<Vec<(String, Status)>>,
     states: Mutex<Vec<(String, AcpTabState)>>,
     blocks: AtomicUsize,
+    commands: Mutex<Vec<(String, Vec<AcpCommand>)>>,
 }
 
 impl AcpSink for RecSink {
@@ -187,6 +193,9 @@ impl AcpSink for RecSink {
     }
     fn state_changed(&self, agent_id: &str, state: &AcpTabState) {
         lock(&self.states).push((agent_id.into(), state.clone()));
+    }
+    fn commands_changed(&self, agent_id: &str, commands: &[AcpCommand]) {
+        lock(&self.commands).push((agent_id.into(), commands.to_vec()));
     }
     fn agent_status(&self, agent_id: &str, status: Status) {
         lock(&self.statuses).push((agent_id.into(), status));
@@ -536,4 +545,18 @@ fn attached_files_go_as_resource_links_and_show_in_the_prompt() {
         {"type": "resource_link", "uri": "file:///p/a.png", "name": "a.png"},
     ]));
     assert_eq!(texts(&f)[0], "look at these\n\n@My File.txt @a.png");
+}
+
+#[test]
+fn available_commands_are_stored_and_announced() {
+    let f = fx(Script { commands: vec![
+        json!({"name": "review", "description": "Review the diff", "input": {"hint": "target"}}),
+        json!({"name": "compact", "description": "Compact the conversation", "input": null}),
+    ], ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("commands", || f.rt.commands(&f.id).len() == 2);
+    assert_eq!(f.rt.commands(&f.id)[0], AcpCommand { name: "review".into(), description: "Review the diff".into(), hint: Some("target".into()) });
+    assert_eq!(f.rt.commands(&f.id)[1].hint, None);
+    assert_eq!(lock(&f.sink.commands).last().unwrap().1.len(), 2);
+    assert!(f.rt.blocks(&f.id, 0).iter().all(|b| !format!("{b:?}").contains("review")), "not a chat block");
 }

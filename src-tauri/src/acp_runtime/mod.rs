@@ -80,11 +80,33 @@ impl std::fmt::Display for AcpError {
 
 impl std::error::Error for AcpError {}
 
+/// A slash command the adapter advertises (`available_commands_update`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AcpCommand {
+    pub name: String,
+    pub description: String,
+    /// What to type after the name (`input.hint`).
+    pub hint: Option<String>,
+}
+
+impl AcpCommand {
+    /// Parse one `availableCommands[]` entry; none without a name.
+    fn parse(v: &Value) -> Option<AcpCommand> {
+        Some(AcpCommand {
+            name: v.get("name")?.as_str()?.to_string(),
+            description: v.get("description").and_then(Value::as_str).unwrap_or("").to_string(),
+            hint: v.pointer("/input/hint").and_then(Value::as_str).map(str::to_string),
+        })
+    }
+}
+
 /// What the runtime tells the UI.
 pub trait AcpSink: Send + Sync {
     /// Blocks from index `from` on were added or changed.
     fn blocks_changed(&self, agent_id: &str, from: usize);
     fn state_changed(&self, agent_id: &str, state: &AcpTabState);
+    /// The adapter advertised a new list of slash commands.
+    fn commands_changed(&self, agent_id: &str, commands: &[AcpCommand]);
     /// The agent's status changed (as `agent-status`).
     fn agent_status(&self, agent_id: &str, status: Status);
 }
@@ -132,6 +154,8 @@ struct Tab {
     /// The view shows the first; parallel tool calls can ask at once.
     permissions: VecDeque<(Value, AcpTabState)>,
     stderr: VecDeque<u8>,
+    /// Slash commands the adapter advertised; kept across stop/restart.
+    commands: Vec<AcpCommand>,
 }
 
 impl Tab {
@@ -174,6 +198,11 @@ impl AcpRuntime {
     /// The tab's state.
     pub fn state(&self, agent_id: &str) -> AcpTabState {
         lock(&self.0.tabs).get(agent_id).map(Tab::state).unwrap_or(AcpTabState::NotStarted)
+    }
+
+    /// The slash commands the tab's adapter advertised.
+    pub fn commands(&self, agent_id: &str) -> Vec<AcpCommand> {
+        lock(&self.0.tabs).get(agent_id).map(|t| t.commands.clone()).unwrap_or_default()
     }
 
     /// The tab's blocks from index `from`.
@@ -472,7 +501,10 @@ impl AcpRuntime {
             match (method, id) {
                 (Some("session/update"), None) => {
                     if let Some(u) = msg.pointer("/params/update") {
-                        if let Some(&first) = tab.conv.apply(u).iter().min() {
+                        if u["sessionUpdate"] == "available_commands_update" {
+                            tab.commands = u["availableCommands"].as_array().map(|a| a.iter().filter_map(AcpCommand::parse).collect()).unwrap_or_default();
+                            self.0.sink.commands_changed(agent_id, &tab.commands);
+                        } else if let Some(&first) = tab.conv.apply(u).iter().min() {
                             self.0.sink.blocks_changed(agent_id, first);
                         }
                     }

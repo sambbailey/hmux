@@ -1788,6 +1788,7 @@ mod tests {
         impl crate::acp_runtime::AcpSink for NoAcpSink {
             fn blocks_changed(&self, _: &str, _: usize) {}
             fn state_changed(&self, _: &str, _: &crate::acp_runtime::AcpTabState) {}
+            fn commands_changed(&self, _: &str, _: &[crate::acp_runtime::AcpCommand]) {}
             fn agent_status(&self, _: &str, _: Status) {}
         }
 
