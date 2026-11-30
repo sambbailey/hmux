@@ -26,15 +26,17 @@ proj="$(mktemp -d)"
 trap 'rmdir "$proj" 2>/dev/null || true' EXIT
 
 check "app answers state"          "workspaces"        q state
-check "title bar shows the QA tag" "QA"                q text '.dev-tag'
 check "add a project"              "$(basename "$proj")" q add-project "$proj"
+sleep 1 # let the window render the new project and the flavour tag
+check "title bar shows the QA tag" "QA"                q text '.dev-tag'
 check "settings button exists"     "\"disabled\":false" q text '.chrome button.settings'
 q click '.chrome button.settings' >/dev/null 2>&1
 sleep 0.5
 check "settings panel opens"       "Settings"          q text 'hmx-settings-panel'
 q key Escape >/dev/null 2>&1
 check "eval returns JSON"          "2"                 q eval '1 + 1'
-check "eval reports page errors"   "not defined"       q eval 'nope_not_defined'
+# WebKit words it "Can't find variable"; other engines "is not defined".
+check "eval reports page errors"   "variable"          q eval 'nope_not_defined'
 check "bad selector is bad_args"   "invalid CSS"       q click '##'
 
 echo
