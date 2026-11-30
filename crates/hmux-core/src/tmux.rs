@@ -321,6 +321,39 @@ impl Tmux {
         Ok(live)
     }
 
+    /// The last `tail` lines of the session's pane (scrollback included),
+    /// wrapped lines joined, trailing blank lines trimmed.
+    pub fn capture_pane(&self, session: &str, tail: usize) -> anyhow::Result<String> {
+        let start = format!("-{tail}");
+        let target = format!("={session}:");
+        let out = self.run(&["capture-pane", "-p", "-J", "-t", &target, "-S", &start])?;
+        if !out.status.success() {
+            bail!("tmux capture-pane failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+    }
+
+    /// Type `text` into the session's pane literally: tmux key names such as
+    /// `Enter` or `C-c` are not interpreted, and a leading `-` is text.
+    pub fn send_literal(&self, session: &str, text: &str) -> anyhow::Result<()> {
+        let target = format!("={session}:");
+        let out = self.run(&["send-keys", "-t", &target, "-l", "--", text])?;
+        if !out.status.success() {
+            bail!("tmux send-keys failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        Ok(())
+    }
+
+    /// Press Enter in the session's pane.
+    pub fn send_enter(&self, session: &str) -> anyhow::Result<()> {
+        let target = format!("={session}:");
+        let out = self.run(&["send-keys", "-t", &target, "Enter"])?;
+        if !out.status.success() {
+            bail!("tmux send-keys failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        Ok(())
+    }
+
     pub fn kill_session(&self, name: &str) -> anyhow::Result<()> {
         let out = self.run(&["kill-session", "-t", &format!("={name}")])?;
         if !out.status.success() {

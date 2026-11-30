@@ -494,3 +494,48 @@ mod pty_bridge {
         }
     }
 }
+
+fn wait_capture(g: &Guard, session: &str, needle: &str) -> String {
+    let start = Instant::now();
+    loop {
+        let got = g.tmux.capture_pane(session, 50).unwrap_or_default();
+        if got.contains(needle) {
+            return got;
+        }
+        assert!(start.elapsed() < Duration::from_secs(3), "{needle:?} not in {got:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn capture_returns_recent_output() {
+    let g = setup();
+    g.tmux.new_session(&spec("hmx-wtest-cap", &["sh", "-c", "echo hello; sleep 30"], vec![])).unwrap();
+    let got = wait_capture(&g, "hmx-wtest-cap", "hello");
+    assert!(!got.ends_with('\n'), "trailing blank lines trimmed: {got:?}");
+}
+
+#[test]
+fn send_literal_is_not_key_names() {
+    let g = setup();
+    g.tmux.new_session(&spec("hmx-wtest-lit", &["cat"], vec![])).unwrap();
+    g.tmux.send_literal("hmx-wtest-lit", "Enter").unwrap();
+    g.tmux.send_enter("hmx-wtest-lit").unwrap();
+    let got = wait_capture(&g, "hmx-wtest-lit", "Enter");
+    assert_eq!(got.matches("Enter").count(), 2, "typed + echoed by cat: {got:?}");
+}
+
+#[test]
+fn send_leading_dash_is_literal() {
+    let g = setup();
+    g.tmux.new_session(&spec("hmx-wtest-dash", &["cat"], vec![])).unwrap();
+    g.tmux.send_literal("hmx-wtest-dash", "-n").unwrap();
+    wait_capture(&g, "hmx-wtest-dash", "-n");
+}
+
+#[test]
+fn capture_unknown_session_errors() {
+    let g = setup();
+    assert!(g.tmux.capture_pane("nope", 10).is_err());
+    assert!(g.tmux.send_literal("nope", "x").is_err());
+}
