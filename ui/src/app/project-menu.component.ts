@@ -43,7 +43,7 @@ interface Row {
       aria-haspopup="listbox"
       [attr.aria-expanded]="open()"
       [attr.aria-label]="'Switch project, current ' + (current()?.name ?? 'none')"
-      title="Switch project (⌘1–9)"
+      title="Switch project (⌥⌘1–9)"
       (click)="toggle()"
       (contextmenu)="onContext($event, current())"
     >
@@ -227,7 +227,7 @@ export class ProjectMenuComponent {
         state,
         needs: needsCount,
         path: tildePath(ws.path),
-        hint: i < 9 ? `⌘${i + 1}` : null,
+        hint: i < 9 ? `⌥⌘${i + 1}` : null,
         label: `${ws.name}, ${desc}`,
       };
     }),

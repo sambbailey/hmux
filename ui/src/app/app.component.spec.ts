@@ -201,7 +201,7 @@ describe('AppComponent', () => {
     const f = await render();
     // One tooltip for the whole tab: name, kind, shortcut and the creator.
     const tip = (i: number) => rows(f)[i].getAttribute('title');
-    expect(tip(1)).toBe('dev — Terminal · ⌥⌘2 · created by agent 1');
+    expect(tip(1)).toBe('dev — Terminal · ⌘2 · created by agent 1');
     expect(tip(0)).not.toContain('created by');
     expect(rows(f)[1].querySelector('.tab-btn')!.getAttribute('title')).toBeNull();
     f.destroy();
@@ -457,7 +457,7 @@ describe('AppComponent', () => {
       expect(panel(f)).toBeNull();
       gear(f).click();
       await settle(f);
-      press({ code: 'Digit1', metaKey: true, altKey: true });
+      press({ code: 'Digit1', metaKey: true });
       await settle(f);
       expect(panel(f)).toBeNull();
       expect(f.componentInstance.selectedId()).toBe('a1');
@@ -537,8 +537,8 @@ describe('AppComponent', () => {
     expect(el.querySelector('.chrome [role="tablist"]')).toBeTruthy();
     expect(tabs[0].textContent).toContain('Running');
     expect(tabs[1].textContent).toContain('Needs you');
-    expect(tabs[0].title).toBe('agent 1 — Running · ⌥⌘1');
-    expect(tabs[1].title).toBe('agent 2 — Needs you · ⌥⌘2');
+    expect(tabs[0].title).toBe('agent 1 — Running · ⌘1');
+    expect(tabs[1].title).toBe('agent 2 — Needs you · ⌘2');
     expect(tabs[0].querySelector('.dot')?.classList).toContain('pulse');
     expect(tabs[1].querySelector('.dot')?.getAttribute('data-dot')).toBe('needs_you');
     expect(tabs[1].querySelector('.pill')?.textContent).toBe('!');
@@ -646,14 +646,14 @@ describe('AppComponent', () => {
       const [claude, shell, stopped] = rows(f);
       expect(claude.querySelector('.kind .ic-claude')).toBeTruthy();
       expect(claude.querySelector('.kind .dot[data-dot="needs_you"]')).toBeTruthy();
-      expect(claude.title).toBe('agent 1 — Needs you · ⌥⌘1');
+      expect(claude.title).toBe('agent 1 — Needs you · ⌘1');
       expect(shell.querySelector('.kind.shell .ic-shell')).toBeTruthy();
       expect(shell.querySelector('.ic-claude')).toBeNull();
       // A live shell shows a hollow ring, never a status colour.
       expect(shell.querySelector('.dot')?.getAttribute('data-dot')).toBe('shell');
-      expect(shell.title).toBe('zsh — Terminal · ⌥⌘2');
+      expect(shell.title).toBe('zsh — Terminal · ⌘2');
       expect(stopped.querySelector('.dot')?.getAttribute('data-dot')).toBe('stopped');
-      expect(stopped.title).toBe('old shell — Stopped · ⌥⌘3');
+      expect(stopped.title).toBe('old shell — Stopped · ⌘3');
     });
 
     it('a_terminal_running_claude_presents_as_claude', async () => {
@@ -678,7 +678,7 @@ describe('AppComponent', () => {
         expect(shell().querySelector('.kind .ic-claude')).toBeTruthy();
         expect(shell().querySelector('.kind.shell')).toBeNull();
         expect(shell().querySelector('.dot')?.getAttribute('data-dot')).toBe('running');
-        expect(shell().title).toBe('zsh — Running · ⌥⌘2');
+        expect(shell().title).toBe('zsh — Running · ⌘2');
         expect(shell().querySelector('.elapsed')?.textContent).toBe('1:05');
         shell().click();
         await settle(f);
@@ -697,14 +697,14 @@ describe('AppComponent', () => {
         expect(shell().querySelector('.kind.shell .ic-shell')).toBeTruthy();
         expect(shell().querySelector('.dot')?.getAttribute('data-dot')).toBe('shell');
         expect(shell().querySelector('.pill')).toBeNull();
-        expect(shell().title).toBe('zsh — Terminal · ⌥⌘2');
+        expect(shell().title).toBe('zsh — Terminal · ⌘2');
         expect(line.querySelector('.st')?.textContent).toBe('Terminal');
         expect(line.querySelector('.st')?.getAttribute('data-status')).toBe('shell');
         // And claude again.
         h['status']({ agentId: 's1', status: 'idle', claudeActive: true });
         await settle(f);
         expect(shell().querySelector('.ic-claude')).toBeTruthy();
-        expect(shell().title).toBe('zsh — Idle · ⌥⌘2');
+        expect(shell().title).toBe('zsh — Idle · ⌘2');
         expect(f.componentInstance.workspaces()[0].agents[1].claudeActive).toBe(true);
       } finally {
         vi.useRealTimers();
@@ -958,7 +958,7 @@ describe('AppComponent', () => {
     f.detectChanges();
     await f.whenStable();
     expect(rows(f)[0].textContent).toContain('Done');
-    expect(rows(f)[0].title).toBe('agent 1 — Done · ⌥⌘1');
+    expect(rows(f)[0].title).toBe('agent 1 — Done · ⌘1');
   });
 
   it('focus_event_selects_agent', async () => {
@@ -1606,19 +1606,46 @@ describe('AppComponent', () => {
       expect(f.componentInstance.selectedId()).toBe('b3');
     });
 
-    it('cmd_digit_switches_workspace', async () => {
+    it('cmd_digit_selects_agent_in_current_workspace', async () => {
       const h = setup(three);
       const f = await render();
       const ev = press('Digit1', { metaKey: true });
       await settle(f);
       expect(ev.defaultPrevented).toBe(true);
+      expect(f.componentInstance.selectedId()).toBe('b1');
+      expect(wsName(f)).toBe('Scran');
+      expect(h.api.selectWorkspace).not.toHaveBeenCalled();
+      press('Digit3', { metaKey: true });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('b3');
+      // Out of range (Scran has three agents): nothing happens (still swallowed).
+      const out = press('Digit9', { metaKey: true });
+      await settle(f);
+      expect(out.defaultPrevented).toBe(true);
+      expect(f.componentInstance.selectedId()).toBe('b3');
+      expect(wsName(f)).toBe('Scran');
+      // No modifier: not a shortcut.
+      const plain = press('Digit1', {});
+      await settle(f);
+      expect(plain.defaultPrevented).toBe(false);
+      expect(f.componentInstance.selectedId()).toBe('b3');
+      expect(h.api.selectWorkspace).not.toHaveBeenCalled();
+      f.destroy();
+    });
+
+    it('alt_cmd_digit_switches_workspace', async () => {
+      const h = setup(three);
+      const f = await render();
+      const ev = press('Digit1', { metaKey: true, altKey: true });
+      await settle(f);
+      expect(ev.defaultPrevented).toBe(true);
       expect(wsName(f)).toBe('Remux');
       expect(h.api.selectWorkspace).toHaveBeenCalledWith('w1');
-      press('Digit3', { metaKey: true });
+      press('Digit3', { metaKey: true, altKey: true });
       await settle(f);
       expect(wsName(f)).toBe('Census');
       // Out of range: nothing happens (still swallowed).
-      const out = press('Digit9', { metaKey: true });
+      const out = press('Digit9', { metaKey: true, altKey: true });
       await settle(f);
       expect(out.defaultPrevented).toBe(true);
       expect(wsName(f)).toBe('Census');
@@ -1627,22 +1654,6 @@ describe('AppComponent', () => {
       await settle(f);
       expect(plain.defaultPrevented).toBe(false);
       expect(wsName(f)).toBe('Census');
-      f.destroy();
-    });
-
-    it('alt_cmd_digit_selects_agent', async () => {
-      const h = setup(three);
-      const f = await render();
-      press('Digit1', { metaKey: true, altKey: true });
-      await settle(f);
-      expect(f.componentInstance.selectedId()).toBe('b1');
-      press('Digit3', { metaKey: true, altKey: true });
-      await settle(f);
-      expect(f.componentInstance.selectedId()).toBe('b3');
-      press('Digit4', { metaKey: true, altKey: true });
-      await settle(f);
-      expect(f.componentInstance.selectedId()).toBe('b3');
-      expect(h.api.selectWorkspace).not.toHaveBeenCalled();
       f.destroy();
     });
 
@@ -1664,7 +1675,7 @@ describe('AppComponent', () => {
       ta.className = 'xterm-helper-textarea';
       document.body.appendChild(ta);
       ta.focus();
-      press('Digit1', { metaKey: true });
+      press('Digit1', { metaKey: true, altKey: true });
       await settle(f);
       expect(wsName(f)).toBe('Remux');
       ta.remove();

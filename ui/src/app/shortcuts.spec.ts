@@ -7,9 +7,9 @@ const k = (
 
 describe('matchShortcut', () => {
   it.each([
-    [k('Digit1', { metaKey: true }), { kind: 'workspace', index: 0 }],
-    [k('Digit9', { metaKey: true }), { kind: 'workspace', index: 8 }],
-    [k('Digit3', { metaKey: true, altKey: true }), { kind: 'agent', index: 2 }],
+    [k('Digit1', { metaKey: true }), { kind: 'agent', index: 0 }],
+    [k('Digit9', { metaKey: true }), { kind: 'agent', index: 8 }],
+    [k('Digit3', { metaKey: true, altKey: true }), { kind: 'workspace', index: 2 }],
     [k('Digit1', { metaKey: true, shiftKey: true }), null],
     [k('Digit1', { metaKey: true, altKey: true, shiftKey: true }), null],
     [k('Digit1'), null],
