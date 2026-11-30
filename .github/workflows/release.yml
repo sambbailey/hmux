@@ -1,15 +1,24 @@
-# Builds the prod hmux .dmg (Apple Silicon) and attaches it to a GitHub
-# release named after the version. Trigger: push a tag like `v0.2.3` (the tag
-# must match the version in Cargo.toml and src-tauri/tauri.conf.json), or run
-# it by hand (workflow_dispatch) to get the .dmg as a build artifact only.
+# Builds the prod hmux .dmg (Apple Silicon) and publishes it as the latest
+# GitHub release, named after the version.
+#
+#   * Push to master with a version that has no release yet (bump it in
+#     Cargo.toml, package.json and src-tauri/tauri.conf.json): CI builds the
+#     .dmg, creates the tag v<version> and the release, marks it Latest.
+#   * Push a tag v<version> by hand: same build; the release is created or the
+#     .dmg replaced on the existing one.
+#   * Run it by hand (workflow_dispatch): builds the .dmg as a build artifact
+#     only, no release.
+# A push to master whose version already has a release does nothing (the cheap
+# check job ends it), so macOS minutes are only spent on real releases.
 #
 # The .dmg is ad-hoc signed and not notarized: macOS shows its "unidentified
 # developer" warning on first open (right-click → Open). Signing with a
-# Developer ID certificate and notarizing needs Apple secrets; see README.
+# Developer ID certificate and notarizing needs Apple secrets.
 name: Release dmg
 
 on:
   push:
+    branches: [master]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -17,34 +26,66 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 jobs:
-  dmg:
-    name: Build and release the .dmg
-    runs-on: macos-latest # Apple Silicon (arm64)
-    timeout-minutes: 60
+  plan:
+    name: Decide whether to release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.p.outputs.version }}
+      tag: ${{ steps.p.outputs.tag }}
+      build: ${{ steps.p.outputs.build }}
+      publish: ${{ steps.p.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Read the version and check it
-        id: version
+      - name: Read the version, check it, decide
+        id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           conf=$(node -p "require('./src-tauri/tauri.conf.json').version")
           cargo=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
           pkg=$(node -p "require('./package.json').version")
-          echo "version=$conf" >> "$GITHUB_OUTPUT"
-          echo "hmux $conf (Cargo $cargo, package.json $pkg)"
+          echo "hmux $conf (Cargo $cargo, package.json $pkg), event $GITHUB_EVENT_NAME, ref $GITHUB_REF"
           if [ "$conf" != "$cargo" ] || [ "$conf" != "$pkg" ]; then
             echo "::error::version mismatch: tauri.conf.json $conf, Cargo.toml $cargo, package.json $pkg"
             exit 1
           fi
-          if [[ "$GITHUB_REF" == refs/tags/v* && "$GITHUB_REF_NAME" != "v$conf" ]]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match version v$conf"
-            exit 1
-          fi
+          build=false; publish=false; tag="v$conf"
+          case "$GITHUB_EVENT_NAME" in
+            workflow_dispatch)
+              build=true ;;                       # artifact only
+            push)
+              if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+                if [ "$GITHUB_REF_NAME" != "v$conf" ]; then
+                  echo "::error::tag $GITHUB_REF_NAME does not match version v$conf"
+                  exit 1
+                fi
+                build=true; publish=true
+              elif gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+                echo "release $tag already exists: nothing to do"
+              else
+                build=true; publish=true
+              fi ;;
+          esac
+          {
+            echo "version=$conf"; echo "tag=$tag"
+            echo "build=$build"; echo "publish=$publish"
+          } >> "$GITHUB_OUTPUT"
+          echo "build=$build publish=$publish tag=$tag"
+
+  dmg:
+    name: Build and release the .dmg
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: macos-latest # Apple Silicon (arm64)
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
@@ -104,19 +145,23 @@ jobs:
           path: ${{ steps.dmg.outputs.path }}
           if-no-files-found: error
 
-      - name: Publish the release (tag builds only)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish the release as Latest
+        if: needs.plan.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.plan.outputs.tag }}
           DMG: ${{ steps.dmg.outputs.path }}
         shell: bash
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
+            # The release exists (e.g. a tag pushed by hand): replace the .dmg.
             gh release upload "$TAG" "$DMG" --clobber
+            gh release edit "$TAG" --latest
           else
+            # Creates the tag at this commit when it does not exist yet.
             gh release create "$TAG" "$DMG" \
+              --target "$GITHUB_SHA" \
               --title "hmux $TAG" \
               --generate-notes \
-              --verify-tag
+              --latest
           fi
