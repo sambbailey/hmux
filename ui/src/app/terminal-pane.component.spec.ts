@@ -312,12 +312,43 @@ describe('TerminalPaneComponent', () => {
     f.destroy();
   });
 
-  it('cmd_c_without_selection_passes_through', () => {
+  it('cmd_c_with_a_page_text_selection_passes_through_to_the_native_copy', () => {
     make();
+    const p = document.createElement('p');
+    p.textContent = 'some page text';
+    document.body.appendChild(p);
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
     const ev = new KeyboardEvent('keydown', { key: 'c', metaKey: true, cancelable: true });
     expect(keyHandler()(ev)).toBe(true);
     expect(ev.defaultPrevented).toBe(false);
     expect(clip.writeText).not.toHaveBeenCalled();
+    window.getSelection()!.removeAllRanges();
+    p.remove();
+  });
+
+  it('cmd_c_with_nothing_selected_anywhere_is_swallowed_so_macos_does_not_beep', () => {
+    // No xterm selection (e.g. a tmux mouse selection, already copied through
+    // OSC 52) and no page selection: the native Copy menu item is disabled,
+    // so an unhandled key would make macOS play the error beep.
+    make();
+    window.getSelection()!.removeAllRanges();
+    for (const type of ['keydown', 'keyup'] as const) {
+      const ev = new KeyboardEvent(type, { key: 'c', metaKey: true, cancelable: true });
+      expect(keyHandler()(ev), type).toBe(false);
+      expect(ev.defaultPrevented, type).toBe(type === 'keydown');
+    }
+    expect(clip.writeText).not.toHaveBeenCalled();
+  });
+
+  it('cmd_c_with_a_modifier_is_left_alone', () => {
+    make();
+    window.getSelection()!.removeAllRanges();
+    const ev = new KeyboardEvent('keydown', { key: 'c', metaKey: true, shiftKey: true, cancelable: true });
+    keyHandler()(ev);
+    expect(ev.defaultPrevented).toBe(false);
   });
 
   it('cmd_v_pastes_clipboard_through_xterm_paste_once', async () => {

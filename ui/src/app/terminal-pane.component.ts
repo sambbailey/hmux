@@ -282,7 +282,8 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
   /**
    * xterm key filter: false means xterm ignores the key. ⌘1-9 / ⌥⌘1-9 / ⌘,
    * etc. belong to the app (window keydown handler). ⌘C copies a native
-   * (⌥-drag) selection, else passes through; ⌘V pastes the clipboard via
+   * (⌥-drag) selection, passes a page text selection through to the native
+   * copy, and swallows ⌘C when there is nothing to copy (no error beep); ⌘V pastes the clipboard via
    * term.paste() so bracketed paste reaches the app.
    */
   private onKey(e: KeyboardEvent): boolean {
@@ -292,6 +293,15 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
         e.preventDefault();
         this.copyText(term.getSelection());
       }
+      return false;
+    }
+    // ⌘C with nothing to copy: no xterm selection (e.g. a tmux mouse
+    // selection, which tmux already sent through OSC 52) and no page text
+    // selection. macOS disables the native Copy item then, and an unhandled
+    // key makes it play the error beep, so the key is swallowed here. A page
+    // text selection still passes through to the native copy.
+    if (term && isCopyKey(e) && window.getSelection()?.isCollapsed !== false) {
+      if (e.type === 'keydown') e.preventDefault();
       return false;
     }
     if (term && isPasteKey(e)) {
