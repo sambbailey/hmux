@@ -15,6 +15,8 @@ import {
 import { AgentDto, AgentKind, HmuxApi, SettingsDto, StateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { ModelPickerComponent } from './model-picker.component';
+import { EffortPickerComponent } from './effort-picker.component';
+import { showsEffort } from './effort';
 import { ModelChoice, ModelSwitcher, showsModel } from './model';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { effectiveKind, statusLabel } from './status';
@@ -51,7 +53,7 @@ function typingInField(el: Element | null): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [TerminalPaneComponent, ProjectMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent, ModelPickerComponent],
+  imports: [TerminalPaneComponent, ProjectMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent, ModelPickerComponent, EffortPickerComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()' },
   template: `
     @if (mac || workspace()) {
@@ -244,6 +246,9 @@ function typingInField(el: Element | null): boolean {
               <div class="pf-left"></div>
               <div class="pf-right">
                 <hmx-model-picker [agent]="a" (picked)="focusPane()" />
+                @if (showsEffort(a)) {
+                  <hmx-effort-picker [agent]="a" (picked)="focusPane()" />
+                }
               </div>
             </div>
           }
@@ -919,6 +924,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   readonly showsModel = showsModel;
+  readonly showsEffort = showsEffort;
   private readonly models = inject(ModelSwitcher);
 
   /** Hand the keyboard back to the terminal (after the model picker). */

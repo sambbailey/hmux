@@ -11,6 +11,7 @@ import {
   viewChild,
 } from '@angular/core';
 import type { AgentDto } from './api.service';
+import { PICKER_STYLES } from './picker-styles';
 import { BUSY_HINT, DEFAULT_MODEL, FAVORITE_MODELS, MODELS, ModelChoice, ModelSwitcher, canSwitchModel, chosenValue } from './model';
 
 /** One clickable row of the panel; `key` is unique (a model can be in both sections). */
@@ -134,19 +135,13 @@ export function matchesModel(m: ModelChoice, q: string): boolean {
       </div>
     }
   `,
-  styles: `
-    :host { position: relative; display: flex; flex: none; align-items: center; }
-    /* Look: .hmx-pill / .hmx-pop (styles.css), shared with the usage meter. */
+  styles: [
+    PICKER_STYLES,
+    `
     .model-btn { gap: 6px; }
-    .name { color: var(--text); }
     .def { color: var(--text-3); }
     .model-btn.pending .name { opacity: 0.55; }
-    .chev { flex: none; color: var(--text-3); }
 
-    .panel {
-      position: fixed; width: 272px; max-height: 60vh; display: flex; flex-direction: column; overflow: hidden;
-    }
-    .busy { flex: none; padding: 10px 14px; border-bottom: 1px solid var(--hairline); }
     .search {
       flex: none; display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 14px;
       border-bottom: 1px solid var(--hairline); color: var(--text-3);
@@ -157,22 +152,13 @@ export function matchesModel(m: ModelChoice, q: string): boolean {
       font: inherit; font-size: 12.5px; color: var(--text);
     }
     .search input::placeholder { color: var(--text-3); }
-    .list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px; }
     .section + .section { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--hairline); }
     .sec-title { padding: 8px 10px 4px; }
-    .row {
-      display: flex; align-items: center; gap: 6px; width: 100%; height: 30px; padding: 0 10px; box-sizing: border-box;
-      border: 0; border-radius: 6px; background: transparent; text-align: left;
-      font: inherit; font-size: 12.5px; color: var(--text); cursor: default;
-    }
-    .row.active:not(:disabled) { background: #1f1f24; }
-    .row:disabled { color: var(--text-3); }
-    .label { font-weight: 500; }
     .note, .resolved { color: var(--text-3); }
     .resolved { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .check { margin-left: auto; padding-left: 12px; color: var(--text-2); font-size: 11px; }
     .none { padding: 12px 10px; }
   `,
+  ],
 })
 export class ModelPickerComponent {
   readonly agent = input.required<AgentDto>();

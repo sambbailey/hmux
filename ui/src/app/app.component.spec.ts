@@ -217,6 +217,21 @@ describe('AppComponent', () => {
     f.destroy();
   });
 
+  it('footer_shows_effort_pill_only_when_a_level_is_reported', async () => {
+    const h = setup(twoAgents);
+    const f = await render();
+    const pill = () => (f.nativeElement as HTMLElement).querySelector<HTMLElement>('.pf-right hmx-effort-picker .effort-btn');
+    const model = () => (f.nativeElement as HTMLElement).querySelector<HTMLElement>('.pf-right hmx-model-picker');
+    expect(model()).not.toBeNull();
+    expect(pill()).toBeNull();
+    h['model']({ agentId: 'a1', model: 'Opus 5.5', modelId: 'claude-opus-5-5', effort: 'high' });
+    await settle(f);
+    expect(pill()!.textContent).toContain('High');
+    // Right of the model pill.
+    expect(model()!.nextElementSibling?.tagName.toLowerCase()).toBe('hmx-effort-picker');
+    f.destroy();
+  });
+
   it('has_no_agent_sidebar', async () => {
     setup(twoAgents);
     const f = await render();
