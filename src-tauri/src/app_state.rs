@@ -159,7 +159,22 @@ impl CoreState {
     /// default model; see [`hmux_core::models::launch_args`].
     pub fn launch_args(&self, last_model_id: Option<&str>) -> String {
         let s = lock(&self.settings);
-        hmux_core::models::launch_args(&s.claude_args, s.default_model.as_deref(), last_model_id)
+        let args = hmux_core::models::launch_args(&s.claude_args, s.default_model.as_deref(), last_model_id);
+        if s.agent_teams {
+            hmux_core::models::with_teammate_mode(&args)
+        } else {
+            args
+        }
+    }
+
+    /// Extra environment for a new Claude process: agent teams on (Settings →
+    /// Agents). Terminal tabs get none.
+    pub fn team_env(&self, kind: AgentKind) -> Vec<(String, String)> {
+        if kind == AgentKind::Claude && lock(&self.settings).agent_teams {
+            vec![("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS".to_string(), "1".to_string())]
+        } else {
+            vec![]
+        }
     }
 
     /// The model choice a new Claude agent records: the model
@@ -681,7 +696,7 @@ impl AppState {
         let spec = SessionSpec {
             name: a.session.clone(),
             cwd,
-            env: agent_env(&self.paths, &id),
+            env: [agent_env(&self.paths, &id), self.team_env(a.kind)].concat(),
             command: command(a.kind, a.claude_session_id.as_deref()),
         };
         self.tmux.kill_session_if_exists(&spec.name)?;
@@ -791,7 +806,7 @@ impl AppState {
         let spec = SessionSpec {
             name: session.clone(),
             cwd,
-            env: agent_env(&self.paths, &id),
+            env: [agent_env(&self.paths, &id), self.team_env(kind)].concat(),
             command,
         };
         match self.tmux.new_session(&spec) {
@@ -1038,6 +1053,22 @@ mod tests {
             }
             assert!(!core.paths.settings.exists());
             assert_eq!(core.settings(), Settings::default());
+        }
+
+        #[test]
+        fn agent_teams_adds_teammate_mode_and_env_only_when_enabled() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, _, _) = core(&dir);
+            assert_eq!(core.launch_args(None), "");
+            assert!(core.team_env(AgentKind::Claude).is_empty());
+            let core = core.with_settings(Settings { agent_teams: true, claude_args: "--verbose".into(), ..Settings::default() });
+            assert_eq!(core.launch_args(None), "--verbose --teammate-mode tmux");
+            assert_eq!(core.restart_args("gone"), "--verbose --teammate-mode tmux");
+            assert_eq!(
+                core.team_env(AgentKind::Claude),
+                vec![("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS".to_string(), "1".to_string())]
+            );
+            assert!(core.team_env(AgentKind::Shell).is_empty(), "Terminal tabs are not Claude launches");
         }
 
         #[test]

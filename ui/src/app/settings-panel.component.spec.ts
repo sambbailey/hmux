@@ -324,6 +324,18 @@ describe('SettingsPanelComponent', () => {
     expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, usageMeter: true });
   });
 
+  it('agent teams switch saves agentTeams and lives in the Claude Code sub-section', async () => {
+    const { f, q, api } = setup();
+    await settle(f);
+    await nav(f, 'Agents');
+    const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Show agent teams as tabs"]');
+    expect(sw().getAttribute('aria-checked')).toBe('false');
+    sw().click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, agentTeams: true });
+    expect(sw().getAttribute('aria-checked')).toBe('true');
+  });
+
   it('usage polling: background toggle and interval select save the settings', async () => {
     const { f, q, api, el } = setup();
     await settle(f);

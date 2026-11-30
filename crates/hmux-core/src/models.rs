@@ -119,6 +119,20 @@ pub fn with_effort(args: &str, effort: Option<&str>) -> String {
     }
 }
 
+/// `args` plus `--teammate-mode tmux` (agent-team teammates as tmux panes),
+/// unless the user's own flags already set a mode.
+pub fn with_teammate_mode(args: &str) -> String {
+    let args = args.trim();
+    if args.split_whitespace().any(|t| t == "--teammate-mode" || t.starts_with("--teammate-mode=")) {
+        return args.to_string();
+    }
+    if args.is_empty() {
+        "--teammate-mode tmux".to_string()
+    } else {
+        format!("{args} --teammate-mode tmux")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,6 +229,14 @@ mod tests {
         assert!(!has_effort_flag("--efforts x"));
         assert!(!has_effort_flag("--model opus"));
         assert!(!has_effort_flag(""));
+    }
+
+    #[test]
+    fn with_teammate_mode_appends_tmux_unless_user_set() {
+        assert_eq!(with_teammate_mode(""), "--teammate-mode tmux");
+        assert_eq!(with_teammate_mode(" --verbose "), "--verbose --teammate-mode tmux");
+        assert_eq!(with_teammate_mode("--teammate-mode auto"), "--teammate-mode auto");
+        assert_eq!(with_teammate_mode("--teammate-mode=in-process --x"), "--teammate-mode=in-process --x");
     }
 
     #[test]

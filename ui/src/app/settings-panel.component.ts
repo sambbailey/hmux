@@ -209,6 +209,19 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
                   [attr.aria-checked]="local().hmuxSkill" (click)="patch({ hmuxSkill: !local().hmuxSkill })"><span></span></button>
               </div>
             </div>
+            <div class="group agent-teams">
+              <div class="row">
+                <div class="text">
+                  <div class="label">Show agent teams as tabs</div>
+                  <div class="note">
+                    When a Claude agent runs a team, each teammate gets its own tab beside it. Applies to new and
+                    restarted agents (they launch with <code>--teammate-mode tmux</code>).
+                  </div>
+                </div>
+                <button type="button" role="switch" class="switch" aria-label="Show agent teams as tabs"
+                  [attr.aria-checked]="local().agentTeams" (click)="patch({ agentTeams: !local().agentTeams })"><span></span></button>
+              </div>
+            </div>
             <div class="group usage-poll">
               <div class="row">
                 <div class="text">
