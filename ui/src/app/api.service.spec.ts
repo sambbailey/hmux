@@ -45,6 +45,25 @@ describe('HmuxApi', () => {
     ]);
   });
 
+  it('focusTeammate invokes focus_teammate (null pane = back to the lead)', async () => {
+    const api = new HmuxApi();
+    await api.focusTeammate('a1', '%2');
+    await api.focusTeammate('a1', null);
+    expect(invoke.mock.calls).toEqual([
+      ['focus_teammate', { agentId: 'a1', paneId: '%2' }],
+      ['focus_teammate', { agentId: 'a1', paneId: null }],
+    ]);
+  });
+
+  it('listens for teammates-changed', async () => {
+    listen.mockClear();
+    const got: unknown[] = [];
+    await new HmuxApi().onTeammatesChanged((e) => got.push(e));
+    expect(listen.mock.calls.map((c) => c[0])).toEqual(['teammates-changed']);
+    (listen.mock.calls[0][1] as (e: unknown) => void)({ payload: { agentId: 'a1', teammates: [] } });
+    expect(got).toEqual([{ agentId: 'a1', teammates: [] }]);
+  });
+
   it('listens for agent-removed and agent-updated', async () => {
     listen.mockClear();
     const got: unknown[] = [];

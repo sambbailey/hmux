@@ -89,6 +89,8 @@ function setup(
     onAgentRemoved: async (cb: any) => ((handlers['removed'] = cb), () => {}),
     onAgentUpdated: async (cb: any) => ((handlers['updated'] = cb), () => {}),
     onAgentModel: async (cb: any) => ((handlers['model'] = cb), () => {}),
+    onTeammatesChanged: async (cb: any) => ((handlers['teammates'] = cb), () => {}),
+    focusTeammate: vi.fn(async () => {}),
     onWorkspacesChanged: async (cb: any) => ((handlers['wsChanged'] = cb), () => {}),
     onWorkspaceRemoved: async (cb: any) => ((handlers['wsRemoved'] = cb), () => {}),
   };
@@ -960,6 +962,20 @@ describe('AppComponent', () => {
     h['removed']({ agentId: 'a2' });
     await settle(f);
     expect(f.componentInstance.selectedId()).toBe('a1');
+  });
+
+  it('teammates_changed_updates_only_that_agents_teammates', async () => {
+    const h = setup(twoAgents);
+    const f = await render();
+    const t = [{ paneId: '%1', name: 'alpha', color: 'blue', status: 'running', done: false }];
+    h['teammates']({ agentId: 'a2', teammates: t });
+    await settle(f);
+    const agents = f.componentInstance.workspaces()[0].agents;
+    expect(agents.find((a) => a.id === 'a2')!.teammates).toEqual(t);
+    expect(agents.find((a) => a.id === 'a1')!.teammates).toBeUndefined();
+    h['teammates']({ agentId: 'a2', teammates: [] });
+    await settle(f);
+    expect(f.componentInstance.workspaces()[0].agents.find((a) => a.id === 'a2')!.teammates ?? []).toEqual([]);
   });
 
   it('restart_and_stop_invoke_api', async () => {

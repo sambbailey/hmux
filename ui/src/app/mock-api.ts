@@ -8,6 +8,7 @@ import type {
   AgentIdEvent,
   AgentKind,
   AgentModelEvent,
+  TeammatesEvent,
   AgentStatusEvent,
   AgentUpdatedEvent,
   HmuxApi,
@@ -416,6 +417,10 @@ export class MockHmuxApi implements Api {
     if (!a) throw new Error(`no such agent: ${agentId}`);
     a.name = name.trim();
     return { ...a };
+  }
+  async focusTeammate(_agentId: string, _paneId: string | null): Promise<void> {}
+  onTeammatesChanged(cb: (e: TeammatesEvent) => void): Promise<Unlisten> {
+    return this.on('teammates-changed', cb);
   }
   async restartAgent(agentId: string): Promise<void> {
     this.setStatus(agentId, 'idle', false);

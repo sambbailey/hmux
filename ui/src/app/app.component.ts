@@ -659,6 +659,7 @@ export class AppComponent implements OnInit, OnDestroy {
           },
         ),
       ),
+      this.api.onTeammatesChanged((e) => this.patchAgent(e.agentId, { teammates: e.teammates })),
       this.api.onWorkspacesChanged(() => void this.refetch()),
       this.api.onWorkspaceRemoved((e) => this.dropWorkspace(e.workspaceId)),
       this.api.onSettingsChanged((s) => this.settings.set(s)),

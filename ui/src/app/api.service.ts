@@ -31,6 +31,24 @@ export interface AgentDto {
   effort?: string | null;
   /** Context window used, whole percent, as last reported; absent = unknown. */
   contextPct?: number | null;
+  /** Agent-team teammates of this (lead) agent; absent when no team runs. */
+  teammates?: TeammateDto[];
+}
+/** A teammate: another pane of the lead's tmux session. */
+export interface TeammateDto {
+  /** tmux pane id (`%1`). */
+  paneId: string;
+  name: string;
+  /** Claude's member colour ("blue", "green", …). */
+  color?: string | null;
+  /** `running` or `idle`. */
+  status: string;
+  /** Finished its work and not active since. */
+  done: boolean;
+}
+export interface TeammatesEvent {
+  agentId: string;
+  teammates: TeammateDto[];
 }
 export interface WorkspaceDto {
   id: string;
@@ -211,6 +229,10 @@ export class HmuxApi {
   restartAgent(agentId: string): Promise<void> {
     return invoke('restart_agent', { agentId });
   }
+  /** Show a teammate (`paneId`) in the lead's terminal; `null` returns to the lead. */
+  focusTeammate(agentId: string, paneId: string | null): Promise<void> {
+    return invoke('focus_teammate', { agentId, paneId });
+  }
   getSettings(): Promise<SettingsDto> {
     return invoke<SettingsDto>('get_settings');
   }
@@ -259,6 +281,9 @@ export class HmuxApi {
   }
   onAgentModel(cb: (e: AgentModelEvent) => void): Promise<Unlisten> {
     return this.on<AgentModelEvent>('agent-model', cb);
+  }
+  onTeammatesChanged(cb: (e: TeammatesEvent) => void): Promise<Unlisten> {
+    return this.on<TeammatesEvent>('teammates-changed', cb);
   }
   onFocusAgent(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on<AgentIdEvent>('focus-agent', cb);
