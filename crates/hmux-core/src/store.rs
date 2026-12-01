@@ -118,8 +118,8 @@ pub struct Store {
     pub workspaces: Vec<Workspace>,
     /// Workspace on screen; may be stale (see [`Store::resolve_selection`]).
     pub selected_workspace_id: Option<WorkspaceId>,
-    /// Canonical home dir, set by [`Store::ensure_home`]; never persisted.
-    home_dir: Option<PathBuf>,
+    /// The Home workspace, set by [`Store::ensure_home`]; never persisted.
+    home: Option<WorkspaceId>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -178,7 +178,7 @@ impl Store {
             path: path.to_path_buf(),
             workspaces: vec![],
             selected_workspace_id: None,
-            home_dir: None,
+            home: None,
         };
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
@@ -190,7 +190,7 @@ impl Store {
                 path: path.to_path_buf(),
                 workspaces: f.workspaces,
                 selected_workspace_id: f.selected_workspace_id,
-                home_dir: None,
+                home: None,
             }),
             Err(e) => {
                 let mut name = path.as_os_str().to_owned();
@@ -266,12 +266,12 @@ impl Store {
 
     /// Make sure the built-in Home workspace exists at `home`: adopt the
     /// workspace already at that folder (keeping its id and agents) or add
-    /// one, name it [`HOME_WORKSPACE_NAME`] and move it first. Remembers
-    /// `home` for [`Store::is_home`]. True when the store changed.
+    /// one, name it [`HOME_WORKSPACE_NAME`], store its path canonical and
+    /// move it first. Remembers it for [`Store::is_home`]. True when the
+    /// store changed.
     pub fn ensure_home(&mut self, home: &Path) -> anyhow::Result<bool> {
         let canon = std::fs::canonicalize(home)
             .with_context(|| format!("canonicalizing home dir {}", home.display()))?;
-        self.home_dir = Some(canon.clone());
         let mut changed = false;
         let i = match self.position_by_path(&canon) {
             Some(i) => i,
@@ -286,22 +286,28 @@ impl Store {
             self.workspaces.insert(0, w);
             changed = true;
         }
-        if self.workspaces[0].name != HOME_WORKSPACE_NAME {
-            self.workspaces[0].name = HOME_WORKSPACE_NAME.to_string();
+        let w = &mut self.workspaces[0];
+        if w.name != HOME_WORKSPACE_NAME {
+            w.name = HOME_WORKSPACE_NAME.to_string();
             changed = true;
         }
+        if w.path != canon {
+            w.path = canon;
+            changed = true;
+        }
+        self.home = Some(w.id.clone());
         Ok(changed)
     }
 
     /// True for the Home workspace (only once [`Store::ensure_home`] ran).
+    /// By id, so a legacy duplicate entry for the same folder stays an
+    /// ordinary (removable) project, and no filesystem call is made.
     pub fn is_home(&self, w: &Workspace) -> bool {
-        self.home_dir
-            .as_ref()
-            .is_some_and(|h| &w.path == h || std::fs::canonicalize(&w.path).is_ok_and(|p| &p == h))
+        self.home.as_ref() == Some(&w.id)
     }
 
     pub fn home_id(&self) -> Option<WorkspaceId> {
-        self.workspaces.iter().find(|w| self.is_home(w)).map(|w| w.id.clone())
+        self.home.clone()
     }
 
     /// Remove a workspace from the store (never touches files on disk). When
@@ -1421,6 +1427,46 @@ mod tests {
         s.reorder_workspaces(&[b.clone(), h.clone(), a.clone()]).unwrap();
         let ids: Vec<_> = s.workspaces.iter().map(|w| w.id.clone()).collect();
         assert_eq!(ids, vec![h, b, a]);
+    }
+
+    #[test]
+    fn ensure_home_with_duplicate_home_paths_marks_one() {
+        let d = tempfile::tempdir().unwrap();
+        let home = mkdir(&d, "home");
+        let mut s = store_in(&d);
+        for (name, path) in [("a", home.clone()), ("b", home.join("."))] {
+            s.workspaces.push(Workspace {
+                id: WorkspaceId::new(),
+                name: name.into(),
+                path,
+                agents: vec![],
+                last_agent_id: None,
+            });
+        }
+        s.ensure_home(&home).unwrap();
+        let homes: Vec<_> = s.workspaces.iter().filter(|w| s.is_home(w)).collect();
+        assert_eq!(homes.len(), 1);
+        assert_eq!(s.workspaces[0].name, "Home");
+        // The leftover is an ordinary project the user can remove.
+        assert!(!s.is_home(&s.workspaces[1]));
+    }
+
+    #[test]
+    fn ensure_home_rewrites_adopted_path_canonical() {
+        let d = tempfile::tempdir().unwrap();
+        let real = mkdir(&d, "real");
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut s = store_in(&d);
+        s.workspaces.push(Workspace {
+            id: WorkspaceId::new(),
+            name: "Home".into(),
+            path: link,
+            agents: vec![],
+            last_agent_id: None,
+        });
+        assert!(s.ensure_home(&real).unwrap(), "path rewrite counts as a change");
+        assert_eq!(s.workspaces[0].path, std::fs::canonicalize(&real).unwrap());
     }
 
     #[test]

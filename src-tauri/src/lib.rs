@@ -128,16 +128,9 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         }
         Err(e) => eventlog::log(format!("reconcile skipped: {e:#}")),
     }
-    // The built-in Home workspace at ~ (adopts an existing ~ project).
-    // Failure is logged; the first-run card stays the fallback.
-    match dirs::home_dir().map(|h| store.ensure_home(&h)) {
-        Some(Ok(true)) => {
-            store.save()?;
-            eventlog::log("home workspace ensured");
-        }
-        Some(Ok(false)) => {}
-        Some(Err(e)) => eventlog::log(format!("home workspace skipped: {e:#}")),
-        None => eventlog::log("home workspace skipped: no home dir"),
+    let line = ensure_home_step(&mut store, dirs::home_dir().as_deref());
+    if !line.is_empty() {
+        eventlog::log(line);
     }
 
     install_hooks_step();
@@ -211,6 +204,23 @@ fn start_session_watch(app: AppHandle) {
 
 /// Startup install: leaves an already-correct install alone; failures are
 /// logged (Settings shows the status and offers a reinstall).
+/// The built-in Home workspace at ~ (adopts an existing ~ project), saved
+/// when it changed. Never fails startup: returns the line to log (empty when
+/// nothing changed); the first-run card stays the fallback.
+fn ensure_home_step(store: &mut Store, home: Option<&std::path::Path>) -> String {
+    let Some(home) = home else {
+        return "home workspace skipped: no home dir".into();
+    };
+    match store.ensure_home(home) {
+        Ok(true) => match store.save() {
+            Ok(()) => "home workspace ensured".into(),
+            Err(e) => format!("home workspace save failed: {e:#}"),
+        },
+        Ok(false) => String::new(),
+        Err(e) => format!("home workspace skipped: {e:#}"),
+    }
+}
+
 fn install_hooks_step() {
     let _ = hooks_setup::install_for(FLAVOR, false);
 }
@@ -444,5 +454,37 @@ mod flavor_tests {
             "hmux's bin dir leads PATH: {:?}",
             get("PATH")
         );
+    }
+}
+
+#[cfg(test)]
+mod home_step_tests {
+    use super::*;
+
+    #[test]
+    fn home_step_logs_save_failure_and_carries_on() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let blocker = d.path().join("blocker");
+        let mut store = Store::load(&blocker.join("store.json")).unwrap();
+        // The store's parent is now a file, so save() must fail.
+        std::fs::write(&blocker, "").unwrap();
+        let line = ensure_home_step(&mut store, Some(&home));
+        assert!(line.starts_with("home workspace save failed:"), "{line}");
+        assert!(store.home_id().is_some(), "Home still shown this run");
+    }
+
+    #[test]
+    fn home_step_saves_only_on_change() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let path = d.path().join("store.json");
+        let mut store = Store::load(&path).unwrap();
+        assert_eq!(ensure_home_step(&mut store, Some(&home)), "home workspace ensured");
+        assert!(path.exists());
+        assert_eq!(ensure_home_step(&mut store, Some(&home)), "");
+        assert_eq!(ensure_home_step(&mut store, None), "home workspace skipped: no home dir");
     }
 }
