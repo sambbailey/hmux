@@ -161,6 +161,10 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         Arc::new(acp_runtime::app::AppAcpSink(app.handle().clone())),
         acp_runtime::app::real_launcher(FLAVOR),
     ));
+    // A subagent finished before the last quit and its lead was never told.
+    if let Some(rt) = app.state::<AppState>().acp.get() {
+        rt.deliver_pending_all();
+    }
     #[cfg(feature = "qa")]
     app.manage(Arc::new(qa_driver::QaResults::new()));
 

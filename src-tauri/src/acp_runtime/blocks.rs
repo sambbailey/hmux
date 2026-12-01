@@ -138,7 +138,7 @@ impl Conversation {
     /// A replayed user message can start with note markers (see
     /// `acp_runtime::notes`): turn them into [`Block::Note`]s before the
     /// prompt text. Returns the first index it changed, if it split anything.
-    fn split_notes_in_last_prompt(&mut self) -> Option<usize> {
+    pub(super) fn split_notes_in_last_prompt(&mut self) -> Option<usize> {
         let at = self.blocks.len().checked_sub(1)?;
         let Block::Prompt { text } = &self.blocks[at].block else { return None };
         let (clean, bodies) = super::notes::split_notes(text);

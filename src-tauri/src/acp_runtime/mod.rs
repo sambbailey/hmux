@@ -33,6 +33,7 @@ use crate::hooks_runtime::{handle_msg_with, EventSink};
 pub use blocks::{Block, ChatBlock, Conversation};
 pub use launch::LaunchError;
 pub use notes::Origin;
+use notes::TurnKind;
 
 /// ACP's "authentication required" error code.
 const AUTH_REQUIRED: i64 = -32000;
@@ -345,6 +346,8 @@ struct Tab {
     next_origin: Option<Origin>,
     /// Who sent `queued`, the prompt waiting for the adapter to start.
     queued_origin: Origin,
+    /// What the prompt about to be sent is, when not an ordinary turn.
+    next_kind: Option<TurnKind>,
     /// Mode, model and effort copied from the lead at spawn; used instead of
     /// the saved defaults when the session starts.
     start_picks: Option<subagents::StartPicks>,
@@ -464,6 +467,10 @@ impl AcpRuntime {
         let mut tabs = lock(&self.0.tabs);
         let tab = tabs.entry(agent_id.to_string()).or_default();
         self.adopt_parent(agent_id, tab);
+        if let (Some(lead), Origin::Owner) = (tab.parent.clone(), origin) {
+            // The lead always knows what the owner told its subagent.
+            self.note_owner_message(agent_id, &lead, text);
+        }
         match tab.state() {
             AcpTabState::Starting if tab.queued.is_none() => {
                 // Loading a stored session: the prompt goes out once it's ready.
@@ -723,9 +730,13 @@ impl AcpRuntime {
             self.set_state(agent_id, tab, AcpTabState::NotStarted);
 
             tab.force_new = true;
+            tab.next_kind = Some(TurnKind::Rollover);
         }
+        // What the lead hasn't been told yet travels in the brief.
+        let pending = self.with_info(agent_id, |i| std::mem::take(&mut i.pending_notes)).unwrap_or_default();
+        let brief = notes::rollover_brief(brief, &pending);
         self.0.sink.blocks_changed(agent_id, 0);
-        self.prompt(agent_id, &seed_prompt(brief))
+        self.prompt(agent_id, &seed_prompt(&brief))
     }
 
     /// Reload only if the tab is idle right now (checked under the lock), so a
@@ -846,6 +857,16 @@ impl AcpRuntime {
             return;
         }
         tab.turn_origin = Some(tab.next_origin.take().unwrap_or_default());
+        let text = if tab.parent.is_none() {
+            let kind = match tab.next_kind.take() {
+                Some(k) => k,
+                None if tab.skip_auto_compact => TurnKind::Handoff,
+                None => TurnKind::Ordinary,
+            };
+            self.flush_notes(agent_id, kind, text)
+        } else {
+            text
+        };
         // Status first: the turn's end must land after its start.
         self.hook(agent_id, HookEvent::PromptSubmitted);
         let conn = tab.conn.as_mut().expect("checked above");
@@ -861,8 +882,9 @@ impl AcpRuntime {
             (true, false) => mentions.join(" "),
             (false, false) => format!("{text}\n\n{}", mentions.join(" ")),
         };
+        let at = tab.conv.len();
         tab.conv.push_prompt(&shown);
-        let at = tab.conv.len() - 1;
+        tab.conv.split_notes_in_last_prompt();
         self.set_state(agent_id, tab, AcpTabState::Running);
         self.0.sink.blocks_changed(agent_id, at);
     }
@@ -1001,6 +1023,7 @@ impl AcpRuntime {
         if reload {
             self.reload_if_idle(agent_id);
         }
+        self.deliver_due();
         true
     }
 
@@ -1048,7 +1071,7 @@ impl AcpRuntime {
                 tab.conv.apply(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("Error: {text}")}}));
                 self.0.sink.blocks_changed(agent_id, tab.conv.len().saturating_sub(1));
                 self.set_state(agent_id, tab, AcpTabState::Ready);
-                self.finish_turn(agent_id, tab);
+                self.finish_turn(agent_id, tab, true);
                 hooks.push(HookEvent::Stopped { last_message: None });
             } else {
                 Self::kill(agent_id, tab);
@@ -1116,7 +1139,10 @@ impl AcpRuntime {
             Pending::Prompt => {
                 tab.permissions.clear();
                 self.set_state(agent_id, tab, AcpTabState::Ready);
-                self.finish_turn(agent_id, tab);
+                self.finish_turn(agent_id, tab, result["stopReason"] == "cancelled");
+                if tab.parent.is_none() {
+                    self.mark_due(agent_id);
+                }
                 // The next queued message continues the work: no Finished in between.
                 let hold = std::mem::take(&mut tab.hold_queue);
                 let skip_compact = std::mem::take(&mut tab.skip_auto_compact);

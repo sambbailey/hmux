@@ -51,6 +51,8 @@ struct Script {
     reply: Option<String>,
     /// Every agent but the lead (`lead_id`) hangs on its prompts.
     sub_hang: bool,
+    /// Every agent but the lead asks for a permission on its prompts.
+    sub_permission: bool,
     /// The lead's agent id (set by `fx`).
     lead_id: String,
 }
@@ -235,6 +237,9 @@ fn launcher(script: Script) -> (Launcher, Fake) {
         let mut script = script.clone();
         if script.sub_hang && agent != script.lead_id {
             script.hang = true;
+        }
+        if script.sub_permission && agent != script.lead_id {
+            script.permission = true;
         }
         let (c_in, a_out) = std::io::pipe().unwrap();
         let (a_in, c_out) = std::io::pipe().unwrap();
@@ -1443,7 +1448,7 @@ fn lead_status_is_running_while_a_sub_runs() {
 
 #[test]
 fn sub_permission_shows_needs_you_on_lead_and_names_the_sub() {
-    let f = fx(Script { permission: true, ..Script::default() });
+    let f = fx(Script { sub_permission: true, ..Script::default() });
     let s = spawn(&f, "tests", "go");
     wait_for("sub card", || matches!(f.rt.state(&s.id), AcpTabState::Permission { .. }));
     wait_for("lead needs you", || status(&f) == Status::NeedsYou);
@@ -1451,7 +1456,8 @@ fn sub_permission_shows_needs_you_on_lead_and_names_the_sub() {
     let AcpTabState::Permission { request_id, .. } = f.rt.state(&s.id) else { panic!() };
     f.rt.answer_permission(&s.id, &request_id, "allow-once").unwrap();
     wait_for("sub done", || f.rt.state(&s.id) == AcpTabState::Ready);
-    wait_for("lead settled", || status(&f) != Status::NeedsYou && status(&f) != Status::Running);
+    // The subagent's finished turn wakes the lead; once that turn ends it is done.
+    wait_for("lead settled", || status(&f) == Status::Done);
 }
 
 #[test]
@@ -1476,4 +1482,129 @@ fn plain_claude_tab_status_unchanged() {
     wait_for("done", || status(&f) == Status::Done);
     wait_for("banner", || lock(&f.banners.0).len() == 1);
     assert!(lock(&f.sink.sub_events).is_empty());
+}
+
+// ---- lead awareness ----
+
+use hmux_core::notes_model::NoteKind;
+
+fn last_prompt_text(f: &Fx) -> String {
+    lock(&f.fake.seen).last_prompt.as_ref().and_then(|p| p[0]["text"].as_str().map(str::to_string)).unwrap_or_default()
+}
+
+fn prompt_count(f: &Fx) -> usize {
+    lock(&f.fake.seen).methods.iter().filter(|m| *m == "session/prompt").count()
+}
+
+fn pending_notes(f: &Fx) -> Vec<NoteKind> {
+    lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.as_ref().unwrap().pending_notes.clone()
+}
+
+fn set_pending(f: &Fx, notes: Vec<NoteKind>, wakes: Vec<String>) {
+    let mut store = lock(&f.core.store);
+    let info = store.agent_mut(&AgentId(f.id.clone())).unwrap().acp.as_mut().unwrap();
+    info.pending_notes = notes;
+    info.pending_wakes = wakes;
+    store.save().unwrap();
+}
+
+#[test]
+fn owner_message_to_sub_reaches_leads_next_ordinary_prompt() {
+    let f = fx(Script::default());
+    let s = spawn(&f, "tests", "go");
+    sub_ready(&f, &s);
+    wait_for("lead woken by the lead-origin finish", || prompt_count(&f) >= 2);
+    wait_for("lead idle", || f.rt.state(&f.id) == AcpTabState::Ready);
+    f.rt.prompt(&s.id, "skip the integration suite").unwrap();
+    wait_for("owner turn done", || f.rt.subagents(&f.id)[0].origin_running.is_none() && f.rt.blocks(&s.id, 0).len() >= 4);
+    assert_eq!(pending_notes(&f).len(), 2, "the owner's message and the subagent's reply");
+    f.rt.prompt(&f.id, "continue").unwrap();
+    wait_for("note delivered", || last_prompt_text(&f).contains("continue"));
+    let sent = last_prompt_text(&f);
+    assert!(sent.contains(r#"[The user told subagent "tests": skip the integration suite]"#), "{sent}");
+    assert!(sent.contains(r#"[Subagent "tests" replied: hello]"#), "{sent}");
+    assert!(pending_notes(&f).is_empty());
+    // The lead's own chat shows the notes as note blocks, not as the owner's words.
+    let kinds: Vec<_> = f.rt.blocks(&f.id, 0).iter().map(|b| matches!(b.block, Block::Note { .. })).collect();
+    assert!(kinds.iter().filter(|n| **n).count() >= 2, "{kinds:?}");
+}
+
+#[test]
+fn note_is_not_prepended_to_compact_or_handoff_turns() {
+    let f = fx(Script::default());
+    ready(&f);
+    set_pending(&f, vec![NoteKind::OwnerToSub { sub: "a".into(), text: "b".into() }], vec![]);
+    f.rt.prompt(&f.id, "/compact").unwrap();
+    wait_for("compact sent", || prompt_count(&f) == 2 && f.rt.state(&f.id) == AcpTabState::Ready);
+    assert_eq!(last_prompt_text(&f), "/compact");
+    f.rt.hold_auto_compact(&f.id);
+    f.rt.prompt(&f.id, "write the handoff brief").unwrap();
+    wait_for("brief sent", || prompt_count(&f) == 3 && f.rt.state(&f.id) == AcpTabState::Ready);
+    assert_eq!(last_prompt_text(&f), "write the handoff brief");
+    assert_eq!(pending_notes(&f).len(), 1, "still waiting for an ordinary turn");
+}
+
+#[test]
+fn tool_result_carries_pending_notes_for_a_busy_lead() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    f.rt.prompt(&f.id, "work").unwrap();
+    wait_for("lead busy", || f.rt.state(&f.id) == AcpTabState::Running);
+    set_pending(&f, vec![NoteKind::OwnerToSub { sub: "tests".into(), text: "skip it".into() }], vec![]);
+    let out = f.rt.take_pending_notes(&f.id);
+    assert!(out.contains(r#"[The user told subagent "tests": skip it]"#), "{out}");
+    assert_eq!(f.rt.take_pending_notes(&f.id), "");
+    assert!(pending_notes(&f).is_empty());
+}
+
+#[test]
+fn notes_and_wakes_survive_a_restart_and_deliver_once() {
+    let f = fx(Script::default());
+    set_pending(&f, vec![NoteKind::OwnerToSub { sub: "tests".into(), text: "skip it".into() }], vec![r#"<hmux-note>[Subagent "tests" replied: all green]</hmux-note>"#.into()]);
+    let disk = Store::load(&f.core.paths.store).unwrap();
+    let info = disk.agent(&AgentId(f.id.clone())).unwrap().acp.clone().unwrap();
+    assert_eq!((info.pending_notes.len(), info.pending_wakes.len()), (1, 1), "persisted");
+    f.rt.deliver_pending_all();
+    wait_for("wake prompt sent", || prompt_count(&f) == 1 && f.rt.state(&f.id) == AcpTabState::Ready);
+    let sent = last_prompt_text(&f);
+    assert!(sent.contains("all green") && sent.contains("skip it"), "{sent}");
+    f.rt.deliver_pending_all();
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(prompt_count(&f), 1, "delivered once");
+    let info = lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.clone().unwrap();
+    assert!(info.pending_wakes.is_empty() && info.pending_notes.is_empty());
+}
+
+#[test]
+fn lead_origin_finish_wakes_idle_lead_owner_origin_does_not() {
+    let f = fx(Script::default());
+    let s = spawn(&f, "tests", "go");
+    wait_for("lead woken", || prompt_count(&f) == 2 && f.rt.state(&f.id) == AcpTabState::Ready);
+    assert!(last_prompt_text(&f).contains(r#"[Subagent "tests" replied: hello]"#), "{}", last_prompt_text(&f));
+    f.rt.prompt(&s.id, "more").unwrap();
+    wait_for("owner turn done", || prompt_count(&f) == 3 && f.rt.state(&s.id) == AcpTabState::Ready);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(prompt_count(&f), 3, "an owner-started turn does not wake the lead");
+    assert_eq!(pending_notes(&f).len(), 2);
+}
+
+#[test]
+fn a_lead_blocked_in_wait_is_not_woken() {
+    let f = fx(Script::default());
+    let s = spawn(&f, "tests", "go");
+    assert_eq!(f.rt.wait_subagent(&f.id, "tests").unwrap(), "hello");
+    sub_ready(&f, &s);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(prompt_count(&f), 1, "only the subagent's own prompt: the result came back through the tool");
+}
+
+#[test]
+fn rollover_carries_pending_notes_into_the_seed_brief() {
+    let f = fx(Script::default());
+    ready(&f);
+    set_pending(&f, vec![NoteKind::OwnerToSub { sub: "tests".into(), text: "skip it".into() }], vec![]);
+    f.rt.rollover(&f.id, "the brief").unwrap();
+    wait_for("seed sent", || prompt_count(&f) == 2);
+    let sent = last_prompt_text(&f);
+    assert!(sent.contains("the brief") && sent.contains("skip it") && !sent.contains("<hmux-note>"), "{sent}");
+    assert!(pending_notes(&f).is_empty());
 }

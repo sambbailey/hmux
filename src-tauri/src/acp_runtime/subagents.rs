@@ -12,7 +12,7 @@ use hmux_core::store::Status;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::notes::{clip, Origin};
+use super::notes::{clip, flush_into, render_note, Delivery, NoteKind, Origin, TurnKind};
 use hmux_core::hook_event::HookEvent;
 
 use super::{isolation_meta, reply_since_last_prompt, AcpError, AcpRuntime, AcpTabState, Tab};
@@ -104,6 +104,9 @@ fn phase_of(state: &AcpTabState) -> Option<Phase> {
 #[derive(Default)]
 pub struct Shared {
     pub(super) roll: Mutex<HashMap<String, Roll>>,
+    /// Leads whose queued wake-ups may be deliverable now (checked once the
+    /// tabs lock is free).
+    due: Mutex<Vec<String>>,
     turns: Mutex<HashMap<String, TurnDone>>,
     cv: Condvar,
     /// Lead id -> subagents it is blocked on right now.
@@ -141,19 +144,118 @@ impl AcpRuntime {
         }
     }
 
-    /// Record how the tab's turn ended and wake anyone waiting on it.
-    pub(super) fn finish_turn(&self, agent_id: &str, tab: &mut Tab) {
-        tab.turn_origin = None;
-        if tab.parent.is_none() {
+    /// Record how the tab's turn ended, wake anyone waiting on it, and route
+    /// the final message to the lead (a subagent only).
+    pub(super) fn finish_turn(&self, agent_id: &str, tab: &mut Tab, cancelled: bool) {
+        let origin = tab.turn_origin.take();
+        let Some(lead) = tab.parent.clone() else { return };
+        let msg = reply_since_last_prompt(tab.conv.blocks_from(0)).map(|t| clip(&t)).unwrap_or_default();
+        {
+            let mut turns = lock(&self.0.subs.turns);
+            let e = turns.entry(agent_id.to_string()).or_default();
+            e.seq += 1;
+            e.final_msg = msg.clone();
+        }
+        self.0.subs.cv.notify_all();
+        if cancelled || msg.is_empty() {
             return;
         }
-        let msg = reply_since_last_prompt(tab.conv.blocks_from(0)).map(|t| clip(&t)).unwrap_or_default();
-        let mut turns = lock(&self.0.subs.turns);
-        let e = turns.entry(agent_id.to_string()).or_default();
-        e.seq += 1;
-        e.final_msg = msg;
-        drop(turns);
-        self.0.subs.cv.notify_all();
+        let blocked = lock(&self.0.subs.foreground).get(&lead).is_some_and(|l| l.iter().any(|s| s == agent_id));
+        let name = lock(&self.0.core.store).agent(&AgentId(agent_id.to_string())).map(|a| a.name.clone()).unwrap_or_default();
+        match super::notes::route_finish(origin.unwrap_or_default(), blocked) {
+            // The waiting tool call returns the message itself.
+            Delivery::ToolResult => {}
+            Delivery::WakeLead => {
+                let wake = render_note(&NoteKind::SubReplied { sub: name, text: msg });
+                self.with_info(&lead, |i| i.pending_wakes.push(wake));
+                lock(&self.0.subs.due).push(lead);
+            }
+            Delivery::QueueNote => {
+                self.with_info(&lead, |i| i.pending_notes.push(NoteKind::SubReplied { sub: name, text: msg }));
+            }
+        }
+    }
+
+    /// Change the agent's ACP info under the store lock and save; `None` for
+    /// an unknown agent.
+    pub(super) fn with_info<R>(&self, agent_id: &str, f: impl FnOnce(&mut hmux_core::store::AcpAgentInfo) -> R) -> Option<R> {
+        let mut store = lock(&self.0.core.store);
+        let r = f(store.agent_mut(&AgentId(agent_id.to_string()))?.acp.as_mut()?);
+        if let Err(e) = store.save() {
+            eventlog::log(format!("store save failed: {e:#}"));
+        }
+        Some(r)
+    }
+
+    /// The owner typed `text` to the subagent `sub_id`: the lead is told at
+    /// its next ordinary turn.
+    pub(super) fn note_owner_message(&self, sub_id: &str, lead: &str, text: &str) {
+        if text.trim_start().starts_with('/') {
+            return;
+        }
+        let name = lock(&self.0.core.store).agent(&AgentId(sub_id.to_string())).map(|a| a.name.clone()).unwrap_or_default();
+        self.with_info(lead, |i| i.pending_notes.push(NoteKind::OwnerToSub { sub: name, text: text.to_string() }));
+    }
+
+    /// The notes for a lead turn about to be sent: prepended to `text` when
+    /// the turn can carry them.
+    pub(super) fn flush_notes(&self, lead: &str, kind: TurnKind, text: String) -> String {
+        let mut store = lock(&self.0.core.store);
+        let Some(info) = store.agent_mut(&AgentId(lead.to_string())).and_then(|a| a.acp.as_mut()) else { return text };
+        if info.pending_notes.is_empty() {
+            return text;
+        }
+        let out = flush_into(kind, &text, &mut info.pending_notes);
+        if out != text {
+            if let Err(e) = store.save() {
+                eventlog::log(format!("store save failed: {e:#}"));
+            }
+        }
+        out
+    }
+
+    /// The notes the lead has not been told, rendered for a tool result;
+    /// empty when none. Drains them.
+    pub fn take_pending_notes(&self, lead: &str) -> String {
+        let notes = self.with_info(lead, |i| std::mem::take(&mut i.pending_notes)).unwrap_or_default();
+        notes.iter().map(render_note).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Send each lead its queued wake-ups (as one prompt) when it is idle.
+    /// Called after every adapter message and at startup.
+    pub fn deliver_pending_all(&self) {
+        let leads: Vec<String> = {
+            let store = lock(&self.0.core.store);
+            store
+                .workspaces
+                .iter()
+                .flat_map(|w| w.agents.iter())
+                .filter(|a| a.acp.as_ref().is_some_and(|i| i.parent_id.is_none() && !i.pending_wakes.is_empty()))
+                .map(|a| a.id.0.clone())
+                .collect()
+        };
+        lock(&self.0.subs.due).extend(leads);
+        self.deliver_due();
+    }
+
+    pub(super) fn deliver_due(&self) {
+        let due: Vec<String> = std::mem::take(&mut *lock(&self.0.subs.due));
+        for lead in due {
+            let idle = matches!(self.state(&lead), AcpTabState::Ready | AcpTabState::NotStarted);
+            if !idle {
+                continue;
+            }
+            let wakes = self.with_info(&lead, |i| std::mem::take(&mut i.pending_wakes)).unwrap_or_default();
+            if wakes.is_empty() {
+                continue;
+            }
+            eventlog::log(format!("acp {lead} wake for {} finished subagent turn(s)", wakes.len()));
+            let _ = self.prompt_from(&lead, &wakes.join("\n"), &[], Origin::Owner);
+        }
+    }
+
+    pub(super) fn mark_due(&self, lead: &str) {
+        lock(&self.0.subs.due).push(lead.to_string());
     }
 
     /// A tab's state changed: keep its lead's roll-up current. A plain Claude
