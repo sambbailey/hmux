@@ -118,6 +118,8 @@ pub struct Store {
     pub workspaces: Vec<Workspace>,
     /// Workspace on screen; may be stale (see [`Store::resolve_selection`]).
     pub selected_workspace_id: Option<WorkspaceId>,
+    /// Canonical home dir, set by [`Store::ensure_home`]; never persisted.
+    home_dir: Option<PathBuf>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -127,6 +129,9 @@ struct StoreFile {
     #[serde(default)]
     selected_workspace_id: Option<WorkspaceId>,
 }
+
+/// Name of the built-in workspace at the home dir (see [`Store::ensure_home`]).
+pub const HOME_WORKSPACE_NAME: &str = "Home";
 
 /// Longest agent name accepted by [`Store::rename_agent`], in characters.
 pub const MAX_AGENT_NAME: usize = 40;
@@ -173,6 +178,7 @@ impl Store {
             path: path.to_path_buf(),
             workspaces: vec![],
             selected_workspace_id: None,
+            home_dir: None,
         };
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
@@ -184,6 +190,7 @@ impl Store {
                 path: path.to_path_buf(),
                 workspaces: f.workspaces,
                 selected_workspace_id: f.selected_workspace_id,
+                home_dir: None,
             }),
             Err(e) => {
                 let mut name = path.as_os_str().to_owned();
@@ -232,12 +239,8 @@ impl Store {
         }
         let canon = std::fs::canonicalize(path)
             .with_context(|| format!("canonicalizing {}", path.display()))?;
-        // Stored paths may predate canonical storage, so compare against each
-        // one's canonical form when it still resolves.
-        if let Some(w) = self.workspaces.iter().find(|w| {
-            w.path == canon || std::fs::canonicalize(&w.path).is_ok_and(|p| p == canon)
-        }) {
-            return Ok((w.id.clone(), false));
+        if let Some(i) = self.position_by_path(&canon) {
+            return Ok((self.workspaces[i].id.clone(), false));
         }
         let mut id = WorkspaceId::new();
         while self.workspace(&id).is_some() {
@@ -251,6 +254,54 @@ impl Store {
             last_agent_id: None,
         });
         Ok((id, true))
+    }
+
+    /// Index of the workspace at canonical path `canon`. Stored paths may
+    /// predate canonical storage, so each is compared in canonical form too.
+    fn position_by_path(&self, canon: &Path) -> Option<usize> {
+        self.workspaces
+            .iter()
+            .position(|w| w.path == canon || std::fs::canonicalize(&w.path).is_ok_and(|p| p == canon))
+    }
+
+    /// Make sure the built-in Home workspace exists at `home`: adopt the
+    /// workspace already at that folder (keeping its id and agents) or add
+    /// one, name it [`HOME_WORKSPACE_NAME`] and move it first. Remembers
+    /// `home` for [`Store::is_home`]. True when the store changed.
+    pub fn ensure_home(&mut self, home: &Path) -> anyhow::Result<bool> {
+        let canon = std::fs::canonicalize(home)
+            .with_context(|| format!("canonicalizing home dir {}", home.display()))?;
+        self.home_dir = Some(canon.clone());
+        let mut changed = false;
+        let i = match self.position_by_path(&canon) {
+            Some(i) => i,
+            None => {
+                self.add_workspace(HOME_WORKSPACE_NAME, &canon)?;
+                changed = true;
+                self.workspaces.len() - 1
+            }
+        };
+        if i != 0 {
+            let w = self.workspaces.remove(i);
+            self.workspaces.insert(0, w);
+            changed = true;
+        }
+        if self.workspaces[0].name != HOME_WORKSPACE_NAME {
+            self.workspaces[0].name = HOME_WORKSPACE_NAME.to_string();
+            changed = true;
+        }
+        Ok(changed)
+    }
+
+    /// True for the Home workspace (only once [`Store::ensure_home`] ran).
+    pub fn is_home(&self, w: &Workspace) -> bool {
+        self.home_dir
+            .as_ref()
+            .is_some_and(|h| &w.path == h || std::fs::canonicalize(&w.path).is_ok_and(|p| &p == h))
+    }
+
+    pub fn home_id(&self) -> Option<WorkspaceId> {
+        self.workspaces.iter().find(|w| self.is_home(w)).map(|w| w.id.clone())
     }
 
     /// Remove a workspace from the store (never touches files on disk). When
@@ -271,6 +322,9 @@ impl Store {
 
     /// Rename a workspace with the agent-name rule (trimmed, 1-40 chars).
     pub fn rename_workspace(&mut self, id: &WorkspaceId, name: &str) -> anyhow::Result<()> {
+        if self.home_id().as_ref() == Some(id) {
+            return Err(anyhow!("the Home workspace can't be renamed"));
+        }
         let name = validate_workspace_name(name)?;
         let w = self
             .workspace_mut(id)
@@ -279,7 +333,8 @@ impl Store {
         Ok(())
     }
 
-    /// Reorder to `ids`, which must be exactly a permutation of the current ids.
+    /// Reorder to `ids`, which must be exactly a permutation of the current
+    /// ids. Home is kept first whatever its position in `ids`.
     pub fn reorder_workspaces(&mut self, ids: &[WorkspaceId]) -> anyhow::Result<()> {
         let mut seen = std::collections::HashSet::new();
         let ok = ids.len() == self.workspaces.len()
@@ -293,6 +348,11 @@ impl Store {
         for id in ids {
             let i = old.iter().position(|w| &w.id == id).expect("checked above");
             self.workspaces.push(old.swap_remove(i));
+        }
+        // Home always stays first.
+        if let Some(i) = self.workspaces.iter().position(|w| self.is_home(w)).filter(|&i| i != 0) {
+            let w = self.workspaces.remove(i);
+            self.workspaces.insert(0, w);
         }
         Ok(())
     }
@@ -1263,5 +1323,113 @@ mod tests {
         let raw = std::fs::read_to_string(d.path().join("store.json")).unwrap();
         assert!(!raw.contains("context"), "never written: {raw}");
         assert_eq!(store_in(&d).agent(&a).unwrap().context_pct, None);
+    }
+
+    // --- Home workspace ---
+
+    fn mkdir(d: &tempfile::TempDir, name: &str) -> PathBuf {
+        let p = d.path().join(name);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn ensure_home_creates() {
+        let d = tempfile::tempdir().unwrap();
+        let home = mkdir(&d, "home");
+        let mut s = store_in(&d);
+        assert!(s.ensure_home(&home).unwrap());
+        assert_eq!(s.workspaces.len(), 1);
+        let w = &s.workspaces[0];
+        assert_eq!(w.name, HOME_WORKSPACE_NAME);
+        assert_eq!(w.path, std::fs::canonicalize(&home).unwrap());
+        assert!(s.is_home(w));
+        assert_eq!(s.home_id(), Some(w.id.clone()));
+    }
+
+    #[test]
+    fn ensure_home_adopts_existing() {
+        let d = tempfile::tempdir().unwrap();
+        let home = mkdir(&d, "home");
+        let mut s = store_in(&d);
+        let a = s.add_workspace("proj", &mkdir(&d, "a")).unwrap().0;
+        let h = s.add_workspace("sambailey", &home).unwrap().0;
+        let agent = s.add_agent(&h, None, AgentKind::Claude).unwrap();
+        s.workspace_mut(&h).unwrap().last_agent_id = Some(agent.clone());
+        let b = s.add_workspace("other", &mkdir(&d, "b")).unwrap().0;
+        assert!(s.ensure_home(&home).unwrap());
+        let ids: Vec<_> = s.workspaces.iter().map(|w| w.id.clone()).collect();
+        assert_eq!(ids, vec![h.clone(), a, b]);
+        let w = &s.workspaces[0];
+        assert_eq!(w.name, "Home");
+        assert_eq!(w.agents.len(), 1);
+        assert_eq!(w.last_agent_id, Some(agent));
+    }
+
+    #[test]
+    fn ensure_home_adopts_symlinked_path() {
+        let d = tempfile::tempdir().unwrap();
+        let real = mkdir(&d, "real");
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut s = store_in(&d);
+        s.workspaces.push(Workspace {
+            id: WorkspaceId::new(),
+            name: "old".into(),
+            path: link,
+            agents: vec![],
+            last_agent_id: None,
+        });
+        s.ensure_home(&real).unwrap();
+        assert_eq!(s.workspaces.len(), 1);
+        assert!(s.is_home(&s.workspaces[0]));
+    }
+
+    #[test]
+    fn ensure_home_idempotent() {
+        let d = tempfile::tempdir().unwrap();
+        let home = mkdir(&d, "home");
+        let mut s = store_in(&d);
+        assert!(s.ensure_home(&home).unwrap());
+        assert!(!s.ensure_home(&home).unwrap());
+    }
+
+    #[test]
+    fn rename_home_errors() {
+        let d = tempfile::tempdir().unwrap();
+        let home = mkdir(&d, "home");
+        let mut s = store_in(&d);
+        s.ensure_home(&home).unwrap();
+        let h = s.home_id().unwrap();
+        let e = s.rename_workspace(&h, "X").unwrap_err();
+        assert!(e.to_string().contains("can't be renamed"), "{e}");
+        assert_eq!(s.workspace(&h).unwrap().name, "Home");
+        let a = s.add_workspace("a", &mkdir(&d, "a")).unwrap().0;
+        s.rename_workspace(&a, "B").unwrap();
+        assert_eq!(s.workspace(&a).unwrap().name, "B");
+    }
+
+    #[test]
+    fn reorder_keeps_home_first() {
+        let d = tempfile::tempdir().unwrap();
+        let home = mkdir(&d, "home");
+        let mut s = store_in(&d);
+        s.ensure_home(&home).unwrap();
+        let h = s.home_id().unwrap();
+        let a = s.add_workspace("a", &mkdir(&d, "a")).unwrap().0;
+        let b = s.add_workspace("b", &mkdir(&d, "b")).unwrap().0;
+        s.reorder_workspaces(&[b.clone(), h.clone(), a.clone()]).unwrap();
+        let ids: Vec<_> = s.workspaces.iter().map(|w| w.id.clone()).collect();
+        assert_eq!(ids, vec![h, b, a]);
+    }
+
+    #[test]
+    fn is_home_false_before_ensure() {
+        let d = tempfile::tempdir().unwrap();
+        let home = mkdir(&d, "home");
+        let mut s = store_in(&d);
+        s.add_workspace("h", &home).unwrap();
+        assert!(!s.is_home(&s.workspaces[0]));
+        assert_eq!(s.home_id(), None);
     }
 }
