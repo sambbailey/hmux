@@ -519,8 +519,10 @@ export class ChatPaneComponent implements OnInit {
     }
   });
   protected readonly footHint = computed(() => {
-    if (this.stoppable()) return this.hasDraft() ? '⏎ queue · esc to stop' : 'esc to stop';
+    const queued = !this.hasDraft() && this.queue().length > 0;
+    if (this.stoppable()) return this.hasDraft() ? '⏎ queue · esc to stop' : queued ? '⏎ send queued now · esc to stop' : 'esc to stop';
     if (this.busy()) return '';
+    if (queued) return '⏎ send queued';
     return this.expanded() ? '⌘⏎ send · ⏎ new line' : '⏎ send · ⇧⏎ new line';
   });
 
@@ -803,7 +805,12 @@ export class ChatPaneComponent implements OnInit {
   protected send(): void {
     const text = this.draft().trim();
     const files = this.files();
-    if (!text && !files.length) return;
+    if (!text && !files.length) {
+      // An empty box with messages waiting: Enter sends them now, oldest first (the rest follow as each turn ends).
+      const next = this.queue()[0];
+      if (next) this.sendNow(next);
+      return;
+    }
     // Mid-turn the backend queues it; it shows in the queue, not as "sending".
     const queued = ['running', 'permission'].includes(this.state().type) || (this.state().type === 'starting' && this.pending() !== null);
     this.draft.set('');

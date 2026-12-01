@@ -1026,3 +1026,58 @@ describe('context handoff', () => {
     expect(panel(t)).toBeNull();
   });
 });
+
+describe('Enter on an empty box with queued messages', () => {
+  const Q = [{ id: 7, text: 'one', files: [] as string[] }, { id: 8, text: 'two', files: [] as string[] }];
+
+  it('sends the queue now, oldest first: send-now on the first, the rest follow in order', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    t.pushQueue(Q);
+    await flush(t.f);
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpSendNow).toHaveBeenCalledTimes(1);
+    expect(t.api.acpSendNow).toHaveBeenCalledWith('a1', 7);
+    expect(t.api.acpPrompt).not.toHaveBeenCalled();
+  });
+
+  it('also while a turn is running (same as the Send now button)', async () => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    t.pushQueue(Q);
+    await flush(t.f);
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpSendNow).toHaveBeenCalledWith('a1', 7);
+  });
+
+  it('with text typed, Enter still queues that text and does not send the queue', async () => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    t.pushQueue(Q);
+    await flush(t.f);
+    type(t.el, 'three');
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'three', []);
+    expect(t.api.acpSendNow).not.toHaveBeenCalled();
+  });
+
+  it('with no queue an empty Enter sends nothing', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpSendNow).not.toHaveBeenCalled();
+    expect(t.api.acpPrompt).not.toHaveBeenCalled();
+  });
+
+  it('the hint says Enter sends the queued messages', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    t.pushQueue(Q);
+    await flush(t.f);
+    expect(t.el.querySelector('.f-hint')!.textContent).toContain('⏎ send queued');
+  });
+});
