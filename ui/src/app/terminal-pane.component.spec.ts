@@ -383,6 +383,30 @@ describe('TerminalPaneComponent', () => {
     expect(term.input).not.toHaveBeenCalled();
   });
 
+  it('option_left_right_move_by_word_like_terminal_app', () => {
+    make();
+    for (const [key, seq] of [['ArrowLeft', '\x1bb'], ['ArrowRight', '\x1bf']] as const) {
+      term.input.mockClear();
+      const ev = new KeyboardEvent('keydown', { key, altKey: true, cancelable: true });
+      expect(keyHandler()(ev)).toBe(false);
+      expect(ev.defaultPrevented).toBe(true);
+      expect(term.input).toHaveBeenCalledWith(seq, true);
+    }
+  });
+
+  it('other_arrow_combinations_are_left_to_xterm', () => {
+    make();
+    term.input.mockClear();
+    const mods = [{}, { altKey: true, shiftKey: true }, { altKey: true, ctrlKey: true }, { altKey: true, metaKey: true }, { ctrlKey: true }];
+    for (const m of mods) {
+      expect(keyHandler()(new KeyboardEvent('keydown', { key: 'ArrowLeft', ...m }))).toBe(true);
+    }
+    // key-up of the word-move combo is swallowed too, so xterm never echoes it
+    const up = new KeyboardEvent('keyup', { key: 'ArrowLeft', altKey: true });
+    expect(keyHandler()(up)).toBe(false);
+    expect(term.input).not.toHaveBeenCalled();
+  });
+
   it('option_click_forces_native_selection', () => {
     make();
     expect((term.options as { macOptionClickForcesSelection: boolean }).macOptionClickForcesSelection).toBe(true);

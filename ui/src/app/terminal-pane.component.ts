@@ -355,6 +355,17 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
       }
       return false;
     }
+    // ⌥← / ⌥→: xterm.js sends CSI 1;3 D/C, which shells and Claude Code don't
+    // bind (a stray "D" lands in the line). Terminal.app and iTerm send ESC b /
+    // ESC f, the word-back / word-forward every readline-style input honours.
+    // Both keydown and keyup are swallowed so xterm never echoes the combo.
+    if (term && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (e.type === 'keydown') {
+        e.preventDefault();
+        term.input(e.key === 'ArrowLeft' ? '\x1bb' : '\x1bf', true);
+      }
+      return false;
+    }
     return matchShortcut(e) === null;
   }
 
