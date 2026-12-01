@@ -14,8 +14,9 @@ import {
   AfterViewInit,
 } from '@angular/core';
 import { HmuxApi, HooksStatus, SettingsDto } from './api.service';
-import { COMPACT_MAX, COMPACT_MIN, COMPACT_STEP, FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
+import { CLAUDE_TAB_MODELS, CLAUDE_TAB_MODES, COMPACT_MAX, COMPACT_MIN, COMPACT_STEP, FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
 import { DEFAULT_MODEL_CHOICES } from './model';
+import { EFFORTS } from './effort';
 import { SelectComponent, SelectOption } from './select.component';
 
 const DEBOUNCE_MS = 400;
@@ -207,6 +208,26 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
                 <button type="button" role="switch" class="switch" aria-label="Teach Claude about hmux terminals"
                   [disabled]="!!hooks()?.devBuild"
                   [attr.aria-checked]="local().hmuxSkill" (click)="patch({ hmuxSkill: !local().hmuxSkill })"><span></span></button>
+              </div>
+            </div>
+            <div class="group claude-tab-defaults">
+              <div class="row">
+                <div class="text">
+                  <div class="label">Claude tab model</div>
+                  <div class="note">New, restarted and rolled-over Claude tabs start with it. Also set by picking a model in a tab.</div>
+                </div>
+                <hmx-select ariaLabel="Claude tab model" [options]="tabModelOptions" [value]="local().claudeModel ?? ''"
+                  (changed)="patch({ claudeModel: $event || undefined })" />
+              </div>
+              <div class="row">
+                <div class="text"><div class="label">Claude tab effort</div></div>
+                <hmx-select ariaLabel="Claude tab effort" [options]="tabEffortOptions" [value]="local().claudeEffort ?? ''"
+                  (changed)="patch({ claudeEffort: $event || undefined })" />
+              </div>
+              <div class="row">
+                <div class="text"><div class="label">Claude tab mode</div></div>
+                <hmx-select ariaLabel="Claude tab mode" [options]="tabModeOptions" [value]="local().claudeMode ?? 'default'"
+                  (changed)="patch({ claudeMode: $event })" />
               </div>
             </div>
             <div class="group auto-compact">
@@ -460,6 +481,9 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     value: m.value ?? '',
     label: m.label,
   }));
+  protected readonly tabModelOptions: SelectOption[] = CLAUDE_TAB_MODELS.map((m) => ({ value: m.value, label: m.label }));
+  protected readonly tabEffortOptions: SelectOption[] = [{ value: '', label: 'Not set' }, ...EFFORTS.map((e) => ({ value: e.value, label: e.label }))];
+  protected readonly tabModeOptions: SelectOption[] = CLAUDE_TAB_MODES.map((m) => ({ value: m.value, label: m.label }));
   protected readonly usagePollOptions: SelectOption[] = USAGE_POLL_MINS.map((m) => ({ value: '' + m, label: `${m} min` }));
   /** ` --model <alias>` the preview adds for the default model, unless the flags pick one. */
   protected readonly modelFlag = computed(() => {

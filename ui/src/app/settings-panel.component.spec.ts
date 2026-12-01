@@ -344,6 +344,28 @@ describe('SettingsPanelComponent', () => {
     expect(sw().getAttribute('aria-checked')).toBe('true');
   });
 
+  it('Claude tab defaults: model, effort and mode selects save claudeModel, claudeEffort and claudeMode', async () => {
+    const { f, q, api, el } = setup();
+    await settle(f);
+    await nav(f, 'Agents');
+    const pick = async (aria: string, label: string) => {
+      q<HTMLButtonElement>(`hmx-select button[aria-label="${aria}"]`).click();
+      await settle(f);
+      Array.from(el.querySelectorAll<HTMLElement>('.panel .row'))
+        .find((r) => r.querySelector('.label')!.textContent === label)!
+        .click();
+      await settle(f);
+    };
+    await pick('Claude tab model', 'Sonnet');
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, claudeModel: 'sonnet' });
+    await pick('Claude tab effort', 'Extra high');
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, claudeModel: 'sonnet', claudeEffort: 'xhigh' });
+    await pick('Claude tab mode', 'Plan');
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, claudeModel: 'sonnet', claudeEffort: 'xhigh', claudeMode: 'plan' });
+    await pick('Claude tab model', 'Not set');
+    expect(api.updateSettings).toHaveBeenLastCalledWith(expect.not.objectContaining({ claudeModel: expect.anything() }));
+  });
+
   it('auto-compact: the switch saves autoCompact and the stepper moves the threshold by 5 within 50-95', async () => {
     const { f, q, api } = setup();
     await settle(f);

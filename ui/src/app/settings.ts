@@ -40,3 +40,19 @@ export function validateSettings(s: SettingsDto): string | null {
   if (s.claudeArgs.length > MAX_ARGS) return `Flags must be ${MAX_ARGS} characters or fewer.`;
   return null;
 }
+
+/** What a Claude tab's footer offers (the ACP adapter's values); an empty value = not set. */
+export const CLAUDE_TAB_MODELS = [
+  { value: '', label: 'Not set' },
+  { value: 'default', label: 'Default' },
+  { value: 'opus', label: 'Opus' },
+  { value: 'sonnet', label: 'Sonnet' },
+  { value: 'haiku', label: 'Haiku' },
+];
+export const CLAUDE_TAB_MODES = [
+  { value: 'default', label: 'Manual' },
+  { value: 'acceptEdits', label: 'Accept edits' },
+  { value: 'plan', label: 'Plan' },
+  { value: 'auto', label: 'Auto' },
+  { value: 'bypassPermissions', label: 'Bypass permissions' },
+];
