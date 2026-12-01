@@ -34,6 +34,7 @@ export interface SelectOption {
       aria-haspopup="listbox"
       [attr.aria-expanded]="open()"
       [attr.aria-label]="ariaLabel()"
+      [disabled]="disabled()"
       (click)="toggle()"
     >
       <span class="current">{{ shown() }}</span>
@@ -77,7 +78,8 @@ export interface SelectOption {
       border: 1px solid var(--field-border); border-radius: 6px;
       transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
     }
-    .trigger:hover, .trigger.open { border-color: #5a5a63; }
+    .trigger:disabled { opacity: 0.5; }
+    .trigger:hover:not(:disabled), .trigger.open { border-color: #5a5a63; }
     .trigger:focus-visible { outline: none; border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
     .chev { flex: none; color: var(--text-3); transition: transform 160ms var(--ease); }
     .trigger.open .chev { transform: rotate(180deg); }
@@ -99,6 +101,7 @@ export class SelectComponent {
   readonly options = input.required<SelectOption[]>();
   readonly value = input<string>('');
   readonly ariaLabel = input<string>('');
+  readonly disabled = input<boolean>(false);
   readonly changed = output<string>();
 
   readonly open = signal(false);

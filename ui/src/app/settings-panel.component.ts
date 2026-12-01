@@ -154,13 +154,19 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
                 />
               </div>
               <div class="row">
-                <div class="text"><div class="label">Claude tab effort</div></div>
-                <hmx-select ariaLabel="Claude tab effort" [options]="tabEffortOptions" [value]="local().claudeEffort ?? ''"
+                <div class="text">
+                  <div class="label">Claude tab effort</div>
+                  @if (local().useDefaultSettings !== false) { <div class="note">Follows your Claude Code settings</div> }
+                </div>
+                <hmx-select ariaLabel="Claude tab effort" [disabled]="local().useDefaultSettings !== false" [options]="tabEffortOptions" [value]="local().claudeEffort ?? ''"
                   (changed)="patch({ claudeEffort: $event || undefined })" />
               </div>
               <div class="row">
-                <div class="text"><div class="label">Claude tab mode</div></div>
-                <hmx-select ariaLabel="Claude tab mode" [options]="tabModeOptions" [value]="local().claudeMode ?? 'default'"
+                <div class="text">
+                  <div class="label">Claude tab mode</div>
+                  @if (local().useDefaultSettings !== false) { <div class="note">Follows your Claude Code settings</div> }
+                </div>
+                <hmx-select ariaLabel="Claude tab mode" [disabled]="local().useDefaultSettings !== false" [options]="tabModeOptions" [value]="local().claudeMode ?? 'default'"
                   (changed)="patch({ claudeMode: $event })" />
               </div>
             </div>

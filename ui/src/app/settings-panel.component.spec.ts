@@ -387,12 +387,23 @@ describe('SettingsPanelComponent', () => {
       await settle(f);
     };
     expect(q('hmx-select button[aria-label="Claude tab model"]', )).toBeNull();
+    q<HTMLButtonElement>('button[role=switch][aria-label="Use default settings"]').click();
+    await settle(f);
     await pick('Claude tab effort', 'Extra high');
-    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, claudeEffort: 'xhigh' });
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, useDefaultSettings: false, claudeEffort: 'xhigh' });
     await pick('Claude tab mode', 'Plan');
-    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, claudeEffort: 'xhigh', claudeMode: 'plan' });
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, useDefaultSettings: false, claudeEffort: 'xhigh', claudeMode: 'plan' });
     await pick('Claude tab effort', 'Not set');
     expect(api.updateSettings).toHaveBeenLastCalledWith(expect.not.objectContaining({ claudeEffort: expect.anything() }));
+  });
+
+  it('Claude tab effort and mode are disabled while Use default settings is on', async () => {
+    const { f, q, el } = setup();
+    await settle(f);
+    await nav(f, 'Agents');
+    expect(q<HTMLButtonElement>('hmx-select button[aria-label="Claude tab effort"]').disabled).toBe(true);
+    expect(q<HTMLButtonElement>('hmx-select button[aria-label="Claude tab mode"]').disabled).toBe(true);
+    expect(el.textContent!.replace(/\s+/g, ' ')).toContain('Follows your Claude Code settings');
   });
 
   it('auto-compact: the switch saves autoCompact and the stepper moves the threshold by 5 within 50-95', async () => {

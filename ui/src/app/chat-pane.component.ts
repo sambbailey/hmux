@@ -873,7 +873,7 @@ export class ChatPaneComponent implements OnInit {
 
   protected queuedText(m: AcpQueued): string {
     const mentions = m.files.map((f) => `@${this.baseName(f)}`).join(' ');
-    return [m.text, mentions].filter(Boolean).join(' ');
+    return [m.text.replace(/<\/?hmux-note>/g, '').trim(), mentions].filter(Boolean).join(' ');
   }
 
   protected sendNow(m: AcpQueued): void {

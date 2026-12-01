@@ -237,6 +237,14 @@ describe('ChatPaneComponent', () => {
     expect(q(t.el, '.queue')).toBeNull();
   });
 
+  it('a queued peer message shows without the note markers', async () => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    t.pushQueue([{ id: 1, text: '<hmux-note>[Teammate "alpha" says: ready]</hmux-note>', files: [] }]);
+    await flush(t.f);
+    expect(q(qa(t.el, '.queue .q-item')[0], '.q-text')!.textContent!.trim()).toBe('[Teammate "alpha" says: ready]');
+  });
+
   it('the queue panel counts, collapses and clears', async () => {
     const t = setup({ type: 'running' });
     await flush(t.f);
