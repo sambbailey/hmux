@@ -20,13 +20,24 @@ pub enum AgentKind {
 }
 
 /// What an [`AgentKind::Acp`] agent runs, and the ACP session to resume.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcpAgentInfo {
     /// Which ACP agent (`"claude"`).
     pub agent: String,
     /// The ACP session id, once one was created; `session/load` resumes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// The lead's agent id when this is a subagent of a Claude tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    /// Things the owner told this lead's subagents (or they answered) that
+    /// the lead has not been told yet; persisted so a quit loses none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_notes: Vec<crate::notes_model::NoteKind>,
+    /// Subagents (ids) whose finished lead-started turn still owes the lead
+    /// a wake-up; persisted so a quit cannot drop it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_wakes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -455,8 +466,33 @@ impl Store {
         let id = self.add_agent(ws, Some(name.unwrap_or("Claude")), AgentKind::Acp)?;
         let a = self.agent_mut(&id).expect("just added");
         a.session = String::new();
-        a.acp = Some(AcpAgentInfo { agent: agent.to_string(), session_id: None });
+        a.acp = Some(AcpAgentInfo { agent: agent.to_string(), ..Default::default() });
         Ok(id)
+    }
+
+    /// Add a subagent of the Claude tab `parent`: an ACP agent in the same
+    /// workspace, named `name` (a repeat among the parent's subagents gets
+    /// " 2", " 3", ...).
+    pub fn add_acp_subagent(&mut self, ws: &WorkspaceId, parent: &AgentId, name: &str) -> anyhow::Result<AgentId> {
+        let taken: Vec<String> = self.subagents_of(parent).iter().map(|a| a.name.clone()).collect();
+        let unique = std::iter::once(name.to_string())
+            .chain((2..).map(|n| format!("{name} {n}")))
+            .find(|c| !taken.contains(c))
+            .expect("infinite iterator");
+        let id = self.add_acp_agent(ws, Some(&unique), "claude")?;
+        if let Some(info) = self.agent_mut(&id).and_then(|a| a.acp.as_mut()) {
+            info.parent_id = Some(parent.0.clone());
+        }
+        Ok(id)
+    }
+
+    /// The subagents of the Claude tab `parent`, oldest first.
+    pub fn subagents_of(&self, parent: &AgentId) -> Vec<&Agent> {
+        self.workspaces
+            .iter()
+            .flat_map(|w| w.agents.iter())
+            .filter(|a| a.acp.as_ref().and_then(|i| i.parent_id.as_deref()) == Some(parent.0.as_str()))
+            .collect()
     }
 
     /// Record the ACP session id of an ACP agent; true when it changed.
@@ -599,6 +635,10 @@ impl Store {
     }
 
     pub fn remove_agent(&mut self, id: &AgentId) -> Option<Agent> {
+        let subs: Vec<AgentId> = self.subagents_of(id).iter().map(|a| a.id.clone()).collect();
+        for sub in subs {
+            self.remove_agent(&sub);
+        }
         for w in &mut self.workspaces {
             if let Some(i) = w.agents.iter().position(|a| &a.id == id) {
                 if w.last_agent_id.as_ref() == Some(id) {
@@ -669,6 +709,42 @@ mod tests {
     }
 
     #[test]
+    fn old_store_json_without_new_fields_loads() {
+        let info: AcpAgentInfo = serde_json::from_str(r#"{"agent":"claude","session_id":"s1"}"#).unwrap();
+        assert_eq!(info.parent_id, None);
+        assert!(info.pending_notes.is_empty() && info.pending_wakes.is_empty());
+    }
+
+    #[test]
+    fn add_acp_subagent_names_are_unique_per_parent() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let lead = s.add_acp_agent(&ws, None, "claude").unwrap();
+        let a = s.add_acp_subagent(&ws, &lead, "tests").unwrap();
+        let b = s.add_acp_subagent(&ws, &lead, "tests").unwrap();
+        assert_eq!(s.agent(&a).unwrap().name, "tests");
+        assert_eq!(s.agent(&b).unwrap().name, "tests 2");
+        assert_eq!(s.agent(&a).unwrap().acp.as_ref().unwrap().parent_id.as_deref(), Some(lead.0.as_str()));
+        let names: Vec<_> = s.subagents_of(&lead).iter().map(|a| a.name.clone()).collect();
+        assert_eq!(names, vec!["tests", "tests 2"]);
+    }
+
+    #[test]
+    fn removing_a_lead_removes_its_subagents() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let lead = s.add_acp_agent(&ws, None, "claude").unwrap();
+        let other = s.add_acp_agent(&ws, None, "claude").unwrap();
+        let sub = s.add_acp_subagent(&ws, &lead, "tests").unwrap();
+        let other_sub = s.add_acp_subagent(&ws, &other, "docs").unwrap();
+        s.remove_agent(&lead);
+        assert!(s.agent(&lead).is_none() && s.agent(&sub).is_none());
+        assert!(s.agent(&other_sub).is_some());
+    }
+
+    #[test]
     fn acp_agent_round_trips_through_json() {
         let d = tempfile::tempdir().unwrap();
         let mut s = store_in(&d);
@@ -681,7 +757,7 @@ mod tests {
         assert_eq!(ag.name, "Claude");
         assert_eq!(ag.session, "");
         assert!(!ag.has_tmux());
-        assert_eq!(ag.acp, Some(AcpAgentInfo { agent: "claude".into(), session_id: None }));
+        assert_eq!(ag.acp, Some(AcpAgentInfo { agent: "claude".into(), ..Default::default() }));
         let raw = std::fs::read_to_string(d.path().join("store.json")).unwrap();
         assert!(raw.contains("\"kind\": \"acp\""), "{raw}");
     }

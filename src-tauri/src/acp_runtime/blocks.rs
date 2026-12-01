@@ -123,10 +123,37 @@ impl Conversation {
         match u.get("sessionUpdate").and_then(Value::as_str) {
             Some("agent_message_chunk") => self.chunk(u, parent, |t| Block::Text { text: t }),
             Some("agent_thought_chunk") => self.chunk(u, parent, |t| Block::Thinking { text: t }),
-            Some("user_message_chunk") => self.chunk(u, parent, |t| Block::Prompt { text: t }),
+            Some("user_message_chunk") => {
+                let mut changed = self.chunk(u, parent, |t| Block::Prompt { text: t });
+                if let Some(first) = self.split_notes_in_last_prompt() {
+                    changed.push(first);
+                }
+                changed
+            }
             Some("tool_call") | Some("tool_call_update") => self.tool(u, parent),
             _ => Vec::new(),
         }
+    }
+
+    /// A replayed user message can start with note markers (see
+    /// `acp_runtime::notes`): turn them into [`Block::Note`]s before the
+    /// prompt text. Returns the first index it changed, if it split anything.
+    fn split_notes_in_last_prompt(&mut self) -> Option<usize> {
+        let at = self.blocks.len().checked_sub(1)?;
+        let Block::Prompt { text } = &self.blocks[at].block else { return None };
+        let (clean, bodies) = super::notes::split_notes(text);
+        if bodies.is_empty() {
+            return None;
+        }
+        let parent = self.blocks[at].parent.clone();
+        self.blocks.pop();
+        for body in bodies {
+            self.blocks.push(ChatBlock { block: Block::Note { text: body }, parent: parent.clone(), diff: None });
+        }
+        if !clean.is_empty() {
+            self.blocks.push(ChatBlock { block: Block::Prompt { text: clean }, parent, diff: None });
+        }
+        Some(at)
     }
 
     /// Append to the last block when it is the same kind for the same
@@ -267,6 +294,7 @@ mod tests {
                 Block::Prompt { .. } => "prompt",
                 Block::Thinking { .. } => "thinking",
                 Block::Text { .. } => "text",
+                Block::Note { .. } => "note",
                 Block::ToolUse { .. } => "tool_use",
                 Block::ToolResult { .. } => "tool_result",
             })
@@ -372,6 +400,42 @@ mod tests {
         c.push_prompt("hi");
         c.apply(&chunk("agent_message_chunk", "yo"));
         assert_eq!(kinds(&c), ["prompt", "text"]);
+    }
+
+    #[test]
+    fn replayed_prompt_with_marker_becomes_note_block() {
+        let mut c = Conversation::default();
+        let note = crate::acp_runtime::notes::render_note(&hmux_core::notes_model::NoteKind::OwnerToSub {
+            sub: "tests".into(),
+            text: "skip it".into(),
+        });
+        c.apply(&chunk("user_message_chunk", &format!("{note}\n\ngo on")));
+        assert_eq!(kinds(&c), ["note", "prompt"]);
+        match (&c.blocks_from(0)[0].block, &c.blocks_from(0)[1].block) {
+            (Block::Note { text: n }, Block::Prompt { text: p }) => {
+                assert!(n.contains("skip it") && !n.contains("hmux-note"));
+                assert_eq!(p, "go on");
+            }
+            b => panic!("{b:?}"),
+        }
+    }
+
+    #[test]
+    fn a_marker_split_across_replayed_chunks_still_becomes_a_note() {
+        let mut c = Conversation::default();
+        c.apply(&chunk("user_message_chunk", "<hmux-note>[The user told sub"));
+        c.apply(&chunk("user_message_chunk", "agent \"a\": hi]</hmux-note>\n\nnext"));
+        assert_eq!(kinds(&c), ["note", "prompt"]);
+    }
+
+    #[test]
+    fn reply_since_last_prompt_ignores_notes() {
+        let blocks = vec![
+            ChatBlock { block: Block::Prompt { text: "p".into() }, parent: None, diff: None },
+            ChatBlock { block: Block::Text { text: "r".into() }, parent: None, diff: None },
+            ChatBlock { block: Block::Note { text: "n".into() }, parent: None, diff: None },
+        ];
+        assert_eq!(crate::acp_runtime::reply_since_last_prompt(&blocks).as_deref(), Some("r"));
     }
 
     #[test]

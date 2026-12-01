@@ -28,6 +28,9 @@ pub enum Block {
     Prompt { text: String },
     Thinking { text: String },
     Text { text: String },
+    /// A note the lead of a Claude tab was told about its subagents (see
+    /// `acp_runtime::notes`); shown as a muted line, not as the owner's prompt.
+    Note { text: String },
     ToolUse { id: String, name: String, arg: String, ts_ms: Option<u64> },
     ToolResult { tool_use_id: String, is_error: bool, summary: String, text: String, ts_ms: Option<u64> },
 }
@@ -475,6 +478,7 @@ mod tests {
                 Block::Prompt { .. } => "prompt",
                 Block::Thinking { .. } => "thinking",
                 Block::Text { .. } => "text",
+                Block::Note { .. } => "note",
                 Block::ToolUse { .. } => "tool_use",
                 Block::ToolResult { .. } => "tool_result",
             })
