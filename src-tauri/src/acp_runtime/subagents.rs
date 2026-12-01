@@ -536,12 +536,17 @@ impl AcpRuntime {
             .collect()
     }
 
-    /// Forget the roll-up state of a lead or subagent that is gone.
+    /// Forget the roll-up state of a lead or subagent that is gone; a lead
+    /// that was waiting only on it settles.
     pub(super) fn drop_roll(&self, agent_id: &str) {
         let mut roll = lock(&self.0.subs.roll);
         roll.remove(agent_id);
-        for r in roll.values_mut() {
-            r.subs.remove(agent_id);
+        let leads: Vec<String> = roll.iter().filter(|(_, r)| r.subs.contains_key(agent_id)).map(|(l, _)| l.clone()).collect();
+        for lead in leads {
+            if let Some(r) = roll.get_mut(&lead) {
+                r.subs.remove(agent_id);
+                self.roll_eval(&lead, r);
+            }
         }
     }
 

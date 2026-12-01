@@ -1743,3 +1743,13 @@ fn without_mcp_a_lead_session_is_what_it_was() {
     assert_eq!(p["mcpServers"], json!([]));
     assert!(p["_meta"]["claudeCode"]["options"].get("disallowedTools").is_none());
 }
+
+#[test]
+fn forgetting_a_busy_subagent_lets_the_lead_settle() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    let s = spawn(&f, "tests", "go");
+    wait_for("lead running", || status(&f) == Status::Running);
+    wait_for("sub running", || f.rt.state(&s.id) == AcpTabState::Running);
+    f.rt.forget(&s.id);
+    wait_for("lead idle again", || status(&f) == Status::Idle);
+}
