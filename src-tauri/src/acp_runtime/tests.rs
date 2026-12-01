@@ -2571,3 +2571,16 @@ fn teammate_turn_carries_its_pending_notes() {
     let t = lock(&f.fake.seen).prompt_texts.last().cloned().unwrap();
     assert!(t.contains("<hmux-note>[Teammate"), "{t}");
 }
+
+#[test]
+fn stop_then_immediate_message_leaves_the_teammate_running_not_ended() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let s = spawn_tm(&f, "alpha");
+    sub_ready(&f, &s);
+    f.rt.stop_member(&f.id, "alpha").unwrap();
+    f.rt.message_subagent(&f.id, "alpha", "right away").unwrap();
+    assert!(!sub_info(&f, &s.id).ended);
+    wait_for("prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "right away"));
+    assert!(!sub_info(&f, &s.id).ended);
+}

@@ -902,8 +902,9 @@ impl AcpRuntime {
                 }
                 self.stop_tab(&sub, tab);
             }
+            // Under the tabs lock: a prompt arriving now sees `ended` and clears it after.
+            self.with_info(&sub, |i| i.ended = true);
         }
-        self.with_info(&sub, |i| i.ended = true);
         self.0.sink.subagents_changed(lead);
         self.deliver_due();
         Ok(())
