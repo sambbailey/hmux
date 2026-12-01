@@ -1191,7 +1191,16 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
     if (this.destroyed) return;
+    const before = this.acpSubs()[leadId] ?? [];
     this.acpSubs.update((m) => ({ ...m, [leadId]: subs }));
+    // Like Claude Code's subagents, a finished one ends: its tab tidies into a chip
+    // (process stopped, conversation kept) unless you are looking at it.
+    for (const s of subs) {
+      const wasRunning = before.find((b) => b.id === s.id)?.running ?? false;
+      if (wasRunning && !s.running && !s.needsYou && this.selectedId() !== s.id && this.openSubTabIds().has(s.id)) {
+        this.closeSubTab(s.agent);
+      }
+    }
     const ws = this.workspaceOf(leadId);
     if (!ws) return;
     const known = new Set(ws.agents.map((a) => a.id));

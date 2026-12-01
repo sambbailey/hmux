@@ -2600,6 +2600,36 @@ describe('Claude tab subagents', () => {
     expect((f.nativeElement as HTMLElement).querySelector('.sub-chip')).toBeNull();
   });
 
+  it('a subagent that finishes while you are elsewhere tidies itself into a chip', async () => {
+    const subs: unknown[] = [sub('s1', 'tests')];
+    const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
+    stubChat();
+    const f = await render();
+    await settle(f);
+    expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
+    subs[0] = sub('s1', 'tests', { running: false, state: { type: 'ready' } });
+    h['acpSubs']({ agentId: 'c1' });
+    await settle(f);
+    expect(h.api.stopAgent).toHaveBeenCalledWith('s1');
+    expect(names(f)).toEqual(['Claude', 'agent 2']);
+    expect((f.nativeElement as HTMLElement).querySelector('.sub-chip')!.textContent).toContain('tests');
+  });
+
+  it('but not while you are looking at it', async () => {
+    const subs: unknown[] = [sub('s1', 'tests')];
+    const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
+    stubChat();
+    const f = await render();
+    await settle(f);
+    rows(f)[1].click();
+    await settle(f);
+    subs[0] = sub('s1', 'tests', { running: false, state: { type: 'ready' } });
+    h['acpSubs']({ agentId: 'c1' });
+    await settle(f);
+    expect(h.api.stopAgent).not.toHaveBeenCalled();
+    expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
+  });
+
   it('⌘2 skips subagent tabs: it is the second top-level tab', async () => {
     const { f } = await open();
     document.body.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit2', metaKey: true, bubbles: true, cancelable: true }));

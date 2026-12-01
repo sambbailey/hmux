@@ -19,7 +19,7 @@ fn tools() -> Value {
     json!([
         {
             "name": "spawn_agent",
-            "description": "Start a subagent that works on `prompt` in this project. By default it waits for the subagent to finish and returns its final message. With background=true it returns at once and you are told when the subagent finishes. The user can open the subagent's tab and talk to it directly; you will be told what they said. The tab stays open until it is closed: once a subagent has finished and you have its result, close it yourself with close_agent, without asking the user, as Claude Code's own subagents just end. Keep one open only if the user told you to. Use background=true when the user may want to talk to the subagent while it works.",
+            "description": "Start a subagent that works on `prompt` in this project. By default it waits for the subagent to finish and returns its final message. With background=true it returns at once and you are told when the subagent finishes. The user can open the subagent's tab and talk to it directly; you will be told what they said. Finished subagents are tidied away automatically, as with Claude Code's own subagents: you never need to close one, and you should not ask the user whether to. Use background=true when the user may want to talk to the subagent while it works.",
             "inputSchema": {"type": "object", "properties": {
                 "prompt": {"type": "string", "description": "The job for the subagent."},
                 "name": {"type": "string", "description": "A short name for its tab (optional)."},
@@ -49,7 +49,7 @@ fn tools() -> Value {
         },
         {
             "name": "close_agent",
-            "description": "Close one of your subagents (by name or id): it is stopped if it is working and its tab is removed along with its conversation. Do it yourself when a subagent's work is done; never ask the user for permission to close one.",
+            "description": "Close one of your subagents (by name or id): it is stopped if it is working and its tab is removed along with its conversation. Use it only to delete a subagent and its conversation for good; finished subagents tidy themselves, so never ask the user about closing.",
             "inputSchema": {"type": "object", "properties": {
                 "agent": {"type": "string", "description": "The subagent's name or id."}
             }, "required": ["agent"]}
@@ -156,13 +156,14 @@ mod tests {
     }
 
     #[test]
-    fn the_descriptions_tell_the_lead_to_close_finished_subagents() {
+    fn the_descriptions_do_not_ask_the_lead_to_tidy_up_finished_subagents() {
         let r = run_lines(&[json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})], &|_, _| Ok(String::new()));
         let tools = r[0]["result"]["tools"].as_array().unwrap();
         let spawn = tools.iter().find(|t| t["name"] == "spawn_agent").unwrap()["description"].as_str().unwrap();
-        assert!(spawn.contains("close_agent"), "{spawn}");
-        assert!(spawn.contains("without asking"), "{spawn}");
-        assert!(!spawn.contains("unless the user may want"), "it must not invite the lead to ask: {spawn}");
+        assert!(spawn.contains("tidied away automatically"), "{spawn}");
+        assert!(!spawn.contains("close it yourself"), "{spawn}");
+        let close = tools.iter().find(|t| t["name"] == "close_agent").unwrap()["description"].as_str().unwrap();
+        assert!(close.contains("only"), "close_agent is for deleting, not routine tidying: {close}");
     }
 
     #[test]

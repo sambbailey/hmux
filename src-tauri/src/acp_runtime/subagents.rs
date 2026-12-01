@@ -542,8 +542,10 @@ impl AcpRuntime {
     pub fn wait_subagent(&self, lead: &str, who: &str) -> Result<String, AcpError> {
         let sub = self.resolve_sub(lead, who)?;
         let seq0 = lock(&self.0.subs.turns).get(&sub).map_or(0, |t| t.seq);
-        lock(&self.0.subs.foreground).entry(lead.to_string()).or_default().push(sub.clone());
+        // Clear a stale stop before registering: a stop that lands after the
+        // registration must not be erased.
         lock(&self.0.subs.stopped).remove(&sub);
+        lock(&self.0.subs.foreground).entry(lead.to_string()).or_default().push(sub.clone());
         let result = self.wait_loop(&sub, seq0);
         if let Some(list) = lock(&self.0.subs.foreground).get_mut(lead) {
             list.retain(|s| s != &sub);
