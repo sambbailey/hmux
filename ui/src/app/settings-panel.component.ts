@@ -139,6 +139,24 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
                   (changed)="patch({ defaultModel: $event || null })"
                 />
               </div>
+              <div class="row">
+                <div class="text">
+                  <div class="label">Claude tab model</div>
+                  <div class="note">New, restarted and rolled-over Claude tabs start with it. Also set by picking a model in a tab.</div>
+                </div>
+                <hmx-select ariaLabel="Claude tab model" [options]="tabModelOptions" [value]="local().claudeModel ?? ''"
+                  (changed)="patch({ claudeModel: $event || undefined })" />
+              </div>
+              <div class="row">
+                <div class="text"><div class="label">Claude tab effort</div></div>
+                <hmx-select ariaLabel="Claude tab effort" [options]="tabEffortOptions" [value]="local().claudeEffort ?? ''"
+                  (changed)="patch({ claudeEffort: $event || undefined })" />
+              </div>
+              <div class="row">
+                <div class="text"><div class="label">Claude tab mode</div></div>
+                <hmx-select ariaLabel="Claude tab mode" [options]="tabModeOptions" [value]="local().claudeMode ?? 'default'"
+                  (changed)="patch({ claudeMode: $event })" />
+              </div>
             </div>
             <div class="group">
               <div class="row">
@@ -208,26 +226,6 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
                 <button type="button" role="switch" class="switch" aria-label="Teach Claude about hmux terminals"
                   [disabled]="!!hooks()?.devBuild"
                   [attr.aria-checked]="local().hmuxSkill" (click)="patch({ hmuxSkill: !local().hmuxSkill })"><span></span></button>
-              </div>
-            </div>
-            <div class="group claude-tab-defaults">
-              <div class="row">
-                <div class="text">
-                  <div class="label">Claude tab model</div>
-                  <div class="note">New, restarted and rolled-over Claude tabs start with it. Also set by picking a model in a tab.</div>
-                </div>
-                <hmx-select ariaLabel="Claude tab model" [options]="tabModelOptions" [value]="local().claudeModel ?? ''"
-                  (changed)="patch({ claudeModel: $event || undefined })" />
-              </div>
-              <div class="row">
-                <div class="text"><div class="label">Claude tab effort</div></div>
-                <hmx-select ariaLabel="Claude tab effort" [options]="tabEffortOptions" [value]="local().claudeEffort ?? ''"
-                  (changed)="patch({ claudeEffort: $event || undefined })" />
-              </div>
-              <div class="row">
-                <div class="text"><div class="label">Claude tab mode</div></div>
-                <hmx-select ariaLabel="Claude tab mode" [options]="tabModeOptions" [value]="local().claudeMode ?? 'default'"
-                  (changed)="patch({ claudeMode: $event })" />
               </div>
             </div>
             <div class="group auto-compact">
