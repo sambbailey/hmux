@@ -406,6 +406,15 @@ function typingInField(el: Element | null): boolean {
         <hmx-command-palette [items]="paletteItems()" (close)="paletteOpen.set(false)" />
       }
     }
+    @if (toast(); as t) {
+      <div class="toast" role="status">
+        <span class="toast-mark" aria-hidden="true"></span>
+        <span class="toast-text">{{ t }}</span>
+        <button type="button" class="toast-close" aria-label="Dismiss" (click)="dismissToast()">
+          <svg aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+    }
   `,
   styles: [
     `
@@ -506,6 +515,18 @@ function typingInField(el: Element | null): boolean {
       }
       .palette-btn .mono { font-size: calc(11px * var(--text-scale, 1)); }
       .palette-btn:hover { border-color: #3a3a40; color: var(--text-2); }
+      .toast {
+        position: fixed; right: 16px; bottom: 64px; z-index: 50; display: flex; align-items: center; gap: 10px;
+        max-width: 320px; padding: 10px 10px 10px 14px; border: 1px solid var(--border); border-radius: 10px;
+        background: var(--surface); color: var(--text); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+        font-size: calc(13px * var(--text-scale, 1)); animation: toast-in 180ms var(--ease);
+      }
+      .toast-mark { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--st-done); }
+      .toast-text { flex: 1; min-width: 0; }
+      .toast-close { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); cursor: pointer; }
+      .toast-close:hover { background: var(--selected); color: var(--text); }
+      @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } }
+      @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
       .update-btn { gap: 7px; cursor: pointer; }
       .update-btn:hover:not(:disabled) { color: var(--text-2); }
       .update-btn.busy { cursor: default; }
@@ -646,6 +667,9 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly usageStatus = signal<UsageStatusDto | null>(null);
   /** A newer hmux ready to install: shows the title bar's Update pill. */
   readonly update = signal<UpdateDto | null>(null);
+  /** Bottom-right notice after an update ("Updated to hmux 0.3.8"); fades after a few seconds. */
+  readonly toast = signal<string | null>(null);
+  private toastTimer: ReturnType<typeof setTimeout> | undefined;
   /** Downloading and installing; the app relaunches when done. */
   readonly updating = signal(false);
   /** The workspace on screen: the selected one, else the first (never a stale id). */
@@ -857,6 +881,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.api.getSettings().then((s) => this.settings.set(s), () => {});
     this.api.getUsageStatus().then((s) => this.usageStatus.set(s), () => {});
     this.api.updateAvailable().then((u) => u && this.update.set(u), () => {});
+    this.api.updatedTo().then((v) => v && this.showToast(`Updated to hmux ${v}`), () => {});
     // An event that raced ahead of this fetch is newer; keep it.
     this.api.getUsage().then((u) => {
       if (u && (this.usage()?.observedMs ?? -1) < u.observedMs) this.usage.set(u);
@@ -864,7 +889,19 @@ export class AppComponent implements OnInit, OnDestroy {
     await this.refetch();
   }
 
+  private showToast(text: string): void {
+    clearTimeout(this.toastTimer);
+    this.toast.set(text);
+    this.toastTimer = setTimeout(() => this.toast.set(null), 6000);
+  }
+
+  dismissToast(): void {
+    clearTimeout(this.toastTimer);
+    this.toast.set(null);
+  }
+
   ngOnDestroy(): void {
+    clearTimeout(this.toastTimer);
     this.destroyed = true;
     window.removeEventListener('keydown', this.onKeydown, true);
     this.stripObserver?.disconnect();

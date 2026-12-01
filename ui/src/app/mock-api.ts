@@ -729,6 +729,9 @@ export class MockHmuxApi implements Api {
   async installUpdate(): Promise<void> {
     throw new Error('No update in the browser mock.');
   }
+  async updatedTo(): Promise<string | null> {
+    return new URLSearchParams(window.location.search).get('updated');
+  }
   onUpdateAvailable(cb: (e: UpdateDto) => void): Promise<Unlisten> {
     return this.on('update-available', cb);
   }

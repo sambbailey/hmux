@@ -76,6 +76,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     let paths = Paths::from_env_for(FLAVOR)?;
     paths.ensure()?;
     eventlog::init(paths.event_log.clone());
+    updater::note_launch(app.handle(), &paths.data_dir);
     // `hmux` for agents: link it next to the data, never fatal.
     match std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
         Some(dir) => {
@@ -378,6 +379,7 @@ pub fn run() {
             clipboard::clipboard_read_text,
             updater::update_available,
             updater::install_update,
+            updater::updated_to_version,
         ])
         .setup(|app| {
             updater::start(app.handle());

@@ -519,6 +519,10 @@ export class HmuxApi {
   onUpdateAvailable(cb: (e: UpdateDto) => void): Promise<Unlisten> {
     return this.on<UpdateDto>('update-available', cb);
   }
+  /** The version this launch was updated to (once), or null when it wasn't an update. */
+  updatedTo(): Promise<string | null> {
+    return invoke<string | null>('updated_to_version');
+  }
   hooksStatus(): Promise<HooksStatus> {
     return invoke<HooksStatus>('hooks_status');
   }

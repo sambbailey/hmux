@@ -79,6 +79,7 @@ function setup(
     authStatus: vi.fn(async () => ({ loggedIn: true, email: 'a@b.c', orgName: null, plan: null })),
     updateAvailable: vi.fn(async (): Promise<unknown> => null),
     installUpdate: vi.fn(async () => {}),
+    updatedTo: vi.fn(async (): Promise<string | null> => null),
     ...over,
     onUpdateAvailable: async (cb: any) => ((handlers['update'] = cb), () => {}),
     onUsageChanged: async (cb: any) => ((handlers['usage'] = cb), () => {}),
@@ -417,6 +418,52 @@ describe('AppComponent', () => {
       pill(f)!.click();
       expect(h.api.installUpdate).toHaveBeenCalledTimes(1);
       finish();
+    });
+
+    describe('updated toast', () => {
+      const toast = (f: any) => (f.nativeElement as HTMLElement).querySelector<HTMLElement>('.toast');
+
+      it('shows no toast on a normal launch', async () => {
+        setup(twoAgents);
+        const f = await render();
+        await settle(f);
+        expect(toast(f)).toBeNull();
+      });
+
+      it('names the version after an update', async () => {
+        setup(twoAgents, { updatedTo: vi.fn(async () => '0.3.8') });
+        const f = await render();
+        await settle(f);
+        expect(toast(f)?.textContent).toContain('Updated to hmux 0.3.8');
+        expect(toast(f)?.getAttribute('role')).toBe('status');
+      });
+
+      it('dismisses itself after a few seconds', async () => {
+        setup(twoAgents, { updatedTo: vi.fn(async () => '0.3.8') });
+        const f = await render();
+        await settle(f);
+        // Fake timers only now: settle() itself waits on a real timer.
+        vi.useFakeTimers();
+        try {
+          (f.componentInstance as any).showToast('Updated to hmux 0.3.8');
+          expect(f.componentInstance.toast()).toBe('Updated to hmux 0.3.8');
+          vi.advanceTimersByTime(5900);
+          expect(f.componentInstance.toast()).not.toBeNull();
+          vi.advanceTimersByTime(200);
+          expect(f.componentInstance.toast()).toBeNull();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('closes when clicked', async () => {
+        setup(twoAgents, { updatedTo: vi.fn(async () => '0.3.8') });
+        const f = await render();
+        await settle(f);
+        toast(f)!.querySelector<HTMLButtonElement>('button')!.click();
+        await settle(f);
+        expect(toast(f)).toBeNull();
+      });
     });
 
     it('goes back to Update and shows the error when the install fails', async () => {

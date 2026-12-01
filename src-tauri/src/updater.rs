@@ -38,6 +38,43 @@ pub struct Pending {
     /// Dev/QA preview (`HMUX_PREVIEW_UPDATE`): a fake pending version.
     preview: Option<String>,
     installing: AtomicBool,
+    /// Version this launch was updated to (from the previous run's version),
+    /// until the UI takes it to show the "Updated" toast.
+    just_updated: Mutex<Option<String>>,
+}
+
+/// The update to install: what a fresh check finds (a release may have come
+/// out since the pill's cached one), else the cached one when the check itself
+/// fails (offline). A fresh check with nothing newer ends the install.
+fn pick_update<T>(cached: Option<T>, fresh: Result<Option<T>, String>) -> Result<T, String> {
+    match fresh {
+        Ok(Some(u)) => Ok(u),
+        Ok(None) => Err("hmux is already up to date.".into()),
+        Err(_) => cached.ok_or_else(|| "No update is available.".into()),
+    }
+}
+
+fn parse_version(v: &str) -> Option<Vec<u64>> {
+    v.trim().split('.').map(|p| p.parse().ok()).collect()
+}
+
+/// `current` when it is a newer version than `previous` (the version that ran
+/// last); `None` on a first run, no change, a downgrade or unparseable text.
+fn updated_to(previous: Option<&str>, current: &str) -> Option<String> {
+    let (prev, cur) = (parse_version(previous?)?, parse_version(current)?);
+    (cur > prev).then(|| current.to_string())
+}
+
+/// Record `current` as the running version in `<dir>/last-version`, and return
+/// it when it is newer than what the file held. Works for any way of updating
+/// (in-app, a new DMG), not just the pill.
+fn note_version(dir: &Path, current: &str) -> Option<String> {
+    let file = dir.join("last-version");
+    let previous = std::fs::read_to_string(&file).ok();
+    if previous.as_deref().map(str::trim) != Some(current) {
+        let _ = std::fs::write(&file, current);
+    }
+    updated_to(previous.as_deref(), current)
 }
 
 /// Dev/QA only: `HMUX_PREVIEW_UPDATE=<version>` shows the Update pill for a
@@ -83,6 +120,19 @@ pub fn start(app: &AppHandle) {
     });
 }
 
+/// Startup step, once the data dir is final: remember the running version and,
+/// when it is newer than last run's (prod only), queue the "Updated" toast.
+pub fn note_launch(app: &AppHandle, data_dir: &Path) {
+    if crate::FLAVOR != hmux_core::flavor::Flavor::Prod {
+        return;
+    }
+    let Some(v) = note_version(data_dir, env!("CARGO_PKG_VERSION")) else {
+        return;
+    };
+    eventlog::log(format!("updated to {v}"));
+    *app.state::<Pending>().just_updated.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
+}
+
 fn check_once(app: &AppHandle) {
     let found = tauri::async_runtime::block_on(async { app.updater()?.check().await });
     match found {
@@ -120,7 +170,13 @@ pub fn update_available(state: State<'_, Pending>) -> Option<UpdateDto> {
     })
 }
 
-/// Download and install the pending update, then relaunch. Only returns on
+/// The version this launch was updated to, once: the UI shows a toast for it.
+#[tauri::command]
+pub fn updated_to_version(state: State<'_, Pending>) -> Option<String> {
+    state.just_updated.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// Download and install the newest update, then relaunch. Only returns on
 /// failure (or when nothing is pending); on success the app restarts.
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), String> {
@@ -139,15 +195,27 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
         restart(&app);
         return Ok(());
     }
-    let update = state
-        .update
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .ok_or("No update is available.")?;
     if state.installing.swap(true, Ordering::SeqCst) {
         return Err("The update is already being installed.".into());
     }
+    // The cached update may be hours old: ask again, so a release made since
+    // the last check is the one installed.
+    let cached = state.update.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let fresh = match app.updater() {
+        Ok(u) => u.check().await.map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    };
+    if let Err(e) = &fresh {
+        eventlog::log(format!("update re-check failed ({e}): using the cached update"));
+    }
+    let update = match pick_update(cached, fresh) {
+        Ok(u) => u,
+        Err(e) => {
+            state.installing.store(false, Ordering::SeqCst);
+            return Err(e);
+        }
+    };
+    *state.update.lock().unwrap_or_else(|e| e.into_inner()) = Some(update.clone());
     eventlog::log(format!("installing update {}", update.version));
     let result = async {
         // `download` checks the signature against plugins.updater.pubkey.
@@ -355,6 +423,45 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(5), "never launched after exit");
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// The pill can sit for an hour on a cached version: install must use what
+    /// a fresh check finds, so a release made since is never skipped.
+    #[test]
+    fn install_prefers_a_fresh_check_over_the_cached_update() {
+        assert_eq!(pick_update(Some("0.3.7"), Ok(Some("0.3.8"))), Ok("0.3.8"));
+        assert_eq!(pick_update(None, Ok(Some("0.3.8"))), Ok("0.3.8"));
+    }
+
+    #[test]
+    fn install_falls_back_to_the_cached_update_when_the_check_fails() {
+        assert_eq!(pick_update(Some("0.3.7"), Err("offline".into())), Ok("0.3.7"));
+        assert!(pick_update::<&str>(None, Err("offline".into())).is_err());
+    }
+
+    #[test]
+    fn install_stops_when_a_fresh_check_finds_nothing_newer() {
+        let e = pick_update(Some("0.3.7"), Ok(None)).unwrap_err();
+        assert!(e.contains("up to date"), "{e}");
+    }
+
+    #[test]
+    fn updated_to_reports_only_a_newer_version_than_last_run() {
+        assert_eq!(updated_to(None, "0.3.8"), None, "first run: nothing to compare");
+        assert_eq!(updated_to(Some("0.3.8"), "0.3.8"), None);
+        assert_eq!(updated_to(Some("0.3.7"), "0.3.8").as_deref(), Some("0.3.8"));
+        assert_eq!(updated_to(Some("0.3.9"), "0.3.10").as_deref(), Some("0.3.10"), "numeric, not text");
+        assert_eq!(updated_to(Some("0.3.8"), "0.3.7"), None, "a downgrade is not an update");
+        assert_eq!(updated_to(Some("junk"), "0.3.8"), None);
+    }
+
+    #[test]
+    fn note_version_remembers_the_running_version() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(note_version(d.path(), "0.3.7"), None);
+        assert_eq!(note_version(d.path(), "0.3.7"), None);
+        assert_eq!(note_version(d.path(), "0.3.8").as_deref(), Some("0.3.8"));
+        assert_eq!(note_version(d.path(), "0.3.8"), None, "reported once");
     }
 
     #[test]
