@@ -940,8 +940,13 @@ pub fn shell_display_name(shell: &str) -> String {
         .unwrap_or_else(|| "shell".into())
 }
 
-/// `$SHELL`, else `/bin/zsh`.
+/// `$SHELL`, else `/bin/zsh`. Tests always get `/bin/sh`: the developer's
+/// own shell setup (oh-my-zsh update prompts, themes) must not reach tests
+/// that type into a real shell.
 pub fn default_shell() -> String {
+    if cfg!(test) {
+        return "/bin/sh".to_string();
+    }
     std::env::var("SHELL")
         .ok()
         .filter(|s| !s.is_empty())
