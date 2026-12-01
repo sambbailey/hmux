@@ -136,7 +136,7 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
         // The relaunch goes through `open`, which passes our environment on:
         // drop the variable so the new instance comes back "updated".
         std::env::remove_var(PREVIEW_ENV);
-        app.request_restart();
+        restart(&app);
         return Ok(());
     }
     let update = state
@@ -166,10 +166,49 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
         return Err(format!("Could not install the update: {e}"));
     }
     eventlog::log(format!("update {} installed: restarting", update.version));
-    // Goes through RunEvent::Exit (panes detached, adapters stopped) and the
-    // single-instance cleanup before relaunching via LaunchServices.
-    app.request_restart();
+    restart(&app);
     Ok(())
+}
+
+/// Start `opener bundle` once process `pid` has exited, from a detached shell
+/// that outlives us (own process group, no stdio). Used instead of Tauri's
+/// restart, which runs `open -n` while the old instance still runs: macOS
+/// then starts a second instance, and the Dock gives it a second icon that
+/// the pinned one never takes back.
+fn relaunch_after_exit(pid: u32, opener: &Path, bundle: &Path) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    Command::new("/bin/sh")
+        .arg("-c")
+        // $1 pid, $2 opener, $3 bundle: passed as args, never interpolated.
+        .arg(r#"while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; exec "$2" "$3""#)
+        .arg("sh")
+        .arg(pid.to_string())
+        .arg(opener)
+        .arg(bundle)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map(|_| ())
+}
+
+/// Quit (panes detached, adapters stopped, via RunEvent::Exit) and come back
+/// as a normal launch of the bundle once this process is gone.
+fn restart(app: &AppHandle) {
+    let helper = std::env::current_exe()
+        .ok()
+        .and_then(|e| bundle_of(&e))
+        .map(|b| relaunch_after_exit(std::process::id(), Path::new("/usr/bin/open"), &b));
+    match helper {
+        Some(Ok(())) => app.exit(0),
+        Some(Err(e)) => {
+            eventlog::log(format!("relaunch helper failed ({e}): restarting directly"));
+            app.request_restart();
+        }
+        None => app.request_restart(),
+    }
 }
 
 /// The `.app` the executable runs from (`…/hmux.app/Contents/MacOS/hmux`).
@@ -295,6 +334,24 @@ mod tests {
         std::fs::write(app.join("keep"), "x").unwrap();
         assert!(install_in_place(b"not a tarball", &app).is_err());
         assert!(app.join("keep").exists(), "untouched");
+    }
+
+    /// The relaunch must wait for the old process to be gone: `open -n` while
+    /// it still runs makes a second instance and a second Dock icon.
+    #[test]
+    fn relaunch_waits_for_the_old_process_to_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("launched");
+        let mut old = std::process::Command::new("/bin/sleep").arg("1").spawn().unwrap();
+        relaunch_after_exit(old.id(), Path::new("/usr/bin/touch"), &marker).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!marker.exists(), "launched while the old process still ran");
+        old.wait().unwrap();
+        let start = std::time::Instant::now();
+        while !marker.exists() {
+            assert!(start.elapsed() < Duration::from_secs(5), "never launched after exit");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[test]
