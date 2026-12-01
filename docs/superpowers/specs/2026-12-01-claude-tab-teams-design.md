@@ -24,6 +24,7 @@ Why not Claude's own teams: in the SDK tab, Claude Code runs teammates in-proces
 - Cross-project or cross-lead teams.
 - Changing terminal (tmux) teams; they keep working as they do.
 - Steering (mid-turn delivery); messages land at the next turn or tool result, as for subagents.
+- Merging worktree branches back; the owner or lead does that with git.
 
 ## Anti-goals (failure even if it works)
 
@@ -73,7 +74,7 @@ Teammates do **not** get `spawn_agent`, `wait_agent`, `close_agent`.
 - New `NoteKind::PeerMessage { from, to, text }`, rendered `[Teammate "alpha" says: …]` to the target.
 - The **lead** also gets a one-line note for each peer message between teammates (`[alpha → beta: <first 200 chars>]`), queued, not waking, so it knows what the team said (Claude Code shows the lead peer DM summaries too).
 - **Finish reports go to the lead only** (as Claude Code's idle notices do; *my call*). A teammate's finished turn becomes a note to the lead: it wakes the lead (as `SubReplied` does today) only when the lead started that work (`spawn_agent`/`message_agent`); otherwise it queues. Peers never receive automatic finish text; they get only explicit `team_message`s. So one peer message causes at most one turn in the target.
-- **Busy target** (*my call*): a peer message to a busy member is stored as a pending wake (same `pending_wakes` / `deliver_due` path the lead uses for subagent finishes), delivered as a prompt when the target goes idle, or folded into its next prompt if it starts one first. Nothing waits forever.
+- **Busy target** (*my call*): a peer message to a busy member goes into that member's prompt queue (the same queue the owner's typed-ahead messages use, visible in its tab) and is sent when it goes idle; a stopped-by-restart member is started. Nothing waits forever.
 - **Storm guard** (backstop): a member can wake another at most N=6 times without an owner or lead turn in between; after that, messages queue without waking and the lead gets a note `[Teammates alpha and beta are messaging in a loop; paused waking.]`.
 
 ### Processes (*my call*)
@@ -91,6 +92,16 @@ Teammates do **not** get `spawn_agent`, `wait_agent`, `close_agent`.
 
 ### Preamble
 Teammates get a preamble: their name, the lead's name, the roster, the tools, and the rules: keep the task list current, message peers with `team_message` rather than writing to the owner, end each turn with a short summary, never ask the owner about closing anyone. The lead's preamble gains a short "teams" section: when to use teammates vs subagents (teammates for long, parallel, coordinating work; subagents for one-off jobs), close teammates when the team's work is done.
+
+### Settings (owner, 2026-12-01: "I don't want to force anything")
+Nothing here is forced; both default off.
+- **Agent teams** — the existing `agent_teams` switch (terminal tabs) now also covers the Claude tab. Off: the lead has subagents only (no `teammate` option, no team tools). On: teams as above. Teammates that already exist keep working when it is switched off; only new spawns are gated. Applies to new and restarted Claude tabs (tools are fixed at session start).
+- **Agent folders** — new setting `agent_folders`, Claude tab section, three values:
+  - `same` (default, today's behaviour): subagents and teammates work in the project folder.
+  - `lead`: `spawn_agent` gets a `worktree: bool` option; the lead picks per agent (as Claude Code's `isolation: "worktree"`).
+  - `always`: every new subagent and teammate gets its own git worktree.
+  - A project that is not a git repo (or no `git`) falls back to the project folder silently, one eventlog line.
+- **Worktrees** (*my calls*): created under hmux's data dir (`<data>/worktrees/<workspace id>/<slug>`, never inside the repo), on a new branch `hmux/<slug>` from the project's current `HEAD`. Kept while the agent exists (a stopped or tidied agent restarts in the same worktree). When the agent is deleted: no changes (clean, no commits past its base) → worktree and branch removed; changes → both kept and the lead gets a note `[Subagent "x" left changes on branch hmux/x (<path>)]`. Removing the lead or the workspace keeps changed worktrees the same way, without a note.
 
 ## What's left to the builder
 - Exact tool JSON schemas and result texts.
