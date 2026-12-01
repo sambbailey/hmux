@@ -124,6 +124,8 @@ pub struct AcpSubagentDto {
     pub running: bool,
     /// A permission card is open.
     pub needs_you: bool,
+    /// You typed to it, so it stays open.
+    pub owner_touched: bool,
     pub agent: AgentDto,
 }
 
@@ -135,6 +137,7 @@ impl AcpSubagentDto {
             name: info.name.clone(),
             running: matches!(info.state, S::Starting | S::Running),
             needs_you: matches!(info.state, S::Permission { .. }),
+            owner_touched: info.owner_touched,
             state: info.state.clone(),
             agent: AgentDto::from(agent),
         }
@@ -944,7 +947,7 @@ mod tests {
         let ws = store.add_workspace("p", d.path()).unwrap().0;
         let lead = store.add_acp_agent(&ws, None, "claude").unwrap();
         let sub = store.add_acp_subagent(&ws, &lead, "tests").unwrap();
-        let info = |state| SubagentInfo { id: sub.0.clone(), name: "tests".into(), state, origin_running: None };
+        let info = |state| SubagentInfo { id: sub.0.clone(), name: "tests".into(), state, origin_running: None, owner_touched: false };
         let a = store.agent(&sub).unwrap();
         let running = AcpSubagentDto::of(&info(AcpTabState::Running), a);
         assert!(running.running && !running.needs_you);

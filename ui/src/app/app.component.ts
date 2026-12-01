@@ -1168,13 +1168,13 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /** Close a subagent's tab: stop its process, keep its conversation, leave a chip. */
-  protected closeSubTab(s: AgentDto): void {
+  protected closeSubTab(s: AgentDto, stop = true): void {
     this.openSubTabIds.update((o) => {
       const n = new Set(o);
       n.delete(s.id);
       return n;
     });
-    void this.api.stopAgent(s.id).catch(() => {});
+    if (stop) void this.api.stopAgent(s.id).catch(() => {});
     if (this.selectedId() === s.id && s.parentId) this.pickAgent(s.parentId);
   }
 
@@ -1197,8 +1197,9 @@ export class AppComponent implements OnInit, OnDestroy {
     // (process stopped, conversation kept) unless you are looking at it.
     for (const s of subs) {
       const wasRunning = before.find((b) => b.id === s.id)?.running ?? false;
-      if (wasRunning && !s.running && !s.needsYou && this.selectedId() !== s.id && this.openSubTabIds().has(s.id)) {
-        this.closeSubTab(s.agent);
+      if (wasRunning && !s.running && !s.needsYou && !s.ownerTouched && this.selectedId() !== s.id && this.openSubTabIds().has(s.id)) {
+        // hmux already stopped its process; only the tab becomes a chip.
+        this.closeSubTab(s.agent, false);
       }
     }
     const ws = this.workspaceOf(leadId);

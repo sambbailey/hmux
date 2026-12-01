@@ -49,6 +49,8 @@ pub struct SubagentInfo {
     pub state: AcpTabState,
     /// Who started the turn in progress, when one is.
     pub origin_running: Option<Origin>,
+    /// The owner typed to it: it stays open.
+    pub owner_touched: bool,
 }
 
 /// The last turn a subagent finished.
@@ -126,6 +128,11 @@ pub struct Shared {
     /// Leads whose queued wake-ups may be deliverable now (checked once the
     /// tabs lock is free).
     due: Mutex<Vec<String>>,
+    /// Subagents that finished a turn their lead started: hmux stops them (see `tidy_due`)
+    /// unless the owner touched or is viewing them.
+    tidy: Mutex<Vec<String>>,
+    /// Auto-tidy is on unless this is set (only tests switch it off).
+    no_tidy: std::sync::atomic::AtomicBool,
     /// Where the hmux request socket and `hmux-hook` are, once the app has
     /// switched the subagent tools on.
     mcp: Mutex<Option<(String, String)>>,
@@ -240,6 +247,9 @@ impl AcpRuntime {
             e.final_msg = msg.clone();
         }
         self.0.subs.cv.notify_all();
+        if end == TurnEnd::Done && origin == Some(Origin::Lead) && !tab.owner_touched {
+            lock(&self.0.subs.tidy).push(agent_id.to_string());
+        }
         if end == TurnEnd::Cancelled || msg.is_empty() {
             return;
         }
@@ -377,6 +387,34 @@ impl AcpRuntime {
             eventlog::log(format!("acp {lead} wake for {} finished subagent turn(s)", wakes.len()));
             let _ = self.prompt_from(&lead, &wakes.join("\n"), &[], Origin::Owner);
         }
+    }
+
+    /// Stop the subagents that finished a lead-started turn and that nobody touched or is
+    /// viewing, like Claude Code's subagents just ending: the process goes, the agent and
+    /// its conversation stay (a later `message_agent` or click restarts it lazily).
+    pub(super) fn tidy_due(&self) {
+        let subs: Vec<String> = std::mem::take(&mut *lock(&self.0.subs.tidy));
+        if self.0.subs.no_tidy.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        for sub in subs {
+            let focused = lock(&self.0.core.view).focused_agent.as_deref() == Some(sub.as_str());
+            let settled = {
+                let tabs = lock(&self.0.tabs);
+                tabs.get(&sub).is_some_and(|t| {
+                    !t.owner_touched && t.turn_origin.is_none() && t.queued.is_none() && t.queue.is_empty() && t.conn.is_some() && t.state() == AcpTabState::Ready
+                })
+            };
+            if settled && !focused {
+                eventlog::log(format!("acp {sub} tidied (finished, untouched)"));
+                self.stop(&sub);
+            }
+        }
+    }
+
+    /// Switch the automatic tidy-up of finished subagents on or off (on by default).
+    pub fn set_auto_tidy(&self, on: bool) {
+        self.0.subs.no_tidy.store(!on, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub(super) fn mark_due(&self, lead: &str) {
@@ -644,6 +682,7 @@ impl AcpRuntime {
                 SubagentInfo {
                     state: t.map(Tab::state).unwrap_or(AcpTabState::NotStarted),
                     origin_running: t.and_then(|t| t.turn_origin),
+                    owner_touched: t.is_some_and(|t| t.owner_touched),
                     id,
                     name,
                 }

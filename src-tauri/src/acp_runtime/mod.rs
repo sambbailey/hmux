@@ -358,6 +358,8 @@ struct Tab {
     queued_origin: Origin,
     /// What the prompt about to be sent is, when not an ordinary turn.
     next_kind: Option<TurnKind>,
+    /// The owner typed to this subagent (it then stays open; see `subagents::tidy`).
+    owner_touched: bool,
     /// Mode, model and effort copied from the lead at spawn; used instead of
     /// the saved defaults when the session starts.
     start_picks: Option<subagents::StartPicks>,
@@ -481,6 +483,9 @@ impl AcpRuntime {
         // (nothing is cancelled); its short turn then ends and this message goes out.
         if tab.parent.is_none() && origin == Origin::Owner && matches!(tab.state(), AcpTabState::Running | AcpTabState::Permission { .. }) {
             self.release_waits(agent_id);
+        }
+        if tab.parent.is_some() && origin == Origin::Owner {
+            tab.owner_touched = true;
         }
         if let (Some(lead), Origin::Owner) = (tab.parent.clone(), origin) {
             // The lead always knows what the owner told its subagent.
@@ -1054,6 +1059,7 @@ impl AcpRuntime {
             self.reload_if_idle(agent_id);
         }
         self.deliver_due();
+        self.tidy_due();
         true
     }
 

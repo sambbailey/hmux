@@ -154,6 +154,8 @@ export interface AcpSubagentDto {
   running: boolean;
   /** A permission card is open. */
   needsYou: boolean;
+  /** You typed to it, so it stays open when it finishes. */
+  ownerTouched: boolean;
   agent: AgentDto;
 }
 /** A Claude tab's set or state of subagents changed; ask again with `acpSubagents`. */

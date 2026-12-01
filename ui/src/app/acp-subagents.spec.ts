@@ -8,6 +8,7 @@ const dto = (id: string, over: Partial<AcpSubagentDto> = {}): AcpSubagentDto => 
   state: { type: 'ready' },
   running: false,
   needsYou: false,
+  ownerTouched: false,
   agent: ag(id, 'lead'),
   ...over,
 });

@@ -353,6 +353,8 @@ fn fx(script: Script) -> Fx {
     let sink = Arc::new(RecSink::default());
     let (l, fake) = launcher(Script { lead_id: id.0.clone(), ..script });
     let rt = AcpRuntime::new(core.clone(), sink.clone(), l);
+    // The older tests keep their subagents up after they finish; the tidy tests switch it back on.
+    rt.set_auto_tidy(false);
     Fx { rt, core, sink, banners, fake, id: id.0, _dir: dir }
 }
 
@@ -2041,4 +2043,42 @@ fn the_release_and_timeout_texts_tell_the_lead_to_stop_waiting() {
     let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "tests", "timeout_seconds": 0.1}))).unwrap();
     let t = mcp_text(&r);
     assert!(t.contains("tests") && t.contains("told when") && t.contains("don't wait"), "{t}");
+}
+
+// ---- hmux tidies finished subagents by itself ----
+
+#[test]
+fn a_finished_subagent_nobody_touched_is_stopped_by_hmux() {
+    let f = fx(Script::default());
+    f.rt.set_auto_tidy(true);
+    let s = spawn(&f, "tests", "go");
+    wait_for("finished and tidied", || f.rt.state(&s.id) == AcpTabState::NotStarted && !f.rt.blocks(&s.id, 0).is_empty());
+    assert!(f.fake.killed.load(Ordering::SeqCst), "its process is gone");
+    assert!(!f.rt.subagents(&f.id)[0].owner_touched);
+    let store = lock(&f.core.store);
+    let a = store.agent(&AgentId(s.id.clone())).expect("the agent and its session are kept");
+    assert_eq!(a.acp.as_ref().unwrap().session_id.as_deref(), Some("sess-1"));
+}
+
+#[test]
+fn a_subagent_the_owner_typed_to_stays_open() {
+    let f = fx(Script { sub_delay_ms: 300, ..Script::default() });
+    f.rt.set_auto_tidy(true);
+    let s = spawn(&f, "tests", "go");
+    f.rt.prompt(&s.id, "hey").unwrap();
+    wait_for("both turns done", || lock(&f.fake.seen).prompt_texts.iter().filter(|t| *t == "hey").count() == 1 && f.rt.state(&s.id) == AcpTabState::Ready && f.rt.blocks(&s.id, 0).len() >= 4);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(f.rt.state(&s.id), AcpTabState::Ready, "you talked to it: it stays");
+    assert!(f.rt.subagents(&f.id)[0].owner_touched);
+}
+
+#[test]
+fn a_subagent_you_are_looking_at_is_not_stopped() {
+    let f = fx(Script { sub_delay_ms: 300, ..Script::default() });
+    f.rt.set_auto_tidy(true);
+    let s = spawn(&f, "tests", "go");
+    lock(&f.core.view).focused_agent = Some(s.id.clone());
+    sub_ready(&f, &s);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(f.rt.state(&s.id), AcpTabState::Ready);
 }

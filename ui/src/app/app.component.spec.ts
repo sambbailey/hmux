@@ -2610,9 +2610,21 @@ describe('Claude tab subagents', () => {
     subs[0] = sub('s1', 'tests', { running: false, state: { type: 'ready' } });
     h['acpSubs']({ agentId: 'c1' });
     await settle(f);
-    expect(h.api.stopAgent).toHaveBeenCalledWith('s1');
+    expect(h.api.stopAgent).not.toHaveBeenCalled(); // hmux already stopped it
     expect(names(f)).toEqual(['Claude', 'agent 2']);
     expect((f.nativeElement as HTMLElement).querySelector('.sub-chip')!.textContent).toContain('tests');
+  });
+
+  it('a subagent you typed to stays open when it finishes', async () => {
+    const subs: unknown[] = [sub('s1', 'tests')];
+    const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
+    stubChat();
+    const f = await render();
+    await settle(f);
+    subs[0] = sub('s1', 'tests', { running: false, ownerTouched: true, state: { type: 'ready' } });
+    h['acpSubs']({ agentId: 'c1' });
+    await settle(f);
+    expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
   });
 
   it('but not while you are looking at it', async () => {
