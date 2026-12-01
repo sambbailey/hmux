@@ -8,10 +8,13 @@ use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use hmux_core::ids::AgentId;
+use hmux_core::store::Status;
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::notes::{clip, Origin};
+use hmux_core::hook_event::HookEvent;
+
 use super::{isolation_meta, reply_since_last_prompt, AcpError, AcpRuntime, AcpTabState, Tab};
 use crate::app_state::lock;
 use crate::eventlog;
@@ -52,9 +55,55 @@ struct TurnDone {
     final_msg: String,
 }
 
+/// What a subagent is doing, for its lead's status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Starting or running a turn.
+    Busy,
+    /// A permission card is open.
+    Permission,
+}
+
+/// What the lead's status roll-up knows; only for leads that have subagents.
+#[derive(Debug, Default)]
+pub(super) struct Roll {
+    subs: HashMap<String, Phase>,
+    lead_busy: bool,
+    lead_perm: bool,
+    /// The lead's turn ended while subagents were busy: its Stopped event
+    /// (Done, Finished banner) is held back, with its last message.
+    deferred: Option<Option<String>>,
+    /// The roll-up put the lead's status where it is.
+    rolled: bool,
+}
+
+/// The status the subagents force on their lead, if any: Running while the
+/// lead or any subagent works, Needs you while a subagent has a card open
+/// (the lead's own card wins).
+pub fn rollup(lead_busy: bool, lead_perm: bool, subs: &[Phase]) -> Option<Status> {
+    if lead_perm {
+        return None;
+    }
+    if subs.contains(&Phase::Permission) {
+        return Some(Status::NeedsYou);
+    }
+    let _ = lead_busy;
+    subs.contains(&Phase::Busy).then_some(Status::Running)
+}
+
+/// What a subagent's tab state means for its lead.
+fn phase_of(state: &AcpTabState) -> Option<Phase> {
+    match state {
+        AcpTabState::Starting | AcpTabState::Running => Some(Phase::Busy),
+        AcpTabState::Permission { .. } => Some(Phase::Permission),
+        _ => None,
+    }
+}
+
 /// What waiters and cancellers share. Lock order: tabs, then these.
 #[derive(Default)]
 pub struct Shared {
+    pub(super) roll: Mutex<HashMap<String, Roll>>,
     turns: Mutex<HashMap<String, TurnDone>>,
     cv: Condvar,
     /// Lead id -> subagents it is blocked on right now.
@@ -105,6 +154,75 @@ impl AcpRuntime {
         e.final_msg = msg;
         drop(turns);
         self.0.subs.cv.notify_all();
+    }
+
+    /// A tab's state changed: keep its lead's roll-up current. A plain Claude
+    /// tab with no subagents never gets an entry, so nothing changes for it.
+    pub(super) fn note_state(&self, agent_id: &str, tab: &Tab, state: &AcpTabState) {
+        match tab.parent.as_deref() {
+            Some(lead) => {
+                let mut roll = lock(&self.0.subs.roll);
+                let r = roll.entry(lead.to_string()).or_default();
+                // Ready with a prompt about to go out (start-up, queue) is not idle.
+                let about_to_run = matches!(state, AcpTabState::Ready) && (tab.queued.is_some() || (!tab.queue.is_empty() && !tab.hold_queue));
+                match phase_of(state).or(about_to_run.then_some(Phase::Busy)) {
+                    Some(p) => {
+                        r.subs.insert(agent_id.to_string(), p);
+                    }
+                    None => {
+                        r.subs.remove(agent_id);
+                    }
+                }
+                self.roll_eval(lead, r);
+            }
+            None => {
+                let mut roll = lock(&self.0.subs.roll);
+                if let Some(r) = roll.get_mut(agent_id) {
+                    r.lead_busy = matches!(state, AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. });
+                    r.lead_perm = matches!(state, AcpTabState::Permission { .. });
+                    self.roll_eval(agent_id, r);
+                }
+            }
+        }
+    }
+
+    fn roll_eval(&self, lead: &str, r: &mut Roll) {
+        let phases: Vec<Phase> = r.subs.values().copied().collect();
+        let mut sink = super::StatusSink(&*self.0.sink);
+        match rollup(r.lead_busy, r.lead_perm, &phases) {
+            Some(status) => {
+                let cur = lock(&self.0.core.store).agent(&AgentId(lead.to_string())).map(|a| a.status);
+                if cur != Some(status) {
+                    let _ = self.0.core.set_status_direct(lead, status, "subagents", &mut sink);
+                }
+                r.rolled = true;
+            }
+            None if r.rolled && !phases.is_empty() => {}
+            None => {
+                if std::mem::take(&mut r.rolled) {
+                    match r.deferred.take() {
+                        Some(last_message) => self.hook(lead, HookEvent::Stopped { last_message }),
+                        None if !r.lead_busy => {
+                            let _ = self.0.core.set_status_direct(lead, Status::Idle, "subagents done", &mut sink);
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// The lead's turn ended: true when its Stopped event must wait for the
+    /// subagents that are still busy (it is replayed when the last one ends).
+    pub(super) fn defer_stop(&self, lead: &str, last_message: Option<String>) -> bool {
+        let mut roll = lock(&self.0.subs.roll);
+        let Some(r) = roll.get_mut(lead) else { return false };
+        if r.subs.is_empty() {
+            return false;
+        }
+        r.deferred = Some(last_message);
+        r.rolled = true;
+        true
     }
 
     pub(super) fn notify_waiters(&self) {
@@ -250,6 +368,15 @@ impl AcpRuntime {
                 }
             })
             .collect()
+    }
+
+    /// Forget the roll-up state of a lead or subagent that is gone.
+    pub(super) fn drop_roll(&self, agent_id: &str) {
+        let mut roll = lock(&self.0.subs.roll);
+        roll.remove(agent_id);
+        for r in roll.values_mut() {
+            r.subs.remove(agent_id);
+        }
     }
 
     /// Delete a subagent: end its adapter, drop its tab and its agent.

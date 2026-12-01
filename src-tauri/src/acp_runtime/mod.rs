@@ -789,6 +789,7 @@ impl AcpRuntime {
             if let Some(mut tab) = tabs.remove(id) {
                 Self::kill(id, &mut tab);
             }
+            self.drop_roll(id);
         }
     }
 
@@ -824,6 +825,7 @@ impl AcpRuntime {
         if tab.state.as_ref() != Some(&state) {
             tab.state = Some(state.clone());
             self.0.sink.state_changed(agent_id, &state);
+            self.note_state(agent_id, tab, &state);
             if let Some(lead) = tab.parent.as_deref() {
                 self.0.sink.subagents_changed(lead);
             }
@@ -1133,6 +1135,9 @@ impl AcpRuntime {
                     Block::Text { text } => Some(text.clone()),
                     _ => None,
                 });
+                if tab.parent.is_none() && self.defer_stop(agent_id, last.clone()) {
+                    return;
+                }
                 hooks.push(HookEvent::Stopped { last_message: last });
             }
         }

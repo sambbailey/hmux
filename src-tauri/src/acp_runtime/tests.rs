@@ -49,6 +49,10 @@ struct Script {
     after_model: Vec<Value>,
     /// What the adapter answers a prompt with (default "hello").
     reply: Option<String>,
+    /// Every agent but the lead (`lead_id`) hangs on its prompts.
+    sub_hang: bool,
+    /// The lead's agent id (set by `fx`).
+    lead_id: String,
 }
 
 #[derive(Default)]
@@ -226,8 +230,12 @@ fn launcher(script: Script) -> (Launcher, Fake) {
     let launches = Arc::new(AtomicUsize::new(0));
     let killed = Arc::new(AtomicBool::new(false));
     let fake = Fake { seen: seen.clone(), launches: launches.clone(), killed: killed.clone() };
-    let l: Launcher = Arc::new(move |_agent: &str, _cwd: &Path| {
+    let l: Launcher = Arc::new(move |agent: &str, _cwd: &Path| {
         launches.fetch_add(1, Ordering::SeqCst);
+        let mut script = script.clone();
+        if script.sub_hang && agent != script.lead_id {
+            script.hang = true;
+        }
         let (c_in, a_out) = std::io::pipe().unwrap();
         let (a_in, c_out) = std::io::pipe().unwrap();
         let (c_err, a_err) = std::io::pipe().unwrap();
@@ -320,7 +328,7 @@ fn fx(script: Script) -> Fx {
     let banners = Arc::new(Banners::default());
     let core = Arc::new(CoreState::new(store, paths, Box::new(RecNotify(banners.clone()))));
     let sink = Arc::new(RecSink::default());
-    let (l, fake) = launcher(script);
+    let (l, fake) = launcher(Script { lead_id: id.0.clone(), ..script });
     let rt = AcpRuntime::new(core.clone(), sink.clone(), l);
     Fx { rt, core, sink, banners, fake, id: id.0, _dir: dir }
 }
@@ -1407,4 +1415,65 @@ fn removing_the_lead_tab_ends_its_subagents() {
     f.rt.forget(&f.id);
     assert!(lock(&f.rt.0.tabs).get(&s.id).is_none());
     assert!(f.fake.killed.load(Ordering::SeqCst));
+}
+
+// ---- status roll-up ----
+
+use super::subagents::{rollup, Phase};
+
+#[test]
+fn rollup_table() {
+    assert_eq!(rollup(false, false, &[]), None);
+    assert_eq!(rollup(false, false, &[Phase::Busy]), Some(Status::Running));
+    assert_eq!(rollup(false, false, &[Phase::Busy, Phase::Permission]), Some(Status::NeedsYou));
+    assert_eq!(rollup(true, false, &[Phase::Busy]), Some(Status::Running));
+    assert_eq!(rollup(true, true, &[Phase::Permission]), None, "the lead's own card wins");
+}
+
+#[test]
+fn lead_status_is_running_while_a_sub_runs() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    assert_eq!(status(&f), Status::Idle);
+    let s = spawn(&f, "tests", "go");
+    wait_for("lead running", || status(&f) == Status::Running);
+    wait_for("sub running", || f.rt.state(&s.id) == AcpTabState::Running);
+    f.rt.cancel(&s.id);
+    wait_for("lead idle again", || status(&f) == Status::Idle);
+}
+
+#[test]
+fn sub_permission_shows_needs_you_on_lead_and_names_the_sub() {
+    let f = fx(Script { permission: true, ..Script::default() });
+    let s = spawn(&f, "tests", "go");
+    wait_for("sub card", || matches!(f.rt.state(&s.id), AcpTabState::Permission { .. }));
+    wait_for("lead needs you", || status(&f) == Status::NeedsYou);
+    wait_for("sub banner", || lock(&f.banners.0).iter().any(|b| b.contains("tests")));
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&s.id) else { panic!() };
+    f.rt.answer_permission(&s.id, &request_id, "allow-once").unwrap();
+    wait_for("sub done", || f.rt.state(&s.id) == AcpTabState::Ready);
+    wait_for("lead settled", || status(&f) != Status::NeedsYou && status(&f) != Status::Running);
+}
+
+#[test]
+fn finished_banner_waits_for_last_subagent() {
+    let f = fx(Script { sub_hang: true, ..Script::default() });
+    let s = spawn(&f, "tests", "go");
+    wait_for("sub running", || f.rt.state(&s.id) == AcpTabState::Running);
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("lead replied", || f.rt.last_reply(&f.id).as_deref() == Some("hello") && f.rt.state(&f.id) == AcpTabState::Ready);
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(status(&f), Status::Running, "the lead is not done while its subagent runs");
+    assert!(lock(&f.banners.0).iter().all(|b| !b.contains("Claude")), "no Finished banner for the lead yet: {:?}", lock(&f.banners.0));
+    f.rt.cancel(&s.id);
+    wait_for("lead done", || status(&f) == Status::Done);
+    wait_for("lead banner", || lock(&f.banners.0).iter().any(|b| b.contains("Claude")));
+}
+
+#[test]
+fn plain_claude_tab_status_unchanged() {
+    let f = fx(Script::default());
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("done", || status(&f) == Status::Done);
+    wait_for("banner", || lock(&f.banners.0).len() == 1);
+    assert!(lock(&f.sink.sub_events).is_empty());
 }
