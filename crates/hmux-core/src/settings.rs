@@ -20,6 +20,12 @@ pub const DEFAULT_USAGE_POLL_MINS: u8 = 1;
 pub const CLAUDE_MODES: [&str; 5] = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
 /// Manual: ask before every tool use.
 pub const DEFAULT_CLAUDE_MODE: &str = "default";
+/// Auto-compact fires when a Claude tab's context reaches this percent (like Zed: 90).
+pub const DEFAULT_AUTO_COMPACT_THRESHOLD: u8 = 90;
+pub const MIN_AUTO_COMPACT_THRESHOLD: u8 = 50;
+pub const MAX_AUTO_COMPACT_THRESHOLD: u8 = 95;
+/// Max length (in characters) of a remembered model/effort value.
+pub const MAX_PICK_LEN: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -56,6 +62,18 @@ pub struct Settings {
     /// Permission mode Claude (ACP) tabs start in, one of [`CLAUDE_MODES`].
     /// The last mode picked in a Claude tab's footer.
     pub claude_mode: String,
+    /// The model last picked in a Claude tab's footer (an adapter config
+    /// value); new, restarted and rolled-over tabs start with it when offered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_model: Option<String>,
+    /// The effort last picked, remembered like `claude_model`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_effort: Option<String>,
+    /// Compact a Claude tab's conversation by itself when its context reaches
+    /// `auto_compact_threshold`.
+    pub auto_compact: bool,
+    /// Percent of the context window, `MIN..=MAX_AUTO_COMPACT_THRESHOLD`.
+    pub auto_compact_threshold: u8,
 }
 
 impl Default for Settings {
@@ -73,6 +91,10 @@ impl Default for Settings {
             usage_poll_mins: DEFAULT_USAGE_POLL_MINS,
             agent_teams: false,
             claude_mode: DEFAULT_CLAUDE_MODE.into(),
+            claude_model: None,
+            claude_effort: None,
+            auto_compact: true,
+            auto_compact_threshold: DEFAULT_AUTO_COMPACT_THRESHOLD,
         }
     }
 }
@@ -112,6 +134,20 @@ fn check_claude_mode(m: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn check_pick(v: Option<&str>) -> anyhow::Result<()> {
+    match v {
+        Some(v) if v.chars().count() > MAX_PICK_LEN => Err(anyhow!("a remembered pick must be at most {MAX_PICK_LEN} characters")),
+        _ => Ok(()),
+    }
+}
+
+fn check_auto_compact_threshold(t: u8) -> anyhow::Result<()> {
+    if !(MIN_AUTO_COMPACT_THRESHOLD..=MAX_AUTO_COMPACT_THRESHOLD).contains(&t) {
+        return Err(anyhow!("auto-compact threshold must be between {MIN_AUTO_COMPACT_THRESHOLD} and {MAX_AUTO_COMPACT_THRESHOLD} percent"));
+    }
+    Ok(())
+}
+
 fn check_font_size(size: u8) -> anyhow::Result<()> {
     if !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&size) {
         return Err(anyhow!(
@@ -128,6 +164,9 @@ impl Settings {
         check_default_model(self.default_model.as_deref())?;
         check_usage_poll_mins(self.usage_poll_mins)?;
         check_claude_mode(&self.claude_mode)?;
+        check_pick(self.claude_model.as_deref())?;
+        check_pick(self.claude_effort.as_deref())?;
+        check_auto_compact_threshold(self.auto_compact_threshold)?;
         check_claude_args(&self.claude_args)
     }
 
@@ -135,6 +174,8 @@ impl Settings {
     pub fn normalized(mut self) -> anyhow::Result<Settings> {
         self.claude_args = self.claude_args.trim().to_string();
         self.default_model = self.default_model.filter(|m| !m.trim().is_empty());
+        self.claude_model = self.claude_model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+        self.claude_effort = self.claude_effort.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
         self.validate()?;
         Ok(self)
     }
@@ -162,6 +203,17 @@ impl Settings {
         }
         if check_claude_mode(&s.claude_mode).is_err() {
             s.claude_mode = d.claude_mode;
+        }
+        s.claude_model = s.claude_model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+        s.claude_effort = s.claude_effort.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+        if check_pick(s.claude_model.as_deref()).is_err() {
+            s.claude_model = None;
+        }
+        if check_pick(s.claude_effort.as_deref()).is_err() {
+            s.claude_effort = None;
+        }
+        if check_auto_compact_threshold(s.auto_compact_threshold).is_err() {
+            s.auto_compact_threshold = d.auto_compact_threshold;
         }
         s
     }
@@ -219,7 +271,7 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default"})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "autoCompact": true, "autoCompactThreshold": 90})
         );
     }
 
@@ -319,6 +371,10 @@ mod tests {
             usage_poll_mins: 5,
             agent_teams: true,
             claude_mode: "acceptEdits".into(),
+            claude_model: Some("opus".into()),
+            claude_effort: Some("high".into()),
+            auto_compact: false,
+            auto_compact_threshold: 75,
         };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);
@@ -388,5 +444,48 @@ mod tests {
         assert!(!s.sound);
         std::fs::write(&p, r#"{"defaultModel": "haiku"}"#).unwrap();
         assert_eq!(Settings::load(&p).default_model.as_deref(), Some("haiku"));
+    }
+
+    #[test]
+    fn auto_compact_defaults_on_at_90() {
+        let d = Settings::default();
+        assert!(d.auto_compact);
+        assert_eq!(d.auto_compact_threshold, 90);
+        assert_eq!((MIN_AUTO_COMPACT_THRESHOLD, MAX_AUTO_COMPACT_THRESHOLD), (50, 95));
+    }
+
+    #[test]
+    fn auto_compact_threshold_rejects_outside_50_95() {
+        for t in [49, 96, 0, 255] {
+            assert!(Settings { auto_compact_threshold: t, ..Settings::default() }.validate().is_err(), "{t}");
+        }
+        for t in [50, 90, 95] {
+            assert!(Settings { auto_compact_threshold: t, ..Settings::default() }.validate().is_ok(), "{t}");
+        }
+    }
+
+    #[test]
+    fn bad_threshold_in_file_falls_back_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, r#"{"autoCompactThreshold":3,"autoCompact":false,"sound":false}"#).unwrap();
+        let s = Settings::load(&p);
+        assert_eq!(s.auto_compact_threshold, 90);
+        assert!(!s.auto_compact && !s.sound, "other fields kept");
+    }
+
+    #[test]
+    fn remembered_model_and_effort_round_trip_and_blank_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        let s = Settings { claude_model: Some("sonnet".into()), claude_effort: Some("xhigh".into()), ..Settings::default() };
+        s.save(&p).unwrap();
+        let raw = std::fs::read_to_string(&p).unwrap();
+        assert!(raw.contains("\"claudeModel\": \"sonnet\"") && raw.contains("\"claudeEffort\": \"xhigh\""), "{raw}");
+        assert_eq!(Settings::load(&p), s);
+        let blank = Settings { claude_model: Some("  ".into()), claude_effort: Some(String::new()), ..Settings::default() }.normalized().unwrap();
+        assert_eq!((blank.claude_model, blank.claude_effort), (None, None));
+        assert!(Settings { claude_model: Some("x".repeat(101)), ..Settings::default() }.validate().is_err());
+        assert!(!serde_json::to_string(&Settings::default()).unwrap().contains("claudeModel"), "none is not written");
     }
 }
