@@ -56,6 +56,8 @@ struct Seen {
     last_prompt: Option<Value>,
     /// Params of the last `session/set_config_option`.
     set_config: Option<Value>,
+    /// Params of every `session/set_config_option`, in order.
+    set_configs: Vec<Value>,
     /// Params of the last `session/set_mode`.
     set_mode: Option<Value>,
 }
@@ -115,6 +117,7 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                 }
                 (Some("session/set_config_option"), Some(id)) => {
                     lock(&seen).set_config = Some(m["params"].clone());
+                    lock(&seen).set_configs.push(m["params"].clone());
                     if let Some(msg) = &script.config_error {
                         send(&mut out, json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": msg}}));
                         continue;
@@ -855,7 +858,6 @@ fn picking_a_model_does_not_touch_the_saved_mode() {
     ready(&f);
     f.rt.set_config(&f.id, "model", "opus").unwrap();
     wait_for("model opus", || f.rt.config(&f.id)[0].current == "opus");
-    assert!(lock(&f.sink.settings).is_empty());
     assert_eq!(f.core.settings().claude_mode, "default");
 }
 
@@ -1018,4 +1020,59 @@ fn rollover_keeps_the_stored_session_until_a_new_one_replaces_it() {
     wait_for("not logged in", || f.rt.state(&f.id) == AcpTabState::NotLoggedIn);
     let stored = lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.clone().unwrap();
     assert_eq!(stored.session_id.as_deref(), Some("old"), "a failed start must not lose the link to the old session");
+}
+
+fn saved(f: &Fx, model: Option<&str>, effort: Option<&str>) {
+    f.core
+        .update_settings(hmux_core::settings::Settings { claude_model: model.map(String::from), claude_effort: effort.map(String::from), ..f.core.settings() })
+        .unwrap();
+}
+
+#[test]
+fn picking_a_model_saves_it_and_announces_settings() {
+    let f = fx(cfg_script());
+    ready(&f);
+    f.rt.set_config(&f.id, "model", "opus").unwrap();
+    wait_for("saved", || f.core.settings().claude_model.as_deref() == Some("opus"));
+    assert_eq!(lock(&f.sink.settings).last().unwrap().claude_model.as_deref(), Some("opus"));
+    assert_eq!(hmux_core::settings::Settings::load(&f.core.paths.settings).claude_model.as_deref(), Some("opus"));
+}
+
+#[test]
+fn picking_effort_saves_claude_effort_and_leaves_the_model() {
+    let f = fx(cfg_script());
+    ready(&f);
+    f.rt.set_config(&f.id, "effort", "low").unwrap();
+    wait_for("saved", || f.core.settings().claude_effort.as_deref() == Some("low"));
+    assert_eq!(f.core.settings().claude_model, None);
+}
+
+#[test]
+fn a_new_session_applies_the_saved_model_and_effort_before_the_prompt() {
+    let f = fx(cfg_script());
+    saved(&f, Some("opus"), Some("low"));
+    ready(&f);
+    let seen = lock(&f.fake.seen);
+    assert_eq!(
+        seen.set_configs,
+        [json!({"sessionId": "sess-1", "configId": "model", "value": "opus"}), json!({"sessionId": "sess-1", "configId": "effort", "value": "low"})]
+    );
+    let at = |m: &str| seen.methods.iter().position(|x| x == m).unwrap();
+    assert!(at("session/set_config_option") < at("session/prompt"), "{:?}", seen.methods);
+}
+
+#[test]
+fn a_saved_value_the_adapter_does_not_offer_is_skipped() {
+    let f = fx(cfg_script());
+    saved(&f, Some("gone"), Some("medium"));
+    ready(&f);
+    assert!(lock(&f.fake.seen).set_configs.is_empty(), "unknown model skipped, effort already current");
+}
+
+#[test]
+fn applying_saved_values_does_not_save_again() {
+    let f = fx(cfg_script());
+    saved(&f, Some("opus"), None);
+    ready(&f);
+    assert!(lock(&f.sink.settings).is_empty());
 }

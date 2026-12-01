@@ -298,9 +298,9 @@ struct Tab {
     config: Vec<AcpConfigOption>,
     /// A reload was asked for mid-turn: do it once the turn has ended.
     reload_after_turn: bool,
-    /// A permission-mode pick awaiting the adapter's answer; saved as the
-    /// default mode once accepted.
-    mode_pick: Option<String>,
+    /// A mode, model or effort pick (category, value) awaiting the adapter's
+    /// answer; saved as the remembered default once accepted.
+    pick: Option<(String, String)>,
     /// Messages typed mid-turn, oldest first; the next goes out when a turn
     /// ends. Kept across stop, crash and restart.
     queue: VecDeque<AcpQueued>,
@@ -374,9 +374,9 @@ impl AcpRuntime {
             AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. } => return Err(AcpError::Busy),
             _ => {}
         }
-        let is_mode = tab.config.iter().any(|o| o.id == config_id && o.category.as_deref() == Some("mode"));
+        let category = tab.config.iter().find(|o| o.id == config_id).and_then(|o| o.category.clone());
         let conn = tab.conn.as_mut().ok_or(AcpError::UnknownAgent)?;
-        tab.mode_pick = is_mode.then(|| value.to_string());
+        tab.pick = category.filter(|c| matches!(c.as_str(), "mode" | "model" | "thought_level")).map(|c| (c, value.to_string()));
         Self::request(conn, "session/set_config_option", Pending::SetConfig, json!({"sessionId": sid, "configId": config_id, "value": value}));
         Ok(())
     }
@@ -941,7 +941,7 @@ impl AcpRuntime {
                 // A refused pick (e.g. an unavailable model) is not a crash.
                 let text = err.get("message").and_then(Value::as_str).unwrap_or("error");
                 eventlog::log(format!("acp {agent_id} SetConfig error: {text}"));
-                tab.mode_pick = None;
+                tab.pick = None;
                 self.0.sink.config_error(agent_id, text);
                 return;
             }
@@ -1003,8 +1003,8 @@ impl AcpRuntime {
             }
             Pending::SetConfig => {
                 self.apply_config(agent_id, tab, &result["configOptions"]);
-                if let Some(mode) = tab.mode_pick.take() {
-                    self.save_mode(&mode);
+                if let Some((category, value)) = tab.pick.take() {
+                    self.save_pick(&category, &value);
                 }
                 // Always answer the pick, even when nothing changed, so the UI settles.
                 self.0.sink.config_changed(agent_id, &tab.config);
@@ -1074,6 +1074,7 @@ impl AcpRuntime {
 
     /// The session's mode is settled: ready, and send what was typed meanwhile.
     fn mode_set(&self, agent_id: &str, tab: &mut Tab) {
+        self.apply_saved_config(agent_id, tab);
         self.set_state(agent_id, tab, AcpTabState::Ready);
         if let Some((text, files)) = tab.queued.take() {
             self.send_prompt(agent_id, tab, text, files);
@@ -1082,15 +1083,44 @@ impl AcpRuntime {
         }
     }
 
-    /// A mode picked in a tab becomes the mode new and restarted tabs start in.
-    fn save_mode(&self, mode: &str) {
+    /// A mode, model or effort picked in a tab becomes what new, restarted and
+    /// rolled-over tabs start with.
+    fn save_pick(&self, category: &str, value: &str) {
         let cur = self.0.core.settings();
-        if cur.claude_mode == mode {
+        let mut next = cur.clone();
+        match category {
+            "mode" => next.claude_mode = value.to_string(),
+            "model" => next.claude_model = Some(value.to_string()),
+            "thought_level" => next.claude_effort = Some(value.to_string()),
+            _ => return,
+        }
+        if next == cur {
             return;
         }
-        match self.0.core.update_settings(hmux_core::settings::Settings { claude_mode: mode.to_string(), ..cur }) {
+        match self.0.core.update_settings(next) {
             Ok(saved) => self.0.sink.settings_changed(&saved),
-            Err(e) => eventlog::log(format!("saving claude mode {mode} failed: {e:#}")),
+            Err(e) => eventlog::log(format!("saving claude {category} {value} failed: {e:#}")),
+        }
+    }
+
+    /// Before the first prompt: set the remembered model and effort when the
+    /// adapter offers them and they aren't already current.
+    fn apply_saved_config(&self, agent_id: &str, tab: &mut Tab) {
+        let Some(sid) = self.session_id(agent_id) else { return };
+        let s = self.0.core.settings();
+        let mut sets = Vec::new();
+        for (category, saved) in [("model", s.claude_model), ("thought_level", s.claude_effort)] {
+            let Some(want) = saved else { continue };
+            if let Some(o) = tab.config.iter().find(|o| o.category.as_deref() == Some(category)) {
+                if o.current != want && o.options.iter().any(|c| c.value == want) {
+                    sets.push((o.id.clone(), want));
+                }
+            }
+        }
+        if let Some(conn) = tab.conn.as_mut() {
+            for (id, value) in sets {
+                Self::request(conn, "session/set_config_option", Pending::SetConfig, json!({"sessionId": sid, "configId": id, "value": value}));
+            }
         }
     }
 
