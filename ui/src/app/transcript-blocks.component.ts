@@ -27,8 +27,6 @@ const PROMPT_LINES = 6;
             <button type="button" class="expand-prompt" (click)="promptOpen.set(!promptOpen())">{{ promptOpen() ? 'collapse' : 'expand' }}</button>
           }
         </div>
-      } @else if (it.type === 'note') {
-        <div class="note-line">{{ it.text }}</div>
       } @else if (it.type === 'text') {
         <div class="text-block md" [innerHTML]="md(it.text)"></div>
       } @else if (it.type === 'thinking') {
@@ -73,7 +71,6 @@ const PROMPT_LINES = 6;
   styles: `
     :host { display: block; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); }
     .hidden-note { padding: 6px 0; color: var(--text-3); font-style: italic; }
-    .note-line { padding: 4px 0; color: var(--text-3); font-size: 0.92em; }
     .prompt { background: var(--field-bg, rgba(255,255,255,.05)); border-radius: 6px; padding: 8px 12px; margin: 4px 0 10px; color: var(--text); }
     .prompt-text { white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
     .prompt.open .prompt-text { display: block; -webkit-line-clamp: unset; }

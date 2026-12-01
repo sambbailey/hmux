@@ -20,7 +20,6 @@ export type Item =
   | { type: 'prompt'; text: string }
   | { type: 'text'; text: string }
   | { type: 'thinking'; text: string }
-  | { type: 'note'; text: string }
   | GroupItem
   | { type: 'orphan_result'; summary: string; text: string; isError: boolean };
 
@@ -58,7 +57,7 @@ export function buildView(blocks: TranscriptBlock[]): Item[] {
         group = null;
         break;
       case 'note':
-        items.push({ type: 'note', text: b.text });
+        // What the lead was told about its subagents is for the lead, not the chat.
         break;
       case 'thinking':
         items.push({ type: 'thinking', text: b.text });
