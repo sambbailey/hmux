@@ -22,7 +22,7 @@ jobs:
         shell: bash
         run: |
           cargo test -p hmux --lib --no-run --message-format=json \
-            | jq -r 'select(.reason=="compiler-artifact" and .target.name=="hmux" and .profile.test==true and .executable!=null) | .executable' \
+            | jq -r 'select(.executable!=null) | .executable' \
             | tail -1 > testbin.txt
           cat testbin.txt; test -x "$(cat testbin.txt)"
       - name: Run the test 20 times; dump all threads if one hangs
