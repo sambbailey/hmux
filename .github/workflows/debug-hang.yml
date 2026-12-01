@@ -18,11 +18,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev tmux rsync gdb
-      - run: cargo test -p hmux --lib --no-run
+      - name: Build the test binary; record its path (cargo's layout varies)
+        shell: bash
+        run: |
+          cargo test -p hmux --lib --no-run --message-format=json \
+            | jq -r 'select(.reason=="compiler-artifact" and .target.name=="hmux" and .profile.test==true and .executable!=null) | .executable' \
+            | tail -1 > testbin.txt
+          cat testbin.txt; test -x "$(cat testbin.txt)"
       - name: Run the test 20 times; dump all threads if one hangs
         shell: bash
         run: |
-          bin=$(ls -t target/debug/deps/hmux-* | grep -v '\.d$' | head -1)
+          bin=$(cat testbin.txt)
           for i in $(seq 1 20); do
             "$bin" --exact acp_runtime::tests::prompt_streams_reply_and_ends_done --nocapture > out.txt 2>&1 &
             pid=$!
@@ -38,7 +44,7 @@ jobs:
       - name: Whole lib suite once (the hang showed in the full run)
         shell: bash
         run: |
-          bin=$(ls -t target/debug/deps/hmux-* | grep -v '\.d$' | head -1)
+          bin=$(cat testbin.txt)
           "$bin" > full.txt 2>&1 &
           pid=$!
           for t in $(seq 1 240); do kill -0 $pid 2>/dev/null || break; sleep 0.5; done
