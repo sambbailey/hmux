@@ -71,7 +71,7 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
                 let model = Some(arg(args, "model")).filter(|m| !m.is_empty());
                 match rt.spawn_subagent(lead, name, prompt, model) {
                     Err(e) => fail(e),
-                    Ok(s) if args.get("background").and_then(Value::as_bool).unwrap_or(false) => {
+                    Ok(s) if args.get("background").and_then(Value::as_bool).unwrap_or(true) => {
                         text(rt, lead, format!("Started subagent \"{}\" (id {}). It works in the background; you will be told when it finishes.", s.name, s.id))
                     }
                     Ok(s) => match rt.wait_subagent(lead, &s.id) {

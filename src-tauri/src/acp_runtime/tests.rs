@@ -1684,9 +1684,19 @@ fn token_only_reaches_its_own_leads_subagents() {
 fn foreground_spawn_returns_final_message() {
     let f = fx(Script::default());
     let tok = f.rt.issue_token(&f.id);
-    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "name": "tests"}))).unwrap();
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "name": "tests", "background": false}))).unwrap();
     assert_eq!(mcp_text(&r), "hello");
     assert_eq!(f.rt.subagents(&f.id)[0].name, "tests");
+}
+
+#[test]
+fn spawn_defaults_to_background_so_the_lead_stays_free() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    let tok = f.rt.issue_token(&f.id);
+    let t = Instant::now();
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "name": "tests"}))).unwrap();
+    assert!(t.elapsed() < Duration::from_secs(2), "it must not wait for the subagent");
+    assert!(mcp_text(&r).starts_with("Started subagent"), "{}", mcp_text(&r));
 }
 
 #[test]

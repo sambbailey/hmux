@@ -19,12 +19,12 @@ fn tools() -> Value {
     json!([
         {
             "name": "spawn_agent",
-            "description": "Start a subagent that works on `prompt` in this project. By default it waits for the subagent to finish and returns its final message. With background=true it returns at once and you are told when the subagent finishes. The user can open the subagent's tab and talk to it directly; you will be told what they said. Finished subagents are tidied away automatically, as with Claude Code's own subagents: you never need to close one, and you should not ask the user whether to. Use background=true when the user may want to talk to the subagent while it works.",
+            "description": "Start a subagent that works on `prompt` in this project. By default it runs in the background: it returns at once, so you stay free to talk to the user, and you are told when the subagent finishes. Pass background=false only when you need its answer to carry on the same task; then it waits and returns the subagent's final message. The user can open the subagent's tab and talk to it directly; you will be told what they said. Finished subagents are tidied away automatically, as with Claude Code's own subagents: you never need to close one, and you should not ask the user whether to. ",
             "inputSchema": {"type": "object", "properties": {
                 "prompt": {"type": "string", "description": "The job for the subagent."},
                 "name": {"type": "string", "description": "A short name for its tab (optional)."},
                 "model": {"type": "string", "description": "A model alias such as haiku, sonnet or opus (optional; default is your own model)."},
-                "background": {"type": "boolean", "description": "Return immediately instead of waiting (optional)."}
+                "background": {"type": "boolean", "description": "Default true: return at once. Pass false to wait for the subagent's final message."}
             }, "required": ["prompt"]}
         },
         {
