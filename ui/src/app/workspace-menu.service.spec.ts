@@ -58,6 +58,18 @@ describe('WorkspaceMenuService', () => {
     for (const i of menu.items) expect(i.close).toHaveBeenCalledTimes(1);
   });
 
+  it('home menu offers Reveal only', async () => {
+    const calls: string[] = [];
+    await new WorkspaceMenuService().open({ ...ws([]), name: 'Home', isHome: true }, {
+      rename: () => calls.push('rename'),
+      reveal: () => calls.push('reveal'),
+      remove: () => calls.push('remove'),
+    });
+    expect(menu.items.map((i) => i.id ?? i.item)).toEqual(['reveal']);
+    menu.items[0].action();
+    expect(calls).toEqual(['reveal']);
+  });
+
   it('closes resources when popup fails', async () => {
     menu.popup.mockImplementationOnce(async () => {
       throw new Error('boom');

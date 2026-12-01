@@ -23,13 +23,17 @@ export function removeMessage(ws: Pick<WorkspaceDto, 'name'>, agents: AgentDto[]
 /** Native context menu and confirm dialog for rail tiles. */
 @Injectable({ providedIn: 'root' })
 export class WorkspaceMenuService {
-  async open(_ws: WorkspaceDto, handlers: WorkspaceMenuHandlers): Promise<void> {
-    const items = [
-      await MenuItem.new({ id: 'rename', text: 'Rename…', action: () => handlers.rename() }),
-      await MenuItem.new({ id: 'reveal', text: 'Reveal in Finder', action: () => handlers.reveal() }),
-      await PredefinedMenuItem.new({ item: 'Separator' }),
-      await MenuItem.new({ id: 'remove', text: 'Remove Project…', action: () => handlers.remove() }),
-    ];
+  /** Rename / Reveal / Remove; Home (never renamed or removed) gets Reveal only. */
+  async open(ws: WorkspaceDto, handlers: WorkspaceMenuHandlers): Promise<void> {
+    const reveal = () => MenuItem.new({ id: 'reveal', text: 'Reveal in Finder', action: () => handlers.reveal() });
+    const items = ws.isHome
+      ? [await reveal()]
+      : [
+          await MenuItem.new({ id: 'rename', text: 'Rename…', action: () => handlers.rename() }),
+          await reveal(),
+          await PredefinedMenuItem.new({ item: 'Separator' }),
+          await MenuItem.new({ id: 'remove', text: 'Remove Project…', action: () => handlers.remove() }),
+        ];
     // Menu resources live Rust-side; close after the popup (as AgentMenuService).
     const resources: { close(): Promise<void> }[] = [...items];
     try {

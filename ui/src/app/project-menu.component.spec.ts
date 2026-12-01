@@ -55,6 +55,29 @@ async function setup() {
 }
 
 describe('ProjectMenuComponent', () => {
+  it('home row shows house tile and separator', async () => {
+    const { f, el, rows, open, host } = await setup();
+    host.wss.set([{ ...ws('h', 'Home', []), isHome: true }, ws('w1', 'Remux', [])]);
+    f.detectChanges();
+    await open();
+    const [home, remux] = rows();
+    const tile = home.querySelector('.tile')!;
+    expect(tile.classList).toContain('home');
+    expect(tile.querySelector('svg')).toBeTruthy();
+    expect(tile.textContent!.trim()).toBe('');
+    expect(home.nextElementSibling?.classList).toContain('home-sep');
+    expect(remux.querySelector('.tile')!.textContent!.trim()).toBe('Re');
+    expect(el.querySelectorAll('.home-sep').length).toBe(1);
+  });
+
+  it('home alone has no home separator', async () => {
+    const { f, el, open, host } = await setup();
+    host.wss.set([{ ...ws('h', 'Home', []), isHome: true }]);
+    f.detectChanges();
+    await open();
+    expect(el.querySelector('.home-sep')).toBeNull();
+  });
+
   it('shows the current project name on a closed trigger', async () => {
     const { trigger, panel } = await setup();
     expect(trigger().querySelector('.current')!.textContent).toBe('Scran');

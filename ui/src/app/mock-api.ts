@@ -192,12 +192,23 @@ export function mockModelFor(value: string | null | undefined): { model: string;
 /** How long the fake Claude takes to act on `/model` and report it. */
 export const MOCK_MODEL_MS = 900;
 
+/** The built-in Home workspace, as the backend reports it. */
+const MOCK_HOME = (): WorkspaceDto => ({
+  id: 'home',
+  name: 'Home',
+  path: '/Users/you',
+  agents: [],
+  lastAgentId: null,
+  isHome: true,
+});
+
 function initialState(scenario: MockScenario): StateDto {
   if (scenario === 'new') return { workspaces: [], selectedWorkspaceId: null };
   if (scenario === 'empty') {
     return {
       selectedWorkspaceId: 'w1',
       workspaces: [
+        MOCK_HOME(),
         { id: 'w1', name: 'Remux', path: '/Users/you/Development/remux', agents: [], lastAgentId: null },
       ],
     };
@@ -205,6 +216,7 @@ function initialState(scenario: MockScenario): StateDto {
   return {
     selectedWorkspaceId: 'w1',
     workspaces: [
+      MOCK_HOME(),
       {
         id: 'w1',
         name: 'Remux',
@@ -322,6 +334,7 @@ export class MockHmuxApi implements Api {
   }
   async renameWorkspace(workspaceId: string, name: string): Promise<WorkspaceDto> {
     const ws = this.workspace(workspaceId);
+    if (ws.isHome) throw new Error("the Home workspace can't be renamed");
     const n = name.trim();
     if (n.length < 1 || n.length > 40) throw new Error('name must be 1–40 characters');
     ws.name = n;
@@ -333,13 +346,15 @@ export class MockHmuxApi implements Api {
     if (ids.length !== byId.size || !ids.every((id) => byId.has(id))) {
       throw new Error('ids must list every workspace once');
     }
-    this.state.workspaces = ids.map((id) => byId.get(id)!);
+    const ordered = ids.map((id) => byId.get(id)!);
+    this.state.workspaces = [...ordered.filter((w) => w.isHome), ...ordered.filter((w) => !w.isHome)];
     this.emit('workspaces-changed', {});
   }
   async removeWorkspace(workspaceId: string): Promise<void> {
     const list = this.state.workspaces;
     const i = list.findIndex((w) => w.id === workspaceId);
     if (i < 0) throw new Error(`unknown workspace ${workspaceId}`);
+    if (list[i].isHome) throw new Error("the Home workspace can't be removed");
     const [ws] = list.splice(i, 1);
     if (this.state.selectedWorkspaceId === workspaceId) {
       this.state.selectedWorkspaceId = (list[i] ?? list[i - 1])?.id ?? null;

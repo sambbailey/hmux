@@ -191,6 +191,8 @@ export interface WorkspaceDto {
   agents: AgentDto[];
   /** The agent to show: remembered, else first, else none. Never stale. */
   lastAgentId?: string | null;
+  /** The built-in Home workspace at ~: always first, can't be renamed or removed. */
+  isHome?: boolean;
 }
 export interface StateDto {
   workspaces: WorkspaceDto[];

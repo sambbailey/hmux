@@ -16,6 +16,7 @@ import { tildePath } from './paths';
 
 interface Row {
   ws: WorkspaceDto;
+  home: boolean;
   initials: string;
   colour: string;
   state: ReturnType<typeof railState>['state'];
@@ -78,7 +79,11 @@ interface Row {
             (click)="pick(r.ws.id)"
             (contextmenu)="onContext($event, r.ws)"
           >
-            <span class="tile" [style.--tint]="r.colour" aria-hidden="true">{{ r.initials }}</span>
+            @if (r.home) {
+              <span class="tile home" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/></svg></span>
+            } @else {
+              <span class="tile" [style.--tint]="r.colour" aria-hidden="true">{{ r.initials }}</span>
+            }
             <span class="text">
               <span class="name">
                 {{ r.ws.name }}
@@ -105,12 +110,15 @@ interface Row {
               class="more"
               tabindex="-1"
               [attr.aria-label]="'More actions for ' + r.ws.name"
-              title="Rename, reveal, remove"
+              [title]="r.home ? 'Reveal in Finder' : 'Rename, reveal, remove'"
               (click)="$event.stopPropagation(); onContext($event, r.ws)"
             >
               <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
             </button>
           </div>
+          @if (r.home && i < rows().length - 1) {
+            <div class="sep home-sep" role="presentation"></div>
+          }
         }
         <div class="sep" role="presentation"></div>
         <div
@@ -165,6 +173,7 @@ interface Row {
       font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; letter-spacing: 0.02em;
       box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 18%, transparent);
     }
+    .tile.home { --tint: #a9b1d6; }
     .tile.plus { --tint: #7c7c85; color: var(--text-2); background: transparent; box-shadow: inset 0 0 0 1px var(--border); }
     .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
     .name { display: flex; align-items: center; gap: 6px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -222,6 +231,7 @@ export class ProjectMenuComponent {
         state === 'needs_you' ? `${needsCount} need you` : state === 'quiet' ? 'quiet' : state;
       return {
         ws,
+        home: !!ws.isHome,
         initials: initials(ws.name),
         colour: tileColour(ws.id),
         state,

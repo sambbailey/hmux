@@ -2207,6 +2207,22 @@ describe('AppComponent', () => {
       expect(el(f).querySelector('hmx-command-palette')).toBeNull();
     });
 
+    it('palette_shows_home_with_the_home_icon', async () => {
+      setup({
+        ...multi,
+        workspaces: [
+          { id: 'h', name: 'Home', path: '/Users/me', agents: [], isHome: true },
+          ...multi.workspaces,
+        ],
+      });
+      const f = await render();
+      const items = f.componentInstance.paletteItems();
+      const home = items.find((i) => i.id === 'ws:h')!;
+      expect(home.icon).toBe('home');
+      expect(home.tile).toBeUndefined();
+      expect(items.find((i) => i.id === 'ws:w1')!.tile).toBeTruthy();
+    });
+
     it('palette_switches_to_an_agent_in_another_project', async () => {
       const h = setup(multi);
       const f = await render();

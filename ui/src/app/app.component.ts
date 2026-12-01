@@ -685,7 +685,7 @@ export class AppComponent implements OnInit, OnDestroy {
       label: w.name,
       detail: tildePath(w.path),
       hint: i < 9 ? `⌥⌘${i + 1}` : undefined,
-      tile: { initials: initials(w.name), colour: tileColour(w.id) },
+      ...(w.isHome ? { icon: 'home' as const } : { tile: { initials: initials(w.name), colour: tileColour(w.id) } }),
       run: () => this.pickWorkspace(w.id),
     }));
     const actions: PaletteEntry[] = [

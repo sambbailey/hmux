@@ -47,11 +47,12 @@ describe('MockHmuxApi', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  it('has three workspaces with mixed states', async () => {
+  it('has Home then three workspaces with mixed states', async () => {
     const s = await new MockHmuxApi().getState();
-    expect(s.workspaces.map((w) => w.name)).toEqual(['Remux', 'Scran', 'Census']);
+    expect(s.workspaces.map((w) => w.name)).toEqual(['Home', 'Remux', 'Scran', 'Census']);
+    expect(s.workspaces.map((w) => !!w.isHome)).toEqual([true, false, false, false]);
     expect(s.selectedWorkspaceId).toBe('w1');
-    const statuses = (i: number) => s.workspaces[i].agents.map((a) => a.status);
+    const statuses = (i: number) => s.workspaces[i + 1].agents.map((a) => a.status);
     expect(statuses(0).filter((x) => x === 'needs_you').length).toBe(2);
     expect(new Set(statuses(0))).toEqual(new Set(['running', 'needs_you', 'done', 'stopped', 'idle']));
     // A needs-you in another project, for the nudge strip.
@@ -84,12 +85,15 @@ describe('MockHmuxApi', () => {
     expect(added.name).toMatch(/^project-/);
     expect((await api.getState()).selectedWorkspaceId).toBe(added.id);
     await api.renameWorkspace('w3', ' Census 2 ');
-    await api.reorderWorkspaces(['w3', 'w1', 'w2', added.id]);
+    // Home can't be renamed or removed, and a reorder always keeps it first.
+    await expect(api.renameWorkspace('home', 'X')).rejects.toThrow("can't be renamed");
+    await expect(api.removeWorkspace('home')).rejects.toThrow("can't be removed");
+    await api.reorderWorkspaces(['w3', 'home', 'w1', 'w2', added.id]);
     await api.setFocusedAgent('a2');
     await api.selectWorkspace('w1');
     let s = await api.getState();
-    expect(s.workspaces.map((w) => w.name)).toEqual(['Census 2', 'Remux', 'Scran', added.name]);
-    expect(s.workspaces[1].lastAgentId).toBe('a2');
+    expect(s.workspaces.map((w) => w.name)).toEqual(['Home', 'Census 2', 'Remux', 'Scran', added.name]);
+    expect(s.workspaces[2].lastAgentId).toBe('a2');
     events.length = 0;
     await api.removeWorkspace('w1');
     s = await api.getState();

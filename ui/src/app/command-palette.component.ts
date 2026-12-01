@@ -19,7 +19,7 @@ export interface PaletteEntry extends PaletteItem {
   agent?: AgentDto;
   tile?: { initials: string; colour: string };
   /** Leading glyph for actions. */
-  icon?: 'plus' | 'terminal' | 'claude' | 'gear' | 'folder';
+  icon?: 'plus' | 'terminal' | 'claude' | 'gear' | 'folder' | 'home';
 }
 
 /** ⌘K: a centred modal with a fuzzy-filtered list. Enter runs, Esc closes, arrows move. */
@@ -81,6 +81,9 @@ export interface PaletteEntry extends PaletteItem {
                     }
                     @case ('folder') {
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v5M9.5 13.5h5"/></svg>
+                    }
+                    @case ('home') {
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/></svg>
                     }
                     @default {
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
