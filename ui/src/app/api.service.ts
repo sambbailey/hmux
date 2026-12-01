@@ -250,8 +250,6 @@ export interface SettingsDto {
   agentTeams: boolean;
   /** Permission mode Claude tabs start in (the last one picked in a tab's footer); `default` = Manual. */
   claudeMode?: string;
-  /** The model last picked in a Claude tab (an adapter value); new tabs start with it. */
-  claudeModel?: string;
   /** The effort last picked in a Claude tab. */
   claudeEffort?: string;
   /** Compact a Claude tab's conversation by itself when its context reaches the threshold. */

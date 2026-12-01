@@ -41,14 +41,7 @@ export function validateSettings(s: SettingsDto): string | null {
   return null;
 }
 
-/** What a Claude tab's footer offers (the ACP adapter's values); an empty value = not set. */
-export const CLAUDE_TAB_MODELS = [
-  { value: '', label: 'Not set' },
-  { value: 'default', label: 'Default' },
-  { value: 'opus', label: 'Opus' },
-  { value: 'sonnet', label: 'Sonnet' },
-  { value: 'haiku', label: 'Haiku' },
-];
+/** The permission modes a Claude tab offers (the ACP adapter's values). */
 export const CLAUDE_TAB_MODES = [
   { value: 'default', label: 'Manual' },
   { value: 'acceptEdits', label: 'Accept edits' },

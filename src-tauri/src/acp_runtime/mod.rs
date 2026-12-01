@@ -386,7 +386,7 @@ impl AcpRuntime {
         }
         let category = tab.config.iter().find(|o| o.id == config_id).and_then(|o| o.category.clone());
         let conn = tab.conn.as_mut().ok_or(AcpError::UnknownAgent)?;
-        tab.pick = category.filter(|c| matches!(c.as_str(), "mode" | "model" | "thought_level")).map(|c| (c, value.to_string()));
+        tab.pick = category.filter(|c| matches!(c.as_str(), "mode" | "thought_level")).map(|c| (c, value.to_string()));
         Self::request(conn, "session/set_config_option", Pending::SetConfig, json!({"sessionId": sid, "configId": config_id, "value": value}));
         Ok(())
     }
@@ -1141,7 +1141,6 @@ impl AcpRuntime {
         let mut next = cur.clone();
         match category {
             "mode" => next.claude_mode = value.to_string(),
-            "model" => next.claude_model = Some(value.to_string()),
             "thought_level" => next.claude_effort = Some(value.to_string()),
             _ => return,
         }
@@ -1180,11 +1179,15 @@ impl AcpRuntime {
             }
             let want = saved?;
             let o = tab.config.iter().find(|o| o.category.as_deref() == Some(category))?;
-            (o.current != want && o.options.iter().any(|c| c.value == want)).then(|| (o.id.clone(), want))
+            let offered = |v: &str| o.options.iter().any(|c| c.value == v);
+            // The default model is a terminal-style id or alias; the adapter lists its own
+            // values, so fall back from the exact id to its family alias (`claude-sonnet-5-5` -> `sonnet`).
+            let want = if offered(&want) { want } else { hmux_core::models::alias_for(&want).filter(|a| offered(a)).map(String::from)? };
+            (o.current != want).then(|| (o.id.clone(), want))
         };
         let mut model_tried = tab.apply_model_tried;
         let mut effort_tried = tab.apply_effort_tried;
-        let found = pick(&mut model_tried, "model", s.claude_model).or_else(|| pick(&mut effort_tried, "thought_level", s.claude_effort));
+        let found = pick(&mut model_tried, "model", s.default_model).or_else(|| pick(&mut effort_tried, "thought_level", s.claude_effort));
         tab.apply_model_tried = model_tried;
         tab.apply_effort_tried = effort_tried;
         found

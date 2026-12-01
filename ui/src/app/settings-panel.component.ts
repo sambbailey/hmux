@@ -14,7 +14,7 @@ import {
   AfterViewInit,
 } from '@angular/core';
 import { HmuxApi, HooksStatus, SettingsDto } from './api.service';
-import { CLAUDE_TAB_MODELS, CLAUDE_TAB_MODES, COMPACT_MAX, COMPACT_MIN, COMPACT_STEP, FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
+import { CLAUDE_TAB_MODES, COMPACT_MAX, COMPACT_MIN, COMPACT_STEP, FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
 import { DEFAULT_MODEL_CHOICES } from './model';
 import { EFFORTS } from './effort';
 import { SelectComponent, SelectOption } from './select.component';
@@ -130,7 +130,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
               <div class="row">
                 <div class="text">
                   <div class="label">Default model</div>
-                  <div class="note">For new agents. A restart keeps the agent's last model; a <code>--model</code> flag above wins.</div>
+                  <div class="note">For new Claude Code and Claude tabs. A restart keeps a Claude Code agent's last model; a <code>--model</code> flag above wins.</div>
                 </div>
                 <hmx-select
                   ariaLabel="Default model"
@@ -138,14 +138,6 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
                   [value]="local().defaultModel ?? ''"
                   (changed)="patch({ defaultModel: $event || null })"
                 />
-              </div>
-              <div class="row">
-                <div class="text">
-                  <div class="label">Claude tab model</div>
-                  <div class="note">New, restarted and rolled-over Claude tabs start with it. Also set by picking a model in a tab.</div>
-                </div>
-                <hmx-select ariaLabel="Claude tab model" [options]="tabModelOptions" [value]="local().claudeModel ?? ''"
-                  (changed)="patch({ claudeModel: $event || undefined })" />
               </div>
               <div class="row">
                 <div class="text"><div class="label">Claude tab effort</div></div>
@@ -479,7 +471,6 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     value: m.value ?? '',
     label: m.label,
   }));
-  protected readonly tabModelOptions: SelectOption[] = CLAUDE_TAB_MODELS.map((m) => ({ value: m.value, label: m.label }));
   protected readonly tabEffortOptions: SelectOption[] = [{ value: '', label: 'Not set' }, ...EFFORTS.map((e) => ({ value: e.value, label: e.label }))];
   protected readonly tabModeOptions: SelectOption[] = CLAUDE_TAB_MODES.map((m) => ({ value: m.value, label: m.label }));
   protected readonly usagePollOptions: SelectOption[] = USAGE_POLL_MINS.map((m) => ({ value: '' + m, label: `${m} min` }));

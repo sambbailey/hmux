@@ -62,11 +62,7 @@ pub struct Settings {
     /// Permission mode Claude (ACP) tabs start in, one of [`CLAUDE_MODES`].
     /// The last mode picked in a Claude tab's footer.
     pub claude_mode: String,
-    /// The model last picked in a Claude tab's footer (an adapter config
-    /// value); new, restarted and rolled-over tabs start with it when offered.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub claude_model: Option<String>,
-    /// The effort last picked, remembered like `claude_model`.
+    /// The effort last picked, remembered like `claude_mode`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude_effort: Option<String>,
     /// Compact a Claude tab's conversation by itself when its context reaches
@@ -91,7 +87,6 @@ impl Default for Settings {
             usage_poll_mins: DEFAULT_USAGE_POLL_MINS,
             agent_teams: false,
             claude_mode: DEFAULT_CLAUDE_MODE.into(),
-            claude_model: None,
             claude_effort: None,
             auto_compact: true,
             auto_compact_threshold: DEFAULT_AUTO_COMPACT_THRESHOLD,
@@ -164,7 +159,6 @@ impl Settings {
         check_default_model(self.default_model.as_deref())?;
         check_usage_poll_mins(self.usage_poll_mins)?;
         check_claude_mode(&self.claude_mode)?;
-        check_pick(self.claude_model.as_deref())?;
         check_pick(self.claude_effort.as_deref())?;
         check_auto_compact_threshold(self.auto_compact_threshold)?;
         check_claude_args(&self.claude_args)
@@ -174,7 +168,6 @@ impl Settings {
     pub fn normalized(mut self) -> anyhow::Result<Settings> {
         self.claude_args = self.claude_args.trim().to_string();
         self.default_model = self.default_model.filter(|m| !m.trim().is_empty());
-        self.claude_model = self.claude_model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
         self.claude_effort = self.claude_effort.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
         self.validate()?;
         Ok(self)
@@ -204,11 +197,7 @@ impl Settings {
         if check_claude_mode(&s.claude_mode).is_err() {
             s.claude_mode = d.claude_mode;
         }
-        s.claude_model = s.claude_model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
         s.claude_effort = s.claude_effort.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
-        if check_pick(s.claude_model.as_deref()).is_err() {
-            s.claude_model = None;
-        }
         if check_pick(s.claude_effort.as_deref()).is_err() {
             s.claude_effort = None;
         }
@@ -371,7 +360,6 @@ mod tests {
             usage_poll_mins: 5,
             agent_teams: true,
             claude_mode: "acceptEdits".into(),
-            claude_model: Some("opus".into()),
             claude_effort: Some("high".into()),
             auto_compact: false,
             auto_compact_threshold: 75,
@@ -475,17 +463,17 @@ mod tests {
     }
 
     #[test]
-    fn remembered_model_and_effort_round_trip_and_blank_is_none() {
+    fn remembered_effort_round_trips_and_blank_is_none() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.json");
-        let s = Settings { claude_model: Some("sonnet".into()), claude_effort: Some("xhigh".into()), ..Settings::default() };
+        let s = Settings { claude_effort: Some("xhigh".into()), ..Settings::default() };
         s.save(&p).unwrap();
         let raw = std::fs::read_to_string(&p).unwrap();
-        assert!(raw.contains("\"claudeModel\": \"sonnet\"") && raw.contains("\"claudeEffort\": \"xhigh\""), "{raw}");
+        assert!(raw.contains("\"claudeEffort\": \"xhigh\""), "{raw}");
         assert_eq!(Settings::load(&p), s);
-        let blank = Settings { claude_model: Some("  ".into()), claude_effort: Some(String::new()), ..Settings::default() }.normalized().unwrap();
-        assert_eq!((blank.claude_model, blank.claude_effort), (None, None));
-        assert!(Settings { claude_model: Some("x".repeat(101)), ..Settings::default() }.validate().is_err());
-        assert!(!serde_json::to_string(&Settings::default()).unwrap().contains("claudeModel"), "none is not written");
+        let blank = Settings { claude_effort: Some(String::new()), ..Settings::default() }.normalized().unwrap();
+        assert_eq!(blank.claude_effort, None);
+        assert!(Settings { claude_effort: Some("x".repeat(101)), ..Settings::default() }.validate().is_err());
+        assert!(!serde_json::to_string(&Settings::default()).unwrap().contains("claudeEffort"), "none is not written");
     }
 }

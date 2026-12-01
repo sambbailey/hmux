@@ -1035,27 +1035,47 @@ fn rollover_keeps_the_stored_session_until_a_new_one_replaces_it() {
 
 fn saved(f: &Fx, model: Option<&str>, effort: Option<&str>) {
     f.core
-        .update_settings(hmux_core::settings::Settings { claude_model: model.map(String::from), claude_effort: effort.map(String::from), ..f.core.settings() })
+        .update_settings(hmux_core::settings::Settings { default_model: model.map(String::from), claude_effort: effort.map(String::from), ..f.core.settings() })
         .unwrap();
 }
 
 #[test]
-fn picking_a_model_saves_it_and_announces_settings() {
+fn picking_a_model_does_not_change_the_default_model() {
     let f = fx(cfg_script());
     ready(&f);
     f.rt.set_config(&f.id, "model", "opus").unwrap();
-    wait_for("saved", || f.core.settings().claude_model.as_deref() == Some("opus"));
-    assert_eq!(lock(&f.sink.settings).last().unwrap().claude_model.as_deref(), Some("opus"));
-    assert_eq!(hmux_core::settings::Settings::load(&f.core.paths.settings).claude_model.as_deref(), Some("opus"));
+    wait_for("model opus", || f.rt.config(&f.id)[0].current == "opus");
+    assert_eq!(f.core.settings().default_model, None);
+    assert!(lock(&f.sink.settings).is_empty());
 }
 
 #[test]
-fn picking_effort_saves_claude_effort_and_leaves_the_model() {
+fn a_full_default_model_id_maps_to_the_adapters_family_alias() {
+    let model = json!({"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "default",
+                       "options": [{"value": "default", "name": "Default"}, {"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]});
+    let f = fx(Script { config: vec![model], ..Script::default() });
+    saved(&f, Some("claude-sonnet-5-5"), None);
+    ready(&f);
+    assert_eq!(lock(&f.fake.seen).set_configs, [json!({"sessionId": "sess-1", "configId": "model", "value": "sonnet"})]);
+}
+
+#[test]
+fn an_exact_adapter_value_wins_over_the_alias() {
+    let model = json!({"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "default",
+                       "options": [{"value": "default", "name": "Default"}, {"value": "sonnet", "name": "Sonnet"}, {"value": "claude-sonnet-5", "name": "Sonnet 5"}]});
+    let f = fx(Script { config: vec![model], ..Script::default() });
+    saved(&f, Some("claude-sonnet-5"), None);
+    ready(&f);
+    assert_eq!(lock(&f.fake.seen).set_configs, [json!({"sessionId": "sess-1", "configId": "model", "value": "claude-sonnet-5"})]);
+}
+
+#[test]
+fn picking_effort_saves_claude_effort_and_leaves_the_default_model() {
     let f = fx(cfg_script());
     ready(&f);
     f.rt.set_config(&f.id, "effort", "low").unwrap();
     wait_for("saved", || f.core.settings().claude_effort.as_deref() == Some("low"));
-    assert_eq!(f.core.settings().claude_model, None);
+    assert_eq!(f.core.settings().default_model, None);
 }
 
 #[test]
@@ -1075,7 +1095,7 @@ fn a_new_session_applies_the_saved_model_and_effort_before_the_prompt() {
 #[test]
 fn a_saved_value_the_adapter_does_not_offer_is_skipped() {
     let f = fx(cfg_script());
-    saved(&f, Some("gone"), Some("medium"));
+    saved(&f, Some("claude-gone-9"), Some("medium"));
     ready(&f);
     assert!(lock(&f.fake.seen).set_configs.is_empty(), "unknown model skipped, effort already current");
 }
@@ -1192,7 +1212,7 @@ fn a_refused_saved_value_does_not_stop_the_tab_or_show_a_picker_error() {
     saved(&f, Some("opus"), None);
     ready(&f);
     assert!(lock(&f.sink.config_errors).is_empty());
-    assert_eq!(f.core.settings().claude_model.as_deref(), Some("opus"), "left as saved");
+    assert_eq!(f.core.settings().default_model.as_deref(), Some("opus"), "left as saved");
 }
 
 #[test]
