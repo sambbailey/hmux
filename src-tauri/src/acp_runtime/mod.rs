@@ -16,12 +16,11 @@ pub mod launch;
 pub mod mcp;
 pub mod notes;
 pub mod subagents;
-#[allow(dead_code)] // used from Task 4 on
 pub mod worktree;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use hmux_core::hook_event::{HookEvent, HookMessage};
@@ -36,6 +35,7 @@ use crate::hooks_runtime::{handle_msg_with, EventSink};
 pub use blocks::{Block, ChatBlock, Conversation};
 pub use launch::LaunchError;
 pub use notes::Origin;
+pub use subagents::SpawnOpts;
 use notes::TurnKind;
 
 /// ACP's "authentication required" error code.
@@ -475,11 +475,7 @@ impl AcpRuntime {
 
     /// [`AcpRuntime::prompt_with_files`] for a prompt started by `origin`.
     pub(crate) fn prompt_from(&self, agent_id: &str, text: &str, files: &[String], origin: Origin) -> Result<(), AcpError> {
-        let cwd = {
-            let store = lock(&self.0.core.store);
-            let a = store.agent(&AgentId(agent_id.to_string())).filter(|a| a.acp.is_some()).ok_or(AcpError::UnknownAgent)?;
-            store.workspace(&a.workspace_id).map(|w| w.path.clone()).ok_or(AcpError::UnknownAgent)?
-        };
+        let cwd = self.agent_cwd(agent_id).ok_or(AcpError::UnknownAgent)?;
         let mut tabs = lock(&self.0.tabs);
         let tab = tabs.entry(agent_id.to_string()).or_default();
         self.adopt_parent(agent_id, tab);
@@ -583,12 +579,7 @@ impl AcpRuntime {
     /// is nothing to resume or the adapter already runs.
     pub fn resume(&self, agent_id: &str) -> bool {
         let Some(_) = self.session_id(agent_id) else { return false };
-        let cwd = {
-            let store = lock(&self.0.core.store);
-            let Some(a) = store.agent(&AgentId(agent_id.to_string())) else { return false };
-            let Some(w) = store.workspace(&a.workspace_id) else { return false };
-            w.path.clone()
-        };
+        let Some(cwd) = self.agent_cwd(agent_id) else { return false };
         let mut tabs = lock(&self.0.tabs);
         let tab = tabs.entry(agent_id.to_string()).or_default();
         self.adopt_parent(agent_id, tab);
@@ -1231,12 +1222,18 @@ impl AcpRuntime {
     }
 
     fn cwd(&self, agent_id: &str) -> String {
+        self.agent_cwd(agent_id).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    /// Where the agent works: its own worktree when it has one that still
+    /// exists, else its project folder. `None` for an unknown ACP agent.
+    fn agent_cwd(&self, agent_id: &str) -> Option<PathBuf> {
         let store = lock(&self.0.core.store);
-        store
-            .agent(&AgentId(agent_id.to_string()))
-            .and_then(|a| store.workspace(&a.workspace_id))
-            .map(|w| w.path.to_string_lossy().into_owned())
-            .unwrap_or_default()
+        let a = store.agent(&AgentId(agent_id.to_string())).filter(|a| a.acp.is_some())?;
+        if let Some(wt) = a.acp.as_ref().and_then(|i| i.worktree.as_ref()).filter(|w| w.path.is_dir()) {
+            return Some(wt.path.clone());
+        }
+        store.workspace(&a.workspace_id).map(|w| w.path.clone())
     }
 
     fn new_session(&self, agent_id: &str, tab: &mut Tab) {

@@ -85,6 +85,8 @@ struct Seen {
     all_session_params: Vec<Value>,
     /// The text of every `session/prompt`, in order (all adapters share this).
     prompt_texts: Vec<String>,
+    /// Every adapter launch as (agent id, cwd), in order.
+    cwds: Vec<(String, std::path::PathBuf)>,
 }
 
 struct Fake {
@@ -249,8 +251,9 @@ fn launcher(script: Script) -> (Launcher, Fake) {
     let launches = Arc::new(AtomicUsize::new(0));
     let killed = Arc::new(AtomicBool::new(false));
     let fake = Fake { seen: seen.clone(), launches: launches.clone(), killed: killed.clone() };
-    let l: Launcher = Arc::new(move |agent: &str, _cwd: &Path| {
+    let l: Launcher = Arc::new(move |agent: &str, cwd: &Path| {
         launches.fetch_add(1, Ordering::SeqCst);
+        lock(&seen).cwds.push((agent.to_string(), cwd.to_path_buf()));
         let mut script = script.clone();
         if script.sub_hang && agent != script.lead_id {
             script.hang = true;
@@ -2196,4 +2199,212 @@ fn wait_timeout_comes_from_the_argument_with_a_bounded_default() {
     assert_eq!(wait_timeout(&json!({"timeout_seconds": 100000})), Duration::from_secs(120));
     assert_eq!(wait_timeout(&json!({"timeout_seconds": -3})), Duration::from_secs(super::mcp::DEFAULT_WAIT_SECS));
     assert_eq!(wait_timeout(&json!({"timeout_seconds": "soon"})), Duration::from_secs(super::mcp::DEFAULT_WAIT_SECS));
+}
+
+// ---- per-agent git worktrees ----
+
+fn have_git() -> bool {
+    std::process::Command::new("git").arg("--version").output().is_ok()
+}
+
+fn git_in(dir: &Path, args: &[&str]) {
+    let st = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(st.success(), "git {args:?}");
+}
+
+/// `git init` the fixture's workspace dir with one commit; its path.
+fn git_ws(f: &Fx) -> std::path::PathBuf {
+    let dir = ws_path(f);
+    git_in(&dir, &["init", "-q"]);
+    git_in(&dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    dir
+}
+
+/// The workspace path as the store keeps it (canonical).
+fn ws_path(f: &Fx) -> std::path::PathBuf {
+    let store = lock(&f.core.store);
+    let a = store.agent(&AgentId(f.id.clone())).unwrap();
+    store.workspace(&a.workspace_id).unwrap().path.clone()
+}
+
+fn set_folders(f: &Fx, mode: &str) {
+    let mut s = f.core.settings();
+    s.agent_folders = mode.into();
+    f.core.update_settings(s).unwrap();
+}
+
+fn launch_cwd(f: &Fx, agent: &str) -> Option<std::path::PathBuf> {
+    lock(&f.fake.seen).cwds.iter().find(|(a, _)| a == agent).map(|(_, c)| c.clone())
+}
+
+fn sub_worktree(f: &Fx, sub: &str) -> Option<hmux_core::store::AgentWorktree> {
+    lock(&f.core.store).agent(&AgentId(sub.to_string())).and_then(|a| a.acp.as_ref()).and_then(|i| i.worktree.clone())
+}
+
+fn opts(worktree: Option<bool>) -> SpawnOpts<'static> {
+    SpawnOpts { name: Some("builder"), model: None, teammate: false, worktree }
+}
+
+fn wt_root() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
+}
+
+#[test]
+fn same_folder_setting_starts_in_project() {
+    let f = fx(Script::default());
+    let root = wt_root();
+    f.rt.set_worktree_root(root.path().to_path_buf());
+    let sub = f.rt.spawn_member(&f.id, "go", opts(Some(true))).unwrap();
+    wait_for("launch", || launch_cwd(&f, &sub.id).is_some());
+    assert_eq!(launch_cwd(&f, &sub.id).unwrap(), ws_path(&f));
+    assert!(sub_worktree(&f, &sub.id).is_none());
+    assert!(sub.worktree_branch.is_none());
+}
+
+#[test]
+fn always_setting_starts_in_own_worktree() {
+    if !have_git() {
+        eprintln!("git missing: skipped");
+        return;
+    }
+    let f = fx(Script::default());
+    let ws = git_ws(&f);
+    let root = wt_root();
+    f.rt.set_worktree_root(root.path().to_path_buf());
+    set_folders(&f, "always");
+    let sub = f.rt.spawn_member(&f.id, "go", opts(None)).unwrap();
+    wait_for("launch", || launch_cwd(&f, &sub.id).is_some());
+    let cwd = launch_cwd(&f, &sub.id).unwrap();
+    assert!(cwd.starts_with(root.path()), "{cwd:?}");
+    assert_ne!(cwd, ws);
+    assert_eq!(sub.worktree_branch.as_deref(), Some("hmux/builder"));
+    let wt = sub_worktree(&f, &sub.id).unwrap();
+    assert_eq!(wt.path, cwd);
+    let out = std::process::Command::new("git").arg("-C").arg(&ws).args(["rev-parse", "--verify", "refs/heads/hmux/builder"]).output().unwrap();
+    assert!(out.status.success());
+}
+
+#[test]
+fn lead_setting_uses_spawn_option() {
+    if !have_git() {
+        eprintln!("git missing: skipped");
+        return;
+    }
+    let f = fx(Script::default());
+    let ws = git_ws(&f);
+    let root = wt_root();
+    f.rt.set_worktree_root(root.path().to_path_buf());
+    set_folders(&f, "lead");
+    let a = f.rt.spawn_member(&f.id, "go", opts(None)).unwrap();
+    let b = f.rt.spawn_member(&f.id, "go", opts(Some(true))).unwrap();
+    wait_for("launches", || launch_cwd(&f, &a.id).is_some() && launch_cwd(&f, &b.id).is_some());
+    assert_eq!(launch_cwd(&f, &a.id).unwrap(), ws);
+    assert!(launch_cwd(&f, &b.id).unwrap().starts_with(root.path()));
+    assert!(b.worktree_branch.is_some());
+}
+
+#[test]
+fn always_in_non_git_project_falls_back() {
+    let f = fx(Script::default());
+    let root = wt_root();
+    f.rt.set_worktree_root(root.path().to_path_buf());
+    set_folders(&f, "always");
+    let sub = f.rt.spawn_member(&f.id, "go", opts(None)).unwrap();
+    wait_for("launch", || launch_cwd(&f, &sub.id).is_some());
+    assert_eq!(launch_cwd(&f, &sub.id).unwrap(), ws_path(&f));
+    assert!(sub_worktree(&f, &sub.id).is_none());
+}
+
+#[test]
+fn deleting_clean_sub_removes_worktree() {
+    if !have_git() {
+        eprintln!("git missing: skipped");
+        return;
+    }
+    let f = fx(Script::default());
+    git_ws(&f);
+    let root = wt_root();
+    f.rt.set_worktree_root(root.path().to_path_buf());
+    set_folders(&f, "always");
+    let sub = f.rt.spawn_member(&f.id, "go", opts(None)).unwrap();
+    let wt = sub_worktree(&f, &sub.id).unwrap();
+    assert!(wt.path.is_dir());
+    f.rt.remove_subagent(&f.id, &sub.id).unwrap();
+    assert!(!wt.path.exists());
+    assert!(pending_notes(&f).is_empty());
+}
+
+#[test]
+fn deleting_changed_sub_keeps_branch_and_tells_lead() {
+    if !have_git() {
+        eprintln!("git missing: skipped");
+        return;
+    }
+    let f = fx(Script::default());
+    git_ws(&f);
+    let root = wt_root();
+    f.rt.set_worktree_root(root.path().to_path_buf());
+    set_folders(&f, "always");
+    let sub = f.rt.spawn_member(&f.id, "go", opts(None)).unwrap();
+    let wt = sub_worktree(&f, &sub.id).unwrap();
+    std::fs::write(wt.path.join("new.txt"), "x").unwrap();
+    f.rt.remove_subagent(&f.id, &sub.id).unwrap();
+    assert!(wt.path.is_dir());
+    assert_eq!(
+        pending_notes(&f),
+        vec![NoteKind::KeptWorktree { sub: sub.name.clone(), branch: wt.branch.clone(), path: wt.path.to_string_lossy().into_owned() }]
+    );
+}
+
+#[test]
+fn removing_lead_keeps_changed_member_worktree() {
+    if !have_git() {
+        eprintln!("git missing: skipped");
+        return;
+    }
+    let f = fx(Script::default());
+    git_ws(&f);
+    let root = wt_root();
+    f.rt.set_worktree_root(root.path().to_path_buf());
+    set_folders(&f, "always");
+    let keep = f.rt.spawn_member(&f.id, "go", SpawnOpts { name: Some("keep"), ..opts(None) }).unwrap();
+    let clean = f.rt.spawn_member(&f.id, "go", SpawnOpts { name: Some("clean"), ..opts(None) }).unwrap();
+    let kwt = sub_worktree(&f, &keep.id).unwrap();
+    let cwt = sub_worktree(&f, &clean.id).unwrap();
+    std::fs::write(kwt.path.join("new.txt"), "x").unwrap();
+    let list = f.rt.worktrees_for(&[f.id.clone()]);
+    assert_eq!(list.len(), 2);
+    f.rt.forget(&f.id);
+    lock(&f.core.store).remove_agent(&AgentId(f.id.clone()));
+    AcpRuntime::release_worktrees(list);
+    assert!(kwt.path.is_dir());
+    assert!(!cwt.path.exists());
+}
+
+#[test]
+fn restarted_sub_resumes_in_its_worktree() {
+    if !have_git() {
+        eprintln!("git missing: skipped");
+        return;
+    }
+    let f = fx(Script::default());
+    git_ws(&f);
+    let root = wt_root();
+    f.rt.set_worktree_root(root.path().to_path_buf());
+    set_folders(&f, "always");
+    let sub = f.rt.spawn_member(&f.id, "go", opts(None)).unwrap();
+    wait_for("first launch", || launch_cwd(&f, &sub.id).is_some());
+    f.rt.stop(&sub.id);
+    wait_for("stopped", || f.rt.state(&sub.id) != AcpTabState::Running);
+    f.rt.prompt(&sub.id, "again").unwrap();
+    wait_for("second launch", || lock(&f.fake.seen).cwds.iter().filter(|(a, _)| a == &sub.id).count() >= 2);
+    let cwds: Vec<_> = lock(&f.fake.seen).cwds.iter().filter(|(a, _)| a == &sub.id).map(|(_, c)| c.clone()).collect();
+    assert_eq!(cwds[0], cwds[1]);
+    assert!(cwds[1].starts_with(root.path()));
 }

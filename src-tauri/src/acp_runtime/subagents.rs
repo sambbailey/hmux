@@ -8,14 +8,15 @@ use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use hmux_core::ids::AgentId;
-use hmux_core::store::Status;
+use hmux_core::store::{AgentWorktree, Status};
+use std::path::PathBuf;
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::notes::{clip, flush_into, render_note, Delivery, NoteKind, Origin, TurnKind};
 use hmux_core::hook_event::HookEvent;
 
-use super::{isolation_meta, reply_since_last_prompt, AcpError, AcpRuntime, AcpTabState, Tab};
+use super::{worktree, isolation_meta, reply_since_last_prompt, AcpError, AcpRuntime, AcpTabState, Tab};
 use crate::app_state::lock;
 use crate::eventlog;
 
@@ -39,6 +40,18 @@ pub const SUBAGENT_PREAMBLE: &str = "You are a subagent started by another Claud
 pub struct SpawnedSub {
     pub id: String,
     pub name: String,
+    /// The branch of the agent's own worktree, when it got one.
+    pub worktree_branch: Option<String>,
+}
+
+/// How a member is started.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SpawnOpts<'a> {
+    pub name: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub teammate: bool,
+    /// The lead's ask for its own folder (honoured when `agent_folders` is "lead").
+    pub worktree: Option<bool>,
 }
 
 /// A subagent as the lead's view lists it.
@@ -138,6 +151,8 @@ pub struct Shared {
     /// Where the hmux request socket and `hmux-hook` are, once the app has
     /// switched the subagent tools on.
     mcp: Mutex<Option<(String, String)>>,
+    /// Where agent worktrees are made; unset: never.
+    worktree_root: Mutex<Option<PathBuf>>,
     /// The current per-session token of each lead.
     tokens: Mutex<HashMap<String, String>>,
     turns: Mutex<HashMap<String, TurnDone>>,
@@ -192,6 +207,42 @@ impl AcpRuntime {
     /// request socket, `hook` the `hmux-hook` binary that serves MCP.
     pub fn enable_mcp(&self, socket: String, hook: String) {
         *lock(&self.0.subs.mcp) = Some((socket, hook));
+    }
+
+    /// Where agents' git worktrees go (`<root>/<workspace id>/<slug>`).
+    pub fn set_worktree_root(&self, root: PathBuf) {
+        *lock(&self.0.subs.worktree_root) = Some(root);
+    }
+
+    /// Worktrees of these agents and their subagents, with each one's repo.
+    /// Read before the agents are removed; runs git, so call with no lock held.
+    pub fn worktrees_for(&self, agent_ids: &[String]) -> Vec<(PathBuf, AgentWorktree)> {
+        let found: Vec<(PathBuf, AgentWorktree)> = {
+            let store = lock(&self.0.core.store);
+            let mut ids: Vec<AgentId> = agent_ids.iter().map(|i| AgentId(i.clone())).collect();
+            for id in agent_ids {
+                ids.extend(store.subagents_of(&AgentId(id.clone())).iter().map(|a| a.id.clone()));
+            }
+            let mut seen = HashSet::new();
+            ids.iter()
+                .filter(|id| seen.insert((*id).clone()))
+                .filter_map(|id| {
+                    let a = store.agent(id)?;
+                    let wt = a.acp.as_ref()?.worktree.clone()?;
+                    Some((store.workspace(&a.workspace_id)?.path.clone(), wt))
+                })
+                .collect()
+        };
+        found.into_iter().filter_map(|(ws, wt)| Some((worktree::repo_root(&ws)?, wt))).collect()
+    }
+
+    /// Remove clean worktrees, keep changed ones. No locks held.
+    pub fn release_worktrees(list: Vec<(PathBuf, AgentWorktree)>) {
+        for (repo, wt) in list {
+            if worktree::release(&repo, &wt) {
+                eventlog::log(format!("worktree kept {}", wt.path.display()));
+            }
+        }
     }
 
     /// A new token for the lead's next session; the previous one stops working.
@@ -582,11 +633,55 @@ impl AcpRuntime {
     /// (a lead-started turn). Mode, model and effort are copied from the
     /// lead's tab (`model` overrides the model).
     pub fn spawn_subagent(&self, lead: &str, name: Option<&str>, prompt: &str, model: Option<&str>) -> Result<SpawnedSub, AcpError> {
+        self.spawn_member(lead, prompt, SpawnOpts { name, model, teammate: false, worktree: None })
+    }
+
+    /// [`AcpRuntime::spawn_subagent`] with options (own worktree per `agent_folders`).
+    pub fn spawn_member(&self, lead: &str, prompt: &str, opts: SpawnOpts) -> Result<SpawnedSub, AcpError> {
+        let (name, model) = (opts.name, opts.model);
         let lead_id = AgentId(lead.to_string());
+        let (ws, ws_path) = {
+            let store = lock(&self.0.core.store);
+            let ws = store.agent(&lead_id).filter(|a| a.acp.is_some()).ok_or(AcpError::UnknownAgent)?.workspace_id.clone();
+            let path = store.workspace(&ws).map(|w| w.path.clone());
+            (ws, path)
+        };
+        let want_wt = match self.0.core.settings().agent_folders.as_str() {
+            "always" => true,
+            "lead" => opts.worktree == Some(true),
+            _ => false,
+        };
+        let base_name = name.filter(|n| !n.trim().is_empty()).unwrap_or("subagent");
+        // Git runs here with no lock held.
+        let wt = (|| {
+            let root = lock(&self.0.subs.worktree_root).clone().filter(|_| want_wt)?;
+            let repo = worktree::repo_root(ws_path.as_ref()?)?;
+            match worktree::create(&repo, &root.join(&ws.0), base_name) {
+                Ok(wt) => Some(wt),
+                Err(e) => {
+                    eventlog::log(format!("acp {lead} worktree for {base_name} failed: {e:#}"));
+                    None
+                }
+            }
+        })();
         let (id, name) = {
             let mut store = lock(&self.0.core.store);
-            let ws = store.agent(&lead_id).filter(|a| a.acp.is_some()).ok_or(AcpError::UnknownAgent)?.workspace_id.clone();
-            let id = store.add_acp_subagent(&ws, &lead_id, name.filter(|n| !n.trim().is_empty()).unwrap_or("subagent")).map_err(|e| AcpError::Io(e.to_string()))?;
+            let added = store.add_acp_subagent(&ws, &lead_id, base_name).map_err(|e| AcpError::Io(e.to_string()));
+            let id = match added {
+                Ok(id) => id,
+                Err(e) => {
+                    drop(store);
+                    if let (Some(wt), Some(ws_path)) = (&wt, &ws_path) {
+                        if let Some(repo) = worktree::repo_root(ws_path) {
+                            worktree::remove(&repo, wt);
+                        }
+                    }
+                    return Err(e);
+                }
+            };
+            if let Some(info) = store.agent_mut(&id).and_then(|a| a.acp.as_mut()) {
+                info.worktree = wt.clone();
+            }
             if let Err(e) = store.save() {
                 eventlog::log(format!("store save failed: {e:#}"));
             }
@@ -610,7 +705,7 @@ impl AcpRuntime {
         self.0.sink.subagents_changed(lead);
         eventlog::log(format!("acp {lead} spawn subagent {id}"));
         self.prompt_from(&id, &format!("{SUBAGENT_PREAMBLE}\n\n{prompt}"), &[], Origin::Lead)?;
-        Ok(SpawnedSub { id, name })
+        Ok(SpawnedSub { id, name, worktree_branch: wt.map(|w| w.branch) })
     }
 
     /// Send `text` to one of the lead's subagents as a lead-started turn
@@ -742,6 +837,8 @@ impl AcpRuntime {
     /// Delete a subagent: end its adapter, drop its tab and its agent.
     pub fn remove_subagent(&self, lead: &str, who: &str) -> Result<(), AcpError> {
         let sub = self.resolve_sub(lead, who)?;
+        let name = lock(&self.0.core.store).agent(&AgentId(sub.clone())).map(|a| a.name.clone()).unwrap_or_default();
+        let owned = self.worktrees_for(std::slice::from_ref(&sub));
         self.forget(&sub);
         lock(&self.0.subs.turns).remove(&sub);
         {
@@ -749,6 +846,12 @@ impl AcpRuntime {
             store.remove_agent(&AgentId(sub));
             if let Err(e) = store.save() {
                 eventlog::log(format!("store save failed: {e:#}"));
+            }
+        }
+        for (repo, wt) in owned {
+            if worktree::release(&repo, &wt) {
+                let note = NoteKind::KeptWorktree { sub: name.clone(), branch: wt.branch.clone(), path: wt.path.to_string_lossy().into_owned() };
+                self.with_info(lead, |i| i.pending_notes.push(note));
             }
         }
         self.0.sink.subagents_changed(lead);

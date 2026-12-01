@@ -168,6 +168,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
             let socket = app.state::<AppState>().core.paths.socket.to_string_lossy().into_owned();
             rt.enable_mcp(socket, hook.to_string_lossy().into_owned());
         }
+        rt.set_worktree_root(app.state::<AppState>().core.paths.data_dir.join("worktrees"));
         // A subagent finished before the last quit and its lead was never told.
         rt.deliver_pending_all();
     }

@@ -626,6 +626,12 @@ impl AppState {
         }
     }
 
+    /// Worktrees of these ACP agents (and their subagents), read before they are removed.
+    /// Never call with the store locked (it runs git).
+    fn acp_worktrees_for(&self, ids: &[String]) -> Vec<(PathBuf, hmux_core::store::AgentWorktree)> {
+        self.acp.get().map(|rt| rt.worktrees_for(ids)).unwrap_or_default()
+    }
+
     /// The agent's tmux session name, read under a short store lock.
     fn session_of(&self, agent_id: &str) -> anyhow::Result<String> {
         lock(&self.store)
@@ -671,6 +677,7 @@ impl AppState {
     pub fn remove_agent(&self, agent_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
         let id = AgentId(agent_id.to_string());
         let session = self.session_of(agent_id)?;
+        let worktrees = self.acp_worktrees_for(&[agent_id.to_string()]);
         if self.is_acp(agent_id) {
             self.acp_forget(agent_id);
         } else {
@@ -679,8 +686,10 @@ impl AppState {
         }
         let mut store = lock(&self.store);
         store.remove_agent(&id);
-        store.save()?;
+        let saved = store.save();
         drop(store);
+        crate::acp_runtime::AcpRuntime::release_worktrees(worktrees);
+        saved?;
         {
             let mut v = lock(&self.view);
             if v.focused_agent.as_deref() == Some(agent_id) {
@@ -701,6 +710,8 @@ impl AppState {
     /// `agent-removed` per agent, `workspace-removed`, `workspaces-changed`.
     pub fn remove_workspace(&self, workspace_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
         let ws = WorkspaceId(workspace_id.to_string());
+        let ids: Vec<String> = lock(&self.store).workspace(&ws).map(|w| w.agents.iter().map(|a| a.id.0.clone()).collect()).unwrap_or_default();
+        let worktrees = self.acp_worktrees_for(&ids);
         let agents: Vec<(String, String, bool)> = {
             let mut store = lock(&self.store);
             if store.home_id().as_ref() == Some(&ws) {
@@ -736,6 +747,7 @@ impl AppState {
                 self.acp_forget(id);
             }
         }
+        crate::acp_runtime::AcpRuntime::release_worktrees(worktrees);
         let agents: Vec<String> = agents.into_iter().map(|(id, _, _)| id).collect();
         {
             let mut v = lock(&self.view);
