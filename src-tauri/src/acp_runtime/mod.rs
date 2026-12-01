@@ -16,6 +16,8 @@ pub mod launch;
 pub mod mcp;
 pub mod notes;
 pub mod subagents;
+#[allow(dead_code)] // used from Task 4 on
+pub mod worktree;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};

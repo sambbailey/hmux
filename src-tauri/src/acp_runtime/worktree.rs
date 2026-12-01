@@ -1,0 +1,233 @@
+//! Git worktrees for agents: one isolated checkout + branch per agent.
+//! Every function shells out to `git -C <dir> …`, holds no lock, and never
+//! panics; failures are returned or logged (ids and paths only).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{anyhow, Result};
+use hmux_core::store::AgentWorktree;
+
+use crate::eventlog;
+
+fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "git {} failed: {}",
+            args.first().copied().unwrap_or(""),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Top-level of the repo containing `dir`; `None` when not a repo or git is missing.
+pub fn repo_root(dir: &Path) -> Option<PathBuf> {
+    let s = git(dir, &["rev-parse", "--show-toplevel"]).ok()?;
+    if s.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(s))
+    }
+}
+
+/// Lowercase, runs of non-alphanumerics become one `-`, trimmed; empty -> "agent".
+pub fn slug(name: &str) -> String {
+    let mut out = String::new();
+    let mut pending_dash = false;
+    for c in name.chars() {
+        if c.is_alphanumeric() {
+            if pending_dash && !out.is_empty() {
+                out.push('-');
+            }
+            pending_dash = false;
+            out.extend(c.to_lowercase());
+        } else {
+            pending_dash = true;
+        }
+    }
+    if out.is_empty() {
+        "agent".to_string()
+    } else {
+        out
+    }
+}
+
+fn branch_exists(repo: &Path, branch: &str) -> bool {
+    let r = format!("refs/heads/{branch}");
+    git(repo, &["rev-parse", "--verify", "--quiet", &r]).is_ok()
+}
+
+/// Create `<root>/<slug>` on a new branch `hmux/<slug>` from `HEAD`.
+pub fn create(repo: &Path, root: &Path, name: &str) -> Result<AgentWorktree> {
+    let base_slug = slug(name);
+    std::fs::create_dir_all(root)?;
+    let base = git(repo, &["rev-parse", "HEAD"])?;
+    let mut n = 1u32;
+    let (path, branch) = loop {
+        let s = if n == 1 {
+            base_slug.clone()
+        } else {
+            format!("{base_slug}-{n}")
+        };
+        let path = root.join(&s);
+        let branch = format!("hmux/{s}");
+        if !path.exists() && !branch_exists(repo, &branch) {
+            break (path, branch);
+        }
+        n += 1;
+        if n > 10_000 {
+            return Err(anyhow!("no free worktree slug for {base_slug}"));
+        }
+    };
+    let path_str = path.to_string_lossy().to_string();
+    git(
+        repo,
+        &["worktree", "add", "-b", &branch, &path_str, "HEAD"],
+    )?;
+    eventlog::log(format!("worktree created {path_str} branch {branch}"));
+    Ok(AgentWorktree { path, branch, base })
+}
+
+/// True when the worktree has uncommitted changes or commits past `base`.
+/// An unreadable worktree counts as changed (so it is kept).
+pub fn has_changes(wt: &AgentWorktree) -> bool {
+    match git(&wt.path, &["status", "--porcelain"]) {
+        Ok(s) if s.is_empty() => {}
+        _ => return true,
+    }
+    let range = format!("{}..HEAD", wt.base);
+    match git(&wt.path, &["rev-list", "--count", &range]) {
+        Ok(s) => s.parse::<u64>().map(|n| n > 0).unwrap_or(true),
+        Err(_) => true,
+    }
+}
+
+/// Remove the worktree and its branch; errors are only logged.
+pub fn remove(repo: &Path, wt: &AgentWorktree) {
+    let p = wt.path.to_string_lossy().to_string();
+    if let Err(e) = git(repo, &["worktree", "remove", "--force", &p]) {
+        eventlog::log(format!("worktree remove {p} failed: {e}"));
+    }
+    if let Err(e) = git(repo, &["branch", "-D", &wt.branch]) {
+        eventlog::log(format!("worktree branch {} delete failed: {e}", wt.branch));
+    }
+}
+
+/// Remove a clean worktree; returns true when it was kept (has changes).
+pub fn release(repo: &Path, wt: &AgentWorktree) -> bool {
+    if has_changes(wt) {
+        return true;
+    }
+    remove(repo, wt);
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn have_git() -> bool {
+        Command::new("git").arg("--version").output().is_ok()
+    }
+
+    fn run(dir: &Path, args: &[&str]) {
+        let st = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?}");
+    }
+
+    fn init() -> Option<tempfile::TempDir> {
+        if !have_git() {
+            println!("git not available; skipping");
+            return None;
+        }
+        let d = tempfile::tempdir().unwrap();
+        run(d.path(), &["init", "-q"]);
+        run(d.path(), &["config", "user.name", "t"]);
+        run(d.path(), &["config", "user.email", "t@example.com"]);
+        std::fs::write(d.path().join("a.txt"), "a").unwrap();
+        run(d.path(), &["add", "."]);
+        run(d.path(), &["commit", "-q", "-m", "init"]);
+        Some(d)
+    }
+
+    #[test]
+    fn slug_rules() {
+        assert_eq!(slug("Code Review!"), "code-review");
+        assert_eq!(slug("  a -- b  "), "a-b");
+        assert_eq!(slug(""), "agent");
+        assert_eq!(slug("!!!"), "agent");
+    }
+
+    #[test]
+    fn not_a_repo_is_none() {
+        if !have_git() {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        assert!(repo_root(d.path()).is_none());
+    }
+
+    #[test]
+    fn create_makes_branch_and_dir() {
+        let Some(d) = init() else { return };
+        let root = tempfile::tempdir().unwrap();
+        let wt = create(d.path(), root.path(), "tests").unwrap();
+        assert!(wt.path.is_dir());
+        assert_eq!(wt.branch, "hmux/tests");
+        assert!(!git(d.path(), &["branch", "--list", "hmux/tests"])
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn second_create_same_name_gets_suffix() {
+        let Some(d) = init() else { return };
+        let root = tempfile::tempdir().unwrap();
+        create(d.path(), root.path(), "tests").unwrap();
+        let wt = create(d.path(), root.path(), "tests").unwrap();
+        assert_eq!(wt.path, root.path().join("tests-2"));
+        assert_eq!(wt.branch, "hmux/tests-2");
+    }
+
+    #[test]
+    fn release_removes_clean_worktree() {
+        let Some(d) = init() else { return };
+        let root = tempfile::tempdir().unwrap();
+        let wt = create(d.path(), root.path(), "tests").unwrap();
+        assert!(!release(d.path(), &wt));
+        assert!(!wt.path.exists());
+        assert!(git(d.path(), &["branch", "--list", "hmux/tests"])
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn release_keeps_uncommitted_change() {
+        let Some(d) = init() else { return };
+        let root = tempfile::tempdir().unwrap();
+        let wt = create(d.path(), root.path(), "tests").unwrap();
+        std::fs::write(wt.path.join("new.txt"), "x").unwrap();
+        assert!(release(d.path(), &wt));
+        assert!(wt.path.exists());
+    }
+
+    #[test]
+    fn release_keeps_committed_change() {
+        let Some(d) = init() else { return };
+        let root = tempfile::tempdir().unwrap();
+        let wt = create(d.path(), root.path(), "tests").unwrap();
+        std::fs::write(wt.path.join("new.txt"), "x").unwrap();
+        run(&wt.path, &["add", "."]);
+        run(&wt.path, &["commit", "-q", "-m", "work"]);
+        assert!(release(d.path(), &wt));
+        assert!(wt.path.exists());
+    }
+}
