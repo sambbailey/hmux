@@ -5,7 +5,7 @@ members = ["crates/hmux-core", "crates/hmux-hook", "src-tauri"]
 [workspace.package]
 version = "0.3.13"
 edition = "2021"
-license = "UNLICENSED"
+license = "MIT"
 
 [workspace.dependencies]
 hmux-core = { path = "crates/hmux-core" }

@@ -2,6 +2,7 @@
   "name": "hmux",
   "version": "0.3.13",
   "private": true,
+  "license": "MIT",
   "scripts": {
     "predev": "scripts/copy-hook.sh",
     "dev": "tauri dev --features dev --config src-tauri/tauri.dev.conf.json",

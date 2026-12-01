@@ -122,4 +122,4 @@ To work on the UI without the app, run `npm --prefix ui start` and open `http://
 
 ## Status
 
-Version 0.3.x. License: unlicensed (all rights reserved).
+Version 0.3.x. License: [MIT](LICENSE).
