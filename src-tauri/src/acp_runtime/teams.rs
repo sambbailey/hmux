@@ -111,9 +111,14 @@ impl AcpRuntime {
             }
         };
         let note = NoteKind::PeerMessage { from: from_name.clone(), text: text.to_string() };
-        if paused {
+        // A lead or teammate the owner stopped stays stopped: the message waits for its next start.
+        let target_owner_stopped = lock(&self.0.tabs).get(&target).is_some_and(|t| t.owner_stopped);
+        let deferred = paused || target_owner_stopped;
+        if deferred {
             // Delivered with the target's next turn; nobody is woken.
             self.with_info(&target, |i| i.pending_notes.push(note.clone()));
+        }
+        if paused {
             if lock(&self.0.subs.paused_pairs).insert(key) {
                 let (a, b) = (from_name.clone(), to_name.clone());
                 self.with_info(&lead, |i| i.pending_notes.push(NoteKind::LoopPaused { a, b }));
@@ -123,7 +128,7 @@ impl AcpRuntime {
             let copy = NoteKind::PeerCopy { from: from_name, to: to_name, text: text.to_string() };
             self.with_info(&lead, |i| i.pending_notes.push(copy));
         }
-        if !paused {
+        if !deferred {
             self.prompt_from(&target, &render_note(&note), &[], Origin::Peer)?;
         }
         Ok(())

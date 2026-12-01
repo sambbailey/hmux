@@ -505,7 +505,8 @@ impl AcpRuntime {
         }
         if let (Some(lead), Origin::Lead | Origin::Owner) = (tab.parent.clone(), origin) {
             // Talking to a stopped member starts it again.
-            if self.with_info(agent_id, |i| std::mem::take(&mut i.ended)) == Some(true) {
+            if self.with_info(agent_id, |i| i.ended) == Some(true) {
+                self.with_info(agent_id, |i| i.ended = false);
                 self.0.sink.subagents_changed(&lead);
             }
         }
@@ -1253,7 +1254,8 @@ impl AcpRuntime {
         let store = lock(&self.0.core.store);
         let a = store.agent(&AgentId(agent_id.to_string())).filter(|a| a.acp.is_some())?;
         if let Some(wt) = a.acp.as_ref().and_then(|i| i.worktree.as_ref()).filter(|w| w.path.is_dir()) {
-            return Some(wt.path.clone());
+            let inner = wt.path.join(&wt.subdir);
+            return Some(if inner.is_dir() { inner } else { wt.path.clone() });
         }
         store.workspace(&a.workspace_id).map(|w| w.path.clone())
     }

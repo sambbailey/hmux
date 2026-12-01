@@ -53,6 +53,10 @@ pub struct AcpAgentInfo {
     pub team_tasks: Vec<crate::team_tasks::TeamTask>,
 }
 
+fn subdir_is_empty(p: &PathBuf) -> bool {
+    p.as_os_str().is_empty()
+}
+
 /// A git worktree made for an agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentWorktree {
@@ -60,6 +64,9 @@ pub struct AgentWorktree {
     pub branch: String,
     /// Commit sha the branch was created from.
     pub base: String,
+    /// The project folder's path inside the repo (empty at the repo root).
+    #[serde(default, skip_serializing_if = "subdir_is_empty")]
+    pub subdir: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -750,7 +757,7 @@ mod tests {
         let full = AcpAgentInfo {
             teammate: true,
             ended: true,
-            worktree: Some(AgentWorktree { path: "/w".into(), branch: "b".into(), base: "abc".into() }),
+            worktree: Some(AgentWorktree { path: "/w".into(), branch: "b".into(), base: "abc".into(), subdir: PathBuf::new() }),
             team_tasks: vec![crate::team_tasks::TeamTask {
                 id: 1,
                 title: "t".into(),

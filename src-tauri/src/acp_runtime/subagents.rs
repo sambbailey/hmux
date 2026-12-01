@@ -206,7 +206,7 @@ fn subagent_meta(setup: bool) -> Value {
 pub fn teammate_preamble(name: &str, lead: &str, roster: &[String]) -> String {
     let mates = if roster.is_empty() { "none yet".to_string() } else { roster.join(", ") };
     format!(
-        "You are teammate \"{name}\" in a team led by \"{lead}\". Teammates: {mates}. Use `team_message` to talk to the lead or a teammate, and `team_tasks`, `task_add`, `task_claim` and `task_done` for the shared task list; keep the list current. End each turn with a short summary of what you did. Never ask the user about closing anyone. Your job:"
+        "You are teammate \"{name}\" in a team led by \"{lead}\". Teammates: {mates}. Your final reply reaches the lead automatically, so use `team_message` for other teammates, or to ask the lead something mid-task. Use `team_tasks`, `task_add`, `task_claim` and `task_done` for the shared task list; keep the list current. Never ask the user about closing anyone. Your job:"
     )
 }
 
@@ -722,7 +722,10 @@ impl AcpRuntime {
                 return None;
             };
             match worktree::create(&repo, &root.join(&ws.0), base_name) {
-                Ok(wt) => Some(wt),
+                Ok(mut wt) => {
+                    wt.subdir = ws_path.as_deref().map(|p| worktree::subdir_of(&repo, p)).unwrap_or_default();
+                    Some(wt)
+                }
                 Err(e) => {
                     eventlog::log(format!("acp {lead} worktree for {base_name} failed: {e:#}"));
                     None

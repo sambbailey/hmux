@@ -32,6 +32,17 @@ pub fn repo_root(dir: &Path) -> Option<PathBuf> {
     }
 }
 
+/// `dir` relative to the repo root (empty when it is the root or not inside it).
+pub fn subdir_of(repo: &Path, dir: &Path) -> PathBuf {
+    if let Ok(rel) = dir.strip_prefix(repo) {
+        return rel.to_path_buf();
+    }
+    match (repo.canonicalize(), dir.canonicalize()) {
+        (Ok(r), Ok(d)) => d.strip_prefix(&r).map(Path::to_path_buf).unwrap_or_default(),
+        _ => PathBuf::new(),
+    }
+}
+
 /// Lowercase, runs of non-alphanumerics become one `-`, trimmed; empty -> "agent".
 pub fn slug(name: &str) -> String {
     let mut out = String::new();
@@ -87,7 +98,7 @@ pub fn create(repo: &Path, root: &Path, name: &str) -> Result<AgentWorktree> {
         &["worktree", "add", "-b", &branch, &path_str, "HEAD"],
     )?;
     eventlog::log(format!("worktree created {path_str} branch {branch}"));
-    Ok(AgentWorktree { path, branch, base })
+    Ok(AgentWorktree { path, branch, base, subdir: PathBuf::new() })
 }
 
 /// True when the worktree has uncommitted changes or commits past `base`.
@@ -97,11 +108,12 @@ pub fn has_changes(wt: &AgentWorktree) -> bool {
         Ok(s) if s.is_empty() => {}
         _ => return true,
     }
-    let range = format!("{}..HEAD", wt.base);
-    match git(&wt.path, &["rev-list", "--count", &range]) {
+    // Commits on the branch count even when HEAD has moved off it.
+    let branch_ref = format!("refs/heads/{}", wt.branch);
+    [format!("{}..HEAD", wt.base), format!("{}..{branch_ref}", wt.base)].iter().any(|range| match git(&wt.path, &["rev-list", "--count", range]) {
         Ok(s) => s.parse::<u64>().map(|n| n > 0).unwrap_or(true),
         Err(_) => true,
-    }
+    })
 }
 
 /// Remove the worktree and its branch; errors are only logged.
@@ -227,6 +239,19 @@ mod tests {
         std::fs::write(wt.path.join("new.txt"), "x").unwrap();
         run(&wt.path, &["add", "."]);
         run(&wt.path, &["commit", "-q", "-m", "work"]);
+        assert!(release(d.path(), &wt));
+        assert!(wt.path.exists());
+    }
+
+    #[test]
+    fn release_keeps_branch_commits_when_head_moved() {
+        let Some(d) = init() else { return };
+        let root = tempfile::tempdir().unwrap();
+        let wt = create(d.path(), root.path(), "tests").unwrap();
+        std::fs::write(wt.path.join("new.txt"), "x").unwrap();
+        run(&wt.path, &["add", "."]);
+        run(&wt.path, &["commit", "-q", "-m", "work"]);
+        run(&wt.path, &["checkout", "-q", "--detach", &wt.base]);
         assert!(release(d.path(), &wt));
         assert!(wt.path.exists());
     }

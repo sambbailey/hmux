@@ -2390,6 +2390,36 @@ fn removing_lead_keeps_changed_member_worktree() {
 }
 
 #[test]
+fn worktree_agent_starts_in_the_project_subfolder() {
+    if !have_git() {
+        eprintln!("git missing: skipped");
+        return;
+    }
+    let f = fx(Script::default());
+    let repo = git_ws(&f);
+    // The workspace is a folder inside the repo (a monorepo package).
+    let sub_dir = repo.join("packages").join("app");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    std::fs::write(sub_dir.join("x.txt"), "x").unwrap();
+    git_in(&repo, &["add", "."]);
+    git_in(&repo, &["commit", "-q", "-m", "pkg"]);
+    {
+        let mut store = lock(&f.core.store);
+        let ws = store.agent(&AgentId(f.id.clone())).unwrap().workspace_id.clone();
+        store.workspace_mut(&ws).unwrap().path = sub_dir.clone();
+    }
+    let root = wt_root();
+    f.rt.set_worktree_root(root.path().to_path_buf());
+    set_folders(&f, "always");
+    let sub = f.rt.spawn_member(&f.id, "go", opts(None)).unwrap();
+    wait_for("launch", || launch_cwd(&f, &sub.id).is_some());
+    let cwd = launch_cwd(&f, &sub.id).unwrap();
+    let wt = sub_worktree(&f, &sub.id).unwrap();
+    assert_eq!(cwd, wt.path.join("packages").join("app"));
+    assert!(cwd.join("x.txt").is_file());
+}
+
+#[test]
 fn restarted_sub_resumes_in_its_worktree() {
     if !have_git() {
         eprintln!("git missing: skipped");
@@ -2455,6 +2485,8 @@ fn teammate_first_prompt_has_preamble() {
     assert!(p.starts_with("You are teammate \"alpha\""), "{p}");
     assert!(p.ends_with("\n\ngo"), "{p}");
     assert!(p.contains("team_message") && p.contains("task_claim"), "{p}");
+    assert!(p.contains("final reply reaches the lead automatically"), "{p}");
+    assert!(!p.contains("End each turn with a short summary"), "{p}");
 }
 
 #[test]
@@ -2646,6 +2678,22 @@ fn teammate_to_lead_message_has_no_copy() {
     f.rt.team_message(&a.id, "Lead", "status?").unwrap();
     wait_for("lead prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t.contains("[Teammate \"alpha\" says: status?]")));
     assert!(!pending_notes(&f).iter().any(|n| matches!(n, NoteKind::PeerCopy { .. })));
+}
+
+#[test]
+fn teammate_message_does_not_restart_an_owner_stopped_lead() {
+    let f = fx(Script::default());
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("lead ready", || f.rt.state(&f.id) == AcpTabState::Ready && !f.rt.blocks(&f.id, 0).is_empty());
+    let (a, _b) = two_mates(&f);
+    f.rt.stop(&f.id);
+    wait_for("lead stopped", || f.rt.state(&f.id) == AcpTabState::NotStarted);
+    let launches = f.fake.launches.load(Ordering::SeqCst);
+    f.rt.team_message(&a.id, "Lead", "status?").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted, "the owner stopped it: a teammate must not relaunch it");
+    assert_eq!(f.fake.launches.load(Ordering::SeqCst), launches);
+    assert!(pending_notes(&f).iter().any(|n| matches!(n, NoteKind::PeerMessage { from, .. } if from == "alpha")), "queued for its next start");
 }
 
 #[test]
