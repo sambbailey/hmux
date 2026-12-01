@@ -97,6 +97,16 @@ function type(el: HTMLElement, value: string) {
 const key = (el: HTMLElement, k: string, extra: KeyboardEventInit = {}) =>
   input(el).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }));
 
+describe('ChatPaneComponent width', () => {
+  it('never grows past its pane: a long diff line scrolls inside the diff, not the window', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    // The pane is a flex item in a row (.sub-body): without min-width 0 its
+    // minimum is its widest content (an unwrapped diff line), so it overflows the window.
+    expect(getComputedStyle(q(t.el, 'hmx-chat-pane')!).minWidth).toBe('0px');
+  });
+});
+
 describe('ChatPaneComponent team tasks', () => {
   const tasksBtn = (el: HTMLElement) => Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent!.trim() === 'Tasks');
 

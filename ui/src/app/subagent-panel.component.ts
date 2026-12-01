@@ -65,7 +65,7 @@ const VERB_MS = 4000;
     </footer>
   `,
   styles: `
-    :host { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--pane-bg); }
+    :host { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--pane-bg); }
     .head { flex: none; display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 14px; border-bottom: 1px solid var(--hairline); font-size: calc(12.5px * var(--text-scale, 1)); }
     .title { font-weight: 600; color: var(--text); }
     .meta { color: var(--text-3); }

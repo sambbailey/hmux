@@ -254,7 +254,7 @@ export class ChatDrafts {
     </div>
   `,
   styles: `
-    :host { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--pane-bg); position: relative; }
+    :host { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--pane-bg); position: relative; }
     .more { position: absolute; top: 6px; right: 8px; z-index: 6; width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }
     .more:hover, .more[aria-expanded='true'] { background: var(--hover, rgba(255, 255, 255, 0.08)); color: var(--text); }
     .sub-head { flex: none; padding: 8px 56px 0 0; text-align: center; color: var(--text-3); font-size: 11.5px; }

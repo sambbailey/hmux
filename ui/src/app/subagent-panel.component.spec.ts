@@ -45,6 +45,12 @@ const qa = (el: HTMLElement, sel: string) => Array.from(el.querySelectorAll<HTML
 
 describe('SubagentPanelComponent', () => {
   afterEach(() => vi.useRealTimers());
+  it('never grows past its pane (min-width 0 as a flex item)', async () => {
+    const t = setup([]);
+    await flush(t.f);
+    expect(getComputedStyle(q(t.el, 'hmx-subagent-panel')!).minWidth).toBe('0px');
+  });
+
 
   it('shows "Loading transcript…" until the first read returns', async () => {
     let finish: (c: TranscriptChunk) => void = () => {};
