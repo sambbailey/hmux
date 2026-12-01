@@ -193,4 +193,17 @@ describe('UsageMeterComponent', () => {
     await t.settle();
     expect(t.card()!.querySelector('.fresh')!.textContent).toBe('Updated just now · via Claude Code · next check in 4m');
   });
+
+  it('a long footer wraps inside the card instead of running out of it', async () => {
+    const t = await setup(sample(), {});
+    t.f.componentInstance.status.set({ nextCheckMs: NOW + 40_000, backingOff: false } as UsageStatusDto);
+    await t.settle();
+    t.pill()!.click();
+    await t.settle();
+    const fresh = t.card()!.querySelector<HTMLElement>('.fresh')!;
+    const st = getComputedStyle(fresh);
+    // The footer is a flex row in a fixed-width card: without these the text overflows it.
+    expect(st.minWidth).toBe('0px');
+    expect(st.overflowWrap).toBe('anywhere');
+  });
 });

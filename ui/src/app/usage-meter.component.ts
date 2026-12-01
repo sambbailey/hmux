@@ -126,6 +126,7 @@ const LEAVE_MS = 160;
     .row[data-level='ok'] .bar-fill { background: #a1a1a8; }
     .resets { font-variant-numeric: tabular-nums; }
     .footer { margin-top: -2px; padding-top: 10px; border-top: 1px solid var(--hairline, #1c1c20); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .fresh { min-width: 0; overflow-wrap: anywhere; }
     .refresh { flex: none; border: 0; background: none; color: var(--text-3); font: inherit; cursor: pointer; padding: 0 2px; border-radius: 4px; }
     .refresh:hover:not(:disabled) { color: var(--text); }
     .refresh:disabled { opacity: 0.4; cursor: default; }
