@@ -45,6 +45,8 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     acpSetConfig: vi.fn().mockResolvedValue(undefined),
     onAcpConfigError: vi.fn(() => Promise.resolve(() => {})),
     onAcpConfig: vi.fn((cb: (e: AcpConfigEvent) => void) => ((onConfig = cb), Promise.resolve(() => {}))),
+    getSettings: vi.fn().mockResolvedValue({ claudeArgs: '', banners: true, sound: true, fontSize: 13 }),
+    onSettingsChanged: vi.fn(() => Promise.resolve(() => {})),
     acpReload: vi.fn().mockResolvedValue(undefined),
     acpLastReply: vi.fn().mockResolvedValue(null as string | null),
     acpRollover: vi.fn().mockResolvedValue(undefined),

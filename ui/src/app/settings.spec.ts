@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, validateSettings } from './settings';
+import { DEFAULT_SETTINGS, plannedStart, validateSettings } from './settings';
 
 describe('validateSettings', () => {
   const ok = DEFAULT_SETTINGS;
@@ -45,5 +45,26 @@ describe('validateSettings', () => {
     expect(validateSettings({ ...ok, defaultModel: 'default' })).toMatch(/model/i);
     expect(validateSettings({ ...ok, defaultModel: 'gpt-5' })).toMatch(/model/i);
     expect(validateSettings({ ...ok, defaultModel: 'claude-x; rm' })).toMatch(/model/i);
+  });
+});
+
+describe('plannedStart', () => {
+  it('names what a new Claude tab will start with', () => {
+    expect(plannedStart(DEFAULT_SETTINGS)).toEqual({ model: 'Default', effort: 'Default', mode: 'Manual' });
+    expect(plannedStart(null)).toEqual({ model: 'Default', effort: 'Default', mode: 'Manual' });
+    expect(plannedStart({ ...DEFAULT_SETTINGS, defaultModel: 'claude-sonnet-5-5', claudeEffort: 'xhigh', claudeMode: 'plan' })).toEqual({
+      model: 'Sonnet 5.5',
+      effort: 'Extra high',
+      mode: 'Plan',
+    });
+  });
+
+  it('shows an alias or unlisted id as typed, family names capitalised', () => {
+    expect(plannedStart({ ...DEFAULT_SETTINGS, defaultModel: 'sonnet' }).model).toBe('Sonnet');
+    expect(plannedStart({ ...DEFAULT_SETTINGS, defaultModel: 'claude-future-9' }).model).toBe('claude-future-9');
+  });
+
+  it('an unknown effort or mode falls back to the defaults', () => {
+    expect(plannedStart({ ...DEFAULT_SETTINGS, claudeEffort: 'turbo', claudeMode: 'yolo' })).toMatchObject({ effort: 'Default', mode: 'Manual' });
   });
 });

@@ -1,8 +1,9 @@
 import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, ElementRef, inject, input, output, signal } from '@angular/core';
-import { AcpConfigOption, AgentDto, HmuxApi } from './api.service';
+import { AcpConfigOption, AgentDto, HmuxApi, SettingsDto } from './api.service';
 import { BUSY_HINT } from './model';
 import { OptionPickerComponent } from './option-picker.component';
 import { canActOnCtx, ctxLevel } from './ctx';
+import { plannedStart } from './settings';
 import { GaugeRingComponent } from './gauge-ring.component';
 
 const NOT_STARTED_HINT = 'Starts with your first message';
@@ -25,6 +26,7 @@ const NOT_STARTED_HINT = 'Starts with your first message';
           [label]="p.label"
           [choices]="p.opt?.options ?? []"
           [current]="p.current"
+          [fallbackName]="p.fallback"
           [pending]="p.pending"
           [disabled]="p.disabled"
           [disabledHint]="p.hint"
@@ -92,6 +94,8 @@ export class ChatFooterComponent {
   readonly handoff = output<void>();
 
   protected readonly menuOpen = signal(false);
+  /** The saved defaults, to name what a not-yet-started tab will use. */
+  private readonly settings = signal<SettingsDto | null>(null);
   private readonly host = inject(ElementRef<HTMLElement>);
 
   private readonly api = inject(HmuxApi);
@@ -108,6 +112,9 @@ export class ChatFooterComponent {
       document.removeEventListener('keydown', close);
       document.removeEventListener('click', close);
     });
+    void this.api.getSettings().then((s) => this.settings.set(s)).catch(() => {});
+    const unSettings = this.api.onSettingsChanged((s) => this.settings.set(s));
+    inject(DestroyRef).onDestroy(() => void unSettings.then((f) => f()));
     // The adapter refused a pick: drop the dimmed values and say why.
     const un = this.api.onAcpConfigError((e) => {
       if (e.agentId !== this.agent().id) return;
@@ -127,12 +134,14 @@ export class ChatFooterComponent {
   protected readonly pickers = computed(() => {
     const cfg = this.config();
     const picks = this.picks();
-    const mk = (category: string, label: string, beforeStart = true) => {
+    const mk = (category: string, label: string, key: 'model' | 'effort' | 'mode', beforeStart = true) => {
       const opt = cfg.find((o) => o.category === category);
       if (cfg.length ? !opt : !beforeStart) return null;
       const pick = opt ? picks[opt.id] : undefined;
       const notStarted = cfg.length === 0;
+      const planned = plannedStart(this.settings());
       return {
+        fallback: notStarted ? planned[key] : 'Default',
         category,
         label,
         opt,
@@ -142,8 +151,7 @@ export class ChatFooterComponent {
         hint: notStarted ? NOT_STARTED_HINT : BUSY_HINT,
       };
     };
-    // The permission mode has no sensible placeholder: it shows once the session reports it.
-    return [mk('model', 'Model'), mk('thought_level', 'Effort'), mk('mode', 'Mode', false)].filter((p) => p !== null);
+    return [mk('model', 'Model', 'model'), mk('thought_level', 'Effort', 'effort'), mk('mode', 'Mode', 'mode')].filter((p) => p !== null);
   });
 
   protected async choose(opt: AcpConfigOption, value: string): Promise<void> {

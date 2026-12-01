@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { Component, signal } from '@angular/core';
-import { AcpConfigOption, AgentDto, HmuxApi } from './api.service';
+import { AcpConfigOption, AgentDto, HmuxApi, SettingsDto } from './api.service';
+import { DEFAULT_SETTINGS } from './settings';
 import { ChatFooterComponent } from './chat-footer.component';
 
 @Component({
@@ -22,11 +23,16 @@ const CFG: AcpConfigOption[] = [
   { id: 'agent', name: 'Agent', category: null, current: 'x', options: [{ value: 'x', name: 'X' }] },
 ];
 let fireError: (e: { agentId: string; message: string }) => void = () => {};
+let settings: SettingsDto = { ...DEFAULT_SETTINGS };
+let fireSettings: (s: SettingsDto) => void = () => {};
 const api = {
+  getSettings: vi.fn(async () => settings),
+  onSettingsChanged: vi.fn((cb: (s: SettingsDto) => void) => ((fireSettings = cb), Promise.resolve(() => {}))),
   acpSetConfig: vi.fn().mockResolvedValue(undefined),
   onAcpConfigError: vi.fn((cb: (e: { agentId: string; message: string }) => void) => ((fireError = cb), Promise.resolve(() => {}))),
 };
 beforeEach(() => {
+  settings = { ...DEFAULT_SETTINGS };
   api.acpSetConfig.mockReset().mockResolvedValue(undefined);
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
 });
@@ -100,13 +106,23 @@ describe('ChatFooterComponent', () => {
       expect(api.acpSetConfig).toHaveBeenCalledWith('a1', 'mode', 'bypassPermissions');
     });
 
-    it('before config: dimmed disabled Default with a hint for model and effort; no mode picker', async () => {
+    it('before config: dimmed disabled pickers name what the tab will start with, with a hint', async () => {
       const { pills } = await withCfg([]);
-      expect(pills().map((p) => p.textContent!.trim())).toEqual(['Default', 'Default']);
+      expect(pills().map((p) => p.textContent!.trim())).toEqual(['Default', 'Default', 'Manual']);
       for (const p of pills()) {
         expect((p as HTMLButtonElement).disabled).toBe(true);
         expect(p.getAttribute('title')).toBe('Starts with your first message');
       }
+    });
+
+    it('before config the pickers show the saved default model, effort and mode, and follow a settings change', async () => {
+      settings = { ...DEFAULT_SETTINGS, defaultModel: 'claude-sonnet-5-5', claudeEffort: 'xhigh', claudeMode: 'plan' };
+      const { pills, f } = await withCfg([]);
+      expect(pills().map((p) => p.textContent!.trim())).toEqual(['Sonnet 5.5', 'Extra high', 'Plan']);
+      fireSettings({ ...DEFAULT_SETTINGS, defaultModel: 'claude-haiku-5-5', claudeEffort: 'low', claudeMode: 'auto' });
+      f.detectChanges();
+      await f.whenStable();
+      expect(pills().map((p) => p.textContent!.trim())).toEqual(['Haiku 5.5', 'Low', 'Auto']);
     });
 
     it('a picker is hidden when its option is absent', async () => {

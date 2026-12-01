@@ -1,5 +1,6 @@
 import type { SettingsDto } from './api.service';
-import { DEFAULT_MODEL, validModelValue } from './model';
+import { effortByValue } from './effort';
+import { DEFAULT_MODEL, modelByValue, validModelValue } from './model';
 
 /** Limits match the backend (hmux-core `settings.rs` `validate`). */
 export const FONT_MIN = 10;
@@ -49,3 +50,14 @@ export const CLAUDE_TAB_MODES = [
   { value: 'auto', label: 'Auto' },
   { value: 'bypassPermissions', label: 'Bypass permissions' },
 ];
+
+/** What a new Claude tab will start with, as footer labels (before the adapter reports the real values). */
+export function plannedStart(s: SettingsDto | null): { model: string; effort: string; mode: string } {
+  const m = s?.defaultModel;
+  const model = !m || m === DEFAULT_MODEL ? 'Default' : (modelByValue(m)?.label ?? (/^[a-z]+$/.test(m) ? m[0].toUpperCase() + m.slice(1) : m));
+  return {
+    model,
+    effort: effortByValue(s?.claudeEffort)?.label ?? 'Default',
+    mode: CLAUDE_TAB_MODES.find((x) => x.value === (s?.claudeMode ?? 'default'))?.label ?? 'Manual',
+  };
+}
