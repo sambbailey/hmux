@@ -20,6 +20,10 @@ pub const DEFAULT_USAGE_POLL_MINS: u8 = 1;
 pub const CLAUDE_MODES: [&str; 5] = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
 /// Manual: ask before every tool use.
 pub const DEFAULT_CLAUDE_MODE: &str = "default";
+/// Where a Claude tab's subagents work: `same` folder as the lead, its own
+/// worktree for `lead` only, or `always` a worktree per agent.
+pub const AGENT_FOLDERS: [&str; 3] = ["same", "lead", "always"];
+pub const DEFAULT_AGENT_FOLDERS: &str = "same";
 /// Auto-compact fires when a Claude tab's context reaches this percent (like Zed: 90).
 pub const DEFAULT_AUTO_COMPACT_THRESHOLD: u8 = 90;
 pub const MIN_AUTO_COMPACT_THRESHOLD: u8 = 50;
@@ -58,10 +62,13 @@ pub struct Settings {
     pub usage_poll_mins: u8,
     /// Show Claude agent-team teammates as tabs: launches Claude with
     /// `--teammate-mode tmux` and teams enabled, and watches team configs.
+    /// Also gates teams in Claude (SDK) tabs.
     pub agent_teams: bool,
     /// Permission mode Claude (ACP) tabs start in, one of [`CLAUDE_MODES`].
     /// The last mode picked in a Claude tab's footer.
     pub claude_mode: String,
+    /// Which folder Claude tab subagents work in, one of [`AGENT_FOLDERS`].
+    pub agent_folders: String,
     /// The effort last picked, remembered like `claude_mode`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude_effort: Option<String>,
@@ -87,6 +94,7 @@ impl Default for Settings {
             usage_poll_mins: DEFAULT_USAGE_POLL_MINS,
             agent_teams: false,
             claude_mode: DEFAULT_CLAUDE_MODE.into(),
+            agent_folders: DEFAULT_AGENT_FOLDERS.into(),
             claude_effort: None,
             auto_compact: true,
             auto_compact_threshold: DEFAULT_AUTO_COMPACT_THRESHOLD,
@@ -129,6 +137,13 @@ fn check_claude_mode(m: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn check_agent_folders(m: &str) -> anyhow::Result<()> {
+    if !AGENT_FOLDERS.contains(&m) {
+        return Err(anyhow!("unknown agent folders mode {m}"));
+    }
+    Ok(())
+}
+
 fn check_pick(v: Option<&str>) -> anyhow::Result<()> {
     match v {
         Some(v) if v.chars().count() > MAX_PICK_LEN => Err(anyhow!("a remembered pick must be at most {MAX_PICK_LEN} characters")),
@@ -159,6 +174,7 @@ impl Settings {
         check_default_model(self.default_model.as_deref())?;
         check_usage_poll_mins(self.usage_poll_mins)?;
         check_claude_mode(&self.claude_mode)?;
+        check_agent_folders(&self.agent_folders)?;
         check_pick(self.claude_effort.as_deref())?;
         check_auto_compact_threshold(self.auto_compact_threshold)?;
         check_claude_args(&self.claude_args)
@@ -196,6 +212,9 @@ impl Settings {
         }
         if check_claude_mode(&s.claude_mode).is_err() {
             s.claude_mode = d.claude_mode;
+        }
+        if check_agent_folders(&s.agent_folders).is_err() {
+            s.agent_folders = d.agent_folders;
         }
         s.claude_effort = s.claude_effort.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
         if check_pick(s.claude_effort.as_deref()).is_err() {
@@ -244,6 +263,19 @@ mod tests {
     }
 
     #[test]
+    fn agent_folders_defaults_and_normalises() {
+        assert_eq!(Settings::default().agent_folders, "same");
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, r#"{"agentFolders":"bogus","sound":false}"#).unwrap();
+        let s = Settings::load(&p);
+        assert_eq!(s.agent_folders, "same");
+        assert!(!s.sound);
+        std::fs::write(&p, r#"{"agentFolders":"always"}"#).unwrap();
+        assert_eq!(Settings::load(&p).agent_folders, "always");
+    }
+
+    #[test]
     fn defaults() {
         let s = Settings::default();
         assert_eq!(s.claude_args, "");
@@ -260,7 +292,7 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "autoCompact": true, "autoCompactThreshold": 90})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90})
         );
     }
 
@@ -360,6 +392,7 @@ mod tests {
             usage_poll_mins: 5,
             agent_teams: true,
             claude_mode: "acceptEdits".into(),
+            agent_folders: "always".into(),
             claude_effort: Some("high".into()),
             auto_compact: false,
             auto_compact_threshold: 75,

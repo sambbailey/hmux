@@ -17,6 +17,7 @@ pub mod settings;
 pub mod spool;
 pub mod status;
 pub mod store;
+pub mod team_tasks;
 pub mod teams;
 pub mod tmux;
 pub mod usage;

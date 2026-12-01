@@ -63,6 +63,12 @@ fn plain_note(n: &NoteKind) -> String {
         NoteKind::OwnerToSub { sub, text } => format!("[The user told subagent \"{}\": {}]", clean(sub), clean(text)),
         NoteKind::SubReplied { sub, text } => format!("[Subagent \"{}\" replied: {}]", clean(sub), clean(text)),
         NoteKind::SubFailed { sub, text } => format!("[Subagent \"{}\" failed: {}]", clean(sub), clean(text)),
+        // Placeholder arms; Task 2 replaces them with the exact copy.
+        NoteKind::PeerMessage { from, text } => format!("[Teammate \"{}\" said: {}]", clean(from), clean(text)),
+        NoteKind::PeerCopy { from, to, text } => format!("[Teammate \"{}\" told \"{}\": {}]", clean(from), clean(to), clean(text)),
+        NoteKind::LoopPaused { a, b } => format!("[Teammates \"{}\" and \"{}\" were paused]", clean(a), clean(b)),
+        NoteKind::KeptWorktree { sub, branch, path } => format!("[Subagent \"{}\" kept worktree {} at {}]", clean(sub), clean(branch), clean(path)),
+        NoteKind::OwnerRemoved { sub } => format!("[The user removed subagent \"{}\"]", clean(sub)),
     }
 }
 

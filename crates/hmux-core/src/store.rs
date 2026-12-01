@@ -39,6 +39,27 @@ pub struct AcpAgentInfo {
     /// when that prompt is written, so a quit or a failed login drops none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_wakes: Vec<String>,
+    /// A teammate: a subagent that talks to its peers and the shared task list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub teammate: bool,
+    /// The subagent was removed (or its adapter ended) but its tab is kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
+    /// The git worktree this agent works in, when it has its own folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<AgentWorktree>,
+    /// The team's shared task list (kept on the lead).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub team_tasks: Vec<crate::team_tasks::TeamTask>,
+}
+
+/// A git worktree made for an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentWorktree {
+    pub path: PathBuf,
+    pub branch: String,
+    /// Commit sha the branch was created from.
+    pub base: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -714,6 +735,34 @@ mod tests {
         let info: AcpAgentInfo = serde_json::from_str(r#"{"agent":"claude","session_id":"s1"}"#).unwrap();
         assert_eq!(info.parent_id, None);
         assert!(info.pending_notes.is_empty() && info.pending_wakes.is_empty());
+    }
+
+    #[test]
+    fn acp_info_new_fields_default_and_roundtrip() {
+        let info: AcpAgentInfo = serde_json::from_str(r#"{"agent":"claude","session_id":"s1"}"#).unwrap();
+        assert!(!info.teammate && !info.ended);
+        assert_eq!(info.worktree, None);
+        assert!(info.team_tasks.is_empty());
+        let v = serde_json::to_value(AcpAgentInfo::default()).unwrap();
+        for k in ["teammate", "ended", "worktree", "team_tasks"] {
+            assert!(v.get(k).is_none(), "{k}");
+        }
+        let full = AcpAgentInfo {
+            teammate: true,
+            ended: true,
+            worktree: Some(AgentWorktree { path: "/w".into(), branch: "b".into(), base: "abc".into() }),
+            team_tasks: vec![crate::team_tasks::TeamTask {
+                id: 1,
+                title: "t".into(),
+                detail: None,
+                status: crate::team_tasks::TaskStatus::Open,
+                owner: None,
+                note: None,
+            }],
+            ..Default::default()
+        };
+        let back: AcpAgentInfo = serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
+        assert_eq!(back, full);
     }
 
     #[test]
