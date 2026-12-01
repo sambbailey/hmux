@@ -42,6 +42,11 @@ struct Script {
     config_noop: bool,
     /// `session/set_mode` fails (e.g. a mode this install doesn't allow).
     mode_error: bool,
+    /// Answering a `session/set_config_option` takes this long.
+    config_delay_ms: u64,
+    /// After the `model` option is set the adapter reports these options instead
+    /// (a model with a different effort list).
+    after_model: Vec<Value>,
 }
 
 #[derive(Default)]
@@ -125,6 +130,12 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                     if script.config_noop {
                         send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {"configOptions": cfg}}));
                         continue;
+                    }
+                    if script.config_delay_ms > 0 {
+                        std::thread::sleep(Duration::from_millis(script.config_delay_ms));
+                    }
+                    if m["params"]["configId"] == "model" && !script.after_model.is_empty() {
+                        cfg = script.after_model.clone();
                     }
                     for o in cfg.iter_mut() {
                         if o["id"] == m["params"]["configId"] {
@@ -1147,4 +1158,52 @@ fn a_queued_message_goes_before_auto_compact() {
     let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
     f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
     wait_for("second sent", || prompt_texts(&f).starts_with(&["first".to_string(), "second".to_string()]));
+}
+
+#[test]
+fn saved_effort_is_checked_against_the_options_after_the_model_switch() {
+    let effort = |levels: &[&str]| {
+        json!({"id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": "medium",
+               "options": levels.iter().map(|l| json!({"value": l, "name": l})).collect::<Vec<_>>()})
+    };
+    let model = json!({"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "default",
+                       "options": [{"value": "default", "name": "Default"}, {"value": "opus", "name": "Opus"}]});
+    let f = fx(Script { config: vec![model.clone(), effort(&["low", "medium"])], after_model: vec![model, effort(&["low", "medium", "xhigh"])], ..Script::default() });
+    saved(&f, Some("opus"), Some("xhigh"));
+    ready(&f);
+    let values: Vec<_> = lock(&f.fake.seen).set_configs.iter().map(|c| c["value"].clone()).collect();
+    assert_eq!(values, [json!("opus"), json!("xhigh")], "effort offered only by the new model is still applied");
+}
+
+#[test]
+fn the_first_prompt_waits_for_the_saved_config_to_be_applied() {
+    let f = fx(Script { config_delay_ms: 400, ..cfg_script() });
+    saved(&f, Some("opus"), None);
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("model request sent", || !lock(&f.fake.seen).set_configs.is_empty());
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Starting, "not ready while the model is being set");
+    assert!(prompt_texts(&f).is_empty(), "prompt held back: {:?}", prompt_texts(&f));
+    wait_for("prompt sent after", || prompt_texts(&f) == ["hi"]);
+}
+
+#[test]
+fn a_refused_saved_value_does_not_stop_the_tab_or_show_a_picker_error() {
+    let f = fx(Script { config_error: Some("nope".into()), ..cfg_script() });
+    saved(&f, Some("opus"), None);
+    ready(&f);
+    assert!(lock(&f.sink.config_errors).is_empty());
+    assert_eq!(f.core.settings().claude_model.as_deref(), Some("opus"), "left as saved");
+}
+
+#[test]
+fn auto_compact_does_not_repeat_every_other_turn_while_context_stays_high() {
+    let f = fx(high(95));
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("compact sent", || prompt_texts(&f) == ["hi", "/compact"]);
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    f.rt.prompt(&f.id, "again").unwrap();
+    wait_for("again sent", || prompt_texts(&f).contains(&"again".to_string()));
+    wait_for("ready 2", || f.rt.state(&f.id) == AcpTabState::Ready);
+    settle();
+    assert_eq!(prompts_sent(&f), 3, "still above the threshold, but it already tried: {:?}", prompt_texts(&f));
 }

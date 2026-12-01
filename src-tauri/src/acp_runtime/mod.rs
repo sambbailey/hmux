@@ -267,6 +267,8 @@ enum Pending {
     Load,
     SetMode,
     SetConfig,
+    /// Setting a remembered model/effort at session start (not a user pick).
+    ApplyConfig,
     Prompt,
 }
 
@@ -310,8 +312,12 @@ struct Tab {
     /// The next adapter start makes a new session even if one is stored
     /// (a rollover); the stored id is replaced only when that session exists.
     force_new: bool,
-    /// The turn that just ran was an auto-compact: never two in a row.
-    auto_compact_turn: bool,
+    /// An auto-compact was sent and the context hasn't dropped below the
+    /// threshold since: don't try again until it has.
+    auto_compact_blocked: bool,
+    /// Which remembered picks the current session start already tried.
+    apply_model_tried: bool,
+    apply_effort_tried: bool,
     /// Skip the auto-compact after the next turn (the handoff brief turn).
     skip_auto_compact: bool,
 }
@@ -946,6 +952,12 @@ impl AcpRuntime {
 
     fn on_response(&self, agent_id: &str, tab: &mut Tab, kind: Pending, msg: &Value, hooks: &mut Vec<HookEvent>) {
         if let Some(err) = msg.get("error") {
+            if kind == Pending::ApplyConfig {
+                // A remembered pick the adapter refused: not the user's doing, nothing to announce.
+                eventlog::log(format!("acp {agent_id} ApplyConfig error: {}", err.get("message").and_then(Value::as_str).unwrap_or("error")));
+                self.apply_next(agent_id, tab);
+                return;
+            }
             if kind == Pending::SetConfig {
                 // A refused pick (e.g. an unavailable model) is not a crash.
                 let text = err.get("message").and_then(Value::as_str).unwrap_or("error");
@@ -1010,6 +1022,10 @@ impl AcpRuntime {
                     None => self.new_session(agent_id, tab),
                 }
             }
+            Pending::ApplyConfig => {
+                self.apply_config(agent_id, tab, &result["configOptions"]);
+                self.apply_next(agent_id, tab);
+            }
             Pending::SetConfig => {
                 self.apply_config(agent_id, tab, &result["configOptions"]);
                 if let Some((category, value)) = tab.pick.take() {
@@ -1044,12 +1060,15 @@ impl AcpRuntime {
                 self.set_state(agent_id, tab, AcpTabState::Ready);
                 // The next queued message continues the work: no Finished in between.
                 let hold = std::mem::take(&mut tab.hold_queue);
-                let skip_compact = std::mem::take(&mut tab.auto_compact_turn) | std::mem::take(&mut tab.skip_auto_compact);
+                let skip_compact = std::mem::take(&mut tab.skip_auto_compact);
+                if self.below_compact_threshold(agent_id) {
+                    tab.auto_compact_blocked = false;
+                }
                 if !hold && !tab.reload_after_turn && self.send_next(agent_id, tab) {
                     return;
                 }
-                if !hold && !tab.reload_after_turn && !skip_compact && self.auto_compact_due(agent_id) {
-                    tab.auto_compact_turn = true;
+                if !hold && !tab.reload_after_turn && !skip_compact && !tab.auto_compact_blocked && self.auto_compact_due(agent_id) {
+                    tab.auto_compact_blocked = true;
                     self.send_prompt(agent_id, tab, "/compact".to_string(), Vec::new());
                     return;
                 }
@@ -1089,7 +1108,24 @@ impl AcpRuntime {
 
     /// The session's mode is settled: ready, and send what was typed meanwhile.
     fn mode_set(&self, agent_id: &str, tab: &mut Tab) {
-        self.apply_saved_config(agent_id, tab);
+        tab.apply_model_tried = false;
+        tab.apply_effort_tried = false;
+        self.apply_next(agent_id, tab);
+    }
+
+    /// Set the next remembered pick (model, then effort) or, when none is left,
+    /// finish starting. One at a time: the effort list depends on the model.
+    fn apply_next(&self, agent_id: &str, tab: &mut Tab) {
+        if let (Some(sid), Some((id, value))) = (self.session_id(agent_id), self.next_saved_set(tab)) {
+            if let Some(conn) = tab.conn.as_mut() {
+                Self::request(conn, "session/set_config_option", Pending::ApplyConfig, json!({"sessionId": sid, "configId": id, "value": value}));
+                return;
+            }
+        }
+        self.start_ready(agent_id, tab);
+    }
+
+    fn start_ready(&self, agent_id: &str, tab: &mut Tab) {
         self.set_state(agent_id, tab, AcpTabState::Ready);
         if let Some((text, files)) = tab.queued.take() {
             self.send_prompt(agent_id, tab, text, files);
@@ -1118,6 +1154,12 @@ impl AcpRuntime {
         }
     }
 
+    /// The tab's context is known and below the auto-compact threshold again.
+    fn below_compact_threshold(&self, agent_id: &str) -> bool {
+        let t = self.0.core.settings().auto_compact_threshold;
+        lock(&self.0.core.store).agent(&AgentId(agent_id.to_string())).and_then(|a| a.context_pct).is_some_and(|p| p < t)
+    }
+
     /// The auto-compact setting is on and the tab's context has reached its threshold.
     fn auto_compact_due(&self, agent_id: &str) -> bool {
         let s = self.0.core.settings();
@@ -1128,25 +1170,24 @@ impl AcpRuntime {
         pct.is_some_and(|p| p >= s.auto_compact_threshold)
     }
 
-    /// Before the first prompt: set the remembered model and effort when the
-    /// adapter offers them and they aren't already current.
-    fn apply_saved_config(&self, agent_id: &str, tab: &mut Tab) {
-        let Some(sid) = self.session_id(agent_id) else { return };
+    /// The next remembered model/effort to set: offered by the adapter (as of
+    /// now) and not already current.
+    fn next_saved_set(&self, tab: &mut Tab) -> Option<(String, String)> {
         let s = self.0.core.settings();
-        let mut sets = Vec::new();
-        for (category, saved) in [("model", s.claude_model), ("thought_level", s.claude_effort)] {
-            let Some(want) = saved else { continue };
-            if let Some(o) = tab.config.iter().find(|o| o.category.as_deref() == Some(category)) {
-                if o.current != want && o.options.iter().any(|c| c.value == want) {
-                    sets.push((o.id.clone(), want));
-                }
+        let pick = |tried: &mut bool, category: &str, saved: Option<String>| -> Option<(String, String)> {
+            if std::mem::replace(tried, true) {
+                return None;
             }
-        }
-        if let Some(conn) = tab.conn.as_mut() {
-            for (id, value) in sets {
-                Self::request(conn, "session/set_config_option", Pending::SetConfig, json!({"sessionId": sid, "configId": id, "value": value}));
-            }
-        }
+            let want = saved?;
+            let o = tab.config.iter().find(|o| o.category.as_deref() == Some(category))?;
+            (o.current != want && o.options.iter().any(|c| c.value == want)).then(|| (o.id.clone(), want))
+        };
+        let mut model_tried = tab.apply_model_tried;
+        let mut effort_tried = tab.apply_effort_tried;
+        let found = pick(&mut model_tried, "model", s.claude_model).or_else(|| pick(&mut effort_tried, "thought_level", s.claude_effort));
+        tab.apply_model_tried = model_tried;
+        tab.apply_effort_tried = effort_tried;
+        found
     }
 
     /// The adapter's stdout closed.
