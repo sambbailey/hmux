@@ -674,6 +674,18 @@ pub fn acp_prompt(state: State<'_, AppState>, agent_id: String, text: String, fi
     acp(&state)?.prompt_with_files(&agent_id, text.trim(), &files).map_err(err)
 }
 
+/// The text of a Claude tab's newest assistant message.
+#[tauri::command]
+pub fn acp_last_reply(state: State<'_, AppState>, agent_id: String) -> CmdResult<Option<String>> {
+    Ok(acp(&state)?.last_reply(&agent_id))
+}
+
+/// Replace a Claude tab's session with a fresh one seeded with `brief`.
+#[tauri::command]
+pub fn acp_rollover(state: State<'_, AppState>, agent_id: String, brief: String) -> CmdResult<()> {
+    acp(&state)?.rollover(&agent_id, &brief).map_err(err)
+}
+
 /// Cancel a Claude tab's running turn.
 #[tauri::command]
 pub fn acp_cancel(state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {

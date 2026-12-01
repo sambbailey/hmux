@@ -944,3 +944,68 @@ fn unqueue_removes_and_returns_the_message() {
     assert!(f.rt.unqueue(&f.id, id).is_none());
     assert!(matches!(f.rt.send_now(&f.id, id), Err(AcpError::NotQueued)));
 }
+
+#[test]
+fn last_reply_is_newest_text_block() {
+    let f = fx(Script::default());
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("reply", || texts(&f) == ["hi", "hello"]);
+    assert_eq!(f.rt.last_reply(&f.id).as_deref(), Some("hello"));
+}
+
+#[test]
+fn last_reply_none_for_unknown_tab_and_before_any_reply() {
+    let f = fx(Script::default());
+    assert_eq!(f.rt.last_reply(&f.id), None);
+    assert_eq!(f.rt.last_reply("nope"), None);
+}
+
+#[test]
+fn rollover_starts_a_fresh_session_seeded_with_the_brief() {
+    let f = fx(Script { load: true, ..Script::default() });
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready && f.rt.blocks(&f.id, 0).len() == 2);
+    f.rt.rollover(&f.id, "B").unwrap();
+    wait_for("seed sent", || prompt_texts(&f) == [seed_prompt("B")]);
+    wait_for("ready again", || f.rt.state(&f.id) == AcpTabState::Ready);
+    assert!(!texts(&f).contains(&"first".to_string()), "old conversation gone: {:?}", texts(&f));
+    let seen = lock(&f.fake.seen);
+    assert_eq!(seen.methods.iter().filter(|m| *m == "session/new").count(), 2);
+    assert!(!seen.methods.contains(&"session/load".to_string()), "a new session, not the stored one");
+}
+
+#[test]
+fn rollover_refused_while_running() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    assert_eq!(f.rt.rollover(&f.id, "B"), Err(AcpError::Busy));
+    let stored = lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.clone().unwrap();
+    assert_eq!(stored.session_id.as_deref(), Some("sess-1"), "session untouched");
+}
+
+#[test]
+fn rollover_refused_with_a_queued_message() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.prompt(&f.id, "second").unwrap();
+    f.rt.stop(&f.id);
+    assert_eq!(queued_texts(&f), ["second"]);
+    assert_eq!(f.rt.rollover(&f.id, "B"), Err(AcpError::Busy));
+}
+
+#[test]
+fn rollover_rejects_a_blank_brief() {
+    let f = fx(Script::default());
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    assert_eq!(f.rt.rollover(&f.id, "  \n "), Err(AcpError::Empty));
+    assert_eq!(f.rt.blocks(&f.id, 0).len(), 2, "conversation kept");
+}
+
+#[test]
+fn rollover_of_a_non_claude_agent_is_unknown() {
+    let f = fx(Script::default());
+    assert_eq!(f.rt.rollover("nope", "B"), Err(AcpError::UnknownAgent));
+}

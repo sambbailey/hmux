@@ -67,6 +67,8 @@ pub enum AcpError {
     NoSuchPermission,
     /// That queued message was already sent or removed.
     NotQueued,
+    /// A rollover brief with no text.
+    Empty,
     Io(String),
 }
 
@@ -77,12 +79,33 @@ impl std::fmt::Display for AcpError {
             AcpError::UnknownAgent => write!(f, "not a Claude tab"),
             AcpError::NoSuchPermission => write!(f, "that permission request is no longer open"),
             AcpError::NotQueued => write!(f, "that message is no longer queued"),
+            AcpError::Empty => write!(f, "the brief is empty"),
             AcpError::Io(e) => write!(f, "{e}"),
         }
     }
 }
 
 impl std::error::Error for AcpError {}
+
+/// The first prompt of a rolled-over session: the brief, then a request to wait.
+pub fn seed_prompt(brief: &str) -> String {
+    format!(
+        "This continues an earlier session that was rolled over to save context. Brief from that session:\n\n{}\n\nReply in one line that you're ready, then wait for my next instruction.",
+        brief.trim()
+    )
+}
+
+#[cfg(test)]
+mod seed_tests {
+    use super::seed_prompt;
+
+    #[test]
+    fn seed_prompt_wraps_brief() {
+        let s = seed_prompt("  Goal: ship it \n");
+        assert!(s.contains("Goal: ship it"));
+        assert!(s.contains("you're ready"));
+    }
+}
 
 /// A message typed while Claude was busy, sent when the turn ends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -560,6 +583,50 @@ impl AcpRuntime {
     /// the stored session again (no stored session leaves it not started).
     pub fn reload(&self, agent_id: &str) {
         self.reload_inner(agent_id, false);
+    }
+
+    /// The text of the tab's newest assistant message, if any.
+    pub fn last_reply(&self, agent_id: &str) -> Option<String> {
+        let tabs = lock(&self.0.tabs);
+        tabs.get(agent_id)?.conv.blocks_from(0).iter().rev().find_map(|b| match &b.block {
+            Block::Text { text } => Some(text.clone()),
+            _ => None,
+        })
+    }
+
+    /// Replace the tab's session with a fresh one seeded with `brief`: the
+    /// stored session id is dropped (Claude keeps the old session on disk),
+    /// the conversation is cleared and the seed prompt starts the new session.
+    /// Only an idle tab with nothing queued; the tab itself stays.
+    pub fn rollover(&self, agent_id: &str, brief: &str) -> Result<(), AcpError> {
+        {
+            let store = lock(&self.0.core.store);
+            store.agent(&AgentId(agent_id.to_string())).filter(|a| a.acp.is_some()).ok_or(AcpError::UnknownAgent)?;
+        }
+        if brief.trim().is_empty() {
+            return Err(AcpError::Empty);
+        }
+        {
+            let mut tabs = lock(&self.0.tabs);
+            let tab = tabs.entry(agent_id.to_string()).or_default();
+            let idle = matches!(tab.state(), AcpTabState::Ready | AcpTabState::NotStarted);
+            if !idle || !tab.queue.is_empty() || tab.queued.is_some() {
+                return Err(AcpError::Busy);
+            }
+            Self::kill(agent_id, tab);
+            tab.permissions.clear();
+            tab.reload_after_turn = false;
+            tab.conv = Conversation::default();
+            self.set_state(agent_id, tab, AcpTabState::NotStarted);
+            let mut store = lock(&self.0.core.store);
+            if store.set_acp_session_id(&AgentId(agent_id.to_string()), None) {
+                if let Err(e) = store.save() {
+                    eventlog::log(format!("store save failed: {e:#}"));
+                }
+            }
+        }
+        self.0.sink.blocks_changed(agent_id, 0);
+        self.prompt(agent_id, &seed_prompt(brief))
     }
 
     /// Reload only if the tab is idle right now (checked under the lock), so a

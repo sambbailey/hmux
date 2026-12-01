@@ -343,6 +343,8 @@ pub fn run() {
             commands::acp_set_config,
             commands::acp_resume,
             commands::acp_reload,
+            commands::acp_last_reply,
+            commands::acp_rollover,
             commands::acp_login,
             commands::acp_auth_status,
             commands::acp_auth_login,
