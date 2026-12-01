@@ -655,7 +655,10 @@ impl AcpRuntime {
         // Git runs here with no lock held.
         let wt = (|| {
             let root = lock(&self.0.subs.worktree_root).clone().filter(|_| want_wt)?;
-            let repo = worktree::repo_root(ws_path.as_ref()?)?;
+            let Some(repo) = ws_path.as_ref().and_then(|p| worktree::repo_root(p)) else {
+                eventlog::log(format!("acp {lead} worktree skipped: not a git repo"));
+                return None;
+            };
             match worktree::create(&repo, &root.join(&ws.0), base_name) {
                 Ok(wt) => Some(wt),
                 Err(e) => {
