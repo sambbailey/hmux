@@ -634,7 +634,7 @@ impl AcpRuntime {
     /// What the assistant wrote in the tab's latest turn (top-level text), if anything.
     pub fn last_reply(&self, agent_id: &str) -> Option<String> {
         let tabs = lock(&self.0.tabs);
-        reply_since_last_prompt(&tabs.get(agent_id)?.conv.blocks_from(0))
+        reply_since_last_prompt(tabs.get(agent_id)?.conv.blocks_from(0))
     }
 
     /// Replace the tab's session with a fresh one seeded with `brief`: the
