@@ -143,10 +143,9 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
         return Some(with_id(Response::err(0, "unauthorized", "not this Claude tab's subagent tools"), req.id));
     };
     if let Some(res) = team_op(rt, lead, tool, args) {
-        let r = match (res, role) {
-            (Ok(body), CallerRole::Lead) => text(rt, lead, body),
-            (Ok(body), CallerRole::Teammate) => Response::ok(0, json!({"text": body})),
-            (Err(e), _) => fail(e),
+        let r = match res {
+            Ok(body) => text(rt, lead, body),
+            Err(e) => fail(e),
         };
         return Some(with_id(r, req.id));
     }
@@ -171,7 +170,8 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
                             t.push_str(&format!(" It works on branch {b}."));
                         }
                         text(rt, lead, t)
-                    }                    Ok(s) if args.get("background").and_then(Value::as_bool).unwrap_or(true) => {
+                    }
+                    Ok(s) if args.get("background").and_then(Value::as_bool).unwrap_or(true) => {
                         text(rt, lead, format!("Started subagent \"{}\" (id {}). It works in the background; you will be told when it finishes.", s.name, s.id))
                     }
                     Ok(s) => match rt.wait_subagent(lead, &s.id) {

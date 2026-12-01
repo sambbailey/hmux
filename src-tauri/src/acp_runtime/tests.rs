@@ -2879,3 +2879,23 @@ fn task_tools_render_plain_lines() {
     assert_eq!(mcp_err_code(&r), "task");
     assert!(mcp_text(&call("team_tasks", json!({}))).starts_with("#1 [claimed by alpha] docs"));
 }
+
+#[test]
+fn teammate_tool_result_carries_its_queued_notes() {
+    let f = fx(Script::default());
+    let (a, b) = two_mates(&f);
+    for i in 0..7 {
+        let (from, to) = if i % 2 == 0 { (&a.id, "beta") } else { (&b.id, "alpha") };
+        f.rt.team_message(from, to, &format!("m{i}")).unwrap();
+        if i < 6 {
+            wait_for("turn started", || peer_texts(&f) > i);
+        }
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(sub_info(&f, &b.id).pending_notes.iter().any(|n| matches!(n, NoteKind::PeerMessage { text, .. } if text == "m6")));
+    let tok = f.rt.issue_token(&b.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&b.id, "team_tasks", &tok, json!({}))).unwrap();
+    let t = mcp_text(&r);
+    assert!(t.contains("m6"), "{t}");
+    assert!(sub_info(&f, &b.id).pending_notes.is_empty());
+}
