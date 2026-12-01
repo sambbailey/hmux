@@ -47,6 +47,8 @@ struct Script {
     /// After the `model` option is set the adapter reports these options instead
     /// (a model with a different effort list).
     after_model: Vec<Value>,
+    /// What the adapter answers a prompt with (default "hello").
+    reply: Option<String>,
 }
 
 #[derive(Default)]
@@ -65,6 +67,8 @@ struct Seen {
     set_configs: Vec<Value>,
     /// Params of the last `session/set_mode`.
     set_mode: Option<Value>,
+    /// Params of every `session/new` / `session/load`, in order.
+    all_session_params: Vec<Value>,
 }
 
 struct Fake {
@@ -102,6 +106,7 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                     "protocolVersion": 1, "agentCapabilities": {"loadSession": script.load}, "authMethods": []}})),
                 (Some("session/new"), Some(id)) | (Some("session/load"), Some(id)) => {
                     lock(&seen).session_params = Some(m["params"].clone());
+                    lock(&seen).all_session_params.push(m["params"].clone());
                     if script.logged_out {
                         send(&mut out, json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "Authentication required"}}));
                     } else if method.as_deref() == Some("session/load") {
@@ -177,7 +182,7 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                             "options": [{"optionId": "allow-once", "name": "Yes", "kind": "allow_once"},
                                         {"optionId": "reject", "name": "No", "kind": "reject_once"}]}}));
                     } else if !script.hang {
-                        send(&mut out, update(sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hello"}})));
+                        send(&mut out, update(sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": script.reply.clone().unwrap_or_else(|| "hello".into())}})));
                         send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}}));
                         prompt_id = None;
                     }
@@ -249,6 +254,7 @@ struct RecSink {
     config_errors: Mutex<Vec<(String, String)>>,
     settings: Mutex<Vec<hmux_core::settings::Settings>>,
     queues: Mutex<Vec<(String, Vec<AcpQueued>)>>,
+    sub_events: Mutex<Vec<String>>,
 }
 
 impl AcpSink for RecSink {
@@ -278,6 +284,9 @@ impl AcpSink for RecSink {
     }
     fn queue_changed(&self, agent_id: &str, queue: &[AcpQueued]) {
         lock(&self.queues).push((agent_id.into(), queue.to_vec()));
+    }
+    fn subagents_changed(&self, lead_id: &str) {
+        lock(&self.sub_events).push(lead_id.into());
     }
 }
 
@@ -939,7 +948,7 @@ fn send_now_while_idle_sends_at_once() {
     let f = fx(Script::default());
     ready(&f);
     // Queued while busy, then the tab went idle with it still waiting (e.g. after a crash and restart).
-    lock(&f.rt.0.tabs).get_mut(&f.id).unwrap().queue.push_back(AcpQueued { id: 7, text: "later".into(), files: vec![] });
+    lock(&f.rt.0.tabs).get_mut(&f.id).unwrap().queue.push_back(AcpQueued { id: 7, text: "later".into(), files: vec![], origin: Origin::Owner });
     f.rt.send_now(&f.id, 7).unwrap();
     wait_for("sent", || prompt_texts(&f) == ["hi", "later"]);
     assert!(f.rt.queue(&f.id).is_empty());
@@ -1226,4 +1235,176 @@ fn auto_compact_does_not_repeat_every_other_turn_while_context_stays_high() {
     wait_for("ready 2", || f.rt.state(&f.id) == AcpTabState::Ready);
     settle();
     assert_eq!(prompts_sent(&f), 3, "still above the threshold, but it already tried: {:?}", prompt_texts(&f));
+}
+
+// ---- subagents ----
+
+use super::notes::{Origin, CLIP};
+use super::subagents::SpawnedSub;
+
+fn sub_script() -> Script {
+    Script {
+        config: vec![
+            json!({"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
+                   "options": [{"value": "default", "name": "Manual"}, {"value": "bypassPermissions", "name": "Bypass"}]}),
+            json!({"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "default",
+                   "options": [{"value": "default", "name": "Default"}, {"value": "opus", "name": "Opus"}]}),
+            json!({"id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": "medium",
+                   "options": [{"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"}]}),
+        ],
+        ..Script::default()
+    }
+}
+
+fn spawn(f: &Fx, name: &str, prompt: &str) -> SpawnedSub {
+    f.rt.spawn_subagent(&f.id, Some(name), prompt, None).unwrap()
+}
+
+fn sub_ready(f: &Fx, s: &SpawnedSub) {
+    wait_for("subagent ready", || f.rt.state(&s.id) == AcpTabState::Ready && !f.rt.blocks(&s.id, 0).is_empty());
+}
+
+#[test]
+fn spawn_subagent_starts_a_session_and_runs_the_prompt_as_lead_origin() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    let s = spawn(&f, "tests", "go");
+    assert_eq!(s.name, "tests");
+    wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
+    assert_eq!(f.rt.subagents(&f.id)[0].origin_running, Some(Origin::Lead));
+    {
+        let store = lock(&f.core.store);
+        let parent = store.agent(&AgentId(s.id.clone())).unwrap().acp.as_ref().unwrap().parent_id.clone();
+        assert_eq!(parent.as_deref(), Some(f.id.as_str()));
+    }
+    let seen = lock(&f.fake.seen);
+    let p = seen.session_params.as_ref().unwrap();
+    assert_eq!(p["mcpServers"], json!([]));
+    let opts = &p["_meta"]["claudeCode"]["options"];
+    assert_eq!(opts["settingSources"], json!([]));
+    for t in ["Agent", "Task", "SendMessage", "TeamCreate", "TeamDelete"] {
+        assert!(opts["disallowedTools"].as_array().unwrap().contains(&json!(t)), "{t} not disabled: {opts}");
+    }
+}
+
+#[test]
+fn subagent_copies_leads_current_mode_model_and_effort() {
+    let f = fx(sub_script());
+    ready(&f);
+    f.rt.set_config(&f.id, "model", "opus").unwrap();
+    f.rt.set_config(&f.id, "mode", "bypassPermissions").unwrap();
+    wait_for("lead picks", || {
+        let c = f.rt.config(&f.id);
+        c.iter().any(|o| o.id == "model" && o.current == "opus") && c.iter().any(|o| o.id == "mode" && o.current == "bypassPermissions")
+    });
+    // The saved defaults say otherwise: the copy comes from the lead tab.
+    f.core.update_settings(hmux_core::settings::Settings { claude_mode: "default".into(), default_model: None, ..f.core.settings() }).unwrap();
+    let s = spawn(&f, "tests", "go");
+    sub_ready(&f, &s);
+    let seen = lock(&f.fake.seen);
+    assert_eq!(seen.set_mode, Some(json!({"sessionId": "sess-1", "modeId": "bypassPermissions"})));
+    let model_sets = seen.set_configs.iter().filter(|c| c["configId"] == "model" && c["value"] == "opus").count();
+    assert_eq!(model_sets, 2, "once for the lead's own pick, once for the subagent: {:?}", seen.set_configs);
+}
+
+#[test]
+fn a_pick_in_a_subagent_tab_does_not_change_the_saved_defaults() {
+    let f = fx(sub_script());
+    let s = spawn(&f, "tests", "go");
+    sub_ready(&f, &s);
+    let before = f.core.settings();
+    f.rt.set_config(&s.id, "effort", "low").unwrap();
+    wait_for("effort low", || f.rt.config(&s.id).iter().any(|o| o.id == "effort" && o.current == "low"));
+    f.rt.set_config(&s.id, "mode", "bypassPermissions").unwrap();
+    wait_for("mode bypass", || f.rt.config(&s.id).iter().any(|o| o.id == "mode" && o.current == "bypassPermissions"));
+    assert_eq!(f.core.settings(), before);
+    assert!(lock(&f.sink.settings).is_empty());
+}
+
+#[test]
+fn wait_subagent_returns_final_message_clipped() {
+    let f = fx(Script { reply: Some("x".repeat(6000)), ..Script::default() });
+    let s = spawn(&f, "tests", "go");
+    let r = f.rt.wait_subagent(&f.id, "tests").unwrap();
+    assert!(r.chars().count() <= CLIP + 16, "{}", r.chars().count());
+    assert!(r.ends_with("…clipped"));
+    sub_ready(&f, &s);
+    // Idle now: a later wait returns the last reply at once.
+    assert_eq!(f.rt.wait_subagent(&f.id, &s.id).unwrap(), r);
+}
+
+#[test]
+fn wait_subagent_errors_when_adapter_crashes() {
+    let f = fx(Script { crash_with: Some("boom".into()), ..Script::default() });
+    spawn(&f, "tests", "go");
+    assert_eq!(f.rt.wait_subagent(&f.id, "tests"), Err(AcpError::SubagentCrashed));
+}
+
+#[test]
+fn message_subagent_unknown_removed_and_ambiguous_errors() {
+    let f = fx(Script::default());
+    assert_eq!(f.rt.message_subagent(&f.id, "nope", "x"), Err(AcpError::UnknownAgent));
+    assert_eq!(f.rt.wait_subagent(&f.id, "nope"), Err(AcpError::UnknownAgent));
+    let a = spawn(&f, "tests", "go");
+    spawn(&f, "Tests", "go");
+    assert_eq!(f.rt.message_subagent(&f.id, "TESTS", "x"), Err(AcpError::AmbiguousSubagent));
+    assert!(f.rt.message_subagent(&f.id, "tests", "x").is_ok(), "an exact name wins");
+    f.rt.remove_subagent(&f.id, &a.id).unwrap();
+    assert_eq!(f.rt.message_subagent(&f.id, &a.id, "x"), Err(AcpError::UnknownAgent));
+}
+
+#[test]
+fn owner_prompt_in_subagent_tab_sets_owner_origin() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    let s = spawn(&f, "tests", "go");
+    wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
+    f.rt.cancel(&s.id);
+    wait_for("ready", || f.rt.state(&s.id) == AcpTabState::Ready);
+    f.rt.prompt(&s.id, "hey").unwrap();
+    wait_for("running again", || f.rt.state(&s.id) == AcpTabState::Running);
+    assert_eq!(f.rt.subagents(&f.id)[0].origin_running, Some(Origin::Owner));
+}
+
+#[test]
+fn cancel_lead_cancels_foreground_wait_but_not_background_subagent() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    let a = spawn(&f, "fg", "go");
+    let b = spawn(&f, "bg", "go");
+    wait_for("both running", || f.rt.state(&a.id) == AcpTabState::Running && f.rt.state(&b.id) == AcpTabState::Running);
+    let rt = f.rt.clone();
+    let lead = f.id.clone();
+    let waiter = std::thread::spawn(move || rt.wait_subagent(&lead, "fg"));
+    wait_for("foreground registered", || f.rt.foreground_waits(&f.id) == 1);
+    f.rt.cancel(&f.id);
+    assert_eq!(waiter.join().unwrap(), Err(AcpError::Cancelled));
+    wait_for("fg cancelled", || f.rt.state(&a.id) == AcpTabState::Ready);
+    assert_eq!(f.rt.state(&b.id), AcpTabState::Running, "background subagent keeps running");
+    let cancels = lock(&f.fake.seen).methods.iter().filter(|m| *m == "session/cancel").count();
+    assert_eq!(cancels, 1);
+}
+
+#[test]
+fn stop_keeps_session_remove_deletes_agent() {
+    let f = fx(Script::default());
+    let s = spawn(&f, "tests", "go");
+    sub_ready(&f, &s);
+    f.rt.stop(&s.id);
+    assert_eq!(f.rt.state(&s.id), AcpTabState::NotStarted);
+    {
+        let store = lock(&f.core.store);
+        let a = store.agent(&AgentId(s.id.clone())).expect("kept");
+        assert_eq!(a.acp.as_ref().unwrap().session_id.as_deref(), Some("sess-1"));
+    }
+    f.rt.remove_subagent(&f.id, "tests").unwrap();
+    assert!(lock(&f.core.store).agent(&AgentId(s.id.clone())).is_none());
+    assert!(lock(&f.rt.0.tabs).get(&s.id).is_none());
+}
+
+#[test]
+fn removing_the_lead_tab_ends_its_subagents() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    let s = spawn(&f, "tests", "go");
+    wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
+    f.rt.forget(&f.id);
+    assert!(lock(&f.rt.0.tabs).get(&s.id).is_none());
+    assert!(f.fake.killed.load(Ordering::SeqCst));
 }

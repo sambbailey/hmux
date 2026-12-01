@@ -12,11 +12,12 @@ const OPEN: &str = "<hmux-note>";
 const CLOSE: &str = "</hmux-note>";
 
 /// Who started a subagent turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Origin {
     /// The lead, through `spawn_agent` or `message_agent`.
     Lead,
     /// The owner, typing in the subagent's tab.
+    #[default]
     Owner,
 }
 
@@ -40,16 +41,20 @@ pub enum Delivery {
     QueueNote,
 }
 
-/// Escape marker characters and clip to [`CLIP`].
-fn clean(s: &str) -> String {
-    let escaped = s.replace('<', "‹");
-    if escaped.chars().count() > CLIP {
-        let mut t: String = escaped.chars().take(CLIP).collect();
+/// `s` cut to [`CLIP`] chars, with a marker when it was cut.
+pub fn clip(s: &str) -> String {
+    if s.chars().count() > CLIP {
+        let mut t: String = s.chars().take(CLIP).collect();
         t.push_str("…clipped");
         t
     } else {
-        escaped
+        s.to_string()
     }
+}
+
+/// Escape marker characters and clip to [`CLIP`].
+fn clean(s: &str) -> String {
+    clip(&s.replace('<', "‹"))
 }
 
 fn plain_note(n: &NoteKind) -> String {

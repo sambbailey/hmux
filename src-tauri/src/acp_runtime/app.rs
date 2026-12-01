@@ -44,6 +44,12 @@ pub struct AcpQueueEvent {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AcpSubagentsEvent {
+    pub agent_id: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AcpConfigErrorEvent {
     pub agent_id: String,
     pub message: String,
@@ -96,6 +102,11 @@ impl AcpSink for AppAcpSink {
     fn queue_changed(&self, agent_id: &str, queue: &[AcpQueued]) {
         if let Err(e) = self.0.emit("acp-queue", AcpQueueEvent { agent_id: agent_id.into(), queue: queue.to_vec() }) {
             eventlog::log(format!("emit acp-queue failed: {e}"));
+        }
+    }
+    fn subagents_changed(&self, lead_id: &str) {
+        if let Err(e) = self.0.emit("acp-subagents", AcpSubagentsEvent { agent_id: lead_id.into() }) {
+            eventlog::log(format!("emit acp-subagents failed: {e}"));
         }
     }
     fn settings_changed(&self, settings: &hmux_core::settings::Settings) {

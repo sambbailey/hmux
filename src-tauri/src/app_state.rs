@@ -1803,6 +1803,7 @@ mod tests {
             fn agent_status(&self, _: &str, _: Status) {}
             fn settings_changed(&self, _: &Settings) {}
             fn queue_changed(&self, _: &str, _: &[crate::acp_runtime::AcpQueued]) {}
+            fn subagents_changed(&self, _: &str) {}
         }
 
         /// The ACP runtime locks tabs → store, so hmux must never call into it

@@ -14,6 +14,7 @@ pub mod auth;
 pub mod blocks;
 pub mod launch;
 pub mod notes;
+pub mod subagents;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -31,6 +32,7 @@ use crate::eventlog;
 use crate::hooks_runtime::{handle_msg_with, EventSink};
 pub use blocks::{Block, ChatBlock, Conversation};
 pub use launch::LaunchError;
+pub use notes::Origin;
 
 /// ACP's "authentication required" error code.
 const AUTH_REQUIRED: i64 = -32000;
@@ -70,6 +72,12 @@ pub enum AcpError {
     NotQueued,
     /// A rollover brief with no text.
     Empty,
+    /// A subagent name that matches more than one subagent of the lead.
+    AmbiguousSubagent,
+    /// The subagent's adapter died before its turn ended.
+    SubagentCrashed,
+    /// The wait was cancelled with the lead's turn.
+    Cancelled,
     Io(String),
 }
 
@@ -81,6 +89,9 @@ impl std::fmt::Display for AcpError {
             AcpError::NoSuchPermission => write!(f, "that permission request is no longer open"),
             AcpError::NotQueued => write!(f, "that message is no longer queued"),
             AcpError::Empty => write!(f, "the brief is empty"),
+            AcpError::AmbiguousSubagent => write!(f, "more than one subagent has that name; use its id"),
+            AcpError::SubagentCrashed => write!(f, "the subagent's adapter stopped"),
+            AcpError::Cancelled => write!(f, "cancelled"),
             AcpError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -158,6 +169,9 @@ pub struct AcpQueued {
     pub text: String,
     /// Attached files (absolute paths).
     pub files: Vec<String>,
+    /// Who sent it (a subagent's tab can be fed by its lead or its owner).
+    #[serde(skip)]
+    pub origin: Origin,
 }
 
 /// A slash command the adapter advertises (`available_commands_update`).
@@ -247,6 +261,8 @@ pub trait AcpSink: Send + Sync {
     fn settings_changed(&self, settings: &hmux_core::settings::Settings);
     /// The tab's queue of messages waiting for the turn to end changed.
     fn queue_changed(&self, agent_id: &str, queue: &[AcpQueued]);
+    /// The set or state of the lead's subagents changed (the view asks again).
+    fn subagents_changed(&self, lead_id: &str);
 }
 
 /// A started adapter: its pipes and a way to end it.
@@ -321,6 +337,17 @@ struct Tab {
     apply_effort_tried: bool,
     /// Skip the auto-compact after the next turn (the handoff brief turn).
     skip_auto_compact: bool,
+    /// The lead's agent id when this tab is a subagent.
+    parent: Option<String>,
+    /// Who started the turn in progress (subagent tabs).
+    turn_origin: Option<Origin>,
+    /// Who started the prompt about to be sent; consumed by `send_prompt`.
+    next_origin: Option<Origin>,
+    /// Who sent `queued`, the prompt waiting for the adapter to start.
+    queued_origin: Origin,
+    /// Mode, model and effort copied from the lead at spawn; used instead of
+    /// the saved defaults when the session starts.
+    start_picks: Option<subagents::StartPicks>,
 }
 
 impl Tab {
@@ -335,6 +362,7 @@ struct Inner {
     launcher: Launcher,
     tabs: Mutex<HashMap<String, Tab>>,
     next_gen: Mutex<u64>,
+    subs: subagents::Shared,
 }
 
 /// Every Claude tab's adapter connection and conversation.
@@ -357,7 +385,7 @@ fn line(v: &Value) -> String {
 
 impl AcpRuntime {
     pub fn new(core: Arc<CoreState>, sink: Arc<dyn AcpSink>, launcher: Launcher) -> AcpRuntime {
-        AcpRuntime(Arc::new(Inner { core, sink, launcher, tabs: Mutex::new(HashMap::new()), next_gen: Mutex::new(0) }))
+        AcpRuntime(Arc::new(Inner { core, sink, launcher, tabs: Mutex::new(HashMap::new()), next_gen: Mutex::new(0), subs: Default::default() }))
     }
 
     /// The tab's state.
@@ -423,6 +451,11 @@ impl AcpRuntime {
     /// [`AcpRuntime::prompt`] with files attached (absolute paths), sent as
     /// ACP `resource_link`s after the text.
     pub fn prompt_with_files(&self, agent_id: &str, text: &str, files: &[String]) -> Result<(), AcpError> {
+        self.prompt_from(agent_id, text, files, Origin::Owner)
+    }
+
+    /// [`AcpRuntime::prompt_with_files`] for a prompt started by `origin`.
+    pub(crate) fn prompt_from(&self, agent_id: &str, text: &str, files: &[String], origin: Origin) -> Result<(), AcpError> {
         let cwd = {
             let store = lock(&self.0.core.store);
             let a = store.agent(&AgentId(agent_id.to_string())).filter(|a| a.acp.is_some()).ok_or(AcpError::UnknownAgent)?;
@@ -430,19 +463,22 @@ impl AcpRuntime {
         };
         let mut tabs = lock(&self.0.tabs);
         let tab = tabs.entry(agent_id.to_string()).or_default();
+        self.adopt_parent(agent_id, tab);
         match tab.state() {
             AcpTabState::Starting if tab.queued.is_none() => {
                 // Loading a stored session: the prompt goes out once it's ready.
                 tab.queued = Some((text.to_string(), files.to_vec()));
+                tab.queued_origin = origin;
                 return Ok(());
             }
             AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. } => {
                 tab.next_queued_id += 1;
-                tab.queue.push_back(AcpQueued { id: tab.next_queued_id, text: text.to_string(), files: files.to_vec() });
+                tab.queue.push_back(AcpQueued { id: tab.next_queued_id, text: text.to_string(), files: files.to_vec(), origin });
                 self.0.sink.queue_changed(agent_id, tab.queue.make_contiguous());
                 return Ok(());
             }
             AcpTabState::Ready if tab.conn.is_some() => {
+                tab.next_origin = Some(origin);
                 self.send_prompt(agent_id, tab, text.to_string(), files.to_vec());
                 return Ok(());
             }
@@ -450,6 +486,7 @@ impl AcpRuntime {
         }
         // Not running: start the adapter; the prompt goes out once it's ready.
         tab.queued = Some((text.to_string(), files.to_vec()));
+        tab.queued_origin = origin;
         self.start(agent_id, tab, &cwd);
         Ok(())
     }
@@ -503,6 +540,7 @@ impl AcpRuntime {
     fn send_next(&self, agent_id: &str, tab: &mut Tab) -> bool {
         let Some(q) = tab.queue.pop_front() else { return false };
         self.0.sink.queue_changed(agent_id, tab.queue.make_contiguous());
+        tab.next_origin = Some(q.origin);
         self.send_prompt(agent_id, tab, q.text, q.files);
         true
     }
@@ -520,6 +558,7 @@ impl AcpRuntime {
         };
         let mut tabs = lock(&self.0.tabs);
         let tab = tabs.entry(agent_id.to_string()).or_default();
+        self.adopt_parent(agent_id, tab);
         if tab.conn.is_some() || tab.state() != AcpTabState::NotStarted {
             return false;
         }
@@ -579,6 +618,11 @@ impl AcpRuntime {
     }
 
     fn cancel_turn(&self, agent_id: &str, hold_queue: bool) {
+        // A lead blocked in spawn_agent / wait_agent: its foreground subagent
+        // turns end with it (background ones keep running).
+        for sub in self.take_foreground(agent_id) {
+            self.cancel_turn(&sub, true);
+        }
         let mut tabs = lock(&self.0.tabs);
         let Some(tab) = tabs.get_mut(agent_id) else { return };
         tab.hold_queue = hold_queue;
@@ -740,8 +784,11 @@ impl AcpRuntime {
     /// The agent is gone: end the adapter and forget the tab.
     pub fn forget(&self, agent_id: &str) {
         let mut tabs = lock(&self.0.tabs);
-        if let Some(mut tab) = tabs.remove(agent_id) {
-            Self::kill(agent_id, &mut tab);
+        let subs: Vec<String> = tabs.iter().filter(|(_, t)| t.parent.as_deref() == Some(agent_id)).map(|(id, _)| id.clone()).collect();
+        for id in subs.iter().map(String::as_str).chain(std::iter::once(agent_id)) {
+            if let Some(mut tab) = tabs.remove(id) {
+                Self::kill(id, &mut tab);
+            }
         }
     }
 
@@ -777,6 +824,9 @@ impl AcpRuntime {
         if tab.state.as_ref() != Some(&state) {
             tab.state = Some(state.clone());
             self.0.sink.state_changed(agent_id, &state);
+            if let Some(lead) = tab.parent.as_deref() {
+                self.0.sink.subagents_changed(lead);
+            }
         }
     }
 
@@ -793,6 +843,7 @@ impl AcpRuntime {
         if tab.conn.is_none() {
             return;
         }
+        tab.turn_origin = Some(tab.next_origin.take().unwrap_or_default());
         // Status first: the turn's end must land after its start.
         self.hook(agent_id, HookEvent::PromptSubmitted);
         let conn = tab.conn.as_mut().expect("checked above");
@@ -995,6 +1046,7 @@ impl AcpRuntime {
                 tab.conv.apply(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("Error: {text}")}}));
                 self.0.sink.blocks_changed(agent_id, tab.conv.len().saturating_sub(1));
                 self.set_state(agent_id, tab, AcpTabState::Ready);
+                self.finish_turn(agent_id, tab);
                 hooks.push(HookEvent::Stopped { last_message: None });
             } else {
                 Self::kill(agent_id, tab);
@@ -1016,7 +1068,7 @@ impl AcpRuntime {
                         let cwd = self.cwd(agent_id);
                         if let Some(conn) = tab.conn.as_mut() {
                             Self::request(conn, "session/load", Pending::Load, json!({
-                                "sessionId": sid, "cwd": cwd, "mcpServers": [], "_meta": isolation_meta(),
+                                "sessionId": sid, "cwd": cwd, "mcpServers": [], "_meta": self.session_meta(agent_id),
                             }));
                         }
                     }
@@ -1030,7 +1082,10 @@ impl AcpRuntime {
             Pending::SetConfig => {
                 self.apply_config(agent_id, tab, &result["configOptions"]);
                 if let Some((category, value)) = tab.pick.take() {
-                    self.save_pick(&category, &value);
+                    // A subagent's picks are its own: never the saved defaults.
+                    if tab.parent.is_none() {
+                        self.save_pick(&category, &value);
+                    }
                 }
                 // Always answer the pick, even when nothing changed, so the UI settles.
                 self.0.sink.config_changed(agent_id, &tab.config);
@@ -1059,6 +1114,7 @@ impl AcpRuntime {
             Pending::Prompt => {
                 tab.permissions.clear();
                 self.set_state(agent_id, tab, AcpTabState::Ready);
+                self.finish_turn(agent_id, tab);
                 // The next queued message continues the work: no Finished in between.
                 let hold = std::mem::take(&mut tab.hold_queue);
                 let skip_compact = std::mem::take(&mut tab.skip_auto_compact);
@@ -1094,14 +1150,14 @@ impl AcpRuntime {
     fn new_session(&self, agent_id: &str, tab: &mut Tab) {
         let cwd = self.cwd(agent_id);
         if let Some(conn) = tab.conn.as_mut() {
-            Self::request(conn, "session/new", Pending::New, json!({"cwd": cwd, "mcpServers": [], "_meta": isolation_meta()}));
+            Self::request(conn, "session/new", Pending::New, json!({"cwd": cwd, "mcpServers": [], "_meta": self.session_meta(agent_id)}));
         }
     }
 
     /// Start the session in the saved Claude tab mode (Manual unless picked).
     fn set_mode(&self, agent_id: &str, tab: &mut Tab) {
         let Some(sid) = self.session_id(agent_id) else { return };
-        let mode = self.0.core.settings().claude_mode;
+        let mode = tab.start_picks.as_ref().and_then(|p| p.mode.clone()).unwrap_or_else(|| self.0.core.settings().claude_mode);
         if let Some(conn) = tab.conn.as_mut() {
             Self::request(conn, "session/set_mode", Pending::SetMode, json!({"sessionId": sid, "modeId": mode}));
         }
@@ -1129,6 +1185,7 @@ impl AcpRuntime {
     fn start_ready(&self, agent_id: &str, tab: &mut Tab) {
         self.set_state(agent_id, tab, AcpTabState::Ready);
         if let Some((text, files)) = tab.queued.take() {
+            tab.next_origin = Some(std::mem::take(&mut tab.queued_origin));
             self.send_prompt(agent_id, tab, text, files);
         } else if !tab.hold_queue {
             self.send_next(agent_id, tab);
@@ -1174,6 +1231,10 @@ impl AcpRuntime {
     /// now) and not already current.
     fn next_saved_set(&self, tab: &mut Tab) -> Option<(String, String)> {
         let s = self.0.core.settings();
+        let (saved_model, saved_effort) = match &tab.start_picks {
+            Some(p) => (p.model.clone().or(s.default_model), p.effort.clone().or(s.claude_effort)),
+            None => (s.default_model, s.claude_effort),
+        };
         let pick = |tried: &mut bool, category: &str, saved: Option<String>| -> Option<(String, String)> {
             if std::mem::replace(tried, true) {
                 return None;
@@ -1188,7 +1249,7 @@ impl AcpRuntime {
         };
         let mut model_tried = tab.apply_model_tried;
         let mut effort_tried = tab.apply_effort_tried;
-        let found = pick(&mut model_tried, "model", s.default_model).or_else(|| pick(&mut effort_tried, "thought_level", s.claude_effort));
+        let found = pick(&mut model_tried, "model", saved_model).or_else(|| pick(&mut effort_tried, "thought_level", saved_effort));
         tab.apply_model_tried = model_tried;
         tab.apply_effort_tried = effort_tried;
         found
@@ -1227,6 +1288,7 @@ impl AcpRuntime {
             }
         };
         eventlog::log(format!("acp {agent_id} adapter exited gen {gen} crashed {crashed}"));
+        self.notify_waiters();
         if crashed {
             let _ = self.0.core.set_status_direct(agent_id, Status::Stopped, "adapter exited", &mut StatusSink(&*self.0.sink));
         }
