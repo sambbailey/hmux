@@ -250,6 +250,14 @@ export interface SettingsDto {
   agentTeams: boolean;
   /** Permission mode Claude tabs start in (the last one picked in a tab's footer); `default` = Manual. */
   claudeMode?: string;
+  /** The model last picked in a Claude tab (an adapter value); new tabs start with it. */
+  claudeModel?: string;
+  /** The effort last picked in a Claude tab. */
+  claudeEffort?: string;
+  /** Compact a Claude tab's conversation by itself when its context reaches the threshold. */
+  autoCompact?: boolean;
+  /** Percent of the context window, 50–95. */
+  autoCompactThreshold?: number;
 }
 /** One Claude plan rate-limit window. */
 export interface UsageWindowDto {
@@ -437,6 +445,10 @@ export class HmuxApi {
   /** Replace the tab's session with a fresh one seeded with `brief`. */
   acpRollover(agentId: string, brief: string): Promise<void> {
     return invoke<void>('acp_rollover', { agentId, brief });
+  }
+  /** Skip the auto-compact after this tab's next turn (a handoff brief). */
+  acpHoldAutoCompact(agentId: string): Promise<void> {
+    return invoke<void>('acp_hold_auto_compact', { agentId });
   }
   acpReload(agentId: string): Promise<void> {
     return invoke<void>('acp_reload', { agentId });

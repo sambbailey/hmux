@@ -657,6 +657,7 @@ export class MockHmuxApi implements Api {
   async acpRollover(agentId: string, brief: string): Promise<void> {
     this.rollovers.push({ agentId, brief });
   }
+  async acpHoldAutoCompact(_agentId: string): Promise<void> {}
   async acpReload(_agentId: string): Promise<void> {}
   private auth: AuthStatus = { ...MOCK_AUTH };
   async authStatus(): Promise<AuthStatus> {

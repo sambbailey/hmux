@@ -6,6 +6,9 @@ export const FONT_MIN = 10;
 export const FONT_MAX = 20;
 export const MAX_ARGS = 500;
 export const USAGE_POLL_MINS = [1, 2, 5];
+export const COMPACT_MIN = 50;
+export const COMPACT_MAX = 95;
+export const COMPACT_STEP = 5;
 
 export const DEFAULT_SETTINGS: SettingsDto = {
   claudeArgs: '', banners: true, sound: true, fontSize: 13,
@@ -16,6 +19,8 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   usagePollMins: 1,
   agentTeams: false,
   claudeMode: 'default',
+  autoCompact: true,
+  autoCompactThreshold: 90,
 };
 
 /** Why the settings would be rejected, or null when they are valid. Never clamps. */
@@ -27,6 +32,10 @@ export function validateSettings(s: SettingsDto): string | null {
     return 'Default model must be one of the listed models.';
   }
   if (!USAGE_POLL_MINS.includes(s.usagePollMins)) return 'Usage check interval must be 1, 2 or 5 minutes.';
+  const t = s.autoCompactThreshold;
+  if (t !== undefined && (!Number.isInteger(t) || t < COMPACT_MIN || t > COMPACT_MAX)) {
+    return `Auto-compact threshold must be a whole number from ${COMPACT_MIN} to ${COMPACT_MAX}.`;
+  }
   if (/[\r\n]/.test(s.claudeArgs)) return 'Flags cannot contain a newline.';
   if (s.claudeArgs.length > MAX_ARGS) return `Flags must be ${MAX_ARGS} characters or fewer.`;
   return null;

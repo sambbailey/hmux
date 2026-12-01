@@ -48,6 +48,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     acpReload: vi.fn().mockResolvedValue(undefined),
     acpLastReply: vi.fn().mockResolvedValue(null as string | null),
     acpRollover: vi.fn().mockResolvedValue(undefined),
+    acpHoldAutoCompact: vi.fn().mockResolvedValue(undefined),
     setFocusedAgent: vi.fn().mockResolvedValue(undefined),
     authStatus: vi.fn().mockResolvedValue({ loggedIn: true, email: 'a@b.c', orgName: null, plan: null }),
     authLogin: vi.fn().mockResolvedValue({ type: 'done' }),
@@ -882,6 +883,13 @@ describe('context handoff', () => {
     const t = await ctxSetup();
     await pickItem(t, 0);
     expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', '/compact');
+  });
+
+  it('handoff_holds_auto_compact_before_sending_the_brief_prompt', async () => {
+    const t = await ctxSetup();
+    await pickItem(t, 1);
+    expect(t.api.acpHoldAutoCompact).toHaveBeenCalledWith('a1');
+    expect(t.api.acpHoldAutoCompact.mock.invocationCallOrder[0]).toBeLessThan(t.api.acpPrompt.mock.invocationCallOrder[0]);
   });
 
   it('handoff_event_sends_the_brief_prompt', async () => {

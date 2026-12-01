@@ -25,6 +25,13 @@ describe('validateSettings', () => {
     for (const m of [0, 3, 10, 1.5, NaN]) expect(validateSettings({ ...ok, usagePollMins: m })).toMatch(/usage/i);
   });
 
+  it('auto-compact defaults on at 90 and the threshold must be a whole 50-95', () => {
+    expect(DEFAULT_SETTINGS.autoCompact).toBe(true);
+    expect(DEFAULT_SETTINGS.autoCompactThreshold).toBe(90);
+    for (const t of [50, 75, 95]) expect(validateSettings({ ...ok, autoCompactThreshold: t })).toBeNull();
+    for (const t of [49, 96, 72.5, NaN]) expect(validateSettings({ ...ok, autoCompactThreshold: t })).toMatch(/compact/i);
+  });
+
   it('rejects long flags and newlines', () => {
     expect(validateSettings({ ...ok, claudeArgs: 'x'.repeat(501) })).toMatch(/500/);
     expect(validateSettings({ ...ok, claudeArgs: 'a\nb' })).toMatch(/newline/i);

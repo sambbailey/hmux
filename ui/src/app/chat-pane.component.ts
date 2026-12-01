@@ -927,6 +927,8 @@ export class ChatPaneComponent implements OnInit {
     this.actionNote.set(null);
     this.handoff.set('writing');
     try {
+      // The brief turn must not be auto-compacted: that would bury the brief.
+      await this.api.acpHoldAutoCompact(this.agent().id);
       await this.api.acpPrompt(this.agent().id, BRIEF_PROMPT);
     } catch (e) {
       this.abortHandoff(`Couldn't ask for a brief: ${errText(e)}`);

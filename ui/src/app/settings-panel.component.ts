@@ -14,7 +14,7 @@ import {
   AfterViewInit,
 } from '@angular/core';
 import { HmuxApi, HooksStatus, SettingsDto } from './api.service';
-import { FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
+import { COMPACT_MAX, COMPACT_MIN, COMPACT_STEP, FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
 import { DEFAULT_MODEL_CHOICES } from './model';
 import { SelectComponent, SelectOption } from './select.component';
 
@@ -207,6 +207,31 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
                 <button type="button" role="switch" class="switch" aria-label="Teach Claude about hmux terminals"
                   [disabled]="!!hooks()?.devBuild"
                   [attr.aria-checked]="local().hmuxSkill" (click)="patch({ hmuxSkill: !local().hmuxSkill })"><span></span></button>
+              </div>
+            </div>
+            <div class="group auto-compact">
+              <div class="row">
+                <div class="text">
+                  <div class="label">Auto-compact long conversations</div>
+                  <div class="note">
+                    When a Claude tab's context reaches the threshold after a turn, hmux sends <code>/compact</code>
+                    for you. Never twice in a row.
+                  </div>
+                </div>
+                <button type="button" role="switch" class="switch" aria-label="Auto-compact long conversations"
+                  [attr.aria-checked]="local().autoCompact !== false" (click)="patch({ autoCompact: local().autoCompact === false })"><span></span></button>
+              </div>
+              <div class="row">
+                <div class="text"><div class="label">Compact at</div><div class="note">Percent of the context window.</div></div>
+                <div class="stepper" role="group" aria-label="Auto-compact threshold">
+                  <button type="button" aria-label="Lower the auto-compact threshold"
+                    [disabled]="local().autoCompact === false || compactAt() <= compactMin"
+                    (click)="patch({ autoCompactThreshold: compactAt() - compactStep })">−</button>
+                  <span class="compact-value" aria-live="polite">{{ compactAt() }}%</span>
+                  <button type="button" aria-label="Raise the auto-compact threshold"
+                    [disabled]="local().autoCompact === false || compactAt() >= compactMax"
+                    (click)="patch({ autoCompactThreshold: compactAt() + compactStep })">+</button>
+                </div>
               </div>
             </div>
             <div class="group agent-teams">
@@ -425,6 +450,10 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   readonly close = output<void>();
 
   protected readonly fontMin = FONT_MIN;
+  protected readonly compactMin = COMPACT_MIN;
+  protected readonly compactMax = COMPACT_MAX;
+  protected readonly compactStep = COMPACT_STEP;
+  protected readonly compactAt = computed(() => this.local().autoCompactThreshold ?? 90);
   protected readonly fontMax = FONT_MAX;
   protected readonly maxArgs = MAX_ARGS;
   protected readonly defaultModelOptions: SelectOption[] = DEFAULT_MODEL_CHOICES.map((m) => ({

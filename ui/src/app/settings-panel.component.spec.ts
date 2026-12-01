@@ -344,6 +344,34 @@ describe('SettingsPanelComponent', () => {
     expect(sw().getAttribute('aria-checked')).toBe('true');
   });
 
+  it('auto-compact: the switch saves autoCompact and the stepper moves the threshold by 5 within 50-95', async () => {
+    const { f, q, api } = setup();
+    await settle(f);
+    await nav(f, 'Agents');
+    const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Auto-compact long conversations"]');
+    expect(sw().getAttribute('aria-checked')).toBe('true');
+    expect(q<HTMLElement>('.compact-value').textContent).toContain('90%');
+    q<HTMLButtonElement>('button[aria-label="Lower the auto-compact threshold"]').click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, autoCompactThreshold: 85 });
+    expect(q<HTMLButtonElement>('button[aria-label="Raise the auto-compact threshold"]').disabled).toBe(false);
+    sw().click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, autoCompactThreshold: 85, autoCompact: false });
+    expect(q<HTMLButtonElement>('button[aria-label="Lower the auto-compact threshold"]').disabled).toBe(true);
+  });
+
+  it('auto-compact threshold stepper stops at 95 and 50', async () => {
+    const { f, q } = setup();
+    await settle(f);
+    await nav(f, 'Agents');
+    expect(q<HTMLButtonElement>('button[aria-label="Raise the auto-compact threshold"]').disabled).toBe(false);
+    for (let i = 0; i < 1; i++) q<HTMLButtonElement>('button[aria-label="Raise the auto-compact threshold"]').click();
+    await settle(f);
+    expect(q<HTMLElement>('.compact-value').textContent).toContain('95%');
+    expect(q<HTMLButtonElement>('button[aria-label="Raise the auto-compact threshold"]').disabled).toBe(true);
+  });
+
   it('usage polling: background toggle and interval select save the settings', async () => {
     const { f, q, api, el } = setup();
     await settle(f);
