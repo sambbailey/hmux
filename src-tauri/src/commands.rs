@@ -75,6 +75,8 @@ pub struct WorkspaceDto {
     /// The agent to show for this workspace: its remembered agent if it
     /// still exists, else the first agent, else none. Never stale.
     pub last_agent_id: Option<String>,
+    /// The built-in Home workspace (see `Store::ensure_home`).
+    pub is_home: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -107,9 +109,11 @@ impl From<&Agent> for AgentDto {
     }
 }
 
-impl From<&Workspace> for WorkspaceDto {
-    fn from(w: &Workspace) -> Self {
+impl WorkspaceDto {
+    /// `w` as the UI sees it; `store` says whether it is Home.
+    pub fn of(store: &Store, w: &Workspace) -> Self {
         WorkspaceDto {
+            is_home: store.is_home(w),
             id: w.id.0.clone(),
             name: w.name.clone(),
             path: w.path.to_string_lossy().into_owned(),
@@ -126,7 +130,7 @@ impl From<&Workspace> for WorkspaceDto {
 
 pub fn state_dto(store: &Store) -> StateDto {
     StateDto {
-        workspaces: store.workspaces.iter().map(WorkspaceDto::from).collect(),
+        workspaces: store.workspaces.iter().map(|w| WorkspaceDto::of(store, w)).collect(),
         selected_workspace_id: store.resolve_selection().0.map(|w| w.0),
     }
 }
@@ -217,9 +221,10 @@ pub fn fill_teammates(
 }
 
 fn workspace_dto(state: &AppState, id: &WorkspaceId) -> CmdResult<WorkspaceDto> {
-    lock(&state.store)
+    let store = lock(&state.store);
+    store
         .workspace(id)
-        .map(WorkspaceDto::from)
+        .map(|w| WorkspaceDto::of(&store, w))
         .ok_or_else(|| format!("unknown workspace {id}"))
 }
 
@@ -892,6 +897,22 @@ mod tests {
         for bad in ["a\nb", "a\rb", "a\x1bb", "a\x7fb", "a\u{85}b", &"x".repeat(300)] {
             assert!(validate_prefill(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn state_dto_marks_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let mut store = Store::load(&dir.path().join("store.json")).unwrap();
+        store.add_workspace("O", &other).unwrap();
+        store.ensure_home(&home).unwrap();
+        let dto = state_dto(&store);
+        assert!(dto.workspaces[0].is_home);
+        assert_eq!(dto.workspaces[0].name, "Home");
+        assert!(!dto.workspaces[1].is_home);
     }
 
     #[test]

@@ -282,7 +282,7 @@ fn add_project(state: &AppState, args: &Value, sink: &mut impl EventSink) -> Res
         .map_err(|e| ("bad_args", format!("{e:#}")))?;
     let store = lock(&state.store);
     let w = store.workspace(&id).ok_or(("not_found", "project vanished".to_string()))?;
-    serde_json::to_value(WorkspaceDto::from(w)).map_err(|e| ("error", e.to_string()))
+    serde_json::to_value(WorkspaceDto::of(&store, w)).map_err(|e| ("error", e.to_string()))
 }
 
 fn new_agent(state: &AppState, args: &Value, sink: &mut impl EventSink) -> Result<Value, Fail> {

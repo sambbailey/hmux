@@ -128,6 +128,17 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         }
         Err(e) => eventlog::log(format!("reconcile skipped: {e:#}")),
     }
+    // The built-in Home workspace at ~ (adopts an existing ~ project).
+    // Failure is logged; the first-run card stays the fallback.
+    match dirs::home_dir().map(|h| store.ensure_home(&h)) {
+        Some(Ok(true)) => {
+            store.save()?;
+            eventlog::log("home workspace ensured".to_string());
+        }
+        Some(Ok(false)) => {}
+        Some(Err(e)) => eventlog::log(format!("home workspace skipped: {e:#}")),
+        None => eventlog::log("home workspace skipped: no home dir".to_string()),
+    }
 
     install_hooks_step();
 

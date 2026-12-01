@@ -703,6 +703,9 @@ impl AppState {
         let ws = WorkspaceId(workspace_id.to_string());
         let agents: Vec<(String, String, bool)> = {
             let mut store = lock(&self.store);
+            if store.home_id().as_ref() == Some(&ws) {
+                return Err(anyhow!("the Home workspace can't be removed"));
+            }
             let agents: Vec<(String, String, bool)> = store
                 .workspace(&ws)
                 .ok_or_else(|| anyhow!("unknown workspace {workspace_id}"))?
@@ -1974,6 +1977,21 @@ mod tests {
                 assert_eq!(sink.0[0], Ev::Removed(b.0.clone()));
                 assert!(reload(f).workspace(&f.ws).is_none());
             });
+        }
+
+        #[test]
+        fn remove_home_refused_keeps_agents() {
+            let f = fx();
+            lock(&f.state.store).ensure_home(f._dir.path()).unwrap();
+            let (a, sa) = spawn(&f);
+            let mut sink = RecSink::default();
+            let e = f.state.remove_workspace(&f.ws.0, &mut sink).unwrap_err();
+            assert!(e.to_string().contains("can't be removed"), "{e}");
+            assert!(sink.0.is_empty(), "no events: {:?}", sink.0);
+            assert!(f.state.tmux.has_session(&sa).unwrap(), "session untouched");
+            let store = lock(&f.state.store);
+            assert!(store.workspace(&f.ws).is_some());
+            assert!(store.agent(&a).is_some());
         }
 
         #[test]
