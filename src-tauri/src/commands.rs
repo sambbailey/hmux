@@ -126,7 +126,32 @@ pub struct AcpSubagentDto {
     pub needs_you: bool,
     /// You typed to it, so it stays open.
     pub owner_touched: bool,
+    /// A long-lived team member (not a one-task subagent).
+    pub teammate: bool,
+    /// A teammate that has ended: a chip until it starts again.
+    pub ended: bool,
+    /// The branch of its own worktree, when it has one.
+    pub worktree_branch: Option<String>,
     pub agent: AgentDto,
+}
+
+/// One task on a team's shared list.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamTaskDto {
+    pub id: u32,
+    pub title: String,
+    pub detail: Option<String>,
+    /// `open`, `claimed` or `done`.
+    pub status: hmux_core::team_tasks::TaskStatus,
+    pub owner: Option<String>,
+    pub note: Option<String>,
+}
+
+impl From<hmux_core::team_tasks::TeamTask> for TeamTaskDto {
+    fn from(t: hmux_core::team_tasks::TeamTask) -> Self {
+        TeamTaskDto { id: t.id, title: t.title, detail: t.detail, status: t.status, owner: t.owner, note: t.note }
+    }
 }
 
 impl AcpSubagentDto {
@@ -138,6 +163,9 @@ impl AcpSubagentDto {
             running: matches!(info.state, S::Starting | S::Running),
             needs_you: matches!(info.state, S::Permission { .. }),
             owner_touched: info.owner_touched,
+            teammate: info.teammate,
+            ended: info.ended,
+            worktree_branch: info.worktree_branch.clone(),
             state: info.state.clone(),
             agent: AgentDto::from(agent),
         }
@@ -787,10 +815,16 @@ pub fn acp_subagents(state: State<'_, AppState>, agent_id: String) -> CmdResult<
     Ok(infos.iter().filter_map(|i| store.agent(&AgentId(i.id.clone())).map(|a| AcpSubagentDto::of(i, a))).collect())
 }
 
-/// Delete one of a Claude tab's subagents (by id or name).
+/// Delete one of a Claude tab's subagents (by id or name); the lead is told.
 #[tauri::command(async)]
 pub fn acp_remove_subagent(state: State<'_, AppState>, lead_id: String, who: String) -> CmdResult<()> {
-    acp(&state)?.remove_subagent(&lead_id, &who).map_err(err)
+    acp(&state)?.remove_by_owner(&lead_id, &who).map_err(err)
+}
+
+/// The shared task list of the team a Claude tab leads (or belongs to).
+#[tauri::command(async)]
+pub fn acp_team_tasks(state: State<'_, AppState>, agent_id: String) -> CmdResult<Vec<TeamTaskDto>> {
+    Ok(acp(&state)?.team_tasks(&agent_id).map_err(err)?.into_iter().map(TeamTaskDto::from).collect())
 }
 
 /// A Claude tab's state.
@@ -961,6 +995,12 @@ mod tests {
         let v = serde_json::to_value(&running).unwrap();
         assert_eq!(v["needsYou"], false);
         assert_eq!(v["agent"]["parentId"], lead.0.as_str());
+        assert_eq!(v["teammate"], false);
+        assert_eq!(v["ended"], false);
+        assert!(v["worktreeBranch"].is_null());
+        let mate = SubagentInfo { teammate: true, ended: true, worktree_branch: Some("hmux/x".into()), ..info(AcpTabState::Ready) };
+        let v = serde_json::to_value(AcpSubagentDto::of(&mate, a)).unwrap();
+        assert_eq!((v["teammate"].as_bool(), v["ended"].as_bool(), v["worktreeBranch"].as_str()), (Some(true), Some(true), Some("hmux/x")));
     }
 
     use super::*;

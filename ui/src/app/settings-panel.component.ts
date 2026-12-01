@@ -248,14 +248,25 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
             <div class="group agent-teams">
               <div class="row">
                 <div class="text">
-                  <div class="label">Show agent teams as tabs</div>
+                  <div class="label">Agent teams</div>
                   <div class="note">
-                    When a Claude agent runs a team, each teammate gets its own tab beside it. Applies to new and
-                    restarted agents (they launch with <code>--teammate-mode tmux</code>).
+                    Claude Code tabs show each teammate as its own tab. In Claude tabs the lead can start teammates that
+                    stay around, message each other and share a task list. Applies to new and restarted agents.
                   </div>
                 </div>
-                <button type="button" role="switch" class="switch" aria-label="Show agent teams as tabs"
+                <button type="button" role="switch" class="switch" aria-label="Agent teams"
                   [attr.aria-checked]="local().agentTeams" (click)="patch({ agentTeams: !local().agentTeams })"><span></span></button>
+              </div>
+              <div class="row">
+                <div class="text">
+                  <div class="label">Agent folders</div>
+                  <div class="note">
+                    Where subagents and teammates work. A worktree is a separate git checkout on its own branch; projects
+                    that aren't git repos always use the project folder.
+                  </div>
+                </div>
+                <hmx-select ariaLabel="Agent folders" [options]="agentFolderOptions" [value]="local().agentFolders"
+                  (changed)="patch({ agentFolders: $any($event) })" />
               </div>
             </div>
             <div class="group usage-poll">
@@ -472,6 +483,11 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     label: m.label,
   }));
   protected readonly tabEffortOptions: SelectOption[] = [{ value: '', label: 'Not set' }, ...EFFORTS.map((e) => ({ value: e.value, label: e.label }))];
+  protected readonly agentFolderOptions: SelectOption[] = [
+    { value: 'same', label: 'Same folder' },
+    { value: 'lead', label: 'Lead decides' },
+    { value: 'always', label: 'Own worktree' },
+  ];
   protected readonly tabModeOptions: SelectOption[] = CLAUDE_TAB_MODES.map((m) => ({ value: m.value, label: m.label }));
   protected readonly usagePollOptions: SelectOption[] = USAGE_POLL_MINS.map((m) => ({ value: '' + m, label: `${m} min` }));
   /** ` --model <alias>` the preview adds for the default model, unless the flags pick one. */

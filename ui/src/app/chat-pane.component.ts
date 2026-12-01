@@ -18,6 +18,7 @@ import {
 import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, PermissionOption } from './api.service';
 import { ClaudeActionId, actionsMenu, lockAccountRows, slashMenu } from './claude-actions';
 import { ChatFooterComponent } from './chat-footer.component';
+import { TeamTasksComponent } from './team-tasks.component';
 import { CommandMenuComponent } from './command-menu.component';
 import { TranscriptBlocksComponent } from './transcript-blocks.component';
 import { VERBS, formatElapsed } from './transcript-status';
@@ -61,7 +62,7 @@ export class ChatDrafts {
 @Component({
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent],
+  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TeamTasksComponent],
   template: `
     <button
       #moreBtn
@@ -75,6 +76,12 @@ export class ChatDrafts {
     >
       <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="2.5" cy="7" r="1.15" fill="currentColor"/><circle cx="7" cy="7" r="1.15" fill="currentColor"/><circle cx="11.5" cy="7" r="1.15" fill="currentColor"/></svg>
     </button>
+    @if (hasTeammates()) {
+      <button type="button" class="tasks-btn" [attr.aria-expanded]="tasksOpen()" title="The team's shared task list" (click)="tasksOpen.set(!tasksOpen())">Tasks</button>
+      @if (tasksOpen()) {
+        <div class="tasks-pop"><hmx-team-tasks [agentId]="agent().id" /></div>
+      }
+    }
     @if (actionsOpen()) {
       <div #actionsPop class="actions-pop">
         <hmx-command-menu #amenu [sections]="actionSections()" ariaLabel="Claude actions" listId="hmx-actions-list" (picked)="onActionPick($event)" (closed)="closeActions(true)" />
@@ -254,6 +261,9 @@ export class ChatDrafts {
     .more { position: absolute; top: 6px; right: 8px; z-index: 6; width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }
     .more:hover, .more[aria-expanded='true'] { background: var(--hover, rgba(255, 255, 255, 0.08)); color: var(--text); }
     .sub-head { flex: none; padding: 8px 56px 0 0; text-align: center; color: var(--text-3); font-size: 11.5px; }
+    .tasks-btn { position: absolute; top: 6px; right: 40px; z-index: 6; height: 26px; padding: 0 9px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); font-size: 12px; }
+    .tasks-btn:hover, .tasks-btn[aria-expanded='true'] { background: var(--hover, rgba(255, 255, 255, 0.08)); color: var(--text); }
+    .tasks-pop { position: absolute; top: 36px; right: 8px; z-index: 7; width: 320px; max-height: 50%; overflow-y: auto; padding: 10px 12px; box-sizing: border-box; border-radius: 8px; background: var(--pane-bg); border: 1px solid var(--border, rgba(255, 255, 255, 0.12)); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); }
     .actions-pop { position: absolute; top: 36px; right: 8px; z-index: 7; width: 260px; }
     /* The tab body already insets 24px left / 20px right, like a terminal. */
     .body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 28px; outline: none; display: flex; flex-direction: column; }
@@ -422,6 +432,9 @@ export class ChatPaneComponent implements OnInit {
   readonly agent = input.required<AgentDto>();
   /** For a subagent tab: the name of the Claude tab that started it. */
   readonly leadName = input<string | null>(null);
+  /** The lead has at least one teammate: show the team's task list. */
+  readonly hasTeammates = input(false);
+  protected readonly tasksOpen = signal(false);
   /** The tab isn't logged in and the user asked to log in. */
   readonly login = output<void>();
 

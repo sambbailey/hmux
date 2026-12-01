@@ -2484,6 +2484,7 @@ describe('AppComponent', () => {
 class StubChat {
   agent = input.required<{ id: string }>();
   leadName = input<string | null>(null);
+  hasTeammates = input(false);
   login = output<void>();
 }
 
@@ -2646,6 +2647,54 @@ describe('Claude tab subagents', () => {
     const { f } = await open(withSub, [sub('s1', 'tests', { running: false, state: { type: 'not_started' } })]);
     expect(names(f)).toEqual(['Claude', 'agent 2']);
     expect((f.nativeElement as HTMLElement).querySelector('.sub-chip')!.textContent).toContain('tests');
+  });
+
+  describe('teammates', () => {
+    const mate = (over: Record<string, unknown> = {}) => sub('s1', 'tests', { teammate: true, ended: false, worktreeBranch: null, ...over });
+    const idle = { running: false, state: { type: 'ready' } };
+
+    it('finished teammate stays a tab', async () => {
+      const subs: unknown[] = [mate()];
+      const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
+      stubChat();
+      const f = await render();
+      await settle(f);
+      subs[0] = mate(idle);
+      h['acpSubs']({ agentId: 'c1' });
+      await settle(f);
+      expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
+      expect((f.nativeElement as HTMLElement).querySelector('.sub-chip')).toBeNull();
+    });
+
+    it('ended teammate becomes a chip and returns when restarted', async () => {
+      const subs: unknown[] = [mate()];
+      const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
+      stubChat();
+      const f = await render();
+      await settle(f);
+      subs[0] = mate({ ...idle, ended: true });
+      h['acpSubs']({ agentId: 'c1' });
+      await settle(f);
+      expect(names(f)).toEqual(['Claude', 'agent 2']);
+      expect((f.nativeElement as HTMLElement).querySelector('.sub-chip')!.textContent).toContain('tests');
+      subs[0] = mate({ ended: false });
+      h['acpSubs']({ agentId: 'c1' });
+      await settle(f);
+      expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
+      expect((f.nativeElement as HTMLElement).querySelector('.sub-chip')).toBeNull();
+    });
+
+    it('teammate restored after restart opens as a tab', async () => {
+      const { f } = await open(withSub, [mate(idle)]);
+      expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
+    });
+
+    it('its tab has a colour dot and the branch in the tooltip', async () => {
+      const { f } = await open(withSub, [mate({ worktreeBranch: 'hmux/tests' })]);
+      const row = rows(f)[1];
+      expect(row.title).toContain('hmux/tests');
+      expect(row.querySelector<HTMLElement>('.mate-dot')!.style.getPropertyValue('--c')).not.toBe('');
+    });
   });
 
   it('⌘2 skips subagent tabs: it is the second top-level tab', async () => {

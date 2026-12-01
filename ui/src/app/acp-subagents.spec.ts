@@ -1,5 +1,5 @@
 import { AcpSubagentDto, AgentDto } from './api.service';
-import { chipsFor, orderTabs, subsOf, topLevel } from './acp-subagents';
+import { chipsFor, isTeammateTab, memberColor, orderTabs, subsOf, topLevel } from './acp-subagents';
 
 const ag = (id: string, parentId?: string): AgentDto => ({ id, name: id, status: 'idle', kind: 'acp', ...(parentId ? { parentId } : {}) });
 const dto = (id: string, over: Partial<AcpSubagentDto> = {}): AcpSubagentDto => ({
@@ -9,6 +9,9 @@ const dto = (id: string, over: Partial<AcpSubagentDto> = {}): AcpSubagentDto => 
   running: false,
   needsYou: false,
   ownerTouched: false,
+  teammate: false,
+  ended: false,
+  worktreeBranch: null,
   agent: ag(id, 'lead'),
   ...over,
 });
@@ -41,5 +44,19 @@ describe('acp subagent tabs', () => {
 
   it('plain Claude tab: no subagents, no chips', () => {
     expect(chipsFor([], new Set())).toEqual([]);
+  });
+});
+
+describe('teammate helpers', () => {
+  it('memberColor cycles a fixed list of six distinct colours', () => {
+    const cols = [0, 1, 2, 3, 4, 5].map(memberColor);
+    expect(new Set(cols).size).toBe(6);
+    expect(memberColor(6)).toBe(cols[0]);
+  });
+
+  it('isTeammateTab: a teammate that has not ended', () => {
+    expect(isTeammateTab(dto('m', { teammate: true }))).toBe(true);
+    expect(isTeammateTab(dto('m', { teammate: true, ended: true }))).toBe(false);
+    expect(isTeammateTab(dto('m'))).toBe(false);
   });
 });

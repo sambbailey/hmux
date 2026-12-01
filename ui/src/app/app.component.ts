@@ -32,7 +32,7 @@ import { ProjectMenuComponent } from './project-menu.component';
 import { NewAgentMenuComponent } from './new-agent-menu.component';
 import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
 import { chipState, subagentTitle } from './subagent-chips';
-import { chipsFor, subsOf, topLevel } from './acp-subagents';
+import { chipsFor, isTeammateTab, memberColor, subsOf, topLevel } from './acp-subagents';
 import { SubagentPanelComponent } from './subagent-panel.component';
 import { PaneLoading } from './pane-loading.service';
 import { AgentIconComponent } from './agent-icon.component';
@@ -222,11 +222,11 @@ function typingInField(el: Element | null): boolean {
                       role="presentation"
                       [class.selected]="s.id === selectedId()"
                       [attr.data-status]="s.status"
-                      [title]="s.name + ' — ' + statusText(s)"
+                      [title]="subTitle(a, s)"
                       (click)="pickAgent(s.id)"
                       (contextmenu)="openMenu($event, s)"
                     >
-                      <span class="mate-dot" [attr.data-status]="s.status" aria-hidden="true"></span>
+                      <span class="mate-dot" [attr.data-status]="s.status" [style.--c]="subColor(a, s)" aria-hidden="true"></span>
                       <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="s.id === selectedId()">
                         <span class="name">{{ s.name }}</span>
                         <span class="sr">{{ statusText(s) }}</span>
@@ -367,7 +367,7 @@ function typingInField(el: Element | null): boolean {
           } @else if (a.kind === 'acp') {
             <div class="pane-body sub-body">
               @for (k of [a.id]; track k) {
-                <hmx-chat-pane [agent]="a" [leadName]="leadNameOf(a)" (login)="claudeLogin()" />
+                <hmx-chat-pane [agent]="a" [leadName]="leadNameOf(a)" [hasTeammates]="hasTeammates(a)" (login)="claudeLogin()" />
               }
             </div>
           } @else {
@@ -1151,6 +1151,23 @@ export class AppComponent implements OnInit, OnDestroy {
     return subsOf(agents, lead.id).filter((s) => open.has(s.id));
   }
 
+  /** The lead has a teammate (its Tasks button shows). */
+  protected hasTeammates(lead: AgentDto): boolean {
+    return (this.acpSubs()[lead.id] ?? []).some((s) => s.teammate);
+  }
+
+  /** A teammate's tab dot colour, by its place on the team; none for a plain subagent. */
+  protected subColor(lead: AgentDto, s: AgentDto): string | null {
+    const mates = (this.acpSubs()[lead.id] ?? []).filter((m) => m.teammate);
+    const i = mates.findIndex((m) => m.id === s.id);
+    return i < 0 ? null : memberColor(i);
+  }
+
+  protected subTitle(lead: AgentDto, s: AgentDto): string {
+    const branch = (this.acpSubs()[lead.id] ?? []).find((m) => m.id === s.id)?.worktreeBranch;
+    return s.name + ' — ' + this.statusText(s) + (branch ? ` · ${branch}` : '');
+  }
+
   protected subChips(lead: AgentDto) {
     // A subagent removed since the last listing has no agent here any more.
     const here = new Set((this.workspaceOf(lead.id)?.agents ?? []).map((a) => a.id));
@@ -1197,7 +1214,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // (process stopped, conversation kept) unless you are looking at it.
     for (const s of subs) {
       const wasRunning = before.find((b) => b.id === s.id)?.running ?? false;
-      if (wasRunning && !s.running && !s.needsYou && !s.ownerTouched && this.selectedId() !== s.id && this.openSubTabIds().has(s.id)) {
+      if (!s.teammate && wasRunning && !s.running && !s.needsYou && !s.ownerTouched && this.selectedId() !== s.id && this.openSubTabIds().has(s.id)) {
         // hmux already stopped its process; only the tab becomes a chip.
         this.closeSubTab(s.agent, false);
       }
@@ -1213,8 +1230,19 @@ export class AppComponent implements OnInit, OnDestroy {
     fresh2.forEach((s) => this.seenSubs.add(s.id));
     // Only subagents that are working (or waiting for you) open as tabs. After a relaunch the
     // finished ones are chips, so the strip doesn't fill with every subagent ever spawned.
-    const toOpen = fresh2.filter((s) => s.running || s.needsYou || s.ownerTouched).map((s) => s.id);
-    if (toOpen.length) this.openSubTabIds.update((o) => new Set([...o, ...toOpen]));
+    const toOpen = fresh2.filter((s) => isTeammateTab(s) || s.running || s.needsYou || s.ownerTouched).map((s) => s.id);
+    // A teammate that ended is a chip; one that starts again is a tab again.
+    const ended = subs.filter((s) => s.teammate && s.ended).map((s) => s.id);
+    const back = subs.filter((s) => isTeammateTab(s) && !this.openSubTabIds().has(s.id) && before.some((b) => b.id === s.id && b.ended)).map((s) => s.id);
+    toOpen.push(...back);
+    for (const id of ended) if (this.selectedId() === id) this.pickAgent(leadId);
+    if (toOpen.length || ended.length) {
+      this.openSubTabIds.update((o) => {
+        const n = new Set([...o, ...toOpen]);
+        for (const id of ended) n.delete(id);
+        return n;
+      });
+    }
     const live = new Set(subs.map((s) => s.id));
     for (const gone of subsOf(ws.agents, leadId).filter((a) => !live.has(a.id))) this.dropAgent(gone.id);
   }

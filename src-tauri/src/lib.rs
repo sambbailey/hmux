@@ -351,6 +351,7 @@ pub fn run() {
             commands::acp_state,
             commands::acp_subagents,
             commands::acp_remove_subagent,
+            commands::acp_team_tasks,
             commands::acp_commands,
             commands::acp_config,
             commands::acp_set_config,

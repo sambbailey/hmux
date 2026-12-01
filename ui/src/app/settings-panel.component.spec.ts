@@ -336,12 +336,29 @@ describe('SettingsPanelComponent', () => {
     const { f, q, api } = setup();
     await settle(f);
     await nav(f, 'Agents');
-    const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Show agent teams as tabs"]');
+    const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Agent teams"]');
     expect(sw().getAttribute('aria-checked')).toBe('false');
     sw().click();
     await settle(f);
     expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, agentTeams: true });
     expect(sw().getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('Agent teams label and note, and the Agent folders select saves agentFolders', async () => {
+    const { f, q, api, el } = setup();
+    await settle(f);
+    await nav(f, 'Agents');
+    expect(q<HTMLButtonElement>('button[role=switch][aria-label="Agent teams"]')).not.toBeNull();
+    const text = el.textContent!.replace(/\s+/g, ' ');
+    expect(text).toContain('Claude Code tabs show each teammate as its own tab. In Claude tabs the lead can start teammates that stay around, message each other and share a task list. Applies to new and restarted agents.');
+    expect(text).toContain("Where subagents and teammates work. A worktree is a separate git checkout on its own branch; projects that aren't git repos always use the project folder.");
+    q<HTMLButtonElement>('hmx-select button[aria-label="Agent folders"]').click();
+    await settle(f);
+    const labels = Array.from(el.querySelectorAll<HTMLElement>('.panel .row .label')).map((l) => l.textContent);
+    expect(labels).toEqual(expect.arrayContaining(['Same folder', 'Lead decides', 'Own worktree']));
+    Array.from(el.querySelectorAll<HTMLElement>('.panel .row')).find((r) => r.querySelector('.label')!.textContent === 'Own worktree')!.click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, agentFolders: 'always' });
   });
 
   it('Claude tab defaults: effort and mode selects save claudeEffort and claudeMode; the model is the one Default model', async () => {

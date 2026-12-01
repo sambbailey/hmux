@@ -24,6 +24,18 @@ export function orderTabs(agents: AgentDto[]): AgentDto[] {
   return topLevel(agents).flatMap((a) => [a, ...subsOf(agents, a.id)]);
 }
 
+/** Tab dot colours for team members, by position. */
+const MEMBER_COLORS = ['#e5a04b', '#5aa9e6', '#7bc47f', '#c586e0', '#e5707a', '#4fc4c4'];
+
+export function memberColor(index: number): string {
+  return MEMBER_COLORS[((index % MEMBER_COLORS.length) + MEMBER_COLORS.length) % MEMBER_COLORS.length];
+}
+
+/** A teammate that is still on the team shows as a tab (an ended one is a chip). */
+export function isTeammateTab(s: AcpSubagentDto): boolean {
+  return s.teammate && !s.ended;
+}
+
 /** Chips for the subagents whose tab is not open. */
 export function chipsFor(subs: AcpSubagentDto[], open: ReadonlySet<string>): SubChip[] {
   return subs.filter((s) => !open.has(s.id)).map((s) => ({ id: s.id, name: s.name, running: s.running, needsYou: s.needsYou }));

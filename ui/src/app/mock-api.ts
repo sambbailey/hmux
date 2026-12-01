@@ -12,6 +12,7 @@ import type {
   AcpQueued,
   AcpQueueEvent,
   AcpSubagentDto,
+  TeamTaskDto,
   AcpSubagentsEvent,
   AcpConfigEvent,
   AcpConfigOption,
@@ -700,6 +701,9 @@ export class MockHmuxApi implements Api {
     return this.on('acp-subagents', cb);
   }
   async acpSubagents(_agentId: string): Promise<AcpSubagentDto[]> {
+    return [];
+  }
+  async acpTeamTasks(_agentId: string): Promise<TeamTaskDto[]> {
     return [];
   }
   async acpRemoveSubagent(_leadId: string, _who: string): Promise<void> {}

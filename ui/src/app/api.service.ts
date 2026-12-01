@@ -156,7 +156,22 @@ export interface AcpSubagentDto {
   needsYou: boolean;
   /** You typed to it, so it stays open when it finishes. */
   ownerTouched: boolean;
+  /** A long-lived team member rather than a one-task subagent. */
+  teammate: boolean;
+  /** A teammate that has ended: a chip until it starts again. */
+  ended: boolean;
+  /** The branch of its own worktree, when it has one. */
+  worktreeBranch: string | null;
   agent: AgentDto;
+}
+/** One task on a Claude team's shared list. */
+export interface TeamTaskDto {
+  id: number;
+  title: string;
+  detail: string | null;
+  status: 'open' | 'claimed' | 'done';
+  owner: string | null;
+  note: string | null;
 }
 /** A Claude tab's set or state of subagents changed; ask again with `acpSubagents`. */
 export interface AcpSubagentsEvent {
@@ -269,6 +284,8 @@ export interface SettingsDto {
   usagePollMins: number;
   /** Show agent-team teammates as tabs (launches Claude in tmux teammate mode). */
   agentTeams: boolean;
+  /** Where subagents and teammates work: the project folder, the lead's choice, or each its own worktree. */
+  agentFolders: 'same' | 'lead' | 'always';
   /** Permission mode Claude tabs start in (the last one picked in a tab's footer); `default` = Manual. */
   claudeMode?: string;
   /** The effort last picked in a Claude tab. */
@@ -440,6 +457,10 @@ export class HmuxApi {
   /** The hmux-owned subagents of a Claude tab, oldest first. */
   acpSubagents(agentId: string): Promise<AcpSubagentDto[]> {
     return invoke<AcpSubagentDto[]>('acp_subagents', { agentId });
+  }
+  /** The shared task list of the team a Claude tab leads. */
+  acpTeamTasks(agentId: string): Promise<TeamTaskDto[]> {
+    return invoke<TeamTaskDto[]>('acp_team_tasks', { agentId });
   }
   /** Delete a subagent (by id or name). */
   acpRemoveSubagent(leadId: string, who: string): Promise<void> {

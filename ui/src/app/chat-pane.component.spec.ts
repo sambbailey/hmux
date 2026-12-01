@@ -8,11 +8,12 @@ const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status
 
 @Component({
   imports: [ChatPaneComponent],
-  template: `<hmx-chat-pane [agent]="agent()" [leadName]="leadName()" (login)="logins = logins + 1" />`,
+  template: `<hmx-chat-pane [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" (login)="logins = logins + 1" />`,
 })
 class Host {
   agent = signal(agent());
   leadName = signal<string | null>(null);
+  hasTeammates = signal(false);
   logins = 0;
   pane = viewChild.required(ChatPaneComponent);
 }
@@ -28,6 +29,8 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
   let onDrop: (e: { type: string; paths: string[] }) => void = () => {};
   let onQueue: (e: AcpQueueEvent) => void = () => {};
   const api = {
+    acpTeamTasks: vi.fn().mockResolvedValue([]),
+    onAcpSubagents: vi.fn(() => Promise.resolve(() => {})),
     acpQueue: vi.fn().mockResolvedValue([] as AcpQueued[]),
     acpUnqueue: vi.fn().mockResolvedValue(null),
     acpSendNow: vi.fn().mockResolvedValue(undefined),
@@ -93,6 +96,22 @@ function type(el: HTMLElement, value: string) {
 }
 const key = (el: HTMLElement, k: string, extra: KeyboardEventInit = {}) =>
   input(el).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }));
+
+describe('ChatPaneComponent team tasks', () => {
+  const tasksBtn = (el: HTMLElement) => Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent!.trim() === 'Tasks');
+
+  it('the Tasks button shows only when the lead has a teammate, and opens the list', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    expect(tasksBtn(t.el)).toBeUndefined();
+    t.f.componentInstance.hasTeammates.set(true);
+    await flush(t.f);
+    tasksBtn(t.el)!.click();
+    await flush(t.f);
+    expect(q(t.el, 'hmx-team-tasks')).not.toBeNull();
+    expect(t.api.acpTeamTasks).toHaveBeenCalledWith('a1');
+  });
+});
 
 describe('ChatPaneComponent as a subagent tab', () => {
   const sub = (): AgentDto => ({ id: 's1', name: 'tests', status: 'idle', kind: 'acp', parentId: 'a1', statusChangedMs: Date.now() });

@@ -19,6 +19,7 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   usageBackground: true,
   usagePollMins: 1,
   agentTeams: false,
+  agentFolders: 'same',
   claudeMode: 'default',
   autoCompact: true,
   autoCompactThreshold: 90,
