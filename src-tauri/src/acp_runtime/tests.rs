@@ -1076,3 +1076,75 @@ fn applying_saved_values_does_not_save_again() {
     ready(&f);
     assert!(lock(&f.sink.settings).is_empty());
 }
+
+fn settle() {
+    std::thread::sleep(Duration::from_millis(300));
+}
+fn high(pct: u64) -> Script {
+    Script { usage: vec![json!({"used": pct * 2000, "size": 200000})], ..Script::default() }
+}
+fn prompts_sent(f: &Fx) -> usize {
+    lock(&f.fake.seen).methods.iter().filter(|m| *m == "session/prompt").count()
+}
+
+#[test]
+fn auto_compact_sends_compact_when_context_reaches_the_threshold() {
+    let f = fx(high(90));
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("compact sent", || prompt_texts(&f) == ["hi", "/compact"]);
+}
+
+#[test]
+fn no_auto_compact_one_below_threshold() {
+    let f = fx(high(89));
+    ready(&f);
+    settle();
+    assert_eq!(prompt_texts(&f), ["hi"]);
+}
+
+#[test]
+fn no_auto_compact_when_disabled() {
+    let f = fx(high(95));
+    f.core.update_settings(hmux_core::settings::Settings { auto_compact: false, ..f.core.settings() }).unwrap();
+    ready(&f);
+    settle();
+    assert_eq!(prompts_sent(&f), 1);
+}
+
+#[test]
+fn no_auto_compact_with_unknown_context() {
+    let f = fx(Script::default());
+    ready(&f);
+    settle();
+    assert_eq!(prompts_sent(&f), 1);
+}
+
+#[test]
+fn auto_compact_never_runs_twice_in_a_row() {
+    let f = fx(high(95));
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("compact sent", || prompt_texts(&f) == ["hi", "/compact"]);
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    settle();
+    assert_eq!(prompts_sent(&f), 2, "context still high after the compact: no third turn");
+}
+
+#[test]
+fn a_held_turn_is_not_auto_compacted() {
+    let f = fx(high(95));
+    f.rt.hold_auto_compact(&f.id);
+    ready(&f);
+    settle();
+    assert_eq!(prompts_sent(&f), 1);
+}
+
+#[test]
+fn a_queued_message_goes_before_auto_compact() {
+    let f = fx(Script { permission: true, usage: vec![json!({"used": 190000, "size": 200000})], ..Script::default() });
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("permission", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    f.rt.prompt(&f.id, "second").unwrap();
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
+    f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
+    wait_for("second sent", || prompt_texts(&f).starts_with(&["first".to_string(), "second".to_string()]));
+}

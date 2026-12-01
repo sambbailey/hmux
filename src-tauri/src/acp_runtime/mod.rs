@@ -310,6 +310,10 @@ struct Tab {
     /// The next adapter start makes a new session even if one is stored
     /// (a rollover); the stored id is replaced only when that session exists.
     force_new: bool,
+    /// The turn that just ran was an auto-compact: never two in a row.
+    auto_compact_turn: bool,
+    /// Skip the auto-compact after the next turn (the handoff brief turn).
+    skip_auto_compact: bool,
 }
 
 impl Tab {
@@ -629,6 +633,11 @@ impl AcpRuntime {
     /// the stored session again (no stored session leaves it not started).
     pub fn reload(&self, agent_id: &str) {
         self.reload_inner(agent_id, false);
+    }
+
+    /// Don't auto-compact after the next turn ends (a handoff brief is being written).
+    pub fn hold_auto_compact(&self, agent_id: &str) {
+        lock(&self.0.tabs).entry(agent_id.to_string()).or_default().skip_auto_compact = true;
     }
 
     /// What the assistant wrote in the tab's latest turn (top-level text), if anything.
@@ -1035,7 +1044,13 @@ impl AcpRuntime {
                 self.set_state(agent_id, tab, AcpTabState::Ready);
                 // The next queued message continues the work: no Finished in between.
                 let hold = std::mem::take(&mut tab.hold_queue);
+                let skip_compact = std::mem::take(&mut tab.auto_compact_turn) | std::mem::take(&mut tab.skip_auto_compact);
                 if !hold && !tab.reload_after_turn && self.send_next(agent_id, tab) {
+                    return;
+                }
+                if !hold && !tab.reload_after_turn && !skip_compact && self.auto_compact_due(agent_id) {
+                    tab.auto_compact_turn = true;
+                    self.send_prompt(agent_id, tab, "/compact".to_string(), Vec::new());
                     return;
                 }
                 let last = tab.conv.blocks_from(0).iter().rev().find_map(|b| match &b.block {
@@ -1101,6 +1116,16 @@ impl AcpRuntime {
             Ok(saved) => self.0.sink.settings_changed(&saved),
             Err(e) => eventlog::log(format!("saving claude {category} {value} failed: {e:#}")),
         }
+    }
+
+    /// The auto-compact setting is on and the tab's context has reached its threshold.
+    fn auto_compact_due(&self, agent_id: &str) -> bool {
+        let s = self.0.core.settings();
+        if !s.auto_compact {
+            return false;
+        }
+        let pct = lock(&self.0.core.store).agent(&AgentId(agent_id.to_string())).and_then(|a| a.context_pct);
+        pct.is_some_and(|p| p >= s.auto_compact_threshold)
     }
 
     /// Before the first prompt: set the remembered model and effort when the

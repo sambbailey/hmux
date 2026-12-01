@@ -680,6 +680,13 @@ pub fn acp_last_reply(state: State<'_, AppState>, agent_id: String) -> CmdResult
     Ok(acp(&state)?.last_reply(&agent_id))
 }
 
+/// Skip the auto-compact after this Claude tab's next turn (a handoff brief).
+#[tauri::command]
+pub fn acp_hold_auto_compact(state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
+    acp(&state)?.hold_auto_compact(&agent_id);
+    Ok(())
+}
+
 /// Replace a Claude tab's session with a fresh one seeded with `brief`.
 #[tauri::command]
 pub fn acp_rollover(state: State<'_, AppState>, agent_id: String, brief: String) -> CmdResult<()> {
