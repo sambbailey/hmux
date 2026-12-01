@@ -949,7 +949,7 @@ mod tests {
         let ws = store.add_workspace("p", d.path()).unwrap().0;
         let lead = store.add_acp_agent(&ws, None, "claude").unwrap();
         let sub = store.add_acp_subagent(&ws, &lead, "tests").unwrap();
-        let info = |state| SubagentInfo { id: sub.0.clone(), name: "tests".into(), state, origin_running: None, owner_touched: false };
+        let info = |state| SubagentInfo { id: sub.0.clone(), name: "tests".into(), state, origin_running: None, owner_touched: false, teammate: false, ended: false, worktree_branch: None };
         let a = store.agent(&sub).unwrap();
         let running = AcpSubagentDto::of(&info(AcpTabState::Running), a);
         assert!(running.running && !running.needs_you);

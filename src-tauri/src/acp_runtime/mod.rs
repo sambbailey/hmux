@@ -88,6 +88,10 @@ pub enum AcpError {
     WaitTimedOut,
     /// The owner typed to the lead, so its wait was ended early (nothing was cancelled).
     Released,
+    /// A teammate was asked for while Agent teams are off in Settings.
+    TeamsOff,
+    /// The teammate is stopped: only the lead (or the owner) starts it again.
+    MemberStopped(String),
     Io(String),
 }
 
@@ -105,6 +109,8 @@ impl std::fmt::Display for AcpError {
             AcpError::SubagentStopped => write!(f, "the subagent was stopped before it finished"),
             AcpError::WaitTimedOut => write!(f, "the subagent is still working"),
             AcpError::Released => write!(f, "the user sent a message, so the wait ended"),
+            AcpError::TeamsOff => write!(f, "Agent teams are off in Settings"),
+            AcpError::MemberStopped(n) => write!(f, "\"{n}\" is stopped; ask the lead"),
             AcpError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -352,6 +358,8 @@ struct Tab {
     skip_auto_compact: bool,
     /// The lead's agent id when this tab is a subagent.
     parent: Option<String>,
+    /// This subagent is a teammate (adopted from the store like `parent`).
+    teammate: bool,
     /// Who started the turn in progress (subagent tabs).
     turn_origin: Option<Origin>,
     /// Who started the prompt about to be sent; consumed by `send_prompt`.
@@ -486,6 +494,12 @@ impl AcpRuntime {
         }
         if tab.parent.is_some() && origin == Origin::Owner {
             tab.owner_touched = true;
+        }
+        if let (Some(lead), Origin::Lead | Origin::Owner) = (tab.parent.clone(), origin) {
+            // Talking to a stopped member starts it again.
+            if self.with_info(agent_id, |i| std::mem::take(&mut i.ended)) == Some(true) {
+                self.0.sink.subagents_changed(&lead);
+            }
         }
         if let (Some(lead), Origin::Owner) = (tab.parent.clone(), origin) {
             // The lead always knows what the owner told its subagent.
@@ -905,7 +919,7 @@ impl AcpRuntime {
         }
         tab.turn_origin = Some(tab.next_origin.take().unwrap_or_default());
         self.new_turn_for_sub(agent_id, tab);
-        let text = if tab.parent.is_none() {
+        let text = if tab.parent.is_none() || tab.teammate {
             let kind = match tab.next_kind.take() {
                 Some(k) => k,
                 None if tab.skip_auto_compact => TurnKind::Handoff,

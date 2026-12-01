@@ -2408,3 +2408,166 @@ fn restarted_sub_resumes_in_its_worktree() {
     assert_eq!(cwds[0], cwds[1]);
     assert!(cwds[1].starts_with(root.path()));
 }
+
+// ---- teammates ----
+
+fn teams_on(f: &Fx) {
+    let mut s = f.core.settings();
+    s.agent_teams = true;
+    f.core.update_settings(s).unwrap();
+}
+
+fn tm_opts(name: &'static str) -> SpawnOpts<'static> {
+    SpawnOpts { name: Some(name), model: None, teammate: true, worktree: None }
+}
+
+fn spawn_tm(f: &Fx, name: &'static str) -> SpawnedSub {
+    f.rt.spawn_member(&f.id, "go", tm_opts(name)).unwrap()
+}
+
+fn sub_info(f: &Fx, id: &str) -> hmux_core::store::AcpAgentInfo {
+    lock(&f.core.store).agent(&AgentId(id.to_string())).unwrap().acp.clone().unwrap()
+}
+
+fn env_of(server: &Value, name: &str) -> Option<String> {
+    server[0]["env"].as_array()?.iter().find(|e| e["name"] == name).and_then(|e| e["value"].as_str()).map(String::from)
+}
+
+#[test]
+fn teammate_spawn_refused_when_teams_off() {
+    let f = fx(Script::default());
+    assert_eq!(f.rt.spawn_member(&f.id, "go", tm_opts("alpha")).unwrap_err(), AcpError::TeamsOff);
+    assert!(f.rt.subagents(&f.id).is_empty());
+    assert_eq!(AcpError::TeamsOff.to_string(), "Agent teams are off in Settings");
+    assert_eq!(AcpError::MemberStopped("alpha".into()).to_string(), "\"alpha\" is stopped; ask the lead");
+}
+
+#[test]
+fn teammate_first_prompt_has_preamble() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let s = spawn_tm(&f, "alpha");
+    assert!(sub_info(&f, &s.id).teammate);
+    wait_for("prompt", || !lock(&f.fake.seen).prompt_texts.is_empty());
+    let p = lock(&f.fake.seen).prompt_texts[0].clone();
+    assert!(p.starts_with("You are teammate \"alpha\""), "{p}");
+    assert!(p.ends_with("\n\ngo"), "{p}");
+    assert!(p.contains("team_message") && p.contains("task_claim"), "{p}");
+}
+
+#[test]
+fn teammate_is_not_tidied() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    f.rt.set_auto_tidy(true);
+    let plain = spawn(&f, "plain", "go");
+    let tm = spawn_tm(&f, "alpha");
+    wait_for("plain tidied", || f.rt.state(&plain.id) == AcpTabState::NotStarted && !f.rt.blocks(&plain.id, 0).is_empty());
+    wait_for("teammate done", || f.rt.blocks(&tm.id, 0).len() >= 2 && f.rt.state(&tm.id) == AcpTabState::Ready);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(f.rt.state(&tm.id), AcpTabState::Ready, "a teammate stays up");
+}
+
+#[test]
+fn teammate_gets_tools_server_with_role() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    let tm = spawn_tm(&f, "alpha");
+    let plain = spawn(&f, "plain", "go");
+    let srv = f.rt.mcp_servers(&tm.id);
+    assert_eq!(env_of(&srv, "HMUX_MCP_ROLE").as_deref(), Some("teammate"));
+    assert_eq!(env_of(&srv, "HMUX_MCP_FEATURES").as_deref(), Some("teams"));
+    assert_eq!(env_of(&srv, "HMUX_AGENT_ID").as_deref(), Some(tm.id.as_str()));
+    let tok = env_of(&srv, "HMUX_MCP_TOKEN").unwrap();
+    assert!(f.rt.token_ok(&tm.id, &tok));
+    assert_eq!(f.rt.mcp_servers(&plain.id), json!([]));
+    let m = f.rt.session_meta(&tm.id);
+    assert_eq!(m["claudeCode"]["options"]["allowedTools"], json!(["mcp__hmux__*"]));
+    assert!(m["claudeCode"]["options"]["disallowedTools"].is_array());
+}
+
+#[test]
+fn lead_features_follow_settings() {
+    let f = fx(Script::default());
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    let srv = f.rt.mcp_servers(&f.id);
+    assert_eq!(env_of(&srv, "HMUX_MCP_ROLE").as_deref(), Some("lead"));
+    assert_eq!(env_of(&srv, "HMUX_MCP_FEATURES").as_deref(), Some(""));
+    teams_on(&f);
+    set_folders(&f, "lead");
+    assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some("teams,worktree"));
+}
+
+#[test]
+fn stop_member_ends_and_message_restarts() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let s = spawn_tm(&f, "alpha");
+    sub_ready(&f, &s);
+    f.rt.stop_member(&f.id, "alpha").unwrap();
+    assert!(sub_info(&f, &s.id).ended);
+    assert_eq!(f.rt.state(&s.id), AcpTabState::NotStarted);
+    assert!(f.rt.subagents(&f.id)[0].ended);
+    f.rt.message_subagent(&f.id, "alpha", "again").unwrap();
+    wait_for("second prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "again"));
+    assert!(!sub_info(&f, &s.id).ended);
+}
+
+#[test]
+fn stop_member_mid_turn_ends_a_lead_wait() {
+    let f = fx(Script { sub_hang: true, ..Script::default() });
+    teams_on(&f);
+    let s = spawn_tm(&f, "alpha");
+    wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
+    let (rt, id) = (f.rt.clone(), f.id.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(rt.wait_subagent(&id, "alpha")).unwrap());
+    wait_for("waiting", || f.rt.foreground_waits(&f.id) == 1);
+    f.rt.stop_member(&f.id, "alpha").unwrap();
+    assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap().is_err(), "the wait ended");
+    assert!(sub_info(&f, &s.id).ended);
+}
+
+#[test]
+fn owner_remove_tells_the_lead() {
+    let f = fx(Script::default());
+    let a = spawn(&f, "alpha", "go");
+    sub_ready(&f, &a);
+    f.rt.remove_by_owner(&f.id, "alpha").unwrap();
+    assert_eq!(pending_notes(&f), vec![NoteKind::OwnerRemoved { sub: "alpha".into() }]);
+    let b = spawn(&f, "beta", "go");
+    sub_ready(&f, &b);
+    let before = pending_notes(&f).len();
+    f.rt.remove_subagent(&f.id, "beta").unwrap();
+    assert_eq!(pending_notes(&f).len(), before, "the lead's own close leaves no note");
+}
+
+#[test]
+fn owner_typing_restarts_ended_teammate() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let s = spawn_tm(&f, "alpha");
+    sub_ready(&f, &s);
+    f.rt.stop_member(&f.id, "alpha").unwrap();
+    assert!(sub_info(&f, &s.id).ended);
+    f.rt.prompt(&s.id, "hello").unwrap();
+    assert!(!sub_info(&f, &s.id).ended);
+    wait_for("prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "hello"));
+}
+
+#[test]
+fn teammate_turn_carries_its_pending_notes() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let s = spawn_tm(&f, "alpha");
+    sub_ready(&f, &s);
+    {
+        let mut store = lock(&f.core.store);
+        store.agent_mut(&AgentId(s.id.clone())).unwrap().acp.as_mut().unwrap().pending_notes.push(NoteKind::PeerMessage { from: "beta".into(), text: "psst".into() });
+    }
+    f.rt.prompt(&s.id, "hey").unwrap();
+    wait_for("prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "hey" || t.ends_with("hey")));
+    let t = lock(&f.fake.seen).prompt_texts.last().cloned().unwrap();
+    assert!(t.contains("<hmux-note>[Teammate"), "{t}");
+}
