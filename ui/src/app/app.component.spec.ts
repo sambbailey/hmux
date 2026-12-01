@@ -2684,6 +2684,26 @@ describe('Claude tab subagents', () => {
       expect((f.nativeElement as HTMLElement).querySelector('.sub-chip')).toBeNull();
     });
 
+    it('an ended teammate opened from its chip stays open and selected across refreshes', async () => {
+      const subs: unknown[] = [mate()];
+      const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
+      stubChat();
+      const f = await render();
+      await settle(f);
+      subs[0] = mate({ ...idle, ended: true });
+      h['acpSubs']({ agentId: 'c1' });
+      await settle(f);
+      expect(names(f)).toEqual(['Claude', 'agent 2']);
+      (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.sub-chip')!.click();
+      await settle(f);
+      expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
+      expect(f.componentInstance.selectedId()).toBe('s1');
+      h['acpSubs']({ agentId: 'c1' });
+      await settle(f);
+      expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
+      expect(f.componentInstance.selectedId()).toBe('s1');
+    });
+
     it('teammate restored after restart opens as a tab', async () => {
       const { f } = await open(withSub, [mate(idle)]);
       expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);

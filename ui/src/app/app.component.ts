@@ -1232,7 +1232,8 @@ export class AppComponent implements OnInit, OnDestroy {
     // finished ones are chips, so the strip doesn't fill with every subagent ever spawned.
     const toOpen = fresh2.filter((s) => isTeammateTab(s) || s.running || s.needsYou || s.ownerTouched).map((s) => s.id);
     // A teammate that ended is a chip; one that starts again is a tab again.
-    const ended = subs.filter((s) => s.teammate && s.ended).map((s) => s.id);
+    // Only the moment it ends: one the owner then opened from its chip stays open.
+    const ended = subs.filter((s) => s.teammate && s.ended && before.some((b) => b.id === s.id && !b.ended)).map((s) => s.id);
     const back = subs.filter((s) => isTeammateTab(s) && !this.openSubTabIds().has(s.id) && before.some((b) => b.id === s.id && b.ended)).map((s) => s.id);
     toOpen.push(...back);
     for (const id of ended) if (this.selectedId() === id) this.pickAgent(leadId);
