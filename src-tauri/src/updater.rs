@@ -231,7 +231,10 @@ fn install_in_place(tarball: &[u8], bundle: &Path) -> std::io::Result<()> {
         }
         Err(Error::other(format!("{c:?} failed: {}", String::from_utf8_lossy(&out.stderr).trim())))
     }
-    let work = std::env::temp_dir().join(format!("hmux-update-{}", std::process::id()));
+    // Unique per call (not just per process): two installs must never share it.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let work = std::env::temp_dir().join(format!("hmux-update-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work)?;
     let result = (|| {

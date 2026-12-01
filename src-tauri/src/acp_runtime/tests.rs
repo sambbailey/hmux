@@ -333,7 +333,11 @@ fn prompt_streams_reply_and_ends_done() {
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
     wait_for("done", || status(&f) == Status::Done);
     assert!(lock(&f.sink.statuses).iter().any(|(_, s)| *s == Status::Running));
-    assert_eq!(lock(&f.banners.0).len(), 1, "one Finished banner: {:?}", lock(&f.banners.0));
+    // The status turns Done just before the Finished banner is posted: wait for it.
+    // (One lock per assertion: re-locking for the message deadlocks on failure.)
+    wait_for("Finished banner", || !lock(&f.banners.0).is_empty());
+    let banners = lock(&f.banners.0).clone();
+    assert_eq!(banners.len(), 1, "one Finished banner: {banners:?}");
     let seen = lock(&f.fake.seen);
     assert_eq!(seen.methods, ["initialize", "session/new", "session/set_mode", "session/prompt"]);
     let p = seen.session_params.as_ref().unwrap();
@@ -401,7 +405,8 @@ fn auth_required_sets_not_logged_in_without_alert() {
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("not logged in", || f.rt.state(&f.id) == AcpTabState::NotLoggedIn);
     wait_for("idle", || status(&f) == Status::Idle);
-    assert!(lock(&f.banners.0).is_empty(), "{:?}", lock(&f.banners.0));
+    let banners = lock(&f.banners.0).clone();
+    assert!(banners.is_empty(), "{banners:?}");
 }
 
 #[test]

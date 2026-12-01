@@ -382,7 +382,10 @@ pub fn run() {
                     #[cfg(target_os = "macos")]
                     let ptr = wv.inner();
                     #[cfg(not(target_os = "macos"))]
-                    let ptr = std::ptr::null_mut();
+                    let ptr = {
+                        let _ = &wv;
+                        std::ptr::null_mut()
+                    };
                     match writing_tools::disable_affordance(ptr) {
                         Ok(c) => eventlog::log(format!("writing tools affordance disabled on {c}")),
                         Err(e) => eventlog::log(format!("writing tools affordance: {e}")),
