@@ -15,54 +15,134 @@ pub const ARG: &str = "mcp";
 /// A foreground subagent can run for a long time.
 const CALL_TIMEOUT: Duration = Duration::from_secs(4 * 3600);
 
-fn tools() -> Value {
-    json!([
-        {
-            "name": "spawn_agent",
-            "description": "Start a subagent that works on `prompt` in this project. By default it runs in the background: it returns at once, so you stay free to talk to the user, and you are told when the subagent finishes. Pass background=false only when you need its answer to carry on the same task; then it waits and returns the subagent's final message. The user can open the subagent's tab and talk to it directly; you will be told what they said. Finished subagents are tidied away automatically, as with Claude Code's own subagents: you never need to close one, and you should not ask the user whether to. ",
+fn spawn_description(teams: bool) -> String {
+    let mut d = String::from("Start a subagent that works on `prompt` in this project. By default it runs in the background: it returns at once, so you stay free to talk to the user, and you are told when the subagent finishes. Pass background=false only when you need its answer to carry on the same task; then it waits and returns the subagent's final message. The user can open the subagent's tab and talk to it directly; you will be told what they said. Finished subagents are tidied away automatically, as with Claude Code's own subagents: you never need to close one, and you should not ask the user whether to. ");
+    if teams {
+        d.push_str("Use a subagent for a one-off job; pass teammate=true for long, parallel work whose members coordinate with each other: a teammate stays available, shares a task list and can message its peers, and you shut it down with stop_agent when the team's work is done.");
+    }
+    d
+}
+
+fn team_tools() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "team_message",
+            "description": "Message the lead (\"lead\") or a teammate by name. Returns at once; the reply, if any, arrives as a message of its own.",
             "inputSchema": {"type": "object", "properties": {
-                "prompt": {"type": "string", "description": "The job for the subagent."},
-                "name": {"type": "string", "description": "A short name for its tab (optional)."},
-                "model": {"type": "string", "description": "A model alias such as haiku, sonnet or opus (optional; default is your own model)."},
-                "background": {"type": "boolean", "description": "Default true: return at once. Pass false to wait for the subagent's final message."}
-            }, "required": ["prompt"]}
-        },
-        {
+                "to": {"type": "string", "description": "\"lead\" or a teammate's name."},
+                "text": {"type": "string", "description": "The message."}
+            }, "required": ["to", "text"]}
+        }),
+        json!({
+            "name": "team_roster",
+            "description": "List the team: the lead and each teammate, with what each is doing.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }),
+        json!({
+            "name": "team_tasks",
+            "description": "List the team's shared tasks with their status and who has claimed them.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }),
+        json!({
+            "name": "task_add",
+            "description": "Add a task to the team's shared list.",
+            "inputSchema": {"type": "object", "properties": {
+                "title": {"type": "string", "description": "A short title."},
+                "detail": {"type": "string", "description": "More detail (optional)."}
+            }, "required": ["title"]}
+        }),
+        json!({
+            "name": "task_claim",
+            "description": "Claim an open task so nobody else works on it.",
+            "inputSchema": {"type": "object", "properties": {
+                "id": {"type": "integer", "description": "The task's number."}
+            }, "required": ["id"]}
+        }),
+        json!({
+            "name": "task_done",
+            "description": "Mark a task you claimed as done, with an optional note on the result.",
+            "inputSchema": {"type": "object", "properties": {
+                "id": {"type": "integer", "description": "The task's number."},
+                "note": {"type": "string", "description": "What was done (optional)."}
+            }, "required": ["id"]}
+        }),
+    ]
+}
+
+/// The tools a Claude tab's bridge offers: a teammate gets only the team tools;
+/// a lead gets the subagent tools, plus the team tools and the `teammate`
+/// option with the `teams` feature and the `worktree` option with `worktree`.
+pub fn tools_for(role: &str, features: &str) -> Value {
+    if role == "teammate" {
+        return Value::Array(team_tools());
+    }
+    let has = |f: &str| features.split(',').any(|x| x.trim() == f);
+    let (teams, worktree) = (has("teams"), has("worktree"));
+    let mut spawn_props = json!({
+        "prompt": {"type": "string", "description": "The job for the subagent."},
+        "name": {"type": "string", "description": "A short name for its tab (optional)."},
+        "model": {"type": "string", "description": "A model alias such as haiku, sonnet or opus (optional; default is your own model)."},
+        "background": {"type": "boolean", "description": "Default true: return at once. Pass false to wait for the subagent's final message."}
+    });
+    if teams {
+        spawn_props["teammate"] = json!({"type": "boolean", "description": "Default false. true starts a long-lived teammate that stays available, shares the task list and can message its peers."});
+    }
+    if worktree {
+        spawn_props["worktree"] = json!({"type": "boolean", "description": "Give it its own git worktree and branch (optional; the default follows the user's setting)."});
+    }
+    let mut tools = vec![
+        json!({
+            "name": "spawn_agent",
+            "description": spawn_description(teams),
+            "inputSchema": {"type": "object", "properties": spawn_props, "required": ["prompt"]}
+        }),
+        json!({
             "name": "message_agent",
             "description": "Send a message to one of your subagents (by name or id). It starts a new turn or is queued if the subagent is busy. Returns at once, and you are told when it replies, so don't wait for it.",
             "inputSchema": {"type": "object", "properties": {
                 "agent": {"type": "string", "description": "The subagent's name or id."},
                 "text": {"type": "string", "description": "The message."}
             }, "required": ["agent", "text"]}
-        },
-        {
+        }),
+        json!({
             "name": "wait_agent",
             "description": "Wait up to timeout_seconds (default 30) for a subagent's current turn to end and return its final message (at once if it is idle). Use it only when you need the answer to carry on right now: you will be told when a background subagent or a message_agent reply finishes, so never wait just to report back to the user, and don't wait again after it times out or the user interrupts.",
             "inputSchema": {"type": "object", "properties": {
                 "agent": {"type": "string", "description": "The subagent's name or id."},
                 "timeout_seconds": {"type": "number", "description": "How long to wait (default 30, at most 120)."}
             }, "required": ["agent"]}
-        },
-        {
+        }),
+        json!({
             "name": "list_agents",
             "description": "List your subagents with their ids and what each is doing (working, idle, waiting for permission, stopped).",
             "inputSchema": {"type": "object", "properties": {}}
-        },
-        {
+        }),
+        json!({
+            "name": "stop_agent",
+            "description": "Shut down a teammate or subagent when its work is done; its tab stays as a chip, and message_agent starts it again.",
+            "inputSchema": {"type": "object", "properties": {
+                "agent": {"type": "string", "description": "The teammate's or subagent's name or id."}
+            }, "required": ["agent"]}
+        }),
+        json!({
             "name": "close_agent",
             "description": "Close one of your subagents (by name or id): it is stopped if it is working and its tab is removed along with its conversation. Use it only to delete a subagent and its conversation for good; finished subagents tidy themselves, so never ask the user about closing.",
             "inputSchema": {"type": "object", "properties": {
                 "agent": {"type": "string", "description": "The subagent's name or id."}
             }, "required": ["agent"]}
-        }
-    ])
+        }),
+    ];
+    if teams {
+        tools.extend(team_tools());
+    }
+    Value::Array(tools)
 }
 
 /// Serve MCP over newline-delimited JSON-RPC until `input` ends. `call`
 /// runs a tool (`Ok(text)`, or `Err(message)` for a tool error). Tool calls
 /// run on their own threads, so a blocking `spawn_agent` never holds up the
 /// calls the model made beside it.
-pub fn serve(input: impl BufRead, out: &mut (impl Write + Send), call: &(dyn Fn(&str, &Value) -> Result<String, String> + Sync)) {
+pub fn serve(input: impl BufRead, out: &mut (impl Write + Send), tools: &Value, call: &(dyn Fn(&str, &Value) -> Result<String, String> + Sync)) {
     let out = std::sync::Mutex::new(out);
     let reply = |v: Value| -> bool {
         let mut w = out.lock().unwrap_or_else(|e| e.into_inner());
@@ -80,7 +160,7 @@ pub fn serve(input: impl BufRead, out: &mut (impl Write + Send), call: &(dyn Fn(
                     "serverInfo": {"name": "hmux", "version": env!("CARGO_PKG_VERSION")},
                 }})),
                 "ping" => reply(json!({"jsonrpc": "2.0", "id": id, "result": {}})),
-                "tools/list" => reply(json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools()}})),
+                "tools/list" => reply(json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}})),
                 "tools/call" => {
                     let reply = &reply;
                     scope.spawn(move || {
@@ -103,21 +183,18 @@ pub fn serve(input: impl BufRead, out: &mut (impl Write + Send), call: &(dyn Fn(
     });
 }
 
-/// Forward one tool call to hmux and return its text.
-fn forward(socket: &Path, agent_id: &str, token: &str, name: &str, args: &Value) -> Result<String, String> {
+/// The request that carries tool `name` to hmux: op `acp.<name>`, same args, plus the token.
+fn request_for(agent_id: &str, token: &str, name: &str, args: &Value) -> Request {
     let mut args = args.clone();
     if let Some(o) = args.as_object_mut() {
         o.insert("token".into(), json!(token));
     }
-    let req = Request {
-        v: PROTOCOL_VERSION,
-        id: 1,
-        agent_id: agent_id.to_string(),
-        op: format!("acp.{name}"),
-        args,
-        pane: None,
-        session_id: None,
-    };
+    Request { v: PROTOCOL_VERSION, id: 1, agent_id: agent_id.to_string(), op: format!("acp.{name}"), args, pane: None, session_id: None }
+}
+
+/// Forward one tool call to hmux and return its text.
+fn forward(socket: &Path, agent_id: &str, token: &str, name: &str, args: &Value) -> Result<String, String> {
+    let req = request_for(agent_id, token, name, &args);
     let resp = ipc::request(socket, &req, CALL_TIMEOUT).map_err(|e| format!("hmux is not reachable: {e}"))?;
     if resp.ok {
         Ok(resp.data.as_ref().and_then(|d| d["text"].as_str()).unwrap_or_default().to_string())
@@ -132,7 +209,9 @@ pub fn run() {
     let token = hmux_core::env::var("MCP_TOKEN").unwrap_or_default();
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
-    serve(stdin.lock(), &mut stdout, &|name, args| forward(Path::new(&socket), &agent_id, &token, name, args));
+    let role = hmux_core::env::var("MCP_ROLE").unwrap_or_default();
+    let features = hmux_core::env::var("MCP_FEATURES").unwrap_or_default();
+    serve(stdin.lock(), &mut stdout, &tools_for(&role, &features), &|name, args| forward(Path::new(&socket), &agent_id, &token, name, args));
 }
 
 #[cfg(test)]
@@ -143,8 +222,74 @@ mod tests {
     fn run_lines(lines: &[Value], call: &(dyn Fn(&str, &Value) -> Result<String, String> + Sync)) -> Vec<Value> {
         let input = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
         let mut out = Vec::new();
-        serve(input.as_bytes(), &mut out, call);
+        serve(input.as_bytes(), &mut out, &tools_for("lead", ""), call);
         String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    fn listed(role: &str, features: &str) -> Vec<Value> {
+        let mut out = Vec::new();
+        let input = format!("{}\n", json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+        serve(input.as_bytes(), &mut out, &tools_for(role, features), &|_, _| Ok(String::new()));
+        let v: Value = serde_json::from_str(String::from_utf8(out).unwrap().lines().next().unwrap()).unwrap();
+        v["result"]["tools"].as_array().unwrap().clone()
+    }
+
+    fn names(tools: &[Value]) -> Vec<&str> {
+        tools.iter().map(|t| t["name"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn teammate_role_lists_only_team_tools() {
+        let t = listed("teammate", "teams");
+        assert_eq!(names(&t), ["team_message", "team_roster", "team_tasks", "task_add", "task_claim", "task_done"]);
+    }
+
+    #[test]
+    fn lead_without_features_has_no_team_tools_or_options() {
+        let t = listed("lead", "");
+        let n = names(&t);
+        assert!(!n.contains(&"team_message") && !n.contains(&"task_add"));
+        assert!(n.contains(&"stop_agent"));
+        let spawn = t.iter().find(|t| t["name"] == "spawn_agent").unwrap();
+        assert!(spawn["inputSchema"]["properties"].get("teammate").is_none());
+        assert!(spawn["inputSchema"]["properties"].get("worktree").is_none());
+    }
+
+    #[test]
+    fn lead_with_teams_and_worktree_features() {
+        let t = listed("lead", "teams,worktree");
+        let spawn = t.iter().find(|t| t["name"] == "spawn_agent").unwrap();
+        assert!(spawn["inputSchema"]["properties"]["teammate"].is_object());
+        assert!(spawn["inputSchema"]["properties"]["worktree"].is_object());
+        let n = names(&t);
+        for want in ["team_message", "team_roster", "team_tasks", "task_add", "task_claim", "task_done", "stop_agent"] {
+            assert!(n.contains(&want), "{want} in {n:?}");
+        }
+        let only_teams = listed("lead", "teams");
+        let spawn = only_teams.iter().find(|t| t["name"] == "spawn_agent").unwrap();
+        assert!(spawn["inputSchema"]["properties"].get("worktree").is_none());
+    }
+
+    #[test]
+    fn no_description_suggests_asking_the_user_about_closing() {
+        for t in listed("lead", "teams,worktree").iter().chain(listed("teammate", "teams").iter()) {
+            let d = t["description"].as_str().unwrap().to_lowercase();
+            assert!(d.matches("ask the user").count() == d.matches("not ask the user").count() + d.matches("never ask the user").count(), "{d}");
+        }
+    }
+
+    #[test]
+    fn team_tool_call_forwards_op() {
+        let seen = std::sync::Mutex::new(Vec::new());
+        run_lines(&[json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"task_claim","arguments":{"id":2}}})], &|name, args| {
+            seen.lock().unwrap().push((name.to_string(), args.clone()));
+            Ok("ok".into())
+        });
+        assert_eq!(seen.lock().unwrap()[0], ("task_claim".to_string(), json!({"id": 2})));
+        let req = request_for("a1", "tok", "task_claim", &json!({"id": 2}));
+        assert_eq!(req.op, "acp.task_claim");
+        assert_eq!(req.args["id"], 2);
+        assert_eq!(req.args["token"], "tok");
     }
 
     #[test]
@@ -178,10 +323,10 @@ mod tests {
     }
 
     #[test]
-    fn mcp_lists_the_five_tools() {
+    fn mcp_lists_the_subagent_tools() {
         let r = run_lines(&[json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})], &|_, _| Ok(String::new()));
         let names: Vec<&str> = r[0]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["spawn_agent", "message_agent", "wait_agent", "list_agents", "close_agent"]);
+        assert_eq!(names, ["spawn_agent", "message_agent", "wait_agent", "list_agents", "stop_agent", "close_agent"]);
         for t in r[0]["result"]["tools"].as_array().unwrap() {
             assert_eq!(t["inputSchema"]["type"], "object");
         }

@@ -70,6 +70,13 @@ pub struct SubagentInfo {
     pub worktree_branch: Option<String>,
 }
 
+/// Who is calling an MCP tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallerRole {
+    Lead,
+    Teammate,
+}
+
 /// The last turn a subagent finished.
 #[derive(Debug, Clone, Default)]
 struct TurnDone {
@@ -308,6 +315,18 @@ impl AcpRuntime {
                 {"name": "HMUX_MCP_FEATURES", "value": features},
             ],
         }])
+    }
+
+    /// The role a request's caller acts in, from the store alone: a lead has no parent,
+    /// a teammate has `teammate` set; a plain subagent has neither.
+    pub(super) fn caller_role(&self, agent_id: &str) -> Option<CallerRole> {
+        let store = lock(&self.0.core.store);
+        let info = store.agent(&AgentId(agent_id.to_string()))?.acp.as_ref()?;
+        match (&info.parent_id, info.teammate) {
+            (None, _) => Some(CallerRole::Lead),
+            (Some(_), true) => Some(CallerRole::Teammate),
+            (Some(_), false) => None,
+        }
     }
 
     fn is_teammate(&self, agent_id: &str) -> bool {

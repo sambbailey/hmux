@@ -2743,3 +2743,139 @@ fn roster_lists_lead_first_with_states() {
     assert_eq!(got[0].1, "lead");
     assert_eq!(&got[1..], &[("alpha", "teammate", "idle"), ("beta", "teammate", "stopped")]);
 }
+
+#[test]
+fn lead_team_message_is_lead_origin() {
+    let f = fx(Script::default());
+    let (_a, b) = two_mates(&f);
+    f.rt.stop_member(&f.id, "beta").unwrap();
+    assert!(sub_info(&f, &b.id).ended);
+    f.rt.team_message(&f.id, "beta", "back to work").unwrap();
+    assert!(!sub_info(&f, &b.id).ended, "a lead message starts a stopped teammate");
+    wait_for("prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "back to work"));
+    // Not a peer message: no peer wake counted, no copy to the lead.
+    assert!(lock(&f.rt.0.subs.peer_wakes).is_empty());
+    assert!(!pending_notes(&f).iter().any(|n| matches!(n, NoteKind::PeerCopy { .. })));
+}
+
+// ---- role-aware MCP tools ----
+
+fn tm_token(f: &Fx, id: &str) -> String {
+    f.rt.issue_token(id)
+}
+
+fn mcp_err_code(r: &Response) -> String {
+    assert!(!r.ok);
+    r.error.as_ref().unwrap().code.clone()
+}
+
+#[test]
+fn teammate_cannot_spawn() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let a = spawn_tm(&f, "alpha");
+    let tok = tm_token(&f, &a.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&a.id, "spawn_agent", &tok, json!({"prompt": "go"}))).unwrap();
+    assert_eq!(mcp_err_code(&r), "unsupported");
+    assert_eq!(r.error.unwrap().message, "not available to teammates");
+    let r = super::mcp::handle(&f.rt, &mcp_req(&a.id, "stop_agent", &tok, json!({"agent": "alpha"}))).unwrap();
+    assert_eq!(mcp_err_code(&r), "unsupported");
+    let ok = super::mcp::handle(&f.rt, &mcp_req(&a.id, "team_roster", &tok, json!({}))).unwrap();
+    assert!(mcp_text(&ok).contains("- alpha (teammate)"), "{ok:?}");
+}
+
+#[test]
+fn plain_subagent_token_never_works() {
+    let f = fx(Script::default());
+    let p = spawn(&f, "plain", "go");
+    let tok = f.rt.issue_token(&p.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&p.id, "list_agents", &tok, json!({}))).unwrap();
+    assert_eq!(mcp_err_code(&r), "unauthorized");
+    let r = super::mcp::handle(&f.rt, &mcp_req(&p.id, "team_roster", &tok, json!({}))).unwrap();
+    assert_eq!(mcp_err_code(&r), "unauthorized");
+}
+
+#[test]
+fn spawn_teammate_when_teams_off_is_teams_off() {
+    let f = fx(Script::default());
+    let tok = f.rt.issue_token(&f.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "teammate": true}))).unwrap();
+    assert_eq!(mcp_err_code(&r), "teams_off");
+    assert!(f.rt.subagents(&f.id).is_empty());
+}
+
+#[test]
+fn spawn_teammate_via_mcp_says_so() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let tok = f.rt.issue_token(&f.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "teammate": true, "name": "alpha"}))).unwrap();
+    let t = mcp_text(&r);
+    assert!(t.starts_with("Started teammate \"alpha\" (id "), "{t}");
+    assert!(t.contains("shut it down with stop_agent when the team's work is done."), "{t}");
+    assert!(f.rt.subagents(&f.id)[0].teammate);
+}
+
+#[test]
+fn existing_teammate_works_after_teams_switched_off() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let a = spawn_tm(&f, "alpha");
+    sub_ready(&f, &a);
+    let mut s = f.core.settings();
+    s.agent_teams = false;
+    f.core.update_settings(s).unwrap();
+    f.rt.prompt_from(&a.id, "owner says hi", &[], Origin::Owner).unwrap();
+    let tok = f.rt.issue_token(&f.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "team_message", &tok, json!({"to": "alpha", "text": "carry on"}))).unwrap();
+    assert!(r.ok, "{r:?}");
+    let atok = f.rt.issue_token(&a.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&a.id, "team_message", &atok, json!({"to": "lead", "text": "ok"}))).unwrap();
+    assert!(r.ok, "{r:?}");
+}
+
+#[test]
+fn stop_agent_keeps_the_agent() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let a = spawn_tm(&f, "alpha");
+    sub_ready(&f, &a);
+    let tok = f.rt.issue_token(&f.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "stop_agent", &tok, json!({"agent": "alpha"}))).unwrap();
+    assert_eq!(mcp_text(&r), "Stopped \"alpha\". Its tab stays as a chip; message_agent starts it again.");
+    assert!(sub_info(&f, &a.id).ended);
+    assert_eq!(f.rt.subagents(&f.id).len(), 1);
+}
+
+#[test]
+fn list_agents_marks_teammates() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let a = spawn_tm(&f, "alpha");
+    sub_ready(&f, &a);
+    spawn(&f, "plain", "go");
+    f.rt.stop_member(&f.id, "alpha").unwrap();
+    let tok = f.rt.issue_token(&f.id);
+    let t = mcp_text(&super::mcp::handle(&f.rt, &mcp_req(&f.id, "list_agents", &tok, json!({}))).unwrap());
+    let line = t.lines().find(|l| l.contains("alpha")).unwrap();
+    assert!(line.contains("[teammate]") && line.contains("stopped"), "{t}");
+    assert!(!t.lines().find(|l| l.contains("plain")).unwrap().contains("[teammate]"), "{t}");
+}
+
+#[test]
+fn task_tools_render_plain_lines() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let a = spawn_tm(&f, "alpha");
+    sub_ready(&f, &a);
+    let tok = f.rt.issue_token(&f.id);
+    let call = |op: &str, args: Value| super::mcp::handle(&f.rt, &mcp_req(&f.id, op, &tok, args)).unwrap();
+    assert_eq!(mcp_text(&call("team_tasks", json!({}))), "No tasks yet.");
+    mcp_text(&call("task_add", json!({"title": "docs"})));
+    let atok = f.rt.issue_token(&a.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&a.id, "task_claim", &atok, json!({"id": 1}))).unwrap();
+    assert!(mcp_text(&r).contains("#1 [claimed by alpha] docs"), "{r:?}");
+    let r = super::mcp::handle(&f.rt, &mcp_req(&a.id, "task_claim", &atok, json!({"id": 9}))).unwrap();
+    assert_eq!(mcp_err_code(&r), "task");
+    assert!(mcp_text(&call("team_tasks", json!({}))).starts_with("#1 [claimed by alpha] docs"));
+}

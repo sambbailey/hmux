@@ -90,6 +90,10 @@ impl AcpRuntime {
         if target == from {
             return Err(AcpError::Io("can't message yourself".into()));
         }
+        if from == lead {
+            // The lead speaking is a lead-started turn, like `message_agent`.
+            return self.message_subagent(&lead, &target, text);
+        }
         let ended = lock(&self.0.core.store).agent(&AgentId(target.clone())).and_then(|a| a.acp.as_ref()).is_some_and(|i| i.ended);
         let (from_name, to_name) = (self.name_of(from), self.name_of(&target));
         if ended {

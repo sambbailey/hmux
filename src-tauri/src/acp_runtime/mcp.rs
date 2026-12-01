@@ -9,7 +9,9 @@ use serde_json::{json, Value};
 
 use std::time::Duration;
 
+use super::subagents::{CallerRole, SpawnOpts};
 use super::{AcpError, AcpRuntime};
+use hmux_core::team_tasks::{TaskStatus, TeamTask};
 
 /// How long `wait_agent` waits by default (seconds); a lead is never held longer than
 /// the requested time, capped at [`MAX_WAIT_SECS`].
@@ -50,6 +52,9 @@ fn fail(e: AcpError) -> Response {
         AcpError::AmbiguousSubagent => "ambiguous",
         AcpError::SubagentCrashed => "crashed",
         AcpError::Cancelled => "cancelled",
+        AcpError::TeamsOff => "teams_off",
+        AcpError::MemberStopped(_) => "stopped",
+        AcpError::Task(_) => "task",
         _ => "failed",
     };
     Response::err(0, code, e.to_string())
@@ -66,15 +71,59 @@ fn list_text(subs: &[super::subagents::SubagentInfo]) -> String {
             let what = match &s.state {
                 S::Starting | S::Running => "working",
                 S::Permission { .. } => "waiting for permission",
+                S::Ready | S::NotStarted if s.ended => "stopped",
                 S::Ready | S::NotStarted => "idle",
                 S::Crashed { .. } => "stopped (its adapter crashed)",
                 S::NotLoggedIn => "not logged in",
                 S::ClaudeNotInstalled => "Claude Code is not installed",
             };
-            format!("- {} (id {}): {what}", s.name, s.id)
+            let mark = if s.teammate { " [teammate]" } else { "" };
+            format!("- {} (id {}){mark}: {what}", s.name, s.id)
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn task_line(t: &TeamTask) -> String {
+    let status = match (&t.status, &t.owner) {
+        (TaskStatus::Open, _) => "open".to_string(),
+        (TaskStatus::Claimed, o) => format!("claimed by {}", o.as_deref().unwrap_or("?")),
+        (TaskStatus::Done, _) => "done".to_string(),
+    };
+    let mut line = format!("#{} [{status}] {}", t.id, t.title);
+    if let Some(d) = t.detail.as_deref().filter(|d| !d.is_empty()) {
+        line.push_str(&format!(" - {d}"));
+    }
+    if let Some(n) = t.note.as_deref().filter(|n| !n.is_empty()) {
+        line.push_str(&format!(" (note: {n})"));
+    }
+    line
+}
+
+fn tasks_text(tasks: &[TeamTask]) -> String {
+    if tasks.is_empty() {
+        return "No tasks yet.".to_string();
+    }
+    tasks.iter().map(task_line).collect::<Vec<_>>().join("\n")
+}
+
+fn opt<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    Some(arg(args, key)).filter(|s| !s.is_empty())
+}
+
+/// The six team tools, for a lead or a teammate (`me` is the caller's id).
+fn team_op(rt: &AcpRuntime, me: &str, tool: &str, args: &Value) -> Option<Result<String, AcpError>> {
+    let id = || args.get("id").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+    let need_id = || id().ok_or_else(|| AcpError::Task("this needs a task id".into()));
+    Some(match tool {
+        "team_message" => rt.team_message(me, arg(args, "to"), arg(args, "text")).map(|()| "Sent.".to_string()),
+        "team_roster" => rt.team_roster(me).map(|r| r.iter().map(|e| format!("- {} ({}): {}", e.name, e.role, e.state)).collect::<Vec<_>>().join("\n")),
+        "team_tasks" => rt.team_tasks(me).map(|t| tasks_text(&t)),
+        "task_add" => rt.task_add(me, arg(args, "title"), opt(args, "detail")).map(|t| format!("Added {}", task_line(&t))),
+        "task_claim" => need_id().and_then(|id| rt.task_claim(me, id)).map(|t| format!("Claimed {}", task_line(&t))),
+        "task_done" => need_id().and_then(|id| rt.task_done(me, id, opt(args, "note"))).map(|t| format!("Done: {}", task_line(&t))),
+        _ => return None,
+    })
 }
 
 fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
@@ -89,6 +138,21 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
     }
     let lead = req.agent_id.as_str();
     let args = &req.args;
+    // Authorised by what the store says the caller is, never by the bridge's env.
+    let Some(role) = rt.caller_role(lead) else {
+        return Some(with_id(Response::err(0, "unauthorized", "not this Claude tab's subagent tools"), req.id));
+    };
+    if let Some(res) = team_op(rt, lead, tool, args) {
+        let r = match (res, role) {
+            (Ok(body), CallerRole::Lead) => text(rt, lead, body),
+            (Ok(body), CallerRole::Teammate) => Response::ok(0, json!({"text": body})),
+            (Err(e), _) => fail(e),
+        };
+        return Some(with_id(r, req.id));
+    }
+    if role == CallerRole::Teammate {
+        return Some(with_id(Response::err(0, "unsupported", "not available to teammates"), req.id));
+    }
     let r = match tool {
         "spawn_agent" => {
             let prompt = arg(args, "prompt");
@@ -97,9 +161,17 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
             } else {
                 let name = Some(arg(args, "name")).filter(|n| !n.is_empty());
                 let model = Some(arg(args, "model")).filter(|m| !m.is_empty());
-                match rt.spawn_subagent(lead, name, prompt, model) {
+                let teammate = args.get("teammate").and_then(Value::as_bool).unwrap_or(false);
+                let worktree = args.get("worktree").and_then(Value::as_bool);
+                match rt.spawn_member(lead, prompt, SpawnOpts { name, model, teammate, worktree }) {
                     Err(e) => fail(e),
-                    Ok(s) if args.get("background").and_then(Value::as_bool).unwrap_or(true) => {
+                    Ok(s) if teammate => {
+                        let mut t = format!("Started teammate \"{}\" (id {}). It stays available; message it with message_agent or team_message, and shut it down with stop_agent when the team's work is done.", s.name, s.id);
+                        if let Some(b) = &s.worktree_branch {
+                            t.push_str(&format!(" It works on branch {b}."));
+                        }
+                        text(rt, lead, t)
+                    }                    Ok(s) if args.get("background").and_then(Value::as_bool).unwrap_or(true) => {
                         text(rt, lead, format!("Started subagent \"{}\" (id {}). It works in the background; you will be told when it finishes.", s.name, s.id))
                     }
                     Ok(s) => match rt.wait_subagent(lead, &s.id) {
@@ -121,6 +193,14 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
             }
         }
         "list_agents" => text(rt, lead, list_text(&rt.subagents(lead))),
+        "stop_agent" => {
+            let who = arg(args, "agent");
+            let shown = rt.subagents(lead).into_iter().find(|s| s.id == who || s.name == who).map(|s| s.name).unwrap_or_else(|| who.to_string());
+            match rt.stop_member(lead, who) {
+                Ok(()) => text(rt, lead, format!("Stopped \"{shown}\". Its tab stays as a chip; message_agent starts it again.")),
+                Err(e) => fail(e),
+            }
+        }
         "close_agent" => {
             let who = arg(args, "agent");
             let shown = rt.subagents(lead).into_iter().find(|s| s.id == who || s.name == who).map(|s| s.name).unwrap_or_else(|| who.to_string());
