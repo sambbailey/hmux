@@ -133,11 +133,11 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     match dirs::home_dir().map(|h| store.ensure_home(&h)) {
         Some(Ok(true)) => {
             store.save()?;
-            eventlog::log("home workspace ensured".to_string());
+            eventlog::log("home workspace ensured");
         }
         Some(Ok(false)) => {}
         Some(Err(e)) => eventlog::log(format!("home workspace skipped: {e:#}")),
-        None => eventlog::log("home workspace skipped: no home dir".to_string()),
+        None => eventlog::log("home workspace skipped: no home dir"),
     }
 
     install_hooks_step();
