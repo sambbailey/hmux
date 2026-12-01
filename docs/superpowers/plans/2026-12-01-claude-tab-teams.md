@@ -45,7 +45,7 @@
 - Produces:
   - `AcpAgentInfo` new fields, all `#[serde(default, skip_serializing_if = …)]`: `teammate: bool`, `ended: bool`, `worktree: Option<AgentWorktree>`, `team_tasks: Vec<TeamTask>`.
   - `pub struct AgentWorktree { pub path: PathBuf, pub branch: String, pub base: String /* commit sha */ }` in `store.rs` (Serialize/Deserialize/Clone/PartialEq/Debug).
-  - `NoteKind::PeerMessage { from: String, text: String }`, `NoteKind::PeerCopy { from: String, to: String, text: String }`, `NoteKind::LoopPaused { a: String, b: String }`, `NoteKind::KeptWorktree { sub: String, branch: String, path: String }`.
+  - `NoteKind::PeerMessage { from: String, text: String }`, `NoteKind::PeerCopy { from: String, to: String, text: String }`, `NoteKind::LoopPaused { a: String, b: String }`, `NoteKind::KeptWorktree { sub: String, branch: String, path: String }`, `NoteKind::OwnerRemoved { sub: String }`.
   - `team_tasks.rs`: `pub enum TaskStatus { Open, Claimed, Done }` (serde snake_case); `pub struct TeamTask { pub id: u32, pub title: String, pub detail: Option<String>, pub status: TaskStatus, pub owner: Option<String>, pub note: Option<String> }`; `pub enum TaskError { Unknown(u32), Taken { id: u32, owner: String }, EmptyTitle }` (impl Display); `pub fn add(tasks: &mut Vec<TeamTask>, title: &str, detail: Option<&str>) -> Result<TeamTask, TaskError>` (id = max+1, from 1); `pub fn claim(tasks: &mut [TeamTask], id: u32, who: &str) -> Result<TeamTask, TaskError>` (Open → Claimed by who; already Claimed by who → Ok; claimed by other or Done → `Taken`); `pub fn done(tasks: &mut [TeamTask], id: u32, who: &str, note: Option<&str>) -> Result<TeamTask, TaskError>` (any status → Done, owner = who if none).
   - `Settings.agent_folders: String` default `"same"`; `pub const AGENT_FOLDERS: [&str; 3] = ["same", "lead", "always"];` invalid stored value → `"same"` (same normalisation pattern as `claude_mode`). `agent_teams` doc comment updated: also gates teams in Claude tabs.
 
@@ -67,7 +67,7 @@
 
 **Interfaces:**
 - Consumes: Task 1 `NoteKind` variants.
-- Produces: `Origin::Peer`; `route_finish(Origin::Peer, _) == Delivery::QueueNote`; `plain_note` renders the new kinds with the exact copy from Global Constraints (`PeerCopy` text clipped to 200 chars with `…`; `KeptWorktree` → `[Subagent "<sub>" left changes on branch <branch> (<path>)]`); `pub const PEER_COPY_CLIP: usize = 200`.
+- Produces: `Origin::Peer`; `route_finish(Origin::Peer, _) == Delivery::QueueNote`; `plain_note` renders the new kinds with the exact copy from Global Constraints (`PeerCopy` text clipped to 200 chars with `…`; `KeptWorktree` → `[Subagent "<sub>" left changes on branch <branch> (<path>)]`; `OwnerRemoved` → `[The user removed subagent "<sub>".]`); `pub const PEER_COPY_CLIP: usize = 200`.
 
 - [ ] **Step 1: Failing tests** in `notes::tests`: `peer_message_renders` (`split_notes(&render_note(&PeerMessage{from:"alpha",text:"hi"})).1 == [r#"[Teammate "alpha" says: hi]"#]`); `peer_copy_is_clipped_to_200` (text of 500 `x` → body contains 200 `x` then `…`, not 201); `loop_paused_renders` (exact copy); `kept_worktree_renders`; extend `route_finish_table` with `(Origin::Peer, true|false) → QueueNote`.
 - [ ] **Step 2:** `cargo test -p hmux notes::` → FAIL.
@@ -150,6 +150,7 @@
   - `prompt_from` with origin `Lead` or `Owner` on a member clears `info.ended` (and emits `subagents_changed`); `Peer` does not (see Task 6).
   - `SubagentInfo` gains `teammate: bool`, `ended: bool`, `worktree_branch: Option<String>`.
   - `send_prompt`: notes are flushed for leads **and** teammates (`tab.parent.is_none() || tab.teammate`).
+  - `pub fn remove_by_owner(&self, lead: &str, who: &str) -> Result<(), AcpError>` — `remove_subagent` plus a queued `NoteKind::OwnerRemoved{sub}` on the lead (spec: owner Remove tells the lead). The lead's own `close_agent` keeps using `remove_subagent` (no note).
   - `AcpError::TeamsOff`, `AcpError::MemberStopped(String)` with Display texts `Agent teams are off in Settings` and `"<name>" is stopped; ask the lead`.
 
 - [ ] **Step 1: Failing tests:**
@@ -159,6 +160,7 @@
   - `teammate_gets_tools_server_with_role` (`mcp_servers(teammate)` has env `HMUX_MCP_ROLE=teammate` and a token that `token_ok` accepts for the teammate's id; plain sub → `[]`).
   - `lead_features_follow_settings` (teams on + folders `lead` → `HMUX_MCP_FEATURES` == `teams,worktree`; both off → empty string).
   - `stop_member_ends_and_message_restarts` (stop → `ended`, not connected; `message_subagent` → starts, `ended` false).
+  - `owner_remove_tells_the_lead` (`remove_by_owner` → lead `pending_notes` == `[OwnerRemoved{sub:"alpha"}]`; `remove_subagent` leaves none).
   - `owner_typing_restarts_ended_teammate` (owner `prompt` → `ended` false).
   - `teammate_turn_carries_its_pending_notes` (push a `PeerMessage` note onto the teammate, owner prompts it → seen prompt contains `<hmux-note>[Teammate`).
 - [ ] **Step 2:** Run those tests (perl alarm wrapper) → FAIL.
@@ -236,6 +238,7 @@
 **Interfaces:**
 - Consumes: Task 5 `SubagentInfo` fields; Task 6 `team_tasks`.
 - Produces:
+  - `acp_remove_subagent` command calls `remove_by_owner` (Task 5) instead of `remove_subagent`.
   - `AcpSubagentDto` + TS type gain `teammate: boolean`, `ended: boolean`, `worktreeBranch: string | null`.
   - `acp_team_tasks(agent_id) -> Vec<TeamTaskDto { id, title, detail, status: "open"|"claimed"|"done", owner, note }>`; `ApiService.acpTeamTasks(agentId)`; refetched on the existing `acp-subagents` event.
   - `acp-subagents.ts`: `memberColor(index: number): string` from a fixed 6-colour list (reuse terminal-teams colours if exported there); `isTeammateTab(s: AcpSubagentDto): boolean` = `s.teammate && !s.ended`.
