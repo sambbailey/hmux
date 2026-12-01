@@ -260,7 +260,7 @@
 
 ---
 
-### Task 9: Docs, QA rows, full suite, dev build
+### Task 9: Docs, QA rows, full suite, dev build (run after Task 10)
 
 **Files:**
 - Modify: `docs/qa/QA.md` (rows 12.x UNTESTED: teams off by default; spawn teammate; type to teammate, lead hears; peer message wakes idle teammate; storm pause note; stop_agent → chip, message restarts; Tasks popover; agent folders same/lead/always; non-git fallback; delete with changes keeps branch)
@@ -270,3 +270,25 @@
 - [ ] **Step 2:** Full suites: `perl -e 'alarm 900; exec @ARGV' cargo test --workspace` and `npm --prefix ui run test -- --watch=false` → all pass (report counts).
 - [ ] **Step 3:** `scripts/build-dev.sh` (Dev only) → exit 0.
 - [ ] **Step 4: Commit** `docs: teams + agent folders QA rows`
+
+---
+
+### Task 10: "Use my Claude Code setup" setting
+
+**Spec:** `docs/superpowers/specs/2026-12-01-claude-tab-use-claude-setup-design.md`
+
+**Files:**
+- Modify: `crates/hmux-core/src/settings.rs` (`claude_setup: bool`, default false, camelCase `claudeSetup`)
+- Modify: `src-tauri/src/acp_runtime/mod.rs` (`isolation_meta` → `session_options_meta(setup: bool)`; `set_mode`; `next_saved_set`; `save_pick`), `src-tauri/src/acp_runtime/subagents.rs` (`subagent_meta`, `session_meta`)
+- Modify: `ui/src/app/settings.ts`, `ui/src/app/settings-panel.component.ts` (+ spec)
+- Test: `src-tauri/src/acp_runtime/tests.rs`, `crates/hmux-core/src/settings.rs` tests
+
+**Interfaces:**
+- `Settings.claude_setup: bool` (default false).
+- Meta: setup off → `settingSources: []` (unchanged); on → `settingSources: ["user","project","local"]`, for every Claude-tab agent; existing `disallowedTools`/`allowedTools` merged as today.
+- Setup on: `set_mode` skips `session/set_mode` unless the tab has `start_picks.mode` (subagent/teammate copying its lead); `next_saved_set` uses only `start_picks` values and `default_model` (when `Some`), never `claude_effort`/`claude_mode`; `save_pick` does nothing.
+- UI: switch "Use my Claude Code setup", note: `Claude tabs load your Claude Code settings, plugins, skills, hooks and CLAUDE.md, and start with your default model, effort and permission mode. Applies to new and restarted tabs.`
+
+- [ ] **Step 1: Failing tests:** `settings::claude_setup_defaults_false`; `tests.rs`: `setup_off_keeps_isolation` (session/new `_meta…settingSources == []`); `setup_on_loads_user_project_local` (lead and spawned subagent both `["user","project","local"]`, subagent still has `disallowedTools`); `setup_on_sends_no_remembered_mode_or_effort` (settings `claude_mode = "acceptEdits"`, `claude_effort = Some("high")`, setup on → no `session/set_mode`, no `set_config_option` for effort); `setup_on_still_applies_explicit_default_model` (`default_model = Some("sonnet")` → `set_config_option` model sent); `setup_on_footer_pick_is_not_saved` (`set_config` effort → settings `claude_effort` unchanged); subagent of a setup-on lead still gets the lead's mode via `start_picks`. UI: settings panel switch patches `claudeSetup`.
+- [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** → PASS, full `acp_runtime` + UI suites green.
+- [ ] **Step 5: Commit** `feat(acp): option to use the owner's Claude Code setup in Claude tabs`
