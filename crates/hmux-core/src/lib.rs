@@ -9,6 +9,7 @@ pub mod ids;
 pub mod installer;
 pub mod ipc;
 pub mod migrate;
+pub mod notes_model;
 pub mod models;
 pub mod paths;
 pub mod pty;

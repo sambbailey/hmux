@@ -13,6 +13,7 @@ pub mod app;
 pub mod auth;
 pub mod blocks;
 pub mod launch;
+pub mod notes;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
