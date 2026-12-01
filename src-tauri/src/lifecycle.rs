@@ -68,11 +68,11 @@ pub fn setup(app: &mut App) -> anyhow::Result<()> {
     build_tray(app)?;
 
     let handle = app.handle().clone();
-    app.listen_any("agent-status", move |_| refresh_counts(&handle));
+    app.listen_any("agent-status", move |_| refresh_counts_detached(&handle));
     let handle = app.handle().clone();
-    app.listen_any("agent-removed", move |_| refresh_counts(&handle));
+    app.listen_any("agent-removed", move |_| refresh_counts_detached(&handle));
     let handle = app.handle().clone();
-    app.listen_any("workspace-removed", move |_| refresh_counts(&handle));
+    app.listen_any("workspace-removed", move |_| refresh_counts_detached(&handle));
     refresh_counts(app.handle());
 
     let args: Vec<String> = std::env::args().collect();
@@ -111,6 +111,18 @@ fn build_tray(app: &mut App) -> anyhow::Result<TrayIcon> {
 /// (18pt @2x). macOS tints templates for light/dark menu bars.
 pub fn tray_icon() -> Image<'static> {
     tauri::include_image!("icons/tray/tray@2x.png")
+}
+
+/// Run `f` on its own thread and return at once.
+fn run_detached(f: impl FnOnce() + Send + 'static) {
+    let _ = std::thread::Builder::new().name("hmux-tray-refresh".into()).spawn(f);
+}
+
+/// [`refresh_counts`] off the calling thread: setting the tray title waits for the main
+/// thread, and event emitters can hold locks the main thread is waiting for.
+fn refresh_counts_detached(app: &AppHandle) {
+    let app = app.clone();
+    run_detached(move || refresh_counts(&app));
 }
 
 /// Recompute the needs-you count and push it to the tray title and dock badge.
@@ -165,6 +177,32 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
 
 #[cfg(test)]
 mod tests {
+    /// The tray refresh waits for the main thread. Event listeners run on whichever thread
+    /// emitted the event, often with the Claude runtime's tabs lock held, while main-thread
+    /// commands wait for that lock: a listener that refreshes inline deadlocks the app.
+    #[test]
+    fn event_listeners_never_refresh_the_tray_inline() {
+        let src = include_str!("lifecycle.rs");
+        let bad: Vec<&str> = src
+            .lines()
+            .filter(|l| l.contains("listen_any") && l.contains("refresh_counts(") && !l.contains("refresh_counts_detached"))
+            .collect();
+        assert!(bad.is_empty(), "inline refresh in a listener: {bad:?}");
+    }
+
+    #[test]
+    fn run_detached_does_not_wait_for_the_work() {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        run_detached(move || {
+            let _ = rx.recv();
+            let _ = done_tx.send(());
+        });
+        // We got here although the work is still blocked.
+        tx.send(()).unwrap();
+        done_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    }
+
     use super::*;
     use hmux_core::paths::Paths;
     use hmux_core::status::Status;
