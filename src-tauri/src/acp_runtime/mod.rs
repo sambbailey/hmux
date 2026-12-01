@@ -16,6 +16,7 @@ pub mod launch;
 pub mod mcp;
 pub mod notes;
 pub mod subagents;
+pub mod teams;
 pub mod worktree;
 
 use std::collections::{HashMap, VecDeque};
@@ -92,6 +93,8 @@ pub enum AcpError {
     TeamsOff,
     /// The teammate is stopped: only the lead (or the owner) starts it again.
     MemberStopped(String),
+    /// A shared-task change was refused.
+    Task(String),
     Io(String),
 }
 
@@ -111,6 +114,7 @@ impl std::fmt::Display for AcpError {
             AcpError::Released => write!(f, "the user sent a message, so the wait ended"),
             AcpError::TeamsOff => write!(f, "Agent teams are off in Settings"),
             AcpError::MemberStopped(n) => write!(f, "\"{n}\" is stopped; ask the lead"),
+            AcpError::Task(e) => write!(f, "{e}"),
             AcpError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -494,6 +498,10 @@ impl AcpRuntime {
         }
         if tab.parent.is_some() && origin == Origin::Owner {
             tab.owner_touched = true;
+        }
+        if matches!(origin, Origin::Lead | Origin::Owner) {
+            // Someone above the team spoke: peers may talk freely again.
+            self.reset_storm_guard(tab.parent.as_deref().unwrap_or(agent_id));
         }
         if let (Some(lead), Origin::Lead | Origin::Owner) = (tab.parent.clone(), origin) {
             // Talking to a stopped member starts it again.

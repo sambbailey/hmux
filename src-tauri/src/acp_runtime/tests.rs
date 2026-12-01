@@ -2584,3 +2584,162 @@ fn stop_then_immediate_message_leaves_the_teammate_running_not_ended() {
     wait_for("prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "right away"));
     assert!(!sub_info(&f, &s.id).ended);
 }
+
+// ---- team messaging, roster, tasks ----
+
+fn two_mates(f: &Fx) -> (SpawnedSub, SpawnedSub) {
+    teams_on(f);
+    let a = spawn_tm(f, "alpha");
+    let b = spawn_tm(f, "beta");
+    sub_ready(f, &a);
+    sub_ready(f, &b);
+    (a, b)
+}
+
+fn peer_texts(f: &Fx) -> usize {
+    lock(&f.fake.seen).prompt_texts.iter().filter(|t| t.contains("says: ")).count()
+}
+
+#[test]
+fn peer_message_to_idle_teammate_starts_a_turn() {
+    let f = fx(Script::default());
+    let (a, b) = two_mates(&f);
+    f.rt.team_message(&a.id, "beta", "hi").unwrap();
+    wait_for("beta prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t.contains("[Teammate \"alpha\" says: hi]")));
+    let copies: Vec<_> = pending_notes(&f).into_iter().filter(|n| matches!(n, NoteKind::PeerCopy { .. })).collect();
+    assert_eq!(copies, vec![NoteKind::PeerCopy { from: "alpha".into(), to: "beta".into(), text: "hi".into() }]);
+    assert_eq!(f.rt.team_lead_of(&b.id).as_deref(), Some(f.id.as_str()));
+}
+
+#[test]
+fn peer_message_to_busy_teammate_is_queued_then_sent() {
+    let f = fx(Script { sub_hang: true, ..Script::default() });
+    teams_on(&f);
+    let a = spawn_tm(&f, "alpha");
+    let b = spawn_tm(&f, "beta");
+    wait_for("running", || f.rt.state(&b.id) == AcpTabState::Running);
+    f.rt.team_message(&a.id, "beta", "hi").unwrap();
+    assert_eq!(f.rt.queue(&b.id).len(), 1);
+    assert_eq!(f.rt.queue(&b.id)[0].origin, Origin::Peer);
+    f.rt.send_now(&b.id, f.rt.queue(&b.id)[0].id).unwrap();
+    wait_for("sent", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t.contains("[Teammate \"alpha\" says: hi]")));
+}
+
+#[test]
+fn peer_message_to_not_started_teammate_starts_it() {
+    let f = fx(Script::default());
+    let (a, b) = two_mates(&f);
+    f.rt.stop(&b.id);
+    assert_eq!(f.rt.state(&b.id), AcpTabState::NotStarted);
+    let launches = lock(&f.fake.seen).cwds.iter().filter(|(x, _)| x == &b.id).count();
+    f.rt.team_message(&a.id, "beta", "wake up").unwrap();
+    wait_for("relaunch", || lock(&f.fake.seen).cwds.iter().filter(|(x, _)| x == &b.id).count() > launches);
+    wait_for("prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t.contains("[Teammate \"alpha\" says: wake up]")));
+}
+
+#[test]
+fn teammate_to_lead_message_has_no_copy() {
+    let f = fx(Script::default());
+    let (a, _b) = two_mates(&f);
+    f.rt.team_message(&a.id, "Lead", "status?").unwrap();
+    wait_for("lead prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t.contains("[Teammate \"alpha\" says: status?]")));
+    assert!(!pending_notes(&f).iter().any(|n| matches!(n, NoteKind::PeerCopy { .. })));
+}
+
+#[test]
+fn peer_finish_goes_to_lead_as_note_not_wake() {
+    let f = fx(Script::default());
+    let (a, b) = two_mates(&f);
+    f.rt.team_message(&a.id, "beta", "hi").unwrap();
+    wait_for("reply note", || pending_notes(&f).iter().any(|n| matches!(n, NoteKind::SubReplied { sub, .. } if sub == "beta")));
+    assert!(lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.as_ref().unwrap().pending_wakes.is_empty());
+    let _ = b;
+}
+
+#[test]
+fn storm_guard_pauses_after_six() {
+    let f = fx(Script::default());
+    let (a, b) = two_mates(&f);
+    for i in 0..7 {
+        let (from, to) = if i % 2 == 0 { (&a.id, "beta") } else { (&b.id, "alpha") };
+        f.rt.team_message(from, to, &format!("m{i}")).unwrap();
+        if i < 6 {
+            wait_for("turn started", || peer_texts(&f) > i);
+        }
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(peer_texts(&f), 6);
+    let notes = pending_notes(&f);
+    assert_eq!(notes.iter().filter(|n| matches!(n, NoteKind::LoopPaused { .. })).count(), 1);
+    // The 7th sits in beta pending notes (a -> b).
+    let held = sub_info(&f, &b.id).pending_notes;
+    assert!(held.iter().any(|n| matches!(n, NoteKind::PeerMessage { text, .. } if text == "m6")), "{held:?}");
+    // An eighth does not repeat the pause note.
+    f.rt.team_message(&a.id, "beta", "m7").unwrap();
+    let n = pending_notes(&f).iter().filter(|n| matches!(n, NoteKind::LoopPaused { .. })).count();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn owner_prompt_resets_storm_guard() {
+    let f = fx(Script::default());
+    let (a, b) = two_mates(&f);
+    for i in 0..7 {
+        let (from, to) = if i % 2 == 0 { (&a.id, "beta") } else { (&b.id, "alpha") };
+        f.rt.team_message(from, to, &format!("m{i}")).unwrap();
+        if i < 6 {
+            wait_for("turn started", || peer_texts(&f) > i);
+        }
+    }
+    f.rt.prompt(&a.id, "carry on").unwrap();
+    wait_for("owner prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t.ends_with("carry on")));
+    wait_for("idle", || f.rt.state(&a.id) == AcpTabState::Ready && f.rt.state(&b.id) == AcpTabState::Ready);
+    let before = peer_texts(&f);
+    f.rt.team_message(&b.id, "alpha", "again").unwrap();
+    wait_for("woken", || peer_texts(&f) > before);
+}
+
+#[test]
+fn peer_message_to_ended_teammate_fails() {
+    let f = fx(Script::default());
+    let (a, _b) = two_mates(&f);
+    f.rt.stop_member(&f.id, "beta").unwrap();
+    assert_eq!(f.rt.team_message(&a.id, "beta", "hi").unwrap_err(), AcpError::MemberStopped("beta".into()));
+    assert_eq!(f.rt.team_message(&a.id, "alpha", "hi").unwrap_err(), AcpError::Io("can't message yourself".into()));
+}
+
+#[test]
+fn plain_subagent_is_not_a_team_member() {
+    let f = fx(Script::default());
+    let (a, _b) = two_mates(&f);
+    let p = spawn(&f, "plain", "go");
+    assert_eq!(f.rt.team_lead_of(&p.id), None);
+    assert_eq!(f.rt.team_lead_of(&f.id).as_deref(), Some(f.id.as_str()));
+    assert_eq!(f.rt.team_message(&a.id, "plain", "hi").unwrap_err(), AcpError::UnknownAgent);
+}
+
+#[test]
+fn tasks_flow_through_the_lead() {
+    let f = fx(Script::default());
+    let (a, b) = two_mates(&f);
+    let t = f.rt.task_add(&a.id, "write docs", Some("all of them")).unwrap();
+    assert_eq!(sub_info(&f, &f.id).team_tasks.len(), 1);
+    f.rt.task_claim(&b.id, t.id).unwrap();
+    let err = f.rt.task_claim(&a.id, t.id).unwrap_err();
+    assert!(matches!(&err, AcpError::Task(m) if m.contains("beta")), "{err:?}");
+    let d = f.rt.task_done(&b.id, t.id, Some("ok")).unwrap();
+    assert_eq!(d.status, hmux_core::team_tasks::TaskStatus::Done);
+    assert_eq!(f.rt.team_tasks(&a.id).unwrap().len(), 1);
+}
+
+#[test]
+fn roster_lists_lead_first_with_states() {
+    let f = fx(Script::default());
+    let (_a, _b) = two_mates(&f);
+    f.rt.stop_member(&f.id, "beta").unwrap();
+    let r = f.rt.team_roster(&f.id).unwrap();
+    let got: Vec<_> = r.iter().map(|e| (e.name.as_str(), e.role, e.state.as_str())).collect();
+    assert_eq!(got.len(), 3);
+    assert_eq!(got[0].1, "lead");
+    assert_eq!(&got[1..], &[("alpha", "teammate", "idle"), ("beta", "teammate", "stopped")]);
+}

@@ -165,6 +165,10 @@ pub struct Shared {
     foreground: Mutex<HashMap<String, Vec<String>>>,
     /// Subagents whose wait was cancelled with their lead's turn.
     cancelled: Mutex<HashSet<String>>,
+    /// Peer-started turns per (lead, lower name, higher name) since the owner or lead last spoke.
+    pub(super) peer_wakes: Mutex<HashMap<(String, String, String), u32>>,
+    /// Pairs whose pause the lead has been told about.
+    pub(super) paused_pairs: Mutex<HashSet<(String, String, String)>>,
 }
 
 /// The tools a lead may use without a card: hmux's own.
