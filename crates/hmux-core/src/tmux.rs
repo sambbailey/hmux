@@ -574,10 +574,12 @@ fn push_cmd(args: &mut Vec<String>, cmd: &[&str]) {
 }
 
 /// True when tmux failed only because no server listens on the socket: the
-/// socket is missing, or stale (refused). Other socket errors, such as a
-/// permission problem, are real failures.
+/// socket is missing, or stale (refused), or the server was just exiting
+/// (its last session was killed) as the client connected. Other socket
+/// errors, such as a permission problem, are real failures.
 fn is_no_server(stderr: &str) -> bool {
     stderr.contains("no server running")
+        || stderr.contains("server exited unexpectedly")
         || (stderr.contains("error connecting")
             && (stderr.contains("No such file or directory") || stderr.contains("Connection refused")))
 }
@@ -841,6 +843,8 @@ mod tests {
         assert!(is_no_server("error connecting to /tmp/tmux-501/hmux (Connection refused)"));
         assert!(!is_no_server("error connecting to /tmp/tmux-501/hmux (Permission denied)"));
         assert!(!is_no_server("can't find session: x"));
+        // Linux tmux, connecting while the server shuts down after its last session.
+        assert!(is_no_server("server exited unexpectedly"));
     }
 
     #[test]
