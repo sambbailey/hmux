@@ -161,8 +161,14 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         Arc::new(acp_runtime::app::AppAcpSink(app.handle().clone())),
         acp_runtime::app::real_launcher(FLAVOR),
     ));
-    // A subagent finished before the last quit and its lead was never told.
     if let Some(rt) = app.state::<AppState>().acp.get() {
+        // Subagent tools for Claude tabs need the hmux-hook sidecar next to the executable.
+        let hook = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("hmux-hook"))).filter(|p| p.is_file());
+        if let Some(hook) = hook {
+            let socket = app.state::<AppState>().core.paths.socket.to_string_lossy().into_owned();
+            rt.enable_mcp(socket, hook.to_string_lossy().into_owned());
+        }
+        // A subagent finished before the last quit and its lead was never told.
         rt.deliver_pending_all();
     }
     #[cfg(feature = "qa")]

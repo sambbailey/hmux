@@ -14,6 +14,7 @@
 //! usage the same way, then prints one status line to stdout (see
 //! [`statusline`]).
 
+mod mcp;
 mod origin;
 mod relaunch;
 mod statusline;
@@ -42,6 +43,10 @@ const SEND_TIMEOUT: Duration = Duration::from_millis(300);
 fn main() {
     if std::env::args().nth(1).as_deref() == Some(relaunch::WORKER_ARG) {
         relaunch::worker();
+        std::process::exit(0);
+    }
+    if std::env::args().nth(1).as_deref() == Some(mcp::ARG) {
+        mcp::run();
         std::process::exit(0);
     }
     if std::env::args().nth(1).as_deref() == Some(usage::ARG) {

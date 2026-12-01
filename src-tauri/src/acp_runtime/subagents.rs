@@ -107,12 +107,34 @@ pub struct Shared {
     /// Leads whose queued wake-ups may be deliverable now (checked once the
     /// tabs lock is free).
     due: Mutex<Vec<String>>,
+    /// Where the hmux request socket and `hmux-hook` are, once the app has
+    /// switched the subagent tools on.
+    mcp: Mutex<Option<(String, String)>>,
+    /// The current per-session token of each lead.
+    tokens: Mutex<HashMap<String, String>>,
     turns: Mutex<HashMap<String, TurnDone>>,
     cv: Condvar,
     /// Lead id -> subagents it is blocked on right now.
     foreground: Mutex<HashMap<String, Vec<String>>>,
     /// Subagents whose wait was cancelled with their lead's turn.
     cancelled: Mutex<HashSet<String>>,
+}
+
+/// The tools a lead may use without a card: hmux's own.
+pub const ALLOWED_TOOLS: [&str; 1] = ["mcp__hmux__*"];
+
+/// A fresh unguessable token (from the OS).
+fn random_token() -> String {
+    use std::io::Read;
+    let mut b = [0u8; 16];
+    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_err() {
+        // No /dev/urandom: fall back to a hash of the clock and the process.
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+        b[..8].copy_from_slice(&h.finish().to_le_bytes());
+    }
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// `_meta` for a subagent's `session/new` and `session/load`.
@@ -128,9 +150,51 @@ impl AcpRuntime {
     pub(super) fn session_meta(&self, agent_id: &str) -> Value {
         if self.parent_of(agent_id).is_some() {
             subagent_meta()
+        } else if lock(&self.0.subs.mcp).is_some() {
+            // A lead with hmux's subagent tools: Claude's own are off, hmux's need no card.
+            let mut m = subagent_meta();
+            m["claudeCode"]["options"]["allowedTools"] = json!(ALLOWED_TOOLS);
+            m
         } else {
             isolation_meta()
         }
+    }
+
+    /// Switch the subagent tools on for Claude tabs: `socket` is hmux's
+    /// request socket, `hook` the `hmux-hook` binary that serves MCP.
+    pub fn enable_mcp(&self, socket: String, hook: String) {
+        *lock(&self.0.subs.mcp) = Some((socket, hook));
+    }
+
+    /// A new token for the lead's next session; the previous one stops working.
+    pub fn issue_token(&self, lead: &str) -> String {
+        let t = random_token();
+        lock(&self.0.subs.tokens).insert(lead.to_string(), t.clone());
+        t
+    }
+
+    pub(super) fn token_ok(&self, lead: &str, token: &str) -> bool {
+        !token.is_empty() && lock(&self.0.subs.tokens).get(lead).is_some_and(|t| t == token)
+    }
+
+    /// `mcpServers` for the agent's `session/new` / `session/load`: hmux's
+    /// server for a lead when enabled, nothing otherwise (and for subagents).
+    pub(super) fn mcp_servers(&self, agent_id: &str) -> Value {
+        let Some((socket, hook)) = lock(&self.0.subs.mcp).clone() else { return json!([]) };
+        if self.parent_of(agent_id).is_some() {
+            return json!([]);
+        }
+        let token = self.issue_token(agent_id);
+        json!([{
+            "name": "hmux",
+            "command": hook,
+            "args": ["mcp"],
+            "env": [
+                {"name": "HMUX_SOCKET", "value": socket},
+                {"name": "HMUX_AGENT_ID", "value": agent_id},
+                {"name": "HMUX_MCP_TOKEN", "value": token},
+            ],
+        }])
     }
 
     fn parent_of(&self, agent_id: &str) -> Option<String> {

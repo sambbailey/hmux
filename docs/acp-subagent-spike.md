@@ -14,6 +14,6 @@ Method: a scripted JSON-RPC client (Python, not committed) drove the standalone 
 
 ## Effect on the plan
 
-- Tasks 4 and 7 use the literals above. The `mcpServers` entry for hmux will be `{"name":"hmux","command":"<hmux-hook path>","args":["mcp"],"env":[{"name":"HMUX_MCP_SOCK","value":…},{"name":"HMUX_MCP_TOKEN","value":…}]}` (the adapter's ACP schema takes `env` as a list of `{name,value}`; the spike passed an empty list, so the non-empty shape is checked in Task 7's tests against the adapter's schema).
+- Tasks 4 and 7 use the literals above. The `mcpServers` entry for hmux will be `{"name":"hmux","command":"<hmux-hook path>","args":["mcp"],"env":[{"name":"HMUX_MCP_SOCK","value":…},{"name":"HMUX_MCP_TOKEN","value":…}]}` (the adapter takes `env` as a list of `{name,value}`; checked live in Task 7: a non-empty list reached the MCP server's environment and `ping` returned the token, with no permission card).
 - Subagent sessions pass the same `disallowedTools` and no `mcpServers`.
 - Gate passed: questions 1 and 2 succeeded.

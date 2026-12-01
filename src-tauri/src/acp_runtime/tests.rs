@@ -1608,3 +1608,138 @@ fn rollover_carries_pending_notes_into_the_seed_brief() {
     assert!(sent.contains("the brief") && sent.contains("skip it") && !sent.contains("<hmux-note>"), "{sent}");
     assert!(pending_notes(&f).is_empty());
 }
+
+// ---- hmux MCP server (requests from `hmux-hook mcp`) ----
+
+use hmux_core::ipc::{Request, Response, PROTOCOL_VERSION};
+
+fn mcp_req(lead: &str, op: &str, token: &str, args: Value) -> Request {
+    let mut args = args;
+    args["token"] = json!(token);
+    Request { v: PROTOCOL_VERSION, id: 1, agent_id: lead.into(), op: format!("acp.{op}"), args, pane: None, session_id: None }
+}
+
+fn mcp_text(r: &Response) -> String {
+    assert!(r.ok, "{:?}", r.error);
+    r.data.as_ref().unwrap()["text"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn wrong_token_is_rejected() {
+    let f = fx(Script::default());
+    let tok = f.rt.issue_token(&f.id);
+    let bad = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", "nope", json!({"prompt": "go"}))).unwrap();
+    assert!(!bad.ok);
+    assert_eq!(bad.error.unwrap().code, "unauthorized");
+    assert!(f.rt.subagents(&f.id).is_empty(), "nothing was spawned");
+    let none = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", "", json!({"prompt": "go"}))).unwrap();
+    assert_eq!(none.error.unwrap().code, "unauthorized");
+    assert!(super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "background": true}))).unwrap().ok);
+}
+
+#[test]
+fn other_ops_are_not_ours() {
+    let f = fx(Script::default());
+    let r = Request { v: PROTOCOL_VERSION, id: 1, agent_id: f.id.clone(), op: "term.ls".into(), args: json!({}), pane: None, session_id: None };
+    assert!(super::mcp::handle(&f.rt, &r).is_none());
+}
+
+#[test]
+fn token_only_reaches_its_own_leads_subagents() {
+    let f = fx(Script::default());
+    let lead2 = {
+        let mut store = lock(&f.core.store);
+        let ws = store.agent(&AgentId(f.id.clone())).unwrap().workspace_id.clone();
+        store.add_acp_agent(&ws, Some("Other"), "claude").unwrap().0
+    };
+    let tok1 = f.rt.issue_token(&f.id);
+    let _tok2 = f.rt.issue_token(&lead2);
+    f.rt.spawn_subagent(&lead2, Some("theirs"), "go", None).unwrap();
+    // Lead 1's token cannot speak as lead 2, nor name lead 2's subagent.
+    let r = super::mcp::handle(&f.rt, &mcp_req(&lead2, "wait_agent", &tok1, json!({"agent": "theirs"}))).unwrap();
+    assert_eq!(r.error.unwrap().code, "unauthorized");
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "wait_agent", &tok1, json!({"agent": "theirs"}))).unwrap();
+    assert_eq!(r.error.unwrap().code, "unknown_agent");
+}
+
+#[test]
+fn foreground_spawn_returns_final_message() {
+    let f = fx(Script::default());
+    let tok = f.rt.issue_token(&f.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "name": "tests"}))).unwrap();
+    assert_eq!(mcp_text(&r), "hello");
+    assert_eq!(f.rt.subagents(&f.id)[0].name, "tests");
+}
+
+#[test]
+fn background_spawn_returns_immediately() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    let tok = f.rt.issue_token(&f.id);
+    let t = Instant::now();
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "name": "tests", "background": true}))).unwrap();
+    assert!(t.elapsed() < Duration::from_secs(2));
+    assert!(mcp_text(&r).contains("tests"), "{}", mcp_text(&r));
+    wait_for("running", || f.rt.subagents(&f.id)[0].state == AcpTabState::Running);
+}
+
+#[test]
+fn message_and_wait_round_trip() {
+    let f = fx(Script::default());
+    let tok = f.rt.issue_token(&f.id);
+    super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "name": "tests"}))).unwrap();
+    let m = super::mcp::handle(&f.rt, &mcp_req(&f.id, "message_agent", &tok, json!({"agent": "tests", "text": "again"}))).unwrap();
+    assert!(m.ok);
+    let w = super::mcp::handle(&f.rt, &mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "tests"}))).unwrap();
+    assert_eq!(mcp_text(&w), "hello");
+    let missing = super::mcp::handle(&f.rt, &mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "nobody"}))).unwrap();
+    assert_eq!(missing.error.unwrap().code, "unknown_agent");
+}
+
+#[test]
+fn tool_result_includes_pending_notes() {
+    let f = fx(Script::default());
+    let tok = f.rt.issue_token(&f.id);
+    super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "name": "tests"}))).unwrap();
+    set_pending(&f, vec![NoteKind::OwnerToSub { sub: "tests".into(), text: "skip it".into() }], vec![]);
+    let w = super::mcp::handle(&f.rt, &mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "tests"}))).unwrap();
+    let text = mcp_text(&w);
+    assert!(text.starts_with("hello") && text.contains(r#"[The user told subagent "tests": skip it]"#), "{text}");
+    assert!(pending_notes(&f).is_empty());
+}
+
+#[test]
+fn lead_session_new_and_load_pass_the_hmux_mcp_server() {
+    let f = fx(Script { load: true, ..Script::default() });
+    f.rt.enable_mcp("/tmp/h.sock".into(), "/opt/hmux-hook".into());
+    ready(&f);
+    let first = lock(&f.fake.seen).session_params.clone().unwrap();
+    let srv = &first["mcpServers"][0];
+    assert_eq!(srv["name"], "hmux");
+    assert_eq!(srv["command"], "/opt/hmux-hook");
+    assert_eq!(srv["args"], json!(["mcp"]));
+    let env: std::collections::HashMap<String, String> =
+        srv["env"].as_array().unwrap().iter().map(|e| (e["name"].as_str().unwrap().into(), e["value"].as_str().unwrap().into())).collect();
+    assert_eq!(env["HMUX_SOCKET"], "/tmp/h.sock");
+    assert_eq!(env["HMUX_AGENT_ID"], f.id);
+    assert!(!env["HMUX_MCP_TOKEN"].is_empty());
+    let opts = &first["_meta"]["claudeCode"]["options"];
+    assert_eq!(opts["allowedTools"], json!(["mcp__hmux__*"]));
+    assert!(opts["disallowedTools"].as_array().unwrap().contains(&json!("Agent")));
+    // After a restart the stored session is loaded with a fresh server entry.
+    f.rt.reload(&f.id);
+    wait_for("reloaded", || lock(&f.fake.seen).all_session_params.len() == 2 && f.rt.state(&f.id) == AcpTabState::Ready);
+    let second = lock(&f.fake.seen).all_session_params[1].clone();
+    assert_eq!(second["mcpServers"][0]["name"], "hmux");
+    let tok2: String = second["mcpServers"][0]["env"].as_array().unwrap().iter().find(|e| e["name"] == "HMUX_MCP_TOKEN").unwrap()["value"].as_str().unwrap().into();
+    assert_ne!(tok2, env["HMUX_MCP_TOKEN"], "a new session gets a new token");
+    assert_eq!(second["_meta"]["claudeCode"]["options"]["allowedTools"], json!(["mcp__hmux__*"]));
+}
+
+#[test]
+fn without_mcp_a_lead_session_is_what_it_was() {
+    let f = fx(Script::default());
+    ready(&f);
+    let p = lock(&f.fake.seen).session_params.clone().unwrap();
+    assert_eq!(p["mcpServers"], json!([]));
+    assert!(p["_meta"]["claudeCode"]["options"].get("disallowedTools").is_none());
+}

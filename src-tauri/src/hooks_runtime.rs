@@ -524,6 +524,10 @@ pub fn start(app: AppHandle) -> anyhow::Result<()> {
                     return resp;
                 }
             }
+            // A Claude tab's subagent tools (`hmux-hook mcp`).
+            if let Some(resp) = state.acp.get().and_then(|rt| crate::acp_runtime::mcp::handle(rt, &req)) {
+                return resp;
+            }
             crate::term_ops::handle(&state, req, &mut AppSink(request_app.clone()))
         },
     );

@@ -13,6 +13,7 @@ pub mod app;
 pub mod auth;
 pub mod blocks;
 pub mod launch;
+pub mod mcp;
 pub mod notes;
 pub mod subagents;
 
@@ -1093,7 +1094,7 @@ impl AcpRuntime {
                         let cwd = self.cwd(agent_id);
                         if let Some(conn) = tab.conn.as_mut() {
                             Self::request(conn, "session/load", Pending::Load, json!({
-                                "sessionId": sid, "cwd": cwd, "mcpServers": [], "_meta": self.session_meta(agent_id),
+                                "sessionId": sid, "cwd": cwd, "mcpServers": self.mcp_servers(agent_id), "_meta": self.session_meta(agent_id),
                             }));
                         }
                     }
@@ -1181,7 +1182,7 @@ impl AcpRuntime {
     fn new_session(&self, agent_id: &str, tab: &mut Tab) {
         let cwd = self.cwd(agent_id);
         if let Some(conn) = tab.conn.as_mut() {
-            Self::request(conn, "session/new", Pending::New, json!({"cwd": cwd, "mcpServers": [], "_meta": self.session_meta(agent_id)}));
+            Self::request(conn, "session/new", Pending::New, json!({"cwd": cwd, "mcpServers": self.mcp_servers(agent_id), "_meta": self.session_meta(agent_id)}));
         }
     }
 
