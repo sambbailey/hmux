@@ -1885,3 +1885,35 @@ fn removing_a_subagent_errors_a_wait_on_it() {
     f.rt.remove_subagent(&f.id, &s.id).unwrap();
     assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Err(AcpError::UnknownAgent));
 }
+
+#[test]
+fn list_agents_shows_each_subagent_with_its_state() {
+    let f = fx(Script { sub_hang: true, ..Script::default() });
+    let tok = f.rt.issue_token(&f.id);
+    let none = super::mcp::handle(&f.rt, &mcp_req(&f.id, "list_agents", &tok, json!({}))).unwrap();
+    assert!(mcp_text(&none).contains("no subagents"), "{}", mcp_text(&none));
+    let s = spawn(&f, "tests", "go");
+    wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "list_agents", &tok, json!({}))).unwrap();
+    let text = mcp_text(&r);
+    assert!(text.contains("tests") && text.contains(&s.id) && text.contains("working"), "{text}");
+    f.rt.cancel(&s.id);
+    wait_for("ready", || f.rt.state(&s.id) == AcpTabState::Ready);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "list_agents", &tok, json!({}))).unwrap();
+    assert!(mcp_text(&r).contains("idle"), "{}", mcp_text(&r));
+}
+
+#[test]
+fn close_agent_removes_the_subagent_and_its_tab() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    let tok = f.rt.issue_token(&f.id);
+    let s = spawn(&f, "tests", "go");
+    wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "close_agent", &tok, json!({"agent": "tests"}))).unwrap();
+    assert!(mcp_text(&r).contains("Closed"), "{}", mcp_text(&r));
+    assert!(f.rt.subagents(&f.id).is_empty());
+    assert!(lock(&f.core.store).agent(&AgentId(s.id.clone())).is_none());
+    assert!(f.fake.killed.load(Ordering::SeqCst), "its adapter is ended");
+    let again = super::mcp::handle(&f.rt, &mcp_req(&f.id, "close_agent", &tok, json!({"agent": "tests"}))).unwrap();
+    assert_eq!(again.error.unwrap().code, "unknown_agent");
+}

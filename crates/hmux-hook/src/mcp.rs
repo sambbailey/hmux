@@ -41,6 +41,18 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": {
                 "agent": {"type": "string", "description": "The subagent's name or id."}
             }, "required": ["agent"]}
+        },
+        {
+            "name": "list_agents",
+            "description": "List your subagents with their ids and what each is doing (working, idle, waiting for permission, stopped).",
+            "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "close_agent",
+            "description": "Close one of your subagents (by name or id): it is stopped if it is working and its tab is removed along with its conversation. Use it for subagents whose work is done.",
+            "inputSchema": {"type": "object", "properties": {
+                "agent": {"type": "string", "description": "The subagent's name or id."}
+            }, "required": ["agent"]}
         }
     ])
 }
@@ -144,10 +156,10 @@ mod tests {
     }
 
     #[test]
-    fn mcp_lists_three_tools() {
+    fn mcp_lists_the_five_tools() {
         let r = run_lines(&[json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})], &|_, _| Ok(String::new()));
         let names: Vec<&str> = r[0]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["spawn_agent", "message_agent", "wait_agent"]);
+        assert_eq!(names, ["spawn_agent", "message_agent", "wait_agent", "list_agents", "close_agent"]);
         for t in r[0]["result"]["tools"].as_array().unwrap() {
             assert_eq!(t["inputSchema"]["type"], "object");
         }
