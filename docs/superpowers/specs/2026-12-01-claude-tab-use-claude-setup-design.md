@@ -1,4 +1,4 @@
-# Claude tab: "Use my Claude Code setup" — Design (short)
+# Claude tab: "Use default settings" — Design (short)
 
 *Date: 2026-12-01 · Status: approved by owner in conversation*
 
@@ -6,7 +6,7 @@
 The owner wants their plugins, skills (e.g. superpowers brainstorming), CLAUDE.md and settings inside hmux's SDK Claude tab, like Zed's Claude agent does: it loads the user's default settings and shows the default model, effort and mode in the dropdowns. It is a setting the owner can switch off; owner chose **on by default** (2026-12-01).
 
 ## Decided
-- New setting `claude_setup: bool`, default **true** (also for existing installs: a settings file without the field loads as on). Label "Use my Claude Code setup" in the Claude tab section of Settings. Applies to new and restarted Claude tabs.
+- New setting `use_default_settings: bool`, default **true** (also for existing installs: a settings file without the field loads as on). Label "Use default settings" in the Claude tab section of Settings. Applies to new and restarted Claude tabs.
 - **Off**: exactly today (`settingSources: []`, hmux's remembered picks).
 - **On**:
   - `session/new` / `session/load` `_meta.claudeCode.options.settingSources = ["user", "project", "local"]` for leads, subagents and teammates (hmux's `disallowedTools` / `allowedTools` still added on top).
