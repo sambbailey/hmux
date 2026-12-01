@@ -22,10 +22,13 @@ import { CommandMenuComponent } from './command-menu.component';
 import { TranscriptBlocksComponent } from './transcript-blocks.component';
 import { VERBS, formatElapsed } from './transcript-status';
 import { buildView } from './transcript-view';
+import { BRIEF_PROMPT } from './handoff';
 
 
 /** How long one spinner verb stays up. */
 const VERB_MS = 4000;
+const BRIEF_FAILED = "Couldn't get a brief. Try again.";
+const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 /** The composer grows to this height, then scrolls. */
 const MAX_INPUT_PX = 200;
 
@@ -165,6 +168,16 @@ export class ChatDrafts {
           }
         </div>
       }
+      @if (handoff() === 'review') {
+        <div class="handoff" role="group" aria-label="Handoff brief">
+          <div class="h-title">Brief for the new session</div>
+          <textarea class="h-text" rows="10" aria-label="Brief" [value]="brief()" (input)="brief.set($any($event.target).value)"></textarea>
+          <div class="h-actions">
+            <button type="button" class="primary h-start" [disabled]="!brief().trim()" (click)="confirmHandoff()">Start new session</button>
+            <button type="button" class="secondary h-cancel" (click)="cancelHandoff()">Cancel</button>
+          </div>
+        </div>
+      }
       <div class="box" [class.joined]="queue().length > 0" [class.busy]="busy()" [class.dropping]="dropping()" [class.expanded]="expanded()">
         @if (files().length) {
           <div class="files" role="list" aria-label="Attached files">
@@ -226,7 +239,7 @@ export class ChatDrafts {
         </div>
         </div>
       </div>
-      <hmx-chat-footer [agent]="agent()" [config]="config()" [busy]="busy()" (failed)="actionNote.set($event)" />
+      <hmx-chat-footer [agent]="agent()" [config]="config()" [busy]="busy()" (failed)="actionNote.set($event)" (compact)="compact()" (handoff)="startHandoff()" />
       <div class="foot mono">
         <span class="f-status" [class.live]="busy()">{{ footStatus() }}</span>
         <span class="f-hint">{{ footHint() }}</span>
@@ -281,6 +294,10 @@ export class ChatDrafts {
     .n-detail { flex-basis: 100%; margin-top: 6px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .n-detail summary { cursor: default; }
     .n-detail pre { margin: 6px 0 0; max-height: 140px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-2); }
+    .handoff { flex: none; display: flex; flex-direction: column; gap: 8px; margin: 0 auto 8px; width: 100%; box-sizing: border-box; padding: 12px 14px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); }
+    .h-title { font-weight: 600; color: var(--text); }
+    .h-text { width: 100%; box-sizing: border-box; resize: vertical; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text); font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); }
+    .h-actions { display: flex; gap: 8px; }
     /* Composer */
     .composer { flex: none; position: relative; }
     .slash { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 6px; z-index: 5; }
@@ -441,6 +458,11 @@ export class ChatPaneComponent implements OnInit {
   private readonly caret = signal(0);
   /** Progress or failure of the last menu action (login, logout, reload). */
   protected readonly actionNote = signal<string | null>(null);
+  /** Handoff from the context pill: asking for a brief, then the user reviewing it. */
+  protected readonly handoff = signal<'idle' | 'writing' | 'review'>('idle');
+  protected readonly brief = signal('');
+  /** The brief turn has started (a stale ready state before it doesn't count). */
+  private briefTurnSeen = false;
   /** An action is in flight (its note is progress, not a failure). */
   protected readonly acting = signal<ClaudeActionId | null>(null);
   /** The text after `/` up to the caret, while the caret is in the first word of a draft that starts with `/`. */
@@ -580,6 +602,7 @@ export class ChatPaneComponent implements OnInit {
       this.api.onAcpState((e) => {
         if (e.agentId !== this.agent().id) return;
         this.state.set(e.state);
+        this.onHandoffState(e.state.type);
         this.clearFailure();
         if (e.state.type !== 'starting') this.resuming.set(false);
         // The prompt never went out (not logged in, crashed while starting): back to the composer.
@@ -890,7 +913,71 @@ export class ChatPaneComponent implements OnInit {
     setTimeout(() => this.resize());
   }
 
+  protected compact(): void {
+    this.api.acpPrompt(this.agent().id, '/compact').catch((e) => this.actionNote.set(`Couldn't compact: ${errText(e)}`));
+  }
+
+  protected async startHandoff(): Promise<void> {
+    if (this.busy()) return;
+    this.briefTurnSeen = false;
+    this.actionNote.set(null);
+    this.handoff.set('writing');
+    try {
+      await this.api.acpPrompt(this.agent().id, BRIEF_PROMPT);
+    } catch (e) {
+      this.abortHandoff(`Couldn't ask for a brief: ${errText(e)}`);
+    }
+  }
+
+  private onHandoffState(type: AcpTabState['type']): void {
+    if (this.handoff() !== 'writing') return;
+    if (['starting', 'running', 'permission'].includes(type)) {
+      this.briefTurnSeen = true;
+    } else if (this.briefTurnSeen) {
+      if (type === 'ready') void this.finishBrief();
+      else this.abortHandoff(BRIEF_FAILED);
+    }
+  }
+
+  private async finishBrief(): Promise<void> {
+    let reply: string | null = null;
+    try {
+      reply = await this.api.acpLastReply(this.agent().id);
+    } catch {
+      /* treated as no brief */
+    }
+    if (this.handoff() !== 'writing') return;
+    if (reply?.trim()) {
+      this.brief.set(reply.trim());
+      this.handoff.set('review');
+    } else {
+      this.abortHandoff(BRIEF_FAILED);
+    }
+  }
+
+  private abortHandoff(note: string): void {
+    this.handoff.set('idle');
+    this.actionNote.set(note);
+  }
+
+  protected cancelHandoff(): void {
+    this.handoff.set('idle');
+  }
+
+  protected async confirmHandoff(): Promise<void> {
+    const brief = this.brief().trim();
+    if (!brief) return;
+    try {
+      await this.api.acpRollover(this.agent().id, brief);
+      this.handoff.set('idle');
+      this.actionNote.set(null);
+    } catch (e) {
+      this.actionNote.set(`Couldn't start a new session: ${errText(e)}`);
+    }
+  }
+
   protected cancel(): void {
+    if (this.handoff() === 'writing') this.handoff.set('idle');
     void this.api.acpCancel(this.agent().id);
   }
 

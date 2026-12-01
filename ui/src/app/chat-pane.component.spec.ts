@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { Component, signal, viewChild } from '@angular/core';
 import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpTabState, AgentDto, ChatBlock, HmuxApi } from './api.service';
 import { ChatPaneComponent } from './chat-pane.component';
+import { BRIEF_PROMPT } from './handoff';
 
 const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status, kind: 'acp', statusChangedMs: Date.now() });
 
@@ -45,6 +46,8 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     onAcpConfigError: vi.fn(() => Promise.resolve(() => {})),
     onAcpConfig: vi.fn((cb: (e: AcpConfigEvent) => void) => ((onConfig = cb), Promise.resolve(() => {}))),
     acpReload: vi.fn().mockResolvedValue(undefined),
+    acpLastReply: vi.fn().mockResolvedValue(null as string | null),
+    acpRollover: vi.fn().mockResolvedValue(undefined),
     setFocusedAgent: vi.fn().mockResolvedValue(undefined),
     authStatus: vi.fn().mockResolvedValue({ loggedIn: true, email: 'a@b.c', orgName: null, plan: null }),
     authLogin: vi.fn().mockResolvedValue({ type: 'done' }),
@@ -848,5 +851,121 @@ describe('ChatPaneComponent', () => {
       await flush(t.f);
       expect(q(t.el, '.notice')!.textContent).toContain("Couldn't change Model: nope");
     });
+  });
+});
+
+describe('context handoff', () => {
+  const BRIEF = 'Goal: x';
+  async function ctxSetup(pct = 80, over: Record<string, unknown> = {}) {
+    const t = setup({ type: 'ready' }, [text('hello')], { acpLastReply: vi.fn().mockResolvedValue(BRIEF), acpRollover: vi.fn().mockResolvedValue(undefined), ...over });
+    t.f.componentInstance.agent.set({ ...agent(), contextPct: pct });
+    t.f.detectChanges();
+    await flush(t.f);
+    return t;
+  }
+  const pickItem = async (t: Awaited<ReturnType<typeof ctxSetup>>, i: number) => {
+    q(t.el, '.ctx')!.click();
+    t.f.detectChanges();
+    qa(t.el, '[role=menuitem]')[i].click();
+    await flush(t.f);
+  };
+  const writeBrief = async (t: Awaited<ReturnType<typeof ctxSetup>>) => {
+    await pickItem(t, 1);
+    t.pushState({ type: 'running' });
+    await flush(t.f);
+    t.pushState({ type: 'ready' });
+    await flush(t.f);
+  };
+  const panel = (t: Awaited<ReturnType<typeof ctxSetup>>) => q(t.el, '.handoff');
+
+  it('compact_event_sends_slash_compact', async () => {
+    const t = await ctxSetup();
+    await pickItem(t, 0);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', '/compact');
+  });
+
+  it('handoff_event_sends_the_brief_prompt', async () => {
+    const t = await ctxSetup();
+    await pickItem(t, 1);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', BRIEF_PROMPT);
+    expect(panel(t)).toBeNull();
+  });
+
+  it('brief_reply_opens_review_panel_with_the_reply_text', async () => {
+    const t = await ctxSetup();
+    await writeBrief(t);
+    expect(panel(t)).not.toBeNull();
+    expect((q(t.el, '.handoff textarea') as HTMLTextAreaElement).value).toBe(BRIEF);
+  });
+
+  it('blank_reply_returns_to_idle_with_note', async () => {
+    const t = await ctxSetup(80, { acpLastReply: vi.fn().mockResolvedValue('  ') });
+    await writeBrief(t);
+    expect(panel(t)).toBeNull();
+    expect(t.el.textContent).toContain("Couldn't get a brief");
+  });
+
+  it('crashed_turn_returns_to_idle_without_panel', async () => {
+    const t = await ctxSetup();
+    await pickItem(t, 1);
+    t.pushState({ type: 'running' });
+    await flush(t.f);
+    t.pushState({ type: 'crashed', stderr_tail: '' });
+    await flush(t.f);
+    expect(panel(t)).toBeNull();
+    expect(t.api.acpLastReply).not.toHaveBeenCalled();
+  });
+
+  it('stopping_the_brief_turn_returns_to_idle_without_panel', async () => {
+    const t = await ctxSetup();
+    await pickItem(t, 1);
+    t.pushState({ type: 'running' });
+    await flush(t.f);
+    q(t.el, '.stop')!.click();
+    t.pushState({ type: 'ready' });
+    await flush(t.f);
+    expect(panel(t)).toBeNull();
+    expect(t.api.acpLastReply).not.toHaveBeenCalled();
+  });
+
+  it('start_new_session_calls_rollover_with_the_trimmed_edited_brief', async () => {
+    const t = await ctxSetup();
+    await writeBrief(t);
+    const ta = q(t.el, '.handoff textarea') as HTMLTextAreaElement;
+    ta.value = '  edited brief \n';
+    ta.dispatchEvent(new Event('input'));
+    await flush(t.f);
+    q(t.el, '.handoff .h-start')!.click();
+    await flush(t.f);
+    expect(t.api.acpRollover).toHaveBeenCalledWith('a1', 'edited brief');
+    expect(panel(t)).toBeNull();
+  });
+
+  it('blank_brief_disables_start', async () => {
+    const t = await ctxSetup();
+    await writeBrief(t);
+    const ta = q(t.el, '.handoff textarea') as HTMLTextAreaElement;
+    ta.value = '   ';
+    ta.dispatchEvent(new Event('input'));
+    await flush(t.f);
+    expect((q(t.el, '.handoff .h-start') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('cancel_keeps_the_session_and_calls_nothing', async () => {
+    const t = await ctxSetup();
+    await writeBrief(t);
+    q(t.el, '.handoff .h-cancel')!.click();
+    await flush(t.f);
+    expect(panel(t)).toBeNull();
+    expect(t.api.acpRollover).not.toHaveBeenCalled();
+  });
+
+  it('rollover_error_shows_a_note_and_keeps_the_panel', async () => {
+    const t = await ctxSetup(80, { acpRollover: vi.fn().mockRejectedValue(new Error('Claude is busy')) });
+    await writeBrief(t);
+    q(t.el, '.handoff .h-start')!.click();
+    await flush(t.f);
+    expect(panel(t)).not.toBeNull();
+    expect(t.el.textContent).toContain('Claude is busy');
   });
 });
