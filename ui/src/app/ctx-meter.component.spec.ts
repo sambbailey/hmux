@@ -20,14 +20,18 @@ async function setup(pct: number | null | undefined) {
 describe('CtxMeterComponent', () => {
   it('renders_rounded_percent_and_tooltip', async () => {
     const { pill } = await setup(6.4);
-    expect(pill()!.textContent!.trim()).toBe('ctx 6%');
+    expect(pill()!.textContent).toContain('6%');
+    expect(pill()!.textContent).toContain('Context');
+    expect(pill()!.textContent).not.toContain('ctx');
+    expect(pill()!.querySelector('hmx-gauge-ring')).toBeTruthy();
     expect(pill()!.getAttribute('title')).toBe('Context window: 6% used');
     expect(pill()!.classList).toContain('hmx-pill');
   });
 
   it('zero_percent_is_shown', async () => {
     const { pill } = await setup(0);
-    expect(pill()!.textContent!.trim()).toBe('ctx 0%');
+    expect(pill()!.textContent).toContain('0%');
+    expect(pill()!.textContent).toContain('Context');
   });
 
   it('warn_and_danger_classes', async () => {
@@ -56,7 +60,7 @@ describe('CtxMeterComponent', () => {
     f.componentInstance.agent.set({ id: 'a1', name: 'a', status: 'idle', contextPct: 91 });
     f.detectChanges();
     await f.whenStable();
-    expect(pill()!.textContent!.trim()).toBe('ctx 91%');
+    expect(pill()!.textContent).toContain('91%');
     expect(pill()!.classList).toContain('danger');
   });
 });

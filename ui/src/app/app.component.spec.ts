@@ -278,7 +278,8 @@ describe('AppComponent', () => {
     expect(q('.pf-right hmx-ctx-meter')).toBeNull();
     h['model']({ agentId: 'a1', model: 'Opus 5.5', modelId: 'claude-opus-5-5', contextPct: 6 });
     await settle(f);
-    expect(q('.pf-right hmx-ctx-meter .ctx')!.textContent!.trim()).toBe('ctx 6%');
+    expect(q('.pf-right hmx-ctx-meter .ctx')!.textContent).toContain('6%');
+    expect(q('.pf-right hmx-ctx-meter .ctx')!.textContent).toContain('Context');
     const kids = Array.from(q('.pf-right')!.children).map((c) => c.tagName.toLowerCase());
     expect(kids.indexOf('hmx-ctx-meter')).toBeLessThan(kids.indexOf('hmx-model-picker'));
     f.destroy();

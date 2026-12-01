@@ -223,7 +223,7 @@ function initialState(scenario: MockScenario): StateDto {
         path: '/Users/you/Development/remux',
         lastAgentId: 'a1',
         agents: [
-          { id: 'a1', name: 'sync-retry', status: 'running', ...mockModelFor('claude-opus-5-5') },
+          { id: 'a1', name: 'sync-retry', status: 'running', contextPct: 26, ...mockModelFor('claude-opus-5-5') },
           { id: 'a2', name: 'release notes', status: 'needs_you', ...mockModelFor('claude-opus-5-5') },
           { id: 'a3', name: 'flaky e2e', status: 'done', ...mockModelFor('claude-sonnet-5-5') },
           { id: 'a4', name: 'api review', status: 'needs_you', ...mockModelFor('claude-opus-5-5') },
