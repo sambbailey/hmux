@@ -5,13 +5,14 @@ import { ChatFooterComponent } from './chat-footer.component';
 
 @Component({
   imports: [ChatFooterComponent],
-  template: `<hmx-chat-footer [agent]="agent()" [config]="config()" [busy]="busy()" (failed)="errors.push($event)" />`,
+  template: `<hmx-chat-footer [agent]="agent()" [config]="config()" [busy]="busy()" (failed)="errors.push($event)" (compact)="events.push('compact')" (handoff)="events.push('handoff')" />`,
 })
 class Host {
   agent = signal<AgentDto>({ id: 'a1', name: 'Claude', status: 'idle', kind: 'acp' });
   config = signal<AcpConfigOption[]>([]);
   busy = signal(false);
   errors: string[] = [];
+  events: string[] = [];
 }
 
 const CFG: AcpConfigOption[] = [
@@ -30,13 +31,14 @@ beforeEach(() => {
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
 });
 
-async function setup(pct: number | null | undefined, kind: AgentDto['kind'] = 'acp') {
+async function setup(pct: number | null | undefined, kind: AgentDto['kind'] = 'acp', busy = false) {
   const f = TestBed.createComponent(Host);
+  f.componentInstance.busy.set(busy);
   f.componentInstance.agent.set({ id: 'a1', name: 'Claude', status: 'idle', kind, contextPct: pct });
   f.detectChanges();
   await f.whenStable();
   const el = f.nativeElement as HTMLElement;
-  return { f, el, pill: () => el.querySelector<HTMLElement>('.ctx') };
+  return { f, el, host: f.componentInstance, pill: () => el.querySelector<HTMLElement>('.ctx'), items: () => Array.from(el.querySelectorAll<HTMLButtonElement>('[role=menuitem]')) };
 }
 
 describe('ChatFooterComponent', () => {
@@ -176,6 +178,67 @@ describe('ChatFooterComponent', () => {
       f.detectChanges();
       expect(pills()[1].textContent!.trim()).toBe('High');
       expect(Array.from(el.querySelectorAll('[role=option]')).map((o) => o.getAttribute('data-value'))).toEqual(['high', 'max']);
+    });
+  });
+
+  describe('ctx menu', () => {
+    it('below 70% the pill is plain text, not a button', async () => {
+      const { pill } = await setup(69);
+      expect(pill()!.tagName).toBe('SPAN');
+      expect(pill()!.getAttribute('aria-haspopup')).toBeNull();
+    });
+
+    it('at 70% it is a menu button; click opens Compact and handoff', async () => {
+      const { f, pill, items } = await setup(70);
+      expect(pill()!.tagName).toBe('BUTTON');
+      expect(pill()!.getAttribute('aria-haspopup')).toBe('menu');
+      expect(items().length).toBe(0);
+      pill()!.click();
+      f.detectChanges();
+      expect(items().map((i) => i.textContent!.trim())).toEqual(['Compact', 'New session with handoff']);
+    });
+
+    it('Compact emits compact and closes', async () => {
+      const { f, pill, items, host } = await setup(80);
+      pill()!.click();
+      f.detectChanges();
+      items()[0].click();
+      f.detectChanges();
+      expect(host.events).toEqual(['compact']);
+      expect(items().length).toBe(0);
+    });
+
+    it('handoff emits handoff and closes', async () => {
+      const { f, pill, items, host } = await setup(100);
+      pill()!.click();
+      f.detectChanges();
+      items()[1].click();
+      f.detectChanges();
+      expect(host.events).toEqual(['handoff']);
+      expect(items().length).toBe(0);
+    });
+
+    it('both items are disabled while the tab is busy', async () => {
+      const { f, pill, items, host } = await setup(80, 'acp', true);
+      pill()!.click();
+      f.detectChanges();
+      expect(items().every((i) => i.disabled)).toBe(true);
+      items()[0].click();
+      expect(host.events).toEqual([]);
+    });
+
+    it('Esc and an outside click close the menu', async () => {
+      const { f, pill, items } = await setup(80);
+      pill()!.click();
+      f.detectChanges();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      f.detectChanges();
+      expect(items().length).toBe(0);
+      pill()!.click();
+      f.detectChanges();
+      document.body.click();
+      f.detectChanges();
+      expect(items().length).toBe(0);
     });
   });
 });

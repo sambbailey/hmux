@@ -430,6 +430,14 @@ export class HmuxApi {
     return invoke<void>('acp_set_config', { agentId, configId, value });
   }
   /** Restart a Claude tab's adapter so it picks up a changed login or settings. */
+  /** The text of the tab's newest assistant message, or null. */
+  acpLastReply(agentId: string): Promise<string | null> {
+    return invoke<string | null>('acp_last_reply', { agentId });
+  }
+  /** Replace the tab's session with a fresh one seeded with `brief`. */
+  acpRollover(agentId: string, brief: string): Promise<void> {
+    return invoke<void>('acp_rollover', { agentId, brief });
+  }
   acpReload(agentId: string): Promise<void> {
     return invoke<void>('acp_reload', { agentId });
   }

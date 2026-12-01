@@ -1,5 +1,5 @@
 import { AgentDto } from './api.service';
-import { ctxLevel, showsCtx } from './ctx';
+import { canActOnCtx, ctxLevel, showsCtx } from './ctx';
 
 const agent = (over: Partial<AgentDto> = {}): AgentDto => ({ id: 'a1', name: 'a', status: 'idle', contextPct: 6, ...over });
 
@@ -18,5 +18,10 @@ describe('ctx helpers', () => {
     expect(showsCtx(agent({ contextPct: NaN }))).toBe(false);
     expect(showsCtx(agent({ kind: 'shell', contextPct: 50 }))).toBe(false);
     expect(showsCtx(agent({ kind: 'shell', claudeActive: true, contextPct: 50 }))).toBe(true);
+  });
+
+  it('can_act_on_ctx_from_70', () => {
+    expect([null, 0, 69, 69.9].map(canActOnCtx)).toEqual([false, false, false, false]);
+    expect([70, 90, 100].map(canActOnCtx)).toEqual([true, true, true]);
   });
 });

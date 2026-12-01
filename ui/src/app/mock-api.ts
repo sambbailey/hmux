@@ -649,6 +649,14 @@ export class MockHmuxApi implements Api {
     this.acpCfg.set(agentId, c);
     this.emit('acp-config', { agentId, options: c } satisfies AcpConfigEvent);
   }
+  lastReply: string | null = null;
+  rollovers: { agentId: string; brief: string }[] = [];
+  async acpLastReply(_agentId: string): Promise<string | null> {
+    return this.lastReply;
+  }
+  async acpRollover(agentId: string, brief: string): Promise<void> {
+    this.rollovers.push({ agentId, brief });
+  }
   async acpReload(_agentId: string): Promise<void> {}
   private auth: AuthStatus = { ...MOCK_AUTH };
   async authStatus(): Promise<AuthStatus> {

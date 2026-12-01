@@ -1,8 +1,8 @@
-import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, inject, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, ElementRef, inject, input, output, signal } from '@angular/core';
 import { AcpConfigOption, AgentDto, HmuxApi } from './api.service';
 import { BUSY_HINT } from './model';
 import { OptionPickerComponent } from './option-picker.component';
-import { ctxLevel } from './ctx';
+import { canActOnCtx, ctxLevel } from './ctx';
 import { GaugeRingComponent } from './gauge-ring.component';
 
 const NOT_STARTED_HINT = 'Starts with your first message';
@@ -33,19 +33,43 @@ const NOT_STARTED_HINT = 'Starts with your first message';
       }
     </div>
     @if (pct() !== null) {
-      <span class="hmx-pill ctx" [attr.data-level]="level()" [attr.title]="label()" [attr.aria-label]="label()">
-        <hmx-gauge-ring [pct]="pct()!" />
-        <span class="pct">{{ pct() }}%</span>
-        <span class="label">Context</span>
-      </span>
+      @if (actionable()) {
+        <span class="ctx-wrap">
+          <button type="button" class="hmx-pill ctx act" aria-haspopup="menu" [attr.aria-expanded]="menuOpen()" [attr.data-level]="level()" [attr.title]="label() + '. Click for options'" [attr.aria-label]="label()" (click)="menuOpen.set(!menuOpen())">
+            <hmx-gauge-ring [pct]="pct()!" />
+            <span class="pct">{{ pct() }}%</span>
+            <span class="label">Context</span>
+          </button>
+          @if (menuOpen()) {
+            <div class="menu" role="menu">
+              <button type="button" role="menuitem" [disabled]="busy()" (click)="pickCompact()">Compact</button>
+              <button type="button" role="menuitem" [disabled]="busy()" (click)="pickHandoff()">New session with handoff</button>
+            </div>
+          }
+        </span>
+      } @else {
+        <span class="hmx-pill ctx" [attr.data-level]="level()" [attr.title]="label()" [attr.aria-label]="label()">
+          <hmx-gauge-ring [pct]="pct()!" />
+          <span class="pct">{{ pct() }}%</span>
+          <span class="label">Context</span>
+        </span>
+      }
     }
   `,
   styles: `
     :host { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; margin-top: 6px; }
     .left { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .ctx { margin-left: auto; gap: 6px; }
+    .ctx-wrap { position: relative; margin-left: auto; display: flex; }
+    .ctx-wrap .ctx { margin-left: 0; }
+    .ctx.act { cursor: pointer; }
+    .ctx.act:hover { border-color: var(--lvl); }
+    .menu { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 10; display: flex; flex-direction: column; min-width: 190px; padding: 4px; background: var(--surface, #1b1b1f); border: 1px solid var(--border); border-radius: 8px; }
+    .menu button { text-align: left; padding: 6px 10px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; cursor: pointer; }
+    .menu button:hover:not(:disabled) { background: var(--hover, rgba(255,255,255,0.08)); }
+    .menu button:disabled { color: var(--text-3); cursor: default; }
     /* Not interactive: no hover border. */
-    .ctx:hover { border-color: var(--border); }
+    .ctx:not(.act):hover { border-color: var(--border); }
     .ctx { --lvl: #ededef; }
     .ctx[data-level='warn'] { --lvl: #f5a524; }
     .ctx[data-level='crit'] { --lvl: #ef6a6f; }
@@ -62,12 +86,28 @@ export class ChatFooterComponent {
   readonly busy = input(false);
   /** A pick the adapter refused, as a sentence for the pane's notice line. */
   readonly failed = output<string>();
+  /** Compact the conversation (`/compact`). */
+  readonly compact = output<void>();
+  /** Start a new session seeded with a brief from this one. */
+  readonly handoff = output<void>();
+
+  protected readonly menuOpen = signal(false);
+  private readonly host = inject(ElementRef<HTMLElement>);
 
   private readonly api = inject(HmuxApi);
   /** Picks awaiting confirmation: option id -> picked value. */
   private readonly picks = signal<Record<string, string>>({});
 
   constructor() {
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !this.host.nativeElement.contains(e.target as Node)) this.menuOpen.set(false);
+    };
+    document.addEventListener('keydown', close);
+    document.addEventListener('click', close);
+    inject(DestroyRef).onDestroy(() => {
+      document.removeEventListener('keydown', close);
+      document.removeEventListener('click', close);
+    });
     // The adapter refused a pick: drop the dimmed values and say why.
     const un = this.api.onAcpConfigError((e) => {
       if (e.agentId !== this.agent().id) return;
@@ -127,4 +167,13 @@ export class ChatFooterComponent {
     return l === 'danger' ? 'crit' : l;
   });
   protected readonly label = computed(() => `Context window: ${this.pct()}% used`);
+  protected readonly actionable = computed(() => canActOnCtx(this.pct()));
+  protected pickCompact(): void {
+    this.menuOpen.set(false);
+    this.compact.emit();
+  }
+  protected pickHandoff(): void {
+    this.menuOpen.set(false);
+    this.handoff.emit();
+  }
 }

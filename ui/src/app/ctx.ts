@@ -17,3 +17,8 @@ export function ctxLevel(pct: number): CtxLevel {
 export function showsCtx(agent: AgentDto): boolean {
   return showsModel(agent) && typeof agent.contextPct === 'number' && Number.isFinite(agent.contextPct);
 }
+
+/** The Claude tab's pill offers Compact / handoff from the amber step up. */
+export function canActOnCtx(pct: number | null): boolean {
+  return pct !== null && pct >= CTX_WARN;
+}
