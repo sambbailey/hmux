@@ -96,7 +96,7 @@ Teammates get a preamble: their name, the lead's name, the roster, the tools, an
 ### Settings (owner, 2026-12-01: "I don't want to force anything")
 Nothing here is forced; both default off.
 - **Agent teams** — the existing `agent_teams` switch (terminal tabs) now also covers the Claude tab. Off: the lead has subagents only (no `teammate` option, no team tools). On: teams as above. Teammates that already exist keep working when it is switched off; only new spawns are gated. Applies to new and restarted Claude tabs (tools are fixed at session start).
-- **Agent folders** — new setting `agent_folders`, Claude tab section, three values:
+- **Agent folders** — new setting `agent_folders`, Settings → Agents → Claude Code section, three values:
   - `same` (default, today's behaviour): subagents and teammates work in the project folder.
   - `lead`: `spawn_agent` gets a `worktree: bool` option; the lead picks per agent (as Claude Code's `isolation: "worktree"`).
   - `always`: every new subagent and teammate gets its own git worktree.
