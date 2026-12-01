@@ -1009,3 +1009,13 @@ fn rollover_of_a_non_claude_agent_is_unknown() {
     let f = fx(Script::default());
     assert_eq!(f.rt.rollover("nope", "B"), Err(AcpError::UnknownAgent));
 }
+
+#[test]
+fn rollover_keeps_the_stored_session_until_a_new_one_replaces_it() {
+    let f = fx(Script { logged_out: true, ..Script::default() });
+    lock(&f.core.store).set_acp_session_id(&AgentId(f.id.clone()), Some("old"));
+    f.rt.rollover(&f.id, "B").unwrap();
+    wait_for("not logged in", || f.rt.state(&f.id) == AcpTabState::NotLoggedIn);
+    let stored = lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.clone().unwrap();
+    assert_eq!(stored.session_id.as_deref(), Some("old"), "a failed start must not lose the link to the old session");
+}

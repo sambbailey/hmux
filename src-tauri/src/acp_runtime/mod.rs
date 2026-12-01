@@ -88,6 +88,21 @@ impl std::fmt::Display for AcpError {
 impl std::error::Error for AcpError {}
 
 /// The first prompt of a rolled-over session: the brief, then a request to wait.
+/// The assistant's top-level text since the last user prompt, joined; `None`
+/// when that turn wrote none (never an earlier turn's reply).
+pub fn reply_since_last_prompt(blocks: &[ChatBlock]) -> Option<String> {
+    let start = blocks.iter().rposition(|b| matches!(b.block, Block::Prompt { .. })).map_or(0, |i| i + 1);
+    let parts: Vec<&str> = blocks[start..]
+        .iter()
+        .filter(|b| b.parent.is_none())
+        .filter_map(|b| match &b.block {
+            Block::Text { text } if !text.trim().is_empty() => Some(text.trim()),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() { None } else { Some(parts.join("\n\n")) }
+}
+
 pub fn seed_prompt(brief: &str) -> String {
     format!(
         "This continues an earlier session that was rolled over to save context. Brief from that session:\n\n{}\n\nReply in one line that you're ready, then wait for my next instruction.",
@@ -97,7 +112,35 @@ pub fn seed_prompt(brief: &str) -> String {
 
 #[cfg(test)]
 mod seed_tests {
-    use super::seed_prompt;
+    use super::{reply_since_last_prompt, seed_prompt, Block, ChatBlock};
+
+    fn cb(block: Block, parent: Option<&str>) -> ChatBlock {
+        ChatBlock { block, parent: parent.map(String::from), diff: None }
+    }
+    fn text(t: &str) -> ChatBlock {
+        cb(Block::Text { text: t.into() }, None)
+    }
+    fn prompt(t: &str) -> ChatBlock {
+        cb(Block::Prompt { text: t.into() }, None)
+    }
+
+    #[test]
+    fn reply_is_the_top_level_text_after_the_last_prompt_joined() {
+        let blocks = [prompt("a"), text("old"), prompt("brief?"), text("one"), cb(Block::ToolUse { id: "t".into(), name: "n".into(), arg: String::new(), ts_ms: None }, None), text("two")];
+        assert_eq!(reply_since_last_prompt(&blocks).as_deref(), Some("one\n\ntwo"));
+    }
+
+    #[test]
+    fn a_turn_with_no_text_has_no_reply_not_the_previous_one() {
+        let blocks = [prompt("a"), text("old"), prompt("brief?")];
+        assert_eq!(reply_since_last_prompt(&blocks), None);
+    }
+
+    #[test]
+    fn subagent_text_is_not_the_reply() {
+        let blocks = [prompt("brief?"), cb(Block::Text { text: "sub".into() }, Some("tool-1")), text("mine")];
+        assert_eq!(reply_since_last_prompt(&blocks).as_deref(), Some("mine"));
+    }
 
     #[test]
     fn seed_prompt_wraps_brief() {
@@ -264,6 +307,9 @@ struct Tab {
     next_queued_id: u64,
     /// The user stopped the turn: leave the queue waiting when it ends.
     hold_queue: bool,
+    /// The next adapter start makes a new session even if one is stored
+    /// (a rollover); the stored id is replaced only when that session exists.
+    force_new: bool,
 }
 
 impl Tab {
@@ -585,13 +631,10 @@ impl AcpRuntime {
         self.reload_inner(agent_id, false);
     }
 
-    /// The text of the tab's newest assistant message, if any.
+    /// What the assistant wrote in the tab's latest turn (top-level text), if anything.
     pub fn last_reply(&self, agent_id: &str) -> Option<String> {
         let tabs = lock(&self.0.tabs);
-        tabs.get(agent_id)?.conv.blocks_from(0).iter().rev().find_map(|b| match &b.block {
-            Block::Text { text } => Some(text.clone()),
-            _ => None,
-        })
+        reply_since_last_prompt(&tabs.get(agent_id)?.conv.blocks_from(0))
     }
 
     /// Replace the tab's session with a fresh one seeded with `brief`: the
@@ -618,12 +661,8 @@ impl AcpRuntime {
             tab.reload_after_turn = false;
             tab.conv = Conversation::default();
             self.set_state(agent_id, tab, AcpTabState::NotStarted);
-            let mut store = lock(&self.0.core.store);
-            if store.set_acp_session_id(&AgentId(agent_id.to_string()), None) {
-                if let Err(e) = store.save() {
-                    eventlog::log(format!("store save failed: {e:#}"));
-                }
-            }
+
+            tab.force_new = true;
         }
         self.0.sink.blocks_changed(agent_id, 0);
         self.prompt(agent_id, &seed_prompt(brief))
@@ -948,7 +987,8 @@ impl AcpRuntime {
                 if let Some(c) = tab.conn.as_mut() {
                     c.load_supported = load;
                 }
-                match self.session_id(agent_id).filter(|_| load) {
+                let force_new = std::mem::take(&mut tab.force_new);
+                match self.session_id(agent_id).filter(|_| load && !force_new) {
                     Some(sid) => {
                         tab.conv = Conversation::default();
                         let cwd = self.cwd(agent_id);

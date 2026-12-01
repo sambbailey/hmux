@@ -602,8 +602,8 @@ export class ChatPaneComponent implements OnInit {
       this.api.onAcpState((e) => {
         if (e.agentId !== this.agent().id) return;
         this.state.set(e.state);
-        this.onHandoffState(e.state.type);
         this.clearFailure();
+        this.onHandoffState(e.state.type);
         if (e.state.type !== 'starting') this.resuming.set(false);
         // The prompt never went out (not logged in, crashed while starting): back to the composer.
         const p = this.pending();
@@ -919,6 +919,10 @@ export class ChatPaneComponent implements OnInit {
 
   protected async startHandoff(): Promise<void> {
     if (this.busy()) return;
+    if (this.queue().length) {
+      this.actionNote.set('Send or remove the queued messages first.');
+      return;
+    }
     this.briefTurnSeen = false;
     this.actionNote.set(null);
     this.handoff.set('writing');
@@ -931,11 +935,16 @@ export class ChatPaneComponent implements OnInit {
 
   private onHandoffState(type: AcpTabState['type']): void {
     if (this.handoff() !== 'writing') return;
-    if (['starting', 'running', 'permission'].includes(type)) {
+    if (['running', 'permission'].includes(type)) {
       this.briefTurnSeen = true;
-    } else if (this.briefTurnSeen) {
-      if (type === 'ready') void this.finishBrief();
-      else this.abortHandoff(BRIEF_FAILED);
+    } else if (['crashed', 'not_logged_in', 'claude_not_installed'].includes(type)) {
+      this.abortHandoff(BRIEF_FAILED);
+    } else if (this.briefTurnSeen && type === 'ready') {
+      // A queued message goes out the moment the brief turn ends: its text would race the brief.
+      if (this.queue().length) this.abortHandoff('Queued messages ran first. Try again.');
+      else void this.finishBrief();
+    } else if (this.briefTurnSeen && type === 'not_started') {
+      this.abortHandoff(BRIEF_FAILED);
     }
   }
 

@@ -968,4 +968,51 @@ describe('context handoff', () => {
     expect(panel(t)).not.toBeNull();
     expect(t.el.textContent).toContain('Claude is busy');
   });
+
+  it('a_ready_before_the_brief_turn_runs_does_not_open_the_panel', async () => {
+    const t = await ctxSetup();
+    await pickItem(t, 1);
+    t.pushState({ type: 'starting' });
+    t.pushState({ type: 'ready' });
+    await flush(t.f);
+    expect(panel(t)).toBeNull();
+    expect(t.api.acpLastReply).not.toHaveBeenCalled();
+    t.pushState({ type: 'running' });
+    t.pushState({ type: 'ready' });
+    await flush(t.f);
+    expect(panel(t)).not.toBeNull();
+  });
+
+  it('handoff_is_refused_with_queued_messages', async () => {
+    const t = await ctxSetup();
+    t.pushQueue([{ id: 1, text: 'later', files: [] }]);
+    await flush(t.f);
+    await pickItem(t, 1);
+    expect(t.api.acpPrompt).not.toHaveBeenCalled();
+    expect(t.el.textContent).toContain('queued messages');
+  });
+
+  it('a_queued_message_running_after_the_brief_aborts_with_a_note', async () => {
+    const t = await ctxSetup();
+    await pickItem(t, 1);
+    t.pushState({ type: 'running' });
+    t.pushQueue([{ id: 1, text: 'later', files: [] }]);
+    await flush(t.f);
+    t.pushState({ type: 'ready' });
+    await flush(t.f);
+    expect(panel(t)).toBeNull();
+    expect(t.api.acpLastReply).not.toHaveBeenCalled();
+    expect(t.el.textContent).toContain('Queued messages ran first');
+  });
+
+  it('a_failed_start_does_not_leave_the_handoff_waiting', async () => {
+    const t = await ctxSetup();
+    await pickItem(t, 1);
+    t.pushState({ type: 'crashed', stderr_tail: '' });
+    await flush(t.f);
+    t.pushState({ type: 'running' });
+    t.pushState({ type: 'ready' });
+    await flush(t.f);
+    expect(panel(t)).toBeNull();
+  });
 });
