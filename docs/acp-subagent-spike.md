@@ -17,3 +17,13 @@ Method: a scripted JSON-RPC client (Python, not committed) drove the standalone 
 - Tasks 4 and 7 use the literals above. The `mcpServers` entry for hmux will be `{"name":"hmux","command":"<hmux-hook path>","args":["mcp"],"env":[{"name":"HMUX_MCP_SOCK","value":…},{"name":"HMUX_MCP_TOKEN","value":…}]}` (the adapter takes `env` as a list of `{name,value}`; checked live in Task 7: a non-empty list reached the MCP server's environment and `ping` returned the token, with no permission card).
 - Subagent sessions pass the same `disallowedTools` and no `mcpServers`.
 - Gate passed: questions 1 and 2 succeeded.
+
+## Addendum 2026-12-01: can a user message be addressed to a native subagent?
+
+Question: with `claude -p --input-format stream-json` (no adapter), does a user message carrying `parent_tool_use_id` = the Agent call's id reach that subagent directly, the way the terminal UI's "Message @name" box does?
+
+Test (claude 2.1.333, Haiku, throwaway dir, `--allowedTools Agent "Bash(sleep *)"`): start a background subagent that sleeps 45 s, then 15 s in send `{"type":"user", …, "parent_tool_use_id":"<Agent tool_use id>"}` with an extra instruction.
+
+Result: **no.** The CLI treated it as an ordinary user turn for the lead. The lead then called `SendMessage {to: <agent id>}` itself to relay it, and the subagent only saw it after finishing its first reply (it resumed and answered `DONE BANANA`). The transcript shows the `SendMessage` tool call on the lead (`parent_tool_use_id` null). So the field does not route input; direct typing into a running subagent is only reachable through the terminal UI's internal path. Control-request subtypes found in the binary cover stopping and reading tasks (`stop_task`, `get_task_output`, `task_*` events), not sending to one.
+
+Consequence: exact parity with direct typing is not available through the SDK stream-json input or the ACP adapter. Native subagents can be messaged only through the lead (`SendMessage`), which costs a lead turn.
