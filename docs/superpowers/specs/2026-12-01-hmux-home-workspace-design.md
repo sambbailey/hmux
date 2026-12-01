@@ -1,19 +1,19 @@
 # hmux — Home Workspace — Design
 
-*Date: 2026-12-01 · Status: draft for owner approval · Size: small change · Parent: `2026-11-28-agmen-workspaces-design.md`*
+*Date: 2026-12-01 · Status: approved by owner · Size: small change · Parent: `2026-11-28-agmen-workspaces-design.md` (the rail it describes has since become the title-bar project dropdown)*
 
 ## Intent
 
 The owner wants a default place to just use Claude Code, rooted at `~/`, that isn't a project. Today `~` can only be added through ＋ like any project. It then gets initials, a colour, and can be renamed or removed, and the app opens on a first-run card when no workspace exists.
 
-**Success:** hmux always has a **Home** workspace at `~`, pinned at the top of the rail, and it's where you land on a fresh install.
+**Success:** hmux always has a **Home** workspace at `~`, pinned at the top of the project dropdown, and it's where you land on a fresh install.
 
 ## Goals, non-goals, anti-goals
 
 **Goals**
 - Home always exists. It is created at startup if missing. The first-run card is no longer shown in practice.
-- Pinned first on the rail with a house icon (no initials or hashed colour) and a divider below it. Not draggable.
-- Home can't be renamed, removed or reordered: hidden in the UI and refused by the backend. The context menu keeps Reveal in Finder only.
+- Pinned first in the title-bar project dropdown (`hmx-project-menu`) with a house icon (no initials or hashed colour) and a separator below it. The command palette's Projects group shows the same house icon.
+- Home can't be renamed, removed or reordered: hidden in the UI and refused by the backend. Its right-click / "…" menu shows Reveal in Finder only.
 - In every other way it behaves like a normal workspace: agents and tabs, status badges, banners, remembered last agent.
 - An existing `~` workspace **becomes** Home, keeping its agents (owner's decision).
 
@@ -43,10 +43,11 @@ The owner wants a default place to just use Claude Code, rooted at `~/`, that is
   - `create_workspace` already dedupes by canonical path, so picking `~` with ＋ returns Home.
 - **DTO:** `WorkspaceDto.isHome: bool`.
 - **UI:**
-  - The rail renders the Home tile first with a house icon and a divider after it. It is excluded from drag.
+  - The project dropdown renders the Home row first with a house tile and a separator after it.
+  - The palette's Projects group shows Home with a house icon.
   - The workspace menu for Home shows Reveal in Finder only.
   - The sidebar header shows "Home" and `~`.
-  - ⌥⌘1 = Home, so projects are ⌥⌘2–9. This is how rail order already works, and needs no special casing.
+  - ⌥⌘1 = Home, so projects are ⌥⌘2–9. This is how project order already works, and needs no special casing.
 - **Selection:** unchanged. The persisted `selected_workspace_id` is restored, and falls back to the first workspace (now Home).
 - **Flavours:** dev and QA builds get Home too. Each has its own data dir, so there's no cross-talk.
 
@@ -58,6 +59,6 @@ The owner wants a default place to just use Claude Code, rooted at `~/`, that is
 
 ## Left to the builder
 
-- The house icon (inline SVG, matching the existing rail style) and the divider styling.
+- The house icon (inline SVG, matching the existing tile style) and the separator styling.
 - Where exactly `ensure_home` is called in `lib.rs` startup.
 - Mock mode: add Home as the first of its workspaces.
