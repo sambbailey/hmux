@@ -19,7 +19,12 @@ pub enum Origin {
     /// The owner, typing in the subagent's tab.
     #[default]
     Owner,
+    /// Another teammate, through a message between tabs.
+    Peer,
 }
+
+/// Longest text of a peer copy note, in chars.
+pub const PEER_COPY_CLIP: usize = 200;
 
 /// What kind of lead turn a prompt is; only ordinary ones carry notes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,17 +63,33 @@ fn clean(s: &str) -> String {
     clip(&s.replace(OPEN, "‹hmux-note>").replace(CLOSE, "‹/hmux-note>"))
 }
 
+/// `s` cut to [`PEER_COPY_CLIP`] chars, with `…` only when it was cut.
+fn peer_clip(s: &str) -> String {
+    if s.chars().count() > PEER_COPY_CLIP {
+        let mut t: String = s.chars().take(PEER_COPY_CLIP).collect();
+        t.push('…');
+        t
+    } else {
+        s.to_string()
+    }
+}
+
 fn plain_note(n: &NoteKind) -> String {
     match n {
         NoteKind::OwnerToSub { sub, text } => format!("[The user told subagent \"{}\": {}]", clean(sub), clean(text)),
         NoteKind::SubReplied { sub, text } => format!("[Subagent \"{}\" replied: {}]", clean(sub), clean(text)),
         NoteKind::SubFailed { sub, text } => format!("[Subagent \"{}\" failed: {}]", clean(sub), clean(text)),
-        // Placeholder arms; Task 2 replaces them with the exact copy.
-        NoteKind::PeerMessage { from, text } => format!("[Teammate \"{}\" said: {}]", clean(from), clean(text)),
-        NoteKind::PeerCopy { from, to, text } => format!("[Teammate \"{}\" told \"{}\": {}]", clean(from), clean(to), clean(text)),
-        NoteKind::LoopPaused { a, b } => format!("[Teammates \"{}\" and \"{}\" were paused]", clean(a), clean(b)),
-        NoteKind::KeptWorktree { sub, branch, path } => format!("[Subagent \"{}\" kept worktree {} at {}]", clean(sub), clean(branch), clean(path)),
-        NoteKind::OwnerRemoved { sub } => format!("[The user removed subagent \"{}\"]", clean(sub)),
+        NoteKind::PeerMessage { from, text } => format!("[Teammate \"{}\" says: {}]", clean(from), clean(text)),
+        NoteKind::PeerCopy { from, to, text } => {
+            format!("[Teammate \"{}\" told \"{}\": {}]", clean(from), clean(to), peer_clip(&clean(text)))
+        }
+        NoteKind::LoopPaused { a, b } => {
+            format!("[Teammates \"{}\" and \"{}\" are messaging in a loop; paused waking them.]", clean(a), clean(b))
+        }
+        NoteKind::KeptWorktree { sub, branch, path } => {
+            format!("[Subagent \"{}\" left changes on branch {} ({})]", clean(sub), clean(branch), clean(path))
+        }
+        NoteKind::OwnerRemoved { sub } => format!("[The user removed subagent \"{}\".]", clean(sub)),
     }
 }
 
@@ -110,7 +131,7 @@ pub fn route_finish(origin: Origin, lead_blocked: bool) -> Delivery {
     match (origin, lead_blocked) {
         (Origin::Lead, true) => Delivery::ToolResult,
         (Origin::Lead, false) => Delivery::WakeLead,
-        (Origin::Owner, _) => Delivery::QueueNote,
+        (Origin::Owner, _) | (Origin::Peer, _) => Delivery::QueueNote,
     }
 }
 
@@ -201,6 +222,57 @@ mod tests {
         assert_eq!(route_finish(Origin::Lead, false), Delivery::WakeLead);
         assert_eq!(route_finish(Origin::Owner, false), Delivery::QueueNote);
         assert_eq!(route_finish(Origin::Owner, true), Delivery::QueueNote);
+        assert_eq!(route_finish(Origin::Peer, false), Delivery::QueueNote);
+        assert_eq!(route_finish(Origin::Peer, true), Delivery::QueueNote);
+    }
+
+    #[test]
+    fn peer_message_renders() {
+        let r = render_note(&NoteKind::PeerMessage { from: "alpha".into(), text: "hi".into() });
+        assert_eq!(split_notes(&r).1, vec![r#"[Teammate "alpha" says: hi]"#.to_string()]);
+    }
+
+    #[test]
+    fn peer_copy_is_clipped_to_200() {
+        let r = render_note(&NoteKind::PeerCopy { from: "alpha".into(), to: "beta".into(), text: "x".repeat(500) });
+        let body = split_notes(&r).1.remove(0);
+        assert!(body.starts_with(r#"[Teammate "alpha" told "beta": "#), "{body}");
+        assert!(body.contains(&format!("{}…]", "x".repeat(200))), "{body}");
+        assert!(!body.contains(&"x".repeat(201)), "{body}");
+    }
+
+    #[test]
+    fn peer_copy_short_text_is_not_marked_cut() {
+        let r = render_note(&NoteKind::PeerCopy { from: "alpha".into(), to: "beta".into(), text: "short".into() });
+        assert_eq!(split_notes(&r).1, vec![r#"[Teammate "alpha" told "beta": short]"#.to_string()]);
+    }
+
+    #[test]
+    fn loop_paused_renders() {
+        let r = render_note(&NoteKind::LoopPaused { a: "alpha".into(), b: "beta".into() });
+        assert_eq!(
+            split_notes(&r).1,
+            vec![r#"[Teammates "alpha" and "beta" are messaging in a loop; paused waking them.]"#.to_string()]
+        );
+    }
+
+    #[test]
+    fn kept_worktree_renders() {
+        let r = render_note(&NoteKind::KeptWorktree {
+            sub: "tests".into(),
+            branch: "feat/tests".into(),
+            path: "/tmp/wt".into(),
+        });
+        assert_eq!(
+            split_notes(&r).1,
+            vec![r#"[Subagent "tests" left changes on branch feat/tests (/tmp/wt)]"#.to_string()]
+        );
+    }
+
+    #[test]
+    fn owner_removed_renders() {
+        let r = render_note(&NoteKind::OwnerRemoved { sub: "tests".into() });
+        assert_eq!(split_notes(&r).1, vec![r#"[The user removed subagent "tests".]"#.to_string()]);
     }
 
     #[test]
