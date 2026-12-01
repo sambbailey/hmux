@@ -348,6 +348,8 @@ pub fn run() {
             commands::acp_permission,
             commands::acp_blocks,
             commands::acp_state,
+            commands::acp_subagents,
+            commands::acp_remove_subagent,
             commands::acp_commands,
             commands::acp_config,
             commands::acp_set_config,

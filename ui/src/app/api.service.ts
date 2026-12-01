@@ -40,6 +40,8 @@ export interface AgentDto {
   teammates?: TeammateDto[];
   /** Background subagents of this agent (running first); absent when none. */
   subagents?: SubagentDto[];
+  /** The Claude tab this agent is an hmux-owned subagent of. */
+  parentId?: string;
 }
 /** A background subagent, shown as a quiet chip in its lead's tray. */
 export interface SubagentDto {
@@ -57,6 +59,8 @@ export type TranscriptBlock =
   | { kind: 'prompt'; text: string }
   | { kind: 'thinking'; text: string }
   | { kind: 'text'; text: string }
+  /** What the lead of a Claude tab was told about its subagents (muted line). */
+  | { kind: 'note'; text: string }
   | { kind: 'tool_use'; id: string; name: string; arg: string; ts_ms: number | null }
   | { kind: 'tool_result'; tool_use_id: string; is_error: boolean; summary: string; text: string; ts_ms: number | null };
 /** A block of a Claude (ACP) tab's conversation; `parent` is set inside a subagent's work. */
@@ -140,6 +144,21 @@ export interface AcpQueued {
 export interface AcpQueueEvent {
   agentId: string;
   queue: AcpQueued[];
+}
+/** One of a Claude tab's hmux-owned subagents, with the agent the tab strip draws. */
+export interface AcpSubagentDto {
+  id: string;
+  name: string;
+  state: AcpTabState;
+  /** Starting or working on a turn. */
+  running: boolean;
+  /** A permission card is open. */
+  needsYou: boolean;
+  agent: AgentDto;
+}
+/** A Claude tab's set or state of subagents changed; ask again with `acpSubagents`. */
+export interface AcpSubagentsEvent {
+  agentId: string;
 }
 /** The Claude Code login the app sees (from `claude auth status`). */
 export interface AuthStatus {
@@ -416,6 +435,14 @@ export class HmuxApi {
   acpResume(agentId: string): Promise<boolean> {
     return invoke<boolean>('acp_resume', { agentId });
   }
+  /** The hmux-owned subagents of a Claude tab, oldest first. */
+  acpSubagents(agentId: string): Promise<AcpSubagentDto[]> {
+    return invoke<AcpSubagentDto[]>('acp_subagents', { agentId });
+  }
+  /** Delete a subagent (by id or name). */
+  acpRemoveSubagent(leadId: string, who: string): Promise<void> {
+    return invoke<void>('acp_remove_subagent', { leadId, who });
+  }
   acpState(agentId: string): Promise<AcpTabState> {
     return invoke<AcpTabState>('acp_state', { agentId });
   }
@@ -489,6 +516,10 @@ export class HmuxApi {
   }
   onAcpQueue(cb: (e: AcpQueueEvent) => void): Promise<Unlisten> {
     return this.on('acp-queue', cb);
+  }
+  /** A Claude tab's subagents changed (spawned, removed, or changed state). */
+  onAcpSubagents(cb: (e: AcpSubagentsEvent) => void): Promise<Unlisten> {
+    return this.on('acp-subagents', cb);
   }
   /** Rows of a background subagent's transcript from byte `fromOffset`. */
   subagentTranscript(agentId: string, subId: string, fromOffset: number): Promise<TranscriptChunk> {

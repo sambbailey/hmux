@@ -11,6 +11,8 @@ import type {
   AcpConfigErrorEvent,
   AcpQueued,
   AcpQueueEvent,
+  AcpSubagentDto,
+  AcpSubagentsEvent,
   AcpConfigEvent,
   AcpConfigOption,
   AcpStateEvent,
@@ -694,6 +696,13 @@ export class MockHmuxApi implements Api {
   onAcpQueue(cb: (e: AcpQueueEvent) => void): Promise<Unlisten> {
     return this.on('acp-queue', cb);
   }
+  onAcpSubagents(cb: (e: AcpSubagentsEvent) => void): Promise<Unlisten> {
+    return this.on('acp-subagents', cb);
+  }
+  async acpSubagents(_agentId: string): Promise<AcpSubagentDto[]> {
+    return [];
+  }
+  async acpRemoveSubagent(_leadId: string, _who: string): Promise<void> {}
   async prefillLead(_agentId: string, _text: string): Promise<void> {}
   async subagentTranscript(_a: string, _s: string, _o: number): Promise<TranscriptChunk> {
     return { blocks: [], stats: { first_ts_ms: null, last_ts_ms: null, out_tokens: 0, tool_count: 0 }, offset: 0 };

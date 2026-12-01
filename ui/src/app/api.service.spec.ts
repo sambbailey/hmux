@@ -51,6 +51,25 @@ describe('HmuxApi', () => {
     ]);
   });
 
+  it('lists and removes the subagents of a Claude tab', async () => {
+    const api = new HmuxApi();
+    await api.acpSubagents('lead1');
+    await api.acpRemoveSubagent('lead1', 'tests');
+    expect(invoke.mock.calls).toEqual([
+      ['acp_subagents', { agentId: 'lead1' }],
+      ['acp_remove_subagent', { leadId: 'lead1', who: 'tests' }],
+    ]);
+  });
+
+  it('listens for acp-subagents', async () => {
+    listen.mockClear();
+    const got: unknown[] = [];
+    await new HmuxApi().onAcpSubagents((e) => got.push(e));
+    expect(listen.mock.calls.map((c) => c[0])).toEqual(['acp-subagents']);
+    (listen.mock.calls[0][1] as (e: unknown) => void)({ payload: { agentId: 'lead1' } });
+    expect(got).toEqual([{ agentId: 'lead1' }]);
+  });
+
   it('focusTeammate invokes focus_teammate (null pane = back to the lead)', async () => {
     const api = new HmuxApi();
     await api.focusTeammate('a1', '%2');

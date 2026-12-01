@@ -63,6 +63,9 @@ pub struct AgentDto {
     /// Running/finished background subagents (quiet chips); see `subagents_runtime`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub subagents: Vec<crate::subagents_runtime::Subagent>,
+    /// The Claude tab this agent is a subagent of (hmux-owned subagents).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -105,6 +108,35 @@ impl From<&Agent> for AgentDto {
             context_pct: a.context_pct,
             teammates: Vec::new(),
             subagents: Vec::new(),
+            parent_id: a.acp.as_ref().and_then(|i| i.parent_id.clone()),
+        }
+    }
+}
+
+/// One of a Claude tab's hmux-owned subagents, with the agent the tab strip draws.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpSubagentDto {
+    pub id: String,
+    pub name: String,
+    pub state: crate::acp_runtime::AcpTabState,
+    /// Starting or working on a turn.
+    pub running: bool,
+    /// A permission card is open.
+    pub needs_you: bool,
+    pub agent: AgentDto,
+}
+
+impl AcpSubagentDto {
+    pub fn of(info: &crate::acp_runtime::subagents::SubagentInfo, agent: &Agent) -> Self {
+        use crate::acp_runtime::AcpTabState as S;
+        AcpSubagentDto {
+            id: info.id.clone(),
+            name: info.name.clone(),
+            running: matches!(info.state, S::Starting | S::Running),
+            needs_you: matches!(info.state, S::Permission { .. }),
+            state: info.state.clone(),
+            agent: AgentDto::from(agent),
         }
     }
 }
@@ -744,6 +776,20 @@ pub fn acp_resume(state: State<'_, AppState>, agent_id: String) -> CmdResult<boo
     Ok(acp(&state)?.resume(&agent_id))
 }
 
+/// The subagents of a Claude tab, oldest first.
+#[tauri::command]
+pub fn acp_subagents(state: State<'_, AppState>, agent_id: String) -> CmdResult<Vec<AcpSubagentDto>> {
+    let infos = acp(&state)?.subagents(&agent_id);
+    let store = lock(&state.store);
+    Ok(infos.iter().filter_map(|i| store.agent(&AgentId(i.id.clone())).map(|a| AcpSubagentDto::of(i, a))).collect())
+}
+
+/// Delete one of a Claude tab's subagents (by id or name).
+#[tauri::command]
+pub fn acp_remove_subagent(state: State<'_, AppState>, lead_id: String, who: String) -> CmdResult<()> {
+    acp(&state)?.remove_subagent(&lead_id, &who).map_err(err)
+}
+
 /// A Claude tab's state.
 #[tauri::command]
 pub fn acp_state(state: State<'_, AppState>, agent_id: String) -> CmdResult<crate::acp_runtime::AcpTabState> {
@@ -868,6 +914,29 @@ pub async fn acp_auth_logout(state: State<'_, AppState>) -> CmdResult<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn subagent_dto_flags_and_parent() {
+        use crate::acp_runtime::subagents::SubagentInfo;
+        use crate::acp_runtime::AcpTabState;
+        let d = tempfile::tempdir().unwrap();
+        let mut store = Store::load(&d.path().join("store.json")).unwrap();
+        let ws = store.add_workspace("p", d.path()).unwrap().0;
+        let lead = store.add_acp_agent(&ws, None, "claude").unwrap();
+        let sub = store.add_acp_subagent(&ws, &lead, "tests").unwrap();
+        let info = |state| SubagentInfo { id: sub.0.clone(), name: "tests".into(), state, origin_running: None };
+        let a = store.agent(&sub).unwrap();
+        let running = AcpSubagentDto::of(&info(AcpTabState::Running), a);
+        assert!(running.running && !running.needs_you);
+        assert_eq!(running.agent.parent_id.as_deref(), Some(lead.0.as_str()));
+        let card = AcpTabState::Permission { request_id: "1".into(), title: "t".into(), options: vec![] };
+        let asking = AcpSubagentDto::of(&info(card), a);
+        assert!(!asking.running && asking.needs_you);
+        assert!(!AcpSubagentDto::of(&info(AcpTabState::Ready), a).running);
+        let v = serde_json::to_value(&running).unwrap();
+        assert_eq!(v["needsYou"], false);
+        assert_eq!(v["agent"]["parentId"], lead.0.as_str());
+    }
+
     use super::*;
 
     #[test]
