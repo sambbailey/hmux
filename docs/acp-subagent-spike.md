@@ -27,3 +27,7 @@ Test (claude 2.1.333, Haiku, throwaway dir, `--allowedTools Agent "Bash(sleep *)
 Result: **no.** The CLI treated it as an ordinary user turn for the lead. The lead then called `SendMessage {to: <agent id>}` itself to relay it, and the subagent only saw it after finishing its first reply (it resumed and answered `DONE BANANA`). The transcript shows the `SendMessage` tool call on the lead (`parent_tool_use_id` null). So the field does not route input; direct typing into a running subagent is only reachable through the terminal UI's internal path. Control-request subtypes found in the binary cover stopping and reading tasks (`stop_task`, `get_task_output`, `task_*` events), not sending to one.
 
 Consequence: exact parity with direct typing is not available through the SDK stream-json input or the ACP adapter. Native subagents can be messaged only through the lead (`SendMessage`), which costs a lead turn.
+
+## Addendum 2026-12-01: why hmux runs agent teams itself
+
+The adapter keeps no record of Claude Code's in-process teammates: there is no child session, no streamed output, and no way to prompt one. A teammate exists only inside the lead's process, so the adapter cannot show its transcript, stream its activity, or deliver a message to it. That is why hmux runs teams itself: each teammate is its own adapter session that hmux creates, streams, and messages, with the shared task list and peer messages routed through hmux's MCP tools.
