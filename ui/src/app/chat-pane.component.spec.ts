@@ -1042,13 +1042,25 @@ describe('Enter on an empty box with queued messages', () => {
     expect(t.api.acpPrompt).not.toHaveBeenCalled();
   });
 
-  it('also while a turn is running (same as the Send now button)', async () => {
+  it('while a turn is running plain Enter does nothing: the queue goes out when the turn ends', async () => {
     const t = setup({ type: 'running' });
     await flush(t.f);
     t.pushQueue(Q);
     await flush(t.f);
     key(t.el, 'Enter');
     await flush(t.f);
+    expect(t.api.acpSendNow).not.toHaveBeenCalled();
+    expect(t.api.acpPrompt).not.toHaveBeenCalled();
+  });
+
+  it.each([['metaKey'], ['ctrlKey']])('while a turn is running %s+Enter stops it and sends the queue now', async (mod) => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    t.pushQueue(Q);
+    await flush(t.f);
+    key(t.el, 'Enter', { [mod]: true });
+    await flush(t.f);
+    expect(t.api.acpSendNow).toHaveBeenCalledTimes(1);
     expect(t.api.acpSendNow).toHaveBeenCalledWith('a1', 7);
   });
 
@@ -1073,11 +1085,14 @@ describe('Enter on an empty box with queued messages', () => {
     expect(t.api.acpPrompt).not.toHaveBeenCalled();
   });
 
-  it('the hint says Enter sends the queued messages', async () => {
+  it('the hint says what Enter does: idle sends the queue, mid-turn ⌘⏎ sends it now', async () => {
     const t = setup({ type: 'ready' });
     await flush(t.f);
     t.pushQueue(Q);
     await flush(t.f);
     expect(t.el.querySelector('.f-hint')!.textContent).toContain('⏎ send queued');
+    t.pushState({ type: 'running' });
+    await flush(t.f);
+    expect(t.el.querySelector('.f-hint')!.textContent).toContain('⌘⏎ send queued now');
   });
 });

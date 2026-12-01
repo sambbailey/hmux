@@ -520,7 +520,7 @@ export class ChatPaneComponent implements OnInit {
   });
   protected readonly footHint = computed(() => {
     const queued = !this.hasDraft() && this.queue().length > 0;
-    if (this.stoppable()) return this.hasDraft() ? '⏎ queue · esc to stop' : queued ? '⏎ send queued now · esc to stop' : 'esc to stop';
+    if (this.stoppable()) return this.hasDraft() ? '⏎ queue · esc to stop' : queued ? '⌘⏎ send queued now · esc to stop' : 'esc to stop';
     if (this.busy()) return '';
     if (queued) return '⏎ send queued';
     return this.expanded() ? '⌘⏎ send · ⏎ new line' : '⏎ send · ⇧⏎ new line';
@@ -792,7 +792,7 @@ export class ChatPaneComponent implements OnInit {
     const sends = this.expanded() ? e.metaKey || e.ctrlKey : !e.shiftKey && !e.altKey;
     if (e.key === 'Enter' && sends && !e.isComposing) {
       e.preventDefault();
-      this.send();
+      this.send(e.metaKey || e.ctrlKey);
     } else if (e.key === 'Escape' && this.expanded()) {
       e.preventDefault();
       this.toggleExpanded();
@@ -802,13 +802,15 @@ export class ChatPaneComponent implements OnInit {
     }
   }
 
-  protected send(): void {
+  /** `now`: ⌘/Ctrl was held, so an empty box stops a running turn to send the queue. */
+  protected send(now = false): void {
     const text = this.draft().trim();
     const files = this.files();
     if (!text && !files.length) {
-      // An empty box with messages waiting: Enter sends them now, oldest first (the rest follow as each turn ends).
+      // An empty box with messages waiting: send them oldest first (the rest follow as each turn ends).
+      // Mid-turn only ⌘/Ctrl+Enter does it, because that stops the turn; plain Enter leaves the queue to go out by itself.
       const next = this.queue()[0];
-      if (next) this.sendNow(next);
+      if (next && (now || !this.stoppable())) this.sendNow(next);
       return;
     }
     // Mid-turn the backend queues it; it shows in the queue, not as "sending".
