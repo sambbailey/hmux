@@ -8,10 +8,11 @@ const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status
 
 @Component({
   imports: [ChatPaneComponent],
-  template: `<hmx-chat-pane [agent]="agent()" (login)="logins = logins + 1" />`,
+  template: `<hmx-chat-pane [agent]="agent()" [leadName]="leadName()" (login)="logins = logins + 1" />`,
 })
 class Host {
   agent = signal(agent());
+  leadName = signal<string | null>(null);
   logins = 0;
   pane = viewChild.required(ChatPaneComponent);
 }
@@ -92,6 +93,44 @@ function type(el: HTMLElement, value: string) {
 }
 const key = (el: HTMLElement, k: string, extra: KeyboardEventInit = {}) =>
   input(el).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }));
+
+describe('ChatPaneComponent as a subagent tab', () => {
+  const sub = (): AgentDto => ({ id: 's1', name: 'tests', status: 'idle', kind: 'acp', parentId: 'a1', statusChangedMs: Date.now() });
+
+  it('says whose subagent it is', async () => {
+    const t = setup({ type: 'ready' });
+    t.f.componentInstance.agent.set(sub());
+    t.f.componentInstance.leadName.set('Claude');
+    await flush(t.f);
+    expect(q(t.el, '.sub-head')!.textContent).toContain('From Claude · tests');
+  });
+
+  it('a plain Claude tab has no such header', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    expect(q(t.el, '.sub-head')).toBeNull();
+  });
+
+  it('Esc stops only the subagent', async () => {
+    const t = setup({ type: 'running' });
+    t.f.componentInstance.agent.set(sub());
+    await flush(t.f);
+    key(t.el, 'Escape');
+    expect(t.api.acpCancel).toHaveBeenCalledWith('s1');
+    expect(t.api.acpCancel).not.toHaveBeenCalledWith('a1');
+  });
+
+  it('typing in it prompts the subagent itself', async () => {
+    const t = setup({ type: 'ready' });
+    t.f.componentInstance.agent.set(sub());
+    await flush(t.f);
+    type(t.el, 'skip the integration suite');
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('s1', 'skip the integration suite', []);
+    expect(t.api.acpPrompt).not.toHaveBeenCalledWith('a1', expect.anything(), expect.anything());
+  });
+});
 
 describe('ChatPaneComponent', () => {
   it('reports itself as the focused agent, so a relaunch reopens this tab', async () => {

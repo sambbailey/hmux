@@ -20,6 +20,7 @@ export type Item =
   | { type: 'prompt'; text: string }
   | { type: 'text'; text: string }
   | { type: 'thinking'; text: string }
+  | { type: 'note'; text: string }
   | GroupItem
   | { type: 'orphan_result'; summary: string; text: string; isError: boolean };
 
@@ -55,6 +56,9 @@ export function buildView(blocks: TranscriptBlock[]): Item[] {
       case 'text':
         items.push({ type: b.kind, text: b.text });
         group = null;
+        break;
+      case 'note':
+        items.push({ type: 'note', text: b.text });
         break;
       case 'thinking':
         items.push({ type: 'thinking', text: b.text });

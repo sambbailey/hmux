@@ -80,6 +80,9 @@ export class ChatDrafts {
         <hmx-command-menu #amenu [sections]="actionSections()" ariaLabel="Claude actions" listId="hmx-actions-list" (picked)="onActionPick($event)" (closed)="closeActions(true)" />
       </div>
     }
+    @if (agent().parentId) {
+      <div class="sub-head">From {{ leadName() ?? 'Claude' }} · {{ agent().name }}</div>
+    }
     <div #scroller class="body" tabindex="-1" aria-label="Conversation" aria-live="off" (scroll)="onScroll()" (wheel)="onWheel($event)">
       @if (items().length === 0 && !pending()) {
         @if (resuming()) {
@@ -250,6 +253,7 @@ export class ChatDrafts {
     :host { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--pane-bg); position: relative; }
     .more { position: absolute; top: 6px; right: 8px; z-index: 6; width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }
     .more:hover, .more[aria-expanded='true'] { background: var(--hover, rgba(255, 255, 255, 0.08)); color: var(--text); }
+    .sub-head { flex: none; padding: 8px 56px 0 0; text-align: center; color: var(--text-3); font-size: 11.5px; }
     .actions-pop { position: absolute; top: 36px; right: 8px; z-index: 7; width: 260px; }
     /* The tab body already insets 24px left / 20px right, like a terminal. */
     .body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 28px; outline: none; display: flex; flex-direction: column; }
@@ -416,6 +420,8 @@ export class ChatDrafts {
 })
 export class ChatPaneComponent implements OnInit {
   readonly agent = input.required<AgentDto>();
+  /** For a subagent tab: the name of the Claude tab that started it. */
+  readonly leadName = input<string | null>(null);
   /** The tab isn't logged in and the user asked to log in. */
   readonly login = output<void>();
 

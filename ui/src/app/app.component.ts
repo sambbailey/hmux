@@ -14,7 +14,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { AgentDto, AgentKind, HmuxApi, SubagentDto, SettingsDto, StateDto, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentKind, HmuxApi, SubagentDto, SettingsDto, StateDto, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { ModelPickerComponent } from './model-picker.component';
 import { EffortPickerComponent } from './effort-picker.component';
@@ -32,6 +32,7 @@ import { ProjectMenuComponent } from './project-menu.component';
 import { NewAgentMenuComponent } from './new-agent-menu.component';
 import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
 import { chipState, subagentTitle } from './subagent-chips';
+import { chipsFor, subsOf, topLevel } from './acp-subagents';
 import { SubagentPanelComponent } from './subagent-panel.component';
 import { PaneLoading } from './pane-loading.service';
 import { AgentIconComponent } from './agent-icon.component';
@@ -112,8 +113,8 @@ function typingInField(el: Element | null): boolean {
               (scroll)="measureStrip()"
               (wheel)="onStripWheel($event)"
             >
-              @for (a of w.agents; track a.id; let i = $index) {
-                <div class="grp" [class.tray]="a.teammates?.length || a.subagents?.length">
+              @for (a of top(w.agents); track a.id; let i = $index) {
+                <div class="grp" [class.tray]="a.teammates?.length || a.subagents?.length || hasSubTabs(w.agents, a)">
                 <div
                   class="tab"
                   role="presentation"
@@ -214,6 +215,37 @@ function typingInField(el: Element | null): boolean {
                         }
                       </div>
                     }
+                  }
+                  @for (s of openSubTabs(w.agents, a); track s.id) {
+                    <div
+                      class="tab mate sub"
+                      role="presentation"
+                      [class.selected]="s.id === selectedId()"
+                      [attr.data-status]="s.status"
+                      [title]="s.name + ' — ' + statusText(s)"
+                      (click)="pickAgent(s.id)"
+                    >
+                      <span class="mate-dot" [attr.data-status]="s.status" aria-hidden="true"></span>
+                      <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="s.id === selectedId()">
+                        <span class="name">{{ s.name }}</span>
+                        <span class="sr">{{ statusText(s) }}</span>
+                      </button>
+                      @if (s.status === 'needs_you') {
+                        <span class="meta pill" aria-hidden="true">!</span>
+                      }
+                      <button type="button" class="close" tabindex="-1" [attr.aria-label]="'Close ' + s.name" title="Close tab (the subagent keeps its conversation)" (click)="$event.stopPropagation(); closeSubTab(s)">
+                        <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                      </button>
+                    </div>
+                  }
+                  @for (c of subChips(a); track c.id) {
+                    <button type="button" class="chip sub-chip" [class.done]="!c.running" (click)="reopenSubTab(c.id)" [title]="c.name + (c.needsYou ? ' — needs you' : '')" [attr.aria-label]="'Open ' + c.name">
+                      <span class="chip-dot" aria-hidden="true"></span>
+                      <span class="name">{{ c.name }}</span>
+                      @if (c.needsYou) {
+                        <span class="meta pill" aria-hidden="true">!</span>
+                      }
+                    </button>
                   }
                   @let cs = chipState(a);
                   @if (cs.chips.length) {
@@ -334,7 +366,7 @@ function typingInField(el: Element | null): boolean {
           } @else if (a.kind === 'acp') {
             <div class="pane-body sub-body">
               @for (k of [a.id]; track k) {
-                <hmx-chat-pane [agent]="a" (login)="claudeLogin()" />
+                <hmx-chat-pane [agent]="a" [leadName]="leadNameOf(a)" (login)="claudeLogin()" />
               }
             </div>
           } @else {
@@ -854,6 +886,7 @@ export class AppComponent implements OnInit, OnDestroy {
       ),
       this.api.onTeammatesChanged((e) => this.onTeammates(e.agentId, e.teammates)),
       this.api.onSubagentsChanged((e) => this.patchAgent(e.agentId, { subagents: e.subagents })),
+      this.api.onAcpSubagents((e) => void this.refreshSubs(e.agentId)),
       this.api.onWorkspacesChanged(() => void this.refetch()),
       this.api.onFileDrop((e) => this.onFileDrop(e)),
       this.api.onWorkspaceRemoved((e) => this.dropWorkspace(e.workspaceId)),
@@ -1096,7 +1129,76 @@ export class AppComponent implements OnInit, OnDestroy {
   pickAgent(id: string): void {
     this.settingsOpen.set(false);
     this.closeSub();
+    // A banner or chip can point at a subagent whose tab was closed.
+    if (this.workspaceOf(id)?.agents.find((a) => a.id === id)?.parentId) this.openSubTabIds.update((s) => new Set(s).add(id));
     this.select(id);
+  }
+
+  /** hmux-owned subagents of each Claude tab, as the backend last listed them. */
+  protected readonly acpSubs = signal<Record<string, AcpSubagentDto[]>>({});
+  /** Subagents whose tab is open (a closed one is a chip). */
+  private readonly openSubTabIds = signal<ReadonlySet<string>>(new Set());
+  private readonly seenSubs = new Set<string>();
+  protected readonly top = topLevel;
+
+  protected hasSubTabs(agents: AgentDto[], lead: AgentDto): boolean {
+    return subsOf(agents, lead.id).length > 0;
+  }
+
+  protected openSubTabs(agents: AgentDto[], lead: AgentDto): AgentDto[] {
+    const open = this.openSubTabIds();
+    return subsOf(agents, lead.id).filter((s) => open.has(s.id));
+  }
+
+  protected subChips(lead: AgentDto) {
+    return chipsFor(this.acpSubs()[lead.id] ?? [], this.openSubTabIds());
+  }
+
+  protected leadNameOf(a: AgentDto): string | null {
+    return a.parentId ? (this.workspaceOf(a.id)?.agents.find((x) => x.id === a.parentId)?.name ?? null) : null;
+  }
+
+  /** Close a subagent's tab: stop its process, keep its conversation, leave a chip. */
+  protected closeSubTab(s: AgentDto): void {
+    this.openSubTabIds.update((o) => {
+      const n = new Set(o);
+      n.delete(s.id);
+      return n;
+    });
+    void this.api.stopAgent(s.id).catch(() => {});
+    if (this.selectedId() === s.id && s.parentId) this.pickAgent(s.parentId);
+  }
+
+  protected reopenSubTab(id: string): void {
+    this.pickAgent(id);
+  }
+
+  /** Ask for a Claude tab's subagents; add new ones as tabs, drop vanished ones. */
+  private async refreshSubs(leadId: string): Promise<void> {
+    let subs: AcpSubagentDto[];
+    try {
+      subs = await this.api.acpSubagents(leadId);
+    } catch {
+      return;
+    }
+    if (this.destroyed) return;
+    this.acpSubs.update((m) => ({ ...m, [leadId]: subs }));
+    const ws = this.workspaceOf(leadId);
+    if (!ws) return;
+    const known = new Set(ws.agents.map((a) => a.id));
+    const fresh = subs.filter((s) => !known.has(s.id)).map((s) => s.agent);
+    if (fresh.length) {
+      this.workspaces.update((l) => l.map((w) => (w.id === ws.id ? { ...w, agents: [...w.agents, ...fresh] } : w)));
+    }
+    const newOnes = subs.filter((s) => !this.seenSubs.has(s.id)).map((s) => s.id);
+    newOnes.forEach((id) => this.seenSubs.add(id));
+    if (newOnes.length) this.openSubTabIds.update((o) => new Set([...o, ...newOnes]));
+    const live = new Set(subs.map((s) => s.id));
+    for (const gone of subsOf(ws.agents, leadId).filter((a) => !live.has(a.id))) this.dropAgent(gone.id);
+  }
+
+  private refreshAllSubs(): void {
+    for (const w of this.workspaces()) for (const a of topLevel(w.agents)) if (a.kind === 'acp') void this.refreshSubs(a.id);
   }
 
   /** The subagent whose transcript panel is open (agent id + subagent id). */
@@ -1399,7 +1501,7 @@ export class AppComponent implements OnInit, OnDestroy {
       const ws = this.workspaces()[s.index];
       if (ws) this.pickWorkspace(ws.id);
     } else {
-      const agent = this.workspace()?.agents[s.index];
+      const agent = topLevel(this.workspace()?.agents ?? [])[s.index];
       if (agent) this.pickAgent(agent.id);
     }
   };
@@ -1430,6 +1532,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (seq !== this.stateSeq || this.destroyed) return;
     this.applyState(state, seq);
     this.loaded.set(true);
+    this.refreshAllSubs();
   }
 
   private applyState(state: StateDto, appliedSeq: number): void {
@@ -1518,7 +1621,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (this.lastAgent[ws.id] === agentId) delete this.lastAgent[ws.id];
     if (this.editingId() === agentId) this.editingId.set(null);
     this.workspaces.update((l) =>
-      l.map((w) => (w.id === ws.id ? { ...w, agents: w.agents.filter((a) => a.id !== agentId) } : w)),
+      l.map((w) => (w.id === ws.id ? { ...w, agents: w.agents.filter((a) => a.id !== agentId && a.parentId !== agentId) } : w)),
     );
     if (this.selectedId() === agentId) this.select(ws.id === this.removingWs ? null : (next?.id ?? null));
   }

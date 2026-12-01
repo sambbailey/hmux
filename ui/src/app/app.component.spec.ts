@@ -1,8 +1,9 @@
 import { TestBed } from '@angular/core/testing';
-import { Component, input } from '@angular/core';
+import { Component, input, output } from '@angular/core';
 import { AppComponent, tildePath } from './app.component';
 import { AgentKind, HmuxApi, StateDto } from './api.service';
 import { TerminalPaneComponent } from './terminal-pane.component';
+import { ChatPaneComponent } from './chat-pane.component';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.service';
 import { vi } from 'vitest';
@@ -80,6 +81,7 @@ function setup(
     updateAvailable: vi.fn(async (): Promise<unknown> => null),
     installUpdate: vi.fn(async () => {}),
     updatedTo: vi.fn(async (): Promise<string | null> => null),
+    acpSubagents: vi.fn(async (_id: string): Promise<unknown[]> => []),
     ...over,
     onUpdateAvailable: async (cb: any) => ((handlers['update'] = cb), () => {}),
     onUsageChanged: async (cb: any) => ((handlers['usage'] = cb), () => {}),
@@ -97,6 +99,7 @@ function setup(
     onAgentModel: async (cb: any) => ((handlers['model'] = cb), () => {}),
     onTeammatesChanged: async (cb: any) => ((handlers['teammates'] = cb), () => {}),
     onSubagentsChanged: async (cb: any) => ((handlers['subagents'] = cb), () => {}),
+    onAcpSubagents: async (cb: any) => ((handlers['acpSubs'] = cb), () => {}),
     subagentTranscript: vi.fn(async () => ({ rows: [{ kind: 'user', text: 'Do it' }], offset: 5 })),
     prefillLead: vi.fn(async () => {}),
     focusTeammate: vi.fn(async () => {}),
@@ -2474,5 +2477,111 @@ describe('AppComponent', () => {
       expect(modelBtn(f)!.classList).toContain('pending');
       expect(h.api.setModelChoice).toHaveBeenCalledWith('a1', 'claude-haiku-5-5');
     });
+  });
+});
+
+@Component({ selector: 'hmx-chat-pane', template: '<i class="chat-stub"></i>' })
+class StubChat {
+  agent = input.required<{ id: string }>();
+  leadName = input<string | null>(null);
+  login = output<void>();
+}
+
+describe('Claude tab subagents', () => {
+  const sub = (id: string, name: string, over: Record<string, unknown> = {}) => ({
+    id,
+    name,
+    state: { type: 'running' },
+    running: true,
+    needsYou: false,
+    agent: { id, name, status: 'running', kind: 'acp', parentId: 'c1' },
+    ...over,
+  });
+  const withSub: StateDto = {
+    workspaces: [
+      {
+        id: 'w1',
+        name: 'Scran',
+        path: '/x',
+        agents: [
+          { id: 'c1', name: 'Claude', status: 'running', kind: 'acp' },
+          { id: 's1', name: 'tests', status: 'running', kind: 'acp', parentId: 'c1' },
+          { id: 'a2', name: 'agent 2', status: 'idle' },
+        ],
+      },
+    ],
+  };
+  const stubChat = () => TestBed.overrideComponent(AppComponent, { remove: { imports: [ChatPaneComponent] }, add: { imports: [StubChat] } });
+  const names = (f: { nativeElement: HTMLElement }) => rows(f).map((r) => r.querySelector('.name')!.textContent);
+
+  async function open(state: StateDto = withSub, subs: unknown[] = [sub('s1', 'tests')]) {
+    const h = setup(state, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? subs : [])) });
+    stubChat();
+    const f = await render();
+    await settle(f);
+    return { f, h };
+  }
+
+  it('a subagent is a tab right after its lead, not a tab of its own', async () => {
+    const { f } = await open();
+    expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
+    expect(rows(f)[1].classList.contains('sub')).toBe(true);
+    expect(f.nativeElement.querySelectorAll('.chrome .grp')).toHaveLength(2);
+  });
+
+  it('clicking it selects it and shows its own chat pane', async () => {
+    const { f } = await open();
+    rows(f)[1].click();
+    await settle(f);
+    expect(rows(f)[1].classList.contains('selected')).toBe(true);
+  });
+
+  it('a plain Claude tab shows no subagent tabs or chips', async () => {
+    const { f } = await open(twoAgents, []);
+    expect(names(f)).toEqual(['agent 1', 'agent 2']);
+    expect(f.nativeElement.querySelector('.sub-chip')).toBeNull();
+  });
+
+  it('closing its tab stops it and leaves a chip; the chip reopens it', async () => {
+    const { f, h } = await open();
+    rows(f)[1].querySelector<HTMLButtonElement>('.close')!.click();
+    await settle(f);
+    expect(h.api.stopAgent).toHaveBeenCalledWith('s1');
+    expect(h.api.removeAgent).not.toHaveBeenCalled();
+    expect(names(f)).toEqual(['Claude', 'agent 2']);
+    const chip = (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.sub-chip')!;
+    expect(chip.textContent).toContain('tests');
+    chip.click();
+    await settle(f);
+    expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
+    expect(rows(f)[1].classList.contains('selected')).toBe(true);
+  });
+
+  it('a subagent the lead spawns while the app is open gets a tab', async () => {
+    const lead: StateDto = { workspaces: [{ ...withSub.workspaces[0], agents: [withSub.workspaces[0].agents[0]] }] };
+    const subs: unknown[] = [];
+    const h = setup(lead, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? subs : [])) });
+    stubChat();
+    const f = await render();
+    await settle(f);
+    expect(names(f)).toEqual(['Claude']);
+    subs.push(sub('s9', 'docs', { agent: { id: 's9', name: 'docs', status: 'running', kind: 'acp', parentId: 'c1' } }));
+    h['acpSubs']({ agentId: 'c1' });
+    await settle(f);
+    expect(names(f)).toEqual(['Claude', 'docs']);
+  });
+
+  it('removing the lead takes its subagent tabs with it', async () => {
+    const { f, h } = await open();
+    h['removed']({ agentId: 'c1' });
+    await settle(f);
+    expect(names(f)).toEqual(['agent 2']);
+  });
+
+  it('⌘2 skips subagent tabs: it is the second top-level tab', async () => {
+    const { f } = await open();
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit2', metaKey: true, bubbles: true, cancelable: true }));
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('a2');
   });
 });

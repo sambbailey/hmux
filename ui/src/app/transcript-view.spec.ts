@@ -8,6 +8,11 @@ const groups = (items: Item[]) => items.filter((i): i is Extract<Item, { type: '
 const call = (name: string): CallView => ({ id: name, name, arg: '', category: categoryOf(name), result: null, startedMs: null });
 
 describe('buildView', () => {
+  it('a note block becomes a note item, in place', () => {
+    const items = buildView([{ kind: 'note', text: '[The user told subagent "tests": skip it]' }, text('ok')]);
+    expect(items).toEqual([{ type: 'note', text: '[The user told subagent "tests": skip it]' }, { type: 'text', text: 'ok' }]);
+  });
+
   it('merges a result into its call by id', () => {
     const items = buildView([use('a', 'Bash', 'ls'), res('a', 'file.txt')]);
     const g = groups(items);

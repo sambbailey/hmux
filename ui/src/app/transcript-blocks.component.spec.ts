@@ -21,6 +21,14 @@ function setup(items: Item[]) {
   return { f, openUrl, el: f.nativeElement as HTMLElement };
 }
 
+describe('TranscriptBlocksComponent notes', () => {
+  it('renders a note as a muted line, not as a prompt', () => {
+    const { el } = setup([{ type: 'note', text: '[The user told subagent "tests": skip it]' }]);
+    expect(el.querySelector('.note-line')!.textContent).toContain('told subagent "tests"');
+    expect(el.querySelector('.prompt')).toBeNull();
+  });
+});
+
 describe('TranscriptBlocksComponent markdown', () => {
   it("renders Claude's text as markdown", () => {
     const { el } = setup([{ type: 'text', text: '1. **Check.** Ask `the API`.\n\n## Doing this' }]);
