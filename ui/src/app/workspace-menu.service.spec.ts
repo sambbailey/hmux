@@ -20,7 +20,13 @@ vi.mock('@tauri-apps/api/menu', () => ({
 const ask = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => true));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ ask }));
 
-import { WorkspaceMenuService } from './workspace-menu.service';
+// Imported after the mocks with a fresh module cache: in a full run another
+// spec may already have loaded the service against the real Tauri menu.
+let WorkspaceMenuService: typeof import('./workspace-menu.service').WorkspaceMenuService;
+beforeAll(async () => {
+  vi.resetModules();
+  ({ WorkspaceMenuService } = await import('./workspace-menu.service'));
+});
 
 const ws = (statuses: string[]) => ({
   id: 'w1',
