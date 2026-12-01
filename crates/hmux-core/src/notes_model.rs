@@ -11,4 +11,6 @@ pub enum NoteKind {
     OwnerToSub { sub: String, text: String },
     /// A subagent answered a turn the user started.
     SubReplied { sub: String, text: String },
+    /// A subagent's turn ended in an error, or its adapter stopped.
+    SubFailed { sub: String, text: String },
 }

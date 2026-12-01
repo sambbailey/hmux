@@ -224,6 +224,7 @@ function typingInField(el: Element | null): boolean {
                       [attr.data-status]="s.status"
                       [title]="s.name + ' — ' + statusText(s)"
                       (click)="pickAgent(s.id)"
+                      (contextmenu)="openMenu($event, s)"
                     >
                       <span class="mate-dot" [attr.data-status]="s.status" aria-hidden="true"></span>
                       <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="s.id === selectedId()">
@@ -239,7 +240,7 @@ function typingInField(el: Element | null): boolean {
                     </div>
                   }
                   @for (c of subChips(a); track c.id) {
-                    <button type="button" class="chip sub-chip" [class.done]="!c.running" (click)="reopenSubTab(c.id)" [title]="c.name + (c.needsYou ? ' — needs you' : '')" [attr.aria-label]="'Open ' + c.name">
+                    <button type="button" class="chip sub-chip" [class.done]="!c.running" (click)="reopenSubTab(c.id)" (contextmenu)="openSubChipMenu($event, c.id)" [title]="c.name + (c.needsYou ? ' — needs you' : '')" [attr.aria-label]="'Open ' + c.name">
                       <span class="chip-dot" aria-hidden="true"></span>
                       <span class="name">{{ c.name }}</span>
                       @if (c.needsYou) {
@@ -1151,7 +1152,15 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   protected subChips(lead: AgentDto) {
-    return chipsFor(this.acpSubs()[lead.id] ?? [], this.openSubTabIds());
+    // A subagent removed since the last listing has no agent here any more.
+    const here = new Set((this.workspaceOf(lead.id)?.agents ?? []).map((a) => a.id));
+    return chipsFor((this.acpSubs()[lead.id] ?? []).filter((s) => here.has(s.id)), this.openSubTabIds());
+  }
+
+  /** Right-click on a closed subagent's chip: the agent menu (Remove). */
+  protected openSubChipMenu(ev: MouseEvent, id: string): void {
+    const agent = this.workspaceOf(id)?.agents.find((a) => a.id === id);
+    if (agent) this.openMenu(ev, agent);
   }
 
   protected leadNameOf(a: AgentDto): string | null {

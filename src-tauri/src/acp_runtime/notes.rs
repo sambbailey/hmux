@@ -52,15 +52,17 @@ pub fn clip(s: &str) -> String {
     }
 }
 
-/// Escape marker characters and clip to [`CLIP`].
+/// Escape the marker strings (and nothing else: the owner's code keeps its
+/// angle brackets) and clip to [`CLIP`].
 fn clean(s: &str) -> String {
-    clip(&s.replace('<', "‹"))
+    clip(&s.replace(OPEN, "‹hmux-note>").replace(CLOSE, "‹/hmux-note>"))
 }
 
 fn plain_note(n: &NoteKind) -> String {
     match n {
         NoteKind::OwnerToSub { sub, text } => format!("[The user told subagent \"{}\": {}]", clean(sub), clean(text)),
         NoteKind::SubReplied { sub, text } => format!("[Subagent \"{}\" replied: {}]", clean(sub), clean(text)),
+        NoteKind::SubFailed { sub, text } => format!("[Subagent \"{}\" failed: {}]", clean(sub), clean(text)),
     }
 }
 
@@ -138,6 +140,20 @@ mod tests {
         assert_eq!(r.matches("<hmux-note>").count(), 1);
         assert_eq!(r.matches("</hmux-note>").count(), 1);
         assert_eq!(split_notes(&r).1.len(), 1);
+    }
+
+    #[test]
+    fn code_in_a_note_keeps_its_angle_brackets() {
+        let r = render_note(&owner("a<b>", "use Vec<String> when x < 5"));
+        let (_, bodies) = split_notes(&r);
+        assert!(bodies[0].contains("Vec<String> when x < 5"), "{}", bodies[0]);
+        assert!(bodies[0].contains("a<b>"));
+    }
+
+    #[test]
+    fn a_failed_subagent_note_says_failed() {
+        let r = render_note(&NoteKind::SubFailed { sub: "tests".into(), text: "adapter stopped".into() });
+        assert_eq!(split_notes(&r).1, vec![r#"[Subagent "tests" failed: adapter stopped]"#.to_string()]);
     }
 
     #[test]

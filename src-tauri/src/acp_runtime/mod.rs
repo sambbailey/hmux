@@ -80,6 +80,8 @@ pub enum AcpError {
     SubagentCrashed,
     /// The wait was cancelled with the lead's turn.
     Cancelled,
+    /// The subagent was stopped (its tab closed, its adapter restarted) mid-turn.
+    SubagentStopped,
     Io(String),
 }
 
@@ -94,6 +96,7 @@ impl std::fmt::Display for AcpError {
             AcpError::AmbiguousSubagent => write!(f, "more than one subagent has that name; use its id"),
             AcpError::SubagentCrashed => write!(f, "the subagent's adapter stopped"),
             AcpError::Cancelled => write!(f, "cancelled"),
+            AcpError::SubagentStopped => write!(f, "the subagent was stopped before it finished"),
             AcpError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -578,6 +581,7 @@ impl AcpRuntime {
     fn start(&self, agent_id: &str, tab: &mut Tab, cwd: &Path) {
         // A connection can outlive its usefulness (not logged in): end it first.
         Self::kill(agent_id, tab);
+        tab.turn_origin = None;
         tab.permissions.clear();
         tab.stderr.clear();
         match (self.0.launcher)(agent_id, cwd) {
@@ -678,8 +682,13 @@ impl AcpRuntime {
     /// End the adapter (Stop, Restart); the conversation stays until the
     /// next start replays or replaces it.
     pub fn stop(&self, agent_id: &str) {
+        // Stopping a lead blocked in a foreground call ends that subagent turn too.
+        for sub in self.take_foreground(agent_id) {
+            self.cancel_turn(&sub, true);
+        }
         let mut tabs = lock(&self.0.tabs);
         if let Some(tab) = tabs.get_mut(agent_id) {
+            self.end_turn_stopped(agent_id, tab);
             Self::kill(agent_id, tab);
             tab.queued = None;
             tab.permissions.clear();
@@ -724,6 +733,7 @@ impl AcpRuntime {
             if !idle || !tab.queue.is_empty() || tab.queued.is_some() {
                 return Err(AcpError::Busy);
             }
+            self.release_foreground(agent_id);
             Self::kill(agent_id, tab);
             tab.permissions.clear();
             tab.reload_after_turn = false;
@@ -749,10 +759,16 @@ impl AcpRuntime {
     fn reload_inner(&self, agent_id: &str, only_if_idle: bool) {
         {
             let mut tabs = lock(&self.0.tabs);
-            let Some(tab) = tabs.get_mut(agent_id) else { return };
+            let Some(tab) = tabs.get_mut(agent_id) else {
+                // A lead that restarts can no longer receive its foreground results: they come as wake-ups.
+                self.release_foreground(agent_id);
+                return;
+            };
             if only_if_idle && !matches!(tab.state(), AcpTabState::Ready | AcpTabState::NotStarted | AcpTabState::NotLoggedIn) {
                 return;
             }
+            self.release_foreground(agent_id);
+            self.end_turn_stopped(agent_id, tab);
             Self::kill(agent_id, tab);
             tab.queued = None;
             tab.permissions.clear();
@@ -1071,8 +1087,8 @@ impl AcpRuntime {
             if kind == Pending::Prompt {
                 tab.conv.apply(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("Error: {text}")}}));
                 self.0.sink.blocks_changed(agent_id, tab.conv.len().saturating_sub(1));
+                self.finish_turn(agent_id, tab, subagents::TurnEnd::Failed);
                 self.set_state(agent_id, tab, AcpTabState::Ready);
-                self.finish_turn(agent_id, tab, true);
                 hooks.push(HookEvent::Stopped { last_message: None });
             } else {
                 Self::kill(agent_id, tab);
@@ -1139,8 +1155,11 @@ impl AcpRuntime {
             Pending::SetMode => self.mode_set(agent_id, tab),
             Pending::Prompt => {
                 tab.permissions.clear();
+                // Record the turn (and queue any wake for the lead) before the tab turns Ready,
+                // so the lead's roll-up sees the wake and doesn't announce Finished early.
+                let end = if result["stopReason"] == "cancelled" { subagents::TurnEnd::Cancelled } else { subagents::TurnEnd::Done };
+                self.finish_turn(agent_id, tab, end);
                 self.set_state(agent_id, tab, AcpTabState::Ready);
-                self.finish_turn(agent_id, tab, result["stopReason"] == "cancelled");
                 if tab.parent.is_none() {
                     self.mark_due(agent_id);
                 }
@@ -1311,6 +1330,7 @@ impl AcpRuntime {
             tab.queued = None;
             tab.permissions.clear();
             tab.reload_after_turn = false;
+            self.report_crash(agent_id, tab);
             if matches!(tab.state(), AcpTabState::NotLoggedIn | AcpTabState::ClaudeNotInstalled) {
                 false
             } else {
@@ -1321,6 +1341,7 @@ impl AcpRuntime {
         };
         eventlog::log(format!("acp {agent_id} adapter exited gen {gen} crashed {crashed}"));
         self.notify_waiters();
+        self.deliver_due();
         if crashed {
             let _ = self.0.core.set_status_direct(agent_id, Status::Stopped, "adapter exited", &mut StatusSink(&*self.0.sink));
         }

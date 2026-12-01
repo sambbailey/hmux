@@ -46,35 +46,48 @@ fn tools() -> Value {
 }
 
 /// Serve MCP over newline-delimited JSON-RPC until `input` ends. `call`
-/// runs a tool (`Ok(text)`, or `Err(message)` for a tool error).
-pub fn serve(input: impl BufRead, out: &mut impl Write, call: &dyn Fn(&str, &Value) -> Result<String, String>) {
-    for line in input.lines() {
-        let Ok(line) = line else { break };
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
-        let Some(id) = msg.get("id").cloned() else { continue };
-        let reply = match msg["method"].as_str().unwrap_or_default() {
-            "initialize" => json!({"jsonrpc": "2.0", "id": id, "result": {
-                "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "hmux", "version": env!("CARGO_PKG_VERSION")},
-            }}),
-            "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
-            "tools/list" => json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools()}}),
-            "tools/call" => {
-                let name = msg["params"]["name"].as_str().unwrap_or_default();
-                let args = msg["params"].get("arguments").cloned().unwrap_or_else(|| json!({}));
-                let (text, is_error) = match call(name, &args) {
-                    Ok(t) => (t, false),
-                    Err(e) => (e, true),
-                };
-                json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": text}], "isError": is_error}})
+/// runs a tool (`Ok(text)`, or `Err(message)` for a tool error). Tool calls
+/// run on their own threads, so a blocking `spawn_agent` never holds up the
+/// calls the model made beside it.
+pub fn serve(input: impl BufRead, out: &mut (impl Write + Send), call: &(dyn Fn(&str, &Value) -> Result<String, String> + Sync)) {
+    let out = std::sync::Mutex::new(out);
+    let reply = |v: Value| -> bool {
+        let mut w = out.lock().unwrap_or_else(|e| e.into_inner());
+        writeln!(w, "{v}").and_then(|_| w.flush()).is_ok()
+    };
+    std::thread::scope(|scope| {
+        for line in input.lines() {
+            let Ok(line) = line else { break };
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+            let Some(id) = msg.get("id").cloned() else { continue };
+            let ok = match msg["method"].as_str().unwrap_or_default() {
+                "initialize" => reply(json!({"jsonrpc": "2.0", "id": id, "result": {
+                    "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "hmux", "version": env!("CARGO_PKG_VERSION")},
+                }})),
+                "ping" => reply(json!({"jsonrpc": "2.0", "id": id, "result": {}})),
+                "tools/list" => reply(json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools()}})),
+                "tools/call" => {
+                    let reply = &reply;
+                    scope.spawn(move || {
+                        let name = msg["params"]["name"].as_str().unwrap_or_default();
+                        let args = msg["params"].get("arguments").cloned().unwrap_or_else(|| json!({}));
+                        let (text, is_error) = match call(name, &args) {
+                            Ok(t) => (t, false),
+                            Err(e) => (e, true),
+                        };
+                        reply(json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": text}], "isError": is_error}}));
+                    });
+                    true
+                }
+                _ => reply(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "method not found"}})),
+            };
+            if !ok {
+                break;
             }
-            _ => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "method not found"}}),
-        };
-        if writeln!(out, "{reply}").and_then(|_| out.flush()).is_err() {
-            break;
         }
-    }
+    });
 }
 
 /// Forward one tool call to hmux and return its text.
@@ -114,7 +127,7 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
 
-    fn run_lines(lines: &[Value], call: &dyn Fn(&str, &Value) -> Result<String, String>) -> Vec<Value> {
+    fn run_lines(lines: &[Value], call: &(dyn Fn(&str, &Value) -> Result<String, String> + Sync)) -> Vec<Value> {
         let input = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
         let mut out = Vec::new();
         serve(input.as_bytes(), &mut out, call);
@@ -162,6 +175,25 @@ mod tests {
         assert!(r[0].get("error").is_none());
         assert_eq!(r[0]["result"]["isError"], true);
         assert_eq!(r[0]["result"]["content"][0]["text"], "no such subagent");
+    }
+
+    #[test]
+    fn slow_tool_calls_run_in_parallel() {
+        let t = std::time::Instant::now();
+        let r = run_lines(
+            &[
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wait_agent","arguments":{"agent":"a"}}}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"wait_agent","arguments":{"agent":"b"}}}),
+            ],
+            &|_, _| {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                Ok("done".into())
+            },
+        );
+        assert!(t.elapsed() < std::time::Duration::from_millis(550), "serial: {:?}", t.elapsed());
+        let mut ids: Vec<i64> = r.iter().map(|m| m["id"].as_i64().unwrap()).collect();
+        ids.sort();
+        assert_eq!(ids, [1, 2]);
     }
 
     #[test]

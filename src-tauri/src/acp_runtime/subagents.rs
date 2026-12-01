@@ -55,6 +55,16 @@ struct TurnDone {
     final_msg: String,
 }
 
+/// How a subagent's turn ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnEnd {
+    Done,
+    /// Stopped by the owner or the lead: nobody is told.
+    Cancelled,
+    /// The adapter answered with an error.
+    Failed,
+}
+
 /// What a subagent is doing, for its lead's status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -104,6 +114,10 @@ fn phase_of(state: &AcpTabState) -> Option<Phase> {
 #[derive(Default)]
 pub struct Shared {
     pub(super) roll: Mutex<HashMap<String, Roll>>,
+    /// Each non-subagent tab's (busy, card open), whether or not it has subagents yet.
+    lead_state: Mutex<HashMap<String, (bool, bool)>>,
+    /// Subagents stopped mid-turn since a waiter last looked.
+    stopped: Mutex<HashSet<String>>,
     /// Leads whose queued wake-ups may be deliverable now (checked once the
     /// tabs lock is free).
     due: Mutex<Vec<String>>,
@@ -210,7 +224,7 @@ impl AcpRuntime {
 
     /// Record how the tab's turn ended, wake anyone waiting on it, and route
     /// the final message to the lead (a subagent only).
-    pub(super) fn finish_turn(&self, agent_id: &str, tab: &mut Tab, cancelled: bool) {
+    pub(super) fn finish_turn(&self, agent_id: &str, tab: &mut Tab, end: TurnEnd) {
         let origin = tab.turn_origin.take();
         let Some(lead) = tab.parent.clone() else { return };
         let msg = reply_since_last_prompt(tab.conv.blocks_from(0)).map(|t| clip(&t)).unwrap_or_default();
@@ -221,23 +235,54 @@ impl AcpRuntime {
             e.final_msg = msg.clone();
         }
         self.0.subs.cv.notify_all();
-        if cancelled || msg.is_empty() {
+        if end == TurnEnd::Cancelled || msg.is_empty() {
             return;
         }
-        let blocked = lock(&self.0.subs.foreground).get(&lead).is_some_and(|l| l.iter().any(|s| s == agent_id));
-        let name = lock(&self.0.core.store).agent(&AgentId(agent_id.to_string())).map(|a| a.name.clone()).unwrap_or_default();
-        match super::notes::route_finish(origin.unwrap_or_default(), blocked) {
-            // The waiting tool call returns the message itself.
+        self.route_to_lead(agent_id, &lead, origin.unwrap_or_default(), msg, end == TurnEnd::Failed);
+    }
+
+    /// Tell the lead what a subagent turn ended with, by who started it.
+    fn route_to_lead(&self, sub: &str, lead: &str, origin: Origin, msg: String, failed: bool) {
+        let blocked = lock(&self.0.subs.foreground).get(lead).is_some_and(|l| l.iter().any(|s| s == sub));
+        let name = lock(&self.0.core.store).agent(&AgentId(sub.to_string())).map(|a| a.name.clone()).unwrap_or_default();
+        let note = |sub: String, text: String| if failed { NoteKind::SubFailed { sub, text } } else { NoteKind::SubReplied { sub, text } };
+        match super::notes::route_finish(origin, blocked) {
+            // The waiting tool call returns the message (or the error) itself.
             Delivery::ToolResult => {}
             Delivery::WakeLead => {
-                let wake = render_note(&NoteKind::SubReplied { sub: name, text: msg });
-                self.with_info(&lead, |i| i.pending_wakes.push(wake));
-                lock(&self.0.subs.due).push(lead);
+                let wake = render_note(&note(name, msg));
+                self.with_info(lead, |i| i.pending_wakes.push(wake));
+                lock(&self.0.subs.due).push(lead.to_string());
             }
             Delivery::QueueNote => {
-                self.with_info(&lead, |i| i.pending_notes.push(NoteKind::SubReplied { sub: name, text: msg }));
+                self.with_info(lead, |i| i.pending_notes.push(note(name, msg)));
             }
         }
+    }
+
+    /// The adapter died: a subagent turn it was running is over, and the lead
+    /// hears of it unless it is waiting on the call (that returns the error).
+    pub(super) fn report_crash(&self, agent_id: &str, tab: &mut Tab) {
+        let Some(origin) = tab.turn_origin.take() else { return };
+        self.0.subs.cv.notify_all();
+        if let Some(lead) = tab.parent.clone() {
+            self.route_to_lead(agent_id, &lead, origin, "its adapter stopped".to_string(), true);
+        }
+    }
+
+    /// The tab's adapter is being ended mid-turn (Stop, restart): a lead
+    /// waiting on it gets [`AcpError::SubagentStopped`], and the tab is idle.
+    pub(super) fn end_turn_stopped(&self, agent_id: &str, tab: &mut Tab) {
+        if tab.turn_origin.take().is_some() && tab.parent.is_some() {
+            lock(&self.0.subs.stopped).insert(agent_id.to_string());
+            self.0.subs.cv.notify_all();
+        }
+    }
+
+    /// The lead can no longer receive its foreground results (it restarts):
+    /// the subagents it was blocked on finish as ordinary background work.
+    pub(super) fn release_foreground(&self, lead: &str) {
+        lock(&self.0.subs.foreground).remove(lead);
     }
 
     /// Change the agent's ACP info under the store lock and save; `None` for
@@ -262,15 +307,15 @@ impl AcpRuntime {
     }
 
     /// The notes for a lead turn about to be sent: prepended to `text` when
-    /// the turn can carry them.
+    /// the turn can carry them. Wake-ups that `text` itself carries are now
+    /// delivered and leave the store (a prompt that never gets written keeps them).
     pub(super) fn flush_notes(&self, lead: &str, kind: TurnKind, text: String) -> String {
         let mut store = lock(&self.0.core.store);
         let Some(info) = store.agent_mut(&AgentId(lead.to_string())).and_then(|a| a.acp.as_mut()) else { return text };
-        if info.pending_notes.is_empty() {
-            return text;
-        }
-        let out = flush_into(kind, &text, &mut info.pending_notes);
-        if out != text {
+        let before = (info.pending_wakes.len(), info.pending_notes.len());
+        info.pending_wakes.retain(|w| !text.contains(w.as_str()));
+        let out = if info.pending_notes.is_empty() { text } else { flush_into(kind, &text, &mut info.pending_notes) };
+        if (info.pending_wakes.len(), info.pending_notes.len()) != before {
             if let Err(e) = store.save() {
                 eventlog::log(format!("store save failed: {e:#}"));
             }
@@ -309,7 +354,8 @@ impl AcpRuntime {
             if !idle {
                 continue;
             }
-            let wakes = self.with_info(&lead, |i| std::mem::take(&mut i.pending_wakes)).unwrap_or_default();
+            // Not drained here: they leave the store when the prompt is written (flush_notes).
+            let wakes = lock(&self.0.core.store).agent(&AgentId(lead.clone())).and_then(|a| a.acp.as_ref()).map(|i| i.pending_wakes.clone()).unwrap_or_default();
             if wakes.is_empty() {
                 continue;
             }
@@ -327,8 +373,9 @@ impl AcpRuntime {
     pub(super) fn note_state(&self, agent_id: &str, tab: &Tab, state: &AcpTabState) {
         match tab.parent.as_deref() {
             Some(lead) => {
+                let (lead_busy, lead_perm) = lock(&self.0.subs.lead_state).get(lead).copied().unwrap_or_default();
                 let mut roll = lock(&self.0.subs.roll);
-                let r = roll.entry(lead.to_string()).or_default();
+                let r = roll.entry(lead.to_string()).or_insert_with(|| Roll { lead_busy, lead_perm, ..Roll::default() });
                 // Ready with a prompt about to go out (start-up, queue) is not idle.
                 let about_to_run = matches!(state, AcpTabState::Ready) && (tab.queued.is_some() || (!tab.queue.is_empty() && !tab.hold_queue));
                 match phase_of(state).or(about_to_run.then_some(Phase::Busy)) {
@@ -342,10 +389,17 @@ impl AcpRuntime {
                 self.roll_eval(lead, r);
             }
             None => {
+                let busy = matches!(state, AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. });
+                let perm = matches!(state, AcpTabState::Permission { .. });
+                lock(&self.0.subs.lead_state).insert(agent_id.to_string(), (busy, perm));
                 let mut roll = lock(&self.0.subs.roll);
                 if let Some(r) = roll.get_mut(agent_id) {
-                    r.lead_busy = matches!(state, AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. });
-                    r.lead_perm = matches!(state, AcpTabState::Permission { .. });
+                    r.lead_busy = busy;
+                    r.lead_perm = perm;
+                    if busy {
+                        // A new turn started: the held-back Finished belonged to the old one.
+                        r.deferred = None;
+                    }
                     self.roll_eval(agent_id, r);
                 }
             }
@@ -366,7 +420,15 @@ impl AcpRuntime {
             None if r.rolled && !phases.is_empty() => {}
             None => {
                 if std::mem::take(&mut r.rolled) {
+                    let wake_owed = lock(&self.0.core.store)
+                        .agent(&AgentId(lead.to_string()))
+                        .and_then(|a| a.acp.as_ref())
+                        .is_some_and(|i| !i.pending_wakes.is_empty());
                     match r.deferred.take() {
+                        // The wake turn about to start ends with the one Finished.
+                        Some(_) if wake_owed => {
+                            let _ = self.0.core.set_status_direct(lead, Status::Idle, "subagents done, wake owed", &mut sink);
+                        }
                         Some(last_message) => self.hook(lead, HookEvent::Stopped { last_message }),
                         None if !r.lead_busy => {
                             let _ = self.0.core.set_status_direct(lead, Status::Idle, "subagents done", &mut sink);
@@ -478,6 +540,7 @@ impl AcpRuntime {
         let sub = self.resolve_sub(lead, who)?;
         let seq0 = lock(&self.0.subs.turns).get(&sub).map_or(0, |t| t.seq);
         lock(&self.0.subs.foreground).entry(lead.to_string()).or_default().push(sub.clone());
+        lock(&self.0.subs.stopped).remove(&sub);
         let result = self.wait_loop(&sub, seq0);
         if let Some(list) = lock(&self.0.subs.foreground).get_mut(lead) {
             list.retain(|s| s != &sub);
@@ -490,6 +553,12 @@ impl AcpRuntime {
         loop {
             if lock(&self.0.subs.cancelled).contains(sub) {
                 return Err(AcpError::Cancelled);
+            }
+            if lock(&self.0.core.store).agent(&AgentId(sub.to_string())).is_none() {
+                return Err(AcpError::UnknownAgent);
+            }
+            if lock(&self.0.subs.stopped).remove(sub) {
+                return Err(AcpError::SubagentStopped);
             }
             let (idle, dead) = {
                 let tabs = lock(&self.0.tabs);

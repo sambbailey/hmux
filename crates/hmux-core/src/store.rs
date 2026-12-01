@@ -34,8 +34,9 @@ pub struct AcpAgentInfo {
     /// the lead has not been told yet; persisted so a quit loses none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_notes: Vec<crate::notes_model::NoteKind>,
-    /// Subagents (ids) whose finished lead-started turn still owes the lead
-    /// a wake-up; persisted so a quit cannot drop it.
+    /// Rendered notes for subagent turns the lead started that ended while it
+    /// wasn't waiting; each is sent to the lead as a prompt and removed only
+    /// when that prompt is written, so a quit or a failed login drops none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_wakes: Vec<String>,
 }

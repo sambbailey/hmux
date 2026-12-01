@@ -2578,6 +2578,28 @@ describe('Claude tab subagents', () => {
     expect(names(f)).toEqual(['agent 2']);
   });
 
+  it('right-click → Remove on a subagent tab deletes just that subagent', async () => {
+    const { f, h } = await open();
+    await openMenu(f, 1, 'remove');
+    expect(h.api.removeAgent).toHaveBeenCalledWith('s1');
+    expect(h.api.removeAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('a closed subagent (a chip) can be removed too, and the chip goes with it', async () => {
+    const { f, h } = await open();
+    rows(f)[1].querySelector<HTMLButtonElement>('.close')!.click();
+    await settle(f);
+    const chip = (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.sub-chip')!;
+    chip.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await settle(f);
+    menu.pick!('remove');
+    await settle(f);
+    expect(h.api.removeAgent).toHaveBeenCalledWith('s1');
+    h['removed']({ agentId: 's1' });
+    await settle(f);
+    expect((f.nativeElement as HTMLElement).querySelector('.sub-chip')).toBeNull();
+  });
+
   it('⌘2 skips subagent tabs: it is the second top-level tab', async () => {
     const { f } = await open();
     document.body.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit2', metaKey: true, bubbles: true, cancelable: true }));

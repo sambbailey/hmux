@@ -51,6 +51,12 @@ struct Script {
     reply: Option<String>,
     /// Every agent but the lead (`lead_id`) hangs on its prompts.
     sub_hang: bool,
+    /// The lead hangs on its prompts (subagents answer normally).
+    lead_hang: bool,
+    /// Every agent but the lead waits this long before answering.
+    sub_delay_ms: u64,
+    /// The adapter waits this long before answering a prompt.
+    reply_delay_ms: u64,
     /// Every agent but the lead asks for a permission on its prompts.
     sub_permission: bool,
     /// The lead's agent id (set by `fx`).
@@ -188,6 +194,9 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                             "options": [{"optionId": "allow-once", "name": "Yes", "kind": "allow_once"},
                                         {"optionId": "reject", "name": "No", "kind": "reject_once"}]}}));
                     } else if !script.hang {
+                        if script.reply_delay_ms > 0 {
+                            std::thread::sleep(Duration::from_millis(script.reply_delay_ms));
+                        }
                         send(&mut out, update(sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": script.reply.clone().unwrap_or_else(|| "hello".into())}})));
                         send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}}));
                         prompt_id = None;
@@ -240,6 +249,12 @@ fn launcher(script: Script) -> (Launcher, Fake) {
         }
         if script.sub_permission && agent != script.lead_id {
             script.permission = true;
+        }
+        if script.lead_hang && agent == script.lead_id {
+            script.hang = true;
+        }
+        if script.sub_delay_ms > 0 && agent != script.lead_id {
+            script.reply_delay_ms = script.sub_delay_ms;
         }
         let (c_in, a_out) = std::io::pipe().unwrap();
         let (a_in, c_out) = std::io::pipe().unwrap();
@@ -1752,4 +1767,121 @@ fn forgetting_a_busy_subagent_lets_the_lead_settle() {
     wait_for("sub running", || f.rt.state(&s.id) == AcpTabState::Running);
     f.rt.forget(&s.id);
     wait_for("lead idle again", || status(&f) == Status::Idle);
+}
+
+// ---- review fixes ----
+
+fn in_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> std::sync::mpsc::Receiver<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx
+}
+
+#[test]
+fn lead_stays_running_when_its_subagent_finishes_mid_turn() {
+    let f = fx(Script { lead_hang: true, ..Script::default() });
+    f.rt.prompt(&f.id, "work").unwrap();
+    wait_for("lead running", || f.rt.state(&f.id) == AcpTabState::Running);
+    let s = spawn(&f, "tests", "go");
+    sub_ready(&f, &s);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(status(&f), Status::Running, "the lead's own turn is still going");
+}
+
+#[test]
+fn one_finished_banner_when_a_background_subagent_ends_after_the_leads_turn() {
+    let f = fx(Script { sub_delay_ms: 300, ..Script::default() });
+    let s = spawn(&f, "tests", "go");
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("lead turn done", || f.rt.last_reply(&f.id).as_deref() == Some("hello") && f.rt.state(&f.id) == AcpTabState::Ready);
+    sub_ready(&f, &s);
+    wait_for("wake turn", || prompt_count(&f) == 3 && f.rt.state(&f.id) == AcpTabState::Ready && status(&f) == Status::Done);
+    std::thread::sleep(Duration::from_millis(250));
+    let lead_banners = lock(&f.banners.0).iter().filter(|b| b.contains("Claude")).count();
+    assert_eq!(lead_banners, 1, "{:?}", lock(&f.banners.0));
+}
+
+#[test]
+fn stopping_a_subagent_the_lead_waits_on_errors_the_wait() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    let s = spawn(&f, "tests", "go");
+    wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
+    let (rt, lead) = (f.rt.clone(), f.id.clone());
+    let rx = in_thread(move || rt.wait_subagent(&lead, "tests"));
+    wait_for("foreground registered", || f.rt.foreground_waits(&f.id) == 1);
+    f.rt.stop(&s.id);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Err(AcpError::SubagentStopped));
+}
+
+#[test]
+fn a_stopped_subagent_is_idle_for_a_later_wait() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    let s = spawn(&f, "tests", "go");
+    wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
+    f.rt.stop(&s.id);
+    let (rt, lead) = (f.rt.clone(), f.id.clone());
+    let rx = in_thread(move || rt.wait_subagent(&lead, "tests"));
+    assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap().is_ok(), "a stopped subagent is idle, not mid-turn");
+}
+
+#[test]
+fn stopping_the_lead_cancels_its_foreground_subagent_only() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    let a = spawn(&f, "fg", "go");
+    let b = spawn(&f, "bg", "go");
+    wait_for("both running", || f.rt.state(&a.id) == AcpTabState::Running && f.rt.state(&b.id) == AcpTabState::Running);
+    let (rt, lead) = (f.rt.clone(), f.id.clone());
+    let rx = in_thread(move || rt.wait_subagent(&lead, "fg"));
+    wait_for("foreground registered", || f.rt.foreground_waits(&f.id) == 1);
+    f.rt.stop(&f.id);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Err(AcpError::Cancelled));
+    wait_for("fg cancelled", || f.rt.state(&a.id) == AcpTabState::Ready);
+    assert_eq!(f.rt.state(&b.id), AcpTabState::Running);
+}
+
+#[test]
+fn restarting_the_lead_does_not_swallow_a_foreground_result() {
+    let f = fx(Script { sub_delay_ms: 300, ..Script::default() });
+    let s = spawn(&f, "tests", "go");
+    let (rt, lead) = (f.rt.clone(), f.id.clone());
+    let rx = in_thread(move || rt.wait_subagent(&lead, "tests"));
+    wait_for("foreground registered", || f.rt.foreground_waits(&f.id) == 1);
+    f.rt.reload(&f.id);
+    sub_ready(&f, &s);
+    assert!(rx.recv_timeout(Duration::from_secs(3)).is_ok());
+    wait_for("lead told", || prompt_count(&f) == 2);
+    assert!(last_prompt_text(&f).contains(r#"[Subagent "tests" replied: hello]"#), "{}", last_prompt_text(&f));
+}
+
+#[test]
+fn a_wake_survives_a_failed_login() {
+    let f = fx(Script { logged_out: true, ..Script::default() });
+    set_pending(&f, vec![], vec![r#"<hmux-note>[Subagent "tests" replied: ok]</hmux-note>"#.into()]);
+    f.rt.deliver_pending_all();
+    wait_for("not logged in", || f.rt.state(&f.id) == AcpTabState::NotLoggedIn);
+    let wakes = lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.as_ref().unwrap().pending_wakes.clone();
+    assert_eq!(wakes.len(), 1, "still owed to the lead");
+}
+
+#[test]
+fn a_background_subagent_that_crashes_is_reported_to_the_lead() {
+    let f = fx(Script { crash_with: Some("boom".into()), ..Script::default() });
+    spawn(&f, "tests", "go");
+    wait_for("lead told", || prompt_count(&f) == 2);
+    let sent = last_prompt_text(&f);
+    assert!(sent.contains(r#"[Subagent "tests" failed:"#), "{sent}");
+}
+
+#[test]
+fn removing_a_subagent_errors_a_wait_on_it() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    let s = spawn(&f, "tests", "go");
+    wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
+    let (rt, lead) = (f.rt.clone(), f.id.clone());
+    let rx = in_thread(move || rt.wait_subagent(&lead, "tests"));
+    wait_for("foreground registered", || f.rt.foreground_waits(&f.id) == 1);
+    f.rt.remove_subagent(&f.id, &s.id).unwrap();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Err(AcpError::UnknownAgent));
 }
