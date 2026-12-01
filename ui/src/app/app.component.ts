@@ -1209,9 +1209,12 @@ export class AppComponent implements OnInit, OnDestroy {
     if (fresh.length) {
       this.workspaces.update((l) => l.map((w) => (w.id === ws.id ? { ...w, agents: [...w.agents, ...fresh] } : w)));
     }
-    const newOnes = subs.filter((s) => !this.seenSubs.has(s.id)).map((s) => s.id);
-    newOnes.forEach((id) => this.seenSubs.add(id));
-    if (newOnes.length) this.openSubTabIds.update((o) => new Set([...o, ...newOnes]));
+    const fresh2 = subs.filter((s) => !this.seenSubs.has(s.id));
+    fresh2.forEach((s) => this.seenSubs.add(s.id));
+    // Only subagents that are working (or waiting for you) open as tabs. After a relaunch the
+    // finished ones are chips, so the strip doesn't fill with every subagent ever spawned.
+    const toOpen = fresh2.filter((s) => s.running || s.needsYou || s.ownerTouched).map((s) => s.id);
+    if (toOpen.length) this.openSubTabIds.update((o) => new Set([...o, ...toOpen]));
     const live = new Set(subs.map((s) => s.id));
     for (const gone of subsOf(ws.agents, leadId).filter((a) => !live.has(a.id))) this.dropAgent(gone.id);
   }

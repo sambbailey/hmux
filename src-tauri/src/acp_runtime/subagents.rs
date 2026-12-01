@@ -130,7 +130,9 @@ pub struct Shared {
     due: Mutex<Vec<String>>,
     /// Subagents that finished a turn their lead started: hmux stops them (see `tidy_due`)
     /// unless the owner touched or is viewing them.
-    tidy: Mutex<Vec<String>>,
+    pub(super) tidy: Mutex<Vec<String>>,
+    /// Subagents the lead itself cancelled (its Esc/Stop): their cancelled turn is not news.
+    quiet_cancel: Mutex<HashSet<String>>,
     /// Auto-tidy is on unless this is set (only tests switch it off).
     no_tidy: std::sync::atomic::AtomicBool,
     /// Where the hmux request socket and `hmux-hook` are, once the app has
@@ -250,7 +252,16 @@ impl AcpRuntime {
         if end == TurnEnd::Done && origin == Some(Origin::Lead) && !tab.owner_touched {
             lock(&self.0.subs.tidy).push(agent_id.to_string());
         }
-        if end == TurnEnd::Cancelled || msg.is_empty() {
+        if end == TurnEnd::Cancelled {
+            // A background turn the lead started and someone else stopped (Esc in the subagent's
+            // tab): the lead was promised a report, so it hears that there won't be one.
+            let quiet = lock(&self.0.subs.quiet_cancel).remove(agent_id);
+            if origin == Some(Origin::Lead) && !quiet {
+                self.route_to_lead(agent_id, &lead, Origin::Lead, "it was stopped before it finished".to_string(), true);
+            }
+            return;
+        }
+        if msg.is_empty() {
             return;
         }
         self.route_to_lead(agent_id, &lead, origin.unwrap_or_default(), msg, end == TurnEnd::Failed);
@@ -288,9 +299,29 @@ impl AcpRuntime {
     /// The tab's adapter is being ended mid-turn (Stop, restart): a lead
     /// waiting on it gets [`AcpError::SubagentStopped`], and the tab is idle.
     pub(super) fn end_turn_stopped(&self, agent_id: &str, tab: &mut Tab) {
-        if tab.turn_origin.take().is_some() && tab.parent.is_some() {
-            lock(&self.0.subs.stopped).insert(agent_id.to_string());
-            self.0.subs.cv.notify_all();
+        let (Some(origin), Some(lead)) = (tab.turn_origin.take(), tab.parent.clone()) else { return };
+        lock(&self.0.subs.stopped).insert(agent_id.to_string());
+        self.0.subs.cv.notify_all();
+        // A background turn the lead started: nobody is waiting on it, so the lead is told.
+        let waited = lock(&self.0.subs.foreground).get(&lead).is_some_and(|l| l.iter().any(|s| s == agent_id));
+        if origin == Origin::Lead && !waited && !lock(&self.0.subs.quiet_cancel).remove(agent_id) {
+            self.route_to_lead(agent_id, &lead, Origin::Lead, "it was stopped before it finished".to_string(), true);
+        }
+    }
+
+    /// The lead's own Esc/Stop: its foreground subagents are cancelled, and that is not news
+    /// to the lead.
+    pub(super) fn cancel_foreground_subs(&self, lead: &str) {
+        for sub in self.take_foreground(lead) {
+            lock(&self.0.subs.quiet_cancel).insert(sub.clone());
+            self.cancel_turn(&sub, true);
+        }
+    }
+
+    /// A new turn starts on a subagent: an old "the lead cancelled it" no longer applies.
+    pub(super) fn new_turn_for_sub(&self, agent_id: &str, tab: &Tab) {
+        if tab.parent.is_some() {
+            lock(&self.0.subs.quiet_cancel).remove(agent_id);
         }
     }
 
@@ -376,7 +407,9 @@ impl AcpRuntime {
         let due: Vec<String> = std::mem::take(&mut *lock(&self.0.subs.due));
         for lead in due {
             let idle = matches!(self.state(&lead), AcpTabState::Ready | AcpTabState::NotStarted);
-            if !idle {
+            // A lead the owner stopped stays stopped; its wake-ups wait for the next start.
+            let owner_stopped = lock(&self.0.tabs).get(&lead).is_some_and(|t| t.owner_stopped);
+            if !idle || owner_stopped {
                 continue;
             }
             // Not drained here: they leave the store when the prompt is written (flush_notes).
@@ -399,15 +432,17 @@ impl AcpRuntime {
         }
         for sub in subs {
             let focused = lock(&self.0.core.view).focused_agent.as_deref() == Some(sub.as_str());
-            let settled = {
-                let tabs = lock(&self.0.tabs);
-                tabs.get(&sub).is_some_and(|t| {
-                    !t.owner_touched && t.turn_origin.is_none() && t.queued.is_none() && t.queue.is_empty() && t.conn.is_some() && t.state() == AcpTabState::Ready
-                })
-            };
-            if settled && !focused {
-                eventlog::log(format!("acp {sub} tidied (finished, untouched)"));
-                self.stop(&sub);
+            if focused {
+                continue;
+            }
+            // Check and stop under one tabs lock: a prompt that arrives in between would be killed.
+            let mut tabs = lock(&self.0.tabs);
+            if let Some(t) = tabs.get_mut(&sub) {
+                let settled = !t.owner_touched && t.turn_origin.is_none() && t.queued.is_none() && t.queue.is_empty() && t.conn.is_some() && t.state() == AcpTabState::Ready;
+                if settled {
+                    eventlog::log(format!("acp {sub} tidied (finished, untouched)"));
+                    self.stop_tab(&sub, t);
+                }
             }
         }
     }

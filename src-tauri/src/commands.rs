@@ -322,7 +322,7 @@ pub fn reorder_workspaces(
 /// Stop and kill all the workspace's agents, then delete it (files on disk
 /// are untouched). Emits `agent-removed` per agent, `workspace-removed` and
 /// `workspaces-changed`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_workspace(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -462,7 +462,7 @@ pub fn set_focused_agent(app: AppHandle, state: State<'_, AppState>, agent_id: O
     state.set_focused_agent(agent_id, &mut AppSink(app));
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn stop_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
     state
         .stop_agent(&agent_id, &mut AppSink(app))
@@ -470,7 +470,7 @@ pub fn stop_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) 
 }
 
 /// Kill the agent's session and delete it; emits `agent-removed`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
     state
         .remove_agent(&agent_id, &mut AppSink(app))
@@ -513,7 +513,7 @@ pub fn set_model_choice(
 /// session when known (`claude <flags> --resume <id>`, flags from Settings
 /// plus `--model` for the agent's chosen model, else the default model);
 /// shell agents get a login shell. Emits `agent-status` idle.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn restart_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
     restart_agent_for(&state, &agent_id, &mut AppSink(app)).map_err(|e| format!("{e:#}"))
 }
@@ -927,7 +927,9 @@ mod tests {
         let mut bad = Vec::new();
         for (i, l) in lines.iter().enumerate() {
             let t = l.trim_start();
-            let is_sync_acp = t.starts_with("pub fn acp_");
+            // Also the commands that reach the runtime's stop/forget (they take its tabs lock).
+            let reaches_runtime = ["pub fn stop_agent", "pub fn remove_agent", "pub fn restart_agent", "pub fn remove_workspace"].iter().any(|n| t.starts_with(n));
+            let is_sync_acp = t.starts_with("pub fn acp_") || reaches_runtime;
             if is_sync_acp {
                 let attr = lines[..i].iter().rev().find(|x| x.trim_start().starts_with("#[tauri::command")).copied().unwrap_or("");
                 if !attr.contains("async") {

@@ -16,6 +16,17 @@ use super::{AcpError, AcpRuntime};
 pub const DEFAULT_WAIT_SECS: u64 = 30;
 const MAX_WAIT_SECS: f64 = 120.0;
 
+/// How long a `wait_agent` call may wait: its `timeout_seconds` (positive, at most
+/// [`MAX_WAIT_SECS`]) or [`DEFAULT_WAIT_SECS`].
+pub fn wait_timeout(args: &Value) -> Duration {
+    let secs = args
+        .get("timeout_seconds")
+        .and_then(Value::as_f64)
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .map_or(DEFAULT_WAIT_SECS as f64, |s| s.min(MAX_WAIT_SECS));
+    Duration::from_secs_f64(secs)
+}
+
 /// The tool result when a wait ends without the subagent's answer.
 fn wait_over(rt: &AcpRuntime, lead: &str, who: &str, e: AcpError) -> Response {
     let name = rt.subagents(lead).into_iter().find(|s| s.id == who || s.name == who).map(|s| s.name).unwrap_or_else(|| who.to_string());
@@ -104,12 +115,7 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
         },
         "wait_agent" => {
             let who = arg(args, "agent");
-            let secs = args
-                .get("timeout_seconds")
-                .and_then(Value::as_f64)
-                .filter(|s| s.is_finite() && *s > 0.0)
-                .map_or(DEFAULT_WAIT_SECS as f64, |s| s.min(MAX_WAIT_SECS));
-            match rt.wait_subagent_for(lead, who, Some(Duration::from_secs_f64(secs))) {
+            match rt.wait_subagent_for(lead, who, Some(wait_timeout(args))) {
                 Ok(msg) => text(rt, lead, msg),
                 Err(e) => wait_over(rt, lead, who, e),
             }

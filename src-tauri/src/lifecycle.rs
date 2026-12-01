@@ -118,11 +118,50 @@ fn run_detached(f: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new().name("hmux-tray-refresh".into()).spawn(f);
 }
 
+/// Runs one work function at a time on a background thread, re-running it once more if it
+/// was asked again while running: the last request always sees the latest state, however
+/// the requests interleave (two threads applying counts out of order would leave a stale badge).
+#[derive(Default)]
+struct Coalescer {
+    pending: std::sync::atomic::AtomicBool,
+    running: std::sync::atomic::AtomicBool,
+}
+
+impl Coalescer {
+    fn kick(self: &std::sync::Arc<Self>, work: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.pending.store(true, SeqCst);
+        if self.running.swap(true, SeqCst) {
+            return; // the running worker will run once more for this request
+        }
+        let me = self.clone();
+        run_detached(move || loop {
+            me.pending.store(false, SeqCst);
+            work();
+            if me.pending.load(SeqCst) {
+                continue;
+            }
+            me.running.store(false, SeqCst);
+            // A request that arrived between the check and the release: take over again.
+            if me.pending.load(SeqCst) && !me.running.swap(true, SeqCst) {
+                continue;
+            }
+            break;
+        });
+    }
+
+    fn busy(&self) -> bool {
+        self.running.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+static TRAY_REFRESH: std::sync::LazyLock<std::sync::Arc<Coalescer>> = std::sync::LazyLock::new(Default::default);
+
 /// [`refresh_counts`] off the calling thread: setting the tray title waits for the main
 /// thread, and event emitters can hold locks the main thread is waiting for.
 fn refresh_counts_detached(app: &AppHandle) {
     let app = app.clone();
-    run_detached(move || refresh_counts(&app));
+    TRAY_REFRESH.kick(std::sync::Arc::new(move || refresh_counts(&app)));
 }
 
 /// Recompute the needs-you count and push it to the tray title and dock badge.
@@ -177,6 +216,38 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn coalesced_refresh_always_ends_on_the_latest_state() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        for _ in 0..50 {
+            let latest = Arc::new(AtomicUsize::new(0));
+            let applied = Arc::new(AtomicUsize::new(0));
+            let co = Arc::new(Coalescer::default());
+            let mut hs = Vec::new();
+            for n in 1..=20 {
+                let (co, latest, applied) = (co.clone(), latest.clone(), applied.clone());
+                hs.push(std::thread::spawn(move || {
+                    latest.store(n, Ordering::SeqCst);
+                    let (l, a) = (latest.clone(), applied.clone());
+                    co.kick(Arc::new(move || {
+                        let v = l.load(Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_micros(200));
+                        a.store(v, Ordering::SeqCst);
+                    }));
+                }));
+            }
+            for h in hs {
+                h.join().unwrap();
+            }
+            let t = std::time::Instant::now();
+            while co.busy() && t.elapsed() < std::time::Duration::from_secs(2) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(applied.load(Ordering::SeqCst), latest.load(Ordering::SeqCst), "the badge ended on a stale count");
+        }
+    }
+
     /// The tray refresh waits for the main thread. Event listeners run on whichever thread
     /// emitted the event, often with the Claude runtime's tabs lock held, while main-thread
     /// commands wait for that lock: a listener that refreshes inline deadlocks the app.

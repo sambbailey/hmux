@@ -360,6 +360,8 @@ struct Tab {
     next_kind: Option<TurnKind>,
     /// The owner typed to this subagent (it then stays open; see `subagents::tidy`).
     owner_touched: bool,
+    /// The owner stopped this tab: wake-ups must not start it again by themselves.
+    owner_stopped: bool,
     /// Mode, model and effort copied from the lead at spawn; used instead of
     /// the saved defaults when the session starts.
     start_picks: Option<subagents::StartPicks>,
@@ -600,6 +602,7 @@ impl AcpRuntime {
         // A connection can outlive its usefulness (not logged in): end it first.
         Self::kill(agent_id, tab);
         tab.turn_origin = None;
+        tab.owner_stopped = false;
         tab.permissions.clear();
         tab.stderr.clear();
         match (self.0.launcher)(agent_id, cwd) {
@@ -650,12 +653,15 @@ impl AcpRuntime {
     fn cancel_turn(&self, agent_id: &str, hold_queue: bool) {
         // A lead blocked in spawn_agent / wait_agent: its foreground subagent
         // turns end with it (background ones keep running).
-        for sub in self.take_foreground(agent_id) {
-            self.cancel_turn(&sub, true);
-        }
+        self.cancel_foreground_subs(agent_id);
         let mut tabs = lock(&self.0.tabs);
         let Some(tab) = tabs.get_mut(agent_id) else { return };
         tab.hold_queue = hold_queue;
+        if tab.state() == AcpTabState::Starting && tab.queued.is_some() {
+            // Cancelled before its task went out: the task must not go out after all.
+            tab.queued = None;
+            tab.turn_origin = None;
+        }
         let sid = self.session_id(agent_id);
         let Some(conn) = tab.conn.as_mut() else { return };
         let had_cards = !tab.permissions.is_empty();
@@ -701,18 +707,27 @@ impl AcpRuntime {
     /// next start replays or replaces it.
     pub fn stop(&self, agent_id: &str) {
         // Stopping a lead blocked in a foreground call ends that subagent turn too.
-        for sub in self.take_foreground(agent_id) {
-            self.cancel_turn(&sub, true);
+        self.cancel_foreground_subs(agent_id);
+        {
+            let mut tabs = lock(&self.0.tabs);
+            if let Some(tab) = tabs.get_mut(agent_id) {
+                self.stop_tab(agent_id, tab);
+                // A stopped lead stays stopped: only the owner starts it again.
+                tab.owner_stopped = tab.parent.is_none();
+            }
         }
-        let mut tabs = lock(&self.0.tabs);
-        if let Some(tab) = tabs.get_mut(agent_id) {
-            self.end_turn_stopped(agent_id, tab);
-            Self::kill(agent_id, tab);
-            tab.queued = None;
-            tab.permissions.clear();
-            tab.reload_after_turn = false;
-            self.set_state(agent_id, tab, AcpTabState::NotStarted);
-        }
+        // A subagent stopped mid-turn may owe its lead a report.
+        self.deliver_due();
+    }
+
+    /// End the tab's adapter under the tabs lock the caller already holds.
+    pub(super) fn stop_tab(&self, agent_id: &str, tab: &mut Tab) {
+        self.end_turn_stopped(agent_id, tab);
+        Self::kill(agent_id, tab);
+        tab.queued = None;
+        tab.permissions.clear();
+        tab.reload_after_turn = false;
+        self.set_state(agent_id, tab, AcpTabState::NotStarted);
     }
 
     /// Start the tab over: end the adapter, clear the conversation and load
@@ -821,6 +836,10 @@ impl AcpRuntime {
 
     /// App exit: end every adapter.
     pub fn stop_all(&self) {
+        // App exit: no lead may be woken (started) by a subagent stopping before it.
+        for tab in lock(&self.0.tabs).values_mut().filter(|t| t.parent.is_none()) {
+            tab.owner_stopped = true;
+        }
         let ids: Vec<String> = lock(&self.0.tabs).keys().cloned().collect();
         for id in ids {
             self.stop(&id);
@@ -892,6 +911,7 @@ impl AcpRuntime {
             return;
         }
         tab.turn_origin = Some(tab.next_origin.take().unwrap_or_default());
+        self.new_turn_for_sub(agent_id, tab);
         let text = if tab.parent.is_none() {
             let kind = match tab.next_kind.take() {
                 Some(k) => k,
@@ -1254,6 +1274,10 @@ impl AcpRuntime {
 
     fn start_ready(&self, agent_id: &str, tab: &mut Tab) {
         self.set_state(agent_id, tab, AcpTabState::Ready);
+        if tab.parent.is_none() {
+            // Wake-ups held while this lead was stopped or starting are due now.
+            self.mark_due(agent_id);
+        }
         if let Some((text, files)) = tab.queued.take() {
             tab.next_origin = Some(std::mem::take(&mut tab.queued_origin));
             self.send_prompt(agent_id, tab, text, files);

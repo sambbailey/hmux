@@ -2642,6 +2642,12 @@ describe('Claude tab subagents', () => {
     expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
   });
 
+  it('after a relaunch finished subagents are chips, not a strip full of tabs', async () => {
+    const { f } = await open(withSub, [sub('s1', 'tests', { running: false, state: { type: 'not_started' } })]);
+    expect(names(f)).toEqual(['Claude', 'agent 2']);
+    expect((f.nativeElement as HTMLElement).querySelector('.sub-chip')!.textContent).toContain('tests');
+  });
+
   it('⌘2 skips subagent tabs: it is the second top-level tab', async () => {
     const { f } = await open();
     document.body.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit2', metaKey: true, bubbles: true, cancelable: true }));

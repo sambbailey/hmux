@@ -57,6 +57,8 @@ struct Script {
     sub_delay_ms: u64,
     /// The adapter waits this long before answering a prompt.
     reply_delay_ms: u64,
+    /// The adapter waits this long before answering `session/new` / `session/load`.
+    init_delay_ms: u64,
     /// Every agent but the lead asks for a permission on its prompts.
     sub_permission: bool,
     /// The lead's agent id (set by `fx`).
@@ -119,6 +121,9 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                 (Some("initialize"), Some(id)) => send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {
                     "protocolVersion": 1, "agentCapabilities": {"loadSession": script.load}, "authMethods": []}})),
                 (Some("session/new"), Some(id)) | (Some("session/load"), Some(id)) => {
+                    if script.init_delay_ms > 0 {
+                        std::thread::sleep(Duration::from_millis(script.init_delay_ms));
+                    }
                     lock(&seen).session_params = Some(m["params"].clone());
                     lock(&seen).all_session_params.push(m["params"].clone());
                     if script.logged_out {
@@ -1457,13 +1462,14 @@ fn rollup_table() {
 
 #[test]
 fn lead_status_is_running_while_a_sub_runs() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script { sub_hang: true, ..Script::default() });
     assert_eq!(status(&f), Status::Idle);
     let s = spawn(&f, "tests", "go");
     wait_for("lead running", || status(&f) == Status::Running);
     wait_for("sub running", || f.rt.state(&s.id) == AcpTabState::Running);
     f.rt.cancel(&s.id);
-    wait_for("lead idle again", || status(&f) == Status::Idle);
+    // The stopped subagent owes the lead a report, so the lead takes a turn and then settles.
+    wait_for("lead settled", || status(&f) != Status::Running);
 }
 
 #[test]
@@ -2064,21 +2070,130 @@ fn a_finished_subagent_nobody_touched_is_stopped_by_hmux() {
 fn a_subagent_the_owner_typed_to_stays_open() {
     let f = fx(Script { sub_delay_ms: 300, ..Script::default() });
     f.rt.set_auto_tidy(true);
+    let control = spawn(&f, "control", "go");
+    wait_for("tidy is active: the untouched one is stopped", || f.rt.state(&control.id) == AcpTabState::NotStarted && !f.rt.blocks(&control.id, 0).is_empty());
     let s = spawn(&f, "tests", "go");
     f.rt.prompt(&s.id, "hey").unwrap();
     wait_for("both turns done", || lock(&f.fake.seen).prompt_texts.iter().filter(|t| *t == "hey").count() == 1 && f.rt.state(&s.id) == AcpTabState::Ready && f.rt.blocks(&s.id, 0).len() >= 4);
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(f.rt.state(&s.id), AcpTabState::Ready, "you talked to it: it stays");
-    assert!(f.rt.subagents(&f.id)[0].owner_touched);
+    assert!(f.rt.subagents(&f.id).iter().find(|x| x.id == s.id).unwrap().owner_touched);
 }
 
 #[test]
 fn a_subagent_you_are_looking_at_is_not_stopped() {
     let f = fx(Script { sub_delay_ms: 300, ..Script::default() });
     f.rt.set_auto_tidy(true);
+    let control = spawn(&f, "control", "go");
+    wait_for("tidy is active: the other one is stopped", || f.rt.state(&control.id) == AcpTabState::NotStarted && !f.rt.blocks(&control.id, 0).is_empty());
     let s = spawn(&f, "tests", "go");
     lock(&f.core.view).focused_agent = Some(s.id.clone());
     sub_ready(&f, &s);
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(f.rt.state(&s.id), AcpTabState::Ready);
+}
+
+// ---- second review ----
+
+fn quiet_prompts(f: &Fx) -> usize {
+    lock(&f.fake.seen).methods.iter().filter(|m| *m == "session/prompt").count()
+}
+
+#[test]
+fn a_stopped_background_subagent_is_reported_to_the_lead() {
+    let f = fx(Script { sub_hang: true, ..Script::default() });
+    let s = spawn(&f, "tests", "go");
+    wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
+    f.rt.stop(&s.id);
+    wait_for("lead told", || quiet_prompts(&f) == 2);
+    assert!(last_prompt_text(&f).contains(r#"[Subagent "tests" failed: "#), "{}", last_prompt_text(&f));
+}
+
+#[test]
+fn esc_in_a_background_subagents_tab_is_reported_to_the_lead() {
+    let f = fx(Script { sub_hang: true, ..Script::default() });
+    let s = spawn(&f, "tests", "go");
+    wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
+    f.rt.cancel(&s.id);
+    wait_for("lead told", || quiet_prompts(&f) == 2);
+    assert!(last_prompt_text(&f).contains("stopped"), "{}", last_prompt_text(&f));
+}
+
+#[test]
+fn the_lead_cancelling_its_own_wait_does_not_wake_the_lead() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    let a = spawn(&f, "fg", "go");
+    wait_for("running", || f.rt.state(&a.id) == AcpTabState::Running);
+    let (rt, lead) = (f.rt.clone(), f.id.clone());
+    let rx = in_thread(move || rt.wait_subagent(&lead, "fg"));
+    wait_for("foreground registered", || f.rt.foreground_waits(&f.id) == 1);
+    f.rt.cancel(&f.id);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Err(AcpError::Cancelled));
+    wait_for("fg cancelled", || f.rt.state(&a.id) == AcpTabState::Ready);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(quiet_prompts(&f), 1, "only the subagent's own prompt: the owner stopped the lead, nothing restarts it");
+}
+
+#[test]
+fn cancelling_a_subagent_that_is_still_starting_does_not_send_its_task() {
+    let f = fx(Script { init_delay_ms: 400, ..Script::default() });
+    let s = spawn(&f, "tests", "do the thing");
+    f.rt.cancel(&s.id);
+    wait_for("settled", || f.rt.state(&s.id) == AcpTabState::Ready);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(quiet_prompts(&f), 0, "the cancelled task was not sent");
+}
+
+#[test]
+fn stopping_a_lead_keeps_it_stopped_when_a_subagent_finishes() {
+    let f = fx(Script { sub_delay_ms: 500, ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("lead ready", || f.rt.state(&f.id) == AcpTabState::Ready && !f.rt.blocks(&f.id, 0).is_empty());
+    let s = spawn(&f, "tests", "go");
+    f.rt.stop(&f.id);
+    sub_ready(&f, &s);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted, "the owner stopped it: a wake must not restart it");
+    let wakes = lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.as_ref().unwrap().pending_wakes.clone();
+    assert_eq!(wakes.len(), 1, "still owed");
+    // The next time the owner starts it, the wake arrives after its turn.
+    f.rt.prompt(&f.id, "back").unwrap();
+    wait_for("wake delivered", || {
+        lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.as_ref().unwrap().pending_wakes.is_empty()
+    });
+}
+
+#[test]
+fn tidy_leaves_a_subagent_that_is_working_again() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    f.rt.set_auto_tidy(true);
+    let s = spawn(&f, "tests", "go");
+    wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
+    lock(&f.rt.0.subs.tidy).push(s.id.clone());
+    f.rt.tidy_due();
+    assert_eq!(f.rt.state(&s.id), AcpTabState::Running, "checked and stopped under one lock");
+}
+
+#[test]
+fn a_tidied_subagent_restarts_lazily_when_the_lead_messages_it() {
+    let f = fx(Script { load: true, ..Script::default() });
+    f.rt.set_auto_tidy(true);
+    let s = spawn(&f, "tests", "go");
+    wait_for("tidied", || f.rt.state(&s.id) == AcpTabState::NotStarted && !f.rt.blocks(&s.id, 0).is_empty());
+    f.rt.message_subagent(&f.id, "tests", "again").unwrap();
+    wait_for("answered again", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "again"));
+    let params = lock(&f.fake.seen).all_session_params.clone();
+    let load = params.iter().rev().find(|p| p.get("sessionId").is_some()).expect("loaded the stored session");
+    assert!(load["_meta"]["claudeCode"]["options"]["disallowedTools"].as_array().unwrap().contains(&json!("Agent")));
+    assert_eq!(load["mcpServers"], json!([]));
+}
+
+#[test]
+fn wait_timeout_comes_from_the_argument_with_a_bounded_default() {
+    use super::mcp::wait_timeout;
+    assert_eq!(wait_timeout(&json!({})), Duration::from_secs(super::mcp::DEFAULT_WAIT_SECS));
+    assert_eq!(wait_timeout(&json!({"timeout_seconds": 0.5})), Duration::from_millis(500));
+    assert_eq!(wait_timeout(&json!({"timeout_seconds": 100000})), Duration::from_secs(120));
+    assert_eq!(wait_timeout(&json!({"timeout_seconds": -3})), Duration::from_secs(super::mcp::DEFAULT_WAIT_SECS));
+    assert_eq!(wait_timeout(&json!({"timeout_seconds": "soon"})), Duration::from_secs(super::mcp::DEFAULT_WAIT_SECS));
 }
