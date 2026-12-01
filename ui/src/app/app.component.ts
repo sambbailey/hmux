@@ -713,7 +713,7 @@ export class AppComponent implements OnInit, OnDestroy {
       run: () => this.pickWorkspace(w.id),
     }));
     const actions: PaletteEntry[] = [
-      { id: 'new:acp', group: 'Actions', label: 'New Claude tab', icon: 'claude', hint: '', run: () => void this.newAgent('acp') },
+      { id: 'new:acp', group: 'Actions', label: 'New Claude tab', icon: 'claude', hint: '⌥⌘T', run: () => void this.newAgent('acp') },
       { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌘T', run: () => void this.newAgent('claude') },
       { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => void this.newAgent('shell') },
       { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => void this.addWorkspace() },
@@ -1355,7 +1355,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * ⌘1-9 -> agent N in the current workspace, ⌥⌘1-9 -> workspace N, ⌘T / ⇧⌘T -> new agent / terminal
+   * ⌘1-9 -> agent N in the current workspace, ⌥⌘1-9 -> workspace N, ⌘T / ⇧⌘T / ⌥⌘T -> new agent / terminal / Claude tab, ⌘W -> close the selected tab
    * (not while typing in a field);
    * ⌘, toggles settings and ⌘K the palette anywhere; Esc closes settings unless a tab
    * rename field has it.
@@ -1392,6 +1392,9 @@ export class AppComponent implements OnInit, OnDestroy {
     } else if (s.kind === 'restart') {
       const agent = this.selectedAgent();
       if (agent) void this.onMenuAction('restart', agent);
+    } else if (s.kind === 'close') {
+      const agent = this.selectedAgent();
+      if (agent) void this.closeTab(agent);
     } else if (s.kind === 'workspace') {
       const ws = this.workspaces()[s.index];
       if (ws) this.pickWorkspace(ws.id);

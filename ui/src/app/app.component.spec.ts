@@ -909,6 +909,28 @@ describe('AppComponent', () => {
       f.destroy();
     });
 
+    it('cmd_w_asks_then_removes_the_selected_agent_and_blocks_the_window_close', async () => {
+      const h = setup(twoAgents);
+      const f = await render();
+      const id = f.componentInstance.selectedId();
+      const ev = press({ code: 'KeyW', metaKey: true });
+      await settle(f);
+      expect(ev.defaultPrevented).toBe(true);
+      expect(menu.confirmRemove).toHaveBeenCalledWith(expect.objectContaining({ id }));
+      expect(h.api.removeAgent).toHaveBeenCalledWith(id);
+      f.destroy();
+    });
+
+    it('cmd_alt_t_opens_a_claude_tab', async () => {
+      const createAgent = vi.fn(async (_w: string, _n?: string, kind: AgentKind = 'claude') => created('shell'));
+      setup(mixed, { createAgent });
+      const f = await render();
+      press({ code: 'KeyT', metaKey: true, altKey: true });
+      await settle(f);
+      expect(createAgent).toHaveBeenLastCalledWith('w1', undefined, 'acp');
+      f.destroy();
+    });
+
     it('cmd_r_ignored_while_renaming', async () => {
       const h = setup(twoAgents);
       const f = await render();
