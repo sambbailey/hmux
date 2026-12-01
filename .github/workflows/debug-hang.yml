@@ -29,7 +29,7 @@ jobs:
         shell: bash
         run: |
           bin=$(cat testbin.txt)
-          for i in $(seq 1 20); do
+          for i in $(seq 1 50); do
             "$bin" --exact acp_runtime::tests::prompt_streams_reply_and_ends_done --nocapture > out.txt 2>&1 &
             pid=$!
             for t in $(seq 1 60); do kill -0 $pid 2>/dev/null || break; sleep 0.5; done
@@ -40,7 +40,7 @@ jobs:
             fi
             wait $pid || { echo "=== FAILED on run $i ==="; cat out.txt; exit 1; }
           done
-          echo "no hang in 20 runs alone"
+          echo "no hang in 50 runs alone"
       - name: Whole lib suite once (the hang showed in the full run)
         shell: bash
         run: |
