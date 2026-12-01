@@ -82,6 +82,10 @@ pub enum AcpError {
     Cancelled,
     /// The subagent was stopped (its tab closed, its adapter restarted) mid-turn.
     SubagentStopped,
+    /// The wait ran out of time; the subagent is still working.
+    WaitTimedOut,
+    /// The owner typed to the lead, so its wait was ended early (nothing was cancelled).
+    Released,
     Io(String),
 }
 
@@ -97,6 +101,8 @@ impl std::fmt::Display for AcpError {
             AcpError::SubagentCrashed => write!(f, "the subagent's adapter stopped"),
             AcpError::Cancelled => write!(f, "cancelled"),
             AcpError::SubagentStopped => write!(f, "the subagent was stopped before it finished"),
+            AcpError::WaitTimedOut => write!(f, "the subagent is still working"),
+            AcpError::Released => write!(f, "the user sent a message, so the wait ended"),
             AcpError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -471,6 +477,11 @@ impl AcpRuntime {
         let mut tabs = lock(&self.0.tabs);
         let tab = tabs.entry(agent_id.to_string()).or_default();
         self.adopt_parent(agent_id, tab);
+        // The owner typing to a lead that is blocked in one of hmux's wait tools frees it
+        // (nothing is cancelled); its short turn then ends and this message goes out.
+        if tab.parent.is_none() && origin == Origin::Owner && matches!(tab.state(), AcpTabState::Running | AcpTabState::Permission { .. }) {
+            self.release_waits(agent_id);
+        }
         if let (Some(lead), Origin::Owner) = (tab.parent.clone(), origin) {
             // The lead always knows what the owner told its subagent.
             self.note_owner_message(agent_id, &lead, text);
@@ -539,6 +550,8 @@ impl AcpRuntime {
             }
         };
         if busy {
+            // A lead blocked in a wait is released, not allowed to cancel its subagent's work.
+            self.release_waits(agent_id);
             self.cancel_turn(agent_id, false);
             return Ok(());
         }

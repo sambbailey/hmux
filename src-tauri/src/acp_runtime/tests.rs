@@ -1944,3 +1944,101 @@ fn a_spawned_subagent_is_told_its_lead_can_see_its_chat() {
     f.rt.message_subagent(&f.id, "tests", "again").unwrap();
     wait_for("second prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "again"));
 }
+
+#[test]
+fn wait_agent_gives_up_after_its_timeout_so_the_lead_is_not_stuck() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    let tok = f.rt.issue_token(&f.id);
+    spawn(&f, "tests", "go");
+    let t = Instant::now();
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "tests", "timeout_seconds": 0.3}))).unwrap();
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    let text = mcp_text(&r);
+    assert!(text.contains("still working") && text.contains("told when"), "{text}");
+    assert_eq!(f.rt.foreground_waits(&f.id), 0, "no longer counted as waited on");
+}
+
+#[test]
+fn wait_agent_without_a_timeout_uses_a_bounded_default() {
+    // Not waiting 30 s here: the default is read from the same constant the handler uses.
+    assert!(super::mcp::DEFAULT_WAIT_SECS > 0 && super::mcp::DEFAULT_WAIT_SECS <= 120);
+}
+
+#[test]
+fn a_result_arriving_after_a_wait_timed_out_still_reaches_the_lead() {
+    let f = fx(Script { sub_delay_ms: 600, ..Script::default() });
+    let tok = f.rt.issue_token(&f.id);
+    let s = spawn(&f, "tests", "go");
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "tests", "timeout_seconds": 0.2}))).unwrap();
+    assert!(mcp_text(&r).contains("still working"));
+    sub_ready(&f, &s);
+    wait_for("lead told by a wake", || prompt_count(&f) == 2);
+    assert!(last_prompt_text(&f).contains(r#"[Subagent "tests" replied: hello]"#), "{}", last_prompt_text(&f));
+}
+
+fn blocked_lead() -> (Fx, SpawnedSub, std::sync::mpsc::Receiver<Result<String, AcpError>>) {
+    let f = fx(Script { hang: true, ..Script::default() });
+    f.rt.prompt(&f.id, "work").unwrap();
+    wait_for("lead running", || f.rt.state(&f.id) == AcpTabState::Running);
+    let s = spawn(&f, "tests", "go");
+    wait_for("sub running", || f.rt.state(&s.id) == AcpTabState::Running);
+    let (rt, lead) = (f.rt.clone(), f.id.clone());
+    let rx = in_thread(move || rt.wait_subagent(&lead, "tests"));
+    wait_for("foreground registered", || f.rt.foreground_waits(&f.id) == 1);
+    (f, s, rx)
+}
+
+#[test]
+fn typing_to_a_blocked_lead_releases_the_wait_without_cancelling_the_subagent() {
+    let (f, s, rx) = blocked_lead();
+    f.rt.prompt(&f.id, "how is it going").unwrap();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Err(AcpError::Released));
+    assert_eq!(f.rt.state(&s.id), AcpTabState::Running, "the subagent keeps working");
+    assert_eq!(lock(&f.fake.seen).methods.iter().filter(|m| *m == "session/cancel").count(), 0);
+    assert_eq!(f.rt.queue(&f.id).len(), 1, "the owner's message waits for the lead's now-short turn");
+    assert_eq!(f.rt.foreground_waits(&f.id), 0);
+}
+
+#[test]
+fn a_subagent_tab_message_does_not_release_the_lead() {
+    let (f, s, _rx) = blocked_lead();
+    f.rt.prompt(&s.id, "hey you").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(f.rt.foreground_waits(&f.id), 1);
+}
+
+#[test]
+fn send_now_on_a_blocked_lead_releases_instead_of_cancelling_the_subagent() {
+    let (f, s, rx) = blocked_lead();
+    f.rt.prompt(&f.id, "now please").unwrap();
+    let id = f.rt.queue(&f.id)[0].id;
+    f.rt.send_now(&f.id, id).unwrap();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Err(AcpError::Released));
+    assert_eq!(f.rt.state(&s.id), AcpTabState::Running, "not cancelled");
+}
+
+#[test]
+fn a_subagent_finishing_after_a_release_wakes_the_lead_once() {
+    let f = fx(Script { lead_hang: true, sub_delay_ms: 500, ..Script::default() });
+    f.rt.prompt(&f.id, "work").unwrap();
+    wait_for("lead running", || f.rt.state(&f.id) == AcpTabState::Running);
+    let s = spawn(&f, "tests", "go");
+    let (rt, lead) = (f.rt.clone(), f.id.clone());
+    let rx = in_thread(move || rt.wait_subagent(&lead, "tests"));
+    wait_for("foreground registered", || f.rt.foreground_waits(&f.id) == 1);
+    f.rt.prompt(&f.id, "hello?").unwrap();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Err(AcpError::Released));
+    sub_ready(&f, &s);
+    let wakes = lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.as_ref().unwrap().pending_wakes.clone();
+    assert_eq!(wakes.len(), 1, "owed to the lead (it is busy), not lost to the dead tool call: {wakes:?}");
+}
+
+#[test]
+fn the_release_and_timeout_texts_tell_the_lead_to_stop_waiting() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    let tok = f.rt.issue_token(&f.id);
+    spawn(&f, "tests", "go");
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "tests", "timeout_seconds": 0.1}))).unwrap();
+    let t = mcp_text(&r);
+    assert!(t.contains("tests") && t.contains("told when") && t.contains("don't wait"), "{t}");
+}

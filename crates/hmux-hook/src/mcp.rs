@@ -29,7 +29,7 @@ fn tools() -> Value {
         },
         {
             "name": "message_agent",
-            "description": "Send a message to one of your subagents (by name or id). It starts a new turn or is queued if the subagent is busy. Returns at once; use wait_agent to get its answer.",
+            "description": "Send a message to one of your subagents (by name or id). It starts a new turn or is queued if the subagent is busy. Returns at once, and you are told when it replies, so don't wait for it.",
             "inputSchema": {"type": "object", "properties": {
                 "agent": {"type": "string", "description": "The subagent's name or id."},
                 "text": {"type": "string", "description": "The message."}
@@ -37,9 +37,10 @@ fn tools() -> Value {
         },
         {
             "name": "wait_agent",
-            "description": "Wait for a subagent's current turn to end and return its final message (at once if it is idle).",
+            "description": "Wait up to timeout_seconds (default 30) for a subagent's current turn to end and return its final message (at once if it is idle). Use it only when you need the answer to carry on right now: you will be told when a background subagent or a message_agent reply finishes, so never wait just to report back to the user, and don't wait again after it times out or the user interrupts.",
             "inputSchema": {"type": "object", "properties": {
-                "agent": {"type": "string", "description": "The subagent's name or id."}
+                "agent": {"type": "string", "description": "The subagent's name or id."},
+                "timeout_seconds": {"type": "number", "description": "How long to wait (default 30, at most 120)."}
             }, "required": ["agent"]}
         },
         {
@@ -164,6 +165,16 @@ mod tests {
         assert!(!spawn.contains("close it yourself"), "{spawn}");
         let close = tools.iter().find(|t| t["name"] == "close_agent").unwrap()["description"].as_str().unwrap();
         assert!(close.contains("only"), "close_agent is for deleting, not routine tidying: {close}");
+    }
+
+    #[test]
+    fn wait_agent_says_not_to_wait_for_background_subagents() {
+        let r = run_lines(&[json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})], &|_, _| Ok(String::new()));
+        let tools = r[0]["result"]["tools"].as_array().unwrap();
+        let wait = tools.iter().find(|t| t["name"] == "wait_agent").unwrap();
+        let d = wait["description"].as_str().unwrap();
+        assert!(d.contains("told when") && d.contains("only"), "{d}");
+        assert!(wait["inputSchema"]["properties"]["timeout_seconds"].is_object());
     }
 
     #[test]

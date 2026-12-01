@@ -121,6 +121,8 @@ pub struct Shared {
     lead_state: Mutex<HashMap<String, (bool, bool)>>,
     /// Subagents stopped mid-turn since a waiter last looked.
     stopped: Mutex<HashSet<String>>,
+    /// Waits ended early because the owner typed to the lead.
+    released: Mutex<HashSet<String>>,
     /// Leads whose queued wake-ups may be deliverable now (checked once the
     /// tabs lock is free).
     due: Mutex<Vec<String>>,
@@ -278,6 +280,16 @@ impl AcpRuntime {
     pub(super) fn end_turn_stopped(&self, agent_id: &str, tab: &mut Tab) {
         if tab.turn_origin.take().is_some() && tab.parent.is_some() {
             lock(&self.0.subs.stopped).insert(agent_id.to_string());
+            self.0.subs.cv.notify_all();
+        }
+    }
+
+    /// The owner typed to the lead while it is blocked in a wait: end those waits (the
+    /// subagents keep working and now finish as ordinary background work).
+    pub(super) fn release_waits(&self, lead: &str) {
+        let subs = lock(&self.0.subs.foreground).remove(lead).unwrap_or_default();
+        if !subs.is_empty() {
+            lock(&self.0.subs.released).extend(subs);
             self.0.subs.cv.notify_all();
         }
     }
@@ -540,13 +552,22 @@ impl AcpRuntime {
     /// [`AcpError::SubagentCrashed`] or, when the lead's turn is cancelled,
     /// [`AcpError::Cancelled`].
     pub fn wait_subagent(&self, lead: &str, who: &str) -> Result<String, AcpError> {
+        self.wait_subagent_for(lead, who, None)
+    }
+
+    /// [`AcpRuntime::wait_subagent`] that gives up after `timeout` with
+    /// [`AcpError::WaitTimedOut`] (the lead is then no longer counted as waiting, so
+    /// the subagent's later finish reaches it as a wake-up).
+    pub fn wait_subagent_for(&self, lead: &str, who: &str, timeout: Option<Duration>) -> Result<String, AcpError> {
         let sub = self.resolve_sub(lead, who)?;
+        let deadline = timeout.map(|t| std::time::Instant::now() + t);
         let seq0 = lock(&self.0.subs.turns).get(&sub).map_or(0, |t| t.seq);
         // Clear a stale stop before registering: a stop that lands after the
         // registration must not be erased.
         lock(&self.0.subs.stopped).remove(&sub);
+        lock(&self.0.subs.released).remove(&sub);
         lock(&self.0.subs.foreground).entry(lead.to_string()).or_default().push(sub.clone());
-        let result = self.wait_loop(&sub, seq0);
+        let result = self.wait_loop(lead, &sub, seq0, deadline);
         if let Some(list) = lock(&self.0.subs.foreground).get_mut(lead) {
             list.retain(|s| s != &sub);
         }
@@ -554,8 +575,11 @@ impl AcpRuntime {
         result
     }
 
-    fn wait_loop(&self, sub: &str, seq0: u64) -> Result<String, AcpError> {
+    fn wait_loop(&self, lead: &str, sub: &str, seq0: u64, deadline: Option<std::time::Instant>) -> Result<String, AcpError> {
         loop {
+            if lock(&self.0.subs.released).remove(sub) {
+                return Err(AcpError::Released);
+            }
             if lock(&self.0.subs.cancelled).contains(sub) {
                 return Err(AcpError::Cancelled);
             }
@@ -585,7 +609,24 @@ impl AcpRuntime {
             if idle {
                 return Ok(String::new());
             }
-            let _ = self.0.subs.cv.wait_timeout(turns, Duration::from_millis(100));
+            let mut slice = Duration::from_millis(100);
+            if let Some(d) = deadline {
+                let now = std::time::Instant::now();
+                if now >= d {
+                    drop(turns);
+                    // Stop counting as waited-on first, so a finish from here on is a wake-up;
+                    // then take a result that arrived in the meantime.
+                    if let Some(list) = lock(&self.0.subs.foreground).get_mut(lead) {
+                        list.retain(|s| s != sub);
+                    }
+                    return match lock(&self.0.subs.turns).get(sub).filter(|t| t.seq > seq0) {
+                        Some(t) => Ok(t.final_msg.clone()),
+                        None => Err(AcpError::WaitTimedOut),
+                    };
+                }
+                slice = slice.min(d - now);
+            }
+            let _ = self.0.subs.cv.wait_timeout(turns, slice);
         }
     }
 

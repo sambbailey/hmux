@@ -7,7 +7,24 @@
 use hmux_core::ipc::{Request, Response};
 use serde_json::{json, Value};
 
+use std::time::Duration;
+
 use super::{AcpError, AcpRuntime};
+
+/// How long `wait_agent` waits by default (seconds); a lead is never held longer than
+/// the requested time, capped at [`MAX_WAIT_SECS`].
+pub const DEFAULT_WAIT_SECS: u64 = 30;
+const MAX_WAIT_SECS: f64 = 120.0;
+
+/// The tool result when a wait ends without the subagent's answer.
+fn wait_over(rt: &AcpRuntime, lead: &str, who: &str, e: AcpError) -> Response {
+    let name = rt.subagents(lead).into_iter().find(|s| s.id == who || s.name == who).map(|s| s.name).unwrap_or_else(|| who.to_string());
+    match e {
+        AcpError::WaitTimedOut => text(rt, lead, format!("Subagent \"{name}\" is still working. You'll be told when it finishes, so don't wait again; carry on with the user.")),
+        AcpError::Released => text(rt, lead, format!("The user sent you a message. Subagent \"{name}\" keeps working in the background and you'll be told when it finishes. Answer the user now; don't wait again.")),
+        other => fail(other),
+    }
+}
 
 fn text(rt: &AcpRuntime, lead: &str, body: String) -> Response {
     // Whatever the owner told a subagent rides along, so a busy lead learns it now.
@@ -76,7 +93,7 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
                     }
                     Ok(s) => match rt.wait_subagent(lead, &s.id) {
                         Ok(msg) => text(rt, lead, msg),
-                        Err(e) => fail(e),
+                        Err(e) => wait_over(rt, lead, &s.id, e),
                     },
                 }
             }
@@ -85,10 +102,18 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
             Ok(()) => text(rt, lead, "Sent.".to_string()),
             Err(e) => fail(e),
         },
-        "wait_agent" => match rt.wait_subagent(lead, arg(args, "agent")) {
-            Ok(msg) => text(rt, lead, msg),
-            Err(e) => fail(e),
-        },
+        "wait_agent" => {
+            let who = arg(args, "agent");
+            let secs = args
+                .get("timeout_seconds")
+                .and_then(Value::as_f64)
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .map_or(DEFAULT_WAIT_SECS as f64, |s| s.min(MAX_WAIT_SECS));
+            match rt.wait_subagent_for(lead, who, Some(Duration::from_secs_f64(secs))) {
+                Ok(msg) => text(rt, lead, msg),
+                Err(e) => wait_over(rt, lead, who, e),
+            }
+        }
         "list_agents" => text(rt, lead, list_text(&rt.subagents(lead))),
         "close_agent" => {
             let who = arg(args, "agent");
