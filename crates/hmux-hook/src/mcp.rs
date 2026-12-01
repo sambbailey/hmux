@@ -19,7 +19,7 @@ fn tools() -> Value {
     json!([
         {
             "name": "spawn_agent",
-            "description": "Start a subagent that works on `prompt` in this project. By default it waits for the subagent to finish and returns its final message. With background=true it returns at once and you are told when the subagent finishes. The user can open the subagent's tab and talk to it directly; you will be told what they said.",
+            "description": "Start a subagent that works on `prompt` in this project. By default it waits for the subagent to finish and returns its final message. With background=true it returns at once and you are told when the subagent finishes. The user can open the subagent's tab and talk to it directly; you will be told what they said. The tab stays open until it is closed, so when a subagent's work is done and you have what you need, close it with close_agent (unless the user may want to keep talking to it).",
             "inputSchema": {"type": "object", "properties": {
                 "prompt": {"type": "string", "description": "The job for the subagent."},
                 "name": {"type": "string", "description": "A short name for its tab (optional)."},
@@ -153,6 +153,15 @@ mod tests {
         assert_eq!(r[0]["result"]["protocolVersion"], "2025-03-26");
         assert!(r[0]["result"]["capabilities"]["tools"].is_object());
         assert_eq!(r[0]["result"]["serverInfo"]["name"], "hmux");
+    }
+
+    #[test]
+    fn the_descriptions_tell_the_lead_to_close_finished_subagents() {
+        let r = run_lines(&[json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})], &|_, _| Ok(String::new()));
+        let tools = r[0]["result"]["tools"].as_array().unwrap();
+        let spawn = tools.iter().find(|t| t["name"] == "spawn_agent").unwrap()["description"].as_str().unwrap();
+        assert!(spawn.contains("close_agent"), "{spawn}");
+        assert!(spawn.contains("tab stays open"), "{spawn}");
     }
 
     #[test]

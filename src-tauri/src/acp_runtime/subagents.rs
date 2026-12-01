@@ -31,6 +31,9 @@ pub struct StartPicks {
     pub effort: Option<String>,
 }
 
+/// What a subagent is told with its first prompt.
+pub const SUBAGENT_PREAMBLE: &str = "You are a subagent started by another Claude session (your lead). Your lead can see this conversation, including anything the user types to you here, and receives your final reply when you finish, so make that reply a complete answer. Your job:";
+
 /// A subagent just created.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnedSub {
@@ -521,7 +524,7 @@ impl AcpRuntime {
         }
         self.0.sink.subagents_changed(lead);
         eventlog::log(format!("acp {lead} spawn subagent {id}"));
-        self.prompt_from(&id, prompt, &[], Origin::Lead)?;
+        self.prompt_from(&id, &format!("{SUBAGENT_PREAMBLE}\n\n{prompt}"), &[], Origin::Lead)?;
         Ok(SpawnedSub { id, name })
     }
 

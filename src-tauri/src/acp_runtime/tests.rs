@@ -81,6 +81,8 @@ struct Seen {
     set_mode: Option<Value>,
     /// Params of every `session/new` / `session/load`, in order.
     all_session_params: Vec<Value>,
+    /// The text of every `session/prompt`, in order (all adapters share this).
+    prompt_texts: Vec<String>,
 }
 
 struct Fake {
@@ -172,6 +174,7 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                 }
                 (Some("session/prompt"), Some(id)) => {
                     lock(&seen).last_prompt = Some(m["params"]["prompt"].clone());
+                    lock(&seen).prompt_texts.push(m["params"]["prompt"][0]["text"].as_str().unwrap_or_default().to_string());
                     if let Some(msg) = &script.crash_with {
                         writeln!(err, "{msg}").unwrap();
                         err.flush().unwrap();
@@ -1916,4 +1919,18 @@ fn close_agent_removes_the_subagent_and_its_tab() {
     assert!(f.fake.killed.load(Ordering::SeqCst), "its adapter is ended");
     let again = super::mcp::handle(&f.rt, &mcp_req(&f.id, "close_agent", &tok, json!({"agent": "tests"}))).unwrap();
     assert_eq!(again.error.unwrap().code, "unknown_agent");
+}
+
+#[test]
+fn a_spawned_subagent_is_told_its_lead_can_see_its_chat() {
+    let f = fx(Script::default());
+    let s = spawn(&f, "tests", "run the suite");
+    sub_ready(&f, &s);
+    let sent = lock(&f.fake.seen).prompt_texts[0].clone();
+    assert!(sent.contains("run the suite"), "{sent}");
+    assert!(sent.contains("started by another Claude session"), "{sent}");
+    assert!(sent.contains("can see this conversation"), "{sent}");
+    // Only the first turn carries it.
+    f.rt.message_subagent(&f.id, "tests", "again").unwrap();
+    wait_for("second prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "again"));
 }
