@@ -103,6 +103,20 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
           <section>
             <h2>Agents</h2>
             <h3 class="sub">Claude Code</h3>
+            <div class="group use-default-settings">
+              <div class="row">
+                <div class="text">
+                  <div class="label">Use default settings</div>
+                  <div class="note">
+                    Claude tabs load your Claude Code settings, plugins, skills, hooks and CLAUDE.md, and start with your
+                    default model, effort and permission mode. Applies to new and restarted tabs.
+                  </div>
+                </div>
+                <button type="button" role="switch" class="switch" aria-label="Use default settings"
+                  [attr.aria-checked]="local().useDefaultSettings !== false"
+                  (click)="patch({ useDefaultSettings: local().useDefaultSettings === false })"><span></span></button>
+              </div>
+            </div>
             <div class="group">
               <div class="row stack">
                 <label for="flags" class="label">Extra <code>claude</code> flags</label>

@@ -344,6 +344,19 @@ describe('SettingsPanelComponent', () => {
     expect(sw().getAttribute('aria-checked')).toBe('true');
   });
 
+  it('the Use default settings switch is on by default and patches useDefaultSettings', async () => {
+    const { f, q, api, el } = setup();
+    await settle(f);
+    await nav(f, 'Agents');
+    const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Use default settings"]');
+    expect(sw().getAttribute('aria-checked')).toBe('true');
+    expect(el.textContent!.replace(/\s+/g, ' ')).toContain('Claude tabs load your Claude Code settings, plugins, skills, hooks and CLAUDE.md, and start with your default model, effort and permission mode. Applies to new and restarted tabs.');
+    sw().click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, useDefaultSettings: false });
+    expect(sw().getAttribute('aria-checked')).toBe('false');
+  });
+
   it('Agent teams label and note, and the Agent folders select saves agentFolders', async () => {
     const { f, q, api, el } = setup();
     await settle(f);

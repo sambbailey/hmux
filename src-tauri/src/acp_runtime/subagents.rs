@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use super::notes::{clip, flush_into, render_note, Delivery, NoteKind, Origin, TurnKind};
 use hmux_core::hook_event::HookEvent;
 
-use super::{worktree, isolation_meta, reply_since_last_prompt, AcpError, AcpRuntime, AcpTabState, Tab};
+use super::{worktree, session_options_meta, reply_since_last_prompt, AcpError, AcpRuntime, AcpTabState, Tab};
 use crate::app_state::lock;
 use crate::eventlog;
 
@@ -196,8 +196,8 @@ fn random_token() -> String {
 }
 
 /// `_meta` for a subagent's `session/new` and `session/load`.
-fn subagent_meta() -> Value {
-    let mut m = isolation_meta();
+fn subagent_meta(setup: bool) -> Value {
+    let mut m = session_options_meta(setup);
     m["claudeCode"]["options"]["disallowedTools"] = json!(DISALLOWED_TOOLS);
     m
 }
@@ -214,19 +214,20 @@ impl AcpRuntime {
     /// `_meta` for the agent's `session/new` / `session/load`: isolation, plus
     /// the disabled subagent tools for a subagent.
     pub(super) fn session_meta(&self, agent_id: &str) -> Value {
+        let setup = self.0.core.settings().use_default_settings;
         if self.parent_of(agent_id).is_some() {
-            let mut m = subagent_meta();
+            let mut m = subagent_meta(setup);
             if self.is_teammate(agent_id) && lock(&self.0.subs.mcp).is_some() {
                 m["claudeCode"]["options"]["allowedTools"] = json!(ALLOWED_TOOLS);
             }
             m
         } else if lock(&self.0.subs.mcp).is_some() {
             // A lead with hmux's subagent tools: Claude's own are off, hmux's need no card.
-            let mut m = subagent_meta();
+            let mut m = subagent_meta(setup);
             m["claudeCode"]["options"]["allowedTools"] = json!(ALLOWED_TOOLS);
             m
         } else {
-            isolation_meta()
+            session_options_meta(setup)
         }
     }
 

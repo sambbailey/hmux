@@ -1268,7 +1268,13 @@ impl AcpRuntime {
     /// Start the session in the saved Claude tab mode (Manual unless picked).
     fn set_mode(&self, agent_id: &str, tab: &mut Tab) {
         let Some(sid) = self.session_id(agent_id) else { return };
-        let mode = tab.start_picks.as_ref().and_then(|p| p.mode.clone()).unwrap_or_else(|| self.0.core.settings().claude_mode);
+        let picked = tab.start_picks.as_ref().and_then(|p| p.mode.clone());
+        let mode = match picked {
+            Some(m) => m,
+            // Claude Code's own default mode stands: nothing to send.
+            None if self.0.core.settings().use_default_settings => return self.mode_set(agent_id, tab),
+            None => self.0.core.settings().claude_mode,
+        };
         if let Some(conn) = tab.conn.as_mut() {
             Self::request(conn, "session/set_mode", Pending::SetMode, json!({"sessionId": sid, "modeId": mode}));
         }
@@ -1311,6 +1317,9 @@ impl AcpRuntime {
     /// rolled-over tabs start with.
     fn save_pick(&self, category: &str, value: &str) {
         let cur = self.0.core.settings();
+        if cur.use_default_settings {
+            return;
+        }
         let mut next = cur.clone();
         match category {
             "mode" => next.claude_mode = value.to_string(),
@@ -1346,9 +1355,11 @@ impl AcpRuntime {
     /// now) and not already current.
     fn next_saved_set(&self, tab: &mut Tab) -> Option<(String, String)> {
         let s = self.0.core.settings();
+        // With the owner's Claude Code setup in use, its own effort stands.
+        let remembered_effort = if s.use_default_settings { None } else { s.claude_effort };
         let (saved_model, saved_effort) = match &tab.start_picks {
-            Some(p) => (p.model.clone().or(s.default_model), p.effort.clone().or(s.claude_effort)),
-            None => (s.default_model, s.claude_effort),
+            Some(p) => (p.model.clone().or(s.default_model), p.effort.clone().or(remembered_effort)),
+            None => (s.default_model, remembered_effort),
         };
         let pick = |tried: &mut bool, category: &str, saved: Option<String>| -> Option<(String, String)> {
             if std::mem::replace(tried, true) {
@@ -1431,10 +1442,11 @@ fn file_uri(path: &str) -> String {
     out
 }
 
-/// `_meta` for `session/new` and `session/load`: load none of the user's
-/// Claude Code settings, CLAUDE.md, skills or plugins.
-fn isolation_meta() -> Value {
-    json!({"claudeCode": {"options": {"settingSources": []}}})
+/// `_meta` for `session/new` and `session/load`: with `setup` the owner's
+/// Claude Code settings, CLAUDE.md, skills and plugins load; without, none do.
+fn session_options_meta(setup: bool) -> Value {
+    let sources = if setup { json!(["user", "project", "local"]) } else { json!([]) };
+    json!({"claudeCode": {"options": {"settingSources": sources}}})
 }
 
 #[cfg(test)]

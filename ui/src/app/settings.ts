@@ -23,6 +23,7 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   claudeMode: 'default',
   autoCompact: true,
   autoCompactThreshold: 90,
+  useDefaultSettings: true,
 };
 
 /** Why the settings would be rejected, or null when they are valid. Never clamps. */

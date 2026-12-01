@@ -358,6 +358,8 @@ fn fx(script: Script) -> Fx {
     let id = store.add_acp_agent(&ws, None, "claude").unwrap();
     let banners = Arc::new(Banners::default());
     let core = Arc::new(CoreState::new(store, paths, Box::new(RecNotify(banners.clone()))));
+    // Most tests cover hmux's own isolation and remembered picks; the setup-on tests switch it back on.
+    core.update_settings(hmux_core::settings::Settings { use_default_settings: false, ..core.settings() }).unwrap();
     let sink = Arc::new(RecSink::default());
     let (l, fake) = launcher(Script { lead_id: id.0.clone(), ..script });
     let rt = AcpRuntime::new(core.clone(), sink.clone(), l);
@@ -2898,4 +2900,82 @@ fn teammate_tool_result_carries_its_queued_notes() {
     let t = mcp_text(&r);
     assert!(t.contains("m6"), "{t}");
     assert!(sub_info(&f, &b.id).pending_notes.is_empty());
+}
+
+fn use_setup(f: &Fx, on: bool) {
+    f.core.update_settings(hmux_core::settings::Settings { use_default_settings: on, ..f.core.settings() }).unwrap();
+}
+
+#[test]
+fn setup_off_keeps_isolation() {
+    let f = fx(Script::default());
+    use_setup(&f, false);
+    ready(&f);
+    let p = lock(&f.fake.seen).session_params.clone().unwrap();
+    assert_eq!(p["_meta"]["claudeCode"]["options"]["settingSources"], json!([]));
+}
+
+#[test]
+fn setup_on_loads_user_project_local() {
+    let f = fx(sub_script());
+    use_setup(&f, true);
+    ready(&f);
+    let lead = lock(&f.fake.seen).session_params.clone().unwrap();
+    assert_eq!(lead["_meta"]["claudeCode"]["options"]["settingSources"], json!(["user", "project", "local"]));
+    let s = spawn(&f, "tests", "go");
+    sub_ready(&f, &s);
+    let seen = lock(&f.fake.seen);
+    let opts = &seen.session_params.as_ref().unwrap()["_meta"]["claudeCode"]["options"];
+    assert_eq!(opts["settingSources"], json!(["user", "project", "local"]));
+    assert!(opts["disallowedTools"].as_array().unwrap().contains(&json!("Agent")), "{opts}");
+}
+
+#[test]
+fn setup_on_sends_no_remembered_mode_or_effort() {
+    let f = fx(sub_script());
+    use_setup(&f, true);
+    f.core
+        .update_settings(hmux_core::settings::Settings { claude_mode: "acceptEdits".into(), claude_effort: Some("low".into()), ..f.core.settings() })
+        .unwrap();
+    ready(&f);
+    let seen = lock(&f.fake.seen);
+    assert!(!seen.methods.iter().any(|m| m == "session/set_mode"), "{:?}", seen.methods);
+    assert!(seen.set_mode.is_none());
+    assert!(seen.set_configs.is_empty(), "{:?}", seen.set_configs);
+}
+
+#[test]
+fn setup_on_still_applies_explicit_default_model() {
+    let f = fx(sub_script());
+    use_setup(&f, true);
+    saved(&f, Some("opus"), Some("low"));
+    ready(&f);
+    assert_eq!(lock(&f.fake.seen).set_configs, [json!({"sessionId": "sess-1", "configId": "model", "value": "opus"})]);
+}
+
+#[test]
+fn setup_on_footer_pick_is_not_saved() {
+    let f = fx(sub_script());
+    use_setup(&f, true);
+    ready(&f);
+    f.rt.set_config(&f.id, "effort", "low").unwrap();
+    f.rt.set_config(&f.id, "mode", "bypassPermissions").unwrap();
+    wait_for("picks applied", || {
+        let c = f.rt.config(&f.id);
+        c.iter().any(|o| o.id == "effort" && o.current == "low") && c.iter().any(|o| o.id == "mode" && o.current == "bypassPermissions")
+    });
+    assert_eq!(f.core.settings().claude_effort, None);
+    assert_eq!(f.core.settings().claude_mode, "default");
+}
+
+#[test]
+fn setup_on_subagent_still_gets_the_leads_mode() {
+    let f = fx(sub_script());
+    use_setup(&f, true);
+    ready(&f);
+    f.rt.set_config(&f.id, "mode", "bypassPermissions").unwrap();
+    wait_for("lead mode", || f.rt.config(&f.id).iter().any(|o| o.id == "mode" && o.current == "bypassPermissions"));
+    let s = spawn(&f, "tests", "go");
+    sub_ready(&f, &s);
+    assert_eq!(lock(&f.fake.seen).set_mode, Some(json!({"sessionId": "sess-1", "modeId": "bypassPermissions"})));
 }

@@ -77,6 +77,10 @@ pub struct Settings {
     pub auto_compact: bool,
     /// Percent of the context window, `MIN..=MAX_AUTO_COMPACT_THRESHOLD`.
     pub auto_compact_threshold: u8,
+    /// Claude tabs load the owner's Claude Code settings, plugins, skills,
+    /// hooks and CLAUDE.md, and start with Claude Code's own model, effort and
+    /// mode instead of hmux's remembered picks.
+    pub use_default_settings: bool,
 }
 
 impl Default for Settings {
@@ -98,6 +102,7 @@ impl Default for Settings {
             claude_effort: None,
             auto_compact: true,
             auto_compact_threshold: DEFAULT_AUTO_COMPACT_THRESHOLD,
+            use_default_settings: true,
         }
     }
 }
@@ -246,6 +251,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn use_default_settings_defaults_true() {
+        assert!(Settings::default().use_default_settings);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, r#"{"sound":false}"#).unwrap();
+        assert!(Settings::load(&p).use_default_settings);
+        std::fs::write(&p, r#"{"useDefaultSettings":false}"#).unwrap();
+        assert!(!Settings::load(&p).use_default_settings);
+    }
+
+    #[test]
     fn claude_mode_defaults_to_manual_and_rejects_unknown_modes() {
         assert_eq!(Settings::default().claude_mode, "default");
         for m in CLAUDE_MODES {
@@ -292,7 +308,7 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true})
         );
     }
 
@@ -396,6 +412,7 @@ mod tests {
             claude_effort: Some("high".into()),
             auto_compact: false,
             auto_compact_threshold: 75,
+            use_default_settings: false,
         };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);

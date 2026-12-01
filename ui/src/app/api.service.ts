@@ -294,6 +294,8 @@ export interface SettingsDto {
   autoCompact?: boolean;
   /** Percent of the context window, 50–95. */
   autoCompactThreshold?: number;
+  /** Claude tabs load your Claude Code settings, plugins, skills, hooks and CLAUDE.md, and start with its model, effort and mode. */
+  useDefaultSettings?: boolean;
 }
 /** One Claude plan rate-limit window. */
 export interface UsageWindowDto {
