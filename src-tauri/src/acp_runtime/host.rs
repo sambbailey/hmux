@@ -126,9 +126,12 @@ impl Host {
             "--".into(),
             spec.program.to_string_lossy().into_owned(),
         ];
-        self.tmux
-            .new_session(&SessionSpec { name: name.clone(), cwd: cwd.to_path_buf(), env: Vec::new(), command })
-            .map_err(|e| missing(format!("tmux: {e}")))?;
+        // The relay deletes the env file once it starts; on any failure
+        // before that, do it here.
+        if let Err(e) = self.tmux.new_session(&SessionSpec { name: name.clone(), cwd: cwd.to_path_buf(), env: Vec::new(), command }) {
+            let _ = std::fs::remove_file(&env_file);
+            return Err(missing(format!("tmux: {e}")));
+        }
         let deadline = Instant::now() + SOCKET_WAIT;
         let stream = loop {
             if let Ok(s) = UnixStream::connect(&sock) {
@@ -136,12 +139,14 @@ impl Host {
             }
             if Instant::now() >= deadline {
                 kill_session(&self.tmux, agent_id);
+                let _ = std::fs::remove_file(&env_file);
                 return Err(missing(sock.display().to_string()));
             }
             std::thread::sleep(Duration::from_millis(50));
         };
         self.finish(agent_id, stream).ok_or_else(|| {
             kill_session(&self.tmux, agent_id);
+            let _ = std::fs::remove_file(&env_file);
             missing(sock.display().to_string())
         })
     }
@@ -327,6 +332,15 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_launch_leaves_no_env_file() {
+        let Some(f) = fx() else { return };
+        let spec = echo_spec(f.dir.path());
+        let gone = f.dir.path().join("no-such-dir");
+        assert!(f.host.launch("a1", &spec, &gone).is_err());
+        assert!(!f.host.dir("a1").join("env").exists());
+    }
+
+    #[test]
     fn relaunch_keeps_the_new_socket() {
         let Some(f) = fx() else { return };
         let spec = echo_spec(f.dir.path());
@@ -343,7 +357,7 @@ mod tests {
         let Some(f) = fx() else { return };
         use std::os::unix::fs::PermissionsExt;
         let p = f.dir.path().join("env-adapter.sh");
-        std::fs::write(&p, "#!/bin/sh\n/usr/bin/env\nsleep 30\n").unwrap();
+        std::fs::write(&p, "#!/bin/sh\nprintf 'VAR=%s\\nTMUX=%s\\nTERM_PROGRAM=%s\\nPANE=%s\\nEND\\n' \"$HMUX_TEST_VAR\" \"${TMUX-unset}\" \"${TERM_PROGRAM-unset}\" \"${TMUX_PANE-unset}\"\nexec cat\n").unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         let spec = LaunchSpec {
             program: p,
@@ -352,12 +366,22 @@ mod tests {
         };
         let mut sp = f.host.launch("a1", &spec, f.dir.path()).unwrap();
         assert!(!f.host.dir("a1").join("env").exists());
-        // `env` runs before the client attaches; its output is in the replay.
-        let mut got = lines(&mut sp, 3);
-        // The env lines may land just before or after the live marker.
-        got.retain(|l| l != r#"{"live":true}"#);
-        got.sort();
-        assert_eq!(got, vec![">HMUX_TEST_VAR=yes", ">PATH=/usr/bin:/bin"]);
+        let mut got = Vec::new();
+        // One reader throughout: a fresh BufReader per line would drop what
+        // the previous one buffered.
+        let mut r = BufReader::new(&mut sp.stdout);
+        loop {
+            let mut l = String::new();
+            assert!(r.read_line(&mut l).unwrap() > 0, "stream ended before END: {got:?}");
+            let l = l.trim_end().to_string();
+            if l == ">END" {
+                break;
+            }
+            if l != r#"{"live":true}"# {
+                got.push(l);
+            }
+        }
+        assert_eq!(got, vec![">VAR=yes", ">TMUX=unset", ">TERM_PROGRAM=unset", ">PANE=unset"]);
         f.host.kill("a1");
     }
 
