@@ -1163,6 +1163,17 @@ impl AcpRuntime {
     /// Reconnect every Claude tab whose adapter is still running; the number reconnected.
     pub fn reconnect_all(&self) -> usize {
         let Some(attacher) = lock(&self.0.attacher).clone() else { return 0 };
+        // Until every tab is reached, a subagent not reconnected yet may be running:
+        // no lead's run counts as over (see `chips_to_remove`).
+        use std::sync::atomic::Ordering::SeqCst;
+        self.0.subs.reconnecting.fetch_add(1, SeqCst);
+        struct Done<'a>(&'a std::sync::atomic::AtomicUsize);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, SeqCst);
+            }
+        }
+        let _done = Done(&self.0.subs.reconnecting);
         let ids: Vec<String> = {
             let store = lock(&self.0.core.store);
             store.workspaces.iter().flat_map(|w| w.agents.iter()).filter(|a| a.acp.is_some()).map(|a| a.id.0.clone()).collect()
@@ -1228,6 +1239,7 @@ impl AcpRuntime {
             }
             self.set_status(&id, Status::Idle, "host gone", false);
         }
+        self.report_lost_turns();
     }
 
     /// App exit: adapters that outlive hmux (tmux hosts) are let go, still running;

@@ -172,6 +172,8 @@ pub struct Shared {
     keep_chips: std::sync::atomic::AtomicBool,
     /// Auto-tidy is on unless this is set (only tests switch it off).
     no_tidy: std::sync::atomic::AtomicBool,
+    /// `reconnect_all` calls in progress: a subagent not reached yet may still be running.
+    pub(super) reconnecting: std::sync::atomic::AtomicUsize,
     /// Where the hmux request socket and `hmux-hook` are, once the app has
     /// switched the subagent tools on.
     mcp: Mutex<Option<(String, String)>>,
@@ -503,6 +505,32 @@ impl AcpRuntime {
         }
     }
 
+    /// After `reconnect_all` at startup: a subagent turn saved as owed whose host is gone
+    /// (it died while hmux was closed) will never end. Its lead hears that its adapter
+    /// stopped, as for a crash, and nothing is left owed.
+    pub(super) fn report_lost_turns(&self) {
+        let lost: Vec<(String, String, Origin)> = {
+            let store = lock(&self.0.core.store);
+            store
+                .workspaces
+                .iter()
+                .flat_map(|w| w.agents.iter())
+                .filter_map(|a| {
+                    let i = a.acp.as_ref()?;
+                    let origin = Origin::parse(&i.turn.as_ref()?.origin).unwrap_or_default();
+                    Some((a.id.0.clone(), i.parent_id.clone()?, origin))
+                })
+                .collect()
+        };
+        for (sub, lead, origin) in lost {
+            if self.tabs().get(&sub).is_some_and(|t| t.conn.is_some() || t.launching.is_some()) {
+                continue;
+            }
+            eventlog::log(format!("acp {sub} saved turn lost with its host"));
+            self.route_to_lead(&sub, &lead, origin, "its adapter stopped".to_string(), true);
+        }
+    }
+
     /// The tab's adapter is being ended mid-turn (Stop, restart): a lead
     /// waiting on it gets [`AcpError::SubagentStopped`], and the tab is idle.
     pub(super) fn end_turn_stopped(&self, agent_id: &str, tab: &mut Tab) {
@@ -732,12 +760,25 @@ impl AcpRuntime {
     }
 
     /// Stopped subagents (chips) of leads whose run is over: the lead is idle with no wake
-    /// owed and none of its subagents is working. Teammates, ones the owner typed to, and the one
-    /// on screen stay.
+    /// owed, and none of its subagents is working, being rebuilt from its host's log,
+    /// starting, or owes the lead a turn. Nothing is judged while tabs are still being
+    /// reconnected (one not reached yet may be running). Teammates, ones the owner typed
+    /// to, and the one on screen stay.
     fn chips_to_remove(&self, tabs: &HashMap<String, Tab>, focused: Option<&str>) -> Vec<(String, String)> {
-        let up = |id: &str| tabs.get(id).is_some_and(|t| t.conn.is_some() || t.state() != AcpTabState::NotStarted);
+        if self.0.subs.reconnecting.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            return Vec::new();
+        }
+        let up = |id: &str| tabs.get(id).is_some_and(|t| t.conn.is_some() || t.launching.is_some() || t.state() != AcpTabState::NotStarted);
         let busy = |id: &str| {
-            tabs.get(id).is_some_and(|t| t.turn_origin.is_some() || t.queued.is_some() || !t.queue.is_empty() || !matches!(t.state(), AcpTabState::Ready | AcpTabState::NotStarted))
+            tabs.get(id).is_some_and(|t| {
+                t.quiet
+                    || t.reattaching
+                    || t.launching.is_some()
+                    || t.turn_origin.is_some()
+                    || t.queued.is_some()
+                    || !t.queue.is_empty()
+                    || !matches!(t.state(), AcpTabState::Ready | AcpTabState::NotStarted)
+            })
         };
         let store = lock(&self.0.core.store);
         let mut by_lead: HashMap<&str, Vec<&hmux_core::store::Agent>> = HashMap::new();
@@ -749,7 +790,9 @@ impl AcpRuntime {
         let mut out = Vec::new();
         for (lead, subs) in by_lead {
             let wake_owed = store.agent(&AgentId(lead.to_string())).and_then(|a| a.acp.as_ref()).is_some_and(|i| !i.pending_wakes.is_empty());
-            if wake_owed || busy(lead) || subs.iter().any(|s| busy(&s.id.0)) {
+            // A saved turn is one whose end hmux has not handled yet: its report is still to come.
+            let turn_owed = |s: &hmux_core::store::Agent| s.acp.as_ref().is_some_and(|i| i.turn.is_some());
+            if wake_owed || busy(lead) || subs.iter().any(|s| busy(&s.id.0) || turn_owed(s)) {
                 continue;
             }
             for s in subs {

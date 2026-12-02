@@ -3344,6 +3344,11 @@ impl Write for RecWrite {
 /// Install an attacher whose connections replay `streams[agent]` (one line each) and
 /// stay open for live lines; agents not listed have no running adapter.
 fn attach(f: &Fx, streams: Vec<(String, Vec<String>)>) -> HashMap<String, Attached> {
+    attach_slow(f, streams, "", 0)
+}
+
+/// [`attach`] where connecting to `slow` takes `ms` (socket I/O, as a busy host's relay).
+fn attach_slow(f: &Fx, streams: Vec<(String, Vec<String>)>, slow: &str, ms: u64) -> HashMap<String, Attached> {
     let mut handles = HashMap::new();
     let mut conns: HashMap<String, Spawned> = HashMap::new();
     for (agent, lines) in streams {
@@ -3366,7 +3371,13 @@ fn attach(f: &Fx, streams: Vec<(String, Vec<String>)>) -> HashMap<String, Attach
         handles.insert(agent, Attached { live: Some(w), written, killed });
     }
     let conns = Mutex::new(conns);
-    f.rt.set_attacher(Arc::new(move |agent: &str| lock(&conns).remove(agent)));
+    let slow = slow.to_string();
+    f.rt.set_attacher(Arc::new(move |agent: &str| {
+        if agent == slow {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
+        lock(&conns).remove(agent)
+    }));
     handles
 }
 
@@ -3733,6 +3744,59 @@ fn a_report_whose_prompt_was_written_before_a_crash_is_not_sent_again() {
     let info = lead_info(&f);
     assert!(info.pending_wakes.is_empty() && info.pending_notes.is_empty(), "{:?} {:?}", info.pending_wakes, info.pending_notes);
     assert_eq!(h[&f.id].written(), "", "delivered once, by the hmux that wrote it");
+}
+
+#[test]
+fn reconnecting_never_removes_a_subagent_that_is_still_running() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    f.rt.set_auto_tidy(true);
+    f.rt.set_keep_chips(false);
+    // A chip left from an earlier run, and a subagent the lead started that was still working at the quit.
+    let chip = stored_sub(&f, "s1");
+    let long = stored_sub(&f, "long2");
+    set_turn(&f, &long, "lead", 4);
+    // The lead's own turn ended while hmux was closed; reconnecting to `long2` comes later.
+    let mut h = attach_slow(&f, vec![
+        (f.id.clone(), vec![sent(prompt_req(3, "plan")), out(chunk("planned")), out(end_turn(3)), LIVE.into()]),
+        (long.clone(), vec![sent(prompt_req(4, "count")), LIVE.into()]),
+    ], &long, 400);
+    assert_eq!(f.rt.reconnect_all(), 2);
+    wait_for("long2 running", || f.rt.state(&long) == AcpTabState::Running);
+    let ids: Vec<String> = f.rt.subagents(&f.id).into_iter().map(|s| s.id).collect();
+    assert!(ids.contains(&long), "the running subagent was removed during the reconnect: {ids:?}");
+    assert!(!h[&long].killed.load(Ordering::SeqCst), "and stopped");
+    assert!(ids.contains(&chip), "the run is not over while a subagent works");
+    let live = h.get_mut(&long).unwrap();
+    live.send(&out(chunk("done it")));
+    live.send(&out(end_turn(4)));
+    wait_for("lead woken with the report", || h[&f.id].written().contains(r#"[Subagent \"long2\" replied: done it]"#));
+}
+
+#[test]
+fn the_run_is_not_over_while_a_subagent_is_replaying_or_owes_a_turn() {
+    let f = fx(Script::default());
+    f.rt.set_auto_tidy(true);
+    f.rt.set_keep_chips(false);
+    let chip = stored_sub(&f, "chip");
+    let owed = stored_sub(&f, "owed");
+    set_turn(&f, &owed, "lead", 4);
+    f.rt.tidy_due();
+    let ids: Vec<String> = f.rt.subagents(&f.id).into_iter().map(|s| s.id).collect();
+    assert_eq!(ids, vec![chip.clone(), owed.clone()], "a subagent with a turn still to report keeps the run open");
+}
+
+#[test]
+fn a_subagent_turn_lost_with_its_host_while_closed_is_reported_and_settles() {
+    let f = fx(Script::default());
+    let sub = stored_sub(&f, "helper");
+    set_turn(&f, &sub, "lead", 4);
+    let _h = attach(&f, vec![]);
+    assert_eq!(f.rt.reconnect_all(), 0);
+    f.rt.idle_unreconnected();
+    assert_eq!(stored_turn(&f, &sub), None, "nothing is left owed by a host that is gone");
+    let wakes = lead_info(&f).pending_wakes;
+    assert!(wakes.len() == 1 && wakes[0].contains("helper") && wakes[0].contains("its adapter stopped"), "{wakes:?}");
 }
 
 #[test]
