@@ -3634,3 +3634,102 @@ fn quitting_never_ends_a_host() {
     assert!(!f.fake.killed.load(Ordering::SeqCst));
 }
 
+// ---- Through a real relay in tmux ----
+
+#[test]
+fn a_hosted_tab_runs_detaches_reconnects_and_stops_through_a_real_relay() {
+    use hmux_core::tmux::Tmux;
+    let Some(hook) = host::test_hook_bin() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::at(dir.path());
+    paths.ensure().unwrap();
+    let mut store = Store::load(&paths.store).unwrap();
+    let ws = store.add_workspace("p", dir.path()).unwrap().0;
+    let id = store.add_acp_agent(&ws, None, "claude").unwrap().0;
+    let banners = Arc::new(Banners::default());
+    let tmux = Tmux::new(&format!("hmux-test-acprt-{}", std::process::id()), paths.tmux_conf.clone()).unwrap();
+    struct EndServer(Tmux);
+    impl Drop for EndServer {
+        fn drop(&mut self) {
+            let _ = self.0.kill_server();
+        }
+    }
+    let _server = EndServer(tmux.clone());
+    let core = Arc::new(CoreState::new(store, paths, Box::new(RecNotify(banners.clone()))));
+    core.update_settings(hmux_core::settings::Settings { use_default_settings: false, ..core.settings() }).unwrap();
+
+    // Just enough ACP: initialize, session/new, any other request, and a one-line reply to a prompt.
+    let pidfile = dir.path().join("adapter.pid");
+    let script = dir.path().join("fake-acp.sh");
+    std::fs::write(&script, format!(r#"#!/bin/sh
+echo $$ > '{pid}'
+while IFS= read -r l; do
+  id=$(printf '%s' "$l" | sed -n 's/^{{[^{{]*"id":\([0-9]*\).*/\1/p')
+  [ -z "$id" ] && continue
+  case "$l" in
+    *'"method":"initialize"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentCapabilities":{{"loadSession":false}}}}}}\n' "$id" ;;
+    *'"method":"session/new"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"s1"}}}}\n' "$id" ;;
+    *'"method":"session/prompt"'*)
+      printf '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"pong"}}}}}}}}\n'
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"stopReason":"end_turn"}}}}\n' "$id" ;;
+    *) printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id" ;;
+  esac
+done
+"#, pid = pidfile.display())).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let spec = launch::LaunchSpec { program: script, cwd: dir.path().to_path_buf(), env: vec![("PATH".into(), "/usr/bin:/bin".into())] };
+    let root = dir.path().join("acp");
+    let host = Arc::new(host::Host::new(tmux.clone(), root.clone(), hook));
+    let launcher = host::host_launcher_with(host.clone(), move |_| Ok(spec.clone()));
+    let runtime = |sink: Arc<RecSink>| {
+        let rt = AcpRuntime::new(core.clone(), sink, launcher.clone());
+        rt.set_auto_tidy(false);
+        let (a, k) = (host.clone(), host.clone());
+        rt.set_attacher(Arc::new(move |id: &str| a.attach(id)));
+        rt.set_killer(Arc::new(move |id: &str| k.kill(id)));
+        rt
+    };
+    let texts_of = |rt: &AcpRuntime| -> Vec<String> {
+        rt.blocks(&id, 0)
+            .into_iter()
+            .filter_map(|b| match b.block {
+                Block::Text { text } | Block::Prompt { text } => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let rt = runtime(Arc::new(RecSink::default()));
+    rt.prompt(&id, "ping").unwrap();
+    wait_for("reply", || rt.state(&id) == AcpTabState::Ready && texts_of(&rt) == ["ping", "pong"]);
+    let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+
+    // Quit: the adapter keeps running in its session.
+    rt.detach_all();
+    assert!(host.is_live(&id));
+    // SAFETY: signal 0 only checks existence.
+    assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "adapter ended at detach");
+    let banners_before = lock(&banners.0).len();
+
+    // Relaunch: a new runtime reconnects and rebuilds the tab from the relay's log.
+    let sink = Arc::new(RecSink::default());
+    let rt = runtime(sink.clone());
+    assert_eq!(rt.reconnect_all(), 1);
+    wait_for("rebuilt", || rt.state(&id) == AcpTabState::Ready && texts_of(&rt) == ["ping", "pong"]);
+    settle();
+    assert_eq!(lock(&banners.0).len(), banners_before, "no alerts for the past");
+    assert!(!lock(&sink.statuses).iter().any(|(_, s)| matches!(s, Status::Done | Status::NeedsYou)));
+
+    // Live again.
+    rt.prompt(&id, "again").unwrap();
+    wait_for("second reply", || rt.state(&id) == AcpTabState::Ready && texts_of(&rt) == ["ping", "pong", "again", "pong"]);
+
+    // Stop: session, adapter and tab dir all go.
+    rt.stop(&id);
+    assert!(!tmux.has_session(&host::session_name(&id)).unwrap());
+    wait_for("adapter gone", || unsafe { libc::kill(pid, 0) } != 0);
+    assert!(!root.join(&id).exists(), "tab dir left behind");
+}
