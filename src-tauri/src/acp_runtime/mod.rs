@@ -12,6 +12,7 @@
 pub mod app;
 pub mod auth;
 pub mod blocks;
+mod elicit;
 pub mod host;
 pub mod launch;
 pub mod mcp;
@@ -37,6 +38,7 @@ use crate::app_state::{lock, now_ms, CoreState};
 use crate::eventlog;
 use crate::hooks_runtime::{handle_msg_with, EventSink};
 pub use blocks::{Block, ChatBlock, Conversation};
+pub use elicit::{FieldKind, QuestionField, QuestionOption};
 pub use launch::LaunchError;
 pub use notes::Origin;
 pub use subagents::SpawnOpts;
