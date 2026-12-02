@@ -75,6 +75,12 @@ struct Script {
     steer_outcome: Option<String>,
     /// Every steer fails with this message.
     steer_error: Option<String>,
+    /// Advertise `claudeCode.promptQueueing`: a prompt sent mid-turn waits in
+    /// Claude Code's queue.
+    queueing: bool,
+    /// Claude takes a waiting prompt in this long after it arrives: the running
+    /// turn ends (`end_turn`) and the prompt's turn goes on. `None`: never.
+    fold_after_ms: Option<u64>,
 }
 
 #[derive(Default)]
@@ -123,6 +129,7 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
     std::thread::spawn(move || {
         let sid = "sess-1";
         let mut prompt_id: Option<Value> = None;
+        let mut queued_ids: Vec<Value> = Vec::new();
         let mut perm_sent = false;
         let mut cfg = script.config.clone();
         if script.live_marker {
@@ -145,7 +152,7 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
             let id = m.get("id").cloned();
             match (method.as_deref(), id) {
                 (Some("initialize"), Some(id)) => send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {
-                    "protocolVersion": 1, "agentCapabilities": {"loadSession": script.load}, "authMethods": [],
+                    "protocolVersion": 1, "agentCapabilities": {"loadSession": script.load, "_meta": {"claudeCode": {"promptQueueing": script.queueing}}}, "authMethods": [],
                     "_meta": {"steering": {"supported": script.steering}}}})),
                 (Some("_session/steering"), Some(id)) => {
                     lock(&seen).steers.push(m["params"].clone());
@@ -221,6 +228,20 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                         send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {}}));
                     }
                 }
+                (Some("session/prompt"), Some(id)) if script.queueing && prompt_id.is_some() => {
+                    // Mid-turn: into Claude Code's queue.
+                    match script.fold_after_ms {
+                        Some(ms) => {
+                            let first = prompt_id.replace(id).unwrap();
+                            let mut w = out.try_clone().unwrap();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(ms));
+                                send(&mut w, json!({"jsonrpc": "2.0", "id": first, "result": {"stopReason": "end_turn"}}));
+                            });
+                        }
+                        None => queued_ids.push(id),
+                    }
+                }
                 (Some("session/prompt"), Some(id)) => {
                     if let Some(msg) = &script.crash_with {
                         writeln!(err, "{msg}").unwrap();
@@ -255,6 +276,9 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                 (Some("session/cancel"), None) => {
                     if let Some(pid) = prompt_id.take() {
                         send(&mut out, json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "cancelled"}}));
+                    }
+                    for q in queued_ids.drain(..) {
+                        send(&mut out, json!({"jsonrpc": "2.0", "id": q, "result": {"stopReason": "cancelled"}}));
                     }
                 }
                 (None, Some(id)) if script.two_permissions && (id == json!(900) || id == json!(901)) => {
@@ -1161,63 +1185,72 @@ fn steer_texts(f: &Fx) -> Vec<String> {
     lock(&f.fake.seen).steers.iter().map(|p| p["prompt"][0]["text"].as_str().unwrap_or_default().to_string()).collect()
 }
 
+fn queue_sent(f: &Fx) -> Vec<(String, bool)> {
+    f.rt.queue(&f.id).into_iter().map(|q| (q.text, q.sent)).collect()
+}
+
 #[test]
-fn a_prompt_sent_mid_turn_steers_the_running_turn_when_the_adapter_can() {
-    let f = fx(Script { hang: true, steering: true, ..Script::default() });
+fn a_prompt_sent_mid_turn_waits_in_claude_codes_queue_until_claude_takes_it_in() {
+    let f = fx(Script { hang: true, queueing: true, fold_after_ms: Some(400), ..Script::default() });
     f.rt.prompt(&f.id, "first").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.prompt_with_files(&f.id, "second", &["/a/b.txt".to_string()]).unwrap();
+    wait_for("sent at once", || sent_prompts(&f) == ["first", "second"]);
+    assert_eq!(queue_sent(&f), [("second".to_string(), true)], "shown as waiting for Claude");
+    assert_eq!(prompt_texts(&f), ["first"], "not in the transcript yet");
+    assert!(f.rt.unqueue(&f.id, f.rt.queue(&f.id)[0].id).is_none(), "can't be taken back");
+    wait_for("taken in", || prompt_texts(&f) == ["first", "second\n\n@b.txt"]);
+    assert!(f.rt.queue(&f.id).is_empty());
+    settle();
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running, "the turn goes on");
+    assert_eq!(status(&f), Status::Running);
+    assert!(steer_texts(&f).is_empty(), "nothing interrupted");
+}
+
+#[test]
+fn stopping_returns_messages_claude_had_not_taken_in_to_the_queue() {
+    let f = fx(Script { hang: true, queueing: true, ..Script::default() });
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.prompt(&f.id, "second").unwrap();
+    wait_for("sent", || sent_prompts(&f) == ["first", "second"]);
+    f.rt.cancel(&f.id);
+    wait_for("back in the queue", || queue_sent(&f) == [("second".to_string(), false)]);
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    settle();
+    assert_eq!(sent_prompts(&f), ["first", "second"], "not sent again by itself");
+    assert_eq!(prompt_texts(&f), ["first"]);
+}
+
+#[test]
+fn send_now_steers_a_queued_message_into_the_turn() {
+    let f = fx(Script { hang: true, steering: true, ..Script::default() });
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.prompt(&f.id, "second").unwrap();
+    assert_eq!(queued_texts(&f), ["second"], "no promptQueueing: hmux's queue");
+    f.rt.send_now(&f.id, f.rt.queue(&f.id)[0].id).unwrap();
     wait_for("steered", || steer_texts(&f) == ["second"]);
     let p = lock(&f.fake.seen).steers[0].clone();
-    assert_eq!(p["sessionId"], json!("sess-1"));
-    assert_eq!(p["prompt"][1]["type"], json!("resource_link"), "files go with it");
-    assert_eq!(p["_meta"]["steering"]["idleBehavior"], json!("promptRequired"), "hmux sends it itself when idle");
-    assert!(f.rt.queue(&f.id).is_empty(), "never queued");
-    assert_eq!(sent_prompts(&f), ["first"], "no second prompt");
-    wait_for("shown in the transcript", || prompt_texts(&f) == ["first", "second\n\n@b.txt"]);
+    assert_eq!(p["_meta"]["steering"]["idleBehavior"], json!("promptRequired"));
+    assert!(!lock(&f.fake.seen).methods.iter().any(|m| m == "session/cancel"), "not stopped");
+    wait_for("shown", || prompt_texts(&f) == ["first", "second"]);
+    assert!(f.rt.queue(&f.id).is_empty());
     assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
 }
 
 #[test]
-fn a_prompt_sent_while_a_card_is_open_steers_too() {
-    let f = fx(Script { permission: true, steering: true, ..Script::default() });
-    f.rt.prompt(&f.id, "first").unwrap();
-    wait_for("permission", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
-    f.rt.prompt(&f.id, "second").unwrap();
-    wait_for("steered", || steer_texts(&f) == ["second"]);
-    assert!(f.rt.queue(&f.id).is_empty());
-    assert!(matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }), "the card stays");
-}
-
-#[test]
 fn a_steer_the_adapter_says_came_too_late_is_sent_as_a_prompt() {
-    let f = fx(Script { hang: true, steering: true, steer_outcome: Some("promptRequired".into()), ..Script::default() });
-    f.rt.prompt(&f.id, "first").unwrap();
-    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
-    f.rt.prompt(&f.id, "second").unwrap();
-    // Still running here (the fake hangs): it waits for the turn like before.
-    wait_for("queued", || queued_texts(&f) == ["second"]);
-    let id = f.rt.queue(&f.id)[0].id;
-    f.rt.send_now(&f.id, id).unwrap();
-    wait_for("sent after the turn", || sent_prompts(&f) == ["first", "second"]);
-    assert_eq!(prompt_texts(&f), ["first", "second"], "shown once");
-}
-
-#[test]
-fn a_steer_answered_when_the_tab_is_idle_goes_out_as_a_prompt_at_once() {
     let f = fx(Script { steering: true, steer_outcome: Some("promptRequired".into()), ..Script::default() });
     ready(&f);
     // Sent while the turn ran; the turn ended before the adapter answered it.
     {
         let mut tabs = lock(&f.rt.0.tabs);
         let tab = tabs.get_mut(&f.id).unwrap();
-        tab.state = Some(AcpTabState::Running);
-        f.rt.steer(&f.id, tab, AcpQueued { id: 9, text: "late".into(), files: vec![], origin: Origin::Owner });
-        tab.state = Some(AcpTabState::Ready);
+        f.rt.steer(&f.id, tab, AcpQueued { id: 9, text: "late".into(), files: vec![], origin: Origin::Owner, sent: false });
     }
     wait_for("sent", || sent_prompts(&f) == ["hi", "late"]);
     assert_eq!(prompt_texts(&f), ["hi", "late"]);
-    assert!(f.rt.queue(&f.id).is_empty());
 }
 
 #[test]
@@ -1226,20 +1259,23 @@ fn a_failed_steer_falls_back_to_the_queue() {
     f.rt.prompt(&f.id, "first").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.prompt(&f.id, "second").unwrap();
-    wait_for("queued", || queued_texts(&f) == ["second"]);
+    f.rt.send_now(&f.id, f.rt.queue(&f.id)[0].id).unwrap();
+    wait_for("steer tried", || steer_texts(&f) == ["second"]);
+    wait_for("queued again", || queued_texts(&f) == ["second"]);
     assert_eq!(f.rt.state(&f.id), AcpTabState::Running, "not a crash");
     assert_eq!(prompt_texts(&f), ["first"], "not shown as sent");
 }
 
 #[test]
-fn without_steering_support_a_mid_turn_prompt_still_queues() {
-    let f = fx(Script { hang: true, ..Script::default() });
+fn without_prompt_queueing_a_mid_turn_prompt_waits_in_hmuxs_queue() {
+    let f = fx(Script { hang: true, steering: true, ..Script::default() });
     f.rt.prompt(&f.id, "first").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.prompt(&f.id, "second").unwrap();
-    assert_eq!(queued_texts(&f), ["second"]);
+    assert_eq!(queue_sent(&f), [("second".to_string(), false)]);
     settle();
-    assert!(steer_texts(&f).is_empty());
+    assert_eq!(sent_prompts(&f), ["first"]);
+    assert!(steer_texts(&f).is_empty(), "typing never interrupts");
 }
 
 #[test]
@@ -1271,7 +1307,7 @@ fn send_now_while_idle_sends_at_once() {
     let f = fx(Script::default());
     ready(&f);
     // Queued while busy, then the tab went idle with it still waiting (e.g. after a crash and restart).
-    lock(&f.rt.0.tabs).get_mut(&f.id).unwrap().queue.push_back(AcpQueued { id: 7, text: "later".into(), files: vec![], origin: Origin::Owner });
+    lock(&f.rt.0.tabs).get_mut(&f.id).unwrap().queue.push_back(AcpQueued { id: 7, text: "later".into(), files: vec![], origin: Origin::Owner, sent: false });
     f.rt.send_now(&f.id, 7).unwrap();
     wait_for("sent", || prompt_texts(&f) == ["hi", "later"]);
     assert!(f.rt.queue(&f.id).is_empty());
@@ -4354,10 +4390,11 @@ fn a_replayed_steer_shows_once_when_it_joined_the_turn() {
 }
 
 #[test]
-fn a_queued_message_joins_the_turn_a_reconnect_finds_running() {
+fn a_queued_message_goes_to_claude_codes_queue_when_a_reconnect_finds_a_turn_running() {
     let f = fx(Script::default());
     store_sid(&f);
-    let init_reply = json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}, "_meta": {"steering": {"supported": true}}}});
+    let init_reply = json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1,
+        "agentCapabilities": {"loadSession": true, "_meta": {"claudeCode": {"promptQueueing": true}}}}});
     let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}});
     let mut h = attach(&f, vec![(f.id.clone(), vec![sent(init), out(init_reply), sent(prompt_req(3, "work"))])]);
     assert_eq!(f.rt.reconnect_all(), 1);
@@ -4365,14 +4402,35 @@ fn a_queued_message_joins_the_turn_a_reconnect_finds_running() {
     // Typed while replaying (or left queued by the previous hmux).
     f.rt.prompt(&f.id, "later").unwrap();
     h.get_mut(&f.id).unwrap().send(LIVE);
-    wait_for("steered", || h[&f.id].written().contains("_session/steering"));
-    let w = h[&f.id].written();
-    let v: Value = serde_json::from_str(w.lines().find(|l| l.contains("_session/steering")).unwrap()).unwrap();
-    assert_eq!(v["params"]["prompt"][0]["text"], json!("later"));
-    assert_eq!(prompt_lines(&w, "later"), 0, "not a second prompt");
+    wait_for("sent", || prompt_lines(&h[&f.id].written(), "later") == 1);
+    assert_eq!(queue_sent(&f), [("later".to_string(), true)]);
+    let v: Value = serde_json::from_str(h[&f.id].written().lines().find(|l| l.contains("later")).unwrap()).unwrap();
+    // The turn hands off to it.
+    h.get_mut(&f.id).unwrap().send(&end_turn(3).to_string());
+    wait_for("taken in", || prompt_texts(&f) == ["work", "later"]);
     assert!(f.rt.queue(&f.id).is_empty());
-    h.get_mut(&f.id).unwrap().send(&json!({"jsonrpc": "2.0", "id": v["id"], "result": {"outcome": "injected"}}).to_string());
-    wait_for("shown", || prompt_texts(&f) == ["work", "later"]);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+    h.get_mut(&f.id).unwrap().send(&end_turn(v["id"].as_u64().unwrap()).to_string());
+    wait_for("done", || f.rt.state(&f.id) == AcpTabState::Ready);
+}
+
+#[test]
+fn a_replayed_prompt_sent_mid_turn_shows_once_claude_took_it_in() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let h = attach(&f, vec![(f.id.clone(), vec![
+        sent(prompt_req(3, "work")),
+        sent(prompt_req(4, "also")),
+        out(end_turn(3)),
+        sent(prompt_req(5, "more")),
+        LIVE.into(),
+    ])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || status(&f) == Status::Running);
+    settle();
+    assert_eq!(prompt_texts(&f), ["work", "also"], "taken in once, in order");
+    assert_eq!(queue_sent(&f), [("more".to_string(), true)], "still waiting for Claude");
+    assert_eq!(h[&f.id].written(), "", "nothing sent again");
 }
 
 fn prompt_lines(w: &str, text: &str) -> usize {

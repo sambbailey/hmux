@@ -160,6 +160,9 @@ export class ChatDrafts {
                 <div class="q-item" role="listitem" [class.next]="first">
                   <span class="q-dot" aria-hidden="true"></span>
                   <span class="q-text" [title]="queuedText(m)">{{ queuedText(m) }}</span>
+                  @if (m.sent) {
+                    <span class="q-actions"><span class="q-count" title="Claude reads it at its next step">waiting for Claude</span></span>
+                  } @else {
                   <span class="q-actions">
                     <button type="button" class="q-icon q-remove" aria-label="Remove queued message" title="Remove" (click)="removeQueued(m)">
                       <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 3.25h8M4.75 3.25V2.1h2.5v1.15M3.1 3.25l.5 6.65h4.8l.5-6.65" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -167,8 +170,9 @@ export class ChatDrafts {
                     <button type="button" class="q-icon q-edit" aria-label="Edit queued message" title="Edit" (click)="editQueued(m)">
                       <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.6 2.1 9.9 4.4 4.3 10H2v-2.3zM6.6 3.1l2.3 2.3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>
                     </button>
-                    <button type="button" class="q-now" title="Stop Claude and send this now" (click)="sendNow(m)">Send now</button>
+                    <button type="button" class="q-now" title="Interrupt Claude and send this now" (click)="sendNow(m)">Send now</button>
                   </span>
+                  }
                 </div>
               }
             </div>
@@ -244,7 +248,7 @@ export class ChatDrafts {
             <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="1" y="1" width="8" height="8" rx="1.5" fill="currentColor"/></svg>
           </button>
         } @else {
-          <button type="button" class="send" [title]="busy() ? 'Send (Enter): Claude reads it mid-turn' : 'Send (Enter)'" [attr.aria-label]="'Send'" [disabled]="!canSend()" (click)="send()">
+          <button type="button" class="send" [title]="busy() ? 'Queue (Enter): Claude reads it at its next step' : 'Send (Enter)'" [attr.aria-label]="busy() ? 'Queue message' : 'Send'" [disabled]="!canSend()" (click)="send()">
             <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 10V2M2.5 5.5 6 2l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
         }
@@ -456,7 +460,7 @@ export class ChatPaneComponent implements OnInit {
   /** Files attached to the next message (absolute paths). */
   protected readonly files = signal<string[]>([]);
   protected readonly hasDraft = computed(() => this.draft().trim().length > 0 || this.files().length > 0);
-  /** Mid-turn messages that couldn't join the running turn (the backend sends them when it ends). */
+  /** Mid-turn messages: waiting for Claude to take them in (`sent`), or for the turn to end. */
   protected readonly canSend = computed(() => this.hasDraft());
   /** Messages waiting for the turn to end, oldest first. */
   protected readonly queue = signal<AcpQueued[]>([]);
@@ -537,7 +541,7 @@ export class ChatPaneComponent implements OnInit {
   });
   protected readonly footHint = computed(() => {
     const queued = !this.hasDraft() && this.queue().length > 0;
-    if (this.stoppable()) return this.hasDraft() ? '⏎ send · esc to stop' : queued ? '⌘⏎ send queued now · esc to stop' : 'esc to stop';
+    if (this.stoppable()) return this.hasDraft() ? '⏎ queue · esc to stop' : queued ? '⌘⏎ send queued now · esc to stop' : 'esc to stop';
     if (this.busy()) return '';
     if (queued) return '⏎ send queued';
     return this.expanded() ? '⌘⏎ send · ⏎ new line' : '⏎ send · ⇧⏎ new line';
@@ -830,8 +834,8 @@ export class ChatPaneComponent implements OnInit {
       if (next && (now || !this.stoppable())) this.sendNow(next);
       return;
     }
-    // Mid-turn the backend sends it into the running turn (it shows in the transcript once
-    // Claude takes it) or, when it can't, queues it; either way not as "sending".
+    // Mid-turn the backend queues it (in Claude Code's own queue when it can, which Claude
+    // reads at its next step); it shows in the queue, not as "sending".
     const queued = ['running', 'permission'].includes(this.state().type) || (this.state().type === 'starting' && this.pending() !== null);
     this.draft.set('');
     this.drafts.set(this.agent().id, '');
@@ -888,7 +892,7 @@ export class ChatPaneComponent implements OnInit {
   }
 
   protected clearQueue(): void {
-    for (const m of this.queue()) void this.api.acpUnqueue(this.agent().id, m.id).catch(() => {});
+    for (const m of this.queue().filter((q) => !q.sent)) void this.api.acpUnqueue(this.agent().id, m.id).catch(() => {});
   }
 
   protected removeQueued(m: AcpQueued): void {

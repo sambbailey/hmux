@@ -140,6 +140,8 @@ export interface AcpQueued {
   text: string;
   /** Attached files (absolute paths). */
   files: string[];
+  /** Already in Claude Code's queue: Claude takes it in at its next step; can't be edited or removed. */
+  sent?: boolean;
 }
 export interface AcpQueueEvent {
   agentId: string;
