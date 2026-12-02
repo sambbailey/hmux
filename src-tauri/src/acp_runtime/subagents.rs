@@ -290,6 +290,11 @@ impl AcpRuntime {
         t
     }
 
+    /// The lead was reconnected after an hmux restart (its token is gone until it restarts).
+    pub(super) fn was_reconnected(&self, agent_id: &str) -> bool {
+        lock(&self.0.tabs).get(agent_id).is_some_and(|t| t.reconnected)
+    }
+
     pub(super) fn token_ok(&self, lead: &str, token: &str) -> bool {
         !token.is_empty() && lock(&self.0.subs.tokens).get(lead).is_some_and(|t| t == token)
     }
@@ -369,6 +374,10 @@ impl AcpRuntime {
             e.final_msg = msg.clone();
         }
         self.0.subs.cv.notify_all();
+        if tab.quiet {
+            // A turn that ended while hmux was closed: recorded, but nobody is told or tidied.
+            return;
+        }
         if end == TurnEnd::Done && origin == Some(Origin::Lead) && !tab.owner_touched && !tab.teammate {
             self.schedule_tidy(agent_id);
         }
@@ -691,6 +700,14 @@ impl AcpRuntime {
                     self.roll_eval(agent_id, r);
                 }
             }
+        }
+    }
+
+    /// Re-apply a lead's roll-up to its status (after something else set it).
+    pub(super) fn reeval_roll(&self, lead: &str) {
+        let mut roll = lock(&self.0.subs.roll);
+        if let Some(r) = roll.get_mut(lead) {
+            self.roll_eval(lead, r);
         }
     }
 
