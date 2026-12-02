@@ -318,6 +318,28 @@ pub type Attacher = Arc<dyn Fn(&str) -> Option<Spawned> + Send + Sync>;
 /// connection to it: one never reconnected, or lost.
 pub type Killer = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// How much of a tmux host's log a connection had handled when it dropped.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Seen {
+    /// `>` lines, replayed and live.
+    out: u64,
+    /// Log lines (`<` and `>`) of the replay, up to its live marker.
+    log: u64,
+}
+
+/// Where a connection's reader picks up the host's log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Resume {
+    /// A new connection: everything in the replay is new to the tab.
+    Fresh,
+    /// A reconnect of a live tab: its own `<` lines and the first `out` `>`
+    /// lines were handled already; the rest is live.
+    Live { out: u64 },
+    /// A reconnect of a tab still rebuilding quietly: the first `seen.log`
+    /// log lines were handled already; the rest is rebuilt quietly as before.
+    Replay { seen: Seen },
+}
+
 /// What an outstanding request of ours was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pending {
@@ -743,7 +765,7 @@ impl AcpRuntime {
                 }));
                 tab.conn = Some(conn);
                 eventlog::log(format!("acp {agent_id} start gen {gen}"));
-                self.spawn_readers(agent_id, gen, sp.stdout, sp.stderr, None);
+                self.spawn_readers(agent_id, gen, sp.stdout, sp.stderr, Resume::Fresh);
             }
             Err(e) => {
                 eventlog::log(format!("acp {agent_id} launch failed: {e}"));
@@ -1031,7 +1053,7 @@ impl AcpRuntime {
             tab.reconnected = true;
             self.set_state(&id, tab, AcpTabState::Starting);
             eventlog::log(format!("acp {id} reconnect gen {gen}"));
-            self.spawn_readers(&id, gen, sp.stdout, sp.stderr, None);
+            self.spawn_readers(&id, gen, sp.stdout, sp.stderr, Resume::Fresh);
             n += 1;
         }
         n
@@ -1209,11 +1231,10 @@ impl AcpRuntime {
         self.0.sink.blocks_changed(agent_id, at);
     }
 
-    /// Read the connection's stderr and stdout. `reattach` is set for a
-    /// reconnect after a dropped connection: the host's replay then starts
-    /// with what this tab already handled (`hmux`'s own `<` lines, and that
-    /// many `>` lines), which is skipped; the rest is handled as live.
-    fn spawn_readers(&self, agent_id: &str, gen: u64, stdout: Box<dyn Read + Send>, stderr: Box<dyn Read + Send>, reattach: Option<u64>) {
+    /// Read the connection's stderr and stdout. For a reconnect after a dropped
+    /// connection (`resume`), the host's replay starts with what this tab already
+    /// handled, which is skipped (see [`Resume`]).
+    fn spawn_readers(&self, agent_id: &str, gen: u64, stdout: Box<dyn Read + Send>, stderr: Box<dyn Read + Send>, resume: Resume) {
         let rt = self.clone();
         let id = agent_id.to_string();
         std::thread::spawn(move || {
@@ -1230,8 +1251,15 @@ impl AcpRuntime {
         std::thread::spawn(move || {
             let mut r = BufReader::new(stdout);
             let mut raw = Vec::new();
-            // `>` lines of the host's log seen so far (it holds the adapter's whole lifetime).
-            let mut out_lines = 0u64;
+            // Lines of the host's log seen so far (it holds the adapter's whole lifetime).
+            let mut seen = Seen::default();
+            // What earlier connections handled: never less is reported, even if this
+            // one drops before its replay gets that far.
+            let before = match resume {
+                Resume::Fresh => Seen::default(),
+                Resume::Live { out } => Seen { out, log: 0 },
+                Resume::Replay { seen } => seen,
+            };
             let mut replaying = true;
             let mut exited = false;
             loop {
@@ -1252,21 +1280,34 @@ impl AcpRuntime {
                     // Cut off mid-line by a dropped connection: the log has it whole.
                     Some(b'>') if !complete => break,
                     Some(b'>') => {
-                        out_lines += 1;
-                        let handled = replaying && reattach.is_some_and(|n| out_lines <= n);
+                        seen.out += 1;
+                        seen.log += u64::from(replaying);
+                        let handled = replaying
+                            && match resume {
+                                Resume::Fresh => false,
+                                Resume::Live { out } => seen.out <= out,
+                                Resume::Replay { seen: s } => seen.log <= s.log,
+                            };
                         handled || json(&l[1..]).is_none_or(|m| rt.on_message(&id, gen, &m))
                     }
-                    // Our own lines, replayed to a reconnect: this tab sent them.
-                    Some(b'<') if reattach.is_some() => true,
-                    Some(b'<') => json(&l[1..]).is_none_or(|m| rt.on_sent(&id, gen, &m)),
+                    Some(b'<') => {
+                        seen.log += u64::from(replaying);
+                        let handled = match resume {
+                            Resume::Fresh => false,
+                            // A live tab's own lines: it sent them.
+                            Resume::Live { .. } => true,
+                            Resume::Replay { seen: s } => seen.log <= s.log,
+                        };
+                        handled || json(&l[1..]).is_none_or(|m| rt.on_sent(&id, gen, &m))
+                    }
                     Some(b'!') => serde_json::from_str::<String>(&l[1..]).map_or(true, |e| rt.on_stderr(&id, gen, e.as_bytes())),
                     _ => match json(&l) {
                         None => true,
                         Some(m) if m.get("jsonrpc").is_none() && m.get("live") == Some(&Value::Bool(true)) => {
                             replaying = false;
-                            match reattach {
-                                Some(_) => rt.on_reattached(&id, gen),
-                                None => rt.on_live(&id, gen),
+                            match resume {
+                                Resume::Live { .. } => rt.on_reattached(&id, gen),
+                                Resume::Fresh | Resume::Replay { .. } => rt.on_live(&id, gen),
                             }
                         }
                         Some(m) if m.get("jsonrpc").is_none() && m.get("exited").is_some() => {
@@ -1281,7 +1322,8 @@ impl AcpRuntime {
                     return;
                 }
             }
-            rt.on_exit(&id, gen, exited, out_lines);
+            let seen = Seen { out: seen.out.max(before.out), log: seen.log.max(before.log) };
+            rt.on_exit(&id, gen, exited, seen);
         });
     }
 
@@ -1362,7 +1404,12 @@ impl AcpRuntime {
             let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
                 return false;
             };
+            if !tab.quiet {
+                // A fresh launch's empty log: nothing was rebuilt, nothing to restore.
+                return true;
+            }
             tab.quiet = false;
+            tab.reattaching = false;
             let pending: Vec<Pending> = tab.conn.as_ref().map(|c| c.pending.values().copied().collect()).unwrap_or_default();
             let prompt = pending.contains(&Pending::Prompt);
             let (state, status) = if let Some((_, card)) = tab.permissions.front() {
@@ -1902,9 +1949,9 @@ impl AcpRuntime {
 
     /// The host dropped this connection (e.g. a slow read stalled its writes)
     /// but may still run: connect again, keeping the tab as it is and handling
-    /// only what the host's log holds beyond the `out_lines` already seen.
+    /// only what the host's log holds beyond what was already `seen`.
     /// False when there is no host to reconnect to (the caller reports the crash).
-    fn reattach(&self, agent_id: &str, gen: u64, host_pid: u32, out_lines: u64) -> bool {
+    fn reattach(&self, agent_id: &str, gen: u64, host_pid: u32, seen: Seen) -> bool {
         let Some(attacher) = lock(&self.0.attacher).clone() else { return false };
         let one = self.launch_lock(agent_id);
         let _one_at_a_time = lock(&one);
@@ -1921,19 +1968,21 @@ impl AcpRuntime {
             eventlog::log(format!("acp {agent_id} reattach found another adapter"));
             return false;
         }
+        // A tab still rebuilding from the log goes on rebuilding; a live one goes on live.
+        let resume = if tab.quiet { Resume::Replay { seen } } else { Resume::Live { out: seen.out } };
         let new_gen = self.next_gen();
         let conn = tab.conn.as_mut().expect("matched above");
         conn.gen = new_gen;
         conn.stdin = sp.stdin;
         conn.kill = sp.kill;
         eventlog::log(format!("acp {agent_id} reattach gen {gen} -> {new_gen}"));
-        self.spawn_readers(agent_id, new_gen, sp.stdout, sp.stderr, Some(out_lines));
+        self.spawn_readers(agent_id, new_gen, sp.stdout, sp.stderr, resume);
         true
     }
 
     /// The adapter's stdout closed: `exited` when its host said the adapter
-    /// ended; `out_lines` is how many of the host's `>` lines were seen.
-    fn on_exit(&self, agent_id: &str, gen: u64, exited: bool, out_lines: u64) {
+    /// ended; `seen` is how much of the host's log was handled.
+    fn on_exit(&self, agent_id: &str, gen: u64, exited: bool, seen: Seen) {
         let crashed = {
             let mut tabs = lock(&self.0.tabs);
             let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
@@ -1948,7 +1997,7 @@ impl AcpRuntime {
             if let Some(host_pid) = host_pid.filter(|_| self.may_reattach(tab)) {
                 tab.reattaching = true;
                 drop(tabs);
-                if self.reattach(agent_id, gen, host_pid, out_lines) {
+                if self.reattach(agent_id, gen, host_pid, seen) {
                     return;
                 }
             } else {

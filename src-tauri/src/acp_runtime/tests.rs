@@ -67,6 +67,8 @@ struct Script {
     persistent: bool,
     /// Launching takes this long (a tmux host waits on tmux and its socket).
     launch_delay_ms: u64,
+    /// The connection starts with a host's `{"live":true}` (a fresh host's empty log).
+    live_marker: bool,
 }
 
 #[derive(Default)]
@@ -115,6 +117,9 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
         let mut prompt_id: Option<Value> = None;
         let mut perm_sent = false;
         let mut cfg = script.config.clone();
+        if script.live_marker {
+            writeln!(out, r#"{{"live":true}}"#).unwrap();
+        }
         for line in BufReader::new(input).lines() {
             let Ok(line) = line else { break };
             let m: Value = serde_json::from_str(&line).unwrap();
@@ -769,7 +774,7 @@ fn reload_flag_does_not_survive_a_crash() {
     f.rt.reload_all();
     let gen = lock(&f.rt.0.tabs).get(&f.id).unwrap().conn.as_ref().unwrap().gen;
     assert!(lock(&f.rt.0.tabs).get(&f.id).unwrap().reload_after_turn);
-    f.rt.on_exit(&f.id, gen, false, 0);
+    f.rt.on_exit(&f.id, gen, false, super::Seen::default());
     assert!(matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
     assert!(!lock(&f.rt.0.tabs).get(&f.id).unwrap().reload_after_turn, "stale flag would reload a later turn");
 }
@@ -3732,4 +3737,75 @@ done
     assert!(!tmux.has_session(&host::session_name(&id)).unwrap());
     wait_for("adapter gone", || unsafe { libc::kill(pid, 0) } != 0);
     assert!(!root.join(&id).exists(), "tab dir left behind");
+}
+
+// ---- Follow-ups: drops during a replay, repeated drops, fresh hosted launches ----
+
+#[test]
+fn a_drop_during_the_quiet_replay_goes_on_rebuilding_then_goes_live() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let log = vec![
+        sent(prompt_req(3, "one")),
+        out(chunk("a")),
+        out(end_turn(3)),
+        sent(prompt_req(4, "two")),
+        out(chunk("b")),
+        out(end_turn(4)),
+    ];
+    // The first connection drops two lines into the replay, before its live marker.
+    let first = log[..2].to_vec();
+    let (mut h, calls) = attach_seq(&f, &f.id, vec![(first, true), (log, false)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("reconnected", || calls.load(Ordering::SeqCst) == 2);
+    wait_for("rebuilt", || texts(&f) == ["one", "a", "two", "b"]);
+    // Still replaying: typed input waits.
+    f.rt.prompt(&f.id, "three").unwrap();
+    settle();
+    assert_eq!(h[1].written(), "", "nothing written while replaying");
+    h[1].send(LIVE);
+    wait_for("sent", || h[1].written().contains("three"));
+    settle();
+    assert_eq!(h[1].written().lines().count(), 1, "sent once: {}", h[1].written());
+    assert_eq!(texts(&f), ["one", "a", "two", "b", "three"]);
+    assert_eq!(prompt_blocks(&f, &f.id), 3);
+    assert!(!lock(&f.rt.0.tabs)[&f.id].quiet, "the tab is live");
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+    assert_eq!(status(&f), Status::Running);
+    assert!(lock(&f.banners.0).is_empty(), "no alerts for the replayed turns");
+    // Live handling is back: the turn's end announces itself.
+    h[1].send(&out(end_turn(5)));
+    wait_for("done", || status(&f) == Status::Done);
+}
+
+#[test]
+fn a_second_drop_before_the_replay_catches_up_handles_nothing_twice() {
+    let f = fx(Script::default());
+    let first = vec![sent(prompt_req(3, "work")), out(chunk("a")), LIVE.into()];
+    // Drops again before its replay reaches what the first connection handled.
+    let second = vec![sent(prompt_req(3, "work")), out(chunk("a"))];
+    let third = vec![sent(prompt_req(3, "work")), out(chunk("a")), out(chunk("b")), out(chunk("c")), LIVE.into()];
+    let (mut h, calls) = attach_seq(&f, &f.id, vec![(first, false), (second, true), (third, false)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || status(&f) == Status::Running);
+    h[0].send(&out(chunk("b")));
+    wait_for("b", || texts(&f) == ["work", "ab"]);
+    h[0].live = None;
+    wait_for("reconnected twice", || calls.load(Ordering::SeqCst) == 3);
+    wait_for("caught up", || texts(&f).concat().ends_with('c'));
+    settle();
+    assert_eq!(texts(&f), ["work", "abc"]);
+}
+
+#[test]
+fn a_fresh_hosted_launch_does_not_reset_the_status() {
+    let f = fx(Script { persistent: true, live_marker: true, ..Script::default() });
+    f.rt.prompt(&f.id, "one").unwrap();
+    wait_for("done", || status(&f) == Status::Done);
+    f.rt.stop(&f.id);
+    f.rt.prompt(&f.id, "two").unwrap();
+    wait_for("second turn", || f.rt.state(&f.id) == AcpTabState::Ready && texts(&f).ends_with(&["two".to_string(), "hello".to_string()]));
+    wait_for("done again", || status(&f) == Status::Done);
+    let statuses: Vec<Status> = lock(&f.sink.statuses).iter().filter(|(a, _)| *a == f.id).map(|(_, s)| *s).collect();
+    assert!(!statuses.contains(&Status::Idle), "a fresh launch set Idle: {statuses:?}");
 }
