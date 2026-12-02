@@ -73,6 +73,8 @@ pub struct CoreState {
     /// Pid of each agent's lead Claude Code process, as last seen in its
     /// hooks (runtime only, see `hooks_runtime::claim_lead`).
     pub lead_claude: Mutex<std::collections::HashMap<String, u32>>,
+    /// One alert sound per burst (see `notify::SoundGate`).
+    pub sound_gate: crate::notify::SoundGate,
 }
 
 impl CoreState {
@@ -86,6 +88,7 @@ impl CoreState {
             teammates: Mutex::new(Default::default()),
             subagents: Mutex::new(Default::default()),
             lead_claude: Mutex::new(Default::default()),
+            sound_gate: Default::default(),
             paths,
         }
     }

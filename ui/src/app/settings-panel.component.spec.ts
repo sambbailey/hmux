@@ -176,6 +176,14 @@ describe('SettingsPanelComponent', () => {
     expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, banners: false, sound: false });
   });
 
+  it('Play sound says it covers toasts too', async () => {
+    const { f, q } = setup();
+    await settle(f);
+    await nav(f, 'Notifications');
+    const row = q<HTMLButtonElement>('button[role=switch][aria-label="Play sound"]').closest('.row')!;
+    expect(row.textContent).toContain('toast');
+  });
+
   it('Appearance section holds the Font size control', async () => {
     const { f, q } = setup();
     await settle(f);

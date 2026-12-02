@@ -334,7 +334,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
                   [attr.aria-checked]="local().banners" (click)="patch({ banners: !local().banners })"><span></span></button>
               </div>
               <div class="row" [class.off]="!local().banners">
-                <div class="text"><div class="label">Play sound</div><div class="note">With each banner.</div></div>
+                <div class="text"><div class="label">Play sound</div><div class="note">With each banner or in-app toast (once per burst).</div></div>
                 <button type="button" role="switch" class="switch" aria-label="Play sound"
                   [attr.aria-checked]="local().sound" (click)="patch({ sound: !local().sound })"><span></span></button>
               </div>

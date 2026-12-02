@@ -18,6 +18,30 @@ pub struct Banner {
     pub sound: bool,
 }
 
+/// Alert sounds closer together than this play once: a burst of alerts (several
+/// subagents finishing at once) makes one sound, while every toast or banner still shows.
+pub const SOUND_GAP: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Lets one alert sound through per [`SOUND_GAP`].
+#[derive(Debug, Default)]
+pub struct SoundGate {
+    last: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+impl SoundGate {
+    /// Whether an alert at `now` may play its sound; a yes starts a new window.
+    pub fn allow(&self, now: std::time::Instant) -> bool {
+        let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        match *last {
+            Some(t) if now.saturating_duration_since(t) < SOUND_GAP => false,
+            _ => {
+                *last = Some(now);
+                true
+            }
+        }
+    }
+}
+
 /// Play the alert sound for an in-app toast (a banner plays its own). macOS: the
 /// system "Glass" sound, without blocking; elsewhere nothing.
 pub fn play_alert_sound() {
@@ -99,6 +123,18 @@ pub fn banner_for(ws: &str, agent: &str, alert: &Alert) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn one_sound_per_window() {
+        let g = SoundGate::default();
+        let t0 = Instant::now();
+        assert!(g.allow(t0));
+        assert!(!g.allow(t0 + Duration::from_millis(500)));
+        assert!(!g.allow(t0 + Duration::from_millis(1999)));
+        assert!(g.allow(t0 + SOUND_GAP));
+        assert!(!g.allow(t0 + SOUND_GAP + Duration::from_millis(100)), "the window starts again at the sound that played");
+    }
 
     #[test]
     fn banner_body_format() {

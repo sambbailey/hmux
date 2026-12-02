@@ -433,7 +433,10 @@ pub fn handle_msg_with(
         if !banners {
             eventlog::log(format!("banner suppressed {} (banners off)", msg.agent_id));
         } else {
-            match alert_surface(view) {
+            let surface = alert_surface(view);
+            // A burst of alerts makes one sound (every banner and toast still shows).
+            let sound = sound && surface != AlertSurface::None && state.sound_gate.allow(std::time::Instant::now());
+            match surface {
                 AlertSurface::Banner => {
                     let (title, body) = banner_for(&ws_name, &agent_name, &alert);
                     eventlog::log(format!(
@@ -709,6 +712,34 @@ mod tests {
         *f.state.settings.lock().unwrap() = hmux_core::settings::Settings { sound: false, ..Default::default() };
         handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
         assert_eq!(sink.2.iter().map(|t| t.sound).collect::<Vec<_>>(), vec![true, false]);
+    }
+
+    #[test]
+    fn a_burst_of_alerts_plays_one_sound_but_shows_every_toast() {
+        let f = fixture();
+        set_view(&f, false, true);
+        let mut sink = RecSink::default();
+        for _ in 0..3 {
+            // Back to Running so the next permission alerts again.
+            f.state.store.lock().unwrap().agent_mut(&AgentId(f.agent.clone())).unwrap().status = Status::Running;
+            handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
+        }
+        assert_eq!(sink.2.iter().map(|t| t.sound).collect::<Vec<_>>(), vec![true, false, false]);
+    }
+
+    #[test]
+    fn a_banner_right_after_a_sounded_toast_is_silent() {
+        let f = fixture();
+        set_view(&f, false, true);
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
+        f.state.store.lock().unwrap().agent_mut(&AgentId(f.agent.clone())).unwrap().status = Status::Running;
+        set_view(&f, false, false);
+        handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
+        assert!(sink.2[0].sound);
+        let b = f.banners.lock().unwrap();
+        assert_eq!(b.len(), 1);
+        assert!(!b[0].sound, "one sound per burst, banner or toast");
     }
 
     #[test]
