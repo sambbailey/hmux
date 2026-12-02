@@ -1210,11 +1210,13 @@ export class AppComponent implements OnInit, OnDestroy {
     if (this.destroyed) return;
     const before = this.acpSubs()[leadId] ?? [];
     this.acpSubs.update((m) => ({ ...m, [leadId]: subs }));
-    // Like Claude Code's subagents, a finished one ends: its tab tidies into a chip
-    // (process stopped, conversation kept) unless you are looking at it.
+    // Like Claude Code's subagents, a finished one ends: once hmux stops its process (a short
+    // grace after it finishes, or after you look away from it) its tab tidies into a chip,
+    // conversation kept.
     for (const s of subs) {
-      const wasRunning = before.find((b) => b.id === s.id)?.running ?? false;
-      if (!s.teammate && wasRunning && !s.running && !s.needsYou && !s.ownerTouched && this.selectedId() !== s.id && this.openSubTabIds().has(s.id)) {
+      const prev = before.find((b) => b.id === s.id);
+      const wasUp = !!prev && prev.state.type !== 'not_started';
+      if (!s.teammate && wasUp && s.state.type === 'not_started' && !s.ownerTouched && this.selectedId() !== s.id && this.openSubTabIds().has(s.id)) {
         // hmux already stopped its process; only the tab becomes a chip.
         this.closeSubTab(s.agent, false);
       }

@@ -17,7 +17,7 @@ use super::notes::{clip, flush_into, render_note, Delivery, NoteKind, Origin, Tu
 use hmux_core::hook_event::HookEvent;
 
 use super::{worktree, session_options_meta, reply_since_last_prompt, AcpError, AcpRuntime, AcpTabState, Tab};
-use crate::app_state::lock;
+use crate::app_state::{lock, now_ms};
 use crate::eventlog;
 
 /// Tools a subagent must not have: Claude's own subagent and team tools (no
@@ -31,6 +31,13 @@ pub struct StartPicks {
     pub model: Option<String>,
     pub effort: Option<String>,
 }
+
+/// How long a subagent stays up after finishing a lead-started turn: time to click in.
+pub const TIDY_AFTER_FINISH_MS: u64 = 30_000;
+/// How long an idle subagent stays up once the owner stops looking at it.
+pub const TIDY_AFTER_LEAVE_MS: u64 = 15_000;
+/// How often hmux checks for idle subagents whose time is up.
+pub const TIDY_TICK: Duration = Duration::from_secs(1);
 
 /// What a subagent is told with its first prompt.
 pub const SUBAGENT_PREAMBLE: &str = "You are a subagent started by another Claude session (your lead). Your lead can see this conversation, including anything the user types to you here, and receives your final reply when you finish, so make that reply a complete answer. Your job:";
@@ -152,9 +159,10 @@ pub struct Shared {
     /// Leads whose queued wake-ups may be deliverable now (checked once the
     /// tabs lock is free).
     due: Mutex<Vec<String>>,
-    /// Subagents that finished a turn their lead started: hmux stops them (see `tidy_due`)
-    /// unless the owner touched or is viewing them.
-    pub(super) tidy: Mutex<Vec<String>>,
+    /// Idle subagents hmux will stop, with when (ms; see `tidy_due`).
+    pub(super) tidy: Mutex<HashMap<String, u64>>,
+    /// Test override of the tidy delays (finished, left); unset: the real ones.
+    tidy_delays: Mutex<Option<(u64, u64)>>,
     /// Subagents the lead itself cancelled (its Esc/Stop): their cancelled turn is not news.
     quiet_cancel: Mutex<HashSet<String>>,
     /// Auto-tidy is on unless this is set (only tests switch it off).
@@ -360,7 +368,7 @@ impl AcpRuntime {
         }
         self.0.subs.cv.notify_all();
         if end == TurnEnd::Done && origin == Some(Origin::Lead) && !tab.owner_touched && !tab.teammate {
-            lock(&self.0.subs.tidy).push(agent_id.to_string());
+            self.schedule_tidy(agent_id);
         }
         if end == TurnEnd::Cancelled {
             // A background turn the lead started and someone else stopped (Esc in the subagent's
@@ -532,27 +540,52 @@ impl AcpRuntime {
         }
     }
 
-    /// Stop the subagents that finished a lead-started turn and that nobody touched or is
-    /// viewing, like Claude Code's subagents just ending: the process goes, the agent and
-    /// its conversation stay (a later `message_agent` or click restarts it lazily).
+    /// (finished, left): how long an idle subagent stays up after finishing a lead-started
+    /// turn, and after the owner stops looking at it (or it went idle any other way).
+    fn tidy_delays(&self) -> (u64, u64) {
+        lock(&self.0.subs.tidy_delays).unwrap_or((TIDY_AFTER_FINISH_MS, TIDY_AFTER_LEAVE_MS))
+    }
+
+    /// A subagent finished a turn its lead started: stop it after the finish grace, so the
+    /// owner has time to click in and read it first.
+    pub(super) fn schedule_tidy(&self, agent_id: &str) {
+        let (finished, _) = self.tidy_delays();
+        lock(&self.0.subs.tidy).insert(agent_id.to_string(), now_ms() + finished);
+    }
+
+    /// Stop idle subagents whose time is up, like Claude Code's subagents just ending: the
+    /// process goes, the agent and its conversation stay (a later `message_agent` or click
+    /// restarts it lazily). One the owner is looking at stays up; once they look away it
+    /// goes after the leave grace. Ones the owner typed to, and teammates, are left alone.
+    /// Runs after every adapter message and on a timer.
     pub(super) fn tidy_due(&self) {
-        let subs: Vec<String> = std::mem::take(&mut *lock(&self.0.subs.tidy));
         if self.0.subs.no_tidy.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
-        for sub in subs {
-            let focused = lock(&self.0.core.view).focused_agent.as_deref() == Some(sub.as_str());
-            if focused {
+        let now = now_ms();
+        let (_, left) = self.tidy_delays();
+        let focused = lock(&self.0.core.view).focused_agent.clone();
+        // Check and stop under one tabs lock: a prompt that arrives in between would be killed.
+        let mut tabs = lock(&self.0.tabs);
+        let mut due = lock(&self.0.subs.tidy);
+        let mut stop = Vec::new();
+        for (id, t) in tabs.iter() {
+            let tidyable = t.parent.is_some() && !t.teammate && !t.owner_touched && t.conn.is_some();
+            let idle = t.turn_origin.is_none() && t.queued.is_none() && t.queue.is_empty() && t.state() == AcpTabState::Ready;
+            if !tidyable || !idle || focused.as_deref() == Some(id.as_str()) {
+                due.remove(id);
                 continue;
             }
-            // Check and stop under one tabs lock: a prompt that arrives in between would be killed.
-            let mut tabs = lock(&self.0.tabs);
-            if let Some(t) = tabs.get_mut(&sub) {
-                let settled = !t.owner_touched && t.turn_origin.is_none() && t.queued.is_none() && t.queue.is_empty() && t.conn.is_some() && t.state() == AcpTabState::Ready;
-                if settled {
-                    eventlog::log(format!("acp {sub} tidied (finished, untouched)"));
-                    self.stop_tab(&sub, t);
-                }
+            if now >= *due.entry(id.clone()).or_insert(now + left) {
+                stop.push(id.clone());
+            }
+        }
+        due.retain(|id, _| tabs.contains_key(id));
+        for id in stop {
+            due.remove(&id);
+            if let Some(t) = tabs.get_mut(&id) {
+                eventlog::log(format!("acp {id} tidied (idle, untouched)"));
+                self.stop_tab(&id, t);
             }
         }
     }
@@ -560,6 +593,12 @@ impl AcpRuntime {
     /// Switch the automatic tidy-up of finished subagents on or off (on by default).
     pub fn set_auto_tidy(&self, on: bool) {
         self.0.subs.no_tidy.store(!on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Tests: shorter tidy delays (finished, left) in ms.
+    #[cfg(test)]
+    pub(super) fn set_tidy_delays(&self, finished_ms: u64, left_ms: u64) {
+        *lock(&self.0.subs.tidy_delays) = Some((finished_ms, left_ms));
     }
 
     pub(super) fn mark_due(&self, lead: &str) {

@@ -365,6 +365,8 @@ fn fx(script: Script) -> Fx {
     let rt = AcpRuntime::new(core.clone(), sink.clone(), l);
     // The older tests keep their subagents up after they finish; the tidy tests switch it back on.
     rt.set_auto_tidy(false);
+    // The tidy tests stop a subagent as soon as it is idle unless they say otherwise.
+    rt.set_tidy_delays(0, 0);
     Fx { rt, core, sink, banners, fake, id: id.0, _dir: dir }
 }
 
@@ -2174,9 +2176,67 @@ fn tidy_leaves_a_subagent_that_is_working_again() {
     f.rt.set_auto_tidy(true);
     let s = spawn(&f, "tests", "go");
     wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
-    lock(&f.rt.0.subs.tidy).push(s.id.clone());
+    lock(&f.rt.0.subs.tidy).insert(s.id.clone(), 0);
     f.rt.tidy_due();
     assert_eq!(f.rt.state(&s.id), AcpTabState::Running, "checked and stopped under one lock");
+}
+
+#[test]
+fn a_finished_subagent_stays_up_for_the_finish_grace_then_stops() {
+    let f = fx(Script::default());
+    f.rt.set_tidy_delays(600, 0);
+    f.rt.set_auto_tidy(true);
+    let s = spawn(&f, "tests", "go");
+    wait_for("finished", || f.rt.state(&s.id) == AcpTabState::Ready && !f.rt.blocks(&s.id, 0).is_empty());
+    std::thread::sleep(Duration::from_millis(200));
+    f.rt.tidy_due();
+    assert_eq!(f.rt.state(&s.id), AcpTabState::Ready, "time to click in and read it");
+    std::thread::sleep(Duration::from_millis(500));
+    f.rt.tidy_due();
+    assert_eq!(f.rt.state(&s.id), AcpTabState::NotStarted, "grace over, nobody looked: stopped");
+}
+
+#[test]
+fn a_subagent_you_looked_at_stops_after_the_leave_grace_once_you_look_away() {
+    let f = fx(Script::default());
+    f.rt.set_tidy_delays(0, 600);
+    f.rt.set_auto_tidy(true);
+    let s = spawn(&f, "tests", "go");
+    lock(&f.core.view).focused_agent = Some(s.id.clone());
+    sub_ready(&f, &s);
+    std::thread::sleep(Duration::from_millis(100));
+    f.rt.tidy_due();
+    assert_eq!(f.rt.state(&s.id), AcpTabState::Ready, "you are looking at it: it stays");
+    lock(&f.core.view).focused_agent = Some(f.id.clone());
+    f.rt.tidy_due();
+    std::thread::sleep(Duration::from_millis(200));
+    f.rt.tidy_due();
+    assert_eq!(f.rt.state(&s.id), AcpTabState::Ready, "just looked away: still in its grace");
+    // Looking again resets it.
+    lock(&f.core.view).focused_agent = Some(s.id.clone());
+    f.rt.tidy_due();
+    lock(&f.core.view).focused_agent = Some(f.id.clone());
+    f.rt.tidy_due();
+    std::thread::sleep(Duration::from_millis(450));
+    f.rt.tidy_due();
+    assert_eq!(f.rt.state(&s.id), AcpTabState::Ready, "the grace restarted when you looked again");
+    wait_for("stopped on the timer once the grace is over", || f.rt.state(&s.id) == AcpTabState::NotStarted);
+}
+
+#[test]
+fn a_tidied_subagent_you_reopen_stops_again_after_you_look_away() {
+    let f = fx(Script { load: true, ..Script::default() });
+    f.rt.set_auto_tidy(true);
+    let s = spawn(&f, "tests", "go");
+    wait_for("tidied", || f.rt.state(&s.id) == AcpTabState::NotStarted && !f.rt.blocks(&s.id, 0).is_empty());
+    lock(&f.core.view).focused_agent = Some(s.id.clone());
+    assert!(f.rt.resume(&s.id), "opening it loads its conversation");
+    wait_for("loaded", || f.rt.state(&s.id) == AcpTabState::Ready);
+    std::thread::sleep(Duration::from_millis(100));
+    f.rt.tidy_due();
+    assert_eq!(f.rt.state(&s.id), AcpTabState::Ready, "open while you read it");
+    lock(&f.core.view).focused_agent = Some(f.id.clone());
+    wait_for("stopped again once you looked away", || f.rt.state(&s.id) == AcpTabState::NotStarted);
 }
 
 #[test]

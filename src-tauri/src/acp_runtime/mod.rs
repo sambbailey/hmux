@@ -416,7 +416,18 @@ fn line(v: &Value) -> String {
 
 impl AcpRuntime {
     pub fn new(core: Arc<CoreState>, sink: Arc<dyn AcpSink>, launcher: Launcher) -> AcpRuntime {
-        AcpRuntime(Arc::new(Inner { core, sink, launcher, tabs: Mutex::new(HashMap::new()), next_gen: Mutex::new(0), subs: Default::default() }))
+        let rt = AcpRuntime(Arc::new(Inner { core, sink, launcher, tabs: Mutex::new(HashMap::new()), next_gen: Mutex::new(0), subs: Default::default() }));
+        // Idle subagents are stopped on a clock too (nothing else may happen when their
+        // grace runs out); the thread ends with the runtime.
+        let weak = Arc::downgrade(&rt.0);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(subagents::TIDY_TICK);
+            match weak.upgrade() {
+                Some(inner) => AcpRuntime(inner).tidy_due(),
+                None => break,
+            }
+        });
+        rt
     }
 
     /// The tab's state.

@@ -2611,9 +2611,33 @@ describe('Claude tab subagents', () => {
     subs[0] = sub('s1', 'tests', { running: false, state: { type: 'ready' } });
     h['acpSubs']({ agentId: 'c1' });
     await settle(f);
+    expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']); // finished: a grace to click in first
+    subs[0] = sub('s1', 'tests', { running: false, state: { type: 'not_started' } });
+    h['acpSubs']({ agentId: 'c1' });
+    await settle(f);
     expect(h.api.stopAgent).not.toHaveBeenCalled(); // hmux already stopped it
     expect(names(f)).toEqual(['Claude', 'agent 2']);
     expect((f.nativeElement as HTMLElement).querySelector('.sub-chip')!.textContent).toContain('tests');
+  });
+
+  it('a subagent you reopened from its chip tidies back into a chip once hmux stops it', async () => {
+    const subs: unknown[] = [sub('s1', 'tests', { running: false, state: { type: 'not_started' } })];
+    const h = setup(withSub, { acpSubagents: vi.fn(async (id: string) => (id === 'c1' ? [...subs] : [])) });
+    stubChat();
+    const f = await render();
+    await settle(f);
+    (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.sub-chip')!.click();
+    await settle(f);
+    expect(names(f)).toEqual(['Claude', 'tests', 'agent 2']);
+    subs[0] = sub('s1', 'tests', { running: false, state: { type: 'ready' } });
+    h['acpSubs']({ agentId: 'c1' });
+    await settle(f);
+    rows(f)[0].click(); // look away
+    await settle(f);
+    subs[0] = sub('s1', 'tests', { running: false, state: { type: 'not_started' } });
+    h['acpSubs']({ agentId: 'c1' });
+    await settle(f);
+    expect(names(f)).toEqual(['Claude', 'agent 2']);
   });
 
   it('a subagent you typed to stays open when it finishes', async () => {
