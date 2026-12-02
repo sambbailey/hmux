@@ -195,9 +195,10 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) -> bool {
     false
 }
 
-/// App run-loop events: detach all PTYs on exit (tmux untouched) and end
-/// every Claude (ACP) tab's adapter (they resume on the next open); show the
-/// window when the dock icon is clicked while hidden.
+/// App run-loop events: detach all PTYs on exit (tmux untouched) and let go
+/// of every Claude (ACP) tab's tmux-hosted adapter, still running (the next
+/// open reconnects to it; only a plain child adapter ends); show the window
+/// when the dock icon is clicked while hidden.
 pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
     match event {
         RunEvent::Exit => {
