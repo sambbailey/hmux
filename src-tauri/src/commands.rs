@@ -161,7 +161,7 @@ impl AcpSubagentDto {
             id: info.id.clone(),
             name: info.name.clone(),
             running: matches!(info.state, S::Starting | S::Running),
-            needs_you: matches!(info.state, S::Permission { .. }),
+            needs_you: matches!(info.state, S::Permission { .. } | S::Question { .. }),
             owner_touched: info.owner_touched,
             teammate: info.teammate,
             ended: info.ended,

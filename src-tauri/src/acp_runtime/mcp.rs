@@ -71,6 +71,7 @@ fn list_text(subs: &[super::subagents::SubagentInfo]) -> String {
             let what = match &s.state {
                 S::Starting | S::Running => "working",
                 S::Permission { .. } => "waiting for permission",
+                S::Question { .. } => "waiting for the user's answer",
                 S::Ready | S::NotStarted if s.ended => "stopped",
                 S::Ready | S::NotStarted => "idle",
                 S::Crashed { .. } => "stopped (its adapter crashed)",

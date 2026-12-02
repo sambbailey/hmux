@@ -30,6 +30,7 @@ fn state_word(tab: Option<&Tab>, ended: bool) -> String {
     match tab.map(Tab::state) {
         Some(AcpTabState::Running | AcpTabState::Starting) => "working",
         Some(AcpTabState::Permission { .. }) => "waiting for permission",
+        Some(AcpTabState::Question { .. }) => "waiting for the user's answer",
         _ => "idle",
     }
     .into()

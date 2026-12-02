@@ -62,6 +62,23 @@ pub struct PermissionOption {
     pub kind: String,
 }
 
+/// What an open card is answered with when the turn is cancelled.
+fn cancelled_result(card: &AcpTabState) -> Value {
+    match card {
+        AcpTabState::Question { .. } => json!({"action": "cancel"}),
+        _ => json!({"outcome": {"outcome": "cancelled"}}),
+    }
+}
+
+/// The owner's answer to a question card.
+#[derive(Debug, Clone, PartialEq)]
+pub enum QuestionAnswer {
+    /// Submit: the filled fields (`{key: value}`; nothing is required).
+    Accept(Value),
+    /// Skip: Claude is told the owner skipped it.
+    Decline,
+}
+
 /// Where a Claude tab is, for its view.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -71,6 +88,8 @@ pub enum AcpTabState {
     Ready,
     Running,
     Permission { request_id: String, title: String, options: Vec<PermissionOption> },
+    /// Claude asks the owner something (`elicitation/create`, form mode).
+    Question { request_id: String, message: String, fields: Vec<QuestionField> },
     NotLoggedIn,
     ClaudeNotInstalled,
     Crashed { stderr_tail: String },
@@ -82,6 +101,8 @@ pub enum AcpError {
     Busy,
     UnknownAgent,
     NoSuchPermission,
+    /// An answer that doesn't fit the open question (names the field).
+    BadAnswer(String),
     /// That queued message was already sent or removed.
     NotQueued,
     /// A rollover brief with no text.
@@ -113,6 +134,7 @@ impl std::fmt::Display for AcpError {
             AcpError::Busy => write!(f, "Claude is busy"),
             AcpError::UnknownAgent => write!(f, "not a Claude tab"),
             AcpError::NoSuchPermission => write!(f, "that permission request is no longer open"),
+            AcpError::BadAnswer(field) => write!(f, "the answer doesn't match the question ({field})"),
             AcpError::NotQueued => write!(f, "that message is no longer queued"),
             AcpError::Empty => write!(f, "the brief is empty"),
             AcpError::AmbiguousSubagent => write!(f, "more than one subagent has that name; use its id"),
@@ -680,7 +702,7 @@ impl AcpRuntime {
         match tab.state() {
             AcpTabState::Starting => return Err(AcpError::Busy),
             _ if tab.quiet || tab.reattaching => return Err(AcpError::Busy),
-            AcpTabState::Running | AcpTabState::Permission { .. } => {
+            AcpTabState::Running | AcpTabState::Permission { .. } | AcpTabState::Question { .. } => {
                 // Mid-turn: the pick waits (the latest per option) and goes out when the turn ends.
                 tab.held_picks.retain(|(id, _)| id != config_id);
                 tab.held_picks.push((config_id.to_string(), value.to_string()));
@@ -754,7 +776,7 @@ impl AcpRuntime {
         self.adopt_parent(agent_id, tab);
         // The owner typing to a lead that is blocked in one of hmux's wait tools frees it
         // (nothing is cancelled); its short turn then ends and this message goes out.
-        if tab.parent.is_none() && origin == Origin::Owner && matches!(tab.state(), AcpTabState::Running | AcpTabState::Permission { .. }) {
+        if tab.parent.is_none() && origin == Origin::Owner && matches!(tab.state(), AcpTabState::Running | AcpTabState::Permission { .. } | AcpTabState::Question { .. }) {
             self.release_waits(agent_id);
         }
         if tab.parent.is_some() && origin == Origin::Owner {
@@ -785,7 +807,7 @@ impl AcpRuntime {
                 tab.queued_origin = origin;
                 return Ok(());
             }
-            AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. } => {
+            AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. } | AcpTabState::Question { .. } => {
                 tab.next_queued_id += 1;
                 tab.queue.push_back(AcpQueued { id: tab.next_queued_id, text: text.to_string(), files: files.to_vec(), origin });
                 self.0.sink.queue_changed(agent_id, tab.queue.make_contiguous());
@@ -834,7 +856,7 @@ impl AcpRuntime {
             self.0.sink.queue_changed(agent_id, tab.queue.make_contiguous());
             tab.hold_queue = false;
             match if tab.quiet || tab.reattaching { AcpTabState::Starting } else { tab.state() } {
-                AcpTabState::Running | AcpTabState::Permission { .. } => true,
+                AcpTabState::Running | AcpTabState::Permission { .. } | AcpTabState::Question { .. } => true,
                 AcpTabState::Starting => return Ok(()),
                 AcpTabState::Ready if tab.conn.is_some() => {
                     self.send_next(agent_id, tab);
@@ -945,7 +967,7 @@ impl AcpRuntime {
                 };
                 Self::request(&mut conn, "initialize", Pending::Initialize, json!({
                     "protocolVersion": 1,
-                    "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+                    "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false, "elicitation": {"form": {}}},
                     "clientInfo": {"name": "hmux", "version": env!("CARGO_PKG_VERSION")},
                 }));
                 tab.conn = Some(conn);
@@ -986,8 +1008,8 @@ impl AcpRuntime {
         let sid = self.session_id(agent_id);
         let Some(conn) = tab.conn.as_mut() else { return };
         let had_cards = !tab.permissions.is_empty();
-        for (rpc, _) in tab.permissions.drain(..) {
-            Self::write(conn, &json!({"jsonrpc": "2.0", "id": rpc, "result": {"outcome": {"outcome": "cancelled"}}}));
+        for (rpc, card) in tab.permissions.drain(..) {
+            Self::write(conn, &json!({"jsonrpc": "2.0", "id": rpc, "result": cancelled_result(&card)}));
         }
         if let Some(sid) = sid {
             Self::write(conn, &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}));
@@ -1024,6 +1046,36 @@ impl AcpRuntime {
         }
         let conn = tab.conn.as_mut().expect("checked above");
         Self::write(conn, &json!({"jsonrpc": "2.0", "id": rpc, "result": {"outcome": {"outcome": "selected", "optionId": option_id}}}));
+        self.set_state(agent_id, tab, next.unwrap_or(AcpTabState::Running));
+        Ok(())
+    }
+
+    /// Answer the open question card (the oldest open card, like a permission).
+    pub fn answer_question(&self, agent_id: &str, request_id: &str, answer: QuestionAnswer) -> Result<(), AcpError> {
+        let mut tabs = self.tabs();
+        let tab = tabs.get_mut(agent_id).ok_or(AcpError::NoSuchPermission)?;
+        let Some(AcpTabState::Question { request_id: r, fields, .. }) = &tab.state else {
+            return Err(AcpError::NoSuchPermission);
+        };
+        if r != request_id || tab.conn.is_none() {
+            return Err(AcpError::NoSuchPermission);
+        }
+        let result = match answer {
+            QuestionAnswer::Accept(content) => json!({"action": "accept", "content": elicit::answer_content(fields, &content).map_err(AcpError::BadAnswer)?}),
+            QuestionAnswer::Decline => json!({"action": "decline"}),
+        };
+        if tab.reattaching {
+            // The answer would be lost on the dropped connection; the card stays.
+            return Err(AcpError::Busy);
+        }
+        let (rpc, _) = tab.permissions.pop_front().ok_or(AcpError::NoSuchPermission)?;
+        let next = tab.permissions.front().map(|(_, card)| card.clone());
+        if next.is_none() {
+            // Status first: the reply that follows the answer must land after it.
+            self.hook(agent_id, HookEvent::ToolFinished);
+        }
+        let conn = tab.conn.as_mut().expect("checked above");
+        Self::write(conn, &json!({"jsonrpc": "2.0", "id": rpc, "result": result}));
         self.set_state(agent_id, tab, next.unwrap_or(AcpTabState::Running));
         Ok(())
     }
@@ -1160,7 +1212,7 @@ impl AcpRuntime {
         {
             let mut tabs = self.tabs();
             for (id, tab) in tabs.iter_mut() {
-                let busy = matches!(tab.state(), AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. });
+                let busy = matches!(tab.state(), AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. } | AcpTabState::Question { .. });
                 if (tab.conn.is_some() || tab.launching.is_some()) && busy {
                     tab.reload_after_turn = true;
                 } else if tab.conn.is_some() || tab.state() == AcpTabState::NotLoggedIn {
@@ -1824,6 +1876,30 @@ impl AcpRuntime {
                         hooks.push(HookEvent::PermissionRequested { tool_name: tool });
                     }
                 }
+                (Some("elicitation/create"), Some(rpc)) => match elicit::parse_form(&msg["params"]) {
+                    Some((message, fields)) => {
+                        let request_id = match rpc {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        };
+                        let card = AcpTabState::Question { request_id, message, fields };
+                        let first = tab.permissions.is_empty();
+                        tab.permissions.push_back((rpc.clone(), card.clone()));
+                        if first {
+                            self.set_state(agent_id, tab, card);
+                            // The terminal's signal for a question: Needs you, "Has a question for you".
+                            hooks.push(HookEvent::ToolStarting { tool_name: "AskUserQuestion".into() });
+                        }
+                    }
+                    None => {
+                        // A form hmux can't show whole (url mode, an unknown field): declined.
+                        // Replayed, it was declined back then and the owner was told.
+                        if let Some(conn) = tab.conn.as_mut().filter(|_| !tab.quiet) {
+                            Self::write(conn, &json!({"jsonrpc": "2.0", "id": rpc, "result": {"action": "decline"}}));
+                            self.0.sink.config_error(agent_id, "Claude asked for input hmux can't show yet");
+                        }
+                    }
+                },
                 (Some(_), Some(rpc)) => {
                     // A client method we don't offer (a replayed one was answered back then).
                     if let Some(conn) = tab.conn.as_mut().filter(|_| !tab.quiet) {
