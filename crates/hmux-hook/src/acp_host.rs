@@ -1,0 +1,461 @@
+//! `hmux-hook acp-host --dir <dir> -- <program> [args…]` — a tiny relay that
+//! keeps a Claude ACP adapter running (inside tmux) across app restarts.
+//!
+//! The adapter's stdio is piped through here. Every line in either direction
+//! is appended to `<dir>/log.jsonl` (`>` adapter→client, `<` client→adapter,
+//! the line itself unchanged). One client at a time connects to
+//! `<dir>/host.sock`; a newly connected client replaces the old one.
+//!
+//! Wire (versioned by `"hello"`): the client sends `{"hello":1}` then raw
+//! JSON lines for the adapter. The host replies `{"hello":1,"pid":<adapter>}`,
+//! the whole log so far, `{"live":true}`, then live `>` lines and `!` lines
+//! (adapter stderr chunk as a JSON string, live only), and finally
+//! `{"exited":<code or -1>}` before closing.
+//!
+//! Conversation text is never logged anywhere except `log.jsonl`.
+
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub const ARG: &str = "acp-host";
+
+const WIRE_VERSION: u64 = 1;
+const STDERR_KEEP: usize = 64 * 1024;
+const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+const KILL_GRACE: Duration = Duration::from_secs(2);
+const DRAIN_WAIT: Duration = Duration::from_secs(2);
+
+static STOP: AtomicBool = AtomicBool::new(false);
+static CHILD_PGID: AtomicI32 = AtomicI32::new(0);
+static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
+
+struct Client {
+    id: u64,
+    stream: UnixStream,
+}
+
+struct Shared {
+    log: File,
+    client: Option<Client>,
+}
+
+impl Shared {
+    /// Append one line to the log, then forward it to the live client.
+    fn log_line(&mut self, prefix: u8, line: &[u8], forward: bool) {
+        let mut buf = Vec::with_capacity(line.len() + 2);
+        buf.push(prefix);
+        buf.extend_from_slice(line);
+        buf.push(b'\n');
+        let _ = self.log.write_all(&buf);
+        if forward {
+            self.send_client(&buf);
+        }
+    }
+
+    /// Write to the attached client; a failing client is dropped.
+    fn send_client(&mut self, bytes: &[u8]) {
+        if let Some(c) = &mut self.client {
+            if c.stream.write_all(bytes).is_err() {
+                self.client = None;
+            }
+        }
+    }
+}
+
+type SharedRef = Arc<Mutex<Shared>>;
+
+fn lock(s: &SharedRef) -> std::sync::MutexGuard<'_, Shared> {
+    s.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Entry point: parse args, install signal handling, run the relay. Returns
+/// the process exit code.
+pub fn run() -> i32 {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let (dir, cmd) = match parse_args(&args) {
+        Some(x) => x,
+        None => {
+            eprintln!("usage: hmux-hook acp-host --dir <dir> -- <program> [args...]");
+            return 2;
+        }
+    };
+    install_signals(dir.clone());
+    match serve(&dir, cmd) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("hmux-hook acp-host: {e}");
+            1
+        }
+    }
+}
+
+fn parse_args(args: &[String]) -> Option<(PathBuf, Command)> {
+    if args.first().map(String::as_str) != Some("--dir") || args.get(2).map(String::as_str) != Some("--") {
+        return None;
+    }
+    let program = args.get(3)?;
+    let mut cmd = Command::new(program);
+    cmd.args(&args[4..]);
+    Some((PathBuf::from(&args[1]), cmd))
+}
+
+extern "C" fn on_signal(_: libc::c_int) {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+/// SIGHUP/SIGTERM (tmux pane closing, kill): stop the adapter's process group
+/// politely, then forcefully, and exit. Done on a thread; the handler only
+/// sets a flag.
+fn install_signals(dir: PathBuf) {
+    unsafe {
+        libc::signal(libc::SIGHUP, on_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
+    }
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(100));
+        if !STOP.load(Ordering::SeqCst) {
+            continue;
+        }
+        let pgid = CHILD_PGID.load(Ordering::SeqCst);
+        if pgid > 0 {
+            unsafe { libc::kill(-pgid, libc::SIGTERM) };
+            let deadline = Instant::now() + KILL_GRACE;
+            while Instant::now() < deadline && unsafe { libc::kill(-pgid, 0) } == 0 {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        }
+        let _ = std::fs::remove_file(dir.join("host.sock"));
+        std::process::exit(0);
+    });
+}
+
+/// Run `cmd` as the adapter and relay it until it exits; returns its exit
+/// code (-1 when killed by a signal).
+pub fn serve(dir: &Path, mut cmd: Command) -> std::io::Result<i32> {
+    std::fs::create_dir_all(dir)?;
+    let log = OpenOptions::new().create(true).write(true).truncate(true).open(dir.join("log.jsonl"))?;
+    let sock_path = dir.join("host.sock");
+    let _ = std::fs::remove_file(&sock_path);
+
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    let mut child = cmd.spawn()?;
+    let pid = child.id();
+    CHILD_PGID.store(pid as i32, Ordering::SeqCst);
+    let stdin = Arc::new(Mutex::new(child.stdin.take().expect("piped stdin")));
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+
+    let listener = UnixListener::bind(&sock_path)?;
+    std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600))?;
+    let shared: SharedRef = Arc::new(Mutex::new(Shared { log, client: None }));
+
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+
+    // Adapter stdout -> log + live client.
+    {
+        let shared = shared.clone();
+        let done = done_tx.clone();
+        std::thread::spawn(move || {
+            let mut r = BufReader::new(stdout);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                match r.read_until(b'\n', &mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if line.last() == Some(&b'\n') {
+                            line.pop();
+                        }
+                        lock(&shared).log_line(b'>', &line, true);
+                    }
+                }
+            }
+            let _ = done.send(());
+        });
+    }
+
+    // Adapter stderr -> stderr.log (tail) + live client.
+    {
+        let shared = shared.clone();
+        let path = dir.join("stderr.log");
+        let done = done_tx;
+        std::thread::spawn(move || {
+            let mut file = OpenOptions::new().create(true).write(true).truncate(true).open(&path).ok();
+            let mut size = 0usize;
+            let mut stderr = stderr;
+            let mut buf = [0u8; 8192];
+            loop {
+                let n = match stderr.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                let chunk = &buf[..n];
+                if let Some(f) = &mut file {
+                    let _ = f.write_all(chunk);
+                    size += n;
+                    if size > STDERR_KEEP * 2 {
+                        size = trim_tail(&path, &mut file);
+                    }
+                }
+                let text = String::from_utf8_lossy(chunk);
+                let mut out = String::from("!");
+                out.push_str(&serde_json::to_string(&*text).unwrap_or_default());
+                out.push('\n');
+                lock(&shared).send_client(out.as_bytes());
+            }
+            let _ = done.send(());
+        });
+    }
+
+    // Accept clients.
+    {
+        let shared = shared.clone();
+        let log_path = dir.join("log.jsonl");
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(stream) = conn else { continue };
+                let (shared, stdin, log_path) = (shared.clone(), stdin.clone(), log_path.clone());
+                std::thread::spawn(move || handle_client(stream, shared, stdin, pid, &log_path));
+            }
+        });
+    }
+
+    let status = child.wait()?;
+    let code = status.code().unwrap_or(-1);
+    // Let the readers drain what the adapter wrote before it died.
+    let deadline = Instant::now() + DRAIN_WAIT;
+    for _ in 0..2 {
+        let _ = done_rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    }
+    {
+        let mut s = lock(&shared);
+        s.send_client(format!("{{\"exited\":{code}}}\n").as_bytes());
+        if let Some(c) = s.client.take() {
+            let _ = c.stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+    let _ = std::fs::remove_file(&sock_path);
+    Ok(code)
+}
+
+/// Rewrite `stderr.log` to its last [`STDERR_KEEP`] bytes; returns new size.
+fn trim_tail(path: &Path, file: &mut Option<File>) -> usize {
+    let Ok(data) = std::fs::read(path) else { return 0 };
+    let tail = &data[data.len().saturating_sub(STDERR_KEEP)..];
+    *file = File::create(path).ok().and_then(|mut f| f.write_all(tail).ok().map(|_| f));
+    tail.len()
+}
+
+fn handle_client(stream: UnixStream, shared: SharedRef, stdin: Arc<Mutex<ChildStdin>>, pid: u32, log_path: &Path) {
+    let _ = stream.set_read_timeout(Some(HELLO_TIMEOUT));
+    let Ok(read_half) = stream.try_clone() else { return };
+    let mut reader = BufReader::new(read_half);
+    let mut hello = String::new();
+    if reader.read_line(&mut hello).is_err() {
+        return;
+    }
+    let ok = serde_json::from_str::<serde_json::Value>(hello.trim())
+        .ok()
+        .and_then(|v| v.get("hello").and_then(|h| h.as_u64()))
+        == Some(WIRE_VERSION);
+    if !ok {
+        return;
+    }
+    let _ = stream.set_read_timeout(None);
+    let _ = stream.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT));
+
+    // Same lock as the stdout thread: replay + live marker are atomic with
+    // respect to new adapter lines, so none is missed or duplicated.
+    let id = NEXT_CLIENT.fetch_add(1, Ordering::SeqCst);
+    {
+        let mut s = lock(&shared);
+        let Ok(mut w) = stream.try_clone() else { return };
+        let log = std::fs::read(log_path).unwrap_or_default();
+        let sent = w
+            .write_all(format!("{{\"hello\":{WIRE_VERSION},\"pid\":{pid}}}\n").as_bytes())
+            .and_then(|_| w.write_all(&log))
+            .and_then(|_| w.write_all(b"{\"live\":true}\n"));
+        if sent.is_err() {
+            return;
+        }
+        if let Some(old) = s.client.replace(Client { id, stream: w }) {
+            let _ = old.stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                if line.last() == Some(&b'\n') {
+                    line.pop();
+                }
+                lock(&shared).log_line(b'<', &line, false);
+                line.push(b'\n');
+                let mut si = stdin.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = si.write_all(&line).and_then(|_| si.flush());
+            }
+        }
+    }
+    let mut s = lock(&shared);
+    if s.client.as_ref().map(|c| c.id) == Some(id) {
+        s.client = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread::JoinHandle;
+
+    type Host = JoinHandle<std::io::Result<i32>>;
+
+    fn sh(script: &str) -> Command {
+        let mut c = Command::new("sh");
+        c.args(["-c", script]);
+        c
+    }
+
+    const ECHO: &str = r#"while IFS= read -r l; do printf "%s\n" "$l"; done"#;
+
+    fn start(dir: &Path, cmd: Command) -> Host {
+        let d = dir.to_path_buf();
+        let h = std::thread::spawn(move || serve(&d, cmd));
+        let sock = dir.join("host.sock");
+        let t = Instant::now();
+        while !sock.exists() {
+            assert!(t.elapsed() < Duration::from_secs(5), "host.sock never appeared");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h
+    }
+
+    struct TestClient {
+        r: BufReader<UnixStream>,
+        w: UnixStream,
+        pid: i32,
+    }
+
+    impl TestClient {
+        fn connect(dir: &Path) -> TestClient {
+            let w = UnixStream::connect(dir.join("host.sock")).unwrap();
+            w.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut c = TestClient { r: BufReader::new(w.try_clone().unwrap()), w, pid: 0 };
+            c.send(r#"{"hello":1}"#);
+            let hello: serde_json::Value = serde_json::from_str(&c.line()).unwrap();
+            assert_eq!(hello["hello"], 1);
+            c.pid = hello["pid"].as_i64().unwrap() as i32;
+            c
+        }
+        fn send(&mut self, l: &str) {
+            self.w.write_all(format!("{l}\n").as_bytes()).unwrap();
+        }
+        fn line(&mut self) -> String {
+            let mut s = String::new();
+            assert!(self.r.read_line(&mut s).unwrap() > 0, "unexpected EOF");
+            s.trim_end_matches('\n').to_string()
+        }
+    }
+
+    fn kill_and_join(pid: i32, h: Host) {
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        let _ = h.join();
+    }
+
+    #[test]
+    fn logs_both_directions_and_echoes_live() {
+        let d = tempfile::tempdir().unwrap();
+        let h = start(d.path(), sh(ECHO));
+        let mut c = TestClient::connect(d.path());
+        assert_eq!(c.line(), r#"{"live":true}"#);
+        c.send(r#"{"a":1}"#);
+        assert_eq!(c.line(), r#">{"a":1}"#);
+        assert_eq!(std::fs::read_to_string(d.path().join("log.jsonl")).unwrap(), "<{\"a\":1}\n>{\"a\":1}\n");
+        kill_and_join(c.pid, h);
+    }
+
+    #[test]
+    fn a_second_client_gets_the_whole_log_then_live() {
+        let d = tempfile::tempdir().unwrap();
+        let h = start(d.path(), sh(ECHO));
+        let mut c1 = TestClient::connect(d.path());
+        assert_eq!(c1.line(), r#"{"live":true}"#);
+        c1.send(r#"{"a":1}"#);
+        assert_eq!(c1.line(), r#">{"a":1}"#);
+        let pid = c1.pid;
+        drop(c1);
+        let mut c2 = TestClient::connect(d.path());
+        assert_eq!(c2.line(), r#"<{"a":1}"#);
+        assert_eq!(c2.line(), r#">{"a":1}"#);
+        assert_eq!(c2.line(), r#"{"live":true}"#);
+        c2.send(r#"{"b":2}"#);
+        assert_eq!(c2.line(), r#">{"b":2}"#);
+        kill_and_join(pid, h);
+    }
+
+    #[test]
+    fn adapter_keeps_running_with_no_client() {
+        let d = tempfile::tempdir().unwrap();
+        let h = start(d.path(), sh(ECHO));
+        let c = TestClient::connect(d.path());
+        let pid = c.pid;
+        drop(c);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "adapter died with the client");
+        kill_and_join(pid, h);
+    }
+
+    #[test]
+    fn stderr_reaches_a_live_client() {
+        let d = tempfile::tempdir().unwrap();
+        // Gate on a client line so stderr is emitted only once we are live.
+        let h = start(d.path(), sh("read a; echo oops >&2; read l"));
+        let mut c = TestClient::connect(d.path());
+        assert_eq!(c.line(), r#"{"live":true}"#);
+        c.send("go");
+        assert_eq!(c.line(), r#"!"oops\n""#);
+        kill_and_join(c.pid, h);
+    }
+
+    #[test]
+    fn adapter_exit_is_reported_and_serve_returns() {
+        let d = tempfile::tempdir().unwrap();
+        let h = start(d.path(), sh("read l; exit 3"));
+        let mut c = TestClient::connect(d.path());
+        assert_eq!(c.line(), r#"{"live":true}"#);
+        c.send("bye");
+        assert_eq!(c.line(), r#"{"exited":3}"#);
+        assert_eq!(h.join().unwrap().unwrap(), 3);
+    }
+
+    #[test]
+    fn boundary_line_arrives_once() {
+        let d = tempfile::tempdir().unwrap();
+        let h = start(d.path(), sh("i=1; while [ $i -le 200 ]; do echo $i; i=$((i+1)); done; read l"));
+        let mut c = TestClient::connect(d.path());
+        let mut seen = Vec::new();
+        while seen.len() < 200 {
+            let l = c.line();
+            if let Some(n) = l.strip_prefix('>') {
+                seen.push(n.parse::<u32>().unwrap());
+            } else {
+                assert_eq!(l, r#"{"live":true}"#);
+            }
+        }
+        assert_eq!(seen, (1..=200).collect::<Vec<_>>());
+        c.send("done");
+        assert_eq!(h.join().unwrap().unwrap(), 0);
+    }
+}

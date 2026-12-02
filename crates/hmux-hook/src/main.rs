@@ -14,6 +14,7 @@
 //! usage the same way, then prints one status line to stdout (see
 //! [`statusline`]).
 
+mod acp_host;
 mod mcp;
 mod origin;
 mod relaunch;
@@ -44,6 +45,9 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some(relaunch::WORKER_ARG) {
         relaunch::worker();
         std::process::exit(0);
+    }
+    if std::env::args().nth(1).as_deref() == Some(acp_host::ARG) {
+        std::process::exit(acp_host::run());
     }
     if std::env::args().nth(1).as_deref() == Some(mcp::ARG) {
         mcp::run();
