@@ -874,6 +874,20 @@ impl AcpRuntime {
         !tab.hold_queue && tab.conn.as_ref().is_some_and(|c| c.steering && c.pending.values().any(|k| *k == Pending::Prompt))
     }
 
+    /// The owner's queued messages join the running turn (oldest first) when it
+    /// can take them; anyone else's keep waiting for it to end.
+    fn steer_queue(&self, agent_id: &str, tab: &mut Tab) {
+        if !Self::can_steer(tab) || !tab.queue.iter().any(|q| q.origin == Origin::Owner) {
+            return;
+        }
+        let (owner, rest): (Vec<_>, Vec<_>) = tab.queue.drain(..).partition(|q| q.origin == Origin::Owner);
+        tab.queue.extend(rest);
+        self.0.sink.queue_changed(agent_id, tab.queue.make_contiguous());
+        for q in owner {
+            self.steer(agent_id, tab, q);
+        }
+    }
+
     /// Send a message into the running turn. It shows in the transcript once the
     /// adapter takes it; if it can't, it goes back to the queue (see [`Self::steer_answered`]).
     fn steer(&self, agent_id: &str, tab: &mut Tab, q: AcpQueued) {
@@ -1796,6 +1810,8 @@ impl AcpRuntime {
                 self.0.sink.queue_changed(agent_id, tab.queue.make_contiguous());
             }
         }
+        // Live mid-turn: the owner's waiting messages join the turn instead.
+        self.steer_queue(agent_id, tab);
         sent
     }
 

@@ -4353,6 +4353,28 @@ fn a_replayed_steer_shows_once_when_it_joined_the_turn() {
     assert!(f.rt.queue(&f.id).is_empty());
 }
 
+#[test]
+fn a_queued_message_joins_the_turn_a_reconnect_finds_running() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let init_reply = json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}, "_meta": {"steering": {"supported": true}}}});
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}});
+    let mut h = attach(&f, vec![(f.id.clone(), vec![sent(init), out(init_reply), sent(prompt_req(3, "work"))])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("replayed", || prompt_texts(&f) == ["work"]);
+    // Typed while replaying (or left queued by the previous hmux).
+    f.rt.prompt(&f.id, "later").unwrap();
+    h.get_mut(&f.id).unwrap().send(LIVE);
+    wait_for("steered", || h[&f.id].written().contains("_session/steering"));
+    let w = h[&f.id].written();
+    let v: Value = serde_json::from_str(w.lines().find(|l| l.contains("_session/steering")).unwrap()).unwrap();
+    assert_eq!(v["params"]["prompt"][0]["text"], json!("later"));
+    assert_eq!(prompt_lines(&w, "later"), 0, "not a second prompt");
+    assert!(f.rt.queue(&f.id).is_empty());
+    h.get_mut(&f.id).unwrap().send(&json!({"jsonrpc": "2.0", "id": v["id"], "result": {"outcome": "injected"}}).to_string());
+    wait_for("shown", || prompt_texts(&f) == ["work", "later"]);
+}
+
 fn prompt_lines(w: &str, text: &str) -> usize {
     w.lines().filter(|l| l.contains("session/prompt") && l.contains(text)).count()
 }
