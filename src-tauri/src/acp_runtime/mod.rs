@@ -1302,7 +1302,7 @@ impl AcpRuntime {
                 let json = |s: &str| serde_json::from_str::<Value>(s).ok();
                 let keep = match l.as_bytes().first() {
                     // Cut off mid-line by a dropped connection: the log has it whole.
-                    Some(b'>') if !complete => break,
+                    Some(b'>' | b'<') if !complete => break,
                     Some(b'>') => {
                         seen.out += 1;
                         seen.log += u64::from(replaying);

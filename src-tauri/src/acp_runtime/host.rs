@@ -452,7 +452,8 @@ mod tests {
         let Some(f) = fx() else { return };
         let mut sp = f.host.launch("a1", &one_line_spec(f.dir.path()), f.dir.path()).unwrap();
         sp.stdin.write_all(b"{}\n").unwrap();
-        wait_until("session gone", || !f.tmux.has_session("hmc-a1").unwrap());
+        // Its server exits with its only session; a query racing that shutdown errors.
+        wait_until("session gone", || !matches!(f.tmux.has_session("hmc-a1"), Ok(true)));
     }
 
     #[test]
