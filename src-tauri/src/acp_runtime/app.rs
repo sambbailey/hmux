@@ -148,22 +148,27 @@ pub fn spawn_adapter(mut cmd: Command) -> std::io::Result<Spawned> {
     })
 }
 
+/// How to start the bundled adapter (or the Dev/QA override) in `cwd`.
+pub fn build_spec(flavor: Flavor, cwd: &Path) -> Result<super::launch::LaunchSpec, super::LaunchError> {
+    let exe = std::env::current_exe().map_err(|_| super::LaunchError::AdapterMissing("hmux executable".into()))?;
+    let exe_dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+    let dev = dev_override_for(flavor, std::env::var_os(ADAPTER_OVERRIDE_ENV));
+    let path = hmux_core::paths::login_path();
+    let home = dirs::home_dir();
+    adapter_spec(&LaunchInputs {
+        exe_dir: &exe_dir,
+        dev_override: dev.as_deref(),
+        cwd,
+        base_env: std::env::vars_os().collect(),
+        path_env: Some(std::ffi::OsStr::new(&path)),
+        home: home.as_deref(),
+    })
+}
+
 /// Starts the bundled adapter (or the Dev/QA override) as a child process.
 pub fn real_launcher(flavor: Flavor) -> Launcher {
     Arc::new(move |_agent_id: &str, cwd: &Path| {
-        let exe = std::env::current_exe().map_err(|_| super::LaunchError::AdapterMissing("hmux executable".into()))?;
-        let exe_dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
-        let dev = dev_override_for(flavor, std::env::var_os(ADAPTER_OVERRIDE_ENV));
-        let path = hmux_core::paths::login_path();
-        let home = dirs::home_dir();
-        let spec = adapter_spec(&LaunchInputs {
-            exe_dir: &exe_dir,
-            dev_override: dev.as_deref(),
-            cwd,
-            base_env: std::env::vars_os().collect(),
-            path_env: Some(std::ffi::OsStr::new(&path)),
-            home: home.as_deref(),
-        })?;
+        let spec = build_spec(flavor, cwd)?;
         spawn_adapter(spec.command()).map_err(|e| super::LaunchError::AdapterMissing(format!("{}: {e}", spec.program.display()).into()))
     })
 }

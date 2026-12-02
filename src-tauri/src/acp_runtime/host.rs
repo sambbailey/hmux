@@ -3,7 +3,8 @@
 //! relay over `<dir>/host.sock` (see `crates/hmux-hook/src/acp_host.rs`).
 //! Session names start `hmc-`, which no terminal-session prefix matches.
 
-use std::ffi::OsString;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ use hmux_core::flavor::Flavor;
 use hmux_core::paths::MAX_SOCKET_PATH;
 use hmux_core::tmux::{SessionSpec, Tmux};
 
-use super::launch::{adapter_spec, dev_override_for, LaunchError, LaunchInputs, LaunchSpec, ADAPTER_OVERRIDE_ENV};
+use super::launch::{LaunchError, LaunchSpec};
 use super::{Launcher, Spawned};
 
 const SOCKET_WAIT: Duration = Duration::from_secs(5);
@@ -61,31 +62,73 @@ impl Host {
         kill_session(&self.tmux, agent_id);
     }
 
+    /// Create `dir` (and its parent) private to this user; refuse a dir that
+    /// someone else owns (the `/tmp` fallback is shared space).
+    fn private_dir(dir: &Path) -> std::io::Result<()> {
+        let mut b = std::fs::DirBuilder::new();
+        b.recursive(true).mode(0o700);
+        if let Some(parent) = dir.parent() {
+            b.create(parent)?;
+        }
+        b.create(dir)?;
+        let m = std::fs::metadata(dir)?;
+        // SAFETY: plain syscall.
+        if m.uid() != unsafe { libc::getuid() } {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "directory owned by another user"));
+        }
+        std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+    }
+
     /// Start a fresh host for `agent_id` (replacing any old one).
     pub fn launch(&self, agent_id: &str, spec: &LaunchSpec, cwd: &Path) -> Result<Spawned, LaunchError> {
+        self.launch_inner(agent_id, spec, cwd).map(|(s, _)| s)
+    }
+
+    /// [`Host::launch`], also returning the adapter's pid from the hello.
+    fn launch_inner(&self, agent_id: &str, spec: &LaunchSpec, cwd: &Path) -> Result<(Spawned, u32), LaunchError> {
         let missing = |what: String| LaunchError::AdapterMissing(PathBuf::from(what));
         let name = session_name(agent_id);
         let dir = self.dir(agent_id);
+        let sock = dir.join("host.sock");
         let _ = self.tmux.kill_session_if_exists(&name);
+        // The old relay unlinks its socket as it exits; let it finish before
+        // the directory is reused.
+        let gone = Instant::now() + Duration::from_secs(3);
+        while sock.exists() && UnixStream::connect(&sock).is_ok() && Instant::now() < gone {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).map_err(|e| missing(format!("{}: {e}", dir.display())))?;
+        Self::private_dir(&dir).map_err(|e| missing(format!("{}: {e}", dir.display())))?;
+        // The adapter's whole environment goes in a private file the relay
+        // reads and deletes, not on argv or into tmux's environment.
+        let env_file = dir.join("env");
+        let mut data = Vec::new();
+        for (k, v) in &spec.env {
+            data.extend_from_slice(k.as_bytes());
+            data.push(b'=');
+            data.extend_from_slice(v.as_bytes());
+            data.push(0);
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&env_file)
+            .and_then(|mut f| f.write_all(&data))
+            .map_err(|e| missing(format!("{}: {e}", env_file.display())))?;
         let command: Vec<String> = vec![
             self.hook.to_string_lossy().into_owned(),
             "acp-host".into(),
             "--dir".into(),
             dir.to_string_lossy().into_owned(),
+            "--env-file".into(),
+            env_file.to_string_lossy().into_owned(),
             "--".into(),
             spec.program.to_string_lossy().into_owned(),
         ];
-        let env = spec
-            .env
-            .iter()
-            .map(|(k, v): &(OsString, OsString)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
-            .collect();
         self.tmux
-            .new_session(&SessionSpec { name: name.clone(), cwd: cwd.to_path_buf(), env, command })
+            .new_session(&SessionSpec { name: name.clone(), cwd: cwd.to_path_buf(), env: Vec::new(), command })
             .map_err(|e| missing(format!("tmux: {e}")))?;
-        let sock = dir.join("host.sock");
         let deadline = Instant::now() + SOCKET_WAIT;
         let stream = loop {
             if let Ok(s) = UnixStream::connect(&sock) {
@@ -109,11 +152,11 @@ impl Host {
             return None;
         }
         let stream = UnixStream::connect(self.dir(agent_id).join("host.sock")).ok()?;
-        self.finish(agent_id, stream)
+        self.finish(agent_id, stream).map(|(s, _)| s)
     }
 
     /// Say hello, consume the host's hello, and wrap the stream.
-    fn finish(&self, agent_id: &str, stream: UnixStream) -> Option<Spawned> {
+    fn finish(&self, agent_id: &str, stream: UnixStream) -> Option<(Spawned, u32)> {
         stream.set_read_timeout(Some(HELLO_WAIT)).ok()?;
         let mut w = stream.try_clone().ok()?;
         w.write_all(b"{\"hello\":1}\n").ok()?;
@@ -121,16 +164,18 @@ impl Host {
         let hello = read_line(&mut r)?;
         let v: serde_json::Value = serde_json::from_str(&hello).ok()?;
         v.get("hello")?;
+        let pid = v.get("pid").and_then(|p| p.as_u64()).unwrap_or(0) as u32;
         stream.set_read_timeout(None).ok()?;
         let tmux = self.tmux.clone();
         let agent = agent_id.to_string();
-        Some(Spawned {
+        let spawned = Spawned {
             stdin: Box::new(w),
             stdout: Box::new(r),
             stderr: Box::new(std::io::empty()),
             kill: Box::new(move || kill_session(&tmux, &agent)),
             persistent: true,
-        })
+        };
+        Some((spawned, pid))
     }
 }
 
@@ -154,19 +199,7 @@ fn read_line(r: &mut impl Read) -> Option<String> {
 /// Starts the bundled adapter (or the Dev/QA override) in a tmux host.
 pub fn host_launcher(host: Arc<Host>, flavor: Flavor) -> Launcher {
     Arc::new(move |agent_id: &str, cwd: &Path| {
-        let exe = std::env::current_exe().map_err(|_| LaunchError::AdapterMissing("hmux executable".into()))?;
-        let exe_dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
-        let dev = dev_override_for(flavor, std::env::var_os(ADAPTER_OVERRIDE_ENV));
-        let path = hmux_core::paths::login_path();
-        let home = dirs::home_dir();
-        let spec = adapter_spec(&LaunchInputs {
-            exe_dir: &exe_dir,
-            dev_override: dev.as_deref(),
-            cwd,
-            base_env: std::env::vars_os().collect(),
-            path_env: Some(std::ffi::OsStr::new(&path)),
-            home: home.as_deref(),
-        })?;
+        let spec = super::app::build_spec(flavor, cwd)?;
         host.launch(agent_id, &spec, cwd)
     })
 }
@@ -270,16 +303,62 @@ mod tests {
         f.host.kill("a1");
     }
 
+    fn alive(pid: u32) -> bool {
+        // SAFETY: signal 0 only checks existence.
+        unsafe { libc::kill(pid as i32, 0) == 0 }
+    }
+
     #[test]
     fn kill_ends_the_session() {
         let Some(f) = fx() else { return };
         let spec = echo_spec(f.dir.path());
-        let sp = f.host.launch("a1", &spec, f.dir.path()).unwrap();
+        let (sp, pid) = f.host.launch_inner("a1", &spec, f.dir.path()).unwrap();
+        assert!(pid > 0 && alive(pid));
         assert!(f.host.is_live("a1"));
         f.host.kill("a1");
         assert!(!f.host.is_live("a1"));
         assert!(f.host.attach("a1").is_none());
+        let t = Instant::now();
+        while alive(pid) {
+            assert!(t.elapsed() < Duration::from_secs(3), "adapter {pid} survived kill");
+            std::thread::sleep(Duration::from_millis(50));
+        }
         drop(sp);
+    }
+
+    #[test]
+    fn relaunch_keeps_the_new_socket() {
+        let Some(f) = fx() else { return };
+        let spec = echo_spec(f.dir.path());
+        let first = f.host.launch("a1", &spec, f.dir.path()).unwrap();
+        let second = f.host.launch("a1", &spec, f.dir.path()).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(f.host.attach("a1").is_some(), "old relay unlinked the new socket");
+        drop((first, second));
+        f.host.kill("a1");
+    }
+
+    #[test]
+    fn adapter_gets_exactly_the_spec_env_and_the_env_file_is_consumed() {
+        let Some(f) = fx() else { return };
+        use std::os::unix::fs::PermissionsExt;
+        let p = f.dir.path().join("env-adapter.sh");
+        std::fs::write(&p, "#!/bin/sh\n/usr/bin/env\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let spec = LaunchSpec {
+            program: p,
+            cwd: f.dir.path().to_path_buf(),
+            env: vec![("PATH".into(), "/usr/bin:/bin".into()), ("HMUX_TEST_VAR".into(), "yes".into())],
+        };
+        let mut sp = f.host.launch("a1", &spec, f.dir.path()).unwrap();
+        assert!(!f.host.dir("a1").join("env").exists());
+        // `env` runs before the client attaches; its output is in the replay.
+        let mut got = lines(&mut sp, 3);
+        // The env lines may land just before or after the live marker.
+        got.retain(|l| l != r#"{"live":true}"#);
+        got.sort();
+        assert_eq!(got, vec![">HMUX_TEST_VAR=yes", ">PATH=/usr/bin:/bin"]);
+        f.host.kill("a1");
     }
 
     #[test]

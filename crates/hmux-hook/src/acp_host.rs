@@ -12,6 +12,9 @@
 //! (adapter stderr chunk as a JSON string, live only), and finally
 //! `{"exited":<code or -1>}` before closing.
 //!
+//! Optional `--env-file <path>` (before `--`): NUL-separated `K=V` entries,
+//! read and deleted at start; the adapter then gets exactly that environment.
+//!
 //! Conversation text is never logged anywhere except `log.jsonl`.
 
 use std::fs::{File, OpenOptions};
@@ -36,6 +39,9 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const KILL_GRACE: Duration = Duration::from_secs(2);
 const DRAIN_WAIT: Duration = Duration::from_secs(2);
 
+/// (dev, ino) of the socket this process bound; 0 until bound.
+static SOCK_DEV: AtomicU64 = AtomicU64::new(0);
+static SOCK_INO: AtomicU64 = AtomicU64::new(0);
 static STOP: AtomicBool = AtomicBool::new(false);
 static CHILD_PGID: AtomicI32 = AtomicI32::new(0);
 static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
@@ -104,13 +110,46 @@ pub fn run() -> i32 {
 }
 
 fn parse_args(args: &[String]) -> Option<(PathBuf, Command)> {
-    if args.first().map(String::as_str) != Some("--dir") || args.get(2).map(String::as_str) != Some("--") {
+    use std::os::unix::ffi::OsStrExt;
+    if args.first().map(String::as_str) != Some("--dir") {
         return None;
     }
-    let program = args.get(3)?;
+    let dir = PathBuf::from(args.get(1)?);
+    let mut i = 2;
+    let mut env_file = None;
+    if args.get(i).map(String::as_str) == Some("--env-file") {
+        env_file = Some(PathBuf::from(args.get(i + 1)?));
+        i += 2;
+    }
+    if args.get(i).map(String::as_str) != Some("--") {
+        return None;
+    }
+    let program = args.get(i + 1)?;
     let mut cmd = Command::new(program);
-    cmd.args(&args[4..]);
-    Some((PathBuf::from(&args[1]), cmd))
+    cmd.args(&args[i + 2..]);
+    if let Some(f) = env_file {
+        // The complete environment for the adapter; the file is single-use.
+        let data = std::fs::read(&f).ok()?;
+        let _ = std::fs::remove_file(&f);
+        cmd.env_clear();
+        for kv in data.split(|b| *b == 0).filter(|kv| !kv.is_empty()) {
+            let eq = kv.iter().position(|b| *b == b'=')?;
+            cmd.env(std::ffi::OsStr::from_bytes(&kv[..eq]), std::ffi::OsStr::from_bytes(&kv[eq + 1..]));
+        }
+    }
+    Some((dir, cmd))
+}
+
+fn ident(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// Unlink `path` only if it is still the socket this process bound.
+fn unlink_if_mine(path: &Path, mine: (u64, u64)) {
+    if ident(path) == Some(mine) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 extern "C" fn on_signal(_: libc::c_int) {
@@ -139,7 +178,10 @@ fn install_signals(dir: PathBuf) {
             }
             unsafe { libc::kill(-pgid, libc::SIGKILL) };
         }
-        let _ = std::fs::remove_file(dir.join("host.sock"));
+        unlink_if_mine(
+            &dir.join("host.sock"),
+            (SOCK_DEV.load(Ordering::SeqCst), SOCK_INO.load(Ordering::SeqCst)),
+        );
         std::process::exit(0);
     });
 }
@@ -162,6 +204,9 @@ pub fn serve(dir: &Path, mut cmd: Command) -> std::io::Result<i32> {
 
     let listener = UnixListener::bind(&sock_path)?;
     std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600))?;
+    let mine = ident(&sock_path).unwrap_or((0, 0));
+    SOCK_DEV.store(mine.0, Ordering::SeqCst);
+    SOCK_INO.store(mine.1, Ordering::SeqCst);
     let shared: SharedRef = Arc::new(Mutex::new(Shared { log, client: None }));
 
     let (done_tx, done_rx) = mpsc::channel::<()>();
@@ -249,7 +294,7 @@ pub fn serve(dir: &Path, mut cmd: Command) -> std::io::Result<i32> {
             let _ = c.stream.shutdown(std::net::Shutdown::Both);
         }
     }
-    let _ = std::fs::remove_file(&sock_path);
+    unlink_if_mine(&sock_path, mine);
     Ok(code)
 }
 
@@ -380,6 +425,34 @@ mod tests {
     fn kill_and_join(pid: i32, h: Host) {
         unsafe { libc::kill(pid, libc::SIGKILL) };
         let _ = h.join();
+    }
+
+    #[test]
+    fn env_file_is_the_complete_environment_and_is_consumed() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("env");
+        std::fs::write(&f, b"FOO=bar\0PATH=/usr/bin:/bin\0").unwrap();
+        let args: Vec<String> = ["--dir", d.path().to_str().unwrap(), "--env-file", f.to_str().unwrap(), "--", "/usr/bin/env"]
+            .map(String::from)
+            .to_vec();
+        let (_, mut cmd) = parse_args(&args).unwrap();
+        assert!(!f.exists());
+        let out = String::from_utf8(cmd.output().unwrap().stdout).unwrap();
+        let mut got: Vec<&str> = out.lines().collect();
+        got.sort();
+        assert_eq!(got, vec!["FOO=bar", "PATH=/usr/bin:/bin"]);
+    }
+
+    #[test]
+    fn a_replaced_socket_is_not_unlinked_by_the_old_relay() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("host.sock");
+        std::fs::write(&p, b"old").unwrap();
+        let mine = ident(&p).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        std::fs::write(&p, b"new").unwrap();
+        unlink_if_mine(&p, mine);
+        assert!(p.exists());
     }
 
     #[test]
