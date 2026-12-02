@@ -250,6 +250,8 @@ export interface AgentToastEvent {
   title: string;
   body: string;
   kind: 'needs-you' | 'done';
+  /** hmux plays the alert sound with it (Settings → Play sound). */
+  sound: boolean;
 }
 export interface AgentIdEvent {
   agentId: string;

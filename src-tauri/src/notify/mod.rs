@@ -18,6 +18,19 @@ pub struct Banner {
     pub sound: bool,
 }
 
+/// Play the alert sound for an in-app toast (a banner plays its own). macOS: the
+/// system "Glass" sound, without blocking; elsewhere nothing.
+pub fn play_alert_sound() {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("/usr/bin/afplay")
+            .arg("/System/Library/Sounds/Glass.aiff")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
 pub trait Notifier: Send + Sync {
     fn request_permission(&self);
     fn notify(&self, b: Banner);
