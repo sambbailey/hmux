@@ -358,6 +358,9 @@ enum Pending {
     /// Setting a remembered model/effort at session start (not a user pick).
     ApplyConfig,
     Prompt,
+    /// A `_session/steering` request (its own JSON-RPC id): a message for the
+    /// turn already running, kept in `Tab::steers` until the adapter answers.
+    Steer(u64),
 }
 
 struct Conn {
@@ -367,6 +370,9 @@ struct Conn {
     next_id: u64,
     pending: HashMap<u64, Pending>,
     load_supported: bool,
+    /// The adapter takes `_session/steering`: a message typed mid-turn joins the
+    /// running turn instead of waiting for it to end.
+    steering: bool,
     /// Our own stop: the reader's EOF is not a crash.
     stopping: bool,
     /// The adapter outlives hmux (a tmux host): quitting detaches instead of killing.
@@ -404,6 +410,9 @@ struct Tab {
     next_queued_id: u64,
     /// The user stopped the turn: leave the queue waiting when it ends.
     hold_queue: bool,
+    /// Messages sent into the running turn (`_session/steering`) the adapter
+    /// hasn't answered yet, by request id, with how the transcript shows them.
+    steers: HashMap<u64, (AcpQueued, String)>,
     /// The next adapter start makes a new session even if one is stored
     /// (a rollover); the stored id is replaced only when that session exists.
     force_new: bool,
@@ -783,6 +792,13 @@ impl AcpRuntime {
                 tab.queued_origin = origin;
                 return Ok(());
             }
+            AcpTabState::Running | AcpTabState::Permission { .. } if origin == Origin::Owner && Self::can_steer(tab) => {
+                // The owner's message joins the running turn, as in Claude Code.
+                tab.next_queued_id += 1;
+                let q = AcpQueued { id: tab.next_queued_id, text: text.to_string(), files: files.to_vec(), origin };
+                self.steer(agent_id, tab, q);
+                return Ok(());
+            }
             AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. } => {
                 tab.next_queued_id += 1;
                 tab.queue.push_back(AcpQueued { id: tab.next_queued_id, text: text.to_string(), files: files.to_vec(), origin });
@@ -850,6 +866,60 @@ impl AcpRuntime {
         // Not running (stopped, crashed): start it; the queue goes once it's ready.
         let Some(q) = self.unqueue(agent_id, id) else { return Ok(()) };
         self.prompt_with_files(agent_id, &q.text, &q.files)
+    }
+
+    /// A turn is running that a message can join: the adapter takes steering,
+    /// the turn's prompt is in flight and the user hasn't stopped it.
+    fn can_steer(tab: &Tab) -> bool {
+        !tab.hold_queue && tab.conn.as_ref().is_some_and(|c| c.steering && c.pending.values().any(|k| *k == Pending::Prompt))
+    }
+
+    /// Send a message into the running turn. It shows in the transcript once the
+    /// adapter takes it; if it can't, it goes back to the queue (see [`Self::steer_answered`]).
+    fn steer(&self, agent_id: &str, tab: &mut Tab, q: AcpQueued) {
+        let (Some(sid), Some(conn)) = (self.session_id(agent_id), tab.conn.as_mut()) else {
+            return self.requeue(agent_id, tab, q);
+        };
+        let id = conn.next_id + 1;
+        let shown = shown_prompt(&q.text, &q.files);
+        let params = json!({
+            "sessionId": sid,
+            "prompt": prompt_content(&q.text, &q.files),
+            // When the turn has already ended, hmux sends it as a prompt itself.
+            "_meta": {"steering": {"idleBehavior": "promptRequired"}},
+        });
+        if !Self::request(conn, "_session/steering", Pending::Steer(id), params) {
+            conn.pending.remove(&id);
+            return self.requeue(agent_id, tab, q);
+        }
+        tab.steers.insert(id, (q, shown));
+    }
+
+    /// The adapter answered a steer: shown in the transcript when it joined the
+    /// turn; otherwise sent as a prompt (the turn has ended) or queued.
+    fn steer_answered(&self, agent_id: &str, tab: &mut Tab, id: u64, msg: &Value) {
+        let Some((q, shown)) = tab.steers.remove(&id) else { return };
+        if let Some(err) = msg.get("error") {
+            eventlog::log(format!("acp {agent_id} steer error: {}", err.get("message").and_then(Value::as_str).unwrap_or("error")));
+            return self.requeue(agent_id, tab, q);
+        }
+        if msg.pointer("/result/outcome").and_then(Value::as_str) == Some("promptRequired") {
+            return self.requeue(agent_id, tab, q);
+        }
+        let at = tab.conv.len();
+        tab.conv.push_prompt(&shown);
+        self.0.sink.blocks_changed(agent_id, at);
+    }
+
+    /// A message that couldn't join the turn: sent now if the tab is ready,
+    /// else it waits in the queue like any other.
+    fn requeue(&self, agent_id: &str, tab: &mut Tab, q: AcpQueued) {
+        if tab.state() == AcpTabState::Ready && tab.conn.is_some() && tab.queue.is_empty() && !tab.hold_queue {
+            tab.next_origin = Some(q.origin);
+            return self.send_prompt(agent_id, tab, q.text, q.files);
+        }
+        tab.queue.push_back(q);
+        self.0.sink.queue_changed(agent_id, tab.queue.make_contiguous());
     }
 
     /// Send the next queued message (the tab is ready).
@@ -937,6 +1007,7 @@ impl AcpRuntime {
                     next_id: 0,
                     pending: HashMap::new(),
                     load_supported: false,
+                    steering: false,
                     stopping: false,
                     persistent: sp.persistent,
                     host_pid: sp.host_pid,
@@ -1245,6 +1316,7 @@ impl AcpRuntime {
                 next_id: 0,
                 pending: HashMap::new(),
                 load_supported: false,
+                steering: false,
                 stopping: false,
                 persistent: true,
                 host_pid: sp.host_pid,
@@ -1432,11 +1504,7 @@ impl AcpRuntime {
         // Status first: the turn's end must land after its start.
         self.hook(agent_id, HookEvent::PromptSubmitted);
         let conn = tab.conn.as_mut().expect("checked above");
-        let mut content = Vec::new();
-        if !text.is_empty() {
-            content.push(json!({"type": "text", "text": text}));
-        }
-        content.extend(files.iter().map(|f| json!({"type": "resource_link", "uri": file_uri(f), "name": file_name(f)})));
+        let content = prompt_content(&text, &files);
         let written = Self::request(conn, "session/prompt", Pending::Prompt, json!({"sessionId": sid, "prompt": content}));
         if carries {
             // Only now are the reports and notes it carries delivered (a prompt that never
@@ -1448,12 +1516,7 @@ impl AcpRuntime {
             let prompt_id = conn.next_id;
             self.save_turn(agent_id, tab.turn_origin.map(|o| (o, prompt_id)));
         }
-        let mentions: Vec<String> = files.iter().map(|f| format!("@{}", file_name(f))).collect();
-        let shown = match (text.is_empty(), mentions.is_empty()) {
-            (_, true) => text,
-            (true, false) => mentions.join(" "),
-            (false, false) => format!("{text}\n\n{}", mentions.join(" ")),
-        };
+        let shown = shown_prompt(&text, &files);
         let at = tab.conv.len();
         tab.conv.push_prompt(&shown);
         tab.conv.split_notes_in_last_prompt();
@@ -1589,6 +1652,15 @@ impl AcpRuntime {
                     "session/set_config_option" if tab.conn.as_ref().is_some_and(|c| c.pending.values().any(|k| *k == Pending::Prompt)) => Pending::SetConfig,
                     "session/set_config_option" => Pending::ApplyConfig,
                     "session/prompt" => Pending::Prompt,
+                    "_session/steering" => match id.and_then(Value::as_u64) {
+                        Some(n) => {
+                            let shown = shown_content(&msg["params"]["prompt"]);
+                            let q = AcpQueued { id: 0, text: shown.clone(), files: Vec::new(), origin: Origin::Owner };
+                            tab.steers.insert(n, (q, shown));
+                            Pending::Steer(n)
+                        }
+                        None => return true,
+                    },
                     // session/cancel, and anything else: nothing to rebuild.
                     _ => return true,
                 };
@@ -1862,6 +1934,9 @@ impl AcpRuntime {
         if tab.quiet {
             return self.on_replayed_response(agent_id, tab, kind, msg);
         }
+        if let Pending::Steer(id) = kind {
+            return self.steer_answered(agent_id, tab, id, msg);
+        }
         if let Some(err) = msg.get("error") {
             if kind == Pending::ApplyConfig {
                 // A remembered pick the adapter refused: not the user's doing, nothing to announce.
@@ -1918,8 +1993,10 @@ impl AcpRuntime {
         match kind {
             Pending::Initialize => {
                 let load = result.pointer("/agentCapabilities/loadSession").and_then(Value::as_bool).unwrap_or(false);
+                let steering = result.pointer("/_meta/steering/supported").and_then(Value::as_bool).unwrap_or(false);
                 if let Some(c) = tab.conn.as_mut() {
                     c.load_supported = load;
+                    c.steering = steering;
                 }
                 let force_new = std::mem::take(&mut tab.force_new);
                 match self.session_id(agent_id).filter(|_| load && !force_new) {
@@ -1962,6 +2039,7 @@ impl AcpRuntime {
                 }
                 self.set_mode(agent_id, tab);
             }
+            Pending::Steer(_) => unreachable!("answered above"),
             Pending::SetMode => self.mode_set(agent_id, tab),
             Pending::Prompt => {
                 tab.permissions.clear();
@@ -2011,6 +2089,16 @@ impl AcpRuntime {
     /// queued message, auto-compact, the Finished alert) already happened and is
     /// in the log itself, or was hmux's to announce at the time.
     fn on_replayed_response(&self, agent_id: &str, tab: &mut Tab, kind: Pending, msg: &Value) {
+        if let Pending::Steer(id) = kind {
+            // Joined the turn: show it. Otherwise the previous hmux sent or queued it itself.
+            let joined = msg.pointer("/result/outcome").and_then(Value::as_str) == Some("injected");
+            if let Some((_, shown)) = tab.steers.remove(&id).filter(|_| joined) {
+                let at = tab.conv.len();
+                tab.conv.push_prompt(&shown);
+                self.0.sink.blocks_changed(agent_id, at);
+            }
+            return;
+        }
         if let Some(err) = msg.get("error") {
             if err.get("code").and_then(Value::as_i64) == Some(AUTH_REQUIRED) {
                 self.set_state(agent_id, tab, AcpTabState::NotLoggedIn);
@@ -2029,8 +2117,10 @@ impl AcpRuntime {
         match kind {
             Pending::Initialize => {
                 let load = result.pointer("/agentCapabilities/loadSession").and_then(Value::as_bool).unwrap_or(false);
+                let steering = result.pointer("/_meta/steering/supported").and_then(Value::as_bool).unwrap_or(false);
                 if let Some(c) = tab.conn.as_mut() {
                     c.load_supported = load;
+                    c.steering = steering;
                 }
             }
             Pending::New => {
@@ -2044,7 +2134,7 @@ impl AcpRuntime {
                 }
             }
             Pending::ApplyConfig | Pending::SetConfig => self.apply_config(agent_id, tab, &result["configOptions"]),
-            Pending::SetMode => {}
+            Pending::SetMode | Pending::Steer(_) => {}
             Pending::Prompt => {
                 tab.permissions.clear();
                 let end = if result["stopReason"] == "cancelled" { subagents::TurnEnd::Cancelled } else { subagents::TurnEnd::Done };
@@ -2312,6 +2402,39 @@ impl AcpRuntime {
 }
 
 /// A file's name (the last path component).
+/// A prompt's ACP content: its text, then a link per attached file.
+fn prompt_content(text: &str, files: &[String]) -> Vec<Value> {
+    let mut content = Vec::new();
+    if !text.is_empty() {
+        content.push(json!({"type": "text", "text": text}));
+    }
+    content.extend(files.iter().map(|f| json!({"type": "resource_link", "uri": file_uri(f), "name": file_name(f)})));
+    content
+}
+
+/// How the transcript shows a prompt: its text, then an `@name` per file.
+fn shown_prompt(text: &str, files: &[String]) -> String {
+    let names: Vec<String> = files.iter().map(|f| file_name(f)).collect();
+    with_mentions(text.to_string(), &names)
+}
+
+/// [`shown_prompt`] rebuilt from sent ACP content (a host log's replay).
+fn shown_content(content: &Value) -> String {
+    let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default();
+    let text: Vec<&str> = blocks.iter().filter(|c| c["type"] == "text").filter_map(|c| c["text"].as_str()).collect();
+    let names: Vec<String> = blocks.iter().filter(|c| c["type"] == "resource_link").filter_map(|c| c["name"].as_str()).map(str::to_string).collect();
+    with_mentions(text.join("\n"), &names)
+}
+
+fn with_mentions(text: String, names: &[String]) -> String {
+    let mentions: Vec<String> = names.iter().map(|n| format!("@{n}")).collect();
+    match (text.is_empty(), mentions.is_empty()) {
+        (_, true) => text,
+        (true, false) => mentions.join(" "),
+        (false, false) => format!("{text}\n\n{}", mentions.join(" ")),
+    }
+}
+
 fn file_name(path: &str) -> String {
     Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
 }

@@ -244,7 +244,7 @@ export class ChatDrafts {
             <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="1" y="1" width="8" height="8" rx="1.5" fill="currentColor"/></svg>
           </button>
         } @else {
-          <button type="button" class="send" [title]="busy() ? 'Queue (Enter): sent when Claude finishes' : 'Send (Enter)'" [attr.aria-label]="busy() ? 'Queue message' : 'Send'" [disabled]="!canSend()" (click)="send()">
+          <button type="button" class="send" [title]="busy() ? 'Send (Enter): Claude reads it mid-turn' : 'Send (Enter)'" [attr.aria-label]="'Send'" [disabled]="!canSend()" (click)="send()">
             <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 10V2M2.5 5.5 6 2l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
         }
@@ -456,7 +456,7 @@ export class ChatPaneComponent implements OnInit {
   /** Files attached to the next message (absolute paths). */
   protected readonly files = signal<string[]>([]);
   protected readonly hasDraft = computed(() => this.draft().trim().length > 0 || this.files().length > 0);
-  /** Mid-turn a message is queued (the backend sends it when the turn ends). */
+  /** Mid-turn messages that couldn't join the running turn (the backend sends them when it ends). */
   protected readonly canSend = computed(() => this.hasDraft());
   /** Messages waiting for the turn to end, oldest first. */
   protected readonly queue = signal<AcpQueued[]>([]);
@@ -537,7 +537,7 @@ export class ChatPaneComponent implements OnInit {
   });
   protected readonly footHint = computed(() => {
     const queued = !this.hasDraft() && this.queue().length > 0;
-    if (this.stoppable()) return this.hasDraft() ? '⏎ queue · esc to stop' : queued ? '⌘⏎ send queued now · esc to stop' : 'esc to stop';
+    if (this.stoppable()) return this.hasDraft() ? '⏎ send · esc to stop' : queued ? '⌘⏎ send queued now · esc to stop' : 'esc to stop';
     if (this.busy()) return '';
     if (queued) return '⏎ send queued';
     return this.expanded() ? '⌘⏎ send · ⏎ new line' : '⏎ send · ⇧⏎ new line';
@@ -830,7 +830,8 @@ export class ChatPaneComponent implements OnInit {
       if (next && (now || !this.stoppable())) this.sendNow(next);
       return;
     }
-    // Mid-turn the backend queues it; it shows in the queue, not as "sending".
+    // Mid-turn the backend sends it into the running turn (it shows in the transcript once
+    // Claude takes it) or, when it can't, queues it; either way not as "sending".
     const queued = ['running', 'permission'].includes(this.state().type) || (this.state().type === 'starting' && this.pending() !== null);
     this.draft.set('');
     this.drafts.set(this.agent().id, '');
