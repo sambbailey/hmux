@@ -317,6 +317,14 @@ mod tests {
     }
 
     #[test]
+    fn conf_passes_hyperlinks_through() {
+        // Claude Code's OSC 8 links reach the hmux pane (which opens them on ⌘-click)
+        // only if tmux knows the outer terminal takes them.
+        let lines: Vec<&str> = TMUX_CONF.lines().map(str::trim).collect();
+        assert!(lines.contains(&r#"set -as terminal-features ",xterm-256color:hyperlinks""#));
+    }
+
+    #[test]
     fn login_path_includes_interactive_rc_entries() {
         // PATH entries added only in ~/.zshrc (e.g. ~/.local/bin for claude)
         // must be found; a non-interactive login shell skips .zshrc.

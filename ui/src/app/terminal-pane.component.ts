@@ -12,6 +12,8 @@ import {
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
+import { WebLinksAddon } from '@xterm/addon-web-links';
+import { SAFE_HREF } from './markdown';
 import { HmuxApi } from './api.service';
 import { matchShortcut } from './shortcuts';
 import { PaneClipboard, decodeOsc52, isCopyKey, isPasteKey } from './clipboard';
@@ -170,6 +172,12 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
     });
   }
 
+  /** ⌘-click opens a web or mail link in the browser (as in Ghostty and iTerm): a plain
+   *  click stays tmux's, which selects and copies. */
+  private openLink(e: MouseEvent, uri: string): void {
+    if (e.metaKey && SAFE_HREF.test(uri)) void this.api.openUrl(uri).catch(() => {});
+  }
+
   ngOnInit(): void {
     const id = (this.id = this.agentId());
     this.paneLoading.set(id, true);
@@ -183,9 +191,13 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
       // tmux owns the mouse (drag selects in copy mode); ⌥-drag makes a
       // native xterm selection instead, copied with ⌘C.
       macOptionClickForcesSelection: true,
+      // OSC 8 hyperlinks (Claude Code prints its links as these).
+      linkHandler: { activate: (e, uri) => this.openLink(e, uri) },
     }));
     const fit = (this.fit = new FitAddon());
     term.loadAddon(fit);
+    // Plain URLs in the output.
+    term.loadAddon(new WebLinksAddon((e, uri) => this.openLink(e, uri)));
     term.open(el);
     try {
       term.loadAddon(new WebglAddon());

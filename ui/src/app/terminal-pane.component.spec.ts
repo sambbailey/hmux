@@ -28,6 +28,11 @@ vi.mock('@xterm/xterm', () => ({
 }));
 vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }));
 vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: class {} }));
+vi.mock('@xterm/addon-web-links', () => ({
+  WebLinksAddon: class {
+    constructor(public handler: (e: MouseEvent, uri: string) => void) {}
+  },
+}));
 
 import { TestBed } from '@angular/core/testing';
 import { HmuxApi } from './api.service';
@@ -49,6 +54,7 @@ describe('TerminalPaneComponent', () => {
     setFocusedAgent: vi.fn(async (..._a: unknown[]) => {}),
     onPaneExited: vi.fn(async (..._a: unknown[]) => () => {}),
     onFocusAgent: vi.fn(async (..._a: unknown[]) => () => {}),
+    openUrl: vi.fn(async (_u: string) => {}),
   };
   const clip = {
     writeText: vi.fn(async (_t: string) => {}),
@@ -80,6 +86,32 @@ describe('TerminalPaneComponent', () => {
     f.detectChanges();
     return f;
   }
+
+  it('opens_web_links_on_cmd_click_only', () => {
+    term.loadAddon.mockClear();
+    const f = make();
+    const addon = term.loadAddon.mock.calls.map((c) => c[0]).find((a) => a && 'handler' in a) as {
+      handler: (e: MouseEvent, uri: string) => void;
+    };
+    expect(addon).toBeTruthy();
+    addon.handler(new MouseEvent('mouseup'), 'https://example.com');
+    expect(api.openUrl).not.toHaveBeenCalled();
+    addon.handler(new MouseEvent('mouseup', { metaKey: true }), 'https://example.com');
+    expect(api.openUrl).toHaveBeenCalledWith('https://example.com');
+    f.destroy();
+  });
+
+  it('opens_osc8_hyperlinks_on_cmd_click_and_only_web_or_mail', () => {
+    const f = make();
+    const handler = (term.options as { linkHandler: { activate: (e: MouseEvent, uri: string) => void } }).linkHandler;
+    expect(handler).toBeTruthy();
+    handler.activate(new MouseEvent('mouseup', { metaKey: true }), 'file:///etc/passwd');
+    handler.activate(new MouseEvent('mouseup'), 'https://a.example');
+    expect(api.openUrl).not.toHaveBeenCalled();
+    handler.activate(new MouseEvent('mouseup', { metaKey: true }), 'https://a.example');
+    expect(api.openUrl).toHaveBeenCalledWith('https://a.example');
+    f.destroy();
+  });
 
   it('shows_connecting_until_the_first_output_arrives', async () => {
     let onData: (b: Uint8Array) => void = () => {};
