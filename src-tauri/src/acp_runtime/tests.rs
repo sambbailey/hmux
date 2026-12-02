@@ -65,6 +65,8 @@ struct Script {
     lead_id: String,
     /// The launcher reports the adapter as outliving hmux (a tmux host).
     persistent: bool,
+    /// Launching takes this long (a tmux host waits on tmux and its socket).
+    launch_delay_ms: u64,
 }
 
 #[derive(Default)]
@@ -269,6 +271,7 @@ fn launcher(script: Script) -> (Launcher, Fake) {
         if script.sub_delay_ms > 0 && agent != script.lead_id {
             script.reply_delay_ms = script.sub_delay_ms;
         }
+        std::thread::sleep(Duration::from_millis(script.launch_delay_ms));
         let (c_in, a_out) = std::io::pipe().unwrap();
         let (a_in, c_out) = std::io::pipe().unwrap();
         let (c_err, a_err) = std::io::pipe().unwrap();
@@ -280,6 +283,7 @@ fn launcher(script: Script) -> (Launcher, Fake) {
             stderr: Box::new(c_err),
             kill: Box::new(move || killed.store(true, Ordering::SeqCst)),
             persistent: script.persistent,
+            host_pid: 0,
         })
     });
     (l, fake)
@@ -765,7 +769,7 @@ fn reload_flag_does_not_survive_a_crash() {
     f.rt.reload_all();
     let gen = lock(&f.rt.0.tabs).get(&f.id).unwrap().conn.as_ref().unwrap().gen;
     assert!(lock(&f.rt.0.tabs).get(&f.id).unwrap().reload_after_turn);
-    f.rt.on_exit(&f.id, gen);
+    f.rt.on_exit(&f.id, gen, false, 0);
     assert!(matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
     assert!(!lock(&f.rt.0.tabs).get(&f.id).unwrap().reload_after_turn, "stale flag would reload a later turn");
 }
@@ -3130,6 +3134,7 @@ fn attach(f: &Fx, streams: Vec<(String, Vec<String>)>) -> HashMap<String, Attach
             stderr: Box::new(std::io::empty()),
             kill: Box::new(move || k.store(true, Ordering::SeqCst)),
             persistent: true,
+            host_pid: 1,
         });
         handles.insert(agent, Attached { live: Some(w), written, killed });
     }
@@ -3450,3 +3455,182 @@ fn a_prompt_typed_during_replay_waits_in_the_queue_when_live_comes_up_with_a_car
     settle();
     assert_eq!(prompt_lines(&h[&f.id].written(), "later"), 1, "sent exactly once");
 }
+
+// ---- Launching outside the tabs lock ----
+
+#[test]
+fn a_slow_launch_does_not_block_other_calls() {
+    let f = fx(Script { launch_delay_ms: 800, ..Script::default() });
+    let rt = f.rt.clone();
+    let id = f.id.clone();
+    let t = std::thread::spawn(move || rt.prompt(&id, "hi").unwrap());
+    // The launcher is running (counted as it begins); ask the runtime meanwhile.
+    wait_for("launch begun", || f.fake.launches.load(Ordering::SeqCst) == 1);
+    let at = Instant::now();
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Starting);
+    let _ = f.rt.blocks(&f.id, 0);
+    assert!(at.elapsed() < Duration::from_millis(300), "waited {:?} on the launch", at.elapsed());
+    t.join().unwrap();
+    wait_for("reply", || f.rt.state(&f.id) == AcpTabState::Ready && texts(&f) == ["hi", "hello"]);
+}
+
+#[test]
+fn stopping_during_a_launch_ends_the_new_adapter() {
+    let f = fx(Script { launch_delay_ms: 400, ..Script::default() });
+    let rt = f.rt.clone();
+    let id = f.id.clone();
+    let t = std::thread::spawn(move || rt.prompt(&id, "hi").unwrap());
+    wait_for("launch begun", || f.fake.launches.load(Ordering::SeqCst) == 1);
+    let at = Instant::now();
+    f.rt.stop(&f.id);
+    assert!(at.elapsed() < Duration::from_millis(300), "stop waited {:?} on the launch", at.elapsed());
+    t.join().unwrap();
+    assert!(f.fake.killed.load(Ordering::SeqCst), "the late adapter is ended");
+    assert!(!f.rt.connected(&f.id));
+    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted);
+    settle();
+    assert!(lock(&f.fake.seen).prompt_texts.is_empty(), "nothing was sent to it");
+}
+
+#[test]
+fn removing_during_a_launch_ends_the_new_adapter() {
+    let f = fx(Script { launch_delay_ms: 400, ..Script::default() });
+    let rt = f.rt.clone();
+    let id = f.id.clone();
+    let t = std::thread::spawn(move || rt.prompt(&id, "hi").unwrap());
+    wait_for("launch begun", || f.fake.launches.load(Ordering::SeqCst) == 1);
+    f.rt.forget(&f.id);
+    t.join().unwrap();
+    assert!(f.fake.killed.load(Ordering::SeqCst));
+    assert!(!f.rt.connected(&f.id));
+}
+
+#[test]
+fn a_restart_during_a_launch_ends_the_first_and_runs_the_second() {
+    let f = fx(Script { launch_delay_ms: 300, ..Script::default() });
+    let (rt, id) = (f.rt.clone(), f.id.clone());
+    let first = std::thread::spawn(move || rt.prompt(&id, "one").unwrap());
+    wait_for("launch begun", || f.fake.launches.load(Ordering::SeqCst) == 1);
+    f.rt.stop(&f.id);
+    let (rt, id) = (f.rt.clone(), f.id.clone());
+    let second = std::thread::spawn(move || rt.prompt(&id, "two").unwrap());
+    first.join().unwrap();
+    second.join().unwrap();
+    wait_for("reply", || f.rt.state(&f.id) == AcpTabState::Ready && texts(&f) == ["two", "hello"]);
+    assert_eq!(f.fake.launches.load(Ordering::SeqCst), 2);
+    assert!(f.fake.killed.load(Ordering::SeqCst), "the first launch was ended");
+    assert_eq!(lock(&f.fake.seen).prompt_texts, ["two"]);
+}
+
+// ---- Dropped host connections ----
+
+/// An attacher handing out `conns` in order for `agent` (each a replay, and
+/// whether the host then drops the connection at once); None once they run out.
+fn attach_seq(f: &Fx, agent: &str, conns: Vec<(Vec<String>, bool)>) -> (Vec<Attached>, Arc<AtomicUsize>) {
+    let mut handles = Vec::new();
+    let mut queue = std::collections::VecDeque::new();
+    for (lines, drop_now) in conns {
+        let (r, mut w) = std::io::pipe().unwrap();
+        for l in &lines {
+            writeln!(w, "{l}").unwrap();
+        }
+        w.flush().unwrap();
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let killed = Arc::new(AtomicBool::new(false));
+        let k = killed.clone();
+        queue.push_back(Spawned {
+            stdin: Box::new(RecWrite(written.clone())),
+            stdout: Box::new(r),
+            stderr: Box::new(std::io::empty()),
+            kill: Box::new(move || k.store(true, Ordering::SeqCst)),
+            persistent: true,
+            host_pid: 1,
+        });
+        handles.push(Attached { live: (!drop_now).then_some(w), written, killed });
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (n, agent, queue) = (calls.clone(), agent.to_string(), Mutex::new(queue));
+    f.rt.set_attacher(Arc::new(move |a: &str| {
+        if a != agent {
+            return None;
+        }
+        n.fetch_add(1, Ordering::SeqCst);
+        lock(&queue).pop_front()
+    }));
+    (handles, calls)
+}
+
+#[test]
+fn a_dropped_host_connection_reconnects_instead_of_crashing() {
+    let f = fx(Script::default());
+    let first = vec![sent(prompt_req(3, "work")), out(chunk("a")), LIVE.into()];
+    // The host's log holds a line the dropped connection never delivered.
+    let second = vec![sent(prompt_req(3, "work")), out(chunk("a")), out(chunk("b")), LIVE.into()];
+    let (mut h, calls) = attach_seq(&f, &f.id, vec![(first, false), (second, false)]);
+    lock(&f.core.store).set_acp_session_id(&AgentId(f.id.clone()), Some("sess-1"));
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || status(&f) == Status::Running);
+    h[0].live = None; // The host drops the connection; its session lives on.
+    wait_for("reconnected", || calls.load(Ordering::SeqCst) == 2);
+    wait_for("caught up", || texts(&f) == ["work", "ab"]);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+    // Input goes to the new connection.
+    f.rt.prompt(&f.id, "more").unwrap();
+    h[1].send(&out(end_turn(3)));
+    wait_for("next prompt sent", || h[1].written().contains("more"));
+    assert!(!h[0].killed.load(Ordering::SeqCst), "the host was not killed");
+    assert!(!lock(&f.sink.states).iter().any(|(_, s)| matches!(s, AcpTabState::Crashed { .. })));
+    assert_eq!(prompt_blocks(&f, &f.id), 2);
+}
+
+#[test]
+fn a_host_that_keeps_dropping_the_connection_is_given_up() {
+    let f = fx(Script::default());
+    let conns = (0..5).map(|_| (vec![LIVE.to_string()], true)).collect();
+    let (h, calls) = attach_seq(&f, &f.id, conns);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("crashed", || matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
+    assert_eq!(calls.load(Ordering::SeqCst), 1 + MAX_REATTACHES as usize);
+    assert!(h[MAX_REATTACHES as usize].killed.load(Ordering::SeqCst), "the last host was ended");
+    wait_for("stopped", || status(&f) == Status::Stopped);
+}
+
+#[test]
+fn an_exited_host_is_not_reconnected() {
+    let f = fx(Script::default());
+    let (_h, calls) = attach_seq(&f, &f.id, vec![(vec![LIVE.into(), r#"{"exited":0}"#.into()], false), (vec![LIVE.into()], false)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("crashed", || matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+// ---- Ending hosts hmux is not connected to ----
+
+fn record_kills(f: &Fx) -> Arc<Mutex<Vec<String>>> {
+    let killed = Arc::new(Mutex::new(Vec::new()));
+    let k = killed.clone();
+    f.rt.set_killer(Arc::new(move |id: &str| lock(&k).push(id.to_string())));
+    killed
+}
+
+#[test]
+fn stop_and_remove_end_a_host_hmux_has_no_connection_to() {
+    let f = fx(Script::default());
+    let killed = record_kills(&f);
+    f.rt.stop(&f.id);
+    assert_eq!(*lock(&killed), std::slice::from_ref(&f.id));
+    f.rt.forget(&f.id);
+    assert_eq!(*lock(&killed), [f.id.clone(), f.id.clone()]);
+}
+
+#[test]
+fn quitting_never_ends_a_host() {
+    let f = fx(Script { persistent: true, ..Script::default() });
+    let killed = record_kills(&f);
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready && texts(&f).len() == 2);
+    f.rt.detach_all();
+    assert!(lock(&killed).is_empty(), "{:?}", lock(&killed));
+    assert!(!f.fake.killed.load(Ordering::SeqCst));
+}
+

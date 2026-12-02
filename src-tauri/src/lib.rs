@@ -178,9 +178,15 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
             rt.enable_mcp(socket, hook.to_string_lossy().into_owned());
         }
         if let Some(h) = host {
-            rt.set_attacher(Arc::new(move |id: &str| h.attach(id)));
+            let attach = h.clone();
+            rt.set_attacher(Arc::new(move |id: &str| attach.attach(id)));
+            let kill = h.clone();
+            rt.set_killer(Arc::new(move |id: &str| kill.kill(id)));
             let n = rt.reconnect_all();
-            eventlog::log(format!("acp reconnected {n} tab(s)"));
+            // Hosts nothing reconnected to (dead, unknown agent, not answering) and
+            // their files are left over: end them.
+            let swept = h.sweep(&|id| rt.connected(id));
+            eventlog::log(format!("acp reconnected {n} tab(s), swept {swept} host(s)"));
         }
         // A Claude tab saved busy whose host died while hmux was closed isn't running anything.
         rt.idle_unreconnected();

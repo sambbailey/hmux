@@ -54,12 +54,39 @@ impl Host {
         PathBuf::from(format!("/tmp/hmux-acp-{h:016x}"))
     }
 
+    /// The agent's session exists and its relay is still running (hmux's
+    /// tmux.conf keeps a dead pane around, so the session alone is not enough).
     pub fn is_live(&self, agent_id: &str) -> bool {
-        self.tmux.has_session(&session_name(agent_id)).unwrap_or(false)
+        pane_alive(&self.tmux, agent_id)
     }
 
+    /// End the agent's host for good: its session, then its tab dir (the log
+    /// holds the whole conversation). Not for quitting, which leaves it running.
     pub fn kill(&self, agent_id: &str) {
-        kill_session(&self.tmux, agent_id);
+        kill_host(&self.tmux, &self.dir(agent_id), agent_id);
+    }
+
+    /// Startup clean-up: end every `hmc-` session whose relay is dead or whose
+    /// agent `keep` rejects, and remove every tab dir under the root that
+    /// `keep` rejects. `keep` is true for agents hmux is connected to.
+    pub fn sweep(&self, keep: &dyn Fn(&str) -> bool) -> usize {
+        let mut n = 0;
+        let sessions = self.tmux.list_sessions().unwrap_or_default();
+        for agent in sessions.iter().filter_map(|s| s.strip_prefix("hmc-")) {
+            if !keep(agent) || !self.is_live(agent) {
+                self.kill(agent);
+                n += 1;
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(&self.root) {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if e.file_type().is_ok_and(|t| t.is_dir()) && !keep(&name) {
+                    let _ = std::fs::remove_dir_all(e.path());
+                }
+            }
+        }
+        n
     }
 
     /// Create `dir` (and its parent) private to this user; refuse a dir that
@@ -132,21 +159,24 @@ impl Host {
             let _ = std::fs::remove_file(&env_file);
             return Err(missing(format!("tmux: {e}")));
         }
+        // hmux's tmux.conf keeps exited panes (`remain-on-exit on`) for terminal
+        // tabs; a host's session must end with its relay instead.
+        if let Err(e) = self.tmux.raw(&["set-option", "-w", "-t", &format!("={name}:"), "remain-on-exit", "off"]) {
+            crate::eventlog::log(format!("acp {agent_id} remain-on-exit off failed: {e:#}"));
+        }
         let deadline = Instant::now() + SOCKET_WAIT;
         let stream = loop {
             if let Ok(s) = UnixStream::connect(&sock) {
                 break s;
             }
             if Instant::now() >= deadline {
-                kill_session(&self.tmux, agent_id);
-                let _ = std::fs::remove_file(&env_file);
+                self.kill(agent_id);
                 return Err(missing(sock.display().to_string()));
             }
             std::thread::sleep(Duration::from_millis(50));
         };
         self.finish(agent_id, stream).ok_or_else(|| {
-            kill_session(&self.tmux, agent_id);
-            let _ = std::fs::remove_file(&env_file);
+            self.kill(agent_id);
             missing(sock.display().to_string())
         })
     }
@@ -173,19 +203,29 @@ impl Host {
         stream.set_read_timeout(None).ok()?;
         let tmux = self.tmux.clone();
         let agent = agent_id.to_string();
+        let dir = self.dir(agent_id);
         let spawned = Spawned {
             stdin: Box::new(w),
             stdout: Box::new(r),
             stderr: Box::new(std::io::empty()),
-            kill: Box::new(move || kill_session(&tmux, &agent)),
+            kill: Box::new(move || kill_host(&tmux, &dir, &agent)),
             persistent: true,
+            host_pid: pid,
         };
         Some((spawned, pid))
     }
 }
 
-fn kill_session(tmux: &Tmux, agent_id: &str) {
+fn kill_host(tmux: &Tmux, dir: &Path, agent_id: &str) {
     let _ = tmux.kill_session_if_exists(&session_name(agent_id));
+    // The relay may still be ending the adapter; it only appends to files it
+    // already has open, so the dir can go now.
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn pane_alive(tmux: &Tmux, agent_id: &str) -> bool {
+    tmux.raw(&["list-panes", "-t", &format!("={}:", session_name(agent_id)), "-F", "#{pane_dead}"])
+        .is_ok_and(|out| out.lines().any(|l| l.trim() == "0"))
 }
 
 /// One line, byte by byte so nothing past the newline is consumed.
@@ -203,10 +243,40 @@ fn read_line(r: &mut impl Read) -> Option<String> {
 
 /// Starts the bundled adapter (or the Dev/QA override) in a tmux host.
 pub fn host_launcher(host: Arc<Host>, flavor: Flavor) -> Launcher {
-    Arc::new(move |agent_id: &str, cwd: &Path| {
-        let spec = super::app::build_spec(flavor, cwd)?;
-        host.launch(agent_id, &spec, cwd)
+    host_launcher_with(host, move |cwd| super::app::build_spec(flavor, cwd))
+}
+
+/// A launcher running whatever `spec` builds for the folder in a tmux host.
+pub fn host_launcher_with(host: Arc<Host>, spec: impl Fn(&Path) -> Result<LaunchSpec, LaunchError> + Send + Sync + 'static) -> Launcher {
+    Arc::new(move |agent_id: &str, cwd: &Path| host.launch(agent_id, &spec(cwd)?, cwd))
+}
+
+/// The real `hmux-hook`, for tests that run real relays. `target/debug/hmux-hook`
+/// is no use: building this crate makes tauri-build overwrite it with a
+/// placeholder, so the tests build their own copy in a separate target dir
+/// (once). `None` (the test skips) when it can't be built, except under CI.
+#[cfg(test)]
+pub(crate) fn test_hook_bin() -> Option<PathBuf> {
+    static BIN: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    BIN.get_or_init(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let target = root.join("target/acp-host-test");
+        let ok = std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+            .args(["build", "-q", "-p", "hmux-hook", "--target-dir"])
+            .arg(&target)
+            .current_dir(&root)
+            .status()
+            .is_ok_and(|s| s.success());
+        let bin = target.join("debug/hmux-hook");
+        if ok && bin.is_file() {
+            Some(bin)
+        } else {
+            assert!(std::env::var_os("CI").is_none(), "could not build hmux-hook");
+            eprintln!("skipping: could not build hmux-hook");
+            None
+        }
     })
+    .clone()
 }
 
 #[cfg(test)]
@@ -226,34 +296,9 @@ mod tests {
         }
     }
 
-    /// The real `hmux-hook`. `target/debug/hmux-hook` is no use: building
-    /// this crate makes tauri-build overwrite it with a placeholder, so the
-    /// tests build their own copy in a separate target dir (once).
-    fn hook_bin() -> Option<PathBuf> {
-        static BIN: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-        BIN.get_or_init(|| {
-            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-            let target = root.join("target/acp-host-test");
-            let ok = std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-                .args(["build", "-q", "-p", "hmux-hook", "--target-dir"])
-                .arg(&target)
-                .current_dir(&root)
-                .status()
-                .is_ok_and(|s| s.success());
-            let bin = target.join("debug/hmux-hook");
-            if ok && bin.is_file() {
-                Some(bin)
-            } else {
-                eprintln!("skipping: could not build hmux-hook");
-                None
-            }
-        })
-        .clone()
-    }
-
     fn fx() -> Option<Fx> {
         static N: AtomicUsize = AtomicUsize::new(0);
-        let hook = hook_bin()?;
+        let hook = test_hook_bin()?;
         let dir = tempfile::tempdir().unwrap();
         let paths = hmux_core::paths::Paths::at(dir.path());
         paths.ensure().unwrap();
@@ -383,6 +428,87 @@ mod tests {
         }
         assert_eq!(got, vec![">VAR=yes", ">TMUX=unset", ">TERM_PROGRAM=unset", ">PANE=unset"]);
         f.host.kill("a1");
+    }
+
+    fn wait_until(what: &str, f: impl Fn() -> bool) {
+        let t = Instant::now();
+        while !f() {
+            assert!(t.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// An adapter that exits after its first line.
+    fn one_line_spec(dir: &Path) -> LaunchSpec {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join("one-line-adapter.sh");
+        std::fs::write(&p, "#!/bin/sh\nread l\nexit 0\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        LaunchSpec { program: p, cwd: dir.to_path_buf(), env: vec![("PATH".into(), "/usr/bin:/bin".into())] }
+    }
+
+    #[test]
+    fn the_session_ends_with_its_relay_despite_remain_on_exit() {
+        let Some(f) = fx() else { return };
+        let mut sp = f.host.launch("a1", &one_line_spec(f.dir.path()), f.dir.path()).unwrap();
+        sp.stdin.write_all(b"{}\n").unwrap();
+        wait_until("session gone", || !f.tmux.has_session("hmc-a1").unwrap());
+    }
+
+    #[test]
+    fn a_dead_pane_is_not_live() {
+        let Some(f) = fx() else { return };
+        // A session as an older build left it: the relay gone, the pane kept.
+        f.tmux.raw(&["new-session", "-d", "-s", "hmc-a1", "true"]).unwrap();
+        wait_until("pane dead", || f.tmux.live_sessions().unwrap().is_empty());
+        assert!(f.tmux.has_session("hmc-a1").unwrap());
+        assert!(!f.host.is_live("a1"));
+        assert!(f.host.attach("a1").is_none());
+    }
+
+    #[test]
+    fn kill_removes_the_tab_dir() {
+        let Some(f) = fx() else { return };
+        let mut sp = f.host.launch("a1", &echo_spec(f.dir.path()), f.dir.path()).unwrap();
+        sp.stdin.write_all(b"{\"secret\":1}\n").unwrap();
+        assert_eq!(lines(&mut sp, 2)[1], r#">{"secret":1}"#);
+        assert!(f.host.dir("a1").join("log.jsonl").exists());
+        f.host.kill("a1");
+        assert!(!f.host.is_live("a1"));
+        assert!(!f.host.dir("a1").exists(), "log left behind");
+    }
+
+    #[test]
+    fn the_connection_kill_removes_the_tab_dir_too() {
+        let Some(f) = fx() else { return };
+        let mut sp = f.host.launch("a1", &echo_spec(f.dir.path()), f.dir.path()).unwrap();
+        (sp.kill)();
+        assert!(!f.tmux.has_session("hmc-a1").unwrap());
+        assert!(!f.host.dir("a1").exists());
+    }
+
+    #[test]
+    fn sweep_ends_dead_and_unwanted_hosts_and_stray_dirs() {
+        let Some(f) = fx() else { return };
+        let spec = echo_spec(f.dir.path());
+        let kept = f.host.launch("keep", &spec, f.dir.path()).unwrap();
+        let unwanted = f.host.launch("gone", &spec, f.dir.path()).unwrap();
+        f.tmux.raw(&["new-session", "-d", "-s", "hmc-dead", "true"]).unwrap();
+        wait_until("pane dead", || !f.host.is_live("dead"));
+        std::fs::create_dir_all(f.dir.path().join("acp/stray")).unwrap();
+        let other = f.tmux.raw(&["new-session", "-d", "-s", "hmux-other", "sleep 30"]);
+        assert_eq!(f.host.sweep(&|id| id == "keep"), 2);
+        assert!(f.host.is_live("keep"));
+        assert!(f.host.dir("keep").exists());
+        for gone in ["gone", "dead"] {
+            assert!(!f.tmux.has_session(&session_name(gone)).unwrap(), "{gone} survived");
+        }
+        assert!(!f.host.dir("gone").exists());
+        assert!(!f.dir.path().join("acp/stray").exists());
+        if other.is_ok() {
+            assert!(f.tmux.has_session("hmux-other").unwrap(), "only hmc- sessions are swept");
+        }
+        drop((kept, unwanted));
     }
 
     #[test]

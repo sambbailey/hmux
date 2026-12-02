@@ -145,6 +145,7 @@ pub fn spawn_adapter(mut cmd: Command) -> std::io::Result<Spawned> {
             let _ = c.wait();
         }),
         persistent: false,
+        host_pid: 0,
     })
 }
 
