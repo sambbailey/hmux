@@ -3749,12 +3749,23 @@ fn an_owed_report_stays_saved_until_the_prompt_carrying_it_is_written() {
     drop(w);
 }
 
+fn set_in_flight(f: &Fx, prompt_id: u64) {
+    let mut store = lock(&f.core.store);
+    let info = store.agent_mut(&AgentId(f.id.clone())).unwrap().acp.as_mut().unwrap();
+    info.in_flight = vec![hmux_core::store::InFlight {
+        prompt_id,
+        wakes: vec![WAKE.into()],
+        notes: vec![NoteKind::OwnerToSub { sub: "helper".into(), text: "skip it".into() }],
+    }];
+    store.save().unwrap();
+}
+
 #[test]
 fn a_report_whose_prompt_was_written_before_a_crash_is_not_sent_again() {
     let f = fx(Script::default());
     store_sid(&f);
-    // hmux wrote the wake (it is in the host's log) and died before it saved that.
-    set_pending(&f, vec![NoteKind::OwnerToSub { sub: "helper".into(), text: "skip it".into() }], vec![WAKE.into()]);
+    // hmux wrote prompt 3 carrying the wake (it is in the host's log) and died before it saved that.
+    set_in_flight(&f, 3);
     let carried = format!("{}\n\n{WAKE}", super::notes::render_note(&NoteKind::OwnerToSub { sub: "helper".into(), text: "skip it".into() }));
     let h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(3, &carried)), out(chunk("ok")), out(end_turn(3)), LIVE.into()])]);
     assert_eq!(f.rt.reconnect_all(), 1);
@@ -3762,8 +3773,28 @@ fn a_report_whose_prompt_was_written_before_a_crash_is_not_sent_again() {
     f.rt.deliver_pending_all();
     settle();
     let info = lead_info(&f);
-    assert!(info.pending_wakes.is_empty() && info.pending_notes.is_empty(), "{:?} {:?}", info.pending_wakes, info.pending_notes);
+    assert!(info.pending_wakes.is_empty() && info.pending_notes.is_empty() && info.in_flight.is_empty(), "{info:?}");
     assert_eq!(h[&f.id].written(), "", "delivered once, by the hmux that wrote it");
+}
+
+#[test]
+fn a_report_in_flight_whose_prompt_never_reached_the_adapter_is_delivered_once() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    // hmux took the wake for prompt 3 and died before writing it: the log ends at prompt 2.
+    set_in_flight(&f, 3);
+    let mut h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(2, "earlier")), out(end_turn(2)), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("wake sent", || h[&f.id].written().contains("done it"));
+    h.get_mut(&f.id).unwrap().send(&out(end_turn(3)));
+    wait_for("lead idle", || f.rt.state(&f.id) == AcpTabState::Ready);
+    f.rt.deliver_pending_all();
+    settle();
+    let w = h[&f.id].written();
+    assert_eq!(w.lines().filter(|l| l.contains("session/prompt")).count(), 1, "{w}");
+    assert!(w.contains("skip it"), "the note went with it: {w}");
+    let info = lead_info(&f);
+    assert!(info.pending_wakes.is_empty() && info.pending_notes.is_empty() && info.in_flight.is_empty(), "{info:?}");
 }
 
 #[test]
@@ -3817,6 +3848,25 @@ fn a_subagent_turn_lost_with_its_host_while_closed_is_reported_and_settles() {
     assert_eq!(stored_turn(&f, &sub), None, "nothing is left owed by a host that is gone");
     let wakes = lead_info(&f).pending_wakes;
     assert!(wakes.len() == 1 && wakes[0].contains("helper") && wakes[0].contains("its adapter stopped"), "{wakes:?}");
+}
+
+#[test]
+fn a_new_report_with_the_same_text_as_a_delivered_one_is_delivered_once() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    // The lead's host log holds an earlier wake with this very text, delivered back then;
+    // a new report with the same text is owed now.
+    set_pending(&f, vec![], vec![WAKE.into()]);
+    let mut h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(3, WAKE)), out(chunk("ok")), out(end_turn(3)), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("wake sent", || h[&f.id].written().contains("session/prompt"));
+    h.get_mut(&f.id).unwrap().send(&out(end_turn(4)));
+    wait_for("lead idle", || f.rt.state(&f.id) == AcpTabState::Ready);
+    f.rt.deliver_pending_all();
+    settle();
+    let w = h[&f.id].written();
+    assert_eq!(w.lines().filter(|l| l.contains("session/prompt")).count(), 1, "delivered exactly once: {w}");
+    assert!(lead_info(&f).pending_wakes.is_empty());
 }
 
 #[test]

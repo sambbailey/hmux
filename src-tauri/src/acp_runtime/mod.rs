@@ -863,6 +863,8 @@ impl AcpRuntime {
         tab.turn_origin = None;
         // A fresh adapter runs no turn: a saved one from an adapter that is gone is moot.
         self.save_turn(agent_id, None);
+        // What was in flight to the old adapter may never have reached it: owed again.
+        self.restore_in_flight(agent_id);
         tab.owner_stopped = false;
         tab.reconnected = false;
         // A replay cut short (no live marker) must not leave a fresh adapter quiet.
@@ -1240,6 +1242,16 @@ impl AcpRuntime {
             self.set_status(&id, Status::Idle, "host gone", false);
         }
         self.report_lost_turns();
+        // A lead (or teammate) not reconnected: what was in flight to its gone adapter is owed again.
+        let flying: Vec<String> = {
+            let store = lock(&self.0.core.store);
+            store.workspaces.iter().flat_map(|w| w.agents.iter()).filter(|a| a.acp.as_ref().is_some_and(|i| !i.in_flight.is_empty())).map(|a| a.id.0.clone()).collect()
+        };
+        for id in flying {
+            if !self.tabs().get(&id).is_some_and(|t| t.conn.is_some()) {
+                self.restore_in_flight(&id);
+            }
+        }
     }
 
     /// App exit: adapters that outlive hmux (tmux hosts) are let go, still running;
@@ -1367,13 +1379,16 @@ impl AcpRuntime {
         }
         tab.turn_origin = Some(tab.next_origin.take().unwrap_or_default());
         self.new_turn_for_sub(agent_id, tab);
-        let text = if tab.parent.is_none() || tab.teammate {
+        let carries = tab.parent.is_none() || tab.teammate;
+        // The id `request` gives the prompt below: what it carries is in flight under it.
+        let prompt_id = tab.conn.as_ref().map_or(0, |c| c.next_id + 1);
+        let text = if carries {
             let kind = match tab.next_kind.take() {
                 Some(k) => k,
                 None if tab.skip_auto_compact => TurnKind::Handoff,
                 None => TurnKind::Ordinary,
             };
-            self.notes_for(agent_id, kind, text)
+            self.take_for_prompt(agent_id, kind, text, prompt_id)
         } else {
             text
         };
@@ -1386,10 +1401,10 @@ impl AcpRuntime {
         }
         content.extend(files.iter().map(|f| json!({"type": "resource_link", "uri": file_uri(f), "name": file_name(f)})));
         let written = Self::request(conn, "session/prompt", Pending::Prompt, json!({"sessionId": sid, "prompt": content}));
-        if written && (tab.parent.is_none() || tab.teammate) {
+        if carries {
             // Only now are the reports and notes it carries delivered (a prompt that never
-            // got written, by a hang or a crash, leaves them owed).
-            self.notes_delivered(agent_id, &text);
+            // got written leaves them owed; a crash before this leaves them in flight).
+            self.prompt_written(agent_id, prompt_id, written);
         }
         if tab.parent.is_some() {
             // Saved so the turn still reaches the lead the same way if hmux restarts before it ends.
@@ -1569,9 +1584,9 @@ impl AcpRuntime {
                         .collect();
                     let text = text.join("\n");
                     if tab.quiet && (tab.parent.is_none() || tab.teammate) {
-                        // The previous hmux wrote this prompt: the reports and notes it carried
-                        // were delivered, even if it died before it saved that.
-                        self.notes_delivered(agent_id, &text);
+                        // The previous hmux wrote this prompt: what it carried was delivered,
+                        // even if it died before it saved that (matched by id, not text).
+                        self.prompt_written(agent_id, n, true);
                     }
                     let at = tab.conv.len();
                     tab.conv.push_prompt(&text);
@@ -1632,6 +1647,8 @@ impl AcpRuntime {
         if let Some(status) = status {
             self.set_status(agent_id, status, "reconnected", false);
         }
+        // What a prompt that is not in the log carried never reached the adapter: owed again.
+        self.restore_in_flight(agent_id);
         // A lead whose subagents reconnected busy shows their roll-up, not just its own state.
         self.reeval_roll(agent_id);
         // Reports of turns that ended while hmux was closed (queued during the replay) go

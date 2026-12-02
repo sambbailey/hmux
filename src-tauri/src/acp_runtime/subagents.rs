@@ -599,27 +599,68 @@ impl AcpRuntime {
         self.with_info(lead, |i| i.pending_notes.push(NoteKind::OwnerToSub { sub: name, text: text.to_string() }));
     }
 
-    /// The text of a lead turn about to be sent: the pending notes prepended when the
-    /// turn can carry them. Nothing leaves the store here: see [`AcpRuntime::notes_delivered`].
-    pub(super) fn notes_for(&self, lead: &str, kind: TurnKind, text: String) -> String {
-        let store = lock(&self.0.core.store);
-        let Some(info) = store.agent(&AgentId(lead.to_string())).and_then(|a| a.acp.as_ref()) else { return text };
-        if info.pending_notes.is_empty() {
-            return text;
+    /// The text of a lead (or teammate) turn about to be sent as `session/prompt`
+    /// `prompt_id`: the pending notes prepended when the turn can carry them. The notes
+    /// it carries, and the owed wakes its text holds, move from owed to in flight under
+    /// that id, in one store save (see [`AcpRuntime::prompt_written`]).
+    pub(super) fn take_for_prompt(&self, lead: &str, kind: TurnKind, text: String, prompt_id: u64) -> String {
+        let mut store = lock(&self.0.core.store);
+        let Some(info) = store.agent_mut(&AgentId(lead.to_string())).and_then(|a| a.acp.as_mut()) else { return text };
+        let mut carried_notes = info.pending_notes.clone();
+        let out = flush_into(kind, &text, &mut carried_notes);
+        // `flush_into` drains all of them or none.
+        let notes = if carried_notes.is_empty() { std::mem::take(&mut info.pending_notes) } else { Vec::new() };
+        // A wake goes out in the prompt `deliver_to` built from it: as many owed copies of a
+        // text as the prompt holds (two reports can read the same).
+        let mut left: HashMap<String, usize> = HashMap::new();
+        let mut wakes = Vec::new();
+        info.pending_wakes.retain(|w| {
+            let n = left.entry(w.clone()).or_insert_with(|| text.matches(w.as_str()).count());
+            if *n > 0 {
+                *n -= 1;
+                wakes.push(w.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if wakes.is_empty() && notes.is_empty() {
+            return out;
         }
-        let mut notes = info.pending_notes.clone();
-        flush_into(kind, &text, &mut notes)
+        info.in_flight.push(hmux_core::store::InFlight { prompt_id, wakes, notes });
+        if let Err(e) = store.save() {
+            eventlog::log(format!("store save failed: {e:#}"));
+        }
+        out
     }
 
-    /// A prompt carrying `text` was written to the lead's adapter: the wake-ups and notes
-    /// it carries are delivered and leave the store.
-    pub(super) fn notes_delivered(&self, lead: &str, text: &str) {
+    /// The prompt `prompt_id` was written (`written`), or could not be: what it carried is
+    /// delivered, or owed again.
+    pub(super) fn prompt_written(&self, lead: &str, prompt_id: u64, written: bool) {
         let mut store = lock(&self.0.core.store);
         let Some(info) = store.agent_mut(&AgentId(lead.to_string())).and_then(|a| a.acp.as_mut()) else { return };
-        let before = (info.pending_wakes.len(), info.pending_notes.len());
-        info.pending_wakes.retain(|w| !text.contains(w.as_str()));
-        info.pending_notes.retain(|n| !text.contains(&render_note(n)));
-        if (info.pending_wakes.len(), info.pending_notes.len()) != before {
+        let Some(at) = info.in_flight.iter().position(|f| f.prompt_id == prompt_id) else { return };
+        let f = info.in_flight.remove(at);
+        if !written {
+            let mut wakes = f.wakes;
+            wakes.append(&mut info.pending_wakes);
+            info.pending_wakes = wakes;
+            let mut notes = f.notes;
+            notes.append(&mut info.pending_notes);
+            info.pending_notes = notes;
+        }
+        if let Err(e) = store.save() {
+            eventlog::log(format!("store save failed: {e:#}"));
+        }
+    }
+
+    /// Wakes and notes still in flight from before (their prompt is not in the adapter's
+    /// log, or the adapter is gone) are owed again.
+    pub(super) fn restore_in_flight(&self, lead: &str) {
+        let mut store = lock(&self.0.core.store);
+        let Some(info) = store.agent_mut(&AgentId(lead.to_string())).and_then(|a| a.acp.as_mut()) else { return };
+        if info.restore_in_flight() {
+            eventlog::log(format!("acp {lead} owed again: a prompt never reached the adapter"));
             if let Err(e) = store.save() {
                 eventlog::log(format!("store save failed: {e:#}"));
             }
@@ -684,7 +725,7 @@ impl AcpRuntime {
             if !idle || held {
                 continue;
             }
-            // Not drained here: they leave the store once the prompt is written (notes_delivered).
+            // Not drained here: they leave the store with the prompt that carries them (take_for_prompt).
             let wakes = lock(&self.0.core.store).agent(&AgentId(lead.clone())).and_then(|a| a.acp.as_ref()).map(|i| i.pending_wakes.clone()).unwrap_or_default();
             if wakes.is_empty() {
                 continue;

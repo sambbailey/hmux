@@ -60,6 +60,42 @@ pub struct AcpAgentInfo {
     /// that still holds after an hmux restart.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub owner_touched: bool,
+    /// Wakes and notes taken for a prompt that is being written: they are delivered
+    /// once that prompt is in the adapter's log, and owed again if it never got there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub in_flight: Vec<InFlight>,
+}
+
+/// Wakes and notes carried by one prompt to a lead (or teammate), by the JSON-RPC id
+/// of its `session/prompt`: a delivery is identified by that id, never by its text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InFlight {
+    pub prompt_id: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wakes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<crate::notes_model::NoteKind>,
+}
+
+impl AcpAgentInfo {
+    /// Put the in-flight wakes and notes back in front of the owed ones (their prompt
+    /// never reached the adapter). True when anything moved.
+    pub fn restore_in_flight(&mut self) -> bool {
+        if self.in_flight.is_empty() {
+            return false;
+        }
+        let mut wakes = Vec::new();
+        let mut notes = Vec::new();
+        for f in self.in_flight.drain(..) {
+            wakes.extend(f.wakes);
+            notes.extend(f.notes);
+        }
+        wakes.append(&mut self.pending_wakes);
+        notes.append(&mut self.pending_notes);
+        self.pending_wakes = wakes;
+        self.pending_notes = notes;
+        true
+    }
 }
 
 /// A subagent turn in progress, as saved: who started it and the JSON-RPC id
@@ -793,6 +829,20 @@ mod tests {
         };
         let back: AcpAgentInfo = serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
         assert_eq!(back, full);
+    }
+
+    #[test]
+    fn in_flight_is_absent_by_default_and_restores_in_front() {
+        let mut old: AcpAgentInfo = serde_json::from_str(r#"{"agent":"claude"}"#).unwrap();
+        assert!(old.in_flight.is_empty());
+        assert!(serde_json::to_value(&old).unwrap().get("in_flight").is_none(), "no key when unset");
+        old.pending_wakes = vec!["new".into()];
+        old.in_flight = vec![InFlight { prompt_id: 4, wakes: vec!["old".into()], notes: vec![] }];
+        let back: AcpAgentInfo = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+        assert_eq!(back, old);
+        assert!(old.restore_in_flight());
+        assert_eq!(old.pending_wakes, vec!["old".to_string(), "new".to_string()]);
+        assert!(old.in_flight.is_empty() && !old.restore_in_flight());
     }
 
     #[test]
