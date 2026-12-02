@@ -329,6 +329,7 @@ struct RecSink {
     contexts: Mutex<Vec<(String, Option<u8>)>>,
     configs: Mutex<Vec<(String, Vec<AcpConfigOption>)>>,
     config_errors: Mutex<Vec<(String, String)>>,
+    notices: Mutex<Vec<(String, String)>>,
     settings: Mutex<Vec<hmux_core::settings::Settings>>,
     queues: Mutex<Vec<(String, Vec<AcpQueued>)>>,
     sub_events: Mutex<Vec<String>>,
@@ -366,6 +367,9 @@ impl AcpSink for RecSink {
     }
     fn config_error(&self, agent_id: &str, message: &str) {
         lock(&self.config_errors).push((agent_id.into(), message.into()));
+    }
+    fn notice(&self, agent_id: &str, message: &str) {
+        lock(&self.notices).push((agent_id.into(), message.into()));
     }
     fn context_changed(&self, ev: crate::agent_model::AgentModelEvent) {
         lock(&self.contexts).push((ev.agent_id, ev.context_pct));
@@ -4744,8 +4748,9 @@ fn unsupported_form_is_declined_with_notice_and_no_card() {
         f.rt.prompt(&f.id, "ask me").unwrap();
         wait_for("declined", || !lock(&f.fake.seen).question_answers.is_empty());
         assert_eq!(lock(&f.fake.seen).question_answers, [json!({"action": "decline"})]);
-        wait_for("notice", || !lock(&f.sink.config_errors).is_empty());
-        assert_eq!(lock(&f.sink.config_errors).clone(), [(f.id.clone(), "Claude asked for input hmux can't show yet".to_string())]);
+        wait_for("notice", || !lock(&f.sink.notices).is_empty());
+        assert_eq!(lock(&f.sink.notices).clone(), [(f.id.clone(), "Claude asked for input hmux can't show yet".to_string())]);
+        assert!(lock(&f.sink.config_errors).is_empty(), "not a refused config pick");
         assert!(!matches!(f.rt.state(&f.id), AcpTabState::Question { .. }));
     }
 }

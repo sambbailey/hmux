@@ -307,6 +307,8 @@ pub trait AcpSink: Send + Sync {
     fn config_changed(&self, agent_id: &str, options: &[AcpConfigOption]);
     /// The adapter refused a `session/set_config_option`.
     fn config_error(&self, agent_id: &str, message: &str);
+    /// A one-line note for the tab's notice line (as `acp-notice`).
+    fn notice(&self, _agent_id: &str, _message: &str) {}
     /// The agent's context-window usage changed (as `agent-model`).
     fn context_changed(&self, ev: crate::agent_model::AgentModelEvent);
     /// The agent's status changed (as `agent-status`).
@@ -1896,7 +1898,7 @@ impl AcpRuntime {
                         // Replayed, it was declined back then and the owner was told.
                         if let Some(conn) = tab.conn.as_mut().filter(|_| !tab.quiet) {
                             Self::write(conn, &json!({"jsonrpc": "2.0", "id": rpc, "result": {"action": "decline"}}));
-                            self.0.sink.config_error(agent_id, "Claude asked for input hmux can't show yet");
+                            self.0.sink.notice(agent_id, "Claude asked for input hmux can't show yet");
                         }
                     }
                 },

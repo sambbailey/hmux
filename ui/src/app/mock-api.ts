@@ -726,6 +726,9 @@ export class MockHmuxApi implements Api {
   onAcpConfigError(cb: (e: AcpConfigErrorEvent) => void): Promise<Unlisten> {
     return this.on('acp-config-error', cb);
   }
+  onAcpNotice(cb: (e: AcpConfigErrorEvent) => void): Promise<Unlisten> {
+    return this.on('acp-notice', cb);
+  }
   onAcpQueue(cb: (e: AcpQueueEvent) => void): Promise<Unlisten> {
     return this.on('acp-queue', cb);
   }

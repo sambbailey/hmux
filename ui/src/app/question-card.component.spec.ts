@@ -37,6 +37,11 @@ async function setup(card: QuestionCard = CARD) {
   await f.whenStable();
   const el = f.nativeElement as HTMLElement;
   const inputs = (key: string) => Array.from(el.querySelectorAll<HTMLInputElement>(`[data-key="${key}"] input`));
+  const button = (text: string) => Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent!.trim() === text) ?? null;
+  const click = (text: string) => {
+    button(text)!.click();
+    f.detectChanges();
+  };
   const submit = () => {
     el.querySelector<HTMLButtonElement>('button[type=submit]')!.click();
     f.detectChanges();
@@ -45,24 +50,56 @@ async function setup(card: QuestionCard = CARD) {
     target.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
     f.detectChanges();
   };
-  return { f, el, inputs, submit, key, host: f.componentInstance };
+  return { f, el, inputs, button, click, submit, key, host: f.componentInstance };
 }
 
 describe('QuestionCardComponent', () => {
-  it('renders single as radios, multi as checkboxes, text as an input', async () => {
-    const { inputs } = await setup();
+  it('shows one question at a time with its Other box, and tabs for each question', async () => {
+    const { el, inputs } = await setup();
     expect(inputs('question_0').map((i) => i.type)).toEqual(['radio', 'radio']);
-    expect(inputs('question_1').map((i) => i.type)).toEqual(['checkbox', 'checkbox']);
     expect(inputs('question_0_custom').map((i) => i.type)).toEqual(['text']);
+    expect(inputs('question_1')).toEqual([]);
+    expect(Array.from(el.querySelectorAll('[role=tab]')).map((t) => t.textContent!.trim())).toEqual(['Colour', 'Layers']);
+    expect(el.querySelector('.q-msg')!.textContent).toContain('Question 1 of 2');
   });
 
-  it('shows the message, field title and description, and option descriptions', async () => {
+  it('Next shows the next question, Back returns, picks are kept', async () => {
+    const { inputs, click, button } = await setup();
+    expect(button('Back')).toBeNull();
+    expect(button('Submit')).toBeNull();
+    inputs('question_0')[1].click();
+    click('Next');
+    expect(inputs('question_1').map((i) => i.type)).toEqual(['checkbox', 'checkbox']);
+    expect(inputs('question_0')).toEqual([]);
+    expect(button('Next')).toBeNull();
+    expect(button('Submit')).not.toBeNull();
+    click('Back');
+    expect(inputs('question_0')[1].checked).toBe(true);
+  });
+
+  it('a tab jumps to its question', async () => {
+    const { el, inputs, f } = await setup();
+    el.querySelectorAll<HTMLButtonElement>('[role=tab]')[1].click();
+    f.detectChanges();
+    expect(inputs('question_1').length).toBe(2);
+    expect(el.querySelectorAll('[role=tab]')[1].getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('shows the question title, text and option descriptions', async () => {
     const { el } = await setup();
-    expect(el.querySelector('.q-msg')!.textContent).toContain('Please answer the following questions.');
     const first = el.querySelector('[data-key="question_0"]')!;
     expect(first.textContent).toContain('Colour');
     expect(first.textContent).toContain('Which colour?');
     expect(first.textContent).toContain('warm');
+  });
+
+  it('a single question shows its message, no tabs, and Submit at once', async () => {
+    const card: QuestionCard = { ...CARD, message: 'Which colour?', fields: CARD.fields.slice(0, 2) };
+    const { el, button } = await setup(card);
+    expect(el.querySelector('.q-msg')!.textContent).toContain('Which colour?');
+    expect(el.querySelector('[role=tab]')).toBeNull();
+    expect(button('Submit')).not.toBeNull();
+    expect(button('Next')).toBeNull();
   });
 
   it('shows a picked option’s preview in a monospace pre', async () => {
@@ -70,41 +107,45 @@ describe('QuestionCardComponent', () => {
     expect(el.querySelector('.q-preview')).toBeNull();
     inputs('question_0')[1].click();
     f.detectChanges();
-    const pre = el.querySelector<HTMLElement>('pre.q-preview')!;
-    expect(pre.textContent).toBe('fn blue() {}');
+    expect(el.querySelector<HTMLElement>('pre.q-preview')!.textContent).toBe('fn blue() {}');
   });
 
-  it('submit emits only the filled fields', async () => {
-    const { inputs, submit, host, f } = await setup();
+  it('submit emits only the filled fields from every question', async () => {
+    const { inputs, submit, click, host, f } = await setup();
     inputs('question_0')[0].click();
-    inputs('question_1')[1].click();
     const other = inputs('question_0_custom')[0];
     other.value = '   ';
     other.dispatchEvent(new Event('input'));
+    f.detectChanges();
+    click('Next');
+    inputs('question_1')[1].click();
     f.detectChanges();
     submit();
     expect(host.answers).toEqual([{ question_0: 'Red', question_1: ['B'] }]);
   });
 
   it('submit with nothing picked emits an empty answer', async () => {
-    const { submit, host } = await setup();
+    const { submit, click, host } = await setup();
+    click('Next');
     submit();
     expect(host.answers).toEqual([{}]);
   });
 
-  it('skip emits skip', async () => {
-    const { el, host } = await setup();
-    Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent!.trim() === 'Skip')!.click();
+  it('skip emits skip from any question', async () => {
+    const { click, host } = await setup();
+    click('Skip');
     expect(host.skips).toBe(1);
     expect(host.answers).toEqual([]);
   });
 
-  it('arrow keys move between options (picking a radio), click ticks, Enter submits', async () => {
+  it('arrow keys move between options (picking a radio), Enter goes to the next question, then submits', async () => {
     const { inputs, key, host, f } = await setup();
     const radios = inputs('question_0');
     radios[0].focus();
     key(radios[0], 'ArrowDown');
     expect(document.activeElement).toBe(inputs('question_0')[1]);
+    key(inputs('question_0')[1], 'Enter');
+    expect(host.answers).toEqual([]);
     const boxes = inputs('question_1');
     boxes[0].focus();
     key(boxes[0], 'ArrowDown');
@@ -115,14 +156,14 @@ describe('QuestionCardComponent', () => {
     expect(host.answers).toEqual([{ question_0: 'Blue', question_1: ['B'] }]);
   });
 
-  it('Enter in the text box submits once', async () => {
-    const { inputs, key, host, f } = await setup();
+  it('Enter in the Other box goes on once', async () => {
+    const { inputs, key, f } = await setup();
     const other = inputs('question_0_custom')[0];
     other.value = 'teal';
     other.dispatchEvent(new Event('input'));
     f.detectChanges();
     key(other, 'Enter');
-    expect(host.answers).toEqual([{ question_0_custom: 'teal' }]);
+    expect(inputs('question_1').length).toBe(2);
   });
 
   it('markup in card text is shown literally', async () => {
@@ -136,11 +177,14 @@ describe('QuestionCardComponent', () => {
     expect(el.querySelector('i')).toBeNull();
   });
 
-  it('a new card starts empty', async () => {
-    const { inputs, f, submit, host } = await setup();
+  it('a new card starts empty at its first question', async () => {
+    const { inputs, f, click, submit, host } = await setup();
     inputs('question_0')[0].click();
+    click('Next');
     f.componentInstance.card.set({ ...CARD, request_id: '42' });
     f.detectChanges();
+    expect(inputs('question_0').length).toBe(2);
+    click('Next');
     submit();
     expect(host.answers).toEqual([{}]);
   });

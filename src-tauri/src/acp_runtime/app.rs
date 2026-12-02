@@ -91,6 +91,11 @@ impl AcpSink for AppAcpSink {
             eventlog::log(format!("emit acp-config-error failed: {e}"));
         }
     }
+    fn notice(&self, agent_id: &str, message: &str) {
+        if let Err(e) = self.0.emit("acp-notice", AcpConfigErrorEvent { agent_id: agent_id.into(), message: message.into() }) {
+            eventlog::log(format!("emit acp-notice failed: {e}"));
+        }
+    }
     fn context_changed(&self, ev: crate::agent_model::AgentModelEvent) {
         if let Err(e) = self.0.emit("agent-model", ev) {
             eventlog::log(format!("emit agent-model failed: {e}"));

@@ -7,9 +7,11 @@ let nextId = 0;
 
 /**
  * Claude's question (AskUserQuestion, or a simple MCP form) as a card in the
- * chat: single-select as radios, multi-select as tick boxes, free text as a
- * text box. Submit answers with the fields the owner filled (nothing is
- * required); Skip declines. ↑/↓ move between a field's options, Enter submits.
+ * chat, one question at a time like Claude Code: tabs name the questions,
+ * Next/Back step through them. Single-select as radios, multi-select as tick
+ * boxes, the "Other" box under its question. Submit answers with every field
+ * the owner filled (nothing is required); Skip declines. ↑/↓ move between a
+ * question's options, Enter goes to the next question (submits on the last).
  * All text is interpolated, never rendered as HTML.
  */
 @Component({
@@ -19,14 +21,21 @@ let nextId = 0;
     <form class="q" role="group" aria-label="Question from Claude" (submit)="$event.preventDefault(); send()" (keydown)="onKey($event)">
       <div class="q-head">
         <span class="q-dot" aria-hidden="true"></span>
-        <span class="q-msg">{{ card().message }}</span>
+        <span class="q-msg">{{ groups().length > 1 ? 'Question ' + (step() + 1) + ' of ' + groups().length : card().message }}</span>
+        @if (groups().length > 1) {
+          <div class="q-tabs" role="tablist">
+            @for (g of groups(); track $index; let i = $index) {
+              <button type="button" role="tab" class="q-tab" [class.done]="answered(g)" [attr.aria-selected]="i === step()" (click)="step.set(i)">{{ g[0].title || 'Question ' + (i + 1) }}</button>
+            }
+          </div>
+        }
       </div>
-      @for (f of card().fields; track f.key) {
-        <fieldset class="q-field" [attr.data-key]="f.key">
-          @if (f.title) {
+      @for (f of groups()[step()] ?? []; track f.key) {
+        <fieldset class="q-field" [class.other]="isOther(f)" [attr.data-key]="f.key">
+          @if (f.title && !isOther(f)) {
             <legend class="q-title">{{ f.title }}</legend>
           }
-          @if (f.description) {
+          @if (f.description && !isOther(f)) {
             <div class="q-desc">{{ f.description }}</div>
           }
           @if (f.kind === 'text') {
@@ -41,10 +50,11 @@ let nextId = 0;
               autocapitalize="off"
               spellcheck="false"
               writingsuggestions="false"
+              [placeholder]="isOther(f) ? 'Other: ' + (f.description || 'type your own answer (optional)') : 'Optional'"
             />
           } @else {
             @for (o of options(f); track o.value) {
-              <label class="q-opt">
+              <label class="q-opt" [class.on]="isPicked(f, o.value)">
                 <input
                   [type]="f.kind === 'multi' ? 'checkbox' : 'radio'"
                   [name]="uid + f.key"
@@ -66,41 +76,77 @@ let nextId = 0;
         </fieldset>
       }
       <div class="q-actions">
-        <button type="submit" class="primary">Submit</button>
-        <button type="button" class="secondary" (click)="skip.emit()">Skip</button>
+        @if (last()) {
+          <button type="submit" class="primary">Submit</button>
+        } @else {
+          <button type="button" class="primary" (click)="next()">Next</button>
+        }
+        @if (step() > 0) {
+          <button type="button" class="secondary" (click)="step.set(step() - 1)">Back</button>
+        }
+        <button type="button" class="secondary skip" (click)="skip.emit()">Skip</button>
       </div>
     </form>
   `,
   styles: `
-    :host { display: block; width: 100%; max-width: min(100%, 1600px); box-sizing: border-box; }
+    :host { display: block; width: 100%; max-width: min(100%, 1600px); box-sizing: border-box; padding-bottom: 44px; }
     .q {
-      flex: none; margin: 10px 0 4px; padding: 12px 14px; border-radius: 10px;
-      background: #15120b; border: 1px solid rgba(245, 165, 36, 0.3); animation: fade-in 160ms var(--ease);
+      margin: 14px 0 8px; padding: 18px 20px 20px; border-radius: 12px;
+      background: var(--surface); border: 1px solid var(--border); animation: fade-in 160ms var(--ease);
     }
-    .q-head { display: flex; align-items: center; gap: 10px; color: var(--text); }
-    .q-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-needs-you); box-shadow: 0 0 0 3px rgba(245, 165, 36, 0.16); }
+    .q-head { display: flex; align-items: center; gap: 10px; color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1)); }
+    .q-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-needs-you); }
     .q-msg { min-width: 0; overflow-wrap: anywhere; }
-    .q-field { margin: 10px 0 0 16px; padding: 0; border: 0; min-width: 0; }
-    .q-title { padding: 0; font-weight: 600; color: var(--text); }
-    .q-desc { margin: 2px 0 4px; color: var(--text-2); overflow-wrap: anywhere; }
-    .q-opt { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; color: var(--text); cursor: default; }
-    .q-opt input { flex: none; margin: 0; accent-color: var(--st-needs-you); }
+    .q-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+    .q-tab {
+      min-height: 24px; padding: 0 10px; border: 1px solid transparent; border-radius: 6px; background: transparent;
+      color: var(--text-3); font: inherit; font-size: calc(12px * var(--text-scale, 1)); cursor: default;
+    }
+    .q-tab:hover { color: var(--text); }
+    .q-tab.done { color: var(--text-2); }
+    .q-tab[aria-selected='true'] { color: var(--text); background: var(--selected); border-color: var(--border); }
+    .q-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .q-field { margin: 18px 0 0; padding: 0; border: 0; min-width: 0; }
+    .q-field.other { margin-top: 12px; }
+    .q-title { padding: 0; color: var(--text); font-size: calc(14px * var(--text-scale, 1)); font-weight: 600; }
+    .q-desc { margin: 4px 0 12px; color: var(--text-2); font-size: calc(13px * var(--text-scale, 1)); line-height: 1.5; overflow-wrap: anywhere; }
+    .q-opt {
+      display: flex; align-items: center; gap: 12px; min-height: 38px; padding: 6px 12px; margin: 0 -12px 2px; border-radius: 8px;
+      font-size: calc(13px * var(--text-scale, 1)); color: var(--text); cursor: default;
+    }
+    .q-opt:hover { background: #1f1f24; }
+    .q-opt.on { background: var(--selected); }
+    .q-opt input {
+      appearance: none; flex: none; width: 15px; height: 15px; margin: 0; border: 1px solid var(--field-border); border-radius: 50%;
+      background: transparent; display: grid; place-content: center;
+    }
+    .q-opt input[type=checkbox] { border-radius: 4px; }
+    .q-opt input:checked { border-color: var(--text); }
+    .q-opt input[type=radio]:checked::after { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--text); }
+    .q-opt input[type=checkbox]:checked { background: var(--text); }
+    .q-opt input[type=checkbox]:checked::after {
+      content: ''; width: 7px; height: 4px; margin-top: -2px; border: solid var(--pane-bg); border-width: 0 0 1.5px 1.5px; transform: rotate(-45deg);
+    }
+    .q-opt input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .o-title { font-weight: 500; }
     .o-desc { color: var(--text-3); overflow-wrap: anywhere; }
     .q-text {
-      width: 100%; box-sizing: border-box; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px;
-      background: transparent; color: var(--text); font: inherit;
+      width: 100%; box-sizing: border-box; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px;
+      background: var(--pane-bg); color: var(--text); font: inherit; font-size: calc(13px * var(--text-scale, 1));
     }
-    .q-text:focus-visible, .q-opt input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .q-text::placeholder { color: var(--text-3); }
+    .q-text:focus { outline: none; border-color: var(--field-border); }
     .q-preview {
-      margin: 6px 0 0; padding: 8px; max-height: 180px; overflow: auto; border-radius: 6px; background: rgba(255, 255, 255, 0.04);
+      margin: 10px 0 0; padding: 10px 12px; max-height: 220px; overflow: auto; border-radius: 8px; border: 1px solid var(--hairline); background: var(--pane-bg);
       white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-2);
     }
-    .q-actions { display: flex; gap: 8px; margin: 12px 0 0 16px; }
-    .primary, .secondary { min-height: 28px; padding: 0 12px; border-radius: 8px; font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; }
+    .q-actions { display: flex; gap: 8px; margin-top: 20px; }
+    .skip { margin-left: auto; }
+    .primary, .secondary { min-height: 30px; padding: 0 14px; border-radius: 8px; font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; }
     .primary { border: none; background: var(--primary-bg); color: var(--primary-fg); }
     .primary:hover { background: #ffffff; }
     .secondary { border: 1px solid var(--border); background: transparent; color: var(--text); }
-    .secondary:hover { background: var(--hover); }
+    .secondary:hover { background: var(--hover); border-color: var(--field-border); }
     .primary:focus-visible, .secondary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     @media (prefers-reduced-motion: reduce) { .q { animation: none; } }
   `,
@@ -117,6 +163,17 @@ export class QuestionCardComponent {
   private readonly values = signal<QuestionContent>({});
   protected readonly focused = signal<{ key: string; value: string } | null>(null);
   private readonly requestId = computed(() => this.card().request_id);
+  /** The questions: each field, with an "Other" box joined to the question above it. */
+  protected readonly groups = computed(() => {
+    const out: QuestionField[][] = [];
+    for (const f of this.card().fields) {
+      if (this.isOther(f) && out.length) out[out.length - 1].push(f);
+      else out.push([f]);
+    }
+    return out;
+  });
+  protected readonly step = signal(0);
+  protected readonly last = computed(() => this.step() >= this.groups().length - 1);
 
   constructor() {
     // A new question starts empty.
@@ -124,7 +181,13 @@ export class QuestionCardComponent {
       this.requestId();
       this.values.set({});
       this.focused.set(null);
+      this.step.set(0);
     });
+  }
+
+  /** The adapter's optional free-text box under a question: shown as one compact input. */
+  protected isOther(f: QuestionField): boolean {
+    return f.kind === 'text' && f.title === 'Other';
   }
 
   protected options(f: QuestionField): QuestionOption[] {
@@ -163,6 +226,17 @@ export class QuestionCardComponent {
     return this.options(f).find((o) => o.value === value)?.preview ?? null;
   }
 
+  protected answered(g: QuestionField[]): boolean {
+    return g.some((f) => {
+      const v = this.values()[f.key];
+      return Array.isArray(v) ? v.length > 0 : !!v?.trim();
+    });
+  }
+
+  protected next(): void {
+    this.step.update((i) => Math.min(i + 1, this.groups().length - 1));
+  }
+
   protected send(): void {
     const out: QuestionContent = {};
     for (const [k, v] of Object.entries(this.values())) {
@@ -176,7 +250,8 @@ export class QuestionCardComponent {
     if (e.key === 'Enter' && !e.shiftKey && t.tagName === 'INPUT') {
       // Also stops the form's own implicit submit, so the answer goes once.
       e.preventDefault();
-      this.send();
+      if (this.last()) this.send();
+      else this.next();
       return;
     }
     if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && (t.type === 'radio' || t.type === 'checkbox')) {

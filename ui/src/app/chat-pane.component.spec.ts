@@ -28,6 +28,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
   let onConfig: (e: AcpConfigEvent) => void = () => {};
   let onDrop: (e: { type: string; paths: string[] }) => void = () => {};
   let onQueue: (e: AcpQueueEvent) => void = () => {};
+  let onNotice: (e: { agentId: string; message: string }) => void = () => {};
   const api = {
     acpTeamTasks: vi.fn().mockResolvedValue([]),
     onAcpSubagents: vi.fn(() => Promise.resolve(() => {})),
@@ -35,6 +36,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     acpUnqueue: vi.fn().mockResolvedValue(null),
     acpSendNow: vi.fn().mockResolvedValue(undefined),
     onAcpQueue: vi.fn((cb: (e: AcpQueueEvent) => void) => ((onQueue = cb), Promise.resolve(() => {}))),
+    onAcpNotice: vi.fn((cb: (e: { agentId: string; message: string }) => void) => ((onNotice = cb), Promise.resolve(() => {}))),
     acpState: vi.fn().mockResolvedValue(state),
     acpBlocks: vi.fn().mockResolvedValue({ blocks, next: blocks.length }),
     acpPrompt: vi.fn().mockResolvedValue(undefined),
@@ -77,6 +79,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     pushConfig: (agentId: string, options: AcpConfigOption[]) => onConfig({ agentId, options }),
     drop: (type: string, paths: string[] = []) => onDrop({ type, paths }),
     pushQueue: (queue: AcpQueued[]) => onQueue({ agentId: 'a1', queue }),
+    pushNotice: (agentId: string, message: string) => onNotice({ agentId, message }),
   };
 }
 
@@ -352,6 +355,18 @@ describe('ChatPaneComponent', () => {
     await flush(t.f);
     q(card, 'button[type=submit]')!.click();
     expect(t.api.acpAnswerQuestion).toHaveBeenCalledWith('a1', '41', 'accept', { question_0: 'Blue' });
+  });
+
+  it('an acp notice for this tab shows as-is in the notice line', async () => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    t.pushNotice('other', 'not mine');
+    t.pushNotice('a1', "Claude asked for input hmux can't show yet");
+    await flush(t.f);
+    const n = q(t.el, '.notice')!;
+    expect(n.textContent).toContain("Claude asked for input hmux can't show yet");
+    expect(n.textContent).not.toContain("Couldn't change");
+    expect(t.el.textContent).not.toContain('not mine');
   });
 
   it('skip_calls_api_with_decline', async () => {

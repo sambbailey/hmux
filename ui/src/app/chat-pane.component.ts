@@ -624,6 +624,9 @@ export class ChatPaneComponent implements OnInit {
       this.api.onAcpQueue((e) => {
         if (e.agentId === this.agent().id) this.queue.set(e.queue);
       }),
+      this.api.onAcpNotice((e) => {
+        if (e.agentId === this.agent().id) this.actionNote.set(e.message);
+      }),
       this.api.onFileDrop((e) => {
         this.dropping.set(e.type === 'enter' || e.type === 'over');
         if (e.type === 'drop' && e.paths.length) this.attach(e.paths);
