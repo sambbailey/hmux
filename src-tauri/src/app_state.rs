@@ -240,8 +240,8 @@ impl CoreState {
         }
     }
 
-    /// Mark agents whose tmux session has no live pane as Stopped, persist,
-    /// and emit each change (which also refreshes the tray/dock count).
+    /// Mark agents whose tmux session has no live pane as Stopped, and Stopped
+    /// ones whose session is live Idle; persist, and emit each change (which also refreshes the tray/dock count).
     /// `live` must have been captured at or after `as_of_ms`; agents whose
     /// status changed after that (e.g. just spawned) are left alone.
     pub fn reconcile_live(&self, live: &[String], as_of_ms: u64, sink: &mut impl EventSink) {
@@ -250,23 +250,22 @@ impl CoreState {
             let mut store = lock(&self.store);
             let now = now_ms();
             for a in store.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
-                if !a.has_tmux()
-                    || a.status == Status::Stopped
-                    || a.status_changed_ms > as_of_ms
-                    || live.contains(&a.session)
-                {
+                if !a.has_tmux() || a.status_changed_ms > as_of_ms {
                     continue;
                 }
-                eventlog::log(format!(
-                    "transition {} {} → {} (session gone)",
-                    a.id,
-                    status_name(a.status),
-                    status_name(Status::Stopped)
-                ));
-                a.status = Status::Stopped;
+                let is_live = live.contains(&a.session);
+                // Stopped by a snapshot that raced the session's creation: it is alive after all.
+                let to = match (a.status, is_live) {
+                    (Status::Stopped, true) => Status::Idle,
+                    (Status::Stopped, false) | (_, true) => continue,
+                    (_, false) => Status::Stopped,
+                };
+                let why = if to == Status::Stopped { "session gone" } else { "session live" };
+                eventlog::log(format!("transition {} {} → {} ({why})", a.id, status_name(a.status), status_name(to)));
+                a.status = to;
                 a.status_changed_ms = now;
                 a.claude_active = false;
-                changed.push(a.id.0.clone());
+                changed.push((a.id.0.clone(), to));
             }
             if !changed.is_empty() {
                 if let Err(e) = store.save() {
@@ -274,8 +273,8 @@ impl CoreState {
                 }
             }
         }
-        for id in changed {
-            sink.agent_status(&id, Status::Stopped, false);
+        for (id, to) in changed {
+            sink.agent_status(&id, to, false);
         }
     }
 
@@ -1348,6 +1347,18 @@ mod tests {
             let mut sink2 = RecSink::default();
             core.reconcile_live(&live, now_ms() + 1, &mut sink2);
             assert!(sink2.0.is_empty());
+        }
+
+        #[test]
+        fn stopped_agent_whose_session_is_live_goes_idle() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, a, _b) = core(&dir);
+            lock(&core.store).agent_mut(&a).unwrap().status = Status::Stopped;
+            let live = vec![lock(&core.store).agent(&a).unwrap().session.clone()];
+            let mut sink = RecSink::default();
+            core.reconcile_live(&live, now_ms() + 1, &mut sink);
+            assert!(sink.0.contains(&(a.0.clone(), Status::Idle)));
+            assert_eq!(Store::load(&core.paths.store).unwrap().agent(&a).unwrap().status, Status::Idle);
         }
 
         #[test]
