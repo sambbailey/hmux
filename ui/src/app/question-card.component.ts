@@ -20,83 +20,92 @@ let nextId = 0;
   template: `
     <form class="q" role="group" aria-label="Question from Claude" (submit)="$event.preventDefault(); send()" (keydown)="onKey($event)">
       <div class="q-head">
-        <span class="q-dot" aria-hidden="true"></span>
-        <span class="q-msg">{{ groups().length > 1 ? 'Question ' + (step() + 1) + ' of ' + groups().length : card().message }}</span>
+        <svg class="q-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" /><path d="M8 7.2v3.6M8 5.1v.1" /></svg>
+        <span class="q-head-title">Claude has a question</span>
         @if (groups().length > 1) {
           <div class="q-tabs" role="tablist">
             @for (g of groups(); track $index; let i = $index) {
               <button type="button" role="tab" class="q-tab" [class.done]="answered(g)" [attr.aria-selected]="i === step()" (click)="step.set(i)">{{ g[0].title || 'Question ' + (i + 1) }}</button>
             }
           </div>
+        } @else {
+          <span class="q-status">Waiting for input</span>
         }
       </div>
-      @for (f of groups()[step()] ?? []; track f.key) {
-        <fieldset class="q-field" [class.other]="isOther(f)" [attr.data-key]="f.key">
-          @if (f.title && !isOther(f)) {
-            <legend class="q-title">{{ f.title }}</legend>
-          }
-          @if (f.description && !isOther(f)) {
-            <div class="q-desc">{{ f.description }}</div>
-          }
-          @if (f.kind === 'text') {
-            <input
-              type="text"
-              class="q-text"
-              [value]="text(f.key)"
-              (input)="setText(f.key, $event)"
-              [attr.aria-label]="f.title || f.key"
-              autocomplete="off"
-              autocorrect="off"
-              autocapitalize="off"
-              spellcheck="false"
-              writingsuggestions="false"
-              [placeholder]="isOther(f) ? 'Other: ' + (f.description || 'type your own answer (optional)') : 'Optional'"
-            />
-          } @else {
-            @for (o of options(f); track o.value) {
-              <label class="q-opt" [class.on]="isPicked(f, o.value)">
-                <input
-                  [type]="f.kind === 'multi' ? 'checkbox' : 'radio'"
-                  [name]="uid + f.key"
-                  [value]="o.value"
-                  [checked]="isPicked(f, o.value)"
-                  (change)="toggle(f, o.value)"
-                  (focus)="focused.set({ key: f.key, value: o.value })"
-                />
-                <span class="o-title">{{ o.title }}</span>
-                @if (o.description) {
-                  <span class="o-desc">{{ o.description }}</span>
-                }
-              </label>
+      <div class="q-body">
+        <div class="q-msg">{{ groups().length > 1 ? 'Question ' + (step() + 1) + ' of ' + groups().length : card().message }}</div>
+        @for (f of groups()[step()] ?? []; track f.key) {
+          <fieldset class="q-field" [class.other]="isOther(f)" [attr.data-key]="f.key">
+            @if (f.title) {
+              <legend class="q-title">{{ f.title }}</legend>
             }
-            @if (preview(f); as p) {
-              <pre class="q-preview">{{ p }}</pre>
+            @if (f.description) {
+              <div class="q-desc">{{ f.description }}</div>
             }
-          }
-        </fieldset>
-      }
+            @if (f.kind === 'text') {
+              <input
+                type="text"
+                class="q-text"
+                [value]="text(f.key)"
+                (input)="setText(f.key, $event)"
+                [attr.aria-label]="f.title || f.key"
+                autocomplete="off"
+                autocorrect="off"
+                autocapitalize="off"
+                spellcheck="false"
+                writingsuggestions="false"
+                [placeholder]="isOther(f) ? '' : 'Optional'"
+              />
+            } @else {
+              @for (o of options(f); track o.value) {
+                <label class="q-opt" [class.on]="isPicked(f, o.value)">
+                  <input
+                    [type]="f.kind === 'multi' ? 'checkbox' : 'radio'"
+                    [name]="uid + f.key"
+                    [value]="o.value"
+                    [checked]="isPicked(f, o.value)"
+                    (change)="toggle(f, o.value)"
+                    (focus)="focused.set({ key: f.key, value: o.value })"
+                  />
+                  <span class="o-title">{{ o.title }}</span>
+                  @if (o.description) {
+                    <span class="o-desc">{{ o.description }}</span>
+                  }
+                </label>
+              }
+              @if (preview(f); as p) {
+                <pre class="q-preview">{{ p }}</pre>
+              }
+            }
+          </fieldset>
+        }
+      </div>
       <div class="q-actions">
-        @if (last()) {
-          <button type="submit" class="primary">Submit</button>
-        } @else {
-          <button type="button" class="primary" (click)="next()">Next</button>
-        }
         @if (step() > 0) {
-          <button type="button" class="secondary" (click)="step.set(step() - 1)">Back</button>
+          <button type="button" class="act back" (click)="step.set(step() - 1)">Back</button>
         }
-        <button type="button" class="secondary skip" (click)="skip.emit()">Skip</button>
+        @if (last()) {
+          <button type="submit" class="act ok">Submit</button>
+        } @else {
+          <button type="button" class="act ok" (click)="next()">Next</button>
+        }
+        <button type="button" class="act skip" (click)="skip.emit()">Skip</button>
       </div>
     </form>
   `,
   styles: `
     :host { display: block; width: 100%; max-width: min(100%, 1600px); box-sizing: border-box; padding-bottom: 44px; }
     .q {
-      margin: 14px 0 8px; padding: 18px 20px 20px; border-radius: 12px;
-      background: var(--surface); border: 1px solid var(--border); animation: fade-in 160ms var(--ease);
+      margin: 14px 0 8px; border-radius: 10px; overflow: hidden;
+      background: var(--pane-bg); border: 1px solid var(--border); animation: fade-in 160ms var(--ease);
     }
-    .q-head { display: flex; align-items: center; gap: 10px; color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1)); }
-    .q-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-needs-you); }
-    .q-msg { min-width: 0; overflow-wrap: anywhere; }
+    .q-head {
+      display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 16px;
+      background: var(--surface); border-bottom: 1px solid var(--hairline);
+    }
+    .q-icon { flex: none; width: 16px; height: 16px; fill: none; stroke: var(--accent); stroke-width: 1.3; stroke-linecap: round; }
+    .q-head-title { color: var(--text); font-size: calc(13.5px * var(--text-scale, 1)); font-weight: 500; }
+    .q-status { margin-left: auto; color: var(--text-3); font-size: calc(12.5px * var(--text-scale, 1)); }
     .q-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
     .q-tab {
       min-height: 24px; padding: 0 10px; border: 1px solid transparent; border-radius: 6px; background: transparent;
@@ -106,48 +115,52 @@ let nextId = 0;
     .q-tab.done { color: var(--text-2); }
     .q-tab[aria-selected='true'] { color: var(--text); background: var(--selected); border-color: var(--border); }
     .q-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .q-body { padding: 16px 20px 20px; }
+    .q-msg { color: var(--text); font-size: calc(13.5px * var(--text-scale, 1)); overflow-wrap: anywhere; }
     .q-field { margin: 18px 0 0; padding: 0; border: 0; min-width: 0; }
-    .q-field.other { margin-top: 12px; }
-    .q-title { padding: 0; color: var(--text); font-size: calc(14px * var(--text-scale, 1)); font-weight: 600; }
-    .q-desc { margin: 4px 0 12px; color: var(--text-2); font-size: calc(13px * var(--text-scale, 1)); line-height: 1.5; overflow-wrap: anywhere; }
+    .q-title { padding: 0; color: var(--text); font-size: calc(13.5px * var(--text-scale, 1)); font-weight: 500; }
+    .q-desc { margin: 6px 0 10px; color: var(--text-2); font-size: calc(13px * var(--text-scale, 1)); line-height: 1.5; overflow-wrap: anywhere; }
     .q-opt {
-      display: flex; align-items: center; gap: 12px; min-height: 38px; padding: 6px 12px; margin: 0 -12px 2px; border-radius: 8px;
+      display: grid; grid-template-columns: 16px 1fr; column-gap: 14px; row-gap: 4px; align-items: center;
+      padding: 11px 14px; margin: 0 0 8px; border: 1px solid var(--hairline); border-radius: 8px;
       font-size: calc(13px * var(--text-scale, 1)); color: var(--text); cursor: default;
     }
-    .q-opt:hover { background: #1f1f24; }
-    .q-opt.on { background: var(--selected); }
+    .q-opt:hover { background: var(--surface); }
+    .q-opt.on { background: var(--selected); border-color: var(--border); }
     .q-opt input {
-      appearance: none; flex: none; width: 15px; height: 15px; margin: 0; border: 1px solid var(--field-border); border-radius: 50%;
+      appearance: none; width: 16px; height: 16px; margin: 0; border: 1px solid var(--field-border); border-radius: 50%;
       background: transparent; display: grid; place-content: center;
     }
     .q-opt input[type=checkbox] { border-radius: 4px; }
     .q-opt input:checked { border-color: var(--text); }
-    .q-opt input[type=radio]:checked::after { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--text); }
+    .q-opt input[type=radio]:checked::after { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--text); }
     .q-opt input[type=checkbox]:checked { background: var(--text); }
     .q-opt input[type=checkbox]:checked::after {
       content: ''; width: 7px; height: 4px; margin-top: -2px; border: solid var(--pane-bg); border-width: 0 0 1.5px 1.5px; transform: rotate(-45deg);
     }
     .q-opt input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .o-title { font-weight: 500; }
-    .o-desc { color: var(--text-3); overflow-wrap: anywhere; }
+    .o-desc { grid-column: 2; color: var(--text-2); overflow-wrap: anywhere; }
     .q-text {
-      width: 100%; box-sizing: border-box; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px;
-      background: var(--pane-bg); color: var(--text); font: inherit; font-size: calc(13px * var(--text-scale, 1));
+      width: 100%; box-sizing: border-box; height: 40px; padding: 0 12px; border: 1px solid var(--hairline); border-radius: 8px;
+      background: transparent; color: var(--text); font: inherit; font-size: calc(13px * var(--text-scale, 1));
     }
     .q-text::placeholder { color: var(--text-3); }
     .q-text:focus { outline: none; border-color: var(--field-border); }
     .q-preview {
-      margin: 10px 0 0; padding: 10px 12px; max-height: 220px; overflow: auto; border-radius: 8px; border: 1px solid var(--hairline); background: var(--pane-bg);
+      margin: 2px 0 0; padding: 10px 12px; max-height: 220px; overflow: auto; border-radius: 8px; border: 1px solid var(--hairline); background: var(--surface);
       white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-2);
     }
-    .q-actions { display: flex; gap: 8px; margin-top: 20px; }
-    .skip { margin-left: auto; }
-    .primary, .secondary { min-height: 30px; padding: 0 14px; border-radius: 8px; font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; }
-    .primary { border: none; background: var(--primary-bg); color: var(--primary-fg); }
-    .primary:hover { background: #ffffff; }
-    .secondary { border: 1px solid var(--border); background: transparent; color: var(--text); }
-    .secondary:hover { background: var(--hover); border-color: var(--field-border); }
-    .primary:focus-visible, .secondary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .q-actions { display: flex; justify-content: flex-end; gap: 4px; padding: 8px 10px; border-top: 1px solid var(--hairline); }
+    .act {
+      display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 10px; border: none; border-radius: 6px;
+      background: transparent; color: var(--text); font: inherit; font-size: calc(13px * var(--text-scale, 1)); cursor: default;
+    }
+    .act:hover { background: var(--hover); }
+    .act:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .act.ok::before { content: '✓'; color: var(--st-done); }
+    .act.skip::before { content: '✕'; color: var(--st-stopped); font-size: .9em; }
+    .act.back { margin-right: auto; color: var(--text-2); }
     @media (prefers-reduced-motion: reduce) { .q { animation: none; } }
   `,
 })
