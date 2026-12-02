@@ -27,12 +27,14 @@ missed and replay it as if you'd been there" version was rejected as too big for
 ## Non-goals (accepted costs of the smaller version)
 
 - **Alerts for things that happened while hmux was closed don't fire:** no Done banner or
-  toast, no sound, no lead wake-up for a subagent that finished while closed. The work is
-  done and visible; hmux just doesn't announce it after the fact.
-- **A lead's subagent tools need a restart after relaunch.** The lead's tool key lives only
-  in hmux's memory; a reopened hmux doesn't know the key of a lead that kept running, so
-  its `spawn_agent` / `message_agent` / `wait_agent` / team calls are refused with a clear
-  message until the owner restarts that tab (Restart keeps the conversation).
+  toast, no sound. The work is done and visible; hmux just doesn't announce it after the fact.
+  Lead reports do survive: each subagent turn hmux starts is saved (who started it, its
+  prompt id) until its end is handled, so a turn still running at reconnect, or one that
+  ended while hmux was closed, reaches the lead once, as it would have live (wake or note,
+  then auto-tidy).
+- A reconnected lead keeps its subagent tools: its tool key is read back from the
+  `session/new` / `session/load` hmux sent (in the host's log). Only a lead whose key can't
+  be recovered gets "hmux restarted; restart this tab to use subagents again".
 - While hmux is closed those tools answer "hmux is closed; try again when it is open".
 - Messages queued during a turn are dropped at quit, as today.
 - Changing how terminal tabs work.
