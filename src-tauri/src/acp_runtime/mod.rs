@@ -1310,17 +1310,22 @@ impl AcpRuntime {
             .and_then(|i| i.session_id.clone())
     }
 
-    fn write(conn: &mut Conn, v: &Value) {
-        if let Err(e) = conn.stdin.write_all(line(v).as_bytes()).and_then(|_| conn.stdin.flush()) {
-            eventlog::log(format!("acp write failed: {e}"));
+    /// Write one message to the adapter; false when it could not be written.
+    fn write(conn: &mut Conn, v: &Value) -> bool {
+        match conn.stdin.write_all(line(v).as_bytes()).and_then(|_| conn.stdin.flush()) {
+            Ok(()) => true,
+            Err(e) => {
+                eventlog::log(format!("acp write failed: {e}"));
+                false
+            }
         }
     }
 
-    fn request(conn: &mut Conn, method: &str, kind: Pending, params: Value) {
+    fn request(conn: &mut Conn, method: &str, kind: Pending, params: Value) -> bool {
         conn.next_id += 1;
         let id = conn.next_id;
         conn.pending.insert(id, kind);
-        Self::write(conn, &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        Self::write(conn, &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
     }
 
     fn set_state(&self, agent_id: &str, tab: &mut Tab, state: AcpTabState) {
@@ -1356,7 +1361,7 @@ impl AcpRuntime {
                 None if tab.skip_auto_compact => TurnKind::Handoff,
                 None => TurnKind::Ordinary,
             };
-            self.flush_notes(agent_id, kind, text)
+            self.notes_for(agent_id, kind, text)
         } else {
             text
         };
@@ -1368,7 +1373,12 @@ impl AcpRuntime {
             content.push(json!({"type": "text", "text": text}));
         }
         content.extend(files.iter().map(|f| json!({"type": "resource_link", "uri": file_uri(f), "name": file_name(f)})));
-        Self::request(conn, "session/prompt", Pending::Prompt, json!({"sessionId": sid, "prompt": content}));
+        let written = Self::request(conn, "session/prompt", Pending::Prompt, json!({"sessionId": sid, "prompt": content}));
+        if written && (tab.parent.is_none() || tab.teammate) {
+            // Only now are the reports and notes it carries delivered (a prompt that never
+            // got written, by a hang or a crash, leaves them owed).
+            self.notes_delivered(agent_id, &text);
+        }
         if tab.parent.is_some() {
             // Saved so the turn still reaches the lead the same way if hmux restarts before it ends.
             let prompt_id = conn.next_id;
@@ -1545,8 +1555,14 @@ impl AcpRuntime {
                         .filter(|c| c["type"] == "text")
                         .filter_map(|c| c["text"].as_str())
                         .collect();
+                    let text = text.join("\n");
+                    if tab.quiet && (tab.parent.is_none() || tab.teammate) {
+                        // The previous hmux wrote this prompt: the reports and notes it carried
+                        // were delivered, even if it died before it saved that.
+                        self.notes_delivered(agent_id, &text);
+                    }
                     let at = tab.conv.len();
-                    tab.conv.push_prompt(&text.join("\n"));
+                    tab.conv.push_prompt(&text);
                     tab.conv.split_notes_in_last_prompt();
                     self.set_state(agent_id, tab, AcpTabState::Running);
                     self.0.sink.blocks_changed(agent_id, at);

@@ -440,9 +440,6 @@ impl AcpRuntime {
             // A turn whose end was handled before hmux restarted: recorded, but nobody is told or tidied.
             return;
         }
-        // Forgotten before the lead hears of it: a quit in between can lose a report
-        // but never send one twice.
-        self.save_turn(agent_id, None);
         if end == TurnEnd::Done && origin == Some(Origin::Lead) && !tab.owner_touched && !tab.teammate {
             self.schedule_tidy(agent_id);
         }
@@ -452,31 +449,46 @@ impl AcpRuntime {
             let quiet = lock(&self.0.subs.quiet_cancel).remove(agent_id);
             if origin == Some(Origin::Lead) && !quiet {
                 self.route_to_lead(agent_id, &lead, Origin::Lead, "it was stopped before it finished".to_string(), true);
+            } else {
+                self.save_turn(agent_id, None);
             }
             return;
         }
         if msg.is_empty() {
+            self.save_turn(agent_id, None);
             return;
         }
         self.route_to_lead(agent_id, &lead, origin.unwrap_or_default(), msg, end == TurnEnd::Failed);
     }
 
-    /// Tell the lead what a subagent turn ended with, by who started it.
+    /// Tell the lead what a subagent turn ended with, by who started it. The subagent's
+    /// saved turn is forgotten in the same store save that keeps the report: a crash
+    /// leaves either the turn to handle again or the report owed, never neither (nor both).
     fn route_to_lead(&self, sub: &str, lead: &str, origin: Origin, msg: String, failed: bool) {
         let blocked = lock(&self.0.subs.foreground).get(lead).is_some_and(|l| l.iter().any(|s| s == sub));
-        let name = lock(&self.0.core.store).agent(&AgentId(sub.to_string())).map(|a| a.name.clone()).unwrap_or_default();
         let note = |sub: String, text: String| if failed { NoteKind::SubFailed { sub, text } } else { NoteKind::SubReplied { sub, text } };
-        match super::notes::route_finish(origin, blocked) {
-            // The waiting tool call returns the message (or the error) itself.
-            Delivery::ToolResult => {}
-            Delivery::WakeLead => {
-                let wake = render_note(&note(name, msg));
-                self.with_info(lead, |i| i.pending_wakes.push(wake));
-                lock(&self.0.subs.due).push(lead.to_string());
+        let delivery = super::notes::route_finish(origin, blocked);
+        {
+            let mut store = lock(&self.0.core.store);
+            let sub_id = AgentId(sub.to_string());
+            let name = store.agent(&sub_id).map(|a| a.name.clone()).unwrap_or_default();
+            if let Some(i) = store.agent_mut(&sub_id).and_then(|a| a.acp.as_mut()) {
+                i.turn = None;
             }
-            Delivery::QueueNote => {
-                self.with_info(lead, |i| i.pending_notes.push(note(name, msg)));
+            if let Some(i) = store.agent_mut(&AgentId(lead.to_string())).and_then(|a| a.acp.as_mut()) {
+                match delivery {
+                    // The waiting tool call returns the message (or the error) itself.
+                    Delivery::ToolResult => {}
+                    Delivery::WakeLead => i.pending_wakes.push(render_note(&note(name, msg))),
+                    Delivery::QueueNote => i.pending_notes.push(note(name, msg)),
+                }
             }
+            if let Err(e) = store.save() {
+                eventlog::log(format!("store save failed: {e:#}"));
+            }
+        }
+        if delivery == Delivery::WakeLead {
+            lock(&self.0.subs.due).push(lead.to_string());
         }
     }
 
@@ -485,9 +497,9 @@ impl AcpRuntime {
     pub(super) fn report_crash(&self, agent_id: &str, tab: &mut Tab) {
         let Some(origin) = tab.turn_origin.take() else { return };
         self.0.subs.cv.notify_all();
-        self.save_turn(agent_id, None);
-        if let Some(lead) = tab.parent.clone() {
-            self.route_to_lead(agent_id, &lead, origin, "its adapter stopped".to_string(), true);
+        match tab.parent.clone() {
+            Some(lead) => self.route_to_lead(agent_id, &lead, origin, "its adapter stopped".to_string(), true),
+            None => self.save_turn(agent_id, None),
         }
     }
 
@@ -495,13 +507,14 @@ impl AcpRuntime {
     /// waiting on it gets [`AcpError::SubagentStopped`], and the tab is idle.
     pub(super) fn end_turn_stopped(&self, agent_id: &str, tab: &mut Tab) {
         let (Some(origin), Some(lead)) = (tab.turn_origin.take(), tab.parent.clone()) else { return };
-        self.save_turn(agent_id, None);
         lock(&self.0.subs.stopped).insert(agent_id.to_string());
         self.0.subs.cv.notify_all();
         // A background turn the lead started: nobody is waiting on it, so the lead is told.
         let waited = lock(&self.0.subs.foreground).get(&lead).is_some_and(|l| l.iter().any(|s| s == agent_id));
         if origin == Origin::Lead && !waited && !lock(&self.0.subs.quiet_cancel).remove(agent_id) {
             self.route_to_lead(agent_id, &lead, Origin::Lead, "it was stopped before it finished".to_string(), true);
+        } else {
+            self.save_turn(agent_id, None);
         }
     }
 
@@ -558,21 +571,31 @@ impl AcpRuntime {
         self.with_info(lead, |i| i.pending_notes.push(NoteKind::OwnerToSub { sub: name, text: text.to_string() }));
     }
 
-    /// The notes for a lead turn about to be sent: prepended to `text` when
-    /// the turn can carry them. Wake-ups that `text` itself carries are now
-    /// delivered and leave the store (a prompt that never gets written keeps them).
-    pub(super) fn flush_notes(&self, lead: &str, kind: TurnKind, text: String) -> String {
+    /// The text of a lead turn about to be sent: the pending notes prepended when the
+    /// turn can carry them. Nothing leaves the store here: see [`AcpRuntime::notes_delivered`].
+    pub(super) fn notes_for(&self, lead: &str, kind: TurnKind, text: String) -> String {
+        let store = lock(&self.0.core.store);
+        let Some(info) = store.agent(&AgentId(lead.to_string())).and_then(|a| a.acp.as_ref()) else { return text };
+        if info.pending_notes.is_empty() {
+            return text;
+        }
+        let mut notes = info.pending_notes.clone();
+        flush_into(kind, &text, &mut notes)
+    }
+
+    /// A prompt carrying `text` was written to the lead's adapter: the wake-ups and notes
+    /// it carries are delivered and leave the store.
+    pub(super) fn notes_delivered(&self, lead: &str, text: &str) {
         let mut store = lock(&self.0.core.store);
-        let Some(info) = store.agent_mut(&AgentId(lead.to_string())).and_then(|a| a.acp.as_mut()) else { return text };
+        let Some(info) = store.agent_mut(&AgentId(lead.to_string())).and_then(|a| a.acp.as_mut()) else { return };
         let before = (info.pending_wakes.len(), info.pending_notes.len());
         info.pending_wakes.retain(|w| !text.contains(w.as_str()));
-        let out = if info.pending_notes.is_empty() { text } else { flush_into(kind, &text, &mut info.pending_notes) };
+        info.pending_notes.retain(|n| !text.contains(&render_note(n)));
         if (info.pending_wakes.len(), info.pending_notes.len()) != before {
             if let Err(e) = store.save() {
                 eventlog::log(format!("store save failed: {e:#}"));
             }
         }
-        out
     }
 
     /// The notes the lead has not been told, rendered for a tool result;
@@ -633,7 +656,7 @@ impl AcpRuntime {
             if !idle || held {
                 continue;
             }
-            // Not drained here: they leave the store when the prompt is written (flush_notes).
+            // Not drained here: they leave the store once the prompt is written (notes_delivered).
             let wakes = lock(&self.0.core.store).agent(&AgentId(lead.clone())).and_then(|a| a.acp.as_ref()).map(|i| i.pending_wakes.clone()).unwrap_or_default();
             if wakes.is_empty() {
                 continue;

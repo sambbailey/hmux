@@ -3683,6 +3683,58 @@ fn a_reconnecting_lead_gets_its_subagents_reports_once_after_its_own_replay() {
     assert!(f.rt.queue(&f.id).is_empty(), "nothing left in the lead's queue");
 }
 
+/// A writer whose adapter is gone: every write fails.
+struct DeadPipe;
+impl Write for DeadPipe {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+    }
+}
+
+const WAKE: &str = r#"<hmux-note>[Subagent "helper" replied: done it]</hmux-note>"#;
+
+#[test]
+fn an_owed_report_stays_saved_until_the_prompt_carrying_it_is_written() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    // The lead is live, but the prompt never reaches its adapter (hmux hangs or dies first).
+    let (r, mut w) = std::io::pipe().unwrap();
+    writeln!(w, "{LIVE}").unwrap();
+    let conn = Mutex::new(Some(Spawned { stdin: Box::new(DeadPipe), stdout: Box::new(r), stderr: Box::new(std::io::empty()), kill: Box::new(|| {}), persistent: true, host_pid: 1 }));
+    f.rt.set_attacher(Arc::new(move |_: &str| lock(&conn).take()));
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("lead live", || f.rt.state(&f.id) == AcpTabState::Ready && !lock(&f.rt.0.tabs)[&f.id].quiet);
+    set_pending(&f, vec![NoteKind::OwnerToSub { sub: "helper".into(), text: "skip it".into() }], vec![WAKE.into()]);
+    f.rt.deliver_pending_all();
+    wait_for("wake attempted", || f.rt.state(&f.id) == AcpTabState::Running);
+    settle();
+    let disk = Store::load(&f.core.paths.store).unwrap();
+    let info = disk.agent(&AgentId(f.id.clone())).unwrap().acp.clone().unwrap();
+    assert_eq!(info.pending_wakes, vec![WAKE.to_string()], "the report is still owed after a crash");
+    assert_eq!(info.pending_notes.len(), 1, "so is the note");
+    drop(w);
+}
+
+#[test]
+fn a_report_whose_prompt_was_written_before_a_crash_is_not_sent_again() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    // hmux wrote the wake (it is in the host's log) and died before it saved that.
+    set_pending(&f, vec![NoteKind::OwnerToSub { sub: "helper".into(), text: "skip it".into() }], vec![WAKE.into()]);
+    let carried = format!("{}\n\n{WAKE}", super::notes::render_note(&NoteKind::OwnerToSub { sub: "helper".into(), text: "skip it".into() }));
+    let h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(3, &carried)), out(chunk("ok")), out(end_turn(3)), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("lead live", || !lock(&f.rt.0.tabs)[&f.id].quiet);
+    f.rt.deliver_pending_all();
+    settle();
+    let info = lead_info(&f);
+    assert!(info.pending_wakes.is_empty() && info.pending_notes.is_empty(), "{:?} {:?}", info.pending_wakes, info.pending_notes);
+    assert_eq!(h[&f.id].written(), "", "delivered once, by the hmux that wrote it");
+}
+
 #[test]
 fn only_the_leads_own_token_is_recovered_from_a_replayed_session() {
     let f = fx(Script::default());
