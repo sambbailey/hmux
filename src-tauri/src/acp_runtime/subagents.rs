@@ -8,7 +8,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use hmux_core::ids::AgentId;
-use hmux_core::store::{AgentWorktree, Status};
+use hmux_core::store::{AgentWorktree, PersistedTurn, Status};
 use std::path::PathBuf;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -152,6 +152,9 @@ pub struct Shared {
     /// Leads whose queued wake-ups may be deliverable now (checked once the
     /// tabs lock is free).
     due: Mutex<Vec<String>>,
+    /// Held while one thread delivers wake-ups: two at once could both find the lead idle
+    /// and send the same wake twice.
+    delivering: Mutex<()>,
     /// Subagents that finished a turn their lead started: hmux stops them (see `tidy_due`)
     /// unless the owner touched or is viewing them.
     pub(super) tidy: Mutex<Vec<String>>,
@@ -280,9 +283,50 @@ impl AcpRuntime {
         t
     }
 
-    /// The lead was reconnected after an hmux restart (its token is gone until it restarts).
+    /// The lead was reconnected after an hmux restart and its token could not be
+    /// recovered from the host's log: its tools work again only once it restarts.
     pub(super) fn was_reconnected(&self, agent_id: &str) -> bool {
-        lock(&self.0.tabs).get(agent_id).is_some_and(|t| t.reconnected)
+        lock(&self.0.tabs).get(agent_id).is_some_and(|t| t.reconnected) && !lock(&self.0.subs.tokens).contains_key(agent_id)
+    }
+
+    /// A replayed `session/new` / `session/load` hmux sent before it restarted: the
+    /// token in its hmux MCP server's env is the one that still-running server
+    /// presents, so it is the agent's current token again. Kept in memory only.
+    pub(super) fn recover_token(&self, agent_id: &str, params: &Value) {
+        let env = |server: &Value, name: &str| {
+            server["env"].as_array()?.iter().find(|e| e["name"] == name).and_then(|e| e["value"].as_str()).map(str::to_string)
+        };
+        let servers = params["mcpServers"].as_array().into_iter().flatten();
+        let token = servers
+            .filter(|s| env(s, "HMUX_AGENT_ID").is_none_or(|id| id == agent_id))
+            .find_map(|s| env(s, "HMUX_MCP_TOKEN"))
+            .filter(|t| !t.is_empty());
+        if let Some(t) = token {
+            lock(&self.0.subs.tokens).insert(agent_id.to_string(), t);
+            eventlog::log(format!("acp {agent_id} mcp token recovered from the host log"));
+        }
+    }
+
+    /// Save (or, with `None`, forget) the subagent turn hmux has to handle the end
+    /// of, so it survives an hmux restart (see `PersistedTurn`).
+    pub(super) fn save_turn(&self, agent_id: &str, turn: Option<(Origin, u64)>) {
+        let turn = turn.map(|(o, prompt_id)| PersistedTurn { origin: o.as_str().to_string(), prompt_id });
+        let mut store = lock(&self.0.core.store);
+        let Some(info) = store.agent_mut(&AgentId(agent_id.to_string())).and_then(|a| a.acp.as_mut()) else { return };
+        if info.turn != turn {
+            info.turn = turn;
+            if let Err(e) = store.save() {
+                eventlog::log(format!("store save failed: {e:#}"));
+            }
+        }
+    }
+
+    /// Who started the replayed prompt `prompt_id`, when it is the turn the previous
+    /// hmux saved and never handled the end of.
+    pub(super) fn saved_turn_origin(&self, agent_id: &str, prompt_id: u64) -> Option<Origin> {
+        let store = lock(&self.0.core.store);
+        let turn = store.agent(&AgentId(agent_id.to_string()))?.acp.as_ref()?.turn.as_ref()?;
+        (turn.prompt_id == prompt_id).then(|| Origin::parse(&turn.origin)).flatten()
     }
 
     pub(super) fn token_ok(&self, lead: &str, token: &str) -> bool {
@@ -356,6 +400,10 @@ impl AcpRuntime {
     pub(super) fn finish_turn(&self, agent_id: &str, tab: &mut Tab, end: TurnEnd) {
         let origin = tab.turn_origin.take();
         let Some(lead) = tab.parent.clone() else { return };
+        // In a replay, a turn with an origin is the one the previous hmux saved and never
+        // handled: it is handled now, as it would have been live (but without alerts,
+        // which the replay suppresses). Without one, it was handled back then.
+        let handle = !tab.quiet || origin.is_some();
         let msg = reply_since_last_prompt(tab.conv.blocks_from(0)).map(|t| clip(&t)).unwrap_or_default();
         {
             let mut turns = lock(&self.0.subs.turns);
@@ -364,10 +412,13 @@ impl AcpRuntime {
             e.final_msg = msg.clone();
         }
         self.0.subs.cv.notify_all();
-        if tab.quiet {
-            // A turn that ended while hmux was closed: recorded, but nobody is told or tidied.
+        if !handle {
+            // A turn whose end was handled before hmux restarted: recorded, but nobody is told or tidied.
             return;
         }
+        // Forgotten before the lead hears of it: a quit in between can lose a report
+        // but never send one twice.
+        self.save_turn(agent_id, None);
         if end == TurnEnd::Done && origin == Some(Origin::Lead) && !tab.owner_touched && !tab.teammate {
             lock(&self.0.subs.tidy).push(agent_id.to_string());
         }
@@ -410,6 +461,7 @@ impl AcpRuntime {
     pub(super) fn report_crash(&self, agent_id: &str, tab: &mut Tab) {
         let Some(origin) = tab.turn_origin.take() else { return };
         self.0.subs.cv.notify_all();
+        self.save_turn(agent_id, None);
         if let Some(lead) = tab.parent.clone() {
             self.route_to_lead(agent_id, &lead, origin, "its adapter stopped".to_string(), true);
         }
@@ -419,6 +471,7 @@ impl AcpRuntime {
     /// waiting on it gets [`AcpError::SubagentStopped`], and the tab is idle.
     pub(super) fn end_turn_stopped(&self, agent_id: &str, tab: &mut Tab) {
         let (Some(origin), Some(lead)) = (tab.turn_origin.take(), tab.parent.clone()) else { return };
+        self.save_turn(agent_id, None);
         lock(&self.0.subs.stopped).insert(agent_id.to_string());
         self.0.subs.cv.notify_all();
         // A background turn the lead started: nobody is waiting on it, so the lead is told.
@@ -523,7 +576,30 @@ impl AcpRuntime {
     }
 
     pub(super) fn deliver_due(&self) {
-        let due: Vec<String> = std::mem::take(&mut *lock(&self.0.subs.due));
+        loop {
+            {
+                // One deliverer at a time; a caller that finds one running leaves its leads in
+                // `due` for it (it looks again below before it stops).
+                let _one = match self.0.subs.delivering.try_lock() {
+                    Ok(g) => g,
+                    Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => return,
+                };
+                loop {
+                    let due: Vec<String> = std::mem::take(&mut *lock(&self.0.subs.due));
+                    if due.is_empty() {
+                        break;
+                    }
+                    self.deliver_to(due);
+                }
+            }
+            if lock(&self.0.subs.due).is_empty() {
+                return;
+            }
+        }
+    }
+
+    fn deliver_to(&self, due: Vec<String>) {
         for lead in due {
             let idle = matches!(self.state(&lead), AcpTabState::Ready | AcpTabState::NotStarted);
             // A lead the owner stopped stays stopped; its wake-ups wait for the next start.

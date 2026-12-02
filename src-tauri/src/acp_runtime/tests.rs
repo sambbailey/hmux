@@ -1681,7 +1681,7 @@ fn wrong_token_is_rejected() {
 }
 
 #[test]
-fn reconnected_lead_gets_the_restart_message() {
+fn reconnected_lead_without_a_recoverable_token_gets_the_restart_message() {
     let f = fx(Script::default());
     let _h = attach(&f, vec![(f.id.clone(), vec![LIVE.into()])]);
     assert_eq!(f.rt.reconnect_all(), 1);
@@ -2043,8 +2043,8 @@ fn a_result_arriving_after_a_wait_timed_out_still_reaches_the_lead() {
     let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "tests", "timeout_seconds": 0.2}))).unwrap();
     assert!(mcp_text(&r).contains("still working"));
     sub_ready(&f, &s);
-    wait_for("lead told by a wake", || prompt_count(&f) == 2);
-    assert!(last_prompt_text(&f).contains(r#"[Subagent "tests" replied: hello]"#), "{}", last_prompt_text(&f));
+    // The fake records the method before the prompt's text: wait for the text itself.
+    wait_for("lead told by a wake", || prompt_count(&f) == 2 && last_prompt_text(&f).contains(r#"[Subagent "tests" replied: hello]"#));
 }
 
 fn blocked_lead() -> (Fx, SpawnedSub, std::sync::mpsc::Receiver<Result<String, AcpError>>) {
@@ -2567,6 +2567,8 @@ fn teammate_gets_tools_server_with_role() {
     f.rt.enable_mcp("/sock".into(), "/hook".into());
     let tm = spawn_tm(&f, "alpha");
     let plain = spawn(&f, "plain", "go");
+    // Its own session start issues a token too: let that happen first.
+    sub_ready(&f, &tm);
     let srv = f.rt.mcp_servers(&tm.id);
     assert_eq!(env_of(&srv, "HMUX_MCP_ROLE").as_deref(), Some("teammate"));
     assert_eq!(env_of(&srv, "HMUX_MCP_FEATURES").as_deref(), Some("teams"));
@@ -2685,6 +2687,12 @@ fn two_mates(f: &Fx) -> (SpawnedSub, SpawnedSub) {
     let b = spawn_tm(f, "beta");
     sub_ready(f, &a);
     sub_ready(f, &b);
+    // The lead's wakes for their first replies are prompts that reset the storm guard:
+    // let them land before a test counts peer messages.
+    wait_for("lead told of both", || {
+        lead_prompts_with(f, r#"[Subagent "alpha" replied"#) == 1 && lead_prompts_with(f, r#"[Subagent "beta" replied"#) == 1
+    });
+    wait_for("lead idle", || f.rt.state(&f.id) == AcpTabState::Ready && lead_info(f).pending_wakes.is_empty());
     (a, b)
 }
 
@@ -3305,16 +3313,169 @@ fn a_subagent_turn_that_finished_while_closed_does_not_wake_the_lead() {
     assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted, "the lead is not started");
 }
 
+fn lead_session_new(token: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/p", "mcpServers": [{"name": "hmux", "command": "hmux-hook", "args": ["mcp"], "env": [
+        {"name": "HMUX_SOCKET", "value": "/s"}, {"name": "HMUX_MCP_TOKEN", "value": token}, {"name": "HMUX_MCP_ROLE", "value": "lead"}]}]}})
+}
+
 #[test]
-fn reconnected_lead_tools_are_refused_until_restart() {
+fn a_reconnected_lead_keeps_its_subagent_tools() {
     let f = fx(Script::default());
-    let new = json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/p", "mcpServers": [{"name": "hmux", "env": [
-        {"name": "HMUX_MCP_TOKEN", "value": "tok-old"}]}]}});
-    let _h = attach(&f, vec![(f.id.clone(), vec![sent(new), out(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "sess-1"}})), LIVE.into()])]);
+    f.rt.enable_mcp("/s".into(), "hmux-hook".into());
+    let _h = attach(&f, vec![(f.id.clone(), vec![sent(lead_session_new("tok-old")), out(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "sess-1"}})), LIVE.into()])]);
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
-    assert!(!f.rt.token_ok(&f.id, "tok-old"));
+    assert!(f.rt.token_ok(&f.id, "tok-old"), "the still-running MCP server's token works");
+    assert!(!f.rt.token_ok(&f.id, "tok-other"));
     assert!(!f.rt.token_ok(&f.id, ""));
+    let bad = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", "tok-other", json!({"prompt": "go"}))).unwrap();
+    assert_eq!(bad.error.unwrap().message, "not this Claude tab's subagent tools", "a token was recovered: no restart message");
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", "tok-old", json!({"prompt": "go", "name": "tests", "background": true}))).unwrap();
+    assert!(mcp_text(&r).contains("tests"), "{}", mcp_text(&r));
+    assert_eq!(f.rt.subagents(&f.id)[0].name, "tests");
+}
+
+/// A subagent of the fixture's lead, in the store only (as after a relaunch).
+fn stored_sub(f: &Fx, name: &str) -> String {
+    let mut store = lock(&f.core.store);
+    let ws = store.agent(&AgentId(f.id.clone())).unwrap().workspace_id.clone();
+    store.add_acp_subagent(&ws, &AgentId(f.id.clone()), name).unwrap().0
+}
+
+fn set_turn(f: &Fx, sub: &str, origin: &str, prompt_id: u64) {
+    let mut store = lock(&f.core.store);
+    store.agent_mut(&AgentId(sub.to_string())).unwrap().acp.as_mut().unwrap().turn = Some(hmux_core::store::PersistedTurn { origin: origin.into(), prompt_id });
+    store.save().unwrap();
+}
+
+fn stored_turn(f: &Fx, sub: &str) -> Option<hmux_core::store::PersistedTurn> {
+    lock(&f.core.store).agent(&AgentId(sub.to_string())).unwrap().acp.as_ref().unwrap().turn.clone()
+}
+
+fn lead_info(f: &Fx) -> hmux_core::store::AcpAgentInfo {
+    lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.clone().unwrap()
+}
+
+/// Prompts the lead was sent that carry `text`.
+fn lead_prompts_with(f: &Fx, text: &str) -> usize {
+    lock(&f.fake.seen).prompt_texts.iter().filter(|t| t.contains(text)).count()
+}
+
+const REPORT: &str = r#"[Subagent "helper" replied: done it]"#;
+
+#[test]
+fn a_subagent_mid_turn_at_reconnect_wakes_its_lead_when_it_finishes() {
+    let f = fx(Script::default());
+    f.rt.set_auto_tidy(true);
+    let sub = stored_sub(&f, "helper");
+    set_turn(&f, &sub, "lead", 4);
+    let mut h = attach(&f, vec![(sub.clone(), vec![sent(prompt_req(4, "do it")), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("sub running", || f.rt.state(&sub) == AcpTabState::Running);
+    assert_eq!(f.rt.subagents(&f.id)[0].origin_running, Some(Origin::Lead), "the turn's origin is restored");
+    let live = h.get_mut(&sub).unwrap();
+    live.send(&out(chunk("done it")));
+    live.send(&out(end_turn(4)));
+    wait_for("lead woken with the report", || lead_prompts_with(&f, REPORT) == 1);
+    wait_for("sub tidied", || h[&sub].killed.load(Ordering::SeqCst));
+    assert_eq!(f.rt.state(&sub), AcpTabState::NotStarted);
+    assert_eq!(stored_turn(&f, &sub), None, "handled: no longer stored");
+    settle();
+    assert_eq!(lead_prompts_with(&f, REPORT), 1, "woken once");
+}
+
+#[test]
+fn a_subagent_turn_that_finished_while_closed_is_reported_once() {
+    let f = fx(Script::default());
+    // Tidy off: the host keeps running, so hmux can quit and reconnect to it again.
+    f.rt.set_auto_tidy(false);
+    let sub = stored_sub(&f, "helper");
+    set_turn(&f, &sub, "lead", 4);
+    let replay = vec![sent(prompt_req(4, "do it")), out(chunk("done it")), out(end_turn(4)), LIVE.into()];
+    let _h = attach(&f, vec![(sub.clone(), replay.clone())]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("lead woken with the report", || lead_prompts_with(&f, REPORT) == 1);
+    assert_eq!(stored_turn(&f, &sub), None);
+    settle();
+    assert!(lock(&f.banners.0).iter().all(|b| !format!("{b:?}").contains("helper")), "no banner for the subagent's past turn");
+    // hmux quits and comes back again with the same log: the report is not sent twice.
+    wait_for("lead idle", || f.rt.state(&f.id) == AcpTabState::Ready);
+    f.rt.detach_all();
+    let _h2 = attach(&f, vec![(sub.clone(), replay)]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("sub replayed", || f.rt.state(&sub) == AcpTabState::Ready);
+    settle();
+    let info = lead_info(&f);
+    assert!(info.pending_wakes.is_empty() && info.pending_notes.is_empty(), "{:?} {:?}", info.pending_wakes, info.pending_notes);
+    assert_eq!(lead_prompts_with(&f, REPORT), 1, "reported once");
+}
+
+#[test]
+fn reports_of_several_subagents_reconnecting_at_once_reach_the_lead_once_each() {
+    let f = fx(Script::default());
+    let names = ["s0", "s1", "s2", "s3"];
+    let mut streams = Vec::new();
+    for n in names {
+        let sub = stored_sub(&f, n);
+        set_turn(&f, &sub, "lead", 4);
+        streams.push((sub, vec![sent(prompt_req(4, "do it")), out(chunk(&format!("{n} done"))), out(end_turn(4)), LIVE.into()]));
+    }
+    let _h = attach(&f, streams);
+    assert_eq!(f.rt.reconnect_all(), 4);
+    let told = |n: &str| lead_prompts_with(&f, &format!(r#"[Subagent "{n}" replied: {n} done]"#));
+    wait_for("lead told of all four", || names.iter().all(|n| told(n) >= 1));
+    wait_for("lead idle", || f.rt.state(&f.id) == AcpTabState::Ready && lead_info(&f).pending_wakes.is_empty());
+    settle();
+    for n in names {
+        assert_eq!(told(n), 1, "{n} reported once: {:?}", lock(&f.fake.seen).prompt_texts);
+    }
+}
+
+#[test]
+fn a_turn_the_previous_hmux_already_reported_is_not_reported_again() {
+    let f = fx(Script::default());
+    f.rt.set_auto_tidy(true);
+    let sub = stored_sub(&f, "helper");
+    // Turn 4 was reported (and cleared); a stale turn id from an earlier turn does not match either.
+    set_turn(&f, &sub, "lead", 2);
+    let h = attach(&f, vec![(sub.clone(), vec![sent(prompt_req(4, "do it")), out(chunk("done it")), out(end_turn(4)), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("sub idle", || lock(&f.sink.statuses).iter().any(|(a, s)| *a == sub && *s == Status::Idle));
+    settle();
+    let info = lead_info(&f);
+    assert!(info.pending_wakes.is_empty() && info.pending_notes.is_empty());
+    assert_eq!(lead_prompts_with(&f, REPORT), 0);
+    assert!(!h[&sub].killed.load(Ordering::SeqCst), "not tidied");
+    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted, "the lead is not started");
+}
+
+#[test]
+fn owner_typed_turn_at_reconnect_does_not_wake_the_lead() {
+    let f = fx(Script::default());
+    f.rt.set_auto_tidy(true);
+    // One owner turn ended while hmux was closed, another is still running.
+    let done = stored_sub(&f, "helper");
+    set_turn(&f, &done, "owner", 4);
+    let running = stored_sub(&f, "other");
+    set_turn(&f, &running, "owner", 6);
+    let mut h = attach(&f, vec![
+        (done.clone(), vec![sent(prompt_req(4, "do it")), out(chunk("done it")), out(end_turn(4)), LIVE.into()]),
+        (running.clone(), vec![sent(prompt_req(6, "go on")), LIVE.into()]),
+    ]);
+    assert_eq!(f.rt.reconnect_all(), 2);
+    wait_for("running", || f.rt.state(&running) == AcpTabState::Running);
+    let live = h.get_mut(&running).unwrap();
+    live.send(&out(chunk("went on")));
+    live.send(&out(end_turn(6)));
+    wait_for("both noted", || lead_info(&f).pending_notes.len() == 2);
+    settle();
+    let info = lead_info(&f);
+    assert!(info.pending_wakes.is_empty(), "no wake: {:?}", info.pending_wakes);
+    let notes: Vec<String> = info.pending_notes.iter().map(super::notes::render_note).collect();
+    assert!(notes.iter().any(|n| n.contains("done it")) && notes.iter().any(|n| n.contains("went on")), "{notes:?}");
+    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted, "the lead is not started");
+    assert!(!h[&done].killed.load(Ordering::SeqCst) && !h[&running].killed.load(Ordering::SeqCst), "owner turns are not tidied");
+    assert_eq!((stored_turn(&f, &done), stored_turn(&f, &running)), (None, None));
 }
 
 #[test]

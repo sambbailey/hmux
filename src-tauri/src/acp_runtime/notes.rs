@@ -23,6 +23,26 @@ pub enum Origin {
     Peer,
 }
 
+impl Origin {
+    /// How the store saves it (see `PersistedTurn`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Origin::Lead => "lead",
+            Origin::Owner => "owner",
+            Origin::Peer => "peer",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Origin> {
+        match s {
+            "lead" => Some(Origin::Lead),
+            "owner" => Some(Origin::Owner),
+            "peer" => Some(Origin::Peer),
+            _ => None,
+        }
+    }
+}
+
 /// Longest text of a peer copy note, in chars.
 pub const PEER_COPY_CLIP: usize = 200;
 
@@ -224,6 +244,14 @@ mod tests {
         assert_eq!(route_finish(Origin::Owner, true), Delivery::QueueNote);
         assert_eq!(route_finish(Origin::Peer, false), Delivery::QueueNote);
         assert_eq!(route_finish(Origin::Peer, true), Delivery::QueueNote);
+    }
+
+    #[test]
+    fn origin_round_trips_through_its_stored_name() {
+        for o in [Origin::Lead, Origin::Owner, Origin::Peer] {
+            assert_eq!(Origin::parse(o.as_str()), Some(o));
+        }
+        assert_eq!(Origin::parse("nobody"), None);
     }
 
     #[test]
