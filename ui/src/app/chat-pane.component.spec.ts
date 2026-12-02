@@ -382,6 +382,17 @@ describe('ChatPaneComponent', () => {
     expect(t.api.acpBlocks).not.toHaveBeenCalled();
   });
 
+  it('the composer opts out of macOS text predictions, autocorrect and spellcheck', async () => {
+    const t = setup({ type: 'not_started' });
+    await flush(t.f);
+    const ta = input(t.el);
+    expect(ta.getAttribute('writingsuggestions')).toBe('false');
+    expect(ta.getAttribute('autocorrect')).toBe('off');
+    expect(ta.getAttribute('autocapitalize')).toBe('off');
+    expect(ta.getAttribute('autocomplete')).toBe('off');
+    expect(ta.getAttribute('spellcheck')).toBe('false');
+  });
+
   it('empty conversation shows a welcome and the hint', async () => {
     const t = setup({ type: 'not_started' });
     await flush(t.f);

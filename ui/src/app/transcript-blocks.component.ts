@@ -71,12 +71,14 @@ const PROMPT_LINES = 6;
   styles: `
     :host { display: block; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); }
     .hidden-note { padding: 6px 0; color: var(--text-3); font-style: italic; }
-    .prompt { background: var(--field-bg, rgba(255,255,255,.05)); border-radius: 6px; padding: 8px 12px; margin: 4px 0 10px; color: var(--text); }
+    .prompt { background: var(--field-bg, rgba(255,255,255,.05)); border-radius: 6px; padding: 8px 12px; margin: 4px 0 10px; color: var(--text); cursor: text; transition: background-color 120ms var(--ease); }
+    .prompt:hover { background: var(--field-bg-hover, rgba(255,255,255,.09)); }
     .prompt-text { white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
     .prompt.open .prompt-text { display: block; -webkit-line-clamp: unset; }
     button { font: inherit; color: var(--text-3); background: transparent; border: 0; padding: 2px 0; cursor: default; text-align: left; }
     button:hover { color: var(--text); }
-    .text-block { color: var(--text); padding: 6px 0; }
+    .text-block { color: var(--text); padding: 6px 0; cursor: text; }
+    .prompt-text, .thinking-text, .call-result, .call-text, .d-text { cursor: text; }
     .thinking { color: var(--text-3); padding: 2px 0; }
     .thinking summary { cursor: default; }
     .thinking-text { padding: 4px 0 4px 12px; }
