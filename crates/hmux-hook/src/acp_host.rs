@@ -32,9 +32,8 @@ pub const ARG: &str = "acp-host";
 
 const WIRE_VERSION: u64 = 1;
 const STDERR_KEEP: usize = 64 * 1024;
-/// Milliseconds a client write may block before the client is dropped
-/// (a static so tests can shorten it).
-static CLIENT_WRITE_TIMEOUT_MS: AtomicU64 = AtomicU64::new(5000);
+/// How long a client write may block before the client is dropped.
+const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const KILL_GRACE: Duration = Duration::from_secs(2);
 const DRAIN_WAIT: Duration = Duration::from_secs(2);
@@ -188,7 +187,12 @@ fn install_signals(dir: PathBuf) {
 
 /// Run `cmd` as the adapter and relay it until it exits; returns its exit
 /// code (-1 when killed by a signal).
-pub fn serve(dir: &Path, mut cmd: Command) -> std::io::Result<i32> {
+pub fn serve(dir: &Path, cmd: Command) -> std::io::Result<i32> {
+    serve_with(dir, cmd, CLIENT_WRITE_TIMEOUT)
+}
+
+/// [`serve`], dropping a client whose writes block longer than `write_timeout`.
+fn serve_with(dir: &Path, mut cmd: Command, write_timeout: Duration) -> std::io::Result<i32> {
     std::fs::create_dir_all(dir)?;
     let log = OpenOptions::new().create(true).write(true).truncate(true).open(dir.join("log.jsonl"))?;
     let sock_path = dir.join("host.sock");
@@ -275,7 +279,7 @@ pub fn serve(dir: &Path, mut cmd: Command) -> std::io::Result<i32> {
             for conn in listener.incoming() {
                 let Ok(stream) = conn else { continue };
                 let (shared, stdin, log_path) = (shared.clone(), stdin.clone(), log_path.clone());
-                std::thread::spawn(move || handle_client(stream, shared, stdin, pid, &log_path));
+                std::thread::spawn(move || handle_client(stream, shared, stdin, pid, &log_path, write_timeout));
             }
         });
     }
@@ -306,7 +310,7 @@ fn trim_tail(path: &Path, file: &mut Option<File>) -> usize {
     tail.len()
 }
 
-fn handle_client(stream: UnixStream, shared: SharedRef, stdin: Arc<Mutex<ChildStdin>>, pid: u32, log_path: &Path) {
+fn handle_client(stream: UnixStream, shared: SharedRef, stdin: Arc<Mutex<ChildStdin>>, pid: u32, log_path: &Path, write_timeout: Duration) {
     let _ = stream.set_read_timeout(Some(HELLO_TIMEOUT));
     let Ok(read_half) = stream.try_clone() else { return };
     let mut reader = BufReader::new(read_half);
@@ -325,7 +329,7 @@ fn handle_client(stream: UnixStream, shared: SharedRef, stdin: Arc<Mutex<ChildSt
         return;
     }
     let _ = stream.set_read_timeout(None);
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(CLIENT_WRITE_TIMEOUT_MS.load(Ordering::SeqCst))));
+    let _ = stream.set_write_timeout(Some(write_timeout));
 
     // Same lock as the stdout thread: replay + live marker are atomic with
     // respect to new adapter lines, so none is missed or duplicated.
@@ -384,12 +388,19 @@ mod tests {
     const ECHO: &str = r#"while IFS= read -r l; do printf "%s\n" "$l"; done"#;
 
     fn start(dir: &Path, cmd: Command) -> Host {
+        start_with(dir, cmd, CLIENT_WRITE_TIMEOUT)
+    }
+
+    /// Start a relay and wait until it accepts connections: `bind` creates
+    /// the socket file before `listen`, so the file existing is not enough.
+    fn start_with(dir: &Path, cmd: Command, write_timeout: Duration) -> Host {
         let d = dir.to_path_buf();
-        let h = std::thread::spawn(move || serve(&d, cmd));
+        let h = std::thread::spawn(move || serve_with(&d, cmd, write_timeout));
         let sock = dir.join("host.sock");
         let t = Instant::now();
-        while !sock.exists() {
-            assert!(t.elapsed() < Duration::from_secs(5), "host.sock never appeared");
+        // The probe sends no hello, so the relay drops it without a reply.
+        while UnixStream::connect(&sock).is_err() {
+            assert!(t.elapsed() < Duration::from_secs(5), "host.sock never accepted a connection");
             std::thread::sleep(Duration::from_millis(5));
         }
         h
@@ -547,9 +558,8 @@ mod tests {
 
     #[test]
     fn a_stalled_client_is_closed_after_the_write_timeout() {
-        CLIENT_WRITE_TIMEOUT_MS.store(300, Ordering::SeqCst);
         let d = tempfile::tempdir().unwrap();
-        let h = start(d.path(), sh("yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"));
+        let h = start_with(d.path(), sh("yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"), Duration::from_millis(300));
         let mut c = TestClient::connect(d.path());
         // Stop reading until the buffers fill and the timeout trips, then
         // drain: the stream must end in EOF rather than hang open.
