@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/hmux-core", "crates/hmux-hook", "src-tauri"]
 
 [workspace.package]
-version = "0.3.13"
+version = "0.3.14"
 edition = "2021"
 license = "MIT"
 
