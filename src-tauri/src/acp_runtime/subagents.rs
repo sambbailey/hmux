@@ -141,7 +141,7 @@ pub fn rollup(lead_busy: bool, lead_perm: bool, subs: &[Phase]) -> Option<Status
 fn phase_of(state: &AcpTabState) -> Option<Phase> {
     match state {
         AcpTabState::Starting | AcpTabState::Running => Some(Phase::Busy),
-        AcpTabState::Permission { .. } => Some(Phase::Permission),
+        AcpTabState::Permission { .. } | AcpTabState::Question { .. } => Some(Phase::Permission),
         _ => None,
     }
 }
@@ -897,8 +897,8 @@ impl AcpRuntime {
                 self.roll_eval(lead, r);
             }
             None => {
-                let busy = matches!(state, AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. });
-                let perm = matches!(state, AcpTabState::Permission { .. });
+                let busy = matches!(state, AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. } | AcpTabState::Question { .. });
+                let perm = matches!(state, AcpTabState::Permission { .. } | AcpTabState::Question { .. });
                 lock(&self.0.subs.lead_state).insert(agent_id.to_string(), (busy, perm));
                 let mut roll = self.held(&self.0.subs.roll);
                 if let Some(r) = roll.get_mut(agent_id) {

@@ -81,6 +81,8 @@ struct Script {
     /// Claude takes a waiting prompt in this long after it arrives: the running
     /// turn ends (`end_turn`) and the prompt's turn goes on. `None`: never.
     fold_after_ms: Option<u64>,
+    /// The prompt asks this question (`elicitation/create` params, sent with id 950).
+    question: Option<Value>,
 }
 
 #[derive(Default)]
@@ -91,6 +93,10 @@ struct Seen {
     session_params: Option<Value>,
     /// The client's answers to permission requests.
     permission_answers: Vec<Value>,
+    /// Params of the client's `initialize`.
+    initialize: Option<Value>,
+    /// The client's answers to `elicitation/create` (the `result`s).
+    question_answers: Vec<Value>,
     /// The `prompt` content of the last `session/prompt`.
     last_prompt: Option<Value>,
     /// Params of the last `session/set_config_option`.
@@ -151,9 +157,12 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
             }
             let id = m.get("id").cloned();
             match (method.as_deref(), id) {
-                (Some("initialize"), Some(id)) => send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {
+                (Some("initialize"), Some(id)) => send(&mut out, {
+                    lock(&seen).initialize = Some(m["params"].clone());
+                    json!({"jsonrpc": "2.0", "id": id, "result": {
                     "protocolVersion": 1, "agentCapabilities": {"loadSession": script.load, "_meta": {"claudeCode": {"promptQueueing": script.queueing}}}, "authMethods": [],
-                    "_meta": {"steering": {"supported": script.steering}}}})),
+                    "_meta": {"steering": {"supported": script.steering}}}})
+                }),
                 (Some("_session/steering"), Some(id)) => {
                     lock(&seen).steers.push(m["params"].clone());
                     if let Some(msg) = &script.steer_error {
@@ -256,6 +265,8 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                                 "sessionId": sid, "toolCall": {"toolCallId": format!("t{rid}"), "title": format!("{tool} secret-command --token abc")},
                                 "options": [{"optionId": "allow-once", "name": "Yes", "kind": "allow_once"}]}}));
                         }
+                    } else if let Some(q) = &script.question {
+                        send(&mut out, json!({"jsonrpc": "2.0", "id": 950, "method": "elicitation/create", "params": q}));
                     } else if script.permission {
                         perm_sent = true;
                         send(&mut out, update(sid, json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Write a.txt",
@@ -286,6 +297,15 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                     seen.permission_answers.push(json!({"id": id, "result": m["result"].clone()}));
                     if seen.permission_answers.len() == 2 {
                         if let Some(pid) = prompt_id.take() {
+                            send(&mut out, json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}}));
+                        }
+                    }
+                }
+                (None, Some(id)) if script.question.is_some() && id == json!(950) => {
+                    lock(&seen).question_answers.push(m["result"].clone());
+                    if m["result"]["action"] != "cancel" {
+                        if let Some(pid) = prompt_id.take() {
+                            send(&mut out, update(sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "answered"}})));
                             send(&mut out, json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}}));
                         }
                     }
@@ -358,6 +378,7 @@ struct RecSink {
     contexts: Mutex<Vec<(String, Option<u8>)>>,
     configs: Mutex<Vec<(String, Vec<AcpConfigOption>)>>,
     config_errors: Mutex<Vec<(String, String)>>,
+    notices: Mutex<Vec<(String, String)>>,
     settings: Mutex<Vec<hmux_core::settings::Settings>>,
     queues: Mutex<Vec<(String, Vec<AcpQueued>)>>,
     sub_events: Mutex<Vec<String>>,
@@ -395,6 +416,9 @@ impl AcpSink for RecSink {
     }
     fn config_error(&self, agent_id: &str, message: &str) {
         lock(&self.config_errors).push((agent_id.into(), message.into()));
+    }
+    fn notice(&self, agent_id: &str, message: &str) {
+        lock(&self.notices).push((agent_id.into(), message.into()));
     }
     fn context_changed(&self, ev: crate::agent_model::AgentModelEvent) {
         lock(&self.contexts).push((ev.agent_id, ev.context_pct));
@@ -4858,4 +4882,155 @@ fn a_sent_line_cut_by_a_drop_is_rebuilt_from_the_next_replay() {
     assert!(lock(&f.rt.0.tabs)[&f.id].conn.as_ref().unwrap().pending.values().any(|k| *k == Pending::Prompt));
     assert_eq!(h[0].written(), "", "held input not sent into the running turn");
     assert_eq!(queued_texts(&f), ["held"]);
+}
+
+// ---- Claude's questions (elicitation/create) ----
+
+fn colour_q() -> Value {
+    json!({"mode": "form", "sessionId": "sess-1", "toolCallId": "t1", "message": "Which colour?", "requestedSchema": {"type": "object", "properties": {
+        "question_0": {"type": "string", "title": "Colour", "oneOf": [{"const": "Red", "title": "Red"}, {"const": "Blue", "title": "Blue"}]},
+        "question_0_custom": {"type": "string", "title": "Other"},
+    }}})
+}
+
+fn elicit_req(id: u64) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": colour_q()})
+}
+
+fn question_card(f: &Fx) -> String {
+    wait_for("question card", || matches!(f.rt.state(&f.id), AcpTabState::Question { .. }));
+    let AcpTabState::Question { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
+    request_id
+}
+
+#[test]
+fn initialize_advertises_form_elicitation() {
+    let f = fx(Script::default());
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("initialized", || lock(&f.fake.seen).initialize.is_some());
+    let init = lock(&f.fake.seen).initialize.clone().unwrap();
+    assert_eq!(init["clientCapabilities"]["elicitation"], json!({"form": {}}));
+    assert_eq!(init["clientCapabilities"]["terminal"], json!(false));
+}
+
+#[test]
+fn question_request_shows_card_and_needs_you() {
+    let f = fx(Script { question: Some(colour_q()), ..Script::default() });
+    f.rt.prompt(&f.id, "ask me").unwrap();
+    question_card(&f);
+    let AcpTabState::Question { message, fields, .. } = f.rt.state(&f.id) else { unreachable!() };
+    assert_eq!(message, "Which colour?");
+    assert_eq!(fields.iter().map(|q| q.key.as_str()).collect::<Vec<_>>(), ["question_0", "question_0_custom"]);
+    wait_for("needs you", || status(&f) == Status::NeedsYou);
+}
+
+#[test]
+fn answer_question_accept_writes_content_and_resumes() {
+    let f = fx(Script { question: Some(colour_q()), ..Script::default() });
+    f.rt.prompt(&f.id, "ask me").unwrap();
+    let rid = question_card(&f);
+    wait_for("needs you", || status(&f) == Status::NeedsYou);
+    f.rt.answer_question(&f.id, &rid, QuestionAnswer::Accept(json!({"question_0": "Blue"}))).unwrap();
+    wait_for("answered", || texts(&f).last().map(String::as_str) == Some("answered"));
+    wait_for("done", || status(&f) == Status::Done);
+    assert_eq!(lock(&f.fake.seen).question_answers, [json!({"action": "accept", "content": {"question_0": "Blue"}})]);
+}
+
+#[test]
+fn answer_question_decline_writes_decline() {
+    let f = fx(Script { question: Some(colour_q()), ..Script::default() });
+    f.rt.prompt(&f.id, "ask me").unwrap();
+    let rid = question_card(&f);
+    f.rt.answer_question(&f.id, &rid, QuestionAnswer::Decline).unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    assert_eq!(lock(&f.fake.seen).question_answers, [json!({"action": "decline"})]);
+}
+
+#[test]
+fn cancel_answers_open_question_as_cancelled() {
+    let f = fx(Script { question: Some(colour_q()), ..Script::default() });
+    f.rt.prompt(&f.id, "ask me").unwrap();
+    question_card(&f);
+    f.rt.cancel(&f.id);
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    assert_eq!(lock(&f.fake.seen).question_answers, [json!({"action": "cancel"})]);
+    assert_ne!(status(&f), Status::NeedsYou);
+}
+
+#[test]
+fn unsupported_form_is_declined_with_notice_and_no_card() {
+    let url = json!({"mode": "url", "sessionId": "sess-1", "message": "Log in", "url": "https://example.com", "elicitationId": "e1"});
+    let boolean = json!({"mode": "form", "sessionId": "sess-1", "message": "OK?", "requestedSchema": {"type": "object", "properties": {"ok": {"type": "boolean"}}}});
+    for q in [url, boolean] {
+        let f = fx(Script { question: Some(q), ..Script::default() });
+        f.rt.prompt(&f.id, "ask me").unwrap();
+        wait_for("declined", || !lock(&f.fake.seen).question_answers.is_empty());
+        assert_eq!(lock(&f.fake.seen).question_answers, [json!({"action": "decline"})]);
+        wait_for("notice", || !lock(&f.sink.notices).is_empty());
+        assert_eq!(lock(&f.sink.notices).clone(), [(f.id.clone(), "Claude asked for input hmux can't show yet".to_string())]);
+        assert!(lock(&f.sink.config_errors).is_empty(), "not a refused config pick");
+        assert!(!matches!(f.rt.state(&f.id), AcpTabState::Question { .. }));
+    }
+}
+
+#[test]
+fn bad_answer_is_refused_and_card_stays() {
+    let f = fx(Script { question: Some(colour_q()), ..Script::default() });
+    f.rt.prompt(&f.id, "ask me").unwrap();
+    let rid = question_card(&f);
+    let r = f.rt.answer_question(&f.id, &rid, QuestionAnswer::Accept(json!({"question_0": "Green"})));
+    assert_eq!(r, Err(AcpError::BadAnswer("question_0".into())));
+    let r = f.rt.answer_question(&f.id, &rid, QuestionAnswer::Accept(json!({"nope": "x"})));
+    assert_eq!(r, Err(AcpError::BadAnswer("nope".into())));
+    assert!(matches!(f.rt.state(&f.id), AcpTabState::Question { .. }));
+    settle();
+    assert!(lock(&f.fake.seen).question_answers.is_empty());
+}
+
+#[test]
+fn stale_answer_is_refused_and_nothing_written() {
+    let f = fx(Script { question: Some(colour_q()), ..Script::default() });
+    f.rt.prompt(&f.id, "ask me").unwrap();
+    let rid = question_card(&f);
+    f.rt.cancel(&f.id);
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    assert_eq!(f.rt.answer_question(&f.id, &rid, QuestionAnswer::Decline), Err(AcpError::NoSuchPermission));
+    assert_eq!(f.rt.answer_question(&f.id, "nope", QuestionAnswer::Decline), Err(AcpError::NoSuchPermission));
+    settle();
+    assert_eq!(lock(&f.fake.seen).question_answers, [json!({"action": "cancel"})]);
+}
+
+#[test]
+fn question_after_permission_waits_its_turn() {
+    let f = fx(Script::default());
+    let h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(2, "go")), out(perm_req(40)), out(elicit_req(41)), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("permission first", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    f.rt.answer_permission(&f.id, "40", "allow-once").unwrap();
+    assert_eq!(question_card(&f), "41");
+    assert_eq!(status(&f), Status::NeedsYou);
+    f.rt.answer_question(&f.id, "41", QuestionAnswer::Accept(json!({"question_0": "Red"}))).unwrap();
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+    let w: Vec<Value> = h[&f.id].written().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(w.len(), 2, "{w:?}");
+    assert_eq!(w[0]["id"], json!(40));
+    assert_eq!(w[1], json!({"jsonrpc": "2.0", "id": 41, "result": {"action": "accept", "content": {"question_0": "Red"}}}));
+    wait_for("running", || status(&f) == Status::Running);
+}
+
+#[test]
+fn replayed_question_rebuilds_card_and_answered_one_does_not() {
+    let f = fx(Script::default());
+    let _h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(2, "go")), out(elicit_req(41)), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("needs you", || status(&f) == Status::NeedsYou);
+    assert_eq!(question_card(&f), "41");
+    assert!(lock(&f.banners.0).is_empty(), "no banner for a question asked while closed");
+
+    let g = fx(Script::default());
+    let answer = json!({"jsonrpc": "2.0", "id": 41, "result": {"action": "decline"}});
+    let _h = attach(&g, vec![(g.id.clone(), vec![sent(prompt_req(2, "go")), out(elicit_req(41)), sent(answer), LIVE.into()])]);
+    assert_eq!(g.rt.reconnect_all(), 1);
+    wait_for("running", || status(&g) == Status::Running);
+    assert_eq!(g.rt.state(&g.id), AcpTabState::Running);
 }

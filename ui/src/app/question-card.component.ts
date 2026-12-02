@@ -1,0 +1,266 @@
+import { ChangeDetectionStrategy, Component, computed, effect, input, output, signal } from '@angular/core';
+import { AcpTabState, QuestionContent, QuestionField, QuestionOption } from './api.service';
+
+export type QuestionCard = Extract<AcpTabState, { type: 'question' }>;
+
+let nextId = 0;
+
+/**
+ * Claude's question (AskUserQuestion, or a simple MCP form) as a card in the
+ * chat, one question at a time like Claude Code: tabs name the questions,
+ * Next/Back step through them. Single-select as radios, multi-select as tick
+ * boxes, the "Other" box under its question. Submit answers with every field
+ * the owner filled (nothing is required); Skip declines. ↑/↓ move between a
+ * question's options, Enter goes to the next question (submits on the last).
+ * All text is interpolated, never rendered as HTML.
+ */
+@Component({
+  selector: 'hmx-question-card',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <form class="q" role="group" aria-label="Question from Claude" (submit)="$event.preventDefault(); send()" (keydown)="onKey($event)">
+      <div class="q-head">
+        <span class="q-dot" aria-hidden="true"></span>
+        <span class="q-msg">{{ groups().length > 1 ? 'Question ' + (step() + 1) + ' of ' + groups().length : card().message }}</span>
+        @if (groups().length > 1) {
+          <div class="q-tabs" role="tablist">
+            @for (g of groups(); track $index; let i = $index) {
+              <button type="button" role="tab" class="q-tab" [class.done]="answered(g)" [attr.aria-selected]="i === step()" (click)="step.set(i)">{{ g[0].title || 'Question ' + (i + 1) }}</button>
+            }
+          </div>
+        }
+      </div>
+      @for (f of groups()[step()] ?? []; track f.key) {
+        <fieldset class="q-field" [class.other]="isOther(f)" [attr.data-key]="f.key">
+          @if (f.title && !isOther(f)) {
+            <legend class="q-title">{{ f.title }}</legend>
+          }
+          @if (f.description && !isOther(f)) {
+            <div class="q-desc">{{ f.description }}</div>
+          }
+          @if (f.kind === 'text') {
+            <input
+              type="text"
+              class="q-text"
+              [value]="text(f.key)"
+              (input)="setText(f.key, $event)"
+              [attr.aria-label]="f.title || f.key"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+              writingsuggestions="false"
+              [placeholder]="isOther(f) ? 'Other: ' + (f.description || 'type your own answer (optional)') : 'Optional'"
+            />
+          } @else {
+            @for (o of options(f); track o.value) {
+              <label class="q-opt" [class.on]="isPicked(f, o.value)">
+                <input
+                  [type]="f.kind === 'multi' ? 'checkbox' : 'radio'"
+                  [name]="uid + f.key"
+                  [value]="o.value"
+                  [checked]="isPicked(f, o.value)"
+                  (change)="toggle(f, o.value)"
+                  (focus)="focused.set({ key: f.key, value: o.value })"
+                />
+                <span class="o-title">{{ o.title }}</span>
+                @if (o.description) {
+                  <span class="o-desc">{{ o.description }}</span>
+                }
+              </label>
+            }
+            @if (preview(f); as p) {
+              <pre class="q-preview">{{ p }}</pre>
+            }
+          }
+        </fieldset>
+      }
+      <div class="q-actions">
+        @if (last()) {
+          <button type="submit" class="primary">Submit</button>
+        } @else {
+          <button type="button" class="primary" (click)="next()">Next</button>
+        }
+        @if (step() > 0) {
+          <button type="button" class="secondary" (click)="step.set(step() - 1)">Back</button>
+        }
+        <button type="button" class="secondary skip" (click)="skip.emit()">Skip</button>
+      </div>
+    </form>
+  `,
+  styles: `
+    :host { display: block; width: 100%; max-width: min(100%, 1600px); box-sizing: border-box; padding-bottom: 44px; }
+    .q {
+      margin: 14px 0 8px; padding: 18px 20px 20px; border-radius: 12px;
+      background: var(--surface); border: 1px solid var(--border); animation: fade-in 160ms var(--ease);
+    }
+    .q-head { display: flex; align-items: center; gap: 10px; color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1)); }
+    .q-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-needs-you); }
+    .q-msg { min-width: 0; overflow-wrap: anywhere; }
+    .q-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+    .q-tab {
+      min-height: 24px; padding: 0 10px; border: 1px solid transparent; border-radius: 6px; background: transparent;
+      color: var(--text-3); font: inherit; font-size: calc(12px * var(--text-scale, 1)); cursor: default;
+    }
+    .q-tab:hover { color: var(--text); }
+    .q-tab.done { color: var(--text-2); }
+    .q-tab[aria-selected='true'] { color: var(--text); background: var(--selected); border-color: var(--border); }
+    .q-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .q-field { margin: 18px 0 0; padding: 0; border: 0; min-width: 0; }
+    .q-field.other { margin-top: 12px; }
+    .q-title { padding: 0; color: var(--text); font-size: calc(14px * var(--text-scale, 1)); font-weight: 600; }
+    .q-desc { margin: 4px 0 12px; color: var(--text-2); font-size: calc(13px * var(--text-scale, 1)); line-height: 1.5; overflow-wrap: anywhere; }
+    .q-opt {
+      display: flex; align-items: center; gap: 12px; min-height: 38px; padding: 6px 12px; margin: 0 -12px 2px; border-radius: 8px;
+      font-size: calc(13px * var(--text-scale, 1)); color: var(--text); cursor: default;
+    }
+    .q-opt:hover { background: #1f1f24; }
+    .q-opt.on { background: var(--selected); }
+    .q-opt input {
+      appearance: none; flex: none; width: 15px; height: 15px; margin: 0; border: 1px solid var(--field-border); border-radius: 50%;
+      background: transparent; display: grid; place-content: center;
+    }
+    .q-opt input[type=checkbox] { border-radius: 4px; }
+    .q-opt input:checked { border-color: var(--text); }
+    .q-opt input[type=radio]:checked::after { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--text); }
+    .q-opt input[type=checkbox]:checked { background: var(--text); }
+    .q-opt input[type=checkbox]:checked::after {
+      content: ''; width: 7px; height: 4px; margin-top: -2px; border: solid var(--pane-bg); border-width: 0 0 1.5px 1.5px; transform: rotate(-45deg);
+    }
+    .q-opt input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .o-title { font-weight: 500; }
+    .o-desc { color: var(--text-3); overflow-wrap: anywhere; }
+    .q-text {
+      width: 100%; box-sizing: border-box; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px;
+      background: var(--pane-bg); color: var(--text); font: inherit; font-size: calc(13px * var(--text-scale, 1));
+    }
+    .q-text::placeholder { color: var(--text-3); }
+    .q-text:focus { outline: none; border-color: var(--field-border); }
+    .q-preview {
+      margin: 10px 0 0; padding: 10px 12px; max-height: 220px; overflow: auto; border-radius: 8px; border: 1px solid var(--hairline); background: var(--pane-bg);
+      white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-2);
+    }
+    .q-actions { display: flex; gap: 8px; margin-top: 20px; }
+    .skip { margin-left: auto; }
+    .primary, .secondary { min-height: 30px; padding: 0 14px; border-radius: 8px; font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; }
+    .primary { border: none; background: var(--primary-bg); color: var(--primary-fg); }
+    .primary:hover { background: #ffffff; }
+    .secondary { border: 1px solid var(--border); background: transparent; color: var(--text); }
+    .secondary:hover { background: var(--hover); border-color: var(--field-border); }
+    .primary:focus-visible, .secondary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    @media (prefers-reduced-motion: reduce) { .q { animation: none; } }
+  `,
+})
+export class QuestionCardComponent {
+  readonly card = input.required<QuestionCard>();
+  /** Submit: the filled fields only. */
+  readonly answer = output<QuestionContent>();
+  /** Skip: decline the question. */
+  readonly skip = output<void>();
+
+  /** Radio groups need a name unique to this card instance. */
+  protected readonly uid = `hmx-q${++nextId}-`;
+  private readonly values = signal<QuestionContent>({});
+  protected readonly focused = signal<{ key: string; value: string } | null>(null);
+  private readonly requestId = computed(() => this.card().request_id);
+  /** The questions: each field, with an "Other" box joined to the question above it. */
+  protected readonly groups = computed(() => {
+    const out: QuestionField[][] = [];
+    for (const f of this.card().fields) {
+      if (this.isOther(f) && out.length) out[out.length - 1].push(f);
+      else out.push([f]);
+    }
+    return out;
+  });
+  protected readonly step = signal(0);
+  protected readonly last = computed(() => this.step() >= this.groups().length - 1);
+
+  constructor() {
+    // A new question starts empty.
+    effect(() => {
+      this.requestId();
+      this.values.set({});
+      this.focused.set(null);
+      this.step.set(0);
+    });
+  }
+
+  /** The adapter's optional free-text box under a question: shown as one compact input. */
+  protected isOther(f: QuestionField): boolean {
+    return f.kind === 'text' && f.title === 'Other';
+  }
+
+  protected options(f: QuestionField): QuestionOption[] {
+    return f.kind === 'text' ? [] : f.options;
+  }
+
+  protected text(key: string): string {
+    const v = this.values()[key];
+    return typeof v === 'string' ? v : '';
+  }
+
+  protected isPicked(f: QuestionField, value: string): boolean {
+    const v = this.values()[f.key];
+    return Array.isArray(v) ? v.includes(value) : v === value;
+  }
+
+  protected toggle(f: QuestionField, value: string): void {
+    this.values.update((all) => {
+      if (f.kind !== 'multi') return { ...all, [f.key]: value };
+      const cur = Array.isArray(all[f.key]) ? (all[f.key] as string[]) : [];
+      return { ...all, [f.key]: cur.includes(value) ? cur.filter((x) => x !== value) : [...cur, value] };
+    });
+  }
+
+  protected setText(key: string, e: Event): void {
+    const value = (e.target as HTMLInputElement).value;
+    this.values.update((all) => ({ ...all, [key]: value }));
+  }
+
+  /** The preview of the focused option of this field, else of its (last) pick. */
+  protected preview(f: QuestionField): string | null {
+    const focus = this.focused();
+    const v = this.values()[f.key];
+    const pick = Array.isArray(v) ? v.at(-1) : v;
+    const value = focus?.key === f.key ? focus.value : pick;
+    return this.options(f).find((o) => o.value === value)?.preview ?? null;
+  }
+
+  protected answered(g: QuestionField[]): boolean {
+    return g.some((f) => {
+      const v = this.values()[f.key];
+      return Array.isArray(v) ? v.length > 0 : !!v?.trim();
+    });
+  }
+
+  protected next(): void {
+    this.step.update((i) => Math.min(i + 1, this.groups().length - 1));
+  }
+
+  protected send(): void {
+    const out: QuestionContent = {};
+    for (const [k, v] of Object.entries(this.values())) {
+      if (Array.isArray(v) ? v.length > 0 : v.trim() !== '') out[k] = v;
+    }
+    this.answer.emit(out);
+  }
+
+  protected onKey(e: KeyboardEvent): void {
+    const t = e.target as HTMLInputElement;
+    if (e.key === 'Enter' && !e.shiftKey && t.tagName === 'INPUT') {
+      // Also stops the form's own implicit submit, so the answer goes once.
+      e.preventDefault();
+      if (this.last()) this.send();
+      else this.next();
+      return;
+    }
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && (t.type === 'radio' || t.type === 'checkbox')) {
+      const all = Array.from(t.closest('fieldset')!.querySelectorAll<HTMLInputElement>('input[type=radio], input[type=checkbox]'));
+      const next = all[all.indexOf(t) + (e.key === 'ArrowDown' ? 1 : -1)];
+      e.preventDefault();
+      if (!next) return;
+      next.focus();
+      if (next.type === 'radio') next.click();
+    }
+  }
+}

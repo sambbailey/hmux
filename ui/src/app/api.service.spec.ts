@@ -30,6 +30,16 @@ describe('HmuxApi', () => {
     channels.length = 0;
   });
 
+  it('acpAnswerQuestion invokes acp_answer_question with camelCase args', async () => {
+    const api = new HmuxApi();
+    await api.acpAnswerQuestion('a1', '41', 'accept', { question_0: 'Blue', question_1: ['x', 'y'] });
+    await api.acpAnswerQuestion('a1', '42', 'decline');
+    expect(invoke.mock.calls).toEqual([
+      ['acp_answer_question', { agentId: 'a1', requestId: '41', action: 'accept', content: { question_0: 'Blue', question_1: ['x', 'y'] } }],
+      ['acp_answer_question', { agentId: 'a1', requestId: '42', action: 'decline', content: null }],
+    ]);
+  });
+
   it('createAgent invokes create_agent', async () => {
     await new HmuxApi().createAgent('w1', 'bob');
     expect(invoke).toHaveBeenCalledWith('create_agent', { workspaceId: 'w1', name: 'bob', kind: 'claude' });

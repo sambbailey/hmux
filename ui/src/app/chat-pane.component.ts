@@ -15,7 +15,8 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, PermissionOption } from './api.service';
+import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, PermissionOption, QuestionContent } from './api.service';
+import { QuestionCardComponent } from './question-card.component';
 import { ClaudeActionId, actionsMenu, lockAccountRows, slashMenu } from './claude-actions';
 import { ChatFooterComponent } from './chat-footer.component';
 import { TasksToggleComponent } from './team-tasks.component';
@@ -62,7 +63,7 @@ export class ChatDrafts {
 @Component({
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent],
+  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent],
   template: `
     <button
       #moreBtn
@@ -116,6 +117,9 @@ export class ChatDrafts {
             }
           </div>
         </div>
+      }
+      @if (question(); as qc) {
+        <hmx-question-card [card]="qc" (answer)="answerQuestion(qc.request_id, $event)" (skip)="skipQuestion(qc.request_id)" />
       }
     </div>
     @if (notice(); as n) {
@@ -456,7 +460,7 @@ export class ChatPaneComponent implements OnInit {
   protected readonly items = computed(() => buildView(this.blocks()));
   /** Text just sent, until it shows up as a prompt block (or the send fails). */
   protected readonly pending = signal<string | null>(null);
-  protected readonly busy = computed(() => ['starting', 'running', 'permission'].includes(this.state().type));
+  protected readonly busy = computed(() => ['starting', 'running', 'permission', 'question'].includes(this.state().type));
   /** Files attached to the next message (absolute paths). */
   protected readonly files = signal<string[]>([]);
   protected readonly hasDraft = computed(() => this.draft().trim().length > 0 || this.files().length > 0);
@@ -466,10 +470,14 @@ export class ChatPaneComponent implements OnInit {
   protected readonly queue = signal<AcpQueued[]>([]);
   protected readonly queueOpen = signal(true);
   /** A turn that Stop / Esc can end (not while the adapter is still starting). */
-  protected readonly stoppable = computed(() => ['running', 'permission'].includes(this.state().type));
+  protected readonly stoppable = computed(() => ['running', 'permission', 'question'].includes(this.state().type));
   protected readonly permission = computed(() => {
     const s = this.state();
     return s.type === 'permission' ? s : null;
+  });
+  protected readonly question = computed(() => {
+    const s = this.state();
+    return s.type === 'question' ? s : null;
   });
   protected readonly adapterCommands = signal<AcpCommand[]>([]);
   /** The adapter's session config options (model, effort). */
@@ -534,6 +542,7 @@ export class ChatPaneComponent implements OnInit {
         return since && this.agent().status === 'running' ? `${verb}… (${formatElapsed(this.now() - since)})` : `${verb}…`;
       }
       case 'permission':
+      case 'question':
         return 'Waiting for your answer';
       default:
         return '';
@@ -561,6 +570,7 @@ export class ChatPaneComponent implements OnInit {
     afterRenderEffect(() => {
       this.items();
       this.permission();
+      this.question();
       this.pending();
       const el = this.scroller()?.nativeElement;
       if (el && this.stick) el.scrollTop = el.scrollHeight;
@@ -617,6 +627,9 @@ export class ChatPaneComponent implements OnInit {
       }),
       this.api.onAcpQueue((e) => {
         if (e.agentId === this.agent().id) this.queue.set(e.queue);
+      }),
+      this.api.onAcpNotice((e) => {
+        if (e.agentId === this.agent().id) this.actionNote.set(e.message);
       }),
       this.api.onFileDrop((e) => {
         this.dropping.set(e.type === 'enter' || e.type === 'over');
@@ -836,7 +849,7 @@ export class ChatPaneComponent implements OnInit {
     }
     // Mid-turn the backend queues it (in Claude Code's own queue when it can, which Claude
     // reads at its next step); it shows in the queue, not as "sending".
-    const queued = ['running', 'permission'].includes(this.state().type) || (this.state().type === 'starting' && this.pending() !== null);
+    const queued = ['running', 'permission', 'question'].includes(this.state().type) || (this.state().type === 'starting' && this.pending() !== null);
     this.draft.set('');
     this.drafts.set(this.agent().id, '');
     const el = this.field()?.nativeElement;
@@ -968,7 +981,7 @@ export class ChatPaneComponent implements OnInit {
 
   private onHandoffState(type: AcpTabState['type']): void {
     if (this.handoff() !== 'writing') return;
-    if (['running', 'permission'].includes(type)) {
+    if (['running', 'permission', 'question'].includes(type)) {
       this.briefTurnSeen = true;
     } else if (['crashed', 'not_logged_in', 'claude_not_installed'].includes(type)) {
       this.abortHandoff(BRIEF_FAILED);
@@ -1025,6 +1038,14 @@ export class ChatPaneComponent implements OnInit {
 
   protected answer(requestId: string, o: PermissionOption): void {
     void this.api.acpPermission(this.agent().id, requestId, o.id);
+  }
+
+  protected answerQuestion(requestId: string, content: QuestionContent): void {
+    void this.api.acpAnswerQuestion(this.agent().id, requestId, 'accept', content);
+  }
+
+  protected skipQuestion(requestId: string): void {
+    void this.api.acpAnswerQuestion(this.agent().id, requestId, 'decline');
   }
 
   protected isReject(o: PermissionOption): boolean {

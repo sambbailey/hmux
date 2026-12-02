@@ -369,6 +369,7 @@ pub fn run() {
             commands::acp_unqueue,
             commands::acp_send_now,
             commands::acp_permission,
+            commands::acp_answer_question,
             commands::acp_blocks,
             commands::acp_state,
             commands::acp_subagents,
