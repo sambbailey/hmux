@@ -204,10 +204,10 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
             if let Some(state) = app.try_state::<AppState>() {
                 state.detach_all();
                 if let Some(rt) = state.acp.get() {
-                    rt.stop_all();
+                    rt.detach_all();
                 }
             }
-            eventlog::log("exit: panes detached, tmux sessions left running, Claude adapters stopped");
+            eventlog::log("exit: panes detached, tmux sessions left running, Claude tabs left running");
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show_main(app),

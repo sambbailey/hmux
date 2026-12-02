@@ -280,6 +280,11 @@ impl AcpRuntime {
         t
     }
 
+    /// The lead was reconnected after an hmux restart (its token is gone until it restarts).
+    pub(super) fn was_reconnected(&self, agent_id: &str) -> bool {
+        lock(&self.0.tabs).get(agent_id).is_some_and(|t| t.reconnected)
+    }
+
     pub(super) fn token_ok(&self, lead: &str, token: &str) -> bool {
         !token.is_empty() && lock(&self.0.subs.tokens).get(lead).is_some_and(|t| t == token)
     }

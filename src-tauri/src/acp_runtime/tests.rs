@@ -1672,6 +1672,52 @@ fn wrong_token_is_rejected() {
 }
 
 #[test]
+fn reconnected_lead_gets_the_restart_message() {
+    let f = fx(Script::default());
+    let _h = attach(&f, vec![(f.id.clone(), vec![LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    let bad = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", "stale-token", json!({"prompt": "go"}))).unwrap();
+    let e = bad.error.unwrap();
+    assert_eq!(e.code, "unauthorized");
+    assert_eq!(e.message, "hmux restarted; restart this tab to use subagents again");
+}
+
+#[test]
+fn restart_clears_it() {
+    let f = fx(Script::default());
+    let _h = attach(&f, vec![(f.id.clone(), vec![LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    f.rt.reload(&f.id);
+    let bad = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", "stale-token", json!({"prompt": "go"}))).unwrap();
+    assert_eq!(bad.error.unwrap().message, "not this Claude tab's subagent tools");
+    let tok = f.rt.issue_token(&f.id);
+    assert!(super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "background": true}))).unwrap().ok);
+}
+
+#[test]
+fn unreconnected_busy_tabs_are_idled_after_reconnect() {
+    let f = fx(Script::default());
+    {
+        let mut st = lock(&f.core.store);
+        st.agent_mut(&AgentId(f.id.clone())).unwrap().status = Status::Running;
+    }
+    let _h = attach(&f, vec![]);
+    assert_eq!(f.rt.reconnect_all(), 0);
+    f.rt.idle_unreconnected();
+    assert_eq!(status(&f), Status::Idle);
+}
+
+#[test]
+fn reconnected_tab_keeps_its_status_when_idling_the_rest() {
+    let f = fx(Script::default());
+    let _h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(3, "work")), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || status(&f) == Status::Running);
+    f.rt.idle_unreconnected();
+    assert_eq!(status(&f), Status::Running);
+}
+
+#[test]
 fn other_ops_are_not_ours() {
     let f = fx(Script::default());
     let r = Request { v: PROTOCOL_VERSION, id: 1, agent_id: f.id.clone(), op: "term.ls".into(), args: json!({}), pane: None, session_id: None };

@@ -386,6 +386,8 @@ struct Tab {
     owner_touched: bool,
     /// The owner stopped this tab: wake-ups must not start it again by themselves.
     owner_stopped: bool,
+    /// Reconnected after an hmux restart: the lead's per-session MCP token died with the old process.
+    reconnected: bool,
     /// Mode, model and effort copied from the lead at spawn; used instead of
     /// the saved defaults when the session starts.
     start_picks: Option<subagents::StartPicks>,
@@ -636,6 +638,7 @@ impl AcpRuntime {
         Self::kill(agent_id, tab);
         tab.turn_origin = None;
         tab.owner_stopped = false;
+        tab.reconnected = false;
         // A replay cut short (no live marker) must not leave a fresh adapter quiet.
         tab.quiet = false;
         tab.permissions.clear();
@@ -839,6 +842,7 @@ impl AcpRuntime {
             self.release_foreground(agent_id);
             self.end_turn_stopped(agent_id, tab);
             Self::kill(agent_id, tab);
+            tab.reconnected = false;
             tab.queued = None;
             tab.permissions.clear();
             tab.reload_after_turn = false;
@@ -919,12 +923,34 @@ impl AcpRuntime {
             tab.turn_origin = None;
             tab.conn = Some(Conn { gen, stdin: sp.stdin, kill: sp.kill, next_id: 0, pending: HashMap::new(), load_supported: false, stopping: false, persistent: true });
             tab.quiet = true;
+            tab.reconnected = true;
             self.set_state(&id, tab, AcpTabState::Starting);
             eventlog::log(format!("acp {id} reconnect gen {gen}"));
             self.spawn_readers(&id, gen, sp.stdout, sp.stderr);
             n += 1;
         }
         n
+    }
+
+    /// After `reconnect_all` at startup: a Claude tab with no adapter that was saved busy
+    /// (its host died while hmux was closed) is not running anything; show it idle.
+    pub fn idle_unreconnected(&self) {
+        let ids: Vec<String> = {
+            let store = lock(&self.0.core.store);
+            store
+                .workspaces
+                .iter()
+                .flat_map(|w| w.agents.iter())
+                .filter(|a| a.acp.is_some() && matches!(a.status, Status::Running | Status::NeedsYou))
+                .map(|a| a.id.0.clone())
+                .collect()
+        };
+        for id in ids {
+            if lock(&self.0.tabs).get(&id).is_some_and(|t| t.conn.is_some()) {
+                continue;
+            }
+            let _ = self.0.core.set_status_direct(&id, Status::Idle, "host gone", &mut StatusSink(&*self.0.sink));
+        }
     }
 
     /// App exit: adapters that outlive hmux (tmux hosts) are let go, still running;

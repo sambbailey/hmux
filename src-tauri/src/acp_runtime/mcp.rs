@@ -134,7 +134,12 @@ fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
 pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
     let tool = req.op.strip_prefix("acp.")?;
     if !rt.token_ok(&req.agent_id, arg(&req.args, "token")) {
-        return Some(with_id(Response::err(0, "unauthorized", "not this Claude tab's subagent tools"), req.id));
+        let msg = if rt.was_reconnected(&req.agent_id) {
+            "hmux restarted; restart this tab to use subagents again"
+        } else {
+            "not this Claude tab's subagent tools"
+        };
+        return Some(with_id(Response::err(0, "unauthorized", msg), req.id));
     }
     let lead = req.agent_id.as_str();
     let args = &req.args;

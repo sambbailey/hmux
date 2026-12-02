@@ -195,7 +195,7 @@ fn request_for(agent_id: &str, token: &str, name: &str, args: &Value) -> Request
 /// Forward one tool call to hmux and return its text.
 fn forward(socket: &Path, agent_id: &str, token: &str, name: &str, args: &Value) -> Result<String, String> {
     let req = request_for(agent_id, token, name, args);
-    let resp = ipc::request(socket, &req, CALL_TIMEOUT).map_err(|e| format!("hmux is not reachable: {e}"))?;
+    let resp = ipc::request(socket, &req, CALL_TIMEOUT).map_err(|_| "hmux is closed; try again when it is open".to_string())?;
     if resp.ok {
         Ok(resp.data.as_ref().and_then(|d| d["text"].as_str()).unwrap_or_default().to_string())
     } else {
@@ -373,6 +373,13 @@ mod tests {
         let mut ids: Vec<i64> = r.iter().map(|m| m["id"].as_i64().unwrap()).collect();
         ids.sort();
         assert_eq!(ids, [1, 2]);
+    }
+
+    #[test]
+    fn forward_to_a_missing_socket_says_hmux_is_closed() {
+        let d = std::env::temp_dir().join(format!("hmux-no-such-{}", std::process::id()));
+        let r = forward(&d.join("nope.sock"), "a", "t", "team_roster", &json!({}));
+        assert_eq!(r, Err("hmux is closed; try again when it is open".to_string()));
     }
 
     #[test]

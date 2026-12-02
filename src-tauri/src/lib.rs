@@ -155,19 +155,35 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         let _ = claude_skill_setup::apply_for(FLAVOR, true);
     }
     let core = Arc::new(CoreState::new(store, paths, notifier).with_settings(settings));
+    // Claude tabs live in tmux on the same socket as terminal tabs, so they outlive hmux.
+    let hook = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("hmux-hook"))).filter(|p| p.is_file());
+    let host = hook.as_ref().map(|h| Arc::new(acp_runtime::host::Host::new(tmux.clone(), core.paths.data_dir.join("acp"), h.clone())));
+    let launcher = match &host {
+        Some(h) => acp_runtime::host::host_launcher(h.clone(), FLAVOR),
+        None => {
+            eventlog::log("acp host unavailable: hmux-hook missing");
+            acp_runtime::app::real_launcher(FLAVOR)
+        }
+    };
     app.manage(AppState::new(core.clone(), tmux));
     let _ = app.state::<AppState>().acp.set(acp_runtime::AcpRuntime::new(
         core,
         Arc::new(acp_runtime::app::AppAcpSink(app.handle().clone())),
-        acp_runtime::app::real_launcher(FLAVOR),
+        launcher,
     ));
     if let Some(rt) = app.state::<AppState>().acp.get() {
         // Subagent tools for Claude tabs need the hmux-hook sidecar next to the executable.
-        let hook = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("hmux-hook"))).filter(|p| p.is_file());
         if let Some(hook) = hook {
             let socket = app.state::<AppState>().core.paths.socket.to_string_lossy().into_owned();
             rt.enable_mcp(socket, hook.to_string_lossy().into_owned());
         }
+        if let Some(h) = host {
+            rt.set_attacher(Arc::new(move |id: &str| h.attach(id)));
+            let n = rt.reconnect_all();
+            eventlog::log(format!("acp reconnected {n} tab(s)"));
+        }
+        // A Claude tab saved busy whose host died while hmux was closed isn't running anything.
+        rt.idle_unreconnected();
         rt.set_worktree_root(app.state::<AppState>().core.paths.data_dir.join("worktrees"));
         // A subagent finished before the last quit and its lead was never told.
         rt.deliver_pending_all();
