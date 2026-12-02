@@ -444,12 +444,14 @@ export type AgentToast = AgentToastEvent & { id: number };
     }
     <div class="toast-stack">
       @for (t of agentToasts(); track t.id) {
-        <div class="toast agent-toast" [class.needs]="t.kind === 'needs-you'" [class.done]="t.kind === 'done'" role="status">
+        <div class="toast agent-toast" [class.needs]="t.kind === 'needs-you'" [class.done]="t.kind === 'done'" role="status"
+             (mouseenter)="pauseAgentToast(t.id)" (mouseleave)="resumeAgentToast(t.id)"
+             (focusin)="pauseAgentToast(t.id)" (focusout)="resumeAgentToast(t.id)">
           <span class="toast-mark" aria-hidden="true"></span>
-          <div class="toast-body" (click)="openAgentToast(t)">
-            <div class="toast-title">{{ t.title }}</div>
-            <div class="toast-sub">{{ t.body }}</div>
-          </div>
+          <button type="button" class="toast-body" (click)="openAgentToast(t)">
+            <span class="toast-title">{{ t.title }}</span>
+            <span class="toast-sub">{{ t.body }}</span>
+          </button>
           <button type="button" class="toast-close" aria-label="Dismiss" (click)="dismissAgentToast(t.id); $event.stopPropagation()">
             <svg aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
           </button>
@@ -952,13 +954,33 @@ export class AppComponent implements OnInit, OnDestroy {
 
   private addAgentToast(e: AgentToastEvent): void {
     const id = ++this.agentToastSeq;
-    this.agentToasts.update((l) => [...l, { ...e, id }].slice(-3));
+    const next = [...this.agentToasts(), { ...e, id }];
+    next.slice(0, -3).forEach((t) => this.clearAgentToastTimer(t.id));
+    this.agentToasts.set(next.slice(-3));
+    this.startAgentToastTimer(id);
+  }
+
+  private startAgentToastTimer(id: number): void {
+    this.clearAgentToastTimer(id);
     this.agentToastTimers.set(id, setTimeout(() => this.dismissAgentToast(id), 6000));
   }
 
-  dismissAgentToast(id: number): void {
+  private clearAgentToastTimer(id: number): void {
     clearTimeout(this.agentToastTimers.get(id));
     this.agentToastTimers.delete(id);
+  }
+
+  /** Hover or focus inside a toast holds it open. */
+  pauseAgentToast(id: number): void {
+    this.clearAgentToastTimer(id);
+  }
+
+  resumeAgentToast(id: number): void {
+    if (this.agentToasts().some((t) => t.id === id)) this.startAgentToastTimer(id);
+  }
+
+  dismissAgentToast(id: number): void {
+    this.clearAgentToastTimer(id);
     this.agentToasts.update((l) => l.filter((t) => t.id !== id));
   }
 
@@ -975,6 +997,7 @@ export class AppComponent implements OnInit, OnDestroy {
   ngOnDestroy(): void {
     clearTimeout(this.toastTimer);
     this.agentToastTimers.forEach(clearTimeout);
+    this.agentToastTimers.clear();
     this.destroyed = true;
     window.removeEventListener('keydown', this.onKeydown, true);
     this.stripObserver?.disconnect();

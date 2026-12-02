@@ -557,6 +557,78 @@ describe('AppComponent', () => {
         expect(f.componentInstance.toast()).toBe('Updated to hmux 0.3.8');
       });
 
+      it('toast_body_is_a_focusable_button_that_focuses_the_agent', async () => {
+        const h = setup(twoAgents);
+        const f = await render();
+        h['toast'](ev(1));
+        f.detectChanges();
+        const body = stack(f)[0].querySelector<HTMLElement>('.toast-body')!;
+        expect(body.tagName).toBe('BUTTON');
+        expect(body.getAttribute('type')).toBe('button');
+        expect(body.tabIndex).toBeGreaterThanOrEqual(0);
+        body.click();
+        expect(f.componentInstance.selectedId()).toBe('a2');
+      });
+
+      it('hover_pauses_auto_hide_and_leave_restarts_full_timer', async () => {
+        const h = setup(twoAgents);
+        const f = await render();
+        vi.useFakeTimers();
+        try {
+          h['toast'](ev(1));
+          f.detectChanges();
+          const el = stack(f)[0];
+          vi.advanceTimersByTime(5000);
+          el.dispatchEvent(new MouseEvent('mouseenter'));
+          vi.advanceTimersByTime(10000);
+          expect(f.componentInstance.agentToasts().length).toBe(1);
+          el.dispatchEvent(new MouseEvent('mouseleave'));
+          vi.advanceTimersByTime(5999);
+          expect(f.componentInstance.agentToasts().length).toBe(1);
+          vi.advanceTimersByTime(1);
+          expect(f.componentInstance.agentToasts().length).toBe(0);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('focus_inside_pauses_auto_hide_and_focusout_restarts_it', async () => {
+        const h = setup(twoAgents);
+        const f = await render();
+        vi.useFakeTimers();
+        try {
+          h['toast'](ev(1));
+          f.detectChanges();
+          const el = stack(f)[0];
+          el.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+          vi.advanceTimersByTime(20000);
+          expect(f.componentInstance.agentToasts().length).toBe(1);
+          el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+          vi.advanceTimersByTime(5999);
+          expect(f.componentInstance.agentToasts().length).toBe(1);
+          vi.advanceTimersByTime(1);
+          expect(f.componentInstance.agentToasts().length).toBe(0);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('destroying_the_component_leaves_no_toast_timers', async () => {
+        const h = setup(twoAgents);
+        const f = await render();
+        vi.useFakeTimers();
+        try {
+          [1, 2, 3, 4].forEach((n) => h['toast'](ev(n)));
+          // Angular/zone may hold a few unrelated timers; only the 3 kept toasts' timers are ours
+          // (the dropped toast's timer is already cleared).
+          const withToasts = vi.getTimerCount();
+          f.destroy();
+          expect(vi.getTimerCount()).toBe(withToasts - 3);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
       it('click_on_a_deleted_agent_does_not_throw', async () => {
         const h = setup(twoAgents);
         const f = await render();
