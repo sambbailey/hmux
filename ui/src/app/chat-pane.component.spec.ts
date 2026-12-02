@@ -926,8 +926,14 @@ describe('ChatPaneComponent', () => {
       expect(footer.compareDocumentPosition(foot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
-    it('are disabled while a turn runs', async () => {
+    it('stay enabled while a turn runs (the pick is held until it ends)', async () => {
       const t = setup({ type: 'running' }, [], { acpConfig: vi.fn().mockResolvedValue(CFG) });
+      await flush(t.f);
+      expect(Array.from(t.el.querySelectorAll<HTMLButtonElement>('hmx-option-picker .hmx-pill')).every((b) => !b.disabled)).toBe(true);
+    });
+
+    it('are disabled while the tab starts', async () => {
+      const t = setup({ type: 'starting' }, [], { acpConfig: vi.fn().mockResolvedValue(CFG) });
       await flush(t.f);
       expect(Array.from(t.el.querySelectorAll<HTMLButtonElement>('hmx-option-picker .hmx-pill')).every((b) => b.disabled)).toBe(true);
     });

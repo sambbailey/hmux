@@ -251,7 +251,7 @@ export class ChatDrafts {
         </div>
         </div>
       </div>
-      <hmx-chat-footer [agent]="agent()" [config]="config()" [busy]="busy()" (failed)="actionNote.set($event)" (compact)="compact()" (handoff)="startHandoff()" />
+      <hmx-chat-footer [agent]="agent()" [config]="config()" [busy]="busy()" [starting]="state().type === 'starting'" (failed)="actionNote.set($event)" (compact)="compact()" (handoff)="startHandoff()" />
       <div class="foot mono">
         <span class="f-status" [class.live]="busy()">{{ footStatus() }}</span>
         <span class="f-hint">{{ footHint() }}</span>

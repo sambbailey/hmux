@@ -393,8 +393,11 @@ struct Tab {
     /// A reload was asked for mid-turn: do it once the turn has ended.
     reload_after_turn: bool,
     /// A mode, model or effort pick (category, value) awaiting the adapter's
-    /// answer; saved as the remembered default once accepted.
-    pick: Option<(String, String)>,
+    /// answer, oldest first (one entry per request in flight, `None` for a pick
+    /// that is not saved); saved as the remembered default once accepted.
+    picks: VecDeque<Option<(String, String)>>,
+    /// Picks made mid-turn (config id, value): sent when the turn ends.
+    held_picks: Vec<(String, String)>,
     /// Messages typed mid-turn, oldest first; the next goes out when a turn
     /// ends. Kept across stop, crash and restart.
     queue: VecDeque<AcpQueued>,
@@ -673,15 +676,38 @@ impl AcpRuntime {
         let mut tabs = self.tabs();
         let tab = tabs.get_mut(agent_id).ok_or(AcpError::UnknownAgent)?;
         match tab.state() {
-            AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. } => return Err(AcpError::Busy),
+            AcpTabState::Starting => return Err(AcpError::Busy),
             _ if tab.quiet || tab.reattaching => return Err(AcpError::Busy),
+            AcpTabState::Running | AcpTabState::Permission { .. } => {
+                // Mid-turn: the pick waits (the latest per option) and goes out when the turn ends.
+                tab.held_picks.retain(|(id, _)| id != config_id);
+                tab.held_picks.push((config_id.to_string(), value.to_string()));
+                return Ok(());
+            }
             _ => {}
         }
-        let category = tab.config.iter().find(|o| o.id == config_id).and_then(|o| o.category.clone());
-        let conn = tab.conn.as_mut().ok_or(AcpError::UnknownAgent)?;
-        tab.pick = category.filter(|c| matches!(c.as_str(), "mode" | "thought_level")).map(|c| (c, value.to_string()));
-        Self::request(conn, "session/set_config_option", Pending::SetConfig, json!({"sessionId": sid, "configId": config_id, "value": value}));
+        self.send_pick(tab, &sid, config_id, value);
         Ok(())
+    }
+
+    /// Send one pick to the adapter (the tab is idle and connected).
+    fn send_pick(&self, tab: &mut Tab, sid: &str, config_id: &str, value: &str) {
+        let category = tab.config.iter().find(|o| o.id == config_id).and_then(|o| o.category.clone());
+        let Some(conn) = tab.conn.as_mut() else { return };
+        tab.picks.push_back(category.filter(|c| matches!(c.as_str(), "mode" | "thought_level")).map(|c| (c, value.to_string())));
+        Self::request(conn, "session/set_config_option", Pending::SetConfig, json!({"sessionId": sid, "configId": config_id, "value": value}));
+    }
+
+    /// Send the picks made during the turn that just ended.
+    fn flush_held_picks(&self, agent_id: &str, tab: &mut Tab) {
+        let held = std::mem::take(&mut tab.held_picks);
+        if held.is_empty() {
+            return;
+        }
+        let Some(sid) = self.session_id(agent_id) else { return };
+        for (id, value) in held {
+            self.send_pick(tab, &sid, &id, &value);
+        }
     }
 
     fn apply_config(&self, agent_id: &str, tab: &mut Tab, v: &Value) {
@@ -1027,6 +1053,12 @@ impl AcpRuntime {
         self.end_host(agent_id, tab);
         tab.launching = None;
         tab.queued = None;
+        if !tab.held_picks.is_empty() {
+            // The view shows those picks dimmed: settle it back to what the adapter has.
+            tab.held_picks.clear();
+            self.0.sink.config_changed(agent_id, &tab.config);
+        }
+        tab.picks.clear();
         tab.permissions.clear();
         tab.reload_after_turn = false;
         self.set_state(agent_id, tab, AcpTabState::NotStarted);
@@ -1841,7 +1873,7 @@ impl AcpRuntime {
                 // A refused pick (e.g. an unavailable model) is not a crash.
                 let text = err.get("message").and_then(Value::as_str).unwrap_or("error");
                 eventlog::log(format!("acp {agent_id} SetConfig error: {text}"));
-                tab.pick = None;
+                tab.picks.pop_front();
                 self.0.sink.config_error(agent_id, text);
                 return;
             }
@@ -1874,6 +1906,7 @@ impl AcpRuntime {
                 self.0.sink.blocks_changed(agent_id, tab.conv.len().saturating_sub(1));
                 self.finish_turn(agent_id, tab, subagents::TurnEnd::Failed);
                 self.set_state(agent_id, tab, AcpTabState::Ready);
+                self.flush_held_picks(agent_id, tab);
                 hooks.push(HookEvent::Stopped { last_message: None });
             } else {
                 Self::kill(agent_id, tab);
@@ -1908,7 +1941,7 @@ impl AcpRuntime {
             }
             Pending::SetConfig => {
                 self.apply_config(agent_id, tab, &result["configOptions"]);
-                if let Some((category, value)) = tab.pick.take() {
+                if let Some((category, value)) = tab.picks.pop_front().flatten() {
                     // A subagent's picks are its own: never the saved defaults.
                     if tab.parent.is_none() {
                         self.save_pick(&category, &value);
@@ -1937,6 +1970,7 @@ impl AcpRuntime {
                 let end = if result["stopReason"] == "cancelled" { subagents::TurnEnd::Cancelled } else { subagents::TurnEnd::Done };
                 self.finish_turn(agent_id, tab, end);
                 self.set_state(agent_id, tab, AcpTabState::Ready);
+                self.flush_held_picks(agent_id, tab);
                 if tab.parent.is_none() {
                     self.mark_due(agent_id);
                 }

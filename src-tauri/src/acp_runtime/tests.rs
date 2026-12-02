@@ -975,11 +975,29 @@ fn set_config_sends_the_request_and_updates_current() {
 }
 
 #[test]
-fn set_config_while_running_is_busy() {
+fn set_config_while_running_is_held_until_the_turn_ends() {
     let f = fx(Script { hang: true, ..cfg_script() });
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
-    assert!(matches!(f.rt.set_config(&f.id, "model", "opus"), Err(AcpError::Busy)));
+    f.rt.set_config(&f.id, "model", "opus").unwrap();
+    f.rt.set_config(&f.id, "model", "sonnet").unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(lock(&f.fake.seen).set_configs.is_empty(), "nothing goes out mid-turn");
+    f.rt.cancel(&f.id);
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    wait_for("the latest pick sent", || lock(&f.fake.seen).set_configs.len() == 1);
+    assert_eq!(lock(&f.fake.seen).set_configs[0], json!({"sessionId": "sess-1", "configId": "model", "value": "sonnet"}));
+}
+
+#[test]
+fn stop_drops_held_picks() {
+    let f = fx(Script { hang: true, ..cfg_script() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.set_config(&f.id, "model", "opus").unwrap();
+    f.rt.stop(&f.id);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(lock(&f.fake.seen).set_configs.is_empty());
 }
 
 #[test]

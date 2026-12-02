@@ -6,12 +6,13 @@ import { ChatFooterComponent } from './chat-footer.component';
 
 @Component({
   imports: [ChatFooterComponent],
-  template: `<hmx-chat-footer [agent]="agent()" [config]="config()" [busy]="busy()" (failed)="errors.push($event)" (compact)="events.push('compact')" (handoff)="events.push('handoff')" />`,
+  template: `<hmx-chat-footer [agent]="agent()" [config]="config()" [busy]="busy()" [starting]="starting()" (failed)="errors.push($event)" (compact)="events.push('compact')" (handoff)="events.push('handoff')" />`,
 })
 class Host {
   agent = signal<AgentDto>({ id: 'a1', name: 'Claude', status: 'idle', kind: 'acp' });
   config = signal<AcpConfigOption[]>([]);
   busy = signal(false);
+  starting = signal(false);
   errors: string[] = [];
   events: string[] = [];
 }
@@ -178,8 +179,15 @@ describe('ChatFooterComponent', () => {
       expect(f.componentInstance.errors).toEqual(["Couldn't change Model: Invalid value for config option model"]);
     });
 
-    it('are disabled while the tab is busy, with the busy hint', async () => {
+    it('stay enabled mid-turn: a pick is held and goes out when the turn ends', async () => {
       const { pills } = await withCfg(CFG, true);
+      for (const p of pills()) expect((p as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it('are disabled while the tab is starting, with the busy hint', async () => {
+      const { f, pills } = await withCfg(CFG);
+      f.componentInstance.starting.set(true);
+      f.detectChanges();
       for (const p of pills()) {
         expect((p as HTMLButtonElement).disabled).toBe(true);
         expect(p.getAttribute('title')).toBe('Finish or stop the current task first');

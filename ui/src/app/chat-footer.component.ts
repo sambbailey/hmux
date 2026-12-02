@@ -84,8 +84,10 @@ export class ChatFooterComponent {
   readonly agent = input.required<AgentDto>();
   /** The session config options the adapter reported (empty before it starts). */
   readonly config = input<AcpConfigOption[]>([]);
-  /** The tab is mid-turn: config can't change now. */
+  /** The tab is mid-turn: compacting and handoff wait. */
   readonly busy = input(false);
+  /** The tab is starting: config can't be set yet (a mid-turn pick is held until the turn ends). */
+  readonly starting = input(false);
   /** A pick the adapter refused, as a sentence for the pane's notice line. */
   readonly failed = output<string>();
   /** Compact the conversation (`/compact`). */
@@ -147,7 +149,7 @@ export class ChatFooterComponent {
         opt,
         current: pick ?? opt?.current ?? '',
         pending: pick !== undefined,
-        disabled: notStarted || this.busy(),
+        disabled: notStarted || this.starting(),
         hint: notStarted ? NOT_STARTED_HINT : BUSY_HINT,
       };
     };
