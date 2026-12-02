@@ -144,6 +144,7 @@ pub fn spawn_adapter(mut cmd: Command) -> std::io::Result<Spawned> {
             unsafe { libc::killpg(pgid, libc::SIGKILL) };
             let _ = c.wait();
         }),
+        persistent: false,
     })
 }
 

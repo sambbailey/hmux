@@ -277,6 +277,7 @@ fn launcher(script: Script) -> (Launcher, Fake) {
             stdout: Box::new(c_in),
             stderr: Box::new(c_err),
             kill: Box::new(move || killed.store(true, Ordering::SeqCst)),
+            persistent: false,
         })
     });
     (l, fake)

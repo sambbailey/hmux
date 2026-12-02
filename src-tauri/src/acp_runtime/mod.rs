@@ -12,6 +12,7 @@
 pub mod app;
 pub mod auth;
 pub mod blocks;
+pub mod host;
 pub mod launch;
 pub mod mcp;
 pub mod notes;
@@ -294,6 +295,9 @@ pub struct Spawned {
     pub stdout: Box<dyn Read + Send>,
     pub stderr: Box<dyn Read + Send>,
     pub kill: Box<dyn FnMut() + Send>,
+    /// True when the adapter lives in a tmux host session that outlives this
+    /// process (see `host`); false for a plain child.
+    pub persistent: bool,
 }
 
 /// Starts the adapter for an agent in a folder.
