@@ -63,6 +63,8 @@ struct Script {
     sub_permission: bool,
     /// The lead's agent id (set by `fx`).
     lead_id: String,
+    /// The launcher reports the adapter as outliving hmux (a tmux host).
+    persistent: bool,
 }
 
 #[derive(Default)]
@@ -277,7 +279,7 @@ fn launcher(script: Script) -> (Launcher, Fake) {
             stdout: Box::new(c_in),
             stderr: Box::new(c_err),
             kill: Box::new(move || killed.store(true, Ordering::SeqCst)),
-            persistent: false,
+            persistent: script.persistent,
         })
     });
     (l, fake)
@@ -3027,4 +3029,263 @@ fn setup_on_subagent_still_gets_the_leads_mode() {
     let s = spawn(&f, "tests", "go");
     sub_ready(&f, &s);
     assert_eq!(lock(&f.fake.seen).set_mode, Some(json!({"sessionId": "sess-1", "modeId": "bypassPermissions"})));
+}
+
+// ---- Reconnecting to tmux-hosted adapters (relay lines, quiet replay) ----
+
+/// What a test attacher's connection recorded.
+struct Attached {
+    /// Feeds more lines after the canned replay; dropping it is EOF.
+    live: Option<std::io::PipeWriter>,
+    /// Everything hmux wrote to the adapter.
+    written: Arc<Mutex<Vec<u8>>>,
+    killed: Arc<AtomicBool>,
+}
+
+impl Attached {
+    fn send(&mut self, l: &str) {
+        let w = self.live.as_mut().unwrap();
+        writeln!(w, "{l}").unwrap();
+        w.flush().unwrap();
+    }
+    fn written(&self) -> String {
+        String::from_utf8(lock(&self.written).clone()).unwrap()
+    }
+}
+
+struct RecWrite(Arc<Mutex<Vec<u8>>>);
+impl Write for RecWrite {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        lock(&self.0).extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Install an attacher whose connections replay `streams[agent]` (one line each) and
+/// stay open for live lines; agents not listed have no running adapter.
+fn attach(f: &Fx, streams: Vec<(String, Vec<String>)>) -> HashMap<String, Attached> {
+    let mut handles = HashMap::new();
+    let mut conns: HashMap<String, Spawned> = HashMap::new();
+    for (agent, lines) in streams {
+        let (r, mut w) = std::io::pipe().unwrap();
+        for l in &lines {
+            writeln!(w, "{l}").unwrap();
+        }
+        w.flush().unwrap();
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let killed = Arc::new(AtomicBool::new(false));
+        let k = killed.clone();
+        conns.insert(agent.clone(), Spawned {
+            stdin: Box::new(RecWrite(written.clone())),
+            stdout: Box::new(r),
+            stderr: Box::new(std::io::empty()),
+            kill: Box::new(move || k.store(true, Ordering::SeqCst)),
+            persistent: true,
+        });
+        handles.insert(agent, Attached { live: Some(w), written, killed });
+    }
+    let conns = Mutex::new(conns);
+    f.rt.set_attacher(Arc::new(move |agent: &str| lock(&conns).remove(agent)));
+    handles
+}
+
+fn out(v: Value) -> String {
+    format!(">{v}")
+}
+fn sent(v: Value) -> String {
+    format!("<{v}")
+}
+const LIVE: &str = r#"{"live":true}"#;
+
+fn prompt_req(id: u64, text: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": {"sessionId": "sess-1", "prompt": [{"type": "text", "text": text}]}})
+}
+fn perm_req(id: u64) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {"sessionId": "sess-1",
+        "toolCall": {"toolCallId": "t1", "title": "Write a.txt"},
+        "options": [{"optionId": "allow-once", "name": "Yes", "kind": "allow_once"}]}})
+}
+fn chunk(text: &str) -> Value {
+    update("sess-1", json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}))
+}
+fn end_turn(id: u64) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}})
+}
+fn prompt_blocks(f: &Fx, id: &str) -> usize {
+    f.rt.blocks(id, 0).iter().filter(|b| matches!(b.block, Block::Prompt { .. })).count()
+}
+
+#[test]
+fn reconnect_rebuilds_the_conversation_quietly() {
+    let f = fx(Script::default());
+    let h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(7, "hello")), out(chunk("hi")), out(end_turn(7)), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("idle", || lock(&f.sink.statuses).iter().any(|(_, s)| *s == Status::Idle));
+    assert_eq!(texts(&f), ["hello", "hi"]);
+    assert_eq!(prompt_blocks(&f, &f.id), 1);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
+    assert_eq!(status(&f), Status::Idle);
+    settle();
+    assert!(lock(&f.banners.0).is_empty(), "no banners");
+    assert!(!lock(&f.sink.statuses).iter().any(|(_, s)| matches!(s, Status::Done | Status::NeedsYou)));
+    assert_eq!(h[&f.id].written(), "", "nothing is re-sent to the adapter");
+    assert_eq!(f.fake.launches.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn reconnect_skips_agents_without_a_running_adapter() {
+    let f = fx(Script::default());
+    let _h = attach(&f, vec![]);
+    assert_eq!(f.rt.reconnect_all(), 0);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted);
+}
+
+#[test]
+fn reconnect_mid_turn_then_the_turn_finishes_live() {
+    let f = fx(Script::default());
+    let mut h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(3, "work")), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || status(&f) == Status::Running);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+    h.get_mut(&f.id).unwrap().send(&end_turn(3).to_string());
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    wait_for("done", || status(&f) == Status::Done);
+    wait_for("Finished banner", || !lock(&f.banners.0).is_empty());
+    settle();
+    let banners = lock(&f.banners.0).clone();
+    assert_eq!(banners.len(), 1, "one Finished banner: {banners:?}");
+    assert_eq!(prompt_blocks(&f, &f.id), 1);
+}
+
+#[test]
+fn reconnect_with_an_open_permission_card() {
+    let f = fx(Script::default());
+    let h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(2, "write")), out(perm_req(40)), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("needs you", || status(&f) == Status::NeedsYou);
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { panic!("no card: {:?}", f.rt.state(&f.id)) };
+    assert_eq!(request_id, "40");
+    assert!(lock(&f.banners.0).is_empty(), "no banner for a card opened while closed");
+    f.rt.answer_permission(&f.id, "40", "allow-once").unwrap();
+    let w: Value = serde_json::from_str(h[&f.id].written().trim()).unwrap();
+    assert_eq!(w["id"], json!(40));
+    assert_eq!(w["result"]["outcome"]["optionId"], json!("allow-once"));
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+}
+
+#[test]
+fn answered_card_in_the_log_stays_answered() {
+    let f = fx(Script::default());
+    let answer = json!({"jsonrpc": "2.0", "id": 40, "result": {"outcome": {"outcome": "selected", "optionId": "allow-once"}}});
+    let _h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(2, "write")), out(perm_req(40)), sent(answer), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || status(&f) == Status::Running);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+}
+
+#[test]
+fn eof_without_exited_after_reconnect_is_crashed() {
+    let f = fx(Script::default());
+    let mut h = attach(&f, vec![(f.id.clone(), vec![out(chunk("x")), r#"!"boom\n""#.into(), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("idle", || status(&f) == Status::Idle);
+    h.get_mut(&f.id).unwrap().live = None;
+    wait_for("crashed", || matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
+    let AcpTabState::Crashed { stderr_tail } = f.rt.state(&f.id) else { unreachable!() };
+    assert!(stderr_tail.contains("boom"), "{stderr_tail}");
+}
+
+#[test]
+fn exited_line_after_reconnect_ends_the_tab_like_eof() {
+    let f = fx(Script::default());
+    let _h = attach(&f, vec![(f.id.clone(), vec![LIVE.into(), r#"{"exited":1}"#.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("crashed", || matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
+}
+
+#[test]
+fn detach_all_leaves_persistent_adapters_running() {
+    let f = fx(Script { persistent: true, ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready && texts(&f).len() == 2);
+    f.rt.detach_all();
+    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted);
+    settle();
+    assert!(!f.fake.killed.load(Ordering::SeqCst), "kill not called");
+    assert!(!lock(&f.sink.states).iter().any(|(_, s)| matches!(s, AcpTabState::Crashed { .. })));
+    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted);
+}
+
+#[test]
+fn detach_all_still_ends_plain_adapters() {
+    let f = fx(Script::default());
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    f.rt.detach_all();
+    assert!(f.fake.killed.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_subagent_turn_that_finished_while_closed_does_not_wake_the_lead() {
+    let f = fx(Script::default());
+    f.rt.set_auto_tidy(true);
+    let sub = {
+        let mut store = lock(&f.core.store);
+        let ws = store.agent(&AgentId(f.id.clone())).unwrap().workspace_id.clone();
+        store.add_acp_subagent(&ws, &AgentId(f.id.clone()), "helper").unwrap().0
+    };
+    let h = attach(&f, vec![(sub.clone(), vec![sent(prompt_req(4, "do it")), out(chunk("done it")), out(end_turn(4)), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("sub idle", || lock(&f.sink.statuses).iter().any(|(a, s)| *a == sub && *s == Status::Idle));
+    settle();
+    let info = lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.clone().unwrap();
+    assert!(info.pending_wakes.is_empty(), "no wake: {:?}", info.pending_wakes);
+    assert!(info.pending_notes.is_empty(), "no note");
+    assert_eq!(f.rt.state(&sub), AcpTabState::Ready);
+    assert!(!h[&sub].killed.load(Ordering::SeqCst), "not tidied");
+    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted, "the lead is not started");
+}
+
+#[test]
+fn reconnected_lead_tools_are_refused_until_restart() {
+    let f = fx(Script::default());
+    let new = json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/p", "mcpServers": [{"name": "hmux", "env": [
+        {"name": "HMUX_MCP_TOKEN", "value": "tok-old"}]}]}});
+    let _h = attach(&f, vec![(f.id.clone(), vec![sent(new), out(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "sess-1"}})), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    assert!(!f.rt.token_ok(&f.id, "tok-old"));
+    assert!(!f.rt.token_ok(&f.id, ""));
+}
+
+#[test]
+fn a_reconnected_tab_answers_its_next_request_with_a_fresh_id() {
+    let f = fx(Script::default());
+    let h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(9, "a")), out(end_turn(9)), LIVE.into()])]);
+    {
+        let mut store = lock(&f.core.store);
+        store.set_acp_session_id(&AgentId(f.id.clone()), Some("sess-1"));
+    }
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    f.rt.prompt(&f.id, "b").unwrap();
+    let w: Value = serde_json::from_str(h[&f.id].written().trim()).unwrap();
+    assert_eq!(w["method"], json!("session/prompt"));
+    assert_eq!(w["id"], json!(10));
+}
+
+#[test]
+fn a_replay_cut_short_does_not_leave_the_tab_quiet() {
+    let f = fx(Script::default());
+    let mut h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(1, "old"))])]);
+    // No live marker: the connection ends mid-replay.
+    h.get_mut(&f.id).unwrap().live = None;
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("crashed", || matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("done", || status(&f) == Status::Done);
+    wait_for("Finished banner", || !lock(&f.banners.0).is_empty());
 }

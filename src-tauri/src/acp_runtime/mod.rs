@@ -303,6 +303,10 @@ pub struct Spawned {
 /// Starts the adapter for an agent in a folder.
 pub type Launcher = Arc<dyn Fn(&str, &Path) -> Result<Spawned, LaunchError> + Send + Sync>;
 
+/// Reconnects to an agent's still-running adapter (a tmux host); `None` when
+/// there is none. The connection's stdout replays the host's log first.
+pub type Attacher = Arc<dyn Fn(&str) -> Option<Spawned> + Send + Sync>;
+
 /// What an outstanding request of ours was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pending {
@@ -325,6 +329,8 @@ struct Conn {
     load_supported: bool,
     /// Our own stop: the reader's EOF is not a crash.
     stopping: bool,
+    /// The adapter outlives hmux (a tmux host): quitting detaches instead of killing.
+    persistent: bool,
 }
 
 #[derive(Default)]
@@ -383,6 +389,9 @@ struct Tab {
     /// Mode, model and effort copied from the lead at spawn; used instead of
     /// the saved defaults when the session starts.
     start_picks: Option<subagents::StartPicks>,
+    /// Replaying a reconnected adapter's log (until `{"live":true}`): rebuild the
+    /// tab, but send nothing and announce nothing; it all happened while hmux was closed.
+    quiet: bool,
 }
 
 impl Tab {
@@ -395,6 +404,7 @@ struct Inner {
     core: Arc<CoreState>,
     sink: Arc<dyn AcpSink>,
     launcher: Launcher,
+    attacher: Mutex<Option<Attacher>>,
     tabs: Mutex<HashMap<String, Tab>>,
     next_gen: Mutex<u64>,
     subs: subagents::Shared,
@@ -420,7 +430,7 @@ fn line(v: &Value) -> String {
 
 impl AcpRuntime {
     pub fn new(core: Arc<CoreState>, sink: Arc<dyn AcpSink>, launcher: Launcher) -> AcpRuntime {
-        AcpRuntime(Arc::new(Inner { core, sink, launcher, tabs: Mutex::new(HashMap::new()), next_gen: Mutex::new(0), subs: Default::default() }))
+        AcpRuntime(Arc::new(Inner { core, sink, launcher, attacher: Mutex::new(None), tabs: Mutex::new(HashMap::new()), next_gen: Mutex::new(0), subs: Default::default() }))
     }
 
     /// The tab's state.
@@ -623,6 +633,8 @@ impl AcpRuntime {
         Self::kill(agent_id, tab);
         tab.turn_origin = None;
         tab.owner_stopped = false;
+        // A replay cut short (no live marker) must not leave a fresh adapter quiet.
+        tab.quiet = false;
         tab.permissions.clear();
         tab.stderr.clear();
         match (self.0.launcher)(agent_id, cwd) {
@@ -640,6 +652,7 @@ impl AcpRuntime {
                     pending: HashMap::new(),
                     load_supported: false,
                     stopping: false,
+                    persistent: sp.persistent,
                 };
                 Self::request(&mut conn, "initialize", Pending::Initialize, json!({
                     "protocolVersion": 1,
@@ -866,6 +879,76 @@ impl AcpRuntime {
         }
     }
 
+    /// How to reconnect to adapters that outlived the last run (see [`AcpRuntime::reconnect_all`]).
+    pub fn set_attacher(&self, a: Attacher) {
+        *lock(&self.0.attacher) = Some(a);
+    }
+
+    /// Reconnect every Claude tab whose adapter is still running; the number reconnected.
+    pub fn reconnect_all(&self) -> usize {
+        let Some(attacher) = lock(&self.0.attacher).clone() else { return 0 };
+        let ids: Vec<String> = {
+            let store = lock(&self.0.core.store);
+            store.workspaces.iter().flat_map(|w| w.agents.iter()).filter(|a| a.acp.is_some()).map(|a| a.id.0.clone()).collect()
+        };
+        let mut n = 0;
+        for id in ids {
+            if lock(&self.0.tabs).get(&id).is_some_and(|t| t.conn.is_some()) {
+                continue;
+            }
+            // Socket I/O: no lock held.
+            let Some(sp) = attacher(&id) else { continue };
+            let mut tabs = lock(&self.0.tabs);
+            let tab = tabs.entry(id.clone()).or_default();
+            self.adopt_parent(&id, tab);
+            if tab.conn.is_some() {
+                continue;
+            }
+            let gen = {
+                let mut g = lock(&self.0.next_gen);
+                *g += 1;
+                *g
+            };
+            // The log is the adapter's whole lifetime: the tab is rebuilt from it.
+            tab.conv = Conversation::default();
+            tab.permissions.clear();
+            tab.stderr.clear();
+            tab.turn_origin = None;
+            tab.conn = Some(Conn { gen, stdin: sp.stdin, kill: sp.kill, next_id: 0, pending: HashMap::new(), load_supported: false, stopping: false, persistent: true });
+            tab.quiet = true;
+            self.set_state(&id, tab, AcpTabState::Starting);
+            eventlog::log(format!("acp {id} reconnect gen {gen}"));
+            self.spawn_readers(&id, gen, sp.stdout, sp.stderr);
+            n += 1;
+        }
+        n
+    }
+
+    /// App exit: adapters that outlive hmux (tmux hosts) are let go, still running;
+    /// the others end as with [`AcpRuntime::stop_all`].
+    pub fn detach_all(&self) {
+        {
+            let mut tabs = lock(&self.0.tabs);
+            for (id, tab) in tabs.iter_mut().filter(|(_, t)| t.conn.as_ref().is_some_and(|c| c.persistent)) {
+                if let Some(mut conn) = tab.conn.take() {
+                    conn.stopping = true;
+                    eventlog::log(format!("acp {id} detach gen {}", conn.gen));
+                    // Dropped, not killed: the adapter keeps running in its host.
+                }
+                // Its turn goes on without hmux: nobody is told it stopped.
+                tab.turn_origin = None;
+                tab.queued = None;
+                tab.permissions.clear();
+                tab.reload_after_turn = false;
+                // Straight to the view, not through the roll-up: nothing is announced at quit.
+                tab.state = Some(AcpTabState::NotStarted);
+                self.0.sink.state_changed(id, &AcpTabState::NotStarted);
+            }
+        }
+        // The rest end as at any exit (the detached ones have nothing left to stop).
+        self.stop_all();
+    }
+
     /// The agent is gone: end the adapter and forget the tab.
     pub fn forget(&self, agent_id: &str) {
         let mut tabs = lock(&self.0.tabs);
@@ -971,14 +1054,8 @@ impl AcpRuntime {
             let mut buf = [0u8; 4096];
             let mut stderr = stderr;
             while let Ok(n) = stderr.read(&mut buf) {
-                if n == 0 {
+                if n == 0 || !rt.on_stderr(&id, gen, &buf[..n]) {
                     break;
-                }
-                let mut tabs = lock(&rt.0.tabs);
-                let Some(tab) = tabs.get_mut(&id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else { break };
-                tab.stderr.extend(&buf[..n]);
-                while tab.stderr.len() > STDERR_TAIL {
-                    tab.stderr.pop_front();
                 }
             }
         });
@@ -987,8 +1064,24 @@ impl AcpRuntime {
         std::thread::spawn(move || {
             for l in BufReader::new(stdout).lines() {
                 let Ok(l) = l else { break };
-                let Ok(msg) = serde_json::from_str::<Value>(&l) else { continue };
-                if !rt.on_message(&id, gen, &msg) {
+                // A tmux host's relay prefixes each line with where it came from (see
+                // `hmux-hook acp-host`); a plain adapter's lines are bare JSON-RPC.
+                let json = |s: &str| serde_json::from_str::<Value>(s).ok();
+                let keep = match l.as_bytes().first() {
+                    Some(b'>') => json(&l[1..]).is_none_or(|m| rt.on_message(&id, gen, &m)),
+                    Some(b'<') => json(&l[1..]).is_none_or(|m| rt.on_sent(&id, gen, &m)),
+                    Some(b'!') => serde_json::from_str::<String>(&l[1..]).map_or(true, |e| rt.on_stderr(&id, gen, e.as_bytes())),
+                    _ => match json(&l) {
+                        None => true,
+                        Some(m) if m.get("jsonrpc").is_none() && m.get("live") == Some(&Value::Bool(true)) => rt.on_live(&id, gen),
+                        Some(m) if m.get("jsonrpc").is_none() && m.get("exited").is_some() => {
+                            eventlog::log(format!("acp {id} host reports exit {}", m["exited"]));
+                            break;
+                        }
+                        Some(m) => rt.on_message(&id, gen, &m),
+                    },
+                };
+                if !keep {
                     return;
                 }
             }
@@ -996,16 +1089,118 @@ impl AcpRuntime {
         });
     }
 
+    /// Keep the tail of the adapter's stderr (for a crash report); false once
+    /// this connection is no longer the tab's.
+    fn on_stderr(&self, agent_id: &str, gen: u64, bytes: &[u8]) -> bool {
+        let mut tabs = lock(&self.0.tabs);
+        let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else { return false };
+        tab.stderr.extend(bytes);
+        while tab.stderr.len() > STDERR_TAIL {
+            tab.stderr.pop_front();
+        }
+        true
+    }
+
+    /// A line hmux wrote to the adapter before it reconnected (a `<` line of the
+    /// host's log): rebuild what it means for the tab. Nothing is sent again.
+    fn on_sent(&self, agent_id: &str, gen: u64, msg: &Value) -> bool {
+        let mut tabs = lock(&self.0.tabs);
+        let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
+            return false;
+        };
+        let id = msg.get("id");
+        match msg.get("method").and_then(Value::as_str) {
+            Some(method) => {
+                let kind = match method {
+                    "initialize" => Pending::Initialize,
+                    "session/new" => Pending::New,
+                    "session/load" => Pending::Load,
+                    "session/set_mode" => Pending::SetMode,
+                    "session/set_config_option" => Pending::ApplyConfig,
+                    "session/prompt" => Pending::Prompt,
+                    // session/cancel, and anything else: nothing to rebuild.
+                    _ => return true,
+                };
+                let Some(n) = id.and_then(Value::as_u64) else { return true };
+                let conn = tab.conn.as_mut().expect("checked above");
+                conn.pending.insert(n, kind);
+                conn.next_id = conn.next_id.max(n);
+                if kind == Pending::Prompt {
+                    let text: Vec<&str> = msg
+                        .pointer("/params/prompt")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter(|c| c["type"] == "text")
+                        .filter_map(|c| c["text"].as_str())
+                        .collect();
+                    let at = tab.conv.len();
+                    tab.conv.push_prompt(&text.join("\n"));
+                    tab.conv.split_notes_in_last_prompt();
+                    self.set_state(agent_id, tab, AcpTabState::Running);
+                    self.0.sink.blocks_changed(agent_id, at);
+                }
+            }
+            None => {
+                // Our answer to one of the adapter's requests: a permission card was settled.
+                let Some(rpc) = id else { return true };
+                let before = tab.permissions.len();
+                tab.permissions.retain(|(r, _)| r != rpc);
+                if tab.permissions.len() != before {
+                    let next = tab.permissions.front().map(|(_, card)| card.clone()).unwrap_or(AcpTabState::Running);
+                    self.set_state(agent_id, tab, next);
+                }
+            }
+        }
+        true
+    }
+
+    /// The host's log has been replayed (`{"live":true}`): from here on the tab is
+    /// live again, and its status is what the rebuilt tab says.
+    fn on_live(&self, agent_id: &str, gen: u64) -> bool {
+        let status = {
+            let mut tabs = lock(&self.0.tabs);
+            let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
+                return false;
+            };
+            tab.quiet = false;
+            let pending: Vec<Pending> = tab.conn.as_ref().map(|c| c.pending.values().copied().collect()).unwrap_or_default();
+            let prompt = pending.contains(&Pending::Prompt);
+            let (state, status) = if let Some((_, card)) = tab.permissions.front() {
+                (card.clone(), Status::NeedsYou)
+            } else if prompt {
+                (AcpTabState::Running, Status::Running)
+            } else if !pending.is_empty() && matches!(tab.state(), AcpTabState::Starting) {
+                // Reconnected mid-start: the rest of the start follows live.
+                (AcpTabState::Starting, Status::Idle)
+            } else if matches!(tab.state(), AcpTabState::Starting | AcpTabState::Running) {
+                (AcpTabState::Ready, Status::Idle)
+            } else {
+                // Not logged in, or Ready already.
+                (tab.state(), Status::Idle)
+            };
+            self.set_state(agent_id, tab, state);
+            status
+        };
+        eventlog::log(format!("acp {agent_id} live gen {gen}"));
+        let _ = self.0.core.set_status_direct(agent_id, status, "reconnected", &mut StatusSink(&*self.0.sink));
+        // A lead whose subagents reconnected busy shows their roll-up, not just its own state.
+        self.reeval_roll(agent_id);
+        true
+    }
+
     /// Handle one message from the adapter; false once this connection is
     /// no longer the tab's (stopped or replaced).
     fn on_message(&self, agent_id: &str, gen: u64, msg: &Value) -> bool {
         let mut hooks = Vec::new();
         let mut reload = false;
+        let quiet;
         {
             let mut tabs = lock(&self.0.tabs);
             let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
                 return false;
             };
+            quiet = tab.quiet;
             let method = msg.get("method").and_then(Value::as_str);
             let id = msg.get("id");
             match (method, id) {
@@ -1072,8 +1267,8 @@ impl AcpRuntime {
                     }
                 }
                 (Some(_), Some(rpc)) => {
-                    // A client method we don't offer.
-                    if let Some(conn) = tab.conn.as_mut() {
+                    // A client method we don't offer (a replayed one was answered back then).
+                    if let Some(conn) = tab.conn.as_mut().filter(|_| !tab.quiet) {
                         Self::write(conn, &json!({"jsonrpc": "2.0", "id": rpc, "error": {"code": -32601, "message": "not supported by hmux"}}));
                     }
                 }
@@ -1092,6 +1287,10 @@ impl AcpRuntime {
                 _ => {}
             }
         }
+        if quiet {
+            // Replaying the host's log: no status alerts, wakes or tidy for the past.
+            return true;
+        }
         for h in hooks {
             self.hook(agent_id, h);
         }
@@ -1104,6 +1303,9 @@ impl AcpRuntime {
     }
 
     fn on_response(&self, agent_id: &str, tab: &mut Tab, kind: Pending, msg: &Value, hooks: &mut Vec<HookEvent>) {
+        if tab.quiet {
+            return self.on_replayed_response(agent_id, tab, kind, msg);
+        }
         if let Some(err) = msg.get("error") {
             if kind == Pending::ApplyConfig {
                 // A remembered pick the adapter refused: not the user's doing, nothing to announce.
@@ -1193,15 +1395,7 @@ impl AcpRuntime {
             }
             Pending::New => {
                 self.apply_config(agent_id, tab, &result["configOptions"]);
-                let sid = result.get("sessionId").and_then(Value::as_str).unwrap_or_default().to_string();
-                {
-                    let mut store = lock(&self.0.core.store);
-                    if store.set_acp_session_id(&AgentId(agent_id.to_string()), Some(&sid)) {
-                        if let Err(e) = store.save() {
-                            eventlog::log(format!("store save failed: {e:#}"));
-                        }
-                    }
-                }
+                self.store_session_id(agent_id, result);
                 self.set_mode(agent_id, tab);
             }
             Pending::Load => {
@@ -1244,6 +1438,64 @@ impl AcpRuntime {
                     return;
                 }
                 hooks.push(HookEvent::Stopped { last_message: last });
+            }
+        }
+    }
+
+    /// A response replayed from a reconnected adapter's log: take in what the
+    /// adapter said, never do what hmux did next. That (the next request, the
+    /// queued message, auto-compact, the Finished alert) already happened and is
+    /// in the log itself, or was hmux's to announce at the time.
+    fn on_replayed_response(&self, agent_id: &str, tab: &mut Tab, kind: Pending, msg: &Value) {
+        if let Some(err) = msg.get("error") {
+            if err.get("code").and_then(Value::as_i64) == Some(AUTH_REQUIRED) {
+                self.set_state(agent_id, tab, AcpTabState::NotLoggedIn);
+            } else if kind == Pending::Load {
+                tab.conv = Conversation::default();
+            } else if kind == Pending::Prompt {
+                let text = err.get("message").and_then(Value::as_str).unwrap_or("error");
+                tab.conv.apply(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("Error: {text}")}}));
+                self.0.sink.blocks_changed(agent_id, tab.conv.len().saturating_sub(1));
+                self.finish_turn(agent_id, tab, subagents::TurnEnd::Failed);
+                self.set_state(agent_id, tab, AcpTabState::Ready);
+            }
+            return;
+        }
+        let result = &msg["result"];
+        match kind {
+            Pending::Initialize => {
+                let load = result.pointer("/agentCapabilities/loadSession").and_then(Value::as_bool).unwrap_or(false);
+                if let Some(c) = tab.conn.as_mut() {
+                    c.load_supported = load;
+                }
+            }
+            Pending::New => {
+                self.apply_config(agent_id, tab, &result["configOptions"]);
+                self.store_session_id(agent_id, result);
+            }
+            Pending::Load => {
+                self.apply_config(agent_id, tab, &result["configOptions"]);
+                if !tab.conv.is_empty() {
+                    self.0.sink.blocks_changed(agent_id, 0);
+                }
+            }
+            Pending::ApplyConfig | Pending::SetConfig => self.apply_config(agent_id, tab, &result["configOptions"]),
+            Pending::SetMode => {}
+            Pending::Prompt => {
+                tab.permissions.clear();
+                let end = if result["stopReason"] == "cancelled" { subagents::TurnEnd::Cancelled } else { subagents::TurnEnd::Done };
+                self.finish_turn(agent_id, tab, end);
+                self.set_state(agent_id, tab, AcpTabState::Ready);
+            }
+        }
+    }
+
+    fn store_session_id(&self, agent_id: &str, result: &Value) {
+        let sid = result.get("sessionId").and_then(Value::as_str).unwrap_or_default().to_string();
+        let mut store = lock(&self.0.core.store);
+        if store.set_acp_session_id(&AgentId(agent_id.to_string()), Some(&sid)) {
+            if let Err(e) = store.save() {
+                eventlog::log(format!("store save failed: {e:#}"));
             }
         }
     }
@@ -1411,6 +1663,7 @@ impl AcpRuntime {
             tab.queued = None;
             tab.permissions.clear();
             tab.reload_after_turn = false;
+            tab.quiet = false;
             self.report_crash(agent_id, tab);
             if matches!(tab.state(), AcpTabState::NotLoggedIn | AcpTabState::ClaudeNotInstalled) {
                 false

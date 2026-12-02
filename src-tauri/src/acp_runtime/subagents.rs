@@ -359,6 +359,10 @@ impl AcpRuntime {
             e.final_msg = msg.clone();
         }
         self.0.subs.cv.notify_all();
+        if tab.quiet {
+            // A turn that ended while hmux was closed: recorded, but nobody is told or tidied.
+            return;
+        }
         if end == TurnEnd::Done && origin == Some(Origin::Lead) && !tab.owner_touched && !tab.teammate {
             lock(&self.0.subs.tidy).push(agent_id.to_string());
         }
@@ -601,6 +605,14 @@ impl AcpRuntime {
                     self.roll_eval(agent_id, r);
                 }
             }
+        }
+    }
+
+    /// Re-apply a lead's roll-up to its status (after something else set it).
+    pub(super) fn reeval_roll(&self, lead: &str) {
+        let mut roll = lock(&self.0.subs.roll);
+        if let Some(r) = roll.get_mut(lead) {
+            self.roll_eval(lead, r);
         }
     }
 
