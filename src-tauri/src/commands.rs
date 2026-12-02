@@ -787,6 +787,23 @@ pub fn acp_permission(state: State<'_, AppState>, agent_id: String, request_id: 
     acp(&state)?.answer_permission(&agent_id, &request_id, &option_id).map_err(err)
 }
 
+/// Answer a Claude tab's open question card: `accept` with the filled
+/// fields, or `decline` (skipped).
+#[tauri::command(async)]
+pub fn acp_answer_question(state: State<'_, AppState>, agent_id: String, request_id: String, action: String, content: Option<serde_json::Value>) -> CmdResult<()> {
+    let answer = question_answer(&action, content).map_err(err)?;
+    acp(&state)?.answer_question(&agent_id, &request_id, answer).map_err(err)
+}
+
+fn question_answer(action: &str, content: Option<serde_json::Value>) -> Result<crate::acp_runtime::QuestionAnswer, String> {
+    use crate::acp_runtime::QuestionAnswer;
+    match action {
+        "accept" => Ok(QuestionAnswer::Accept(content.unwrap_or(serde_json::Value::Null))),
+        "decline" => Ok(QuestionAnswer::Decline),
+        other => Err(format!("unknown answer action {other:?}")),
+    }
+}
+
 #[derive(Serialize)]
 pub struct AcpBlocksDto {
     pub blocks: Vec<crate::acp_runtime::ChatBlock>,
@@ -951,6 +968,14 @@ pub async fn acp_auth_logout(state: State<'_, AppState>) -> CmdResult<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn acp_answer_question_rejects_unknown_action() {
+        use crate::acp_runtime::QuestionAnswer;
+        assert_eq!(super::question_answer("accept", Some(serde_json::json!({"question_0": "Blue"}))), Ok(QuestionAnswer::Accept(serde_json::json!({"question_0": "Blue"}))));
+        assert_eq!(super::question_answer("decline", None), Ok(QuestionAnswer::Decline));
+        assert_eq!(super::question_answer("cancel", None), Err("unknown answer action \"cancel\"".to_string()));
+    }
+
     /// A sync Tauri command runs on the main thread. The Claude runtime takes its
     /// tabs lock inside event emits that wait for the main thread (tray refresh),
     /// so a main-thread command that takes the same lock deadlocks the whole app.

@@ -41,6 +41,7 @@ import type {
   WorkspaceDto,
   WorkspaceIdEvent,
   AgentToastEvent,
+  QuestionContent,
 } from './api.service';
 import type { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { removeMessage, type WorkspaceMenuHandlers, type WorkspaceMenuService } from './workspace-menu.service';
@@ -536,11 +537,11 @@ export class MockHmuxApi implements Api {
     q.unshift(...q.splice(at, 1));
     this.emit('acp-queue', { agentId, queue: [...q] } satisfies AcpQueueEvent);
     const t = this.acpTab(agentId);
-    if (['running', 'permission'].includes(t.state.type)) this.acpFinish(agentId);
+    if (['running', 'permission', 'question'].includes(t.state.type)) this.acpFinish(agentId);
   }
   async acpPrompt(agentId: string, text: string, files: string[] = []): Promise<void> {
     const t = this.acpTab(agentId);
-    if (['starting', 'running', 'permission'].includes(t.state.type)) {
+    if (['starting', 'running', 'permission', 'question'].includes(t.state.type)) {
       this.queueOf(agentId).push({ id: ++this.queueSeq, text, files });
       this.emit('acp-queue', { agentId, queue: [...this.queueOf(agentId)] } satisfies AcpQueueEvent);
       return;
@@ -557,7 +558,29 @@ export class MockHmuxApi implements Api {
       setTimeout(() => this.acpPush(agentId, { kind: 'tool_result', tool_use_id: `r${now}`, is_error: false, summary: 'Found 4 files', text: 'src/sync.rs\nsrc/net/retry.rs\nsrc/net/mod.rs\ntests/retry_it.rs', ts_ms: now + 900 }), 1300);
       setTimeout(() => this.acpPush(agentId, { kind: 'tool_use', id: `s${now}`, name: 'Read', arg: 'src/net/retry.rs', ts_ms: now + 1400 }), 1500);
       setTimeout(() => this.acpPush(agentId, { kind: 'tool_result', tool_use_id: `s${now}`, is_error: false, summary: 'Read 88 lines', text: 'pub fn backoff(attempt: u32) -> Duration { … }', ts_ms: now + 2000 }), 2100);
-      if (/write|edit|fix|change/i.test(text)) {
+      if (/\b(ask|question)\b/i.test(text)) {
+        setTimeout(() => {
+          if (t.state.type !== 'running') return;
+          this.acpSet(agentId, {
+            type: 'question',
+            request_id: `q${now}`,
+            message: 'Please answer the following questions.',
+            fields: [
+              { key: 'question_0', title: 'Approach', description: 'Which retry strategy should I use?', kind: 'single', options: [
+                { value: 'Exponential', title: 'Exponential', description: 'Doubling delay, capped', preview: 'Duration::from_millis(100 << attempt.min(6))' },
+                { value: 'Linear', title: 'Linear', description: 'Fixed step per attempt', preview: 'Duration::from_millis(100 * attempt)' },
+              ] },
+              { key: 'question_0_custom', title: 'Other', description: 'Type your own answer, or add a note to the option you chose above (optional).', kind: 'text' },
+              { key: 'question_1', title: 'Tests', description: 'Which tests should I add?', kind: 'multi', options: [
+                { value: 'Unit', title: 'Unit' },
+                { value: 'Integration', title: 'Integration' },
+              ] },
+              { key: 'question_1_custom', title: 'Other', description: 'Type your own answer to add to your selection above (optional).', kind: 'text' },
+            ],
+          });
+          this.setStatus(agentId, 'needs_you');
+        }, 1200);
+      } else if (/write|edit|fix|change/i.test(text)) {
         setTimeout(() => {
           if (t.state.type !== 'running') return;
           this.acpPush(agentId, {
@@ -587,9 +610,17 @@ export class MockHmuxApi implements Api {
   }
   async acpCancel(agentId: string): Promise<void> {
     const t = this.acpTab(agentId);
-    if (!['running', 'permission'].includes(t.state.type)) return;
+    if (!['running', 'permission', 'question'].includes(t.state.type)) return;
     this.acpSet(agentId, { type: 'ready' });
     this.setStatus(agentId, 'idle');
+  }
+  async acpAnswerQuestion(agentId: string, requestId: string, action: 'accept' | 'decline', content?: QuestionContent): Promise<void> {
+    const t = this.acpTab(agentId);
+    if (t.state.type !== 'question' || t.state.request_id !== requestId) throw 'that permission request is no longer open';
+    this.acpSet(agentId, { type: 'running' });
+    this.setStatus(agentId, 'running');
+    const picked = action === 'accept' ? Object.values(content ?? {}).flat().join(', ') : '';
+    setTimeout(() => this.acpStream(agentId, picked ? `Going with: ${picked}.` : 'Skipped — I will pick sensible defaults.', () => this.acpFinish(agentId)), 400);
   }
   async acpPermission(agentId: string, requestId: string, optionId: string): Promise<void> {
     const t = this.acpTab(agentId);

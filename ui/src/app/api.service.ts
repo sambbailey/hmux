@@ -78,6 +78,22 @@ export interface PermissionOption {
   /** `allow_once`, `allow_always`, `reject_once`, `reject_always`. */
   kind: string;
 }
+/** One choice of a question card's single- or multi-select field. */
+export interface QuestionOption {
+  value: string;
+  title: string;
+  description?: string | null;
+  /** Shown in a monospace block when the option is focused or picked. */
+  preview?: string | null;
+}
+/** One field of a question card (Claude's AskUserQuestion, or a simple MCP form). */
+export type QuestionField = { key: string; title?: string | null; description?: string | null } & (
+  | { kind: 'single'; options: QuestionOption[] }
+  | { kind: 'multi'; options: QuestionOption[] }
+  | { kind: 'text' }
+);
+/** What a question card answers with: only the fields the owner filled. */
+export type QuestionContent = Record<string, string | string[]>;
 /** Where a Claude (ACP) tab is. */
 export type AcpTabState =
   | { type: 'not_started' }
@@ -85,6 +101,7 @@ export type AcpTabState =
   | { type: 'ready' }
   | { type: 'running' }
   | { type: 'permission'; request_id: string; title: string; options: PermissionOption[] }
+  | { type: 'question'; request_id: string; message: string; fields: QuestionField[] }
   | { type: 'not_logged_in' }
   | { type: 'claude_not_installed' }
   | { type: 'crashed'; stderr_tail: string };
@@ -456,6 +473,10 @@ export class HmuxApi {
   }
   acpPermission(agentId: string, requestId: string, optionId: string): Promise<void> {
     return invoke('acp_permission', { agentId, requestId, optionId });
+  }
+  /** Answer a Claude tab's open question card: Submit (`accept`) or Skip (`decline`). */
+  acpAnswerQuestion(agentId: string, requestId: string, action: 'accept' | 'decline', content?: QuestionContent): Promise<void> {
+    return invoke('acp_answer_question', { agentId, requestId, action, content: content ?? null });
   }
   /** A Claude tab's conversation from block `from`. */
   acpBlocks(agentId: string, from: number): Promise<AcpBlocksPage> {
