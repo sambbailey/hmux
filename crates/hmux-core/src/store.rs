@@ -53,7 +53,7 @@ pub struct AcpAgentInfo {
     pub team_tasks: Vec<crate::team_tasks::TeamTask>,
 }
 
-fn subdir_is_empty(p: &PathBuf) -> bool {
+fn subdir_is_empty(p: &Path) -> bool {
     p.as_os_str().is_empty()
 }
 

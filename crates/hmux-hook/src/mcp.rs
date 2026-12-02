@@ -194,7 +194,7 @@ fn request_for(agent_id: &str, token: &str, name: &str, args: &Value) -> Request
 
 /// Forward one tool call to hmux and return its text.
 fn forward(socket: &Path, agent_id: &str, token: &str, name: &str, args: &Value) -> Result<String, String> {
-    let req = request_for(agent_id, token, name, &args);
+    let req = request_for(agent_id, token, name, args);
     let resp = ipc::request(socket, &req, CALL_TIMEOUT).map_err(|e| format!("hmux is not reachable: {e}"))?;
     if resp.ok {
         Ok(resp.data.as_ref().and_then(|d| d["text"].as_str()).unwrap_or_default().to_string())

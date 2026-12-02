@@ -737,7 +737,7 @@ impl AcpRuntime {
     }
 
     /// End the tab's adapter under the tabs lock the caller already holds.
-    pub(super) fn stop_tab(&self, agent_id: &str, tab: &mut Tab) {
+    fn stop_tab(&self, agent_id: &str, tab: &mut Tab) {
         self.end_turn_stopped(agent_id, tab);
         Self::kill(agent_id, tab);
         tab.queued = None;

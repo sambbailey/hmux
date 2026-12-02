@@ -118,11 +118,9 @@ impl AcpRuntime {
             // Delivered with the target's next turn; nobody is woken.
             self.with_info(&target, |i| i.pending_notes.push(note.clone()));
         }
-        if paused {
-            if lock(&self.0.subs.paused_pairs).insert(key) {
-                let (a, b) = (from_name.clone(), to_name.clone());
-                self.with_info(&lead, |i| i.pending_notes.push(NoteKind::LoopPaused { a, b }));
-            }
+        if paused && lock(&self.0.subs.paused_pairs).insert(key) {
+            let (a, b) = (from_name.clone(), to_name.clone());
+            self.with_info(&lead, |i| i.pending_notes.push(NoteKind::LoopPaused { a, b }));
         }
         if from != lead && target != lead {
             let copy = NoteKind::PeerCopy { from: from_name, to: to_name, text: text.to_string() };

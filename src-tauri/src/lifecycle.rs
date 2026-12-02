@@ -150,6 +150,7 @@ impl Coalescer {
         });
     }
 
+    #[cfg(test)]
     fn busy(&self) -> bool {
         self.running.load(std::sync::atomic::Ordering::SeqCst)
     }

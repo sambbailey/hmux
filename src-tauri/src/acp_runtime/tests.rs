@@ -1974,7 +1974,7 @@ fn wait_agent_gives_up_after_its_timeout_so_the_lead_is_not_stuck() {
 #[test]
 fn wait_agent_without_a_timeout_uses_a_bounded_default() {
     // Not waiting 30 s here: the default is read from the same constant the handler uses.
-    assert!(super::mcp::DEFAULT_WAIT_SECS > 0 && super::mcp::DEFAULT_WAIT_SECS <= 120);
+    const { assert!(super::mcp::DEFAULT_WAIT_SECS > 0 && super::mcp::DEFAULT_WAIT_SECS <= 120) };
 }
 
 #[test]
@@ -2380,7 +2380,7 @@ fn removing_lead_keeps_changed_member_worktree() {
     let kwt = sub_worktree(&f, &keep.id).unwrap();
     let cwt = sub_worktree(&f, &clean.id).unwrap();
     std::fs::write(kwt.path.join("new.txt"), "x").unwrap();
-    let list = f.rt.worktrees_for(&[f.id.clone()]);
+    let list = f.rt.worktrees_for(std::slice::from_ref(&f.id));
     assert_eq!(list.len(), 2);
     f.rt.forget(&f.id);
     lock(&f.core.store).remove_agent(&AgentId(f.id.clone()));
