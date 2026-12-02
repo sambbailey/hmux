@@ -1665,6 +1665,7 @@ name = "hmux"
 version = "0.3.16"
 dependencies = [
  "anyhow",
+ "base64 0.21.7",
  "block2",
  "dirs 6.0.0",
  "hmux-core",

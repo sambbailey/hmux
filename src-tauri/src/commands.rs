@@ -387,6 +387,37 @@ pub fn open_url(app: AppHandle, url: String) -> CmdResult<()> {
     app.opener().open_url(&url, None::<&str>).map_err(err)
 }
 
+/// Save an image pasted into a Claude tab's message box (base64), so it can be
+/// attached like a dropped file. Returns its path.
+#[tauri::command]
+pub fn save_pasted_image(state: State<'_, AppState>, data: String, mime: String) -> CmdResult<String> {
+    save_pasted(&state.paths.data_dir, &data, &mime).map(|p| p.to_string_lossy().into_owned()).map_err(err)
+}
+
+fn save_pasted(data_dir: &std::path::Path, data: &str, mime: &str) -> anyhow::Result<std::path::PathBuf> {
+    use base64::Engine;
+    let ext = match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => anyhow::bail!("not an image hmux can attach: {mime}"),
+    };
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data)?;
+    anyhow::ensure!(bytes.len() <= 30_000_000, "pasted image too large");
+    let dir = data_dir.join("pasted");
+    std::fs::create_dir_all(&dir)?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis();
+    let mut path = dir.join(format!("pasted-{stamp}.{ext}"));
+    let mut n = 1;
+    while path.exists() {
+        n += 1;
+        path = dir.join(format!("pasted-{stamp}-{n}.{ext}"));
+    }
+    std::fs::write(&path, bytes)?;
+    Ok(path)
+}
+
 fn is_openable_url(url: &str) -> bool {
     let lower = url.trim_start().to_ascii_lowercase();
     ["http://", "https://", "mailto:"].iter().any(|p| lower.starts_with(p))
@@ -1029,6 +1060,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_pasted_image_is_saved_under_the_data_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = save_pasted(dir.path(), "iVBORw==", "image/png").unwrap();
+        assert!(path.starts_with(dir.path().join("pasted")));
+        assert_eq!(path.extension().unwrap(), "png");
+        assert_eq!(std::fs::read(&path).unwrap(), [137, 80, 78, 71]);
+        let again = save_pasted(dir.path(), "iVBORw==", "image/jpeg").unwrap();
+        assert_ne!(again, path, "each paste its own file");
+        assert_eq!(again.extension().unwrap(), "jpg");
+        assert!(save_pasted(dir.path(), "iVBORw==", "text/html").is_err());
+        assert!(save_pasted(dir.path(), "not base64!", "image/png").is_err());
+    }
 
     #[test]
     fn open_url_allows_only_web_and_mail_links() {

@@ -372,6 +372,9 @@ export class MockHmuxApi implements Api {
     this.emit('workspaces-changed', {});
   }
   async revealWorkspace(): Promise<void> {}
+  async savePastedImage(_data: string, mime: string): Promise<string> {
+    return `/tmp/hmux-mock/pasted-${Date.now()}.${mime.split('/')[1] ?? 'png'}`;
+  }
   async openUrl(url: string): Promise<void> {
     window.open(url, '_blank', 'noopener');
   }
