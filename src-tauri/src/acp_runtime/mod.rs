@@ -850,6 +850,11 @@ impl AcpRuntime {
         let gen = self.start(agent_id, tab);
         drop(tabs);
         self.launch(agent_id, gen, &cwd);
+        // A tab the owner stopped runs again once opened: it no longer shows Stopped.
+        let stopped = lock(&self.0.core.store).agent(&AgentId(agent_id.to_string())).is_some_and(|a| a.status == Status::Stopped);
+        if stopped {
+            self.set_status(agent_id, Status::Idle, "resumed", true);
+        }
         true
     }
 

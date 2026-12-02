@@ -503,6 +503,20 @@ fn adapter_exit_mid_turn_stops_with_stderr_tail() {
 }
 
 #[test]
+fn opening_a_stopped_tab_restarts_it_and_it_is_no_longer_stopped() {
+    let f = fx(Script { load: true, ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("reply", || f.rt.state(&f.id) == AcpTabState::Ready && texts(&f).len() == 2);
+    // The Stop button: the adapter ends and the tab is marked Stopped (by the app layer).
+    f.rt.stop(&f.id);
+    lock(&f.core.store).agent_mut(&AgentId(f.id.clone())).unwrap().status = Status::Stopped;
+    wait_for("adapter ended", || f.rt.state(&f.id) == AcpTabState::NotStarted);
+    assert!(f.rt.resume(&f.id), "opening it loads its conversation with a fresh adapter");
+    wait_for("running again", || f.rt.state(&f.id) == AcpTabState::Ready);
+    wait_for("not stopped", || status(&f) == Status::Idle);
+}
+
+#[test]
 fn auth_required_sets_not_logged_in_without_alert() {
     let f = fx(Script { logged_out: true, ..Script::default() });
     f.rt.prompt(&f.id, "hi").unwrap();
