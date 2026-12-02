@@ -55,6 +55,8 @@ pub struct AgentToastEvent {
     pub title: String,
     pub body: String,
     pub kind: String,
+    /// Play the alert sound with it (Settings → Play sound).
+    pub sound: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,6 +115,9 @@ impl AppSink {
 
 impl EventSink for AppSink {
     fn agent_toast(&mut self, event: AgentToastEvent) {
+        if event.sound {
+            crate::notify::play_alert_sound();
+        }
         self.emit("agent-toast", event);
     }
 
@@ -454,6 +459,7 @@ pub fn handle_msg_with(
                         title,
                         body,
                         kind: kind.to_string(),
+                        sound,
                     });
                 }
                 AlertSurface::None => {
@@ -690,6 +696,19 @@ mod tests {
         assert_eq!(t.kind, "needs-you");
         assert_eq!(t.title, "Scran · agent 2");
         assert_eq!(t.body, "Needs permission: Bash");
+    }
+
+    #[test]
+    fn toast_carries_sound_setting() {
+        let f = fixture();
+        set_view(&f, false, true);
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
+        // Back to Running so the next permission alerts again.
+        f.state.store.lock().unwrap().agent_mut(&AgentId(f.agent.clone())).unwrap().status = Status::Running;
+        *f.state.settings.lock().unwrap() = hmux_core::settings::Settings { sound: false, ..Default::default() };
+        handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
+        assert_eq!(sink.2.iter().map(|t| t.sound).collect::<Vec<_>>(), vec![true, false]);
     }
 
     #[test]
