@@ -1324,7 +1324,7 @@ fn spawn_subagent_starts_a_session_and_runs_the_prompt_as_lead_origin() {
     assert_eq!(p["mcpServers"], json!([]));
     let opts = &p["_meta"]["claudeCode"]["options"];
     assert_eq!(opts["settingSources"], json!([]));
-    for t in ["Agent", "Task", "SendMessage", "TeamCreate", "TeamDelete"] {
+    for t in ["Agent", "Task", "Workflow", "SendMessage", "TeamCreate", "TeamDelete"] {
         assert!(opts["disallowedTools"].as_array().unwrap().contains(&json!(t)), "{t} not disabled: {opts}");
     }
 }
@@ -1765,7 +1765,10 @@ fn lead_session_new_and_load_pass_the_hmux_mcp_server() {
     assert!(!env["HMUX_MCP_TOKEN"].is_empty());
     let opts = &first["_meta"]["claudeCode"]["options"];
     assert_eq!(opts["allowedTools"], json!(["mcp__hmux__*"]));
-    assert!(opts["disallowedTools"].as_array().unwrap().contains(&json!("Agent")));
+    // A lead uses hmux's subagent tabs: Claude's own agent and workflow tools are off.
+    for t in ["Agent", "Workflow"] {
+        assert!(opts["disallowedTools"].as_array().unwrap().contains(&json!(t)), "{t} not disabled: {opts}");
+    }
     // After a restart the stored session is loaded with a fresh server entry.
     f.rt.reload(&f.id);
     wait_for("reloaded", || lock(&f.fake.seen).all_session_params.len() == 2 && f.rt.state(&f.id) == AcpTabState::Ready);

@@ -20,9 +20,9 @@ use super::{worktree, session_options_meta, reply_since_last_prompt, AcpError, A
 use crate::app_state::lock;
 use crate::eventlog;
 
-/// Tools a subagent must not have: Claude's own subagent and team tools (no
-/// nesting, and hmux owns subagents).
-pub const DISALLOWED_TOOLS: [&str; 5] = ["Agent", "Task", "SendMessage", "TeamCreate", "TeamDelete"];
+/// Tools a subagent (and a lead with hmux's subagent tools) must not have: Claude's
+/// own subagent, workflow and team tools (no nesting, and hmux owns subagents).
+pub const DISALLOWED_TOOLS: [&str; 6] = ["Agent", "Task", "Workflow", "SendMessage", "TeamCreate", "TeamDelete"];
 
 /// Mode, model and effort copied from the lead when a subagent is spawned.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
