@@ -426,7 +426,8 @@ struct Tab {
     owner_touched: bool,
     /// The owner stopped this tab: wake-ups must not start it again by themselves.
     owner_stopped: bool,
-    /// Reconnected after an hmux restart: the lead's per-session MCP token died with the old process.
+    /// Reconnected after an hmux restart: the lead's per-session MCP token died with the
+    /// old process, unless the host's log gave it back (see `recover_token`).
     reconnected: bool,
     /// Mode, model and effort copied from the lead at spawn; used instead of
     /// the saved defaults when the session starts.
@@ -732,6 +733,8 @@ impl AcpRuntime {
         // A connection can outlive its usefulness (not logged in): end it first.
         Self::kill(agent_id, tab);
         tab.turn_origin = None;
+        // A fresh adapter runs no turn: a saved one from an adapter that is gone is moot.
+        self.save_turn(agent_id, None);
         tab.owner_stopped = false;
         tab.reconnected = false;
         // A replay cut short (no live marker) must not leave a fresh adapter quiet.
@@ -1242,6 +1245,11 @@ impl AcpRuntime {
         }
         content.extend(files.iter().map(|f| json!({"type": "resource_link", "uri": file_uri(f), "name": file_name(f)})));
         Self::request(conn, "session/prompt", Pending::Prompt, json!({"sessionId": sid, "prompt": content}));
+        if tab.parent.is_some() {
+            // Saved so the turn still reaches the lead the same way if hmux restarts before it ends.
+            let prompt_id = conn.next_id;
+            self.save_turn(agent_id, tab.turn_origin.map(|o| (o, prompt_id)));
+        }
         let mentions: Vec<String> = files.iter().map(|f| format!("@{}", file_name(f))).collect();
         let shown = match (text.is_empty(), mentions.is_empty()) {
             (_, true) => text,
@@ -1386,10 +1394,19 @@ impl AcpRuntime {
                     // session/cancel, and anything else: nothing to rebuild.
                     _ => return true,
                 };
+                if matches!(kind, Pending::New | Pending::Load) && tab.quiet {
+                    // The MCP server this session got still runs: its token works again.
+                    self.recover_token(agent_id, &msg["params"]);
+                }
                 let Some(n) = id.and_then(Value::as_u64) else { return true };
                 let conn = tab.conn.as_mut().expect("checked above");
                 conn.pending.insert(n, kind);
                 conn.next_id = conn.next_id.max(n);
+                if kind == Pending::Prompt && tab.parent.is_some() && tab.quiet {
+                    // The turn the previous hmux saved and never saw end: its origin is back, so
+                    // its end (live or later in this replay) reaches the lead as it would have.
+                    tab.turn_origin = self.saved_turn_origin(agent_id, n);
+                }
                 if kind == Pending::Prompt {
                     let text: Vec<&str> = msg
                         .pointer("/params/prompt")
@@ -1460,6 +1477,11 @@ impl AcpRuntime {
         }
         // A lead whose subagents reconnected busy shows their roll-up, not just its own state.
         self.reeval_roll(agent_id);
+        // Reports of turns that ended while hmux was closed (queued during the replay) go
+        // out now, and a lead that comes up idle takes the wakes waiting for it.
+        self.mark_due(agent_id);
+        self.deliver_due();
+        self.tidy_due();
         true
     }
 

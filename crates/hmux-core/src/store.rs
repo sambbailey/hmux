@@ -51,6 +51,20 @@ pub struct AcpAgentInfo {
     /// The team's shared task list (kept on the lead).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub team_tasks: Vec<crate::team_tasks::TeamTask>,
+    /// The turn hmux started on this subagent that it has not yet handled the end
+    /// of; kept so a turn still running (or ended) across an hmux restart reaches
+    /// its lead the way it would have without the restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<PersistedTurn>,
+}
+
+/// A subagent turn in progress, as saved: who started it and the JSON-RPC id
+/// of its `session/prompt`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedTurn {
+    /// `"lead"`, `"owner"` or `"peer"`.
+    pub origin: String,
+    pub prompt_id: u64,
 }
 
 fn subdir_is_empty(p: &Path) -> bool {
@@ -775,6 +789,18 @@ mod tests {
         };
         let back: AcpAgentInfo = serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
         assert_eq!(back, full);
+    }
+
+    #[test]
+    fn persisted_turn_defaults_to_none_and_round_trips() {
+        let old: AcpAgentInfo = serde_json::from_str(r#"{"agent":"claude","session_id":"s1","parent_id":"a1"}"#).unwrap();
+        assert_eq!(old.turn, None);
+        assert!(serde_json::to_value(&old).unwrap().get("turn").is_none(), "no key when unset");
+        let with = AcpAgentInfo { turn: Some(PersistedTurn { origin: "lead".into(), prompt_id: 7 }), ..old };
+        let raw = serde_json::to_string(&with).unwrap();
+        assert!(raw.contains(r#""turn":{"origin":"lead","prompt_id":7}"#), "{raw}");
+        let back: AcpAgentInfo = serde_json::from_str(&raw).unwrap();
+        assert_eq!(back, with);
     }
 
     #[test]
