@@ -367,6 +367,7 @@ fn fx(script: Script) -> Fx {
     rt.set_auto_tidy(false);
     // The tidy tests stop a subagent as soon as it is idle unless they say otherwise.
     rt.set_tidy_delays(0, 0);
+    rt.set_keep_chips(true);
     Fx { rt, core, sink, banners, fake, id: id.0, _dir: dir }
 }
 
@@ -2237,6 +2238,38 @@ fn a_tidied_subagent_you_reopen_stops_again_after_you_look_away() {
     assert_eq!(f.rt.state(&s.id), AcpTabState::Ready, "open while you read it");
     lock(&f.core.view).focused_agent = Some(f.id.clone());
     wait_for("stopped again once you looked away", || f.rt.state(&s.id) == AcpTabState::NotStarted);
+}
+
+#[test]
+fn when_the_leads_run_is_over_its_stopped_subagents_are_removed() {
+    let f = fx(Script::default());
+    f.rt.set_auto_tidy(true);
+    let done = spawn(&f, "done", "go");
+    wait_for("tidied", || f.rt.state(&done.id) == AcpTabState::NotStarted && !f.rt.blocks(&done.id, 0).is_empty());
+    let typed = spawn(&f, "typed", "go");
+    f.rt.prompt(&typed.id, "hey").unwrap();
+    wait_for("typed-to one idle", || f.rt.state(&typed.id) == AcpTabState::Ready && lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "hey"));
+    f.rt.set_keep_chips(false);
+    lock(&f.core.store).agent_mut(&AgentId(f.id.clone())).unwrap().acp.as_mut().unwrap().pending_wakes.clear();
+    f.rt.tidy_due();
+    let left: Vec<String> = f.rt.subagents(&f.id).into_iter().map(|s| s.name).collect();
+    assert_eq!(left, vec!["typed".to_string()], "the chip is gone; the one you typed to stays");
+}
+
+#[test]
+fn chips_stay_while_the_lead_still_has_a_subagent_up() {
+    let f = fx(Script { hang: true, ..Script::default() });
+    f.rt.set_auto_tidy(true);
+    f.rt.set_keep_chips(false);
+    let busy = spawn(&f, "busy", "go");
+    wait_for("running", || f.rt.state(&busy.id) == AcpTabState::Running);
+    let chip = {
+        let mut store = lock(&f.core.store);
+        let ws = store.agent(&AgentId(f.id.clone())).unwrap().workspace_id.clone();
+        store.add_acp_subagent(&ws, &AgentId(f.id.clone()), "old").unwrap()
+    };
+    f.rt.tidy_due();
+    assert!(f.rt.subagents(&f.id).iter().any(|s| s.id == chip.0), "the run is not over yet");
 }
 
 #[test]

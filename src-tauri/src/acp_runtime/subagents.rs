@@ -165,6 +165,8 @@ pub struct Shared {
     tidy_delays: Mutex<Option<(u64, u64)>>,
     /// Subagents the lead itself cancelled (its Esc/Stop): their cancelled turn is not news.
     quiet_cancel: Mutex<HashSet<String>>,
+    /// Stopped subagents stay as chips after the lead's run (only tests set it).
+    keep_chips: std::sync::atomic::AtomicBool,
     /// Auto-tidy is on unless this is set (only tests switch it off).
     no_tidy: std::sync::atomic::AtomicBool,
     /// Where the hmux request socket and `hmux-hook` are, once the app has
@@ -588,6 +590,55 @@ impl AcpRuntime {
                 self.stop_tab(&id, t);
             }
         }
+        drop(due);
+        if self.0.subs.keep_chips.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let gone = self.chips_to_remove(&tabs, focused.as_deref());
+        drop(tabs);
+        for (lead, sub) in gone {
+            eventlog::log(format!("acp {sub} removed (lead {lead} finished its run)"));
+            let _ = self.remove_subagent(&lead, &sub);
+        }
+    }
+
+    /// Stopped subagents (chips) of leads whose run is over: the lead is idle with no wake
+    /// owed and none of its subagents is working. Teammates, ones the owner typed to, and the one
+    /// on screen stay.
+    fn chips_to_remove(&self, tabs: &HashMap<String, Tab>, focused: Option<&str>) -> Vec<(String, String)> {
+        let up = |id: &str| tabs.get(id).is_some_and(|t| t.conn.is_some() || t.state() != AcpTabState::NotStarted);
+        let busy = |id: &str| {
+            tabs.get(id).is_some_and(|t| t.turn_origin.is_some() || t.queued.is_some() || !t.queue.is_empty() || !matches!(t.state(), AcpTabState::Ready | AcpTabState::NotStarted))
+        };
+        let store = lock(&self.0.core.store);
+        let mut by_lead: HashMap<&str, Vec<&hmux_core::store::Agent>> = HashMap::new();
+        for a in store.workspaces.iter().flat_map(|w| w.agents.iter()) {
+            if let Some(lead) = a.acp.as_ref().and_then(|i| i.parent_id.as_deref()) {
+                by_lead.entry(lead).or_default().push(a);
+            }
+        }
+        let mut out = Vec::new();
+        for (lead, subs) in by_lead {
+            let wake_owed = store.agent(&AgentId(lead.to_string())).and_then(|a| a.acp.as_ref()).is_some_and(|i| !i.pending_wakes.is_empty());
+            if wake_owed || busy(lead) || subs.iter().any(|s| busy(&s.id.0)) {
+                continue;
+            }
+            for s in subs {
+                let id = s.id.0.as_str();
+                let teammate = s.acp.as_ref().is_some_and(|i| i.teammate);
+                let touched = tabs.get(id).is_some_and(|t| t.owner_touched);
+                if !teammate && !touched && !up(id) && focused != Some(id) {
+                    out.push((lead.to_string(), id.to_string()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Tests: keep stopped subagents as chips instead of removing them when the run ends.
+    #[cfg(test)]
+    pub(super) fn set_keep_chips(&self, keep: bool) {
+        self.0.subs.keep_chips.store(keep, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Switch the automatic tidy-up of finished subagents on or off (on by default).
