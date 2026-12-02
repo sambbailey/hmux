@@ -40,6 +40,7 @@ import type {
   UsageStatusDto,
   WorkspaceDto,
   WorkspaceIdEvent,
+  AgentToastEvent,
 } from './api.service';
 import type { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { removeMessage, type WorkspaceMenuHandlers, type WorkspaceMenuService } from './workspace-menu.service';
@@ -781,6 +782,9 @@ export class MockHmuxApi implements Api {
   }
   onFocusAgent(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on('focus-agent', cb);
+  }
+  onAgentToast(cb: (e: AgentToastEvent) => void): Promise<Unlisten> {
+    return this.on('agent-toast', cb);
   }
   onPaneExited(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on('pane-exited', cb);

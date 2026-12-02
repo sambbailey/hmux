@@ -92,6 +92,7 @@ function setup(
     onSettingsChanged: async (cb: any) => ((handlers['settings'] = cb), () => {}),
     onAgentStatus: async (cb: any) => ((handlers['status'] = cb), () => {}),
     onFocusAgent: async (cb: any) => ((handlers['focus'] = cb), () => {}),
+    onAgentToast: async (cb: any) => ((handlers['toast'] = cb), () => {}),
     onPaneExited: async () => () => {},
     onFileDrop: async (cb: any) => ((handlers['drop'] = cb), () => {}),
     onAgentRemoved: async (cb: any) => ((handlers['removed'] = cb), () => {}),
@@ -467,6 +468,102 @@ describe('AppComponent', () => {
         toast(f)!.querySelector<HTMLButtonElement>('button')!.click();
         await settle(f);
         expect(toast(f)).toBeNull();
+      });
+    });
+
+    describe('agent toasts', () => {
+      const stack = (f: any) => Array.from((f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.agent-toast'));
+      const ev = (n: number, kind = 'done') => ({ agentId: 'a2', title: `T${n}`, body: `B${n}`, kind });
+
+      it('shows_a_toast_with_title_and_body_for_an_agent_alert', async () => {
+        const h = setup(twoAgents);
+        const f = await render();
+        h['toast'](ev(1));
+        f.detectChanges();
+        expect(stack(f).length).toBe(1);
+        expect(stack(f)[0].textContent).toContain('T1');
+        expect(stack(f)[0].textContent).toContain('B1');
+        expect(stack(f)[0].getAttribute('role')).toBe('status');
+      });
+
+      it('keeps_only_the_three_newest', async () => {
+        const h = setup(twoAgents);
+        const f = await render();
+        [1, 2, 3, 4].forEach((n) => h['toast'](ev(n)));
+        f.detectChanges();
+        expect(f.componentInstance.agentToasts().map((t) => t.title)).toEqual(['T2', 'T3', 'T4']);
+        expect(stack(f).length).toBe(3);
+      });
+
+      it('auto_hides_after_six_seconds', async () => {
+        const h = setup(twoAgents);
+        const f = await render();
+        vi.useFakeTimers();
+        try {
+          h['toast'](ev(1));
+          vi.advanceTimersByTime(5999);
+          expect(f.componentInstance.agentToasts().length).toBe(1);
+          vi.advanceTimersByTime(1);
+          expect(f.componentInstance.agentToasts().length).toBe(0);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('click_focuses_the_agent_and_removes_the_toast', async () => {
+        const h = setup(twoAgents);
+        const f = await render();
+        h['toast'](ev(1));
+        f.detectChanges();
+        stack(f)[0].querySelector<HTMLElement>('.toast-body')!.click();
+        f.detectChanges();
+        expect(f.componentInstance.selectedId()).toBe('a2');
+        expect(f.componentInstance.agentToasts().length).toBe(0);
+      });
+
+      it('dismiss_button_removes_only_that_toast_and_does_not_focus', async () => {
+        const h = setup(twoAgents);
+        const f = await render();
+        h['toast'](ev(1));
+        h['toast'](ev(2));
+        f.detectChanges();
+        stack(f)[0].querySelector<HTMLButtonElement>('.toast-close')!.click();
+        f.detectChanges();
+        expect(f.componentInstance.agentToasts().map((t) => t.title)).toEqual(['T2']);
+        expect(f.componentInstance.selectedId()).toBe('a1');
+      });
+
+      it('needs_you_toast_has_needs_class_and_done_toast_has_done_class', async () => {
+        const h = setup(twoAgents);
+        const f = await render();
+        h['toast'](ev(1, 'needs-you'));
+        h['toast'](ev(2, 'done'));
+        f.detectChanges();
+        expect(stack(f)[0].classList.contains('needs')).toBe(true);
+        expect(stack(f)[1].classList.contains('done')).toBe(true);
+        expect(stack(f)[1].classList.contains('needs')).toBe(false);
+      });
+
+      it('update_toast_and_agent_toast_coexist', async () => {
+        const h = setup(twoAgents, { updatedTo: vi.fn(async () => '0.3.8') });
+        const f = await render();
+        await settle(f);
+        h['toast'](ev(1));
+        f.detectChanges();
+        expect(f.componentInstance.toast()).toBe('Updated to hmux 0.3.8');
+        stack(f)[0].querySelector<HTMLButtonElement>('.toast-close')!.click();
+        f.detectChanges();
+        expect(stack(f).length).toBe(0);
+        expect(f.componentInstance.toast()).toBe('Updated to hmux 0.3.8');
+      });
+
+      it('click_on_a_deleted_agent_does_not_throw', async () => {
+        const h = setup(twoAgents);
+        const f = await render();
+        h['toast']({ agentId: 'gone', title: 'T', body: 'B', kind: 'done' });
+        f.detectChanges();
+        expect(() => stack(f)[0].querySelector<HTMLElement>('.toast-body')!.click()).not.toThrow();
+        expect(f.componentInstance.agentToasts().length).toBe(0);
       });
     });
 

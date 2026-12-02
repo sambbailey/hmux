@@ -244,6 +244,13 @@ export interface AgentStatusEvent {
   /** Absent (older backend) leaves the agent's flag unchanged. */
   claudeActive?: boolean;
 }
+/** An in-app alert for an agent that finished or needs you (`agent-toast`). */
+export interface AgentToastEvent {
+  agentId: string;
+  title: string;
+  body: string;
+  kind: 'needs-you' | 'done';
+}
 export interface AgentIdEvent {
   agentId: string;
 }
@@ -626,6 +633,9 @@ export class HmuxApi {
   }
   onFocusAgent(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on<AgentIdEvent>('focus-agent', cb);
+  }
+  onAgentToast(cb: (e: AgentToastEvent) => void): Promise<Unlisten> {
+    return this.on<AgentToastEvent>('agent-toast', cb);
   }
   onPaneExited(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on<AgentIdEvent>('pane-exited', cb);
