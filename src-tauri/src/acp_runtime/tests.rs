@@ -294,9 +294,13 @@ struct RecSink {
     settings: Mutex<Vec<hmux_core::settings::Settings>>,
     queues: Mutex<Vec<(String, Vec<AcpQueued>)>>,
     sub_events: Mutex<Vec<String>>,
+    toasts: Mutex<Vec<crate::hooks_runtime::AgentToastEvent>>,
 }
 
 impl AcpSink for RecSink {
+    fn agent_toast(&self, event: crate::hooks_runtime::AgentToastEvent) {
+        lock(&self.toasts).push(event);
+    }
     fn blocks_changed(&self, _agent_id: &str, _from: usize) {
         self.blocks.fetch_add(1, Ordering::SeqCst);
     }
@@ -647,6 +651,23 @@ fn concurrent_permission_requests_queue_and_cancel_answers_all() {
     let answers = lock(&f.fake.seen).permission_answers.clone();
     assert_eq!(answers.len(), 2);
     assert_eq!(answers[1]["result"]["outcome"]["outcome"], "cancelled");
+}
+
+#[test]
+fn active_unfocused_sdk_alert_toasts_instead_of_banner() {
+    let f = fx(Script { two_permissions: true, ..Script::default() });
+    {
+        let mut v = lock(&f.core.view);
+        v.app_active = true;
+        v.focused_agent = None;
+    }
+    f.rt.prompt(&f.id, "go").unwrap();
+    wait_for("toast", || !lock(&f.sink.toasts).is_empty());
+    let toasts = lock(&f.sink.toasts).clone();
+    assert_eq!(toasts[0].agent_id, f.id);
+    assert_eq!(toasts[0].kind, "needs-you");
+    assert!(lock(&f.banners.0).is_empty(), "{:?}", lock(&f.banners.0));
+    f.rt.cancel(&f.id);
 }
 
 #[test]

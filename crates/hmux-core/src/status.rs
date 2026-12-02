@@ -83,9 +83,24 @@ fn summarize(m: &str) -> Option<String> {
     }
 }
 
-/// `!(view.pane_focused && view.app_active)`
-pub fn should_banner(view: ViewCtx) -> bool {
-    !(view.pane_focused && view.app_active)
+/// How an alert reaches the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertSurface {
+    /// macOS notification banner (hmux is not the active app).
+    Banner,
+    /// In-app toast (hmux is active but the agent's pane is not focused).
+    Toast,
+    /// The user is already looking at the agent.
+    None,
+}
+
+/// App inactive -> `Banner`; active but pane unfocused -> `Toast`; else `None`.
+pub fn alert_surface(view: ViewCtx) -> AlertSurface {
+    match (view.pane_focused, view.app_active) {
+        (_, false) => AlertSurface::Banner,
+        (false, true) => AlertSurface::Toast,
+        (true, true) => AlertSurface::None,
+    }
 }
 
 /// `Done -> Idle`, else unchanged.
@@ -211,9 +226,14 @@ mod tests {
         }
     }
     #[test]
-    fn should_banner_suppressed_only_when_focused_and_active() {
-        for (f, a, want) in [(true, true, false), (true, false, true), (false, true, true), (false, false, true)] {
-            assert_eq!(should_banner(ViewCtx { pane_focused: f, app_active: a }), want);
+    fn alert_surface_toast_only_when_active_and_not_focused() {
+        for (f, a, want) in [
+            (true, true, AlertSurface::None),
+            (true, false, AlertSurface::Banner),
+            (false, true, AlertSurface::Toast),
+            (false, false, AlertSurface::Banner),
+        ] {
+            assert_eq!(alert_surface(ViewCtx { pane_focused: f, app_active: a }), want);
         }
     }
     #[test]

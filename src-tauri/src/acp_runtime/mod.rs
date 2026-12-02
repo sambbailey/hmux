@@ -286,6 +286,8 @@ pub trait AcpSink: Send + Sync {
     fn queue_changed(&self, agent_id: &str, queue: &[AcpQueued]);
     /// The set or state of the lead's subagents changed (the view asks again).
     fn subagents_changed(&self, lead_id: &str);
+    /// An alert should show as an in-app toast (as `agent-toast`).
+    fn agent_toast(&self, _event: crate::hooks_runtime::AgentToastEvent) {}
 }
 
 /// A started adapter: its pipes and a way to end it.
@@ -405,6 +407,9 @@ struct StatusSink<'a>(&'a dyn AcpSink);
 impl EventSink for StatusSink<'_> {
     fn agent_status(&mut self, agent_id: &str, status: Status, _claude_active: bool) {
         self.0.agent_status(agent_id, status);
+    }
+    fn agent_toast(&mut self, event: crate::hooks_runtime::AgentToastEvent) {
+        self.0.agent_toast(event);
     }
 }
 
