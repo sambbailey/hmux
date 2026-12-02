@@ -679,7 +679,8 @@ impl Store {
         None
     }
 
-    /// Marks agents whose session is not live as Stopped; returns orphan
+    /// Marks agents whose session is not live as Stopped (and Stopped ones whose
+    /// session is live Idle); returns orphan
     /// hmux sessions (`hmx-`, or Mavvy's `mvy-` / Agmen's `agm-`; see
     /// [`crate::ids::is_session_name`]).
     pub fn reconcile(&mut self, live_sessions: &[String]) -> Vec<String> {
@@ -688,6 +689,10 @@ impl Store {
             // Claude (ACP) tabs have no tmux session to be live.
             if a.has_tmux() && !live_sessions.contains(&a.session) && a.status != Status::Stopped {
                 a.status = Status::Stopped;
+                a.status_changed_ms = now;
+            } else if a.has_tmux() && live_sessions.contains(&a.session) && a.status == Status::Stopped {
+                // Wrongly stopped (a check that raced its creation): the session is alive.
+                a.status = Status::Idle;
                 a.status_changed_ms = now;
             }
             if a.status == Status::Stopped {
@@ -935,6 +940,18 @@ mod tests {
         assert!(orphans.is_empty());
         assert_eq!(s.agent(&a).unwrap().status, Status::Stopped);
         assert_eq!(s.agent(&b).unwrap().status, Status::Running);
+    }
+
+    #[test]
+    fn reconcile_revives_stopped_agent_whose_session_is_live() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("p", d.path()).unwrap().0;
+        let a = s.add_agent(&ws, None, AgentKind::Shell).unwrap();
+        s.agent_mut(&a).unwrap().status = Status::Stopped;
+        let live = vec![s.agent(&a).unwrap().session.clone()];
+        s.reconcile(&live);
+        assert_eq!(s.agent(&a).unwrap().status, Status::Idle);
     }
 
     #[test]
