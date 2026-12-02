@@ -40,6 +40,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     acpPrompt: vi.fn().mockResolvedValue(undefined),
     acpCancel: vi.fn().mockResolvedValue(undefined),
     acpPermission: vi.fn().mockResolvedValue(undefined),
+    acpAnswerQuestion: vi.fn().mockResolvedValue(undefined),
     acpResume: vi.fn().mockResolvedValue(false),
     restartAgent: vi.fn().mockResolvedValue(undefined),
     onAcpBlocks: vi.fn((cb: (e: AcpBlocksEvent) => void) => ((onBlocks = cb), Promise.resolve(() => {}))),
@@ -333,6 +334,43 @@ describe('ChatPaneComponent', () => {
     expect(buttons[0].classList).toContain('primary');
     buttons[2].click();
     expect(t.api.acpPermission).toHaveBeenCalledWith('a1', '900', 'reject');
+  });
+
+  const QUESTION: AcpTabState = {
+    type: 'question',
+    request_id: '41',
+    message: 'Which colour?',
+    fields: [{ key: 'question_0', title: 'Colour', kind: 'single', options: [{ value: 'Red', title: 'Red' }, { value: 'Blue', title: 'Blue' }] }],
+  };
+
+  it('question_state_shows_card_and_answer_calls_api', async () => {
+    const t = setup(QUESTION);
+    await flush(t.f);
+    const card = q(t.el, 'hmx-question-card')!;
+    expect(card.textContent).toContain('Which colour?');
+    qa(card, 'input[type=radio]')[1].click();
+    await flush(t.f);
+    q(card, 'button[type=submit]')!.click();
+    expect(t.api.acpAnswerQuestion).toHaveBeenCalledWith('a1', '41', 'accept', { question_0: 'Blue' });
+  });
+
+  it('skip_calls_api_with_decline', async () => {
+    const t = setup(QUESTION);
+    await flush(t.f);
+    qa(q(t.el, 'hmx-question-card')!, 'button').find((b) => b.textContent!.trim() === 'Skip')!.click();
+    expect(t.api.acpAnswerQuestion).toHaveBeenCalledWith('a1', '41', 'decline');
+  });
+
+  it('question_state_queues_typed_messages_and_esc_stops_like_permission', async () => {
+    const t = setup(QUESTION);
+    await flush(t.f);
+    expect(q(t.el, '.f-status')!.textContent).toContain('Waiting for your answer');
+    type(t.el, 'later');
+    key(t.el, 'Enter');
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'later', []);
+    await flush(t.f);
+    key(t.el, 'Escape');
+    expect(t.api.acpCancel).toHaveBeenCalledWith('a1');
   });
 
   it('not_logged_in_shows_log_in_button', async () => {
