@@ -602,7 +602,7 @@ impl AcpRuntime {
             self.release_waits(agent_id);
         }
         if tab.parent.is_some() && origin == Origin::Owner {
-            tab.owner_touched = true;
+            self.mark_owner_touched(agent_id, tab);
         }
         if matches!(origin, Origin::Lead | Origin::Owner) {
             // Someone above the team spoke: peers may talk freely again.
@@ -1406,6 +1406,11 @@ impl AcpRuntime {
                     // The turn the previous hmux saved and never saw end: its origin is back, so
                     // its end (live or later in this replay) reaches the lead as it would have.
                     tab.turn_origin = self.saved_turn_origin(agent_id, n);
+                    if tab.turn_origin == Some(Origin::Owner) {
+                        // The owner typed to it before the restart (a store from before
+                        // `owner_touched` was kept may not say so): it stays open.
+                        self.mark_owner_touched(agent_id, tab);
+                    }
                 }
                 if kind == Pending::Prompt {
                     let text: Vec<&str> = msg

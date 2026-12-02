@@ -125,7 +125,14 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
             let m: Value = serde_json::from_str(&line).unwrap();
             let method = m["method"].as_str().map(str::to_string);
             if let Some(meth) = &method {
-                lock(&seen).methods.push(meth.clone());
+                // Under one lock with the method: a test that sees the prompt counted also
+                // sees its text.
+                let mut s = lock(&seen);
+                s.methods.push(meth.clone());
+                if meth == "session/prompt" {
+                    s.last_prompt = Some(m["params"]["prompt"].clone());
+                    s.prompt_texts.push(m["params"]["prompt"][0]["text"].as_str().unwrap_or_default().to_string());
+                }
             }
             let id = m.get("id").cloned();
             match (method.as_deref(), id) {
@@ -189,8 +196,6 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                     }
                 }
                 (Some("session/prompt"), Some(id)) => {
-                    lock(&seen).last_prompt = Some(m["params"]["prompt"].clone());
-                    lock(&seen).prompt_texts.push(m["params"]["prompt"][0]["text"].as_str().unwrap_or_default().to_string());
                     if let Some(msg) = &script.crash_with {
                         writeln!(err, "{msg}").unwrap();
                         err.flush().unwrap();
@@ -2816,7 +2821,8 @@ fn teammate_turn_carries_its_pending_notes() {
     }
     f.rt.prompt(&s.id, "hey").unwrap();
     wait_for("prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "hey" || t.ends_with("hey")));
-    let t = lock(&f.fake.seen).prompt_texts.last().cloned().unwrap();
+    // The teammate's own turn, not a wake-up its lead may get once it answers.
+    let t = lock(&f.fake.seen).prompt_texts.iter().rev().find(|t| t.as_str() == "hey" || t.ends_with("hey")).cloned().unwrap();
     assert!(t.contains("<hmux-note>[Teammate"), "{t}");
 }
 
@@ -3458,12 +3464,14 @@ fn a_subagent_turn_that_finished_while_closed_does_not_wake_the_lead() {
     let h = attach(&f, vec![(sub.clone(), vec![sent(prompt_req(4, "do it")), out(chunk("done it")), out(end_turn(4)), LIVE.into()])]);
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("sub idle", || lock(&f.sink.statuses).iter().any(|(a, s)| *a == sub && *s == Status::Idle));
+    // An idle, untouched subagent nobody is looking at goes after the leave grace (0 here),
+    // reconnected or not.
+    wait_for("sub tidied", || h[&sub].killed.load(Ordering::SeqCst));
     settle();
     let info = lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.clone().unwrap();
     assert!(info.pending_wakes.is_empty(), "no wake: {:?}", info.pending_wakes);
     assert!(info.pending_notes.is_empty(), "no note");
-    assert_eq!(f.rt.state(&sub), AcpTabState::Ready);
-    assert!(!h[&sub].killed.load(Ordering::SeqCst), "not tidied");
+    assert_eq!(f.rt.state(&sub), AcpTabState::NotStarted);
     assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted, "the lead is not started");
 }
 
@@ -3595,11 +3603,12 @@ fn a_turn_the_previous_hmux_already_reported_is_not_reported_again() {
     let h = attach(&f, vec![(sub.clone(), vec![sent(prompt_req(4, "do it")), out(chunk("done it")), out(end_turn(4)), LIVE.into()])]);
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("sub idle", || lock(&f.sink.statuses).iter().any(|(a, s)| *a == sub && *s == Status::Idle));
+    // Idle and untouched: closed after the leave grace (0 here) like any other.
+    wait_for("sub tidied", || h[&sub].killed.load(Ordering::SeqCst));
     settle();
     let info = lead_info(&f);
     assert!(info.pending_wakes.is_empty() && info.pending_notes.is_empty());
     assert_eq!(lead_prompts_with(&f, REPORT), 0);
-    assert!(!h[&sub].killed.load(Ordering::SeqCst), "not tidied");
     assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted, "the lead is not started");
 }
 
@@ -3630,6 +3639,105 @@ fn owner_typed_turn_at_reconnect_does_not_wake_the_lead() {
     assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted, "the lead is not started");
     assert!(!h[&done].killed.load(Ordering::SeqCst) && !h[&running].killed.load(Ordering::SeqCst), "owner turns are not tidied");
     assert_eq!((stored_turn(&f, &done), stored_turn(&f, &running)), (None, None));
+}
+
+/// hmux restarts: a fresh runtime over the same store (tabs, tokens and timers are gone),
+/// set up as `fx` sets one up.
+fn restarted(f: Fx) -> Fx {
+    let (l, fake) = launcher(Script { lead_id: f.id.clone(), ..Script::default() });
+    let rt = AcpRuntime::new(f.core.clone(), f.sink.clone(), l);
+    rt.set_auto_tidy(false);
+    rt.set_tidy_delays(0, 0);
+    rt.set_keep_chips(true);
+    Fx { rt, fake, ..f }
+}
+
+fn stored_owner_touched(f: &Fx, sub: &str) -> bool {
+    lock(&f.core.store).agent(&AgentId(sub.to_string())).unwrap().acp.as_ref().unwrap().owner_touched
+}
+
+#[test]
+fn a_subagent_the_owner_typed_to_is_never_auto_closed_after_a_reconnect() {
+    let f = fx(Script::default());
+    let s = spawn(&f, "helper", "go");
+    sub_ready(&f, &s);
+    assert!(!stored_owner_touched(&f, &s.id), "the lead's turn alone does not count");
+    f.rt.prompt(&s.id, "and this too").unwrap();
+    wait_for("owner turn done", || f.rt.state(&s.id) == AcpTabState::Ready && prompt_blocks(&f, &s.id) == 2);
+    assert!(stored_owner_touched(&f, &s.id), "kept in the store");
+    let f = restarted(f);
+    f.rt.set_auto_tidy(true);
+    f.rt.set_keep_chips(false);
+    // Its host kept running; the log has no turn hmux still owes anyone.
+    let h = attach(&f, vec![(s.id.clone(), vec![sent(prompt_req(4, "and this too")), out(chunk("ok")), out(end_turn(4)), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("sub ready", || f.rt.state(&s.id) == AcpTabState::Ready);
+    for _ in 0..3 {
+        f.rt.tidy_due();
+        settle();
+    }
+    assert!(!h[&s.id].killed.load(Ordering::SeqCst), "never auto-closed");
+    assert_eq!(f.rt.state(&s.id), AcpTabState::Ready);
+    assert!(f.rt.subagents(&f.id)[0].owner_touched);
+}
+
+#[test]
+fn a_stopped_subagent_the_owner_typed_to_keeps_its_chip_after_a_restart() {
+    let f = fx(Script::default());
+    let typed = stored_sub(&f, "typed");
+    let plain = stored_sub(&f, "plain");
+    lock(&f.core.store).agent_mut(&AgentId(typed.clone())).unwrap().acp.as_mut().unwrap().owner_touched = true;
+    f.rt.set_auto_tidy(true);
+    f.rt.set_keep_chips(false);
+    // The lead's run is over (idle, nothing owed, no subagent up): chips go, except the typed-to one.
+    f.rt.tidy_due();
+    let left: Vec<String> = f.rt.subagents(&f.id).into_iter().map(|s| s.id).collect();
+    assert_eq!(left, vec![typed.clone()], "{plain} removed, {typed} kept");
+    assert!(f.rt.subagents(&f.id)[0].owner_touched, "the lead's view says so before its tab exists");
+}
+
+#[test]
+fn a_reconnected_subagent_finishing_a_lead_turn_gets_the_finish_grace_and_reports_once() {
+    let f = fx(Script::default());
+    f.rt.set_tidy_delays(800, 0);
+    f.rt.set_auto_tidy(true);
+    let sub = stored_sub(&f, "helper");
+    set_turn(&f, &sub, "lead", 4);
+    let mut h = attach(&f, vec![(sub.clone(), vec![sent(prompt_req(4, "do it")), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("sub running", || f.rt.state(&sub) == AcpTabState::Running);
+    let live = h.get_mut(&sub).unwrap();
+    live.send(&out(chunk("done it")));
+    live.send(&out(end_turn(4)));
+    wait_for("sub finished", || f.rt.state(&sub) == AcpTabState::Ready);
+    let finished = Instant::now();
+    wait_for("lead woken with the report", || lead_prompts_with(&f, REPORT) == 1);
+    std::thread::sleep(Duration::from_millis(300).saturating_sub(finished.elapsed()));
+    assert!(!h[&sub].killed.load(Ordering::SeqCst), "up for the finish grace, not the leave grace");
+    wait_for("sub tidied after the finish grace", || h[&sub].killed.load(Ordering::SeqCst));
+    assert!(finished.elapsed() >= Duration::from_millis(700), "closed after {:?}", finished.elapsed());
+    assert_eq!(stored_turn(&f, &sub), None);
+    settle();
+    assert_eq!(lead_prompts_with(&f, REPORT), 1, "reported once");
+}
+
+#[test]
+fn a_lead_turn_that_finished_while_closed_gets_the_finish_grace_from_the_reconnect() {
+    let f = fx(Script::default());
+    f.rt.set_tidy_delays(800, 0);
+    f.rt.set_auto_tidy(true);
+    let sub = stored_sub(&f, "helper");
+    set_turn(&f, &sub, "lead", 4);
+    let h = attach(&f, vec![(sub.clone(), vec![sent(prompt_req(4, "do it")), out(chunk("done it")), out(end_turn(4)), LIVE.into()])]);
+    let start = Instant::now();
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("lead woken with the report", || lead_prompts_with(&f, REPORT) == 1);
+    std::thread::sleep(Duration::from_millis(300).saturating_sub(start.elapsed()));
+    assert!(!h[&sub].killed.load(Ordering::SeqCst), "up for the finish grace");
+    wait_for("sub tidied after the finish grace", || h[&sub].killed.load(Ordering::SeqCst));
+    assert!(start.elapsed() >= Duration::from_millis(700), "closed after {:?}", start.elapsed());
+    settle();
+    assert_eq!(lead_prompts_with(&f, REPORT), 1, "reported once");
 }
 
 #[test]

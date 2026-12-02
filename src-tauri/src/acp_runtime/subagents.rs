@@ -401,8 +401,21 @@ impl AcpRuntime {
     pub(super) fn adopt_parent(&self, agent_id: &str, tab: &mut Tab) {
         if tab.parent.is_none() {
             tab.parent = self.parent_of(agent_id);
-            tab.teammate = lock(&self.0.core.store).agent(&AgentId(agent_id.to_string())).and_then(|a| a.acp.as_ref()).is_some_and(|i| i.teammate);
+            let store = lock(&self.0.core.store);
+            let info = store.agent(&AgentId(agent_id.to_string())).and_then(|a| a.acp.as_ref());
+            tab.teammate = info.is_some_and(|i| i.teammate);
+            // Typed to by the owner before an hmux restart: still never auto-closed.
+            tab.owner_touched |= info.is_some_and(|i| i.owner_touched);
         }
+    }
+
+    /// The owner typed to this subagent: it is never auto-closed, also after a restart.
+    pub(super) fn mark_owner_touched(&self, agent_id: &str, tab: &mut Tab) {
+        if tab.owner_touched {
+            return;
+        }
+        tab.owner_touched = true;
+        self.with_info(agent_id, |i| i.owner_touched = true);
     }
 
     /// Record how the tab's turn ended, wake anyone waiting on it, and route
@@ -657,6 +670,11 @@ impl AcpRuntime {
         let mut due = lock(&self.0.subs.tidy);
         let mut stop = Vec::new();
         for (id, t) in tabs.iter() {
+            if t.quiet || t.reattaching {
+                // Still being rebuilt from its host's log: not idle yet, and a finish grace
+                // set by a turn that ended in the log is kept.
+                continue;
+            }
             let tidyable = t.parent.is_some() && !t.teammate && !t.owner_touched && t.conn.is_some();
             let idle = t.turn_origin.is_none() && t.queued.is_none() && t.queue.is_empty() && t.state() == AcpTabState::Ready;
             if !tidyable || !idle || focused.as_deref() == Some(id.as_str()) {
@@ -711,7 +729,7 @@ impl AcpRuntime {
             for s in subs {
                 let id = s.id.0.as_str();
                 let teammate = s.acp.as_ref().is_some_and(|i| i.teammate);
-                let touched = tabs.get(id).is_some_and(|t| t.owner_touched);
+                let touched = tabs.get(id).is_some_and(|t| t.owner_touched) || s.acp.as_ref().is_some_and(|i| i.owner_touched);
                 if !teammate && !touched && !up(id) && focused != Some(id) {
                     out.push((lead.to_string(), id.to_string()));
                 }
@@ -1060,22 +1078,24 @@ impl AcpRuntime {
 
     /// The lead's subagents, oldest first.
     pub fn subagents(&self, lead: &str) -> Vec<SubagentInfo> {
-        let subs: Vec<(String, String, bool, bool, Option<String>)> = lock(&self.0.core.store)
+        type Row = (String, String, bool, bool, Option<String>, bool);
+        let subs: Vec<Row> = lock(&self.0.core.store)
             .subagents_of(&AgentId(lead.to_string()))
             .iter()
             .map(|a| {
                 let i = a.acp.as_ref();
-                (a.id.0.clone(), a.name.clone(), i.is_some_and(|i| i.teammate), i.is_some_and(|i| i.ended), i.and_then(|i| i.worktree.as_ref()).map(|w| w.branch.clone()))
+                let touched = i.is_some_and(|i| i.owner_touched);
+                (a.id.0.clone(), a.name.clone(), i.is_some_and(|i| i.teammate), i.is_some_and(|i| i.ended), i.and_then(|i| i.worktree.as_ref()).map(|w| w.branch.clone()), touched)
             })
             .collect();
         let tabs = lock(&self.0.tabs);
         subs.into_iter()
-            .map(|(id, name, teammate, ended, worktree_branch)| {
+            .map(|(id, name, teammate, ended, worktree_branch, touched)| {
                 let t = tabs.get(&id);
                 SubagentInfo {
                     state: t.map(Tab::state).unwrap_or(AcpTabState::NotStarted),
                     origin_running: t.and_then(|t| t.turn_origin),
-                    owner_touched: t.is_some_and(|t| t.owner_touched),
+                    owner_touched: touched || t.is_some_and(|t| t.owner_touched),
                     id,
                     name,
                     teammate,

@@ -56,6 +56,10 @@ pub struct AcpAgentInfo {
     /// its lead the way it would have without the restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<PersistedTurn>,
+    /// The owner typed to this subagent: hmux never closes it on its own. Kept so
+    /// that still holds after an hmux restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owner_touched: bool,
 }
 
 /// A subagent turn in progress, as saved: who started it and the JSON-RPC id
@@ -799,6 +803,18 @@ mod tests {
         let with = AcpAgentInfo { turn: Some(PersistedTurn { origin: "lead".into(), prompt_id: 7 }), ..old };
         let raw = serde_json::to_string(&with).unwrap();
         assert!(raw.contains(r#""turn":{"origin":"lead","prompt_id":7}"#), "{raw}");
+        let back: AcpAgentInfo = serde_json::from_str(&raw).unwrap();
+        assert_eq!(back, with);
+    }
+
+    #[test]
+    fn owner_touched_defaults_to_false_and_round_trips() {
+        let old: AcpAgentInfo = serde_json::from_str(r#"{"agent":"claude","session_id":"s1","parent_id":"a1"}"#).unwrap();
+        assert!(!old.owner_touched);
+        assert!(serde_json::to_value(&old).unwrap().get("owner_touched").is_none(), "no key when unset");
+        let with = AcpAgentInfo { owner_touched: true, ..old };
+        let raw = serde_json::to_string(&with).unwrap();
+        assert!(raw.contains(r#""owner_touched":true"#), "{raw}");
         let back: AcpAgentInfo = serde_json::from_str(&raw).unwrap();
         assert_eq!(back, with);
     }
