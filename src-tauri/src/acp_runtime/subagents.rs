@@ -298,7 +298,8 @@ impl AcpRuntime {
         };
         let servers = params["mcpServers"].as_array().into_iter().flatten();
         let token = servers
-            .filter(|s| env(s, "HMUX_AGENT_ID").is_none_or(|id| id == agent_id))
+            // Only a server hmux made for this very agent.
+            .filter(|s| env(s, "HMUX_AGENT_ID").as_deref() == Some(agent_id))
             .find_map(|s| env(s, "HMUX_MCP_TOKEN"))
             .filter(|t| !t.is_empty());
         if let Some(t) = token {
@@ -603,8 +604,10 @@ impl AcpRuntime {
         for lead in due {
             let idle = matches!(self.state(&lead), AcpTabState::Ready | AcpTabState::NotStarted);
             // A lead the owner stopped stays stopped; its wake-ups wait for the next start.
-            let owner_stopped = lock(&self.0.tabs).get(&lead).is_some_and(|t| t.owner_stopped);
-            if !idle || owner_stopped {
+            // A lead still replaying (or reconnecting) may look Ready but isn't live: its
+            // own `on_live` delivers them, once, in one wake.
+            let held = lock(&self.0.tabs).get(&lead).is_some_and(|t| t.owner_stopped || t.quiet || t.reattaching);
+            if !idle || held {
                 continue;
             }
             // Not drained here: they leave the store when the prompt is written (flush_notes).

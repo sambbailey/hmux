@@ -1498,6 +1498,9 @@ impl AcpRuntime {
             self.send_held_input(agent_id, tab);
         }
         eventlog::log(format!("acp {agent_id} live again gen {gen}"));
+        // Wakes held back while it reconnected (see `deliver_to`) go out now.
+        self.mark_due(agent_id);
+        self.deliver_due();
         true
     }
 
