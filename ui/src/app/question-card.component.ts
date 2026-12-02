@@ -94,11 +94,13 @@ let nextId = 0;
     </form>
   `,
   styles: `
-    :host { display: block; width: 100%; max-width: min(100%, 640px); box-sizing: border-box; padding-bottom: 20px; }
+    /* Sits just above the message box, with a small gap. */
+    :host { display: block; width: 100%; box-sizing: border-box; margin-bottom: 8px; }
     .q {
-      margin: 10px 0 6px; border-radius: 8px; overflow: hidden;
-      background: var(--pane-bg); border: 1px solid var(--border); animation: fade-in 160ms var(--ease);
+      display: flex; flex-direction: column; max-height: 55vh; border-radius: 8px; overflow: hidden;
+      background: #111113; border: 1px solid var(--field-border); animation: fade-in 160ms var(--ease);
     }
+    .q-body { flex: 1; min-height: 0; overflow-y: auto; }
     .q-head {
       display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px;
       background: var(--surface); border-bottom: 1px solid var(--hairline);

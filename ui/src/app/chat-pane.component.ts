@@ -118,9 +118,6 @@ export class ChatDrafts {
           </div>
         </div>
       }
-      @if (question(); as qc) {
-        <hmx-question-card [card]="qc" (answer)="answerQuestion(qc.request_id, $event)" (skip)="skipQuestion(qc.request_id)" />
-      }
     </div>
     @if (notice(); as n) {
       <div class="notice" role="status" [attr.data-kind]="n.kind">
@@ -148,6 +145,9 @@ export class ChatDrafts {
         <div class="slash">
           <hmx-command-menu #menu [sections]="slashSections()" ariaLabel="Commands" listId="hmx-slash-list" (picked)="onPick($event)" (closed)="slashDismissed.set(true)" />
         </div>
+      }
+      @if (question(); as qc) {
+        <hmx-question-card [card]="qc" (answer)="answerQuestion(qc.request_id, $event)" (skip)="skipQuestion(qc.request_id)" />
       }
       @if (queue().length) {
         <div class="queue" [class.open]="queueOpen()">
@@ -336,10 +336,9 @@ export class ChatDrafts {
     .row { display: flex; align-items: stretch; gap: 8px; min-height: 66px; }
     .actions { flex: none; display: flex; flex-direction: column; justify-content: space-between; align-items: center; }
     .expand {
-      flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 7px;
+      flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 5px;
       background: transparent; color: var(--text-3); cursor: default; transition: background-color 120ms var(--ease), color 120ms var(--ease);
     }
-    .expand { border-radius: 5px; }
     .expand:hover { background: var(--hover); color: var(--text); }
     .expand:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     /* Expanded: a tall editor; expand at the top right, send at the bottom right. */
@@ -386,8 +385,7 @@ export class ChatDrafts {
       background: #111113; border: 1px solid var(--field-border); border-bottom: 0; border-radius: 8px 8px 0 0;
       font-size: calc(12.5px * var(--text-scale, 1)); animation: fade-in 120ms var(--ease);
     }
-    .box.joined { border-top-left-radius: 0; border-top-right-radius: 0; }
-    .q-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; padding: 0 6px 0 8px; }
+    .box.joined { border-top-left-radius: 0; border-top-right-radius: 0; }    .q-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; padding: 0 6px 0 8px; }
     .queue.open .q-head { border-bottom: 1px solid var(--border); }
     .q-toggle {
       display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; border: 0; border-radius: 5px; background: transparent;
