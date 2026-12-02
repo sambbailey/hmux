@@ -1,6 +1,6 @@
 # In-app toasts when an agent finishes or needs you — Design (short)
 
-*Date: 2026-12-01 · Status: approved by owner*
+*Date: 2026-12-01 · Status: built*
 
 ## Intent
 While hmux is the front app, the owner gets no notice when an agent in another workspace (or another tab) finishes: hmux asks for a macOS banner (`should_banner`: not pane-focused or app inactive), but macOS does not show banners for the frontmost app. Show an in-app toast instead.
