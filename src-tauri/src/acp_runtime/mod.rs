@@ -20,10 +20,12 @@ pub mod subagents;
 pub mod teams;
 pub mod worktree;
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use hmux_core::hook_event::{HookEvent, HookMessage};
 use hmux_core::ids::AgentId;
@@ -452,6 +454,59 @@ impl Tab {
     }
 }
 
+/// A status change the runtime makes. Effects run in the order they were made, and
+/// never while their thread holds a runtime lock (see [`AcpRuntime::run_effects`]).
+enum Effect {
+    /// A synthetic hook event through the hook pipeline (status, alerts, focus rules).
+    Hook(HookMessage),
+    /// A status set directly (roll-ups, reconnects); `if_changed` skips a set to the
+    /// status the agent already has when the effect runs.
+    Status { agent_id: String, status: Status, why: &'static str, if_changed: bool },
+}
+
+thread_local! {
+    /// How many runtime locks (tabs, roll-up, launch) this thread holds right now.
+    static HELD: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The guard of a runtime lock (tabs, roll-up, launch). While a thread holds one, the
+/// effects it makes wait; they run once it releases its last one. An effect refreshes
+/// the view first, which in the app waits for the main thread, and the main thread
+/// takes these locks itself (startup's reconnect and sweep): waiting on it with one
+/// held is a deadlock.
+pub(crate) struct Held<'a, T> {
+    guard: Option<MutexGuard<'a, T>>,
+    rt: &'a AcpRuntime,
+}
+
+impl<T> Deref for Held<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.guard.as_ref().expect("held until dropped")
+    }
+}
+
+impl<T> DerefMut for Held<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.guard.as_mut().expect("held until dropped")
+    }
+}
+
+impl<T> Drop for Held<'_, T> {
+    fn drop(&mut self) {
+        // The lock is released before the effects run.
+        drop(self.guard.take());
+        let left = HELD.with(|h| {
+            let n = h.get().saturating_sub(1);
+            h.set(n);
+            n
+        });
+        if left == 0 {
+            self.rt.run_effects();
+        }
+    }
+}
+
 struct Inner {
     core: Arc<CoreState>,
     sink: Arc<dyn AcpSink>,
@@ -463,6 +518,10 @@ struct Inner {
     /// One launch or reconnect at a time per agent (taken without the tabs lock).
     launch_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     subs: subagents::Shared,
+    /// Status changes waiting to run, oldest first (see [`Effect`]).
+    effects: Mutex<VecDeque<Effect>>,
+    /// Held by the one thread running effects (they run one at a time, in order).
+    effects_running: Mutex<()>,
 }
 
 /// Every Claude tab's adapter connection and conversation.
@@ -498,6 +557,8 @@ impl AcpRuntime {
             next_gen: Mutex::new(0),
             launch_locks: Mutex::new(HashMap::new()),
             subs: Default::default(),
+            effects: Mutex::new(VecDeque::new()),
+            effects_running: Mutex::new(()),
         }));
         // Idle subagents are stopped on a clock too (nothing else may happen when their
         // grace runs out); the thread ends with the runtime.
@@ -510,6 +571,73 @@ impl AcpRuntime {
             }
         });
         rt
+    }
+
+    /// Take a runtime lock (see [`Held`]).
+    pub(crate) fn held<'a, T>(&'a self, m: &'a Mutex<T>) -> Held<'a, T> {
+        let guard = lock(m);
+        HELD.with(|h| h.set(h.get() + 1));
+        Held { guard: Some(guard), rt: self }
+    }
+
+    /// The tabs lock (see [`Held`]).
+    fn tabs(&self) -> Held<'_, HashMap<String, Tab>> {
+        self.held(&self.0.tabs)
+    }
+
+    /// Queue a status change and run it now unless this thread holds a runtime lock.
+    fn effect(&self, e: Effect) {
+        lock(&self.0.effects).push_back(e);
+        self.run_effects();
+    }
+
+    /// Set an agent's status directly, in order with the hook events (see [`Effect`]).
+    pub(super) fn set_status(&self, agent_id: &str, status: Status, why: &'static str, if_changed: bool) {
+        self.effect(Effect::Status { agent_id: agent_id.to_string(), status, why, if_changed });
+    }
+
+    /// Run the queued effects, oldest first, unless this thread holds a runtime lock
+    /// (its last release runs them). One thread runs them at a time; a caller that finds
+    /// one running leaves its effects to it, so it never waits (the runner may be waiting
+    /// on the main thread, and this may be the main thread).
+    fn run_effects(&self) {
+        if HELD.with(Cell::get) > 0 {
+            return;
+        }
+        loop {
+            {
+                let _one = match self.0.effects_running.try_lock() {
+                    Ok(g) => g,
+                    Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => return,
+                };
+                loop {
+                    let Some(e) = lock(&self.0.effects).pop_front() else { break };
+                    self.apply_effect(e);
+                }
+            }
+            // An effect queued while the runner was finishing: run it (nobody else will).
+            if lock(&self.0.effects).is_empty() {
+                return;
+            }
+        }
+    }
+
+    fn apply_effect(&self, e: Effect) {
+        let mut sink = StatusSink(&*self.0.sink);
+        match e {
+            Effect::Hook(msg) => {
+                // The window state is refreshed first, as the terminal hook path does.
+                self.0.sink.refresh_view(&self.0.core);
+                handle_msg_with(&self.0.core, msg, &mut sink, &|_| true);
+            }
+            Effect::Status { agent_id, status, why, if_changed } => {
+                if if_changed && lock(&self.0.core.store).agent(&AgentId(agent_id.clone())).map(|a| a.status) == Some(status) {
+                    return;
+                }
+                let _ = self.0.core.set_status_direct(&agent_id, status, why, &mut sink);
+            }
+        }
     }
 
     fn next_gen(&self) -> u64 {
@@ -525,24 +653,24 @@ impl AcpRuntime {
 
     /// The tab's state.
     pub fn state(&self, agent_id: &str) -> AcpTabState {
-        lock(&self.0.tabs).get(agent_id).map(Tab::state).unwrap_or(AcpTabState::NotStarted)
+        self.tabs().get(agent_id).map(Tab::state).unwrap_or(AcpTabState::NotStarted)
     }
 
     /// The slash commands the tab's adapter advertised.
     pub fn commands(&self, agent_id: &str) -> Vec<AcpCommand> {
-        lock(&self.0.tabs).get(agent_id).map(|t| t.commands.clone()).unwrap_or_default()
+        self.tabs().get(agent_id).map(|t| t.commands.clone()).unwrap_or_default()
     }
 
     /// The session config options the tab's adapter reported.
     pub fn config(&self, agent_id: &str) -> Vec<AcpConfigOption> {
-        lock(&self.0.tabs).get(agent_id).map(|t| t.config.clone()).unwrap_or_default()
+        self.tabs().get(agent_id).map(|t| t.config.clone()).unwrap_or_default()
     }
 
     /// Ask the adapter to set a config option (model, effort). The new list
     /// arrives with the response and as a `config_option_update`.
     pub fn set_config(&self, agent_id: &str, config_id: &str, value: &str) -> Result<(), AcpError> {
         let sid = self.session_id(agent_id).ok_or(AcpError::UnknownAgent)?;
-        let mut tabs = lock(&self.0.tabs);
+        let mut tabs = self.tabs();
         let tab = tabs.get_mut(agent_id).ok_or(AcpError::UnknownAgent)?;
         match tab.state() {
             AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. } => return Err(AcpError::Busy),
@@ -567,12 +695,12 @@ impl AcpRuntime {
 
     /// The tab's blocks from index `from`.
     pub fn blocks(&self, agent_id: &str, from: usize) -> Vec<ChatBlock> {
-        lock(&self.0.tabs).get(agent_id).map(|t| t.conv.blocks_from(from).to_vec()).unwrap_or_default()
+        self.tabs().get(agent_id).map(|t| t.conv.blocks_from(from).to_vec()).unwrap_or_default()
     }
 
     /// The tab's blocks from `from`, and the index to ask from next.
     pub fn blocks_page(&self, agent_id: &str, from: usize) -> (Vec<ChatBlock>, usize) {
-        let tabs = lock(&self.0.tabs);
+        let tabs = self.tabs();
         match tabs.get(agent_id) {
             Some(t) => (t.conv.blocks_from(from).to_vec(), t.conv.len()),
             None => (Vec::new(), 0),
@@ -593,7 +721,7 @@ impl AcpRuntime {
     /// [`AcpRuntime::prompt_with_files`] for a prompt started by `origin`.
     pub(crate) fn prompt_from(&self, agent_id: &str, text: &str, files: &[String], origin: Origin) -> Result<(), AcpError> {
         let cwd = self.agent_cwd(agent_id).ok_or(AcpError::UnknownAgent)?;
-        let mut tabs = lock(&self.0.tabs);
+        let mut tabs = self.tabs();
         let tab = tabs.entry(agent_id.to_string()).or_default();
         self.adopt_parent(agent_id, tab);
         // The owner typing to a lead that is blocked in one of hmux's wait tools frees it
@@ -653,12 +781,12 @@ impl AcpRuntime {
 
     /// Messages waiting for the turn to end, oldest first.
     pub fn queue(&self, agent_id: &str) -> Vec<AcpQueued> {
-        lock(&self.0.tabs).get(agent_id).map(|t| t.queue.iter().cloned().collect()).unwrap_or_default()
+        self.tabs().get(agent_id).map(|t| t.queue.iter().cloned().collect()).unwrap_or_default()
     }
 
     /// Take a message out of the queue (to edit or drop it).
     pub fn unqueue(&self, agent_id: &str, id: u64) -> Option<AcpQueued> {
-        let mut tabs = lock(&self.0.tabs);
+        let mut tabs = self.tabs();
         let tab = tabs.get_mut(agent_id)?;
         let at = tab.queue.iter().position(|q| q.id == id)?;
         let q = tab.queue.remove(at);
@@ -670,7 +798,7 @@ impl AcpRuntime {
     /// message goes out as soon as it has ended.
     pub fn send_now(&self, agent_id: &str, id: u64) -> Result<(), AcpError> {
         let busy = {
-            let mut tabs = lock(&self.0.tabs);
+            let mut tabs = self.tabs();
             let tab = tabs.get_mut(agent_id).ok_or(AcpError::NotQueued)?;
             let at = tab.queue.iter().position(|q| q.id == id).ok_or(AcpError::NotQueued)?;
             let q = tab.queue.remove(at).expect("found above");
@@ -713,7 +841,7 @@ impl AcpRuntime {
     pub fn resume(&self, agent_id: &str) -> bool {
         let Some(_) = self.session_id(agent_id) else { return false };
         let Some(cwd) = self.agent_cwd(agent_id) else { return false };
-        let mut tabs = lock(&self.0.tabs);
+        let mut tabs = self.tabs();
         let tab = tabs.entry(agent_id.to_string()).or_default();
         self.adopt_parent(agent_id, tab);
         if tab.conn.is_some() || tab.state() != AcpTabState::NotStarted {
@@ -754,9 +882,9 @@ impl AcpRuntime {
     /// was stopped, removed or started again meanwhile, the new adapter is ended.
     fn launch(&self, agent_id: &str, gen: u64, cwd: &Path) {
         let one = self.launch_lock(agent_id);
-        let _one_at_a_time = lock(&one);
+        let _one_at_a_time = self.held(&one);
         let launched = (self.0.launcher)(agent_id, cwd);
-        let mut tabs = lock(&self.0.tabs);
+        let mut tabs = self.tabs();
         let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.launching == Some(gen)) else {
             // Nobody wants this adapter any more. The lock above keeps any newer
             // launch for the agent from starting until it is gone.
@@ -812,7 +940,7 @@ impl AcpRuntime {
         // A lead blocked in spawn_agent / wait_agent: its foreground subagent
         // turns end with it (background ones keep running).
         self.cancel_foreground_subs(agent_id);
-        let mut tabs = lock(&self.0.tabs);
+        let mut tabs = self.tabs();
         let Some(tab) = tabs.get_mut(agent_id) else { return };
         tab.hold_queue = hold_queue;
         if tab.state() == AcpTabState::Starting && tab.queued.is_some() {
@@ -839,7 +967,7 @@ impl AcpRuntime {
 
     /// Answer the open permission request with one of its options.
     pub fn answer_permission(&self, agent_id: &str, request_id: &str, option_id: &str) -> Result<(), AcpError> {
-        let mut tabs = lock(&self.0.tabs);
+        let mut tabs = self.tabs();
         let tab = tabs.get_mut(agent_id).ok_or(AcpError::NoSuchPermission)?;
         let open = matches!(&tab.state, Some(AcpTabState::Permission { request_id: r, options, .. })
             if r == request_id && options.iter().any(|o| o.id == option_id));
@@ -871,7 +999,7 @@ impl AcpRuntime {
         // Stopping a lead blocked in a foreground call ends that subagent turn too.
         self.cancel_foreground_subs(agent_id);
         {
-            let mut tabs = lock(&self.0.tabs);
+            let mut tabs = self.tabs();
             match tabs.get_mut(agent_id) {
                 Some(tab) => {
                     self.stop_tab(agent_id, tab);
@@ -905,12 +1033,12 @@ impl AcpRuntime {
 
     /// Don't auto-compact after the next turn ends (a handoff brief is being written).
     pub fn hold_auto_compact(&self, agent_id: &str) {
-        lock(&self.0.tabs).entry(agent_id.to_string()).or_default().skip_auto_compact = true;
+        self.tabs().entry(agent_id.to_string()).or_default().skip_auto_compact = true;
     }
 
     /// What the assistant wrote in the tab's latest turn (top-level text), if anything.
     pub fn last_reply(&self, agent_id: &str) -> Option<String> {
-        let tabs = lock(&self.0.tabs);
+        let tabs = self.tabs();
         reply_since_last_prompt(tabs.get(agent_id)?.conv.blocks_from(0))
     }
 
@@ -927,7 +1055,7 @@ impl AcpRuntime {
             return Err(AcpError::Empty);
         }
         {
-            let mut tabs = lock(&self.0.tabs);
+            let mut tabs = self.tabs();
             let tab = tabs.entry(agent_id.to_string()).or_default();
             let idle = matches!(tab.state(), AcpTabState::Ready | AcpTabState::NotStarted);
             if !idle || !tab.queue.is_empty() || tab.queued.is_some() {
@@ -959,7 +1087,7 @@ impl AcpRuntime {
 
     fn reload_inner(&self, agent_id: &str, only_if_idle: bool) {
         {
-            let mut tabs = lock(&self.0.tabs);
+            let mut tabs = self.tabs();
             let Some(tab) = tabs.get_mut(agent_id) else {
                 // A lead that restarts can no longer receive its foreground results: they come as wake-ups.
                 self.release_foreground(agent_id);
@@ -989,7 +1117,7 @@ impl AcpRuntime {
     pub fn reload_all(&self) {
         let mut now = Vec::new();
         {
-            let mut tabs = lock(&self.0.tabs);
+            let mut tabs = self.tabs();
             for (id, tab) in tabs.iter_mut() {
                 let busy = matches!(tab.state(), AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. });
                 if (tab.conn.is_some() || tab.launching.is_some()) && busy {
@@ -1007,10 +1135,10 @@ impl AcpRuntime {
     /// End every adapter (tmux hosts too).
     pub fn stop_all(&self) {
         // App exit: no lead may be woken (started) by a subagent stopping before it.
-        for tab in lock(&self.0.tabs).values_mut().filter(|t| t.parent.is_none()) {
+        for tab in self.tabs().values_mut().filter(|t| t.parent.is_none()) {
             tab.owner_stopped = true;
         }
-        let ids: Vec<String> = lock(&self.0.tabs).keys().cloned().collect();
+        let ids: Vec<String> = self.tabs().keys().cloned().collect();
         for id in ids {
             self.stop(&id);
         }
@@ -1029,7 +1157,7 @@ impl AcpRuntime {
 
     /// Whether hmux is connected to the agent's adapter.
     pub fn connected(&self, agent_id: &str) -> bool {
-        lock(&self.0.tabs).get(agent_id).is_some_and(|t| t.conn.is_some())
+        self.tabs().get(agent_id).is_some_and(|t| t.conn.is_some())
     }
 
     /// Reconnect every Claude tab whose adapter is still running; the number reconnected.
@@ -1041,14 +1169,14 @@ impl AcpRuntime {
         };
         let mut n = 0;
         for id in ids {
-            if lock(&self.0.tabs).get(&id).is_some_and(|t| t.conn.is_some()) {
+            if self.tabs().get(&id).is_some_and(|t| t.conn.is_some()) {
                 continue;
             }
             // Socket I/O: no tabs lock held.
             let one = self.launch_lock(&id);
-            let _one_at_a_time = lock(&one);
+            let _one_at_a_time = self.held(&one);
             let Some(sp) = attacher(&id) else { continue };
-            let mut tabs = lock(&self.0.tabs);
+            let mut tabs = self.tabs();
             let tab = tabs.entry(id.clone()).or_default();
             self.adopt_parent(&id, tab);
             if tab.conn.is_some() || tab.launching.is_some() {
@@ -1095,10 +1223,10 @@ impl AcpRuntime {
                 .collect()
         };
         for id in ids {
-            if lock(&self.0.tabs).get(&id).is_some_and(|t| t.conn.is_some()) {
+            if self.tabs().get(&id).is_some_and(|t| t.conn.is_some()) {
                 continue;
             }
-            let _ = self.0.core.set_status_direct(&id, Status::Idle, "host gone", &mut StatusSink(&*self.0.sink));
+            self.set_status(&id, Status::Idle, "host gone", false);
         }
     }
 
@@ -1106,7 +1234,7 @@ impl AcpRuntime {
     /// plain child adapters end. Nothing hmux is not connected to is touched.
     pub fn detach_all(&self) {
         let plain: Vec<String> = {
-            let mut tabs = lock(&self.0.tabs);
+            let mut tabs = self.tabs();
             // App exit: no lead may be woken (started) by a subagent stopping before it.
             for tab in tabs.values_mut().filter(|t| t.parent.is_none()) {
                 tab.owner_stopped = true;
@@ -1137,7 +1265,7 @@ impl AcpRuntime {
 
     /// The agent is gone: end the adapter and forget the tab.
     pub fn forget(&self, agent_id: &str) {
-        let mut tabs = lock(&self.0.tabs);
+        let mut tabs = self.tabs();
         let subs: Vec<String> = tabs.iter().filter(|(_, t)| t.parent.as_deref() == Some(agent_id)).map(|(id, _)| id.clone()).collect();
         for id in subs.iter().map(String::as_str).chain(std::iter::once(agent_id)) {
             match tabs.remove(id) {
@@ -1206,17 +1334,13 @@ impl AcpRuntime {
         }
     }
 
-    /// Feed a synthetic hook event through the hook pipeline (status,
-    /// banners, focus rules). Lock order is tabs → store, and the pipeline
-    /// never takes the tabs lock, so this may run with it held. The window
-    /// state is refreshed first, as the terminal hook path does; the refresh
-    /// hops to the main thread, which is safe with the tabs lock held because
-    /// every command that takes it runs off the main thread (see the
-    /// `every_acp_command_runs_off_the_main_thread` test).
+    /// Feed a synthetic hook event through the hook pipeline (status, banners, focus
+    /// rules), after the window state is refreshed. Callers often hold the tabs lock, and
+    /// the refresh waits for the main thread: the event runs once this thread holds no
+    /// runtime lock, in order with every other status change (see [`Held`], [`Effect`]).
     fn hook(&self, agent_id: &str, event: HookEvent) {
         let msg = HookMessage { agent_id: agent_id.to_string(), event, ts_ms: now_ms(), pane: None, sub: None, origin: None };
-        self.0.sink.refresh_view(&self.0.core);
-        handle_msg_with(&self.0.core, msg, &mut StatusSink(&*self.0.sink), &|_| true);
+        self.effect(Effect::Hook(msg));
     }
 
     fn send_prompt(&self, agent_id: &str, tab: &mut Tab, text: String, files: Vec<String>) {
@@ -1362,7 +1486,7 @@ impl AcpRuntime {
     /// Keep the tail of the adapter's stderr (for a crash report); false once
     /// this connection is no longer the tab's.
     fn on_stderr(&self, agent_id: &str, gen: u64, bytes: &[u8]) -> bool {
-        let mut tabs = lock(&self.0.tabs);
+        let mut tabs = self.tabs();
         let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else { return false };
         tab.stderr.extend(bytes);
         while tab.stderr.len() > STDERR_TAIL {
@@ -1374,7 +1498,7 @@ impl AcpRuntime {
     /// A line hmux wrote to the adapter before it reconnected (a `<` line of the
     /// host's log): rebuild what it means for the tab. Nothing is sent again.
     fn on_sent(&self, agent_id: &str, gen: u64, msg: &Value) -> bool {
-        let mut tabs = lock(&self.0.tabs);
+        let mut tabs = self.tabs();
         let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
             return false;
         };
@@ -1446,7 +1570,7 @@ impl AcpRuntime {
     /// live again, and its status is what the rebuilt tab says.
     fn on_live(&self, agent_id: &str, gen: u64) -> bool {
         let status = {
-            let mut tabs = lock(&self.0.tabs);
+            let mut tabs = self.tabs();
             let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
                 return false;
             };
@@ -1478,7 +1602,7 @@ impl AcpRuntime {
         };
         eventlog::log(format!("acp {agent_id} live gen {gen}"));
         if let Some(status) = status {
-            let _ = self.0.core.set_status_direct(agent_id, status, "reconnected", &mut StatusSink(&*self.0.sink));
+            self.set_status(agent_id, status, "reconnected", false);
         }
         // A lead whose subagents reconnected busy shows their roll-up, not just its own state.
         self.reeval_roll(agent_id);
@@ -1519,7 +1643,7 @@ impl AcpRuntime {
     /// [`AcpRuntime::reattach`]): input held meanwhile goes out.
     fn on_reattached(&self, agent_id: &str, gen: u64) -> bool {
         {
-            let mut tabs = lock(&self.0.tabs);
+            let mut tabs = self.tabs();
             let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
                 return false;
             };
@@ -1540,7 +1664,7 @@ impl AcpRuntime {
         let mut reload = false;
         let quiet;
         {
-            let mut tabs = lock(&self.0.tabs);
+            let mut tabs = self.tabs();
             let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
                 return false;
             };
@@ -2008,10 +2132,10 @@ impl AcpRuntime {
     fn reattach(&self, agent_id: &str, gen: u64, host_pid: u32, seen: Seen) -> bool {
         let Some(attacher) = lock(&self.0.attacher).clone() else { return false };
         let one = self.launch_lock(agent_id);
-        let _one_at_a_time = lock(&one);
+        let _one_at_a_time = self.held(&one);
         // Socket I/O: no tabs lock held. `None` when the session (or its relay) is gone.
         let Some(sp) = attacher(agent_id) else { return false };
-        let mut tabs = lock(&self.0.tabs);
+        let mut tabs = self.tabs();
         let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
             // Stopped or started again meanwhile: that already ended this host,
             // so the new connection is just let go (never killed: the session
@@ -2038,7 +2162,7 @@ impl AcpRuntime {
     /// ended; `seen` is how much of the host's log was handled.
     fn on_exit(&self, agent_id: &str, gen: u64, exited: bool, seen: Seen) {
         let crashed = {
-            let mut tabs = lock(&self.0.tabs);
+            let mut tabs = self.tabs();
             let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
                 return;
             };
@@ -2059,7 +2183,7 @@ impl AcpRuntime {
             }
             // Give the stderr reader a moment to collect the last words.
             std::thread::sleep(std::time::Duration::from_millis(50));
-            let mut tabs = lock(&self.0.tabs);
+            let mut tabs = self.tabs();
             let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
                 return;
             };
@@ -2086,7 +2210,7 @@ impl AcpRuntime {
         self.notify_waiters();
         self.deliver_due();
         if crashed {
-            let _ = self.0.core.set_status_direct(agent_id, Status::Stopped, "adapter exited", &mut StatusSink(&*self.0.sink));
+            self.set_status(agent_id, Status::Stopped, "adapter exited", false);
         }
     }
 }

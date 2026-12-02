@@ -112,7 +112,7 @@ impl AcpRuntime {
         };
         let note = NoteKind::PeerMessage { from: from_name.clone(), text: text.to_string() };
         // A lead or teammate the owner stopped stays stopped: the message waits for its next start.
-        let target_owner_stopped = lock(&self.0.tabs).get(&target).is_some_and(|t| t.owner_stopped);
+        let target_owner_stopped = self.tabs().get(&target).is_some_and(|t| t.owner_stopped);
         let deferred = paused || target_owner_stopped;
         if deferred {
             // Delivered with the target's next turn; nobody is woken.
@@ -137,7 +137,7 @@ impl AcpRuntime {
         let lead = self.team_lead_of(member).ok_or(AcpError::UnknownAgent)?;
         let lead_name = self.name_of(&lead);
         let mates: Vec<_> = self.subagents(&lead).into_iter().filter(|m| m.teammate).collect();
-        let tabs = lock(&self.0.tabs);
+        let tabs = self.tabs();
         let mut out = vec![RosterEntry { name: lead_name, role: "lead", state: state_word(tabs.get(&lead), false) }];
         out.extend(mates.into_iter().map(|m| RosterEntry { state: state_word(tabs.get(&m.id), m.ended), name: m.name, role: "teammate" }));
         Ok(out)

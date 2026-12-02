@@ -314,10 +314,16 @@ struct RecSink {
     toasts: Mutex<Vec<crate::hooks_runtime::AgentToastEvent>>,
     /// What the real window would report on a refresh; `None` leaves the view alone.
     window_active: Mutex<Option<bool>>,
+    /// Runs on every view refresh (as the app's hop to the main thread does).
+    refresh_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl AcpSink for RecSink {
     fn refresh_view(&self, core: &CoreState) {
+        let probe = lock(&self.refresh_probe).clone();
+        if let Some(p) = probe {
+            p();
+        }
         if let Some(a) = *lock(&self.window_active) {
             lock(&core.view).app_active = a;
         }
@@ -725,6 +731,54 @@ fn stale_active_view_is_refreshed_so_sdk_alert_banners() {
     wait_for("banner", || !lock(&f.banners.0).is_empty());
     assert!(lock(&f.sink.toasts).is_empty(), "{:?}", lock(&f.sink.toasts));
     f.rt.cancel(&f.id);
+}
+
+/// The app's view refresh waits for the main thread, and the main thread may itself be
+/// waiting for the tabs lock (startup's reconnect sweep): a refresh made with the tabs (or
+/// roll-up) lock held would never return. The probe plays the main thread with a bound.
+fn main_thread_probe(f: &Fx) -> (Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let weak = Arc::downgrade(&f.rt.0);
+    let refreshes = Arc::new(AtomicUsize::new(0));
+    let stuck = Arc::new(AtomicUsize::new(0));
+    let (r, s) = (refreshes.clone(), stuck.clone());
+    *lock(&f.sink.refresh_probe) = Some(Arc::new(move || {
+        r.fetch_add(1, Ordering::SeqCst);
+        let Some(inner) = weak.upgrade() else { return };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(lock(&inner.tabs));
+            drop(lock(&inner.subs.roll));
+            let _ = tx.send(());
+        });
+        if rx.recv_timeout(Duration::from_secs(2)).is_err() {
+            s.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+    (refreshes, stuck)
+}
+
+#[test]
+fn the_view_is_never_refreshed_with_the_tabs_lock_held() {
+    let f = fx(Script { permission: true, ..Script::default() });
+    let (refreshes, stuck) = main_thread_probe(&f);
+    f.rt.prompt(&f.id, "write").unwrap();
+    wait_for("card", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
+    f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
+    wait_for("done", || status(&f) == Status::Done);
+    assert!(refreshes.load(Ordering::SeqCst) >= 3, "every hook refreshes the view");
+    assert_eq!(stuck.load(Ordering::SeqCst), 0, "a refresh waited on a lock the main thread needs (deadlock)");
+}
+
+#[test]
+fn a_wake_sent_while_the_main_thread_waits_for_the_tabs_lock_does_not_deadlock() {
+    let f = fx(Script::default());
+    let (refreshes, stuck) = main_thread_probe(&f);
+    // The B-8 path: a subagent's report wakes its idle lead (deliver_due -> send_prompt -> hook).
+    let _s = spawn(&f, "helper", "go");
+    wait_for("lead woken", || prompt_count(&f) == 2 && f.rt.state(&f.id) == AcpTabState::Ready && status(&f) == Status::Done);
+    assert!(refreshes.load(Ordering::SeqCst) > 0);
+    assert_eq!(stuck.load(Ordering::SeqCst), 0, "a refresh waited on a lock the main thread needs (deadlock)");
 }
 
 #[test]

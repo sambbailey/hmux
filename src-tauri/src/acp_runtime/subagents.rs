@@ -296,7 +296,7 @@ impl AcpRuntime {
     /// The lead was reconnected after an hmux restart and its token could not be
     /// recovered from the host's log: its tools work again only once it restarts.
     pub(super) fn was_reconnected(&self, agent_id: &str) -> bool {
-        lock(&self.0.tabs).get(agent_id).is_some_and(|t| t.reconnected) && !lock(&self.0.subs.tokens).contains_key(agent_id)
+        self.tabs().get(agent_id).is_some_and(|t| t.reconnected) && !lock(&self.0.subs.tokens).contains_key(agent_id)
     }
 
     /// A replayed `session/new` / `session/load` hmux sent before it restarted: the
@@ -629,7 +629,7 @@ impl AcpRuntime {
             // A lead the owner stopped stays stopped; its wake-ups wait for the next start.
             // A lead still replaying (or reconnecting) may look Ready but isn't live: its
             // own `on_live` delivers them, once, in one wake.
-            let held = lock(&self.0.tabs).get(&lead).is_some_and(|t| t.owner_stopped || t.quiet || t.reattaching);
+            let held = self.tabs().get(&lead).is_some_and(|t| t.owner_stopped || t.quiet || t.reattaching);
             if !idle || held {
                 continue;
             }
@@ -669,7 +669,7 @@ impl AcpRuntime {
         let (_, left) = self.tidy_delays();
         let focused = lock(&self.0.core.view).focused_agent.clone();
         // Check and stop under one tabs lock: a prompt that arrives in between would be killed.
-        let mut tabs = lock(&self.0.tabs);
+        let mut tabs = self.tabs();
         let mut due = lock(&self.0.subs.tidy);
         let mut stop = Vec::new();
         for (id, t) in tabs.iter() {
@@ -768,7 +768,7 @@ impl AcpRuntime {
         match tab.parent.as_deref() {
             Some(lead) => {
                 let (lead_busy, lead_perm) = lock(&self.0.subs.lead_state).get(lead).copied().unwrap_or_default();
-                let mut roll = lock(&self.0.subs.roll);
+                let mut roll = self.held(&self.0.subs.roll);
                 let r = roll.entry(lead.to_string()).or_insert_with(|| Roll { lead_busy, lead_perm, ..Roll::default() });
                 // Ready with a prompt about to go out (start-up, queue) is not idle.
                 let about_to_run = matches!(state, AcpTabState::Ready) && (tab.queued.is_some() || (!tab.queue.is_empty() && !tab.hold_queue));
@@ -786,7 +786,7 @@ impl AcpRuntime {
                 let busy = matches!(state, AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. });
                 let perm = matches!(state, AcpTabState::Permission { .. });
                 lock(&self.0.subs.lead_state).insert(agent_id.to_string(), (busy, perm));
-                let mut roll = lock(&self.0.subs.roll);
+                let mut roll = self.held(&self.0.subs.roll);
                 if let Some(r) = roll.get_mut(agent_id) {
                     r.lead_busy = busy;
                     r.lead_perm = perm;
@@ -802,7 +802,7 @@ impl AcpRuntime {
 
     /// Re-apply a lead's roll-up to its status (after something else set it).
     pub(super) fn reeval_roll(&self, lead: &str) {
-        let mut roll = lock(&self.0.subs.roll);
+        let mut roll = self.held(&self.0.subs.roll);
         if let Some(r) = roll.get_mut(lead) {
             self.roll_eval(lead, r);
         }
@@ -810,31 +810,20 @@ impl AcpRuntime {
 
     fn roll_eval(&self, lead: &str, r: &mut Roll) {
         let phases: Vec<Phase> = r.subs.values().copied().collect();
-        let mut sink = super::StatusSink(&*self.0.sink);
         match rollup(r.lead_busy, r.lead_perm, &phases) {
             Some(status) => {
-                let cur = lock(&self.0.core.store).agent(&AgentId(lead.to_string())).map(|a| a.status);
-                if cur != Some(status) {
-                    let _ = self.0.core.set_status_direct(lead, status, "subagents", &mut sink);
-                }
+                self.set_status(lead, status, "subagents", true);
                 r.rolled = true;
             }
             None if r.rolled && !phases.is_empty() => {}
             None => {
                 if std::mem::take(&mut r.rolled) {
-                    let wake_owed = lock(&self.0.core.store)
-                        .agent(&AgentId(lead.to_string()))
-                        .and_then(|a| a.acp.as_ref())
-                        .is_some_and(|i| !i.pending_wakes.is_empty());
+                    let wake_owed = self.wake_owed(lead);
                     match r.deferred.take() {
                         // The wake turn about to start ends with the one Finished.
-                        Some(_) if wake_owed => {
-                            let _ = self.0.core.set_status_direct(lead, Status::Idle, "subagents done, wake owed", &mut sink);
-                        }
+                        Some(_) if wake_owed => self.set_status(lead, Status::Idle, "subagents done, wake owed", false),
                         Some(last_message) => self.hook(lead, HookEvent::Stopped { last_message }),
-                        None if !r.lead_busy => {
-                            let _ = self.0.core.set_status_direct(lead, Status::Idle, "subagents done", &mut sink);
-                        }
+                        None if !r.lead_busy => self.set_status(lead, Status::Idle, "subagents done", false),
                         None => {}
                     }
                 }
@@ -842,10 +831,15 @@ impl AcpRuntime {
         }
     }
 
+    /// The lead has subagent reports waiting for a wake turn.
+    pub(super) fn wake_owed(&self, lead: &str) -> bool {
+        lock(&self.0.core.store).agent(&AgentId(lead.to_string())).and_then(|a| a.acp.as_ref()).is_some_and(|i| !i.pending_wakes.is_empty())
+    }
+
     /// The lead's turn ended: true when its Stopped event must wait for the
     /// subagents that are still busy (it is replayed when the last one ends).
     pub(super) fn defer_stop(&self, lead: &str, last_message: Option<String>) -> bool {
-        let mut roll = lock(&self.0.subs.roll);
+        let mut roll = self.held(&self.0.subs.roll);
         let Some(r) = roll.get_mut(lead) else { return false };
         if r.subs.is_empty() {
             return false;
@@ -962,7 +956,7 @@ impl AcpRuntime {
             (id.0, name)
         };
         {
-            let mut tabs = lock(&self.0.tabs);
+            let mut tabs = self.tabs();
             let picks = tabs.get(lead).map(|t| {
                 let cur = |cat: &str| t.config.iter().find(|o| o.category.as_deref() == Some(cat)).map(|o| o.current.clone());
                 StartPicks { mode: cur("mode"), model: cur("model"), effort: cur("thought_level") }
@@ -1039,7 +1033,7 @@ impl AcpRuntime {
                 return Err(AcpError::SubagentStopped);
             }
             let (idle, dead) = {
-                let tabs = lock(&self.0.tabs);
+                let tabs = self.tabs();
                 match tabs.get(sub) {
                     None => (true, false),
                     Some(t) => (
@@ -1091,7 +1085,7 @@ impl AcpRuntime {
                 (a.id.0.clone(), a.name.clone(), i.is_some_and(|i| i.teammate), i.is_some_and(|i| i.ended), i.and_then(|i| i.worktree.as_ref()).map(|w| w.branch.clone()), touched)
             })
             .collect();
-        let tabs = lock(&self.0.tabs);
+        let tabs = self.tabs();
         subs.into_iter()
             .map(|(id, name, teammate, ended, worktree_branch, touched)| {
                 let t = tabs.get(&id);
@@ -1112,7 +1106,7 @@ impl AcpRuntime {
     /// Forget the roll-up state of a lead or subagent that is gone; a lead
     /// that was waiting only on it settles.
     pub(super) fn drop_roll(&self, agent_id: &str) {
-        let mut roll = lock(&self.0.subs.roll);
+        let mut roll = self.held(&self.0.subs.roll);
         roll.remove(agent_id);
         let leads: Vec<String> = roll.iter().filter(|(_, r)| r.subs.contains_key(agent_id)).map(|(l, _)| l.clone()).collect();
         for lead in leads {
@@ -1128,7 +1122,7 @@ impl AcpRuntime {
     pub fn stop_member(&self, lead: &str, who: &str) -> Result<(), AcpError> {
         let sub = self.resolve_sub(lead, who)?;
         {
-            let mut tabs = lock(&self.0.tabs);
+            let mut tabs = self.tabs();
             if let Some(tab) = tabs.get_mut(&sub) {
                 if tab.turn_origin.is_some() {
                     lock(&self.0.subs.quiet_cancel).insert(sub.clone());
