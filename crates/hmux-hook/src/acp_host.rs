@@ -29,7 +29,9 @@ pub const ARG: &str = "acp-host";
 
 const WIRE_VERSION: u64 = 1;
 const STDERR_KEEP: usize = 64 * 1024;
-const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Milliseconds a client write may block before the client is dropped
+/// (a static so tests can shorten it).
+static CLIENT_WRITE_TIMEOUT_MS: AtomicU64 = AtomicU64::new(5000);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const KILL_GRACE: Duration = Duration::from_secs(2);
 const DRAIN_WAIT: Duration = Duration::from_secs(2);
@@ -65,6 +67,9 @@ impl Shared {
     fn send_client(&mut self, bytes: &[u8]) {
         if let Some(c) = &mut self.client {
             if c.stream.write_all(bytes).is_err() {
+                // Close the socket (also ends its reader thread) so the app
+                // sees EOF instead of a silently dead connection.
+                let _ = c.stream.shutdown(std::net::Shutdown::Both);
                 self.client = None;
             }
         }
@@ -264,15 +269,18 @@ fn handle_client(stream: UnixStream, shared: SharedRef, stdin: Arc<Mutex<ChildSt
     if reader.read_line(&mut hello).is_err() {
         return;
     }
-    let ok = serde_json::from_str::<serde_json::Value>(hello.trim())
+    let version = serde_json::from_str::<serde_json::Value>(hello.trim())
         .ok()
-        .and_then(|v| v.get("hello").and_then(|h| h.as_u64()))
-        == Some(WIRE_VERSION);
-    if !ok {
+        .and_then(|v| v.get("hello").and_then(|h| h.as_u64()));
+    let Some(version) = version else { return };
+    if version != WIRE_VERSION {
+        // Say which version we speak so a newer client can tell, then close.
+        let mut w = &stream;
+        let _ = w.write_all(format!("{{\"hello\":{WIRE_VERSION},\"pid\":{pid}}}\n").as_bytes());
         return;
     }
     let _ = stream.set_read_timeout(None);
-    let _ = stream.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(CLIENT_WRITE_TIMEOUT_MS.load(Ordering::SeqCst))));
 
     // Same lock as the stdout thread: replay + live marker are atomic with
     // respect to new adapter lines, so none is missed or duplicated.
@@ -443,19 +451,63 @@ mod tests {
     #[test]
     fn boundary_line_arrives_once() {
         let d = tempfile::tempdir().unwrap();
-        let h = start(d.path(), sh("i=1; while [ $i -le 200 ]; do echo $i; i=$((i+1)); done; read l"));
+        let h = start(d.path(), sh("i=1; while :; do echo $i; i=$((i+1)); sleep 0.002; done"));
+        // Let lines accumulate so some are replayed and more arrive live.
+        std::thread::sleep(Duration::from_millis(100));
         let mut c = TestClient::connect(d.path());
-        let mut seen = Vec::new();
-        while seen.len() < 200 {
+        let (mut seen, mut replayed, mut live_after) = (Vec::new(), 0, None);
+        while live_after.is_none_or(|at| seen.len() < at + 20) {
             let l = c.line();
             if let Some(n) = l.strip_prefix('>') {
                 seen.push(n.parse::<u32>().unwrap());
             } else {
                 assert_eq!(l, r#"{"live":true}"#);
+                replayed = seen.len();
+                live_after = Some(seen.len());
             }
         }
-        assert_eq!(seen, (1..=200).collect::<Vec<_>>());
-        c.send("done");
-        assert_eq!(h.join().unwrap().unwrap(), 0);
+        assert!(replayed >= 1, "nothing was replayed before live");
+        assert!(seen.len() > replayed, "nothing arrived after live");
+        assert_eq!(seen, (1..=seen.len() as u32).collect::<Vec<_>>());
+        kill_and_join(c.pid, h);
+    }
+
+    #[test]
+    fn a_stalled_client_is_closed_after_the_write_timeout() {
+        CLIENT_WRITE_TIMEOUT_MS.store(300, Ordering::SeqCst);
+        let d = tempfile::tempdir().unwrap();
+        let h = start(d.path(), sh("yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"));
+        let mut c = TestClient::connect(d.path());
+        // Stop reading until the buffers fill and the timeout trips, then
+        // drain: the stream must end in EOF rather than hang open.
+        std::thread::sleep(Duration::from_millis(1500));
+        let mut s = String::new();
+        loop {
+            s.clear();
+            match c.r.read_line(&mut s) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) => panic!("client never saw EOF: {e}"),
+            }
+        }
+        kill_and_join(c.pid, h);
+    }
+
+    #[test]
+    fn an_unsupported_hello_version_is_answered_with_ours_then_closed() {
+        let d = tempfile::tempdir().unwrap();
+        let h = start(d.path(), sh(ECHO));
+        let mut w = UnixStream::connect(d.path().join("host.sock")).unwrap();
+        w.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        w.write_all(b"{\"hello\":2}\n").unwrap();
+        let mut r = BufReader::new(w.try_clone().unwrap());
+        let mut l = String::new();
+        r.read_line(&mut l).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&l).unwrap();
+        assert_eq!(v["hello"], 1);
+        let pid = v["pid"].as_i64().unwrap() as i32;
+        l.clear();
+        assert_eq!(r.read_line(&mut l).unwrap(), 0, "connection should close");
+        kill_and_join(pid, h);
     }
 }
