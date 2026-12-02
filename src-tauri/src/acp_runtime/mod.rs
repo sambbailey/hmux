@@ -1623,6 +1623,11 @@ impl AcpRuntime {
             }
             tab.quiet = false;
             tab.reattaching = false;
+            if tab.parent.is_some() && tab.turn_origin.is_none() {
+                // The replay did not find the saved turn's prompt still running (it ended in
+                // the log, or never got there): nothing is left to wait for.
+                self.save_turn(agent_id, None);
+            }
             let pending: Vec<Pending> = tab.conn.as_ref().map(|c| c.pending.values().copied().collect()).unwrap_or_default();
             let prompt = pending.contains(&Pending::Prompt);
             let (state, status) = if let Some((_, card)) = tab.permissions.front() {

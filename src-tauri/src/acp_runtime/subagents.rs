@@ -509,6 +509,10 @@ impl AcpRuntime {
     /// (it died while hmux was closed) will never end. Its lead hears that its adapter
     /// stopped, as for a crash, and nothing is left owed.
     pub(super) fn report_lost_turns(&self) {
+        // No tmux host (hmux-hook missing): nothing was reconnected, so nothing is known lost.
+        if lock(&self.0.attacher).is_none() {
+            return;
+        }
         let lost: Vec<(String, String, Origin)> = {
             let store = lock(&self.0.core.store);
             store
@@ -831,8 +835,11 @@ impl AcpRuntime {
         let mut out = Vec::new();
         for (lead, subs) in by_lead {
             let wake_owed = store.agent(&AgentId(lead.to_string())).and_then(|a| a.acp.as_ref()).is_some_and(|i| !i.pending_wakes.is_empty());
-            // A saved turn is one whose end hmux has not handled yet: its report is still to come.
-            let turn_owed = |s: &hmux_core::store::Agent| s.acp.as_ref().is_some_and(|i| i.turn.is_some());
+            // A saved turn is one whose end hmux has not handled yet: its report is still to
+            // come, while the subagent has an adapter to end it. Without one it never ends
+            // (and `report_lost_turns` told the lead), so it doesn't hold the run open.
+            let has_adapter = |id: &str| tabs.get(id).is_some_and(|t| t.conn.is_some() || t.launching.is_some());
+            let turn_owed = |s: &hmux_core::store::Agent| s.acp.as_ref().is_some_and(|i| i.turn.is_some()) && has_adapter(&s.id.0);
             if wake_owed || busy(lead) || subs.iter().any(|s| busy(&s.id.0) || turn_owed(s)) {
                 continue;
             }

@@ -3825,16 +3825,63 @@ fn reconnecting_never_removes_a_subagent_that_is_still_running() {
 }
 
 #[test]
-fn the_run_is_not_over_while_a_subagent_is_replaying_or_owes_a_turn() {
+fn the_run_is_not_over_while_a_subagent_is_replaying_its_owed_turn() {
     let f = fx(Script::default());
     f.rt.set_auto_tidy(true);
     f.rt.set_keep_chips(false);
     let chip = stored_sub(&f, "chip");
     let owed = stored_sub(&f, "owed");
     set_turn(&f, &owed, "lead", 4);
+    // Its host's log is still being replayed (no live marker yet).
+    let _h = attach(&f, vec![(owed.clone(), vec![sent(prompt_req(4, "do it"))])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("replaying", || f.rt.state(&owed) == AcpTabState::Running);
     f.rt.tidy_due();
     let ids: Vec<String> = f.rt.subagents(&f.id).into_iter().map(|s| s.id).collect();
     assert_eq!(ids, vec![chip.clone(), owed.clone()], "a subagent with a turn still to report keeps the run open");
+}
+
+#[test]
+fn a_saved_turn_with_no_adapter_does_not_keep_the_chips_forever() {
+    let f = fx(Script::default());
+    f.rt.set_auto_tidy(true);
+    f.rt.set_keep_chips(false);
+    let _chip = stored_sub(&f, "chip");
+    let owed = stored_sub(&f, "owed");
+    // A saved turn that can never end: no host, no adapter, not running.
+    set_turn(&f, &owed, "lead", 4);
+    f.rt.tidy_due();
+    assert!(f.rt.subagents(&f.id).is_empty(), "the run is over: {:?}", f.rt.subagents(&f.id));
+}
+
+#[test]
+fn a_stale_saved_turn_is_forgotten_when_its_subagent_comes_up_idle() {
+    let f = fx(Script::default());
+    f.rt.set_auto_tidy(true);
+    f.rt.set_keep_chips(false);
+    let chip = stored_sub(&f, "chip");
+    let sub = stored_sub(&f, "helper");
+    lock(&f.core.store).agent_mut(&AgentId(sub.clone())).unwrap().acp.as_mut().unwrap().owner_touched = true;
+    // Saved as prompt 4, which never made it into the log (hmux died between the two).
+    set_turn(&f, &sub, "lead", 4);
+    let _h = attach(&f, vec![(sub.clone(), vec![sent(prompt_req(3, "earlier")), out(end_turn(3)), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("sub live", || f.rt.state(&sub) == AcpTabState::Ready && !lock(&f.rt.0.tabs)[&sub].quiet);
+    assert_eq!(stored_turn(&f, &sub), None, "nothing to wait for");
+    f.rt.tidy_due();
+    let ids: Vec<String> = f.rt.subagents(&f.id).into_iter().map(|s| s.id).collect();
+    assert!(!ids.contains(&chip), "the run is over: {ids:?}");
+}
+
+#[test]
+fn without_a_tmux_host_saved_turns_are_not_reported_lost() {
+    let f = fx(Script::default());
+    let sub = stored_sub(&f, "helper");
+    set_turn(&f, &sub, "lead", 4);
+    // No attacher: hmux could not reach any host (hmux-hook missing), so it knows nothing.
+    f.rt.idle_unreconnected();
+    assert!(stored_turn(&f, &sub).is_some());
+    assert!(lead_info(&f).pending_wakes.is_empty());
 }
 
 #[test]
