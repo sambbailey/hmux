@@ -139,6 +139,32 @@ mod tests {
         }}})
     }
 
+    /// The `elicitation/create` params and the client's answer in a recorded fixture.
+    fn recorded(name: &str) -> (Value, Value) {
+        let path = format!("{}/tests/fixtures/acp/{name}.jsonl", env!("CARGO_MANIFEST_DIR"));
+        let lines: Vec<Value> = std::fs::read_to_string(path).unwrap().lines().map(|l| serde_json::from_str(&l[3..]).unwrap()).collect();
+        let ask = lines.iter().find(|m| m["method"] == "elicitation/create").expect("an elicitation");
+        let answer = lines.iter().find(|m| m.get("method").is_none() && m["id"] == ask["id"] && m.get("result").is_some()).expect("its answer");
+        (ask["params"].clone(), answer["result"]["content"].clone())
+    }
+
+    #[test]
+    fn recorded_adapter_questions_parse_and_their_answers_fit() {
+        let (params, content) = recorded("elicitation");
+        let (message, fields) = parse_form(&params).unwrap();
+        assert_eq!(message, "Which colour?");
+        assert!(matches!(&fields[0].kind, FieldKind::Single { options } if options.len() == 2));
+        assert_eq!(fields[1].kind, FieldKind::Text);
+        assert_eq!(answer_content(&fields, &content), Ok(content));
+
+        let (params, content) = recorded("elicitation_multi");
+        let (message, fields) = parse_form(&params).unwrap();
+        assert_eq!(message, "Please answer the following questions.");
+        assert_eq!(fields.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(), ["question_0", "question_0_custom", "question_1", "question_1_custom"]);
+        assert!(matches!(&fields[2].kind, FieldKind::Multi { options } if options.len() == 2));
+        assert_eq!(answer_content(&fields, &content), Ok(content));
+    }
+
     #[test]
     fn parses_single_select_with_other() {
         let (message, fields) = parse_form(&single()).unwrap();
