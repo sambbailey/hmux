@@ -40,6 +40,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     acpState: vi.fn().mockResolvedValue(state),
     acpBlocks: vi.fn().mockResolvedValue({ blocks, next: blocks.length }),
     acpPrompt: vi.fn().mockResolvedValue(undefined),
+    savePastedImage: vi.fn((_data: string, mime: string) => Promise.resolve(`/data/pasted/pasted-1.${mime.split('/')[1]}`)),
     acpCancel: vi.fn().mockResolvedValue(undefined),
     acpPermission: vi.fn().mockResolvedValue(undefined),
     acpAnswerQuestion: vi.fn().mockResolvedValue(undefined),
@@ -548,6 +549,40 @@ describe('ChatPaneComponent', () => {
     key(t.el, 'Enter');
     await flush(t.f);
     expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'look at', ['/a/My File.txt', '/b/shot.png']);
+    expect(qa(t.el, '.files .file')).toEqual([]);
+  });
+
+  function paste(el: HTMLElement, items: { kind: string; type: string; getAsFile?: () => File | null }[]) {
+    const e = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'clipboardData', { value: { items } });
+    input(el).dispatchEvent(e);
+    return e;
+  }
+
+  it('a pasted image is saved and attached as a chip, sent with the message', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    const png = new File([new Uint8Array([137, 80, 78, 71])], 'image.png', { type: 'image/png' });
+    const e = paste(t.el, [{ kind: 'file', type: 'image/png', getAsFile: () => png }]);
+    expect(e.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(t.api.savePastedImage).toHaveBeenCalledWith('iVBORw==', 'image/png'));
+    await flush(t.f);
+    const chips = qa(t.el, '.files .file');
+    expect(chips.map((c) => q(c, '.f-name')!.textContent)).toEqual(['pasted-1.png']);
+    expect(q(chips[0], '.f-icon')!.dataset['kind']).toBe('image');
+    type(t.el, 'what is this');
+    key(t.el, 'Enter');
+    await flush(t.f);
+    expect(t.api.acpPrompt).toHaveBeenCalledWith('a1', 'what is this', ['/data/pasted/pasted-1.png']);
+  });
+
+  it('pasting text is left to the text box', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    const e = paste(t.el, [{ kind: 'string', type: 'text/plain' }]);
+    expect(e.defaultPrevented).toBe(false);
+    await flush(t.f);
+    expect(t.api.savePastedImage).not.toHaveBeenCalled();
     expect(qa(t.el, '.files .file')).toEqual([]);
   });
 

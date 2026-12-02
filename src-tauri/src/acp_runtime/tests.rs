@@ -891,6 +891,29 @@ fn stop_all_ends_every_adapter() {
 }
 
 #[test]
+fn attached_images_go_inline_so_claude_sees_them() {
+    let f = fx(Script::default());
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("shot one.png");
+    std::fs::write(&png, [137, 80, 78, 71]).unwrap();
+    let big = dir.path().join("big.jpg");
+    std::fs::write(&big, vec![0u8; 4_000_000]).unwrap();
+    let (png, big) = (png.to_string_lossy().into_owned(), big.to_string_lossy().into_owned());
+    f.rt.prompt_with_files(&f.id, "what is this", &[png.clone(), big.clone()]).unwrap();
+    wait_for("reply", || texts(&f).len() == 2);
+    let sent = lock(&f.fake.seen).last_prompt.clone().unwrap();
+    assert_eq!(sent[1], json!({"type": "image", "data": "iVBORw==", "mimeType": "image/png", "uri": file_uri(&png)}));
+    assert_eq!(sent[2]["type"], json!("resource_link"), "too big to send inline: a link Claude can read");
+    assert_eq!(texts(&f)[0], "what is this\n\n@shot one.png @big.jpg");
+}
+
+#[test]
+fn a_replayed_inline_image_shows_by_its_file_name() {
+    let content = json!([{"type": "text", "text": "hi"}, {"type": "image", "data": "x", "mimeType": "image/png", "uri": "file:///p/shot%20one.png"}]);
+    assert_eq!(shown_content(&content), "hi\n\n@shot one.png");
+}
+
+#[test]
 fn attached_files_go_as_resource_links_and_show_in_the_prompt() {
     let f = fx(Script::default());
     f.rt.prompt_with_files(&f.id, "look at these", &["/p/My File.txt".into(), "/p/a.png".into()]).unwrap();
