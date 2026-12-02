@@ -3809,3 +3809,39 @@ fn a_fresh_hosted_launch_does_not_reset_the_status() {
     let statuses: Vec<Status> = lock(&f.sink.statuses).iter().filter(|(a, _)| *a == f.id).map(|(_, s)| *s).collect();
     assert!(!statuses.contains(&Status::Idle), "a fresh launch set Idle: {statuses:?}");
 }
+
+#[test]
+fn a_sent_line_cut_by_a_drop_is_rebuilt_from_the_next_replay() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let prompt = sent(prompt_req(3, "one"));
+    let log = vec![prompt.clone(), out(chunk("a"))];
+    let (mut h, calls) = attach_seq(&f, &f.id, vec![(log, false)]);
+    // The first connection drops in the middle of the prompt line (no newline).
+    let (r, mut w) = std::io::pipe().unwrap();
+    write!(w, "{}", &prompt[..prompt.len() / 2]).unwrap();
+    drop(w);
+    let conns = Arc::new(Mutex::new(std::collections::VecDeque::from([Spawned {
+        stdin: Box::new(std::io::sink()),
+        stdout: Box::new(r),
+        stderr: Box::new(std::io::empty()),
+        kill: Box::new(|| {}),
+        persistent: true,
+        host_pid: 1,
+    }])));
+    // The cut stream first, then the attacher above with the full log.
+    let rest = lock(&f.rt.0.attacher).clone().unwrap();
+    f.rt.set_attacher(Arc::new(move |a: &str| lock(&conns).pop_front().or_else(|| rest(a))));
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("reconnected", || calls.load(Ordering::SeqCst) == 1);
+    wait_for("rebuilt", || texts(&f) == ["one", "a"]);
+    f.rt.prompt(&f.id, "held").unwrap();
+    h[0].send(LIVE);
+    wait_for("running", || status(&f) == Status::Running);
+    settle();
+    assert_eq!(prompt_blocks(&f, &f.id), 1);
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+    assert!(lock(&f.rt.0.tabs)[&f.id].conn.as_ref().unwrap().pending.values().any(|k| *k == Pending::Prompt));
+    assert_eq!(h[0].written(), "", "held input not sent into the running turn");
+    assert_eq!(queued_texts(&f), ["held"]);
+}
