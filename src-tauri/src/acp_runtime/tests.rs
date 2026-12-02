@@ -2011,6 +2011,26 @@ fn one_finished_banner_when_a_background_subagent_ends_after_the_leads_turn() {
 }
 
 #[test]
+fn no_finished_for_the_lead_while_a_wake_is_still_owed() {
+    // The lead's turns take a while; its subagents answer at once.
+    let f = fx(Script { reply_delay_ms: 600, sub_delay_ms: 10, ..Script::default() });
+    f.rt.prompt(&f.id, "plan").unwrap();
+    wait_for("lead running", || f.rt.state(&f.id) == AcpTabState::Running);
+    let a = spawn(&f, "one", "go");
+    let b = spawn(&f, "two", "go");
+    sub_ready(&f, &a);
+    sub_ready(&f, &b);
+    // Both reported while the lead was busy: the reports wait for its turn to end.
+    assert_eq!(lead_info(&f).pending_wakes.len(), 2);
+    wait_for("wake turn done", || prompt_count(&f) == 4 && f.rt.state(&f.id) == AcpTabState::Ready && status(&f) == Status::Done);
+    settle();
+    let lead_banners = lock(&f.banners.0).iter().filter(|b| b.contains("Claude")).count();
+    assert_eq!(lead_banners, 1, "one Finished, after the wake turn: {:?}", lock(&f.banners.0));
+    let dones = lock(&f.sink.statuses).iter().filter(|(a, s)| *a == f.id && *s == Status::Done).count();
+    assert_eq!(dones, 1, "the lead was not Done while a wake was owed");
+}
+
+#[test]
 fn stopping_a_subagent_the_lead_waits_on_errors_the_wait() {
     let f = fx(Script { hang: true, ..Script::default() });
     let s = spawn(&f, "tests", "go");

@@ -1933,6 +1933,12 @@ impl AcpRuntime {
                 if tab.parent.is_none() && self.defer_stop(agent_id, last.clone()) {
                     return;
                 }
+                if tab.parent.is_none() && !tab.owner_stopped && self.wake_owed(agent_id) {
+                    // Subagents reported during this turn: their wake turn goes out next
+                    // (`deliver_due` below) and ends with the one Finished.
+                    self.set_status(agent_id, Status::Idle, "turn done, wake owed", false);
+                    return;
+                }
                 hooks.push(HookEvent::Stopped { last_message: last });
             }
         }
