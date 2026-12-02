@@ -3480,11 +3480,18 @@ fn lead_session_new(token: &str) -> Value {
         {"name": "HMUX_SOCKET", "value": "/s"}, {"name": "HMUX_MCP_TOKEN", "value": token}, {"name": "HMUX_MCP_ROLE", "value": "lead"}]}]}})
 }
 
+/// [`lead_session_new`] as hmux sends it for `agent`.
+fn lead_session_new_for(agent: &str, token: &str) -> Value {
+    let mut v = lead_session_new(token);
+    v["params"]["mcpServers"][0]["env"].as_array_mut().unwrap().push(json!({"name": "HMUX_AGENT_ID", "value": agent}));
+    v
+}
+
 #[test]
 fn a_reconnected_lead_keeps_its_subagent_tools() {
     let f = fx(Script::default());
     f.rt.enable_mcp("/s".into(), "hmux-hook".into());
-    let _h = attach(&f, vec![(f.id.clone(), vec![sent(lead_session_new("tok-old")), out(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "sess-1"}})), LIVE.into()])]);
+    let _h = attach(&f, vec![(f.id.clone(), vec![sent(lead_session_new_for(&f.id, "tok-old")), out(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "sess-1"}})), LIVE.into()])]);
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
     assert!(f.rt.token_ok(&f.id, "tok-old"), "the still-running MCP server's token works");
@@ -3591,6 +3598,52 @@ fn reports_of_several_subagents_reconnecting_at_once_reach_the_lead_once_each() 
     for n in names {
         assert_eq!(told(n), 1, "{n} reported once: {:?}", lock(&f.fake.seen).prompt_texts);
     }
+}
+
+#[test]
+fn a_reconnecting_lead_gets_its_subagents_reports_once_after_its_own_replay() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let mut streams = vec![(f.id.clone(), vec![sent(prompt_req(3, "plan")), out(chunk("planned")), out(end_turn(3))])];
+    for n in ["s0", "s1"] {
+        let sub = stored_sub(&f, n);
+        set_turn(&f, &sub, "lead", 4);
+        streams.push((sub, vec![sent(prompt_req(4, "do it")), out(chunk(&format!("{n} done"))), out(end_turn(4)), LIVE.into()]));
+    }
+    let mut h = attach(&f, streams);
+    assert_eq!(f.rt.reconnect_all(), 3);
+    // Both subagents go live (their reports queued) while the lead is still replaying.
+    wait_for("reports queued", || lead_info(&f).pending_wakes.len() == 2);
+    wait_for("lead replayed", || f.rt.state(&f.id) == AcpTabState::Ready);
+    settle();
+    assert_eq!(h[&f.id].written(), "", "nothing sent to a lead still replaying");
+    h.get_mut(&f.id).unwrap().send(LIVE);
+    wait_for("wake sent", || h[&f.id].written().contains("s1 done"));
+    settle();
+    let w = h[&f.id].written();
+    let prompts: Vec<&str> = w.lines().filter(|l| l.contains("session/prompt")).collect();
+    assert_eq!(prompts.len(), 1, "one wake: {prompts:?}");
+    for n in ["s0", "s1"] {
+        assert_eq!(w.matches(&format!(r#"[Subagent \"{n}\" replied: {n} done]"#)).count(), 1, "{n} once: {w}");
+    }
+    assert!(f.rt.queue(&f.id).is_empty(), "nothing left in the lead's queue");
+}
+
+#[test]
+fn only_the_leads_own_token_is_recovered_from_a_replayed_session() {
+    let f = fx(Script::default());
+    f.rt.enable_mcp("/s".into(), "hmux-hook".into());
+    // Another agent's server, and one that names no agent: neither is this lead's.
+    let mut new = lead_session_new_for("someone-else", "tok-theirs");
+    let anon = lead_session_new("tok-anon")["params"]["mcpServers"][0].clone();
+    new["params"]["mcpServers"].as_array_mut().unwrap().push(anon);
+    let _h = attach(&f, vec![(f.id.clone(), vec![sent(new), out(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "sess-1"}})), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    assert!(!f.rt.token_ok(&f.id, "tok-theirs"));
+    assert!(!f.rt.token_ok(&f.id, "tok-anon"));
+    let bad = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", "tok-theirs", json!({"prompt": "go"}))).unwrap();
+    assert_eq!(bad.error.unwrap().message, "hmux restarted; restart this tab to use subagents again");
 }
 
 #[test]
