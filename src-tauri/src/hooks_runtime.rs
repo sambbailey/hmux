@@ -11,7 +11,7 @@ use hmux_core::ipc::HookServer;
 use hmux_core::spool;
 use hmux_core::store::AgentKind;
 use hmux_core::usage::Usage;
-use hmux_core::status::{should_banner, transition, Status, ViewCtx};
+use hmux_core::status::{alert_surface, transition, Alert, AlertSurface, Status, ViewCtx};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -43,6 +43,18 @@ pub trait EventSink {
     fn teammates_changed(&mut self, _agent_id: &str, _teammates: &[crate::teams_runtime::Teammate]) {}
     /// The lead agent's visible background subagents changed (the whole list).
     fn subagents_changed(&mut self, _agent_id: &str, _subagents: &[crate::subagents_runtime::Subagent]) {}
+    /// An alert should show as an in-app toast (hmux is the active app).
+    fn agent_toast(&mut self, _event: AgentToastEvent) {}
+}
+
+/// Payload of the `agent-toast` event. `kind` is `"needs-you"` or `"done"`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentToastEvent {
+    pub agent_id: String,
+    pub title: String,
+    pub body: String,
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -100,6 +112,10 @@ impl AppSink {
 }
 
 impl EventSink for AppSink {
+    fn agent_toast(&mut self, event: AgentToastEvent) {
+        self.emit("agent-toast", event);
+    }
+
     fn agent_removed(&mut self, agent_id: &str) {
         self.emit(
             "agent-removed",
@@ -411,20 +427,39 @@ pub fn handle_msg_with(
         };
         if !banners {
             eventlog::log(format!("banner suppressed {} (banners off)", msg.agent_id));
-        } else if should_banner(view) {
-            let (title, body) = banner_for(&ws_name, &agent_name, &alert);
-            eventlog::log(format!(
-                "banner requested {} \"{title}\" \"{body}\" sound={sound}",
-                msg.agent_id
-            ));
-            state.notifier.notify(Banner {
-                agent_id: msg.agent_id.clone(),
-                title,
-                body,
-                sound,
-            });
         } else {
-            eventlog::log(format!("banner suppressed {} (pane focused)", msg.agent_id));
+            match alert_surface(view) {
+                AlertSurface::Banner => {
+                    let (title, body) = banner_for(&ws_name, &agent_name, &alert);
+                    eventlog::log(format!(
+                        "banner requested {} \"{title}\" \"{body}\" sound={sound}",
+                        msg.agent_id
+                    ));
+                    state.notifier.notify(Banner {
+                        agent_id: msg.agent_id.clone(),
+                        title,
+                        body,
+                        sound,
+                    });
+                }
+                AlertSurface::Toast => {
+                    let (title, body) = banner_for(&ws_name, &agent_name, &alert);
+                    let kind = match alert {
+                        Alert::NeedsYou { .. } => "needs-you",
+                        Alert::Done { .. } => "done",
+                    };
+                    eventlog::log(format!("toast requested {} {kind}", msg.agent_id));
+                    sink.agent_toast(AgentToastEvent {
+                        agent_id: msg.agent_id.clone(),
+                        title,
+                        body,
+                        kind: kind.to_string(),
+                    });
+                }
+                AlertSurface::None => {
+                    eventlog::log(format!("banner suppressed {} (pane focused)", msg.agent_id));
+                }
+            }
         }
     }
 }
@@ -468,7 +503,7 @@ pub fn drain_spool(
 /// banner. Focus-change events alone are not reliable (none arrives when the
 /// window is already key at launch), which let banners through while the
 /// user was looking at the agent.
-fn refresh_app_active(app: &AppHandle, core: &CoreState) {
+pub(crate) fn refresh_app_active(app: &AppHandle, core: &CoreState) {
     let Some(w) = app.get_webview_window("main") else {
         return;
     };
@@ -562,11 +597,14 @@ mod tests {
 
     /// Status events, plus the `claude_active` flag each one carried.
     #[derive(Default)]
-    struct RecSink(Vec<(String, Status)>, Vec<bool>);
+    struct RecSink(Vec<(String, Status)>, Vec<bool>, Vec<AgentToastEvent>);
     impl EventSink for RecSink {
         fn agent_status(&mut self, agent_id: &str, status: Status, claude_active: bool) {
             self.0.push((agent_id.to_string(), status));
             self.1.push(claude_active);
+        }
+        fn agent_toast(&mut self, event: AgentToastEvent) {
+            self.2.push(event);
         }
     }
 
@@ -637,6 +675,72 @@ mod tests {
         let mut v = f.state.view.lock().unwrap();
         v.focused_agent = focused.then(|| f.agent.clone());
         v.app_active = active;
+    }
+
+    #[test]
+    fn active_unfocused_alert_toasts_and_does_not_banner() {
+        let f = fixture();
+        set_view(&f, false, true);
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
+        assert!(f.banners.lock().unwrap().is_empty());
+        assert_eq!(sink.2.len(), 1);
+        let t = &sink.2[0];
+        assert_eq!(t.agent_id, f.agent);
+        assert_eq!(t.kind, "needs-you");
+        assert_eq!(t.title, "Scran · agent 2");
+        assert_eq!(t.body, "Needs permission: Bash");
+    }
+
+    #[test]
+    fn inactive_alert_banners_and_does_not_toast() {
+        let f = fixture();
+        set_view(&f, false, false);
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
+        assert_eq!(f.banners.lock().unwrap().len(), 1);
+        assert!(sink.2.is_empty());
+    }
+
+    #[test]
+    fn focused_alert_does_neither() {
+        let f = fixture();
+        set_view(&f, true, true);
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
+        assert!(f.banners.lock().unwrap().is_empty());
+        assert!(sink.2.is_empty());
+    }
+
+    #[test]
+    fn banners_off_suppresses_toast() {
+        let f = fixture();
+        set_view(&f, false, true);
+        *f.state.settings.lock().unwrap() = hmux_core::settings::Settings {
+            banners: false,
+            ..Default::default()
+        };
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
+        assert!(f.banners.lock().unwrap().is_empty());
+        assert!(sink.2.is_empty());
+    }
+
+    #[test]
+    fn done_alert_toast_kind_is_done() {
+        let f = fixture();
+        set_view(&f, false, true);
+        let mut sink = RecSink::default();
+        handle_msg(
+            &f.state,
+            msg(&f.agent, HookEvent::Stopped { last_message: Some("All tests pass\nmore".into()) }),
+            &mut sink,
+        );
+        assert!(f.banners.lock().unwrap().is_empty());
+        assert_eq!(sink.2.len(), 1);
+        assert_eq!(sink.2[0].kind, "done");
+        assert_eq!(sink.2[0].title, "Scran · agent 2");
+        assert_eq!(sink.2[0].body, "Finished — All tests pass");
     }
 
     #[test]

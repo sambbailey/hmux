@@ -14,7 +14,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { AcpSubagentDto, AgentDto, AgentKind, HmuxApi, SubagentDto, SettingsDto, StateDto, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentKind, AgentToastEvent, HmuxApi, SubagentDto, SettingsDto, StateDto, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { ModelPickerComponent } from './model-picker.component';
 import { EffortPickerComponent } from './effort-picker.component';
@@ -67,6 +67,9 @@ function typingInField(el: Element | null): boolean {
   if (el instanceof HTMLInputElement) return true;
   return el instanceof HTMLTextAreaElement && !el.classList.contains('xterm-helper-textarea') && !('appShortcuts' in el.dataset);
 }
+
+/** An agent alert toast with a local id for keyed rendering and timers. */
+export type AgentToast = AgentToastEvent & { id: number };
 
 @Component({
   selector: 'app-root',
@@ -439,6 +442,22 @@ function typingInField(el: Element | null): boolean {
         <hmx-command-palette [items]="paletteItems()" (close)="paletteOpen.set(false)" />
       }
     }
+    <div class="toast-stack" role="status" aria-live="polite">
+      @for (t of agentToasts(); track t.id) {
+        <div class="toast agent-toast" [class.needs]="t.kind === 'needs-you'" [class.done]="t.kind === 'done'"
+             (mouseenter)="pauseAgentToast(t.id)" (mouseleave)="resumeAgentToast(t.id)"
+             (focusin)="pauseAgentToast(t.id)" (focusout)="resumeAgentToast(t.id)">
+          <span class="toast-mark" aria-hidden="true"></span>
+          <button type="button" class="toast-body" (click)="openAgentToast(t)">
+            <span class="toast-title">{{ t.title }}</span>
+            <span class="toast-sub">{{ t.body }}</span>
+          </button>
+          <button type="button" class="toast-close" aria-label="Dismiss" (click)="dismissAgentToast(t.id); $event.stopPropagation()">
+            <svg aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+      }
+    </div>
     @if (toast(); as t) {
       <div class="toast" role="status">
         <span class="toast-mark" aria-hidden="true"></span>
@@ -703,6 +722,9 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Bottom-right notice after an update ("Updated to hmux 0.3.8"); fades after a few seconds. */
   readonly toast = signal<string | null>(null);
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
+  readonly agentToasts = signal<AgentToast[]>([]);
+  private agentToastSeq = 0;
+  private agentToastTimers = new Map<number, ReturnType<typeof setTimeout>>();
   /** Downloading and installing; the app relaunches when done. */
   readonly updating = signal(false);
   /** The workspace on screen: the selected one, else the first (never a stale id). */
@@ -871,6 +893,7 @@ export class AppComponent implements OnInit, OnDestroy {
     const subs = await Promise.all([
       this.api.onAgentStatus((e) => this.setStatus(e.agentId, e.status, e.claudeActive)),
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
+      this.api.onAgentToast((e) => this.addAgentToast(e)),
       this.api.onAgentRemoved((e) => this.dropAgent(e.agentId)),
       this.api.onAgentUpdated((e) => this.patchAgent(e.agentId, { name: e.name })),
       this.api.onAgentModel((e) =>
@@ -929,6 +952,43 @@ export class AppComponent implements OnInit, OnDestroy {
     this.toastTimer = setTimeout(() => this.toast.set(null), 6000);
   }
 
+  private addAgentToast(e: AgentToastEvent): void {
+    const id = ++this.agentToastSeq;
+    const next = [...this.agentToasts(), { ...e, id }];
+    next.slice(0, -3).forEach((t) => this.clearAgentToastTimer(t.id));
+    this.agentToasts.set(next.slice(-3));
+    this.startAgentToastTimer(id);
+  }
+
+  private startAgentToastTimer(id: number): void {
+    this.clearAgentToastTimer(id);
+    this.agentToastTimers.set(id, setTimeout(() => this.dismissAgentToast(id), 6000));
+  }
+
+  private clearAgentToastTimer(id: number): void {
+    clearTimeout(this.agentToastTimers.get(id));
+    this.agentToastTimers.delete(id);
+  }
+
+  /** Hover or focus inside a toast holds it open. */
+  pauseAgentToast(id: number): void {
+    this.clearAgentToastTimer(id);
+  }
+
+  resumeAgentToast(id: number): void {
+    if (this.agentToasts().some((t) => t.id === id)) this.startAgentToastTimer(id);
+  }
+
+  dismissAgentToast(id: number): void {
+    this.clearAgentToastTimer(id);
+    this.agentToasts.update((l) => l.filter((t) => t.id !== id));
+  }
+
+  openAgentToast(t: AgentToast): void {
+    this.focusAgent(t.agentId);
+    this.dismissAgentToast(t.id);
+  }
+
   dismissToast(): void {
     clearTimeout(this.toastTimer);
     this.toast.set(null);
@@ -936,6 +996,8 @@ export class AppComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     clearTimeout(this.toastTimer);
+    this.agentToastTimers.forEach(clearTimeout);
+    this.agentToastTimers.clear();
     this.destroyed = true;
     window.removeEventListener('keydown', this.onKeydown, true);
     this.stripObserver?.disconnect();

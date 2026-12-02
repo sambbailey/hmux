@@ -286,6 +286,11 @@ pub trait AcpSink: Send + Sync {
     fn queue_changed(&self, agent_id: &str, queue: &[AcpQueued]);
     /// The set or state of the lead's subagents changed (the view asks again).
     fn subagents_changed(&self, lead_id: &str);
+    /// An alert should show as an in-app toast (as `agent-toast`).
+    fn agent_toast(&self, _event: crate::hooks_runtime::AgentToastEvent) {}
+    /// Re-read the real window state into `core.view.app_active` before an
+    /// alert picks banner or toast (the app sink asks the window).
+    fn refresh_view(&self, _core: &CoreState) {}
 }
 
 /// A started adapter: its pipes and a way to end it.
@@ -405,6 +410,9 @@ struct StatusSink<'a>(&'a dyn AcpSink);
 impl EventSink for StatusSink<'_> {
     fn agent_status(&mut self, agent_id: &str, status: Status, _claude_active: bool) {
         self.0.agent_status(agent_id, status);
+    }
+    fn agent_toast(&mut self, event: crate::hooks_runtime::AgentToastEvent) {
+        self.0.agent_toast(event);
     }
 }
 
@@ -926,9 +934,14 @@ impl AcpRuntime {
 
     /// Feed a synthetic hook event through the hook pipeline (status,
     /// banners, focus rules). Lock order is tabs → store, and the pipeline
-    /// never takes the tabs lock, so this may run with it held.
+    /// never takes the tabs lock, so this may run with it held. The window
+    /// state is refreshed first, as the terminal hook path does; the refresh
+    /// hops to the main thread, which is safe with the tabs lock held because
+    /// every command that takes it runs off the main thread (see the
+    /// `every_acp_command_runs_off_the_main_thread` test).
     fn hook(&self, agent_id: &str, event: HookEvent) {
         let msg = HookMessage { agent_id: agent_id.to_string(), event, ts_ms: now_ms(), pane: None, sub: None, origin: None };
+        self.0.sink.refresh_view(&self.0.core);
         handle_msg_with(&self.0.core, msg, &mut StatusSink(&*self.0.sink), &|_| true);
     }
 

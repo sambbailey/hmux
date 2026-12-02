@@ -190,3 +190,14 @@ body {
 .md th { font-weight: 600; color: var(--text); }
 .thinking .md { color: var(--text-3); }
 .thinking .md strong { color: var(--text-2); }
+
+/* In-app agent toasts: a stack above the single update toast. */
+.toast-stack { position: fixed; right: 16px; bottom: 112px; z-index: 50; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; pointer-events: none; }
+.toast-stack .toast.agent-toast { position: static; pointer-events: auto; width: 320px; }
+.toast-stack .toast-body { flex: 1; min-width: 0; display: block; padding: 0; margin: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.toast-stack .toast-body:focus-visible { outline: 2px solid var(--st-needs-you); outline-offset: 2px; border-radius: 4px; }
+.toast-stack .toast-title, .toast-stack .toast-sub { display: block; }
+.toast-stack .toast-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toast-stack .toast-sub { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toast-stack .toast.needs .toast-mark { background: var(--st-needs-you); }
+.toast-stack .toast.done .toast-mark { background: var(--st-done); }
