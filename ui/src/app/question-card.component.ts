@@ -94,67 +94,67 @@ let nextId = 0;
     </form>
   `,
   styles: `
-    :host { display: block; width: 100%; max-width: min(100%, 1600px); box-sizing: border-box; padding-bottom: 44px; }
+    :host { display: block; width: 100%; max-width: min(100%, 640px); box-sizing: border-box; padding-bottom: 20px; }
     .q {
-      margin: 14px 0 8px; border-radius: 10px; overflow: hidden;
+      margin: 10px 0 6px; border-radius: 8px; overflow: hidden;
       background: var(--pane-bg); border: 1px solid var(--border); animation: fade-in 160ms var(--ease);
     }
     .q-head {
-      display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 16px;
+      display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px;
       background: var(--surface); border-bottom: 1px solid var(--hairline);
     }
-    .q-icon { flex: none; width: 16px; height: 16px; fill: none; stroke: var(--accent); stroke-width: 1.3; stroke-linecap: round; }
-    .q-head-title { color: var(--text); font-size: calc(13.5px * var(--text-scale, 1)); font-weight: 500; }
-    .q-status { margin-left: auto; color: var(--text-3); font-size: calc(12.5px * var(--text-scale, 1)); }
+    .q-icon { flex: none; width: 13px; height: 13px; fill: none; stroke: var(--accent); stroke-width: 1.3; stroke-linecap: round; }
+    .q-head-title { color: var(--text); font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; }
+    .q-status { margin-left: auto; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
     .q-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
     .q-tab {
-      min-height: 24px; padding: 0 10px; border: 1px solid transparent; border-radius: 6px; background: transparent;
-      color: var(--text-3); font: inherit; font-size: calc(12px * var(--text-scale, 1)); cursor: default;
+      min-height: 20px; padding: 0 8px; border: 1px solid transparent; border-radius: 5px; background: transparent;
+      color: var(--text-3); font: inherit; font-size: calc(11.5px * var(--text-scale, 1)); cursor: default;
     }
     .q-tab:hover { color: var(--text); }
     .q-tab.done { color: var(--text-2); }
     .q-tab[aria-selected='true'] { color: var(--text); background: var(--selected); border-color: var(--border); }
     .q-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-    .q-body { padding: 16px 20px 20px; }
-    .q-msg { color: var(--text); font-size: calc(13.5px * var(--text-scale, 1)); overflow-wrap: anywhere; }
-    .q-field { margin: 18px 0 0; padding: 0; border: 0; min-width: 0; }
-    .q-title { padding: 0; color: var(--text); font-size: calc(13.5px * var(--text-scale, 1)); font-weight: 500; }
-    .q-desc { margin: 6px 0 10px; color: var(--text-2); font-size: calc(13px * var(--text-scale, 1)); line-height: 1.5; overflow-wrap: anywhere; }
+    .q-body { padding: 10px 12px 12px; }
+    .q-msg { color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); overflow-wrap: anywhere; }
+    .q-field { margin: 10px 0 0; padding: 0; border: 0; min-width: 0; }
+    .q-title { padding: 0; color: var(--text); font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; }
+    .q-desc { margin: 2px 0 6px; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); line-height: 1.4; overflow-wrap: anywhere; }
     .q-opt {
-      display: grid; grid-template-columns: 16px 1fr; column-gap: 14px; row-gap: 4px; align-items: center;
-      padding: 11px 14px; margin: 0 0 8px; border: 1px solid var(--hairline); border-radius: 8px;
-      font-size: calc(13px * var(--text-scale, 1)); color: var(--text); cursor: default;
+      display: grid; grid-template-columns: 13px 1fr; column-gap: 10px; row-gap: 1px; align-items: center;
+      padding: 6px 10px; margin: 0 0 4px; border: 1px solid var(--hairline); border-radius: 6px;
+      font-size: calc(12px * var(--text-scale, 1)); color: var(--text); cursor: default;
     }
     .q-opt:hover { background: var(--surface); }
     .q-opt.on { background: var(--selected); border-color: var(--border); }
     .q-opt input {
-      appearance: none; width: 16px; height: 16px; margin: 0; border: 1px solid var(--field-border); border-radius: 50%;
+      appearance: none; width: 13px; height: 13px; margin: 0; border: 1px solid var(--field-border); border-radius: 50%;
       background: transparent; display: grid; place-content: center;
     }
     .q-opt input[type=checkbox] { border-radius: 4px; }
     .q-opt input:checked { border-color: var(--text); }
-    .q-opt input[type=radio]:checked::after { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--text); }
+    .q-opt input[type=radio]:checked::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--text); }
     .q-opt input[type=checkbox]:checked { background: var(--text); }
     .q-opt input[type=checkbox]:checked::after {
-      content: ''; width: 7px; height: 4px; margin-top: -2px; border: solid var(--pane-bg); border-width: 0 0 1.5px 1.5px; transform: rotate(-45deg);
+      content: ''; width: 6px; height: 3px; margin-top: -2px; border: solid var(--pane-bg); border-width: 0 0 1.5px 1.5px; transform: rotate(-45deg);
     }
     .q-opt input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .o-title { font-weight: 500; }
-    .o-desc { grid-column: 2; color: var(--text-2); overflow-wrap: anywhere; }
+    .o-desc { grid-column: 2; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); overflow-wrap: anywhere; }
     .q-text {
-      width: 100%; box-sizing: border-box; height: 40px; padding: 0 12px; border: 1px solid var(--hairline); border-radius: 8px;
-      background: transparent; color: var(--text); font: inherit; font-size: calc(13px * var(--text-scale, 1));
+      width: 100%; box-sizing: border-box; height: 28px; padding: 0 10px; border: 1px solid var(--hairline); border-radius: 6px;
+      background: transparent; color: var(--text); font: inherit; font-size: calc(12px * var(--text-scale, 1));
     }
     .q-text::placeholder { color: var(--text-3); }
     .q-text:focus { outline: none; border-color: var(--field-border); }
     .q-preview {
-      margin: 2px 0 0; padding: 10px 12px; max-height: 220px; overflow: auto; border-radius: 8px; border: 1px solid var(--hairline); background: var(--surface);
-      white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-2);
+      margin: 2px 0 0; padding: 6px 10px; max-height: 160px; overflow: auto; border-radius: 8px; border: 1px solid var(--hairline); background: var(--surface);
+      white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: calc(11px * var(--text-scale, 1)); color: var(--text-2);
     }
-    .q-actions { display: flex; justify-content: flex-end; gap: 4px; padding: 8px 10px; border-top: 1px solid var(--hairline); }
+    .q-actions { display: flex; justify-content: flex-end; gap: 2px; padding: 4px 6px; border-top: 1px solid var(--hairline); }
     .act {
-      display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 10px; border: none; border-radius: 6px;
-      background: transparent; color: var(--text); font: inherit; font-size: calc(13px * var(--text-scale, 1)); cursor: default;
+      display: inline-flex; align-items: center; gap: 5px; min-height: 24px; padding: 0 8px; border: none; border-radius: 5px;
+      background: transparent; color: var(--text); font: inherit; font-size: calc(12px * var(--text-scale, 1)); cursor: default;
     }
     .act:hover { background: var(--hover); }
     .act:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
