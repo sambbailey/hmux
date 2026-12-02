@@ -375,6 +375,9 @@ export class MockHmuxApi implements Api {
   async savePastedImage(_data: string, mime: string): Promise<string> {
     return `/tmp/hmux-mock/pasted-${Date.now()}.${mime.split('/')[1] ?? 'png'}`;
   }
+  async imagePreview(_path: string): Promise<string> {
+    return 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+  }
   async openUrl(url: string): Promise<void> {
     window.open(url, '_blank', 'noopener');
   }

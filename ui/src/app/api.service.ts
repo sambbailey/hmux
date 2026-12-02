@@ -395,11 +395,15 @@ export class HmuxApi {
   revealWorkspace(workspaceId: string): Promise<void> {
     return invoke('reveal_workspace', { workspaceId });
   }
-  /** Opens an http(s) or mailto link in the default browser. */
   /** Save an image pasted into a Claude tab (base64); resolves to its file path. */
   savePastedImage(data: string, mime: string): Promise<string> {
     return invoke('save_pasted_image', { data, mime });
   }
+  /** A data: URL of an attached png/jpeg/gif/webp, for its thumbnail. */
+  imagePreview(path: string): Promise<string> {
+    return invoke('image_preview', { path });
+  }
+  /** Opens an http(s) or mailto link in the default browser. */
   openUrl(url: string): Promise<void> {
     return invoke('open_url', { url });
   }

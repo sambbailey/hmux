@@ -198,7 +198,10 @@ export class ChatDrafts {
           <div class="files" role="list" aria-label="Attached files">
             @for (f of files(); track f) {
               <span class="file" role="listitem" [title]="f">
-                @if (isImage(f)) {
+                @if (previews()[f]; as src) {
+                  <!-- Styled inline: the component's CSS is at its size budget. -->
+                  <img class="f-thumb f-icon" [src]="src" alt="" height="40" style="max-width: 64px; margin: 3px 0 3px -4px; border-radius: 3px; object-fit: cover" />
+                } @else if (isImage(f)) {
                   <svg class="f-icon" data-kind="image" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.25" y="1.75" width="9.5" height="8.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.1"/><circle cx="4.2" cy="4.6" r="0.9" fill="currentColor"/><path d="M1.6 9.2 4.6 6.6l2 1.7 1.6-1.3 2.3 2" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>
                 } @else {
                   <svg class="f-icon" data-kind="file" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1.25h4l2.5 2.5v7H3z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/><path d="M7 1.25v2.5h2.5M4.6 6h3M4.6 8h3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg>
@@ -464,6 +467,8 @@ export class ChatPaneComponent implements OnInit {
   protected readonly busy = computed(() => ['starting', 'running', 'permission', 'question'].includes(this.state().type));
   /** Files attached to the next message (absolute paths). */
   protected readonly files = signal<string[]>([]);
+  /** Thumbnails (data: URLs) of attached images, by path. */
+  protected readonly previews = signal<Record<string, string>>({});
   protected readonly hasDraft = computed(() => this.draft().trim().length > 0 || this.files().length > 0);
   /** Mid-turn messages: waiting for Claude to take them in (`sent`), or for the turn to end. */
   protected readonly canSend = computed(() => this.hasDraft());
@@ -616,6 +621,7 @@ export class ChatPaneComponent implements OnInit {
     this.api.setFocusedAgent(id).catch(() => {});
     this.draft.set(this.drafts.get(id));
     this.files.set(this.drafts.files(id));
+    this.loadPreviews(this.files());
     const subs = [
       this.api.onAcpBlocks((e) => {
         if (e.agentId === this.agent().id) void this.fetch(e.from);
@@ -958,6 +964,23 @@ export class ChatPaneComponent implements OnInit {
   private setFiles(files: string[]): void {
     this.files.set(files);
     this.drafts.setFiles(this.agent().id, files);
+    this.loadPreviews(files);
+  }
+
+  /** Fetch a thumbnail for each newly attached image; drop ones no longer attached. */
+  private loadPreviews(files: string[]): void {
+    const have = this.previews();
+    const kept = Object.fromEntries(Object.entries(have).filter(([p]) => files.includes(p)));
+    if (Object.keys(kept).length !== Object.keys(have).length) this.previews.set(kept);
+    for (const f of files) {
+      if (f in kept || !/\.(png|jpe?g|gif|webp)$/i.test(f)) continue;
+      this.api
+        .imagePreview(f)
+        .then((src) => {
+          if (this.files().includes(f)) this.previews.update((m) => ({ ...m, [f]: src }));
+        })
+        .catch(() => {});
+    }
   }
 
   protected baseName(path: string): string {

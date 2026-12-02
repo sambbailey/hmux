@@ -418,6 +418,28 @@ fn save_pasted(data_dir: &std::path::Path, data: &str, mime: &str) -> anyhow::Re
     Ok(path)
 }
 
+/// A `data:` URL of an attached image, for the thumbnail in a Claude tab's
+/// message box. Only png/jpeg/gif/webp up to 10 MB.
+#[tauri::command]
+pub fn image_preview(path: String) -> CmdResult<String> {
+    preview_data_url(std::path::Path::new(&path)).map_err(err)
+}
+
+fn preview_data_url(path: &std::path::Path) -> anyhow::Result<String> {
+    use base64::Engine;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => anyhow::bail!("no preview for {}", path.display()),
+    };
+    anyhow::ensure!(std::fs::metadata(path)?.len() <= 10_000_000, "image too large to preview");
+    let b64 = base64::engine::general_purpose::STANDARD.encode(std::fs::read(path)?);
+    Ok(format!("data:{mime};base64,{b64}"))
+}
+
 fn is_openable_url(url: &str) -> bool {
     let lower = url.trim_start().to_ascii_lowercase();
     ["http://", "https://", "mailto:"].iter().any(|p| lower.starts_with(p))
@@ -1073,6 +1095,17 @@ mod tests {
         assert_eq!(again.extension().unwrap(), "jpg");
         assert!(save_pasted(dir.path(), "iVBORw==", "text/html").is_err());
         assert!(save_pasted(dir.path(), "not base64!", "image/png").is_err());
+    }
+
+    #[test]
+    fn an_image_preview_is_a_data_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = save_pasted(dir.path(), "iVBORw==", "image/png").unwrap();
+        assert_eq!(preview_data_url(&png).unwrap(), "data:image/png;base64,iVBORw==");
+        let txt = dir.path().join("notes.txt");
+        std::fs::write(&txt, "hi").unwrap();
+        assert!(preview_data_url(&txt).is_err());
+        assert!(preview_data_url(&dir.path().join("gone.png")).is_err());
     }
 
     #[test]

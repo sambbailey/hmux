@@ -395,6 +395,7 @@ pub fn run() {
             commands::reveal_workspace,
             commands::open_url,
             commands::save_pasted_image,
+            commands::image_preview,
             commands::create_agent,
             commands::attach_pane,
             commands::write_pane,

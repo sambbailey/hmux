@@ -40,6 +40,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     acpState: vi.fn().mockResolvedValue(state),
     acpBlocks: vi.fn().mockResolvedValue({ blocks, next: blocks.length }),
     acpPrompt: vi.fn().mockResolvedValue(undefined),
+    imagePreview: vi.fn((path: string) => Promise.resolve(`data:image/png;base64,${path.length}`)),
     savePastedImage: vi.fn((_data: string, mime: string) => Promise.resolve(`/data/pasted/pasted-1.${mime.split('/')[1]}`)),
     acpCancel: vi.fn().mockResolvedValue(undefined),
     acpPermission: vi.fn().mockResolvedValue(undefined),
@@ -544,7 +545,9 @@ describe('ChatPaneComponent', () => {
     const chips = qa(t.el, '.files .file');
     expect(chips.map((c) => q(c, '.f-name')!.textContent)).toEqual(['My File.txt', 'shot.png']);
     expect(chips[0].getAttribute('title')).toBe('/a/My File.txt');
-    expect(q(chips[1], '.f-icon')!.dataset['kind']).toBe('image');
+    expect(q(chips[0], '.f-icon')!.dataset['kind']).toBe('file');
+    expect(q(chips[1], 'img.f-thumb')!.getAttribute('src')).toBe('data:image/png;base64,11');
+    expect(t.api.imagePreview).toHaveBeenCalledTimes(1);
     expect(input(t.el).value).toBe('look at');
     key(t.el, 'Enter');
     await flush(t.f);
@@ -569,7 +572,9 @@ describe('ChatPaneComponent', () => {
     await flush(t.f);
     const chips = qa(t.el, '.files .file');
     expect(chips.map((c) => q(c, '.f-name')!.textContent)).toEqual(['pasted-1.png']);
-    expect(q(chips[0], '.f-icon')!.dataset['kind']).toBe('image');
+    await vi.waitFor(() => expect(t.api.imagePreview).toHaveBeenCalledWith('/data/pasted/pasted-1.png'));
+    await flush(t.f);
+    expect(q(chips[0], 'img.f-thumb')!.getAttribute('src')).toBe('data:image/png;base64,25');
     type(t.el, 'what is this');
     key(t.el, 'Enter');
     await flush(t.f);
