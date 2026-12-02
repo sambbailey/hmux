@@ -1644,6 +1644,9 @@ impl AcpRuntime {
                 (tab.state(), Status::Idle)
             };
             self.set_state(agent_id, tab, state);
+            // What a prompt that is not in the log carried never reached the adapter: owed
+            // again. Under the tabs lock, so no prompt can go out (and carry it) in between.
+            self.restore_in_flight(agent_id);
             // Its PromptSubmitted then sets the status.
             let sent = self.send_held_input(agent_id, tab);
             (!sent).then_some(status)
@@ -1652,8 +1655,6 @@ impl AcpRuntime {
         if let Some(status) = status {
             self.set_status(agent_id, status, "reconnected", false);
         }
-        // What a prompt that is not in the log carried never reached the adapter: owed again.
-        self.restore_in_flight(agent_id);
         // A lead whose subagents reconnected busy shows their roll-up, not just its own state.
         self.reeval_roll(agent_id);
         // Reports of turns that ended while hmux was closed (queued during the replay) go
