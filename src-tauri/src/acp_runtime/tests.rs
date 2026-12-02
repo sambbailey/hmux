@@ -295,9 +295,16 @@ struct RecSink {
     queues: Mutex<Vec<(String, Vec<AcpQueued>)>>,
     sub_events: Mutex<Vec<String>>,
     toasts: Mutex<Vec<crate::hooks_runtime::AgentToastEvent>>,
+    /// What the real window would report on a refresh; `None` leaves the view alone.
+    window_active: Mutex<Option<bool>>,
 }
 
 impl AcpSink for RecSink {
+    fn refresh_view(&self, core: &CoreState) {
+        if let Some(a) = *lock(&self.window_active) {
+            lock(&core.view).app_active = a;
+        }
+    }
     fn agent_toast(&self, event: crate::hooks_runtime::AgentToastEvent) {
         lock(&self.toasts).push(event);
     }
@@ -667,6 +674,36 @@ fn active_unfocused_sdk_alert_toasts_instead_of_banner() {
     assert_eq!(toasts[0].agent_id, f.id);
     assert_eq!(toasts[0].kind, "needs-you");
     assert!(lock(&f.banners.0).is_empty(), "{:?}", lock(&f.banners.0));
+    f.rt.cancel(&f.id);
+}
+
+#[test]
+fn stale_inactive_view_is_refreshed_so_sdk_alert_toasts() {
+    let f = fx(Script { two_permissions: true, ..Script::default() });
+    {
+        let mut v = lock(&f.core.view);
+        v.app_active = false; // stale: the window really is active
+        v.focused_agent = None;
+    }
+    *lock(&f.sink.window_active) = Some(true);
+    f.rt.prompt(&f.id, "go").unwrap();
+    wait_for("toast", || !lock(&f.sink.toasts).is_empty());
+    assert!(lock(&f.banners.0).is_empty(), "{:?}", lock(&f.banners.0));
+    f.rt.cancel(&f.id);
+}
+
+#[test]
+fn stale_active_view_is_refreshed_so_sdk_alert_banners() {
+    let f = fx(Script { two_permissions: true, ..Script::default() });
+    {
+        let mut v = lock(&f.core.view);
+        v.app_active = true; // stale: the window really is in the background
+        v.focused_agent = None;
+    }
+    *lock(&f.sink.window_active) = Some(false);
+    f.rt.prompt(&f.id, "go").unwrap();
+    wait_for("banner", || !lock(&f.banners.0).is_empty());
+    assert!(lock(&f.sink.toasts).is_empty(), "{:?}", lock(&f.sink.toasts));
     f.rt.cancel(&f.id);
 }
 

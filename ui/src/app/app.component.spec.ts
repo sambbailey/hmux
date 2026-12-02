@@ -483,7 +483,15 @@ describe('AppComponent', () => {
         expect(stack(f).length).toBe(1);
         expect(stack(f)[0].textContent).toContain('T1');
         expect(stack(f)[0].textContent).toContain('B1');
-        expect(stack(f)[0].getAttribute('role')).toBe('status');
+        expect(stack(f)[0].hasAttribute('role')).toBe(false);
+      });
+
+      it('puts_the_polite_live_region_on_the_always_rendered_stack', async () => {
+        setup(twoAgents);
+        const f = await render();
+        const el = (f.nativeElement as HTMLElement).querySelector<HTMLElement>('.toast-stack');
+        expect(el?.getAttribute('role')).toBe('status');
+        expect(el?.getAttribute('aria-live')).toBe('polite');
       });
 
       it('keeps_only_the_three_newest', async () => {

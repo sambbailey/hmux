@@ -442,9 +442,9 @@ export type AgentToast = AgentToastEvent & { id: number };
         <hmx-command-palette [items]="paletteItems()" (close)="paletteOpen.set(false)" />
       }
     }
-    <div class="toast-stack">
+    <div class="toast-stack" role="status" aria-live="polite">
       @for (t of agentToasts(); track t.id) {
-        <div class="toast agent-toast" [class.needs]="t.kind === 'needs-you'" [class.done]="t.kind === 'done'" role="status"
+        <div class="toast agent-toast" [class.needs]="t.kind === 'needs-you'" [class.done]="t.kind === 'done'"
              (mouseenter)="pauseAgentToast(t.id)" (mouseleave)="resumeAgentToast(t.id)"
              (focusin)="pauseAgentToast(t.id)" (focusout)="resumeAgentToast(t.id)">
           <span class="toast-mark" aria-hidden="true"></span>

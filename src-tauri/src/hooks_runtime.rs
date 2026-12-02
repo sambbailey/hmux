@@ -503,7 +503,7 @@ pub fn drain_spool(
 /// banner. Focus-change events alone are not reliable (none arrives when the
 /// window is already key at launch), which let banners through while the
 /// user was looking at the agent.
-fn refresh_app_active(app: &AppHandle, core: &CoreState) {
+pub(crate) fn refresh_app_active(app: &AppHandle, core: &CoreState) {
     let Some(w) = app.get_webview_window("main") else {
         return;
     };

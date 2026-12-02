@@ -107,6 +107,9 @@ impl AcpSink for AppAcpSink {
     fn agent_toast(&self, event: crate::hooks_runtime::AgentToastEvent) {
         AppSink(self.0.clone()).agent_toast(event);
     }
+    fn refresh_view(&self, core: &crate::app_state::CoreState) {
+        crate::hooks_runtime::refresh_app_active(&self.0, core);
+    }
     fn subagents_changed(&self, lead_id: &str) {
         if let Err(e) = self.0.emit("acp-subagents", AcpSubagentsEvent { agent_id: lead_id.into() }) {
             eventlog::log(format!("emit acp-subagents failed: {e}"));
