@@ -3289,3 +3289,76 @@ fn a_replay_cut_short_does_not_leave_the_tab_quiet() {
     wait_for("done", || status(&f) == Status::Done);
     wait_for("Finished banner", || !lock(&f.banners.0).is_empty());
 }
+
+fn store_sid(f: &Fx) {
+    lock(&f.core.store).set_acp_session_id(&AgentId(f.id.clone()), Some("sess-1"));
+}
+
+#[test]
+fn a_prompt_typed_during_replay_is_sent_once_after_live() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let mut h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(7, "old")), out(end_turn(7))])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("replayed", || f.rt.state(&f.id) == AcpTabState::Ready && texts(&f) == ["old"]);
+    // Still replaying: nothing may be written yet, whatever the state says.
+    f.rt.prompt(&f.id, "next").unwrap();
+    settle();
+    assert_eq!(h[&f.id].written(), "", "nothing written while replaying");
+    h.get_mut(&f.id).unwrap().send(LIVE);
+    wait_for("sent", || h[&f.id].written().contains("next"));
+    settle();
+    let w = h[&f.id].written();
+    assert_eq!(w.lines().count(), 1, "sent exactly once: {w}");
+    let v: Value = serde_json::from_str(w.trim()).unwrap();
+    assert_eq!(v["method"], json!("session/prompt"));
+    assert_eq!(v["id"], json!(8));
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+    assert_eq!(status(&f), Status::Running);
+}
+
+#[test]
+fn a_prompt_typed_while_replay_is_starting_is_sent_after_live() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let mut h = attach(&f, vec![(f.id.clone(), vec![])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    f.rt.prompt(&f.id, "first").unwrap();
+    f.rt.prompt(&f.id, "second").unwrap();
+    h.get_mut(&f.id).unwrap().send(LIVE);
+    wait_for("first sent", || h[&f.id].written().contains("first"));
+    settle();
+    assert_eq!(h[&f.id].written().lines().count(), 1, "the second waits for the turn");
+    assert_eq!(f.rt.queue(&f.id).len(), 1);
+}
+
+#[test]
+fn a_user_pick_pending_mid_turn_answered_live_keeps_the_turn_running() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let pick = json!({"jsonrpc": "2.0", "id": 4, "method": "session/set_config_option", "params": {"sessionId": "sess-1", "configId": "model", "value": "opus"}});
+    let mut h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(3, "work")), sent(pick), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("running", || status(&f) == Status::Running);
+    f.rt.prompt(&f.id, "queued").unwrap();
+    assert_eq!(f.rt.queue(&f.id).len(), 1);
+    let opts = json!([{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "opus",
+        "options": [{"value": "default", "name": "Default"}, {"value": "opus", "name": "Opus"}]}]);
+    h.get_mut(&f.id).unwrap().send(&json!({"jsonrpc": "2.0", "id": 4, "result": {"configOptions": opts}}).to_string());
+    wait_for("config", || f.rt.config(&f.id).iter().any(|o| o.current == "opus"));
+    settle();
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
+    assert_eq!(h[&f.id].written(), "", "nothing extra sent");
+    assert_eq!(f.rt.queue(&f.id).len(), 1);
+}
+
+#[test]
+fn an_unknown_adapter_request_replayed_is_not_answered_again() {
+    let f = fx(Script::default());
+    let req = json!({"jsonrpc": "2.0", "id": 77, "method": "fs/read_text_file", "params": {"path": "/x"}});
+    let h = attach(&f, vec![(f.id.clone(), vec![out(req), LIVE.into()])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    settle();
+    assert_eq!(h[&f.id].written(), "");
+}

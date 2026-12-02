@@ -456,6 +456,7 @@ impl AcpRuntime {
         let tab = tabs.get_mut(agent_id).ok_or(AcpError::UnknownAgent)?;
         match tab.state() {
             AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. } => return Err(AcpError::Busy),
+            _ if tab.quiet => return Err(AcpError::Busy),
             _ => {}
         }
         let category = tab.config.iter().find(|o| o.id == config_id).and_then(|o| o.category.clone());
@@ -528,7 +529,9 @@ impl AcpRuntime {
             // The lead always knows what the owner told its subagent.
             self.note_owner_message(agent_id, &lead, text);
         }
-        match tab.state() {
+        // A tab replaying its host's log takes input like one starting: it goes out once live.
+        let state = if tab.quiet { AcpTabState::Starting } else { tab.state() };
+        match state {
             AcpTabState::Starting if tab.queued.is_none() => {
                 // Loading a stored session: the prompt goes out once it's ready.
                 tab.queued = Some((text.to_string(), files.to_vec()));
@@ -581,7 +584,7 @@ impl AcpRuntime {
             tab.queue.push_front(q);
             self.0.sink.queue_changed(agent_id, tab.queue.make_contiguous());
             tab.hold_queue = false;
-            match tab.state() {
+            match if tab.quiet { AcpTabState::Starting } else { tab.state() } {
                 AcpTabState::Running | AcpTabState::Permission { .. } => true,
                 AcpTabState::Starting => return Ok(()),
                 AcpTabState::Ready if tab.conn.is_some() => {
@@ -1116,6 +1119,9 @@ impl AcpRuntime {
                     "session/new" => Pending::New,
                     "session/load" => Pending::Load,
                     "session/set_mode" => Pending::SetMode,
+                    // A pick made mid-turn was the user's: answered live, it must not run the
+                    // start-up chain (`apply_next` / `start_ready`) under the running turn.
+                    "session/set_config_option" if tab.conn.as_ref().is_some_and(|c| c.pending.values().any(|k| *k == Pending::Prompt)) => Pending::SetConfig,
                     "session/set_config_option" => Pending::ApplyConfig,
                     "session/prompt" => Pending::Prompt,
                     // session/cancel, and anything else: nothing to rebuild.
@@ -1180,10 +1186,23 @@ impl AcpRuntime {
                 (tab.state(), Status::Idle)
             };
             self.set_state(agent_id, tab, state);
-            status
+            // Input that arrived during the replay (typed, or a lead's wake) goes out now,
+            // as `start_ready` would send it; its PromptSubmitted then sets the status.
+            let sent = tab.state() == AcpTabState::Ready
+                && match tab.queued.take() {
+                    Some((text, files)) => {
+                        tab.next_origin = Some(std::mem::take(&mut tab.queued_origin));
+                        self.send_prompt(agent_id, tab, text, files);
+                        true
+                    }
+                    None => !tab.hold_queue && self.send_next(agent_id, tab),
+                };
+            (!sent).then_some(status)
         };
         eventlog::log(format!("acp {agent_id} live gen {gen}"));
-        let _ = self.0.core.set_status_direct(agent_id, status, "reconnected", &mut StatusSink(&*self.0.sink));
+        if let Some(status) = status {
+            let _ = self.0.core.set_status_direct(agent_id, status, "reconnected", &mut StatusSink(&*self.0.sink));
+        }
         // A lead whose subagents reconnected busy shows their roll-up, not just its own state.
         self.reeval_roll(agent_id);
         true
