@@ -1197,6 +1197,16 @@ impl AcpRuntime {
                     }
                     None => !tab.hold_queue && self.send_next(agent_id, tab),
                 };
+            if !matches!(tab.state(), AcpTabState::Ready | AcpTabState::Starting) {
+                // Live mid-turn (or with a card open): the prompt held for start-up waits
+                // in the queue instead, shown there, and goes when the turn ends.
+                if let Some((text, files)) = tab.queued.take() {
+                    tab.next_queued_id += 1;
+                    let origin = std::mem::take(&mut tab.queued_origin);
+                    tab.queue.push_front(AcpQueued { id: tab.next_queued_id, text, files, origin });
+                    self.0.sink.queue_changed(agent_id, tab.queue.make_contiguous());
+                }
+            }
             (!sent).then_some(status)
         };
         eventlog::log(format!("acp {agent_id} live gen {gen}"));

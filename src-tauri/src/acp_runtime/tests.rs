@@ -3362,3 +3362,45 @@ fn an_unknown_adapter_request_replayed_is_not_answered_again() {
     settle();
     assert_eq!(h[&f.id].written(), "");
 }
+
+fn prompt_lines(w: &str, text: &str) -> usize {
+    w.lines().filter(|l| l.contains("session/prompt") && l.contains(text)).count()
+}
+
+#[test]
+fn a_prompt_typed_during_replay_waits_in_the_queue_when_live_comes_up_running() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let mut h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(3, "work"))])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("replayed", || texts(&f) == ["work"]);
+    f.rt.prompt(&f.id, "later").unwrap();
+    h.get_mut(&f.id).unwrap().send(LIVE);
+    wait_for("running", || status(&f) == Status::Running);
+    wait_for("queued", || f.rt.queue(&f.id).first().map(|q| q.text.as_str()) == Some("later"));
+    assert_eq!(h[&f.id].written(), "");
+    h.get_mut(&f.id).unwrap().send(&end_turn(3).to_string());
+    wait_for("sent", || prompt_lines(&h[&f.id].written(), "later") == 1);
+    settle();
+    assert_eq!(prompt_lines(&h[&f.id].written(), "later"), 1, "sent exactly once");
+    assert!(f.rt.queue(&f.id).is_empty());
+}
+
+#[test]
+fn a_prompt_typed_during_replay_waits_in_the_queue_when_live_comes_up_with_a_card() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let mut h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(2, "write")), out(perm_req(40))])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("card replayed", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    f.rt.prompt(&f.id, "later").unwrap();
+    h.get_mut(&f.id).unwrap().send(LIVE);
+    wait_for("needs you", || status(&f) == Status::NeedsYou);
+    wait_for("queued", || f.rt.queue(&f.id).first().map(|q| q.text.as_str()) == Some("later"));
+    f.rt.answer_permission(&f.id, "40", "allow-once").unwrap();
+    assert_eq!(prompt_lines(&h[&f.id].written(), "later"), 0);
+    h.get_mut(&f.id).unwrap().send(&end_turn(2).to_string());
+    wait_for("sent", || prompt_lines(&h[&f.id].written(), "later") == 1);
+    settle();
+    assert_eq!(prompt_lines(&h[&f.id].written(), "later"), 1, "sent exactly once");
+}
