@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "ui/src/app/chat-pane.component.ts"
+        ],
+        "createdAt": "2026-12-02T17:19:02.031Z",
+        "reason": "Claude: thumbnail src is an Angular [src] binding to a data URL, rendered only when loaded"
+      },
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "ui/src/styles.css"
+        ],
+        "createdAt": "2026-12-02T17:32:22.579Z",
+        "reason": "assistant triage: L186 is the markdown blockquote's standard neutral left rule (var(--border)), not a coloured card accent; pre-existing since ff908ed"
+      }
+    ]
+  }
+}
