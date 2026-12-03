@@ -281,7 +281,7 @@ fn apply(
         }
         Input::PermissionOpened => Ok(""),
         Input::PermissionStale => {
-            if !in_progress {
+            if !in_progress || busy(t) {
                 return Ok("");
             }
             s.block(BLOCK_PERMISSION, "agent is waiting on a permission prompt");
@@ -303,6 +303,9 @@ fn apply(
             Ok("agent tab exited")
         }
         Input::Ask { question } => {
+            if busy(t) {
+                return Ok("");
+            }
             if !in_progress {
                 return Err(not_allowed(t, &input));
             }
@@ -488,6 +491,8 @@ fn reset_from(t: &Ticket, input: &Input, s: &mut Step) -> Result<&'static str, M
     match t.state {
         TicketState::Done => Err(not_allowed(t, input)),
         TicketState::Backlog => Ok(""),
+        // Checks or a merge are in flight; resetting would tear down under them.
+        _ if busy(t) => Err(not_allowed(t, input)),
         _ => {
             s.reset();
             Ok("reset to backlog")
@@ -1194,5 +1199,75 @@ mod tests {
                 "{st:?}"
             );
         }
+    }
+
+    #[test]
+    fn ask_while_running_checks_is_noop() {
+        let t = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
+        let s = step(
+            &t,
+            None,
+            &cfg(),
+            Input::Ask {
+                question: "which?".into(),
+            },
+        )
+        .unwrap();
+        assert_noop(&t, &s);
+    }
+
+    #[test]
+    fn stale_permission_while_running_checks_is_noop() {
+        let t = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
+        assert_noop(&t, &step(&t, None, &cfg(), Input::PermissionStale).unwrap());
+        assert_noop(
+            &t,
+            &step(&t, None, &cfg(), Input::PermissionOpened).unwrap(),
+        );
+    }
+
+    #[test]
+    fn tab_exit_while_running_checks_blocks() {
+        let t = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
+        let s = step(&t, None, &cfg(), Input::TabExited { error: None }).unwrap();
+        assert_eq!(s.to, TicketState::Blocked);
+        assert_eq!(s.sub_status, None);
+        assert!(s
+            .blocked_reason
+            .as_deref()
+            .unwrap()
+            .starts_with(BLOCK_ERROR));
+        // The in-flight check result then arrives against the blocked ticket: no-op.
+        let mut b = ticket(TicketState::Blocked);
+        b.blocked_reason = s.blocked_reason.clone();
+        assert_noop(&b, &step(&b, None, &cfg(), Input::ChecksPassed).unwrap());
+        assert_noop(
+            &b,
+            &step(
+                &b,
+                None,
+                &cfg(),
+                Input::ChecksFailed {
+                    output_tail: "x".into(),
+                },
+            )
+            .unwrap(),
+        );
+    }
+
+    #[test]
+    fn reset_refused_while_merging() {
+        let t = sub(TicketState::Review, SUB_MERGING);
+        assert!(not_allowed(step(&t, None, &cfg(), Input::ResetToBacklog)));
+        assert!(not_allowed(step(
+            &t,
+            None,
+            &cfg(),
+            Input::ManualMove {
+                to: TicketState::Backlog
+            }
+        )));
+        let c = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
+        assert!(not_allowed(step(&c, None, &cfg(), Input::ResetToBacklog)));
     }
 }
