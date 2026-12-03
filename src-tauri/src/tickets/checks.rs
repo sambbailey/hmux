@@ -6,6 +6,7 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,8 @@ pub struct CheckOutcome {
 }
 
 const POLL: Duration = Duration::from_millis(20);
+/// How long to wait for the output pipe to reach EOF after the child is gone.
+const DRAIN_GRACE: Duration = Duration::from_millis(500);
 
 /// Run `cmd` via `/bin/zsh -lc` in `cwd` with the login PATH. stdout and
 /// stderr are merged; only the last `tail_bytes` of output are kept. The
@@ -44,7 +47,11 @@ pub fn run(cmd: &str, cwd: &Path, timeout: Duration, tail_bytes: usize) -> Check
     };
     let pgid = child.id() as i32;
     let mut stdout = child.stdout.take().expect("stdout piped");
-    let reader = thread::spawn(move || read_tail(&mut stdout, tail_bytes));
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&buf);
+    // Detached on purpose: a descendant that escaped the group can hold the
+    // pipe open forever, so nothing below may block on this thread.
+    thread::spawn(move || pump(&mut stdout, &sink, tail_bytes));
 
     let mut timed_out = false;
     let status = loop {
@@ -61,9 +68,17 @@ pub fn run(cmd: &str, cwd: &Path, timeout: Duration, tail_bytes: usize) -> Check
     };
     // Reap stragglers (background jobs) so the pipe reaches EOF.
     kill_group(pgid);
-    let tail = reader.join().unwrap_or_default();
+    // Give the pipe a short grace to drain, then return what was read.
+    let grace = Instant::now();
+    while Instant::now().duration_since(grace) < DRAIN_GRACE {
+        if Arc::strong_count(&buf) == 1 {
+            break;
+        }
+        thread::sleep(POLL);
+    }
+    let bytes = buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let exit_code = status.and_then(|s| s.code());
-    outcome(exit_code, timed_out, tail, started)
+    outcome(exit_code, timed_out, tail_of(&bytes, tail_bytes), started)
 }
 
 fn outcome(
@@ -87,15 +102,15 @@ fn kill_group(pgid: i32) {
     }
 }
 
-/// Read to EOF, keeping roughly the last `tail_bytes` bytes. The result is at
-/// most `tail_bytes` long and starts on a UTF-8 character boundary.
-fn read_tail(r: &mut impl Read, tail_bytes: usize) -> String {
-    let mut buf: Vec<u8> = Vec::new();
+/// Read to EOF into `sink`, trimming it to roughly the last `tail_bytes`.
+/// Dropping the `Arc` clone (strong count back to 1) signals EOF to the caller.
+fn pump(r: &mut impl Read, sink: &Mutex<Vec<u8>>, tail_bytes: usize) {
     let mut chunk = [0u8; 8192];
     loop {
         match r.read(&mut chunk) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
+                let mut buf = sink.lock().unwrap_or_else(|e| e.into_inner());
                 buf.extend_from_slice(&chunk[..n]);
                 if buf.len() > tail_bytes.saturating_mul(2) {
                     let cut = buf.len() - tail_bytes;
@@ -104,11 +119,16 @@ fn read_tail(r: &mut impl Read, tail_bytes: usize) -> String {
             }
         }
     }
-    let mut start = buf.len().saturating_sub(tail_bytes);
-    while start < buf.len() && (buf[start] & 0xC0) == 0x80 {
+}
+
+/// Last `tail_bytes` of `bytes`, starting on a UTF-8 character boundary and
+/// with trailing whitespace trimmed.
+fn tail_of(bytes: &[u8], tail_bytes: usize) -> String {
+    let mut start = bytes.len().saturating_sub(tail_bytes);
+    while start < bytes.len() && (bytes[start] & 0xC0) == 0x80 {
         start += 1;
     }
-    String::from_utf8_lossy(&buf[start..])
+    String::from_utf8_lossy(&bytes[start..])
         .trim_end()
         .to_string()
 }
@@ -116,7 +136,6 @@ fn read_tail(r: &mut impl Read, tail_bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     fn dir() -> std::path::PathBuf {
         std::env::temp_dir()
@@ -160,6 +179,50 @@ mod tests {
             started.elapsed() < Duration::from_secs(5),
             "took {:?}",
             started.elapsed()
+        );
+    }
+
+    #[test]
+    fn stderr_is_merged() {
+        let out = run(
+            "echo err >&2; echo out",
+            &dir(),
+            Duration::from_secs(10),
+            16_384,
+        );
+        assert!(
+            out.output_tail.contains("err"),
+            "tail: {:?}",
+            out.output_tail
+        );
+        assert!(
+            out.output_tail.contains("out"),
+            "tail: {:?}",
+            out.output_tail
+        );
+    }
+
+    #[test]
+    fn escaped_child_does_not_hang() {
+        // perl setsid() moves the child into a new session, outside the
+        // process group, while it keeps the stdout pipe open. The shell
+        // stays alive past the timeout so the group kill runs after setsid.
+        let started = Instant::now();
+        let out = run(
+            "perl -MPOSIX -e 'setsid(); sleep 20' & echo started; sleep 5",
+            &dir(),
+            Duration::from_secs(2),
+            16_384,
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            out.output_tail.contains("started"),
+            "tail: {:?}",
+            out.output_tail
         );
     }
 }
