@@ -456,10 +456,10 @@ pub fn ticket_reset(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
     Ok(())
 }
 
+/// Remove a ticket in any state; a running one loses its agent, worktree and
+/// branch (see `TicketEngine::delete`).
 pub fn ticket_delete(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
-    eng.with_db(|db| db.delete_ticket(project, id))?;
-    eng.after(project);
-    Ok(())
+    eng.delete(project, id)
 }
 
 pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<TicketDetailDto> {

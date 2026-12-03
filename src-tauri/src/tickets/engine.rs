@@ -420,6 +420,46 @@ impl TicketEngine {
         });
     }
 
+    /// Remove a ticket from the board, whatever its state. A live run is torn
+    /// down as on reset: agent stopped, tab archived, worktree and branch
+    /// deleted (commits included). The rows go first, under the lock, so a
+    /// start still setting up sees the ticket gone and cleans up after itself.
+    /// Refused while checks or a merge are in flight.
+    pub fn delete(&self, project: &str, id: u32) -> Result<()> {
+        let (ticket, run) = self.with_db(|db| {
+            let t = db
+                .ticket(project, id)?
+                .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+            if machine::busy(&t) {
+                return Err(anyhow!(
+                    "T-{id} is {}; wait for it to finish before deleting",
+                    t.sub_status.as_deref().unwrap_or("busy")
+                ));
+            }
+            let run = db.active_run(project, id)?;
+            db.delete_ticket(project, id)?;
+            Ok::<_, anyhow::Error>((t, run))
+        })?;
+        eventlog::log(format!("ticket {project}/T-{id} deleted"));
+        if let Some(r) = &run {
+            lock(&self.inner.perms).1.remove(&r.agent_id);
+            let teardown = vec![
+                machine::Effect::StopAgent,
+                machine::Effect::ArchiveTab,
+                machine::Effect::RemoveWorktree {
+                    delete_branch: true,
+                },
+            ];
+            if let Err(e) = self.exec(project, &ticket, Some(r), teardown) {
+                eventlog::log(format!("ticket {project}/T-{id} teardown failed: {e:#}"));
+            }
+        }
+        // Open `ticket_ask` / submit waiters see the ticket gone and return.
+        self.wake_waiters();
+        self.after(project);
+        Ok(())
+    }
+
     pub fn tickets(&self, project: &str) -> Result<Vec<Ticket>> {
         self.with_db(|db| db.tickets(project))
     }

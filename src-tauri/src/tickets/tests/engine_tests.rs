@@ -392,6 +392,139 @@ fn reset_during_setup_leaves_no_orphan() {
     assert!(prompts(&e).is_empty(), "no prompt for a reset ticket");
 }
 
+// ---- Delete ----
+
+#[test]
+fn delete_in_progress_stops_agent_and_removes_everything() {
+    let Some(e) = env(json!({"max_concurrent": 1})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    std::fs::write(run.worktree_path.join("w.txt"), "w\n").unwrap();
+    run_git(&run.worktree_path, &["add", "."]);
+    run_git(&run.worktree_path, &["commit", "-q", "-m", "work"]);
+    e.eng.delete(P, 1).unwrap();
+    e.eng.idle();
+    assert!(e.eng.detail(P, 1).is_err(), "ticket gone");
+    assert!(e.eng.tickets(P).unwrap().is_empty());
+    assert!(!run.worktree_path.exists(), "worktree removed");
+    assert!(!branch_exists(&e, &run.branch), "branch deleted");
+    let calls = e.host.calls();
+    assert!(calls.contains(&HostCall::Stop("agent-1".into())));
+    assert!(calls.contains(&HostCall::Archive("agent-1".into())));
+    assert!(calls.contains(&HostCall::BoardChanged));
+    assert!(!e.repo_path.join("w.txt").exists(), "base untouched");
+}
+
+#[test]
+fn delete_frees_slot_for_next_ticket() {
+    let Some(e) = env(json!({"max_concurrent": 1})) else {
+        return;
+    };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::Backlog);
+    e.eng.delete(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+}
+
+#[test]
+fn delete_review_and_blocked_tickets() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    let r1 = e.eng.detail(P, 1).unwrap().run.unwrap();
+    let r2 = e.eng.detail(P, 2).unwrap().run.unwrap();
+    e.eng
+        .input(
+            P,
+            2,
+            Input::Ask {
+                question: "?".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(state(&e, 2).state, TicketState::Blocked);
+    e.eng.delete(P, 1).unwrap();
+    e.eng.delete(P, 2).unwrap();
+    e.eng.idle();
+    assert!(e.eng.tickets(P).unwrap().is_empty());
+    for r in [r1, r2] {
+        assert!(!r.worktree_path.exists());
+        assert!(!branch_exists(&e, &r.branch));
+    }
+    assert!(
+        !e.repo_path.join("b.txt").exists(),
+        "review work not merged"
+    );
+}
+
+#[test]
+fn delete_during_setup_leaves_no_orphan() {
+    let Some(e) = env(json!({"auto_start": false, "setup_command": "sleep 1"})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.input(P, 1, Input::Start).unwrap();
+    e.eng.delete(P, 1).unwrap();
+    e.eng.idle();
+    assert!(e.eng.tickets(P).unwrap().is_empty());
+    let leftovers = std::fs::read_dir(e._wt.path()).unwrap().count();
+    assert_eq!(leftovers, 0, "worktree dir left behind");
+    let branches = Command::new("git")
+        .arg("-C")
+        .arg(&e.repo_path)
+        .args(["branch", "--list", "hmux/*"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&branches.stdout).trim().is_empty());
+    assert!(prompts(&e).is_empty(), "no prompt for a deleted ticket");
+}
+
+#[test]
+fn delete_refused_while_checks_or_merge_in_flight() {
+    let Some(e) = env(json!({"auto_start": false})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    for sub in ["running checks", "merging"] {
+        e.eng
+            .with_db(|db| {
+                db.transition(P, 1, |t| {
+                    t.state = TicketState::InProgress;
+                    t.sub_status = Some(sub.into());
+                    Ok(vec![])
+                })
+            })
+            .unwrap();
+        let err = e.eng.delete(P, 1).unwrap_err().to_string();
+        assert!(err.contains(sub), "{err}");
+        assert!(e.eng.detail(P, 1).is_ok(), "still there");
+    }
+}
+
+#[test]
+fn delete_backlog_ticket_touches_no_agent() {
+    let Some(e) = env(json!({"auto_start": false})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.delete(P, 1).unwrap();
+    assert!(e.eng.tickets(P).unwrap().is_empty());
+    assert!(e.eng.delete(P, 1).is_err(), "unknown ticket");
+    assert!(!e
+        .host
+        .calls()
+        .iter()
+        .any(|c| matches!(c, HostCall::Stop(_))));
+}
+
 #[test]
 fn worker_panic_blocks_ticket() {
     let Some(e) = env(json!({})) else { return };
@@ -708,7 +841,12 @@ fn merge_rechecks_base_inside_the_lock() {
     to_review(&e, 2, "slow", "y\n");
     e.eng.approve(P, 2).unwrap(); // up-front check passes: base has not moved yet
     e.eng.approve(P, 1).unwrap();
-    std::thread::sleep(Duration::from_millis(400));
+    // Poll rather than sleep a fixed time: a loaded test run can be slow. If
+    // T-1 only landed after T-2, the base check below catches it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while state(&e, 1).state != TicketState::Done && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!(
         state(&e, 1).state,
         TicketState::Done,

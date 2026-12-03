@@ -35,6 +35,7 @@ async function setup(t: TicketDto, over: Record<string, unknown> = {}) {
     ticketChanges: vi.fn(async () => CHANGES),
     ticketApprove: vi.fn(async () => {}),
     ticketSendBack: vi.fn(async () => {}),
+    ticketDelete: vi.fn(async () => {}),
     ...over,
   };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
@@ -114,6 +115,29 @@ describe('ReviewDrawerComponent', () => {
     await settle(f);
     expect(api.ticketApprove).toHaveBeenCalledWith('w1', 4);
     expect(out.closed).toBe(1);
+  });
+
+  it('delete confirms first, then deletes and closes', async () => {
+    const { f, el, api, out } = await setup(ticket());
+    (btn(el, 'Delete') as HTMLElement).click();
+    f.detectChanges();
+    expect(api.ticketDelete).not.toHaveBeenCalled();
+    expect(el.textContent).toContain('Stops its agent and deletes its worktree and branch');
+    expect(btn(el, 'Approve & merge')).toBeNull();
+    (btn(el, 'Cancel') as HTMLElement).click();
+    f.detectChanges();
+    expect(btn(el, 'Approve & merge')).not.toBeNull();
+    (btn(el, 'Delete') as HTMLElement).click();
+    f.detectChanges();
+    (btn(el, 'Confirm delete') as HTMLElement).click();
+    await settle(f);
+    expect(api.ticketDelete).toHaveBeenCalledWith('w1', 4);
+    expect(out.closed).toBe(1);
+  });
+
+  it('no delete while merging', async () => {
+    const { el } = await setup(ticket({ subStatus: 'merging' }));
+    expect(btn(el, 'Delete')).toBeNull();
   });
 
   it('escape closes the drawer', async () => {
