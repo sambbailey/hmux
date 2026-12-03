@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, inject, input, output, signal } from '@angular/core';
 import { HmuxApi, TicketDto, TicketState } from '../api.service';
 import { chatPaths } from '../drop';
 import { BoardService } from './board.service';
@@ -21,6 +21,7 @@ function errText(e: unknown): string {
   selector: 'hmx-board',
   imports: [TicketCardComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { tabindex: '-1' },
   template: `
     <header class="head">
       <span class="name">Board</span>
@@ -45,7 +46,7 @@ function errText(e: unknown): string {
         </div>
       } @else {
         @if (formOpen()) {
-          <form class="new-form" (submit)="$event.preventDefault(); create()">
+          <form class="new-form" (submit)="$event.preventDefault(); create()" (keydown.escape)="$event.stopPropagation(); resetForm()">
             <input type="text" placeholder="Title" aria-label="Title" autocomplete="off" spellcheck="false"
               [value]="title()" (input)="title.set($any($event.target).value)" />
             <textarea rows="4" placeholder="Description (markdown)" aria-label="Description" spellcheck="false"
@@ -78,7 +79,7 @@ function errText(e: unknown): string {
     }
   `,
   styles: `
-    :host { position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; background: var(--pane-bg); }
+    :host { outline: none; position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; background: var(--pane-bg); }
     button { font: inherit; color: inherit; cursor: default; }
     .head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px 0 24px; }
     .name { font-weight: 600; color: var(--text); }
@@ -120,6 +121,12 @@ export class BoardComponent implements OnInit {
   private readonly api = inject(HmuxApi);
   private readonly svc = inject(BoardService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+
+  constructor() {
+    // Keyboard focus moves in from the (inert) panes underneath.
+    afterNextRender(() => this.host.nativeElement.focus());
+  }
 
   readonly workspaceId = input.required<string>();
   /** An error to show as a toast. */
@@ -145,7 +152,7 @@ export class BoardComponent implements OnInit {
   });
 
   ngOnInit(): void {
-    this.svc.open(this.workspaceId()).catch((e) => this.notify.emit(errText(e)));
+    this.svc.open(this.workspaceId(), (m) => this.notify.emit(m)).catch((e) => this.notify.emit(errText(e)));
     const tick = setInterval(() => this.now.set(Date.now()), 1000);
     // A file dropped while the form is open adds its path to the description (the agent reads it).
     const un = this.api.onFileDrop((e) => {
@@ -210,9 +217,22 @@ export class BoardComponent implements OnInit {
     this.dragged.set(null);
     const to = COLUMN_STATE[i];
     if (!d || !to) return;
-    // A blocked card already sits in In Progress.
-    if (d.state === to || (d.state === 'blocked' && to === 'in_progress')) return;
-    void this.run(() => this.svc.move(d.id, to));
+    const call = this.dropAction(d, to);
+    if (call) void this.run(call);
+  }
+
+  /**
+   * What a drop asks of the backend, or null when it can't be allowed (the
+   * card stays put): Backlog -> In Progress starts the ticket, Review ->
+   * Done approves, anything -> Backlog resets. A blocked card already sits in
+   * In Progress.
+   */
+  private dropAction(d: TicketDto, to: TicketState): (() => Promise<void>) | null {
+    if (d.state === to || (d.state === 'blocked' && to === 'in_progress')) return null;
+    if (to === 'in_progress' && d.state === 'backlog') return () => this.svc.start(d.id);
+    if (to === 'done' && d.state === 'review') return () => this.svc.move(d.id, 'done');
+    if (to === 'backlog') return () => this.svc.move(d.id, 'backlog');
+    return null;
   }
 
   /** Run an action; a refusal toasts its reason and refetches so the board shows the truth. */

@@ -15,6 +15,11 @@ function errText(e: unknown): string {
 @Injectable({ providedIn: 'root' })
 export class BoardService {
   private readonly api = inject(HmuxApi);
+  /**
+   * The board overlay is showing. Pane-level handlers (file drops) stand
+   * down while it is, so one drop never reaches two places.
+   */
+  readonly visible = signal(false);
   readonly board = signal<BoardDto | null>(null);
   /** The board's `max_check_retries`, for the retries badge; null until known. */
   readonly maxRetries = signal<number | null>(null);
@@ -22,14 +27,14 @@ export class BoardService {
   private seq = 0;
   private unlisten: Promise<() => void> | null = null;
 
-  async open(workspaceId: string): Promise<void> {
+  async open(workspaceId: string, onError?: (message: string) => void): Promise<void> {
     if (workspaceId !== this.ws) {
       this.board.set(null);
       this.maxRetries.set(null);
     }
     this.ws = workspaceId;
     this.unlisten ??= this.api.onBoardChanged((e) => {
-      if (e.workspaceId === this.ws) void this.refetch();
+      if (e.workspaceId === this.ws) this.refetch().catch((err) => onError?.(errText(err)));
     });
     void this.loadConfig(workspaceId);
     await this.refetch();

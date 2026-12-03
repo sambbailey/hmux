@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { BoardService } from './board/board.service';
 import { Component, signal, viewChild } from '@angular/core';
 import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpTabState, AgentDto, ChatBlock, HmuxApi } from './api.service';
 import { ChatPaneComponent } from './chat-pane.component';
@@ -530,6 +531,16 @@ describe('ChatPaneComponent', () => {
     await flush(t.f);
     expect(t.api.acpState).toHaveBeenCalled();
     expect(t.api.acpBlocks).toHaveBeenCalled();
+  });
+
+  it('ignores file drops while the board is open', async () => {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    TestBed.inject(BoardService).visible.set(true);
+    t.drop('drop', ['/a/one.txt']);
+    await flush(t.f);
+    expect(qa(t.el, '.files .file').length).toBe(0);
+    TestBed.inject(BoardService).visible.set(false);
   });
 
   it('dropped files become chips in the message box, sent as attachments', async () => {

@@ -36,6 +36,7 @@ async function setup(b: BoardDto, over: Record<string, unknown> = {}) {
   fixture.componentRef.setInput('workspaceId', 'w1');
   const notes: string[] = [];
   fixture.componentInstance.notify.subscribe((m: string) => notes.push(m));
+  document.body.appendChild(fixture.nativeElement);
   fixture.detectChanges();
   await fixture.whenStable();
   fixture.detectChanges();
@@ -79,18 +80,85 @@ describe('BoardComponent', () => {
   it('illegal drop snaps back and toasts', async () => {
     const { el, fixture, api, notes } = await setup(
       board([ticket(1, 'backlog'), ticket(2, 'review')], {}),
-      { ticketMove: vi.fn(async () => Promise.reject('T-1 cannot move from backlog to done')) },
+      { ticketMove: vi.fn(async () => Promise.reject('T-2 cannot move from review to backlog')) },
     );
-    const card = el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement;
-    const doneCol = el.querySelectorAll('.col')[3] as HTMLElement;
+    const card = el.querySelector('hmx-ticket-card[data-id="2"]') as HTMLElement;
+    const doneCol = el.querySelectorAll('.col')[0] as HTMLElement;
     card.dispatchEvent(new Event('dragstart', { bubbles: true }));
     doneCol.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
     await fixture.whenStable();
     fixture.detectChanges();
-    expect(api.ticketMove).toHaveBeenCalledWith('w1', 1, 'done');
-    expect(notes).toEqual(['T-1 cannot move from backlog to done']);
-    expect(el.querySelectorAll('.col')[0].querySelector('hmx-ticket-card[data-id="1"]')).toBeTruthy();
-    expect(doneCol.querySelector('hmx-ticket-card')).toBeNull();
+    expect(api.ticketMove).toHaveBeenCalledWith('w1', 2, 'backlog');
+    expect(notes).toEqual(['T-2 cannot move from review to backlog']);
+    expect(el.querySelectorAll('.col')[2].querySelector('hmx-ticket-card[data-id="2"]')).toBeTruthy();
+    expect(doneCol.querySelector('hmx-ticket-card[data-id="2"]')).toBeNull();
+  });
+
+  async function dragTo(el: HTMLElement, fixture: { whenStable(): Promise<unknown> }, id: number, col: number) {
+    el.querySelector(`hmx-ticket-card[data-id="${id}"]`)!.dispatchEvent(new Event('dragstart', { bubbles: true }));
+    el.querySelectorAll('.col')[col].dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
+    await fixture.whenStable();
+  }
+
+  it('drag backlog to in progress starts the ticket', async () => {
+    const { el, fixture, api } = await setup(board([ticket(1, 'backlog')]));
+    await dragTo(el, fixture, 1, 1);
+    expect(api.ticketStart).toHaveBeenCalledWith('w1', 1);
+    expect(api.ticketMove).not.toHaveBeenCalled();
+  });
+
+  it('review to done approves, any to backlog resets, others make no backend call', async () => {
+    const { el, fixture, api } = await setup(board([ticket(1, 'backlog'), ticket(2, 'review'), ticket(3, 'in_progress')]));
+    await dragTo(el, fixture, 2, 3);
+    expect(api.ticketMove).toHaveBeenLastCalledWith('w1', 2, 'done');
+    await dragTo(el, fixture, 3, 0);
+    expect(api.ticketMove).toHaveBeenLastCalledWith('w1', 3, 'backlog');
+    api.ticketMove.mockClear();
+    await dragTo(el, fixture, 1, 3); // backlog -> done
+    await dragTo(el, fixture, 1, 2); // backlog -> review
+    await dragTo(el, fixture, 3, 2); // in progress -> review
+    await dragTo(el, fixture, 2, 1); // review -> in progress
+    expect(api.ticketMove).not.toHaveBeenCalled();
+    expect(api.ticketStart).not.toHaveBeenCalled();
+  });
+
+  it('escape in the new-ticket form closes the form, not the board', async () => {
+    const { el, fixture } = await setup(board([]));
+    (el.querySelector('.new-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    const ev = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    let reached = false;
+    document.body.addEventListener('keydown', () => (reached = true), { once: true });
+    el.querySelector('.new-form input')!.dispatchEvent(ev);
+    fixture.detectChanges();
+    expect(el.querySelector('.new-form')).toBeNull();
+    expect(reached).toBe(false);
+  });
+
+  it('a failed board-changed refetch toasts instead of rejecting', async () => {
+    const { fixture, api, notes, fire } = await setup(board([]));
+    api.boardState.mockRejectedValueOnce('db locked');
+    fire({ workspaceId: 'w1' });
+    await fixture.whenStable();
+    await new Promise((r) => setTimeout(r));
+    expect(notes).toEqual(['db locked']);
+  });
+
+  it('moves focus into the board on open', async () => {
+    const { el } = await setup(board([]));
+    expect(el.contains(document.activeElement)).toBe(true);
+  });
+
+  it('a dropped file lands in the open form description', async () => {
+    let drop: (e: { type: string; paths: string[] }) => void = () => {};
+    const { el, fixture } = await setup(board([]), {
+      onFileDrop: vi.fn(async (cb: typeof drop) => ((drop = cb), () => {})),
+    });
+    (el.querySelector('.new-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    drop({ type: 'drop', paths: ['/a/My File.png'] });
+    fixture.detectChanges();
+    expect((el.querySelector('.new-form textarea') as HTMLTextAreaElement).value).toBe('"/a/My File.png"');
   });
 
   it('reorders within backlog', async () => {

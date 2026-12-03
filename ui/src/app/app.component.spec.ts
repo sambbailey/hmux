@@ -696,6 +696,35 @@ describe('AppComponent', () => {
       expect(stub()).toBe(before);
     });
 
+    it('opening board moves focus and makes panes inert', async () => {
+      setup(twoAgents);
+      const f = await render();
+      const under = () => el(f).querySelector('main [data-under]')!;
+      expect(under().hasAttribute('inert')).toBe(false);
+      btn(f).click();
+      await settle(f);
+      expect(under().hasAttribute('inert')).toBe(true);
+      expect(under().querySelector('hmx-terminal-pane')).toBeTruthy();
+      btn(f).click();
+      await settle(f);
+      expect(under().hasAttribute('inert')).toBe(false);
+    });
+
+    it('file drop while board open only reaches the board', async () => {
+      const h = setup(twoAgents);
+      const f = await render();
+      btn(f).click();
+      await settle(f);
+      h['drop']({ type: 'drop', paths: ['/x/a.png'] });
+      await settle(f);
+      expect(h.api.writePane).not.toHaveBeenCalled();
+      btn(f).click();
+      await settle(f);
+      h['drop']({ type: 'drop', paths: ['/x/a.png'] });
+      await settle(f);
+      expect(h.api.writePane).toHaveBeenCalledTimes(1);
+    });
+
     it('board_button_replaces_the_tab_area_and_toggles', async () => {
       setup(twoAgents);
       const f = await render();

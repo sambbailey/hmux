@@ -44,6 +44,7 @@ import { tildePath } from './paths';
 import { matchShortcut } from './shortcuts';
 import { SettingsPanelComponent } from './settings-panel.component';
 import { BoardComponent } from './board/board.component';
+import { BoardService } from './board/board.service';
 import { DEFAULT_SETTINGS } from './settings';
 
 /** Matches the backend limit (hmux-core `MAX_AGENT_NAME`). */
@@ -363,84 +364,86 @@ export type AgentToast = AgentToastEvent & { id: number };
         @if (error(); as e) {
           <div class="error">{{ e }}</div>
         }
-        <div class="status-line">
-          @if (selectedAgent(); as a) {
-            <span class="st" [attr.data-status]="showDot(a) ? a.status : 'shell'">{{ statusText(a) }}</span>
-            @if (isClaude(a) && a.status === 'running' && elapsed(a); as t) {
-              <span class="st-time mono">· {{ t }}</span>
-            }
-          }
-          <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
-        </div>
-        @if (selectedAgent(); as a) {
-          @if (openSubFor(a); as sb) {
-            <div class="pane-body sub-body">
-              @for (k of [sb.id]; track k) {
-                <hmx-subagent-panel [agentId]="a.id" [sub]="sb" (closed)="closeSub()" (messageLead)="messageViaLead(a, sb)" />
+        <div data-under style="display: contents" [attr.inert]="boardOpen() ? '' : null">
+          <div class="status-line">
+            @if (selectedAgent(); as a) {
+              <span class="st" [attr.data-status]="showDot(a) ? a.status : 'shell'">{{ statusText(a) }}</span>
+              @if (isClaude(a) && a.status === 'running' && elapsed(a); as t) {
+                <span class="st-time mono">· {{ t }}</span>
               }
-            </div>
-          } @else if (a.kind === 'acp') {
-            <div class="pane-body sub-body">
-              @for (k of [a.id]; track k) {
-                <hmx-chat-pane [agent]="a" [leadName]="leadNameOf(a)" [hasTeammates]="hasTeammates(a)" (login)="claudeLogin()" />
-              }
-            </div>
-          } @else {
-          <div class="pane-body" [class.footed]="showsModel(a)">
-            @for (k of [paneKey(a.id)]; track k) {
-              <hmx-terminal-pane #pane [agentId]="a.id" [fontSize]="settings().fontSize" />
             }
+            <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
           </div>
-          }
-          @if (showsModel(a) && !openSubFor(a)) {
-            <div class="pane-footer">
-              <div class="pf-left"></div>
-              <div class="pf-right">
-                @if (showsCtx(a)) {
-                  <hmx-ctx-meter [agent]="a" />
-                }
-                <hmx-model-picker [agent]="a" (picked)="focusPane()" />
-                @if (showsEffort(a)) {
-                  <hmx-effort-picker [agent]="a" (picked)="focusPane()" />
+          @if (selectedAgent(); as a) {
+            @if (openSubFor(a); as sb) {
+              <div class="pane-body sub-body">
+                @for (k of [sb.id]; track k) {
+                  <hmx-subagent-panel [agentId]="a.id" [sub]="sb" (closed)="closeSub()" (messageLead)="messageViaLead(a, sb)" />
                 }
               </div>
-            </div>
-          }
-        } @else {
-          <div class="empty">
-            <svg class="glyph" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
-              <rect x="4.75" y="8.75" width="30.5" height="22.5" rx="5" fill="none" stroke="currentColor" stroke-width="1.5"/>
-              <path d="M11 16l4 3.5-4 3.5M18 23h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            @if (workspace()!.agents.length === 0) {
-              <h2>No agents yet</h2>
-              <p>Start a Claude Code agent in {{ workspace()!.name }}.</p>
-              <div class="actions">
-                <button type="button" class="primary" (click)="newAgent()">New Agent</button>
-                <button type="button" class="secondary" (click)="newAgent('shell')">New Terminal</button>
+            } @else if (a.kind === 'acp') {
+              <div class="pane-body sub-body">
+                @for (k of [a.id]; track k) {
+                  <hmx-chat-pane [agent]="a" [leadName]="leadNameOf(a)" [hasTeammates]="hasTeammates(a)" (login)="claudeLogin()" />
+                }
               </div>
             } @else {
-              <h2>No agent selected</h2>
-              <p>Choose an agent tab above.</p>
+            <div class="pane-body" [class.footed]="showsModel(a)">
+              @for (k of [paneKey(a.id)]; track k) {
+                <hmx-terminal-pane #pane [agentId]="a.id" [fontSize]="settings().fontSize" />
+              }
+            </div>
             }
-          </div>
-        }
-        @if (nudge(); as n) {
-          <div class="nudge" role="status">
-            <span class="n-dot" aria-hidden="true"></span>
-            <span class="n-text">
-              <b>{{ n.agent.name }}</b>
-              <span class="n-muted"> needs you</span>
-              @if (n.otherProject) {
-                <span class="n-muted"> in </span><span class="n-ws">{{ n.workspace.name }}</span>
+            @if (showsModel(a) && !openSubFor(a)) {
+              <div class="pane-footer">
+                <div class="pf-left"></div>
+                <div class="pf-right">
+                  @if (showsCtx(a)) {
+                    <hmx-ctx-meter [agent]="a" />
+                  }
+                  <hmx-model-picker [agent]="a" (picked)="focusPane()" />
+                  @if (showsEffort(a)) {
+                    <hmx-effort-picker [agent]="a" (picked)="focusPane()" />
+                  }
+                </div>
+              </div>
+            }
+          } @else {
+            <div class="empty">
+              <svg class="glyph" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+                <rect x="4.75" y="8.75" width="30.5" height="22.5" rx="5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+                <path d="M11 16l4 3.5-4 3.5M18 23h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              @if (workspace()!.agents.length === 0) {
+                <h2>No agents yet</h2>
+                <p>Start a Claude Code agent in {{ workspace()!.name }}.</p>
+                <div class="actions">
+                  <button type="button" class="primary" (click)="newAgent()">New Agent</button>
+                  <button type="button" class="secondary" (click)="newAgent('shell')">New Terminal</button>
+                </div>
+              } @else {
+                <h2>No agent selected</h2>
+                <p>Choose an agent tab above.</p>
               }
-              @if (n.more > 0) {
-                <span class="n-more">+{{ n.more }} more</span>
-              }
-            </span>
-            <button type="button" class="n-view" (click)="viewNudge(n.agent.id)">View</button>
-          </div>
-        }
+            </div>
+          }
+          @if (nudge(); as n) {
+            <div class="nudge" role="status">
+              <span class="n-dot" aria-hidden="true"></span>
+              <span class="n-text">
+                <b>{{ n.agent.name }}</b>
+                <span class="n-muted"> needs you</span>
+                @if (n.otherProject) {
+                  <span class="n-muted"> in </span><span class="n-ws">{{ n.workspace.name }}</span>
+                }
+                @if (n.more > 0) {
+                  <span class="n-more">+{{ n.more }} more</span>
+                }
+              </span>
+              <button type="button" class="n-view" (click)="viewNudge(n.agent.id)">View</button>
+            </div>
+          }
+        </div>
         @if (boardOpen()) {
           @for (k of [workspace()!.id]; track k) {
             <hmx-board [workspaceId]="k" (notify)="onBoardNotify($event)" (closed)="boardOpen.set(false)" />
@@ -726,7 +729,8 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Settings is a modal over the pane (which stays mounted behind it). */
   readonly settingsOpen = signal(false);
   /** The ticket board replaces the tab area while open. */
-  readonly boardOpen = signal(false);
+  private readonly boardSvc = inject(BoardService);
+  readonly boardOpen = this.boardSvc.visible;
   /** ⌘K command palette, also a modal over the pane. */
   readonly paletteOpen = signal(false);
   /** Wall clock for the running timers; ticks each second only while one is shown. */
@@ -1525,7 +1529,7 @@ export class AppComponent implements OnInit, OnDestroy {
    */
   private onFileDrop(e: FileDropEvent): void {
     const a = this.selectedAgent();
-    if (e.type !== 'drop' || !e.paths.length || !a || a.kind === 'acp' || this.openSubFor(a)) return;
+    if (this.boardOpen() || e.type !== 'drop' || !e.paths.length || !a || a.kind === 'acp' || this.openSubFor(a)) return;
     void this.api.writePane(a.id, shellPaths(e.paths)).catch((err: unknown) => this.error.set(`Could not drop files: ${errText(err)}`));
   }
 
