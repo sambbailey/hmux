@@ -200,11 +200,17 @@ fn board_tools() -> Vec<Value> {
 /// a lead gets the subagent tools, plus the team tools and the `teammate`
 /// option with the `teams` feature, the `worktree` option with `worktree`, the
 /// `ticket_*` tools with `tickets`, and the `board_*` tools with `board`.
+///
+/// A terminal Claude Code tab (role [`TAB_ROLE`]) gets only the `board_*`
+/// tools, and only with `board`.
 pub fn tools_for(role: &str, features: &str) -> Value {
+    let has = |f: &str| features.split(',').any(|x| x.trim() == f);
     if role == "teammate" {
         return Value::Array(team_tools());
     }
-    let has = |f: &str| features.split(',').any(|x| x.trim() == f);
+    if role == TAB_ROLE {
+        return Value::Array(if has("board") { board_tools() } else { vec![] });
+    }
     let (teams, worktree) = (has("teams"), has("worktree"));
     let mut spawn_props = json!({
         "prompt": {"type": "string", "description": "The job for the subagent."},
@@ -317,18 +323,31 @@ pub fn serve(input: impl BufRead, out: &mut (impl Write + Send), tools: &Value, 
     });
 }
 
-/// The request that carries tool `name` to hmux: op `acp.<name>`, same args, plus the token.
-fn request_for(agent_id: &str, token: &str, name: &str, args: &Value) -> Request {
+/// The role of the server a terminal Claude Code tab runs (`--mcp-config`).
+pub const TAB_ROLE: &str = "tab";
+
+/// The request op prefix for `role`: `tab.` for a terminal tab (hmux checks
+/// it against that tab's token file), `acp.` for a Claude chat tab.
+fn op_prefix(role: &str) -> &'static str {
+    if role == TAB_ROLE {
+        "tab"
+    } else {
+        "acp"
+    }
+}
+
+/// The request that carries tool `name` to hmux: op `<prefix>.<name>`, same args, plus the token.
+fn request_for(prefix: &str, agent_id: &str, token: &str, name: &str, args: &Value) -> Request {
     let mut args = args.clone();
     if let Some(o) = args.as_object_mut() {
         o.insert("token".into(), json!(token));
     }
-    Request { v: PROTOCOL_VERSION, id: 1, agent_id: agent_id.to_string(), op: format!("acp.{name}"), args, pane: None, session_id: None }
+    Request { v: PROTOCOL_VERSION, id: 1, agent_id: agent_id.to_string(), op: format!("{prefix}.{name}"), args, pane: None, session_id: None }
 }
 
 /// Forward one tool call to hmux and return its text.
-fn forward(socket: &Path, agent_id: &str, token: &str, name: &str, args: &Value) -> Result<String, String> {
-    let req = request_for(agent_id, token, name, args);
+fn forward(socket: &Path, prefix: &str, agent_id: &str, token: &str, name: &str, args: &Value) -> Result<String, String> {
+    let req = request_for(prefix, agent_id, token, name, args);
     let resp = ipc::request(socket, &req, CALL_TIMEOUT).map_err(|_| "hmux is closed; try again when it is open".to_string())?;
     if resp.ok {
         Ok(resp.data.as_ref().and_then(|d| d["text"].as_str()).unwrap_or_default().to_string())
@@ -345,7 +364,7 @@ pub fn run() {
     let mut stdout = std::io::stdout();
     let role = hmux_core::env::var("MCP_ROLE").unwrap_or_default();
     let features = hmux_core::env::var("MCP_FEATURES").unwrap_or_default();
-    serve(stdin.lock(), &mut stdout, &tools_for(&role, &features), &|name, args| forward(Path::new(&socket), &agent_id, &token, name, args));
+    serve(stdin.lock(), &mut stdout, &tools_for(&role, &features), &|name, args| forward(Path::new(&socket), op_prefix(&role), &agent_id, &token, name, args));
 }
 
 #[cfg(test)]
@@ -376,6 +395,25 @@ mod tests {
     fn teammate_role_lists_only_team_tools() {
         let t = listed("teammate", "teams");
         assert_eq!(names(&t), ["team_message", "team_roster", "team_tasks", "task_add", "task_claim", "task_done"]);
+    }
+
+    #[test]
+    fn terminal_tab_role_lists_only_board_tools() {
+        let tools = listed("tab", "board");
+        let n = names(&tools);
+        assert!(n.contains(&"board_list") && n.contains(&"board_create") && n.contains(&"board_update"));
+        assert!(n.iter().all(|n| n.starts_with("board_")), "{n:?}");
+        // Without the feature (or with others only) a terminal tab gets nothing.
+        assert!(listed("tab", "").is_empty());
+        assert!(listed("tab", "teams,tickets,worktree").is_empty());
+    }
+
+    #[test]
+    fn terminal_tab_calls_go_to_tab_ops() {
+        assert_eq!(op_prefix("tab"), "tab");
+        assert_eq!(op_prefix("lead"), "acp");
+        assert_eq!(op_prefix("teammate"), "acp");
+        assert_eq!(request_for(op_prefix("tab"), "a1", "tok", "board_list", &json!({})).op, "tab.board_list");
     }
 
     #[test]
@@ -471,7 +509,7 @@ mod tests {
             Ok("ok".into())
         });
         assert_eq!(seen.lock().unwrap()[0], ("task_claim".to_string(), json!({"id": 2})));
-        let req = request_for("a1", "tok", "task_claim", &json!({"id": 2}));
+        let req = request_for("acp", "a1", "tok", "task_claim", &json!({"id": 2}));
         assert_eq!(req.op, "acp.task_claim");
         assert_eq!(req.args["id"], 2);
         assert_eq!(req.args["token"], "tok");
@@ -563,7 +601,7 @@ mod tests {
     #[test]
     fn forward_to_a_missing_socket_says_hmux_is_closed() {
         let d = std::env::temp_dir().join(format!("hmux-no-such-{}", std::process::id()));
-        let r = forward(&d.join("nope.sock"), "a", "t", "team_roster", &json!({}));
+        let r = forward(&d.join("nope.sock"), "acp", "a", "t", "team_roster", &json!({}));
         assert_eq!(r, Err("hmux is closed; try again when it is open".to_string()));
     }
 
