@@ -8,9 +8,19 @@ export interface BoardDraft {
   title: string;
   description: string;
   acceptance: string;
+  /** Image paths to attach (at most `MAX_SCREENSHOTS`). */
+  screenshots: string[];
 }
 
-const EMPTY_DRAFT: BoardDraft = { open: false, expanded: false, title: '', description: '', acceptance: '' };
+/** Most screenshots one ticket may carry (the backend enforces it too). */
+export const MAX_SCREENSHOTS = 5;
+
+/** An image the backend accepts as a ticket screenshot. */
+export function isScreenshot(path: string): boolean {
+  return /\.(png|jpe?g|gif|webp)$/i.test(path);
+}
+
+const EMPTY_DRAFT: BoardDraft = { open: false, expanded: false, title: '', description: '', acceptance: '', screenshots: [] };
 const DRAFT_KEY = 'hmux.boardDraft.';
 const SAVE_DELAY_MS = 300;
 
@@ -20,7 +30,11 @@ function loadDraft(ws: string): BoardDraft {
     if (!raw) return EMPTY_DRAFT;
     const d = JSON.parse(raw) as Partial<BoardDraft>;
     const str = (v: unknown) => (typeof v === 'string' ? v : '');
-    return { open: d.open === true, expanded: d.expanded === true, title: str(d.title), description: str(d.description), acceptance: str(d.acceptance) };
+    const shots = Array.isArray(d.screenshots) ? d.screenshots.filter((p): p is string => typeof p === 'string').slice(0, MAX_SCREENSHOTS) : [];
+    return {
+      open: d.open === true, expanded: d.expanded === true, title: str(d.title), description: str(d.description), acceptance: str(d.acceptance),
+      screenshots: shots,
+    };
   } catch {
     return EMPTY_DRAFT;
   }
@@ -162,8 +176,8 @@ export class BoardService {
     }
   }
 
-  create(title: string, description: string, acceptance: string): Promise<void> {
-    return this.act(() => this.api.ticketCreate(this.id(), title.trim(), description, acceptance));
+  create(title: string, description: string, acceptance: string, screenshots: string[] = []): Promise<void> {
+    return this.act(() => this.api.ticketCreate(this.id(), title.trim(), description, acceptance, screenshots));
   }
   gitInit(): Promise<void> {
     return this.act(() => this.api.boardGitInit(this.id()));

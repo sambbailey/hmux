@@ -11,7 +11,8 @@ use serde_json::Value;
 use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketState};
 
 /// Ordered, forward-only. Index + 1 is the schema version.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE tickets (
     project_id     TEXT NOT NULL,
     id             INTEGER NOT NULL,
@@ -79,13 +80,17 @@ CREATE TABLE board_config (
     json       TEXT NOT NULL,
     updated_ms INTEGER NOT NULL
 );
-"#];
+"#,
+    r#"
+ALTER TABLE tickets ADD COLUMN screenshots TEXT NOT NULL DEFAULT '[]';
+"#,
+];
 
 /// `board_config.project_id` value for the global defaults row.
 const GLOBAL_CONFIG_KEY: &str = "";
 
 const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state, sub_status, \
-     position, blocked_reason, created_by, proposed, progress, behind_base, created_ms, updated_ms";
+     position, blocked_reason, created_by, proposed, progress, behind_base, created_ms, updated_ms, screenshots";
 
 const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
      config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
@@ -106,6 +111,7 @@ fn bad(col: &str, v: &str) -> rusqlite::Error {
 fn row_ticket(r: &Row) -> rusqlite::Result<Ticket> {
     let state: String = r.get(5)?;
     let created_by: String = r.get(9)?;
+    let shots: String = r.get(15)?;
     Ok(Ticket {
         project_id: r.get(0)?,
         id: r.get(1)?,
@@ -123,6 +129,7 @@ fn row_ticket(r: &Row) -> rusqlite::Result<Ticket> {
         behind_base: r.get(12)?,
         created_ms: r.get(13)?,
         updated_ms: r.get(14)?,
+        screenshots: serde_json::from_str(&shots).map_err(|_| bad("screenshots", &shots))?,
     })
 }
 
@@ -266,8 +273,8 @@ impl Db {
         tx.execute(
             "INSERT INTO tickets (project_id, id, title, description, acceptance, state, \
              sub_status, position, blocked_reason, created_by, proposed, progress, behind_base, \
-             created_ms, updated_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5, 'backlog', NULL, ?6, NULL, ?7, ?8, NULL, 0, ?9, ?9)",
+             created_ms, updated_ms, screenshots) \
+             VALUES (?1, ?2, ?3, ?4, ?5, 'backlog', NULL, ?6, NULL, ?7, ?8, NULL, 0, ?9, ?9, ?10)",
             params![
                 project,
                 id,
@@ -277,7 +284,8 @@ impl Db {
                 position,
                 t.created_by.to_db(),
                 t.proposed,
-                now_ms
+                now_ms,
+                serde_json::to_string(&t.screenshots)?
             ],
         )?;
         insert_event(
@@ -287,7 +295,11 @@ impl Db {
             None,
             now_ms,
             "created",
-            &serde_json::json!({ "created_by": t.created_by.to_db(), "proposed": t.proposed }),
+            &serde_json::json!({
+                "created_by": t.created_by.to_db(),
+                "proposed": t.proposed,
+                "screenshots": t.screenshots.len(),
+            }),
         )?;
         let ticket = load_ticket(&tx, project, id)?
             .ok_or_else(|| anyhow!("ticket vanished after insert"))?;
@@ -615,6 +627,7 @@ mod tests {
             acceptance: String::new(),
             created_by: CreatedBy::User,
             proposed: false,
+            screenshots: Vec::new(),
         }
     }
 
@@ -756,6 +769,39 @@ mod tests {
         let t = db.ticket("A", 1).unwrap().unwrap();
         assert_eq!(t.created_by, CreatedBy::Ticket(7));
         assert!(t.proposed);
+    }
+
+    #[test]
+    fn screenshots_roundtrip() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut n = nt("shots");
+        n.screenshots = vec!["/d/a.png".into(), "/d/b.jpg".into()];
+        db.create_ticket("A", n, 1).unwrap();
+        db.create_ticket("A", nt("none"), 1).unwrap();
+        let t = db.ticket("A", 1).unwrap().unwrap();
+        assert_eq!(t.screenshots, vec!["/d/a.png", "/d/b.jpg"]);
+        assert!(db.ticket("A", 2).unwrap().unwrap().screenshots.is_empty());
+    }
+
+    #[test]
+    fn v1_db_migrates_with_no_screenshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("hmux.db");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER NOT NULL); \
+                 INSERT INTO schema_version (version) VALUES (1); \
+                 INSERT INTO tickets VALUES ('A', 1, 'old', '', '', 'backlog', NULL, 1, NULL, \
+                 'user', 0, NULL, 0, 1, 1);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&p).unwrap();
+        let t = db.ticket("A", 1).unwrap().unwrap();
+        assert_eq!(t.title, "old");
+        assert!(t.screenshots.is_empty());
     }
 
     #[test]

@@ -96,6 +96,7 @@ fn nt(title: &str, proposed: bool) -> NewTicket {
         acceptance: String::new(),
         created_by: CreatedBy::User,
         proposed,
+        screenshots: Vec::new(),
     }
 }
 
@@ -144,6 +145,47 @@ fn autostart_respects_max_concurrent() {
     e.eng.idle();
     assert_eq!(state(&e, 1).state, TicketState::Review);
     assert_eq!(state(&e, 3).state, TicketState::InProgress);
+}
+
+#[test]
+fn screenshots_ride_on_the_first_prompt_only() {
+    let Some(e) = env(json!({"max_concurrent": 1})) else {
+        return;
+    };
+    let mut t = nt("with shots", false);
+    t.screenshots = vec!["/s/screenshot-1.png".into(), "/s/screenshot-2.png".into()];
+    e.eng.create(P, t).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    let first: Vec<(String, Vec<String>)> = e
+        .host
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            HostCall::Prompt { text, files, .. } => Some((text, files)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].1, ["/s/screenshot-1.png", "/s/screenshot-2.png"]);
+    assert!(
+        first[0].0.contains("- /s/screenshot-2.png"),
+        "{}",
+        first[0].0
+    );
+    // Later prompts (a nudge) carry no files.
+    e.eng.input(P, 1, Input::TurnEnded).unwrap();
+    let later: Vec<Vec<String>> = e
+        .host
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            HostCall::Prompt { files, .. } => Some(files),
+            _ => None,
+        })
+        .skip(1)
+        .collect();
+    assert!(later.iter().all(Vec::is_empty), "{later:?}");
 }
 
 #[test]

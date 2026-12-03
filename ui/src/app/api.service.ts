@@ -397,6 +397,8 @@ export interface TicketDto {
   retries: number;
   /** Review only: why the last approve's merge failed. */
   lastError?: string | null;
+  /** Absolute paths of the owner's screenshots (at most 5), sent to the agent as images. */
+  screenshots?: string[];
 }
 export interface BoardDto {
   isGit: boolean;
@@ -504,6 +506,11 @@ export class HmuxApi {
   /** Opens an http(s) or mailto link in the default browser. */
   openUrl(url: string): Promise<void> {
     return invoke('open_url', { url });
+  }
+  /** Native image picker (several at once); empty when cancelled. */
+  async pickImages(): Promise<string[]> {
+    const picked = await open({ multiple: true, filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] }] });
+    return Array.isArray(picked) ? picked : typeof picked === 'string' ? [picked] : [];
   }
   /** Native folder picker; null when cancelled. */
   async pickFolder(): Promise<string | null> {
@@ -793,8 +800,9 @@ export class HmuxApi {
   boardGitInit(workspaceId: string): Promise<void> {
     return invoke<void>('board_git_init', { workspaceId });
   }
-  ticketCreate(workspaceId: string, title: string, description: string, acceptance: string): Promise<TicketDto> {
-    return invoke<TicketDto>('ticket_create', { workspaceId, title, description, acceptance });
+  /** `screenshots`: image paths (at most 5); the backend keeps its own copies. */
+  ticketCreate(workspaceId: string, title: string, description: string, acceptance: string, screenshots: string[] = []): Promise<TicketDto> {
+    return invoke<TicketDto>('ticket_create', { workspaceId, title, description, acceptance, screenshots });
   }
   ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string }): Promise<void> {
     return invoke<void>('ticket_update', { workspaceId, id, ...fields });

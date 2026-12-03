@@ -13,6 +13,7 @@ pub mod machine;
 pub mod merge;
 pub mod prompt;
 pub mod reconcile;
+pub mod screenshots;
 pub mod tools;
 
 #[cfg(test)]
@@ -100,6 +101,10 @@ pub struct Ticket {
     pub behind_base: bool,
     pub created_ms: u64,
     pub updated_ms: u64,
+    /// Absolute paths of the owner's screenshots, copied into hmux's data dir
+    /// (see `screenshots`). Attached to the agent's first prompt.
+    #[serde(default)]
+    pub screenshots: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149,4 +154,7 @@ pub struct NewTicket {
     pub acceptance: String,
     pub created_by: CreatedBy,
     pub proposed: bool,
+    /// Stored screenshot paths (already copied by `screenshots::store`).
+    #[serde(default)]
+    pub screenshots: Vec<String>,
 }

@@ -31,6 +31,9 @@ async function setup(b: BoardDto, over: Record<string, unknown> = {}) {
       return () => {};
     }),
     onFileDrop: vi.fn(async () => () => {}),
+    imagePreview: vi.fn(async (p: string) => `data:image/png;base64,${btoa(p)}`),
+    pickImages: vi.fn(async () => [] as string[]),
+    savePastedImage: vi.fn(async () => '/data/pasted/pasted-1.png'),
     ...over,
   };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
@@ -159,7 +162,7 @@ describe('BoardComponent', () => {
     title.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await fixture.whenStable();
     fixture.detectChanges();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Add login', 'short', '');
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Add login', 'short', '', []);
     expect(draftEl(el)).toBeNull();
   });
 
@@ -300,7 +303,7 @@ describe('BoardComponent', () => {
     el.querySelector('.d-desc')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
     await fixture.whenStable();
     fixture.detectChanges();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Ship it', '', 'green');
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Ship it', '', 'green', []);
     expect(el.querySelector('hmx-ticket-draft')).toBeNull();
   });
 
@@ -475,9 +478,76 @@ describe('BoardComponent', () => {
     });
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
     fixture.detectChanges();
-    drop({ type: 'drop', paths: ['/a/My File.png'] });
+    drop({ type: 'drop', paths: ['/a/My File.txt'] });
     fixture.detectChanges();
-    expect((el.querySelector('.d-desc') as HTMLTextAreaElement).value).toBe('"/a/My File.png"');
+    expect((el.querySelector('.d-desc') as HTMLTextAreaElement).value).toBe('"/a/My File.txt"');
+  });
+
+  describe('screenshots', () => {
+    const shots = (el: HTMLElement) => [...el.querySelectorAll('hmx-ticket-draft .shot')].map((s) => s.getAttribute('title'));
+    const open = async (over: Record<string, unknown> = {}) => {
+      let drop: (e: { type: string; paths: string[] }) => void = () => {};
+      const s = await setup(board([]), { onFileDrop: vi.fn(async (cb: typeof drop) => ((drop = cb), () => {})), ...over });
+      (s.el.querySelector('.new-btn') as HTMLButtonElement).click();
+      s.fixture.detectChanges();
+      return { ...s, drop: (paths: string[]) => (drop({ type: 'drop', paths }), s.fixture.detectChanges()) };
+    };
+
+    it('dropped images become screenshots, up to five; the rest go to the description', async () => {
+      const { el, fixture, drop } = await open();
+      drop(['/a/1.png', '/a/notes.md', '/a/2.JPG']);
+      expect(shots(el)).toEqual(['/a/1.png', '/a/2.JPG']);
+      expect((el.querySelector('.d-desc') as HTMLTextAreaElement).value).toBe('/a/notes.md');
+      drop(['/a/3.gif', '/a/4.webp', '/a/5.jpeg', '/a/6.png']);
+      expect(shots(el)).toEqual(['/a/1.png', '/a/2.JPG', '/a/3.gif', '/a/4.webp', '/a/5.jpeg']);
+      expect((el.querySelector('.d-desc') as HTMLTextAreaElement).value).toBe('/a/notes.md\n/a/6.png');
+      // Full: no Add button.
+      expect(el.querySelector('.shot-add')).toBeNull();
+      expect(el.querySelector('.shot-count')?.textContent).toBe('5/5');
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(el.querySelector<HTMLImageElement>('.shot img')!.src).toContain('data:image/png');
+    });
+
+    it('picked screenshots are sent with the ticket and can be removed first', async () => {
+      const pickImages = vi.fn(async () => ['/p/a.png', '/p/b.png', '/p/readme.txt']);
+      const { el, fixture, api } = await open({ pickImages });
+      (el.querySelector('.shot-add') as HTMLButtonElement).click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(shots(el)).toEqual(['/p/a.png', '/p/b.png']);
+      expect(el.querySelector('.shot-note')?.textContent).toContain('PNG, JPEG, GIF or WebP');
+      (el.querySelector('.shot-remove[aria-label="Remove a.png"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(shots(el)).toEqual(['/p/b.png']);
+      type(el.querySelector('.d-title') as HTMLInputElement, 'Look at this');
+      fixture.detectChanges();
+      (el.querySelector('.d-create') as HTMLButtonElement).click();
+      await fixture.whenStable();
+      expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Look at this', '', '', ['/p/b.png']);
+    });
+
+    it('a pasted image is saved and attached', async () => {
+      const { el, fixture, api } = await open();
+      const file = new File([new Uint8Array([1, 2, 3])], 'image.png', { type: 'image/png' });
+      const ev = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'clipboardData', {
+        value: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }] },
+      });
+      el.querySelector('.d-desc')!.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(true);
+      await vi.waitFor(() => expect(api.savePastedImage).toHaveBeenCalledWith('AQID', 'image/png'));
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(shots(el)).toEqual(['/data/pasted/pasted-1.png']);
+    });
+
+    it('screenshots survive in the saved draft', async () => {
+      localStorage.setItem('hmux.boardDraft.w1', JSON.stringify({ open: true, title: 't', screenshots: ['/x/1.png', 7] }));
+      const { el } = await setup(board([]));
+      expect(shots(el)).toEqual(['/x/1.png']);
+      localStorage.removeItem('hmux.boardDraft.w1');
+    });
   });
 
   it('reorders within backlog', async () => {

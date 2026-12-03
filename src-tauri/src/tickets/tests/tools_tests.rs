@@ -64,6 +64,7 @@ fn env(cfg: Value) -> Option<Env> {
             acceptance: "widget exists".into(),
             created_by: CreatedBy::User,
             proposed: false,
+            screenshots: Vec::new(),
         },
     )
     .unwrap();

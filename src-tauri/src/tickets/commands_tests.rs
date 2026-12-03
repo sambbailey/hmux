@@ -46,6 +46,7 @@ fn new_ticket(title: &str) -> NewTicket {
         acceptance: String::new(),
         created_by: CreatedBy::User,
         proposed: false,
+        screenshots: Vec::new(),
     }
 }
 
@@ -58,6 +59,48 @@ fn board_for_non_repo_reports_not_git() {
     assert_eq!(b.columns.len(), 4);
     assert!(b.tickets.is_empty());
     assert_eq!(b.max_concurrent, 2);
+}
+
+#[test]
+fn create_with_screenshots_copies_them_and_delete_removes_them() {
+    let (eng, wt) = engine(None);
+    let src = tempfile::tempdir().unwrap();
+    let shot = src.path().join("Screen Shot.png");
+    std::fs::write(&shot, b"png").unwrap();
+    let shot = shot.to_string_lossy().into_owned();
+    let dto = ticket_create(&eng, P, "t", "", "", std::slice::from_ref(&shot)).unwrap();
+    assert_eq!(dto.screenshots.len(), 1);
+    let stored = Path::new(&dto.screenshots[0]);
+    assert!(stored.starts_with(wt.path().join(".screenshots")));
+    assert_eq!(std::fs::read(stored).unwrap(), b"png");
+    let d = ticket_detail(&eng, P, dto.id).unwrap();
+    assert_eq!(d.ticket.screenshots, dto.screenshots);
+    ticket_delete(&eng, P, dto.id).unwrap();
+    assert!(!stored.exists());
+    assert!(Path::new(&shot).exists(), "the original is untouched");
+}
+
+#[test]
+fn create_rejects_six_screenshots_and_creates_nothing() {
+    let (eng, _wt) = engine(None);
+    let src = tempfile::tempdir().unwrap();
+    let six: Vec<String> = (0..6)
+        .map(|i| {
+            let p = src.path().join(format!("{i}.png"));
+            std::fs::write(&p, b"x").unwrap();
+            p.to_string_lossy().into_owned()
+        })
+        .collect();
+    let e = ticket_create(&eng, P, "t", "", "", &six).unwrap_err();
+    assert!(e.to_string().contains("at most 5"), "{e}");
+    assert!(board_state(&eng, P).unwrap().tickets.is_empty());
+    assert_eq!(
+        ticket_create(&eng, P, "t", "", "", &six[..5])
+            .unwrap()
+            .screenshots
+            .len(),
+        5
+    );
 }
 
 #[test]
@@ -171,6 +214,7 @@ fn dto_maps_blocked_kind_and_creator() {
         behind_base: false,
         created_ms: 1,
         updated_ms: 2,
+        screenshots: Vec::new(),
     };
     let d = ticket_dto(&t, None, false, Some((2, 10, 3)));
     assert_eq!(d.state, "blocked");
@@ -193,6 +237,7 @@ fn start_clears_proposed_and_move_rejects_unknown_state() {
             P,
             NewTicket {
                 proposed: true,
+                screenshots: Vec::new(),
                 ..new_ticket("p")
             },
         )
@@ -216,6 +261,7 @@ fn failed_start_keeps_proposed() {
             P,
             NewTicket {
                 proposed: true,
+                screenshots: Vec::new(),
                 ..new_ticket("p")
             },
         )

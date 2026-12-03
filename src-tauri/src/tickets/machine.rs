@@ -563,6 +563,7 @@ mod tests {
             behind_base: false,
             created_ms: 0,
             updated_ms: 0,
+            screenshots: Vec::new(),
         }
     }
 

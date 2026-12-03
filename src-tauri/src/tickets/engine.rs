@@ -441,6 +441,7 @@ impl TicketEngine {
             Ok::<_, anyhow::Error>((t, run))
         })?;
         eventlog::log(format!("ticket {project}/T-{id} deleted"));
+        super::screenshots::remove(&self.host().screenshots_root(), &ticket.screenshots);
         if let Some(r) = &run {
             lock(&self.inner.perms).1.remove(&r.agent_id);
             let teardown = vec![
