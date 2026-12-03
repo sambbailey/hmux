@@ -9,6 +9,7 @@ use super::config::{self, SaveError};
 use super::engine::TicketEngine;
 use super::git::{self, FileChange};
 use super::machine::{block_kind, Input};
+use super::screenshots;
 use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketState};
 use crate::acp_runtime::worktree;
 use anyhow::{anyhow, bail, Result};
@@ -43,6 +44,8 @@ pub struct TicketDto {
     pub retries: u32,
     /// Review only: why the last approve's merge failed (cleared by the next approve).
     pub last_error: Option<String>,
+    /// Absolute paths of the ticket's stored screenshots.
+    pub screenshots: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -180,6 +183,7 @@ fn ticket_dto(
         checks_failing,
         retries: run.map_or(0, |r| r.check_failures),
         last_error: None,
+        screenshots: t.screenshots.clone(),
     }
 }
 
@@ -313,20 +317,28 @@ pub fn ticket_create(
     title: &str,
     description: &str,
     acceptance: &str,
+    screenshots: &[String],
 ) -> Result<TicketDto> {
     if title.trim().is_empty() {
         bail!("a ticket needs a title");
     }
-    let t = eng.create(
-        project,
-        NewTicket {
-            title: title.trim().to_string(),
-            description: description.to_string(),
-            acceptance: acceptance.to_string(),
-            created_by: CreatedBy::User,
-            proposed: false,
-        },
-    )?;
+    // Copied before the ticket exists: auto-start may hand it to an agent
+    // the moment it is created, and the first prompt carries them.
+    let root = eng.host().screenshots_root();
+    let stored = screenshots::store(&root, project, eng.host().now_ms(), screenshots)?;
+    let t = eng
+        .create(
+            project,
+            NewTicket {
+                title: title.trim().to_string(),
+                description: description.to_string(),
+                acceptance: acceptance.to_string(),
+                created_by: CreatedBy::User,
+                proposed: false,
+                screenshots: stored.clone(),
+            },
+        )
+        .inspect_err(|_| screenshots::remove(&root, &stored))?;
     // Auto-start may have picked it up already.
     let t = eng.with_db(|db| db.ticket(project, t.id))?.unwrap_or(t);
     Ok(ticket_dto(&t, None, false, None))
@@ -597,6 +609,7 @@ pub mod cmds {
         title: String,
         description: String,
         acceptance: String,
+        screenshots: Option<Vec<String>>,
     ) -> Result<TicketDto, String> {
         cmd(super::ticket_create(
             &engine(&app)?,
@@ -604,6 +617,7 @@ pub mod cmds {
             &title,
             &description,
             &acceptance,
+            &screenshots.unwrap_or_default(),
         ))
     }
 

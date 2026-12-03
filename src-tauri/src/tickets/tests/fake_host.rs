@@ -18,6 +18,7 @@ pub enum HostCall {
     Prompt {
         agent: String,
         text: String,
+        files: Vec<String>,
     },
     QueuePrompt {
         agent: String,
@@ -89,6 +90,10 @@ impl TicketHost for FakeHost {
         self.worktree_root.clone()
     }
 
+    fn screenshots_root(&self) -> PathBuf {
+        self.worktree_root.join(".screenshots")
+    }
+
     fn create_ticket_tab(
         &self,
         _project: &str,
@@ -109,7 +114,7 @@ impl TicketHost for FakeHost {
         ))
     }
 
-    fn prompt(&self, agent_id: &str, text: &str) -> anyhow::Result<()> {
+    fn prompt(&self, agent_id: &str, text: &str, files: &[String]) -> anyhow::Result<()> {
         if let Some(f) = self.on_prompt.lock().unwrap().as_ref() {
             f(agent_id);
         }
@@ -119,6 +124,7 @@ impl TicketHost for FakeHost {
         self.rec(HostCall::Prompt {
             agent: agent_id.to_string(),
             text: text.to_string(),
+            files: files.to_vec(),
         });
         Ok(())
     }

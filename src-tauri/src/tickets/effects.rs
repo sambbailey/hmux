@@ -41,6 +41,7 @@ pub(super) fn vars(
         output: output.to_string(),
         allow_subagents: cfg.allow_subagents,
         allow_teams: cfg.allow_teams,
+        screenshots: t.screenshots.clone(),
     }
 }
 
@@ -83,7 +84,7 @@ impl TicketEngine {
                 }
                 Effect::Prompt(key, extra) => {
                     let (r, text) = self.render_for(ticket, run, &key, extra.as_deref())?;
-                    self.host().prompt(&r.agent_id, &text)?;
+                    self.host().prompt(&r.agent_id, &text, &[])?;
                 }
                 Effect::QueuePrompt(key, extra) => {
                     let (r, text) = self.render_for(ticket, run, &key, extra.as_deref())?;
@@ -306,7 +307,9 @@ impl TicketEngine {
             &cfg.prompt_template,
             &vars(&ticket, Some(&run), &cfg, "", ""),
         );
-        self.host().prompt(&run.agent_id, &text)
+        // The owner's screenshots ride along as images on the first prompt.
+        self.host()
+            .prompt(&run.agent_id, &text, &ticket.screenshots)
     }
 
     /// Worker: run the check command in the worktree, record, feed back.

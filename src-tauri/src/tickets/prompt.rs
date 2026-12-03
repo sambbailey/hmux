@@ -8,6 +8,7 @@ Description:
 
 Acceptance criteria:
 {{acceptance}}
+Screenshots from the owner (attached to this message as images):{{screenshots}}
 
 Notes from previous attempts or reviewers:
 {{notes}}
@@ -66,6 +67,8 @@ pub struct PromptVars {
     pub output: String,
     pub allow_subagents: bool,
     pub allow_teams: bool,
+    /// Stored screenshot paths; `{{screenshots}}` lists them one per line.
+    pub screenshots: Vec<String>,
 }
 
 fn yes_no(b: bool) -> &'static str {
@@ -89,17 +92,22 @@ fn lookup(v: &PromptVars, name: &str) -> Option<String> {
         "output" => v.output.clone(),
         "allow_subagents" => yes_no(v.allow_subagents).to_string(),
         "allow_teams" => yes_no(v.allow_teams).to_string(),
+        "screenshots" => v.screenshots.iter().map(|p| format!("\n- {p}")).collect(),
         _ => return None,
     })
 }
 
 /// Replace `{{name}}` placeholders in one pass (substituted values are never
 /// re-scanned). Unknown placeholders are left as-is. Template lines that use
-/// `{{check_command}}` are dropped when no check command is configured.
+/// `{{check_command}}` are dropped when no check command is configured, and
+/// lines that use `{{screenshots}}` when the ticket has none.
 pub fn render(template: &str, v: &PromptVars) -> String {
     let mut out = String::with_capacity(template.len());
     for line in template.split_inclusive('\n') {
         if v.check_command.trim().is_empty() && line.contains("{{check_command}}") {
+            continue;
+        }
+        if v.screenshots.is_empty() && line.contains("{{screenshots}}") {
             continue;
         }
         let mut rest = line;
@@ -159,6 +167,7 @@ mod tests {
             output: String::new(),
             allow_subagents: true,
             allow_teams: false,
+            screenshots: Vec::new(),
         }
     }
 
@@ -190,6 +199,20 @@ mod tests {
         assert!(out.contains("Commit as you go"));
         v.check_command = "make test".into();
         assert!(render(DEFAULT_PROMPT, &v).contains("Run `make test` yourself"));
+    }
+
+    #[test]
+    fn screenshots_line_lists_paths_or_is_dropped() {
+        let mut v = vars();
+        let out = render(DEFAULT_PROMPT, &v);
+        assert!(!out.contains("Screenshots") && !out.contains("{{"));
+        assert!(out.contains("Acceptance criteria:\n\n\nNotes"), "{out}");
+        v.screenshots = vec!["/s/screenshot-1.png".into(), "/s/screenshot-2.jpg".into()];
+        let out = render(DEFAULT_PROMPT, &v);
+        assert!(
+            out.contains("as images):\n- /s/screenshot-1.png\n- /s/screenshot-2.jpg\n"),
+            "{out}"
+        );
     }
 
     #[test]

@@ -71,8 +71,11 @@ impl TicketEngine {
         }
         res?;
         let run = run.ok_or_else(|| anyhow!("no active run"))?;
-        self.host()
-            .prompt(&run.agent_id, &format!("Answer to your question: {text}"))
+        self.host().prompt(
+            &run.agent_id,
+            &format!("Answer to your question: {text}"),
+            &[],
+        )
     }
 
     fn tool(&self, run: &Run, tool: &str, args: &Value) -> Result<String, String> {
@@ -111,6 +114,12 @@ impl TicketEngine {
                 "\nAcceptance criteria:\n{}\n",
                 t.acceptance.trim()
             ));
+        }
+        if !t.screenshots.is_empty() {
+            out.push_str("\nScreenshots from the owner (open them with your file-reading tool):\n");
+            for p in &t.screenshots {
+                out.push_str(&format!("- {p}\n"));
+            }
         }
         let notes: Vec<&str> = d
             .events
@@ -171,6 +180,7 @@ impl TicketEngine {
                     acceptance: arg(args, "acceptance").trim().to_string(),
                     created_by: CreatedBy::Ticket(id),
                     proposed,
+                    screenshots: Vec::new(),
                 },
                 now,
             )?;

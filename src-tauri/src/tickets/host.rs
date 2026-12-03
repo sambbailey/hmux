@@ -24,6 +24,8 @@ use crate::notify::Banner;
 pub trait TicketHost: Send + Sync {
     fn project_dir(&self, project: &str) -> Option<PathBuf>;
     fn worktree_root(&self, project: &str) -> PathBuf;
+    /// Where tickets' screenshots are stored (see `screenshots`).
+    fn screenshots_root(&self) -> PathBuf;
     /// Create an ACP tab in `cwd` and apply the model, effort and permission
     /// mode from `cfg`. Returns the agent (tab) id.
     fn create_ticket_tab(
@@ -33,7 +35,8 @@ pub trait TicketHost: Send + Sync {
         cwd: &Path,
         cfg: &BoardConfig,
     ) -> anyhow::Result<String>;
-    fn prompt(&self, agent_id: &str, text: &str) -> anyhow::Result<()>;
+    /// Send `text` with `files` (absolute paths; images go inline) attached.
+    fn prompt(&self, agent_id: &str, text: &str, files: &[String]) -> anyhow::Result<()>;
     /// Delivered at the agent's next idle point.
     fn queue_prompt(&self, agent_id: &str, text: &str) -> anyhow::Result<()>;
     fn stop_agent(&self, agent_id: &str);
@@ -85,6 +88,10 @@ impl TicketHost for AppTicketHost {
         self.state().core.paths.data_dir.join("worktrees")
     }
 
+    fn screenshots_root(&self) -> PathBuf {
+        self.state().core.paths.data_dir.join("ticket-screenshots")
+    }
+
     /// Creates the tab without starting its adapter: that happens on the first
     /// prompt, which the engine sends only after the run record exists, so the
     /// adapter's `session/new` sees an active run and offers the `tickets` MCP
@@ -133,9 +140,9 @@ impl TicketHost for AppTicketHost {
         Ok(id.0)
     }
 
-    fn prompt(&self, agent_id: &str, text: &str) -> anyhow::Result<()> {
+    fn prompt(&self, agent_id: &str, text: &str, files: &[String]) -> anyhow::Result<()> {
         self.rt()?
-            .prompt(agent_id, text)
+            .prompt_with_files(agent_id, text, files)
             .map_err(|e| anyhow!("{e}"))
     }
 
