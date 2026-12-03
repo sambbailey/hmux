@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -37,6 +37,16 @@ struct Env {
     repo_path: std::path::PathBuf,
     host: Arc<FakeHost>,
     eng: TicketEngine,
+}
+
+/// Polls `f` until it holds, failing after a generous timeout. Use instead of
+/// fixed sleeps: background work can be slow under a parallel `cargo test`.
+fn wait_until(what: &str, f: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !f() {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn env_with(cfg: Value, project_dir: Option<&dyn Fn(&Path) -> std::path::PathBuf>) -> Option<Env> {
@@ -828,8 +838,9 @@ fn run_exists_before_the_first_prompt() {
 #[test]
 fn merge_rechecks_base_inside_the_lock() {
     // T-2's pre-merge checks are slow (a marker file in its branch); T-1 merges meanwhile.
+    // The sleep is T-1's window to merge, so keep it wide enough for a loaded machine.
     let Some(e) = env(json!({
-        "check_command": "test ! -f slow || sleep 1",
+        "check_command": "test ! -f slow || sleep 2",
         "rerun_checks_before_merge": "always",
     })) else {
         return;
@@ -841,17 +852,9 @@ fn merge_rechecks_base_inside_the_lock() {
     to_review(&e, 2, "slow", "y\n");
     e.eng.approve(P, 2).unwrap(); // up-front check passes: base has not moved yet
     e.eng.approve(P, 1).unwrap();
-    // Poll rather than sleep a fixed time: a loaded test run can be slow. If
-    // T-1 only landed after T-2, the base check below catches it.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while state(&e, 1).state != TicketState::Done && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(
-        state(&e, 1).state,
-        TicketState::Done,
-        "T-1 merged while T-2 checks"
-    );
+    wait_until("T-1 to merge while T-2 checks", || {
+        state(&e, 1).state == TicketState::Done
+    });
     let after_first = base_sha(&e);
     e.eng.idle();
     assert_eq!(
