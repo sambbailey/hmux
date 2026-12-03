@@ -217,6 +217,8 @@ impl Step {
         self.go(TicketState::Backlog);
         self.behind_base = false;
         self.effects.push(Effect::StopAgent);
+        // The tab's worktree is about to go; the next Start makes a fresh tab.
+        self.effects.push(Effect::ArchiveTab);
         self.effects.push(Effect::RemoveWorktree {
             delete_branch: true,
         });
@@ -1114,6 +1116,7 @@ mod tests {
             s.effects,
             vec![
                 Effect::StopAgent,
+                Effect::ArchiveTab,
                 Effect::RemoveWorktree {
                     delete_branch: true
                 }

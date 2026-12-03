@@ -1180,3 +1180,19 @@ fn owner_stop_and_tab_close_block_the_ticket() {
     assert_eq!(t.state, TicketState::Blocked);
     assert!(t.blocked_reason.unwrap().contains("tab closed"));
 }
+
+#[test]
+fn worktree_root_setting_is_honoured() {
+    let custom = tempfile::tempdir().unwrap();
+    let custom_path = custom.path().canonicalize().unwrap();
+    let Some(e) = started(json!({"worktree_root": custom_path.to_str().unwrap()})) else {
+        return;
+    };
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    assert!(
+        run.worktree_path.starts_with(&custom_path),
+        "{:?} not under {custom_path:?}",
+        run.worktree_path
+    );
+    assert!(!run.worktree_path.starts_with(&e.host.worktree_root));
+}

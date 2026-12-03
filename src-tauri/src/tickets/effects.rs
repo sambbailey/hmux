@@ -232,7 +232,7 @@ impl TicketEngine {
         }
         let base = cfg.base_branch.clone().unwrap_or_default();
         let branch = prompt::branch_name(&cfg.branch_template, id, &ticket.title);
-        let root = self.host().worktree_root(project);
+        let root = self.worktree_root_for(project, &cfg);
         let wt = worktree::create_from(&repo, &root, &branch, &base, &dir)?;
         let cwd = wt.path.join(&wt.subdir);
         if !cfg.setup_command.trim().is_empty() {

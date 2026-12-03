@@ -114,6 +114,13 @@ impl TicketEngine {
         self.inner.host.as_ref()
     }
 
+    /// Where the project's ticket worktrees live: the board setting, else the app default.
+    pub(super) fn worktree_root_for(&self, project: &str, cfg: &BoardConfig) -> std::path::PathBuf {
+        cfg.worktree_root
+            .clone()
+            .unwrap_or_else(|| self.host().worktree_root(project))
+    }
+
     pub fn create(&self, project: &str, t: NewTicket) -> Result<Ticket> {
         let now = self.host().now_ms();
         let ticket = self.with_db(|db| db.create_ticket(project, t, now))?;

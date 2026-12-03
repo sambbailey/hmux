@@ -43,6 +43,7 @@ pub const DEFAULT_REBASE: &str = "\
 The base branch {{base_branch}} has moved since you started T-{{id}}. Rebase your \
 branch onto it, resolve any conflicts, re-run the checks, and call \
 `ticket_submit_for_review` again.
+{{notes}}
 ";
 
 pub const DEFAULT_SEND_BACK: &str = "\
@@ -210,5 +211,15 @@ mod tests {
         for t in ["ticket_submit_for_review", "ticket_ask", "ticket_create"] {
             assert!(DEFAULT_PROMPT.contains(t));
         }
+    }
+
+    #[test]
+    fn default_rebase_carries_conflict_notes() {
+        let mut v = vars();
+        v.notes = "conflicts in a.txt".into();
+        assert!(render(DEFAULT_REBASE, &v).contains("conflicts in a.txt"));
+        v.notes = String::new();
+        let out = render(DEFAULT_REBASE, &v);
+        assert!(!out.contains("{{") && out.trim_end().ends_with("again."));
     }
 }

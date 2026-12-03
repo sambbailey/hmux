@@ -199,7 +199,7 @@ impl TicketEngine {
         let Ok(cfg) = self.with_db(|db| config::load(db, project)) else {
             return;
         };
-        let Ok(root) = self.host().worktree_root(project).canonicalize() else {
+        let Ok(root) = self.worktree_root_for(project, &cfg).canonicalize() else {
             return;
         };
         for (path, branch) in listed_worktrees(&repo) {
