@@ -643,9 +643,32 @@ fn approve_merges_and_cleans_up() {
     assert!(e.eng.detail(P, 1).unwrap().run.is_none());
 }
 
+/// Every prompt (immediate or queued) sent to `agent`.
+fn agent_prompts(e: &Env, agent: &str) -> Vec<String> {
+    e.host
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            HostCall::Prompt { agent: a, text, .. } if a == agent => Some(text),
+            HostCall::QueuePrompt { agent: a, text } if a == agent => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+fn log_subjects(e: &Env, rev: &str) -> String {
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(&e.repo_path)
+        .args(["log", "--format=%s", rev])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&o.stdout).to_string()
+}
+
 #[test]
-fn second_conflicting_approve_leaves_base_untouched() {
-    let Some(e) = env(json!({"rebase_prompt": "REBASE T-{{id}}"})) else {
+fn conflicting_review_ticket_flagged_then_rebase_prompt_once_on_approve() {
+    let Some(e) = env(json!({"rebase_prompt": "REBASE T-{{id}} {{notes}}"})) else {
         return;
     };
     e.eng.create(P, nt("one", false)).unwrap();
@@ -658,23 +681,84 @@ fn second_conflicting_approve_leaves_base_untouched() {
     assert_eq!(state(&e, 1).state, TicketState::Done);
     let after_first = base_sha(&e);
     let t2 = state(&e, 2);
-    assert!(t2.behind_base, "flagged behind base");
-    assert_eq!(t2.state, TicketState::InProgress, "sent back to rebase");
-    assert!(
-        prompts(&e).iter().any(|p| p == "REBASE T-2"),
-        "{:?}",
-        prompts(&e)
-    );
-    // Approving before the rebase must not touch base.
-    let _ = e.eng.approve(P, 2);
+    assert!(t2.behind_base);
+    assert_eq!(t2.base_conflicts, vec!["a.txt"], "conflict paths recorded");
+    assert_eq!(t2.state, TicketState::Review, "no agent turn on the move");
+    assert_eq!(agent_prompts(&e, "agent-2").len(), 1, "only the first prompt");
+    // Approving finds the conflict: base untouched, the agent rebases.
+    e.eng.approve(P, 2).unwrap();
     e.eng.idle();
     assert_eq!(base_sha(&e), after_first);
-    assert_ne!(state(&e, 2).state, TicketState::Done);
+    let t2 = state(&e, 2);
+    assert_eq!(t2.state, TicketState::InProgress);
+    assert_eq!(t2.base_conflicts, vec!["a.txt"]);
+    let rebases: Vec<_> = agent_prompts(&e, "agent-2")
+        .into_iter()
+        .filter(|p| p.starts_with("REBASE T-2"))
+        .collect();
+    assert_eq!(rebases.len(), 1, "{rebases:?}");
+    assert!(rebases[0].contains("conflicts with main in a.txt"), "{rebases:?}");
+    // The branch was not touched by the board.
+    let run = e.eng.detail(P, 2).unwrap().run.unwrap();
+    assert!(!git::contains(&e.repo_path, &run.branch, &after_first));
+    assert!(!git::is_dirty(&run.worktree_path));
 }
 
 #[test]
-fn behind_base_approve_and_manual_done_trigger_rebase_flow_not_merge() {
-    let Some(e) = env(json!({"auto_rebase_on_behind": false})) else {
+fn clean_catch_up_merges_without_an_agent_turn() {
+    let flag = tempfile::tempdir().unwrap();
+    let hit = flag.path().join("combined");
+    // Passes everywhere; records when it ran on code that has both tickets' files.
+    let cmd = format!(
+        "if [ -f x.txt ] && [ -f y.txt ]; then echo hit >> {}; fi; true",
+        hit.display()
+    );
+    let Some(e) = env(json!({"check_command": cmd})) else {
+        return;
+    };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.create(P, nt("three", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "x.txt", "x\n");
+    to_review(&e, 2, "y.txt", "y\n");
+    to_review(&e, 3, "z.txt", "z\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    for id in [2, 3] {
+        let t = state(&e, id);
+        assert_eq!(t.state, TicketState::Review, "T-{id} stays in review");
+        assert!(t.behind_base && t.base_conflicts.is_empty(), "T-{id}");
+        assert_eq!(agent_prompts(&e, &format!("agent-{id}")).len(), 1, "T-{id}");
+    }
+    assert!(!hit.exists(), "nothing ran on combined code yet");
+    e.eng.approve(P, 2).unwrap();
+    e.eng.idle();
+    let d = e.eng.detail(P, 2).unwrap();
+    assert_eq!(d.ticket.state, TicketState::Done);
+    assert_eq!(agent_prompts(&e, "agent-2").len(), 1, "no agent turn");
+    assert!(e.repo_path.join("x.txt").exists() && e.repo_path.join("y.txt").exists());
+    assert_eq!(std::fs::read_to_string(&hit).unwrap(), "hit\n", "checks ran on combined code");
+    let log = log_subjects(&e, "main");
+    assert!(log.contains("Merge branch 'main' into"), "{log}");
+    assert!(log.contains("T-2: two"), "{log}");
+    assert!(
+        d.events.iter().any(|ev| ev.kind == "caught_up"),
+        "catch-up recorded"
+    );
+    // T-3 is behind again, still quietly.
+    let t3 = state(&e, 3);
+    assert!(t3.behind_base && t3.base_conflicts.is_empty());
+    assert_eq!(agent_prompts(&e, "agent-3").len(), 1);
+}
+
+#[test]
+fn catch_up_then_checks_fail_sends_back_with_output() {
+    // Each ticket passes alone; together they fail.
+    let Some(e) = env(json!({
+        "check_command": "if [ -f x.txt ] && [ -f y.txt ]; then echo COMBINED-BROKE; exit 1; fi",
+        "checks_failed_prompt": "FAILED {{output}}",
+    })) else {
         return;
     };
     e.eng.create(P, nt("one", false)).unwrap();
@@ -685,26 +769,84 @@ fn behind_base_approve_and_manual_done_trigger_rebase_flow_not_merge() {
     e.eng.approve(P, 1).unwrap();
     e.eng.idle();
     let after_first = base_sha(&e);
+    e.eng.approve(P, 2).unwrap();
+    e.eng.idle();
+    assert_eq!(base_sha(&e), after_first, "base unchanged");
     let t2 = state(&e, 2);
-    assert_eq!(t2.state, TicketState::Review);
-    assert!(t2.behind_base);
-    let t = e.eng.approve(P, 2).unwrap();
-    assert_eq!(t.state, TicketState::Review);
-    assert!(t.behind_base);
-    assert_eq!(t.sub_status, None);
-    let t = e
-        .eng
-        .input(
-            P,
-            2,
-            Input::ManualMove {
-                to: TicketState::Done,
-            },
-        )
-        .unwrap();
-    assert_eq!(t.state, TicketState::Review);
+    assert_eq!(t2.state, TicketState::InProgress);
+    let sent = agent_prompts(&e, "agent-2");
+    let last = sent.last().unwrap();
+    assert!(last.starts_with("FAILED "), "{sent:?}");
+    assert!(last.contains("catching up to main"), "{last}");
+    assert!(last.contains("COMBINED-BROKE"), "{last}");
+    // The agent continues from the caught-up branch; nothing was lost.
+    let run = e.eng.detail(P, 2).unwrap().run.unwrap();
+    assert!(git::contains(&e.repo_path, &run.branch, &after_first));
+    assert!(run.worktree_path.join("y.txt").exists());
+}
+
+#[test]
+fn catch_up_never_touches_a_dirty_worktree() {
+    let Some(e) = env(json!({"rebase_prompt": "REBASE {{notes}}"})) else {
+        return;
+    };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "x.txt", "x\n");
+    to_review(&e, 2, "y.txt", "y\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    let after_first = base_sha(&e);
+    let run = e.eng.detail(P, 2).unwrap().run.unwrap();
+    let tip = git::rev(&e.repo_path, &run.branch).unwrap();
+    std::fs::write(run.worktree_path.join("y.txt"), "unsaved\n").unwrap();
+    e.eng.approve(P, 2).unwrap();
     e.eng.idle();
     assert_eq!(base_sha(&e), after_first);
+    assert_eq!(git::rev(&e.repo_path, &run.branch).unwrap(), tip, "branch untouched");
+    assert_eq!(
+        std::fs::read_to_string(run.worktree_path.join("y.txt")).unwrap(),
+        "unsaved\n"
+    );
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+    let sent = agent_prompts(&e, "agent-2");
+    assert!(
+        sent.last().unwrap().contains("uncommitted changes"),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn in_progress_conflict_queues_one_rebase_prompt() {
+    let Some(e) = env(json!({"max_concurrent": 3, "rebase_prompt": "REBASE {{notes}}"})) else {
+        return;
+    };
+    for n in ["one", "two", "three"] {
+        e.eng.create(P, nt(n, false)).unwrap();
+    }
+    e.eng.idle();
+    work(&e, 2, "a.txt", "two\n"); // in progress, will conflict
+    to_review(&e, 1, "a.txt", "one\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    let t2 = state(&e, 2);
+    assert_eq!(t2.state, TicketState::InProgress);
+    assert_eq!(t2.base_conflicts, vec!["a.txt"]);
+    let queued = |e: &Env| {
+        e.host
+            .calls()
+            .into_iter()
+            .filter(|c| matches!(c, HostCall::QueuePrompt { agent, .. } if agent == "agent-2"))
+            .count()
+    };
+    assert_eq!(queued(&e), 1);
+    // The base moves again (clean for T-3, still conflicting for T-2): no second prompt.
+    to_review(&e, 3, "z.txt", "z\n");
+    e.eng.approve(P, 3).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 3).state, TicketState::Done);
+    assert_eq!(queued(&e), 1);
 }
 
 #[test]
@@ -774,6 +916,12 @@ fn non_conflicting_others_flagged_behind_base() {
     assert!(state(&e, 3).behind_base);
     assert_eq!(state(&e, 1).state, TicketState::Done);
     assert!(!state(&e, 1).behind_base);
+    // A clean move never interrupts an in-progress agent.
+    for id in [2, 3] {
+        assert!(state(&e, id).base_conflicts.is_empty());
+        assert_eq!(state(&e, id).state, TicketState::InProgress);
+        assert_eq!(agent_prompts(&e, &format!("agent-{id}")).len(), 1, "T-{id}");
+    }
 }
 
 #[test]
@@ -900,7 +1048,7 @@ fn run_exists_before_the_first_prompt() {
 // ---- Fix round 1: merges are serialized per repo ----
 
 #[test]
-fn merge_rechecks_base_inside_the_lock() {
+fn base_moving_during_checks_catches_up_again_and_lands() {
     // T-2's pre-merge checks are slow (a marker file in its branch); T-1 merges meanwhile.
     // The sleep is T-1's window to merge, so keep it wide enough for a loaded machine.
     let Some(e) = env(json!({
@@ -914,22 +1062,18 @@ fn merge_rechecks_base_inside_the_lock() {
     e.eng.idle();
     to_review(&e, 1, "x.txt", "x\n");
     to_review(&e, 2, "slow", "y\n");
-    e.eng.approve(P, 2).unwrap(); // up-front check passes: base has not moved yet
+    e.eng.approve(P, 2).unwrap(); // up to date: no catch-up yet, checks start
     e.eng.approve(P, 1).unwrap();
     wait_until("T-1 to merge while T-2 checks", || {
         state(&e, 1).state == TicketState::Done
     });
-    let after_first = base_sha(&e);
     e.eng.idle();
-    assert_eq!(
-        base_sha(&e),
-        after_first,
-        "T-2 must not merge onto a moved base"
-    );
-    let t2 = state(&e, 2);
-    assert_ne!(t2.state, TicketState::Done);
-    assert_eq!(t2.sub_status, None);
-    assert!(t2.behind_base);
+    // Inside the lock T-2 saw the moved base, caught up again and re-checked.
+    let d = e.eng.detail(P, 2).unwrap();
+    assert_eq!(d.ticket.state, TicketState::Done);
+    assert_eq!(d.checks.len(), 3, "submit + pre-merge + after catching up");
+    assert_eq!(agent_prompts(&e, "agent-2").len(), 1, "no agent turn");
+    assert!(e.repo_path.join("x.txt").exists() && e.repo_path.join("slow").exists());
 }
 
 #[test]

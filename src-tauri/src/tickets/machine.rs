@@ -55,7 +55,15 @@ pub enum Input {
     SendBack {
         notes: String,
     },
-    BaseMoved,
+    /// The base branch moved past the ticket's branch. `conflicts` are the
+    /// paths `git merge-tree` reports when merging the base in (empty: clean).
+    BaseMoved {
+        conflicts: Vec<String>,
+    },
+    /// The board merged the base into the ticket's branch while merging.
+    CaughtUp {
+        base: String,
+    },
     ResetToBacklog,
     ManualMove {
         to: TicketState,
@@ -91,7 +99,8 @@ impl Input {
             Input::MergeOk => "merge_ok",
             Input::MergeFailed { .. } => "merge_failed",
             Input::SendBack { .. } => "send_back",
-            Input::BaseMoved => "base_moved",
+            Input::BaseMoved { .. } => "base_moved",
+            Input::CaughtUp { .. } => "caught_up",
             Input::ResetToBacklog => "reset_to_backlog",
             Input::ManualMove { .. } => "manual_move",
             Input::Resume { .. } => "resume",
@@ -128,13 +137,15 @@ pub struct RunDelta {
 }
 
 /// Full new ticket status after an input (not a diff): `to`, `sub_status`,
-/// `blocked_reason` and `behind_base` replace the ticket's current values.
+/// `blocked_reason`, `behind_base` and `base_conflicts` replace the ticket's
+/// current values.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Step {
     pub to: TicketState,
     pub sub_status: Option<String>,
     pub blocked_reason: Option<String>,
     pub behind_base: bool,
+    pub base_conflicts: Vec<String>,
     pub effects: Vec<Effect>,
     pub events: Vec<(String, Value)>,
     pub run_delta: RunDelta,
@@ -179,6 +190,7 @@ impl Step {
             sub_status: t.sub_status.clone(),
             blocked_reason: t.blocked_reason.clone(),
             behind_base: t.behind_base,
+            base_conflicts: t.base_conflicts.clone(),
             effects: Vec::new(),
             events: Vec::new(),
             run_delta: RunDelta::default(),
@@ -216,6 +228,7 @@ impl Step {
     fn reset(&mut self) {
         self.go(TicketState::Backlog);
         self.behind_base = false;
+        self.base_conflicts.clear();
         self.effects.push(Effect::StopAgent);
         // The tab's worktree is about to go; the next Start makes a fresh tab.
         self.effects.push(Effect::ArchiveTab);
@@ -248,6 +261,7 @@ pub fn step(
         );
         if s.to == TicketState::Review || s.to == TicketState::Backlog {
             s.behind_base = false;
+            s.base_conflicts.clear();
         }
         if cfg.notify_on.contains(&s.to) {
             s.effects.push(Effect::Notify(s.to));
@@ -447,40 +461,37 @@ fn apply(
             s.prompt("send_back_prompt", Some(notes));
             Ok("sent back")
         }
-        Input::BaseMoved => match t.state {
-            Backlog | Done => Ok(""),
-            InProgress => {
-                s.behind_base = true;
-                if !t.behind_base {
-                    s.event("behind_base", json!({}));
-                    if cfg.auto_rebase_on_behind {
-                        s.effects
-                            .push(Effect::QueuePrompt("rebase_prompt".into(), None));
-                    }
-                }
-                Ok("")
+        Input::BaseMoved { conflicts } => {
+            if matches!(t.state, Backlog | Done) {
+                return Ok("");
             }
-            Blocked => {
-                s.behind_base = true;
-                if !t.behind_base {
-                    s.event("behind_base", json!({}));
-                }
-                Ok("")
+            // A clean move is caught up by the board on approve; only a real
+            // conflict needs the agent, and only once per conflict.
+            s.behind_base = true;
+            s.base_conflicts = conflicts.clone();
+            if !t.behind_base {
+                s.event("behind_base", json!({}));
             }
-            Review => {
-                s.behind_base = true;
-                if !t.behind_base {
-                    s.event("behind_base", json!({}));
-                }
-                if cfg.auto_rebase_on_behind && !busy(t) {
-                    s.resume_agent();
-                    s.prompt("rebase_prompt", None);
-                    Ok("base moved, rebasing")
-                } else {
-                    Ok("")
+            let newly = !conflicts.is_empty() && t.base_conflicts.is_empty();
+            if newly {
+                s.event("base_conflict", json!({"paths": conflicts}));
+                if in_progress && cfg.auto_rebase_on_behind {
+                    let note = format!("Conflicting files: {}", conflicts.join(", "));
+                    s.effects
+                        .push(Effect::QueuePrompt("rebase_prompt".into(), Some(note)));
                 }
             }
-        },
+            Ok("")
+        }
+        Input::CaughtUp { base } => {
+            if !in_review || t.sub_status.as_deref() != Some(SUB_MERGING) {
+                return Ok("");
+            }
+            s.behind_base = false;
+            s.base_conflicts.clear();
+            s.event("caught_up", json!({"base": base}));
+            Ok("")
+        }
         Input::Resume { note } => {
             if t.state != Blocked {
                 return Err(not_allowed(t, &input));
@@ -564,6 +575,7 @@ mod tests {
             created_ms: 0,
             updated_ms: 0,
             screenshots: Vec::new(),
+            base_conflicts: Vec::new(),
         }
     }
 
@@ -1032,41 +1044,108 @@ mod tests {
         )));
     }
 
-    #[test]
-    fn base_moved_cases() {
-        // Review + auto rebase: back to the agent.
-        let t = ticket(TicketState::Review);
-        let s = step(&t, None, &cfg(), Input::BaseMoved).unwrap();
-        assert_eq!(s.to, TicketState::InProgress);
-        assert!(s.behind_base);
-        assert_eq!(s.effects, vec![prompt("rebase_prompt", None)]);
-        assert!(has_event(&s, "behind_base"));
+    fn moved(paths: &[&str]) -> Input {
+        Input::BaseMoved {
+            conflicts: paths.iter().map(|p| p.to_string()).collect(),
+        }
+    }
 
-        // Review without auto rebase: just flag.
+    #[test]
+    fn clean_base_move_only_flags() {
+        // No agent is prompted for a clean move, whatever the state or config.
+        for st in [
+            TicketState::InProgress,
+            TicketState::Review,
+            TicketState::Blocked,
+        ] {
+            let t = ticket(st);
+            let s = step(&t, None, &cfg(), moved(&[])).unwrap();
+            assert_eq!(s.to, st);
+            assert!(s.behind_base);
+            assert!(s.base_conflicts.is_empty());
+            assert!(s.effects.is_empty(), "{st:?}: {:?}", s.effects);
+            assert!(has_event(&s, "behind_base"));
+            assert!(!has_event(&s, "base_conflict"));
+        }
+        // Backlog / Done: nothing.
+        for st in [TicketState::Backlog, TicketState::Done] {
+            let t = ticket(st);
+            assert_noop(&t, &step(&t, None, &cfg(), moved(&[])).unwrap());
+        }
+    }
+
+    #[test]
+    fn conflicting_base_move_queues_rebase_for_in_progress_once() {
+        let t = ticket(TicketState::InProgress);
+        let s = step(&t, None, &cfg(), moved(&["a.rs", "b.rs"])).unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert_eq!(s.base_conflicts, vec!["a.rs", "b.rs"]);
+        assert_eq!(
+            s.effects,
+            vec![Effect::QueuePrompt(
+                "rebase_prompt".into(),
+                Some("Conflicting files: a.rs, b.rs".into())
+            )]
+        );
+        assert!(has_event(&s, "base_conflict"));
+        // Already flagged as conflicting: the next move does not prompt again.
+        let mut again = t.clone();
+        again.behind_base = true;
+        again.base_conflicts = vec!["a.rs".into()];
+        let s = step(&again, None, &cfg(), moved(&["a.rs", "c.rs"])).unwrap();
+        assert!(s.effects.is_empty(), "{:?}", s.effects);
+        assert_eq!(s.base_conflicts, vec!["a.rs", "c.rs"]);
+        // A later clean move clears the conflict.
+        let s = step(&again, None, &cfg(), moved(&[])).unwrap();
+        assert!(s.base_conflicts.is_empty() && s.behind_base);
+        // auto_rebase off: flagged, no prompt.
         let c = BoardConfig {
             auto_rebase_on_behind: false,
             ..cfg()
         };
-        let s = step(&t, None, &c, Input::BaseMoved).unwrap();
-        assert_eq!(s.to, TicketState::Review);
-        assert!(s.behind_base);
+        let s = step(&t, None, &c, moved(&["a.rs"])).unwrap();
         assert!(s.effects.is_empty());
+        assert_eq!(s.base_conflicts, vec!["a.rs"]);
+    }
 
-        // InProgress: queue a rebase prompt.
-        let t = ticket(TicketState::InProgress);
-        let s = step(&t, None, &cfg(), Input::BaseMoved).unwrap();
-        assert_eq!(s.to, TicketState::InProgress);
-        assert!(s.behind_base);
-        assert_eq!(
-            s.effects,
-            vec![Effect::QueuePrompt("rebase_prompt".into(), None)]
+    #[test]
+    fn conflicting_base_move_in_review_waits_for_approve() {
+        let t = ticket(TicketState::Review);
+        let s = step(&t, None, &cfg(), moved(&["a.rs"])).unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.base_conflicts, vec!["a.rs"]);
+        assert!(s.effects.is_empty(), "{:?}", s.effects);
+        assert!(has_event(&s, "base_conflict"));
+    }
+
+    #[test]
+    fn caught_up_clears_flags_while_merging_only() {
+        let mut t = sub(TicketState::Review, SUB_MERGING);
+        t.behind_base = true;
+        let s = step(&t, None, &cfg(), Input::CaughtUp { base: "main".into() }).unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGING));
+        assert!(!s.behind_base);
+        assert!(s.effects.is_empty());
+        assert!(has_event(&s, "caught_up"));
+        let r = ticket(TicketState::Review);
+        assert_noop(
+            &r,
+            &step(&r, None, &cfg(), Input::CaughtUp { base: "main".into() }).unwrap(),
         );
+    }
 
-        // Backlog / Done: nothing.
-        for st in [TicketState::Backlog, TicketState::Done] {
-            let t = ticket(st);
-            assert_noop(&t, &step(&t, None, &cfg(), Input::BaseMoved).unwrap());
-        }
+    #[test]
+    fn entering_review_or_backlog_clears_conflicts() {
+        let mut t = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
+        t.behind_base = true;
+        t.base_conflicts = vec!["a.rs".into()];
+        let s = step(&t, None, &cfg_checks(), Input::ChecksPassed).unwrap();
+        assert!(s.base_conflicts.is_empty() && !s.behind_base);
+        let mut b = blocked(BLOCK_STOPPED);
+        b.base_conflicts = vec!["a.rs".into()];
+        let s = step(&b, None, &cfg(), Input::ResetToBacklog).unwrap();
+        assert!(s.base_conflicts.is_empty());
     }
 
     #[test]
@@ -1170,20 +1249,6 @@ mod tests {
         assert_eq!(p["from"], "backlog");
         assert_eq!(p["to"], "in_progress");
         assert!(p["reason"].is_string());
-    }
-
-    #[test]
-    fn base_moved_in_progress_respects_auto_rebase() {
-        let c = BoardConfig {
-            auto_rebase_on_behind: false,
-            ..cfg()
-        };
-        let t = ticket(TicketState::InProgress);
-        let s = step(&t, None, &c, Input::BaseMoved).unwrap();
-        assert_eq!(s.to, TicketState::InProgress);
-        assert!(s.behind_base);
-        assert!(s.effects.is_empty(), "{:?}", s.effects);
-        assert!(has_event(&s, "behind_base"));
     }
 
     #[test]

@@ -84,13 +84,17 @@ CREATE TABLE board_config (
     r#"
 ALTER TABLE tickets ADD COLUMN screenshots TEXT NOT NULL DEFAULT '[]';
 "#,
+    r#"
+ALTER TABLE tickets ADD COLUMN base_conflicts TEXT NOT NULL DEFAULT '[]';
+"#,
 ];
 
 /// `board_config.project_id` value for the global defaults row.
 const GLOBAL_CONFIG_KEY: &str = "";
 
 const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state, sub_status, \
-     position, blocked_reason, created_by, proposed, progress, behind_base, created_ms, updated_ms, screenshots";
+     position, blocked_reason, created_by, proposed, progress, behind_base, created_ms, updated_ms, screenshots, \
+     base_conflicts";
 
 const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
      config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
@@ -112,6 +116,7 @@ fn row_ticket(r: &Row) -> rusqlite::Result<Ticket> {
     let state: String = r.get(5)?;
     let created_by: String = r.get(9)?;
     let shots: String = r.get(15)?;
+    let conflicts: String = r.get(16)?;
     Ok(Ticket {
         project_id: r.get(0)?,
         id: r.get(1)?,
@@ -130,6 +135,8 @@ fn row_ticket(r: &Row) -> rusqlite::Result<Ticket> {
         created_ms: r.get(13)?,
         updated_ms: r.get(14)?,
         screenshots: serde_json::from_str(&shots).map_err(|_| bad("screenshots", &shots))?,
+        base_conflicts: serde_json::from_str(&conflicts)
+            .map_err(|_| bad("base_conflicts", &conflicts))?,
     })
 }
 
@@ -358,7 +365,8 @@ impl Db {
         tx.execute(
             "UPDATE tickets SET title = ?3, description = ?4, acceptance = ?5, state = ?6, \
              sub_status = ?7, position = ?8, blocked_reason = ?9, proposed = ?10, progress = ?11, \
-             behind_base = ?12, updated_ms = ?13 WHERE project_id = ?1 AND id = ?2",
+             behind_base = ?12, updated_ms = ?13, base_conflicts = ?14 \
+             WHERE project_id = ?1 AND id = ?2",
             params![
                 project,
                 id,
@@ -372,7 +380,8 @@ impl Db {
                 t.proposed,
                 t.progress,
                 t.behind_base,
-                t.updated_ms
+                t.updated_ms,
+                serde_json::to_string(&t.base_conflicts)?
             ],
         )?;
         let run_id: Option<i64> = tx
