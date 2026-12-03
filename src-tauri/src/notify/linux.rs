@@ -1,12 +1,12 @@
 //! Linux notifier (freedesktop notifications via `notify-rust`). A "default"
-//! action is attached so clicking the banner body calls `on_click(agent_id)`
+//! action is attached so clicking the banner body calls `on_click` with the banner's agent and ticket
 //! where the desktop supports actions.
 
 use std::thread;
 
 use notify_rust::{Hint, Notification};
 
-use super::{Banner, ClickFn, LogFn, Notifier};
+use super::{Banner, BannerClick, ClickFn, LogFn, Notifier};
 
 pub struct LinuxNotifier {
     on_click: ClickFn,
@@ -40,10 +40,10 @@ impl Notifier for LinuxNotifier {
             match shown {
                 Ok(handle) => {
                     log(format!("banner posted {}-{}", b.agent_id, handle.id()));
-                    let agent_id = b.agent_id;
+                    let click = BannerClick { agent_id: b.agent_id, ticket: b.ticket };
                     handle.wait_for_action(|action| {
                         if action == "default" {
-                            on_click(agent_id.clone());
+                            on_click(click.clone());
                         }
                     });
                 }

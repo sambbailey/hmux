@@ -102,6 +102,14 @@ pub struct AgentIdEvent {
     pub agent_id: String,
 }
 
+/// Payload of the `open-ticket` event: show this ticket's drawer on its board.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenTicketEvent {
+    pub workspace_id: String,
+    pub ticket_id: u32,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentUpdatedEvent {

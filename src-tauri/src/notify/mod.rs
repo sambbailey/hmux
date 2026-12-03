@@ -70,8 +70,39 @@ pub trait Notifier: Send + Sync {
     fn notify(&self, b: Banner);
 }
 
-/// Callback invoked with the agent id when the user clicks a banner.
-pub type ClickFn = Arc<dyn Fn(String) + Send + Sync>;
+/// What a banner click opens: the agent's tab, or its ticket when set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BannerClick {
+    pub agent_id: String,
+    pub ticket: Option<TicketRef>,
+}
+
+/// Callback invoked when the user clicks a banner.
+pub type ClickFn = Arc<dyn Fn(BannerClick) + Send + Sync>;
+
+/// The string pairs a banner carries to its click (macOS `userInfo`):
+/// `agentId`, plus `workspaceId` and `ticketId` for a ticket alert.
+pub fn banner_info(b: &Banner) -> Vec<(&'static str, String)> {
+    let mut v = vec![("agentId", b.agent_id.clone())];
+    if let Some(t) = &b.ticket {
+        v.push(("workspaceId", t.workspace_id.clone()));
+        v.push(("ticketId", t.ticket_id.to_string()));
+    }
+    v
+}
+
+/// Read back what [`banner_info`] wrote. None without an agent id; a missing
+/// or unreadable ticket key drops just the ticket.
+pub fn click_from_info(get: impl Fn(&str) -> Option<String>) -> Option<BannerClick> {
+    let agent_id = get("agentId").filter(|s| !s.is_empty())?;
+    let ticket = match (get("workspaceId"), get("ticketId").and_then(|s| s.parse::<u32>().ok())) {
+        (Some(workspace_id), Some(ticket_id)) if !workspace_id.is_empty() => {
+            Some(TicketRef { workspace_id, ticket_id })
+        }
+        _ => None,
+    };
+    Some(BannerClick { agent_id, ticket })
+}
 /// Callback receiving human-readable log lines (written to `events.log`).
 pub type LogFn = Arc<dyn Fn(String) + Send + Sync>;
 
@@ -134,6 +165,42 @@ pub fn banner_for(ws: &str, agent: &str, alert: &Alert) -> (String, String) {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    fn info_map(b: &Banner) -> std::collections::HashMap<String, String> {
+        banner_info(b).into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+    }
+
+    fn banner(ticket: Option<TicketRef>) -> Banner {
+        Banner { agent_id: "a1".into(), title: "T-4 needs you".into(), body: "Fix".into(), sound: false, ticket }
+    }
+
+    #[test]
+    fn banner_info_round_trips_a_ticket() {
+        let t = TicketRef { workspace_id: "w2".into(), ticket_id: 4 };
+        let m = info_map(&banner(Some(t.clone())));
+        let click = click_from_info(|k| m.get(k).cloned()).unwrap();
+        assert_eq!(click, BannerClick { agent_id: "a1".into(), ticket: Some(t) });
+    }
+
+    #[test]
+    fn click_without_ticket_keys_has_none() {
+        let m = info_map(&banner(None));
+        assert_eq!(m.len(), 1, "{m:?}");
+        let click = click_from_info(|k| m.get(k).cloned()).unwrap();
+        assert_eq!(click, BannerClick { agent_id: "a1".into(), ticket: None });
+        assert_eq!(click_from_info(|_| None), None, "no agent id: no click");
+    }
+
+    #[test]
+    fn bad_ticket_id_is_ignored_not_fatal() {
+        let get = |k: &str| match k {
+            "agentId" => Some("a1".to_string()),
+            "workspaceId" => Some("w2".to_string()),
+            "ticketId" => Some("x".to_string()),
+            _ => None,
+        };
+        assert_eq!(click_from_info(get), Some(BannerClick { agent_id: "a1".into(), ticket: None }));
+    }
 
     #[test]
     fn one_sound_per_window() {
