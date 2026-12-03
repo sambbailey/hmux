@@ -20,8 +20,10 @@ class StubPane {
 @Component({ selector: 'hmx-board', template: '' })
 class StubBoard {
   workspaceId = input.required<string>();
+  workspaceName = input<string>('');
   notify = output<string>();
-  closed = output<void>();
+  openTab = output<string>();
+  openSettings = output<void>();
 }
 
 let menu: {
@@ -676,6 +678,7 @@ describe('AppComponent', () => {
     const el = (f: any) => f.nativeElement as HTMLElement;
     const btn = (f: any) => el(f).querySelector<HTMLButtonElement>('.chrome button.board-btn')!;
     const board = (f: any) => el(f).querySelector('main hmx-board');
+    const tabsBtn = (f: any) => el(f).querySelector<HTMLButtonElement>('.chrome button.view-tabs')!;
     const press = (init: KeyboardEventInit) => {
       const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
       document.body.dispatchEvent(ev);
@@ -691,7 +694,7 @@ describe('AppComponent', () => {
       await settle(f);
       expect(board(f)).toBeTruthy();
       expect(stub()).toBe(before);
-      btn(f).click();
+      tabsBtn(f).click();
       await settle(f);
       expect(stub()).toBe(before);
     });
@@ -705,7 +708,7 @@ describe('AppComponent', () => {
       await settle(f);
       expect(under().hasAttribute('inert')).toBe(true);
       expect(under().querySelector('hmx-terminal-pane')).toBeTruthy();
-      btn(f).click();
+      tabsBtn(f).click();
       await settle(f);
       expect(under().hasAttribute('inert')).toBe(false);
     });
@@ -718,7 +721,7 @@ describe('AppComponent', () => {
       h['drop']({ type: 'drop', paths: ['/x/a.png'] });
       await settle(f);
       expect(h.api.writePane).not.toHaveBeenCalled();
-      btn(f).click();
+      tabsBtn(f).click();
       await settle(f);
       h['drop']({ type: 'drop', paths: ['/x/a.png'] });
       await settle(f);
@@ -733,10 +736,42 @@ describe('AppComponent', () => {
       await settle(f);
       expect(board(f)).toBeTruthy();
       expect(btn(f).classList).toContain('active');
-      btn(f).click();
+      tabsBtn(f).click();
       await settle(f);
       expect(board(f)).toBeNull();
       expect(el(f).querySelector('main hmx-terminal-pane')).toBeTruthy();
+    });
+
+    it('title bar has a Tabs / Board switch showing which view is active', async () => {
+      setup(twoAgents);
+      const f = await render();
+      const tabs = () => el(f).querySelector<HTMLButtonElement>('.chrome .view-switch button.view-tabs')!;
+      expect(tabs().getAttribute('aria-pressed')).toBe('true');
+      expect(btn(f).getAttribute('aria-pressed')).toBe('false');
+      btn(f).click();
+      await settle(f);
+      expect(tabs().getAttribute('aria-pressed')).toBe('false');
+      expect(btn(f).getAttribute('aria-pressed')).toBe('true');
+      tabs().click();
+      await settle(f);
+      expect(board(f)).toBeNull();
+      expect(tabs().getAttribute('aria-pressed')).toBe('true');
+      expect(btn(f).getAttribute('aria-pressed')).toBe('false');
+    });
+
+    it('the board passes its project name and Board settings opens Settings on Board with that project', async () => {
+      setup(twoAgents, { boardConfigGet: vi.fn(async () => ({ effective: {}, overridden: [] })) });
+      const f = await render();
+      btn(f).click();
+      await settle(f);
+      const stub = f.debugElement.query((d) => d.name === 'hmx-board').componentInstance as StubBoard;
+      expect(stub.workspaceName()).toBe(f.componentInstance.workspace()!.name);
+      stub.openSettings.emit();
+      await settle(f);
+      const panel = el(f).querySelector('main hmx-settings-panel')!;
+      expect(panel).toBeTruthy();
+      expect(panel.querySelector('.nav-item.active')!.textContent!.trim()).toBe('Board');
+      expect(panel.querySelector('.board-scope')!.textContent).toContain(f.componentInstance.workspace()!.name);
     });
 
     it('cmd_b_toggles_and_escape_closes', async () => {
@@ -842,7 +877,7 @@ describe('AppComponent', () => {
       return ev;
     };
 
-    it('gear_opens_settings_as_a_modal_over_the_pane_and_toggles', async () => {
+    it('gear_opens_settings_as_a_page_in_the_main_area_and_toggles', async () => {
       setup(twoAgents);
       const f = await render();
       const stub = () => f.debugElement.query((d) => d.name === 'hmx-terminal-pane')!.componentInstance as StubPane;
@@ -850,8 +885,9 @@ describe('AppComponent', () => {
       gear(f).click();
       await settle(f);
       expect(panel(f)).toBeTruthy();
-      expect(panel(f)!.closest('main')).toBeNull();
-      expect(panel(f)!.querySelector('[role=dialog][aria-modal=true]')).toBeTruthy();
+      expect(panel(f)!.closest('main')).toBeTruthy();
+      expect(panel(f)!.querySelector('[role=dialog]')).toBeNull();
+      expect(el(f).querySelector('main [data-under]')!.hasAttribute('inert')).toBe(true);
       // The pane stays mounted (same instance) behind it; the tab stays active.
       expect(stub()).toBe(before);
       expect(rows(f)[0].classList).toContain('selected');
@@ -860,19 +896,49 @@ describe('AppComponent', () => {
       gear(f).click();
       await settle(f);
       expect(panel(f)).toBeNull();
+      expect(el(f).querySelector('main [data-under]')!.hasAttribute('inert')).toBe(false);
       expect(stub()).toBe(before);
       // Closing hands focus back to the terminal.
       expect(before.focus).toHaveBeenCalled();
     });
 
-    it('backdrop_click_closes_settings', async () => {
+    it('back_returns_to_tabs_or_to_the_board_whichever_was_showing', async () => {
       setup(twoAgents);
       const f = await render();
+      const back = () => el(f).querySelector<HTMLButtonElement>('hmx-settings-panel button.back')!;
       gear(f).click();
       await settle(f);
-      (panel(f) as HTMLElement).click();
+      back().click();
       await settle(f);
       expect(panel(f)).toBeNull();
+      expect(el(f).querySelector('main hmx-board')).toBeNull();
+      const boardBtn = el(f).querySelector<HTMLButtonElement>('.chrome button.board-btn')!;
+      boardBtn.click();
+      await settle(f);
+      gear(f).click();
+      await settle(f);
+      expect(panel(f)).toBeTruthy();
+      expect(boardBtn.getAttribute('aria-pressed')).toBe('false');
+      back().click();
+      await settle(f);
+      expect(panel(f)).toBeNull();
+      expect(el(f).querySelector('main hmx-board')).toBeTruthy();
+      expect(boardBtn.getAttribute('aria-pressed')).toBe('true');
+      f.destroy();
+    });
+
+    it('escape_with_settings_over_the_board_returns_to_the_board', async () => {
+      setup(twoAgents);
+      const f = await render();
+      el(f).querySelector<HTMLButtonElement>('.chrome button.board-btn')!.click();
+      await settle(f);
+      gear(f).click();
+      await settle(f);
+      press({ key: 'Escape', code: 'Escape' });
+      await settle(f);
+      expect(panel(f)).toBeNull();
+      expect(el(f).querySelector('main hmx-board')).toBeTruthy();
+      f.destroy();
     });
 
     it('cmd_comma_toggles_settings_even_while_typing', async () => {

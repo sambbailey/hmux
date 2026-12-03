@@ -43,9 +43,9 @@ export function checkSummary(c: TicketCheckDto): string {
 /** Styles the ticket and review drawers share. */
 export const DRAWER_STYLES = `
   :host {
-    outline: none; position: absolute; top: 0; right: 0; bottom: 0; z-index: 30; display: flex; flex-direction: column;
-    width: min(520px, 100%); box-sizing: border-box; background: var(--pane-bg); border-left: 1px solid var(--hairline);
-    box-shadow: var(--shadow-pop); font-size: calc(12.5px * var(--text-scale, 1));
+    outline: none; flex: none; display: flex; flex-direction: column; min-height: 0;
+    width: min(440px, 42%); box-sizing: border-box; background: var(--pane-bg); border-left: 1px solid var(--hairline);
+    font-size: calc(12.5px * var(--text-scale, 1));
   }
   button { font: inherit; color: inherit; cursor: default; }
   .head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px 0 16px; border-bottom: 1px solid var(--divider); }

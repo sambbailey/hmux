@@ -42,7 +42,7 @@ import { needsYouNudge } from './nudge';
 import { initials, tileColour } from './rail';
 import { tildePath } from './paths';
 import { matchShortcut } from './shortcuts';
-import { SettingsPanelComponent } from './settings-panel.component';
+import { SettingsPanelComponent, SettingsSection } from './settings-panel.component';
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
 import { DEFAULT_SETTINGS } from './settings';
@@ -105,6 +105,10 @@ export type AgentToast = AgentToastEvent & { id: number };
           @if (flavorTag(); as tag) {
             <span class="hmx-tag" [attr.data-tone]="tag.tone" [title]="tag.title">{{ tag.label }}</span>
           }
+          <div class="view-switch" role="group" aria-label="View">
+            <button type="button" class="view-tabs" title="Tabs" [class.on]="!boardOpen() && !settingsOpen()" [attr.aria-pressed]="!boardOpen() && !settingsOpen()" (click)="showTabs()">Tabs</button>
+            <button type="button" class="board-btn" title="Board (⌘B)" [class.on]="boardOpen() && !settingsOpen()" [class.active]="boardOpen() && !settingsOpen()" [attr.aria-pressed]="boardOpen() && !settingsOpen()" (click)="showBoard()">Board</button>
+          </div>
           <span class="divider" aria-hidden="true"></span>
           <div class="tabs-wrap">
             <div
@@ -321,17 +325,6 @@ export type AgentToast = AgentToastEvent & { id: number };
           </button>
           <button
             type="button"
-            class="icon-btn board-btn"
-            [class.active]="boardOpen()"
-            title="Board (⌘B)"
-            aria-label="Board"
-            [attr.aria-pressed]="boardOpen()"
-            (click)="toggleBoard()"
-          >
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="3.5" height="11" rx="1"/><rect x="6.25" y="2.5" width="3.5" height="7" rx="1"/><rect x="10.5" y="2.5" width="3.5" height="9" rx="1"/></svg>
-          </button>
-          <button
-            type="button"
             class="icon-btn settings"
             [class.active]="settingsOpen()"
             title="Settings (⌘,)"
@@ -364,7 +357,7 @@ export type AgentToast = AgentToastEvent & { id: number };
         @if (error(); as e) {
           <div class="error">{{ e }}</div>
         }
-        <div data-under style="display: contents" [attr.inert]="boardOpen() ? '' : null">
+        <div data-under style="display: contents" [attr.inert]="boardOpen() || settingsOpen() ? '' : null">
           <div class="status-line">
             @if (selectedAgent(); as a) {
               <span class="st" [attr.data-status]="showDot(a) ? a.status : 'shell'">{{ statusText(a) }}</span>
@@ -446,18 +439,21 @@ export type AgentToast = AgentToastEvent & { id: number };
         </div>
         @if (boardOpen()) {
           @for (k of [workspace()!.id]; track k) {
-            <hmx-board [workspaceId]="k" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (closed)="boardOpen.set(false)" />
+            <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [attr.inert]="settingsOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (openSettings)="openBoardSettings()" />
           }
         }
+        @if (settingsOpen()) {
+          <hmx-settings-panel
+            [settings]="settings()"
+            [version]="version()"
+            [workspaces]="workspaces()"
+            [initialSection]="settingsSection()"
+            [initialBoardWorkspace]="workspace()!.id"
+            (saved)="settings.set($event)"
+            (close)="settingsOpen.set(false)"
+          />
+        }
       </main>
-      @if (settingsOpen()) {
-        <hmx-settings-panel
-          [settings]="settings()"
-          [version]="version()"
-          (saved)="settings.set($event)"
-          (close)="settingsOpen.set(false)"
-        />
-      }
       @if (paletteOpen()) {
         <hmx-command-palette [items]="paletteItems()" (close)="paletteOpen.set(false)" />
       }
@@ -580,6 +576,15 @@ export type AgentToast = AgentToastEvent & { id: number };
       .icon-btn:hover { background: var(--hover); color: var(--text); }
       .icon-btn:active, .icon-btn.active { background: var(--selected); color: var(--text); }
       .settings { color: var(--text-3); }
+      /* Tabs / Board: one segmented switch, the active view lifted. */
+      .view-switch { flex: none; display: flex; padding: 2px; gap: 2px; border: 1px solid var(--border); border-radius: 8px; }
+      .view-switch button {
+        min-height: 24px; padding: 0 10px; border: none; border-radius: 6px; background: transparent; color: var(--text-3);
+        font-size: calc(12px * var(--text-scale, 1)); transition: background-color 120ms var(--ease), color 120ms var(--ease);
+      }
+      .view-switch button:hover { color: var(--text); }
+      .view-switch button.on { background: var(--selected); color: var(--text); }
+      .view-switch button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       .palette-btn {
         flex: none; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 10px;
         border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text-3);
@@ -728,6 +733,8 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly flavorTag = signal<{ label: string; tone: string; title: string } | null>(null);
   /** Settings is a modal over the pane (which stays mounted behind it). */
   readonly settingsOpen = signal(false);
+  /** The Settings section to open on (Board when arriving from the board's link). */
+  protected readonly settingsSection = signal<SettingsSection | undefined>(undefined);
   /** The ticket board replaces the tab area while open. */
   private readonly boardSvc = inject(BoardService);
   readonly boardOpen = this.boardSvc.visible;
@@ -796,7 +803,7 @@ export class AppComponent implements OnInit, OnDestroy {
       { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => void this.newAgent('shell') },
       { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => void this.addWorkspace() },
       { id: 'board', group: 'Actions', label: 'Board', hint: '⌘B', run: () => this.toggleBoard() },
-      { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => this.settingsOpen.set(true) },
+      { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => this.openSettingsAt(undefined) },
     ];
     return [...agents, ...projects, ...actions];
   });
@@ -1377,12 +1384,38 @@ export class AppComponent implements OnInit, OnDestroy {
     this.switchWorkspace(id);
   }
 
+  /** ⌘B: Tabs ⇄ Board (from Settings it goes to the Board). */
   toggleBoard(): void {
+    this.setView(this.settingsOpen() ? true : !this.boardOpen());
+  }
+
+  showTabs(): void {
+    this.setView(false);
+  }
+
+  showBoard(): void {
+    this.setView(true);
+  }
+
+  private setView(board: boolean): void {
     this.editingId.set(null);
     this.editingWsId.set(null);
     this.paletteOpen.set(false);
     this.settingsOpen.set(false);
-    this.boardOpen.update((o) => !o);
+    this.boardOpen.set(board);
+  }
+
+  /** The board's "Board settings" link: Settings on its Board section, this project selected. */
+  openBoardSettings(): void {
+    this.openSettingsAt('board');
+  }
+
+  private openSettingsAt(section: SettingsSection | undefined): void {
+    this.editingId.set(null);
+    this.editingWsId.set(null);
+    this.paletteOpen.set(false);
+    this.settingsSection.set(section);
+    this.settingsOpen.set(true);
   }
 
   onBoardNotify(text: string): void {
@@ -1390,10 +1423,8 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   toggleSettings(): void {
-    this.editingId.set(null);
-    this.editingWsId.set(null);
-    this.paletteOpen.set(false);
-    this.settingsOpen.update((o) => !o);
+    if (this.settingsOpen()) this.settingsOpen.set(false);
+    else this.openSettingsAt(undefined);
   }
 
   /** Show another workspace. Its agents keep running; only the pane re-attaches. */
@@ -1529,7 +1560,7 @@ export class AppComponent implements OnInit, OnDestroy {
    */
   private onFileDrop(e: FileDropEvent): void {
     const a = this.selectedAgent();
-    if (this.boardOpen() || e.type !== 'drop' || !e.paths.length || !a || a.kind === 'acp' || this.openSubFor(a)) return;
+    if (this.boardOpen() || this.settingsOpen() || e.type !== 'drop' || !e.paths.length || !a || a.kind === 'acp' || this.openSubFor(a)) return;
     void this.api.writePane(a.id, shellPaths(e.paths)).catch((err: unknown) => this.error.set(`Could not drop files: ${errText(err)}`));
   }
 

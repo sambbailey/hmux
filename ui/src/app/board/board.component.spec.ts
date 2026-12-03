@@ -35,6 +35,7 @@ async function setup(b: BoardDto, over: Record<string, unknown> = {}) {
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
   const fixture = TestBed.createComponent(BoardComponent);
   fixture.componentRef.setInput('workspaceId', 'w1');
+  fixture.componentRef.setInput('workspaceName', 'Proj');
   const notes: string[] = [];
   fixture.componentInstance.notify.subscribe((m: string) => notes.push(m));
   document.body.appendChild(fixture.nativeElement);
@@ -48,20 +49,36 @@ async function setup(b: BoardDto, over: Record<string, unknown> = {}) {
 describe('BoardComponent', () => {
   it('renders columns from config names', async () => {
     const { el } = await setup(board([], { columns: ['Todo', 'Doing', 'Check', 'Shipped'] }));
-    const titles = [...el.querySelectorAll('.col-title')].map((n) => n.textContent?.trim());
+    const titles = [...el.querySelectorAll('.col-title .t')].map((n) => n.textContent?.trim());
     expect(titles).toEqual(['Todo', 'Doing', 'Check', 'Shipped']);
   });
 
-  it('settings button swaps the columns for this project\'s board settings', async () => {
-    const boardConfigGet = vi.fn(async () => ({ effective: { auto_start: true }, overridden: [] }));
-    const { fixture, el } = await setup(board([]), { boardConfigGet });
+  it('header shows the project, how many are running, and has no settings toggle or close button', async () => {
+    const { el } = await setup(board([], { running: 1, maxConcurrent: 3 }));
+    expect(el.querySelector('.head .name')!.textContent!.trim()).toBe('Proj');
+    expect(el.querySelector('.head .count')!.textContent!.trim()).toBe('1 of 3 running');
+    expect(el.querySelector('.settings-btn')).toBeNull();
+    expect(el.querySelector('.close')).toBeNull();
     expect(el.querySelector('hmx-board-settings')).toBeNull();
-    (el.querySelector('.settings-btn') as HTMLElement).click();
+    expect(el.querySelector('.cols')).toBeTruthy();
+  });
+
+  it('"Board settings" link asks the app to open Settings', async () => {
+    const { fixture, el } = await setup(board([]));
+    let opened = 0;
+    fixture.componentInstance.openSettings.subscribe(() => opened++);
+    const link = [...el.querySelectorAll<HTMLButtonElement>('.head button')].find((b) => b.textContent!.trim() === 'Board settings')!;
+    link.click();
+    expect(opened).toBe(1);
+  });
+
+  it('a ticket drawer sits beside the columns in the page, not over them', async () => {
+    const { fixture, el } = await setup(board([ticket(1, 'in_progress')]), { ticketGet: vi.fn(async () => ({})), ticketEvents: vi.fn(async () => []) });
+    (el.querySelector('hmx-ticket-card') as HTMLElement).click();
     fixture.detectChanges();
-    await fixture.whenStable();
-    expect(el.querySelector('.cols')).toBeNull();
-    expect(el.querySelector('hmx-board-settings')).toBeTruthy();
-    expect(boardConfigGet).toHaveBeenCalledWith('w1');
+    const drawer = el.querySelector('hmx-ticket-drawer') as HTMLElement;
+    expect(drawer.parentElement).toBe(el.querySelector('.page'));
+    expect(el.querySelector('.work')!.parentElement).toBe(el.querySelector('.page'));
   });
 
   it('blocked card shows needs-you in progress column', async () => {
