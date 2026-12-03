@@ -32,6 +32,17 @@ use crate::notify::Notifier;
 pub struct ViewState {
     pub focused_agent: Option<String>,
     pub app_active: bool,
+    /// The board or Settings covers the tabs; the pane under it stays
+    /// mounted (and `focused_agent` set) but the user cannot see it.
+    pub overlay_open: bool,
+}
+
+impl ViewState {
+    /// Whether `agent_id` is the pane the user is looking at: the focused
+    /// one, with no board or Settings covering it.
+    pub fn pane_focused(&self, agent_id: &str) -> bool {
+        !self.overlay_open && self.focused_agent.as_deref() == Some(agent_id)
+    }
 }
 
 /// Lock a mutex, recovering from poisoning (a panicked holder must not take
@@ -227,6 +238,13 @@ impl CoreState {
         if let (true, Some(id)) = (active, agent_id) {
             self.mark_viewed(&id, sink);
         }
+    }
+
+    /// Record whether the board or Settings covers the tabs, so alerts treat
+    /// the pane under it as unfocused.
+    pub fn set_overlay_open(&self, open: bool) {
+        lock(&self.view).overlay_open = open;
+        eventlog::log(format!("view overlay_open={open}"));
     }
 
     /// Record whether the main window is focused. Gaining focus while an
@@ -1044,6 +1062,16 @@ pub fn autotest_command(cmd: Option<String>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn overlay_open_means_no_pane_is_focused() {
+        let mut v = super::ViewState { focused_agent: Some("a1".into()), ..Default::default() };
+        assert!(v.pane_focused("a1"));
+        assert!(!v.pane_focused("a2"));
+        v.overlay_open = true;
+        assert!(!v.pane_focused("a1"), "a pane under the board or settings is not focused");
+        assert!(!v.pane_focused("a2"));
+    }
+
     #[test]
     fn session_path_prepends_bin_dir() {
         assert_eq!(session_path("/usr/bin:/bin", Some(Path::new("/d/bin"))), "/d/bin:/usr/bin:/bin");

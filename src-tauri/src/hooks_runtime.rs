@@ -63,6 +63,9 @@ pub struct AgentToastEvent {
     /// Show it as an in-app toast. false: only record it in the UI's
     /// notification center (a macOS banner showed instead, or banners are off).
     pub toast: bool,
+    /// A ticket alert: a click opens the ticket's drawer on its board.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<crate::notify::TicketRef>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -97,6 +100,14 @@ pub struct AgentStatusEvent {
 #[serde(rename_all = "camelCase")]
 pub struct AgentIdEvent {
     pub agent_id: String,
+}
+
+/// Payload of the `open-ticket` event: show this ticket's drawer on its board.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenTicketEvent {
+    pub workspace_id: String,
+    pub ticket_id: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -276,7 +287,7 @@ pub fn handle_msg_with(
     let view = {
         let v = lock(&state.view);
         ViewCtx {
-            pane_focused: v.focused_agent.as_deref() == Some(msg.agent_id.as_str()),
+            pane_focused: v.pane_focused(&msg.agent_id),
             app_active: v.app_active,
         }
     };
@@ -456,6 +467,7 @@ pub fn handle_msg_with(
             kind: kind.to_string(),
             sound,
             toast,
+            ticket: None,
         };
         if !banners {
             eventlog::log(format!("banner suppressed {} (banners off)", msg.agent_id));
@@ -475,6 +487,7 @@ pub fn handle_msg_with(
                         title: title.clone(),
                         body: body.clone(),
                         sound,
+                        ticket: None,
                     });
                     sink.agent_toast(event(false, false));
                 }
@@ -615,12 +628,34 @@ mod tests {
             kind: "needs-you".into(),
             sound: false,
             toast: false,
+            ticket: None,
         };
         let with = serde_json::to_value(ev(Some("a1"))).unwrap();
         assert_eq!(with["agentId"], "a1");
         let without = serde_json::to_value(ev(None)).unwrap();
         assert!(without.get("agentId").is_none(), "{without}");
         assert_eq!(without["title"], "T-1 needs you");
+    }
+
+    #[test]
+    fn toast_event_omits_ticket_when_none_and_camel_cases_it_when_set() {
+        let ev = |ticket: Option<crate::notify::TicketRef>| AgentToastEvent {
+            agent_id: Some("a1".into()),
+            title: "T-4 needs you".into(),
+            body: "Fix it".into(),
+            kind: "needs-you".into(),
+            sound: false,
+            toast: true,
+            ticket,
+        };
+        let plain = serde_json::to_value(ev(None)).unwrap();
+        assert!(plain.get("ticket").is_none(), "{plain}");
+        let with = serde_json::to_value(ev(Some(crate::notify::TicketRef {
+            workspace_id: "w1".into(),
+            ticket_id: 4,
+        })))
+        .unwrap();
+        assert_eq!(with["ticket"], serde_json::json!({"workspaceId": "w1", "ticketId": 4}));
     }
     use crate::notify::Notifier;
 

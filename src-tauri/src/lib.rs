@@ -39,7 +39,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 use app_state::{autotest_command, lock, AppState, CoreState};
 use hooks_runtime::{AgentIdEvent, AppSink};
-use notify::{platform_notifier, ClickFn, LogFn};
+use notify::{platform_notifier, BannerClick, ClickFn, LogFn};
 
 /// This build's flavour: cargo feature `dev` → hmux Dev, else prod.
 #[cfg(all(feature = "dev", feature = "qa"))]
@@ -65,6 +65,24 @@ pub fn focus_agent(app: &AppHandle, agent_id: String) {
     }
     eventlog::log(format!("focus-agent {agent_id}"));
     let _ = app.emit("focus-agent", AgentIdEvent { agent_id });
+}
+
+/// A banner was clicked: a ticket alert opens the ticket on its board (the
+/// UI does the switching); any other opens the agent's tab.
+fn on_banner_click(app: &AppHandle, click: BannerClick) {
+    let Some(t) = click.ticket else {
+        return focus_agent(app, click.agent_id);
+    };
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+    eventlog::log(format!("open-ticket {} T-{}", t.workspace_id, t.ticket_id));
+    let _ = app.emit(
+        "open-ticket",
+        hooks_runtime::OpenTicketEvent { workspace_id: t.workspace_id, ticket_id: t.ticket_id },
+    );
 }
 
 fn startup(app: &mut App) -> anyhow::Result<()> {
@@ -138,9 +156,9 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     install_hooks_step();
 
     let handle = app.handle().clone();
-    let on_click: ClickFn = Arc::new(move |agent_id: String| {
+    let on_click: ClickFn = Arc::new(move |click: BannerClick| {
         let h = handle.clone();
-        let _ = handle.run_on_main_thread(move || focus_agent(&h, agent_id));
+        let _ = handle.run_on_main_thread(move || on_banner_click(&h, click));
     });
     let log: LogFn = Arc::new(|line: String| eventlog::log(line));
     let notifier = platform_notifier(on_click, log);
@@ -441,6 +459,7 @@ pub fn run() {
             commands::resize_pane,
             commands::detach_pane,
             commands::set_focused_agent,
+            commands::set_overlay_open,
             commands::stop_agent,
             commands::remove_agent,
             commands::rename_agent,

@@ -19,7 +19,7 @@ use objc2_user_notifications::{
     UNUserNotificationCenterDelegate,
 };
 
-use super::{Banner, ClickFn, LogFn, Notifier};
+use super::{banner_info, click_from_info, Banner, BannerClick, ClickFn, LogFn, Notifier};
 
 /// `userInfo` key carrying the agent id on every banner.
 const AGENT_ID_KEY: &str = "agentId";
@@ -65,10 +65,11 @@ define_class!(
             // SAFETY: framework-provided constant string.
             let dismiss = unsafe { UNNotificationDismissActionIdentifier };
             if !action.isEqualToString(dismiss) {
-                match agent_id_of(response) {
-                    Some(id) => {
-                        (ivars.log)(format!("banner clicked {id}"));
-                        (ivars.on_click)(id);
+                match click_of(response) {
+                    Some(click) => {
+                        let ticket = click.ticket.as_ref().map(|t| format!(" ticket T-{}", t.ticket_id));
+                        (ivars.log)(format!("banner clicked {}{}", click.agent_id, ticket.unwrap_or_default()));
+                        (ivars.on_click)(click);
                     }
                     None => (ivars.log)("banner clicked without agentId".into()),
                 }
@@ -86,20 +87,23 @@ impl HmuxNotificationDelegate {
     }
 }
 
-/// Reads `userInfo["agentId"]`, falling back to the thread identifier
-/// (which is also set to the agent id).
-fn agent_id_of(response: &UNNotificationResponse) -> Option<String> {
+/// Reads the click back from `userInfo` (see [`banner_info`]), falling back
+/// to the thread identifier (also the agent id) when `agentId` is missing.
+fn click_of(response: &UNNotificationResponse) -> Option<BannerClick> {
     let content = response.notification().request().content();
-    let key = NSString::from_str(AGENT_ID_KEY);
-    let from_info = content
-        .userInfo()
-        .objectForKey(&key)
-        .and_then(|obj| obj.downcast::<NSString>().ok())
-        .map(|s| s.to_string())
-        .filter(|s| !s.is_empty());
-    from_info.or_else(|| {
-        let thread = content.threadIdentifier().to_string();
-        (!thread.is_empty()).then_some(thread)
+    let info = content.userInfo();
+    let thread = content.threadIdentifier().to_string();
+    click_from_info(|k| {
+        let v = info
+            .objectForKey(&NSString::from_str(k))
+            .and_then(|obj| obj.downcast::<NSString>().ok())
+            .map(|s| s.to_string())
+            .filter(|s| !s.is_empty());
+        if k == AGENT_ID_KEY {
+            v.or_else(|| (!thread.is_empty()).then(|| thread.clone()))
+        } else {
+            v
+        }
     })
 }
 
@@ -199,10 +203,13 @@ impl Notifier for MacNotifier {
         if b.sound {
             content.setSound(Some(&UNNotificationSound::defaultSound()));
         }
-        let key = NSString::from_str(AGENT_ID_KEY);
-        let value = NSString::from_str(&b.agent_id);
+        let pairs = banner_info(&b);
+        let keys: Vec<Retained<NSString>> = pairs.iter().map(|(k, _)| NSString::from_str(k)).collect();
+        let values: Vec<Retained<NSString>> = pairs.iter().map(|(_, v)| NSString::from_str(v)).collect();
+        let key_refs: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
+        let value_refs: Vec<&NSString> = values.iter().map(|v| &**v).collect();
         let info: Retained<NSDictionary<NSString, NSString>> =
-            NSDictionary::from_slices(&[&*key], &[&*value]);
+            NSDictionary::from_slices(&key_refs, &value_refs);
         // SAFETY: userInfo must be a plist-compatible dictionary; string keys
         // and values are. The cast only erases the generic parameters.
         unsafe { content.setUserInfo(info.cast_unchecked()) };
@@ -244,6 +251,7 @@ mod tests {
             title: "t".into(),
             body: "b".into(),
             sound: true,
+            ticket: None,
         });
         let lines = lines.lock().unwrap();
         assert_eq!(lines.len(), 3);

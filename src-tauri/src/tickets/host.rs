@@ -19,7 +19,7 @@ use crate::acp_runtime::{AcpRuntime, AcpTabState};
 use crate::app_state::{lock, now_ms, AppState};
 use crate::eventlog;
 use crate::hooks_runtime::{refresh_app_active, AgentToastEvent, AppSink, EventSink};
-use crate::notify::Banner;
+use crate::notify::{Banner, TicketRef};
 
 pub trait TicketHost: Send + Sync {
     fn project_dir(&self, project: &str) -> Option<PathBuf>;
@@ -45,6 +45,10 @@ pub trait TicketHost: Send + Sync {
     fn resume(&self, agent_id: &str) -> bool;
     /// Alert the owner that `ticket` reached `state`; `agent_id` is its tab.
     fn notify(&self, project: &str, ticket: &Ticket, agent_id: Option<&str>, state: TicketState);
+    /// Alert the owner about `agent_id`'s tab: a banner or a toast as
+    /// Settings and the view allow, always recorded in the notification
+    /// center. `ticket` makes a click open that ticket instead of the tab.
+    fn alert(&self, agent_id: &str, title: String, body: String, kind: &str, ticket: Option<TicketRef>);
     fn board_changed(&self, project: &str);
     /// Mark the tab as needing the user (on) or not (off).
     fn set_needs_you(&self, agent_id: &str, on: bool);
@@ -178,33 +182,43 @@ impl TicketHost for AppTicketHost {
         self.rt().is_ok_and(|rt| rt.resume(agent_id))
     }
 
-    fn notify(&self, _project: &str, ticket: &Ticket, agent_id: Option<&str>, state: TicketState) {
-        let (title, kind) = match state {
-            TicketState::Blocked => (format!("T-{} needs you", ticket.id), "needs-you"),
-            TicketState::Review => (format!("T-{} is ready for review", ticket.id), "done"),
-            _ => return,
+    fn notify(&self, project: &str, ticket: &Ticket, agent_id: Option<&str>, state: TicketState) {
+        let Some((title, kind, tref)) = ticket_alert(project, ticket, state) else {
+            return;
         };
+        let Some(agent_id) = agent_id else {
+            // No agent run (e.g. blocked before one started): no banner or
+            // toast, but it still lands in the notification center.
+            AppSink(self.app.clone()).agent_toast(AgentToastEvent {
+                agent_id: None,
+                title,
+                body: ticket.title.clone(),
+                kind: kind.to_string(),
+                sound: false,
+                toast: false,
+                ticket: Some(tref),
+            });
+            return;
+        };
+        self.alert(agent_id, title, ticket.title.clone(), kind, Some(tref));
+    }
+
+    fn alert(&self, agent_id: &str, title: String, body: String, kind: &str, ticket: Option<TicketRef>) {
         let app_state = self.state();
         let (banners, sound) = {
             let s = lock(&app_state.settings);
             (s.banners, s.sound)
         };
-        let make = |agent_id: Option<String>, sound: bool, toast: bool| AgentToastEvent {
-            agent_id,
+        let event = |sound: bool, toast: bool| AgentToastEvent {
+            agent_id: Some(agent_id.to_string()),
             title: title.clone(),
-            body: ticket.title.clone(),
+            body: body.clone(),
             kind: kind.to_string(),
             sound,
             toast,
+            ticket: ticket.clone(),
         };
         let mut sink = AppSink(self.app.clone());
-        let Some(agent_id) = agent_id.map(String::from) else {
-            // No agent run (e.g. blocked before one started): nothing to open,
-            // so no banner or toast, but it still lands in the notification center.
-            sink.agent_toast(make(None, false, false));
-            return;
-        };
-        let event = |sound: bool, toast: bool| make(Some(agent_id.clone()), sound, toast);
         if !banners {
             // Still recorded in the notification center.
             sink.agent_toast(event(false, false));
@@ -214,17 +228,18 @@ impl TicketHost for AppTicketHost {
         let surface = {
             let v = lock(&app_state.view);
             alert_surface(ViewCtx {
-                pane_focused: v.focused_agent.as_deref() == Some(agent_id.as_str()),
+                pane_focused: v.pane_focused(agent_id),
                 app_active: v.app_active,
             })
         };
         match surface {
             AlertSurface::Banner => {
                 app_state.notifier.notify(Banner {
-                    agent_id: agent_id.clone(),
+                    agent_id: agent_id.to_string(),
                     title: title.clone(),
-                    body: ticket.title.clone(),
+                    body: body.clone(),
                     sound,
+                    ticket: ticket.clone(),
                 });
                 sink.agent_toast(event(false, false));
             }
@@ -261,5 +276,60 @@ impl TicketHost for AppTicketHost {
 
     fn now_ms(&self) -> u64 {
         now_ms()
+    }
+}
+
+/// The title and kind of the owner's alert when `ticket` reaches `state`, and
+/// the ref a click opens. None: that state does not alert.
+pub(super) fn ticket_alert(project: &str, ticket: &Ticket, state: TicketState) -> Option<(String, &'static str, TicketRef)> {
+    let (title, kind) = match state {
+        TicketState::Blocked => (format!("T-{} needs you", ticket.id), "needs-you"),
+        TicketState::Review => (format!("T-{} is ready for review", ticket.id), "done"),
+        _ => return None,
+    };
+    let tref = TicketRef { workspace_id: project.to_string(), ticket_id: ticket.id };
+    Some((title, kind, tref))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notify::TicketRef;
+    use crate::tickets::CreatedBy;
+
+    fn ticket(id: u32) -> Ticket {
+        Ticket {
+            id,
+            project_id: "w1".into(),
+            title: "Fix it".into(),
+            description: String::new(),
+            acceptance: String::new(),
+            state: TicketState::Blocked,
+            sub_status: None,
+            position: 0,
+            blocked_reason: None,
+            created_by: CreatedBy::User,
+            proposed: false,
+            progress: None,
+            behind_base: false,
+            created_ms: 0,
+            updated_ms: 0,
+            screenshots: vec![],
+            base_conflicts: vec![],
+        }
+    }
+
+    #[test]
+    fn ticket_alert_titles() {
+        let r = TicketRef { workspace_id: "w1".into(), ticket_id: 4 };
+        assert_eq!(
+            ticket_alert("w1", &ticket(4), TicketState::Blocked),
+            Some(("T-4 needs you".to_string(), "needs-you", r.clone()))
+        );
+        assert_eq!(
+            ticket_alert("w1", &ticket(4), TicketState::Review),
+            Some(("T-4 is ready for review".to_string(), "done", r))
+        );
+        assert_eq!(ticket_alert("w1", &ticket(4), TicketState::InProgress), None);
     }
 }
