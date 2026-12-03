@@ -201,7 +201,7 @@ pub struct Shared {
 pub const ALLOWED_TOOLS: [&str; 1] = ["mcp__hmux__*"];
 
 /// A fresh unguessable token (from the OS).
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     use std::io::Read;
     let mut b = [0u8; 16];
     if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_err() {

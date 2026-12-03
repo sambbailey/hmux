@@ -86,6 +86,9 @@ pub struct CoreState {
     pub lead_claude: Mutex<std::collections::HashMap<String, u32>>,
     /// One alert sound per burst (see `notify::SoundGate`).
     pub sound_gate: crate::notify::SoundGate,
+    /// The `hmux-hook` sidecar terminal Claude tabs run as their MCP server
+    /// (board tools); unset: they launch without one.
+    pub board_hook: Mutex<Option<PathBuf>>,
 }
 
 impl CoreState {
@@ -100,7 +103,24 @@ impl CoreState {
             subagents: Mutex::new(Default::default()),
             lead_claude: Mutex::new(Default::default()),
             sound_gate: Default::default(),
+            board_hook: Mutex::new(None),
             paths,
+        }
+    }
+
+    /// The `claude` flags of terminal Claude tab `id`'s next launch, before
+    /// `args` (the user's flags): `--mcp-config` naming hmux's board tools
+    /// server, with a fresh token. Just `args` when the sidecar is unknown
+    /// or the config cannot be written.
+    pub fn with_board_mcp(&self, id: &AgentId, args: &str) -> String {
+        let Some(hook) = lock(&self.board_hook).clone() else { return args.to_string() };
+        let dir = crate::tab_mcp::config_dir(&self.paths.data_dir);
+        match crate::tab_mcp::write_config(&dir, &hook, &self.paths.socket, &id.0) {
+            Ok(path) => crate::tab_mcp::with_flag(&crate::tab_mcp::launch_flag(&path), args),
+            Err(e) => {
+                eventlog::log(format!("mcp config for {id} not written: {e}"));
+                args.to_string()
+            }
         }
     }
 
@@ -704,6 +724,7 @@ impl AppState {
             self.detach(agent_id);
             self.tmux.kill_session_if_exists(&session)?;
         }
+        crate::tab_mcp::remove_config(&crate::tab_mcp::config_dir(&self.paths.data_dir), agent_id);
         let mut store = lock(&self.store);
         store.remove_agent(&id);
         let saved = store.save();
@@ -926,11 +947,6 @@ impl AppState {
             (AgentKind::Claude, None) => self.new_agent_choice(),
             _ => None,
         };
-        let command = command.unwrap_or_else(|| match kind {
-            AgentKind::Claude => self.default_agent_command(),
-            AgentKind::Shell => shell_command(&default_shell()),
-            AgentKind::Acp => Vec::new(), // returned above
-        });
         let mut store = lock(&self.store);
         let ws_path = store
             .workspace(ws)
@@ -942,6 +958,12 @@ impl AppState {
         store.agent_mut(&id).expect("just added").model_choice = choice;
         store.agent_mut(&id).expect("just added").created_by = created_by;
         let session = store.agent(&id).expect("just added").session.clone();
+        // A Claude tab on the default command gets hmux's board tools.
+        let command = command.unwrap_or_else(|| match kind {
+            AgentKind::Claude => agent_command_with(&default_shell(), &self.with_board_mcp(&id, &self.launch_args(None))),
+            AgentKind::Shell => shell_command(&default_shell()),
+            AgentKind::Acp => Vec::new(), // returned above
+        });
         let spec = SessionSpec {
             name: session.clone(),
             cwd,
@@ -1242,6 +1264,30 @@ mod tests {
             }
             assert!(!core.paths.settings.exists());
             assert_eq!(core.settings(), Settings::default());
+        }
+
+        #[test]
+        fn terminal_claude_launch_gets_board_mcp_config_first() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, a, _) = core(&dir);
+            // No sidecar known: the user's flags only.
+            assert_eq!(core.with_board_mcp(&a, "--model opus"), "--model opus");
+            *lock(&core.board_hook) = Some(PathBuf::from("/app/hmux-hook"));
+            let args = core.with_board_mcp(&a, "--model opus");
+            let file = crate::tab_mcp::config_dir(&core.paths.data_dir).join(format!("{}.json", a.0));
+            assert_eq!(args, format!("--mcp-config '{}' --model opus", file.display()));
+            let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            let env = &v["mcpServers"]["hmux"]["env"];
+            assert_eq!(v["mcpServers"]["hmux"]["command"], "/app/hmux-hook");
+            assert_eq!(env["HMUX_AGENT_ID"], a.0.as_str());
+            assert_eq!(env["HMUX_SOCKET"], core.paths.socket.to_string_lossy().as_ref());
+            let token = env["HMUX_MCP_TOKEN"].as_str().unwrap().to_string();
+            assert!(crate::tab_mcp::token_ok(&crate::tab_mcp::config_dir(&core.paths.data_dir), &a.0, &token));
+            // The flag sits in the shell line as one word, path spaces and all.
+            assert_eq!(
+                agent_command_with("/bin/zsh", &args).last().unwrap(),
+                &format!("exec claude --mcp-config '{}' --model opus", file.display())
+            );
         }
 
         #[test]
@@ -1919,6 +1965,18 @@ mod tests {
             // No stale NeedsYou until the next reconcile: Stopped now.
             assert_eq!(sink.0, vec![Ev::Status(a.0.clone(), Status::Stopped)]);
             assert_eq!(reload(&f).agent(&a).unwrap().status, Status::Stopped);
+        }
+
+        #[test]
+        fn removing_a_tab_deletes_its_mcp_config() {
+            let f = fx();
+            let (a, _) = spawn(&f);
+            *lock(&f.state.board_hook) = Some(PathBuf::from("/app/hmux-hook"));
+            f.state.with_board_mcp(&a, "");
+            let file = crate::tab_mcp::config_dir(&f.state.paths.data_dir).join(format!("{}.json", a.0));
+            assert!(file.exists());
+            f.state.remove_agent(&a.0, &mut RecSink::default()).unwrap();
+            assert!(!file.exists());
         }
 
         #[test]
