@@ -442,7 +442,13 @@ fn delete_review_and_blocked_tickets() {
     let r1 = e.eng.detail(P, 1).unwrap().run.unwrap();
     let r2 = e.eng.detail(P, 2).unwrap().run.unwrap();
     e.eng
-        .input(P, 2, Input::Ask { question: "?".into() })
+        .input(
+            P,
+            2,
+            Input::Ask {
+                question: "?".into(),
+            },
+        )
         .unwrap();
     assert_eq!(state(&e, 2).state, TicketState::Blocked);
     e.eng.delete(P, 1).unwrap();
@@ -453,7 +459,10 @@ fn delete_review_and_blocked_tickets() {
         assert!(!r.worktree_path.exists());
         assert!(!branch_exists(&e, &r.branch));
     }
-    assert!(!e.repo_path.join("b.txt").exists(), "review work not merged");
+    assert!(
+        !e.repo_path.join("b.txt").exists(),
+        "review work not merged"
+    );
 }
 
 #[test]
@@ -509,7 +518,11 @@ fn delete_backlog_ticket_touches_no_agent() {
     e.eng.delete(P, 1).unwrap();
     assert!(e.eng.tickets(P).unwrap().is_empty());
     assert!(e.eng.delete(P, 1).is_err(), "unknown ticket");
-    assert!(!e.host.calls().iter().any(|c| matches!(c, HostCall::Stop(_))));
+    assert!(!e
+        .host
+        .calls()
+        .iter()
+        .any(|c| matches!(c, HostCall::Stop(_))));
 }
 
 #[test]
