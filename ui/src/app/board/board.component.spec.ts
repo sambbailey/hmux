@@ -91,20 +91,100 @@ describe('BoardComponent', () => {
     expect(cols[1].querySelector('hmx-ticket-card[data-id="2"] .dot')!.getAttribute('data-status')).toBe('running');
   });
 
-  it('create form requires title', async () => {
+  const draftEl = (el: HTMLElement) => el.querySelector('.col .cards hmx-ticket-draft') as HTMLElement | null;
+  const type = (input: HTMLInputElement | HTMLTextAreaElement, v: string) => {
+    input.value = v;
+    input.dispatchEvent(new Event('input'));
+  };
+
+  it('new ticket opens inline draft in backlog', async () => {
+    const { el, fixture } = await setup(board([ticket(1, 'backlog')]));
+    expect(draftEl(el)).toBeNull();
+    (el.querySelector('.new-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    const d = draftEl(el)!;
+    expect(d).toBeTruthy();
+    expect(el.querySelectorAll('.col')[0].contains(d)).toBe(true);
+    expect(d.querySelector('.cards, .draft-full')).toBeNull();
+    expect(document.activeElement).toBe(d.querySelector('.d-title'));
+    expect((d.querySelector('.d-create') as HTMLButtonElement).disabled).toBe(true);
+    // The "+" in the Backlog header opens it too.
+    (d.querySelector('.d-cancel') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(draftEl(el)).toBeNull();
+    (el.querySelector('.col .add-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(draftEl(el)).toBeTruthy();
+  });
+
+  it('enter in title creates', async () => {
     const { el, fixture, api } = await setup(board([]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
     fixture.detectChanges();
-    const submit = el.querySelector('.new-form .create') as HTMLButtonElement;
-    expect(submit.disabled).toBe(true);
-    const title = el.querySelector('.new-form input') as HTMLInputElement;
-    title.value = '  Add login  ';
-    title.dispatchEvent(new Event('input'));
-    fixture.detectChanges();
-    expect(submit.disabled).toBe(false);
-    submit.click();
+    const title = el.querySelector('.d-title') as HTMLInputElement;
+    title.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await fixture.whenStable();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Add login', '', '');
+    expect(api.ticketCreate).not.toHaveBeenCalled();
+    type(title, '  Add login  ');
+    type(el.querySelector('.d-desc') as HTMLTextAreaElement, 'short');
+    title.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Add login', 'short', '');
+    expect(draftEl(el)).toBeNull();
+  });
+
+  it('expand keeps draft and collapse restores it', async () => {
+    const { el, fixture } = await setup(board([]));
+    (el.querySelector('.new-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    type(el.querySelector('.d-title') as HTMLInputElement, 'Big idea');
+    type(el.querySelector('.d-desc') as HTMLTextAreaElement, 'some notes');
+    (el.querySelector('.expand') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(el.querySelector('.draft-full')).toBeTruthy();
+    expect((el.querySelector('.d-title') as HTMLInputElement).value).toBe('Big idea');
+    expect((el.querySelector('.d-desc') as HTMLTextAreaElement).value).toBe('some notes');
+    type(el.querySelector('.d-acc') as HTMLTextAreaElement, 'it works');
+    (el.querySelector('.collapse') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(el.querySelector('.draft-full')).toBeNull();
+    expect((draftEl(el)!.querySelector('.d-title') as HTMLInputElement).value).toBe('Big idea');
+    expect((draftEl(el)!.querySelector('.d-desc') as HTMLTextAreaElement).value).toBe('some notes');
+  });
+
+  it('cmd-enter creates from full-screen', async () => {
+    const { el, fixture, api } = await setup(board([]));
+    (el.querySelector('.new-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    type(el.querySelector('.d-title') as HTMLInputElement, 'Ship it');
+    (el.querySelector('.expand') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    type(el.querySelector('.d-acc') as HTMLTextAreaElement, 'green');
+    el.querySelector('.d-desc')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Ship it', '', 'green');
+    expect(el.querySelector('hmx-ticket-draft')).toBeNull();
+  });
+
+  it('create error keeps draft', async () => {
+    const { el, fixture, api, notes } = await setup(board([]), { ticketCreate: vi.fn(async () => Promise.reject('db locked')) });
+    (el.querySelector('.new-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    type(el.querySelector('.d-title') as HTMLInputElement, 'Keep me');
+    fixture.detectChanges();
+    (el.querySelector('.d-create') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(api.ticketCreate).toHaveBeenCalled();
+    expect(el.querySelector('.d-error')!.textContent).toContain('db locked');
+    expect((el.querySelector('.d-title') as HTMLInputElement).value).toBe('Keep me');
+    // Also shown, and kept, in the full-screen view.
+    (el.querySelector('.expand') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(el.querySelector('.draft-full .d-error')!.textContent).toContain('db locked');
+    expect(notes).toEqual([]);
   });
 
   it('a backend refusal snaps back and toasts its reason', async () => {
@@ -204,16 +284,25 @@ describe('BoardComponent', () => {
     expect(notes.length).toBe(1);
   });
 
-  it('escape in the new-ticket form closes the form, not the board', async () => {
+  it('esc in full-screen collapses, esc inline cancels, board stays open', async () => {
     const { el, fixture } = await setup(board([]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
     fixture.detectChanges();
-    const ev = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
     let reached = false;
-    document.body.addEventListener('keydown', () => (reached = true), { once: true });
-    el.querySelector('.new-form input')!.dispatchEvent(ev);
+    const spy = () => (reached = true);
+    document.body.addEventListener('keydown', spy);
+    const esc = () => new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    type(el.querySelector('.d-title') as HTMLInputElement, 'x');
+    (el.querySelector('.expand') as HTMLButtonElement).click();
     fixture.detectChanges();
-    expect(el.querySelector('.new-form')).toBeNull();
+    el.querySelector('.d-title')!.dispatchEvent(esc());
+    fixture.detectChanges();
+    expect(el.querySelector('.draft-full')).toBeNull();
+    expect((el.querySelector('.d-title') as HTMLInputElement).value).toBe('x');
+    el.querySelector('.d-title')!.dispatchEvent(esc());
+    fixture.detectChanges();
+    document.body.removeEventListener('keydown', spy);
+    expect(el.querySelector('hmx-ticket-draft')).toBeNull();
     expect(reached).toBe(false);
   });
 
@@ -240,7 +329,7 @@ describe('BoardComponent', () => {
     fixture.detectChanges();
     drop({ type: 'drop', paths: ['/a/My File.png'] });
     fixture.detectChanges();
-    expect((el.querySelector('.new-form textarea') as HTMLTextAreaElement).value).toBe('"/a/My File.png"');
+    expect((el.querySelector('.d-desc') as HTMLTextAreaElement).value).toBe('"/a/My File.png"');
   });
 
   it('reorders within backlog', async () => {

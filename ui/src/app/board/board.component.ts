@@ -4,6 +4,7 @@ import { chatPaths } from '../drop';
 import { BoardService } from './board.service';
 import { ReviewDrawerComponent } from './review-drawer.component';
 import { TicketCardComponent } from './ticket-card.component';
+import { TicketDraftComponent } from './ticket-draft.component';
 import { TicketDrawerComponent } from './ticket-drawer.component';
 
 /** The state a drop on each column asks for (Blocked cards live in In Progress). */
@@ -21,7 +22,7 @@ function errText(e: unknown): string {
  */
 @Component({
   selector: 'hmx-board',
-  imports: [TicketCardComponent, TicketDrawerComponent, ReviewDrawerComponent],
+  imports: [TicketCardComponent, TicketDraftComponent, TicketDrawerComponent, ReviewDrawerComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1' },
   template: `
@@ -35,7 +36,7 @@ function errText(e: unknown): string {
       <span class="spacer"></span>
       <button type="button" class="link" (click)="openSettings.emit()">Board settings</button>
       @if (board()?.isGit) {
-        <button type="button" class="new-btn" [attr.aria-expanded]="formOpen()" (click)="formOpen.set(!formOpen())">New ticket</button>
+        <button type="button" class="new-btn" [attr.aria-expanded]="formOpen()" (click)="toggleDraft()">New ticket</button>
       }
     </header>
     <div class="page">
@@ -47,25 +48,21 @@ function errText(e: unknown): string {
           </div>
         } @else {
           <div class="work">
-            @if (formOpen()) {
-              <form class="new-form" (submit)="$event.preventDefault(); create()" (keydown.escape)="$event.stopPropagation(); resetForm()">
-                <input type="text" placeholder="Title" aria-label="Title" autocomplete="off" spellcheck="false"
-                  [value]="title()" (input)="title.set($any($event.target).value)" />
-                <textarea rows="4" placeholder="Description (markdown)" aria-label="Description" spellcheck="false"
-                  [value]="description()" (input)="description.set($any($event.target).value)"></textarea>
-                <textarea rows="2" placeholder="Acceptance criteria" aria-label="Acceptance" spellcheck="false"
-                  [value]="acceptance()" (input)="acceptance.set($any($event.target).value)"></textarea>
-                <div class="actions">
-                  <button type="button" class="secondary" (click)="resetForm()">Cancel</button>
-                  <button type="submit" class="create" [disabled]="!title().trim() || creating()">Create</button>
-                </div>
-              </form>
-            }
             <div class="cols">
               @for (name of b.columns; track $index; let i = $index) {
                 <section class="col" (dragover)="$event.preventDefault()" (drop)="dropOnColumn(i, $event)">
-                  <h2 class="col-title"><span class="t">{{ name }}</span> <span class="n">{{ column(i).length }}</span></h2>
+                  <h2 class="col-title"><span class="t">{{ name }}</span> <span class="n">{{ column(i).length }}</span>
+                    @if (i === 0) {
+                      <button type="button" class="add-btn" aria-label="New ticket" title="New ticket" (click)="openDraft()">+</button>
+                    }
+                  </h2>
                   <div class="cards">
+                    @if (i === 0 && formOpen()) {
+                      <hmx-ticket-draft
+                        [(title)]="title" [(description)]="description" [(acceptance)]="acceptance" [(expanded)]="expanded"
+                        [creating]="creating()" [error]="createError()" (create)="create()" (cancel)="resetForm()"
+                      />
+                    }
                     @for (t of column(i); track t.id) {
                       <hmx-ticket-card
                         [attr.data-id]="t.id" [ticket]="t" [now]="now()" [maxRetries]="maxRetries()"
@@ -99,33 +96,23 @@ function errText(e: unknown): string {
     .spacer { flex: 1; }
     .link { padding: 0; border: 0; background: transparent; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); text-decoration: underline; text-underline-offset: 2px; }
     .link:hover { color: var(--text); }
-    .new-btn, .secondary, .create {
+    .new-btn {
       min-height: 28px; padding: 0 12px; border: 1px solid var(--field-border); border-radius: 6px; background: transparent;
       color: var(--text-2); font-size: calc(12px * var(--text-scale, 1));
     }
-    .new-btn:hover, .secondary:hover { background: var(--hover); color: var(--text); }
+    .new-btn:hover { background: var(--hover); color: var(--text); }
     .new-btn[aria-expanded='true'] { background: var(--selected); color: var(--text); }
-    .create { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); font-weight: 500; }
-    .create:disabled { opacity: 0.4; }
-    button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .page { flex: 1; min-height: 0; display: flex; }
     .work { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-    .new-form {
-      flex: none; display: flex; flex-direction: column; gap: 8px; max-width: 640px; margin: 16px 24px 0; padding: 12px;
-      box-sizing: border-box; background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px;
-    }
-    input, textarea {
-      width: 100%; box-sizing: border-box; padding: 6px 10px; color: var(--text); background: var(--pane-bg);
-      border: 1px solid var(--field-border); border-radius: 6px; font: inherit; font-size: calc(12.5px * var(--text-scale, 1)); resize: vertical;
-    }
-    input:focus, textarea:focus { border-color: #5a5a63; outline: none; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
-    .actions { display: flex; justify-content: flex-end; gap: 8px; }
     .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 16px 24px 24px; }
     .col { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--sidebar-bg); border: 1px solid var(--hairline); border-radius: 8px; }
     .col-title {
       flex: none; margin: 0; padding: 10px 12px 8px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; color: var(--text-3);
       text-transform: uppercase; letter-spacing: 0.06em;
     }
+    .add-btn { float: right; width: 18px; height: 18px; margin: -2px -4px 0 0; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-3); font-size: 14px; line-height: 1; text-transform: none; }
+    .add-btn:hover { background: var(--hover); color: var(--text); }
     .col-title .n { margin-left: 4px; font-weight: 400; font-variant-numeric: tabular-nums; }
     .cards { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 0 8px 8px; }
     .empty { margin: auto; text-align: center; color: var(--text-3); }
@@ -174,7 +161,9 @@ export class BoardComponent implements OnInit {
   /** The ticket whose drawer is open, from the live board so it follows the backend. */
   protected readonly selected = computed(() => this.board()?.tickets.find((t) => t.id === this.selectedId()) ?? null);
   protected readonly formOpen = signal(false);
+  protected readonly expanded = signal(false);
   protected readonly creating = signal(false);
+  protected readonly createError = signal('');
   protected readonly title = signal('');
   protected readonly description = signal('');
   protected readonly acceptance = signal('');
@@ -207,8 +196,19 @@ export class BoardComponent implements OnInit {
     return this.byColumn()[i] ?? [];
   }
 
+  protected toggleDraft(): void {
+    if (this.formOpen()) this.resetForm();
+    else this.openDraft();
+  }
+
+  protected openDraft(): void {
+    this.formOpen.set(true);
+  }
+
   protected resetForm(): void {
     this.formOpen.set(false);
+    this.expanded.set(false);
+    this.createError.set('');
     this.title.set('');
     this.description.set('');
     this.acceptance.set('');
@@ -217,11 +217,12 @@ export class BoardComponent implements OnInit {
   protected async create(): Promise<void> {
     if (!this.title().trim() || this.creating()) return;
     this.creating.set(true);
+    this.createError.set('');
     try {
       await this.svc.create(this.title(), this.description(), this.acceptance());
       this.resetForm();
     } catch (e) {
-      this.notify.emit(errText(e));
+      this.createError.set(errText(e));
     } finally {
       this.creating.set(false);
     }

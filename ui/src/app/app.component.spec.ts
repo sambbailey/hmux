@@ -800,7 +800,7 @@ describe('AppComponent', () => {
       expect(board(f)).toBeNull();
     });
 
-    it('esc inside new-ticket form keeps board open', async () => {
+    it('esc inside new-ticket draft keeps board open', async () => {
       setup(twoAgents, {
         boardState: vi.fn(async () => ({ isGit: true, columns: ['Backlog', 'In Progress', 'Review', 'Done'], tickets: [], running: 0, maxConcurrent: 2 })),
         boardConfigGet: vi.fn(async () => ({ effective: {}, overridden: [] })),
@@ -813,13 +813,13 @@ describe('AppComponent', () => {
       await settle(f);
       el(f).querySelector<HTMLButtonElement>('.new-btn')!.click();
       await settle(f);
-      const input = el(f).querySelector<HTMLInputElement>('.new-form input')!;
+      const input = el(f).querySelector<HTMLInputElement>('hmx-ticket-draft .d-title')!;
       input.focus();
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
       await settle(f);
       expect(el(f).querySelector('hmx-board')).toBeTruthy();
-      expect(el(f).querySelector('.new-form')).toBeNull();
+      expect(el(f).querySelector('hmx-ticket-draft')).toBeNull();
     });
 
     it('esc inside ticket drawer closes drawer, not board', async () => {
