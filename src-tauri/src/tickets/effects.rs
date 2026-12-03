@@ -42,7 +42,6 @@ pub(super) fn vars(
         allow_subagents: cfg.allow_subagents,
         allow_teams: cfg.allow_teams,
         screenshots: t.screenshots.clone(),
-        advisor_model: cfg.advisor_enabled.then(|| cfg.advisor_model.clone()),
     }
 }
 
@@ -90,6 +89,18 @@ impl TicketEngine {
                 Effect::QueuePrompt(key, extra) => {
                     let (r, text) = self.render_for(ticket, run, &key, extra.as_deref())?;
                     self.host().queue_prompt(&r.agent_id, &text)?;
+                }
+                Effect::SetModel(model) => {
+                    if let Some(r) = run {
+                        eventlog::log(format!(
+                            "ticket {project}/T-{} advisor escalation: {} -> {model}",
+                            ticket.id, r.agent_id
+                        ));
+                        // The switch is best effort: a failure must not block the ticket.
+                        if let Err(e) = self.host().set_model(&r.agent_id, &model) {
+                            eventlog::log(format!("ticket {project}/T-{} model switch failed: {e:#}", ticket.id));
+                        }
+                    }
                 }
                 Effect::RunChecks => {
                     let (p, id) = (project.to_string(), ticket.id);

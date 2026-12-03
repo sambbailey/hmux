@@ -39,7 +39,7 @@ const STATES: { value: TicketState; label: string }[] = [
 /** Template variables a prompt may use. */
 export const PROMPT_VARS = [
   '{{id}}', '{{title}}', '{{description}}', '{{acceptance}}', '{{notes}}', '{{base_branch}}',
-  '{{check_command}}', '{{branch}}', '{{output}}', '{{allow_subagents}}', '{{allow_teams}}', '{{screenshots}}', '{{advisor}}',
+  '{{check_command}}', '{{branch}}', '{{output}}', '{{allow_subagents}}', '{{allow_teams}}', '{{screenshots}}',
 ];
 
 /** One control per `BoardConfig` key (src-tauri/src/tickets/config.rs). */
@@ -58,8 +58,11 @@ const GROUPS: Group[] = [
     fields: [
       { key: 'model', label: 'Model', kind: 'select', options: MODEL_OPTIONS },
       { key: 'effort', label: 'Effort', kind: 'select', options: EFFORT_OPTIONS },
-      { key: 'advisor_enabled', label: 'Opus 5.5 Advisor', note: 'Work on Sonnet 5.5 (unless a model is set above) and consult the advisor model only for hard calls.', kind: 'bool' },
-      { key: 'advisor_model', label: 'Advisor model', note: 'Consulted through a subagent. Needs the Advisor on.', kind: 'select', options: ADVISOR_OPTIONS },
+      { key: 'advisor_enabled', label: 'Opus 5.5 Advisor', note: 'Work on the base model below; switch to the advisor model only when a trigger below fires. Off: the Model above is used throughout.', kind: 'bool' },
+      { key: 'advisor_base_model', label: 'Advisor: base model', note: 'Default Sonnet 5.5. A Model set above wins.', kind: 'select', options: ADVISOR_OPTIONS },
+      { key: 'advisor_model', label: 'Advisor: escalation model', note: 'Default Opus 5.5.', kind: 'select', options: ADVISOR_OPTIONS },
+      { key: 'advisor_escalate_after_check_failures', label: 'Advisor: escalate after failed checks', note: 'Failures in a run. 0 turns this trigger off.', kind: 'int' },
+      { key: 'advisor_escalate_on_ask', label: 'Advisor: escalate when the agent asks', note: 'When it uses ticket_ask. Each escalation shows in the ticket’s timeline.', kind: 'bool' },
       { key: 'permission_mode', label: 'Permission mode', kind: 'select', options: opt([['default', 'Ask first'], ['accept_edits', 'Accept edits'], ['bypass_permissions', 'Bypass permissions']]) },
       { key: 'allow_subagents', label: 'Allow subagents', kind: 'bool' },
       { key: 'allow_teams', label: 'Allow agent teams', kind: 'bool' },

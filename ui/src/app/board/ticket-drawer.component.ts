@@ -41,6 +41,7 @@ export function eventLine(e: TicketEventDto): { label: string; detail: string } 
     case 'behind_base': return { label: 'Behind base branch', detail: '' };
     case 'base_conflict': return { label: 'Conflicts with base', detail: strs(p, 'paths') };
     case 'caught_up': return { label: `Merged ${str(p, 'base') || 'base'} in`, detail: '' };
+    case 'advisor_escalated': return { label: `Escalated to ${str(p, 'to')}`, detail: `${str(p, 'reason')} (was ${str(p, 'from')})` };
     case 'nudge': return { label: 'Nudged', detail: '' };
     case 'error': return { label: 'Error', detail: str(p, 'error') };
     default: return { label: e.kind.replace(/_/g, ' '), detail: '' };

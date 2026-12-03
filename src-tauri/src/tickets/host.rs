@@ -41,6 +41,8 @@ pub trait TicketHost: Send + Sync {
     /// Delivered at the agent's next idle point.
     fn queue_prompt(&self, agent_id: &str, text: &str) -> anyhow::Result<()>;
     fn stop_agent(&self, agent_id: &str);
+    /// Switch the agent's model (advisor escalation).
+    fn set_model(&self, agent_id: &str, model: &str) -> anyhow::Result<()>;
     fn archive_tab(&self, agent_id: &str);
     fn tab_alive(&self, agent_id: &str) -> bool;
     fn resume(&self, agent_id: &str) -> bool;
@@ -158,6 +160,10 @@ impl TicketHost for AppTicketHost {
         self.rt()?
             .prompt_from(agent_id, text, &[], Origin::Lead)
             .map_err(|e| anyhow!("{e}"))
+    }
+
+    fn set_model(&self, agent_id: &str, model: &str) -> anyhow::Result<()> {
+        self.rt()?.set_model(agent_id, model).map_err(|e| anyhow!("{e}"))
     }
 
     fn stop_agent(&self, agent_id: &str) {

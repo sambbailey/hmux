@@ -26,6 +26,10 @@ pub enum HostCall {
         text: String,
     },
     Stop(String),
+    SetModel {
+        agent: String,
+        model: String,
+    },
     Archive(String),
     Notify {
         id: u32,
@@ -194,6 +198,14 @@ impl TicketHost for FakeHost {
 
     fn board_changed(&self, _project: &str) {
         self.rec(HostCall::BoardChanged);
+    }
+
+    fn set_model(&self, agent_id: &str, model: &str) -> anyhow::Result<()> {
+        self.rec(HostCall::SetModel {
+            agent: agent_id.to_string(),
+            model: model.to_string(),
+        });
+        Ok(())
     }
 
     fn set_needs_you(&self, agent_id: &str, on: bool) {

@@ -258,6 +258,52 @@ fn ask_blocks_until_answer() {
     );
 }
 
+fn model_switches(e: &Env) -> Vec<String> {
+    e.host
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            HostCall::SetModel { model, .. } => Some(model),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn advisor_ask_escalates_once_logs_it_and_persists() {
+    let Some(e) = env(json!({"advisor_enabled": true})) else { return };
+    assert!(model_switches(&e).is_empty(), "starts on the base model");
+    let eng = e.eng.clone();
+    let h = std::thread::spawn(move || eng.call(AGENT, "ticket_ask", &json!({"question": "q?"})));
+    wait_until("blocked on ask", || ticket(&e, 1).state == TicketState::Blocked);
+    assert_eq!(model_switches(&e), ["claude-opus-5-5"]);
+    let evs = e.eng.detail(P, 1).unwrap().events;
+    assert!(evs.iter().any(|ev| ev.kind == "advisor_escalated"), "escalation is logged");
+    let snap: serde_json::Value = serde_json::from_str(&e.eng.detail(P, 1).unwrap().run.unwrap().config_json).unwrap();
+    assert_eq!(snap["model"], "claude-opus-5-5", "run remembers it is escalated");
+    e.eng.answer(P, 1, "pg").unwrap();
+    h.join().unwrap().unwrap();
+    // A second ask on the same run does not switch again.
+    let eng = e.eng.clone();
+    let h = std::thread::spawn(move || eng.call(AGENT, "ticket_ask", &json!({"question": "again?"})));
+    wait_until("blocked again", || ticket(&e, 1).state == TicketState::Blocked);
+    e.eng.answer(P, 1, "ok").unwrap();
+    h.join().unwrap().unwrap();
+    assert_eq!(model_switches(&e).len(), 1);
+}
+
+#[test]
+fn advisor_off_ask_never_switches_models() {
+    let Some(e) = env(json!({})) else { return };
+    let eng = e.eng.clone();
+    let h = std::thread::spawn(move || eng.call(AGENT, "ticket_ask", &json!({"question": "q?"})));
+    wait_until("blocked on ask", || ticket(&e, 1).state == TicketState::Blocked);
+    e.eng.answer(P, 1, "pg").unwrap();
+    h.join().unwrap().unwrap();
+    assert!(model_switches(&e).is_empty());
+    assert!(!e.eng.detail(P, 1).unwrap().events.iter().any(|ev| ev.kind == "advisor_escalated"));
+}
+
 #[test]
 fn ask_times_out_then_answer_prompts() {
     let Some(e) = env(json!({"ask_timeout_secs": 1})) else {

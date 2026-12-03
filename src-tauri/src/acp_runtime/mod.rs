@@ -783,6 +783,22 @@ impl AcpRuntime {
         Ok(())
     }
 
+    /// Switch the tab to `model` (an id or family alias, resolved against what
+    /// the adapter offers like the start pick is) and make it the tab's start
+    /// pick so a restart keeps it. Held until the turn ends if one is running.
+    pub fn set_model(&self, agent_id: &str, model: &str) -> Result<(), AcpError> {
+        let (id, value) = {
+            let mut tabs = self.tabs();
+            let tab = tabs.get_mut(agent_id).ok_or(AcpError::UnknownAgent)?;
+            tab.start_picks.get_or_insert_with(Default::default).model = Some(model.to_string());
+            let o = tab.config.iter().find(|o| o.category.as_deref() == Some("model")).ok_or(AcpError::UnknownAgent)?;
+            let offered = |v: &str| o.options.iter().any(|c| c.value == v);
+            let value = if offered(model) { model.to_string() } else { hmux_core::models::alias_for(model).filter(|a| offered(a)).map(String::from).ok_or(AcpError::UnknownAgent)? };
+            (o.id.clone(), value)
+        };
+        self.set_config(agent_id, &id, &value)
+    }
+
     /// Send one pick to the adapter (the tab is idle and connected).
     fn send_pick(&self, tab: &mut Tab, sid: &str, config_id: &str, value: &str) {
         let category = tab.config.iter().find(|o| o.id == config_id).and_then(|o| o.category.clone());
