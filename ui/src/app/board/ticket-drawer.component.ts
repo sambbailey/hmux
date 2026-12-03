@@ -269,8 +269,12 @@ export class TicketDrawerComponent {
   protected decide(requestId: string, optionId: string): void {
     const id = this.ticket().agentId;
     if (!id) return;
-    this.permission.set(null);
-    void this.api.acpPermission(id, requestId, optionId).catch((e) => this.actionError.set(errText(e)));
+    this.actionError.set('');
+    // Keep the options until the answer lands; a failure leaves them to retry.
+    void this.api.acpPermission(id, requestId, optionId).then(
+      () => this.permission.set(null),
+      (e) => this.actionError.set(errText(e)),
+    );
   }
 
   protected sendAnswer(): Promise<void> {

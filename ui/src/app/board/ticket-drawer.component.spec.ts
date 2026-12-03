@@ -150,4 +150,17 @@ describe('TicketDrawerComponent', () => {
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(out.closed).toBe(1);
   });
+
+  it('failed permission answer keeps options', async () => {
+    const acp: AcpTabState = {
+      type: 'permission', request_id: 'r1', title: 'run x',
+      options: [{ id: 'o1', label: 'Allow', kind: 'allow_once' }, { id: 'o2', label: 'Deny', kind: 'reject_once' }],
+    };
+    const { f, el } = await setup(ticket({ state: 'blocked', blockedKind: 'permission', blockedDetail: 'x' }), {}, acp);
+    (f.componentRef.injector.get(HmuxApi) as unknown as { acpPermission: ReturnType<typeof vi.fn> }).acpPermission.mockRejectedValueOnce(new Error('gone'));
+    click(btn(el, 'Allow'));
+    await flush(f);
+    expect(btn(el, 'Allow')).toBeTruthy();
+    expect(el.querySelector('.error')?.textContent).toContain('gone');
+  });
 });

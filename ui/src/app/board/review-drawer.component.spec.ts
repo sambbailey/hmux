@@ -114,4 +114,10 @@ describe('ReviewDrawerComponent', () => {
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(out.closed).toBe(1);
   });
+
+  it('changes load error hides loading', async () => {
+    const { el } = await setup(ticket(), { ticketChanges: vi.fn(async () => { throw new Error('git failed'); }) });
+    expect(el.querySelector('.error')?.textContent).toContain('git failed');
+    expect(el.textContent).not.toContain('Loading');
+  });
 });

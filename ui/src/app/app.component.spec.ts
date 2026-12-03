@@ -787,6 +787,38 @@ describe('AppComponent', () => {
       expect(el(f).querySelector('.new-form')).toBeNull();
     });
 
+    it('esc inside ticket drawer closes drawer, not board', async () => {
+      const t = {
+        id: 1, title: 'T one', description: '', acceptance: '', state: 'in_progress', subStatus: null, position: 0,
+        blockedKind: null, blockedDetail: null, createdByLabel: null, proposed: false, progress: null, behindBase: false,
+        createdMs: 0, updatedMs: 0, agentId: null, branch: null, diffStat: null, checksFailing: false, retries: 0,
+      };
+      setup(twoAgents, {
+        boardState: vi.fn(async () => ({ isGit: true, columns: ['Backlog', 'In Progress', 'Review', 'Done'], tickets: [t], running: 0, maxConcurrent: 2 })),
+        boardConfigGet: vi.fn(async () => ({ effective: {}, overridden: [] })),
+        onBoardChanged: vi.fn(async () => () => {}),
+        ticketDetail: vi.fn(async () => ({ ticket: t, run: null, checks: [], events: [] })),
+      });
+      TestBed.overrideComponent(AppComponent, { remove: { imports: [StubBoard] }, add: { imports: [BoardComponent] } });
+      const f = await render();
+      document.body.appendChild(f.nativeElement);
+      btn(f).click();
+      await settle(f);
+      el(f).querySelector<HTMLElement>('hmx-ticket-card')!.click();
+      await settle(f);
+      const close = el(f).querySelector<HTMLButtonElement>('hmx-ticket-drawer .close')!;
+      close.focus();
+      const esc = (target: EventTarget) => target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+      esc(window);
+      esc(close);
+      await settle(f);
+      expect(el(f).querySelector('hmx-ticket-drawer')).toBeNull();
+      expect(el(f).querySelector('hmx-board')).toBeTruthy();
+      esc(window);
+      await settle(f);
+      expect(el(f).querySelector('hmx-board')).toBeNull();
+    });
+
     it('board_errors_show_as_a_toast', async () => {
       setup(twoAgents);
       const f = await render();

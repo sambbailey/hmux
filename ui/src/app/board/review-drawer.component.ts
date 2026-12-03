@@ -65,7 +65,7 @@ function fileRows(f: FileChangeDto): DiffRow[] | null {
           </div>
         </div>
         @if (files(); as fs) {
-          @if (!fs.length) {
+          @if (!fs.length && !loadError()) {
             <div class="muted">No changes.</div>
           }
           @for (f of fs; track f.path) {
@@ -201,7 +201,10 @@ export class ReviewDrawerComponent {
       this.files.set(changes.map((f) => ({ path: f.path, status: f.status, rows: fileRows(f) })));
       this.loadError.set('');
     } catch (e) {
-      if (this.alive && seq === this.seq) this.loadError.set(errText(e));
+      if (this.alive && seq === this.seq) {
+        this.loadError.set(errText(e));
+        this.files.update((f) => f ?? []);
+      }
     }
   }
 
