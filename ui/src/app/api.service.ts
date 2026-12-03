@@ -179,6 +179,8 @@ export interface AcpSubagentDto {
   teammate: boolean;
   /** A teammate that has ended: a chip until it starts again. */
   ended: boolean;
+  /** Finished and stopped by hmux: kept (the lead can resume it) but not shown as a chip. */
+  tidied: boolean;
   /** The branch of its own worktree, when it has one. */
   worktreeBranch: string | null;
   agent: AgentDto;

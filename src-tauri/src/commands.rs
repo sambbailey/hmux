@@ -130,6 +130,8 @@ pub struct AcpSubagentDto {
     pub teammate: bool,
     /// A teammate that has ended: a chip until it starts again.
     pub ended: bool,
+    /// Finished and stopped by hmux: kept, but not shown as a chip.
+    pub tidied: bool,
     /// The branch of its own worktree, when it has one.
     pub worktree_branch: Option<String>,
     pub agent: AgentDto,
@@ -165,6 +167,7 @@ impl AcpSubagentDto {
             owner_touched: info.owner_touched,
             teammate: info.teammate,
             ended: info.ended,
+            tidied: info.tidied,
             worktree_branch: info.worktree_branch.clone(),
             state: info.state.clone(),
             agent: AgentDto::from(agent),
@@ -1061,7 +1064,7 @@ mod tests {
         let ws = store.add_workspace("p", d.path()).unwrap().0;
         let lead = store.add_acp_agent(&ws, None, "claude").unwrap();
         let sub = store.add_acp_subagent(&ws, &lead, "tests").unwrap();
-        let info = |state| SubagentInfo { id: sub.0.clone(), name: "tests".into(), state, origin_running: None, owner_touched: false, teammate: false, ended: false, worktree_branch: None };
+        let info = |state| SubagentInfo { id: sub.0.clone(), name: "tests".into(), state, origin_running: None, owner_touched: false, teammate: false, ended: false, tidied: false, worktree_branch: None };
         let a = store.agent(&sub).unwrap();
         let running = AcpSubagentDto::of(&info(AcpTabState::Running), a);
         assert!(running.running && !running.needs_you);

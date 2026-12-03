@@ -11,6 +11,7 @@ const dto = (id: string, over: Partial<AcpSubagentDto> = {}): AcpSubagentDto => 
   ownerTouched: false,
   teammate: false,
   ended: false,
+  tidied: false,
   worktreeBranch: null,
   agent: ag(id, 'lead'),
   ...over,
@@ -40,6 +41,11 @@ describe('acp subagent tabs', () => {
       { id: 's1', name: 's1', running: true, needsYou: false },
       { id: 's2', name: 's2', running: false, needsYou: true },
     ]);
+  });
+
+  it('chipsFor leaves out subagents hmux tidied away', () => {
+    const chips = chipsFor([dto('done', { tidied: true }), dto('kept')], new Set());
+    expect(chips.map((c) => c.id)).toEqual(['kept']);
   });
 
   it('plain Claude tab: no subagents, no chips', () => {

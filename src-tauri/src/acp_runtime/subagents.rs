@@ -74,6 +74,8 @@ pub struct SubagentInfo {
     pub teammate: bool,
     /// Stopped by the lead or the owner; talking to it starts it again.
     pub ended: bool,
+    /// Finished and stopped by hmux: out of the tray until the lead talks to it again.
+    pub tidied: bool,
     pub worktree_branch: Option<String>,
 }
 
@@ -790,6 +792,10 @@ impl AcpRuntime {
             if let Some(t) = tabs.get_mut(&id) {
                 eventlog::log(format!("acp {id} tidied (idle, untouched)"));
                 self.stop_tab(&id, t);
+                self.with_info(&id, |i| i.tidied = true);
+                if let Some(lead) = t.parent.clone() {
+                    self.0.sink.subagents_changed(&lead);
+                }
             }
         }
         drop(due);
@@ -1189,19 +1195,19 @@ impl AcpRuntime {
 
     /// The lead's subagents, oldest first.
     pub fn subagents(&self, lead: &str) -> Vec<SubagentInfo> {
-        type Row = (String, String, bool, bool, Option<String>, bool);
+        type Row = (String, String, bool, bool, bool, Option<String>, bool);
         let subs: Vec<Row> = lock(&self.0.core.store)
             .subagents_of(&AgentId(lead.to_string()))
             .iter()
             .map(|a| {
                 let i = a.acp.as_ref();
                 let touched = i.is_some_and(|i| i.owner_touched);
-                (a.id.0.clone(), a.name.clone(), i.is_some_and(|i| i.teammate), i.is_some_and(|i| i.ended), i.and_then(|i| i.worktree.as_ref()).map(|w| w.branch.clone()), touched)
+                (a.id.0.clone(), a.name.clone(), i.is_some_and(|i| i.teammate), i.is_some_and(|i| i.ended), i.is_some_and(|i| i.tidied), i.and_then(|i| i.worktree.as_ref()).map(|w| w.branch.clone()), touched)
             })
             .collect();
         let tabs = self.tabs();
         subs.into_iter()
-            .map(|(id, name, teammate, ended, worktree_branch, touched)| {
+            .map(|(id, name, teammate, ended, tidied, worktree_branch, touched)| {
                 let t = tabs.get(&id);
                 SubagentInfo {
                     state: t.map(Tab::state).unwrap_or(AcpTabState::NotStarted),
@@ -1211,6 +1217,7 @@ impl AcpRuntime {
                     name,
                     teammate,
                     ended,
+                    tidied,
                     worktree_branch,
                 }
             })

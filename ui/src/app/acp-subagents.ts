@@ -36,7 +36,7 @@ export function isTeammateTab(s: AcpSubagentDto): boolean {
   return s.teammate && !s.ended;
 }
 
-/** Chips for the subagents whose tab is not open. */
+/** Chips for the subagents whose tab is not open, leaving out ones hmux tidied away. */
 export function chipsFor(subs: AcpSubagentDto[], open: ReadonlySet<string>): SubChip[] {
-  return subs.filter((s) => !open.has(s.id)).map((s) => ({ id: s.id, name: s.name, running: s.running, needsYou: s.needsYou }));
+  return subs.filter((s) => !open.has(s.id) && !s.tidied).map((s) => ({ id: s.id, name: s.name, running: s.running, needsYou: s.needsYou }));
 }

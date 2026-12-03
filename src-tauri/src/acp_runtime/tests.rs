@@ -2716,6 +2716,19 @@ fn a_tidied_subagent_restarts_lazily_when_the_lead_messages_it() {
 }
 
 #[test]
+fn a_tidied_subagent_leaves_the_tray_until_the_lead_talks_to_it_again() {
+    let f = fx(Script { load: true, ..Script::default() });
+    f.rt.set_auto_tidy(true);
+    let s = spawn(&f, "tests", "go");
+    wait_for("tidied", || f.rt.state(&s.id) == AcpTabState::NotStarted && !f.rt.blocks(&s.id, 0).is_empty());
+    let sub = &f.rt.subagents(&f.id)[0];
+    assert!(sub.tidied, "hidden from the tray mid-run");
+    assert!(lock(&f.core.store).agent(&AgentId(s.id.clone())).unwrap().acp.as_ref().unwrap().tidied, "kept across a restart");
+    f.rt.message_subagent(&f.id, "tests", "again").unwrap();
+    assert!(!f.rt.subagents(&f.id)[0].tidied, "the lead resumed it: back in the tray");
+}
+
+#[test]
 fn wait_timeout_comes_from_the_argument_with_a_bounded_default() {
     use super::mcp::wait_timeout;
     assert_eq!(wait_timeout(&json!({})), Duration::from_secs(super::mcp::DEFAULT_WAIT_SECS));

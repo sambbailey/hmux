@@ -45,6 +45,10 @@ pub struct AcpAgentInfo {
     /// The subagent was removed (or its adapter ended) but its tab is kept.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ended: bool,
+    /// hmux stopped this finished subagent on its own: it leaves its lead's tray
+    /// but stays (a lead `message_agent` brings it back) until the lead's run ends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tidied: bool,
     /// The git worktree this agent works in, when it has its own folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<AgentWorktree>,

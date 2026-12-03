@@ -811,8 +811,11 @@ impl AcpRuntime {
         }
         if let (Some(lead), Origin::Lead | Origin::Owner) = (tab.parent.clone(), origin) {
             // Talking to a stopped member starts it again.
-            if self.with_info(agent_id, |i| i.ended) == Some(true) {
-                self.with_info(agent_id, |i| i.ended = false);
+            if self.with_info(agent_id, |i| i.ended || i.tidied) == Some(true) {
+                self.with_info(agent_id, |i| {
+                    i.ended = false;
+                    i.tidied = false;
+                });
                 self.0.sink.subagents_changed(&lead);
             }
         }
