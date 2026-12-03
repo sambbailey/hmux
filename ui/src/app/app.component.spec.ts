@@ -9,6 +9,7 @@ import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.se
 import { vi } from 'vitest';
 import { MODELS, ModelChoice } from './model';
 import { BoardComponent } from './board/board.component';
+import { NotificationCenter } from './notifications.service';
 
 @Component({ selector: 'hmx-terminal-pane', template: '' })
 class StubPane {
@@ -654,6 +655,122 @@ describe('AppComponent', () => {
         f.detectChanges();
         expect(() => stack(f)[0].querySelector<HTMLElement>('.toast-body')!.click()).not.toThrow();
         expect(f.componentInstance.agentToasts().length).toBe(0);
+      });
+
+      describe('notification center', () => {
+        const center = () => TestBed.inject(NotificationCenter);
+        const badge = (f: any) => (f.nativeElement as HTMLElement).querySelector<HTMLElement>('hmx-notifications .badge');
+
+        it('records_every_agent_alert_as_unread_and_shows_the_count_on_the_bell', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          h['toast'](ev(1, 'needs-you'));
+          h['toast'](ev(2));
+          f.detectChanges();
+          expect(center().items().map((n) => [n.title, n.kind, n.agentId, n.read])).toEqual([
+            ['T2', 'done', 'a2', false],
+            ['T1', 'needs-you', 'a2', false],
+          ]);
+          expect(badge(f)!.textContent!.trim()).toBe('2');
+        });
+
+        it('a_toast_that_times_out_or_is_pushed_out_stays_unread', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          vi.useFakeTimers();
+          try {
+            [1, 2, 3, 4].forEach((n) => h['toast'](ev(n)));
+            expect(f.componentInstance.agentToasts().length).toBe(3);
+            vi.advanceTimersByTime(6000);
+            expect(f.componentInstance.agentToasts().length).toBe(0);
+            expect(center().unread()).toBe(4);
+          } finally {
+            vi.useRealTimers();
+          }
+        });
+
+        it('clicking_the_toast_marks_its_entry_read', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          h['toast'](ev(1));
+          h['toast'](ev(2));
+          f.detectChanges();
+          stack(f)[0].querySelector<HTMLElement>('.toast-body')!.click();
+          expect(center().items().map((n) => [n.title, n.read])).toEqual([
+            ['T2', false],
+            ['T1', true],
+          ]);
+        });
+
+        it('the_toast_close_button_marks_its_entry_read', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          h['toast'](ev(1));
+          f.detectChanges();
+          stack(f)[0].querySelector<HTMLButtonElement>('.toast-close')!.click();
+          expect(center().unread()).toBe(0);
+          expect(center().items().length).toBe(1);
+        });
+
+        it('an_alert_with_toast_false_goes_only_to_the_center', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          h['toast']({ ...ev(1), toast: false });
+          f.detectChanges();
+          expect(stack(f).length).toBe(0);
+          expect(center().unread()).toBe(1);
+        });
+
+        it('clicking_an_entry_in_the_panel_opens_the_agent', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          h['toast']({ ...ev(1), toast: false });
+          f.detectChanges();
+          const el = f.nativeElement as HTMLElement;
+          el.querySelector<HTMLButtonElement>('hmx-notifications .bell')!.click();
+          f.detectChanges();
+          el.querySelector<HTMLButtonElement>('hmx-notifications .entry')!.click();
+          f.detectChanges();
+          expect(f.componentInstance.selectedId()).toBe('a2');
+          expect(center().unread()).toBe(0);
+        });
+
+        it('escape_in_the_panel_closes_only_the_panel_not_the_board', async () => {
+          setup(twoAgents);
+          const f = await render();
+          const el = f.nativeElement as HTMLElement;
+          f.componentInstance.toggleBoard();
+          f.detectChanges();
+          el.querySelector<HTMLButtonElement>('hmx-notifications .bell')!.click();
+          f.detectChanges();
+          await f.whenStable();
+          const panel = el.querySelector<HTMLElement>('hmx-notifications .panel')!;
+          panel.focus();
+          panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+          f.detectChanges();
+          expect(el.querySelector('hmx-notifications .panel')).toBeNull();
+          expect(f.componentInstance.boardOpen()).toBe(true);
+        });
+
+        it('records_app_toasts_too', async () => {
+          setup(twoAgents, { updatedTo: vi.fn(async () => '0.3.8') });
+          const f = await render();
+          await settle(f);
+          f.componentInstance.onBoardNotify('T-4 merge failed: conflict');
+          expect(center().items().map((n) => [n.title, n.kind])).toEqual([
+            ['T-4 merge failed: conflict', 'info'],
+            ['Updated to hmux 0.3.8', 'info'],
+          ]);
+        });
+
+        it('a_removed_agent_keeps_its_entries_without_a_link', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          h['toast'](ev(1));
+          h['removed']({ agentId: 'a2' });
+          f.detectChanges();
+          expect(center().items().map((n) => [n.title, n.agentId])).toEqual([['T1', undefined]]);
+        });
       });
     });
 
