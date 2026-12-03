@@ -37,7 +37,6 @@ function errText(e: unknown): string {
         }
       }
       <span class="spacer"></span>
-      <button type="button" class="link" (click)="openSettings.emit()">Board settings</button>
       @if (board()?.isGit) {
         <button type="button" class="new-btn" [attr.aria-expanded]="formOpen()" (click)="toggleDraft()">New ticket</button>
       }
@@ -106,8 +105,6 @@ function errText(e: unknown): string {
     .name { margin: 0; font-size: calc(14px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
     .count { color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .spacer { flex: 1; }
-    .link { padding: 0; border: 0; background: transparent; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); text-decoration: underline; text-underline-offset: 2px; }
-    .link:hover { color: var(--text); }
     .new-btn {
       min-height: 28px; padding: 0 12px; border: 1px solid var(--field-border); border-radius: 6px; background: transparent;
       color: var(--text-2); font-size: calc(12px * var(--text-scale, 1));
@@ -174,8 +171,6 @@ export class BoardComponent implements OnInit {
   readonly notify = output<string>();
   /** The project's name, for the page title. */
   readonly workspaceName = input<string>('');
-  /** Open Settings on the Board section with this project selected. */
-  readonly openSettings = output<void>();
   /** Show this agent's tab (the app selects it and closes the board). */
   readonly openTab = output<string>();
 
