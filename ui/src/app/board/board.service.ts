@@ -46,6 +46,8 @@ export class BoardService {
    */
   readonly visible = signal(false);
   readonly board = signal<BoardDto | null>(null);
+  /** The first load of the open board is in flight (a new board can take seconds to initialise). */
+  readonly loading = signal(false);
   /** The board's `max_check_retries`, for the retries badge; null until known. */
   readonly maxRetries = signal<number | null>(null);
   private readonly drafts = signal<Record<string, BoardDraft>>({});
@@ -108,6 +110,7 @@ export class BoardService {
       this.maxRetries.set(null);
     }
     this.ws = workspaceId;
+    this.loading.set(this.board() === null);
     this.unlisten ??= this.api.onBoardChanged((e) => {
       if (e.workspaceId === this.ws) this.refetch().catch((err) => onError?.(errText(err)));
     });
@@ -118,6 +121,7 @@ export class BoardService {
   close(): void {
     this.ws = null;
     this.seq++;
+    this.loading.set(false);
     void this.unlisten?.then((f) => f());
     this.unlisten = null;
   }
@@ -131,6 +135,8 @@ export class BoardService {
       if (seq === this.seq && ws === this.ws) this.board.set(b);
     } catch (e) {
       throw new Error(errText(e));
+    } finally {
+      if (seq === this.seq && ws === this.ws) this.loading.set(false);
     }
   }
 

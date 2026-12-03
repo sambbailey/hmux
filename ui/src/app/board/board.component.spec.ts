@@ -66,6 +66,24 @@ describe('BoardComponent', () => {
     expect(titles).toEqual(['Todo', 'Doing', 'Check', 'Shipped']);
   });
 
+  it('shows a loading state until the first board load resolves', async () => {
+    let resolve!: (b: BoardDto) => void;
+    const { fixture, el } = await setup(board([]), { boardState: vi.fn(() => new Promise<BoardDto>((r) => (resolve = r))) });
+    expect(el.querySelector('.loading')?.textContent).toContain('Setting up board');
+    expect(el.querySelector('.cols')).toBeNull();
+    resolve(board([]));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(el.querySelector('.loading')).toBeNull();
+    expect(el.querySelector('.cols')).not.toBeNull();
+  });
+
+  it('loading state clears when the first load fails', async () => {
+    const { el, notes } = await setup(board([]), { boardState: vi.fn(async () => { throw new Error('boom'); }) });
+    expect(el.querySelector('.loading')).toBeNull();
+    expect(notes).toContain('boom');
+  });
+
   it('header shows the project, how many are running, and has no settings toggle or close button', async () => {
     const { el } = await setup(board([], { running: 1, maxConcurrent: 3 }));
     expect(el.querySelector('.head .name')!.textContent!.trim()).toBe('Proj');
