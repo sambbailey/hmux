@@ -18,6 +18,8 @@ import {
 import { BoardService } from './board/board.service';
 import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, PermissionOption, QuestionContent } from './api.service';
 import { QuestionCardComponent } from './question-card.component';
+import { BoardConfirmCardComponent } from './board/board-confirm-card.component';
+import { BoardConfirmService } from './board/board-confirm.service';
 import { ClaudeActionId, actionsMenu, lockAccountRows, slashMenu } from './claude-actions';
 import { ChatFooterComponent } from './chat-footer.component';
 import { TasksToggleComponent } from './team-tasks.component';
@@ -64,7 +66,7 @@ export class ChatDrafts {
 @Component({
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent],
+  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, BoardConfirmCardComponent],
   template: `
     <button
       #moreBtn
@@ -146,6 +148,9 @@ export class ChatDrafts {
         <div class="slash">
           <hmx-command-menu #menu [sections]="slashSections()" ariaLabel="Commands" listId="hmx-slash-list" (picked)="onPick($event)" (closed)="slashDismissed.set(true)" />
         </div>
+      }
+      @for (c of confirms(); track c.id) {
+        <hmx-board-confirm-card [confirm]="c" [error]="confirmErrors()[c.id] ?? null" (decide)="decideConfirm(c.id, $event)" />
       }
       @if (question(); as qc) {
         <hmx-question-card [card]="qc" (answer)="answerQuestion(qc.request_id, $event)" (skip)="skipQuestion(qc.request_id)" />
@@ -563,6 +568,11 @@ export class ChatPaneComponent implements OnInit {
 
   private readonly api = inject(HmuxApi);
   private readonly board = inject(BoardService);
+  private readonly confirmSvc = inject(BoardConfirmService);
+  /** Claude's board actions in this tab waiting for Allow/Deny, oldest first. */
+  protected readonly confirms = computed(() => this.confirmSvc.forAgent(this.agent().id)());
+  /** Why answering a confirm failed, by confirm id. */
+  protected readonly confirmErrors = signal<Record<number, string>>({});
   private readonly drafts = inject(ChatDrafts);
   private readonly destroyRef = inject(DestroyRef);
   private readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
@@ -1083,6 +1093,13 @@ export class ChatPaneComponent implements OnInit {
 
   protected answer(requestId: string, o: PermissionOption): void {
     void this.api.acpPermission(this.agent().id, requestId, o.id);
+  }
+
+  protected decideConfirm(id: number, allow: boolean): void {
+    this.confirmErrors.update(({ [id]: _, ...rest }) => rest);
+    this.confirmSvc.respond(id, allow).catch((e: unknown) => {
+      this.confirmErrors.update((all) => ({ ...all, [id]: typeof e === 'string' ? e : e instanceof Error ? e.message : 'Could not answer.' }));
+    });
   }
 
   protected answerQuestion(requestId: string, content: QuestionContent): void {

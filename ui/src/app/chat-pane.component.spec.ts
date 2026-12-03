@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { BoardService } from './board/board.service';
 import { Component, signal, viewChild } from '@angular/core';
-import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpTabState, AgentDto, ChatBlock, HmuxApi } from './api.service';
+import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpTabState, AgentDto, BoardConfirmDto, BoardConfirmsEvent, ChatBlock, HmuxApi } from './api.service';
 import { ChatPaneComponent } from './chat-pane.component';
 import { BRIEF_PROMPT } from './handoff';
 
@@ -30,7 +30,11 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
   let onDrop: (e: { type: string; paths: string[] }) => void = () => {};
   let onQueue: (e: AcpQueueEvent) => void = () => {};
   let onNotice: (e: { agentId: string; message: string }) => void = () => {};
+  let onConfirms: (e: BoardConfirmsEvent) => void = () => {};
   const api = {
+    boardConfirms: vi.fn().mockResolvedValue([] as BoardConfirmDto[]),
+    onBoardConfirms: vi.fn((cb: (e: BoardConfirmsEvent) => void) => ((onConfirms = cb), Promise.resolve(() => {}))),
+    boardConfirmRespond: vi.fn().mockResolvedValue(undefined),
     acpTeamTasks: vi.fn().mockResolvedValue([]),
     onAcpSubagents: vi.fn(() => Promise.resolve(() => {})),
     acpQueue: vi.fn().mockResolvedValue([] as AcpQueued[]),
@@ -83,6 +87,7 @@ function setup(state: AcpTabState = { type: 'not_started' }, blocks: ChatBlock[]
     drop: (type: string, paths: string[] = []) => onDrop({ type, paths }),
     pushQueue: (queue: AcpQueued[]) => onQueue({ agentId: 'a1', queue }),
     pushNotice: (agentId: string, message: string) => onNotice({ agentId, message }),
+    pushConfirms: (confirms: BoardConfirmDto[]) => onConfirms({ confirms }),
   };
 }
 
@@ -1291,5 +1296,51 @@ describe('Enter on an empty box with queued messages', () => {
     t.pushState({ type: 'running' });
     await flush(t.f);
     expect(t.el.querySelector('.f-hint')!.textContent).toContain('⌘⏎ send queued now');
+  });
+});
+
+describe('ChatPaneComponent board confirms', () => {
+  const c = (id: number, agentId = 'a1', ticketId = id): BoardConfirmDto => ({
+    id, agentId, workspaceId: 'w1', ticketId, ticketTitle: `Ticket ${ticketId}`, action: 'delete', expiresMs: 0,
+  });
+
+  it('renders_one_card_per_pending_confirm_oldest_first', async () => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    t.pushConfirms([c(9), c(3), c(5, 'other')]);
+    await flush(t.f);
+    const cards = qa(t.el, 'hmx-board-confirm-card');
+    expect(cards.length).toBe(2);
+    expect(cards[0].textContent).toContain('T-3');
+    expect(cards[1].textContent).toContain('T-9');
+  });
+
+  it('shows_confirms_already_pending_when_it_opens', async () => {
+    const t = setup({ type: 'running' }, [], { boardConfirms: vi.fn().mockResolvedValue([c(2)]) });
+    await flush(t.f);
+    expect(qa(t.el, 'hmx-board-confirm-card').length).toBe(1);
+  });
+
+  it('allow_calls_respond_and_card_goes_on_event', async () => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    t.pushConfirms([c(7)]);
+    await flush(t.f);
+    qa(q(t.el, 'hmx-board-confirm-card')!, 'button').find((b) => b.textContent!.trim() === 'Allow')!.click();
+    expect(t.api.boardConfirmRespond).toHaveBeenCalledWith(7, true);
+    t.pushConfirms([]);
+    await flush(t.f);
+    expect(q(t.el, 'hmx-board-confirm-card')).toBeNull();
+  });
+
+  it('respond_error_shows_inline_and_keeps_card', async () => {
+    const t = setup({ type: 'running' }, [], { boardConfirmRespond: vi.fn().mockRejectedValue('That request is no longer open.') });
+    await flush(t.f);
+    t.pushConfirms([c(7)]);
+    await flush(t.f);
+    qa(q(t.el, 'hmx-board-confirm-card')!, 'button').find((b) => b.textContent!.trim() === 'Deny')!.click();
+    await flush(t.f);
+    expect(t.api.boardConfirmRespond).toHaveBeenCalledWith(7, false);
+    expect(q(t.el, 'hmx-board-confirm-card [role=alert]')!.textContent).toContain('That request is no longer open.');
   });
 });

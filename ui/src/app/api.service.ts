@@ -473,6 +473,24 @@ export interface BoardConfigErrors {
 export interface BoardChangedEvent {
   workspaceId: string;
 }
+export type BoardConfirmAction = 'start' | 'resume' | 'move' | 'send_back' | 'reset' | 'delete';
+/** A Claude chat tab's board action waiting for the owner's Allow. */
+export interface BoardConfirmDto {
+  id: number;
+  agentId: string;
+  workspaceId: string;
+  ticketId: number;
+  ticketTitle: string;
+  action: BoardConfirmAction;
+  /** Move only: the target state. */
+  to?: TicketState | null;
+  /** Send back: the notes; resume: the note, if any. */
+  notes?: string | null;
+  expiresMs: number;
+}
+export interface BoardConfirmsEvent {
+  confirms: BoardConfirmDto[];
+}
 /** Compile-time build flavour (`hmux` vs `hmux Dev`). */
 export type AppFlavor = 'prod' | 'dev' | 'qa';
 
@@ -868,6 +886,18 @@ export class HmuxApi {
   /** Rejects with `BoardConfigErrors` when a value is invalid. */
   boardConfigSet(workspaceId: string | undefined, partial: Record<string, unknown>): Promise<BoardConfigDto> {
     return invoke<BoardConfigDto>('board_config_set', { workspaceId: workspaceId ?? null, partial });
+  }
+  /** Pending chat confirms, oldest first. */
+  boardConfirms(): Promise<BoardConfirmDto[]> {
+    return invoke<BoardConfirmDto[]>('board_confirms');
+  }
+  /** Rejects with "That request is no longer open." when it already ended. */
+  boardConfirmRespond(id: number, allow: boolean): Promise<void> {
+    return invoke<void>('board_confirm_respond', { id, allow });
+  }
+  /** The full pending confirm list, whenever it changes. */
+  onBoardConfirms(cb: (e: BoardConfirmsEvent) => void): Promise<Unlisten> {
+    return this.on<BoardConfirmsEvent>('board-confirms', cb);
   }
   /** A project's board changed: refetch its state. */
   onBoardChanged(cb: (e: BoardChangedEvent) => void): Promise<Unlisten> {

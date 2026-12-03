@@ -6,6 +6,8 @@
 import type {
   AcpBlocksEvent,
   BoardChangedEvent,
+  BoardConfirmDto,
+  BoardConfirmsEvent,
   BoardConfigDto,
   BoardDto,
   FileChangeDto,
@@ -864,6 +866,22 @@ export class MockHmuxApi implements Api {
   }
   onBoardChanged(cb: (e: BoardChangedEvent) => void): Promise<Unlisten> {
     return this.on('board-changed', cb);
+  }
+  /** Pending chat confirms; tests set them with `setBoardConfirms`. */
+  private confirms: BoardConfirmDto[] = [];
+  setBoardConfirms(confirms: BoardConfirmDto[]): void {
+    this.confirms = [...confirms];
+    this.emit('board-confirms', { confirms: [...this.confirms] } satisfies BoardConfirmsEvent);
+  }
+  async boardConfirms(): Promise<BoardConfirmDto[]> {
+    return [...this.confirms];
+  }
+  async boardConfirmRespond(id: number, _allow: boolean): Promise<void> {
+    if (!this.confirms.some((c) => c.id === id)) throw 'That request is no longer open.';
+    this.setBoardConfirms(this.confirms.filter((c) => c.id !== id));
+  }
+  onBoardConfirms(cb: (e: BoardConfirmsEvent) => void): Promise<Unlisten> {
+    return this.on('board-confirms', cb);
   }
   async acpSubagents(_agentId: string): Promise<AcpSubagentDto[]> {
     return [];
