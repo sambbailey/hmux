@@ -1,0 +1,275 @@
+//! Startup reconcile: bring tickets back in line with what survived a restart
+//! (tabs, worktrees, interrupted merges and checks) and sweep leftovers.
+
+use std::path::{Path, PathBuf};
+
+use hmux_core::store::AgentWorktree;
+use serde_json::json;
+
+use super::config::{self, BoardConfig, OnRestart};
+use super::engine::{snapshot, TicketEngine};
+use super::git;
+use super::machine::{Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_MERGING, SUB_RUNNING_CHECKS};
+use super::{Run, Ticket, TicketState};
+use crate::acp_runtime::worktree;
+use crate::eventlog;
+
+const WORKTREE_MISSING: &str = "worktree missing";
+
+impl TicketEngine {
+    /// Reconcile every project's tickets once at startup, then schedule.
+    pub fn reconcile_all(&self) {
+        let projects = match self.with_db(|db| db.projects()) {
+            Ok(p) => p,
+            Err(e) => {
+                eventlog::log(format!("reconcile: cannot list projects: {e:#}"));
+                return;
+            }
+        };
+        for project in projects {
+            match self.with_db(|db| db.tickets(&project)) {
+                Ok(tickets) => {
+                    for t in tickets.iter().filter(|t| {
+                        matches!(
+                            t.state,
+                            TicketState::InProgress | TicketState::Blocked | TicketState::Review
+                        )
+                    }) {
+                        self.reconcile_ticket(&project, t);
+                    }
+                }
+                Err(e) => eventlog::log(format!("reconcile {project} failed: {e:#}")),
+            }
+            self.sweep_orphans(&project);
+            self.after(&project);
+        }
+    }
+
+    fn reconcile_ticket(&self, project: &str, t: &Ticket) {
+        let id = t.id;
+        let run = match self.with_db(|db| db.active_run(project, id)) {
+            Ok(Some(r)) => r,
+            Ok(None) => {
+                // The worker that would have made the run died with hmux.
+                if t.state == TicketState::InProgress {
+                    self.block_directly(
+                        project,
+                        id,
+                        &format!("{BLOCK_ERROR}: hmux restarted before the run started"),
+                        "no run at restart",
+                    );
+                }
+                return;
+            }
+            Err(e) => {
+                eventlog::log(format!("reconcile {project}/T-{id} failed: {e:#}"));
+                return;
+            }
+        };
+        let cfg = snapshot(&run)
+            .or_else(|| self.with_db(|db| config::load(db, project)).ok())
+            .unwrap_or_default();
+        let interrupted = t.sub_status.clone();
+        let merging = t.state == TicketState::Review && interrupted.as_deref() == Some(SUB_MERGING);
+        if merging && self.already_landed(project, &run, &cfg) {
+            // The merge finished; only the bookkeeping was lost.
+            if let Err(e) = self.apply(project, id, Input::MergeOk) {
+                self.fail(project, id, &e);
+            }
+            return;
+        }
+        if interrupted.is_some() {
+            self.clear_sub_status(project, id);
+        }
+        // A merge needs the branch, not the worktree; everything else needs both.
+        if !merging && !run.worktree_path.exists() {
+            let reason = format!("{BLOCK_ERROR}: {WORKTREE_MISSING}");
+            if t.blocked_reason.as_deref() != Some(reason.as_str()) {
+                self.block_directly(project, id, &reason, WORKTREE_MISSING);
+            }
+            return;
+        }
+        match (t.state, interrupted.as_deref()) {
+            (TicketState::Review, Some(SUB_MERGING)) => {
+                if let Err(e) = self.approve(project, id) {
+                    self.fail(project, id, &e);
+                }
+            }
+            (TicketState::InProgress, Some(SUB_RUNNING_CHECKS)) => {
+                self.restart_checks(project, id, &run, &cfg);
+            }
+            (TicketState::InProgress, _) if !self.host().tab_alive(&run.agent_id) => {
+                self.restart_dead_tab(project, id, &run, &cfg);
+            }
+            _ => {}
+        }
+    }
+
+    /// True when the base branch already contains the run's branch tip.
+    fn already_landed(&self, project: &str, run: &Run, cfg: &BoardConfig) -> bool {
+        let repo = self
+            .host()
+            .project_dir(project)
+            .and_then(|d| worktree::repo_root(&d));
+        let (Some(repo), Some(base)) = (repo, cfg.base_branch.as_deref()) else {
+            return false;
+        };
+        git::rev(&repo, &format!("refs/heads/{}", run.branch))
+            .is_ok_and(|tip| git::contains(&repo, &format!("refs/heads/{base}"), &tip))
+    }
+
+    fn clear_sub_status(&self, project: &str, id: u32) {
+        let now = self.host().now_ms();
+        let res = self.with_db(|db| {
+            db.transition(project, id, |t| {
+                t.sub_status = None;
+                t.updated_ms = now;
+                Ok(vec![("restart".to_string(), json!({}))])
+            })
+        });
+        if let Err(e) = res {
+            eventlog::log(format!("reconcile {project}/T-{id} clear failed: {e:#}"));
+        }
+    }
+
+    fn restart_checks(&self, project: &str, id: u32, run: &Run, cfg: &BoardConfig) {
+        if cfg.on_restart == OnRestart::Block {
+            self.block_directly(
+                project,
+                id,
+                &format!("{BLOCK_ERROR}: hmux restarted during checks"),
+                "hmux restarted during checks",
+            );
+            return;
+        }
+        let input = Input::Submit {
+            summary: "Resubmitted after hmux restarted.".to_string(),
+            has_commits: git::commits_past(&run.worktree_path, &run.base_sha).is_ok_and(|n| n > 0),
+            dirty: git::is_dirty(&run.worktree_path),
+        };
+        if let Err(e) = self.apply(project, id, input) {
+            self.fail(project, id, &e);
+        }
+    }
+
+    fn restart_dead_tab(&self, project: &str, id: u32, run: &Run, cfg: &BoardConfig) {
+        if cfg.on_restart == OnRestart::AutoResume && self.host().resume(&run.agent_id) {
+            return;
+        }
+        self.block_directly(
+            project,
+            id,
+            &format!("{BLOCK_STOPPED}: hmux restarted; resume or reset"),
+            "hmux restarted; tab not running",
+        );
+    }
+
+    /// Remove worktrees under the project's worktree root that belong to a
+    /// ticket branch whose ticket is back in Backlog or Done with no run.
+    fn sweep_orphans(&self, project: &str) {
+        let Some(repo) = self
+            .host()
+            .project_dir(project)
+            .and_then(|d| worktree::repo_root(&d))
+        else {
+            return;
+        };
+        let Ok(cfg) = self.with_db(|db| config::load(db, project)) else {
+            return;
+        };
+        let Ok(root) = self.host().worktree_root(project).canonicalize() else {
+            return;
+        };
+        for (path, branch) in listed_worktrees(&repo) {
+            let under = path.canonicalize().is_ok_and(|p| p.starts_with(&root));
+            let Some(id) = under
+                .then(|| ticket_id_of_branch(&cfg.branch_template, &branch))
+                .flatten()
+            else {
+                continue;
+            };
+            let orphan = self.with_db(|db| {
+                Ok::<_, anyhow::Error>(
+                    matches!(
+                        db.ticket(project, id)?.map(|t| t.state),
+                        Some(TicketState::Backlog | TicketState::Done)
+                    ) && db.active_run(project, id)?.is_none(),
+                )
+            });
+            if !matches!(orphan, Ok(true)) {
+                continue;
+            }
+            eventlog::log(format!(
+                "reconcile {project}/T-{id}: removing orphan worktree {}",
+                path.display()
+            ));
+            worktree::remove(
+                &repo,
+                &AgentWorktree {
+                    path,
+                    branch,
+                    base: String::new(),
+                    subdir: PathBuf::new(),
+                },
+            );
+        }
+    }
+}
+
+/// (path, branch) of every worktree on a branch, from `git worktree list`.
+fn listed_worktrees(repo: &Path) -> Vec<(PathBuf, String)> {
+    let out = match worktree::git(repo, &["worktree", "list", "--porcelain"]) {
+        Ok(o) => o,
+        Err(e) => {
+            eventlog::log(format!("reconcile: worktree list failed: {e:#}"));
+            return Vec::new();
+        }
+    };
+    let mut found = Vec::new();
+    for block in out.split("\n\n") {
+        let mut path = None;
+        let mut branch = None;
+        for line in block.lines() {
+            if let Some(p) = line.strip_prefix("worktree ") {
+                path = Some(PathBuf::from(p));
+            } else if let Some(b) = line.strip_prefix("branch refs/heads/") {
+                branch = Some(b.to_string());
+            }
+        }
+        if let (Some(p), Some(b)) = (path, branch) {
+            found.push((p, b));
+        }
+    }
+    found
+}
+
+/// The ticket id in `branch` when it was made from `template`
+/// (`prefix{{id}}rest`), else `None`.
+fn ticket_id_of_branch(template: &str, branch: &str) -> Option<u32> {
+    let (prefix, rest) = template.split_once("{{id}}")?;
+    if prefix.contains("{{") {
+        return None;
+    }
+    let after = branch.strip_prefix(prefix)?;
+    let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+    // The literal text up to the next placeholder must follow the id.
+    let literal = rest.split("{{").next().unwrap_or_default();
+    after[digits.len()..]
+        .starts_with(literal)
+        .then(|| digits.parse().ok())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ticket_id_of_branch;
+
+    #[test]
+    fn branch_pattern_yields_the_ticket_id() {
+        let t = "hmux/t-{{id}}-{{slug}}";
+        assert_eq!(ticket_id_of_branch(t, "hmux/t-12-add-widget"), Some(12));
+        assert_eq!(ticket_id_of_branch(t, "hmux/t-12-add-widget-2"), Some(12));
+        assert_eq!(ticket_id_of_branch(t, "feature/other"), None);
+        assert_eq!(ticket_id_of_branch(t, "hmux/t-x-y"), None);
+        assert_eq!(ticket_id_of_branch(t, "hmux/t-7"), None);
+    }
+}

@@ -213,7 +213,12 @@ impl TicketEngine {
     pub(super) fn fail(&self, project: &str, id: u32, err: &anyhow::Error) {
         let msg = format!("{err:#}");
         eventlog::log(format!("ticket {project}/T-{id} effect failed: {msg}"));
-        let reason = format!("{BLOCK_ERROR}: {msg}");
+        self.block_directly(project, id, &format!("{BLOCK_ERROR}: {msg}"), &msg);
+    }
+
+    /// Block a live ticket with `reason` (`kind: detail`), raising "needs you"
+    /// and the notification. `msg` goes in the event log.
+    pub(super) fn block_directly(&self, project: &str, id: u32, reason: &str, msg: &str) {
         let now = self.host().now_ms();
         let res = self.with_db(|db| {
             let run = db.active_run(project, id)?;
@@ -229,7 +234,7 @@ impl TicketEngine {
                 let from = t.state;
                 t.state = TicketState::Blocked;
                 t.sub_status = None;
-                t.blocked_reason = Some(reason.clone());
+                t.blocked_reason = Some(reason.to_string());
                 t.updated_ms = now;
                 Ok(vec![
                     (

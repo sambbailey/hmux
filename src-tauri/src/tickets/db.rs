@@ -299,6 +299,15 @@ impl Db {
         load_ticket(&self.conn, project, id)
     }
 
+    /// Every project that has at least one ticket.
+    pub fn projects(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT project_id FROM tickets ORDER BY project_id")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub fn tickets(&self, project: &str) -> Result<Vec<Ticket>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {TICKET_COLS} FROM tickets WHERE project_id = ?1 ORDER BY CASE state \

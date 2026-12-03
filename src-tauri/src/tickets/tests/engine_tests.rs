@@ -783,3 +783,204 @@ fn merge_worker_error_does_not_stick() {
     assert_eq!(t.sub_status, None);
     assert!(t.blocked_reason.unwrap().starts_with("error: "));
 }
+
+// ---- Task 10: restart reconcile and notifications ----
+
+fn started(cfg: Value) -> Option<Env> {
+    let e = env(cfg)?;
+    e.eng.create(P, nt("Add widget", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    Some(e)
+}
+
+/// Force a ticket's sub_status as a crash mid-effect would have left it.
+fn leave_sub_status(e: &Env, id: u32, sub: &str) {
+    e.eng
+        .with_db(|db| {
+            db.transition(P, id, |t| {
+                t.sub_status = Some(sub.to_string());
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+}
+
+#[test]
+fn reconcile_marks_dead_runs_blocked() {
+    let Some(e) = started(json!({})) else { return };
+    e.host.mark_dead("agent-1");
+    e.eng.reconcile_all();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert!(
+        t.blocked_reason.unwrap().contains("hmux restarted"),
+        "reason names the restart"
+    );
+}
+
+#[test]
+fn reconcile_leaves_live_runs_alone() {
+    let Some(e) = started(json!({})) else { return };
+    e.eng.reconcile_all();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn reconcile_auto_resume() {
+    let Some(e) = started(json!({"on_restart": "auto_resume"})) else {
+        return;
+    };
+    e.host.mark_dead("agent-1");
+    e.eng.reconcile_all();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    use crate::tickets::host::TicketHost;
+    assert!(e.host.tab_alive("agent-1"), "tab resumed");
+}
+
+#[test]
+fn reconcile_missing_worktree() {
+    let Some(e) = started(json!({})) else { return };
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    std::fs::remove_dir_all(&run.worktree_path).unwrap();
+    e.eng.reconcile_all();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert!(t.blocked_reason.unwrap().contains("worktree missing"));
+}
+
+#[test]
+fn review_survives_restart() {
+    let Some(e) = started(json!({})) else { return };
+    to_review(&e, 1, "b.txt", "b\n");
+    e.host.mark_dead("agent-1");
+    e.eng.reconcile_all();
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+}
+
+#[test]
+fn blocked_raises_needs_you() {
+    let Some(e) = started(json!({})) else { return };
+    e.eng
+        .on_agent_event("agent-1", AgentEvent::Exited { error: None });
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    let calls = e.host.calls();
+    assert!(calls.contains(&HostCall::NeedsYou {
+        agent: "agent-1".into(),
+        on: true
+    }));
+    assert!(calls.contains(&HostCall::Notify {
+        id: 1,
+        agent: Some("agent-1".into()),
+        state: TicketState::Blocked
+    }));
+    e.eng.input(P, 1, Input::Resume { note: None }).unwrap();
+    assert!(e.host.calls().contains(&HostCall::NeedsYou {
+        agent: "agent-1".into(),
+        on: false
+    }));
+}
+
+#[test]
+fn reconcile_notifies_when_it_blocks() {
+    let Some(e) = started(json!({})) else { return };
+    e.host.mark_dead("agent-1");
+    e.eng.reconcile_all();
+    let calls = e.host.calls();
+    assert!(calls.contains(&HostCall::NeedsYou {
+        agent: "agent-1".into(),
+        on: true
+    }));
+    assert!(calls.contains(&HostCall::Notify {
+        id: 1,
+        agent: Some("agent-1".into()),
+        state: TicketState::Blocked
+    }));
+}
+
+#[test]
+fn reconcile_resumes_interrupted_merge() {
+    let Some(e) = started(json!({})) else { return };
+    to_review(&e, 1, "b.txt", "b\n");
+    leave_sub_status(&e, 1, "merging");
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(e.repo_path.join("b.txt").exists(), "merged into base");
+}
+
+#[test]
+fn reconcile_interrupted_merge_already_landed() {
+    let Some(e) = started(json!({})) else { return };
+    to_review(&e, 1, "b.txt", "b\n");
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    run_git(
+        &e.repo_path,
+        &["merge", "-q", "--no-ff", "-m", "m", &run.branch],
+    );
+    leave_sub_status(&e, 1, "merging");
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+#[test]
+fn reconcile_interrupted_checks() {
+    let Some(e) = started(json!({"check_command": "true"})) else {
+        return;
+    };
+    work(&e, 1, "w.txt", "w\n");
+    leave_sub_status(&e, 1, "running checks");
+    e.eng.reconcile_all();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert!(t.sub_status.is_none());
+    assert!(t
+        .blocked_reason
+        .unwrap()
+        .contains("hmux restarted during checks"));
+}
+
+#[test]
+fn reconcile_interrupted_checks_auto_resume_resubmits() {
+    let Some(e) = started(json!({"check_command": "true", "on_restart": "auto_resume"})) else {
+        return;
+    };
+    work(&e, 1, "w.txt", "w\n");
+    leave_sub_status(&e, 1, "running checks");
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+}
+
+#[test]
+fn reconcile_sweeps_orphan_worktree() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("held", true)).unwrap(); // T-1 stays in Backlog
+    e.eng.create(P, nt("live", false)).unwrap(); // T-2 runs
+    e.eng.idle();
+    let root = e.host.worktree_root.clone();
+    let orphan = crate::acp_runtime::worktree::create_from(
+        &e.repo_path,
+        &root,
+        "hmux/t-1-held",
+        "HEAD",
+        &e.repo_path,
+    )
+    .unwrap();
+    let foreign = crate::acp_runtime::worktree::create_from(
+        &e.repo_path,
+        &root,
+        "feature/other",
+        "HEAD",
+        &e.repo_path,
+    )
+    .unwrap();
+    let live = e.eng.detail(P, 2).unwrap().run.unwrap();
+    e.eng.reconcile_all();
+    assert!(!orphan.path.exists(), "orphan dir removed");
+    assert!(!branch_exists(&e, &orphan.branch), "orphan branch removed");
+    assert!(foreign.path.exists(), "non-ticket worktree kept");
+    assert!(live.worktree_path.exists(), "live run kept");
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+}
