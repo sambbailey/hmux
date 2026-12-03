@@ -1,6 +1,8 @@
 # Board tools for the chat tab, and ticket toasts that open the ticket
 
-Date: 2026-12-03. Status: section 2 (board tools) implemented in T-18; section 1 (toast click) shipped in T-20; terminal Claude Code tabs are T-19.
+Date: 2026-12-03. Status: section 2 (board tools) implemented in T-18; section 1 (toast click) shipped in T-20; terminal Claude Code tabs shipped in T-19.
+
+**Terminal Claude Code tabs (T-19):** a Claude-kind tab launches and restarts with `claude --mcp-config '<data>/mcp/<agent>.json' <user flags>`. The file (0600, dir 0700) runs `hmux-hook mcp` with `HMUX_MCP_ROLE=tab`, `HMUX_MCP_FEATURES=board` and a fresh per-launch token; role `tab` lists only the `board_*` tools and forwards them as `tab.<tool>`. `tab_mcp::handle` checks the token against that file (terminal tabs live in tmux and outlive hmux, so the token must survive a restart), then serves only a `Claude`-kind agent with no ticket history, on its own workspace. The confirm card renders over the terminal (`hmx-board-confirm-stack`); the toast and needs-you dot work as for chat tabs, and the tab goes back to Running after the answer. Open confirms are cancelled when the tab is stopped, closed or restarted, or when its lead Claude submits a new prompt or starts/ends a session (an Esc-interrupted call must not stay answerable). The file is deleted when the tab is removed.
 
 **As built, differs from below:** `board_move` takes `to: backlog | in_progress` only. The state machine allows manual moves only to Backlog (a reset) or Done (approve), so `in_progress` starts a Backlog ticket or resumes a blocked one, and `review` is refused before any card ("A ticket reaches Review when its agent submits; it cannot be moved there."). Confirm alerts pass `ticket: None`, so a click opens the chat tab holding the card.
 Builds on `docs/superpowers/specs/2026-12-03-ticket-board-design.md`.
