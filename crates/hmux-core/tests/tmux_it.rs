@@ -204,9 +204,23 @@ fn agent_shell_sources_interactive_rc() {
         if got.contains("qa-claude") {
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(30), "qa-claude not found in agent shell: {got:?}");
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "qa-claude not found in agent shell: {got:?}\n{}",
+            pane_dump(&g, "hmx-wtest-rc")
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// What a session's pane shows and whether it is still alive, for failure messages.
+fn pane_dump(g: &Guard, session: &str) -> String {
+    let state = g
+        .tmux
+        .raw(&["display-message", "-p", "-t", session, "dead=#{pane_dead} status=#{pane_dead_status} cmd=#{pane_current_command}"])
+        .unwrap_or_else(|e| format!("display-message failed: {e}"));
+    let text = g.tmux.capture_pane(session, 50).unwrap_or_else(|e| format!("capture failed: {e}"));
+    format!("pane: {state}\n--- pane text ---\n{text}")
 }
 
 /// Run a raw tmux command against the guard's private socket.
@@ -311,7 +325,19 @@ fn agent_command_runs_with_identity() {
         command: cmd,
     };
     g.tmux.new_session(&s).unwrap();
-    let got = wait_file(&out, "tp=");
+    let start = Instant::now();
+    let got = loop {
+        let got = std::fs::read_to_string(&out).unwrap_or_default();
+        if got.contains("tp=") {
+            break got;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "\"tp=\" never written: {got:?}\n{}",
+            pane_dump(&g, "hmx-wtest-agid")
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
     assert_eq!(got.trim(), "tp=hmux ct=truecolor id=a42");
 }
 
