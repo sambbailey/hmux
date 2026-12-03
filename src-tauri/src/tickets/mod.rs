@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod db;
+pub mod machine;
 pub mod prompt;
 
 use std::path::PathBuf;

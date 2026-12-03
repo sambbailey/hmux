@@ -1,0 +1,1112 @@
+//! Pure ticket state machine. No IO, no clock: the engine feeds `Input`s and
+//! executes the returned `Effect`s, persisting `Step` as the new ticket state.
+
+use serde_json::{json, Value};
+
+use super::config::BoardConfig;
+use super::{Run, Ticket, TicketState};
+
+pub const BLOCK_ASK: &str = "ask";
+pub const BLOCK_PERMISSION: &str = "permission";
+pub const BLOCK_STOPPED: &str = "stopped";
+pub const BLOCK_CHECKS: &str = "checks";
+pub const BLOCK_ERROR: &str = "error";
+pub const BLOCK_MERGE: &str = "merge";
+
+pub const SUB_RUNNING_CHECKS: &str = "running checks";
+pub const SUB_MERGING: &str = "merging";
+
+/// Kind prefix of a stored `blocked_reason` (`"<kind>: <detail>"`).
+pub fn block_kind(reason: &str) -> &str {
+    reason.split_once(':').map_or(reason, |(k, _)| k)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Input {
+    Start,
+    TurnEnded,
+    PermissionOpened,
+    PermissionClosed,
+    PermissionStale,
+    TabExited {
+        error: Option<String>,
+    },
+    Ask {
+        question: String,
+    },
+    Answered {
+        answer: String,
+    },
+    Submit {
+        summary: String,
+        has_commits: bool,
+        dirty: bool,
+    },
+    ChecksPassed,
+    ChecksFailed {
+        output_tail: String,
+    },
+    Approve,
+    MergeOk,
+    MergeFailed {
+        error: String,
+        conflict: bool,
+    },
+    SendBack {
+        notes: String,
+    },
+    BaseMoved,
+    ResetToBacklog,
+    ManualMove {
+        to: TicketState,
+    },
+}
+
+impl Input {
+    fn name(&self) -> &'static str {
+        match self {
+            Input::Start => "start",
+            Input::TurnEnded => "turn_ended",
+            Input::PermissionOpened => "permission_opened",
+            Input::PermissionClosed => "permission_closed",
+            Input::PermissionStale => "permission_stale",
+            Input::TabExited { .. } => "tab_exited",
+            Input::Ask { .. } => "ask",
+            Input::Answered { .. } => "answered",
+            Input::Submit { .. } => "submit",
+            Input::ChecksPassed => "checks_passed",
+            Input::ChecksFailed { .. } => "checks_failed",
+            Input::Approve => "approve",
+            Input::MergeOk => "merge_ok",
+            Input::MergeFailed { .. } => "merge_failed",
+            Input::SendBack { .. } => "send_back",
+            Input::BaseMoved => "base_moved",
+            Input::ResetToBacklog => "reset_to_backlog",
+            Input::ManualMove { .. } => "manual_move",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    CreateWorktreeAndTab,
+    /// (BoardConfig template field name, extra: notes / output)
+    Prompt(String, Option<String>),
+    RunChecks,
+    Merge,
+    ArchiveTab,
+    RemoveWorktree {
+        delete_branch: bool,
+    },
+    StopAgent,
+    Notify(TicketState),
+    FlagBehindBaseOthers,
+    /// Like `Prompt`, but delivered at the agent's next idle point.
+    QueuePrompt(String, Option<String>),
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RunDelta {
+    pub nudges: Option<u32>,
+    pub check_failures: Option<u32>,
+    /// Run outcome to record when the run ends.
+    pub ended: Option<String>,
+}
+
+/// Full new ticket status after an input (not a diff): `to`, `sub_status`,
+/// `blocked_reason` and `behind_base` replace the ticket's current values.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Step {
+    pub to: TicketState,
+    pub sub_status: Option<String>,
+    pub blocked_reason: Option<String>,
+    pub behind_base: bool,
+    pub effects: Vec<Effect>,
+    pub events: Vec<(String, Value)>,
+    pub run_delta: RunDelta,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MachineError {
+    NotAllowed { from: TicketState, input: String },
+}
+
+impl std::fmt::Display for MachineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MachineError::NotAllowed { from, input } => {
+                write!(f, "{input} not allowed from {}", from.as_str())
+            }
+        }
+    }
+}
+
+impl std::error::Error for MachineError {}
+
+fn not_allowed(t: &Ticket, input: &Input) -> MachineError {
+    MachineError::NotAllowed {
+        from: t.state,
+        input: input.name().to_string(),
+    }
+}
+
+fn busy(t: &Ticket) -> bool {
+    matches!(
+        t.sub_status.as_deref(),
+        Some(SUB_RUNNING_CHECKS) | Some(SUB_MERGING)
+    )
+}
+
+impl Step {
+    /// No change: same state, sub_status, reason and flag; nothing to do.
+    fn stay(t: &Ticket) -> Step {
+        Step {
+            to: t.state,
+            sub_status: t.sub_status.clone(),
+            blocked_reason: t.blocked_reason.clone(),
+            behind_base: t.behind_base,
+            effects: Vec::new(),
+            events: Vec::new(),
+            run_delta: RunDelta::default(),
+        }
+    }
+
+    /// Move to `to` with sub_status and blocked_reason cleared.
+    fn go(&mut self, to: TicketState) {
+        self.to = to;
+        self.sub_status = None;
+        self.blocked_reason = None;
+    }
+
+    fn block(&mut self, kind: &str, detail: &str) {
+        self.go(TicketState::Blocked);
+        self.blocked_reason = Some(format!("{kind}: {detail}"));
+    }
+
+    fn event(&mut self, kind: &str, payload: Value) {
+        self.events.push((kind.to_string(), payload));
+    }
+
+    fn prompt(&mut self, key: &str, extra: Option<&str>) {
+        self.effects
+            .push(Effect::Prompt(key.to_string(), extra.map(String::from)));
+    }
+
+    /// Back to the agent after review/merge: a fresh work cycle.
+    fn resume_agent(&mut self) {
+        self.go(TicketState::InProgress);
+        self.run_delta.nudges = Some(0);
+        self.run_delta.check_failures = Some(0);
+    }
+
+    fn reset(&mut self) {
+        self.go(TicketState::Backlog);
+        self.behind_base = false;
+        self.effects.push(Effect::StopAgent);
+        self.effects.push(Effect::RemoveWorktree {
+            delete_branch: true,
+        });
+        self.run_delta.ended = Some("reset".into());
+    }
+
+    fn approve(&mut self) {
+        self.sub_status = Some(SUB_MERGING.into());
+        self.effects.push(Effect::Merge);
+        self.event("approve", json!({}));
+    }
+}
+
+pub fn step(
+    t: &Ticket,
+    run: Option<&Run>,
+    cfg: &BoardConfig,
+    input: Input,
+) -> Result<Step, MachineError> {
+    let mut s = Step::stay(t);
+    let reason = apply(t, run, cfg, input, &mut s)?;
+    // `state` event and notification only when the state actually changes.
+    if s.to != t.state {
+        s.event(
+            "state",
+            json!({"from": t.state.as_str(), "to": s.to.as_str(), "reason": reason}),
+        );
+        if s.to == TicketState::Review || s.to == TicketState::Backlog {
+            s.behind_base = false;
+        }
+        if cfg.notify_on.contains(&s.to) {
+            s.effects.push(Effect::Notify(s.to));
+        }
+    }
+    Ok(s)
+}
+
+fn apply(
+    t: &Ticket,
+    run: Option<&Run>,
+    cfg: &BoardConfig,
+    input: Input,
+    s: &mut Step,
+) -> Result<&'static str, MachineError> {
+    use TicketState::*;
+    let in_progress = t.state == InProgress;
+    let in_review = t.state == Review;
+    let reason_kind = t.blocked_reason.as_deref().map(block_kind);
+    match &input {
+        Input::Start => {
+            if t.state != Backlog {
+                return Err(not_allowed(t, &input));
+            }
+            s.go(InProgress);
+            s.effects.push(Effect::CreateWorktreeAndTab);
+            Ok("started")
+        }
+        Input::TurnEnded => {
+            if !in_progress || busy(t) {
+                return Ok("");
+            }
+            let nudges = run.map_or(0, |r| r.nudges);
+            if nudges < cfg.max_nudges {
+                s.prompt("nudge_prompt", None);
+                s.run_delta.nudges = Some(nudges + 1);
+                s.event("nudge", json!({"nudges": nudges + 1}));
+                Ok("")
+            } else {
+                s.block(BLOCK_STOPPED, "agent stopped without finishing");
+                Ok("agent stopped without finishing")
+            }
+        }
+        Input::PermissionOpened => Ok(""),
+        Input::PermissionStale => {
+            if !in_progress {
+                return Ok("");
+            }
+            s.block(BLOCK_PERMISSION, "agent is waiting on a permission prompt");
+            Ok("permission pending")
+        }
+        Input::PermissionClosed => {
+            if t.state == Blocked && reason_kind == Some(BLOCK_PERMISSION) {
+                s.go(InProgress);
+                Ok("permission resolved")
+            } else {
+                Ok("")
+            }
+        }
+        Input::TabExited { error } => {
+            if !in_progress {
+                return Ok("");
+            }
+            s.block(BLOCK_ERROR, error.as_deref().unwrap_or("agent tab exited"));
+            Ok("agent tab exited")
+        }
+        Input::Ask { question } => {
+            if !in_progress {
+                return Err(not_allowed(t, &input));
+            }
+            s.block(BLOCK_ASK, question);
+            s.event("ask", json!({"question": question}));
+            Ok("agent asked a question")
+        }
+        Input::Answered { answer } => {
+            if t.state != Blocked || reason_kind != Some(BLOCK_ASK) {
+                return Err(not_allowed(t, &input));
+            }
+            s.go(InProgress);
+            s.event("answer", json!({"answer": answer}));
+            Ok("question answered")
+        }
+        Input::Submit {
+            summary,
+            has_commits,
+            dirty,
+        } => {
+            if !in_progress || busy(t) {
+                return Err(not_allowed(t, &input));
+            }
+            if *dirty {
+                s.prompt(
+                    "nudge_prompt",
+                    Some("Commit your changes before submitting."),
+                );
+                s.event("submit_rejected", json!({"reason": "uncommitted changes"}));
+                return Ok("");
+            }
+            if !has_commits && cfg.require_commits_to_submit {
+                s.prompt(
+                    "nudge_prompt",
+                    Some("Make at least one commit before submitting."),
+                );
+                s.event("submit_rejected", json!({"reason": "no commits"}));
+                return Ok("");
+            }
+            s.event("submit", json!({"summary": summary}));
+            if cfg.check_command.trim().is_empty() {
+                s.event("checks_skipped", json!({}));
+                s.go(Review);
+                Ok("submitted")
+            } else {
+                s.sub_status = Some(SUB_RUNNING_CHECKS.into());
+                s.effects.push(Effect::RunChecks);
+                Ok("")
+            }
+        }
+        Input::ChecksPassed => {
+            if !in_progress || t.sub_status.as_deref() != Some(SUB_RUNNING_CHECKS) {
+                return Ok("");
+            }
+            s.event("checks_passed", json!({}));
+            s.go(Review);
+            Ok("checks passed")
+        }
+        Input::ChecksFailed { output_tail } => {
+            if !in_progress || t.sub_status.as_deref() != Some(SUB_RUNNING_CHECKS) {
+                return Ok("");
+            }
+            let failures = run.map_or(0, |r| r.check_failures) + 1;
+            s.run_delta.check_failures = Some(failures);
+            s.event(
+                "checks_failed",
+                json!({"failures": failures, "output_tail": output_tail}),
+            );
+            if failures < cfg.max_check_retries {
+                s.sub_status = None;
+                s.prompt("checks_failed_prompt", Some(output_tail));
+                Ok("")
+            } else {
+                let detail = format!("checks failed {failures} times");
+                s.block(BLOCK_CHECKS, &detail);
+                Ok("checks failed")
+            }
+        }
+        Input::Approve => approve_from(t, &input, s),
+        Input::MergeOk => {
+            if !in_review || t.sub_status.as_deref() != Some(SUB_MERGING) {
+                return Ok("");
+            }
+            s.go(Done);
+            if cfg.archive_tab_on_done {
+                s.effects.push(Effect::ArchiveTab);
+            }
+            s.effects.push(Effect::RemoveWorktree {
+                delete_branch: cfg.delete_branch_on_merge,
+            });
+            s.effects.push(Effect::FlagBehindBaseOthers);
+            s.run_delta.ended = Some("merged".into());
+            Ok("merged")
+        }
+        Input::MergeFailed { error, conflict } => {
+            if !in_review || t.sub_status.as_deref() != Some(SUB_MERGING) {
+                return Ok("");
+            }
+            if !conflict {
+                s.sub_status = None;
+                s.event("merge_error", json!({"error": error}));
+                Ok("")
+            } else if cfg.auto_rebase_on_behind {
+                s.resume_agent();
+                s.event("merge_conflict", json!({"error": error}));
+                s.prompt("rebase_prompt", Some(error));
+                Ok("merge conflict, rebasing")
+            } else {
+                s.block(BLOCK_MERGE, error);
+                s.event("merge_conflict", json!({"error": error}));
+                Ok("merge conflict")
+            }
+        }
+        Input::SendBack { notes } => {
+            if !in_review || busy(t) {
+                return Err(not_allowed(t, &input));
+            }
+            s.resume_agent();
+            s.event("send_back", json!({"notes": notes}));
+            s.prompt("send_back_prompt", Some(notes));
+            Ok("sent back")
+        }
+        Input::BaseMoved => match t.state {
+            Backlog | Done => Ok(""),
+            InProgress => {
+                s.behind_base = true;
+                if !t.behind_base {
+                    s.event("behind_base", json!({}));
+                    s.effects
+                        .push(Effect::QueuePrompt("rebase_prompt".into(), None));
+                }
+                Ok("")
+            }
+            Blocked => {
+                s.behind_base = true;
+                if !t.behind_base {
+                    s.event("behind_base", json!({}));
+                }
+                Ok("")
+            }
+            Review => {
+                s.behind_base = true;
+                if !t.behind_base {
+                    s.event("behind_base", json!({}));
+                }
+                if cfg.auto_rebase_on_behind && !busy(t) {
+                    s.resume_agent();
+                    s.prompt("rebase_prompt", None);
+                    Ok("base moved, rebasing")
+                } else {
+                    Ok("")
+                }
+            }
+        },
+        Input::ResetToBacklog => reset_from(t, &input, s),
+        Input::ManualMove { to } => match (t.state, to) {
+            (Review, Done) => approve_from(t, &input, s),
+            (Blocked | InProgress | Review, Backlog) => reset_from(t, &input, s),
+            _ => Err(not_allowed(t, &input)),
+        },
+    }
+}
+
+fn approve_from(t: &Ticket, input: &Input, s: &mut Step) -> Result<&'static str, MachineError> {
+    if t.state != TicketState::Review || busy(t) {
+        return Err(not_allowed(t, input));
+    }
+    s.approve();
+    Ok("")
+}
+
+fn reset_from(t: &Ticket, input: &Input, s: &mut Step) -> Result<&'static str, MachineError> {
+    match t.state {
+        TicketState::Done => Err(not_allowed(t, input)),
+        TicketState::Backlog => Ok(""),
+        _ => {
+            s.reset();
+            Ok("reset to backlog")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tickets::CreatedBy;
+
+    fn ticket(state: TicketState) -> Ticket {
+        Ticket {
+            id: 1,
+            project_id: "p".into(),
+            title: "t".into(),
+            description: String::new(),
+            acceptance: String::new(),
+            state,
+            sub_status: None,
+            position: 0,
+            blocked_reason: None,
+            created_by: CreatedBy::User,
+            proposed: false,
+            progress: None,
+            behind_base: false,
+            created_ms: 0,
+            updated_ms: 0,
+        }
+    }
+
+    fn blocked(kind: &str) -> Ticket {
+        let mut t = ticket(TicketState::Blocked);
+        t.blocked_reason = Some(format!("{kind}: x"));
+        t
+    }
+
+    fn sub(state: TicketState, sub: &str) -> Ticket {
+        let mut t = ticket(state);
+        t.sub_status = Some(sub.into());
+        t
+    }
+
+    fn run(nudges: u32, check_failures: u32) -> Run {
+        Run {
+            id: 1,
+            ticket_id: 1,
+            project_id: "p".into(),
+            agent_id: "a".into(),
+            branch: "b".into(),
+            worktree_path: "/w".into(),
+            base_sha: "s".into(),
+            config_json: "{}".into(),
+            started_ms: 0,
+            ended_ms: None,
+            outcome: None,
+            nudges,
+            check_failures,
+            created_count: 0,
+            reviewed_sha: None,
+        }
+    }
+
+    fn cfg() -> BoardConfig {
+        BoardConfig::default()
+    }
+
+    fn cfg_checks() -> BoardConfig {
+        BoardConfig {
+            check_command: "make test".into(),
+            ..cfg()
+        }
+    }
+
+    fn submit(has_commits: bool, dirty: bool) -> Input {
+        Input::Submit {
+            summary: "done".into(),
+            has_commits,
+            dirty,
+        }
+    }
+
+    fn prompt(key: &str, extra: Option<&str>) -> Effect {
+        Effect::Prompt(key.into(), extra.map(String::from))
+    }
+
+    fn has_event(s: &Step, kind: &str) -> bool {
+        s.events.iter().any(|(k, _)| k == kind)
+    }
+
+    fn not_allowed(r: Result<Step, MachineError>) -> bool {
+        matches!(r, Err(MachineError::NotAllowed { .. }))
+    }
+
+    fn assert_noop(t: &Ticket, s: &Step) {
+        assert_eq!(s.to, t.state);
+        assert_eq!(s.sub_status, t.sub_status);
+        assert_eq!(s.blocked_reason, t.blocked_reason);
+        assert!(s.effects.is_empty(), "{:?}", s.effects);
+        assert!(s.events.is_empty(), "{:?}", s.events);
+    }
+
+    #[test]
+    fn start_only_from_backlog() {
+        let s = step(&ticket(TicketState::Backlog), None, &cfg(), Input::Start).unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert_eq!(s.effects, vec![Effect::CreateWorktreeAndTab]);
+        assert!(has_event(&s, "state"));
+        for st in [
+            TicketState::InProgress,
+            TicketState::Blocked,
+            TicketState::Review,
+            TicketState::Done,
+        ] {
+            assert!(
+                not_allowed(step(&ticket(st), None, &cfg(), Input::Start)),
+                "{st:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn turn_end_nudges_then_blocks() {
+        let c = BoardConfig {
+            max_nudges: 1,
+            ..cfg()
+        };
+        let t = ticket(TicketState::InProgress);
+        let s = step(&t, Some(&run(0, 0)), &c, Input::TurnEnded).unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert_eq!(s.effects, vec![prompt("nudge_prompt", None)]);
+        assert_eq!(s.run_delta.nudges, Some(1));
+        assert!(has_event(&s, "nudge"));
+        assert!(!has_event(&s, "state"));
+
+        let s = step(&t, Some(&run(1, 0)), &c, Input::TurnEnded).unwrap();
+        assert_eq!(s.to, TicketState::Blocked);
+        let r = s.blocked_reason.unwrap();
+        assert_eq!(block_kind(&r), BLOCK_STOPPED);
+        assert!(r.contains("agent stopped without finishing"));
+        assert!(s.effects.contains(&Effect::Notify(TicketState::Blocked)));
+    }
+
+    #[test]
+    fn turn_end_noise_is_noop() {
+        for t in [
+            ticket(TicketState::Backlog),
+            ticket(TicketState::Review),
+            blocked(BLOCK_ASK),
+            sub(TicketState::InProgress, SUB_RUNNING_CHECKS),
+            sub(TicketState::Review, SUB_MERGING),
+        ] {
+            let s = step(&t, Some(&run(0, 0)), &cfg(), Input::TurnEnded).unwrap();
+            assert_noop(&t, &s);
+        }
+    }
+
+    #[test]
+    fn permission_flow() {
+        let t = ticket(TicketState::InProgress);
+        let s = step(&t, None, &cfg(), Input::PermissionOpened).unwrap();
+        assert_noop(&t, &s);
+        let s = step(&t, None, &cfg(), Input::PermissionStale).unwrap();
+        assert_eq!(s.to, TicketState::Blocked);
+        assert_eq!(block_kind(&s.blocked_reason.unwrap()), BLOCK_PERMISSION);
+
+        let b = blocked(BLOCK_PERMISSION);
+        let s = step(&b, None, &cfg(), Input::PermissionClosed).unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert_eq!(s.blocked_reason, None);
+
+        // Blocked for another reason: closing a permission doesn't unblock.
+        let b = blocked(BLOCK_ASK);
+        let s = step(&b, None, &cfg(), Input::PermissionClosed).unwrap();
+        assert_noop(&b, &s);
+        let r = ticket(TicketState::Review);
+        assert_noop(
+            &r,
+            &step(&r, None, &cfg(), Input::PermissionClosed).unwrap(),
+        );
+    }
+
+    #[test]
+    fn ask_and_answer() {
+        let t = ticket(TicketState::InProgress);
+        let s = step(
+            &t,
+            None,
+            &cfg(),
+            Input::Ask {
+                question: "which db?".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::Blocked);
+        let r = s.blocked_reason.clone().unwrap();
+        assert_eq!(block_kind(&r), BLOCK_ASK);
+        assert!(r.contains("which db?"));
+        assert!(has_event(&s, "ask"));
+
+        let b = Ticket {
+            blocked_reason: Some(r),
+            ..ticket(TicketState::Blocked)
+        };
+        let s = step(
+            &b,
+            None,
+            &cfg(),
+            Input::Answered {
+                answer: "pg".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert_eq!(s.blocked_reason, None);
+        assert!(has_event(&s, "answer"));
+
+        let b = blocked(BLOCK_STOPPED);
+        assert!(not_allowed(step(
+            &b,
+            None,
+            &cfg(),
+            Input::Answered { answer: "x".into() }
+        )));
+        assert!(not_allowed(step(
+            &ticket(TicketState::Review),
+            None,
+            &cfg(),
+            Input::Ask {
+                question: "q".into()
+            }
+        )));
+    }
+
+    #[test]
+    fn tab_exit_blocks_with_error() {
+        let t = ticket(TicketState::InProgress);
+        let s = step(
+            &t,
+            None,
+            &cfg(),
+            Input::TabExited {
+                error: Some("boom".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::Blocked);
+        let r = s.blocked_reason.unwrap();
+        assert_eq!(block_kind(&r), BLOCK_ERROR);
+        assert!(r.contains("boom"));
+        let s = step(&t, None, &cfg(), Input::TabExited { error: None }).unwrap();
+        assert!(s.blocked_reason.unwrap().contains("agent tab exited"));
+        let r = ticket(TicketState::Review);
+        assert_noop(
+            &r,
+            &step(&r, None, &cfg(), Input::TabExited { error: None }).unwrap(),
+        );
+    }
+
+    #[test]
+    fn submit_dirty_asks_to_commit() {
+        let t = ticket(TicketState::InProgress);
+        let s = step(&t, None, &cfg_checks(), submit(true, true)).unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert_eq!(s.sub_status, None);
+        assert_eq!(
+            s.effects,
+            vec![prompt(
+                "nudge_prompt",
+                Some("Commit your changes before submitting.")
+            )]
+        );
+        assert!(!s.effects.contains(&Effect::RunChecks));
+    }
+
+    #[test]
+    fn submit_without_commits_refused() {
+        let t = ticket(TicketState::InProgress);
+        let s = step(&t, None, &cfg_checks(), submit(false, false)).unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert_eq!(
+            s.effects,
+            vec![prompt(
+                "nudge_prompt",
+                Some("Make at least one commit before submitting.")
+            )]
+        );
+        // Allowed when config doesn't require commits.
+        let c = BoardConfig {
+            require_commits_to_submit: false,
+            ..cfg_checks()
+        };
+        let s = step(&t, None, &c, submit(false, false)).unwrap();
+        assert_eq!(s.effects, vec![Effect::RunChecks]);
+    }
+
+    #[test]
+    fn submit_runs_checks() {
+        let t = ticket(TicketState::InProgress);
+        let s = step(&t, None, &cfg_checks(), submit(true, false)).unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_RUNNING_CHECKS));
+        assert_eq!(s.effects, vec![Effect::RunChecks]);
+        let (_, p) = s.events.iter().find(|(k, _)| k == "submit").unwrap();
+        assert_eq!(p["summary"], "done");
+        // Submitting again while checks run is refused.
+        let busy = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
+        assert!(not_allowed(step(
+            &busy,
+            None,
+            &cfg_checks(),
+            submit(true, false)
+        )));
+        assert!(not_allowed(step(
+            &ticket(TicketState::Review),
+            None,
+            &cfg(),
+            submit(true, false)
+        )));
+    }
+
+    #[test]
+    fn empty_check_command_skips_to_review() {
+        let t = ticket(TicketState::InProgress);
+        let s = step(&t, None, &cfg(), submit(true, false)).unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.sub_status, None);
+        assert!(!s.effects.contains(&Effect::RunChecks));
+        assert!(has_event(&s, "checks_skipped"));
+        assert!(has_event(&s, "state"));
+        assert!(s.effects.contains(&Effect::Notify(TicketState::Review)));
+    }
+
+    #[test]
+    fn checks_passed_enters_review_and_clears_behind() {
+        let mut t = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
+        t.behind_base = true;
+        let s = step(&t, None, &cfg_checks(), Input::ChecksPassed).unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.sub_status, None);
+        assert!(!s.behind_base);
+        assert!(has_event(&s, "checks_passed"));
+        // Stale result after the ticket moved on is ignored.
+        let r = ticket(TicketState::Backlog);
+        assert_noop(
+            &r,
+            &step(&r, None, &cfg_checks(), Input::ChecksPassed).unwrap(),
+        );
+    }
+
+    #[test]
+    fn checks_fail_retries_then_blocks() {
+        let c = BoardConfig {
+            max_check_retries: 3,
+            ..cfg_checks()
+        };
+        let t = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
+        let fail = || Input::ChecksFailed {
+            output_tail: "oops".into(),
+        };
+        for (prior, expect) in [(0, 1), (1, 2)] {
+            let s = step(&t, Some(&run(0, prior)), &c, fail()).unwrap();
+            assert_eq!(s.to, TicketState::InProgress);
+            assert_eq!(s.sub_status, None);
+            assert_eq!(
+                s.effects,
+                vec![prompt("checks_failed_prompt", Some("oops"))]
+            );
+            assert_eq!(s.run_delta.check_failures, Some(expect));
+            assert!(has_event(&s, "checks_failed"));
+        }
+        let s = step(&t, Some(&run(0, 2)), &c, fail()).unwrap();
+        assert_eq!(s.to, TicketState::Blocked);
+        assert_eq!(s.sub_status, None);
+        let r = s.blocked_reason.unwrap();
+        assert_eq!(block_kind(&r), BLOCK_CHECKS);
+        assert!(r.ends_with("checks failed 3 times"), "{r}");
+        assert_eq!(s.run_delta.check_failures, Some(3));
+    }
+
+    #[test]
+    fn approve_starts_merge() {
+        let t = ticket(TicketState::Review);
+        let s = step(&t, None, &cfg_checks(), Input::Approve).unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGING));
+        assert_eq!(s.effects, vec![Effect::Merge]);
+        assert!(!has_event(&s, "state"));
+        assert!(not_allowed(step(
+            &ticket(TicketState::InProgress),
+            None,
+            &cfg(),
+            Input::Approve
+        )));
+        assert!(not_allowed(step(
+            &sub(TicketState::Review, SUB_MERGING),
+            None,
+            &cfg(),
+            Input::Approve
+        )));
+    }
+
+    #[test]
+    fn merge_ok_cleans_up_per_config() {
+        let t = sub(TicketState::Review, SUB_MERGING);
+        let s = step(&t, Some(&run(0, 0)), &cfg(), Input::MergeOk).unwrap();
+        assert_eq!(s.to, TicketState::Done);
+        assert_eq!(s.sub_status, None);
+        assert_eq!(s.run_delta.ended.as_deref(), Some("merged"));
+        assert!(s.effects.contains(&Effect::ArchiveTab));
+        assert!(s.effects.contains(&Effect::RemoveWorktree {
+            delete_branch: true
+        }));
+        assert!(s.effects.contains(&Effect::FlagBehindBaseOthers));
+
+        let c = BoardConfig {
+            archive_tab_on_done: false,
+            delete_branch_on_merge: false,
+            ..cfg()
+        };
+        let s = step(&t, Some(&run(0, 0)), &c, Input::MergeOk).unwrap();
+        assert!(!s.effects.contains(&Effect::ArchiveTab));
+        assert!(s.effects.contains(&Effect::RemoveWorktree {
+            delete_branch: false
+        }));
+    }
+
+    #[test]
+    fn merge_conflict_rebases_or_blocks() {
+        let t = sub(TicketState::Review, SUB_MERGING);
+        let fail = |conflict| Input::MergeFailed {
+            error: "CONFLICT in a.rs".into(),
+            conflict,
+        };
+        let s = step(&t, None, &cfg(), fail(true)).unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert_eq!(s.sub_status, None);
+        assert_eq!(
+            s.effects,
+            vec![prompt("rebase_prompt", Some("CONFLICT in a.rs"))]
+        );
+
+        let c = BoardConfig {
+            auto_rebase_on_behind: false,
+            ..cfg()
+        };
+        let s = step(&t, None, &c, fail(true)).unwrap();
+        assert_eq!(s.to, TicketState::Blocked);
+        assert_eq!(block_kind(&s.blocked_reason.unwrap()), BLOCK_MERGE);
+    }
+
+    #[test]
+    fn merge_error_stays_in_review() {
+        let t = sub(TicketState::Review, SUB_MERGING);
+        let s = step(
+            &t,
+            None,
+            &cfg(),
+            Input::MergeFailed {
+                error: "disk full".into(),
+                conflict: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.sub_status, None);
+        assert_eq!(s.blocked_reason, None);
+        assert!(has_event(&s, "merge_error"));
+        assert!(!has_event(&s, "state"));
+    }
+
+    #[test]
+    fn send_back_returns_to_agent() {
+        let t = ticket(TicketState::Review);
+        let s = step(
+            &t,
+            Some(&run(1, 2)),
+            &cfg(),
+            Input::SendBack {
+                notes: "fix x".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert_eq!(s.effects, vec![prompt("send_back_prompt", Some("fix x"))]);
+        assert!(has_event(&s, "send_back"));
+        assert_eq!(s.run_delta.nudges, Some(0));
+        assert_eq!(s.run_delta.check_failures, Some(0));
+        assert!(not_allowed(step(
+            &ticket(TicketState::InProgress),
+            None,
+            &cfg(),
+            Input::SendBack { notes: "n".into() }
+        )));
+    }
+
+    #[test]
+    fn base_moved_cases() {
+        // Review + auto rebase: back to the agent.
+        let t = ticket(TicketState::Review);
+        let s = step(&t, None, &cfg(), Input::BaseMoved).unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert!(s.behind_base);
+        assert_eq!(s.effects, vec![prompt("rebase_prompt", None)]);
+        assert!(has_event(&s, "behind_base"));
+
+        // Review without auto rebase: just flag.
+        let c = BoardConfig {
+            auto_rebase_on_behind: false,
+            ..cfg()
+        };
+        let s = step(&t, None, &c, Input::BaseMoved).unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert!(s.behind_base);
+        assert!(s.effects.is_empty());
+
+        // InProgress: queue a rebase prompt.
+        let t = ticket(TicketState::InProgress);
+        let s = step(&t, None, &cfg(), Input::BaseMoved).unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert!(s.behind_base);
+        assert_eq!(
+            s.effects,
+            vec![Effect::QueuePrompt("rebase_prompt".into(), None)]
+        );
+
+        // Backlog / Done: nothing.
+        for st in [TicketState::Backlog, TicketState::Done] {
+            let t = ticket(st);
+            assert_noop(&t, &step(&t, None, &cfg(), Input::BaseMoved).unwrap());
+        }
+    }
+
+    #[test]
+    fn review_to_done_drag_is_approve() {
+        let t = ticket(TicketState::Review);
+        let drag = step(
+            &t,
+            None,
+            &cfg(),
+            Input::ManualMove {
+                to: TicketState::Done,
+            },
+        )
+        .unwrap();
+        let approve = step(&t, None, &cfg(), Input::Approve).unwrap();
+        assert_eq!(drag, approve);
+    }
+
+    #[test]
+    fn illegal_drag_rejected() {
+        let cases = [
+            (TicketState::Backlog, TicketState::Review),
+            (TicketState::Backlog, TicketState::InProgress),
+            (TicketState::Backlog, TicketState::Done),
+            (TicketState::InProgress, TicketState::Done),
+            (TicketState::InProgress, TicketState::Review),
+            (TicketState::Blocked, TicketState::Done),
+            (TicketState::Review, TicketState::InProgress),
+            (TicketState::Done, TicketState::Backlog),
+            (TicketState::Done, TicketState::Review),
+        ];
+        for (from, to) in cases {
+            assert!(
+                not_allowed(step(&ticket(from), None, &cfg(), Input::ManualMove { to })),
+                "{from:?}->{to:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reset_from_blocked_stops_and_removes() {
+        let t = blocked(BLOCK_STOPPED);
+        let s = step(&t, Some(&run(1, 1)), &cfg(), Input::ResetToBacklog).unwrap();
+        assert_eq!(s.to, TicketState::Backlog);
+        assert_eq!(s.blocked_reason, None);
+        assert_eq!(s.sub_status, None);
+        assert_eq!(
+            s.effects,
+            vec![
+                Effect::StopAgent,
+                Effect::RemoveWorktree {
+                    delete_branch: true
+                }
+            ]
+        );
+        assert_eq!(s.run_delta.ended.as_deref(), Some("reset"));
+        // Manual drag to Backlog behaves identically from Blocked/InProgress/Review.
+        for st in [
+            TicketState::Blocked,
+            TicketState::InProgress,
+            TicketState::Review,
+        ] {
+            let t = ticket(st);
+            let a = step(
+                &t,
+                Some(&run(0, 0)),
+                &cfg(),
+                Input::ManualMove {
+                    to: TicketState::Backlog,
+                },
+            )
+            .unwrap();
+            let b = step(&t, Some(&run(0, 0)), &cfg(), Input::ResetToBacklog).unwrap();
+            assert_eq!(a, b);
+        }
+        assert!(not_allowed(step(
+            &ticket(TicketState::Done),
+            None,
+            &cfg(),
+            Input::ResetToBacklog
+        )));
+    }
+
+    #[test]
+    fn notify_respects_config() {
+        let c = BoardConfig {
+            notify_on: vec![],
+            ..cfg()
+        };
+        let t = ticket(TicketState::InProgress);
+        let s = step(&t, None, &c, submit(true, false)).unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert!(!s.effects.iter().any(|e| matches!(e, Effect::Notify(_))));
+    }
+
+    #[test]
+    fn state_event_payload() {
+        let s = step(&ticket(TicketState::Backlog), None, &cfg(), Input::Start).unwrap();
+        let (_, p) = s.events.iter().find(|(k, _)| k == "state").unwrap();
+        assert_eq!(p["from"], "backlog");
+        assert_eq!(p["to"], "in_progress");
+        assert!(p["reason"].is_string());
+    }
+}
