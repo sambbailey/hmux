@@ -185,7 +185,18 @@ impl TicketHost for AppTicketHost {
             let s = lock(&app_state.settings);
             (s.banners, s.sound)
         };
+        let event = |sound: bool, toast: bool| AgentToastEvent {
+            agent_id: agent_id.clone(),
+            title: title.clone(),
+            body: ticket.title.clone(),
+            kind: kind.to_string(),
+            sound,
+            toast,
+        };
+        let mut sink = AppSink(self.app.clone());
         if !banners {
+            // Still recorded in the notification center.
+            sink.agent_toast(event(false, false));
             return;
         }
         refresh_app_active(&self.app, &app_state.core);
@@ -197,19 +208,16 @@ impl TicketHost for AppTicketHost {
             })
         };
         match surface {
-            AlertSurface::Banner => app_state.notifier.notify(Banner {
-                agent_id,
-                title,
-                body: ticket.title.clone(),
-                sound,
-            }),
-            AlertSurface::Toast => AppSink(self.app.clone()).agent_toast(AgentToastEvent {
-                agent_id,
-                title,
-                body: ticket.title.clone(),
-                kind: kind.to_string(),
-                sound,
-            }),
+            AlertSurface::Banner => {
+                app_state.notifier.notify(Banner {
+                    agent_id: agent_id.clone(),
+                    title: title.clone(),
+                    body: ticket.title.clone(),
+                    sound,
+                });
+                sink.agent_toast(event(false, false));
+            }
+            AlertSurface::Toast => sink.agent_toast(event(sound, true)),
             AlertSurface::None => {}
         }
     }

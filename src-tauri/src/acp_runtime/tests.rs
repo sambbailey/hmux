@@ -870,6 +870,7 @@ fn active_unfocused_sdk_alert_toasts_instead_of_banner() {
     let toasts = lock(&f.sink.toasts).clone();
     assert_eq!(toasts[0].agent_id, f.id);
     assert_eq!(toasts[0].kind, "needs-you");
+    assert!(toasts[0].toast);
     assert!(lock(&f.banners.0).is_empty(), "{:?}", lock(&f.banners.0));
     f.rt.cancel(&f.id);
 }
@@ -900,7 +901,9 @@ fn stale_active_view_is_refreshed_so_sdk_alert_banners() {
     *lock(&f.sink.window_active) = Some(false);
     f.rt.prompt(&f.id, "go").unwrap();
     wait_for("banner", || !lock(&f.banners.0).is_empty());
-    assert!(lock(&f.sink.toasts).is_empty(), "{:?}", lock(&f.sink.toasts));
+    // Recorded for the notification center, but no in-app toast.
+    let toasts = lock(&f.sink.toasts).clone();
+    assert!(toasts.iter().all(|t| !t.toast && !t.sound), "{toasts:?}");
     f.rt.cancel(&f.id);
 }
 
