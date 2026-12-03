@@ -116,8 +116,10 @@ function fileRows(f: FileChangeDto): DiffRow[] | null {
         <button type="button" class="btn" (click)="openTab.emit(ticket().agentId!)">Open tab</button>
       }
       <span class="spacer"></span>
-      @if (ticket().behindBase) {
-        <span class="muted">Behind the base branch.</span>
+      @if (conflicts().length) {
+        <span class="muted conflicts" [title]="conflicts().join('\n')">Conflicts with {{ ticket().baseBranch || 'the base branch' }}: {{ conflicts().join(', ') }}</span>
+      } @else if (ticket().behindBase) {
+        <span class="muted">Behind the base branch; merged in on approve.</span>
       }
       @if (confirmingDelete()) {
         <span class="muted">Stops its agent and deletes its worktree and branch, including any commits.</span>
@@ -128,7 +130,7 @@ function fileRows(f: FileChangeDto): DiffRow[] | null {
           <button type="button" class="btn danger" (click)="confirmingDelete.set(true)">Delete</button>
         }
         <button type="button" class="btn" [disabled]="!notes().trim() || busy()" (click)="sendBack()">Send back</button>
-        @if (ticket().behindBase) {
+        @if (conflicts().length) {
           <button type="button" class="btn primary" [disabled]="busy()" (click)="rebase()">Rebase first</button>
         } @else {
           <button type="button" class="btn primary" [disabled]="busy()" (click)="approve()">Approve &amp; merge</button>
@@ -183,6 +185,7 @@ export class ReviewDrawerComponent {
   protected readonly loadError = signal('');
   protected readonly actionError = signal('');
   protected readonly checkText = checkSummary;
+  protected readonly conflicts = computed(() => this.ticket().baseConflicts ?? []);
   protected readonly check = computed(() => this.detail()?.checks.at(-1) ?? null);
   protected readonly hasReviewed = computed(() => !!this.detail()?.run?.reviewedSha);
   protected readonly summary = computed(() => {

@@ -29,9 +29,21 @@ describe('TicketCardComponent', () => {
   });
 
   it('shows badges', () => {
-    const el = render({ behindBase: true, checksFailing: true, retries: 2, proposed: true, createdByLabel: 'T-1' });
+    const el = render({
+      behindBase: true, baseConflicts: ['a.ts'], baseBranch: 'master',
+      checksFailing: true, retries: 2, proposed: true, createdByLabel: 'T-1',
+    });
     const tags = [...el.querySelectorAll('.hmx-tag')].map((n) => n.textContent?.trim());
-    expect(tags).toEqual(['behind base', 'checks failing', 'retries 2/3', 'proposed', 'from T-1']);
+    expect(tags).toEqual(['conflicts with master', 'checks failing', 'retries 2/3', 'proposed', 'from T-1']);
+  });
+
+  it('shows no badge for a clean behind-base ticket, only for conflicts', () => {
+    const clean = render({ behindBase: true, baseConflicts: [] });
+    expect(clean.querySelector('.badges')).toBeNull();
+    const conflicted = render({ behindBase: true, baseConflicts: ['a.ts', 'b.ts'], baseBranch: 'master' });
+    const tag = conflicted.querySelector('.hmx-tag') as HTMLElement;
+    expect(tag.textContent?.trim()).toBe('conflicts with master');
+    expect(tag.title).toBe('a.ts\nb.ts');
   });
 
   it('shows the merge error on a review card', () => {

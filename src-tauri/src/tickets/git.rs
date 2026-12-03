@@ -286,6 +286,91 @@ pub fn merge(
     }
 }
 
+/// `git merge-tree --write-tree` of `a` and `b`: `Ok(tree)` when they merge
+/// cleanly, `Err(paths)` with the conflicting paths otherwise. Touches no
+/// checkout and no ref.
+fn merge_tree(repo: &Path, a: &str, b: &str) -> Result<Result<String, Vec<String>>, MergeError> {
+    let fail = |m: String| MergeError::Other(m);
+    let o = raw(repo, &["merge-tree", "--write-tree", "--name-only", a, b])
+        .map_err(|e| fail(e.to_string()))?;
+    let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
+    match o.status.code() {
+        Some(0) => {}
+        Some(1) => {
+            let mut paths: Vec<String> = Vec::new();
+            for l in stdout.lines().skip(1).take_while(|l| !l.is_empty()) {
+                if !paths.iter().any(|p| p == l) {
+                    paths.push(l.to_string());
+                }
+            }
+            return Ok(Err(paths));
+        }
+        _ => return Err(fail(format!("git merge-tree failed: {}", stderr_of(&o)))),
+    }
+    let tree = stdout.lines().next().unwrap_or("").trim().to_string();
+    if tree.is_empty() {
+        return Err(fail("git merge-tree returned no tree".into()));
+    }
+    Ok(Ok(tree))
+}
+
+/// Paths that would conflict if `base` were merged into `branch` (empty when
+/// they merge cleanly). Read-only: no checkout or ref is touched.
+pub fn conflicts_with(repo: &Path, base: &str, branch: &str) -> Result<Vec<String>> {
+    match merge_tree(repo, base, branch) {
+        Ok(Ok(_)) => Ok(Vec::new()),
+        Ok(Err(paths)) => Ok(paths),
+        Err(e) => Err(anyhow!("{e}")),
+    }
+}
+
+/// Outcome of [`catch_up`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatchUp {
+    /// `base_tip` is now merged into the branch.
+    Merged,
+    /// The merge conflicted on these paths; the worktree is back where it was.
+    Conflict(Vec<String>),
+    /// The board left the worktree alone (uncommitted changes, another branch
+    /// checked out); the reason is for the agent.
+    Refused(String),
+}
+
+/// Merge `base_tip` (the tip of `base`) into `branch`, checked out in the
+/// worktree `wt`, with `git merge --no-edit`. Only runs in a clean worktree
+/// on `branch`, so it can never lose uncommitted work; a failed merge is
+/// rolled back to the commit it started from.
+pub fn catch_up(wt: &Path, branch: &str, base: &str, base_tip: &str) -> Result<CatchUp> {
+    if current_branch(wt).as_deref() != Some(branch) {
+        return Ok(CatchUp::Refused(format!(
+            "{} does not have {branch} checked out",
+            wt.display()
+        )));
+    }
+    if is_dirty(wt) {
+        return Ok(CatchUp::Refused(format!(
+            "{branch} has uncommitted changes, so the board did not merge {base} into it"
+        )));
+    }
+    let before = rev(wt, "HEAD")?;
+    let msg = format!("Merge branch '{base}' into {branch}");
+    let o = raw(wt, &["merge", "--no-edit", "-m", &msg, base_tip])?;
+    if o.status.success() {
+        return Ok(CatchUp::Merged);
+    }
+    let unmerged = git(wt, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
+    let paths: Vec<String> = unmerged.lines().map(str::to_string).collect();
+    // Clean when we began, so going back to `before` loses nothing.
+    let _ = raw(wt, &["merge", "--abort"]);
+    if rev(wt, "HEAD").is_ok_and(|h| h == before) {
+        let _ = git(wt, &["reset", "--hard", &before]);
+    }
+    if paths.is_empty() {
+        return Err(anyhow!("git merge {base} failed: {}", stderr_of(&o)));
+    }
+    Ok(CatchUp::Conflict(paths))
+}
+
 /// Build the commit `base` should move to when `tip` is merged into `old`,
 /// without moving any ref. For ff-only that is `tip` itself.
 fn build_merge_commit(
@@ -305,29 +390,10 @@ fn build_merge_commit(
         }
         return Ok(tip.to_string());
     }
-    let o = raw(
-        repo,
-        &["merge-tree", "--write-tree", "--name-only", old, tip],
-    )
-    .map_err(|e| fail(e.to_string()))?;
-    let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
-    match o.status.code() {
-        Some(0) => {}
-        Some(1) => {
-            let mut paths: Vec<String> = Vec::new();
-            for l in stdout.lines().skip(1).take_while(|l| !l.is_empty()) {
-                if !paths.iter().any(|p| p == l) {
-                    paths.push(l.to_string());
-                }
-            }
-            return Err(MergeError::Conflict(paths));
-        }
-        _ => return Err(fail(format!("git merge-tree failed: {}", stderr_of(&o)))),
-    }
-    let tree = stdout.lines().next().unwrap_or("").trim().to_string();
-    if tree.is_empty() {
-        return Err(fail("git merge-tree returned no tree".into()));
-    }
+    let tree = match merge_tree(repo, old, tip)? {
+        Ok(tree) => tree,
+        Err(paths) => return Err(MergeError::Conflict(paths)),
+    };
     let mut args = vec!["commit-tree", tree.as_str(), "-p", old];
     if style == MergeStyle::NoFf {
         args.extend(["-p", tip]);

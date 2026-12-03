@@ -105,6 +105,10 @@ pub struct Ticket {
     /// (see `screenshots`). Attached to the agent's first prompt.
     #[serde(default)]
     pub screenshots: Vec<String>,
+    /// Paths that conflict when the base is merged into the branch (from
+    /// `git merge-tree`). Empty when the branch is up to date or merges cleanly.
+    #[serde(default)]
+    pub base_conflicts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

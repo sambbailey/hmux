@@ -16,6 +16,11 @@ function str(payload: unknown, key: string): string {
   return typeof v === 'string' ? v : '';
 }
 
+function strs(payload: unknown, key: string): string {
+  const v = (payload as Record<string, unknown> | null)?.[key];
+  return Array.isArray(v) ? v.filter((x) => typeof x === 'string').join(', ') : '';
+}
+
 /** One timeline line for a ticket event: a short label and optional detail text. */
 export function eventLine(e: TicketEventDto): { label: string; detail: string } {
   const p = e.payload;
@@ -34,6 +39,8 @@ export function eventLine(e: TicketEventDto): { label: string; detail: string } 
     case 'merge_error': return { label: 'Merge failed', detail: str(p, 'error') };
     case 'merge_conflict': return { label: 'Merge conflict', detail: str(p, 'error') };
     case 'behind_base': return { label: 'Behind base branch', detail: '' };
+    case 'base_conflict': return { label: 'Conflicts with base', detail: strs(p, 'paths') };
+    case 'caught_up': return { label: `Merged ${str(p, 'base') || 'base'} in`, detail: '' };
     case 'nudge': return { label: 'Nudged', detail: '' };
     case 'error': return { label: 'Error', detail: str(p, 'error') };
     default: return { label: e.kind.replace(/_/g, ' '), detail: '' };

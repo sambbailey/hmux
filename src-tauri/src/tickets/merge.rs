@@ -1,6 +1,12 @@
 //! Approve and the behind-base flow: the merge itself runs on a worker
 //! thread; its outcome (and any re-run of the checks first) is fed back to
 //! the state machine as inputs.
+//!
+//! A branch that lacks the base tip is caught up by the board, not the
+//! agent: when the base moves, `git merge-tree` tells whether the branch
+//! still merges cleanly (only a real conflict is flagged). On approve a clean
+//! branch gets the base merged into it in its worktree, the checks run on the
+//! combined code, and it lands. Only a conflict goes back to the agent.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -8,11 +14,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{anyhow, Result};
 
-use super::config::{self, BoardConfig, RerunChecks};
+use super::config::{self, RerunChecks};
 use super::effects::vars;
 use super::engine::{lock, snapshot, TicketEngine};
-use super::git::{self, MergeError};
-use super::machine::{busy, Input};
+use super::git::{self, CatchUp, MergeError};
+use super::machine::Input;
 use super::prompt;
 use super::{Run, Ticket, TicketState};
 use crate::acp_runtime::worktree;
@@ -29,28 +35,34 @@ fn repo_lock(repo: &Path) -> Arc<Mutex<()>> {
 pub(super) struct BranchFacts {
     pub lacks_base: bool,
     pub tip: String,
+    /// Paths that conflict with the base (empty when it merges cleanly).
+    pub conflicts: Vec<String>,
+}
+
+/// How many times a merge catches up with a base that keeps moving before
+/// it gives up.
+const CATCH_UP_TRIES: u32 = 3;
+
+/// Result of one catch-up attempt in `merge_run`.
+enum CatchUpStep {
+    /// The branch already contains the base tip.
+    UpToDate,
+    /// The board merged the base into the branch.
+    Merged,
+    /// Handed back to the state machine (conflict or worktree not clean).
+    Stopped,
 }
 
 impl TicketEngine {
-    /// Approve a Review ticket. A branch that lacks the base tip goes through
-    /// the rebase flow instead; otherwise the merge starts (its pre-merge
-    /// checks run on the worker, see `merge_run`).
+    /// Approve a Review ticket: the merge worker catches the branch up with
+    /// its base first when needed (see `merge_run`).
     pub fn approve(&self, project: &str, id: u32) -> Result<Ticket> {
-        let ticket = self
-            .with_db(|db| db.ticket(project, id))?
-            .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
-        if ticket.state == TicketState::Review && !busy(&ticket) {
-            if let Some(f) = self.branch_facts(project, id) {
-                if f.lacks_base {
-                    return self.input(project, id, Input::BaseMoved);
-                }
-            }
-        }
         self.input(project, id, Input::Approve)
     }
 
-    /// The ticket's branch tip and whether it lacks its base's current tip.
-    /// `None` when there is no run, repo or readable branch.
+    /// The ticket's branch tip, whether it lacks its base's current tip and,
+    /// if so, what would conflict. `None` when there is no run, repo or
+    /// readable branch.
     pub(super) fn branch_facts(&self, project: &str, id: u32) -> Option<BranchFacts> {
         let (run, cfg) = self
             .with_db(|db| {
@@ -68,9 +80,16 @@ impl TicketEngine {
             git::rev(&repo, &format!("refs/heads/{}", cfg.base_branch.as_ref()?)).ok()?;
         let branch_ref = format!("refs/heads/{}", run.branch);
         let tip = git::rev(&repo, &branch_ref).ok()?;
+        let lacks_base = !git::contains(&repo, &branch_ref, &base_tip);
+        let conflicts = if lacks_base {
+            conflicts_logged(&repo, &base_tip, &branch_ref, project, id)
+        } else {
+            Vec::new()
+        };
         Some(BranchFacts {
-            lacks_base: !git::contains(&repo, &branch_ref, &base_tip),
+            lacks_base,
             tip,
+            conflicts,
         })
     }
 
@@ -80,8 +99,9 @@ impl TicketEngine {
             .and_then(|d| worktree::repo_root(&d))
     }
 
-    /// Worker for `Effect::Merge`: re-run the checks when configured, merge,
-    /// and report the outcome as `MergeOk` / `MergeFailed` / `ChecksFailed`.
+    /// Worker for `Effect::Merge`: catch the branch up with its base, re-run
+    /// the checks when configured, merge, and report the outcome as
+    /// `MergeOk` / `MergeFailed` / `ChecksFailed`.
     pub(super) fn merge_run(&self, project: &str, id: u32) -> Result<()> {
         let (ticket, run) = self.with_db(|db| {
             Ok::<_, anyhow::Error>((db.ticket(project, id)?, db.active_run(project, id)?))
@@ -97,54 +117,134 @@ impl TicketEngine {
             .base_branch
             .clone()
             .ok_or_else(|| anyhow!("no base branch"))?;
-        if !cfg.check_command.trim().is_empty() && rerun_needed(&cfg, &run, &repo, &base) {
-            let (passed, tail) = self.check_once(project, &run, &cfg)?;
-            if !passed {
-                return self
-                    .apply(project, id, Input::ChecksFailed { output_tail: tail })
-                    .map(|_| ());
-            }
-        }
-        // One merge at a time per repo. Checks above ran outside the lock, so the
-        // base may have moved since: look again before merging.
-        let repo_guard = repo_lock(&repo);
-        let _merging = lock(&repo_guard);
-        let branch_ref = format!("refs/heads/{}", run.branch);
-        let base_tip = git::rev(&repo, &format!("refs/heads/{base}"))?;
-        if !git::contains(&repo, &branch_ref, &base_tip) {
-            let moved = Input::MergeFailed {
-                error: format!("{base} moved while merging; rebase needed"),
-                conflict: false,
+        let has_checks = !cfg.check_command.trim().is_empty();
+        let mut caught_up = false;
+        for attempt in 0..CATCH_UP_TRIES {
+            let merged_now = match self.catch_up(project, id, &run, &repo, &base)? {
+                CatchUpStep::UpToDate => false,
+                CatchUpStep::Merged => true,
+                CatchUpStep::Stopped => return Ok(()),
             };
-            self.apply(project, id, moved)?;
-            return self.apply(project, id, Input::BaseMoved).map(|_| ());
+            caught_up |= merged_now;
+            // The first pass follows the config; later passes only re-check
+            // code that changed (a new catch-up merge).
+            let rerun = has_checks
+                && match cfg.rerun_checks_before_merge {
+                    RerunChecks::Never => false,
+                    _ if merged_now => true,
+                    _ if attempt > 0 => false,
+                    RerunChecks::Always => true,
+                    RerunChecks::WhenBaseMoved => base_moved(&run, &repo, &base),
+                };
+            if rerun {
+                let (passed, tail) = self.check_once(project, &run, &cfg)?;
+                if !passed {
+                    let output_tail = if caught_up {
+                        format!(
+                            "These checks failed after the board merged {base} into {} \
+                             (catching up to {base}); they may be failing because of \
+                             how your changes combine with {base}.\n\n{tail}",
+                            run.branch
+                        )
+                    } else {
+                        tail
+                    };
+                    return self
+                        .apply(project, id, Input::ChecksFailed { output_tail })
+                        .map(|_| ());
+                }
+            }
+            // One merge at a time per repo. Catch-up and checks ran outside the
+            // lock, so the base may have moved since: look again before merging.
+            let repo_guard = repo_lock(&repo);
+            let _merging = lock(&repo_guard);
+            let branch_ref = format!("refs/heads/{}", run.branch);
+            let base_tip = git::rev(&repo, &format!("refs/heads/{base}"))?;
+            if !git::contains(&repo, &branch_ref, &base_tip) {
+                continue; // moved again: catch up again
+            }
+            let msg = prompt::render(
+                &cfg.merge_message_template,
+                &vars(&ticket, Some(&run), &cfg, "", ""),
+            );
+            // A dirty base checkout only blocks when its changes overlap the
+            // merge (see `git::merge`); the owner has to resolve that, so no retry.
+            let input = match git::merge(&repo, &base, &run.branch, cfg.merge_style, &msg) {
+                Ok(_) => Input::MergeOk,
+                Err(e @ MergeError::Dirty(..)) => Input::MergeFailed {
+                    error: e.to_string(),
+                    conflict: false,
+                },
+                Err(e @ MergeError::Conflict(_)) => Input::MergeFailed {
+                    error: e.to_string(),
+                    conflict: true,
+                },
+                Err(MergeError::Other(error)) => Input::MergeFailed {
+                    error,
+                    conflict: false,
+                },
+            };
+            return self.apply(project, id, input).map(|_| ());
         }
-        let msg = prompt::render(
-            &cfg.merge_message_template,
-            &vars(&ticket, Some(&run), &cfg, "", ""),
-        );
-        // A dirty base checkout only blocks when its changes overlap the
-        // merge (see `git::merge`); the owner has to resolve that, so no retry.
-        let input = match git::merge(&repo, &base, &run.branch, cfg.merge_style, &msg) {
-            Ok(_) => Input::MergeOk,
-            Err(e @ MergeError::Dirty(..)) => Input::MergeFailed {
-                error: e.to_string(),
-                conflict: false,
-            },
-            Err(e @ MergeError::Conflict(_)) => Input::MergeFailed {
-                error: e.to_string(),
-                conflict: true,
-            },
-            Err(MergeError::Other(error)) => Input::MergeFailed {
-                error,
-                conflict: false,
-            },
+        let gave_up = Input::MergeFailed {
+            error: format!("{base} kept moving while catching up; approve again"),
+            conflict: false,
         };
-        self.apply(project, id, input).map(|_| ())
+        self.apply(project, id, gave_up).map(|_| ())
+    }
+
+    /// One catch-up attempt for a merging ticket: nothing to do when the
+    /// branch contains the base tip; otherwise merge the base into it in its
+    /// worktree when that is clean, or hand a conflict (or a worktree the
+    /// board must not touch) to the state machine, which prompts the agent.
+    fn catch_up(
+        &self,
+        project: &str,
+        id: u32,
+        run: &Run,
+        repo: &Path,
+        base: &str,
+    ) -> Result<CatchUpStep> {
+        let base_tip = git::rev(repo, &format!("refs/heads/{base}"))?;
+        let branch_ref = format!("refs/heads/{}", run.branch);
+        if git::contains(repo, &branch_ref, &base_tip) {
+            return Ok(CatchUpStep::UpToDate);
+        }
+        let conflicts = git::conflicts_with(repo, &base_tip, &branch_ref)?;
+        let outcome = if conflicts.is_empty() {
+            git::catch_up(&run.worktree_path, &run.branch, base, &base_tip)?
+        } else {
+            CatchUp::Conflict(conflicts)
+        };
+        let error = match outcome {
+            CatchUp::Merged => {
+                self.apply(
+                    project,
+                    id,
+                    Input::CaughtUp {
+                        base: base.to_string(),
+                    },
+                )?;
+                return Ok(CatchUpStep::Merged);
+            }
+            CatchUp::Conflict(paths) => {
+                let error = format!("conflicts with {base} in {}", paths.join(", "));
+                self.apply(project, id, Input::BaseMoved { conflicts: paths })?;
+                error
+            }
+            CatchUp::Refused(reason) => reason,
+        };
+        let input = Input::MergeFailed {
+            error,
+            conflict: true,
+        };
+        self.apply(project, id, input)?;
+        Ok(CatchUpStep::Stopped)
     }
 
     /// After a merge: every other in-flight ticket whose branch lacks the new
-    /// base tip is told its base moved.
+    /// base tip is told its base moved, with what (if anything) would conflict.
+    /// No agent is interrupted for a clean move.
     pub(super) fn flag_behind_base_others(&self, project: &str, merged: u32, base: &str) {
         let Some(repo) = self.repo_of(project) else {
             return;
@@ -169,19 +269,24 @@ impl TicketEngine {
             if git::contains(&repo, &branch_ref, &base_tip) {
                 continue;
             }
-            if let Err(e) = self.apply(project, t.id, Input::BaseMoved) {
+            let conflicts = conflicts_logged(&repo, &base_tip, &branch_ref, project, t.id);
+            if let Err(e) = self.apply(project, t.id, Input::BaseMoved { conflicts }) {
                 eventlog::log(format!("base moved on {project}/T-{}: {e:#}", t.id));
             }
         }
     }
 }
 
-fn rerun_needed(cfg: &BoardConfig, run: &Run, repo: &std::path::Path, base: &str) -> bool {
-    match cfg.rerun_checks_before_merge {
-        RerunChecks::Always => true,
-        RerunChecks::Never => false,
-        RerunChecks::WhenBaseMoved => {
-            git::rev(repo, &format!("refs/heads/{base}")).map_or(true, |tip| tip != run.base_sha)
-        }
-    }
+/// `git::conflicts_with`, logging (and treating as clean) a failure: the
+/// approve-time catch-up looks again before anything is merged.
+fn conflicts_logged(repo: &Path, base_tip: &str, branch: &str, project: &str, id: u32) -> Vec<String> {
+    git::conflicts_with(repo, base_tip, branch).unwrap_or_else(|e| {
+        eventlog::log(format!("merge-tree {project}/T-{id}: {e:#}"));
+        Vec::new()
+    })
+}
+
+/// The base has moved since the run started.
+fn base_moved(run: &Run, repo: &Path, base: &str) -> bool {
+    git::rev(repo, &format!("refs/heads/{base}")).map_or(true, |tip| tip != run.base_sha)
 }

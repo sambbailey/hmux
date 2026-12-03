@@ -180,6 +180,7 @@ impl TicketEngine {
                 // The machine clears the flag on entering Review; the branch decides.
                 if step.to == TicketState::Review || (is_submit && step.behind_base) {
                     step.behind_base = f.lacks_base;
+                    step.base_conflicts = f.conflicts.clone();
                 }
             }
             let now = self.host().now_ms();
@@ -213,6 +214,7 @@ impl TicketEngine {
                     t.sub_status = step.sub_status.clone();
                     t.blocked_reason = step.blocked_reason.clone();
                     t.behind_base = step.behind_base;
+                    t.base_conflicts = step.base_conflicts.clone();
                     t.updated_ms = now;
                     Ok(step.events.clone())
                 },

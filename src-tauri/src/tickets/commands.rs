@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use super::config::{self, SaveError};
-use super::engine::TicketEngine;
+use super::engine::{snapshot, TicketEngine};
 use super::git::{self, FileChange};
 use super::machine::{block_kind, Input};
 use super::screenshots;
@@ -33,7 +33,12 @@ pub struct TicketDto {
     pub created_by_label: Option<String>,
     pub proposed: bool,
     pub progress: Option<String>,
+    /// The branch lacks the base tip. Quiet: the board catches up on approve.
     pub behind_base: bool,
+    /// Paths that conflict with the base; only these need the agent.
+    pub base_conflicts: Vec<String>,
+    /// The run's base branch, set when `base_conflicts` is non-empty.
+    pub base_branch: Option<String>,
     pub created_ms: u64,
     pub updated_ms: u64,
     pub agent_id: Option<String>,
@@ -175,6 +180,12 @@ fn ticket_dto(
         proposed: t.proposed,
         progress: t.progress.clone(),
         behind_base: t.behind_base,
+        base_conflicts: t.base_conflicts.clone(),
+        base_branch: if t.base_conflicts.is_empty() {
+            None
+        } else {
+            run.and_then(snapshot).and_then(|c| c.base_branch)
+        },
         created_ms: t.created_ms,
         updated_ms: t.updated_ms,
         agent_id: run.map(|r| r.agent_id.clone()),
