@@ -84,6 +84,9 @@ export class BoardService {
   create(title: string, description: string, acceptance: string): Promise<void> {
     return this.act(() => this.api.ticketCreate(this.id(), title.trim(), description, acceptance));
   }
+  gitInit(): Promise<void> {
+    return this.act(() => this.api.boardGitInit(this.id()));
+  }
   reorder(ids: number[]): Promise<void> {
     return this.act(() => this.api.ticketReorder(this.id(), ids));
   }

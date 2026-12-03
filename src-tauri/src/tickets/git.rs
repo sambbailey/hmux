@@ -24,6 +24,57 @@ fn stderr_of(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).trim().to_string()
 }
 
+/// Make `dir` a git repo on `main` with its current files as the first commit.
+pub fn init_repo(dir: &Path) -> Result<()> {
+    init_repo_with(dir, &[])
+}
+
+/// `cfg` is extra `git -c k=v` pairs (tests pin an identity and hooks).
+fn init_repo_with(dir: &Path, cfg: &[&str]) -> Result<()> {
+    if !dir.is_dir() {
+        return Err(anyhow!("{} is not a folder", dir.display()));
+    }
+    if crate::acp_runtime::worktree::repo_root(dir).is_some() {
+        return Err(anyhow!("{} is already in a git repo", dir.display()));
+    }
+    let run = |args: &[&str]| -> Result<()> {
+        let o = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(cfg)
+            .args(args)
+            .output()?;
+        if o.status.success() {
+            Ok(())
+        } else {
+            let (e, so) = (stderr_of(&o), String::from_utf8_lossy(&o.stdout));
+            Err(anyhow!(
+                "{}",
+                if e.is_empty() {
+                    so.trim().to_string()
+                } else {
+                    e
+                }
+            ))
+        }
+    };
+    run(&["init", "-q", "-b", "main"])?;
+    let made = run(&["add", "-A"]).and_then(|()| {
+        let nothing = raw(dir, &["status", "--porcelain"]).is_ok_and(|o| o.stdout.is_empty());
+        if nothing {
+            run(&["commit", "-q", "--allow-empty", "-m", "Initial commit"])
+        } else {
+            run(&["commit", "-q", "-m", "Initial commit"])
+        }
+    });
+    if let Err(e) = made {
+        // Nothing half-done: drop the repo we just created.
+        let _ = std::fs::remove_dir_all(dir.join(".git"));
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Checked-out branch of `repo`; `None` when detached or not a repo.
 pub fn current_branch(repo: &Path) -> Option<String> {
     git(repo, &["symbolic-ref", "--short", "-q", "HEAD"])
@@ -730,5 +781,93 @@ mod tests {
         delete_branch(d.path(), "gone").unwrap();
         assert!(out(d.path(), &["branch", "--list", "gone"]).is_empty());
         assert!(delete_branch(d.path(), "gone").is_err());
+    }
+
+    /// Identity + no signing/hooks, so commits work on any machine.
+    const TEST_CFG: &[&str] = &[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ];
+
+    #[test]
+    fn init_repo_creates_main_with_initial_commit() {
+        if !have_git() {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "a.txt", "a");
+        write(d.path(), "sub/b.txt", "b");
+        write(d.path(), ".gitignore", "secret.txt\n");
+        write(d.path(), "secret.txt", "s");
+        init_repo_with(d.path(), TEST_CFG).unwrap();
+        assert_eq!(current_branch(d.path()).as_deref(), Some("main"));
+        assert_eq!(out(d.path(), &["log", "--format=%s"]), "Initial commit");
+        let files = out(d.path(), &["ls-tree", "-r", "--name-only", "HEAD"]);
+        assert!(files.contains("a.txt") && files.contains("sub/b.txt"));
+        assert!(!files.contains("secret.txt"));
+    }
+
+    #[test]
+    fn init_repo_empty_dir_makes_empty_commit() {
+        if !have_git() {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        init_repo_with(d.path(), TEST_CFG).unwrap();
+        assert_eq!(out(d.path(), &["rev-list", "--count", "HEAD"]), "1");
+        assert_eq!(current_branch(d.path()).as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn init_repo_refuses_inside_existing_repo() {
+        let Some(d) = init() else { return };
+        let sub = d.path().join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        assert!(init_repo_with(&sub, TEST_CFG).is_err());
+        assert!(init_repo_with(d.path(), TEST_CFG).is_err());
+        assert!(!sub.join(".git").exists());
+        assert!(init_repo_with(&d.path().join("missing"), TEST_CFG).is_err());
+    }
+
+    #[test]
+    fn init_repo_failure_leaves_no_git_dir() {
+        if !have_git() {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "a.txt", "a");
+        // A failing pre-commit hook makes the commit fail deterministically.
+        let hooks = tempfile::tempdir().unwrap();
+        let hook = hooks.path().join("pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\necho nope >&2\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let hp = format!("core.hooksPath={}", hooks.path().display());
+        let err = init_repo_with(
+            d.path(),
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                &hp,
+            ],
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("nope"), "{err:#}");
+        assert!(!d.path().join(".git").exists());
+        assert!(d.path().join("a.txt").exists());
     }
 }

@@ -779,6 +779,9 @@ export class HmuxApi {
   boardState(workspaceId: string): Promise<BoardDto> {
     return invoke<BoardDto>('board_state', { workspaceId });
   }
+  boardGitInit(workspaceId: string): Promise<void> {
+    return invoke<void>('board_git_init', { workspaceId });
+  }
   ticketCreate(workspaceId: string, title: string, description: string, acceptance: string): Promise<TicketDto> {
     return invoke<TicketDto>('ticket_create', { workspaceId, title, description, acceptance });
   }

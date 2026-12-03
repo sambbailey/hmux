@@ -794,6 +794,9 @@ export class MockHmuxApi implements Api {
     Object.assign(t, fields);
     this.boardChanged(workspaceId);
   }
+  async boardGitInit(workspaceId: string): Promise<void> {
+    this.boardChanged(workspaceId);
+  }
   async ticketReorder(workspaceId: string, ids: number[]): Promise<void> {
     const b = this.boardOf(workspaceId);
     ids.forEach((id, i) => (this.ticketOf(workspaceId, id).position = i));

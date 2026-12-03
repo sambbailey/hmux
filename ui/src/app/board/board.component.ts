@@ -45,6 +45,10 @@ function errText(e: unknown): string {
           <div class="empty">
             <h2>This project needs a git repo for the board</h2>
             <p>Tickets run in their own git worktrees.</p>
+            <button type="button" class="init-btn" [disabled]="initing()" (click)="initRepo()">Initialise git repo</button>
+            @if (initError()) {
+              <p class="err" role="alert">{{ initError() }}</p>
+            }
           </div>
         } @else {
           <div class="work">
@@ -118,6 +122,12 @@ function errText(e: unknown): string {
     .empty { margin: auto; text-align: center; color: var(--text-3); }
     .empty h2 { margin: 0 0 4px; font-size: calc(14px * var(--text-scale, 1)); font-weight: 600; color: var(--text-2); }
     .empty p { margin: 0; }
+    .init-btn {
+      margin-top: 16px; min-height: 28px; padding: 0 14px; border: 1px solid var(--primary-bg); border-radius: 6px;
+      background: var(--primary-bg); color: var(--primary-fg); font-weight: 500; font-size: calc(12px * var(--text-scale, 1));
+    }
+    .init-btn:disabled { opacity: 0.4; }
+    .empty .err { margin-top: 8px; color: var(--danger); }
   `,
 })
 export class BoardComponent implements OnInit {
@@ -164,6 +174,8 @@ export class BoardComponent implements OnInit {
   protected readonly expanded = signal(false);
   protected readonly creating = signal(false);
   protected readonly createError = signal('');
+  protected readonly initing = signal(false);
+  protected readonly initError = signal('');
   protected readonly title = signal('');
   protected readonly description = signal('');
   protected readonly acceptance = signal('');
@@ -225,6 +237,26 @@ export class BoardComponent implements OnInit {
       this.createError.set(errText(e));
     } finally {
       this.creating.set(false);
+    }
+  }
+
+  /** Make the project folder a git repo (after a native confirm); the board then refetches. */
+  protected async initRepo(): Promise<void> {
+    if (this.initing()) return;
+    const ok = await this.api.confirmAction(
+      'Create a git repo here and commit the current files as the first commit? Files matched by .gitignore are skipped.',
+      'Initialise',
+    );
+    if (!ok) return;
+    this.initing.set(true);
+    this.initError.set('');
+    try {
+      await this.svc.gitInit();
+      await this.svc.refetch();
+    } catch (e) {
+      this.initError.set(errText(e));
+    } finally {
+      this.initing.set(false);
     }
   }
 

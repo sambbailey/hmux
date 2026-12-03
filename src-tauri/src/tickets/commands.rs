@@ -371,6 +371,17 @@ pub fn ticket_update(
     Ok(())
 }
 
+/// Make the project's folder a git repo (first commit = its current files).
+pub fn board_git_init(eng: &TicketEngine, project: &str) -> Result<()> {
+    let dir = eng
+        .host()
+        .project_dir(project)
+        .ok_or_else(|| anyhow!("project folder not found"))?;
+    super::git::init_repo(&dir)?;
+    eng.after(project);
+    Ok(())
+}
+
 pub fn ticket_reorder(eng: &TicketEngine, project: &str, ids: &[u32]) -> Result<()> {
     eng.with_db(|db| db.reorder_backlog(project, ids))?;
     eng.after(project);
@@ -572,6 +583,11 @@ pub mod cmds {
     #[tauri::command(async)]
     pub fn board_state(app: AppHandle, workspace_id: String) -> Result<BoardDto, String> {
         cmd(super::board_state(&engine(&app)?, &workspace_id))
+    }
+
+    #[tauri::command(async)]
+    pub fn board_git_init(app: AppHandle, workspace_id: String) -> Result<(), String> {
+        cmd(super::board_git_init(&engine(&app)?, &workspace_id))
     }
 
     #[tauri::command(async)]

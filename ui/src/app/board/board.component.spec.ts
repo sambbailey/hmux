@@ -24,6 +24,7 @@ async function setup(b: BoardDto, over: Record<string, unknown> = {}) {
     ticketReorder: vi.fn(async () => {}),
     ticketMove: vi.fn(async () => {}),
     ticketStart: vi.fn(async () => {}),
+    boardGitInit: vi.fn(async () => {}),
     confirmAction: vi.fn(async () => true),
     onBoardChanged: vi.fn(async (cb: (e: BoardChangedEvent) => void) => {
       changed = cb;
@@ -401,5 +402,48 @@ describe('BoardComponent', () => {
     fixture.detectChanges();
     ([...el.querySelectorAll('hmx-ticket-drawer button')].find((b) => b.textContent?.trim() === 'Open tab') as HTMLElement).click();
     expect(opened).toEqual(['a9']);
+  });
+
+  describe('git init', () => {
+    const initBtn = (el: HTMLElement) =>
+      [...el.querySelectorAll<HTMLButtonElement>('.empty button')].find((b) => b.textContent!.trim() === 'Initialise git repo');
+
+    it('non-git empty state offers init', async () => {
+      const { el } = await setup(board([], { isGit: false }));
+      expect(initBtn(el)).toBeTruthy();
+    });
+
+    it('init confirms then calls api and refreshes', async () => {
+      const confirmAction = vi.fn(async (_m: string, _ok: string) => true);
+      const { el, fixture, api } = await setup(board([], { isGit: false }), { confirmAction });
+      const calls = api.boardState.mock.calls.length;
+      initBtn(el)!.click();
+      await fixture.whenStable();
+      expect(confirmAction.mock.calls[0][0]).toBe(
+        'Create a git repo here and commit the current files as the first commit? Files matched by .gitignore are skipped.',
+      );
+      expect(api.boardGitInit).toHaveBeenCalledWith('w1');
+      expect(api.boardState.mock.calls.length).toBeGreaterThan(calls);
+    });
+
+    it('declining the confirm does nothing', async () => {
+      const { el, fixture, api } = await setup(board([], { isGit: false }), { confirmAction: vi.fn(async () => false) });
+      initBtn(el)!.click();
+      await fixture.whenStable();
+      expect(api.boardGitInit).not.toHaveBeenCalled();
+    });
+
+    it('init error shown inline', async () => {
+      const { el, fixture } = await setup(board([], { isGit: false }), {
+        boardGitInit: vi.fn(async () => {
+          throw 'Author identity unknown';
+        }),
+      });
+      initBtn(el)!.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(el.querySelector('.empty .err')!.textContent).toContain('Author identity unknown');
+      expect(initBtn(el)!.disabled).toBe(false);
+    });
   });
 });

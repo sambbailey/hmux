@@ -396,6 +396,7 @@ pub fn run() {
             tickets::commands::cmds::ticket_delete,
             tickets::commands::cmds::ticket_detail,
             tickets::commands::cmds::ticket_changes,
+            tickets::commands::cmds::board_git_init,
             tickets::commands::cmds::board_config_get,
             tickets::commands::cmds::board_config_set,
             commands::focus_teammate,
