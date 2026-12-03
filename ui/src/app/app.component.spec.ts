@@ -9,6 +9,7 @@ import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.se
 import { vi } from 'vitest';
 import { MODELS, ModelChoice } from './model';
 import { BoardComponent } from './board/board.component';
+import { SettingsPanelComponent } from './settings-panel.component';
 
 @Component({ selector: 'hmx-terminal-pane', template: '' })
 class StubPane {
@@ -684,6 +685,18 @@ describe('AppComponent', () => {
       document.body.dispatchEvent(ev);
       return ev;
     };
+
+    it('project menu opens above the board page', () => {
+      // The chrome (and the popovers inside it) must out-stack the full-bleed pages in <main>.
+      const z = (cmp: any, sel: string) => {
+        const css = (cmp.ɵcmp.styles as string[]).join('\n');
+        const m = new RegExp(sel + '[^{]*\\{[^}]*?z-index:\\s*(\\d+)').exec(css);
+        return m ? Number(m[1]) : NaN;
+      };
+      const chrome = z(AppComponent, '\\.chrome');
+      expect(chrome).toBeGreaterThan(z(BoardComponent, '_nghost'));
+      expect(chrome).toBeGreaterThan(z(SettingsPanelComponent, '_nghost'));
+    });
 
     it('board open keeps panes mounted', async () => {
       setup(twoAgents);

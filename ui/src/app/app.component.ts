@@ -328,10 +328,7 @@ export type AgentToast = AgentToastEvent & { id: number };
             [attr.aria-pressed]="boardOpen() && !settingsOpen()"
             (click)="toggleBoard()"
           >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="3" width="18" height="18" rx="2"/>
-              <path d="M9 3v18M15 3v18"/>
-            </svg>
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="3.5" height="11" rx="1"/><rect x="6.25" y="2.5" width="3.5" height="7" rx="1"/><rect x="10.5" y="2.5" width="3.5" height="9" rx="1"/></svg>
           </button>
           <button
             type="button"
@@ -501,7 +498,7 @@ export type AgentToast = AgentToastEvent & { id: number };
          in it (trafficLightPosition y 28.5 → centre 26 = half of 52). */
       :host(.barred) { padding-top: 52px; }
       .chrome {
-        position: absolute; inset: 0 0 auto 0; z-index: 20; height: 52px; box-sizing: border-box;
+        position: absolute; inset: 0 0 auto 0; z-index: 30; height: 52px; box-sizing: border-box;
         background: var(--pane-bg); border-bottom: 1px solid var(--hairline);
         display: flex; align-items: center; gap: 6px; padding: 0 12px 0 14px;
         user-select: none; -webkit-user-select: none; white-space: nowrap;
