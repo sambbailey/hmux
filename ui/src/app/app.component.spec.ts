@@ -24,7 +24,6 @@ class StubBoard {
   workspaceName = input<string>('');
   notify = output<string>();
   openTab = output<string>();
-  openSettings = output<void>();
 }
 
 let menu: {
@@ -901,19 +900,13 @@ describe('AppComponent', () => {
       expect(btn(f).getAttribute('aria-pressed')).toBe('false');
     });
 
-    it('the board passes its project name and Board settings opens Settings on Board with that project', async () => {
-      setup(twoAgents, { boardConfigGet: vi.fn(async () => ({ effective: {}, overridden: [] })) });
+    it('the board passes its project name', async () => {
+      setup(twoAgents);
       const f = await render();
       btn(f).click();
       await settle(f);
       const stub = f.debugElement.query((d) => d.name === 'hmx-board').componentInstance as StubBoard;
       expect(stub.workspaceName()).toBe(f.componentInstance.workspace()!.name);
-      stub.openSettings.emit();
-      await settle(f);
-      const panel = el(f).querySelector('main hmx-settings-panel')!;
-      expect(panel).toBeTruthy();
-      expect(panel.querySelector('.nav-item.active')!.textContent!.trim()).toBe('Board');
-      expect(panel.querySelector('.board-scope')!.textContent).toContain(f.componentInstance.workspace()!.name);
     });
 
     it('cmd_b_toggles_and_escape_closes', async () => {

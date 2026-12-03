@@ -94,13 +94,11 @@ describe('BoardComponent', () => {
     expect(el.querySelector('.cols')).toBeTruthy();
   });
 
-  it('"Board settings" link asks the app to open Settings', async () => {
-    const { fixture, el } = await setup(board([]));
-    let opened = 0;
-    fixture.componentInstance.openSettings.subscribe(() => opened++);
-    const link = [...el.querySelectorAll<HTMLButtonElement>('.head button')].find((b) => b.textContent!.trim() === 'Board settings')!;
-    link.click();
-    expect(opened).toBe(1);
+  it('header has no Board settings button (reach it from Settings)', async () => {
+    const { el } = await setup(board([]));
+    const labels = [...el.querySelectorAll<HTMLButtonElement>('.head button')].map((b) => b.textContent!.trim());
+    expect(labels).not.toContain('Board settings');
+    expect(labels).toContain('New ticket');
   });
 
   it('a ticket drawer sits beside the columns in the page, not over them', async () => {

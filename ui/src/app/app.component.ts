@@ -432,7 +432,7 @@ export type AgentToast = AgentToastEvent & { id: number; nid: number };
         </div>
         @if (boardOpen()) {
           @for (k of [workspace()!.id]; track k) {
-            <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [attr.inert]="settingsOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (openSettings)="openBoardSettings()" />
+            <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [attr.inert]="settingsOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" />
           }
         }
         @if (settingsOpen()) {
@@ -1379,11 +1379,6 @@ export class AppComponent implements OnInit, OnDestroy {
     this.paletteOpen.set(false);
     this.settingsOpen.set(false);
     this.boardOpen.set(board);
-  }
-
-  /** The board's "Board settings" link: Settings on its Board section, this project selected. */
-  openBoardSettings(): void {
-    this.openSettingsAt('board');
   }
 
   private openSettingsAt(section: SettingsSection | undefined): void {
