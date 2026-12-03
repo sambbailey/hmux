@@ -185,6 +185,29 @@ describe('BoardComponent', () => {
     expect((draftEl(el)!.querySelector('.d-desc') as HTMLTextAreaElement).value).toBe('some notes');
   });
 
+  it('board icons are sized up and the + follows the text scale', async () => {
+    const { el, fixture } = await setup(board([]));
+    const size = (sel: string) => {
+      const svg = el.querySelector(`${sel} svg`)!;
+      return [svg.getAttribute('width'), svg.getAttribute('height')];
+    };
+    const add = el.querySelector('.add-btn') as HTMLButtonElement;
+    expect(getComputedStyle(add).width).toBe('22px');
+    document.documentElement.style.setProperty('--text-scale', '2');
+    try {
+      expect(getComputedStyle(add).fontSize).toBe('34px');
+    } finally {
+      document.documentElement.style.removeProperty('--text-scale');
+    }
+    add.click();
+    fixture.detectChanges();
+    expect(size('.expand')).toEqual(['14', '14']);
+    expect(size('.shot-add')).toEqual(['14', '14']);
+    (el.querySelector('.expand') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(size('.collapse')).toEqual(['16', '16']);
+  });
+
   it('draft survives closing and reopening the board', async () => {
     const { el, fixture, reopen } = await setup(board([ticket(1, 'backlog')]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();

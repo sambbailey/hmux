@@ -125,7 +125,7 @@ function errText(e: unknown): string {
       flex: none; margin: 0; padding: 10px 12px 8px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; color: var(--text-3);
       text-transform: uppercase; letter-spacing: 0.06em;
     }
-    .add-btn { float: right; width: 18px; height: 18px; margin: -2px -4px 0 0; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-3); font-size: 14px; line-height: 1; text-transform: none; }
+    .add-btn { float: right; width: 22px; height: 22px; margin: -4px -6px 0 0; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-3); font-size: calc(17px * var(--text-scale, 1)); line-height: 1; text-transform: none; }
     .add-btn:hover { background: var(--hover); color: var(--text); }
     .col-title .n { margin-left: 4px; font-weight: 400; font-variant-numeric: tabular-nums; }
     .col.over { border-color: var(--accent); }

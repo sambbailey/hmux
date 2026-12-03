@@ -3,8 +3,9 @@
   /* Window and terminal background, shared so no seam shows.
      Keep in sync with PANE_BG in terminal-pane.component.ts (xterm's theme). */
   --pane-bg: #0a0a0b;
-  /* Text scale = Appearance font size / 13 (set from app.component). Text only: layout stays put. */
-  --text-scale: 1;
+  /* Text scale = Appearance font size / 12 (uiTextScale, set from app.component;
+     this default matches the 13pt default). Text only: layout stays put. */
+  --text-scale: calc(13 / 12);
   /* Raised surfaces: menus, palette, settings, first-run card. */
   --sidebar-bg: #0f0f11;
   --surface: #141417;

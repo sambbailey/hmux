@@ -864,6 +864,19 @@ describe('AppComponent', () => {
       }
     });
 
+    it('title-bar icons share one larger size (board, settings, bell)', async () => {
+      setup(twoAgents);
+      const f = await render();
+      const size = (sel: string) => {
+        const svg = el(f).querySelector(`.chrome ${sel} svg`)!;
+        return [svg.getAttribute('width'), svg.getAttribute('height')];
+      };
+      expect(size('button.board-btn')).toEqual(['17', '17']);
+      expect(size('button.settings')).toEqual(['17', '17']);
+      expect(size('hmx-notifications button.bell')).toEqual(['17', '17']);
+      expect(size('button.palette-btn')).toEqual(['15', '15']);
+    });
+
     it('project menu opens above the board page', () => {
       // The chrome (and the popovers inside it) must out-stack the full-bleed pages in <main>.
       const z = (cmp: any, sel: string) => {
@@ -1214,10 +1227,10 @@ describe('AppComponent', () => {
       });
       const f = await render();
       const scale = () => Number(document.documentElement.style.getPropertyValue('--text-scale'));
-      expect(scale()).toBeCloseTo(15 / 13, 4);
+      expect(scale()).toBeCloseTo(15 / 12, 4);
       h['settings']({ claudeArgs: '', banners: true, sound: true, fontSize: 13, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1 });
       await settle(f);
-      expect(scale()).toBe(1);
+      expect(scale()).toBeCloseTo(13 / 12, 4);
       f.destroy();
     });
 

@@ -29,7 +29,7 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
           <div class="bar">
             <span class="label">New ticket</span>
             <button type="button" class="icon collapse" aria-label="Collapse to card" title="Collapse (Esc)" (click)="setExpanded(false)">
-              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v4h4M6 14v-4H2M10 6l4-4M6 10l-4 4" /></svg>
+              <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v4h4M6 14v-4H2M10 6l4-4M6 10l-4 4" /></svg>
             </button>
           </div>
           <input class="d-title big" type="text" placeholder="Title" aria-label="Title" autocomplete="off" spellcheck="false"
@@ -57,7 +57,7 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
           <span class="dot" aria-hidden="true"></span>
           <span class="label">New ticket</span>
           <button type="button" class="icon expand" aria-label="Expand to full screen" title="Expand" (click)="setExpanded(true)">
-            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2H14v4.5M6.5 14H2V9.5M14 2L9 7M2 14l5-5" /></svg>
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2H14v4.5M6.5 14H2V9.5M14 2L9 7M2 14l5-5" /></svg>
           </button>
         </div>
         <input class="d-title" type="text" placeholder="Title" aria-label="Title" autocomplete="off" spellcheck="false"
@@ -83,13 +83,13 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
               <span class="ph" aria-hidden="true"></span>
             }
             <button type="button" class="shot-remove" [attr.aria-label]="'Remove ' + baseName(p)" (click)="remove(p)">
-              <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+              <svg width="9" height="9" viewBox="0 0 8 8" aria-hidden="true"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
             </button>
           </div>
         }
         @if (screenshots().length < max) {
           <button type="button" class="shot-add" title="Add screenshots (or paste / drop images)" (click)="pick()">
-            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.25" y="1.75" width="9.5" height="8.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.1"/><circle cx="4.2" cy="4.6" r="0.9" fill="currentColor"/><path d="M1.6 9.2 4.6 6.6l2 1.7 1.6-1.3 2.3 2" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>
+            <svg width="14" height="14" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.25" y="1.75" width="9.5" height="8.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.1"/><circle cx="4.2" cy="4.6" r="0.9" fill="currentColor"/><path d="M1.6 9.2 4.6 6.6l2 1.7 1.6-1.3 2.3 2" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>
             <span>{{ screenshots().length ? 'Add' : 'Add screenshots' }}</span>
           </button>
         }
@@ -103,10 +103,10 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
     button { font: inherit; color: inherit; cursor: default; }
     button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .card { box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); font-size: calc(12.5px * var(--text-scale, 1)); }
-    .top { display: flex; align-items: center; gap: 6px; min-height: 16px; }
+    .top { display: flex; align-items: center; gap: 6px; min-height: 18px; }
     .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--st-idle); }
     .label { color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
-    .icon { margin-left: auto; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-3); }
+    .icon { margin-left: auto; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-3); }
     .icon:hover { background: var(--hover); color: var(--text); }
     input, textarea {
       width: 100%; box-sizing: border-box; color: var(--text); background: transparent; border: 0; border-radius: 4px;
@@ -147,7 +147,7 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
     .shot img { display: block; width: 100%; height: 100%; object-fit: cover; }
     .shot .ph { display: block; width: 100%; height: 100%; }
     .shot-remove {
-      position: absolute; top: 2px; right: 2px; display: grid; place-items: center; width: 16px; height: 16px; padding: 0;
+      position: absolute; top: 2px; right: 2px; display: grid; place-items: center; width: 18px; height: 18px; padding: 0;
       border: 0; border-radius: 50%; background: rgba(0, 0, 0, 0.6); color: #fff; opacity: 0;
     }
     .shot:hover .shot-remove, .shot-remove:focus-visible { opacity: 1; }

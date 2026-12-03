@@ -11,6 +11,18 @@ export const COMPACT_MIN = 50;
 export const COMPACT_MAX = 95;
 export const COMPACT_STEP = 5;
 
+/**
+ * The Appearance font size whose UI text renders at scale 1. 12 (not the 13pt
+ * default) gives the whole UI a slightly larger base (~8%): the stylesheet px
+ * values were authored a touch small. The terminal uses the font size as is.
+ */
+export const UI_TEXT_BASE = 12;
+
+/** The `--text-scale` the UI text uses for an Appearance font size. */
+export function uiTextScale(fontSize: number): number {
+  return fontSize / UI_TEXT_BASE;
+}
+
 export const DEFAULT_SETTINGS: SettingsDto = {
   claudeArgs: '', banners: true, sound: true, fontSize: 13,
   hmuxStatusline: false,
