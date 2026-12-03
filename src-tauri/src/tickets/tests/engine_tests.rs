@@ -841,7 +841,12 @@ fn merge_rechecks_base_inside_the_lock() {
     to_review(&e, 2, "slow", "y\n");
     e.eng.approve(P, 2).unwrap(); // up-front check passes: base has not moved yet
     e.eng.approve(P, 1).unwrap();
-    std::thread::sleep(Duration::from_millis(400));
+    // Poll rather than sleep a fixed time: a loaded test run can be slow. If
+    // T-1 only landed after T-2, the base check below catches it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while state(&e, 1).state != TicketState::Done && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!(
         state(&e, 1).state,
         TicketState::Done,
