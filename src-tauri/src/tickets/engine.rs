@@ -13,6 +13,7 @@ use anyhow::{anyhow, Result};
 use serde_json::json;
 
 use super::config::{self, BoardConfig, PermissionMode};
+use super::confirm::Confirms;
 use super::db::Db;
 use super::host::TicketHost;
 use super::machine::{self, Input, BLOCK_ERROR};
@@ -70,6 +71,11 @@ pub(super) struct Inner {
     pub(super) signal: (Mutex<Signal>, Condvar),
     /// Serialises `schedule` so concurrent callers cannot overshoot the cap.
     pub(super) sched: Mutex<()>,
+    /// Chat tabs' asking board tools waiting for the owner (see `board_tools`).
+    pub(super) confirms: Confirms,
+    /// Test hook: replaces the confirm wait bound (the config still names it).
+    #[cfg(test)]
+    pub(super) confirm_wait: Mutex<Option<Duration>>,
     /// Test hook: replaces the `ticket_submit_for_review` wait bound.
     #[cfg(test)]
     pub(super) submit_wait: Mutex<Option<Duration>>,
@@ -99,6 +105,9 @@ impl TicketEngine {
                 perms: Mutex::new((0, HashMap::new())),
                 signal: (Mutex::new(Signal::default()), Condvar::new()),
                 sched: Mutex::new(()),
+                confirms: Confirms::default(),
+                #[cfg(test)]
+                confirm_wait: Mutex::new(None),
                 #[cfg(test)]
                 submit_wait: Mutex::new(None),
             }),

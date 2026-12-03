@@ -430,6 +430,21 @@ impl TicketTools for TicketEngine {
         }
         res
     }
+
+    fn has_ticket_history(&self, agent_id: &str) -> bool {
+        match self.with_db(|db| db.any_run_by_agent(agent_id)) {
+            Ok(b) => b,
+            Err(e) => {
+                eventlog::log(format!("ticket history lookup {agent_id} failed: {e:#}"));
+                // Unknown: treat as a ticket tab, so board tools stay off.
+                true
+            }
+        }
+    }
+
+    fn board_call(&self, agent_id: &str, project: &str, tool: &str, args: &Value) -> Result<String, String> {
+        TicketEngine::board_call(self, agent_id, project, tool, args)
+    }
 }
 
 #[cfg(test)]

@@ -73,6 +73,13 @@ impl AppAcpSink {
             engine.on_agent_event(agent_id, ev);
         }
     }
+
+    /// The tab's turn was stopped or the tab is gone: its board confirms end.
+    fn cancel_confirms(&self, agent_id: &str) {
+        if let Some(engine) = self.0.try_state::<TicketEngine>() {
+            engine.cancel_confirms(agent_id);
+        }
+    }
 }
 
 impl AcpSink for AppAcpSink {
@@ -127,7 +134,9 @@ impl AcpSink for AppAcpSink {
     }
     fn turn_ended(&self, agent_id: &str, cancelled: bool) {
         // A turn the owner stopped is not the agent finishing: nothing to nudge.
-        if !cancelled {
+        if cancelled {
+            self.cancel_confirms(agent_id);
+        } else {
             self.ticket_event(agent_id, AgentEvent::TurnEnded);
         }
     }
@@ -138,6 +147,7 @@ impl AcpSink for AppAcpSink {
         self.ticket_event(agent_id, AgentEvent::PermissionClosed);
     }
     fn tab_exited(&self, agent_id: &str, error: Option<&str>) {
+        self.cancel_confirms(agent_id);
         self.ticket_event(agent_id, AgentEvent::Exited { error: error.map(String::from) });
     }
     fn subagents_changed(&self, lead_id: &str) {

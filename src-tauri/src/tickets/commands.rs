@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use super::config::{self, SaveError};
+use super::confirm::{ConfirmAction, ConfirmRequest};
 use super::engine::{snapshot, TicketEngine};
 use super::git::{self, FileChange};
 use super::machine::{block_kind, Input};
@@ -176,6 +177,7 @@ fn ticket_dto(
         created_by_label: match t.created_by {
             CreatedBy::User => None,
             CreatedBy::Ticket(n) => Some(format!("T-{n}")),
+            CreatedBy::Chat => Some("chat".to_string()),
         },
         proposed: t.proposed,
         progress: t.progress.clone(),
@@ -585,6 +587,52 @@ pub fn board_config_set(
     board_config_get(eng, project).map_err(|e| ValidationErrors::general(format!("{e:#}")))
 }
 
+/// A chat tab's board action waiting for the owner's Allow (`board-confirms`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardConfirmDto {
+    pub id: u64,
+    pub agent_id: String,
+    pub workspace_id: String,
+    pub ticket_id: u32,
+    pub ticket_title: String,
+    /// `start`, `resume`, `move`, `send_back`, `reset` or `delete`.
+    pub action: String,
+    /// Move only: the target state (`backlog`, `in_progress`, `review`).
+    pub to: Option<String>,
+    /// Send back: the notes; resume: the note, if any.
+    pub notes: Option<String>,
+    pub expires_ms: u64,
+}
+
+pub fn confirm_dto(r: &ConfirmRequest) -> BoardConfirmDto {
+    let (to, notes) = match &r.action {
+        ConfirmAction::Move { to } => (Some(to.as_str().to_string()), None),
+        ConfirmAction::SendBack { notes } => (None, Some(notes.clone())),
+        ConfirmAction::Resume { note } => (None, note.clone()),
+        _ => (None, None),
+    };
+    BoardConfirmDto {
+        id: r.id,
+        agent_id: r.agent_id.clone(),
+        workspace_id: r.project.clone(),
+        ticket_id: r.ticket_id,
+        ticket_title: r.ticket_title.clone(),
+        action: r.action.kind().to_string(),
+        to,
+        notes,
+        expires_ms: r.expires_ms,
+    }
+}
+
+pub fn board_confirms(eng: &TicketEngine) -> Vec<BoardConfirmDto> {
+    eng.pending_confirms().iter().map(confirm_dto).collect()
+}
+
+pub fn board_confirm_respond(eng: &TicketEngine, id: u64, allow: bool) -> Result<()> {
+    eng.respond_confirm(id, allow)
+}
+
 /// The `#[tauri::command]` wrappers, named as the UI invokes them.
 pub mod cmds {
     use anyhow::Result;
@@ -778,6 +826,16 @@ pub mod cmds {
     ) -> Result<BoardConfigDto, ValidationErrors> {
         let eng = engine(&app).map_err(ValidationErrors::general)?;
         super::board_config_set(&eng, workspace_id.as_deref(), &partial)
+    }
+
+    #[tauri::command(async)]
+    pub fn board_confirms(app: AppHandle) -> Result<Vec<BoardConfirmDto>, String> {
+        Ok(super::board_confirms(&engine(&app)?))
+    }
+
+    #[tauri::command(async)]
+    pub fn board_confirm_respond(app: AppHandle, id: u64, allow: bool) -> Result<(), String> {
+        cmd(super::board_confirm_respond(&engine(&app)?, id, allow))
     }
 }
 

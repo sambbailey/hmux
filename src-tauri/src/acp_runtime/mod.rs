@@ -599,6 +599,12 @@ pub trait TicketTools: Send + Sync {
     fn is_ticket_agent(&self, agent_id: &str) -> bool;
     /// Run one `ticket_*` tool for `agent_id`; may block (ask, submit).
     fn call(&self, agent_id: &str, tool: &str, args: &Value) -> Result<String, String>;
+    /// True when this agent ever worked a ticket, ended or not: such a tab
+    /// never gets the `board_*` tools.
+    fn has_ticket_history(&self, agent_id: &str) -> bool;
+    /// Run one `board_*` tool for chat tab `agent_id` on its project; the
+    /// asking ones block until the owner answers.
+    fn board_call(&self, agent_id: &str, project: &str, tool: &str, args: &Value) -> Result<String, String>;
 }
 
 /// Every Claude tab's adapter connection and conversation.

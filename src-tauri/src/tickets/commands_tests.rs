@@ -225,6 +225,8 @@ fn dto_maps_blocked_kind_and_creator() {
     assert_eq!(d.diff_stat, Some([2, 10, 3]));
     t.created_by = CreatedBy::User;
     assert_eq!(ticket_dto(&t, None, false, None).created_by_label, None);
+    t.created_by = CreatedBy::Chat;
+    assert_eq!(ticket_dto(&t, None, false, None).created_by_label.as_deref(), Some("chat"));
     let v = serde_json::to_value(&d).unwrap();
     assert_eq!(v["createdByLabel"], "T-2");
     assert_eq!(v["blockedKind"], "ask");
@@ -402,4 +404,35 @@ fn every_ticket_command_runs_off_the_main_thread() {
         bad.is_empty(),
         "sync ticket commands (main thread): {bad:?}"
     );
+}
+
+#[test]
+fn confirm_dto_fields() {
+    use crate::tickets::confirm::{ConfirmAction, ConfirmRequest};
+    let mut r = ConfirmRequest {
+        id: 7,
+        agent_id: "a1".into(),
+        project: "w1".into(),
+        ticket_id: 4,
+        ticket_title: "Fix it".into(),
+        action: ConfirmAction::SendBack { notes: "more tests".into() },
+        expires_ms: 99,
+    };
+    let d = confirm_dto(&r);
+    assert_eq!((d.action.as_str(), d.notes.as_deref(), d.to.as_deref()), ("send_back", Some("more tests"), None));
+    r.action = ConfirmAction::Move { to: TicketState::Review };
+    let v = serde_json::to_value(confirm_dto(&r)).unwrap();
+    assert_eq!(v["action"], "move");
+    assert_eq!(v["to"], "review");
+    assert_eq!(v["workspaceId"], "w1");
+    assert_eq!(v["ticketId"], 4);
+    assert_eq!(v["expiresMs"], 99);
+}
+
+#[test]
+fn respond_unknown_confirm_errors() {
+    let (eng, _d) = engine(None);
+    let e = board_confirm_respond(&eng, 42, true).unwrap_err();
+    assert_eq!(e.to_string(), "That request is no longer open.");
+    assert!(board_confirms(&eng).is_empty());
 }

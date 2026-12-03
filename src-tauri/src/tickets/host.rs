@@ -12,6 +12,7 @@ use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::config::BoardConfig;
+use super::confirm::ConfirmRequest;
 use super::{Ticket, TicketState};
 use crate::acp_runtime::notes::Origin;
 use crate::acp_runtime::subagents::StartPicks;
@@ -49,6 +50,8 @@ pub trait TicketHost: Send + Sync {
     /// Settings and the view allow, always recorded in the notification
     /// center. `ticket` makes a click open that ticket instead of the tab.
     fn alert(&self, agent_id: &str, title: String, body: String, kind: &str, ticket: Option<TicketRef>);
+    /// The pending chat confirms changed; `pending` is the full list.
+    fn confirms_changed(&self, pending: &[ConfirmRequest]);
     fn board_changed(&self, project: &str);
     /// Mark the tab as needing the user (on) or not (off).
     fn set_needs_you(&self, agent_id: &str, on: bool);
@@ -245,6 +248,13 @@ impl TicketHost for AppTicketHost {
             }
             AlertSurface::Toast => sink.agent_toast(event(sound, true)),
             AlertSurface::None => {}
+        }
+    }
+
+    fn confirms_changed(&self, pending: &[ConfirmRequest]) {
+        let confirms: Vec<_> = pending.iter().map(super::commands::confirm_dto).collect();
+        if let Err(e) = self.app.emit("board-confirms", json!({ "confirms": confirms })) {
+            eventlog::log(format!("emit board-confirms failed: {e}"));
         }
     }
 

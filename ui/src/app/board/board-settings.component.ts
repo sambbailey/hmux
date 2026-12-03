@@ -64,6 +64,7 @@ const GROUPS: Group[] = [
       { key: 'max_created_per_run', label: 'Tickets an agent may create', note: 'Per run.', kind: 'int' },
       { key: 'max_nudges', label: 'Nudges', note: 'Reminders when an agent stops without submitting.', kind: 'int' },
       { key: 'ask_timeout_secs', label: 'Question timeout', note: 'Seconds to wait for your answer.', kind: 'int' },
+      { key: 'confirm_timeout_secs', label: 'Chat confirm timeout', note: 'Seconds Claude chat waits for your Allow.', kind: 'int' },
       { key: 'blocked_after_secs', label: 'Blocked after', note: 'Seconds a stalled agent waits before the ticket shows as blocked.', kind: 'int' },
     ],
   },

@@ -417,6 +417,8 @@ pub fn run() {
             tickets::commands::cmds::board_git_init,
             tickets::commands::cmds::board_config_get,
             tickets::commands::cmds::board_config_set,
+            tickets::commands::cmds::board_confirms,
+            tickets::commands::cmds::board_confirm_respond,
             commands::focus_teammate,
             commands::subagent_transcript,
             commands::prefill_lead,

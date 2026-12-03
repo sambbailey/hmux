@@ -1,0 +1,498 @@
+//! The `board_*` MCP tools: the owner's own Claude chat tab reading and editing
+//! its project's board. Reads and Backlog edits run at once; anything that
+//! starts, stops or discards agent work first waits for the owner's Allow
+//! (`confirm`). Approve and merge is never offered. Called from
+//! `acp_runtime::mcp`, which has already checked the caller is a lead chat tab
+//! and resolved its project. Tool arguments are ticket text and never logged.
+
+use std::time::Duration;
+
+use anyhow::{anyhow, Result};
+use serde_json::Value;
+
+use super::commands::{self, TicketDto};
+use super::config;
+use super::confirm::{ConfirmAction, ConfirmRequest, Decision};
+use super::engine::TicketEngine;
+use super::machine::{block_kind, BLOCK_ASK};
+use super::{CreatedBy, NewTicket, Ticket, TicketState};
+use crate::eventlog;
+
+const ID_HELP: &str = "give the ticket number, e.g. 4 or T-4";
+const APPROVE_TEXT: &str = "Only the user can approve and merge; ask them to press Approve in Review.";
+const REVIEW_TEXT: &str = "A ticket reaches Review when its agent submits; it cannot be moved there.";
+const CANCEL_TEXT: &str = "The request was cancelled (the turn was stopped or the tab closed); nothing was changed.";
+/// Done tickets `board_list` shows, newest first; the rest are counted.
+const DONE_SHOWN: usize = 10;
+/// Lines of a check's output `board_get` shows.
+const CHECK_TAIL_LINES: usize = 20;
+
+/// A ticket number from `4`, `"4"`, `"T-4"` or `"t-4"`.
+pub(crate) fn parse_id(v: Option<&Value>) -> Result<u32, String> {
+    let n = match v {
+        Some(Value::Number(n)) => n.as_u64(),
+        Some(Value::String(s)) => {
+            let s = s.trim();
+            let s = s.strip_prefix("T-").or_else(|| s.strip_prefix("t-")).unwrap_or(s);
+            s.parse::<u64>().ok()
+        }
+        _ => None,
+    };
+    n.filter(|n| *n > 0)
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(|| ID_HELP.to_string())
+}
+
+fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
+    args.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn opt(args: &Value, key: &str) -> Option<String> {
+    args.get(key).and_then(Value::as_str).map(String::from)
+}
+
+fn err(e: anyhow::Error) -> String {
+    format!("{e:#}")
+}
+
+/// "10 minutes", "1 minute", "45 seconds".
+fn duration_text(secs: u64) -> String {
+    match secs {
+        60 => "1 minute".into(),
+        s if s % 60 == 0 => format!("{} minutes", s / 60),
+        1 => "1 second".into(),
+        s => format!("{s} seconds"),
+    }
+}
+
+/// The column a state shows in, as an index into the board's four columns.
+fn column_of(state: &str) -> usize {
+    match state {
+        "backlog" => 0,
+        "in_progress" | "blocked" => 1,
+        "review" => 2,
+        _ => 3,
+    }
+}
+
+fn state_tag(t: &TicketDto) -> String {
+    let mut s = t.state.clone();
+    if let Some(k) = &t.blocked_kind {
+        s.push_str(&format!(": {k}"));
+    } else if let Some(sub) = &t.sub_status {
+        s.push_str(&format!(": {sub}"));
+    }
+    s
+}
+
+fn flags(t: &TicketDto) -> Vec<String> {
+    let mut f = Vec::new();
+    if t.proposed {
+        f.push("proposed".to_string());
+    }
+    if let Some(by) = &t.created_by_label {
+        f.push(format!("from {by}"));
+    }
+    if t.checks_failing {
+        f.push("checks failing".to_string());
+    }
+    if !t.base_conflicts.is_empty() {
+        f.push("conflicts with base".to_string());
+    }
+    f
+}
+
+fn ticket_line(t: &TicketDto) -> String {
+    let mut line = format!("T-{} [{}] {}", t.id, state_tag(t), t.title);
+    if let Some(p) = t.progress.as_deref().filter(|p| !p.trim().is_empty()) {
+        line.push_str(&format!(" ({})", p.trim()));
+    }
+    let f = flags(t);
+    if !f.is_empty() {
+        line.push_str(&format!(" {{{}}}", f.join(", ")));
+    }
+    line
+}
+
+/// "Column name" for a target state, from the board's column names.
+fn column_name(columns: &[String], to: TicketState) -> String {
+    columns
+        .get(column_of(to.as_str()))
+        .cloned()
+        .unwrap_or_else(|| to.as_str().to_string())
+}
+
+impl TicketEngine {
+    /// Run one `board_*` tool for chat tab `agent_id` on its project `project`.
+    /// May block on the owner's Allow for the asking tools.
+    pub fn board_call(&self, agent_id: &str, project: &str, tool: &str, args: &Value) -> Result<String, String> {
+        let id = || parse_id(args.get("id"));
+        let res = match tool {
+            "board_list" => self.board_list(project),
+            "board_get" => id().and_then(|id| self.board_get(project, id)),
+            "board_changes" => id().and_then(|id| self.board_changes(project, id, args.get("since_review").and_then(Value::as_bool).unwrap_or(false))),
+            "board_create" => self.board_create(project, args),
+            "board_update" => id().and_then(|id| {
+                commands::ticket_update(self, project, id, opt(args, "title"), opt(args, "description"), opt(args, "acceptance"))
+                    .map(|()| format!("Updated T-{id}."))
+                    .map_err(err)
+            }),
+            "board_reorder" => self.board_reorder(project, args),
+            "board_answer" => id().and_then(|id| self.board_answer(project, id, arg(args, "text"))),
+            "board_start" => id().and_then(|id| self.board_ask(agent_id, project, id, ConfirmAction::Start)),
+            "board_resume" => id().and_then(|id| {
+                let note = opt(args, "note").map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+                self.board_ask(agent_id, project, id, ConfirmAction::Resume { note })
+            }),
+            "board_move" => id().and_then(|id| {
+                let to = match arg(args, "to") {
+                    "done" => return Err(APPROVE_TEXT.to_string()),
+                    "review" => return Err(REVIEW_TEXT.to_string()),
+                    "backlog" => TicketState::Backlog,
+                    "in_progress" => TicketState::InProgress,
+                    _ => return Err("to must be backlog or in_progress".into()),
+                };
+                let t = self.ticket_exists(project, id)?;
+                let ok = match to {
+                    TicketState::Backlog => matches!(t.state, TicketState::InProgress | TicketState::Blocked | TicketState::Review),
+                    _ => matches!(t.state, TicketState::Backlog | TicketState::Blocked),
+                };
+                if !ok {
+                    return Err(format!("T-{id} is {}; it cannot move to {}.", t.state.as_str(), to.as_str()));
+                }
+                self.board_ask(agent_id, project, id, ConfirmAction::Move { to })
+            }),
+            "board_send_back" => id().and_then(|id| {
+                let notes = arg(args, "notes").trim();
+                if notes.is_empty() {
+                    return Err("say what needs changing".into());
+                }
+                self.board_ask(agent_id, project, id, ConfirmAction::SendBack { notes: notes.to_string() })
+            }),
+            "board_reset" => id().and_then(|id| self.board_ask(agent_id, project, id, ConfirmAction::Reset)),
+            "board_delete" => id().and_then(|id| self.board_ask(agent_id, project, id, ConfirmAction::Delete)),
+            other => Err(format!("unknown tool {other}")),
+        };
+        if let Err(e) = &res {
+            eventlog::log(format!("board tool {tool} by {agent_id} on {project} failed ({} bytes)", e.len()));
+        }
+        res
+    }
+
+    fn board_list(&self, project: &str) -> Result<String, String> {
+        let b = commands::board_state(self, project).map_err(err)?;
+        let mut out = format!(
+            "Board: {} running of {} at once; git: {}\n",
+            b.running,
+            b.max_concurrent,
+            if b.is_git { "yes" } else { "no" }
+        );
+        for (i, name) in b.columns.iter().enumerate() {
+            let mut col: Vec<&TicketDto> = b.tickets.iter().filter(|t| column_of(&t.state) == i).collect();
+            out.push_str(&format!("\n{name} ({})\n", col.len()));
+            let mut hidden = 0;
+            if i == 3 {
+                col.sort_by_key(|t| std::cmp::Reverse(t.updated_ms));
+                hidden = col.len().saturating_sub(DONE_SHOWN);
+                col.truncate(DONE_SHOWN);
+            }
+            if col.is_empty() {
+                out.push_str("  (empty)\n");
+            }
+            for t in col {
+                out.push_str(&format!("  {}\n", ticket_line(t)));
+            }
+            if hidden > 0 {
+                out.push_str(&format!("  …and {hidden} older\n"));
+            }
+        }
+        Ok(out)
+    }
+
+    fn board_get(&self, project: &str, id: u32) -> Result<String, String> {
+        let d = commands::ticket_detail(self, project, id).map_err(err)?;
+        let t = &d.ticket;
+        let mut out = format!("T-{}: {}\nState: {}\n", t.id, t.title, state_tag(t));
+        let f = flags(t);
+        if !f.is_empty() {
+            out.push_str(&format!("Flags: {}\n", f.join(", ")));
+        }
+        if let Some(detail) = &t.blocked_detail {
+            out.push_str(&format!("Blocked: {detail}\n"));
+        }
+        if let Some(p) = &t.progress {
+            out.push_str(&format!("Progress: {p}\n"));
+        }
+        if let Some(b) = &t.branch {
+            out.push_str(&format!("Branch: {b}\n"));
+        }
+        if let Some([files, add, del]) = t.diff_stat {
+            out.push_str(&format!("Changes: {files} files, +{add} -{del}\n"));
+        }
+        if let Some(e) = &t.last_error {
+            out.push_str(&format!("Last merge failed: {e}\n"));
+        }
+        if !t.description.trim().is_empty() {
+            out.push_str(&format!("\nDescription:\n{}\n", t.description.trim()));
+        }
+        if !t.acceptance.trim().is_empty() {
+            out.push_str(&format!("\nAcceptance criteria:\n{}\n", t.acceptance.trim()));
+        }
+        if let Some(c) = d.checks.last() {
+            let result = match (c.timed_out, c.exit_code) {
+                (true, _) => "timed out".to_string(),
+                (_, Some(0)) => "passed".to_string(),
+                (_, Some(n)) => format!("failed (exit {n})"),
+                (_, None) => "failed".to_string(),
+            };
+            out.push_str(&format!("\nLast check `{}`: {result}\n", c.command));
+            if result != "passed" {
+                let lines: Vec<&str> = c.output_tail.lines().collect();
+                let tail = &lines[lines.len().saturating_sub(CHECK_TAIL_LINES)..];
+                out.push_str(&tail.join("\n"));
+                out.push('\n');
+            }
+        }
+        let notes: Vec<&str> = d
+            .events
+            .iter()
+            .filter(|e| e.kind == "send_back")
+            .filter_map(|e| e.payload.get("notes").and_then(Value::as_str))
+            .collect();
+        if !notes.is_empty() {
+            out.push_str("\nNotes from earlier reviews:\n");
+            for n in notes {
+                out.push_str(&format!("- {}\n", n.trim()));
+            }
+        }
+        Ok(out)
+    }
+
+    fn board_changes(&self, project: &str, id: u32, since_review: bool) -> Result<String, String> {
+        self.ticket_exists(project, id)?;
+        let changes = commands::ticket_changes(self, project, id, since_review).map_err(err)?;
+        if changes.is_empty() {
+            return Ok("No changes yet.".into());
+        }
+        Ok(changes
+            .iter()
+            .map(|c| {
+                let (a, d) = line_delta(c.old.as_deref(), c.new.as_deref());
+                format!("{} {} (+{a} -{d})", c.status, c.path)
+            })
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+
+    /// Chat-created tickets are parked (`proposed`), so auto-start never
+    /// picks them up: the owner starts them, or Allows `board_start`.
+    fn board_create(&self, project: &str, args: &Value) -> Result<String, String> {
+        let title = arg(args, "title").trim();
+        if title.is_empty() {
+            return Err("a ticket needs a title".into());
+        }
+        let t = self.chat_create(project, title, arg(args, "description").trim(), arg(args, "acceptance").trim()).map_err(err)?;
+        let backlog = self.with_db(|db| config::load(db, project)).map(|c| column_name(&c.columns, TicketState::Backlog)).unwrap_or_else(|_| "Backlog".into());
+        Ok(format!("Created T-{} in {backlog}. It is parked (proposed) until the user starts it or you call board_start.", t.id))
+    }
+
+    pub(super) fn chat_create(&self, project: &str, title: &str, description: &str, acceptance: &str) -> Result<Ticket> {
+        self.create(
+            project,
+            NewTicket {
+                title: title.to_string(),
+                description: description.to_string(),
+                acceptance: acceptance.to_string(),
+                created_by: CreatedBy::Chat,
+                proposed: true,
+                screenshots: Vec::new(),
+            },
+        )
+    }
+
+    fn board_reorder(&self, project: &str, args: &Value) -> Result<String, String> {
+        let ids = args.get("ids").and_then(Value::as_array).ok_or_else(|| "ids must be a list of ticket numbers".to_string())?;
+        let ids = ids.iter().map(|v| parse_id(Some(v))).collect::<Result<Vec<u32>, String>>()?;
+        commands::ticket_reorder(self, project, &ids).map_err(err)?;
+        let order: Vec<String> = self
+            .tickets(project)
+            .map_err(err)?
+            .iter()
+            .filter(|t| t.state == TicketState::Backlog)
+            .map(|t| format!("T-{}", t.id))
+            .collect();
+        Ok(format!("Backlog order: {}", if order.is_empty() { "(empty)".to_string() } else { order.join(", ") }))
+    }
+
+    fn board_answer(&self, project: &str, id: u32, text: &str) -> Result<String, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("board_answer needs the answer text".into());
+        }
+        let t = self.ticket_exists(project, id)?;
+        let asking = t.state == TicketState::Blocked && t.blocked_reason.as_deref().map(block_kind) == Some(BLOCK_ASK);
+        if !asking {
+            return Err(format!("T-{id} is not waiting on a question."));
+        }
+        commands::ticket_answer(self, project, id, text).map_err(err)?;
+        Ok(format!("Answered T-{id}."))
+    }
+
+    fn ticket_exists(&self, project: &str, id: u32) -> Result<Ticket, String> {
+        self.with_db(|db| db.ticket(project, id)).map_err(err)?.ok_or_else(|| format!("There is no T-{id} on this board."))
+    }
+
+    /// Ask the owner, then (on Allow) do `action` on T-`id`.
+    fn board_ask(&self, agent_id: &str, project: &str, id: u32, action: ConfirmAction) -> Result<String, String> {
+        let ticket = self.ticket_exists(project, id)?;
+        let cfg = self.with_db(|db| config::load(db, project)).map_err(err)?;
+        let secs = cfg.confirm_timeout_secs;
+        #[allow(unused_mut)]
+        let mut wait = Duration::from_secs(secs);
+        #[cfg(test)]
+        if let Some(w) = *super::engine::lock(&self.inner.confirm_wait) {
+            wait = w;
+        }
+        let body = match &action {
+            ConfirmAction::Start => format!("Start T-{id}?"),
+            ConfirmAction::Resume { .. } => format!("Resume T-{id}?"),
+            ConfirmAction::Move { to } => format!("Move T-{id} to {}?", column_name(&cfg.columns, *to)),
+            ConfirmAction::SendBack { .. } => format!("Send T-{id} back?"),
+            ConfirmAction::Reset => format!("Reset T-{id}?"),
+            ConfirmAction::Delete => format!("Delete T-{id}?"),
+        };
+        let kind = action.kind();
+        let verb = action.verb();
+        let confirms = &self.inner.confirms;
+        let cid = confirms.open(ConfirmRequest {
+            id: 0,
+            agent_id: agent_id.to_string(),
+            project: project.to_string(),
+            ticket_id: id,
+            ticket_title: ticket.title.clone(),
+            action: action.clone(),
+            expires_ms: self.host().now_ms() + secs * 1000,
+        });
+        let decision = {
+            let _shown = ConfirmShown::new(self, agent_id);
+            self.host().alert(agent_id, "Claude needs you".into(), body.clone(), "needs-you", None);
+            confirms.wait(cid, wait)
+        };
+        eventlog::log(format!("board confirm {cid} {agent_id} T-{id} {kind} -> {decision:?}"));
+        match decision {
+            Decision::Allow => self.board_do(project, id, action).map_err(err),
+            Decision::Deny => Err(format!("The user denied {verb} T-{id}. Do not retry; ask them in chat if you need to.")),
+            Decision::TimedOut => Err(format!(
+                "No answer from the user within {}; nothing was changed. Ask them in chat before trying again.",
+                duration_text(secs)
+            )),
+            Decision::Cancelled => Err(CANCEL_TEXT.into()),
+        }
+    }
+
+    fn board_do(&self, project: &str, id: u32, action: ConfirmAction) -> Result<String> {
+        Ok(match action {
+            ConfirmAction::Start => {
+                commands::ticket_start(self, project, id)?;
+                format!("Started T-{id}.")
+            }
+            ConfirmAction::Resume { note } => {
+                commands::ticket_resume(self, project, id, note)?;
+                format!("Resumed T-{id}.")
+            }
+            ConfirmAction::Move { to } => {
+                // Backlog is a reset; In Progress starts a Backlog ticket or
+                // resumes a blocked one (the state may have moved meanwhile).
+                let state = self.with_db(|db| db.ticket(project, id))?.ok_or_else(|| anyhow!("no ticket T-{id}"))?.state;
+                match (to, state) {
+                    (TicketState::InProgress, TicketState::Backlog) => commands::ticket_start(self, project, id)?,
+                    (TicketState::InProgress, _) => commands::ticket_resume(self, project, id, None)?,
+                    _ => commands::ticket_move(self, project, id, to.as_str())?,
+                }
+                let cols = self.with_db(|db| config::load(db, project)).map(|c| c.columns).unwrap_or_default();
+                format!("Moved T-{id} to {}.", column_name(&cols, to))
+            }
+            ConfirmAction::SendBack { notes } => {
+                commands::ticket_send_back(self, project, id, &notes)?;
+                format!("Sent T-{id} back with your notes.")
+            }
+            ConfirmAction::Reset => {
+                commands::ticket_reset(self, project, id)?;
+                format!("Reset T-{id} to Backlog.")
+            }
+            ConfirmAction::Delete => {
+                commands::ticket_delete(self, project, id)?;
+                format!("Deleted T-{id}.")
+            }
+        })
+    }
+
+    /// The owner's Allow or Deny on chat confirm `id`.
+    pub fn respond_confirm(&self, id: u64, allow: bool) -> Result<()> {
+        if self.inner.confirms.respond(id, allow) {
+            Ok(())
+        } else {
+            Err(anyhow!("That request is no longer open."))
+        }
+    }
+
+    pub fn pending_confirms(&self) -> Vec<ConfirmRequest> {
+        self.inner.confirms.pending()
+    }
+
+    /// End `agent_id`'s open confirms (its turn was stopped or its tab closed).
+    pub fn cancel_confirms(&self, agent_id: &str) {
+        self.inner.confirms.cancel_agent(agent_id);
+    }
+
+    #[cfg(test)]
+    pub fn set_confirm_wait(&self, d: Duration) {
+        *super::engine::lock(&self.inner.confirm_wait) = Some(d);
+    }
+}
+
+/// While a confirm is open: the card list is current and the tab shows
+/// "needs you". On drop (any exit) both are put back.
+struct ConfirmShown<'a> {
+    eng: &'a TicketEngine,
+    agent_id: &'a str,
+}
+
+impl<'a> ConfirmShown<'a> {
+    fn new(eng: &'a TicketEngine, agent_id: &'a str) -> Self {
+        eng.host().confirms_changed(&eng.pending_confirms());
+        eng.host().set_needs_you(agent_id, true);
+        ConfirmShown { eng, agent_id }
+    }
+}
+
+impl Drop for ConfirmShown<'_> {
+    fn drop(&mut self) {
+        let pending = self.eng.pending_confirms();
+        // Another confirm of the same tab still waits: it still needs you.
+        if !pending.iter().any(|r| r.agent_id == self.agent_id) {
+            self.eng.host().set_needs_you(self.agent_id, false);
+        }
+        self.eng.host().confirms_changed(&pending);
+    }
+}
+
+/// Lines added and removed between two file contents (a plain LCS-free
+/// count: lines only in one side). Binary or missing content counts as empty.
+fn line_delta(old: Option<&str>, new: Option<&str>) -> (usize, usize) {
+    use std::collections::HashMap;
+    let mut counts: HashMap<&str, i64> = HashMap::new();
+    for l in old.unwrap_or_default().lines() {
+        *counts.entry(l).or_default() -= 1;
+    }
+    for l in new.unwrap_or_default().lines() {
+        *counts.entry(l).or_default() += 1;
+    }
+    let add = counts.values().filter(|v| **v > 0).map(|v| *v as usize).sum();
+    let del = counts.values().filter(|v| **v < 0).map(|v| (-*v) as usize).sum();
+    (add, del)
+}
+
+#[cfg(test)]
+#[path = "tests/board_tools_tests.rs"]
+mod tests;

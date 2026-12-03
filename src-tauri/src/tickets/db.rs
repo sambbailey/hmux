@@ -127,8 +127,7 @@ fn row_ticket(r: &Row) -> rusqlite::Result<Ticket> {
         sub_status: r.get(6)?,
         position: r.get(7)?,
         blocked_reason: r.get(8)?,
-        created_by: CreatedBy::from_db(&created_by)
-            .ok_or_else(|| bad("created_by", &created_by))?,
+        created_by: CreatedBy::from_db(&created_by),
         proposed: r.get(10)?,
         progress: r.get(11)?,
         behind_base: r.get(12)?,
@@ -533,6 +532,15 @@ impl Db {
             .optional()?)
     }
 
+    /// Whether `agent_id` ever ran a ticket, ended or not.
+    pub fn any_run_by_agent(&self, agent_id: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row("SELECT 1 FROM ticket_runs WHERE agent_id = ?1 LIMIT 1", [agent_id], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
     pub fn add_check(&mut self, c: &CheckRecord) -> Result<()> {
         self.conn.execute(
             "INSERT INTO ticket_checks (run_id, command, exit_code, timed_out, output_tail, \
@@ -738,6 +746,8 @@ mod tests {
         assert_eq!(ev.last().unwrap().run_id, Some(run.id));
         let got = db.run_by_agent("agent-1").unwrap();
         assert!(got.is_none(), "ended run is no longer active");
+        assert!(db.any_run_by_agent("agent-1").unwrap(), "but it is still history");
+        assert!(!db.any_run_by_agent("agent-9").unwrap());
     }
 
     #[test]

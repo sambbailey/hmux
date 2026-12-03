@@ -110,10 +110,96 @@ fn ticket_tools() -> Vec<Value> {
     ]
 }
 
+/// The text every asking board tool carries, so Claude knows the call blocks.
+const ASKS: &str = " This waits for the user to Allow it in hmux; if they deny it, do not retry.";
+
+fn id_prop() -> Value {
+    json!({"type": ["integer", "string"], "description": "The ticket number, e.g. 4 or \"T-4\"."})
+}
+
+fn board_tool(name: &str, description: String, props: Value, required: &[&str]) -> Value {
+    json!({"name": name, "description": description, "inputSchema": {"type": "object", "properties": props, "required": required}})
+}
+
+/// The board tools a lead chat tab gets for its own project (feature `board`).
+/// There is no approve: only the user approves and merges.
+fn board_tools() -> Vec<Value> {
+    let asks = |d: &str| format!("{d}{ASKS}");
+    vec![
+        board_tool("board_list", "List every ticket on this project's board, by column, with its state and progress.".into(), json!({}), &[]),
+        board_tool(
+            "board_get",
+            "Show one ticket in full: title, state, description, acceptance criteria, any open question, branch, diff stat, last check and review notes.".into(),
+            json!({"id": id_prop()}),
+            &["id"],
+        ),
+        board_tool(
+            "board_changes",
+            "List the files a ticket's branch changed, with lines added and removed.".into(),
+            json!({"id": id_prop(), "since_review": {"type": "boolean", "description": "Only changes since the last review (optional)."}}),
+            &["id"],
+        ),
+        board_tool(
+            "board_create",
+            "Create a ticket in Backlog. It is parked (proposed) and does not start until the user starts it or you call board_start.".into(),
+            json!({
+                "title": {"type": "string", "description": "A short title."},
+                "description": {"type": "string", "description": "What needs doing (optional)."},
+                "acceptance": {"type": "string", "description": "How to tell it is done (optional)."}
+            }),
+            &["title"],
+        ),
+        board_tool(
+            "board_update",
+            "Change a Backlog ticket's title, description or acceptance criteria. Tickets that have started cannot be edited.".into(),
+            json!({
+                "id": id_prop(),
+                "title": {"type": "string", "description": "New title (optional)."},
+                "description": {"type": "string", "description": "New description (optional)."},
+                "acceptance": {"type": "string", "description": "New acceptance criteria (optional)."}
+            }),
+            &["id"],
+        ),
+        board_tool(
+            "board_reorder",
+            "Set the Backlog order, top first. Tickets not listed keep their relative order after the listed ones.".into(),
+            json!({"ids": {"type": "array", "items": id_prop(), "description": "Backlog tickets, top first."}}),
+            &["ids"],
+        ),
+        board_tool(
+            "board_answer",
+            "Answer the open question of a ticket whose agent is blocked asking one.".into(),
+            json!({"id": id_prop(), "text": {"type": "string", "description": "The answer."}}),
+            &["id", "text"],
+        ),
+        board_tool("board_start", asks("Start a Backlog ticket: an agent begins work on it."), json!({"id": id_prop()}), &["id"]),
+        board_tool(
+            "board_resume",
+            asks("Resume a blocked ticket's agent, with an optional note for it."),
+            json!({"id": id_prop(), "note": {"type": "string", "description": "A note for the agent (optional)."}}),
+            &["id"],
+        ),
+        board_tool(
+            "board_move",
+            asks("Move a ticket: to backlog resets it (its branch and work are discarded); to in_progress starts a Backlog ticket or resumes a blocked one. Tickets reach Review only when their agent submits, and only the user can approve and merge, so neither Review nor Done is a target."),
+            json!({"id": id_prop(), "to": {"type": "string", "enum": ["backlog", "in_progress"], "description": "The column."}}),
+            &["id", "to"],
+        ),
+        board_tool(
+            "board_send_back",
+            asks("Send a ticket in Review back to its agent with notes on what to change."),
+            json!({"id": id_prop(), "notes": {"type": "string", "description": "What to change."}}),
+            &["id", "notes"],
+        ),
+        board_tool("board_reset", asks("Reset a ticket to Backlog, discarding its branch and work."), json!({"id": id_prop()}), &["id"]),
+        board_tool("board_delete", asks("Delete a ticket for good."), json!({"id": id_prop()}), &["id"]),
+    ]
+}
+
 /// The tools a Claude tab's bridge offers: a teammate gets only the team tools;
 /// a lead gets the subagent tools, plus the team tools and the `teammate`
-/// option with the `teams` feature, the `worktree` option with `worktree`, and
-/// the `ticket_*` tools with `tickets`.
+/// option with the `teams` feature, the `worktree` option with `worktree`, the
+/// `ticket_*` tools with `tickets`, and the `board_*` tools with `board`.
 pub fn tools_for(role: &str, features: &str) -> Value {
     if role == "teammate" {
         return Value::Array(team_tools());
@@ -179,6 +265,9 @@ pub fn tools_for(role: &str, features: &str) -> Value {
     }
     if has("tickets") {
         tools.extend(ticket_tools());
+    }
+    if has("board") {
+        tools.extend(board_tools());
     }
     Value::Array(tools)
 }
@@ -301,6 +390,45 @@ mod tests {
         assert!(!names(&listed("teammate", "teams,tickets")).iter().any(|n| n.starts_with("ticket_")));
     }
 
+    const BOARD: [&str; 13] = [
+        "board_list", "board_get", "board_changes", "board_create", "board_update", "board_reorder", "board_answer",
+        "board_start", "board_resume", "board_move", "board_send_back", "board_reset", "board_delete",
+    ];
+
+    #[test]
+    fn board_tools_only_with_feature() {
+        let with = listed("lead", "board");
+        let board: Vec<&str> = names(&with).into_iter().filter(|n| n.starts_with("board_")).collect();
+        assert_eq!(board, BOARD);
+        for (role, f) in [("lead", ""), ("lead", "tickets"), ("teammate", "teams,board")] {
+            assert!(!names(&listed(role, f)).iter().any(|n| n.starts_with("board_")), "{role} {f}");
+        }
+    }
+
+    #[test]
+    fn no_board_approve_and_move_cannot_target_done() {
+        let t = listed("lead", "board");
+        assert!(!names(&t).contains(&"board_approve"));
+        let mv = t.iter().find(|t| t["name"] == "board_move").unwrap();
+        let to: Vec<&str> = mv["inputSchema"]["properties"]["to"]["enum"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(to, ["backlog", "in_progress"]);
+    }
+
+    #[test]
+    fn asking_tools_say_they_wait_for_the_user() {
+        let t = listed("lead", "board");
+        let desc = |n: &str| t.iter().find(|t| t["name"] == n).unwrap()["description"].as_str().unwrap().to_string();
+        for n in ["board_start", "board_resume", "board_move", "board_send_back", "board_reset", "board_delete"] {
+            let d = desc(n);
+            assert!(d.contains("wait for the user to Allow") || d.contains("waits for the user to Allow"), "{n}: {d}");
+            assert!(d.contains("do not retry"), "{n}: {d}");
+        }
+        for n in ["board_list", "board_get", "board_create", "board_update", "board_reorder", "board_answer", "board_changes"] {
+            assert!(!desc(n).contains("Allow"), "{n}");
+        }
+        assert!(desc("board_create").contains("parked"));
+    }
+
     #[test]
     fn lead_without_features_has_no_team_tools_or_options() {
         let t = listed("lead", "");
@@ -329,7 +457,7 @@ mod tests {
 
     #[test]
     fn no_description_suggests_asking_the_user_about_closing() {
-        for t in listed("lead", "teams,worktree").iter().chain(listed("teammate", "teams").iter()) {
+        for t in listed("lead", "teams,worktree,board").iter().chain(listed("teammate", "teams").iter()) {
             let d = t["description"].as_str().unwrap().to_lowercase();
             assert!(d.matches("ask the user").count() == d.matches("not ask the user").count() + d.matches("never ask the user").count(), "{d}");
         }
