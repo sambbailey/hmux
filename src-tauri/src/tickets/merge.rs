@@ -2,17 +2,28 @@
 //! thread; its outcome (and any re-run of the checks first) is fed back to
 //! the state machine as inputs.
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
 use anyhow::{anyhow, Result};
 
 use super::config::{self, BoardConfig, RerunChecks};
 use super::effects::vars;
-use super::engine::{snapshot, TicketEngine};
+use super::engine::{lock, snapshot, TicketEngine};
 use super::git::{self, MergeError};
 use super::machine::{busy, Input};
 use super::prompt;
 use super::{Run, Ticket, TicketState};
 use crate::acp_runtime::worktree;
 use crate::eventlog;
+
+/// One lock per repository: merges into its base run one at a time.
+fn repo_lock(repo: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let mut map = lock(LOCKS.get_or_init(Mutex::default));
+    map.entry(repo.to_path_buf()).or_default().clone()
+}
 
 /// What git says about a ticket's branch relative to its base.
 pub(super) struct BranchFacts {
@@ -93,6 +104,20 @@ impl TicketEngine {
                     .apply(project, id, Input::ChecksFailed { output_tail: tail })
                     .map(|_| ());
             }
+        }
+        // One merge at a time per repo. Checks above ran outside the lock, so the
+        // base may have moved since: look again before merging.
+        let repo_guard = repo_lock(&repo);
+        let _merging = lock(&repo_guard);
+        let branch_ref = format!("refs/heads/{}", run.branch);
+        let base_tip = git::rev(&repo, &format!("refs/heads/{base}"))?;
+        if !git::contains(&repo, &branch_ref, &base_tip) {
+            let moved = Input::MergeFailed {
+                error: format!("{base} moved while merging; rebase needed"),
+                conflict: false,
+            };
+            self.apply(project, id, moved)?;
+            return self.apply(project, id, Input::BaseMoved).map(|_| ());
         }
         let msg = prompt::render(
             &cfg.merge_message_template,

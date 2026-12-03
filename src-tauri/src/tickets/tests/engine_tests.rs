@@ -679,3 +679,107 @@ fn run_exists_before_the_first_prompt() {
     e.eng.idle();
     assert_eq!(*seen.lock().unwrap(), [true], "first prompt saw its run");
 }
+
+// ---- Fix round 1: merges are serialized per repo ----
+
+#[test]
+fn merge_rechecks_base_inside_the_lock() {
+    // T-2's pre-merge checks are slow (a marker file in its branch); T-1 merges meanwhile.
+    let Some(e) = env(json!({
+        "check_command": "test ! -f slow || sleep 1",
+        "rerun_checks_before_merge": "always",
+    })) else {
+        return;
+    };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "x.txt", "x\n");
+    to_review(&e, 2, "slow", "y\n");
+    e.eng.approve(P, 2).unwrap(); // up-front check passes: base has not moved yet
+    e.eng.approve(P, 1).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        state(&e, 1).state,
+        TicketState::Done,
+        "T-1 merged while T-2 checks"
+    );
+    let after_first = base_sha(&e);
+    e.eng.idle();
+    assert_eq!(
+        base_sha(&e),
+        after_first,
+        "T-2 must not merge onto a moved base"
+    );
+    let t2 = state(&e, 2);
+    assert_ne!(t2.state, TicketState::Done);
+    assert_eq!(t2.sub_status, None);
+    assert!(t2.behind_base);
+}
+
+#[test]
+fn simultaneous_approves_both_land() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "x.txt", "x\n");
+    to_review(&e, 2, "y.txt", "y\n");
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        for id in [1, 2] {
+            let (eng, b) = (&e.eng, &barrier);
+            s.spawn(move || {
+                b.wait();
+                let _ = eng.approve(P, id);
+            });
+        }
+    });
+    e.eng.idle();
+    // Whoever lost the race is sent to rebase; finish it the way the agent would.
+    for id in [1, 2] {
+        if state(&e, id).state == TicketState::Done {
+            continue;
+        }
+        let run = e.eng.detail(P, id).unwrap().run.unwrap();
+        run_git(&run.worktree_path, &["rebase", "-q", "main"]);
+        if state(&e, id).state == TicketState::Review {
+            e.eng
+                .input(P, id, Input::SendBack { notes: "r".into() })
+                .unwrap();
+        }
+        e.eng.input(P, id, submit()).unwrap();
+        e.eng.idle();
+        e.eng.approve(P, id).unwrap();
+        e.eng.idle();
+    }
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    assert!(e.repo_path.join("x.txt").exists() && e.repo_path.join("y.txt").exists());
+    let merges = Command::new("git")
+        .arg("-C")
+        .arg(&e.repo_path)
+        .args(["log", "--merges", "--format=%s", "main"])
+        .output()
+        .unwrap();
+    let merges = String::from_utf8_lossy(&merges.stdout).to_string();
+    assert!(
+        merges.contains("T-1: one") && merges.contains("T-2: two"),
+        "{merges}"
+    );
+}
+
+#[test]
+fn merge_worker_error_does_not_stick() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    *e.host.project_dir.lock().unwrap() = None;
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert_eq!(t.sub_status, None);
+    assert!(t.blocked_reason.unwrap().starts_with("error: "));
+}

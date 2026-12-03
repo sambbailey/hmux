@@ -228,7 +228,7 @@ pub fn merge(
         return Ok(old); // already merged
     }
     match checked_out_at(repo, base) {
-        Some(p) => merge_in_checkout(&p, branch, style, message, &old),
+        Some(p) => merge_in_checkout(&p, branch, style, message),
         None => merge_ref_only(repo, base, &old, &tip, style, message),
     }
 }
@@ -290,17 +290,20 @@ fn merge_ref_only(
     Ok(new)
 }
 
-/// `base` is checked out at `p`: merge there, restoring `old` on any failure.
+/// `base` is checked out at `p`: merge there. On failure the checkout goes
+/// back to the HEAD recorded right before the merge (never to an older sha,
+/// which could discard a merge that landed in between), and only while HEAD
+/// is still that commit.
 fn merge_in_checkout(
     p: &Path,
     branch: &str,
     style: MergeStyle,
     message: &str,
-    old: &str,
 ) -> Result<String, MergeError> {
     if has_tracked_changes(p) {
         return Err(MergeError::Dirty(p.to_path_buf()));
     }
+    let before = rev(p, "HEAD").map_err(|e| MergeError::Other(e.to_string()))?;
     let attempt = || -> Result<(), MergeError> {
         let mut args: Vec<&str> = vec!["merge"];
         match style {
@@ -329,9 +332,11 @@ fn merge_in_checkout(
     match attempt() {
         Ok(()) => rev(p, "HEAD").map_err(|e| MergeError::Other(e.to_string())),
         Err(e) => {
-            // Back to exactly where we started: no MERGE_HEAD, no staged squash.
+            // Back to where this merge started: no MERGE_HEAD, no staged squash.
             let _ = raw(p, &["merge", "--abort"]);
-            let _ = git(p, &["reset", "--hard", old]);
+            if rev(p, "HEAD").is_ok_and(|h| h == before) {
+                let _ = git(p, &["reset", "--hard", &before]);
+            }
             Err(e)
         }
     }
@@ -619,6 +624,17 @@ mod tests {
         assert_eq!(rev(d.path(), "main").unwrap(), new);
         assert_eq!(parents(d.path(), "main"), 2);
         assert!(d.path().join("scratch.log").exists());
+    }
+
+    #[test]
+    fn failed_checkout_merge_never_resets_to_a_stale_sha() {
+        let Some(d) = init() else { return };
+        conflict_setup(d.path(), false);
+        let head = rev(d.path(), "main").unwrap();
+        let r = merge_in_checkout(d.path(), "topic", MergeStyle::NoFf, "m");
+        assert_eq!(r, Err(MergeError::Conflict(vec!["a.txt".into()])));
+        assert_eq!(rev(d.path(), "main").unwrap(), head, "base kept its commit");
+        assert!(no_merge_head(d.path()));
     }
 
     fn conflict_setup(d: &Path, detach_main: bool) {
