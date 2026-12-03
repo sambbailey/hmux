@@ -29,6 +29,8 @@ async function setup(t: TicketDto, detail: Partial<TicketDetailDto> = {}, acp: A
     ticketReset: vi.fn(async () => {}),
     ticketResume: vi.fn(async () => {}),
     ticketDelete: vi.fn(async () => {}),
+    ticketUpdate: vi.fn(async () => {}),
+    ticketStart: vi.fn(async () => {}),
     acpState: vi.fn(async () => acp),
     acpPermission: vi.fn(async () => {}),
     imagePreview: vi.fn(async (p: string) => `data:image/png;base64,${btoa(p)}`),
@@ -249,5 +251,66 @@ describe('TicketDrawerComponent', () => {
     await flush(f);
     expect(btn(el, 'Allow')).toBeTruthy();
     expect(el.querySelector('.error')?.textContent).toContain('gone');
+  });
+
+  describe('backlog edit and start', () => {
+    const backlog = () => ticket({ state: 'backlog', agentId: null, acceptance: 'Does X', proposed: true });
+    const type = (el: Element | null, v: string) => {
+      const i = el as HTMLInputElement;
+      i.value = v;
+      i.dispatchEvent(new Event('input'));
+    };
+
+    it('saves edited title, description and acceptance', async () => {
+      const { f, el, api } = await setup(backlog());
+      click(btn(el, 'Edit'));
+      f.detectChanges();
+      expect((el.querySelector('.edit-title') as HTMLInputElement).value).toBe('Fix it');
+      type(el.querySelector('.edit-title'), ' New title ');
+      type(el.querySelector('.edit-desc'), 'New desc');
+      type(el.querySelector('.edit-acceptance'), 'New acc');
+      f.detectChanges();
+      click(btn(el, 'Save'));
+      await flush(f);
+      expect(api.ticketUpdate).toHaveBeenCalledWith('w1', 4, { title: 'New title', description: 'New desc', acceptance: 'New acc' });
+      expect(el.querySelector('.edit-title')).toBeNull();
+    });
+
+    it('cancel discards; empty title blocks save; errors keep the form', async () => {
+      const { f, el, api } = await setup(backlog());
+      click(btn(el, 'Edit'));
+      f.detectChanges();
+      type(el.querySelector('.edit-title'), '  ');
+      f.detectChanges();
+      expect((btn(el, 'Save') as HTMLButtonElement).disabled).toBe(true);
+      click(btn(el, 'Cancel'));
+      f.detectChanges();
+      expect(el.querySelector('.edit-title')).toBeNull();
+      expect(api.ticketUpdate).not.toHaveBeenCalled();
+
+      api.ticketUpdate.mockRejectedValueOnce(new Error('nope'));
+      click(btn(el, 'Edit'));
+      f.detectChanges();
+      click(btn(el, 'Save'));
+      await flush(f);
+      expect(el.querySelector('.edit-title')).not.toBeNull();
+      expect(el.querySelector('.error')?.textContent).toContain('nope');
+    });
+
+    it('Start calls ticketStart', async () => {
+      const { f, el, api } = await setup(backlog());
+      click(btn(el, 'Start'));
+      await flush(f);
+      expect(api.ticketStart).toHaveBeenCalledWith('w1', 4);
+    });
+
+    it('started tickets are read-only', async () => {
+      for (const state of ['in_progress', 'blocked', 'review', 'done'] as const) {
+        TestBed.resetTestingModule();
+        const { el } = await setup(ticket({ state }));
+        expect(btn(el, 'Edit')).toBeNull();
+        expect(btn(el, 'Start')).toBeNull();
+      }
+    });
   });
 });
