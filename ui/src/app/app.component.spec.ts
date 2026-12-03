@@ -9,7 +9,6 @@ import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.se
 import { vi } from 'vitest';
 import { MODELS, ModelChoice } from './model';
 import { BoardComponent } from './board/board.component';
-import { SettingsPanelComponent } from './settings-panel.component';
 
 @Component({ selector: 'hmx-terminal-pane', template: '' })
 class StubPane {
@@ -695,7 +694,6 @@ describe('AppComponent', () => {
       };
       const chrome = z(AppComponent, '\\.chrome');
       expect(chrome).toBeGreaterThan(z(BoardComponent, '_nghost'));
-      expect(chrome).toBeGreaterThan(z(SettingsPanelComponent, '_nghost'));
     });
 
     it('board open keeps panes mounted', async () => {
@@ -892,7 +890,7 @@ describe('AppComponent', () => {
       return ev;
     };
 
-    it('gear_opens_settings_as_a_page_in_the_main_area_and_toggles', async () => {
+    it('gear_opens_settings_as_a_modal_over_the_pane_and_toggles', async () => {
       setup(twoAgents);
       const f = await render();
       const stub = () => f.debugElement.query((d) => d.name === 'hmx-terminal-pane')!.componentInstance as StubPane;
@@ -900,8 +898,7 @@ describe('AppComponent', () => {
       gear(f).click();
       await settle(f);
       expect(panel(f)).toBeTruthy();
-      expect(panel(f)!.closest('main')).toBeTruthy();
-      expect(panel(f)!.querySelector('[role=dialog]')).toBeNull();
+      expect(panel(f)!.querySelector('[role=dialog][aria-modal=true]')).toBeTruthy();
       expect(el(f).querySelector('main [data-under]')!.hasAttribute('inert')).toBe(true);
       // The pane stays mounted (same instance) behind it; the tab stays active.
       expect(stub()).toBe(before);
@@ -917,32 +914,7 @@ describe('AppComponent', () => {
       expect(before.focus).toHaveBeenCalled();
     });
 
-    it('back_returns_to_tabs_or_to_the_board_whichever_was_showing', async () => {
-      setup(twoAgents);
-      const f = await render();
-      const back = () => el(f).querySelector<HTMLButtonElement>('hmx-settings-panel button.back')!;
-      gear(f).click();
-      await settle(f);
-      back().click();
-      await settle(f);
-      expect(panel(f)).toBeNull();
-      expect(el(f).querySelector('main hmx-board')).toBeNull();
-      const boardBtn = el(f).querySelector<HTMLButtonElement>('.chrome button.board-btn')!;
-      boardBtn.click();
-      await settle(f);
-      gear(f).click();
-      await settle(f);
-      expect(panel(f)).toBeTruthy();
-      expect(boardBtn.getAttribute('aria-pressed')).toBe('false');
-      back().click();
-      await settle(f);
-      expect(panel(f)).toBeNull();
-      expect(el(f).querySelector('main hmx-board')).toBeTruthy();
-      expect(boardBtn.getAttribute('aria-pressed')).toBe('true');
-      f.destroy();
-    });
-
-    it('escape_with_settings_over_the_board_returns_to_the_board', async () => {
+    it('escape_with_settings_over_the_board_closes_only_the_modal', async () => {
       setup(twoAgents);
       const f = await render();
       el(f).querySelector<HTMLButtonElement>('.chrome button.board-btn')!.click();

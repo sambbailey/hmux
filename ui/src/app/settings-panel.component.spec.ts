@@ -103,48 +103,57 @@ describe('SettingsPanelComponent', () => {
     expect(host.closes).toBe(0);
   });
 
-  it('is a page with a section nav, showing one section at a time', async () => {
+  it('is a modal dialog with a section nav, showing one section at a time', async () => {
     const { f, el } = setup();
     await settle(f);
-    expect(el.querySelector('[role=dialog]')).toBeNull();
-    expect(el.querySelector('[aria-modal]')).toBeNull();
-    expect(el.querySelector('[role=region][aria-label=Settings]')).toBeTruthy();
+    const dialog = el.querySelector('[role=dialog]')!;
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    expect(el.querySelector('[role=region]')).toBeNull();
+    expect(el.querySelector('button.back')).toBeNull();
     expect(el.querySelector('#settings-title')!.textContent).toBe('Settings');
     const items = Array.from(el.querySelectorAll('.nav-item')).map((b) => b.textContent!.trim());
     expect(items).toEqual(['Agents', 'Board', 'Notifications', 'Appearance', 'About']);
-    const heads = () => Array.from(el.querySelectorAll('h2')).map((h) => h.textContent!.trim());
-    expect(heads()).toEqual(['Agents']);
-    expect(el.querySelector('.nav-item.active')!.getAttribute('aria-current')).toBe('page');
-    expect(el.textContent).toContain('Applies to new and restarted agents.');
+    expect(el.querySelector('.nav-item.active')!.textContent!.trim()).toBe('Agents');
+    expect(el.querySelector('h2')!.textContent).toBe('Agents');
+    expect(el.textContent).toContain('Claude Code');
+    expect(el.querySelector('.version')).toBeNull();
     await nav(f, 'About');
-    expect(heads()).toEqual(['About']);
-    expect(el.querySelector('.nav-item.active')!.textContent!.trim()).toBe('About');
+    expect(el.querySelector('h2')!.textContent).toBe('About');
     expect(el.querySelector('.version')!.textContent!.trim()).toBe('v0.1.0 · abc1234');
   });
 
-  it('focuses the page and does not trap Tab or steal focus back', async () => {
+  it('focuses the dialog and traps Tab inside it', async () => {
     const { f, el } = setup();
     await settle(f);
-    const page = el.querySelector<HTMLElement>('[role=region]')!;
-    expect(document.activeElement).toBe(page);
-    const items = Array.from(page.querySelectorAll<HTMLElement>('button:not([disabled]), input'));
+    const dialog = el.querySelector<HTMLElement>('[role=dialog]')!;
+    expect(document.activeElement).toBe(dialog);
+    const items = Array.from(dialog.querySelectorAll<HTMLElement>('button:not([disabled]), input'));
+    const first = items[0];
     const last = items[items.length - 1];
     last.focus();
     const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
     last.dispatchEvent(tab);
-    expect(tab.defaultPrevented).toBe(false);
+    expect(tab.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(first);
+    const back = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
+    first.dispatchEvent(back);
+    expect(back.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(last);
+    // Focus escaping to the page comes back to the dialog.
     const outside = document.createElement('button');
     document.body.appendChild(outside);
     outside.focus();
-    expect(document.activeElement).toBe(outside);
+    expect(document.activeElement).toBe(dialog);
     outside.remove();
   });
 
-  it('has no backdrop: clicking the host does not close', async () => {
+  it('backdrop click closes, clicks inside the dialog do not', async () => {
     const { f, el, host } = setup();
     await settle(f);
-    el.querySelector<HTMLElement>('hmx-settings-panel')!.click();
+    el.querySelector<HTMLElement>('.nav')!.click();
     expect(host.closes).toBe(0);
+    el.querySelector<HTMLElement>('hmx-settings-panel')!.click();
+    expect(host.closes).toBe(1);
   });
 
   it('switching section saves a pending flags edit', async () => {
@@ -541,10 +550,10 @@ describe('SettingsPanelComponent', () => {
     expect(api.updateSettings).not.toHaveBeenCalled();
   });
 
-  it('Back button emits close', async () => {
+  it('close button emits close', async () => {
     const { f, q, host } = setup();
     await settle(f);
-    q<HTMLButtonElement>('button.back').click();
+    q<HTMLButtonElement>('button.close').click();
     expect(host.closes).toBe(1);
   });
 });
