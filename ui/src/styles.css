@@ -161,6 +161,16 @@ body {
 .chrome .chip-pop li { cursor: default; }
 .chrome .chip-pop li:hover { background: var(--hover); color: var(--text); }
 
+/* Tabs / Board: one segmented switch, the active view lifted. (Global, not in app.component's styles, to stay under its style budget; .chrome keeps the specificity over the component's button reset.) */
+.chrome .view-switch { flex: none; display: flex; padding: 2px; gap: 2px; border: 1px solid var(--border); border-radius: 8px; }
+.chrome .view-switch button {
+  min-height: 24px; padding: 0 10px; border: none; border-radius: 6px; background: transparent; color: var(--text-3);
+  font-size: calc(12px * var(--text-scale, 1)); transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+.chrome .view-switch button:hover { color: var(--text); }
+.chrome .view-switch button.on { background: var(--selected); color: var(--text); }
+.chrome .view-switch button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
 /* Claude's markdown in the transcript (rendered via innerHTML, so styled globally). Prose is sans; code stays mono. */
 .md { font-family: var(--font-sans); font-size: 1.08em; line-height: 1.6; overflow-wrap: anywhere; }
 .md > :first-child { margin-top: 0; }

@@ -576,15 +576,6 @@ export type AgentToast = AgentToastEvent & { id: number };
       .icon-btn:hover { background: var(--hover); color: var(--text); }
       .icon-btn:active, .icon-btn.active { background: var(--selected); color: var(--text); }
       .settings { color: var(--text-3); }
-      /* Tabs / Board: one segmented switch, the active view lifted. */
-      .view-switch { flex: none; display: flex; padding: 2px; gap: 2px; border: 1px solid var(--border); border-radius: 8px; }
-      .view-switch button {
-        min-height: 24px; padding: 0 10px; border: none; border-radius: 6px; background: transparent; color: var(--text-3);
-        font-size: calc(12px * var(--text-scale, 1)); transition: background-color 120ms var(--ease), color 120ms var(--ease);
-      }
-      .view-switch button:hover { color: var(--text); }
-      .view-switch button.on { background: var(--selected); color: var(--text); }
-      .view-switch button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       .palette-btn {
         flex: none; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 10px;
         border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text-3);
