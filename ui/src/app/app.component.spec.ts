@@ -682,6 +682,20 @@ describe('AppComponent', () => {
       return ev;
     };
 
+    it('board open keeps panes mounted', async () => {
+      setup(twoAgents);
+      const f = await render();
+      const stub = () => f.debugElement.query((d) => d.name === 'hmx-terminal-pane')!.componentInstance as StubPane;
+      const before = stub();
+      btn(f).click();
+      await settle(f);
+      expect(board(f)).toBeTruthy();
+      expect(stub()).toBe(before);
+      btn(f).click();
+      await settle(f);
+      expect(stub()).toBe(before);
+    });
+
     it('board_button_replaces_the_tab_area_and_toggles', async () => {
       setup(twoAgents);
       const f = await render();
@@ -689,7 +703,6 @@ describe('AppComponent', () => {
       btn(f).click();
       await settle(f);
       expect(board(f)).toBeTruthy();
-      expect(el(f).querySelector('main hmx-terminal-pane')).toBeNull();
       expect(btn(f).classList).toContain('active');
       btn(f).click();
       await settle(f);

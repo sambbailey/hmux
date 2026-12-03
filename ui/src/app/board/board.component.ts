@@ -78,7 +78,7 @@ function errText(e: unknown): string {
     }
   `,
   styles: `
-    :host { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--pane-bg); }
+    :host { position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; background: var(--pane-bg); }
     button { font: inherit; color: inherit; cursor: default; }
     .head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px 0 24px; }
     .name { font-weight: 600; color: var(--text); }
