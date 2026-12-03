@@ -1,0 +1,117 @@
+import { TestBed } from '@angular/core/testing';
+import { vi } from 'vitest';
+import { FileChangeDto, HmuxApi, TicketDetailDto, TicketDto } from '../api.service';
+import { ReviewDrawerComponent } from './review-drawer.component';
+
+function ticket(over: Partial<TicketDto> = {}): TicketDto {
+  return {
+    id: 4, title: 'Fix it', description: '', acceptance: '', state: 'review', subStatus: null, position: 0,
+    blockedKind: null, blockedDetail: null, createdByLabel: null, proposed: false, progress: null, behindBase: false,
+    createdMs: 0, updatedMs: 0, agentId: 'a1', branch: 'b', diffStat: [1, 1, 1], checksFailing: false, retries: 0, ...over,
+  };
+}
+
+const CHANGES: FileChangeDto[] = [
+  { path: 'a.ts', status: 'M', old: 'one\ntwo', new: 'one\nthree' },
+  { path: 'bin.png', status: 'A', old: null, new: null },
+];
+
+/** Let the mocked api promises resolve, then render. */
+async function flush(f: { detectChanges(): void; whenStable(): Promise<unknown> }) {
+  await f.whenStable();
+  await new Promise((r) => setTimeout(r));
+  f.detectChanges();
+}
+
+async function setup(t: TicketDto, over: Record<string, unknown> = {}) {
+  const detail: TicketDetailDto = {
+    ticket: t,
+    run: { agentId: 'a1', branch: 'b', worktreePath: '/w', baseSha: 's', startedMs: 0, endedMs: null, outcome: null, nudges: 0, checkFailures: 0, reviewedSha: 'abc' },
+    checks: [{ command: 'npm test', exitCode: 0, timedOut: false, outputTail: 'ok', startedMs: 0, endedMs: 1 }],
+    events: [{ id: 1, ms: 1, kind: 'submit', payload: { summary: 'Did the thing' } }],
+  };
+  const api = {
+    ticketDetail: vi.fn(async () => detail),
+    ticketChanges: vi.fn(async () => CHANGES),
+    ticketApprove: vi.fn(async () => {}),
+    ticketSendBack: vi.fn(async () => {}),
+    ...over,
+  };
+  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
+  const f = TestBed.createComponent(ReviewDrawerComponent);
+  f.componentRef.setInput('workspaceId', 'w1');
+  f.componentRef.setInput('ticket', t);
+  const out = { closed: 0 };
+  f.componentInstance.closed.subscribe(() => out.closed++);
+  document.body.appendChild(f.nativeElement);
+  f.detectChanges();
+  await flush(f);
+  return { f, el: f.nativeElement as HTMLElement, api, out };
+}
+
+const btn = (el: HTMLElement, text: string) => [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === text) ?? null;
+const settle = flush;
+
+describe('ReviewDrawerComponent', () => {
+  it('shows summary, check result, files and diffs', async () => {
+    const { el } = await setup(ticket());
+    expect(el.textContent).toContain('Did the thing');
+    expect(el.textContent).toContain('Checks passed');
+    expect(el.querySelectorAll('.file').length).toBe(2);
+    expect(el.querySelector('.file .row.add')?.textContent).toContain('three');
+    expect(el.querySelector('.file .row.del')?.textContent).toContain('two');
+    expect(el.textContent).toContain('not shown');
+  });
+
+  it('since-last-review toggles request', async () => {
+    const { f, el, api } = await setup(ticket());
+    expect(api.ticketChanges).toHaveBeenLastCalledWith('w1', 4, false);
+    (btn(el, 'Since last review') as HTMLElement).click();
+    await settle(f);
+    expect(api.ticketChanges).toHaveBeenLastCalledWith('w1', 4, true);
+  });
+
+  it('approve disabled when behind base: button becomes Rebase first, which sends back', async () => {
+    const { f, el, api } = await setup(ticket({ behindBase: true }));
+    expect(btn(el, 'Approve & merge')).toBeNull();
+    (btn(el, 'Rebase first') as HTMLElement).click();
+    await settle(f);
+    expect(api.ticketSendBack).toHaveBeenCalledWith('w1', 4, 'Rebase onto the base branch and resubmit.');
+  });
+
+  it('send back requires notes', async () => {
+    const { f, el, api } = await setup(ticket());
+    const send = btn(el, 'Send back') as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    const ta = el.querySelector('textarea.notes') as HTMLTextAreaElement;
+    ta.value = '  fix the typo ';
+    ta.dispatchEvent(new Event('input'));
+    f.detectChanges();
+    expect(send.disabled).toBe(false);
+    send.click();
+    await settle(f);
+    expect(api.ticketSendBack).toHaveBeenCalledWith('w1', 4, 'fix the typo');
+  });
+
+  it('approve error shown inline and drawer stays open', async () => {
+    const { f, el, out } = await setup(ticket(), { ticketApprove: vi.fn(async () => { throw new Error('checkout is dirty'); }) });
+    (btn(el, 'Approve & merge') as HTMLElement).click();
+    await settle(f);
+    expect(el.querySelector('.error')?.textContent).toContain('checkout is dirty');
+    expect(out.closed).toBe(0);
+  });
+
+  it('approve success closes the drawer', async () => {
+    const { f, el, api, out } = await setup(ticket());
+    (btn(el, 'Approve & merge') as HTMLElement).click();
+    await settle(f);
+    expect(api.ticketApprove).toHaveBeenCalledWith('w1', 4);
+    expect(out.closed).toBe(1);
+  });
+
+  it('escape closes the drawer', async () => {
+    const { el, out } = await setup(ticket());
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(out.closed).toBe(1);
+  });
+});

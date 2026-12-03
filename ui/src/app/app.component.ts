@@ -446,7 +446,7 @@ export type AgentToast = AgentToastEvent & { id: number };
         </div>
         @if (boardOpen()) {
           @for (k of [workspace()!.id]; track k) {
-            <hmx-board [workspaceId]="k" (notify)="onBoardNotify($event)" (closed)="boardOpen.set(false)" />
+            <hmx-board [workspaceId]="k" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (closed)="boardOpen.set(false)" />
           }
         }
       </main>
@@ -1625,7 +1625,8 @@ export class AppComponent implements OnInit, OnDestroy {
     if (e.key === 'Escape' && this.boardOpen() && !this.settingsOpen() && !this.paletteOpen()) {
       if (typingInField(active) && !active?.closest('hmx-board')) return;
       // The new-ticket form takes the first Esc (it closes itself).
-      if (active?.closest('.new-form')) return;
+      // A ticket drawer does too.
+      if (active?.closest('.new-form, hmx-ticket-drawer, hmx-review-drawer')) return;
       e.preventDefault();
       this.boardOpen.set(false);
       return;
@@ -1672,7 +1673,7 @@ export class AppComponent implements OnInit, OnDestroy {
   };
 
   /** Banner click or tray: show the agent, switching workspace if needed. */
-  private focusAgent(agentId: string): void {
+  focusAgent(agentId: string): void {
     const ws = this.workspaceOf(agentId);
     if (!ws) {
       this.pendingFocus = agentId;

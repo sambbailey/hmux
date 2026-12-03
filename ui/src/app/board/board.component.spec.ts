@@ -202,4 +202,33 @@ describe('BoardComponent', () => {
     expect(api.boardState).toHaveBeenCalledTimes(2);
     expect(el.querySelector('hmx-ticket-card[data-id="5"]')).toBeTruthy();
   });
+
+  it('clicking a card opens the ticket drawer; a review card opens the review drawer', async () => {
+    const extra = {
+      ticketDetail: vi.fn(async () => ({ ticket: ticket(1, 'in_progress'), run: null, checks: [], events: [] })),
+      ticketChanges: vi.fn(async () => []),
+    };
+    const { el, fixture } = await setup(board([ticket(1, 'in_progress'), ticket(2, 'review')]), extra);
+    (el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement).click();
+    fixture.detectChanges();
+    expect(el.querySelector('hmx-ticket-drawer')).toBeTruthy();
+    expect(el.querySelector('hmx-review-drawer')).toBeNull();
+    (el.querySelector('hmx-ticket-card[data-id="2"]') as HTMLElement).click();
+    fixture.detectChanges();
+    expect(el.querySelector('hmx-ticket-drawer')).toBeNull();
+    expect(el.querySelector('hmx-review-drawer')).toBeTruthy();
+  });
+
+  it('open tab from a drawer is re-emitted', async () => {
+    const extra = {
+      ticketDetail: vi.fn(async () => ({ ticket: ticket(1, 'in_progress'), run: null, checks: [], events: [] })),
+    };
+    const { el, fixture } = await setup(board([ticket(1, 'in_progress', { agentId: 'a9' })]), extra);
+    const opened: string[] = [];
+    fixture.componentInstance.openTab.subscribe((id: string) => opened.push(id));
+    (el.querySelector('hmx-ticket-card') as HTMLElement).click();
+    fixture.detectChanges();
+    ([...el.querySelectorAll('hmx-ticket-drawer button')].find((b) => b.textContent?.trim() === 'Open tab') as HTMLElement).click();
+    expect(opened).toEqual(['a9']);
+  });
 });

@@ -2,7 +2,9 @@ import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, aft
 import { HmuxApi, TicketDto, TicketState } from '../api.service';
 import { chatPaths } from '../drop';
 import { BoardService } from './board.service';
+import { ReviewDrawerComponent } from './review-drawer.component';
 import { TicketCardComponent } from './ticket-card.component';
+import { TicketDrawerComponent } from './ticket-drawer.component';
 
 /** The state a drop on each column asks for (Blocked cards live in In Progress). */
 const COLUMN_STATE: TicketState[] = ['backlog', 'in_progress', 'review', 'done'];
@@ -19,7 +21,7 @@ function errText(e: unknown): string {
  */
 @Component({
   selector: 'hmx-board',
-  imports: [TicketCardComponent],
+  imports: [TicketCardComponent, TicketDrawerComponent, ReviewDrawerComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1' },
   template: `
@@ -68,13 +70,20 @@ function errText(e: unknown): string {
                   <hmx-ticket-card
                     [attr.data-id]="t.id" [ticket]="t" [now]="now()" [maxRetries]="maxRetries()"
                     (dragstart)="dragStart(t, $event)" (dragend)="dragged.set(null)"
-                    (drop)="dropOnCard(t, $event)"
+                    (drop)="dropOnCard(t, $event)" (click)="selectedId.set(t.id)"
                   />
                 }
               </div>
             </section>
           }
         </div>
+      }
+    }
+    @if (selected(); as t) {
+      @if (t.state === 'review') {
+        <hmx-review-drawer [workspaceId]="workspaceId()" [ticket]="t" (closed)="selectedId.set(null)" (openTab)="openTab.emit($event)" />
+      } @else {
+        <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" (closed)="selectedId.set(null)" (openTab)="openTab.emit($event)" />
       }
     }
   `,
@@ -132,11 +141,16 @@ export class BoardComponent implements OnInit {
   /** An error to show as a toast. */
   readonly notify = output<string>();
   readonly closed = output<void>();
+  /** Show this agent's tab (the app selects it and closes the board). */
+  readonly openTab = output<string>();
 
   protected readonly board = this.svc.board;
   protected readonly maxRetries = this.svc.maxRetries;
   protected readonly now = signal(Date.now());
   protected readonly dragged = signal<TicketDto | null>(null);
+  protected readonly selectedId = signal<number | null>(null);
+  /** The ticket whose drawer is open, from the live board so it follows the backend. */
+  protected readonly selected = computed(() => this.board()?.tickets.find((t) => t.id === this.selectedId()) ?? null);
   protected readonly formOpen = signal(false);
   protected readonly creating = signal(false);
   protected readonly title = signal('');
