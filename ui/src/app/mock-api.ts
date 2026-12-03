@@ -48,6 +48,7 @@ import type {
   WorkspaceDto,
   WorkspaceIdEvent,
   AgentToastEvent,
+  OpenTicketEvent,
   QuestionContent,
 } from './api.service';
 import type { AgentMenuAction, AgentMenuService } from './agent-menu.service';
@@ -948,6 +949,12 @@ export class MockHmuxApi implements Api {
   }
   onAgentToast(cb: (e: AgentToastEvent) => void): Promise<Unlisten> {
     return this.on('agent-toast', cb);
+  }
+  /** No native banners in the browser: `window.hmuxMockOpenTicket(ws, id)` fakes a click. */
+  onOpenTicket(cb: (e: OpenTicketEvent) => void): Promise<Unlisten> {
+    (globalThis as { hmuxMockOpenTicket?: (ws: string, id: number) => void }).hmuxMockOpenTicket = (workspaceId, ticketId) =>
+      this.emit('open-ticket', { workspaceId, ticketId });
+    return this.on('open-ticket', cb);
   }
   onPaneExited(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on('pane-exited', cb);

@@ -282,7 +282,16 @@ export interface AgentToastEvent {
    * instead, or banners are off). Absent (older backend) shows a toast.
    */
   toast?: boolean;
+  /** A ticket alert: a click opens this ticket's drawer on its project's board. */
+  ticket?: TicketRef;
 }
+/** A board ticket in a project. */
+export interface TicketRef {
+  workspaceId: string;
+  ticketId: number;
+}
+/** `open-ticket`: a ticket banner was clicked. */
+export type OpenTicketEvent = TicketRef;
 export interface AgentIdEvent {
   agentId: string;
 }
@@ -787,6 +796,9 @@ export class HmuxApi {
   }
   onAgentToast(cb: (e: AgentToastEvent) => void): Promise<Unlisten> {
     return this.on<AgentToastEvent>('agent-toast', cb);
+  }
+  onOpenTicket(cb: (e: OpenTicketEvent) => void): Promise<Unlisten> {
+    return this.on<OpenTicketEvent>('open-ticket', cb);
   }
   onPaneExited(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on<AgentIdEvent>('pane-exited', cb);

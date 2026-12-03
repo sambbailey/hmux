@@ -9,6 +9,7 @@ import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.se
 import { vi } from 'vitest';
 import { MODELS, ModelChoice } from './model';
 import { BoardComponent } from './board/board.component';
+import { BoardService } from './board/board.service';
 import { NOTIFICATIONS_KEY, NotificationCenter } from './notifications.service';
 
 // The notification center persists to localStorage; start each test empty.
@@ -107,6 +108,7 @@ function setup(
     onSettingsChanged: async (cb: any) => ((handlers['settings'] = cb), () => {}),
     onAgentStatus: async (cb: any) => ((handlers['status'] = cb), () => {}),
     onFocusAgent: async (cb: any) => ((handlers['focus'] = cb), () => {}),
+    onOpenTicket: async (cb: any) => ((handlers['openTicket'] = cb), () => {}),
     onAgentToast: async (cb: any) => ((handlers['toast'] = cb), () => {}),
     onPaneExited: async () => () => {},
     onFileDrop: async (cb: any) => ((handlers['drop'] = cb), () => {}),
@@ -148,6 +150,15 @@ const twoAgents: StateDto = {
       ],
     },
   ],
+};
+
+/** `twoAgents` plus a second project `w2` holding agent `b1`; starts on `w1`. */
+const twoProjects: StateDto = {
+  workspaces: [
+    ...twoAgents.workspaces,
+    { id: 'w2', name: 'Other', path: '/y', agents: [{ id: 'b1', name: 'agent b', status: 'running' }] },
+  ],
+  selectedWorkspaceId: 'w1',
 };
 
 /** Agent tabs in the title bar, in order. */
@@ -542,6 +553,92 @@ describe('AppComponent', () => {
         f.detectChanges();
         expect(f.componentInstance.selectedId()).toBe('a2');
         expect(f.componentInstance.agentToasts().length).toBe(0);
+      });
+
+      describe('ticket toasts', () => {
+        const ticketEv = (id: number) => ({ ...ev(1, 'needs-you'), ticket: { workspaceId: 'w2', ticketId: id } });
+        const board = () => TestBed.inject(BoardService);
+        const expectTicketOpen = (f: any, id: number) => {
+          const c = f.componentInstance;
+          expect(c.workspace()!.id).toBe('w2');
+          expect(c.boardOpen()).toBe(true);
+          expect(board().selectedId('w2')).toBe(id);
+        };
+
+        it('ticket_toast_click_opens_that_projects_board_with_the_drawer', async () => {
+          const h = setup(twoProjects);
+          const f = await render();
+          h['toast'](ticketEv(4));
+          f.detectChanges();
+          stack(f)[0].querySelector<HTMLElement>('.toast-body')!.click();
+          await settle(f);
+          expectTicketOpen(f, 4);
+          expect(f.componentInstance.agentToasts().length).toBe(0);
+        });
+
+        it('plain_toast_click_still_focuses_the_agent', async () => {
+          const h = setup(twoProjects);
+          const f = await render();
+          h['toast'](ev(1, 'needs-you'));
+          f.detectChanges();
+          stack(f)[0].querySelector<HTMLElement>('.toast-body')!.click();
+          await settle(f);
+          expect(f.componentInstance.selectedId()).toBe('a2');
+          expect(f.componentInstance.boardOpen()).toBe(false);
+        });
+
+        it('open_ticket_event_opens_the_drawer', async () => {
+          const h = setup(twoProjects);
+          const f = await render();
+          h['openTicket']({ workspaceId: 'w2', ticketId: 4 });
+          await settle(f);
+          expectTicketOpen(f, 4);
+        });
+
+        it('open_ticket_closes_settings', async () => {
+          const h = setup(twoProjects);
+          const f = await render();
+          f.componentInstance.toggleSettings();
+          await settle(f);
+          h['openTicket']({ workspaceId: 'w2', ticketId: 4 });
+          await settle(f);
+          expect(f.componentInstance.settingsOpen()).toBe(false);
+          expectTicketOpen(f, 4);
+        });
+
+        it('ticket_toast_before_state_load_opens_after_load', async () => {
+          let resolve!: (s: StateDto) => void;
+          const h = setup(twoProjects, { getState: () => new Promise<StateDto>((r) => (resolve = r)) });
+          const f = TestBed.createComponent(AppComponent);
+          f.detectChanges();
+          await new Promise((r) => setTimeout(r));
+          (f.componentInstance as any).openTicket('w2', 4);
+          resolve(twoProjects);
+          await settle(f);
+          await settle(f);
+          expectTicketOpen(f, 4);
+          void h;
+        });
+
+        it('ticket_toast_for_missing_ticket_opens_board_without_drawer', async () => {
+          const h = setup(twoProjects, {
+            boardState: vi.fn(async () => ({ isGit: true, columns: ['Backlog', 'In Progress', 'Review', 'Done'], tickets: [], running: 0, maxConcurrent: 2 })),
+            boardConfigGet: vi.fn(async () => ({ effective: {}, overridden: [] })),
+            onBoardChanged: vi.fn(async () => () => {}),
+          });
+          TestBed.overrideComponent(AppComponent, { remove: { imports: [StubBoard] }, add: { imports: [BoardComponent] } });
+          const f = await render();
+          h['toast'](ticketEv(99));
+          f.detectChanges();
+          stack(f)[0].querySelector<HTMLElement>('.toast-body')!.click();
+          await settle(f);
+          await settle(f);
+          const el = f.nativeElement as HTMLElement;
+          expect(f.componentInstance.boardOpen()).toBe(true);
+          expect(el.querySelector('hmx-board')).toBeTruthy();
+          expect(el.querySelector('hmx-ticket-drawer')).toBeNull();
+          expect(el.querySelector('hmx-review-drawer')).toBeNull();
+        });
       });
 
       it('dismiss_button_removes_only_that_toast_and_does_not_focus', async () => {

@@ -14,7 +14,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { AcpSubagentDto, AgentDto, AgentKind, AgentToastEvent, HmuxApi, SubagentDto, SettingsDto, StateDto, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentKind, AgentToastEvent, HmuxApi, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { ModelPickerComponent } from './model-picker.component';
 import { EffortPickerComponent } from './effort-picker.component';
@@ -781,6 +781,8 @@ export class AppComponent implements OnInit, OnDestroy {
   private lastAgent: Record<string, string> = {};
   /** A focus-agent event that arrived before the state did. */
   private pendingFocus: string | null = null;
+  /** A ticket to open once the state has loaded (see `openTicket`). */
+  private pendingTicket: TicketRef | null = null;
   /** Orders getState refetches: only the newest one is applied. */
   private stateSeq = 0;
   /** Workspace whose removal is in flight (its agent-removed events must not select a sibling). */
@@ -901,6 +903,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.api.onAgentStatus((e) => this.setStatus(e.agentId, e.status, e.claudeActive)),
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
       this.api.onAgentToast((e) => this.addAgentToast(e)),
+      this.api.onOpenTicket((e) => this.openTicket(e.workspaceId, e.ticketId)),
       this.api.onAgentRemoved((e) => this.dropAgent(e.agentId)),
       this.api.onAgentUpdated((e) => this.patchAgent(e.agentId, { name: e.name })),
       this.api.onAgentModel((e) =>
@@ -999,7 +1002,8 @@ export class AppComponent implements OnInit, OnDestroy {
 
   openAgentToast(t: AgentToast): void {
     this.notifications.markRead(t.nid);
-    this.focusAgent(t.agentId);
+    if (t.ticket) this.openTicket(t.ticket.workspaceId, t.ticket.ticketId);
+    else this.focusAgent(t.agentId);
     this.dismissAgentToast(t.id);
   }
 
@@ -1688,6 +1692,22 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   };
 
+  /**
+   * Ticket toast or banner: show the ticket's project board with its drawer
+   * open. Before the state has loaded it waits for it (like `pendingFocus`);
+   * a ticket that is gone opens the board with no drawer.
+   */
+  openTicket(workspaceId: string, ticketId: number): void {
+    if (!this.workspaces().some((w) => w.id === workspaceId)) {
+      this.pendingTicket = { workspaceId, ticketId };
+      return;
+    }
+    this.boardSvc.select(workspaceId, ticketId);
+    this.settingsOpen.set(false);
+    this.switchWorkspace(workspaceId);
+    this.setView(true);
+  }
+
   /** Banner click or tray: show the agent, switching workspace if needed. */
   focusAgent(agentId: string): void {
     const ws = this.workspaceOf(agentId);
@@ -1757,6 +1777,9 @@ export class AppComponent implements OnInit, OnDestroy {
     const pending = this.pendingFocus;
     this.pendingFocus = null;
     if (pending && this.workspaceOf(pending)) this.focusAgent(pending);
+    const ticket = this.pendingTicket;
+    this.pendingTicket = null;
+    if (ticket && list.some((w) => w.id === ticket.workspaceId)) this.openTicket(ticket.workspaceId, ticket.ticketId);
   }
 
   /** The agent to show for a workspace: its last agent if still there, else the first. */
