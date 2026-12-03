@@ -36,10 +36,10 @@ hmux is built with [Tauri 2](https://tauri.app) (Rust backend) and Angular (UI).
 ### Ticket board
 
 - Each project has a **board** (`⌘B`, the title bar button or the palette): Backlog, In Progress, Review, Done. Add a ticket and hmux starts a Claude agent for it, up to the concurrency limit; the rest wait in Backlog.
-- Each ticket gets its own Claude tab, git worktree and branch, cut from the base branch. Agents report through hmux tools and can ask you questions; a stalled or blocked agent shows as **Blocked** ("needs you").
+- Each ticket gets its own Claude tab, git worktree and branch, cut from the base branch. Agents report through the `ticket_get`, `ticket_progress`, `ticket_ask`, `ticket_submit_for_review` and `ticket_create` tools; a stalled or blocked agent shows as **Blocked** ("needs you").
 - Before a ticket reaches Review, your check command (tests, build) must pass. Failing checks go back to the agent, up to a retry limit.
-- In Review, see the diff, checks and the agent's summary. **Approve & merge** merges locally into the base branch and archives the tab; **Send back** sends your notes to the same agent. Dragging Review → Done approves; dragging back to Backlog resets.
-- Settings → Board sets the defaults for every project; each project's board header overrides them. Agents run in bypass-permissions mode by default, with a warning.
+- In Review, see the diff, checks and the agent's summary. **Approve & merge** merges locally into the base branch and archives the tab; **Send back** sends your notes to the same agent. Drag Backlog → In Progress to start a ticket, Review → Done to approve, or any card back to Backlog to reset. Other drags are refused.
+- Settings → Board sets the defaults for every project; each project's board header overrides them. Keys you haven't changed show "Inherited"; changed keys have "Reset". Agents run in bypass-permissions mode by default, with a warning.
 - Ticket data lives in `hmux.db` in the app data folder, never in your repo.
 
 ### Usage and context
