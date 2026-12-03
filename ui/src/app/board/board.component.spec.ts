@@ -97,6 +97,15 @@ describe('BoardComponent', () => {
     expect(el.querySelector('.cols')).toBeTruthy();
   });
 
+  it('card timer follows its agent status change, not the ticket update time', async () => {
+    const now = Date.now();
+    const { fixture, el } = await setup(board([ticket(4, 'in_progress', { agentId: 'a1', updatedMs: now - 116_000 })]));
+    expect(el.querySelector('hmx-ticket-card .time')?.textContent).toBe('1:56');
+    fixture.componentRef.setInput('agentSince', { a1: now - 440_000 });
+    fixture.detectChanges();
+    expect(el.querySelector('hmx-ticket-card .time')?.textContent).toBe('7:20');
+  });
+
   it('header has no Board settings button (reach it from Settings)', async () => {
     const { el } = await setup(board([]));
     const labels = [...el.querySelectorAll<HTMLButtonElement>('.head button')].map((b) => b.textContent!.trim());

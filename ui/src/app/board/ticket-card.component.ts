@@ -85,10 +85,18 @@ export class TicketCardComponent {
   readonly now = input(0);
   /** The board's retry limit; null when unknown. */
   readonly maxRetries = input<number | null>(null);
+  /**
+   * When the ticket's agent last changed status (its tab timer's start), or
+   * null when the agent isn't known. The card times from this so it matches the tab.
+   */
+  readonly agentSinceMs = input<number | null>(null);
   protected readonly dot = computed(() => ticketDot(this.ticket()));
   protected readonly elapsed = computed(() => {
     const t = this.ticket();
-    return t.state === 'in_progress' || t.state === 'blocked' ? formatElapsed(this.now() - t.updatedMs) : '';
+    if (t.state !== 'in_progress' && t.state !== 'blocked') return '';
+    // `updatedMs` moves on every progress note, diff refresh or base check, so it
+    // is only a fallback for when the agent's own clock isn't available.
+    return formatElapsed(this.now() - (this.agentSinceMs() ?? t.updatedMs));
   });
   protected readonly conflicts = computed(() => this.ticket().baseConflicts ?? []);
   protected readonly hasBadges = computed(() => {

@@ -432,7 +432,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
         </div>
         @if (boardOpen()) {
           @for (k of [workspace()!.id]; track k) {
-            <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [attr.inert]="settingsOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" />
+            <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [attr.inert]="settingsOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" />
           }
         }
         @if (settingsOpen()) {
@@ -730,6 +730,12 @@ export class AppComponent implements OnInit, OnDestroy {
     const list = this.workspaces();
     const id = this.selectedWorkspaceId();
     return list.find((w) => w.id === id) ?? list[0] ?? null;
+  });
+  /** Agent id → last status change, for the board's ticket timers (they match the tabs). */
+  protected readonly agentSince = computed(() => {
+    const out: Record<string, number> = {};
+    for (const a of this.workspace()?.agents ?? []) if (a.statusChangedMs != null) out[a.id] = a.statusChangedMs;
+    return out;
   });
   readonly selectedAgent = computed(() => {
     const id = this.selectedId();

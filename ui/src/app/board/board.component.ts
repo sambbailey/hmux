@@ -76,6 +76,7 @@ function errText(e: unknown): string {
                     @for (t of column(i); track t.id) {
                       <hmx-ticket-card
                         [attr.data-id]="t.id" [ticket]="t" [now]="now()" [maxRetries]="maxRetries()"
+                        [agentSinceMs]="t.agentId ? (agentSince()[t.agentId] ?? null) : null"
                         [class.lifted]="dragged()?.id === t.id" [class.insert-before]="overCard() === t.id"
                         (pointerdown)="pointerDown(t, $event)" (click)="cardClick(t)"
                       />
@@ -184,6 +185,8 @@ export class BoardComponent implements OnInit {
   readonly workspaceName = input<string>('');
   /** Show this agent's tab (the app selects it and closes the board). */
   readonly openTab = output<string>();
+  /** Agent id → its last status change (ms), so cards time like their agent's tab. */
+  readonly agentSince = input<Record<string, number>>({});
 
   protected readonly board = this.svc.board;
 

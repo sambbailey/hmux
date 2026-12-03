@@ -25,6 +25,7 @@ class StubPane {
 class StubBoard {
   workspaceId = input.required<string>();
   workspaceName = input<string>('');
+  agentSince = input<Record<string, number>>({});
   notify = output<string>();
   openTab = output<string>();
 }
@@ -983,6 +984,23 @@ describe('AppComponent', () => {
       await settle(f);
       const stub = f.debugElement.query((d) => d.name === 'hmx-board').componentInstance as StubBoard;
       expect(stub.workspaceName()).toBe(f.componentInstance.workspace()!.name);
+    });
+
+    it('the board gets each agent status-change time so ticket timers match the tabs', async () => {
+      setup({
+        workspaces: [{
+          id: 'w1', name: 'Scran', path: '/x',
+          agents: [
+            { id: 'a1', name: 'agent 1', status: 'running', statusChangedMs: 1_000 },
+            { id: 'a2', name: 'agent 2', status: 'needs_you' },
+          ],
+        }],
+      });
+      const f = await render();
+      btn(f).click();
+      await settle(f);
+      const stub = f.debugElement.query((d) => d.name === 'hmx-board').componentInstance as StubBoard;
+      expect(stub.agentSince()).toEqual({ a1: 1_000 });
     });
 
     it('cmd_b_toggles_and_escape_closes', async () => {
