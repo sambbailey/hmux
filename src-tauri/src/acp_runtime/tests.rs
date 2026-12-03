@@ -5161,7 +5161,12 @@ fn replayed_question_rebuilds_card_and_answered_one_does_not() {
 
 struct FakeTicketTools {
     agents: Vec<String>,
+    /// Ticket tabs whose run ended (no longer active, still history).
+    history: Mutex<Vec<String>>,
     calls: Mutex<Vec<(String, String)>>,
+    /// (agent, project, tool) of each board call.
+    board: Mutex<Vec<(String, String, String)>>,
+    board_err: Mutex<Option<String>>,
 }
 
 impl super::TicketTools for FakeTicketTools {
@@ -5172,10 +5177,26 @@ impl super::TicketTools for FakeTicketTools {
         lock(&self.calls).push((agent_id.into(), tool.into()));
         Ok(format!("did {tool}"))
     }
+    fn has_ticket_history(&self, agent_id: &str) -> bool {
+        self.is_ticket_agent(agent_id) || lock(&self.history).iter().any(|a| a == agent_id)
+    }
+    fn board_call(&self, agent_id: &str, project: &str, tool: &str, _args: &Value) -> Result<String, String> {
+        lock(&self.board).push((agent_id.into(), project.into(), tool.into()));
+        match lock(&self.board_err).clone() {
+            Some(e) => Err(e),
+            None => Ok(format!("board did {tool}")),
+        }
+    }
 }
 
 fn ticket_tools_for(f: &Fx, agents: &[&str]) -> Arc<FakeTicketTools> {
-    let t = Arc::new(FakeTicketTools { agents: agents.iter().map(|a| a.to_string()).collect(), calls: Mutex::new(Vec::new()) });
+    let t = Arc::new(FakeTicketTools {
+        agents: agents.iter().map(|a| a.to_string()).collect(),
+        history: Mutex::new(Vec::new()),
+        calls: Mutex::new(Vec::new()),
+        board: Mutex::new(Vec::new()),
+        board_err: Mutex::new(None),
+    });
     f.rt.set_ticket_tools(t.clone());
     t
 }
@@ -5212,7 +5233,89 @@ fn ticket_feature_only_for_ticket_leads() {
     assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some(""), "no engine wired yet");
     ticket_tools_for(&f, &[&f.id]);
     assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some("tickets"));
-    assert_eq!(env_of(&f.rt.mcp_servers(&lead2), "HMUX_MCP_FEATURES").as_deref(), Some(""));
+    assert_eq!(env_of(&f.rt.mcp_servers(&lead2), "HMUX_MCP_FEATURES").as_deref(), Some("board"), "a chat tab gets the board instead");
     teams_on(&f);
     assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some("teams,tickets"));
+}
+
+// ---- board tools ----
+
+fn ws_of(f: &Fx, id: &str) -> String {
+    lock(&f.core.store).agent(&AgentId(id.to_string())).unwrap().workspace_id.0.clone()
+}
+
+#[test]
+fn lead_chat_tab_lists_board_feature_ticket_tab_does_not() {
+    let f = fx(Script::default());
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some(""), "no engine, no board");
+    ticket_tools_for(&f, &[]);
+    assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some("board"));
+    let g = fx(Script::default());
+    g.rt.enable_mcp("/sock".into(), "/hook".into());
+    ticket_tools_for(&g, &[&g.id]);
+    assert_eq!(env_of(&g.rt.mcp_servers(&g.id), "HMUX_MCP_FEATURES").as_deref(), Some("tickets"));
+}
+
+#[test]
+fn ended_ticket_tab_gets_no_board_tools() {
+    let f = fx(Script::default());
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    let tools = ticket_tools_for(&f, &[]);
+    lock(&tools.history).push(f.id.clone());
+    assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some(""));
+    let tok = f.rt.issue_token(&f.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "board_list", &tok, json!({}))).unwrap();
+    assert_eq!(r.error.unwrap().code, "unsupported");
+    assert!(lock(&tools.board).is_empty());
+}
+
+#[test]
+fn board_call_routes_with_callers_workspace() {
+    let f = fx(Script::default());
+    let tools = ticket_tools_for(&f, &[]);
+    let tok = f.rt.issue_token(&f.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "board_create", &tok, json!({"title": "x"}))).unwrap();
+    assert_eq!(mcp_text(&r), "board did board_create");
+    assert_eq!(lock(&tools.board).clone(), [(f.id.clone(), ws_of(&f, &f.id), "board_create".to_string())]);
+}
+
+#[test]
+fn board_tools_refused_for_subagent_teammate_and_ticket_tab() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let tools = ticket_tools_for(&f, &[]);
+    let plain = spawn(&f, "plain", "go");
+    let ptok = f.rt.issue_token(&plain.id);
+    assert!(!super::mcp::handle(&f.rt, &mcp_req(&plain.id, "board_list", &ptok, json!({}))).unwrap().ok);
+    let tm = spawn_tm(&f, "alpha");
+    let ttok = f.rt.issue_token(&tm.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&tm.id, "board_list", &ttok, json!({}))).unwrap();
+    assert_eq!(r.error.unwrap().code, "unsupported");
+    let g = fx(Script::default());
+    let gt = ticket_tools_for(&g, &[&g.id]);
+    let gtok = g.rt.issue_token(&g.id);
+    let r = super::mcp::handle(&g.rt, &mcp_req(&g.id, "board_list", &gtok, json!({}))).unwrap();
+    assert_eq!(r.error.unwrap().code, "unsupported", "a working ticket agent never gets the board");
+    assert!(lock(&tools.board).is_empty() && lock(&gt.board).is_empty());
+}
+
+#[test]
+fn no_ticket_engine_no_board_calls() {
+    let f = fx(Script::default());
+    let tok = f.rt.issue_token(&f.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "board_list", &tok, json!({}))).unwrap();
+    assert_eq!(r.error.unwrap().code, "unsupported");
+}
+
+#[test]
+fn board_tool_error_is_a_tool_error() {
+    let f = fx(Script::default());
+    let tools = ticket_tools_for(&f, &[]);
+    *lock(&tools.board_err) = Some("x".into());
+    let tok = f.rt.issue_token(&f.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "board_delete", &tok, json!({"id": 1}))).unwrap();
+    assert!(!r.ok);
+    let e = r.error.unwrap();
+    assert_eq!((e.code.as_str(), e.message.as_str()), ("board", "x"));
 }

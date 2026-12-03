@@ -372,8 +372,12 @@ impl AcpRuntime {
             if st.agent_folders == "lead" {
                 f.push("worktree");
             }
-            if self.ticket_tools().is_some_and(|t| t.is_ticket_agent(agent_id)) {
-                f.push("tickets");
+            if let Some(t) = self.ticket_tools() {
+                if t.is_ticket_agent(agent_id) {
+                    f.push("tickets");
+                } else if !t.has_ticket_history(agent_id) {
+                    f.push("board");
+                }
             }
             ("lead", f.join(","))
         } else if self.is_teammate(agent_id) {
@@ -398,6 +402,11 @@ impl AcpRuntime {
 
     /// The role a request's caller acts in, from the store alone: a lead has no parent,
     /// a teammate has `teammate` set; a plain subagent has neither.
+    /// The workspace (project) a tab belongs to, from the store.
+    pub(super) fn workspace_of(&self, agent_id: &str) -> Option<String> {
+        lock(&self.0.core.store).agent(&AgentId(agent_id.to_string())).map(|a| a.workspace_id.0.clone())
+    }
+
     pub(super) fn caller_role(&self, agent_id: &str) -> Option<CallerRole> {
         let store = lock(&self.0.core.store);
         let info = store.agent(&AgentId(agent_id.to_string()))?.acp.as_ref()?;

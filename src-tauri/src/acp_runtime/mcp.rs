@@ -148,6 +148,17 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
     let Some(role) = rt.caller_role(lead) else {
         return Some(with_id(Response::err(0, "unauthorized", "not this Claude tab's subagent tools"), req.id));
     };
+    if tool.starts_with("board_") {
+        // A top-level chat tab that never worked a ticket, on its own project only.
+        let r = match (role, rt.ticket_tools(), rt.workspace_of(lead)) {
+            (CallerRole::Lead, Some(tools), Some(project)) if !tools.has_ticket_history(lead) => match tools.board_call(lead, &project, tool, args) {
+                Ok(body) => text(rt, lead, body),
+                Err(e) => Response::err(0, "board", e),
+            },
+            _ => Response::err(0, "unsupported", "board tools are not available here"),
+        };
+        return Some(with_id(r, req.id));
+    }
     if tool.starts_with("ticket_") {
         let r = match (role, rt.ticket_tools()) {
             (CallerRole::Lead, Some(tools)) => match tools.call(lead, tool, args) {
