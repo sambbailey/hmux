@@ -9,6 +9,7 @@ pub mod engine;
 pub mod git;
 pub mod host;
 pub mod machine;
+pub mod merge;
 pub mod prompt;
 pub mod tools;
 

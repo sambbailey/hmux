@@ -327,6 +327,15 @@ pub trait AcpSink: Send + Sync {
     /// Re-read the real window state into `core.view.app_active` before an
     /// alert picks banner or toast (the app sink asks the window).
     fn refresh_view(&self, _core: &CoreState) {}
+    /// A top-level tab's prompt turn finished (`cancelled`: it was stopped, not
+    /// completed). Runs outside every runtime lock, in order with other events.
+    fn turn_ended(&self, _agent_id: &str, _cancelled: bool) {}
+    /// A top-level tab started waiting on a permission card.
+    fn permission_opened(&self, _agent_id: &str) {}
+    /// The permission card is gone (answered, cancelled, or the turn ended).
+    fn permission_closed(&self, _agent_id: &str) {}
+    /// The adapter exited on its own (`error`: its last stderr, when it crashed).
+    fn tab_exited(&self, _agent_id: &str, _error: Option<&str>) {}
 }
 
 /// A started adapter: its pipes and a way to end it.
@@ -512,6 +521,16 @@ enum Effect {
     /// A status set directly (roll-ups, reconnects); `if_changed` skips a set to the
     /// status the agent already has when the effect runs.
     Status { agent_id: String, status: Status, why: &'static str, if_changed: bool },
+    /// A tab event for the ticket board (see [`AcpSink::turn_ended`]).
+    Ticket(TicketNote),
+}
+
+/// A top-level tab event the sink hears about, after the runtime locks are released.
+enum TicketNote {
+    TurnEnded { agent_id: String, cancelled: bool },
+    PermissionOpened(String),
+    PermissionClosed(String),
+    TabExited { agent_id: String, error: Option<String> },
 }
 
 thread_local! {
@@ -695,6 +714,12 @@ impl AcpRuntime {
                 }
                 let _ = self.0.core.set_status_direct(&agent_id, status, why, &mut sink);
             }
+            Effect::Ticket(note) => match note {
+                TicketNote::TurnEnded { agent_id, cancelled } => self.0.sink.turn_ended(&agent_id, cancelled),
+                TicketNote::PermissionOpened(id) => self.0.sink.permission_opened(&id),
+                TicketNote::PermissionClosed(id) => self.0.sink.permission_closed(&id),
+                TicketNote::TabExited { agent_id, error } => self.0.sink.tab_exited(&agent_id, error.as_deref()),
+            },
         }
     }
 
@@ -722,6 +747,12 @@ impl AcpRuntime {
     /// The session config options the tab's adapter reported.
     pub fn config(&self, agent_id: &str) -> Vec<AcpConfigOption> {
         self.tabs().get(agent_id).map(|t| t.config.clone()).unwrap_or_default()
+    }
+
+    /// The mode, model and effort the tab's next session starts with (a ticket's
+    /// config), in place of Settings' saved ones. Does not start the adapter.
+    pub fn set_start_picks(&self, agent_id: &str, picks: subagents::StartPicks) {
+        self.tabs().entry(agent_id.to_string()).or_default().start_picks = Some(picks);
     }
 
     /// Ask the adapter to set a config option (model, effort). The new list
@@ -1625,7 +1656,14 @@ impl AcpRuntime {
 
     fn set_state(&self, agent_id: &str, tab: &mut Tab, state: AcpTabState) {
         if tab.state.as_ref() != Some(&state) {
+            let was_card = matches!(tab.state, Some(AcpTabState::Permission { .. }));
+            let is_card = matches!(state, AcpTabState::Permission { .. });
             tab.state = Some(state.clone());
+            // A replayed card is not news (`on_live` reports one still open).
+            if was_card != is_card && tab.parent.is_none() && !tab.quiet {
+                let id = agent_id.to_string();
+                self.effect(Effect::Ticket(if is_card { TicketNote::PermissionOpened(id) } else { TicketNote::PermissionClosed(id) }));
+            }
             self.0.sink.state_changed(agent_id, &state);
             self.note_state(agent_id, tab, &state);
             if let Some(lead) = tab.parent.as_deref() {
@@ -1927,7 +1965,12 @@ impl AcpRuntime {
                 // Not logged in, or Ready already.
                 (tab.state(), Status::Idle)
             };
+            let card_open = matches!(state, AcpTabState::Permission { .. });
             self.set_state(agent_id, tab, state);
+            if card_open && tab.parent.is_none() {
+                // The replay stayed quiet about it: it is still open, and news now.
+                self.effect(Effect::Ticket(TicketNote::PermissionOpened(agent_id.to_string())));
+            }
             // What a prompt that is not in the log carried never reached the adapter: owed
             // again. Under the tabs lock, so no prompt can go out (and carry it) in between.
             self.restore_in_flight(agent_id);
@@ -2190,6 +2233,9 @@ impl AcpRuntime {
                 self.finish_turn(agent_id, tab, subagents::TurnEnd::Failed);
                 self.set_state(agent_id, tab, AcpTabState::Ready);
                 self.flush_held_picks(agent_id, tab);
+                if tab.parent.is_none() {
+                    self.effect(Effect::Ticket(TicketNote::TurnEnded { agent_id: agent_id.to_string(), cancelled: false }));
+                }
                 hooks.push(HookEvent::Stopped { last_message: None });
             } else {
                 Self::kill(agent_id, tab);
@@ -2260,6 +2306,7 @@ impl AcpRuntime {
                 self.set_state(agent_id, tab, AcpTabState::Ready);
                 self.flush_held_picks(agent_id, tab);
                 if tab.parent.is_none() {
+                    self.effect(Effect::Ticket(TicketNote::TurnEnded { agent_id: agent_id.to_string(), cancelled: end == subagents::TurnEnd::Cancelled }));
                     self.mark_due(agent_id);
                 }
                 // The next queued message continues the work: no Finished in between.
@@ -2571,7 +2618,7 @@ impl AcpRuntime {
     /// The adapter's stdout closed: `exited` when its host said the adapter
     /// ended; `seen` is how much of the host's log was handled.
     fn on_exit(&self, agent_id: &str, gen: u64, exited: bool, seen: Seen) {
-        let crashed = {
+        let (crashed, last_words, top_level) = {
             let mut tabs = self.tabs();
             let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
                 return;
@@ -2608,19 +2655,24 @@ impl AcpRuntime {
             tab.reload_after_turn = false;
             tab.quiet = false;
             self.report_crash(agent_id, tab);
-            if matches!(tab.state(), AcpTabState::NotLoggedIn | AcpTabState::ClaudeNotInstalled) {
+            let tail = String::from_utf8_lossy(&tab.stderr.iter().copied().collect::<Vec<_>>()).into_owned();
+            let last_words = tail.lines().rev().map(str::trim).find(|l| !l.is_empty()).map(String::from);
+            let crashed = if matches!(tab.state(), AcpTabState::NotLoggedIn | AcpTabState::ClaudeNotInstalled) {
                 false
             } else {
-                let tail = String::from_utf8_lossy(&tab.stderr.iter().copied().collect::<Vec<_>>()).into_owned();
                 self.set_state(agent_id, tab, AcpTabState::Crashed { stderr_tail: tail });
                 true
-            }
+            };
+            (crashed, last_words, tab.parent.is_none())
         };
         eventlog::log(format!("acp {agent_id} adapter exited gen {gen} crashed {crashed}"));
         self.notify_waiters();
         self.deliver_due();
         if crashed {
             self.set_status(agent_id, Status::Stopped, "adapter exited", false);
+        }
+        if top_level {
+            self.effect(Effect::Ticket(TicketNote::TabExited { agent_id: agent_id.to_string(), error: last_words }));
         }
     }
 }

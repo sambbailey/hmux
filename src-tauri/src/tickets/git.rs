@@ -52,6 +52,14 @@ pub fn is_dirty(dir: &Path) -> bool {
         .unwrap_or(true)
 }
 
+/// Merge gate: true when tracked files differ from `HEAD` (untracked files
+/// do not block a merge; git itself refuses one they would be overwritten by).
+fn has_tracked_changes(dir: &Path) -> bool {
+    git(dir, &["status", "--porcelain", "--untracked-files=no"])
+        .map(|s| !s.is_empty())
+        .unwrap_or(true)
+}
+
 /// Commits reachable from `HEAD` but not from `base`.
 pub fn commits_past(dir: &Path, base: &str) -> Result<u32> {
     let n = git(dir, &["rev-list", "--count", &format!("{base}..HEAD")])?;
@@ -290,7 +298,7 @@ fn merge_in_checkout(
     message: &str,
     old: &str,
 ) -> Result<String, MergeError> {
-    if is_dirty(p) {
+    if has_tracked_changes(p) {
         return Err(MergeError::Dirty(p.to_path_buf()));
     }
     let attempt = || -> Result<(), MergeError> {
@@ -600,6 +608,17 @@ mod tests {
             std::fs::read_to_string(d.path().join("a.txt")).unwrap(),
             "dirty\n"
         );
+    }
+
+    #[test]
+    fn merge_ignores_untracked_in_checkout() {
+        let Some(d) = init() else { return };
+        with_topic(d.path(), false);
+        write(d.path(), "scratch.log", "not tracked\n");
+        let new = merge(d.path(), "main", "topic", MergeStyle::NoFf, "T-1: X").unwrap();
+        assert_eq!(rev(d.path(), "main").unwrap(), new);
+        assert_eq!(parents(d.path(), "main"), 2);
+        assert!(d.path().join("scratch.log").exists());
     }
 
     fn conflict_setup(d: &Path, detach_main: bool) {

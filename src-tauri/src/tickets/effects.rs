@@ -22,7 +22,13 @@ use crate::eventlog;
 
 const TAIL_BYTES: usize = 4000;
 
-fn vars(t: &Ticket, run: Option<&Run>, cfg: &BoardConfig, notes: &str, output: &str) -> PromptVars {
+pub(super) fn vars(
+    t: &Ticket,
+    run: Option<&Run>,
+    cfg: &BoardConfig,
+    notes: &str,
+    output: &str,
+) -> PromptVars {
     PromptVars {
         id: t.id,
         title: t.title.clone(),
@@ -103,12 +109,16 @@ impl TicketEngine {
                     }
                 }
                 Effect::Notify(state) => self.host().notify(project, ticket, state),
-                // Task 9 implements the local merge and the behind-base flagging.
-                Effect::Merge | Effect::FlagBehindBaseOthers => {
-                    eventlog::log(format!(
-                        "ticket {project}/T-{}: {eff:?} not implemented",
-                        ticket.id
-                    ));
+                Effect::Merge => {
+                    let (p, id) = (project.to_string(), ticket.id);
+                    self.spawn_worker(project, ticket.id, move |eng| eng.merge_run(&p, id))?;
+                }
+                Effect::FlagBehindBaseOthers => {
+                    let base = run
+                        .and_then(snapshot)
+                        .and_then(|c| c.base_branch)
+                        .ok_or_else(|| anyhow!("no base branch"))?;
+                    self.flag_behind_base_others(project, ticket.id, &base);
                 }
             }
         }
@@ -234,6 +244,9 @@ impl TicketEngine {
                 bail!("setup failed: {}", out.output_tail.trim());
             }
         }
+        // Order matters: the tab is created now but its adapter starts on the first
+        // prompt, and `session/new` offers the `tickets` MCP feature only to an agent
+        // that has an active run. So the run is inserted below, before that prompt.
         let name = format!("T-{id} {}", ticket.title);
         let agent_id = match self.host().create_ticket_tab(project, &name, &cwd, &cfg) {
             Ok(a) => a,
@@ -299,7 +312,24 @@ impl TicketEngine {
             .with_db(|db| db.active_run(project, id))?
             .ok_or_else(|| anyhow!("no active run"))?;
         let cfg = snapshot(&run).ok_or_else(|| anyhow!("run config snapshot unreadable"))?;
-        let cwd = self.run_cwd(project, &run);
+        let (passed, tail) = self.check_once(project, &run, &cfg)?;
+        let input = if passed {
+            Input::ChecksPassed
+        } else {
+            Input::ChecksFailed { output_tail: tail }
+        };
+        self.apply(project, id, input).map(|_| ())
+    }
+
+    /// Run the check command once in the run's worktree and record it.
+    /// Returns (passed, output tail for the agent).
+    pub(super) fn check_once(
+        &self,
+        project: &str,
+        run: &Run,
+        cfg: &BoardConfig,
+    ) -> Result<(bool, String)> {
+        let cwd = self.run_cwd(project, run);
         let started_ms = self.host().now_ms();
         let out = checks::run(
             &cfg.check_command,
@@ -326,12 +356,7 @@ impl TicketEngine {
             ended_ms: self.host().now_ms(),
         };
         self.with_db(|db| db.add_check(&rec))?;
-        let input = if passed {
-            Input::ChecksPassed
-        } else {
-            Input::ChecksFailed { output_tail: tail }
-        };
-        self.apply(project, id, input).map(|_| ())
+        Ok((passed, tail))
     }
 
     /// Where the agent works: the worktree plus the project's subdir.

@@ -21,6 +21,8 @@ pub enum HostCall {
     NeedsYou { agent: String, on: bool },
 }
 
+pub type PromptHook = Box<dyn Fn(&str) + Send>;
+
 pub struct FakeHost {
     pub project_dir: Mutex<Option<PathBuf>>,
     pub worktree_root: PathBuf,
@@ -30,6 +32,8 @@ pub struct FakeHost {
     dead: Mutex<HashSet<String>>,
     pub fail_prompts: AtomicBool,
     pub panic_on_create_tab: AtomicBool,
+    /// Runs on every prompt, before it is recorded (agent id).
+    pub on_prompt: Mutex<Option<PromptHook>>,
 }
 
 impl FakeHost {
@@ -43,6 +47,7 @@ impl FakeHost {
             dead: Mutex::new(HashSet::new()),
             fail_prompts: AtomicBool::new(false),
             panic_on_create_tab: AtomicBool::new(false),
+            on_prompt: Mutex::new(None),
         }
     }
 
@@ -89,6 +94,9 @@ impl TicketHost for FakeHost {
     }
 
     fn prompt(&self, agent_id: &str, text: &str) -> anyhow::Result<()> {
+        if let Some(f) = self.on_prompt.lock().unwrap().as_ref() {
+            f(agent_id);
+        }
         if self.fail_prompts.load(Ordering::SeqCst) {
             anyhow::bail!("prompt refused");
         }

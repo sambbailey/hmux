@@ -382,6 +382,8 @@ struct RecSink {
     settings: Mutex<Vec<hmux_core::settings::Settings>>,
     queues: Mutex<Vec<(String, Vec<AcpQueued>)>>,
     sub_events: Mutex<Vec<String>>,
+    /// `turn_ended` / `permission_*` / `tab_exited` calls, as short strings.
+    ticket_events: Mutex<Vec<String>>,
     toasts: Mutex<Vec<crate::hooks_runtime::AgentToastEvent>>,
     /// What the real window would report on a refresh; `None` leaves the view alone.
     window_active: Mutex<Option<bool>>,
@@ -434,6 +436,18 @@ impl AcpSink for RecSink {
     }
     fn subagents_changed(&self, lead_id: &str) {
         lock(&self.sub_events).push(lead_id.into());
+    }
+    fn turn_ended(&self, agent_id: &str, cancelled: bool) {
+        lock(&self.ticket_events).push(format!("turn_ended {agent_id} {cancelled}"));
+    }
+    fn permission_opened(&self, agent_id: &str) {
+        lock(&self.ticket_events).push(format!("permission_opened {agent_id}"));
+    }
+    fn permission_closed(&self, agent_id: &str) {
+        lock(&self.ticket_events).push(format!("permission_closed {agent_id}"));
+    }
+    fn tab_exited(&self, agent_id: &str, error: Option<&str>) {
+        lock(&self.ticket_events).push(format!("tab_exited {agent_id} {}", error.unwrap_or("")));
     }
 }
 
@@ -538,6 +552,54 @@ fn permission_request_sets_needs_you_and_answer_resumes() {
     wait_for("written", || texts(&f).last().map(String::as_str) == Some("written"));
     wait_for("done", || status(&f) == Status::Done);
     assert_eq!(lock(&f.fake.seen).permission_answers, [json!({"outcome": {"outcome": "selected", "optionId": "allow-once"}})]);
+}
+
+fn ticket_events(f: &Fx) -> Vec<String> {
+    lock(&f.sink.ticket_events).clone()
+}
+
+#[test]
+fn sink_sees_turn_end_and_permission() {
+    let f = fx(Script { permission: true, ..Script::default() });
+    f.rt.prompt(&f.id, "write it").unwrap();
+    wait_for("permission card", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    wait_for("opened", || ticket_events(&f) == [format!("permission_opened {}", f.id)]);
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
+    f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
+    wait_for("turn end", || ticket_events(&f).len() == 3);
+    let id = &f.id;
+    assert_eq!(ticket_events(&f), [format!("permission_opened {id}"), format!("permission_closed {id}"), format!("turn_ended {id} false")]);
+    // Settled: nothing more arrives for that one turn.
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(ticket_events(&f).len(), 3);
+}
+
+#[test]
+fn sink_sees_cancelled_permission_close_once() {
+    let f = fx(Script { permission: true, ..Script::default() });
+    f.rt.prompt(&f.id, "write it").unwrap();
+    wait_for("permission card", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    f.rt.cancel(&f.id);
+    wait_for("turn end", || ticket_events(&f).iter().any(|e| e.starts_with("turn_ended")));
+    std::thread::sleep(Duration::from_millis(100));
+    let ev = ticket_events(&f);
+    assert_eq!(ev.iter().filter(|e| e.starts_with("permission_closed")).count(), 1, "{ev:?}");
+    assert_eq!(ev.iter().filter(|e| e.starts_with("turn_ended")).count(), 1, "{ev:?}");
+}
+
+#[test]
+fn sink_sees_adapter_exit_but_not_a_requested_stop() {
+    let f = fx(Script { crash_with: Some("boom: adapter died".into()), ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("exit event", || ticket_events(&f).iter().any(|e| e.starts_with("tab_exited")));
+    let ev = ticket_events(&f);
+    assert!(ev.iter().any(|e| e.starts_with(&format!("tab_exited {} ", f.id)) && e.contains("boom: adapter died")), "{ev:?}");
+    let g = fx(Script::default());
+    g.rt.prompt(&g.id, "hi").unwrap();
+    wait_for("ready", || g.rt.state(&g.id) == AcpTabState::Ready);
+    g.rt.stop(&g.id);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!ticket_events(&g).iter().any(|e| e.starts_with("tab_exited")), "{:?}", ticket_events(&g));
 }
 
 #[test]

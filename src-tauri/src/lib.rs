@@ -189,6 +189,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
             let swept = h.sweep(&|id| rt.connected(id));
             eventlog::log(format!("acp reconnected {n} tab(s), swept {swept} host(s)"));
         }
+        start_ticket_board(app, rt);
         // A Claude tab saved busy whose host died while hmux was closed isn't running anything.
         rt.idle_unreconnected();
         rt.set_worktree_root(app.state::<AppState>().core.paths.data_dir.join("worktrees"));
@@ -215,6 +216,22 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     app.state::<AppState>().notifier.request_permission();
     eventlog::log("startup complete");
     Ok(())
+}
+
+/// Open the ticket database and hand the engine to the Claude tabs (their
+/// `ticket_*` tools and events). A database that will not open leaves the
+/// board off; it never blocks startup.
+fn start_ticket_board(app: &tauri::App, rt: &acp_runtime::AcpRuntime) {
+    let path = app.state::<AppState>().core.paths.data_dir.join("hmux.db");
+    match tickets::db::Db::open(&path) {
+        Ok(db) => {
+            let host = Arc::new(tickets::host::AppTicketHost::new(app.handle().clone()));
+            let engine = tickets::engine::TicketEngine::new(db, host);
+            rt.set_ticket_tools(Arc::new(engine.clone()));
+            app.manage(engine);
+        }
+        Err(e) => eventlog::log(format!("ticket board off: {e:#}")),
+    }
 }
 
 /// How often agent tmux sessions are checked for a live pane.

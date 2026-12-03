@@ -154,7 +154,7 @@ fn not_allowed(t: &Ticket, input: &Input) -> MachineError {
     }
 }
 
-fn busy(t: &Ticket) -> bool {
+pub(super) fn busy(t: &Ticket) -> bool {
     matches!(
         t.sub_status.as_deref(),
         Some(SUB_RUNNING_CHECKS) | Some(SUB_MERGING)
@@ -365,6 +365,13 @@ fn apply(
             Ok("checks passed")
         }
         Input::ChecksFailed { output_tail } => {
+            if in_review && t.sub_status.as_deref() == Some(SUB_MERGING) {
+                // The pre-merge re-run failed: back to the agent with the output.
+                s.resume_agent();
+                s.event("checks_failed", json!({"output_tail": output_tail}));
+                s.prompt("checks_failed_prompt", Some(output_tail));
+                return Ok("pre-merge checks failed");
+            }
             if !in_progress || t.sub_status.as_deref() != Some(SUB_RUNNING_CHECKS) {
                 return Ok("");
             }
@@ -1253,6 +1260,37 @@ mod tests {
             )
             .unwrap(),
         );
+    }
+
+    #[test]
+    fn tab_exit_while_merging_is_noop() {
+        let t = sub(TicketState::Review, SUB_MERGING);
+        assert_noop(
+            &t,
+            &step(&t, None, &cfg(), Input::TabExited { error: None }).unwrap(),
+        );
+    }
+
+    #[test]
+    fn checks_failed_while_merging_sends_back_with_output() {
+        let t = sub(TicketState::Review, SUB_MERGING);
+        let s = step(
+            &t,
+            Some(&run(0, 2)),
+            &cfg(),
+            Input::ChecksFailed {
+                output_tail: "boom".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert_eq!(s.sub_status, None);
+        assert!(!s.behind_base);
+        assert!(s.effects.contains(&Effect::Prompt(
+            "checks_failed_prompt".into(),
+            Some("boom".into())
+        )));
+        assert!(has_event(&s, "checks_failed"));
     }
 
     #[test]

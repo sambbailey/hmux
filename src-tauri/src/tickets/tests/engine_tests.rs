@@ -392,3 +392,260 @@ fn worker_panic_blocks_ticket() {
     assert_eq!(t.state, TicketState::Blocked);
     assert!(t.blocked_reason.unwrap().starts_with("error: "));
 }
+
+// ---- Task 9: approve / merge / behind-base ----
+
+fn work(e: &Env, id: u32, file: &str, body: &str) {
+    let run = e.eng.detail(P, id).unwrap().run.unwrap();
+    std::fs::write(run.worktree_path.join(file), body).unwrap();
+    run_git(&run.worktree_path, &["add", "."]);
+    run_git(&run.worktree_path, &["commit", "-q", "-m", "work"]);
+}
+
+fn to_review(e: &Env, id: u32, file: &str, body: &str) {
+    work(e, id, file, body);
+    e.eng.input(P, id, submit()).unwrap();
+    e.eng.idle();
+    assert_eq!(state(e, id).state, TicketState::Review, "T-{id} in review");
+}
+
+fn base_sha(e: &Env) -> String {
+    git::rev(&e.repo_path, "main").unwrap()
+}
+
+fn branch_exists(e: &Env, branch: &str) -> bool {
+    git::rev(&e.repo_path, &format!("refs/heads/{branch}")).is_ok()
+}
+
+#[test]
+fn approve_merges_and_cleans_up() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("Add widget", false)).unwrap();
+    e.eng.idle();
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    to_review(&e, 1, "b.txt", "b\n");
+    let t = e.eng.approve(P, 1).unwrap();
+    assert_eq!(t.sub_status.as_deref(), Some("merging"));
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    let subject = Command::new("git")
+        .arg("-C")
+        .arg(&e.repo_path)
+        .args(["log", "-1", "--format=%s", "main"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&subject.stdout).trim(),
+        "T-1: Add widget"
+    );
+    assert!(e.repo_path.join("b.txt").exists());
+    assert!(!run.worktree_path.exists(), "worktree removed");
+    assert!(!branch_exists(&e, &run.branch), "branch deleted");
+    assert!(e
+        .host
+        .calls()
+        .contains(&HostCall::Archive("agent-1".into())));
+    assert!(e.eng.detail(P, 1).unwrap().run.is_none());
+}
+
+#[test]
+fn second_conflicting_approve_leaves_base_untouched() {
+    let Some(e) = env(json!({"rebase_prompt": "REBASE T-{{id}}"})) else {
+        return;
+    };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "a.txt", "one\n");
+    to_review(&e, 2, "a.txt", "two\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    let after_first = base_sha(&e);
+    let t2 = state(&e, 2);
+    assert!(t2.behind_base, "flagged behind base");
+    assert_eq!(t2.state, TicketState::InProgress, "sent back to rebase");
+    assert!(
+        prompts(&e).iter().any(|p| p == "REBASE T-2"),
+        "{:?}",
+        prompts(&e)
+    );
+    // Approving before the rebase must not touch base.
+    let _ = e.eng.approve(P, 2);
+    e.eng.idle();
+    assert_eq!(base_sha(&e), after_first);
+    assert_ne!(state(&e, 2).state, TicketState::Done);
+}
+
+#[test]
+fn behind_base_approve_and_manual_done_trigger_rebase_flow_not_merge() {
+    let Some(e) = env(json!({"auto_rebase_on_behind": false})) else {
+        return;
+    };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "x.txt", "x\n");
+    to_review(&e, 2, "y.txt", "y\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    let after_first = base_sha(&e);
+    let t2 = state(&e, 2);
+    assert_eq!(t2.state, TicketState::Review);
+    assert!(t2.behind_base);
+    let t = e.eng.approve(P, 2).unwrap();
+    assert_eq!(t.state, TicketState::Review);
+    assert!(t.behind_base);
+    assert_eq!(t.sub_status, None);
+    let t = e
+        .eng
+        .input(
+            P,
+            2,
+            Input::ManualMove {
+                to: TicketState::Done,
+            },
+        )
+        .unwrap();
+    assert_eq!(t.state, TicketState::Review);
+    e.eng.idle();
+    assert_eq!(base_sha(&e), after_first);
+}
+
+#[test]
+fn dirty_checkout_keeps_review_with_error() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
+    let before = base_sha(&e);
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    let d = e.eng.detail(P, 1).unwrap();
+    assert_eq!(d.ticket.state, TicketState::Review);
+    assert_eq!(d.ticket.sub_status, None);
+    let err = d
+        .events
+        .iter()
+        .find(|ev| ev.kind == "merge_error")
+        .expect("merge_error event");
+    let msg = err.payload.to_string();
+    assert!(msg.contains("commit or stash in"), "{msg}");
+    assert_eq!(base_sha(&e), before);
+    assert_eq!(
+        std::fs::read_to_string(e.repo_path.join("a.txt")).unwrap(),
+        "dirty\n"
+    );
+}
+
+#[test]
+fn non_conflicting_others_flagged_behind_base() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    for n in ["one", "two", "three"] {
+        e.eng.create(P, nt(n, false)).unwrap();
+    }
+    e.eng.idle();
+    to_review(&e, 1, "x.txt", "x\n");
+    work(&e, 2, "y.txt", "y\n"); // still in progress, branch lacks the new base
+                                 // T-3 has no commits and stays in progress too.
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert!(state(&e, 2).behind_base);
+    assert!(state(&e, 3).behind_base);
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(!state(&e, 1).behind_base);
+}
+
+#[test]
+fn approve_reruns_checks_and_failure_sends_back() {
+    let flag = tempfile::tempdir().unwrap();
+    let flag_file = flag.path().join("broken");
+    let cmd = format!("test ! -f {}", flag_file.display());
+    let Some(e) = env(json!({
+        "check_command": cmd,
+        "rerun_checks_before_merge": "always",
+    })) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    std::fs::write(&flag_file, "x").unwrap();
+    let before = base_sha(&e);
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    let d = e.eng.detail(P, 1).unwrap();
+    assert_eq!(d.ticket.state, TicketState::InProgress);
+    assert_eq!(d.checks.len(), 2, "submit run + pre-merge run");
+    assert_eq!(base_sha(&e), before);
+    assert!(prompts(&e).len() >= 2, "checks_failed prompt sent");
+    // Fixed: resubmit, approve, merged.
+    std::fs::remove_file(&flag_file).unwrap();
+    work(&e, 1, "c.txt", "c\n");
+    e.eng.input(P, 1, submit()).unwrap();
+    e.eng.idle();
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+#[test]
+fn entering_review_records_reviewed_sha() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().reviewed_sha, None);
+    to_review(&e, 1, "b.txt", "b\n");
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    assert_eq!(
+        run.reviewed_sha,
+        Some(git::rev(&e.repo_path, &run.branch).unwrap())
+    );
+}
+
+#[test]
+fn resubmit_clears_behind_base_only_when_branch_contains_base() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "x.txt", "x\n");
+    work(&e, 2, "y.txt", "y\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert!(state(&e, 2).behind_base);
+    // Resubmit without rebasing: still behind.
+    e.eng.input(P, 2, submit()).unwrap();
+    e.eng.idle();
+    let t = state(&e, 2);
+    assert_eq!(t.state, TicketState::Review);
+    assert!(t.behind_base, "branch still lacks base");
+    // Rebase onto base, back to work, resubmit: flag clears.
+    e.eng
+        .input(P, 2, Input::SendBack { notes: "go".into() })
+        .unwrap();
+    let run = e.eng.detail(P, 2).unwrap().run.unwrap();
+    run_git(&run.worktree_path, &["rebase", "-q", "main"]);
+    e.eng.input(P, 2, submit()).unwrap();
+    e.eng.idle();
+    let t = state(&e, 2);
+    assert_eq!(t.state, TicketState::Review);
+    assert!(!t.behind_base);
+}
+
+#[test]
+fn run_exists_before_the_first_prompt() {
+    let Some(e) = env(json!({})) else { return };
+    let seen: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+    let (eng, rec) = (e.eng.clone(), seen.clone());
+    *e.host.on_prompt.lock().unwrap() = Some(Box::new(move |agent| {
+        let has_run = eng.with_db(|db| db.run_by_agent(agent).unwrap().is_some());
+        rec.lock().unwrap().push(has_run);
+    }));
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(*seen.lock().unwrap(), [true], "first prompt saw its run");
+}

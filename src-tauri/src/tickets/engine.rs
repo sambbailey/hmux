@@ -103,6 +103,15 @@ impl TicketEngine {
 
     /// Apply one input, execute its effects, then notify the UI and schedule.
     pub fn input(&self, project: &str, id: u32, input: Input) -> Result<Ticket> {
+        // Dragging a card to Done is an approval: same checks as the button.
+        if matches!(
+            input,
+            Input::ManualMove {
+                to: TicketState::Done
+            }
+        ) {
+            return self.approve(project, id);
+        }
         let t = self.apply(project, id, input);
         self.after(project);
         t
@@ -123,6 +132,11 @@ impl TicketEngine {
     }
 
     fn apply_step(&self, project: &str, id: u32, input: Input) -> Result<Ticket> {
+        // Git facts for entering Review, read before the db lock is taken.
+        let is_submit = matches!(input, Input::Submit { .. });
+        let facts = (is_submit || matches!(input, Input::ChecksPassed))
+            .then(|| self.branch_facts(project, id))
+            .flatten();
         let (prev, new, run, step) = {
             let mut db = lock(&self.inner.db);
             let prev = db
@@ -133,11 +147,22 @@ impl TicketEngine {
                 Some(c) => c,
                 None => config::load(&db, project)?,
             };
-            let step = machine::step(&prev, run.as_ref(), &cfg, input)?;
+            let mut step = machine::step(&prev, run.as_ref(), &cfg, input)?;
+            if let Some(f) = &facts {
+                // The machine clears the flag on entering Review; the branch decides.
+                if step.to == TicketState::Review || (is_submit && step.behind_base) {
+                    step.behind_base = f.lacks_base;
+                }
+            }
             let now = self.host().now_ms();
             let mut run_update = None;
             if let Some(r) = &run {
                 let mut r2 = r.clone();
+                if let (TicketState::Review, Some(f)) = (step.to, &facts) {
+                    if prev.state != TicketState::Review {
+                        r2.reviewed_sha = Some(f.tip.clone());
+                    }
+                }
                 let d = &step.run_delta;
                 if let Some(n) = d.nudges {
                     r2.nudges = n;

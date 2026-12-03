@@ -7,12 +7,13 @@ use std::sync::{Arc, Mutex};
 use hmux_core::flavor::Flavor;
 use hmux_core::store::Status;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use super::launch::{adapter_spec, dev_override_for, LaunchInputs, ADAPTER_OVERRIDE_ENV};
 use super::{AcpCommand, AcpConfigOption, AcpQueued, AcpSink, AcpTabState, Launcher, Spawned};
 use crate::eventlog;
 use crate::hooks_runtime::{AppSink, EventSink};
+use crate::tickets::engine::{AgentEvent, TicketEngine};
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +66,15 @@ pub struct AcpConfigEvent {
 /// Emits `acp-blocks`, `acp-state`, `acp-commands`, `acp-config` and `agent-status`.
 pub struct AppAcpSink(pub AppHandle);
 
+impl AppAcpSink {
+    /// Tell the ticket board (if running) about a tab event; it ignores tabs without a run.
+    fn ticket_event(&self, agent_id: &str, ev: AgentEvent) {
+        if let Some(engine) = self.0.try_state::<TicketEngine>() {
+            engine.on_agent_event(agent_id, ev);
+        }
+    }
+}
+
 impl AcpSink for AppAcpSink {
     fn blocks_changed(&self, agent_id: &str, from: usize) {
         if let Err(e) = self.0.emit("acp-blocks", AcpBlocksEvent { agent_id: agent_id.into(), from }) {
@@ -114,6 +124,21 @@ impl AcpSink for AppAcpSink {
     }
     fn refresh_view(&self, core: &crate::app_state::CoreState) {
         crate::hooks_runtime::refresh_app_active(&self.0, core);
+    }
+    fn turn_ended(&self, agent_id: &str, cancelled: bool) {
+        // A turn the owner stopped is not the agent finishing: nothing to nudge.
+        if !cancelled {
+            self.ticket_event(agent_id, AgentEvent::TurnEnded);
+        }
+    }
+    fn permission_opened(&self, agent_id: &str) {
+        self.ticket_event(agent_id, AgentEvent::PermissionOpened);
+    }
+    fn permission_closed(&self, agent_id: &str) {
+        self.ticket_event(agent_id, AgentEvent::PermissionClosed);
+    }
+    fn tab_exited(&self, agent_id: &str, error: Option<&str>) {
+        self.ticket_event(agent_id, AgentEvent::Exited { error: error.map(String::from) });
     }
     fn subagents_changed(&self, lead_id: &str) {
         if let Err(e) = self.0.emit("acp-subagents", AcpSubagentsEvent { agent_id: lead_id.into() }) {
