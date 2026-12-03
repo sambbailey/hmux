@@ -150,17 +150,32 @@ export const DRAWER_STYLES = `
           }
         </section>
       }
-      @if (ticket().description.trim()) {
-        <section>
+      @if (editing()) {
+        <section class="edit">
+          <h3 class="sec-title">Title</h3>
+          <input class="edit-title" type="text" aria-label="Title" spellcheck="false" [value]="draftTitle()" (input)="draftTitle.set($any($event.target).value)" />
           <h3 class="sec-title">Description</h3>
-          <div class="desc" [innerHTML]="html()"></div>
-        </section>
-      }
-      @if (ticket().acceptance.trim()) {
-        <section>
+          <textarea class="edit-desc" rows="6" aria-label="Description" spellcheck="false" [value]="draftDescription()" (input)="draftDescription.set($any($event.target).value)"></textarea>
           <h3 class="sec-title">Acceptance</h3>
-          <div class="desc" [innerHTML]="acceptanceHtml()"></div>
+          <textarea class="edit-acceptance" rows="4" aria-label="Acceptance" spellcheck="false" [value]="draftAcceptance()" (input)="draftAcceptance.set($any($event.target).value)"></textarea>
+          <div class="actions">
+            <button type="button" class="btn primary" [disabled]="!draftTitle().trim() || busy()" (click)="saveEdit()">Save</button>
+            <button type="button" class="btn" [disabled]="busy()" (click)="cancelEdit()">Cancel</button>
+          </div>
         </section>
+      } @else {
+        @if (ticket().description.trim()) {
+          <section>
+            <h3 class="sec-title">Description</h3>
+            <div class="desc" [innerHTML]="html()"></div>
+          </section>
+        }
+        @if (ticket().acceptance.trim()) {
+          <section>
+            <h3 class="sec-title">Acceptance</h3>
+            <div class="desc" [innerHTML]="acceptanceHtml()"></div>
+          </section>
+        }
       }
       @if (ticket().screenshots?.length) {
         <section>
@@ -206,6 +221,10 @@ export const DRAWER_STYLES = `
         <button type="button" class="btn" (click)="openTab.emit(ticket().agentId!)">Open tab</button>
       }
       <span class="spacer"></span>
+      @if (isBacklog() && !editing()) {
+        <button type="button" class="btn" [disabled]="busy()" (click)="startEdit()">Edit</button>
+        <button type="button" class="btn primary" [disabled]="busy()" (click)="start()">Start</button>
+      }
       @if (ticket().state !== 'backlog' && ticket().state !== 'done') {
         @if (confirming() === 'reset') {
           <button type="button" class="btn" (click)="confirming.set(null)">Cancel</button>
@@ -229,6 +248,11 @@ export const DRAWER_STYLES = `
   `,
   styles: `
     ${DRAWER_STYLES}
+    .edit input {
+      width: 100%; box-sizing: border-box; padding: 6px 10px; color: var(--text); background: var(--pane-bg);
+      border: 1px solid var(--field-border); border-radius: 6px; font: inherit;
+    }
+    .edit .sec-title:not(:first-child) { margin-top: 10px; }
     .q { color: var(--text); margin-bottom: 6px; overflow-wrap: anywhere; }
     .actions { display: flex; gap: 8px; margin-top: 8px; }
     .desc { color: var(--text-2); overflow-wrap: anywhere; }
@@ -272,6 +296,12 @@ export class TicketDrawerComponent {
   /** Deleting will tear down an agent, worktree and branch. */
   protected readonly hasRun = computed(() => !['backlog', 'done'].includes(this.ticket().state));
   protected readonly summary = checkSummary;
+  /** Only Backlog tickets can be edited or started from here. */
+  protected readonly isBacklog = computed(() => this.ticket().state === 'backlog');
+  protected readonly editing = signal(false);
+  protected readonly draftTitle = signal('');
+  protected readonly draftDescription = signal('');
+  protected readonly draftAcceptance = signal('');
   /** Screenshot thumbnails (data URLs) by path. */
   protected readonly previews = signal<Record<string, string>>({});
   private seq = 0;
@@ -284,6 +314,7 @@ export class TicketDrawerComponent {
     // Reload on any change of the board row (it moves whenever the backend does).
     effect(() => {
       const t = this.ticket();
+      if (t.state !== 'backlog') untracked(() => this.editing.set(false));
       void this.load(t);
     });
     effect(() => {
@@ -339,7 +370,7 @@ export class TicketDrawerComponent {
     ).finally(() => (this.deciding = false));
   }
 
-  protected sendAnswer(): Promise<void> {
+  protected sendAnswer(): Promise<boolean> {
     const text = this.answer().trim();
     return this.act(async () => {
       await this.api.ticketAnswer(this.workspaceId(), this.ticket().id, text);
@@ -348,7 +379,7 @@ export class TicketDrawerComponent {
   }
 
   /** Carry on after a block; `withNote` sends the typed note to the agent. */
-  protected resume(withNote: boolean): Promise<void> {
+  protected resume(withNote: boolean): Promise<boolean> {
     const note = withNote ? this.note().trim() : '';
     return this.act(async () => {
       await this.api.ticketResume(this.workspaceId(), this.ticket().id, note || undefined);
@@ -356,25 +387,58 @@ export class TicketDrawerComponent {
     });
   }
 
-  protected reset(): Promise<void> {
+  protected startEdit(): void {
+    const t = this.ticket();
+    this.draftTitle.set(t.title);
+    this.draftDescription.set(t.description);
+    this.draftAcceptance.set(t.acceptance);
+    this.actionError.set('');
+    this.editing.set(true);
+  }
+
+  protected cancelEdit(): void {
+    this.editing.set(false);
+  }
+
+  protected async saveEdit(): Promise<void> {
+    const title = this.draftTitle().trim();
+    if (!title) return;
+    const ok = await this.act(() =>
+      this.api.ticketUpdate(this.workspaceId(), this.ticket().id, {
+        title,
+        description: this.draftDescription(),
+        acceptance: this.draftAcceptance(),
+      }),
+    );
+    if (ok) this.editing.set(false);
+  }
+
+  /** Move to In Progress; the backend also clears "proposed". */
+  protected async start(): Promise<void> {
+    await this.act(() => this.api.ticketStart(this.workspaceId(), this.ticket().id));
+  }
+
+  protected reset(): Promise<boolean> {
     return this.act(() => this.api.ticketReset(this.workspaceId(), this.ticket().id));
   }
 
-  protected remove(): Promise<void> {
+  protected remove(): Promise<boolean> {
     return this.act(async () => {
       await this.api.ticketDelete(this.workspaceId(), this.ticket().id);
       this.closed.emit();
     });
   }
 
-  private async act(f: () => Promise<unknown>): Promise<void> {
+  private async act(f: () => Promise<unknown>): Promise<boolean> {
     this.busy.set(true);
     this.actionError.set('');
     try {
       await f();
       this.confirming.set(null);
+      return true;
     } catch (e) {
       this.actionError.set(errText(e));
+      return false;
     } finally {
       this.busy.set(false);
     }
