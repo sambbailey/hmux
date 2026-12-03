@@ -7,6 +7,9 @@ import { TicketCardComponent } from './ticket-card.component';
 import { TicketDraftComponent } from './ticket-draft.component';
 import { TicketDrawerComponent } from './ticket-drawer.component';
 
+/** Pixels the pointer must travel before a press becomes a drag. */
+const DRAG_THRESHOLD = 4;
+
 /** The state a drop on each column asks for (Blocked cards live in In Progress). */
 const COLUMN_STATE: TicketState[] = ['backlog', 'in_progress', 'review', 'done'];
 
@@ -54,7 +57,7 @@ function errText(e: unknown): string {
           <div class="work">
             <div class="cols">
               @for (name of b.columns; track $index; let i = $index) {
-                <section class="col" (dragover)="$event.preventDefault()" (drop)="dropOnColumn(i, $event)">
+                <section class="col" [class.over]="overCol() === i">
                   <h2 class="col-title"><span class="t">{{ name }}</span> <span class="n">{{ column(i).length }}</span>
                     @if (i === 0) {
                       <button type="button" class="add-btn" aria-label="New ticket" title="New ticket" (click)="openDraft()">+</button>
@@ -73,8 +76,8 @@ function errText(e: unknown): string {
                     @for (t of column(i); track t.id) {
                       <hmx-ticket-card
                         [attr.data-id]="t.id" [ticket]="t" [now]="now()" [maxRetries]="maxRetries()"
-                        (dragstart)="dragStart(t, $event)" (dragend)="dragged.set(null)"
-                        (drop)="dropOnCard(t, $event)" (click)="svc.select(workspaceId(), t.id)"
+                        [class.lifted]="dragged()?.id === t.id" [class.insert-before]="overCard() === t.id"
+                        (pointerdown)="pointerDown(t, $event)" (click)="cardClick(t)"
                       />
                     }
                   </div>
@@ -121,6 +124,10 @@ function errText(e: unknown): string {
     .add-btn { float: right; width: 18px; height: 18px; margin: -2px -4px 0 0; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-3); font-size: 14px; line-height: 1; text-transform: none; }
     .add-btn:hover { background: var(--hover); color: var(--text); }
     .col-title .n { margin-left: 4px; font-weight: 400; font-variant-numeric: tabular-nums; }
+    .col.over { border-color: var(--accent); }
+    hmx-ticket-card { touch-action: none; user-select: none; -webkit-user-select: none; }
+    hmx-ticket-card.lifted { opacity: 0.4; }
+    hmx-ticket-card.insert-before { box-shadow: 0 -5px 0 -3px var(--accent); }
     .cards { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 0 8px 8px; }
     .empty { margin: auto; text-align: center; color: var(--text-3); }
     .empty h2 { margin: 0 0 4px; font-size: calc(14px * var(--text-scale, 1)); font-weight: 600; color: var(--text-2); }
@@ -169,7 +176,15 @@ export class BoardComponent implements OnInit {
   protected readonly board = this.svc.board;
   protected readonly maxRetries = this.svc.maxRetries;
   protected readonly now = signal(Date.now());
+  /** The ticket being dragged (set once the pointer has moved past the threshold). */
   protected readonly dragged = signal<TicketDto | null>(null);
+  /** The column index under the pointer while dragging, and the Backlog card it would land before. */
+  protected readonly overCol = signal<number | null>(null);
+  protected readonly overCard = signal<number | null>(null);
+  private press: { t: TicketDto; x: number; y: number; el: HTMLElement; dx: number; dy: number; pointerId: number } | null = null;
+  private ghost: HTMLElement | null = null;
+  private suppressClick = false;
+  private stopDrag: (() => void) | null = null;
   protected readonly selectedId = computed(() => this.svc.selectedId(this.workspaceId()));
   /** The ticket whose drawer is open, from the live board so it follows the backend. */
   protected readonly selected = computed(() => this.board()?.tickets.find((t) => t.id === this.selectedId()) ?? null);
@@ -200,6 +215,7 @@ export class BoardComponent implements OnInit {
     });
     this.destroyRef.onDestroy(() => {
       clearInterval(tick);
+      this.endDrag();
       void un.then((f) => f());
       this.svc.close();
     });
@@ -263,32 +279,129 @@ export class BoardComponent implements OnInit {
     }
   }
 
-  protected dragStart(t: TicketDto, e: DragEvent): void {
-    this.dragged.set(t);
-    e.dataTransfer?.setData('text/plain', `T-${t.id}`);
-  }
-
-  /** Drop on a card: reorders within Backlog; anywhere else it is a drop on that card's column. */
-  protected dropOnCard(target: TicketDto, e: Event): void {
-    const d = this.dragged();
-    if (!d) return;
-    if (d.state === 'backlog' && target.state === 'backlog') {
-      e.preventDefault();
-      e.stopPropagation();
-      this.dragged.set(null);
-      if (d.id === target.id) return;
-      const ids = this.column(0).map((t) => t.id).filter((id) => id !== d.id);
-      ids.splice(this.column(0).findIndex((t) => t.id === target.id), 0, d.id);
-      void this.run(() => this.svc.reorder(ids));
+  protected cardClick(t: TicketDto): void {
+    if (this.suppressClick) {
+      this.suppressClick = false;
+      return;
     }
+    this.svc.select(this.workspaceId(), t.id);
   }
 
-  protected dropOnColumn(i: number, e: Event): void {
-    e.preventDefault();
+  /**
+   * Cards drag with pointer events: the webview's native drag-drop handling
+   * swallows HTML5 drag events. A press only becomes a drag after moving a few
+   * pixels, so a plain click still opens the card.
+   */
+  protected pointerDown(t: TicketDto, e: PointerEvent | MouseEvent): void {
+    if (e.button !== 0 || this.press) return;
+    const el = e.currentTarget as HTMLElement;
+    const r = el.getBoundingClientRect();
+    this.press = { t, x: e.clientX, y: e.clientY, el, dx: e.clientX - r.left, dy: e.clientY - r.top, pointerId: (e as PointerEvent).pointerId };
+    const move = (ev: Event) => this.pointerMove(ev as PointerEvent);
+    const up = (ev: Event) => this.pointerUp(ev as PointerEvent, true);
+    const cancel = (ev: Event) => this.pointerUp(ev as PointerEvent, false);
+    const key = (ev: Event) => {
+      if ((ev as KeyboardEvent).key === 'Escape') this.pointerUp(ev as unknown as PointerEvent, false);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
+    window.addEventListener('keydown', key, true);
+    this.stopDrag = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+      window.removeEventListener('keydown', key, true);
+    };
+  }
+
+  private pointerMove(e: PointerEvent): void {
+    const p = this.press;
+    if (!p) return;
+    if (!this.dragged()) {
+      if (Math.hypot(e.clientX - p.x, e.clientY - p.y) < DRAG_THRESHOLD) return;
+      this.beginDrag(p);
+    }
+    if (this.ghost) {
+      this.ghost.style.left = `${e.clientX - p.dx}px`;
+      this.ghost.style.top = `${e.clientY - p.dy}px`;
+    }
+    const hit = this.hitTest(e.clientX, e.clientY);
+    this.overCol.set(hit.col);
+    this.overCard.set(hit.card);
+  }
+
+  private beginDrag(p: NonNullable<typeof this.press>): void {
+    try {
+      if (!Number.isNaN(p.pointerId) && p.pointerId !== undefined) p.el.setPointerCapture?.(p.pointerId);
+    } catch {
+      /* the pointer is already gone */
+    }
+    const r = p.el.getBoundingClientRect();
+    const g = p.el.cloneNode(true) as HTMLElement;
+    g.removeAttribute('data-id');
+    g.setAttribute('aria-hidden', 'true');
+    Object.assign(g.style, {
+      position: 'fixed', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, margin: '0',
+      pointerEvents: 'none', zIndex: '60', boxShadow: 'var(--shadow-pop)', opacity: '0.95',
+    });
+    g.className = 'drag-ghost';
+    this.host.nativeElement.appendChild(g);
+    this.ghost = g;
+    this.dragged.set(p.t);
+  }
+
+  /** Which column (and, for a Backlog reorder, which card) is under the point. */
+  private hitTest(x: number, y: number): { col: number | null; card: number | null } {
+    const under = document.elementFromPoint?.(x, y) ?? null;
+    const colEl = under?.closest('.col') ?? null;
+    if (!colEl) return { col: null, card: null };
+    const col = Array.from(this.host.nativeElement.querySelectorAll('.col')).indexOf(colEl);
     const d = this.dragged();
+    const cardEl = under?.closest('hmx-ticket-card') ?? null;
+    const id = cardEl ? Number(cardEl.getAttribute('data-id')) : NaN;
+    const card = d?.state === 'backlog' && col === 0 && !Number.isNaN(id) && id !== d.id ? id : null;
+    return { col: col < 0 ? null : col, card };
+  }
+
+  /** End the gesture: drop when `commit` and a drag was under way, abort otherwise. */
+  private pointerUp(e: PointerEvent, commit: boolean): void {
+    const d = this.dragged();
+    const hit = commit && d ? this.hitTest(e.clientX, e.clientY) : null;
+    this.endDrag();
+    if (d) this.suppressClick = true;
+    if (d && hit && hit.col !== null) this.drop(d, hit.col, hit.card);
+  }
+
+  private endDrag(): void {
+    this.stopDrag?.();
+    this.stopDrag = null;
+    try {
+      const p = this.press;
+      if (p && p.pointerId !== undefined) p.el.releasePointerCapture?.(p.pointerId);
+    } catch {
+      /* already released */
+    }
+    this.ghost?.remove();
+    this.ghost = null;
+    this.press = null;
     this.dragged.set(null);
-    const to = COLUMN_STATE[i];
-    if (!d || !to) return;
+    this.overCol.set(null);
+    this.overCard.set(null);
+    // A click only follows a real drag release; clear the flag if none arrives.
+    if (this.suppressClick) setTimeout(() => (this.suppressClick = false));
+  }
+
+  private drop(d: TicketDto, col: number, targetId: number | null): void {
+    if (d.state === 'backlog' && col === 0) {
+      if (targetId === null) return;
+      const ids = this.column(0).map((t) => t.id).filter((id) => id !== d.id);
+      ids.splice(this.column(0).findIndex((t) => t.id === targetId), 0, d.id);
+      void this.run(() => this.svc.reorder(ids));
+      return;
+    }
+    const to = COLUMN_STATE[col];
+    if (!to) return;
     const call = this.dropAction(d, to);
     if (call) void this.run(call);
     else if (!this.sameColumn(d, to)) this.notify.emit(`Can't move a ticket from ${this.columnName(d.state)} to ${this.columnName(to)}`);

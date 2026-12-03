@@ -307,6 +307,21 @@ describe('BoardComponent', () => {
     expect(notes).toEqual([]);
   });
 
+  /** Pointer helpers: elementFromPoint is mocked so a point maps to the element a test names. */
+  function ptr(type: string, target: EventTarget, x = 0, y = 0): void {
+    target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+  }
+  function pointAt(el: Element | null): void {
+    (document as unknown as { elementFromPoint: unknown }).elementFromPoint = vi.fn(() => el);
+  }
+  /** Press the card, move past the threshold, release over `over`. */
+  function dragCard(card: Element, over: Element): void {
+    ptr('pointerdown', card, 10, 10);
+    pointAt(over);
+    ptr('pointermove', card, 40, 40);
+    ptr('pointerup', card, 40, 40);
+  }
+
   it('a backend refusal snaps back and toasts its reason', async () => {
     const { el, fixture, api, notes } = await setup(
       board([ticket(1, 'backlog'), ticket(2, 'review')], {}),
@@ -314,8 +329,7 @@ describe('BoardComponent', () => {
     );
     const card = el.querySelector('hmx-ticket-card[data-id="2"]') as HTMLElement;
     const doneCol = el.querySelectorAll('.col')[0] as HTMLElement;
-    card.dispatchEvent(new Event('dragstart', { bubbles: true }));
-    doneCol.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
+    dragCard(card, doneCol);
     await fixture.whenStable();
     fixture.detectChanges();
     expect(api.ticketMove).toHaveBeenCalledWith('w1', 2, 'backlog');
@@ -326,8 +340,7 @@ describe('BoardComponent', () => {
 
   it('illegal drop snaps back and toasts', async () => {
     const { el, fixture, api, notes } = await setup(board([ticket(1, 'done')]));
-    el.querySelector('hmx-ticket-card[data-id="1"]')!.dispatchEvent(new Event('dragstart', { bubbles: true }));
-    el.querySelectorAll('.col')[2].dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
+    dragCard(el.querySelector('hmx-ticket-card[data-id="1"]')!, el.querySelectorAll('.col')[2]);
     await fixture.whenStable();
     fixture.detectChanges();
     expect(notes).toEqual(["Can't move a ticket from Done to Review"]);
@@ -337,8 +350,7 @@ describe('BoardComponent', () => {
   });
 
   async function dragTo(el: HTMLElement, fixture: { whenStable(): Promise<unknown> }, id: number, col: number) {
-    el.querySelector(`hmx-ticket-card[data-id="${id}"]`)!.dispatchEvent(new Event('dragstart', { bubbles: true }));
-    el.querySelectorAll('.col')[col].dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
+    dragCard(el.querySelector(`hmx-ticket-card[data-id="${id}"]`)!, el.querySelectorAll('.col')[col]);
     await fixture.whenStable();
     await new Promise((r) => setTimeout(r));
   }
@@ -456,10 +468,55 @@ describe('BoardComponent', () => {
     const { el, fixture, api } = await setup(board([ticket(1, 'backlog'), ticket(2, 'backlog'), ticket(3, 'backlog')]));
     const first = el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement;
     const last = el.querySelector('hmx-ticket-card[data-id="3"]') as HTMLElement;
-    first.dispatchEvent(new Event('dragstart', { bubbles: true }));
-    last.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
+    dragCard(first, last);
     await fixture.whenStable();
     expect(api.ticketReorder).toHaveBeenCalledWith('w1', [2, 3, 1]);
+  });
+
+  it('click without movement opens the card', async () => {
+    const { el, fixture, api } = await setup(board([ticket(1, 'backlog')]));
+    const card = el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement;
+    ptr('pointerdown', card, 10, 10);
+    ptr('pointermove', card, 12, 11);
+    ptr('pointerup', card, 12, 11);
+    card.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(el.querySelector('hmx-ticket-drawer')).toBeTruthy();
+    expect(el.querySelector('.drag-ghost')).toBeNull();
+    expect(api.ticketStart).not.toHaveBeenCalled();
+    expect(api.ticketReorder).not.toHaveBeenCalled();
+  });
+
+  it('a drag shows a ghost and highlights the column, and does not open the card', async () => {
+    const { el, fixture } = await setup(board([ticket(1, 'backlog')]));
+    const card = el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement;
+    ptr('pointerdown', card, 10, 10);
+    pointAt(el.querySelectorAll('.col')[1]);
+    ptr('pointermove', card, 40, 40);
+    fixture.detectChanges();
+    expect(el.querySelector('.drag-ghost')).toBeTruthy();
+    expect(el.querySelectorAll('.col')[1].classList).toContain('over');
+    ptr('pointerup', card, 40, 40);
+    card.click();
+    fixture.detectChanges();
+    expect(el.querySelector('.drag-ghost')).toBeNull();
+    expect(el.querySelector('hmx-ticket-drawer, hmx-review-drawer')).toBeNull();
+  });
+
+  it('esc during drag cancels', async () => {
+    const { el, fixture, api, notes } = await setup(board([ticket(1, 'backlog')]));
+    const card = el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement;
+    ptr('pointerdown', card, 10, 10);
+    pointAt(el.querySelectorAll('.col')[1]);
+    ptr('pointermove', card, 40, 40);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    ptr('pointerup', card, 40, 40);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(el.querySelector('.drag-ghost')).toBeNull();
+    expect(api.ticketStart).not.toHaveBeenCalled();
+    expect(notes).toEqual([]);
   });
 
   it('non-git shows empty state', async () => {

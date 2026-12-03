@@ -17,7 +17,7 @@ export function ticketDot(t: Pick<TicketDto, 'state'>): string {
 @Component({
   selector: 'hmx-ticket-card',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { '[attr.draggable]': 'true', '[class.blocked]': 'ticket().state === "blocked"' },
+  host: { '[class.blocked]': 'ticket().state === "blocked"' },
   template: `
     <div class="top">
       <span class="dot" [attr.data-status]="dot()" aria-hidden="true"></span>
