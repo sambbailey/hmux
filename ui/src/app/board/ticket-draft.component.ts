@@ -47,7 +47,7 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
           <div class="actions">
             <span class="hint">⌘↵ to create</span>
             <button type="button" class="btn d-cancel" (click)="cancel.emit()">Cancel</button>
-            <button type="button" class="btn primary d-create" [disabled]="!title().trim() || creating()" (click)="create.emit()">Create</button>
+            <button type="button" class="btn primary d-create" title="Create (⌘↵)" [disabled]="!title().trim() || creating()" (click)="create.emit()">Create</button>
           </div>
         </div>
       </div>
@@ -67,8 +67,9 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
         <ng-container [ngTemplateOutlet]="shots" />
         @if (error(); as e) { <div class="d-error" role="alert">{{ e }}</div> }
         <div class="actions">
+          <span class="hint" aria-hidden="true">⌘↵</span>
           <button type="button" class="btn d-cancel" (click)="cancel.emit()">Cancel</button>
-          <button type="button" class="btn primary d-create" [disabled]="!title().trim() || creating()" (click)="create.emit()">Create</button>
+          <button type="button" class="btn primary d-create" title="Create (⌘↵)" [disabled]="!title().trim() || creating()" (click)="create.emit()">Create</button>
         </div>
       </div>
     }

@@ -307,6 +307,41 @@ describe('BoardComponent', () => {
     expect(el.querySelector('hmx-ticket-draft')).toBeNull();
   });
 
+  it('cmd-enter creates from the inline card, once', async () => {
+    const { el, fixture, api } = await setup(board([]));
+    (el.querySelector('.new-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(el.querySelector('hmx-ticket-draft .card .hint')!.textContent).toContain('⌘↵');
+    expect(el.querySelector('.d-create')!.getAttribute('title')).toBe('Create (⌘↵)');
+    const desc = el.querySelector('.d-desc') as HTMLTextAreaElement;
+    // No title yet: the shortcut does nothing.
+    const empty = new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true });
+    desc.dispatchEvent(empty);
+    await fixture.whenStable();
+    expect(api.ticketCreate).not.toHaveBeenCalled();
+    expect(empty.defaultPrevented).toBe(true);
+    type(el.querySelector('.d-title') as HTMLInputElement, 'Inline');
+    type(desc, 'from the card');
+    // From the title too: plain Enter and ⌘↵ must not both fire.
+    el.querySelector('.d-title')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(api.ticketCreate).toHaveBeenCalledTimes(1);
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Inline', 'from the card', '', []);
+    expect(el.querySelector('hmx-ticket-draft')).toBeNull();
+  });
+
+  it('ctrl-enter creates too', async () => {
+    const { el, fixture, api } = await setup(board([]));
+    (el.querySelector('.new-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    type(el.querySelector('.d-title') as HTMLInputElement, 'Ctrl');
+    el.querySelector('.d-desc')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Ctrl', '', '', []);
+  });
+
   it('create error keeps draft', async () => {
     const { el, fixture, api, notes } = await setup(board([]), { ticketCreate: vi.fn(async () => Promise.reject('db locked')) });
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
