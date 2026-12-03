@@ -173,7 +173,8 @@ impl Default for BoardConfig {
 
 impl BoardConfig {
     /// The model a ticket's agent starts on: `model`, or in advisor mode
-    /// `advisor_base_model` when none is set.
+    /// `advisor_base_model` when none is set. (A run clears `model` when the
+    /// advisor is on, so there it is the model the run escalated to.)
     pub fn agent_model(&self) -> Option<String> {
         match &self.model {
             Some(m) => Some(m.clone()),

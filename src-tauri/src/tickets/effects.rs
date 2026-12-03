@@ -261,6 +261,11 @@ impl TicketEngine {
             .project_dir(project)
             .ok_or_else(|| anyhow!("needs a git repo"))?;
         let repo = worktree::repo_root(&dir).ok_or_else(|| anyhow!("needs a git repo"))?;
+        if cfg.advisor_enabled {
+            // The advisor picks the model: a leftover Model setting is ignored, and
+            // `model` in the run's snapshot then only ever means "escalated to".
+            cfg.model = None;
+        }
         if cfg.base_branch.is_none() {
             let b = git::current_branch(&repo)
                 .ok_or_else(|| anyhow!("cannot pick a base branch (detached HEAD)"))?;

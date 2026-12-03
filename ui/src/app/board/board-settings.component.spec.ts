@@ -158,6 +158,15 @@ describe('BoardSettingsComponent', () => {
     expect(sw().getAttribute('aria-checked')).toBe('true');
   });
 
+  it('Model select is disabled while the advisor is on', async () => {
+    const trigger = (el: HTMLElement) => row(el, 'model').querySelector<HTMLButtonElement>('button.trigger')!;
+    const off = await setup(undefined);
+    expect(trigger(off.el).disabled).toBe(false);
+    TestBed.resetTestingModule();
+    const on = await setup(undefined, [], { ...EFFECTIVE, advisor_enabled: true });
+    expect(trigger(on.el).disabled).toBe(true);
+  });
+
   it('advisor trigger threshold saves as a number', async () => {
     const { el, api, f } = await setup(undefined);
     const input = row(el, 'advisor_escalate_after_check_failures').querySelector<HTMLInputElement>('input')!;

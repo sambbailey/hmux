@@ -318,6 +318,13 @@ fn failed_model_switch_is_not_recorded_as_escalated_and_retries_at_next_trigger(
 }
 
 #[test]
+fn advisor_on_ignores_a_leftover_model_setting() {
+    let Some(e) = env(json!({"advisor_enabled": true, "model": "claude-haiku-4-5"})) else { return };
+    let snap: serde_json::Value = serde_json::from_str(&e.eng.detail(P, 1).unwrap().run.unwrap().config_json).unwrap();
+    assert!(snap["model"].is_null(), "the run starts on the advisor's base model, not the old Model");
+}
+
+#[test]
 fn advisor_off_ask_never_switches_models() {
     let Some(e) = env(json!({})) else { return };
     let eng = e.eng.clone();
