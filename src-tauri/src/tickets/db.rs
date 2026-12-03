@@ -30,6 +30,10 @@ CREATE TABLE tickets (
     updated_ms     INTEGER NOT NULL,
     PRIMARY KEY (project_id, id)
 );
+CREATE TABLE ticket_counters (
+    project_id TEXT PRIMARY KEY,
+    next_id    INTEGER NOT NULL
+);
 CREATE TABLE ticket_runs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id    TEXT NOT NULL,
@@ -217,8 +221,11 @@ impl Db {
 
     pub fn create_ticket(&mut self, project: &str, t: NewTicket, now_ms: u64) -> Result<Ticket> {
         let tx = self.conn.transaction()?;
+        // Monotonic per-project counter: ids are never reused after a delete.
         let id: u32 = tx.query_row(
-            "SELECT COALESCE(MAX(id), 0) + 1 FROM tickets WHERE project_id = ?1",
+            "INSERT INTO ticket_counters (project_id, next_id) VALUES (?1, 2) \
+             ON CONFLICT(project_id) DO UPDATE SET next_id = next_id + 1 \
+             RETURNING next_id - 1",
             [project],
             |r| r.get(0),
         )?;
@@ -588,6 +595,16 @@ mod tests {
         assert_eq!((a1.id, b1.id, a2.id), (1, 1, 2));
         assert_eq!(a2.state, TicketState::Backlog);
         assert!(a2.position > a1.position);
+    }
+
+    #[test]
+    fn ids_never_reused_after_delete() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("one"), 1).unwrap();
+        db.create_ticket("A", nt("two"), 2).unwrap();
+        to_state(&mut db, 2, TicketState::Done);
+        db.delete_ticket("A", 2).unwrap();
+        assert_eq!(db.create_ticket("A", nt("three"), 3).unwrap().id, 3);
     }
 
     #[test]
