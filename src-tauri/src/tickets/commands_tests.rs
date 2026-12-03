@@ -436,3 +436,46 @@ fn respond_unknown_confirm_errors() {
     assert_eq!(e.to_string(), "That request is no longer open.");
     assert!(board_confirms(&eng).is_empty());
 }
+
+fn state_ev(ms: u64, to: &str) -> EventRow {
+    EventRow {
+        id: ms as i64,
+        ticket_id: 1,
+        run_id: None,
+        ms,
+        kind: "state".into(),
+        payload: json!({"to": to}),
+    }
+}
+
+#[test]
+fn active_ms_sums_in_progress_across_send_back_loop() {
+    let ev = [
+        state_ev(1_000, "in_progress"),
+        state_ev(5_000, "review"),
+        state_ev(50_000, "in_progress"), // sent back after idle review
+        state_ev(53_000, "review"),
+        state_ev(60_000, "done"),
+    ];
+    assert_eq!(active_ms(&ev), Some(4_000 + 3_000));
+}
+
+#[test]
+fn active_ms_excludes_blocked_and_review() {
+    let ev = [
+        state_ev(0, "in_progress"),
+        state_ev(2_000, "blocked"),
+        state_ev(100_000, "in_progress"),
+        state_ev(101_000, "review"),
+        state_ev(900_000, "done"),
+    ];
+    assert_eq!(active_ms(&ev), Some(3_000));
+}
+
+#[test]
+fn active_ms_none_without_working_time() {
+    assert_eq!(active_ms(&[]), None);
+    assert_eq!(active_ms(&[state_ev(5, "done")]), None);
+    let other = EventRow { kind: "approve".into(), ..state_ev(9, "in_progress") };
+    assert_eq!(active_ms(&[other]), None);
+}

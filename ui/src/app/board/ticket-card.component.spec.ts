@@ -63,4 +63,15 @@ describe('TicketCardComponent', () => {
     expect(render({ state: 'review' }).querySelector('.dot')!.getAttribute('data-status')).toBe('done');
     expect(render({ state: 'backlog' }).querySelector('.dot')!.getAttribute('data-status')).toBe('idle');
   });
+
+  it('shows "Completed in" on a done ticket with working time', () => {
+    const el = render({ state: 'done', activeMs: 72 * 60_000 });
+    expect(el.querySelector('.completed')?.textContent).toContain('Completed in 1h 12m');
+  });
+
+  it('hides "Completed in" when not done or no time recorded', () => {
+    expect(render({ state: 'review', activeMs: 60_000 }).textContent).not.toContain('Completed in');
+    expect(render({ state: 'done', activeMs: null }).textContent).not.toContain('Completed in');
+    expect(render({ state: 'done' }).textContent).not.toContain('Completed in');
+  });
 });

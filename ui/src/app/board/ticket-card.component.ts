@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { TicketDto } from '../api.service';
-import { formatElapsed } from '../elapsed';
+import { formatDuration, formatElapsed } from '../elapsed';
 
 /** The status dot colour a ticket state maps to (the tokens `status.ts` names). */
 export function ticketDot(t: Pick<TicketDto, 'state'>): string {
@@ -41,6 +41,9 @@ export function ticketDot(t: Pick<TicketDto, 'state'>): string {
     @if (ticket().diffStat; as d) {
       <div class="diff mono">{{ d[0] }} {{ d[0] === 1 ? 'file' : 'files' }} <span class="add">+{{ d[1] }}</span> <span class="del">−{{ d[2] }}</span></div>
     }
+    @if (completedIn(); as c) {
+      <div class="completed mono">Completed in {{ c }}</div>
+    }
     @if (hasBadges()) {
       <div class="badges">
         @if (conflicts().length) {
@@ -76,6 +79,7 @@ export function ticketDot(t: Pick<TicketDto, 'state'>): string {
     .diff { margin-top: 4px; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
     .add { color: var(--st-done); }
     .del { color: var(--danger); }
+    .completed { margin-top: 4px; text-align: right; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
     .badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
   `,
 })
@@ -97,6 +101,10 @@ export class TicketCardComponent {
     // `updatedMs` moves on every progress note, diff refresh or base check, so it
     // is only a fallback for when the agent's own clock isn't available.
     return formatElapsed(this.now() - (this.agentSinceMs() ?? t.updatedMs));
+  });
+  protected readonly completedIn = computed(() => {
+    const t = this.ticket();
+    return t.state === 'done' && t.activeMs ? formatDuration(t.activeMs) : '';
   });
   protected readonly conflicts = computed(() => this.ticket().baseConflicts ?? []);
   protected readonly hasBadges = computed(() => {
