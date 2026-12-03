@@ -380,6 +380,18 @@ pub fn ticket_answer(eng: &TicketEngine, project: &str, id: u32, text: &str) -> 
     eng.answer(project, id, text)
 }
 
+/// Carry on after a block (the agent's tab is told, with the optional note).
+pub fn ticket_resume(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    note: Option<String>,
+) -> Result<()> {
+    let note = note.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+    eng.input(project, id, Input::Resume { note })?;
+    Ok(())
+}
+
 pub fn ticket_send_back(eng: &TicketEngine, project: &str, id: u32, notes: &str) -> Result<()> {
     if notes.trim().is_empty() {
         bail!("say what needs changing");
@@ -601,6 +613,21 @@ pub mod cmds {
             &workspace_id,
             id,
             &text,
+        ))
+    }
+
+    #[tauri::command]
+    pub fn ticket_resume(
+        app: AppHandle,
+        workspace_id: String,
+        id: u32,
+        note: Option<String>,
+    ) -> Result<(), String> {
+        cmd(super::ticket_resume(
+            &engine(&app)?,
+            &workspace_id,
+            id,
+            note,
         ))
     }
 

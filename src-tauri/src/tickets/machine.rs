@@ -63,6 +63,14 @@ pub enum Input {
     Resume {
         note: Option<String>,
     },
+    /// The owner typed in the ticket's tab. Their message is the prompt, so
+    /// this only moves a Blocked ticket back to In Progress (an `ask` block
+    /// counts as answered).
+    OwnerReply {
+        text: String,
+    },
+    /// The owner stopped the ticket's tab.
+    OwnerStopped,
 }
 
 impl Input {
@@ -87,6 +95,8 @@ impl Input {
             Input::ResetToBacklog => "reset_to_backlog",
             Input::ManualMove { .. } => "manual_move",
             Input::Resume { .. } => "resume",
+            Input::OwnerReply { .. } => "owner_reply",
+            Input::OwnerStopped => "owner_stopped",
         }
     }
 }
@@ -474,8 +484,30 @@ fn apply(
                 return Err(not_allowed(t, &input));
             }
             s.resume_agent();
+            s.event("resume", json!({"note": note}));
             s.prompt("nudge_prompt", note.as_deref());
             Ok("resumed")
+        }
+        Input::OwnerStopped => {
+            if !in_progress || busy(t) {
+                return Ok("");
+            }
+            s.block(BLOCK_STOPPED, "stopped by you; resume or reset");
+            Ok("stopped by owner")
+        }
+        Input::OwnerReply { text } => {
+            if t.state != Blocked {
+                return Ok("");
+            }
+            if reason_kind == Some(BLOCK_ASK) {
+                s.go(InProgress);
+                s.event("answer", json!({"answer": text}));
+                Ok("question answered in the tab")
+            } else {
+                s.resume_agent();
+                s.event("resume", json!({"note": text}));
+                Ok("owner replied in the tab")
+            }
         }
         Input::ResetToBacklog => reset_from(t, &input, s),
         Input::ManualMove { to } => match (t.state, to) {
@@ -1307,5 +1339,80 @@ mod tests {
         )));
         let c = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
         assert!(not_allowed(step(&c, None, &cfg(), Input::ResetToBacklog)));
+    }
+    #[test]
+    fn owner_reply_in_blocked_tab_resumes_without_prompt() {
+        for kind in [
+            BLOCK_ASK,
+            BLOCK_PERMISSION,
+            BLOCK_STOPPED,
+            BLOCK_CHECKS,
+            BLOCK_ERROR,
+            BLOCK_MERGE,
+        ] {
+            let s = step(
+                &blocked(kind),
+                Some(&run(3, 3)),
+                &cfg(),
+                Input::OwnerReply {
+                    text: "carry on".into(),
+                },
+            )
+            .unwrap();
+            assert_eq!(s.to, TicketState::InProgress, "{kind}");
+            assert_eq!(s.blocked_reason, None);
+            assert!(
+                !s.effects.iter().any(|e| matches!(e, Effect::Prompt(..))),
+                "the owner's message is the prompt: {kind}"
+            );
+            if kind == BLOCK_ASK {
+                assert!(has_event(&s, "answer"));
+            } else {
+                assert!(has_event(&s, "resume"));
+                assert_eq!(s.run_delta.nudges, Some(0));
+            }
+        }
+    }
+
+    #[test]
+    fn owner_reply_outside_blocked_is_noop() {
+        for st in [
+            TicketState::Backlog,
+            TicketState::InProgress,
+            TicketState::Review,
+            TicketState::Done,
+        ] {
+            let t = ticket(st);
+            let s = step(&t, None, &cfg(), Input::OwnerReply { text: "hi".into() }).unwrap();
+            assert_eq!(s.to, st);
+            assert!(s.effects.is_empty() && s.events.is_empty(), "{st:?}");
+        }
+    }
+    #[test]
+    fn owner_stop_blocks_in_progress_only() {
+        let s = step(
+            &ticket(TicketState::InProgress),
+            None,
+            &cfg(),
+            Input::OwnerStopped,
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::Blocked);
+        assert_eq!(
+            s.blocked_reason.as_deref(),
+            Some("stopped: stopped by you; resume or reset")
+        );
+        for st in [
+            TicketState::Backlog,
+            TicketState::Review,
+            TicketState::Done,
+            TicketState::Blocked,
+        ] {
+            let s = step(&ticket(st), None, &cfg(), Input::OwnerStopped).unwrap();
+            assert_eq!(s.to, st);
+        }
+        let busy_t = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
+        let s = step(&busy_t, None, &cfg(), Input::OwnerStopped).unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
     }
 }

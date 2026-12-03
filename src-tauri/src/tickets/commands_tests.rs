@@ -257,3 +257,11 @@ fn global_config_change_schedules_all_projects() {
         assert_ne!(t.state, TicketState::Backlog, "project {p} not scheduled");
     }
 }
+
+#[test]
+fn resume_only_from_blocked() {
+    let (eng, _wt) = engine(None);
+    let t = eng.create(P, new_ticket("x")).unwrap();
+    let err = ticket_resume(&eng, P, t.id, None).unwrap_err();
+    assert!(err.to_string().contains("not allowed"), "{err}");
+}

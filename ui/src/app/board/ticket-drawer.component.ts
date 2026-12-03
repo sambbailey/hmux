@@ -121,7 +121,14 @@ export const DRAWER_STYLES = `
             @if (ticket().blockedKind === 'ask') {
               <textarea class="answer" rows="3" placeholder="Your answer" aria-label="Answer" spellcheck="false"
                 [value]="answer()" (input)="answer.set($any($event.target).value)"></textarea>
-              <div class="actions"><button type="button" class="btn primary" [disabled]="!answer().trim() || busy()" (click)="sendAnswer()">Answer</button></div>
+              <div class="actions">
+                <button type="button" class="btn primary" [disabled]="!answer().trim() || busy()" (click)="sendAnswer()">Answer</button>
+                <button type="button" class="btn" [disabled]="busy()" title="Carry on without answering" (click)="resume(false)">Resume</button>
+              </div>
+            } @else {
+              <textarea class="note" rows="2" placeholder="Note for the agent (optional)" aria-label="Note" spellcheck="false"
+                [value]="note()" (input)="note.set($any($event.target).value)"></textarea>
+              <div class="actions"><button type="button" class="btn primary" [disabled]="busy()" (click)="resume(true)">Resume</button></div>
             }
           }
         </section>
@@ -170,7 +177,7 @@ export const DRAWER_STYLES = `
         <button type="button" class="btn" (click)="openTab.emit(ticket().agentId!)">Open tab</button>
       }
       <span class="spacer"></span>
-      @if (ticket().state !== 'backlog') {
+      @if (ticket().state !== 'backlog' && ticket().state !== 'done') {
         @if (confirming() === 'reset') {
           <button type="button" class="btn" (click)="confirming.set(null)">Cancel</button>
           <button type="button" class="btn danger" [disabled]="busy()" (click)="reset()">Confirm reset</button>
@@ -218,6 +225,7 @@ export class TicketDrawerComponent {
   protected readonly loadError = signal('');
   protected readonly actionError = signal('');
   protected readonly answer = signal('');
+  protected readonly note = signal('');
   protected readonly busy = signal(false);
   protected readonly confirming = signal<'reset' | 'delete' | null>(null);
   protected readonly html = computed(() => renderMarkdown(this.ticket().description));
@@ -282,6 +290,15 @@ export class TicketDrawerComponent {
     return this.act(async () => {
       await this.api.ticketAnswer(this.workspaceId(), this.ticket().id, text);
       this.answer.set('');
+    });
+  }
+
+  /** Carry on after a block; `withNote` sends the typed note to the agent. */
+  protected resume(withNote: boolean): Promise<void> {
+    const note = withNote ? this.note().trim() : '';
+    return this.act(async () => {
+      await this.api.ticketResume(this.workspaceId(), this.ticket().id, note || undefined);
+      this.note.set('');
     });
   }
 

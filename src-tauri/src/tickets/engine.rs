@@ -24,7 +24,11 @@ pub enum AgentEvent {
     TurnEnded,
     PermissionOpened,
     PermissionClosed,
-    Exited { error: Option<String> },
+    Exited {
+        error: Option<String>,
+    },
+    /// The owner stopped the tab.
+    OwnerStopped,
 }
 
 #[derive(Debug, Clone)]
@@ -349,6 +353,7 @@ impl TicketEngine {
                 lock(&self.inner.perms).1.remove(agent_id);
                 Input::PermissionClosed
             }
+            AgentEvent::OwnerStopped => Input::OwnerStopped,
             AgentEvent::Exited { error } => {
                 lock(&self.inner.perms).1.remove(agent_id);
                 Input::TabExited { error }
@@ -356,6 +361,27 @@ impl TicketEngine {
         };
         if let Err(e) = self.input(&project, id, input) {
             eventlog::log(format!("agent event on {project}/T-{id} failed: {e:#}"));
+        }
+    }
+
+    /// The owner typed in a tab. A Blocked ticket's tab takes the message as
+    /// the answer (`ask` block) or the nudge to carry on (any other block).
+    /// Only the owner's typed messages come here, never the engine's prompts.
+    pub fn on_owner_message(&self, agent_id: &str, text: &str) {
+        let run = match self.with_db(|db| db.run_by_agent(agent_id)) {
+            Ok(Some(r)) => r,
+            Ok(None) => return,
+            Err(e) => {
+                eventlog::log(format!("owner message lookup {agent_id} failed: {e:#}"));
+                return;
+            }
+        };
+        let (project, id) = (run.project_id.clone(), run.ticket_id);
+        let input = Input::OwnerReply {
+            text: text.to_string(),
+        };
+        if let Err(e) = self.input(&project, id, input) {
+            eventlog::log(format!("owner message on {project}/T-{id} failed: {e:#}"));
         }
     }
 

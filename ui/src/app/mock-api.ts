@@ -811,6 +811,10 @@ export class MockHmuxApi implements Api {
     this.boardChanged(workspaceId);
   }
   async ticketAnswer(_w: string, _id: number, _text: string): Promise<void> {}
+  async ticketResume(workspaceId: string, id: number, _note?: string): Promise<void> {
+    this.ticketOf(workspaceId, id).state = 'in_progress';
+    this.boardChanged(workspaceId);
+  }
   async ticketSendBack(workspaceId: string, id: number, _notes: string): Promise<void> {
     this.ticketOf(workspaceId, id).state = 'in_progress';
     this.boardChanged(workspaceId);

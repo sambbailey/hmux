@@ -1098,3 +1098,85 @@ fn reconcile_skips_ticket_started_concurrently() {
     h.join().unwrap();
     assert_eq!(state(&e, 1).state, TicketState::InProgress);
 }
+
+#[test]
+fn owner_message_resumes_blocked_ticket_without_extra_prompt() {
+    let Some(e) = started(json!({})) else { return };
+    e.eng
+        .on_agent_event("agent-1", AgentEvent::Exited { error: None });
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    let before = prompts(&e).len();
+    e.eng.on_owner_message("agent-1", "keep going");
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::InProgress);
+    assert_eq!(prompts(&e).len(), before, "engine must not prompt");
+    assert!(e.host.calls().contains(&HostCall::NeedsYou {
+        agent: "agent-1".into(),
+        on: false
+    }));
+}
+
+#[test]
+fn owner_message_answers_ask_block() {
+    let Some(e) = started(json!({})) else { return };
+    e.eng
+        .input(
+            P,
+            1,
+            Input::Ask {
+                question: "which db?".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    e.eng.on_owner_message("agent-1", "postgres");
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    let d = e.eng.detail(P, 1).unwrap();
+    assert!(d.events.iter().any(|ev| ev.kind == "answer"));
+}
+
+#[test]
+fn owner_message_ignored_unless_blocked_or_not_a_ticket() {
+    let Some(e) = started(json!({})) else { return };
+    e.eng.on_owner_message("agent-1", "hi");
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    e.eng.on_owner_message("not-a-ticket-tab", "hi");
+}
+
+#[test]
+fn resume_with_note_prompts_the_agent() {
+    let Some(e) = started(json!({})) else { return };
+    e.eng
+        .on_agent_event("agent-1", AgentEvent::Exited { error: None });
+    e.eng
+        .input(
+            P,
+            1,
+            Input::Resume {
+                note: Some("try again".into()),
+            },
+        )
+        .unwrap();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert!(prompts(&e).iter().any(|p| p.contains("try again")));
+}
+
+#[test]
+fn owner_stop_and_tab_close_block_the_ticket() {
+    let Some(e) = started(json!({})) else { return };
+    e.eng.on_agent_event("agent-1", AgentEvent::OwnerStopped);
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert!(t.blocked_reason.unwrap().contains("stopped by you"));
+
+    let Some(e) = started(json!({})) else { return };
+    e.eng.on_agent_event(
+        "agent-1",
+        AgentEvent::Exited {
+            error: Some("tab closed".into()),
+        },
+    );
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert!(t.blocked_reason.unwrap().contains("tab closed"));
+}

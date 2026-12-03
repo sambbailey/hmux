@@ -27,6 +27,7 @@ async function setup(t: TicketDto, detail: Partial<TicketDetailDto> = {}, acp: A
     ticketDetail: vi.fn(async () => ({ ticket: t, run: null, checks: [], events: [], ...detail }) as TicketDetailDto),
     ticketAnswer: vi.fn(async () => {}),
     ticketReset: vi.fn(async () => {}),
+    ticketResume: vi.fn(async () => {}),
     ticketDelete: vi.fn(async () => {}),
     acpState: vi.fn(async () => acp),
     acpPermission: vi.fn(async () => {}),
@@ -91,6 +92,45 @@ describe('TicketDrawerComponent', () => {
     f.detectChanges();
     click(btn(el, 'Answer'));
     expect(api.ticketAnswer).toHaveBeenCalledWith('w1', 4, 'sqlite');
+  });
+
+  it('resume button on a stopped block sends the optional note', async () => {
+    const { f, el, api } = await setup(ticket({ state: 'blocked', blockedKind: 'stopped', blockedDetail: 'agent stopped without finishing' }));
+    expect(el.querySelector('textarea.answer')).toBeNull();
+    click(btn(el, 'Resume'));
+    await flush(f);
+    expect(api.ticketResume).toHaveBeenCalledWith('w1', 4, undefined);
+    const ta = el.querySelector('textarea.note') as HTMLTextAreaElement;
+    ta.value = ' keep going ';
+    ta.dispatchEvent(new Event('input'));
+    f.detectChanges();
+    click(btn(el, 'Resume'));
+    await flush(f);
+    expect(api.ticketResume).toHaveBeenLastCalledWith('w1', 4, 'keep going');
+  });
+
+  it('ask block offers Answer and Resume; others only Resume', async () => {
+    const asked = await setup(ticket({ state: 'blocked', blockedKind: 'ask', blockedDetail: 'Q' }));
+    expect(btn(asked.el, 'Answer')).toBeTruthy();
+    click(btn(asked.el, 'Resume'));
+    expect(asked.api.ticketResume).toHaveBeenCalledWith('w1', 4, undefined);
+    TestBed.resetTestingModule();
+    const running = await setup(ticket());
+    expect(btn(running.el, 'Resume')).toBeNull();
+    expect(btn(running.el, 'Answer')).toBeNull();
+  });
+
+  it('a failed resume shows the error', async () => {
+    const { f, el, api } = await setup(ticket({ state: 'blocked', blockedKind: 'error', blockedDetail: 'x' }));
+    api.ticketResume.mockRejectedValueOnce(new Error('tab gone'));
+    click(btn(el, 'Resume'));
+    await flush(f);
+    expect(el.textContent).toContain('tab gone');
+  });
+
+  it('done tickets have no reset', async () => {
+    const { el } = await setup(ticket({ state: 'done' }));
+    expect(btn(el, 'Reset')).toBeNull();
   });
 
   it('permission block shows the card options and answers via acp', async () => {

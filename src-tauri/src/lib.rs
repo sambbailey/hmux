@@ -389,6 +389,7 @@ pub fn run() {
             tickets::commands::cmds::ticket_start,
             tickets::commands::cmds::ticket_move,
             tickets::commands::cmds::ticket_answer,
+            tickets::commands::cmds::ticket_resume,
             tickets::commands::cmds::ticket_send_back,
             tickets::commands::cmds::ticket_approve,
             tickets::commands::cmds::ticket_reset,

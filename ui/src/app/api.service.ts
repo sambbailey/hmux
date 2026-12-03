@@ -791,6 +791,9 @@ export class HmuxApi {
   ticketAnswer(workspaceId: string, id: number, text: string): Promise<void> {
     return invoke<void>('ticket_answer', { workspaceId, id, text });
   }
+  ticketResume(workspaceId: string, id: number, note?: string): Promise<void> {
+    return invoke<void>('ticket_resume', { workspaceId, id, note: note ?? null });
+  }
   ticketSendBack(workspaceId: string, id: number, notes: string): Promise<void> {
     return invoke<void>('ticket_send_back', { workspaceId, id, notes });
   }
