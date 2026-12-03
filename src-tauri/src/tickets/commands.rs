@@ -265,7 +265,10 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
             ticket_dto(t, run.as_ref(), *failing, stat)
         })
         .collect();
-    let running = tickets.iter().filter(|t| t.state == "in_progress").count() as u32;
+    let running = tickets
+        .iter()
+        .filter(|t| t.state == TicketState::InProgress.as_str())
+        .count() as u32;
     Ok(BoardDto {
         is_git: repo.is_some(),
         columns: cfg.columns,
@@ -346,18 +349,21 @@ pub fn ticket_reorder(eng: &TicketEngine, project: &str, ids: &[u32]) -> Result<
 }
 
 /// Manual start: also accepts a `proposed` ticket (the owner vouches for it).
+/// The flag is cleared only once Start succeeds, so a failed start leaves the
+/// ticket as proposed as before.
 pub fn ticket_start(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
+    eng.input(project, id, Input::Start)?;
     let now = eng.host().now_ms();
     eng.with_db(|db| {
         db.transition(project, id, |t| {
-            if t.state == TicketState::Backlog && t.proposed {
+            if t.proposed {
                 t.proposed = false;
                 t.updated_ms = now;
             }
             Ok(vec![])
         })
     })?;
-    eng.input(project, id, Input::Start)?;
+    eng.after(project);
     Ok(())
 }
 
@@ -487,9 +493,15 @@ pub fn board_config_set(
             },
             SaveError::Other(e) => ValidationErrors::general(format!("{e:#}")),
         })?;
-    // A changed cap or auto-start may let queued tickets run.
-    if let Some(p) = project {
-        eng.schedule(p);
+    // A changed cap or auto-start may let queued tickets run: the project
+    // itself, or every project with tickets for a global change.
+    match project {
+        Some(p) => eng.schedule(p),
+        None => {
+            for p in eng.with_db(|db| db.projects()).unwrap_or_default() {
+                eng.schedule(&p);
+            }
+        }
     }
     board_config_get(eng, project).map_err(|e| ValidationErrors::general(format!("{e:#}")))
 }

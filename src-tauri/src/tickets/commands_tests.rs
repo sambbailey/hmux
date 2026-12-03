@@ -207,3 +207,53 @@ fn start_clears_proposed_and_move_rejects_unknown_state() {
     );
     assert!(ticket_move(&eng, P, t.id, "nowhere").is_err());
 }
+
+#[test]
+fn failed_start_keeps_proposed() {
+    let (eng, _wt) = engine(None);
+    let t = eng
+        .create(
+            P,
+            NewTicket {
+                proposed: true,
+                ..new_ticket("p")
+            },
+        )
+        .unwrap();
+    // The machine refuses Start outside Backlog.
+    eng.with_db(|db| {
+        db.transition(P, t.id, |t| {
+            t.state = TicketState::Review;
+            Ok(vec![])
+        })
+    })
+    .unwrap();
+    assert!(ticket_start(&eng, P, t.id).is_err());
+    let now = eng.with_db(|db| db.ticket(P, t.id)).unwrap().unwrap();
+    assert!(now.proposed, "failed start must not clear proposed");
+}
+
+#[test]
+fn global_config_change_schedules_all_projects() {
+    let repo = tempfile::tempdir().unwrap();
+    let r = repo.path();
+    run_git(r, &["init", "-q", "-b", "main"]);
+    std::fs::write(r.join("a.txt"), "a\n").unwrap();
+    run_git(r, &["add", "."]);
+    run_git(r, &["commit", "-q", "-m", "init"]);
+    let wt = tempfile::tempdir().unwrap();
+    let host = Arc::new(FakeHost::new(
+        Some(r.to_path_buf()),
+        wt.path().to_path_buf(),
+    ));
+    let eng = TicketEngine::new(Db::open_in_memory().unwrap(), host);
+    board_config_set(&eng, None, &json!({"auto_start": false})).unwrap();
+    let a = eng.create("a", new_ticket("x")).unwrap();
+    let b = eng.create("b", new_ticket("y")).unwrap();
+    board_config_set(&eng, None, &json!({"auto_start": true})).unwrap();
+    eng.idle();
+    for (p, id) in [("a", a.id), ("b", b.id)] {
+        let t = eng.with_db(|db| db.ticket(p, id)).unwrap().unwrap();
+        assert_ne!(t.state, TicketState::Backlog, "project {p} not scheduled");
+    }
+}
