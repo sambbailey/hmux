@@ -1158,6 +1158,27 @@ fn set_config_sends_the_request_and_updates_current() {
 }
 
 #[test]
+fn set_model_resolves_an_alias_and_remembers_the_start_pick() {
+    let f = fx(cfg_script());
+    ready(&f);
+    f.rt.set_model(&f.id, "claude-opus-5-5").unwrap();
+    wait_for("model opus", || f.rt.config(&f.id)[0].current == "opus");
+    let tabs = lock(&f.rt.0.tabs);
+    assert_eq!(tabs[&f.id].start_picks.as_ref().unwrap().model.as_deref(), Some("claude-opus-5-5"));
+}
+
+#[test]
+fn set_model_the_adapter_does_not_offer_is_refused_and_not_remembered() {
+    let f = fx(cfg_script());
+    ready(&f);
+    let before = lock(&f.rt.0.tabs)[&f.id].start_picks.clone();
+    let err = f.rt.set_model(&f.id, "claude-fable-9").unwrap_err();
+    assert!(matches!(err, AcpError::ModelUnavailable(ref m) if m == "claude-fable-9"), "{err}");
+    assert_eq!(lock(&f.rt.0.tabs)[&f.id].start_picks, before, "a refused model must not become the restart pick");
+    assert!(lock(&f.fake.seen).set_config.is_none(), "nothing was sent");
+}
+
+#[test]
 fn set_config_while_running_is_held_until_the_turn_ends() {
     let f = fx(Script { hang: true, ..cfg_script() });
     f.rt.prompt(&f.id, "hi").unwrap();

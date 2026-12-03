@@ -126,6 +126,13 @@ pub enum Effect {
     FlagBehindBaseOthers,
     /// Like `Prompt`, but delivered at the agent's next idle point.
     QueuePrompt(String, Option<String>),
+    /// Advisor escalation: switch the agent to `to`. The executor records the
+    /// `advisor_escalated` event and the run's new model only once it worked.
+    SetModel {
+        from: Option<String>,
+        to: String,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -211,6 +218,19 @@ impl Step {
 
     fn event(&mut self, kind: &str, payload: Value) {
         self.events.push((kind.to_string(), payload));
+    }
+
+    /// Advisor escalation: ask for a switch to the advisor model.
+    /// No-op when the advisor is off or the run is already on that model.
+    fn escalate(&mut self, cfg: &BoardConfig, reason: &str) {
+        let Some(to) = cfg.escalation_target() else {
+            return;
+        };
+        self.effects.push(Effect::SetModel {
+            from: cfg.agent_model(),
+            to,
+            reason: reason.to_string(),
+        });
     }
 
     fn prompt(&mut self, key: &str, extra: Option<&str>) {
@@ -337,6 +357,9 @@ fn apply(
             }
             s.block(BLOCK_ASK, question);
             s.event("ask", json!({"question": question}));
+            if cfg.advisor_escalate_on_ask {
+                s.escalate(cfg, "agent asked a question");
+            }
             Ok("agent asked a question")
         }
         Input::Answered { answer } => {
@@ -409,6 +432,10 @@ fn apply(
             );
             if failures < cfg.max_check_retries {
                 s.sub_status = None;
+                let n = cfg.advisor_escalate_after_check_failures;
+                if n > 0 && failures >= n {
+                    s.escalate(cfg, &format!("checks failed {failures} times"));
+                }
                 s.prompt("checks_failed_prompt", Some(output_tail));
                 Ok("")
             } else {
@@ -896,6 +923,77 @@ mod tests {
             &r,
             &step(&r, None, &cfg_checks(), Input::ChecksPassed).unwrap(),
         );
+    }
+
+    fn advisor_cfg() -> BoardConfig {
+        BoardConfig {
+            advisor_enabled: true,
+            max_check_retries: 5,
+            ..cfg_checks()
+        }
+    }
+
+    fn escalated(s: &Step) -> bool {
+        s.effects.iter().any(|e| matches!(e, Effect::SetModel { .. }))
+    }
+
+    fn fail_with(c: &BoardConfig, prior: u32) -> Step {
+        let t = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
+        let r = run(0, prior);
+        step(&t, Some(&r), c, Input::ChecksFailed { output_tail: "x".into() }).unwrap()
+    }
+
+    #[test]
+    fn advisor_escalates_on_second_check_failure() {
+        let c = advisor_cfg();
+        assert!(!escalated(&fail_with(&c, 0)), "first failure stays on the base model");
+        let s = fail_with(&c, 1);
+        assert!(s.effects.contains(&Effect::SetModel {
+            from: Some("claude-sonnet-5-5".into()),
+            to: "claude-opus-5-5".into(),
+            reason: "checks failed 2 times".into(),
+        }));
+        assert!(!has_event(&s, "advisor_escalated"), "recorded by the executor once the switch worked");
+        // The model switch goes out before the retry prompt.
+        let at = |f: fn(&Effect) -> bool| s.effects.iter().position(f).unwrap();
+        assert!(at(|e| matches!(e, Effect::SetModel { .. })) < at(|e| matches!(e, Effect::Prompt(..))));
+    }
+
+    #[test]
+    fn advisor_escalates_when_agent_asks() {
+        let t = ticket(TicketState::InProgress);
+        let ask = || Input::Ask { question: "which db?".into() };
+        let s = step(&t, None, &advisor_cfg(), ask()).unwrap();
+        assert!(escalated(&s));
+        let off = BoardConfig { advisor_escalate_on_ask: false, ..advisor_cfg() };
+        assert!(!escalated(&step(&t, None, &off, ask()).unwrap()));
+    }
+
+    #[test]
+    fn sonnet_only_run_never_escalates() {
+        let t = ticket(TicketState::InProgress);
+        // Advisor off: nothing escalates, however often checks fail or the agent asks.
+        let off = BoardConfig { max_check_retries: 9, ..cfg_checks() };
+        for prior in 0..5 {
+            assert!(!escalated(&fail_with(&off, prior)));
+        }
+        assert!(!escalated(&step(&t, None, &off, Input::Ask { question: "q".into() }).unwrap()));
+        // Advisor on but no trigger fired: a clean submit and a pass never switch models.
+        let on = advisor_cfg();
+        assert!(!escalated(&fail_with(&on, 0)));
+        assert!(!escalated(&step(&t, None, &on, submit(true, false)).unwrap()));
+        let r = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
+        assert!(!escalated(&step(&r, None, &on, Input::ChecksPassed).unwrap()));
+        // Threshold 0 disables the check-failure trigger.
+        let never = BoardConfig { advisor_escalate_after_check_failures: 0, ..on };
+        assert!(!escalated(&fail_with(&never, 3)));
+    }
+
+    #[test]
+    fn advisor_escalates_once() {
+        // The snapshot after an escalation has model = advisor model.
+        let done = BoardConfig { model: Some("claude-opus-5-5".into()), ..advisor_cfg() };
+        assert!(!escalated(&fail_with(&done, 2)));
     }
 
     #[test]

@@ -26,6 +26,10 @@ pub enum HostCall {
         text: String,
     },
     Stop(String),
+    SetModel {
+        agent: String,
+        model: String,
+    },
     Archive(String),
     Notify {
         id: u32,
@@ -58,6 +62,7 @@ pub struct FakeHost {
     clock: AtomicU64,
     dead: Mutex<HashSet<String>>,
     pub fail_prompts: AtomicBool,
+    pub fail_set_model: AtomicBool,
     pub panic_on_create_tab: AtomicBool,
     /// Runs on every prompt, before it is recorded (agent id).
     pub on_prompt: Mutex<Option<PromptHook>>,
@@ -73,6 +78,7 @@ impl FakeHost {
             clock: AtomicU64::new(1_000),
             dead: Mutex::new(HashSet::new()),
             fail_prompts: AtomicBool::new(false),
+            fail_set_model: AtomicBool::new(false),
             panic_on_create_tab: AtomicBool::new(false),
             on_prompt: Mutex::new(None),
         }
@@ -194,6 +200,17 @@ impl TicketHost for FakeHost {
 
     fn board_changed(&self, _project: &str) {
         self.rec(HostCall::BoardChanged);
+    }
+
+    fn set_model(&self, agent_id: &str, model: &str) -> anyhow::Result<()> {
+        if self.fail_set_model.load(Ordering::SeqCst) {
+            anyhow::bail!("model not available");
+        }
+        self.rec(HostCall::SetModel {
+            agent: agent_id.to_string(),
+            model: model.to_string(),
+        });
+        Ok(())
     }
 
     fn set_needs_you(&self, agent_id: &str, on: bool) {

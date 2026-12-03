@@ -61,6 +61,11 @@ pub enum OnRestart {
     AutoResume,
 }
 
+/// Default model a ticket agent works on in advisor mode.
+pub const DEFAULT_ADVISOR_BASE_MODEL: &str = "claude-sonnet-5-5";
+/// Default model escalated to in advisor mode.
+pub const DEFAULT_ADVISOR_MODEL: &str = "claude-opus-5-5";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BoardConfig {
@@ -75,6 +80,18 @@ pub struct BoardConfig {
     /// `None` = hmux's Claude-tab default.
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Advisor mode: the agent works on `advisor_base_model` (unless `model`
+    /// is set) and is switched to `advisor_model` when a trigger fires.
+    pub advisor_enabled: bool,
+    /// The cheaper model the agent works on in advisor mode.
+    pub advisor_base_model: String,
+    /// The stronger model the agent escalates to.
+    pub advisor_model: String,
+    /// Escalate when a ticket's checks have failed this many times in a run
+    /// (0 = never on check failures).
+    pub advisor_escalate_after_check_failures: u32,
+    /// Escalate when the agent asks the owner a question (`ticket_ask`).
+    pub advisor_escalate_on_ask: bool,
     pub permission_mode: PermissionMode,
     pub blocked_after_secs: u64,
     pub allow_subagents: bool,
@@ -117,6 +134,11 @@ impl Default for BoardConfig {
             setup_command: String::new(),
             model: None,
             effort: None,
+            advisor_enabled: false,
+            advisor_base_model: DEFAULT_ADVISOR_BASE_MODEL.to_string(),
+            advisor_model: DEFAULT_ADVISOR_MODEL.to_string(),
+            advisor_escalate_after_check_failures: 2,
+            advisor_escalate_on_ask: true,
             permission_mode: PermissionMode::BypassPermissions,
             blocked_after_secs: 120,
             allow_subagents: true,
@@ -146,6 +168,27 @@ impl Default for BoardConfig {
             rebase_prompt: prompt::DEFAULT_REBASE.to_string(),
             send_back_prompt: prompt::DEFAULT_SEND_BACK.to_string(),
         }
+    }
+}
+
+impl BoardConfig {
+    /// The model a ticket's agent starts on: `model`, or in advisor mode
+    /// `advisor_base_model` when none is set. (A run clears `model` when the
+    /// advisor is on, so there it is the model the run escalated to.)
+    pub fn agent_model(&self) -> Option<String> {
+        match &self.model {
+            Some(m) => Some(m.clone()),
+            None if self.advisor_enabled => Some(self.advisor_base_model.clone()),
+            None => None,
+        }
+    }
+
+    /// The model to escalate to now, if advisor mode is on and the agent is
+    /// not already on it. A run's snapshot records the escalation by setting
+    /// `model` to the advisor model, so this is `None` afterwards.
+    pub fn escalation_target(&self) -> Option<String> {
+        (self.advisor_enabled && self.agent_model().as_deref() != Some(self.advisor_model.as_str()))
+            .then(|| self.advisor_model.clone())
     }
 }
 
@@ -186,6 +229,11 @@ pub fn validate(c: &BoardConfig) -> Result<(), Vec<(String, String)>> {
     }
     if c.blocked_after_secs < 1 {
         bad("blocked_after_secs", "must be at least 1");
+    }
+    for (k, m) in [("advisor_model", &c.advisor_model), ("advisor_base_model", &c.advisor_base_model)] {
+        if !hmux_core::models::valid_model(m) {
+            bad(k, "must be opus, sonnet, haiku or a claude-… model id");
+        }
     }
     if c.columns.len() != 4 {
         bad("columns", "must have exactly 4 names");
@@ -306,6 +354,41 @@ mod tests {
         assert_eq!(c.notify_on, vec![TicketState::Blocked, TicketState::Review]);
         assert_eq!(c.columns, ["Backlog", "In Progress", "Review", "Done"]);
         assert!(validate(&c).is_ok());
+    }
+
+    #[test]
+    fn advisor_defaults_and_agent_model() {
+        let mut c = BoardConfig::default();
+        assert!(!c.advisor_enabled);
+        assert_eq!(c.advisor_model, "claude-opus-5-5");
+        assert_eq!(c.agent_model(), None, "off: model untouched");
+        c.advisor_enabled = true;
+        assert_eq!(c.agent_model().as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(c.escalation_target().as_deref(), Some("claude-opus-5-5"));
+        c.model = Some("claude-opus-5-5".into());
+        assert_eq!(c.escalation_target(), None, "already on the advisor model");
+        c.model = Some("haiku".into());
+        assert_eq!(c.agent_model().as_deref(), Some("haiku"), "explicit model wins");
+        c.model = None;
+        c.advisor_base_model = "haiku".into();
+        assert_eq!(c.agent_model().as_deref(), Some("haiku"), "base model is configurable");
+        c.advisor_base_model = "claude-sonnet-5-5".into();
+        c.advisor_model = "gpt".into();
+        assert!(validate(&c).is_err());
+        c.advisor_model = "opus".into();
+        assert!(validate(&c).is_ok());
+    }
+
+    #[test]
+    fn advisor_switch_persists_and_resets() {
+        let mut db = Db::open_in_memory().unwrap();
+        assert!(!load(&db, "A").unwrap().advisor_enabled);
+        save_override(&mut db, None, &json!({"advisor_enabled": true, "advisor_model": "opus"})).unwrap();
+        let c = load(&db, "A").unwrap();
+        assert!(c.advisor_enabled && c.advisor_model == "opus");
+        save_override(&mut db, Some("A"), &json!({"advisor_enabled": false})).unwrap();
+        assert!(!load(&db, "A").unwrap().advisor_enabled, "project overrides global");
+        assert!(save_override(&mut db, None, &json!({"advisor_base_model": "gpt"})).is_err());
     }
 
     #[test]

@@ -15,6 +15,8 @@ interface Field {
   note?: string;
   kind: Kind;
   options?: SelectOption[];
+  /** Greyed out while this boolean key is on. */
+  disabledBy?: string;
 }
 
 interface Group {
@@ -25,6 +27,7 @@ interface Group {
 const opt = (pairs: [string, string][]): SelectOption[] => pairs.map(([value, label]) => ({ value, label }));
 
 const MODEL_OPTIONS: SelectOption[] = DEFAULT_MODEL_CHOICES.map((m) => ({ value: m.value ?? '', label: m.label }));
+const ADVISOR_OPTIONS: SelectOption[] = MODEL_OPTIONS.filter((o) => o.value !== '');
 const EFFORT_OPTIONS: SelectOption[] = [{ value: '', label: 'Not set' }, ...EFFORTS.map((e) => ({ value: e.value, label: e.label }))];
 
 const STATES: { value: TicketState; label: string }[] = [
@@ -55,8 +58,13 @@ const GROUPS: Group[] = [
   {
     title: 'Agent',
     fields: [
-      { key: 'model', label: 'Model', kind: 'select', options: MODEL_OPTIONS },
+      { key: 'model', label: 'Model', note: 'Set by the Advisor while it is on.', kind: 'select', options: MODEL_OPTIONS, disabledBy: 'advisor_enabled' },
       { key: 'effort', label: 'Effort', kind: 'select', options: EFFORT_OPTIONS },
+      { key: 'advisor_enabled', label: 'Opus 5.5 Advisor', note: 'Work on the base model below; switch to the advisor model only when a trigger below fires. Off: Model is used throughout.', kind: 'bool' },
+      { key: 'advisor_base_model', label: 'Advisor: base model', note: 'Default Sonnet 5.5. Used instead of Model.', kind: 'select', options: ADVISOR_OPTIONS },
+      { key: 'advisor_model', label: 'Advisor: escalation model', note: 'Default Opus 5.5.', kind: 'select', options: ADVISOR_OPTIONS },
+      { key: 'advisor_escalate_after_check_failures', label: 'Advisor: escalate after failed checks', note: 'Failures in a run. 0 turns this trigger off.', kind: 'int' },
+      { key: 'advisor_escalate_on_ask', label: 'Advisor: escalate when the agent asks', note: 'When it uses ticket_ask. Each escalation shows in the ticket’s timeline.', kind: 'bool' },
       { key: 'permission_mode', label: 'Permission mode', kind: 'select', options: opt([['default', 'Ask first'], ['accept_edits', 'Accept edits'], ['bypass_permissions', 'Bypass permissions']]) },
       { key: 'allow_subagents', label: 'Allow subagents', kind: 'bool' },
       { key: 'allow_teams', label: 'Allow agent teams', kind: 'bool' },
@@ -147,6 +155,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
                   }
                   @case ('select') {
                     <hmx-select [ariaLabel]="f.label" [options]="f.options!" [value]="selectValue(f.key)"
+                      [disabled]="!!f.disabledBy && c[f.disabledBy] === true"
                       (changed)="commit(f.key, $event === '' ? null : $event)" />
                   }
                   @case ('int') {

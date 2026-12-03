@@ -90,6 +90,11 @@ impl TicketEngine {
                     let (r, text) = self.render_for(ticket, run, &key, extra.as_deref())?;
                     self.host().queue_prompt(&r.agent_id, &text)?;
                 }
+                Effect::SetModel { from, to, reason } => {
+                    if let Some(r) = run {
+                        self.switch_model(project, ticket.id, &r.agent_id, from, &to, &reason);
+                    }
+                }
                 Effect::RunChecks => {
                     let (p, id) = (project.to_string(), ticket.id);
                     self.spawn_worker(project, ticket.id, move |eng| eng.run_checks(&p, id))?;
@@ -127,6 +132,39 @@ impl TicketEngine {
             }
         }
         Ok(())
+    }
+
+    /// Switch the agent to `to` and record it. Success logs `advisor_escalated`
+    /// and stores the model in the run's snapshot (so it happens once per run).
+    /// Failure logs `advisor_escalation_failed` and changes nothing else: the
+    /// agent stays on its model, the ticket is not blocked, and the next trigger
+    /// (another failed check, another ask) tries again.
+    fn switch_model(&self, project: &str, id: u32, agent: &str, from: Option<String>, to: &str, reason: &str) {
+        let (kind, payload) = match self.host().set_model(agent, to) {
+            Ok(()) => ("advisor_escalated", json!({"from": from, "to": to, "reason": reason})),
+            Err(e) => {
+                eventlog::log(format!("ticket {project}/T-{id} advisor switch to {to} failed: {e:#}"));
+                ("advisor_escalation_failed", json!({"from": from, "to": to, "reason": reason, "error": format!("{e:#}")}))
+            }
+        };
+        let ok = kind == "advisor_escalated";
+        let res = self.with_db(|db| {
+            // Re-read the run: the caller's copy predates this step's own changes.
+            let run = db.active_run(project, id)?.map(|mut r| {
+                if let (true, Some(mut c)) = (ok, snapshot(&r)) {
+                    c.model = Some(to.to_string());
+                    if let Ok(j) = serde_json::to_string(&c) {
+                        r.config_json = j;
+                    }
+                }
+                r
+            });
+            db.transition_with_run(project, id, |_| Ok(vec![(kind.to_string(), payload)]), run.as_ref())
+        });
+        if let Err(e) = res {
+            eventlog::log(format!("ticket {project}/T-{id} recording {kind} failed: {e:#}"));
+        }
+        eventlog::log(format!("ticket {project}/T-{id} {kind}: {agent} -> {to} ({reason})"));
     }
 
     /// Render the template `key` from the run's config snapshot.
@@ -223,6 +261,11 @@ impl TicketEngine {
             .project_dir(project)
             .ok_or_else(|| anyhow!("needs a git repo"))?;
         let repo = worktree::repo_root(&dir).ok_or_else(|| anyhow!("needs a git repo"))?;
+        if cfg.advisor_enabled {
+            // The advisor picks the model: a leftover Model setting is ignored, and
+            // `model` in the run's snapshot then only ever means "escalated to".
+            cfg.model = None;
+        }
         if cfg.base_branch.is_none() {
             let b = git::current_branch(&repo)
                 .ok_or_else(|| anyhow!("cannot pick a base branch (detached HEAD)"))?;
