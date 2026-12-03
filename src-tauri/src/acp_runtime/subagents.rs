@@ -4,7 +4,7 @@
 //! = the lead) with its own adapter process. Conversation text is never logged.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use hmux_core::ids::AgentId;
@@ -179,6 +179,8 @@ pub struct Shared {
     /// Where the hmux request socket and `hmux-hook` are, once the app has
     /// switched the subagent tools on.
     mcp: Mutex<Option<(String, String)>>,
+    /// The ticket board's tools, once the app has wired the engine in.
+    ticket_tools: Mutex<Option<Arc<dyn super::TicketTools>>>,
     /// Where agent worktrees are made; unset: never.
     worktree_root: Mutex<Option<PathBuf>>,
     /// The current per-session token of each lead.
@@ -252,6 +254,15 @@ impl AcpRuntime {
     /// request socket, `hook` the `hmux-hook` binary that serves MCP.
     pub fn enable_mcp(&self, socket: String, hook: String) {
         *lock(&self.0.subs.mcp) = Some((socket, hook));
+    }
+
+    /// Hand the runtime the ticket engine's tool handler.
+    pub fn set_ticket_tools(&self, tools: Arc<dyn super::TicketTools>) {
+        *lock(&self.0.subs.ticket_tools) = Some(tools);
+    }
+
+    pub(super) fn ticket_tools(&self) -> Option<Arc<dyn super::TicketTools>> {
+        lock(&self.0.subs.ticket_tools).clone()
     }
 
     /// Where agents' git worktrees go (`<root>/<workspace id>/<slug>`).
@@ -360,6 +371,9 @@ impl AcpRuntime {
             }
             if st.agent_folders == "lead" {
                 f.push("worktree");
+            }
+            if self.ticket_tools().is_some_and(|t| t.is_ticket_agent(agent_id)) {
+                f.push("tickets");
             }
             ("lead", f.join(","))
         } else if self.is_teammate(agent_id) {

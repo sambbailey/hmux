@@ -1,0 +1,421 @@
+//! Layered, validated board config: defaults ⊕ global ⊕ per-project.
+//! Stored as raw JSON overrides (`Db::config_raw`); only overridden keys are
+//! persisted so unset keys keep inheriting.
+
+use std::path::PathBuf;
+
+use anyhow::{anyhow, bail, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use super::db::Db;
+use super::prompt;
+use super::TicketState;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    Default,
+    AcceptEdits,
+    BypassPermissions,
+}
+
+impl PermissionMode {
+    /// ACP session mode id.
+    pub fn acp_id(&self) -> &'static str {
+        match self {
+            PermissionMode::Default => "default",
+            PermissionMode::AcceptEdits => "acceptEdits",
+            PermissionMode::BypassPermissions => "bypassPermissions",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentTicketMode {
+    Auto,
+    Hold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeStyle {
+    NoFf,
+    Squash,
+    FfOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RerunChecks {
+    Always,
+    WhenBaseMoved,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnRestart {
+    Block,
+    AutoResume,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoardConfig {
+    pub auto_start: bool,
+    pub max_concurrent: u32,
+    /// `None` = repo's current branch, resolved at use.
+    pub base_branch: Option<String>,
+    pub check_command: String,
+    pub check_timeout_secs: u64,
+    pub max_check_retries: u32,
+    pub setup_command: String,
+    /// `None` = hmux's Claude-tab default.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: PermissionMode,
+    pub blocked_after_secs: u64,
+    pub allow_subagents: bool,
+    pub allow_teams: bool,
+    pub agent_ticket_mode: AgentTicketMode,
+    pub max_created_per_run: u32,
+    pub max_nudges: u32,
+    pub ask_timeout_secs: u64,
+    pub branch_template: String,
+    /// `None` = existing agent-folder root, resolved at use.
+    pub worktree_root: Option<PathBuf>,
+    pub merge_style: MergeStyle,
+    pub merge_message_template: String,
+    pub rerun_checks_before_merge: RerunChecks,
+    pub auto_rebase_on_behind: bool,
+    pub delete_branch_on_merge: bool,
+    pub archive_tab_on_done: bool,
+    pub on_restart: OnRestart,
+    pub require_commits_to_submit: bool,
+    pub notify_on: Vec<TicketState>,
+    pub columns: Vec<String>,
+    pub prompt_template: String,
+    pub nudge_prompt: String,
+    pub checks_failed_prompt: String,
+    pub rebase_prompt: String,
+    pub send_back_prompt: String,
+}
+
+impl Default for BoardConfig {
+    fn default() -> Self {
+        BoardConfig {
+            auto_start: true,
+            max_concurrent: 2,
+            base_branch: None,
+            check_command: String::new(),
+            check_timeout_secs: 900,
+            max_check_retries: 3,
+            setup_command: String::new(),
+            model: None,
+            effort: None,
+            permission_mode: PermissionMode::BypassPermissions,
+            blocked_after_secs: 120,
+            allow_subagents: true,
+            allow_teams: false,
+            agent_ticket_mode: AgentTicketMode::Auto,
+            max_created_per_run: 5,
+            max_nudges: 1,
+            ask_timeout_secs: 600,
+            branch_template: "hmux/t-{{id}}-{{slug}}".to_string(),
+            worktree_root: None,
+            merge_style: MergeStyle::NoFf,
+            merge_message_template: "T-{{id}}: {{title}}".to_string(),
+            rerun_checks_before_merge: RerunChecks::WhenBaseMoved,
+            auto_rebase_on_behind: true,
+            delete_branch_on_merge: true,
+            archive_tab_on_done: true,
+            on_restart: OnRestart::Block,
+            require_commits_to_submit: true,
+            notify_on: vec![TicketState::Blocked, TicketState::Review],
+            columns: ["Backlog", "In Progress", "Review", "Done"]
+                .map(String::from)
+                .to_vec(),
+            prompt_template: prompt::DEFAULT_PROMPT.to_string(),
+            nudge_prompt: prompt::DEFAULT_NUDGE.to_string(),
+            checks_failed_prompt: prompt::DEFAULT_CHECKS_FAILED.to_string(),
+            rebase_prompt: prompt::DEFAULT_REBASE.to_string(),
+            send_back_prompt: prompt::DEFAULT_SEND_BACK.to_string(),
+        }
+    }
+}
+
+/// defaults ⊕ global ⊕ project, merged key by key. Unknown keys are ignored.
+pub fn effective(global: Option<&Value>, project: Option<&Value>) -> Result<BoardConfig> {
+    let mut merged = serde_json::to_value(BoardConfig::default())?;
+    let base = merged
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("default config is not an object"))?;
+    for layer in [global, project].into_iter().flatten() {
+        match layer {
+            Value::Object(m) => {
+                for (k, v) in m {
+                    base.insert(k.clone(), v.clone());
+                }
+            }
+            _ => bail!("board config must be a JSON object"),
+        }
+    }
+    Ok(serde_json::from_value(merged)?)
+}
+
+/// Field-level problems as `(key, message)`.
+pub fn validate(c: &BoardConfig) -> Result<(), Vec<(String, String)>> {
+    let mut errs: Vec<(String, String)> = Vec::new();
+    let mut bad = |k: &str, m: &str| errs.push((k.to_string(), m.to_string()));
+    if c.max_concurrent < 1 {
+        bad("max_concurrent", "must be at least 1");
+    }
+    if c.check_timeout_secs < 1 {
+        bad("check_timeout_secs", "must be at least 1");
+    }
+    if c.ask_timeout_secs < 1 {
+        bad("ask_timeout_secs", "must be at least 1");
+    }
+    if c.blocked_after_secs < 1 {
+        bad("blocked_after_secs", "must be at least 1");
+    }
+    if c.columns.len() != 4 {
+        bad("columns", "must have exactly 4 names");
+    } else if c.columns.iter().any(|n| n.trim().is_empty()) {
+        bad("columns", "names must not be blank");
+    }
+    if c.branch_template.trim().is_empty() {
+        bad("branch_template", "must not be empty");
+    } else if !c.branch_template.contains("{{id}}") {
+        bad("branch_template", "must contain {{id}}");
+    }
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(errs)
+    }
+}
+
+/// Effective config for a project (defaults ⊕ global ⊕ project).
+pub fn load(db: &Db, project: &str) -> Result<BoardConfig> {
+    let g = db.config_raw(None)?;
+    let p = db.config_raw(Some(project))?;
+    effective(g.as_ref(), p.as_ref())
+}
+
+/// Why `save_override_checked` refused a change.
+#[derive(Debug)]
+pub enum SaveError {
+    /// The resulting config has field-level problems `(key, message)`.
+    Invalid(Vec<(String, String)>),
+    /// Anything else (bad shape or type, storage failure).
+    Other(anyhow::Error),
+}
+
+impl From<anyhow::Error> for SaveError {
+    fn from(e: anyhow::Error) -> Self {
+        SaveError::Other(e)
+    }
+}
+
+/// Apply `partial` to the stored overrides for `project` (`None` = global).
+/// A `null` value removes that override. The resulting effective config is
+/// validated before anything is written.
+pub fn save_override_checked(
+    db: &mut Db,
+    project: Option<&str>,
+    partial: &Value,
+) -> Result<(), SaveError> {
+    let Value::Object(changes) = partial else {
+        return Err(anyhow!("config changes must be a JSON object").into());
+    };
+    let mut layer: Map<String, Value> = match db.config_raw(project)? {
+        Some(Value::Object(m)) => m,
+        _ => Map::new(),
+    };
+    for (k, v) in changes {
+        if v.is_null() {
+            layer.remove(k);
+        } else {
+            layer.insert(k.clone(), v.clone());
+        }
+    }
+    let new_layer = Value::Object(layer);
+    let cfg = match project {
+        None => effective(Some(&new_layer), None)?,
+        Some(_) => {
+            let g = db.config_raw(None)?;
+            effective(g.as_ref(), Some(&new_layer))?
+        }
+    };
+    validate(&cfg).map_err(SaveError::Invalid)?;
+    db.set_config_raw(project, &new_layer)?;
+    Ok(())
+}
+
+/// `save_override_checked` with the problems folded into one error message.
+pub fn save_override(db: &mut Db, project: Option<&str>, partial: &Value) -> Result<()> {
+    save_override_checked(db, project, partial).map_err(|e| match e {
+        SaveError::Invalid(errs) => {
+            let list = errs
+                .iter()
+                .map(|(k, m)| format!("{k}: {m}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            anyhow!("invalid board config ({list})")
+        }
+        SaveError::Other(e) => e,
+    })
+}
+
+/// Keys explicitly set in a raw override layer (for "inherited" labels).
+pub fn overridden_keys(raw: Option<&Value>) -> Vec<String> {
+    match raw {
+        Some(Value::Object(m)) => m.keys().cloned().collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn defaults_match_spec() {
+        let c = BoardConfig::default();
+        assert!(c.auto_start);
+        assert_eq!(c.max_concurrent, 2);
+        assert_eq!(c.permission_mode, PermissionMode::BypassPermissions);
+        assert_eq!(c.max_created_per_run, 5);
+        assert_eq!(c.max_nudges, 1);
+        assert_eq!(c.branch_template, "hmux/t-{{id}}-{{slug}}");
+        assert_eq!(c.merge_message_template, "T-{{id}}: {{title}}");
+        assert_eq!(c.blocked_after_secs, 120);
+        assert_eq!(c.check_timeout_secs, 900);
+        assert!(!c.allow_teams && c.allow_subagents);
+        assert_eq!(c.notify_on, vec![TicketState::Blocked, TicketState::Review]);
+        assert_eq!(c.columns, ["Backlog", "In Progress", "Review", "Done"]);
+        assert!(validate(&c).is_ok());
+    }
+
+    #[test]
+    fn project_overrides_global_overrides_default() {
+        let g = json!({"max_concurrent": 4, "model": "opus"});
+        let p = json!({"max_concurrent": 1});
+        let c = effective(Some(&g), Some(&p)).unwrap();
+        assert_eq!(c.max_concurrent, 1);
+        assert_eq!(c.model.as_deref(), Some("opus"));
+        assert_eq!(c.max_nudges, 1);
+    }
+
+    #[test]
+    fn null_resets_override() {
+        let mut db = Db::open_in_memory().unwrap();
+        save_override(&mut db, Some("A"), &json!({"max_concurrent": 3})).unwrap();
+        assert_eq!(load(&db, "A").unwrap().max_concurrent, 3);
+        assert_eq!(
+            overridden_keys(db.config_raw(Some("A")).unwrap().as_ref()),
+            vec!["max_concurrent"]
+        );
+        save_override(&mut db, Some("A"), &json!({"max_concurrent": null})).unwrap();
+        assert_eq!(load(&db, "A").unwrap().max_concurrent, 2);
+        assert!(overridden_keys(db.config_raw(Some("A")).unwrap().as_ref()).is_empty());
+    }
+
+    #[test]
+    fn invalid_config_rejected_and_not_saved() {
+        let mut db = Db::open_in_memory().unwrap();
+        let err = save_override(&mut db, Some("A"), &json!({"max_concurrent": 0})).unwrap_err();
+        assert!(err.to_string().contains("max_concurrent"), "{err}");
+        assert!(db.config_raw(Some("A")).unwrap().is_none());
+        assert_eq!(load(&db, "A").unwrap().max_concurrent, 2);
+        // Wrong type is rejected too, and a bad global is caught at the global layer.
+        assert!(save_override(&mut db, None, &json!({"max_concurrent": "x"})).is_err());
+        let err = save_override(&mut db, None, &json!({"branch_template": "no-id"})).unwrap_err();
+        assert!(err.to_string().contains("branch_template"), "{err}");
+        assert!(db.config_raw(None).unwrap().is_none());
+    }
+
+    #[test]
+    fn invalid_project_override_rejected_even_with_valid_global() {
+        let mut db = Db::open_in_memory().unwrap();
+        save_override(&mut db, None, &json!({"max_concurrent": 4})).unwrap();
+        assert!(save_override(&mut db, Some("A"), &json!({"columns": ["a", "b"]})).is_err());
+        assert!(db.config_raw(Some("A")).unwrap().is_none());
+        assert_eq!(load(&db, "A").unwrap().max_concurrent, 4);
+    }
+
+    #[test]
+    fn unknown_keys_ignored() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.set_config_raw(None, &json!({"bogus": 1})).unwrap();
+        assert_eq!(load(&db, "A").unwrap(), BoardConfig::default());
+    }
+
+    #[test]
+    fn enums_use_snake_case_and_acp_ids() {
+        let c = effective(
+            Some(&json!({
+                "permission_mode": "accept_edits",
+                "merge_style": "ff_only",
+                "rerun_checks_before_merge": "when_base_moved",
+                "on_restart": "auto_resume",
+                "agent_ticket_mode": "hold",
+            })),
+            None,
+        )
+        .unwrap();
+        assert_eq!(c.permission_mode, PermissionMode::AcceptEdits);
+        assert_eq!(c.merge_style, MergeStyle::FfOnly);
+        assert_eq!(c.on_restart, OnRestart::AutoResume);
+        assert_eq!(c.agent_ticket_mode, AgentTicketMode::Hold);
+        assert_eq!(PermissionMode::Default.acp_id(), "default");
+        assert_eq!(PermissionMode::AcceptEdits.acp_id(), "acceptEdits");
+        assert_eq!(
+            PermissionMode::BypassPermissions.acp_id(),
+            "bypassPermissions"
+        );
+    }
+
+    #[test]
+    fn validate_lists_each_bad_key() {
+        let c = BoardConfig {
+            max_concurrent: 0,
+            check_timeout_secs: 0,
+            columns: vec![],
+            branch_template: String::new(),
+            ..Default::default()
+        };
+        let keys: Vec<String> = validate(&c).unwrap_err().into_iter().map(|e| e.0).collect();
+        assert_eq!(
+            keys,
+            [
+                "max_concurrent",
+                "check_timeout_secs",
+                "columns",
+                "branch_template"
+            ]
+        );
+    }
+
+    #[test]
+    fn blocked_after_zero_rejected() {
+        let c = BoardConfig {
+            blocked_after_secs: 0,
+            ..Default::default()
+        };
+        let keys: Vec<String> = validate(&c).unwrap_err().into_iter().map(|e| e.0).collect();
+        assert_eq!(keys, ["blocked_after_secs"]);
+    }
+
+    #[test]
+    fn blank_column_rejected() {
+        let mut c = BoardConfig::default();
+        c.columns[1] = "  ".into();
+        let keys: Vec<String> = validate(&c).unwrap_err().into_iter().map(|e| e.0).collect();
+        assert_eq!(keys, ["columns"]);
+    }
+}

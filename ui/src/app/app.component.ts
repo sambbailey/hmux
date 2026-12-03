@@ -42,7 +42,9 @@ import { needsYouNudge } from './nudge';
 import { initials, tileColour } from './rail';
 import { tildePath } from './paths';
 import { matchShortcut } from './shortcuts';
-import { SettingsPanelComponent } from './settings-panel.component';
+import { SettingsPanelComponent, SettingsSection } from './settings-panel.component';
+import { BoardComponent } from './board/board.component';
+import { BoardService } from './board/board.service';
 import { DEFAULT_SETTINGS } from './settings';
 
 /** Matches the backend limit (hmux-core `MAX_AGENT_NAME`). */
@@ -73,7 +75,7 @@ export type AgentToast = AgentToastEvent & { id: number };
 
 @Component({
   selector: 'app-root',
-  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, SubagentPanelComponent, ChatPaneComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent],
+  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, SubagentPanelComponent, ChatPaneComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent, BoardComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()' },
   template: `
     @if (mac || workspace()) {
@@ -121,7 +123,7 @@ export type AgentToast = AgentToastEvent & { id: number };
                 <div
                   class="tab"
                   role="presentation"
-                  [class.selected]="a.id === selectedId() && !focusedPane()[a.id] && !openSubFor(a)"
+                  [class.selected]="!boardOpen() && a.id === selectedId() && !focusedPane()[a.id] && !openSubFor(a)"
                   [class.editing]="editingId() === a.id"
                   [attr.data-status]="a.status"
                   [title]="tabTitle(a, i)"
@@ -203,7 +205,7 @@ export type AgentToast = AgentToastEvent & { id: number };
                       <div
                         class="tab mate"
                         role="presentation"
-                        [class.selected]="a.id === selectedId() && focusedPane()[a.id] === t.paneId"
+                        [class.selected]="!boardOpen() && a.id === selectedId() && focusedPane()[a.id] === t.paneId"
                         [attr.data-status]="t.status"
                         [title]="t.name + ' — ' + (t.done ? 'finished' : t.status)"
                         (click)="pickTeammate(a, t.paneId)"
@@ -223,7 +225,7 @@ export type AgentToast = AgentToastEvent & { id: number };
                     <div
                       class="tab mate sub"
                       role="presentation"
-                      [class.selected]="s.id === selectedId()"
+                      [class.selected]="!boardOpen() && s.id === selectedId()"
                       [attr.data-status]="s.status"
                       [title]="subTitle(a, s)"
                       (click)="pickAgent(s.id)"
@@ -254,7 +256,7 @@ export type AgentToast = AgentToastEvent & { id: number };
                   @let cs = chipState(a);
                   @if (cs.chips.length) {
                     @for (c of cs.chips; track c.id) {
-                      <button type="button" class="chip" [class.done]="!c.running" [class.selected]="openSubFor(a)?.id === c.id" [attr.aria-pressed]="openSubFor(a)?.id === c.id" (click)="openSubagent(a, c)" [title]="subagentTitle(c)" [attr.aria-label]="subagentTitle(c)">
+                      <button type="button" class="chip" [class.done]="!c.running" [class.selected]="!boardOpen() && openSubFor(a)?.id === c.id" [attr.aria-pressed]="openSubFor(a)?.id === c.id" (click)="openSubagent(a, c)" [title]="subagentTitle(c)" [attr.aria-label]="subagentTitle(c)">
                         <span class="chip-dot" aria-hidden="true"></span>
                         <span class="name">{{ c.label || c.agentType }}</span>
                         @if (c.running) {
@@ -319,6 +321,17 @@ export type AgentToast = AgentToastEvent & { id: number };
           </button>
           <button
             type="button"
+            class="icon-btn board-btn"
+            [class.active]="boardOpen() && !settingsOpen()"
+            title="Board (⌘B)"
+            aria-label="Board"
+            [attr.aria-pressed]="boardOpen() && !settingsOpen()"
+            (click)="toggleBoard()"
+          >
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="3.5" height="11" rx="1"/><rect x="6.25" y="2.5" width="3.5" height="7" rx="1"/><rect x="10.5" y="2.5" width="3.5" height="9" rx="1"/></svg>
+          </button>
+          <button
+            type="button"
             class="icon-btn settings"
             [class.active]="settingsOpen()"
             title="Settings (⌘,)"
@@ -351,93 +364,103 @@ export type AgentToast = AgentToastEvent & { id: number };
         @if (error(); as e) {
           <div class="error">{{ e }}</div>
         }
-        <div class="status-line">
-          @if (selectedAgent(); as a) {
-            <span class="st" [attr.data-status]="showDot(a) ? a.status : 'shell'">{{ statusText(a) }}</span>
-            @if (isClaude(a) && a.status === 'running' && elapsed(a); as t) {
-              <span class="st-time mono">· {{ t }}</span>
-            }
-          }
-          <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
-        </div>
-        @if (selectedAgent(); as a) {
-          @if (openSubFor(a); as sb) {
-            <div class="pane-body sub-body">
-              @for (k of [sb.id]; track k) {
-                <hmx-subagent-panel [agentId]="a.id" [sub]="sb" (closed)="closeSub()" (messageLead)="messageViaLead(a, sb)" />
+        <div data-under style="display: contents" [attr.inert]="boardOpen() || settingsOpen() ? '' : null">
+          <div class="status-line">
+            @if (selectedAgent(); as a) {
+              <span class="st" [attr.data-status]="showDot(a) ? a.status : 'shell'">{{ statusText(a) }}</span>
+              @if (isClaude(a) && a.status === 'running' && elapsed(a); as t) {
+                <span class="st-time mono">· {{ t }}</span>
               }
-            </div>
-          } @else if (a.kind === 'acp') {
-            <div class="pane-body sub-body">
-              @for (k of [a.id]; track k) {
-                <hmx-chat-pane [agent]="a" [leadName]="leadNameOf(a)" [hasTeammates]="hasTeammates(a)" (login)="claudeLogin()" />
-              }
-            </div>
-          } @else {
-          <div class="pane-body" [class.footed]="showsModel(a)">
-            @for (k of [paneKey(a.id)]; track k) {
-              <hmx-terminal-pane #pane [agentId]="a.id" [fontSize]="settings().fontSize" />
             }
+            <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
           </div>
-          }
-          @if (showsModel(a) && !openSubFor(a)) {
-            <div class="pane-footer">
-              <div class="pf-left"></div>
-              <div class="pf-right">
-                @if (showsCtx(a)) {
-                  <hmx-ctx-meter [agent]="a" />
-                }
-                <hmx-model-picker [agent]="a" (picked)="focusPane()" />
-                @if (showsEffort(a)) {
-                  <hmx-effort-picker [agent]="a" (picked)="focusPane()" />
+          @if (selectedAgent(); as a) {
+            @if (openSubFor(a); as sb) {
+              <div class="pane-body sub-body">
+                @for (k of [sb.id]; track k) {
+                  <hmx-subagent-panel [agentId]="a.id" [sub]="sb" (closed)="closeSub()" (messageLead)="messageViaLead(a, sb)" />
                 }
               </div>
-            </div>
-          }
-        } @else {
-          <div class="empty">
-            <svg class="glyph" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
-              <rect x="4.75" y="8.75" width="30.5" height="22.5" rx="5" fill="none" stroke="currentColor" stroke-width="1.5"/>
-              <path d="M11 16l4 3.5-4 3.5M18 23h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            @if (workspace()!.agents.length === 0) {
-              <h2>No agents yet</h2>
-              <p>Start a Claude Code agent in {{ workspace()!.name }}.</p>
-              <div class="actions">
-                <button type="button" class="primary" (click)="newAgent()">New Agent</button>
-                <button type="button" class="secondary" (click)="newAgent('shell')">New Terminal</button>
+            } @else if (a.kind === 'acp') {
+              <div class="pane-body sub-body">
+                @for (k of [a.id]; track k) {
+                  <hmx-chat-pane [agent]="a" [leadName]="leadNameOf(a)" [hasTeammates]="hasTeammates(a)" (login)="claudeLogin()" />
+                }
               </div>
             } @else {
-              <h2>No agent selected</h2>
-              <p>Choose an agent tab above.</p>
+            <div class="pane-body" [class.footed]="showsModel(a)">
+              @for (k of [paneKey(a.id)]; track k) {
+                <hmx-terminal-pane #pane [agentId]="a.id" [fontSize]="settings().fontSize" />
+              }
+            </div>
             }
-          </div>
+            @if (showsModel(a) && !openSubFor(a)) {
+              <div class="pane-footer">
+                <div class="pf-left"></div>
+                <div class="pf-right">
+                  @if (showsCtx(a)) {
+                    <hmx-ctx-meter [agent]="a" />
+                  }
+                  <hmx-model-picker [agent]="a" (picked)="focusPane()" />
+                  @if (showsEffort(a)) {
+                    <hmx-effort-picker [agent]="a" (picked)="focusPane()" />
+                  }
+                </div>
+              </div>
+            }
+          } @else {
+            <div class="empty">
+              <svg class="glyph" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+                <rect x="4.75" y="8.75" width="30.5" height="22.5" rx="5" fill="none" stroke="currentColor" stroke-width="1.5"/>
+                <path d="M11 16l4 3.5-4 3.5M18 23h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              @if (workspace()!.agents.length === 0) {
+                <h2>No agents yet</h2>
+                <p>Start a Claude Code agent in {{ workspace()!.name }}.</p>
+                <div class="actions">
+                  <button type="button" class="primary" (click)="newAgent()">New Agent</button>
+                  <button type="button" class="secondary" (click)="newAgent('shell')">New Terminal</button>
+                </div>
+              } @else {
+                <h2>No agent selected</h2>
+                <p>Choose an agent tab above.</p>
+              }
+            </div>
+          }
+          @if (nudge(); as n) {
+            <div class="nudge" role="status">
+              <span class="n-dot" aria-hidden="true"></span>
+              <span class="n-text">
+                <b>{{ n.agent.name }}</b>
+                <span class="n-muted"> needs you</span>
+                @if (n.otherProject) {
+                  <span class="n-muted"> in </span><span class="n-ws">{{ n.workspace.name }}</span>
+                }
+                @if (n.more > 0) {
+                  <span class="n-more">+{{ n.more }} more</span>
+                }
+              </span>
+              <button type="button" class="n-view" (click)="viewNudge(n.agent.id)">View</button>
+            </div>
+          }
+        </div>
+        @if (boardOpen()) {
+          @for (k of [workspace()!.id]; track k) {
+            <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [attr.inert]="settingsOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (openSettings)="openBoardSettings()" />
+          }
         }
-        @if (nudge(); as n) {
-          <div class="nudge" role="status">
-            <span class="n-dot" aria-hidden="true"></span>
-            <span class="n-text">
-              <b>{{ n.agent.name }}</b>
-              <span class="n-muted"> needs you</span>
-              @if (n.otherProject) {
-                <span class="n-muted"> in </span><span class="n-ws">{{ n.workspace.name }}</span>
-              }
-              @if (n.more > 0) {
-                <span class="n-more">+{{ n.more }} more</span>
-              }
-            </span>
-            <button type="button" class="n-view" (click)="viewNudge(n.agent.id)">View</button>
-          </div>
+        @if (settingsOpen()) {
+          <hmx-settings-panel
+            [settings]="settings()"
+            [version]="version()"
+            [workspaces]="workspaces()"
+            [initialSection]="settingsSection()"
+            [initialBoardWorkspace]="workspace()!.id"
+            (saved)="settings.set($event)"
+            (close)="settingsOpen.set(false)"
+          />
         }
       </main>
-      @if (settingsOpen()) {
-        <hmx-settings-panel
-          [settings]="settings()"
-          [version]="version()"
-          (saved)="settings.set($event)"
-          (close)="settingsOpen.set(false)"
-        />
-      }
       @if (paletteOpen()) {
         <hmx-command-palette [items]="paletteItems()" (close)="paletteOpen.set(false)" />
       }
@@ -475,7 +498,7 @@ export type AgentToast = AgentToastEvent & { id: number };
          in it (trafficLightPosition y 28.5 → centre 26 = half of 52). */
       :host(.barred) { padding-top: 52px; }
       .chrome {
-        position: absolute; inset: 0 0 auto 0; z-index: 20; height: 52px; box-sizing: border-box;
+        position: absolute; inset: 0 0 auto 0; z-index: 30; height: 52px; box-sizing: border-box;
         background: var(--pane-bg); border-bottom: 1px solid var(--hairline);
         display: flex; align-items: center; gap: 6px; padding: 0 12px 0 14px;
         user-select: none; -webkit-user-select: none; white-space: nowrap;
@@ -590,7 +613,7 @@ export type AgentToast = AgentToastEvent & { id: number };
       @keyframes update-spin { to { transform: rotate(360deg); } }
 
       /* Pane */
-      main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--pane-bg); }
+      main { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--pane-bg); }
       .status-line {
         flex: none; display: flex; align-items: center; gap: 6px; box-sizing: border-box;
         min-height: 34px; padding: 0 24px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3);
@@ -708,6 +731,11 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly flavorTag = signal<{ label: string; tone: string; title: string } | null>(null);
   /** Settings is a modal over the pane (which stays mounted behind it). */
   readonly settingsOpen = signal(false);
+  /** The Settings section to open on (Board when arriving from the board's link). */
+  protected readonly settingsSection = signal<SettingsSection | undefined>(undefined);
+  /** The ticket board replaces the tab area while open. */
+  private readonly boardSvc = inject(BoardService);
+  readonly boardOpen = this.boardSvc.visible;
   /** ⌘K command palette, also a modal over the pane. */
   readonly paletteOpen = signal(false);
   /** Wall clock for the running timers; ticks each second only while one is shown. */
@@ -772,7 +800,8 @@ export class AppComponent implements OnInit, OnDestroy {
       { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌘T', run: () => void this.newAgent('claude') },
       { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => void this.newAgent('shell') },
       { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => void this.addWorkspace() },
-      { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => this.settingsOpen.set(true) },
+      { id: 'board', group: 'Actions', label: 'Board', hint: '⌘B', run: () => this.toggleBoard() },
+      { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => this.openSettingsAt(undefined) },
     ];
     return [...agents, ...projects, ...actions];
   });
@@ -841,7 +870,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // Settings or the palette closing hands the keyboard back to the terminal.
     let wasOpen = false;
     afterRenderEffect(() => {
-      const open = this.settingsOpen() || this.paletteOpen();
+      const open = this.settingsOpen() || this.paletteOpen() || this.boardOpen();
       if (wasOpen && !open) this.paneRef()?.focus();
       wasOpen = open;
     });
@@ -1191,6 +1220,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   pickAgent(id: string): void {
     this.settingsOpen.set(false);
+    this.boardOpen.set(false);
     this.closeSub();
     // A banner or chip can point at a subagent whose tab was closed.
     if (this.workspaceOf(id)?.agents.find((a) => a.id === id)?.parentId) this.openSubTabIds.update((s) => new Set(s).add(id));
@@ -1352,11 +1382,47 @@ export class AppComponent implements OnInit, OnDestroy {
     this.switchWorkspace(id);
   }
 
-  toggleSettings(): void {
+  /** ⌘B: Tabs ⇄ Board (from Settings it goes to the Board). */
+  toggleBoard(): void {
+    this.setView(this.settingsOpen() ? true : !this.boardOpen());
+  }
+
+  showTabs(): void {
+    this.setView(false);
+  }
+
+  showBoard(): void {
+    this.setView(true);
+  }
+
+  private setView(board: boolean): void {
     this.editingId.set(null);
     this.editingWsId.set(null);
     this.paletteOpen.set(false);
-    this.settingsOpen.update((o) => !o);
+    this.settingsOpen.set(false);
+    this.boardOpen.set(board);
+  }
+
+  /** The board's "Board settings" link: Settings on its Board section, this project selected. */
+  openBoardSettings(): void {
+    this.openSettingsAt('board');
+  }
+
+  private openSettingsAt(section: SettingsSection | undefined): void {
+    this.editingId.set(null);
+    this.editingWsId.set(null);
+    this.paletteOpen.set(false);
+    this.settingsSection.set(section);
+    this.settingsOpen.set(true);
+  }
+
+  onBoardNotify(text: string): void {
+    this.showToast(text);
+  }
+
+  toggleSettings(): void {
+    if (this.settingsOpen()) this.settingsOpen.set(false);
+    else this.openSettingsAt(undefined);
   }
 
   /** Show another workspace. Its agents keep running; only the pane re-attaches. */
@@ -1492,7 +1558,7 @@ export class AppComponent implements OnInit, OnDestroy {
    */
   private onFileDrop(e: FileDropEvent): void {
     const a = this.selectedAgent();
-    if (e.type !== 'drop' || !e.paths.length || !a || a.kind === 'acp' || this.openSubFor(a)) return;
+    if (this.boardOpen() || this.settingsOpen() || e.type !== 'drop' || !e.paths.length || !a || a.kind === 'acp' || this.openSubFor(a)) return;
     void this.api.writePane(a.id, shellPaths(e.paths)).catch((err: unknown) => this.error.set(`Could not drop files: ${errText(err)}`));
   }
 
@@ -1585,8 +1651,22 @@ export class AppComponent implements OnInit, OnDestroy {
       this.settingsOpen.set(false);
       return;
     }
+    if (e.key === 'Escape' && this.boardOpen() && !this.settingsOpen() && !this.paletteOpen()) {
+      if (typingInField(active) && !active?.closest('hmx-board')) return;
+      // The new-ticket draft takes the first Esc (collapses or cancels itself).
+      // A ticket drawer does too.
+      if (active?.closest('hmx-ticket-draft, hmx-ticket-drawer, hmx-review-drawer')) return;
+      e.preventDefault();
+      this.boardOpen.set(false);
+      return;
+    }
     const s = matchShortcut(e);
     if (!s) return;
+    if (s.kind === 'board') {
+      e.preventDefault();
+      if (this.workspace()) this.toggleBoard();
+      return;
+    }
     if (s.kind === 'settings') {
       e.preventDefault();
       if (this.workspace()) this.toggleSettings();
@@ -1622,13 +1702,14 @@ export class AppComponent implements OnInit, OnDestroy {
   };
 
   /** Banner click or tray: show the agent, switching workspace if needed. */
-  private focusAgent(agentId: string): void {
+  focusAgent(agentId: string): void {
     const ws = this.workspaceOf(agentId);
     if (!ws) {
       this.pendingFocus = agentId;
       return;
     }
     this.settingsOpen.set(false);
+    this.boardOpen.set(false);
     this.switchWorkspace(ws.id);
     this.select(agentId);
   }

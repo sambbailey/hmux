@@ -382,6 +382,8 @@ struct RecSink {
     settings: Mutex<Vec<hmux_core::settings::Settings>>,
     queues: Mutex<Vec<(String, Vec<AcpQueued>)>>,
     sub_events: Mutex<Vec<String>>,
+    /// `turn_ended` / `permission_*` / `tab_exited` calls, as short strings.
+    ticket_events: Mutex<Vec<String>>,
     toasts: Mutex<Vec<crate::hooks_runtime::AgentToastEvent>>,
     /// What the real window would report on a refresh; `None` leaves the view alone.
     window_active: Mutex<Option<bool>>,
@@ -434,6 +436,18 @@ impl AcpSink for RecSink {
     }
     fn subagents_changed(&self, lead_id: &str) {
         lock(&self.sub_events).push(lead_id.into());
+    }
+    fn turn_ended(&self, agent_id: &str, cancelled: bool) {
+        lock(&self.ticket_events).push(format!("turn_ended {agent_id} {cancelled}"));
+    }
+    fn permission_opened(&self, agent_id: &str) {
+        lock(&self.ticket_events).push(format!("permission_opened {agent_id}"));
+    }
+    fn permission_closed(&self, agent_id: &str) {
+        lock(&self.ticket_events).push(format!("permission_closed {agent_id}"));
+    }
+    fn tab_exited(&self, agent_id: &str, error: Option<&str>) {
+        lock(&self.ticket_events).push(format!("tab_exited {agent_id} {}", error.unwrap_or("")));
     }
 }
 
@@ -538,6 +552,75 @@ fn permission_request_sets_needs_you_and_answer_resumes() {
     wait_for("written", || texts(&f).last().map(String::as_str) == Some("written"));
     wait_for("done", || status(&f) == Status::Done);
     assert_eq!(lock(&f.fake.seen).permission_answers, [json!({"outcome": {"outcome": "selected", "optionId": "allow-once"}})]);
+}
+
+fn ticket_events(f: &Fx) -> Vec<String> {
+    lock(&f.sink.ticket_events).clone()
+}
+
+#[test]
+fn sink_sees_turn_end_and_permission() {
+    let f = fx(Script { permission: true, ..Script::default() });
+    f.rt.prompt(&f.id, "write it").unwrap();
+    wait_for("permission card", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    wait_for("opened", || ticket_events(&f) == [format!("permission_opened {}", f.id)]);
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
+    f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
+    wait_for("turn end", || ticket_events(&f).len() == 3);
+    let id = &f.id;
+    assert_eq!(ticket_events(&f), [format!("permission_opened {id}"), format!("permission_closed {id}"), format!("turn_ended {id} false")]);
+    // Settled: nothing more arrives for that one turn.
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(ticket_events(&f).len(), 3);
+}
+
+#[test]
+fn turn_ended_not_fired_when_queue_continues() {
+    let f = fx(Script { permission: true, ..Script::default() });
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("permission", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    f.rt.prompt(&f.id, "second").unwrap();
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
+    f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
+    // The queued message goes out and asks for its own permission.
+    wait_for("second sent", || prompt_texts(&f) == ["first", "second"]);
+    wait_for("second card", || ticket_events(&f).iter().filter(|e| e.starts_with("permission_opened")).count() == 2);
+    assert!(!ticket_events(&f).iter().any(|e| e.starts_with("turn_ended")), "first turn handed straight on: {:?}", ticket_events(&f));
+    if let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) {
+        f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
+    }
+    wait_for("turn end", || ticket_events(&f).iter().any(|e| e.starts_with("turn_ended")));
+    std::thread::sleep(Duration::from_millis(100));
+    let n = ticket_events(&f).iter().filter(|e| e.starts_with("turn_ended")).count();
+    assert_eq!(n, 1, "{:?}", ticket_events(&f));
+}
+
+#[test]
+fn sink_sees_cancelled_permission_close_once() {
+    let f = fx(Script { permission: true, ..Script::default() });
+    f.rt.prompt(&f.id, "write it").unwrap();
+    wait_for("permission card", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    f.rt.cancel(&f.id);
+    wait_for("turn end", || ticket_events(&f).iter().any(|e| e.starts_with("turn_ended")));
+    std::thread::sleep(Duration::from_millis(100));
+    let ev = ticket_events(&f);
+    assert_eq!(ev.iter().filter(|e| e.starts_with("permission_closed")).count(), 1, "{ev:?}");
+    assert_eq!(ev.iter().filter(|e| e.starts_with("turn_ended")).count(), 1, "{ev:?}");
+}
+
+#[test]
+fn sink_sees_adapter_exit_but_not_a_requested_stop() {
+    let f = fx(Script { crash_with: Some("boom: adapter died".into()), ..Script::default() });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("exit event", || ticket_events(&f).iter().any(|e| e.starts_with("tab_exited")));
+    let ev = ticket_events(&f);
+    assert!(ev.iter().any(|e| e.starts_with(&format!("tab_exited {} ", f.id)) && e.contains("boom: adapter died")), "{ev:?}");
+    let g = fx(Script::default());
+    g.rt.prompt(&g.id, "hi").unwrap();
+    wait_for("ready", || g.rt.state(&g.id) == AcpTabState::Ready);
+    g.rt.stop(&g.id);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!ticket_events(&g).iter().any(|e| e.starts_with("tab_exited")), "{:?}", ticket_events(&g));
 }
 
 #[test]
@@ -5069,4 +5152,64 @@ fn replayed_question_rebuilds_card_and_answered_one_does_not() {
     assert_eq!(g.rt.reconnect_all(), 1);
     wait_for("running", || status(&g) == Status::Running);
     assert_eq!(g.rt.state(&g.id), AcpTabState::Running);
+}
+
+// ---- ticket tools ----
+
+struct FakeTicketTools {
+    agents: Vec<String>,
+    calls: Mutex<Vec<(String, String)>>,
+}
+
+impl super::TicketTools for FakeTicketTools {
+    fn is_ticket_agent(&self, agent_id: &str) -> bool {
+        self.agents.iter().any(|a| a == agent_id)
+    }
+    fn call(&self, agent_id: &str, tool: &str, _args: &Value) -> Result<String, String> {
+        lock(&self.calls).push((agent_id.into(), tool.into()));
+        Ok(format!("did {tool}"))
+    }
+}
+
+fn ticket_tools_for(f: &Fx, agents: &[&str]) -> Arc<FakeTicketTools> {
+    let t = Arc::new(FakeTicketTools { agents: agents.iter().map(|a| a.to_string()).collect(), calls: Mutex::new(Vec::new()) });
+    f.rt.set_ticket_tools(t.clone());
+    t
+}
+
+#[test]
+fn ticket_tools_refused_for_subagent() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let tools = ticket_tools_for(&f, &[&f.id]);
+    let tok = f.rt.issue_token(&f.id);
+    let ok = super::mcp::handle(&f.rt, &mcp_req(&f.id, "ticket_get", &tok, json!({}))).unwrap();
+    assert_eq!(mcp_text(&ok), "did ticket_get");
+    // A plain subagent has no standing at all; a teammate is told it is unsupported.
+    let plain = spawn(&f, "plain", "go");
+    let ptok = f.rt.issue_token(&plain.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&plain.id, "ticket_get", &ptok, json!({}))).unwrap();
+    assert!(!r.ok);
+    let tm = spawn_tm(&f, "alpha");
+    let ttok = f.rt.issue_token(&tm.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&tm.id, "ticket_get", &ttok, json!({}))).unwrap();
+    assert_eq!(r.error.unwrap().code, "unsupported");
+    assert_eq!(lock(&tools.calls).len(), 1, "only the lead's call reached the engine");
+}
+
+#[test]
+fn ticket_feature_only_for_ticket_leads() {
+    let f = fx(Script::default());
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    let lead2 = {
+        let mut store = lock(&f.core.store);
+        let ws = store.agent(&AgentId(f.id.clone())).unwrap().workspace_id.clone();
+        store.add_acp_agent(&ws, Some("Other"), "claude").unwrap().0
+    };
+    assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some(""), "no engine wired yet");
+    ticket_tools_for(&f, &[&f.id]);
+    assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some("tickets"));
+    assert_eq!(env_of(&f.rt.mcp_servers(&lead2), "HMUX_MCP_FEATURES").as_deref(), Some(""));
+    teams_on(&f);
+    assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some("teams,tickets"));
 }

@@ -16,6 +16,7 @@ pub mod statusline_setup;
 pub mod subagent_transcript;
 pub mod subagents_runtime;
 pub mod teams_runtime;
+pub mod tickets;
 pub mod term_ops;
 pub mod updater;
 pub mod usage_poller;
@@ -188,6 +189,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
             let swept = h.sweep(&|id| rt.connected(id));
             eventlog::log(format!("acp reconnected {n} tab(s), swept {swept} host(s)"));
         }
+        start_ticket_board(app, rt);
         // A Claude tab saved busy whose host died while hmux was closed isn't running anything.
         rt.idle_unreconnected();
         rt.set_worktree_root(app.state::<AppState>().core.paths.data_dir.join("worktrees"));
@@ -214,6 +216,26 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     app.state::<AppState>().notifier.request_permission();
     eventlog::log("startup complete");
     Ok(())
+}
+
+/// Open the ticket database and hand the engine to the Claude tabs (their
+/// `ticket_*` tools and events). A database that will not open leaves the
+/// board off; it never blocks startup.
+fn start_ticket_board(app: &tauri::App, rt: &acp_runtime::AcpRuntime) {
+    let path = app.state::<AppState>().core.paths.data_dir.join("hmux.db");
+    match tickets::db::Db::open(&path) {
+        Ok(db) => {
+            let host = Arc::new(tickets::host::AppTicketHost::new(app.handle().clone()));
+            let engine = tickets::engine::TicketEngine::new(db, host);
+            // After ACP reconnect (`tab_alive` must see the reconnected tabs) and
+            // before anything can reach the engine (tools, commands, events), so
+            // reconcile never races a live call.
+            engine.reconcile_all();
+            rt.set_ticket_tools(Arc::new(engine.clone()));
+            app.manage(engine);
+        }
+        Err(e) => eventlog::log(format!("ticket board off: {e:#}")),
+    }
 }
 
 /// How often agent tmux sessions are checked for a live pane.
@@ -360,6 +382,23 @@ pub fn run() {
             #[cfg(feature = "qa")]
             commands::qa_result,
             commands::get_state,
+            tickets::commands::cmds::board_state,
+            tickets::commands::cmds::ticket_create,
+            tickets::commands::cmds::ticket_update,
+            tickets::commands::cmds::ticket_reorder,
+            tickets::commands::cmds::ticket_start,
+            tickets::commands::cmds::ticket_move,
+            tickets::commands::cmds::ticket_answer,
+            tickets::commands::cmds::ticket_resume,
+            tickets::commands::cmds::ticket_send_back,
+            tickets::commands::cmds::ticket_approve,
+            tickets::commands::cmds::ticket_reset,
+            tickets::commands::cmds::ticket_delete,
+            tickets::commands::cmds::ticket_detail,
+            tickets::commands::cmds::ticket_changes,
+            tickets::commands::cmds::board_git_init,
+            tickets::commands::cmds::board_config_get,
+            tickets::commands::cmds::board_config_set,
             commands::focus_teammate,
             commands::subagent_transcript,
             commands::prefill_lead,

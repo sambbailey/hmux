@@ -1,0 +1,167 @@
+import { TestBed } from '@angular/core/testing';
+import { vi } from 'vitest';
+import { BoardConfigDto, HmuxApi } from '../api.service';
+import { BoardSettingsComponent } from './board-settings.component';
+
+const EFFECTIVE: Record<string, unknown> = {
+  auto_start: true, max_concurrent: 2, base_branch: null, check_command: '', check_timeout_secs: 900,
+  max_check_retries: 3, setup_command: '', model: null, effort: null, permission_mode: 'default',
+  blocked_after_secs: 120, allow_subagents: true, allow_teams: false, agent_ticket_mode: 'auto',
+  max_created_per_run: 5, max_nudges: 1, ask_timeout_secs: 600, branch_template: 'hmux/t-{{id}}-{{slug}}',
+  worktree_root: null, merge_style: 'no_ff', merge_message_template: 'T-{{id}}: {{title}}',
+  rerun_checks_before_merge: 'when_base_moved', auto_rebase_on_behind: true, delete_branch_on_merge: true,
+  archive_tab_on_done: true, on_restart: 'block', require_commits_to_submit: true, notify_on: ['blocked', 'review'],
+  columns: ['Backlog', 'In Progress', 'Review', 'Done'], prompt_template: 'Do {{title}}', nudge_prompt: 'n',
+  checks_failed_prompt: 'c', rebase_prompt: 'r', send_back_prompt: 's',
+};
+
+async function setup(workspaceId: string | undefined, overridden: string[] = [], effective = EFFECTIVE, setImpl?: (...a: unknown[]) => Promise<BoardConfigDto>) {
+  const api = {
+    boardConfigGet: vi.fn(async () => ({ effective, overridden })),
+    boardConfigSet: vi.fn(setImpl ?? (async (_w: unknown, partial: unknown) => ({
+      effective: { ...effective, ...(partial as object) }, overridden,
+    }))),
+  };
+  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
+  const f = TestBed.createComponent(BoardSettingsComponent);
+  if (workspaceId) f.componentRef.setInput('workspaceId', workspaceId);
+  document.body.appendChild(f.nativeElement);
+  f.detectChanges();
+  await settle(f);
+  return { f, el: f.nativeElement as HTMLElement, api };
+}
+
+async function settle(f: { detectChanges(): void; whenStable(): Promise<unknown> }) {
+  await f.whenStable();
+  await new Promise((r) => setTimeout(r));
+  f.detectChanges();
+}
+
+const row = (el: HTMLElement, key: string) => el.querySelector<HTMLElement>(`[data-key="${key}"]`)!;
+
+describe('BoardSettingsComponent', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('every config key has a control', async () => {
+    const { el } = await setup(undefined);
+    const keys = [...el.querySelectorAll('[data-key]')].map((n) => n.getAttribute('data-key')).sort();
+    expect(keys).toEqual(Object.keys(EFFECTIVE).sort());
+  });
+
+  it('global mode shows no inherited labels or resets', async () => {
+    const { el } = await setup(undefined);
+    expect(el.textContent).not.toContain('Inherited');
+    expect(el.querySelector('.reset')).toBeNull();
+  });
+
+  it('inherited label for non-overridden keys', async () => {
+    const { el } = await setup('w1', ['max_concurrent']);
+    expect(row(el, 'auto_start').textContent).toContain('Inherited');
+    expect(row(el, 'max_concurrent').textContent).not.toContain('Inherited');
+    expect(row(el, 'max_concurrent').querySelector('.reset')).toBeTruthy();
+    expect(row(el, 'auto_start').querySelector('.reset')).toBeNull();
+  });
+
+  it('reset sends null', async () => {
+    const { el, api, f } = await setup('w1', ['max_concurrent']);
+    row(el, 'max_concurrent').querySelector<HTMLElement>('.reset')!.click();
+    await settle(f);
+    expect(api.boardConfigSet).toHaveBeenCalledWith('w1', { max_concurrent: null });
+  });
+
+  it('a toggle saves that key alone and says Saved', async () => {
+    const { el, api, f } = await setup(undefined);
+    row(el, 'auto_start').querySelector<HTMLElement>('[role=switch]')!.click();
+    await settle(f);
+    expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { auto_start: false });
+    expect(row(el, 'auto_start').textContent).toContain('Saved');
+  });
+
+  it('a number saves on blur as a number', async () => {
+    const { el, api, f } = await setup('w1');
+    const input = row(el, 'max_concurrent').querySelector<HTMLInputElement>('input')!;
+    input.value = '4';
+    input.dispatchEvent(new Event('input'));
+    input.dispatchEvent(new Event('blur'));
+    await settle(f);
+    expect(api.boardConfigSet).toHaveBeenCalledWith('w1', { max_concurrent: 4 });
+  });
+
+  it('text saves after a pause, empty optional text sends null', async () => {
+    const { el, api } = await setup(undefined, [], { ...EFFECTIVE, base_branch: 'main' });
+    vi.useFakeTimers();
+    const input = row(el, 'base_branch').querySelector<HTMLInputElement>('input')!;
+    input.value = '';
+    input.dispatchEvent(new Event('input'));
+    expect(api.boardConfigSet).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { base_branch: null });
+  });
+
+  it('typing during save keeps newer text', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { el, f } = await setup(undefined, [], EFFECTIVE, async (_w, partial) => {
+      await gate;
+      return { effective: { ...EFFECTIVE, ...(partial as object) }, overridden: [] };
+    });
+    const input = row(el, 'check_command').querySelector<HTMLInputElement>('input')!;
+    input.value = 'abc';
+    input.dispatchEvent(new Event('input'));
+    input.dispatchEvent(new Event('blur'));
+    input.value = 'abcd';
+    input.dispatchEvent(new Event('input'));
+    release();
+    await settle(f);
+    expect(row(el, 'check_command').querySelector<HTMLInputElement>('input')!.value).toBe('abcd');
+  });
+
+  it('validation error under field', async () => {
+    const { el, f } = await setup('w1', [], EFFECTIVE, async () => {
+      throw { errors: [{ key: 'max_concurrent', message: 'must be at least 1' }] };
+    });
+    const input = row(el, 'max_concurrent').querySelector<HTMLInputElement>('input')!;
+    input.value = '0';
+    input.dispatchEvent(new Event('input'));
+    input.dispatchEvent(new Event('blur'));
+    await settle(f);
+    const err = row(el, 'max_concurrent').querySelector('.field-error')!;
+    expect(err.textContent).toContain('must be at least 1');
+    expect(row(el, 'auto_start').querySelector('.field-error')).toBeNull();
+  });
+
+  it('bypass shows warning', async () => {
+    const off = await setup(undefined);
+    expect(off.el.textContent).not.toContain('Agents can run any command as you');
+    TestBed.resetTestingModule();
+    const on = await setup(undefined, [], { ...EFFECTIVE, permission_mode: 'bypass_permissions' });
+    expect(on.el.textContent).toContain('Agents can run any command as you, including outside their worktree.');
+  });
+
+  it('notify_on toggles a state and sends the list', async () => {
+    const { el, api, f } = await setup(undefined);
+    const boxes = row(el, 'notify_on').querySelectorAll<HTMLInputElement>('input[type=checkbox]');
+    expect(boxes.length).toBe(5);
+    const done = [...boxes].find((b) => b.value === 'done')!;
+    done.click();
+    await settle(f);
+    expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { notify_on: ['blocked', 'review', 'done'] });
+  });
+
+  it('prompts list their variables', async () => {
+    const { el } = await setup(undefined);
+    expect(el.textContent).toContain('{{allow_teams}}');
+    expect(row(el, 'prompt_template').querySelector('textarea')).toBeTruthy();
+  });
+
+  it('columns edit sends all four names', async () => {
+    const { el, api, f } = await setup(undefined);
+    const inputs = row(el, 'columns').querySelectorAll<HTMLInputElement>('input');
+    expect(inputs.length).toBe(4);
+    inputs[0].value = 'Todo';
+    inputs[0].dispatchEvent(new Event('input'));
+    inputs[0].dispatchEvent(new Event('blur'));
+    await settle(f);
+    expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { columns: ['Todo', 'In Progress', 'Review', 'Done'] });
+  });
+});

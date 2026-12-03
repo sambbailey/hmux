@@ -1,0 +1,218 @@
+import { TestBed } from '@angular/core/testing';
+import { vi } from 'vitest';
+import { AcpTabState, HmuxApi, TicketDetailDto, TicketDto, TicketEventDto } from '../api.service';
+import { TicketDrawerComponent } from './ticket-drawer.component';
+
+function ticket(over: Partial<TicketDto> = {}): TicketDto {
+  return {
+    id: 4, title: 'Fix it', description: 'Some **bold** text', acceptance: '', state: 'in_progress', subStatus: null, position: 0,
+    blockedKind: null, blockedDetail: null, createdByLabel: null, proposed: false, progress: null, behindBase: false,
+    createdMs: 0, updatedMs: 0, agentId: 'a1', branch: 'b', diffStat: null, checksFailing: false, retries: 0, ...over,
+  };
+}
+
+function ev(id: number, kind: string, payload: unknown): TicketEventDto {
+  return { id, ms: id * 1000, kind, payload };
+}
+
+/** Let the mocked api promises resolve, then render. */
+async function flush(f: { detectChanges(): void; whenStable(): Promise<unknown> }) {
+  await f.whenStable();
+  await new Promise((r) => setTimeout(r));
+  f.detectChanges();
+}
+
+async function setup(t: TicketDto, detail: Partial<TicketDetailDto> = {}, acp: AcpTabState = { type: 'running' }) {
+  const api = {
+    ticketDetail: vi.fn(async () => ({ ticket: t, run: null, checks: [], events: [], ...detail }) as TicketDetailDto),
+    ticketAnswer: vi.fn(async () => {}),
+    ticketReset: vi.fn(async () => {}),
+    ticketResume: vi.fn(async () => {}),
+    ticketDelete: vi.fn(async () => {}),
+    acpState: vi.fn(async () => acp),
+    acpPermission: vi.fn(async () => {}),
+  };
+  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
+  const f = TestBed.createComponent(TicketDrawerComponent);
+  f.componentRef.setInput('workspaceId', 'w1');
+  f.componentRef.setInput('ticket', t);
+  const out = { closed: 0, opened: [] as string[] };
+  f.componentInstance.closed.subscribe(() => out.closed++);
+  f.componentInstance.openTab.subscribe((id: string) => out.opened.push(id));
+  document.body.appendChild(f.nativeElement);
+  f.detectChanges();
+  await flush(f);
+  return { f, el: f.nativeElement as HTMLElement, api, out };
+}
+
+const click = (el: Element | null) => (el as HTMLElement).click();
+const btn = (el: HTMLElement, text: string) => [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === text) ?? null;
+
+describe('TicketDrawerComponent', () => {
+  it('timeline lists events in order', async () => {
+    const { el } = await setup(ticket(), {
+      events: [
+        ev(1, 'state', { from: 'backlog', to: 'in_progress', reason: 'started' }),
+        ev(2, 'progress', { text: 'writing tests' }),
+        ev(3, 'ask', { question: 'Which db?' }),
+        ev(4, 'answer', { answer: 'sqlite' }),
+        ev(5, 'checks_failed', { output_tail: 'boom' }),
+        ev(6, 'error', { error: 'kaput' }),
+      ],
+    });
+    const rows = [...el.querySelectorAll('.event')].map((n) => n.textContent ?? '');
+    expect(rows.length).toBe(6);
+    expect(rows[0]).toContain('in_progress');
+    expect(rows[1]).toContain('writing tests');
+    expect(rows[2]).toContain('Which db?');
+    expect(rows[3]).toContain('sqlite');
+    expect(rows[4]).toContain('Checks failed');
+    expect(rows[5]).toContain('kaput');
+  });
+
+  it('renders the description as markdown', async () => {
+    const { el } = await setup(ticket());
+    expect(el.querySelector('.desc strong')?.textContent).toBe('bold');
+  });
+
+  it('answer box only when blocked by ask', async () => {
+    const asked = await setup(ticket({ state: 'blocked', blockedKind: 'ask', blockedDetail: 'Which db?' }));
+    expect(asked.el.querySelector('textarea.answer')).toBeTruthy();
+    expect(asked.el.textContent).toContain('Which db?');
+    TestBed.resetTestingModule();
+    const plain = await setup(ticket());
+    expect(plain.el.querySelector('textarea.answer')).toBeNull();
+  });
+
+  it('sends the typed answer', async () => {
+    const { f, el, api } = await setup(ticket({ state: 'blocked', blockedKind: 'ask', blockedDetail: 'Q' }));
+    const ta = el.querySelector('textarea.answer') as HTMLTextAreaElement;
+    ta.value = 'sqlite';
+    ta.dispatchEvent(new Event('input'));
+    f.detectChanges();
+    click(btn(el, 'Answer'));
+    expect(api.ticketAnswer).toHaveBeenCalledWith('w1', 4, 'sqlite');
+  });
+
+  it('resume button on a stopped block sends the optional note', async () => {
+    const { f, el, api } = await setup(ticket({ state: 'blocked', blockedKind: 'stopped', blockedDetail: 'agent stopped without finishing' }));
+    expect(el.querySelector('textarea.answer')).toBeNull();
+    click(btn(el, 'Resume'));
+    await flush(f);
+    expect(api.ticketResume).toHaveBeenCalledWith('w1', 4, undefined);
+    const ta = el.querySelector('textarea.note') as HTMLTextAreaElement;
+    ta.value = ' keep going ';
+    ta.dispatchEvent(new Event('input'));
+    f.detectChanges();
+    click(btn(el, 'Resume'));
+    await flush(f);
+    expect(api.ticketResume).toHaveBeenLastCalledWith('w1', 4, 'keep going');
+  });
+
+  it('ask block offers Answer and Resume; others only Resume', async () => {
+    const asked = await setup(ticket({ state: 'blocked', blockedKind: 'ask', blockedDetail: 'Q' }));
+    expect(btn(asked.el, 'Answer')).toBeTruthy();
+    click(btn(asked.el, 'Resume'));
+    expect(asked.api.ticketResume).toHaveBeenCalledWith('w1', 4, undefined);
+    TestBed.resetTestingModule();
+    const running = await setup(ticket());
+    expect(btn(running.el, 'Resume')).toBeNull();
+    expect(btn(running.el, 'Answer')).toBeNull();
+  });
+
+  it('a failed resume shows the error', async () => {
+    const { f, el, api } = await setup(ticket({ state: 'blocked', blockedKind: 'error', blockedDetail: 'x' }));
+    api.ticketResume.mockRejectedValueOnce(new Error('tab gone'));
+    click(btn(el, 'Resume'));
+    await flush(f);
+    expect(el.textContent).toContain('tab gone');
+  });
+
+  it('done tickets have no reset', async () => {
+    const { el } = await setup(ticket({ state: 'done' }));
+    expect(btn(el, 'Reset')).toBeNull();
+  });
+
+  it('permission block shows the card options and answers via acp', async () => {
+    const acp: AcpTabState = {
+      type: 'permission', request_id: 'r1', title: 'run rm -rf x',
+      options: [{ id: 'o1', label: 'Allow', kind: 'allow_once' }, { id: 'o2', label: 'Deny', kind: 'reject_once' }],
+    };
+    const { el, api } = await setup(ticket({ state: 'blocked', blockedKind: 'permission', blockedDetail: 'x' }), {}, acp);
+    expect(api.acpState).toHaveBeenCalledWith('a1');
+    expect(el.textContent).toContain('run rm -rf x');
+    expect(el.querySelector('textarea.answer')).toBeNull();
+    click(btn(el, 'Deny'));
+    expect(api.acpPermission).toHaveBeenCalledWith('a1', 'r1', 'o2');
+  });
+
+  it('permission block without an open card shows only the reason', async () => {
+    const { el } = await setup(ticket({ state: 'blocked', blockedKind: 'permission', blockedDetail: 'needs approval' }));
+    expect(el.textContent).toContain('needs approval');
+    expect(btn(el, 'Allow')).toBeNull();
+  });
+
+  it('latest check output is collapsible', async () => {
+    const { el } = await setup(ticket(), {
+      checks: [{ command: 'npm test', exitCode: 1, timedOut: false, outputTail: 'FAILED x', startedMs: 0, endedMs: 1 }],
+    });
+    expect(el.querySelector('details.check pre')?.textContent).toContain('FAILED x');
+  });
+
+  it('open tab emits the agent id', async () => {
+    const { el, out } = await setup(ticket());
+    click(btn(el, 'Open tab'));
+    expect(out.opened).toEqual(['a1']);
+  });
+
+  it('reset asks to confirm first', async () => {
+    const { f, el, api } = await setup(ticket());
+    click(btn(el, 'Reset'));
+    f.detectChanges();
+    expect(api.ticketReset).not.toHaveBeenCalled();
+    click(btn(el, 'Confirm reset'));
+    expect(api.ticketReset).toHaveBeenCalledWith('w1', 4);
+  });
+
+  it('delete only in backlog or done', async () => {
+    const running = await setup(ticket());
+    expect(btn(running.el, 'Delete')).toBeNull();
+    TestBed.resetTestingModule();
+    const done = await setup(ticket({ state: 'done' }));
+    click(btn(done.el, 'Delete'));
+    done.f.detectChanges();
+    click(btn(done.el, 'Confirm delete'));
+    expect(done.api.ticketDelete).toHaveBeenCalledWith('w1', 4);
+  });
+
+  it('escape closes the drawer', async () => {
+    const { el, out } = await setup(ticket());
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(out.closed).toBe(1);
+  });
+
+  it('a permission option cannot be sent twice while the answer is in flight', async () => {
+    const acp: AcpTabState = {
+      type: 'permission', request_id: 'r1', title: 'run x',
+      options: [{ id: 'o1', label: 'Allow', kind: 'allow_once' }, { id: 'o2', label: 'Deny', kind: 'reject_once' }],
+    };
+    const { el, api } = await setup(ticket({ state: 'blocked', blockedKind: 'permission', blockedDetail: 'x' }), {}, acp);
+    click(btn(el, 'Allow'));
+    click(btn(el, 'Allow'));
+    click(btn(el, 'Deny'));
+    expect(api.acpPermission).toHaveBeenCalledTimes(1);
+  });
+
+  it('failed permission answer keeps options', async () => {
+    const acp: AcpTabState = {
+      type: 'permission', request_id: 'r1', title: 'run x',
+      options: [{ id: 'o1', label: 'Allow', kind: 'allow_once' }, { id: 'o2', label: 'Deny', kind: 'reject_once' }],
+    };
+    const { f, el } = await setup(ticket({ state: 'blocked', blockedKind: 'permission', blockedDetail: 'x' }), {}, acp);
+    (f.componentRef.injector.get(HmuxApi) as unknown as { acpPermission: ReturnType<typeof vi.fn> }).acpPermission.mockRejectedValueOnce(new Error('gone'));
+    click(btn(el, 'Allow'));
+    await flush(f);
+    expect(btn(el, 'Allow')).toBeTruthy();
+    expect(el.querySelector('.error')?.textContent).toContain('gone');
+  });
+});

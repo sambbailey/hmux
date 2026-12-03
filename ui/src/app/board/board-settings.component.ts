@@ -1,0 +1,426 @@
+import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, computed, inject, input, signal } from '@angular/core';
+import { BoardConfigDto, HmuxApi, TicketState } from '../api.service';
+import { DEFAULT_MODEL_CHOICES } from '../model';
+import { EFFORTS } from '../effort';
+import { SelectComponent, SelectOption } from '../select.component';
+
+const DEBOUNCE_MS = 400;
+const SAVED_MS = 1600;
+
+type Kind = 'bool' | 'int' | 'text' | 'opt_text' | 'select' | 'textarea' | 'notify' | 'columns';
+
+interface Field {
+  key: string;
+  label: string;
+  note?: string;
+  kind: Kind;
+  options?: SelectOption[];
+}
+
+interface Group {
+  title: string;
+  fields: Field[];
+}
+
+const opt = (pairs: [string, string][]): SelectOption[] => pairs.map(([value, label]) => ({ value, label }));
+
+const MODEL_OPTIONS: SelectOption[] = DEFAULT_MODEL_CHOICES.map((m) => ({ value: m.value ?? '', label: m.label }));
+const EFFORT_OPTIONS: SelectOption[] = [{ value: '', label: 'Not set' }, ...EFFORTS.map((e) => ({ value: e.value, label: e.label }))];
+
+const STATES: { value: TicketState; label: string }[] = [
+  { value: 'backlog', label: 'Backlog' },
+  { value: 'in_progress', label: 'In progress' },
+  { value: 'blocked', label: 'Blocked' },
+  { value: 'review', label: 'Review' },
+  { value: 'done', label: 'Done' },
+];
+
+/** Template variables a prompt may use. */
+export const PROMPT_VARS = [
+  '{{id}}', '{{title}}', '{{description}}', '{{acceptance}}', '{{notes}}', '{{base_branch}}',
+  '{{check_command}}', '{{branch}}', '{{output}}', '{{allow_subagents}}', '{{allow_teams}}',
+];
+
+/** One control per `BoardConfig` key (src-tauri/src/tickets/config.rs). */
+const GROUPS: Group[] = [
+  {
+    title: 'Running',
+    fields: [
+      { key: 'auto_start', label: 'Start tickets automatically', note: 'Move waiting tickets into progress as slots free up.', kind: 'bool' },
+      { key: 'max_concurrent', label: 'Run at once', note: 'Tickets running in parallel.', kind: 'int' },
+      { key: 'on_restart', label: 'After an app restart', note: 'What running tickets do when hmux starts again.', kind: 'select', options: opt([['block', 'Block for me'], ['auto_resume', 'Resume automatically']]) },
+      { key: 'notify_on', label: 'Notify when a ticket reaches', kind: 'notify' },
+    ],
+  },
+  {
+    title: 'Agent',
+    fields: [
+      { key: 'model', label: 'Model', kind: 'select', options: MODEL_OPTIONS },
+      { key: 'effort', label: 'Effort', kind: 'select', options: EFFORT_OPTIONS },
+      { key: 'permission_mode', label: 'Permission mode', kind: 'select', options: opt([['default', 'Ask first'], ['accept_edits', 'Accept edits'], ['bypass_permissions', 'Bypass permissions']]) },
+      { key: 'allow_subagents', label: 'Allow subagents', kind: 'bool' },
+      { key: 'allow_teams', label: 'Allow agent teams', kind: 'bool' },
+      { key: 'agent_ticket_mode', label: 'Tickets agents create', note: 'Start them, or hold them in Backlog for you.', kind: 'select', options: opt([['auto', 'Start automatically'], ['hold', 'Hold for me']]) },
+      { key: 'max_created_per_run', label: 'Tickets an agent may create', note: 'Per run.', kind: 'int' },
+      { key: 'max_nudges', label: 'Nudges', note: 'Reminders when an agent stops without submitting.', kind: 'int' },
+      { key: 'ask_timeout_secs', label: 'Question timeout', note: 'Seconds to wait for your answer.', kind: 'int' },
+      { key: 'blocked_after_secs', label: 'Blocked after', note: 'Seconds a stalled agent waits before the ticket shows as blocked.', kind: 'int' },
+    ],
+  },
+  {
+    title: 'Checks',
+    fields: [
+      { key: 'check_command', label: 'Check command', note: 'Runs in the ticket’s worktree. Empty skips checks.', kind: 'text' },
+      { key: 'check_timeout_secs', label: 'Check timeout', note: 'Seconds.', kind: 'int' },
+      { key: 'max_check_retries', label: 'Check retries', note: 'Times a failing check goes back to the agent.', kind: 'int' },
+      { key: 'require_commits_to_submit', label: 'Require commits to submit', kind: 'bool' },
+      { key: 'setup_command', label: 'Setup command', note: 'Runs once in a new worktree.', kind: 'text' },
+    ],
+  },
+  {
+    title: 'Git',
+    fields: [
+      { key: 'base_branch', label: 'Base branch', note: 'Empty uses the repo’s current branch.', kind: 'opt_text' },
+      { key: 'branch_template', label: 'Branch name', kind: 'text' },
+      { key: 'worktree_root', label: 'Worktree folder', note: 'Empty uses the agent folder.', kind: 'opt_text' },
+      { key: 'merge_style', label: 'Merge style', kind: 'select', options: opt([['no_ff', 'Merge commit'], ['squash', 'Squash'], ['ff_only', 'Fast-forward only']]) },
+      { key: 'merge_message_template', label: 'Merge message', kind: 'text' },
+      { key: 'rerun_checks_before_merge', label: 'Re-run checks before merge', kind: 'select', options: opt([['always', 'Always'], ['when_base_moved', 'When base moved'], ['never', 'Never']]) },
+      { key: 'auto_rebase_on_behind', label: 'Rebase when behind base', kind: 'bool' },
+      { key: 'delete_branch_on_merge', label: 'Delete branch on merge', kind: 'bool' },
+      { key: 'archive_tab_on_done', label: 'Archive the tab when done', kind: 'bool' },
+    ],
+  },
+  {
+    title: 'Prompts',
+    fields: [
+      { key: 'prompt_template', label: 'Start prompt', kind: 'textarea' },
+      { key: 'nudge_prompt', label: 'Nudge', kind: 'textarea' },
+      { key: 'checks_failed_prompt', label: 'Checks failed', kind: 'textarea' },
+      { key: 'rebase_prompt', label: 'Rebase', kind: 'textarea' },
+      { key: 'send_back_prompt', label: 'Sent back from review', kind: 'textarea' },
+    ],
+  },
+  {
+    title: 'Columns',
+    fields: [{ key: 'columns', label: 'Column names', note: 'Display only; the states behind them are fixed.', kind: 'columns' }],
+  },
+];
+
+function errText(e: unknown): string {
+  if (e && typeof e === 'object' && 'message' in e) return String((e as { message: unknown }).message);
+  return String(e);
+}
+
+type KeyState = { kind: 'saving' } | { kind: 'saved' };
+
+/**
+ * Board config: one control per key, saved key by key as you change it. With a
+ * `workspaceId` it edits that project's overrides: untouched keys say
+ * "Inherited" and an overridden key has "Reset" (sends `null`). Without, it
+ * edits the global defaults. Sits in Settings → Board and looks like the other sections.
+ */
+@Component({
+  selector: 'hmx-board-settings',
+  imports: [SelectComponent],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    @if (loadError(); as e) {
+      <div class="field-error" role="alert">Could not load board settings: {{ e }}</div>
+    }
+    @if (cfg(); as c) {
+      @for (g of groups; track g.title) {
+        <h3 class="sub">{{ g.title }}</h3>
+        <div class="group">
+          @for (f of g.fields; track f.key) {
+            <div class="row" [class.stack]="f.kind === 'textarea' || f.kind === 'columns'" [attr.data-key]="f.key">
+              <div class="top">
+                <div class="text">
+                  <div class="label">{{ f.label }}</div>
+                  @if (f.note) { <div class="note">{{ f.note }}</div> }
+                </div>
+                @switch (f.kind) {
+                  @case ('bool') {
+                    <button type="button" role="switch" class="switch" [attr.aria-label]="f.label"
+                      [attr.aria-checked]="c[f.key] === true" (click)="commit(f.key, c[f.key] !== true)"><span></span></button>
+                  }
+                  @case ('select') {
+                    <hmx-select [ariaLabel]="f.label" [options]="f.options!" [value]="selectValue(f.key)"
+                      (changed)="commit(f.key, $event === '' ? null : $event)" />
+                  }
+                  @case ('int') {
+                    <input class="num" type="number" min="0" step="1" [attr.aria-label]="f.label"
+                      [attr.aria-invalid]="errors()[f.key] ? 'true' : null"
+                      [value]="draftOf(f.key)" (input)="onText(f, $any($event.target).value)" (blur)="flush(f)" />
+                  }
+                  @case ('text') {
+                    <input class="wide" type="text" spellcheck="false" autocomplete="off" [attr.aria-label]="f.label"
+                      [attr.aria-invalid]="errors()[f.key] ? 'true' : null"
+                      [value]="draftOf(f.key)" (input)="onText(f, $any($event.target).value)" (blur)="flush(f)" />
+                  }
+                  @case ('opt_text') {
+                    <input class="wide" type="text" spellcheck="false" autocomplete="off" [attr.aria-label]="f.label"
+                      [attr.aria-invalid]="errors()[f.key] ? 'true' : null"
+                      [value]="draftOf(f.key)" (input)="onText(f, $any($event.target).value)" (blur)="flush(f)" />
+                  }
+                  @case ('notify') {
+                    <div class="checks" role="group" [attr.aria-label]="f.label">
+                      @for (s of states; track s.value) {
+                        <label class="check">
+                          <input type="checkbox" [value]="s.value" [checked]="notifyHas(s.value)" (change)="toggleNotify(s.value)" />
+                          {{ s.label }}
+                        </label>
+                      }
+                    </div>
+                  }
+                }
+                <span class="meta" [class.scoped]="!!workspaceId()" aria-live="polite">
+                  @if (errors()[f.key]) {
+                    <!-- the error shows under the field instead -->
+                  } @else if (state()[f.key]?.kind === 'saving') { Saving…
+                  } @else if (state()[f.key]?.kind === 'saved') { Saved
+                  } @else if (workspaceId()) {
+                    @if (isOverridden(f.key)) {
+                      <button type="button" class="reset" (click)="reset(f.key)">Reset</button>
+                    } @else {
+                      <span class="inherited">Inherited</span>
+                    }
+                  }
+                </span>
+              </div>
+              @if (f.kind === 'textarea') {
+                <textarea rows="5" spellcheck="false" [attr.aria-label]="f.label"
+                  [attr.aria-invalid]="errors()[f.key] ? 'true' : null"
+                  [value]="draftOf(f.key)" (input)="onText(f, $any($event.target).value)" (blur)="flush(f)"></textarea>
+              }
+              @if (f.kind === 'columns') {
+                <div class="cols">
+                  @for (n of columnNames(); track $index; let i = $index) {
+                    <input type="text" spellcheck="false" autocomplete="off" [attr.aria-label]="'Column ' + (i + 1)"
+                      [value]="n" (input)="onColumn(i, $any($event.target).value)" (blur)="flushColumns()" />
+                  }
+                </div>
+              }
+              @if (f.key === 'permission_mode' && c['permission_mode'] === 'bypass_permissions') {
+                <div class="warn" role="note">Agents can run any command as you, including outside their worktree.</div>
+              }
+              @if (errors()[f.key]; as e) {
+                <div class="field-error" role="alert">{{ e }}</div>
+              }
+            </div>
+          }
+        </div>
+        @if (g.title === 'Prompts') {
+          <div class="vars">Variables: @for (v of vars; track v) { <code>{{ v }}</code> }</div>
+        }
+      }
+    }
+  `,
+  styles: `
+    :host { display: block; }
+    button { font: inherit; color: inherit; cursor: default; }
+    h3.sub { margin: 20px 0 8px 2px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
+        .group { background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
+    .row { display: flex; flex-direction: column; gap: 6px; min-height: 40px; box-sizing: border-box; padding: 10px 12px; }
+    .row + .row { border-top: 1px solid var(--hairline); }
+    .top { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .text { min-width: 0; flex: 1; }
+    .label { color: var(--text); }
+    .note { margin-top: 2px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
+    .meta { flex: none; text-align: right; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
+    .meta.scoped { min-width: 64px; }
+    .meta:empty { display: none; }
+    .inherited { color: var(--text-3); }
+    .reset { padding: 0; border: none; background: transparent; color: var(--text-2); text-decoration: underline; }
+    .reset:hover { color: var(--text); }
+    code { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: calc(12px * var(--text-scale, 1)); }
+    input[type='text'], input[type='number'], textarea {
+      color: var(--text); background: #0a0a0b; border: 1px solid var(--field-border); border-radius: 6px;
+      padding: 6px 8px; outline: none; font: inherit; box-sizing: border-box;
+      transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
+    }
+    input.num { flex: none; width: 88px; font-variant-numeric: tabular-nums; }
+    input.wide { flex: none; width: 240px; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: calc(12px * var(--text-scale, 1)); }
+    textarea { width: 100%; resize: vertical; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: calc(12px * var(--text-scale, 1)); }
+    input:focus, textarea:focus { border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
+    [aria-invalid='true'] { border-color: var(--danger) !important; }
+    .cols { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+    .cols input { width: 100%; }
+    .checks { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 12px; }
+    .check { display: flex; align-items: center; gap: 5px; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); }
+    .field-error, .warn { font-size: calc(12px * var(--text-scale, 1)); }
+    .field-error { color: var(--danger); }
+    .warn { color: var(--st-needs-you); }
+    .vars { margin: 6px 0 0 2px; display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
+    .vars code { color: var(--text-2); }
+    .switch {
+      flex: none; position: relative; width: 32px; height: 18px; padding: 0; border: none; border-radius: 9px;
+      background: #2c2c32; transition: background-color 120ms var(--ease);
+    }
+    .switch span {
+      position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4); transition: transform 120ms var(--ease);
+    }
+    .switch[aria-checked='true'] { background: var(--accent-fill); }
+    .switch[aria-checked='true'] span { transform: translateX(14px); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    @media (prefers-reduced-motion: reduce) { .switch, .switch span, input, textarea { transition: none; } }
+  `,
+})
+export class BoardSettingsComponent implements OnInit, OnDestroy {
+  /** A project's overrides; omit for the global defaults. */
+  readonly workspaceId = input<string | undefined>(undefined);
+
+  protected readonly groups = GROUPS;
+  protected readonly states = STATES;
+  protected readonly vars = PROMPT_VARS;
+
+  private readonly api = inject(HmuxApi);
+  private readonly data = signal<BoardConfigDto | null>(null);
+  protected readonly cfg = computed(() => this.data()?.effective ?? null);
+  protected readonly loadError = signal<string | null>(null);
+  protected readonly errors = signal<Record<string, string>>({});
+  protected readonly state = signal<Record<string, KeyState | undefined>>({});
+  /** Text being edited, by key; cleared once it saves. */
+  private readonly drafts = signal<Record<string, string>>({});
+  protected readonly columnNames = computed(() => {
+    const d = this.drafts()['columns'];
+    return d !== undefined ? (JSON.parse(d) as string[]) : ((this.cfg()?.['columns'] as string[] | undefined) ?? []);
+  });
+
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly fields = new Map<string, Field>(GROUPS.flatMap((g) => g.fields).map((f) => [f.key, f]));
+  private destroyed = false;
+
+  ngOnInit(): void {
+    this.api.boardConfigGet(this.workspaceId()).then(
+      (d) => this.data.set(d),
+      (e: unknown) => this.loadError.set(errText(e)),
+    );
+  }
+
+  ngOnDestroy(): void {
+    for (const k of [...this.timers.keys()]) this.flush(this.fields.get(k)!);
+    this.destroyed = true;
+  }
+
+  protected isOverridden(key: string): boolean {
+    return this.data()?.overridden.includes(key) ?? false;
+  }
+
+  protected selectValue(key: string): string {
+    const v = this.cfg()?.[key];
+    return typeof v === 'string' ? v : '';
+  }
+
+  protected draftOf(key: string): string {
+    const d = this.drafts()[key];
+    if (d !== undefined) return d;
+    const v = this.cfg()?.[key];
+    return v == null ? '' : String(v);
+  }
+
+  protected notifyHas(s: TicketState): boolean {
+    return ((this.cfg()?.['notify_on'] as string[] | undefined) ?? []).includes(s);
+  }
+
+  protected toggleNotify(s: TicketState): void {
+    const cur = (this.cfg()?.['notify_on'] as TicketState[] | undefined) ?? [];
+    const next = cur.includes(s) ? cur.filter((x) => x !== s) : STATES.map((x) => x.value).filter((x) => x === s || cur.includes(x));
+    void this.commit('notify_on', next);
+  }
+
+  protected reset(key: string): void {
+    this.setDraft(key, undefined);
+    void this.commit(key, null);
+  }
+
+  protected onText(f: Field, value: string): void {
+    this.setDraft(f.key, value);
+    clearTimeout(this.timers.get(f.key));
+    this.timers.set(f.key, setTimeout(() => this.flush(f), DEBOUNCE_MS));
+  }
+
+  protected onColumn(i: number, value: string): void {
+    const next = [...this.columnNames()];
+    next[i] = value;
+    this.setDraft('columns', JSON.stringify(next));
+    clearTimeout(this.timers.get('columns'));
+    this.timers.set('columns', setTimeout(() => this.flushColumns(), DEBOUNCE_MS));
+  }
+
+  protected flushColumns(): void {
+    this.flush(this.fields.get('columns')!);
+  }
+
+  /** Save an edited text/number/columns field now (pause, blur, or close). */
+  protected flush(f: Field): void {
+    clearTimeout(this.timers.get(f.key));
+    this.timers.delete(f.key);
+    const draft = this.drafts()[f.key];
+    if (draft === undefined) return;
+    let value: unknown;
+    switch (f.kind) {
+      case 'int':
+        value = draft.trim() === '' ? NaN : Number(draft);
+        if (!Number.isInteger(value)) {
+          this.setError(f.key, 'Enter a whole number.');
+          return;
+        }
+        break;
+      case 'opt_text':
+        value = draft.trim() === '' ? null : draft;
+        break;
+      case 'columns':
+        value = JSON.parse(draft);
+        break;
+      default:
+        value = draft;
+    }
+    void this.commit(f.key, value, draft);
+  }
+
+  /** `sent` is the draft text this value came from; it's dropped only if not edited meanwhile. */
+  protected async commit(key: string, value: unknown, sent?: string): Promise<void> {
+    this.setError(key, null);
+    this.setState(key, { kind: 'saving' });
+    try {
+      const d = await this.api.boardConfigSet(this.workspaceId(), { [key]: value });
+      if (this.destroyed) return;
+      this.data.set(d);
+      if (sent === undefined || this.drafts()[key] === sent) this.setDraft(key, undefined);
+      this.setState(key, { kind: 'saved' });
+      setTimeout(() => {
+        if (!this.destroyed && this.state()[key]?.kind === 'saved') this.setState(key, undefined);
+      }, SAVED_MS);
+    } catch (e) {
+      if (this.destroyed) return;
+      this.setState(key, undefined);
+      const errs = (e as { errors?: { key: string; message: string }[] } | null)?.errors;
+      if (errs?.length) for (const x of errs) this.setError(this.fields.has(x.key) ? x.key : key, x.message);
+      else this.setError(key, errText(e));
+    }
+  }
+
+  private setDraft(key: string, v: string | undefined): void {
+    this.drafts.update((d) => {
+      const n = { ...d };
+      if (v === undefined) delete n[key];
+      else n[key] = v;
+      return n;
+    });
+  }
+
+  private setError(key: string, msg: string | null): void {
+    this.errors.update((m) => {
+      const n = { ...m };
+      if (msg === null) delete n[key];
+      else n[key] = msg;
+      return n;
+    });
+  }
+
+  private setState(key: string, s: KeyState | undefined): void {
+    this.state.update((m) => ({ ...m, [key]: s }));
+  }
+}

@@ -397,6 +397,12 @@ pub fn handle_msg_with(
         new = Status::Idle;
         alert = None;
     }
+    // A spawned subagent finishing tells its lead, not the owner: the lead
+    // reports when the work is done. "Needs you" alerts still show.
+    if matches!(alert, Some(Alert::Done { .. })) && agent.acp.as_ref().is_some_and(|i| i.parent_id.is_some()) {
+        eventlog::log(format!("done banner suppressed {} (subagent)", msg.agent_id));
+        alert = None;
+    }
     let claude_active = agent.claude_active;
     if claude_active != was_active {
         eventlog::log(format!("claude_active {} {was_active} → {claude_active}", msg.agent_id));
@@ -791,6 +797,19 @@ mod tests {
         assert_eq!(sink.2[0].kind, "done");
         assert_eq!(sink.2[0].title, "Scran · agent 2");
         assert_eq!(sink.2[0].body, "Finished — All tests pass");
+    }
+
+    #[test]
+    fn subagent_done_raises_no_alert_but_needs_you_still_does() {
+        let f = fixture();
+        f.state.store.lock().unwrap().agent_mut(&AgentId(f.agent.clone())).unwrap().acp =
+            Some(hmux_core::store::AcpAgentInfo { parent_id: Some("lead".into()), ..Default::default() });
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, HookEvent::Stopped { last_message: Some("done".into()) }), &mut sink);
+        assert!(f.banners.lock().unwrap().is_empty());
+        assert!(sink.2.is_empty());
+        handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
+        assert_eq!(f.banners.lock().unwrap().len(), 1);
     }
 
     #[test]

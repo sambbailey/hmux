@@ -1,0 +1,455 @@
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, effect, inject, input, output, signal } from '@angular/core';
+import { HmuxApi, TicketDto, TicketState } from '../api.service';
+import { chatPaths } from '../drop';
+import { BoardDraft, BoardService } from './board.service';
+import { ReviewDrawerComponent } from './review-drawer.component';
+import { TicketCardComponent } from './ticket-card.component';
+import { TicketDraftComponent } from './ticket-draft.component';
+import { TicketDrawerComponent } from './ticket-drawer.component';
+
+/** Pixels the pointer must travel before a press becomes a drag. */
+const DRAG_THRESHOLD = 4;
+
+/** The state a drop on each column asks for (Blocked cards live in In Progress). */
+const COLUMN_STATE: TicketState[] = ['backlog', 'in_progress', 'review', 'done'];
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/**
+ * A project's ticket board: four columns, cards you drag between them (or
+ * within Backlog to reorder). A page: replaces the tab area while open. The board
+ * only changes when the backend does, so a refused drop leaves the card in
+ * place and says why through `notify`.
+ */
+@Component({
+  selector: 'hmx-board',
+  imports: [TicketCardComponent, TicketDraftComponent, TicketDrawerComponent, ReviewDrawerComponent],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { tabindex: '-1' },
+  template: `
+    <header class="head">
+      <h1 class="name">{{ workspaceName() }}</h1>
+      @if (board(); as b) {
+        @if (b.isGit) {
+          <span class="count">{{ b.running }} of {{ b.maxConcurrent }} running</span>
+        }
+      }
+      <span class="spacer"></span>
+      <button type="button" class="link" (click)="openSettings.emit()">Board settings</button>
+      @if (board()?.isGit) {
+        <button type="button" class="new-btn" [attr.aria-expanded]="formOpen()" (click)="toggleDraft()">New ticket</button>
+      }
+    </header>
+    <div class="page">
+      @if (board(); as b) {
+        @if (!b.isGit) {
+          <div class="empty">
+            <h2>This project needs a git repo for the board</h2>
+            <p>Tickets run in their own git worktrees.</p>
+            <button type="button" class="init-btn" [disabled]="initing()" (click)="initRepo()">Initialise git repo</button>
+            @if (initError()) {
+              <p class="err" role="alert">{{ initError() }}</p>
+            }
+          </div>
+        } @else {
+          <div class="work">
+            <div class="cols">
+              @for (name of b.columns; track $index; let i = $index) {
+                <section class="col" [class.over]="overCol() === i">
+                  <h2 class="col-title"><span class="t">{{ name }}</span> <span class="n">{{ column(i).length }}</span>
+                    @if (i === 0) {
+                      <button type="button" class="add-btn" aria-label="New ticket" title="New ticket" (click)="openDraft()">+</button>
+                    }
+                  </h2>
+                  <div class="cards">
+                    @if (i === 0 && formOpen()) {
+                      <hmx-ticket-draft
+                        [title]="draft().title" (titleChange)="patch({ title: $event })"
+                        [description]="draft().description" (descriptionChange)="patch({ description: $event })"
+                        [acceptance]="draft().acceptance" (acceptanceChange)="patch({ acceptance: $event })"
+                        [expanded]="draft().expanded" (expandedChange)="patch({ expanded: $event })"
+                        [creating]="creating()" [error]="createError()" (create)="create()" (cancel)="resetForm()"
+                      />
+                    }
+                    @for (t of column(i); track t.id) {
+                      <hmx-ticket-card
+                        [attr.data-id]="t.id" [ticket]="t" [now]="now()" [maxRetries]="maxRetries()"
+                        [class.lifted]="dragged()?.id === t.id" [class.insert-before]="overCard() === t.id"
+                        (pointerdown)="pointerDown(t, $event)" (click)="cardClick(t)"
+                      />
+                    }
+                  </div>
+                </section>
+              }
+            </div>
+          </div>
+        }
+      }
+      @if (selected(); as t) {
+        @if (t.state === 'review') {
+          <hmx-review-drawer [workspaceId]="workspaceId()" [ticket]="t" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
+        } @else {
+          <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
+        }
+      }
+    </div>
+  `,
+  styles: `
+    /* A page: it fills the main area (the panes stay mounted, inert, beneath it). */
+    :host { outline: none; position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; background: var(--pane-bg); }
+    button { font: inherit; color: inherit; cursor: default; }
+    .head { flex: none; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 24px; box-sizing: border-box; border-bottom: 1px solid var(--hairline); }
+    .name { margin: 0; font-size: calc(14px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
+    .count { color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
+    .spacer { flex: 1; }
+    .link { padding: 0; border: 0; background: transparent; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); text-decoration: underline; text-underline-offset: 2px; }
+    .link:hover { color: var(--text); }
+    .new-btn {
+      min-height: 28px; padding: 0 12px; border: 1px solid var(--field-border); border-radius: 6px; background: transparent;
+      color: var(--text-2); font-size: calc(12px * var(--text-scale, 1));
+    }
+    .new-btn:hover { background: var(--hover); color: var(--text); }
+    .new-btn[aria-expanded='true'] { background: var(--selected); color: var(--text); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .page { flex: 1; min-height: 0; display: flex; }
+    .work { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 16px 24px 24px; }
+    .col { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--sidebar-bg); border: 1px solid var(--hairline); border-radius: 8px; }
+    .col-title {
+      flex: none; margin: 0; padding: 10px 12px 8px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; color: var(--text-3);
+      text-transform: uppercase; letter-spacing: 0.06em;
+    }
+    .add-btn { float: right; width: 18px; height: 18px; margin: -2px -4px 0 0; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-3); font-size: 14px; line-height: 1; text-transform: none; }
+    .add-btn:hover { background: var(--hover); color: var(--text); }
+    .col-title .n { margin-left: 4px; font-weight: 400; font-variant-numeric: tabular-nums; }
+    .col.over { border-color: var(--accent); }
+    hmx-ticket-card { touch-action: none; user-select: none; -webkit-user-select: none; }
+    hmx-ticket-card.lifted { opacity: 0.4; }
+    hmx-ticket-card.insert-before { box-shadow: 0 -5px 0 -3px var(--accent); }
+    .cards { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 0 8px 8px; }
+    .empty { margin: auto; text-align: center; color: var(--text-3); }
+    .empty h2 { margin: 0 0 4px; font-size: calc(14px * var(--text-scale, 1)); font-weight: 600; color: var(--text-2); }
+    .empty p { margin: 0; }
+    .init-btn {
+      margin-top: 16px; min-height: 28px; padding: 0 14px; border: 1px solid var(--primary-bg); border-radius: 6px;
+      background: var(--primary-bg); color: var(--primary-fg); font-weight: 500; font-size: calc(12px * var(--text-scale, 1));
+    }
+    .init-btn:disabled { opacity: 0.4; }
+    .empty .err { margin-top: 8px; color: var(--danger); }
+  `,
+})
+export class BoardComponent implements OnInit {
+  private readonly api = inject(HmuxApi);
+  protected readonly svc = inject(BoardService);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+
+  /** Merge errors already toasted, by ticket id, so a refetch does not repeat one. */
+  private readonly toasted = new Map<number, string>();
+
+  constructor() {
+    // Keyboard focus moves in from the (inert) panes underneath.
+    afterNextRender(() => this.host.nativeElement.focus());
+    // A failed merge leaves the ticket in Review: say so once when the error appears.
+    effect(() => {
+      for (const t of this.board()?.tickets ?? []) {
+        const e = t.state === 'review' ? (t.lastError ?? '') : '';
+        if (e && this.toasted.get(t.id) !== e) this.notify.emit(`T-${t.id} merge failed: ${e}`);
+        if (e) this.toasted.set(t.id, e);
+        else this.toasted.delete(t.id);
+      }
+    });
+  }
+
+  readonly workspaceId = input.required<string>();
+  /** An error to show as a toast. */
+  readonly notify = output<string>();
+  /** The project's name, for the page title. */
+  readonly workspaceName = input<string>('');
+  /** Open Settings on the Board section with this project selected. */
+  readonly openSettings = output<void>();
+  /** Show this agent's tab (the app selects it and closes the board). */
+  readonly openTab = output<string>();
+
+  protected readonly board = this.svc.board;
+  protected readonly maxRetries = this.svc.maxRetries;
+  protected readonly now = signal(Date.now());
+  /** The ticket being dragged (set once the pointer has moved past the threshold). */
+  protected readonly dragged = signal<TicketDto | null>(null);
+  /** The column index under the pointer while dragging, and the Backlog card it would land before. */
+  protected readonly overCol = signal<number | null>(null);
+  protected readonly overCard = signal<number | null>(null);
+  private press: { t: TicketDto; x: number; y: number; el: HTMLElement; dx: number; dy: number; pointerId: number } | null = null;
+  private ghost: HTMLElement | null = null;
+  private suppressClick = false;
+  private stopDrag: (() => void) | null = null;
+  protected readonly selectedId = computed(() => this.svc.selectedId(this.workspaceId()));
+  /** The ticket whose drawer is open, from the live board so it follows the backend. */
+  protected readonly selected = computed(() => this.board()?.tickets.find((t) => t.id === this.selectedId()) ?? null);
+  protected readonly draft = computed(() => this.svc.draft(this.workspaceId()));
+  protected readonly formOpen = computed(() => this.draft().open);
+  protected readonly creating = signal(false);
+  protected readonly createError = signal('');
+  protected readonly initing = signal(false);
+  protected readonly initError = signal('');
+
+  private readonly byColumn = computed(() => {
+    const cols: TicketDto[][] = [[], [], [], []];
+    for (const t of this.board()?.tickets ?? []) {
+      cols[t.state === 'blocked' ? 1 : Math.max(0, COLUMN_STATE.indexOf(t.state))].push(t);
+    }
+    return cols;
+  });
+
+  ngOnInit(): void {
+    this.svc.open(this.workspaceId(), (m) => this.notify.emit(m)).catch((e) => this.notify.emit(errText(e)));
+    const tick = setInterval(() => this.now.set(Date.now()), 1000);
+    // A file dropped while the form is open adds its path to the description (the agent reads it).
+    const un = this.api.onFileDrop((e) => {
+      if (e.type === 'drop' && this.formOpen() && e.paths.length) {
+        const d = this.draft().description;
+        this.patch({ description: (d && !d.endsWith('\n') ? d + '\n' : d) + chatPaths(e.paths) });
+      }
+    });
+    this.destroyRef.onDestroy(() => {
+      clearInterval(tick);
+      this.endDrag();
+      void un.then((f) => f());
+      this.svc.close();
+    });
+  }
+
+  protected column(i: number): TicketDto[] {
+    return this.byColumn()[i] ?? [];
+  }
+
+  protected toggleDraft(): void {
+    if (this.formOpen()) this.resetForm();
+    else this.openDraft();
+  }
+
+  protected openDraft(): void {
+    this.patch({ open: true });
+  }
+
+  protected patch(p: Partial<BoardDraft>): void {
+    this.svc.patchDraft(this.workspaceId(), p);
+  }
+
+  /** Cancel or finish: the draft is discarded. */
+  protected resetForm(): void {
+    this.createError.set('');
+    this.svc.clearDraft(this.workspaceId());
+  }
+
+  protected async create(): Promise<void> {
+    const d = this.draft();
+    if (!d.title.trim() || this.creating()) return;
+    this.creating.set(true);
+    this.createError.set('');
+    try {
+      await this.svc.create(d.title, d.description, d.acceptance);
+      this.resetForm();
+    } catch (e) {
+      this.createError.set(errText(e));
+    } finally {
+      this.creating.set(false);
+    }
+  }
+
+  /** Make the project folder a git repo (after a native confirm); the board then refetches. */
+  protected async initRepo(): Promise<void> {
+    if (this.initing()) return;
+    const ok = await this.api.confirmAction(
+      'Create a git repo here and commit the current files as the first commit? Files matched by .gitignore are skipped.',
+      'Initialise',
+    );
+    if (!ok) return;
+    this.initing.set(true);
+    this.initError.set('');
+    try {
+      await this.svc.gitInit();
+      await this.svc.refetch();
+    } catch (e) {
+      this.initError.set(errText(e));
+    } finally {
+      this.initing.set(false);
+    }
+  }
+
+  protected cardClick(t: TicketDto): void {
+    if (this.suppressClick) {
+      this.suppressClick = false;
+      return;
+    }
+    this.svc.select(this.workspaceId(), t.id);
+  }
+
+  /**
+   * Cards drag with pointer events: the webview's native drag-drop handling
+   * swallows HTML5 drag events. A press only becomes a drag after moving a few
+   * pixels, so a plain click still opens the card.
+   */
+  protected pointerDown(t: TicketDto, e: PointerEvent | MouseEvent): void {
+    if (e.button !== 0 || this.press) return;
+    // Stop the press starting a text selection that spreads over the board as the card moves.
+    e.preventDefault();
+    window.getSelection()?.removeAllRanges();
+    const el = e.currentTarget as HTMLElement;
+    const r = el.getBoundingClientRect();
+    this.press = { t, x: e.clientX, y: e.clientY, el, dx: e.clientX - r.left, dy: e.clientY - r.top, pointerId: (e as PointerEvent).pointerId };
+    const move = (ev: Event) => this.pointerMove(ev as PointerEvent);
+    const up = (ev: Event) => this.pointerUp(ev as PointerEvent, true);
+    const cancel = (ev: Event) => this.pointerUp(ev as PointerEvent, false);
+    const key = (ev: Event) => {
+      if ((ev as KeyboardEvent).key === 'Escape') this.pointerUp(ev as unknown as PointerEvent, false);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
+    window.addEventListener('keydown', key, true);
+    this.stopDrag = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+      window.removeEventListener('keydown', key, true);
+    };
+  }
+
+  private pointerMove(e: PointerEvent): void {
+    const p = this.press;
+    if (!p) return;
+    if (!this.dragged()) {
+      if (Math.hypot(e.clientX - p.x, e.clientY - p.y) < DRAG_THRESHOLD) return;
+      this.beginDrag(p);
+    }
+    if (this.ghost) {
+      this.ghost.style.left = `${e.clientX - p.dx}px`;
+      this.ghost.style.top = `${e.clientY - p.dy}px`;
+    }
+    const hit = this.hitTest(e.clientX, e.clientY);
+    this.overCol.set(hit.col);
+    this.overCard.set(hit.card);
+  }
+
+  private beginDrag(p: NonNullable<typeof this.press>): void {
+    try {
+      if (!Number.isNaN(p.pointerId) && p.pointerId !== undefined) p.el.setPointerCapture?.(p.pointerId);
+    } catch {
+      /* the pointer is already gone */
+    }
+    const r = p.el.getBoundingClientRect();
+    const g = p.el.cloneNode(true) as HTMLElement;
+    g.removeAttribute('data-id');
+    g.setAttribute('aria-hidden', 'true');
+    Object.assign(g.style, {
+      position: 'fixed', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, margin: '0',
+      pointerEvents: 'none', zIndex: '60', boxShadow: 'var(--shadow-pop)', opacity: '0.95',
+    });
+    g.className = 'drag-ghost';
+    this.host.nativeElement.appendChild(g);
+    this.ghost = g;
+    this.dragged.set(p.t);
+  }
+
+  /** Which column (and, for a Backlog reorder, which card) is under the point. */
+  private hitTest(x: number, y: number): { col: number | null; card: number | null } {
+    const under = document.elementFromPoint?.(x, y) ?? null;
+    const colEl = under?.closest('.col') ?? null;
+    if (!colEl) return { col: null, card: null };
+    const col = Array.from(this.host.nativeElement.querySelectorAll('.col')).indexOf(colEl);
+    const d = this.dragged();
+    const cardEl = under?.closest('hmx-ticket-card') ?? null;
+    const id = cardEl ? Number(cardEl.getAttribute('data-id')) : NaN;
+    const card = d?.state === 'backlog' && col === 0 && !Number.isNaN(id) && id !== d.id ? id : null;
+    return { col: col < 0 ? null : col, card };
+  }
+
+  /** End the gesture: drop when `commit` and a drag was under way, abort otherwise. */
+  private pointerUp(e: PointerEvent, commit: boolean): void {
+    const d = this.dragged();
+    const hit = commit && d ? this.hitTest(e.clientX, e.clientY) : null;
+    this.endDrag();
+    if (d) this.suppressClick = true;
+    if (d && hit && hit.col !== null) this.drop(d, hit.col, hit.card);
+  }
+
+  private endDrag(): void {
+    this.stopDrag?.();
+    this.stopDrag = null;
+    try {
+      const p = this.press;
+      if (p && p.pointerId !== undefined) p.el.releasePointerCapture?.(p.pointerId);
+    } catch {
+      /* already released */
+    }
+    this.ghost?.remove();
+    this.ghost = null;
+    this.press = null;
+    this.dragged.set(null);
+    this.overCol.set(null);
+    this.overCard.set(null);
+    // A click only follows a real drag release; clear the flag if none arrives.
+    if (this.suppressClick) setTimeout(() => (this.suppressClick = false));
+  }
+
+  private drop(d: TicketDto, col: number, targetId: number | null): void {
+    if (d.state === 'backlog' && col === 0) {
+      if (targetId === null) return;
+      const ids = this.column(0).map((t) => t.id).filter((id) => id !== d.id);
+      ids.splice(this.column(0).findIndex((t) => t.id === targetId), 0, d.id);
+      void this.run(() => this.svc.reorder(ids));
+      return;
+    }
+    const to = COLUMN_STATE[col];
+    if (!to) return;
+    const call = this.dropAction(d, to);
+    if (call) void this.run(call);
+    else if (!this.sameColumn(d, to)) this.notify.emit(`Can't move a ticket from ${this.columnName(d.state)} to ${this.columnName(to)}`);
+  }
+
+  private sameColumn(d: TicketDto, to: TicketState): boolean {
+    return d.state === to || (d.state === 'blocked' && to === 'in_progress');
+  }
+
+  private columnName(state: TicketState): string {
+    const i = state === 'blocked' ? 1 : COLUMN_STATE.indexOf(state);
+    return this.board()?.columns[i] ?? state;
+  }
+
+  /**
+   * What a drop asks of the backend, or null when it can't be allowed (the
+   * card stays put): Backlog -> In Progress starts the ticket, Review ->
+   * Done approves, anything -> Backlog resets. A blocked card already sits in
+   * In Progress.
+   */
+  private dropAction(d: TicketDto, to: TicketState): (() => Promise<void>) | null {
+    if (this.sameColumn(d, to)) return null;
+    if (to === 'in_progress' && d.state === 'backlog') return () => this.svc.start(d.id);
+    if (to === 'done' && d.state === 'review') {
+      return () => this.confirmThen(`Approve T-${d.id} and merge it into the base branch?`, 'Merge', () => this.svc.move(d.id, 'done'));
+    }
+    if (to === 'backlog') {
+      const msg = `Reset T-${d.id} to Backlog? This stops its agent and will delete its worktree and branch, including any commits.`;
+      return () => this.confirmThen(msg, 'Reset', () => this.svc.move(d.id, 'backlog'));
+    }
+    return null;
+  }
+
+  /** Ask first (native dialog); declining does nothing. */
+  private async confirmThen(message: string, okLabel: string, f: () => Promise<void>): Promise<void> {
+    if (await this.api.confirmAction(message, okLabel)) await f();
+  }
+
+  /** Run an action; a refusal toasts its reason and refetches so the board shows the truth. */
+  private async run(f: () => Promise<void>): Promise<void> {
+    try {
+      await f();
+    } catch (e) {
+      this.notify.emit(errText(e));
+      void this.svc.refetch().catch(() => {});
+    }
+  }
+}

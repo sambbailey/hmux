@@ -1,0 +1,1198 @@
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use super::*;
+use crate::tickets::fake_host::{FakeHost, HostCall};
+use crate::tickets::machine::Input;
+use crate::tickets::{config, git};
+use crate::tickets::{CreatedBy, NewTicket, TicketState};
+
+const P: &str = "p";
+
+fn run_git(dir: &Path, args: &[&str]) {
+    let st = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(st.success(), "git {args:?}");
+}
+
+struct Env {
+    _repo: tempfile::TempDir,
+    _wt: tempfile::TempDir,
+    repo_path: std::path::PathBuf,
+    host: Arc<FakeHost>,
+    eng: TicketEngine,
+}
+
+fn env_with(cfg: Value, project_dir: Option<&dyn Fn(&Path) -> std::path::PathBuf>) -> Option<Env> {
+    if Command::new("git").arg("--version").output().is_err() {
+        println!("git not available; skipping");
+        return None;
+    }
+    let repo = tempfile::tempdir().unwrap();
+    let wt = tempfile::tempdir().unwrap();
+    run_git(repo.path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.path().join("a.txt"), "a\n").unwrap();
+    run_git(repo.path(), &["add", "."]);
+    run_git(repo.path(), &["commit", "-q", "-m", "init"]);
+    let repo_path = repo.path().canonicalize().unwrap();
+    let dir = project_dir.map_or(repo_path.clone(), |f| f(&repo_path));
+    let host = Arc::new(FakeHost::new(Some(dir), wt.path().to_path_buf()));
+    let mut db = Db::open_in_memory().unwrap();
+    config::save_override(&mut db, Some(P), &cfg).unwrap();
+    let eng = TicketEngine::new(db, host.clone());
+    Some(Env {
+        _repo: repo,
+        _wt: wt,
+        repo_path,
+        host,
+        eng,
+    })
+}
+
+fn env(cfg: Value) -> Option<Env> {
+    env_with(cfg, None)
+}
+
+fn nt(title: &str, proposed: bool) -> NewTicket {
+    NewTicket {
+        title: title.into(),
+        description: "desc".into(),
+        acceptance: String::new(),
+        created_by: CreatedBy::User,
+        proposed,
+    }
+}
+
+fn state(e: &Env, id: u32) -> Ticket {
+    e.eng.detail(P, id).unwrap().ticket
+}
+
+fn submit() -> Input {
+    Input::Submit {
+        summary: "done".into(),
+        has_commits: true,
+        dirty: false,
+    }
+}
+
+fn prompts(e: &Env) -> Vec<String> {
+    e.host
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            HostCall::Prompt { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn autostart_respects_max_concurrent() {
+    let Some(e) = env(json!({"max_concurrent": 2})) else {
+        return;
+    };
+    for n in 1..=3 {
+        e.eng.create(P, nt(&format!("job {n}"), false)).unwrap();
+    }
+    e.eng.idle();
+    let states: Vec<_> = (1..=3).map(|i| state(&e, i).state).collect();
+    assert_eq!(
+        states,
+        [
+            TicketState::InProgress,
+            TicketState::InProgress,
+            TicketState::Backlog
+        ]
+    );
+    e.eng.input(P, 1, submit()).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+    assert_eq!(state(&e, 3).state, TicketState::InProgress);
+}
+
+#[test]
+fn proposed_ticket_not_autostarted() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("idea", true)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+    e.eng.create(P, nt("real", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+}
+
+#[test]
+fn start_creates_worktree_from_base_and_prompts() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("Add widget", false)).unwrap();
+    e.eng.idle();
+    let d = e.eng.detail(P, 1).unwrap();
+    let run = d.run.expect("run");
+    assert_eq!(d.ticket.state, TicketState::InProgress);
+    assert_eq!(run.agent_id, "agent-1");
+    assert!(
+        run.branch.starts_with("hmux/t-1-add-widget"),
+        "{}",
+        run.branch
+    );
+    assert_eq!(run.base_sha, git::rev(&e.repo_path, "main").unwrap());
+    assert!(run.worktree_path.join("a.txt").exists());
+    let cwd = e.host.calls().into_iter().find_map(|c| match c {
+        HostCall::CreateTab { cwd, .. } => Some(cwd),
+        _ => None,
+    });
+    assert!(cwd.unwrap().starts_with(e._wt.path()));
+    assert!(prompts(&e).iter().any(|p| p.contains("Add widget")));
+    // base branch was pinned into the project override
+    let base = e.eng.with_db(|db| config::load(db, P).unwrap().base_branch);
+    assert_eq!(base.as_deref(), Some("main"));
+}
+
+#[test]
+fn setup_failure_blocks_with_tail() {
+    let Some(e) = env(json!({"setup_command": "echo boom-tail; exit 3"})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    let r = t.blocked_reason.unwrap();
+    assert!(r.starts_with("error: setup failed"), "{r}");
+    assert!(r.contains("boom-tail"), "{r}");
+    assert!(!e
+        .host
+        .calls()
+        .iter()
+        .any(|c| matches!(c, HostCall::CreateTab { .. })));
+}
+
+#[test]
+fn non_repo_project_blocks() {
+    let plain = tempfile::tempdir().unwrap();
+    let pp = plain.path().to_path_buf();
+    let Some(e) = env_with(json!({}), Some(&move |_| pp.clone())) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert!(t.blocked_reason.unwrap().contains("needs a git repo"));
+}
+
+#[test]
+fn bypass_mode_never_blocks_on_permission() {
+    let Some(e) = env(json!({"permission_mode": "bypass_permissions", "blocked_after_secs": 1}))
+    else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    e.eng
+        .on_agent_event("agent-1", AgentEvent::PermissionOpened);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn stale_permission_blocks_in_default_mode() {
+    let Some(e) = env(json!({"permission_mode": "default", "blocked_after_secs": 1})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    e.eng
+        .on_agent_event("agent-1", AgentEvent::PermissionOpened);
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    std::thread::sleep(Duration::from_millis(1500));
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert!(t.blocked_reason.unwrap().starts_with("permission"));
+    let needs = |on| HostCall::NeedsYou {
+        agent: "agent-1".into(),
+        on,
+    };
+    assert!(e.host.calls().contains(&needs(true)));
+    e.eng
+        .on_agent_event("agent-1", AgentEvent::PermissionClosed);
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert!(e.host.calls().contains(&needs(false)));
+}
+
+#[test]
+fn closed_permission_does_not_fire_stale() {
+    let Some(e) = env(json!({"permission_mode": "default", "blocked_after_secs": 1})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    e.eng
+        .on_agent_event("agent-1", AgentEvent::PermissionOpened);
+    e.eng
+        .on_agent_event("agent-1", AgentEvent::PermissionClosed);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn checks_run_in_worktree_and_record() {
+    let Some(e) = env(json!({"check_command": "test -f done.txt"})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    std::fs::write(run.worktree_path.join("done.txt"), "ok\n").unwrap();
+    run_git(&run.worktree_path, &["add", "."]);
+    run_git(&run.worktree_path, &["commit", "-q", "-m", "done"]);
+    let t = e.eng.input(P, 1, submit()).unwrap();
+    assert_eq!(t.sub_status.as_deref(), Some("running checks"));
+    e.eng.idle();
+    let d = e.eng.detail(P, 1).unwrap();
+    assert_eq!(d.ticket.state, TicketState::Review);
+    assert_eq!(d.checks.len(), 1);
+    assert_eq!(d.checks[0].exit_code, Some(0));
+    assert_eq!(d.checks[0].command, "test -f done.txt");
+}
+
+#[test]
+fn failing_checks_prompt_with_output_and_count() {
+    let Some(e) = env(json!({"check_command": "echo nope-output; exit 1"})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    e.eng.input(P, 1, submit()).unwrap();
+    e.eng.idle();
+    let d = e.eng.detail(P, 1).unwrap();
+    assert_eq!(d.ticket.state, TicketState::InProgress);
+    assert_eq!(d.run.unwrap().check_failures, 1);
+    assert!(prompts(&e).iter().any(|p| p.contains("nope-output")));
+}
+
+#[test]
+fn running_run_keeps_its_config_snapshot() {
+    let Some(e) = env(json!({"nudge_prompt": "SNAPSHOT nudge for {{id}}"})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    e.eng.with_db(|db| {
+        config::save_override(db, Some(P), &json!({"nudge_prompt": "CHANGED"})).unwrap()
+    });
+    e.eng.on_agent_event("agent-1", AgentEvent::TurnEnded);
+    let ps = prompts(&e);
+    assert!(ps.iter().any(|p| p == "SNAPSHOT nudge for 1"), "{ps:?}");
+    assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().nudges, 1);
+}
+
+#[test]
+fn effect_failure_blocks_with_error() {
+    let Some(e) = env(json!({})) else { return };
+    e.host.fail_prompts.store(true, Ordering::SeqCst);
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert_eq!(t.blocked_reason.as_deref(), Some("error: prompt refused"));
+    assert!(e
+        .eng
+        .detail(P, 1)
+        .unwrap()
+        .events
+        .iter()
+        .any(|ev| ev.kind == "error"));
+}
+
+#[test]
+fn exit_event_blocks_and_unknown_agent_is_ignored() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    e.eng.on_agent_event("stranger", AgentEvent::TurnEnded);
+    e.eng.on_agent_event(
+        "agent-1",
+        AgentEvent::Exited {
+            error: Some("kaput".into()),
+        },
+    );
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert_eq!(t.blocked_reason.as_deref(), Some("error: kaput"));
+}
+
+#[test]
+fn reset_ends_run_and_removes_worktree() {
+    let Some(e) = env(json!({"auto_start": false})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+    e.eng.input(P, 1, Input::Start).unwrap();
+    e.eng.idle();
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+    assert!(!run.worktree_path.exists());
+    assert!(e.host.calls().contains(&HostCall::Stop("agent-1".into())));
+    assert!(e.eng.detail(P, 1).unwrap().run.is_none());
+    assert!(git::rev(&e.repo_path, &run.branch).is_err());
+}
+
+#[test]
+fn reset_during_setup_leaves_no_orphan() {
+    let Some(e) = env(json!({"auto_start": false, "setup_command": "sleep 1"})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.input(P, 1, Input::Start).unwrap();
+    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+    e.eng.idle();
+    let d = e.eng.detail(P, 1).unwrap();
+    assert_eq!(d.ticket.state, TicketState::Backlog);
+    assert!(d.run.is_none(), "orphan run");
+    let leftovers = std::fs::read_dir(e._wt.path()).unwrap().count();
+    assert_eq!(leftovers, 0, "worktree dir left behind");
+    let branches = Command::new("git")
+        .arg("-C")
+        .arg(&e.repo_path)
+        .args(["branch", "--list", "hmux/*"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&branches.stdout).trim().is_empty());
+    assert!(prompts(&e).is_empty(), "no prompt for a reset ticket");
+}
+
+#[test]
+fn worker_panic_blocks_ticket() {
+    let Some(e) = env(json!({})) else { return };
+    e.host.panic_on_create_tab.store(true, Ordering::SeqCst);
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert!(t.blocked_reason.unwrap().starts_with("error: "));
+}
+
+// ---- Task 9: approve / merge / behind-base ----
+
+fn work(e: &Env, id: u32, file: &str, body: &str) {
+    let run = e.eng.detail(P, id).unwrap().run.unwrap();
+    std::fs::write(run.worktree_path.join(file), body).unwrap();
+    run_git(&run.worktree_path, &["add", "."]);
+    run_git(&run.worktree_path, &["commit", "-q", "-m", "work"]);
+}
+
+fn to_review(e: &Env, id: u32, file: &str, body: &str) {
+    work(e, id, file, body);
+    e.eng.input(P, id, submit()).unwrap();
+    e.eng.idle();
+    assert_eq!(state(e, id).state, TicketState::Review, "T-{id} in review");
+}
+
+fn base_sha(e: &Env) -> String {
+    git::rev(&e.repo_path, "main").unwrap()
+}
+
+fn branch_exists(e: &Env, branch: &str) -> bool {
+    git::rev(&e.repo_path, &format!("refs/heads/{branch}")).is_ok()
+}
+
+#[test]
+fn approve_merges_and_cleans_up() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("Add widget", false)).unwrap();
+    e.eng.idle();
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    to_review(&e, 1, "b.txt", "b\n");
+    let t = e.eng.approve(P, 1).unwrap();
+    assert_eq!(t.sub_status.as_deref(), Some("merging"));
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    let subject = Command::new("git")
+        .arg("-C")
+        .arg(&e.repo_path)
+        .args(["log", "-1", "--format=%s", "main"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&subject.stdout).trim(),
+        "T-1: Add widget"
+    );
+    assert!(e.repo_path.join("b.txt").exists());
+    assert!(!run.worktree_path.exists(), "worktree removed");
+    assert!(!branch_exists(&e, &run.branch), "branch deleted");
+    assert!(e
+        .host
+        .calls()
+        .contains(&HostCall::Archive("agent-1".into())));
+    assert!(e.eng.detail(P, 1).unwrap().run.is_none());
+}
+
+#[test]
+fn second_conflicting_approve_leaves_base_untouched() {
+    let Some(e) = env(json!({"rebase_prompt": "REBASE T-{{id}}"})) else {
+        return;
+    };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "a.txt", "one\n");
+    to_review(&e, 2, "a.txt", "two\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    let after_first = base_sha(&e);
+    let t2 = state(&e, 2);
+    assert!(t2.behind_base, "flagged behind base");
+    assert_eq!(t2.state, TicketState::InProgress, "sent back to rebase");
+    assert!(
+        prompts(&e).iter().any(|p| p == "REBASE T-2"),
+        "{:?}",
+        prompts(&e)
+    );
+    // Approving before the rebase must not touch base.
+    let _ = e.eng.approve(P, 2);
+    e.eng.idle();
+    assert_eq!(base_sha(&e), after_first);
+    assert_ne!(state(&e, 2).state, TicketState::Done);
+}
+
+#[test]
+fn behind_base_approve_and_manual_done_trigger_rebase_flow_not_merge() {
+    let Some(e) = env(json!({"auto_rebase_on_behind": false})) else {
+        return;
+    };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "x.txt", "x\n");
+    to_review(&e, 2, "y.txt", "y\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    let after_first = base_sha(&e);
+    let t2 = state(&e, 2);
+    assert_eq!(t2.state, TicketState::Review);
+    assert!(t2.behind_base);
+    let t = e.eng.approve(P, 2).unwrap();
+    assert_eq!(t.state, TicketState::Review);
+    assert!(t.behind_base);
+    assert_eq!(t.sub_status, None);
+    let t = e
+        .eng
+        .input(
+            P,
+            2,
+            Input::ManualMove {
+                to: TicketState::Done,
+            },
+        )
+        .unwrap();
+    assert_eq!(t.state, TicketState::Review);
+    e.eng.idle();
+    assert_eq!(base_sha(&e), after_first);
+}
+
+#[test]
+fn dirty_checkout_keeps_review_with_error() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
+    let before = base_sha(&e);
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    let d = e.eng.detail(P, 1).unwrap();
+    assert_eq!(d.ticket.state, TicketState::Review);
+    assert_eq!(d.ticket.sub_status, None);
+    let err = d
+        .events
+        .iter()
+        .find(|ev| ev.kind == "merge_error")
+        .expect("merge_error event");
+    let msg = err.payload.to_string();
+    assert!(msg.contains("commit or stash in"), "{msg}");
+    assert_eq!(base_sha(&e), before);
+    assert_eq!(
+        std::fs::read_to_string(e.repo_path.join("a.txt")).unwrap(),
+        "dirty\n"
+    );
+}
+
+#[test]
+fn non_conflicting_others_flagged_behind_base() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    for n in ["one", "two", "three"] {
+        e.eng.create(P, nt(n, false)).unwrap();
+    }
+    e.eng.idle();
+    to_review(&e, 1, "x.txt", "x\n");
+    work(&e, 2, "y.txt", "y\n"); // still in progress, branch lacks the new base
+                                 // T-3 has no commits and stays in progress too.
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert!(state(&e, 2).behind_base);
+    assert!(state(&e, 3).behind_base);
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(!state(&e, 1).behind_base);
+}
+
+#[test]
+fn approve_reruns_checks_and_failure_sends_back() {
+    let flag = tempfile::tempdir().unwrap();
+    let flag_file = flag.path().join("broken");
+    let cmd = format!("test ! -f {}", flag_file.display());
+    let Some(e) = env(json!({
+        "check_command": cmd,
+        "rerun_checks_before_merge": "always",
+    })) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    std::fs::write(&flag_file, "x").unwrap();
+    let before = base_sha(&e);
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    let d = e.eng.detail(P, 1).unwrap();
+    assert_eq!(d.ticket.state, TicketState::InProgress);
+    assert_eq!(d.checks.len(), 2, "submit run + pre-merge run");
+    assert_eq!(base_sha(&e), before);
+    assert!(prompts(&e).len() >= 2, "checks_failed prompt sent");
+    // Fixed: resubmit, approve, merged.
+    std::fs::remove_file(&flag_file).unwrap();
+    work(&e, 1, "c.txt", "c\n");
+    e.eng.input(P, 1, submit()).unwrap();
+    e.eng.idle();
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+#[test]
+fn reviewed_sha_set_on_send_back() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    // First review: no baseline yet.
+    assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().reviewed_sha, None);
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    let tip = git::rev(&e.repo_path, &run.branch).unwrap();
+    e.eng
+        .input(
+            P,
+            1,
+            Input::SendBack {
+                notes: "more".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        e.eng.detail(P, 1).unwrap().run.unwrap().reviewed_sha,
+        Some(tip.clone())
+    );
+    // Work continues; a second review does not move the baseline.
+    to_review(&e, 1, "c.txt", "c\n");
+    assert_eq!(
+        e.eng.detail(P, 1).unwrap().run.unwrap().reviewed_sha,
+        Some(tip)
+    );
+}
+
+#[test]
+fn notify_carries_the_runs_agent_id() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    assert!(e.host.calls().contains(&HostCall::Notify {
+        id: 1,
+        agent: Some("agent-1".into()),
+        state: TicketState::Review
+    }));
+}
+
+#[test]
+fn resubmit_clears_behind_base_only_when_branch_contains_base() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "x.txt", "x\n");
+    work(&e, 2, "y.txt", "y\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert!(state(&e, 2).behind_base);
+    // Resubmit without rebasing: still behind.
+    e.eng.input(P, 2, submit()).unwrap();
+    e.eng.idle();
+    let t = state(&e, 2);
+    assert_eq!(t.state, TicketState::Review);
+    assert!(t.behind_base, "branch still lacks base");
+    // Rebase onto base, back to work, resubmit: flag clears.
+    e.eng
+        .input(P, 2, Input::SendBack { notes: "go".into() })
+        .unwrap();
+    let run = e.eng.detail(P, 2).unwrap().run.unwrap();
+    run_git(&run.worktree_path, &["rebase", "-q", "main"]);
+    e.eng.input(P, 2, submit()).unwrap();
+    e.eng.idle();
+    let t = state(&e, 2);
+    assert_eq!(t.state, TicketState::Review);
+    assert!(!t.behind_base);
+}
+
+#[test]
+fn run_exists_before_the_first_prompt() {
+    let Some(e) = env(json!({})) else { return };
+    let seen: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+    let (eng, rec) = (e.eng.clone(), seen.clone());
+    *e.host.on_prompt.lock().unwrap() = Some(Box::new(move |agent| {
+        let has_run = eng.with_db(|db| db.run_by_agent(agent).unwrap().is_some());
+        rec.lock().unwrap().push(has_run);
+    }));
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(*seen.lock().unwrap(), [true], "first prompt saw its run");
+}
+
+// ---- Fix round 1: merges are serialized per repo ----
+
+#[test]
+fn merge_rechecks_base_inside_the_lock() {
+    // T-2's pre-merge checks are slow (a marker file in its branch); T-1 merges meanwhile.
+    let Some(e) = env(json!({
+        "check_command": "test ! -f slow || sleep 1",
+        "rerun_checks_before_merge": "always",
+    })) else {
+        return;
+    };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "x.txt", "x\n");
+    to_review(&e, 2, "slow", "y\n");
+    e.eng.approve(P, 2).unwrap(); // up-front check passes: base has not moved yet
+    e.eng.approve(P, 1).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        state(&e, 1).state,
+        TicketState::Done,
+        "T-1 merged while T-2 checks"
+    );
+    let after_first = base_sha(&e);
+    e.eng.idle();
+    assert_eq!(
+        base_sha(&e),
+        after_first,
+        "T-2 must not merge onto a moved base"
+    );
+    let t2 = state(&e, 2);
+    assert_ne!(t2.state, TicketState::Done);
+    assert_eq!(t2.sub_status, None);
+    assert!(t2.behind_base);
+}
+
+#[test]
+fn simultaneous_approves_both_land() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "x.txt", "x\n");
+    to_review(&e, 2, "y.txt", "y\n");
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        for id in [1, 2] {
+            let (eng, b) = (&e.eng, &barrier);
+            s.spawn(move || {
+                b.wait();
+                let _ = eng.approve(P, id);
+            });
+        }
+    });
+    e.eng.idle();
+    // Whoever lost the race is sent to rebase; finish it the way the agent would.
+    for id in [1, 2] {
+        if state(&e, id).state == TicketState::Done {
+            continue;
+        }
+        let run = e.eng.detail(P, id).unwrap().run.unwrap();
+        run_git(&run.worktree_path, &["rebase", "-q", "main"]);
+        if state(&e, id).state == TicketState::Review {
+            e.eng
+                .input(P, id, Input::SendBack { notes: "r".into() })
+                .unwrap();
+        }
+        e.eng.input(P, id, submit()).unwrap();
+        e.eng.idle();
+        e.eng.approve(P, id).unwrap();
+        e.eng.idle();
+    }
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    assert!(e.repo_path.join("x.txt").exists() && e.repo_path.join("y.txt").exists());
+    let merges = Command::new("git")
+        .arg("-C")
+        .arg(&e.repo_path)
+        .args(["log", "--merges", "--format=%s", "main"])
+        .output()
+        .unwrap();
+    let merges = String::from_utf8_lossy(&merges.stdout).to_string();
+    assert!(
+        merges.contains("T-1: one") && merges.contains("T-2: two"),
+        "{merges}"
+    );
+}
+
+#[test]
+fn merge_worker_error_does_not_stick() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    *e.host.project_dir.lock().unwrap() = None;
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert_eq!(t.sub_status, None);
+    assert!(t.blocked_reason.unwrap().starts_with("error: "));
+}
+
+// ---- Task 10: restart reconcile and notifications ----
+
+fn started(cfg: Value) -> Option<Env> {
+    let e = env(cfg)?;
+    e.eng.create(P, nt("Add widget", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    Some(e)
+}
+
+/// Force a ticket's sub_status as a crash mid-effect would have left it.
+fn leave_sub_status(e: &Env, id: u32, sub: &str) {
+    e.eng
+        .with_db(|db| {
+            db.transition(P, id, |t| {
+                t.sub_status = Some(sub.to_string());
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+}
+
+#[test]
+fn reconcile_marks_dead_runs_blocked() {
+    let Some(e) = started(json!({})) else { return };
+    e.host.mark_dead("agent-1");
+    e.eng.reconcile_all();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert!(
+        t.blocked_reason.unwrap().contains("hmux restarted"),
+        "reason names the restart"
+    );
+}
+
+#[test]
+fn reconcile_leaves_live_runs_alone() {
+    let Some(e) = started(json!({})) else { return };
+    e.eng.reconcile_all();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn reconcile_auto_resume() {
+    let Some(e) = started(json!({"on_restart": "auto_resume"})) else {
+        return;
+    };
+    e.host.mark_dead("agent-1");
+    e.eng.reconcile_all();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    use crate::tickets::host::TicketHost;
+    assert!(e.host.tab_alive("agent-1"), "tab resumed");
+}
+
+#[test]
+fn reconcile_missing_worktree() {
+    let Some(e) = started(json!({})) else { return };
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    std::fs::remove_dir_all(&run.worktree_path).unwrap();
+    e.eng.reconcile_all();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert!(t.blocked_reason.unwrap().contains("worktree missing"));
+}
+
+#[test]
+fn review_survives_restart() {
+    let Some(e) = started(json!({})) else { return };
+    to_review(&e, 1, "b.txt", "b\n");
+    e.host.mark_dead("agent-1");
+    e.eng.reconcile_all();
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+}
+
+#[test]
+fn blocked_raises_needs_you() {
+    let Some(e) = started(json!({})) else { return };
+    e.eng
+        .on_agent_event("agent-1", AgentEvent::Exited { error: None });
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    let calls = e.host.calls();
+    assert!(calls.contains(&HostCall::NeedsYou {
+        agent: "agent-1".into(),
+        on: true
+    }));
+    assert!(calls.contains(&HostCall::Notify {
+        id: 1,
+        agent: Some("agent-1".into()),
+        state: TicketState::Blocked
+    }));
+    e.eng.input(P, 1, Input::Resume { note: None }).unwrap();
+    assert!(e.host.calls().contains(&HostCall::NeedsYou {
+        agent: "agent-1".into(),
+        on: false
+    }));
+}
+
+#[test]
+fn reconcile_notifies_when_it_blocks() {
+    let Some(e) = started(json!({})) else { return };
+    e.host.mark_dead("agent-1");
+    e.eng.reconcile_all();
+    let calls = e.host.calls();
+    assert!(calls.contains(&HostCall::NeedsYou {
+        agent: "agent-1".into(),
+        on: true
+    }));
+    assert!(calls.contains(&HostCall::Notify {
+        id: 1,
+        agent: Some("agent-1".into()),
+        state: TicketState::Blocked
+    }));
+}
+
+#[test]
+fn reconcile_resumes_interrupted_merge() {
+    let Some(e) = started(json!({})) else { return };
+    to_review(&e, 1, "b.txt", "b\n");
+    leave_sub_status(&e, 1, "merging");
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(e.repo_path.join("b.txt").exists(), "merged into base");
+}
+
+#[test]
+fn reconcile_interrupted_merge_already_landed() {
+    let Some(e) = started(json!({})) else { return };
+    to_review(&e, 1, "b.txt", "b\n");
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    run_git(
+        &e.repo_path,
+        &["merge", "-q", "--no-ff", "-m", "m", &run.branch],
+    );
+    leave_sub_status(&e, 1, "merging");
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+#[test]
+fn reconcile_interrupted_checks() {
+    let Some(e) = started(json!({"check_command": "true"})) else {
+        return;
+    };
+    work(&e, 1, "w.txt", "w\n");
+    leave_sub_status(&e, 1, "running checks");
+    e.eng.reconcile_all();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert!(t.sub_status.is_none());
+    assert!(t
+        .blocked_reason
+        .unwrap()
+        .contains("hmux restarted during checks"));
+}
+
+#[test]
+fn reconcile_interrupted_checks_auto_resume_resubmits() {
+    let Some(e) = started(json!({"check_command": "true", "on_restart": "auto_resume"})) else {
+        return;
+    };
+    work(&e, 1, "w.txt", "w\n");
+    leave_sub_status(&e, 1, "running checks");
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+}
+
+#[test]
+fn reconcile_sweeps_orphan_worktree() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("held", true)).unwrap(); // T-1 stays in Backlog
+    e.eng.create(P, nt("live", false)).unwrap(); // T-2 runs
+    e.eng.idle();
+    let root = e.host.worktree_root.clone();
+    let orphan = crate::acp_runtime::worktree::create_from(
+        &e.repo_path,
+        &root,
+        "hmux/t-1-held",
+        "HEAD",
+        &e.repo_path,
+    )
+    .unwrap();
+    let foreign = crate::acp_runtime::worktree::create_from(
+        &e.repo_path,
+        &root,
+        "feature/other",
+        "HEAD",
+        &e.repo_path,
+    )
+    .unwrap();
+    let live = e.eng.detail(P, 2).unwrap().run.unwrap();
+    e.eng.reconcile_all();
+    assert!(!orphan.path.exists(), "orphan dir removed");
+    assert!(!branch_exists(&e, &orphan.branch), "orphan branch removed");
+    assert!(foreign.path.exists(), "non-ticket worktree kept");
+    assert!(live.worktree_path.exists(), "live run kept");
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+}
+
+// ---- Task 10 fix round 1 ----
+
+fn held_with_orphan(cfg: Value) -> Option<(Env, hmux_core::store::AgentWorktree)> {
+    let e = env(cfg)?;
+    e.eng.create(P, nt("held", true)).unwrap(); // T-1 stays in Backlog
+    e.eng.idle();
+    let wt = crate::acp_runtime::worktree::create_from(
+        &e.repo_path,
+        &e.host.worktree_root,
+        "hmux/t-1-held",
+        "HEAD",
+        &e.repo_path,
+    )
+    .unwrap();
+    Some((e, wt))
+}
+
+#[test]
+fn sweep_keeps_dirty_worktree() {
+    let Some((e, wt)) = held_with_orphan(json!({})) else {
+        return;
+    };
+    std::fs::write(wt.path.join("a.txt"), "edited\n").unwrap();
+    e.eng.reconcile_all();
+    assert!(wt.path.exists(), "uncommitted work kept");
+    assert!(branch_exists(&e, &wt.branch));
+}
+
+#[test]
+fn sweep_keeps_unmerged_commits() {
+    let Some((e, wt)) = held_with_orphan(json!({})) else {
+        return;
+    };
+    std::fs::write(wt.path.join("new.txt"), "n\n").unwrap();
+    run_git(&wt.path, &["add", "."]);
+    run_git(&wt.path, &["commit", "-q", "-m", "unmerged"]);
+    e.eng.reconcile_all();
+    assert!(wt.path.exists(), "unmerged commits kept");
+    assert!(branch_exists(&e, &wt.branch));
+}
+
+#[test]
+fn sweep_keeps_branch_when_delete_branch_off() {
+    let Some(e) = started(json!({"delete_branch_on_merge": false})) else {
+        return;
+    };
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    to_review(&e, 1, "b.txt", "b\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(branch_exists(&e, &run.branch), "branch kept after merge");
+    // Leave a clean checkout of the kept branch behind, as a crash would.
+    run_git(
+        &e.repo_path,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            run.worktree_path.to_str().unwrap(),
+            &run.branch,
+        ],
+    );
+    e.eng.reconcile_all();
+    assert!(!run.worktree_path.exists(), "clean worktree removed");
+    assert!(
+        branch_exists(&e, &run.branch),
+        "kept branch survives the sweep"
+    );
+}
+
+#[test]
+fn reconcile_skips_ticket_started_concurrently() {
+    let Some(e) = env(json!({"auto_start": false})) else {
+        return;
+    };
+    e.eng.create(P, nt("racing", false)).unwrap();
+    e.eng
+        .with_db(|db| {
+            db.transition(P, 1, |t| {
+                t.state = TicketState::InProgress;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    // The scheduler holds `sched` while it starts a ticket; reconcile must wait
+    // for it and then see the run the start produced.
+    let guard = lock(&e.eng.inner.sched);
+    let eng = e.eng.clone();
+    let h = std::thread::spawn(move || eng.reconcile_all());
+    std::thread::sleep(Duration::from_millis(200));
+    let run = crate::tickets::Run {
+        id: 0,
+        ticket_id: 1,
+        project_id: P.into(),
+        agent_id: "agent-x".into(),
+        branch: "hmux/t-1-racing".into(),
+        worktree_path: e.repo_path.clone(),
+        base_sha: base_sha(&e),
+        config_json: serde_json::to_string(&config::BoardConfig::default()).unwrap(),
+        started_ms: 1,
+        ended_ms: None,
+        outcome: None,
+        nudges: 0,
+        check_failures: 0,
+        created_count: 0,
+        reviewed_sha: None,
+    };
+    e.eng.with_db(|db| db.insert_run(&run)).unwrap();
+    drop(guard);
+    h.join().unwrap();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn owner_message_resumes_blocked_ticket_without_extra_prompt() {
+    let Some(e) = started(json!({})) else { return };
+    e.eng
+        .on_agent_event("agent-1", AgentEvent::Exited { error: None });
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    let before = prompts(&e).len();
+    e.eng.on_owner_message("agent-1", "keep going");
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::InProgress);
+    assert_eq!(prompts(&e).len(), before, "engine must not prompt");
+    assert!(e.host.calls().contains(&HostCall::NeedsYou {
+        agent: "agent-1".into(),
+        on: false
+    }));
+}
+
+#[test]
+fn owner_message_answers_ask_block() {
+    let Some(e) = started(json!({})) else { return };
+    e.eng
+        .input(
+            P,
+            1,
+            Input::Ask {
+                question: "which db?".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    e.eng.on_owner_message("agent-1", "postgres");
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    let d = e.eng.detail(P, 1).unwrap();
+    assert!(d.events.iter().any(|ev| ev.kind == "answer"));
+}
+
+#[test]
+fn owner_message_ignored_unless_blocked_or_not_a_ticket() {
+    let Some(e) = started(json!({})) else { return };
+    e.eng.on_owner_message("agent-1", "hi");
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    e.eng.on_owner_message("not-a-ticket-tab", "hi");
+}
+
+#[test]
+fn resume_with_note_prompts_the_agent() {
+    let Some(e) = started(json!({})) else { return };
+    e.eng
+        .on_agent_event("agent-1", AgentEvent::Exited { error: None });
+    e.eng
+        .input(
+            P,
+            1,
+            Input::Resume {
+                note: Some("try again".into()),
+            },
+        )
+        .unwrap();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert!(prompts(&e).iter().any(|p| p.contains("try again")));
+}
+
+#[test]
+fn owner_stop_and_tab_close_block_the_ticket() {
+    let Some(e) = started(json!({})) else { return };
+    e.eng.on_agent_event("agent-1", AgentEvent::OwnerStopped);
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert!(t.blocked_reason.unwrap().contains("stopped by you"));
+
+    let Some(e) = started(json!({})) else { return };
+    e.eng.on_agent_event(
+        "agent-1",
+        AgentEvent::Exited {
+            error: Some("tab closed".into()),
+        },
+    );
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert!(t.blocked_reason.unwrap().contains("tab closed"));
+}
+
+#[test]
+fn worktree_root_setting_is_honoured() {
+    let custom = tempfile::tempdir().unwrap();
+    let custom_path = custom.path().canonicalize().unwrap();
+    let Some(e) = started(json!({"worktree_root": custom_path.to_str().unwrap()})) else {
+        return;
+    };
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    assert!(
+        run.worktree_path.starts_with(&custom_path),
+        "{:?} not under {custom_path:?}",
+        run.worktree_path
+    );
+    assert!(!run.worktree_path.starts_with(&e.host.worktree_root));
+}

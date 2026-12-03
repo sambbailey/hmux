@@ -1,0 +1,828 @@
+//! SQLite store for the ticket board. Lives in `Paths.data_dir/hmux.db`.
+//! Every state change goes through [`Db::transition`]: one transaction that
+//! also appends `ticket_events` rows.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{anyhow, bail, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde_json::Value;
+
+use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketState};
+
+/// Ordered, forward-only. Index + 1 is the schema version.
+const MIGRATIONS: &[&str] = &[r#"
+CREATE TABLE tickets (
+    project_id     TEXT NOT NULL,
+    id             INTEGER NOT NULL,
+    title          TEXT NOT NULL,
+    description    TEXT NOT NULL,
+    acceptance     TEXT NOT NULL,
+    state          TEXT NOT NULL,
+    sub_status     TEXT,
+    position       INTEGER NOT NULL,
+    blocked_reason TEXT,
+    created_by     TEXT NOT NULL,
+    proposed       INTEGER NOT NULL,
+    progress       TEXT,
+    behind_base    INTEGER NOT NULL,
+    created_ms     INTEGER NOT NULL,
+    updated_ms     INTEGER NOT NULL,
+    PRIMARY KEY (project_id, id)
+);
+CREATE TABLE ticket_counters (
+    project_id TEXT PRIMARY KEY,
+    next_id    INTEGER NOT NULL
+);
+CREATE TABLE ticket_runs (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id    TEXT NOT NULL,
+    ticket_id     INTEGER NOT NULL,
+    agent_id      TEXT NOT NULL,
+    branch        TEXT NOT NULL,
+    worktree_path TEXT NOT NULL,
+    base_sha      TEXT NOT NULL,
+    config_json   TEXT NOT NULL,
+    started_ms    INTEGER NOT NULL,
+    ended_ms      INTEGER,
+    outcome       TEXT,
+    nudges        INTEGER NOT NULL,
+    check_failures INTEGER NOT NULL,
+    created_count INTEGER NOT NULL,
+    reviewed_sha  TEXT
+);
+CREATE INDEX ticket_runs_ticket ON ticket_runs(project_id, ticket_id);
+CREATE INDEX ticket_runs_agent ON ticket_runs(agent_id);
+CREATE TABLE ticket_checks (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id      INTEGER NOT NULL,
+    command     TEXT NOT NULL,
+    exit_code   INTEGER,
+    timed_out   INTEGER NOT NULL,
+    output_tail TEXT NOT NULL,
+    started_ms  INTEGER NOT NULL,
+    ended_ms    INTEGER NOT NULL
+);
+CREATE INDEX ticket_checks_run ON ticket_checks(run_id);
+CREATE TABLE ticket_events (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id   TEXT NOT NULL,
+    ticket_id    INTEGER NOT NULL,
+    run_id       INTEGER,
+    ms           INTEGER NOT NULL,
+    kind         TEXT NOT NULL,
+    payload_json TEXT NOT NULL
+);
+CREATE INDEX ticket_events_ticket ON ticket_events(project_id, ticket_id);
+CREATE TABLE board_config (
+    project_id TEXT PRIMARY KEY,
+    json       TEXT NOT NULL,
+    updated_ms INTEGER NOT NULL
+);
+"#];
+
+/// `board_config.project_id` value for the global defaults row.
+const GLOBAL_CONFIG_KEY: &str = "";
+
+const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state, sub_status, \
+     position, blocked_reason, created_by, proposed, progress, behind_base, created_ms, updated_ms";
+
+const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
+     config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
+     reviewed_sha";
+
+pub struct Db {
+    conn: Connection,
+}
+
+fn bad(col: &str, v: &str) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        0,
+        rusqlite::types::Type::Text,
+        format!("bad {col}: {v}").into(),
+    )
+}
+
+fn row_ticket(r: &Row) -> rusqlite::Result<Ticket> {
+    let state: String = r.get(5)?;
+    let created_by: String = r.get(9)?;
+    Ok(Ticket {
+        project_id: r.get(0)?,
+        id: r.get(1)?,
+        title: r.get(2)?,
+        description: r.get(3)?,
+        acceptance: r.get(4)?,
+        state: TicketState::parse(&state).ok_or_else(|| bad("state", &state))?,
+        sub_status: r.get(6)?,
+        position: r.get(7)?,
+        blocked_reason: r.get(8)?,
+        created_by: CreatedBy::from_db(&created_by)
+            .ok_or_else(|| bad("created_by", &created_by))?,
+        proposed: r.get(10)?,
+        progress: r.get(11)?,
+        behind_base: r.get(12)?,
+        created_ms: r.get(13)?,
+        updated_ms: r.get(14)?,
+    })
+}
+
+fn row_run(r: &Row) -> rusqlite::Result<Run> {
+    let wt: String = r.get(5)?;
+    Ok(Run {
+        id: r.get(0)?,
+        ticket_id: r.get(1)?,
+        project_id: r.get(2)?,
+        agent_id: r.get(3)?,
+        branch: r.get(4)?,
+        worktree_path: PathBuf::from(wt),
+        base_sha: r.get(6)?,
+        config_json: r.get(7)?,
+        started_ms: r.get(8)?,
+        ended_ms: r.get(9)?,
+        outcome: r.get(10)?,
+        nudges: r.get(11)?,
+        check_failures: r.get(12)?,
+        created_count: r.get(13)?,
+        reviewed_sha: r.get(14)?,
+    })
+}
+
+fn update_run_row(conn: &Connection, run: &Run) -> Result<()> {
+    let n = conn.execute(
+        "UPDATE ticket_runs SET agent_id = ?2, branch = ?3, worktree_path = ?4, \
+         base_sha = ?5, config_json = ?6, started_ms = ?7, ended_ms = ?8, outcome = ?9, \
+         nudges = ?10, check_failures = ?11, created_count = ?12, reviewed_sha = ?13 \
+         WHERE id = ?1",
+        params![
+            run.id,
+            run.agent_id,
+            run.branch,
+            run.worktree_path.to_string_lossy(),
+            run.base_sha,
+            run.config_json,
+            run.started_ms,
+            run.ended_ms,
+            run.outcome,
+            run.nudges,
+            run.check_failures,
+            run.created_count,
+            run.reviewed_sha
+        ],
+    )?;
+    if n == 0 {
+        bail!("no run {}", run.id);
+    }
+    Ok(())
+}
+
+fn load_ticket(conn: &Connection, project: &str, id: u32) -> Result<Option<Ticket>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {TICKET_COLS} FROM tickets WHERE project_id = ?1 AND id = ?2"),
+            params![project, id],
+            row_ticket,
+        )
+        .optional()?)
+}
+
+fn insert_event(
+    conn: &Connection,
+    project: &str,
+    ticket: u32,
+    run_id: Option<i64>,
+    ms: u64,
+    kind: &str,
+    payload: &Value,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO ticket_events (project_id, ticket_id, run_id, ms, kind, payload_json) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![project, ticket, run_id, ms, kind, payload.to_string()],
+    )?;
+    Ok(())
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Db> {
+        let conn =
+            Connection::open(path).with_context(|| format!("open ticket db {}", path.display()))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Db> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> Result<Db> {
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let mut db = Db { conn };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    fn migrate(&mut self) -> Result<()> {
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)",
+        )?;
+        let current: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+            [],
+            |r| r.get(0),
+        )?;
+        let current = usize::try_from(current).unwrap_or(0);
+        if current > MIGRATIONS.len() {
+            bail!(
+                "ticket db schema v{current} is newer than this build (v{})",
+                MIGRATIONS.len()
+            );
+        }
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(current) {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.execute("DELETE FROM schema_version", [])?;
+            tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [i + 1])?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    pub fn create_ticket(&mut self, project: &str, t: NewTicket, now_ms: u64) -> Result<Ticket> {
+        let tx = self.conn.transaction()?;
+        // Monotonic per-project counter: ids are never reused after a delete.
+        let id: u32 = tx.query_row(
+            "INSERT INTO ticket_counters (project_id, next_id) VALUES (?1, 2) \
+             ON CONFLICT(project_id) DO UPDATE SET next_id = next_id + 1 \
+             RETURNING next_id - 1",
+            [project],
+            |r| r.get(0),
+        )?;
+        let position: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(position), 0) + 1 FROM tickets \
+             WHERE project_id = ?1 AND state = 'backlog'",
+            [project],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO tickets (project_id, id, title, description, acceptance, state, \
+             sub_status, position, blocked_reason, created_by, proposed, progress, behind_base, \
+             created_ms, updated_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5, 'backlog', NULL, ?6, NULL, ?7, ?8, NULL, 0, ?9, ?9)",
+            params![
+                project,
+                id,
+                t.title,
+                t.description,
+                t.acceptance,
+                position,
+                t.created_by.to_db(),
+                t.proposed,
+                now_ms
+            ],
+        )?;
+        insert_event(
+            &tx,
+            project,
+            id,
+            None,
+            now_ms,
+            "created",
+            &serde_json::json!({ "created_by": t.created_by.to_db(), "proposed": t.proposed }),
+        )?;
+        let ticket = load_ticket(&tx, project, id)?
+            .ok_or_else(|| anyhow!("ticket vanished after insert"))?;
+        tx.commit()?;
+        Ok(ticket)
+    }
+
+    pub fn ticket(&self, project: &str, id: u32) -> Result<Option<Ticket>> {
+        load_ticket(&self.conn, project, id)
+    }
+
+    /// Every project that has at least one ticket.
+    pub fn projects(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT project_id FROM tickets ORDER BY project_id")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn tickets(&self, project: &str) -> Result<Vec<Ticket>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {TICKET_COLS} FROM tickets WHERE project_id = ?1 ORDER BY CASE state \
+             WHEN 'backlog' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'blocked' THEN 2 \
+             WHEN 'review' THEN 3 ELSE 4 END, position, id"
+        ))?;
+        let rows = stmt.query_map([project], row_ticket)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Load, mutate, save and append events in one transaction. The closure
+    /// should set `updated_ms`; event rows are stamped with the ticket's
+    /// resulting `updated_ms`. On `Err` nothing is written.
+    pub fn transition(
+        &mut self,
+        project: &str,
+        id: u32,
+        f: impl FnOnce(&mut Ticket) -> Result<Vec<(String, Value)>>,
+    ) -> Result<Ticket> {
+        self.transition_with_run(project, id, f, None)
+    }
+
+    /// Like `transition`, and also writes `run_update` (an existing run row)
+    /// in the same transaction, after the events so they keep the run id of
+    /// the run active at the time. On `Err` neither ticket nor run changes.
+    pub fn transition_with_run(
+        &mut self,
+        project: &str,
+        id: u32,
+        f: impl FnOnce(&mut Ticket) -> Result<Vec<(String, Value)>>,
+        run_update: Option<&Run>,
+    ) -> Result<Ticket> {
+        let tx = self.conn.transaction()?;
+        let mut t = load_ticket(&tx, project, id)?.ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        let events = f(&mut t)?;
+        tx.execute(
+            "UPDATE tickets SET title = ?3, description = ?4, acceptance = ?5, state = ?6, \
+             sub_status = ?7, position = ?8, blocked_reason = ?9, proposed = ?10, progress = ?11, \
+             behind_base = ?12, updated_ms = ?13 WHERE project_id = ?1 AND id = ?2",
+            params![
+                project,
+                id,
+                t.title,
+                t.description,
+                t.acceptance,
+                t.state.as_str(),
+                t.sub_status,
+                t.position,
+                t.blocked_reason,
+                t.proposed,
+                t.progress,
+                t.behind_base,
+                t.updated_ms
+            ],
+        )?;
+        let run_id: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM ticket_runs WHERE project_id = ?1 AND ticket_id = ?2 \
+                 AND ended_ms IS NULL ORDER BY id DESC LIMIT 1",
+                params![project, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        for (kind, payload) in &events {
+            insert_event(&tx, project, id, run_id, t.updated_ms, kind, payload)?;
+        }
+        if let Some(run) = run_update {
+            update_run_row(&tx, run)?;
+        }
+        tx.commit()?;
+        Ok(t)
+    }
+
+    /// Set backlog order to `ids` (first = top). Ids not in backlog are
+    /// ignored; backlog tickets not listed keep their relative order below.
+    pub fn reorder_backlog(&mut self, project: &str, ids: &[u32]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let mut rest: Vec<u32> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM tickets WHERE project_id = ?1 AND state = 'backlog' \
+                 ORDER BY position, id",
+            )?;
+            let rows = stmt.query_map([project], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<Vec<u32>>>()?
+        };
+        let mut order: Vec<u32> = Vec::with_capacity(rest.len());
+        for id in ids {
+            if let Some(i) = rest.iter().position(|r| r == id) {
+                order.push(rest.remove(i));
+            }
+        }
+        order.extend(rest);
+        for (i, id) in order.iter().enumerate() {
+            tx.execute(
+                "UPDATE tickets SET position = ?3 WHERE project_id = ?1 AND id = ?2",
+                params![project, id, i as i64 + 1],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_ticket(&mut self, project: &str, id: u32) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let t = load_ticket(&tx, project, id)?.ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        if !matches!(t.state, TicketState::Backlog | TicketState::Done) {
+            bail!(
+                "T-{id} is {}; only backlog or done tickets can be deleted",
+                t.state.as_str()
+            );
+        }
+        tx.execute(
+            "DELETE FROM ticket_checks WHERE run_id IN \
+             (SELECT id FROM ticket_runs WHERE project_id = ?1 AND ticket_id = ?2)",
+            params![project, id],
+        )?;
+        tx.execute(
+            "DELETE FROM ticket_runs WHERE project_id = ?1 AND ticket_id = ?2",
+            params![project, id],
+        )?;
+        tx.execute(
+            "DELETE FROM ticket_events WHERE project_id = ?1 AND ticket_id = ?2",
+            params![project, id],
+        )?;
+        tx.execute(
+            "DELETE FROM tickets WHERE project_id = ?1 AND id = ?2",
+            params![project, id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Insert a run; the `id` field of `run` is ignored. Returns the new id.
+    pub fn insert_run(&mut self, run: &Run) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO ticket_runs (project_id, ticket_id, agent_id, branch, worktree_path, \
+             base_sha, config_json, started_ms, ended_ms, outcome, nudges, check_failures, \
+             created_count, reviewed_sha) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                run.project_id,
+                run.ticket_id,
+                run.agent_id,
+                run.branch,
+                run.worktree_path.to_string_lossy(),
+                run.base_sha,
+                run.config_json,
+                run.started_ms,
+                run.ended_ms,
+                run.outcome,
+                run.nudges,
+                run.check_failures,
+                run.created_count,
+                run.reviewed_sha
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Latest run of the ticket, ended or not.
+    pub fn last_run(&self, project: &str, ticket: u32) -> Result<Option<Run>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {RUN_COLS} FROM ticket_runs WHERE project_id = ?1 AND ticket_id = ?2 \
+                     ORDER BY id DESC LIMIT 1"
+                ),
+                params![project, ticket],
+                row_run,
+            )
+            .optional()?)
+    }
+
+    /// Latest run of the ticket that has not ended.
+    pub fn active_run(&self, project: &str, ticket: u32) -> Result<Option<Run>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {RUN_COLS} FROM ticket_runs WHERE project_id = ?1 AND ticket_id = ?2 \
+                     AND ended_ms IS NULL ORDER BY id DESC LIMIT 1"
+                ),
+                params![project, ticket],
+                row_run,
+            )
+            .optional()?)
+    }
+
+    pub fn update_run(&mut self, run: &Run) -> Result<()> {
+        update_run_row(&self.conn, run)
+    }
+
+    /// Latest unended run owned by this agent (tab) id.
+    pub fn run_by_agent(&self, agent_id: &str) -> Result<Option<Run>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {RUN_COLS} FROM ticket_runs WHERE agent_id = ?1 \
+                     AND ended_ms IS NULL ORDER BY id DESC LIMIT 1"
+                ),
+                [agent_id],
+                row_run,
+            )
+            .optional()?)
+    }
+
+    pub fn add_check(&mut self, c: &CheckRecord) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO ticket_checks (run_id, command, exit_code, timed_out, output_tail, \
+             started_ms, ended_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                c.run_id,
+                c.command,
+                c.exit_code,
+                c.timed_out,
+                c.output_tail,
+                c.started_ms,
+                c.ended_ms
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn checks(&self, run_id: i64) -> Result<Vec<CheckRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT run_id, command, exit_code, timed_out, output_tail, started_ms, ended_ms \
+             FROM ticket_checks WHERE run_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map([run_id], |r| {
+            Ok(CheckRecord {
+                run_id: r.get(0)?,
+                command: r.get(1)?,
+                exit_code: r.get(2)?,
+                timed_out: r.get(3)?,
+                output_tail: r.get(4)?,
+                started_ms: r.get(5)?,
+                ended_ms: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn events(&self, project: &str, id: u32) -> Result<Vec<EventRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, ticket_id, run_id, ms, kind, payload_json FROM ticket_events \
+             WHERE project_id = ?1 AND ticket_id = ?2 ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![project, id], |r| {
+            let payload: String = r.get(5)?;
+            Ok(EventRow {
+                id: r.get(0)?,
+                ticket_id: r.get(1)?,
+                run_id: r.get(2)?,
+                ms: r.get(3)?,
+                kind: r.get(4)?,
+                payload: serde_json::from_str(&payload).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        5,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Raw stored board config JSON. `None` project = global defaults.
+    pub fn config_raw(&self, project: Option<&str>) -> Result<Option<Value>> {
+        let key = project.unwrap_or(GLOBAL_CONFIG_KEY);
+        let s: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT json FROM board_config WHERE project_id = ?1",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        s.map(|s| serde_json::from_str(&s).context("parse stored board config"))
+            .transpose()
+    }
+
+    pub fn set_config_raw(&mut self, project: Option<&str>, v: &Value) -> Result<()> {
+        let key = project.unwrap_or(GLOBAL_CONFIG_KEY);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        self.conn.execute(
+            "INSERT INTO board_config (project_id, json, updated_ms) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(project_id) DO UPDATE SET json = ?2, updated_ms = ?3",
+            params![key, v.to_string(), now],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn nt(title: &str) -> NewTicket {
+        NewTicket {
+            title: title.into(),
+            description: String::new(),
+            acceptance: String::new(),
+            created_by: CreatedBy::User,
+            proposed: false,
+        }
+    }
+
+    fn to_state(db: &mut Db, id: u32, s: TicketState) {
+        db.transition("A", id, |t| {
+            t.state = s;
+            Ok(vec![])
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn ids_are_per_project_and_sequential() {
+        let mut db = Db::open_in_memory().unwrap();
+        let a1 = db.create_ticket("A", nt("one"), 1).unwrap();
+        let b1 = db.create_ticket("B", nt("x"), 1).unwrap();
+        let a2 = db.create_ticket("A", nt("two"), 2).unwrap();
+        assert_eq!((a1.id, b1.id, a2.id), (1, 1, 2));
+        assert_eq!(a2.state, TicketState::Backlog);
+        assert!(a2.position > a1.position);
+    }
+
+    #[test]
+    fn ids_never_reused_after_delete() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("one"), 1).unwrap();
+        db.create_ticket("A", nt("two"), 2).unwrap();
+        to_state(&mut db, 2, TicketState::Done);
+        db.delete_ticket("A", 2).unwrap();
+        assert_eq!(db.create_ticket("A", nt("three"), 3).unwrap().id, 3);
+    }
+
+    #[test]
+    fn transition_writes_event_atomically() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("one"), 1).unwrap();
+        let r = db.transition("A", 1, |_| anyhow::bail!("nope"));
+        assert!(r.is_err());
+        assert_eq!(
+            db.ticket("A", 1).unwrap().unwrap().state,
+            TicketState::Backlog
+        );
+        assert_eq!(db.events("A", 1).unwrap().len(), 1);
+        db.transition("A", 1, |t| {
+            t.state = TicketState::InProgress;
+            Ok(vec![("state".into(), json!({"to":"in_progress"}))])
+        })
+        .unwrap();
+        assert_eq!(db.events("A", 1).unwrap().last().unwrap().kind, "state");
+    }
+
+    #[test]
+    fn transition_with_run_is_atomic() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("one"), 1).unwrap();
+        let mut run = Run {
+            id: 0,
+            ticket_id: 1,
+            project_id: "A".into(),
+            agent_id: "agent-1".into(),
+            branch: "b".into(),
+            worktree_path: PathBuf::from("/w"),
+            base_sha: "s".into(),
+            config_json: "{}".into(),
+            started_ms: 1,
+            ended_ms: None,
+            outcome: None,
+            nudges: 0,
+            check_failures: 0,
+            created_count: 0,
+            reviewed_sha: None,
+        };
+        run.id = db.insert_run(&run).unwrap();
+        let mut bumped = run.clone();
+        bumped.nudges = 5;
+        bumped.ended_ms = Some(9);
+        bumped.outcome = Some("reset".into());
+        // closure error: neither the ticket nor the run changes
+        let r = db.transition_with_run("A", 1, |_| anyhow::bail!("nope"), Some(&bumped));
+        assert!(r.is_err());
+        assert_eq!(db.active_run("A", 1).unwrap().unwrap().nudges, 0);
+        // success: ticket, event and run land together; event keeps the run id
+        db.transition_with_run(
+            "A",
+            1,
+            |t| {
+                t.state = TicketState::InProgress;
+                Ok(vec![("state".into(), json!({"to": "in_progress"}))])
+            },
+            Some(&bumped),
+        )
+        .unwrap();
+        assert_eq!(
+            db.ticket("A", 1).unwrap().unwrap().state,
+            TicketState::InProgress
+        );
+        assert!(db.active_run("A", 1).unwrap().is_none());
+        let ev = db.events("A", 1).unwrap();
+        assert_eq!(ev.last().unwrap().run_id, Some(run.id));
+        let got = db.run_by_agent("agent-1").unwrap();
+        assert!(got.is_none(), "ended run is no longer active");
+    }
+
+    #[test]
+    fn delete_refused_while_running() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("one"), 1).unwrap();
+        to_state(&mut db, 1, TicketState::InProgress);
+        assert!(db.delete_ticket("A", 1).is_err());
+        to_state(&mut db, 1, TicketState::Backlog);
+        db.delete_ticket("A", 1).unwrap();
+        assert!(db.ticket("A", 1).unwrap().is_none());
+    }
+
+    #[test]
+    fn reopen_keeps_data_and_schema_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("hmux.db");
+        {
+            let mut db = Db::open(&p).unwrap();
+            db.create_ticket("A", nt("one"), 1).unwrap();
+        }
+        let db = Db::open(&p).unwrap();
+        assert_eq!(db.ticket("A", 1).unwrap().unwrap().title, "one");
+        let v: i64 = db
+            .conn
+            .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v as usize, MIGRATIONS.len());
+    }
+
+    #[test]
+    fn created_by_ticket_roundtrips() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut n = nt("child");
+        n.created_by = CreatedBy::Ticket(7);
+        n.proposed = true;
+        db.create_ticket("A", n, 1).unwrap();
+        let t = db.ticket("A", 1).unwrap().unwrap();
+        assert_eq!(t.created_by, CreatedBy::Ticket(7));
+        assert!(t.proposed);
+    }
+
+    #[test]
+    fn reorder_backlog_and_listing_order() {
+        let mut db = Db::open_in_memory().unwrap();
+        for n in ["a", "b", "c"] {
+            db.create_ticket("A", nt(n), 1).unwrap();
+        }
+        to_state(&mut db, 1, TicketState::Review);
+        db.reorder_backlog("A", &[3, 2]).unwrap();
+        let ids: Vec<u32> = db.tickets("A").unwrap().iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![3, 2, 1]);
+    }
+
+    #[test]
+    fn runs_and_checks_roundtrip() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("one"), 1).unwrap();
+        let mut run = Run {
+            id: 0,
+            ticket_id: 1,
+            project_id: "A".into(),
+            agent_id: "tab1".into(),
+            branch: "b".into(),
+            worktree_path: "/tmp/w".into(),
+            base_sha: "abc".into(),
+            config_json: "{}".into(),
+            started_ms: 5,
+            ended_ms: None,
+            outcome: None,
+            nudges: 0,
+            check_failures: 0,
+            created_count: 0,
+            reviewed_sha: None,
+        };
+        run.id = db.insert_run(&run).unwrap();
+        assert_eq!(db.active_run("A", 1).unwrap().unwrap(), run);
+        assert_eq!(db.run_by_agent("tab1").unwrap().unwrap().id, run.id);
+        run.nudges = 1;
+        run.ended_ms = Some(9);
+        db.update_run(&run).unwrap();
+        assert!(db.active_run("A", 1).unwrap().is_none());
+        let c = CheckRecord {
+            run_id: run.id,
+            command: "make".into(),
+            exit_code: Some(1),
+            timed_out: false,
+            output_tail: "boom".into(),
+            started_ms: 1,
+            ended_ms: 2,
+        };
+        db.add_check(&c).unwrap();
+        assert_eq!(db.checks(run.id).unwrap(), vec![c]);
+    }
+
+    #[test]
+    fn config_raw_global_and_project() {
+        let mut db = Db::open_in_memory().unwrap();
+        assert!(db.config_raw(None).unwrap().is_none());
+        db.set_config_raw(None, &json!({"a":1})).unwrap();
+        db.set_config_raw(Some("A"), &json!({"a":2})).unwrap();
+        db.set_config_raw(Some("A"), &json!({"a":3})).unwrap();
+        assert_eq!(db.config_raw(None).unwrap().unwrap(), json!({"a":1}));
+        assert_eq!(db.config_raw(Some("A")).unwrap().unwrap(), json!({"a":3}));
+    }
+}

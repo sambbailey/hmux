@@ -18,6 +18,9 @@ import { CLAUDE_TAB_MODES, COMPACT_MAX, COMPACT_MIN, COMPACT_STEP, FONT_MAX, FON
 import { DEFAULT_MODEL_CHOICES } from './model';
 import { EFFORTS } from './effort';
 import { SelectComponent, SelectOption } from './select.component';
+import { BoardSettingsComponent } from './board/board-settings.component';
+
+const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 const DEBOUNCE_MS = 400;
 const SAVED_MS = 1600;
@@ -31,13 +34,12 @@ type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { k
 /** Settings sections, in nav order. */
 export const SETTINGS_SECTIONS = [
   { id: 'agents', label: 'Agents' },
+  { id: 'board', label: 'Board' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'appearance', label: 'Appearance' },
   { id: 'about', label: 'About' },
 ] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
-
-const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
  * Settings as a modal dialog over the (still mounted) pane: a nav of
@@ -47,7 +49,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
  */
 @Component({
   selector: 'hmx-settings-panel',
-  imports: [SelectComponent],
+  imports: [SelectComponent, BoardSettingsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(click)': 'onBackdrop($event)',
@@ -75,6 +77,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               @switch (s.id) {
                 @case ('agents') { <path d="M8 2v3.2M8 10.8V14M2 8h3.2M10.8 8H14M3.8 3.8l2.2 2.2M10 10l2.2 2.2M12.2 3.8L10 6M6 10l-2.2 2.2"/> }
+                @case ('board') { <rect x="2" y="2.75" width="3.5" height="10.5" rx="1"/><rect x="6.25" y="2.75" width="3.5" height="7" rx="1"/><rect x="10.5" y="2.75" width="3.5" height="9" rx="1"/> }
                 @case ('notifications') { <path d="M4 11V7a4 4 0 0 1 8 0v4l1.2 1.5H2.8zM6.5 14h3"/> }
                 @case ('appearance') { <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M4.5 6.5L6.5 8l-2 1.5M8 10h3"/> }
                 @case ('about') { <circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v4M8 4.9v.1"/> }
@@ -324,6 +327,26 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
             </div>
           </section>
           }
+          @case ('board') {
+          <section>
+            <h2>Board</h2>
+            <div class="group board-scope">
+              <div class="row">
+                <div class="text">
+                  <div class="label">Settings for</div>
+                  <div class="note">
+                    @if (boardScope()) { This project’s overrides. “Reset” returns a setting to the inherited value (your global defaults, else the built-in default). }
+                    @else { Defaults for every project. A project can override any of them. }
+                  </div>
+                </div>
+                <hmx-select ariaLabel="Board settings for" [options]="scopeOptions()" [value]="boardScope()" (changed)="boardScope.set($event)" />
+              </div>
+            </div>
+            @for (k of [boardScope()]; track k) {
+              <hmx-board-settings [workspaceId]="k || undefined" />
+            }
+          </section>
+          }
           @case ('notifications') {
           <section>
             <h2>Notifications</h2>
@@ -375,7 +398,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
     </div>
   `,
   styles: `
-    /* The host is the backdrop: the pane stays mounted and visible behind it. */
+    /* The host is the backdrop (shared .hmx-modal-backdrop values): the pane stays mounted and visible behind it. */
     :host {
       position: fixed; inset: 0; z-index: 100; display: grid; place-items: center;
       padding: 32px; box-sizing: border-box; background: rgba(0, 0, 0, 0.55);
@@ -420,6 +443,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
     .close:hover { background: var(--hover); color: var(--text); }
     .body { flex: 1; min-height: 0; overflow: auto; padding: 0 28px 28px; }
     section { max-width: 640px; }
+    .board-scope { margin-bottom: 20px; }
     h2 {
       margin: 0 0 10px 2px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; color: var(--text-3);
       text-transform: uppercase; letter-spacing: 0.06em;
@@ -490,6 +514,12 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   /** A save succeeded (newest only). */
   readonly saved = output<SettingsDto>();
   readonly close = output<void>();
+  /** The section to open on (default Agents). */
+  readonly initialSection = input<SettingsSection | undefined>(undefined);
+  /** Projects for the Board section's picker. */
+  readonly workspaces = input<{ id: string; name: string }[]>([]);
+  /** The project the Board section opens on; unset means Global defaults. */
+  readonly initialBoardWorkspace = input<string | undefined>(undefined);
 
   protected readonly fontMin = FONT_MIN;
   protected readonly compactMin = COMPACT_MIN;
@@ -522,6 +552,12 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   protected readonly sections = SETTINGS_SECTIONS;
   /** The section shown on the right. */
   readonly section = signal<SettingsSection>('agents');
+  /** Board section scope: '' is the global defaults, else a workspace id. */
+  protected readonly boardScope = signal('');
+  protected readonly scopeOptions = computed<SelectOption[]>(() => [
+    { value: '', label: 'Global defaults' },
+    ...this.workspaces().map((w) => ({ value: w.id, label: w.name })),
+  ]);
   /** What the controls show: the saved settings plus an in-flight change. */
   protected readonly local = linkedSignal(() => this.settings());
   /** The flags field text. Kept while being edited so a save landing mid-typing can't clobber it. */
@@ -551,6 +587,9 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
 
   ngOnInit(): void {
     document.addEventListener('focusin', this.keepFocus, true);
+    const section = this.initialSection();
+    if (section) this.section.set(section);
+    if (section === 'board') this.boardScope.set(this.initialBoardWorkspace() ?? '');
     this.api.hooksStatus().then(
       (h) => this.hooks.set(h),
       (e: unknown) => this.hooksError.set(`Could not check hooks: ${errText(e)}`),

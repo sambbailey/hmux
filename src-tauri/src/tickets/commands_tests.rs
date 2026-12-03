@@ -1,0 +1,358 @@
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+
+use serde_json::json;
+
+use super::*;
+use crate::tickets::db::Db;
+use crate::tickets::fake_host::FakeHost;
+use crate::tickets::{config, CreatedBy, NewTicket, Run};
+
+const P: &str = "p";
+
+fn run_git(dir: &Path, args: &[&str]) {
+    let st = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(st.success(), "git {args:?}");
+}
+
+fn engine(dir: Option<&Path>) -> (TicketEngine, tempfile::TempDir) {
+    let wt = tempfile::tempdir().unwrap();
+    let host = Arc::new(FakeHost::new(
+        dir.map(|d| d.to_path_buf()),
+        wt.path().to_path_buf(),
+    ));
+    let mut db = Db::open_in_memory().unwrap();
+    config::save_override(&mut db, Some(P), &json!({"auto_start": false})).unwrap();
+    (TicketEngine::new(db, host), wt)
+}
+
+fn new_ticket(title: &str) -> NewTicket {
+    NewTicket {
+        title: title.into(),
+        description: String::new(),
+        acceptance: String::new(),
+        created_by: CreatedBy::User,
+        proposed: false,
+    }
+}
+
+#[test]
+fn board_for_non_repo_reports_not_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let (eng, _wt) = engine(Some(dir.path()));
+    let b = board_state(&eng, P).unwrap();
+    assert!(!b.is_git);
+    assert_eq!(b.columns.len(), 4);
+    assert!(b.tickets.is_empty());
+    assert_eq!(b.max_concurrent, 2);
+}
+
+#[test]
+fn config_set_returns_validation_errors() {
+    let (eng, _wt) = engine(None);
+    let err = board_config_set(&eng, Some(P), &json!({"max_concurrent": 0})).unwrap_err();
+    assert_eq!(err.errors.len(), 1);
+    assert_eq!(err.errors[0].key, "max_concurrent");
+    let v = serde_json::to_value(&err).unwrap();
+    assert_eq!(v["errors"][0]["key"], "max_concurrent");
+    // Nothing stored.
+    let raw = eng.with_db(|db| db.config_raw(Some(P))).unwrap().unwrap();
+    assert!(raw.get("max_concurrent").is_none());
+}
+
+#[test]
+fn changes_since_review_uses_reviewed_sha() {
+    let repo = tempfile::tempdir().unwrap();
+    let r = repo.path();
+    run_git(r, &["init", "-q", "-b", "main"]);
+    std::fs::write(r.join("a.txt"), "a\n").unwrap();
+    run_git(r, &["add", "."]);
+    run_git(r, &["commit", "-q", "-m", "init"]);
+    let base = crate::tickets::git::rev(r, "HEAD").unwrap();
+    run_git(r, &["checkout", "-q", "-b", "feat"]);
+    std::fs::write(r.join("b.txt"), "b\n").unwrap();
+    run_git(r, &["add", "."]);
+    run_git(r, &["commit", "-q", "-m", "b"]);
+    let first = crate::tickets::git::rev(r, "HEAD").unwrap();
+    std::fs::write(r.join("c.txt"), "c\n").unwrap();
+    run_git(r, &["add", "."]);
+    run_git(r, &["commit", "-q", "-m", "c"]);
+    run_git(r, &["checkout", "-q", "main"]);
+
+    let (eng, _wt) = engine(Some(r));
+    let t = eng.create(P, new_ticket("x")).unwrap();
+    let mut run = Run {
+        id: 0,
+        ticket_id: t.id,
+        project_id: P.into(),
+        agent_id: "a1".into(),
+        branch: "feat".into(),
+        worktree_path: r.join("gone"),
+        base_sha: base,
+        config_json: "{}".into(),
+        started_ms: 1,
+        ended_ms: None,
+        outcome: None,
+        nudges: 0,
+        check_failures: 0,
+        created_count: 0,
+        reviewed_sha: None,
+    };
+    let rid = eng.with_db(|db| db.insert_run(&run)).unwrap();
+    run.id = rid;
+
+    let paths = |v: Vec<FileChangeDto>| {
+        let mut p: Vec<String> = v.into_iter().map(|f| f.path).collect();
+        p.sort();
+        p
+    };
+    assert_eq!(
+        paths(ticket_changes(&eng, P, t.id, false).unwrap()),
+        ["b.txt", "c.txt"]
+    );
+    // since review with no baseline: nothing.
+    assert!(ticket_changes(&eng, P, t.id, true).unwrap().is_empty());
+    run.reviewed_sha = Some(first);
+    eng.with_db(|db| db.update_run(&run)).unwrap();
+    assert_eq!(
+        paths(ticket_changes(&eng, P, t.id, true).unwrap()),
+        ["c.txt"]
+    );
+}
+
+#[test]
+fn update_only_in_backlog_and_send_back_needs_notes() {
+    let (eng, _wt) = engine(None);
+    let t = eng.create(P, new_ticket("x")).unwrap();
+    ticket_update(&eng, P, t.id, Some("y".into()), None, Some("ok".into())).unwrap();
+    let d = ticket_detail(&eng, P, t.id).unwrap();
+    assert_eq!(d.ticket.title, "y");
+    assert_eq!(d.ticket.acceptance, "ok");
+    eng.with_db(|db| {
+        db.transition(P, t.id, |t| {
+            t.state = TicketState::InProgress;
+            Ok(vec![])
+        })
+    })
+    .unwrap();
+    let err = ticket_update(&eng, P, t.id, Some("z".into()), None, None).unwrap_err();
+    assert!(err.to_string().contains("only backlog"), "{err}");
+    assert!(ticket_send_back(&eng, P, t.id, "  ").is_err());
+}
+
+#[test]
+fn dto_maps_blocked_kind_and_creator() {
+    let mut t = Ticket {
+        id: 4,
+        project_id: P.into(),
+        title: "t".into(),
+        description: String::new(),
+        acceptance: String::new(),
+        state: TicketState::Blocked,
+        sub_status: None,
+        position: 1,
+        blocked_reason: Some("ask: which db?".into()),
+        created_by: CreatedBy::Ticket(2),
+        proposed: true,
+        progress: None,
+        behind_base: false,
+        created_ms: 1,
+        updated_ms: 2,
+    };
+    let d = ticket_dto(&t, None, false, Some((2, 10, 3)));
+    assert_eq!(d.state, "blocked");
+    assert_eq!(d.blocked_kind.as_deref(), Some("ask"));
+    assert_eq!(d.blocked_detail.as_deref(), Some("which db?"));
+    assert_eq!(d.created_by_label.as_deref(), Some("T-2"));
+    assert_eq!(d.diff_stat, Some([2, 10, 3]));
+    t.created_by = CreatedBy::User;
+    assert_eq!(ticket_dto(&t, None, false, None).created_by_label, None);
+    let v = serde_json::to_value(&d).unwrap();
+    assert_eq!(v["createdByLabel"], "T-2");
+    assert_eq!(v["blockedKind"], "ask");
+}
+
+#[test]
+fn start_clears_proposed_and_move_rejects_unknown_state() {
+    let (eng, _wt) = engine(None);
+    let t = eng
+        .create(
+            P,
+            NewTicket {
+                proposed: true,
+                ..new_ticket("p")
+            },
+        )
+        .unwrap();
+    // No project dir: start fails, but the flag is cleared first.
+    let _ = ticket_start(&eng, P, t.id);
+    assert!(
+        !eng.with_db(|db| db.ticket(P, t.id))
+            .unwrap()
+            .unwrap()
+            .proposed
+    );
+    assert!(ticket_move(&eng, P, t.id, "nowhere").is_err());
+}
+
+#[test]
+fn failed_start_keeps_proposed() {
+    let (eng, _wt) = engine(None);
+    let t = eng
+        .create(
+            P,
+            NewTicket {
+                proposed: true,
+                ..new_ticket("p")
+            },
+        )
+        .unwrap();
+    // The machine refuses Start outside Backlog.
+    eng.with_db(|db| {
+        db.transition(P, t.id, |t| {
+            t.state = TicketState::Review;
+            Ok(vec![])
+        })
+    })
+    .unwrap();
+    assert!(ticket_start(&eng, P, t.id).is_err());
+    let now = eng.with_db(|db| db.ticket(P, t.id)).unwrap().unwrap();
+    assert!(now.proposed, "failed start must not clear proposed");
+}
+
+#[test]
+fn global_config_change_schedules_all_projects() {
+    let repo = tempfile::tempdir().unwrap();
+    let r = repo.path();
+    run_git(r, &["init", "-q", "-b", "main"]);
+    std::fs::write(r.join("a.txt"), "a\n").unwrap();
+    run_git(r, &["add", "."]);
+    run_git(r, &["commit", "-q", "-m", "init"]);
+    let wt = tempfile::tempdir().unwrap();
+    let host = Arc::new(FakeHost::new(
+        Some(r.to_path_buf()),
+        wt.path().to_path_buf(),
+    ));
+    let eng = TicketEngine::new(Db::open_in_memory().unwrap(), host);
+    board_config_set(&eng, None, &json!({"auto_start": false})).unwrap();
+    let a = eng.create("a", new_ticket("x")).unwrap();
+    let b = eng.create("b", new_ticket("y")).unwrap();
+    board_config_set(&eng, None, &json!({"auto_start": true})).unwrap();
+    eng.idle();
+    for (p, id) in [("a", a.id), ("b", b.id)] {
+        let t = eng.with_db(|db| db.ticket(p, id)).unwrap().unwrap();
+        assert_ne!(t.state, TicketState::Backlog, "project {p} not scheduled");
+    }
+}
+
+#[test]
+fn resume_only_from_blocked() {
+    let (eng, _wt) = engine(None);
+    let t = eng.create(P, new_ticket("x")).unwrap();
+    let err = ticket_resume(&eng, P, t.id, None).unwrap_err();
+    assert!(err.to_string().contains("not allowed"), "{err}");
+}
+
+fn review_with_events(eng: &TicketEngine, id: u32, events: Vec<(&str, serde_json::Value)>) {
+    eng.with_db(|db| {
+        db.transition(P, id, |t| {
+            t.state = TicketState::Review;
+            Ok(events
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect())
+        })
+    })
+    .unwrap();
+}
+
+#[test]
+fn review_ticket_reports_merge_error_until_next_approve() {
+    let (eng, _wt) = engine(None);
+    let t = eng.create(P, new_ticket("x")).unwrap();
+    review_with_events(
+        &eng,
+        t.id,
+        vec![
+            ("approve", json!({})),
+            (
+                "merge_error",
+                json!({"error": "commit or stash in /r first"}),
+            ),
+        ],
+    );
+    let b = board_state(&eng, P).unwrap();
+    assert_eq!(
+        b.tickets[0].last_error.as_deref(),
+        Some("commit or stash in /r first")
+    );
+    let d = ticket_detail(&eng, P, t.id).unwrap();
+    assert_eq!(
+        d.ticket.last_error.as_deref(),
+        Some("commit or stash in /r first")
+    );
+    // A new approve is in flight: the old error is stale.
+    eng.with_db(|db| db.transition(P, t.id, |_| Ok(vec![("approve".into(), json!({}))])))
+        .unwrap();
+    let b = board_state(&eng, P).unwrap();
+    assert_eq!(b.tickets[0].last_error, None);
+    let v = serde_json::to_value(&b.tickets[0]).unwrap();
+    assert!(v.get("lastError").is_some());
+}
+
+#[test]
+fn only_review_tickets_carry_last_error() {
+    let (eng, _wt) = engine(None);
+    let t = eng.create(P, new_ticket("x")).unwrap();
+    eng.with_db(|db| {
+        db.transition(P, t.id, |t| {
+            t.state = TicketState::InProgress;
+            Ok(vec![("merge_error".into(), json!({"error": "old"}))])
+        })
+    })
+    .unwrap();
+    assert_eq!(board_state(&eng, P).unwrap().tickets[0].last_error, None);
+}
+
+/// A sync Tauri command runs on the main thread, and these do git (numstat,
+/// diffs, worktree removal, branch facts): all of them must be `(async)`.
+#[test]
+fn every_ticket_command_runs_off_the_main_thread() {
+    let src = include_str!("commands.rs");
+    let cmds = src.split("pub mod cmds").nth(1).unwrap();
+    let lines: Vec<&str> = cmds.lines().collect();
+    let mut seen = 0;
+    let mut bad = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        if l.trim_start().starts_with("pub fn ") {
+            seen += 1;
+            let attr = lines[..i]
+                .iter()
+                .rev()
+                .find(|x| x.trim_start().starts_with("#[tauri::command"))
+                .copied()
+                .unwrap_or("");
+            if !attr.contains("(async)") {
+                bad.push(l.trim().to_string());
+            }
+        }
+    }
+    assert!(seen >= 14, "found {seen} commands");
+    assert!(
+        bad.is_empty(),
+        "sync ticket commands (main thread): {bad:?}"
+    );
+}

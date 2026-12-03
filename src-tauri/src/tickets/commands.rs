@@ -1,0 +1,761 @@
+//! Tauri commands behind the board UI. Logic lives in plain fns over
+//! `&TicketEngine` so tests call them without Tauri; the `#[tauri::command]`
+//! wrappers are thin. Nothing here waits on agent work: approve and start only
+//! kick work off, and results arrive through `board-changed`.
+
+use std::path::PathBuf;
+
+use super::config::{self, SaveError};
+use super::engine::TicketEngine;
+use super::git::{self, FileChange};
+use super::machine::{block_kind, Input};
+use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketState};
+use crate::acp_runtime::worktree;
+use anyhow::{anyhow, bail, Result};
+use serde::Serialize;
+use serde_json::{json, Value};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketDto {
+    pub id: u32,
+    pub title: String,
+    pub description: String,
+    pub acceptance: String,
+    /// snake_case: `backlog`, `in_progress`, `blocked`, `review`, `done`.
+    pub state: String,
+    pub sub_status: Option<String>,
+    pub position: i64,
+    pub blocked_kind: Option<String>,
+    pub blocked_detail: Option<String>,
+    /// `"T-n"` when an agent working on ticket n created it.
+    pub created_by_label: Option<String>,
+    pub proposed: bool,
+    pub progress: Option<String>,
+    pub behind_base: bool,
+    pub created_ms: u64,
+    pub updated_ms: u64,
+    pub agent_id: Option<String>,
+    pub branch: Option<String>,
+    /// `[files, additions, deletions]`.
+    pub diff_stat: Option<[u32; 3]>,
+    pub checks_failing: bool,
+    pub retries: u32,
+    /// Review only: why the last approve's merge failed (cleared by the next approve).
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardDto {
+    pub is_git: bool,
+    pub columns: Vec<String>,
+    pub tickets: Vec<TicketDto>,
+    pub running: u32,
+    pub max_concurrent: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunDto {
+    pub agent_id: String,
+    pub branch: String,
+    pub worktree_path: String,
+    pub base_sha: String,
+    pub started_ms: u64,
+    pub ended_ms: Option<u64>,
+    pub outcome: Option<String>,
+    pub nudges: u32,
+    pub check_failures: u32,
+    pub reviewed_sha: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckDto {
+    pub command: String,
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub output_tail: String,
+    pub started_ms: u64,
+    pub ended_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventDto {
+    pub id: i64,
+    pub ms: u64,
+    pub kind: String,
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketDetailDto {
+    pub ticket: TicketDto,
+    pub run: Option<RunDto>,
+    pub checks: Vec<CheckDto>,
+    pub events: Vec<EventDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChangeDto {
+    pub path: String,
+    /// `A`, `M`, `D` or `R`.
+    pub status: String,
+    pub old: Option<String>,
+    pub new: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardConfigDto {
+    /// The merged config; keys are the config's own snake_case names.
+    pub effective: Value,
+    /// Keys set at this level (the rest are inherited).
+    pub overridden: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FieldError {
+    pub key: String,
+    pub message: String,
+}
+
+/// Error payload of `board_config_set`: `{ errors: [{ key, message }] }`.
+/// Non-field failures (bad shape, storage) come back with an empty key.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ValidationErrors {
+    pub errors: Vec<FieldError>,
+}
+
+impl ValidationErrors {
+    fn general(message: String) -> Self {
+        ValidationErrors {
+            errors: vec![FieldError {
+                key: String::new(),
+                message,
+            }],
+        }
+    }
+}
+
+fn ticket_dto(
+    t: &Ticket,
+    run: Option<&Run>,
+    checks_failing: bool,
+    diff_stat: Option<(u32, u32, u32)>,
+) -> TicketDto {
+    let (blocked_kind, blocked_detail) = match t.blocked_reason.as_deref() {
+        Some(r) => (
+            Some(block_kind(r).to_string()),
+            Some(r.split_once(':').map_or("", |(_, d)| d).trim().to_string()),
+        ),
+        None => (None, None),
+    };
+    TicketDto {
+        id: t.id,
+        title: t.title.clone(),
+        description: t.description.clone(),
+        acceptance: t.acceptance.clone(),
+        state: t.state.as_str().to_string(),
+        sub_status: t.sub_status.clone(),
+        position: t.position,
+        blocked_kind,
+        blocked_detail,
+        created_by_label: match t.created_by {
+            CreatedBy::User => None,
+            CreatedBy::Ticket(n) => Some(format!("T-{n}")),
+        },
+        proposed: t.proposed,
+        progress: t.progress.clone(),
+        behind_base: t.behind_base,
+        created_ms: t.created_ms,
+        updated_ms: t.updated_ms,
+        agent_id: run.map(|r| r.agent_id.clone()),
+        branch: run.map(|r| r.branch.clone()),
+        diff_stat: diff_stat.map(|(f, a, d)| [f, a, d]),
+        checks_failing,
+        retries: run.map_or(0, |r| r.check_failures),
+        last_error: None,
+    }
+}
+
+fn run_dto(r: &Run) -> RunDto {
+    RunDto {
+        agent_id: r.agent_id.clone(),
+        branch: r.branch.clone(),
+        worktree_path: r.worktree_path.display().to_string(),
+        base_sha: r.base_sha.clone(),
+        started_ms: r.started_ms,
+        ended_ms: r.ended_ms,
+        outcome: r.outcome.clone(),
+        nudges: r.nudges,
+        check_failures: r.check_failures,
+        reviewed_sha: r.reviewed_sha.clone(),
+    }
+}
+
+fn check_dto(c: &CheckRecord) -> CheckDto {
+    CheckDto {
+        command: c.command.clone(),
+        exit_code: c.exit_code,
+        timed_out: c.timed_out,
+        output_tail: c.output_tail.clone(),
+        started_ms: c.started_ms,
+        ended_ms: c.ended_ms,
+    }
+}
+
+fn event_dto(e: &EventRow) -> EventDto {
+    EventDto {
+        id: e.id,
+        ms: e.ms,
+        kind: e.kind.clone(),
+        payload: e.payload.clone(),
+    }
+}
+
+fn change_dto(c: FileChange) -> FileChangeDto {
+    FileChangeDto {
+        path: c.path,
+        status: c.status.to_string(),
+        old: c.old,
+        new: c.new,
+    }
+}
+
+fn last_check_failed(checks: &[CheckRecord]) -> bool {
+    checks
+        .last()
+        .is_some_and(|c| c.timed_out || c.exit_code != Some(0))
+}
+
+/// Why the newest approve's merge failed: the last `merge_error` unless an
+/// `approve` came after it (a retry in flight or a conflict sent back).
+fn last_merge_error(events: &[EventRow]) -> Option<String> {
+    for e in events.iter().rev() {
+        match e.kind.as_str() {
+            "approve" => return None,
+            "merge_error" => {
+                return e
+                    .payload
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(String::from);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Repo root of the project's folder, `None` when it is not a git repo.
+fn project_repo(eng: &TicketEngine, project: &str) -> Option<PathBuf> {
+    eng.host()
+        .project_dir(project)
+        .and_then(|d| worktree::repo_root(&d))
+}
+
+pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
+    let repo = project_repo(eng, project);
+    let (cfg, rows) = eng.with_db(|db| -> Result<_> {
+        let cfg = config::load(db, project)?;
+        let mut rows = Vec::new();
+        for t in db.tickets(project)? {
+            let run = db.active_run(project, t.id)?;
+            let failing = match &run {
+                Some(r) => last_check_failed(&db.checks(r.id)?),
+                None => false,
+            };
+            let last_error = if t.state == TicketState::Review {
+                last_merge_error(&db.events(project, t.id)?)
+            } else {
+                None
+            };
+            rows.push((t, run, failing, last_error));
+        }
+        Ok((cfg, rows))
+    })?;
+    // Git runs outside the db lock.
+    let tickets: Vec<TicketDto> = rows
+        .iter()
+        .map(|(t, run, failing, last_error)| {
+            let stat = match (&repo, run) {
+                (Some(repo), Some(r)) if t.state != TicketState::Backlog => {
+                    git::diff_stat(repo, &r.base_sha, &r.branch).ok()
+                }
+                _ => None,
+            };
+            let mut dto = ticket_dto(t, run.as_ref(), *failing, stat);
+            dto.last_error = last_error.clone();
+            dto
+        })
+        .collect();
+    let running = tickets
+        .iter()
+        .filter(|t| t.state == TicketState::InProgress.as_str())
+        .count() as u32;
+    Ok(BoardDto {
+        is_git: repo.is_some(),
+        columns: cfg.columns,
+        tickets,
+        running,
+        max_concurrent: cfg.max_concurrent,
+    })
+}
+
+pub fn ticket_create(
+    eng: &TicketEngine,
+    project: &str,
+    title: &str,
+    description: &str,
+    acceptance: &str,
+) -> Result<TicketDto> {
+    if title.trim().is_empty() {
+        bail!("a ticket needs a title");
+    }
+    let t = eng.create(
+        project,
+        NewTicket {
+            title: title.trim().to_string(),
+            description: description.to_string(),
+            acceptance: acceptance.to_string(),
+            created_by: CreatedBy::User,
+            proposed: false,
+        },
+    )?;
+    // Auto-start may have picked it up already.
+    let t = eng.with_db(|db| db.ticket(project, t.id))?.unwrap_or(t);
+    Ok(ticket_dto(&t, None, false, None))
+}
+
+/// Edit a ticket's text. Only Backlog tickets are editable: once an agent has
+/// the ticket, its prompt is fixed.
+pub fn ticket_update(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    title: Option<String>,
+    description: Option<String>,
+    acceptance: Option<String>,
+) -> Result<()> {
+    if title.as_deref().is_some_and(|t| t.trim().is_empty()) {
+        bail!("a ticket needs a title");
+    }
+    let now = eng.host().now_ms();
+    eng.with_db(|db| {
+        db.transition(project, id, |t| {
+            if t.state != TicketState::Backlog {
+                bail!(
+                    "T-{id} is {}; only backlog tickets can be edited",
+                    t.state.as_str()
+                );
+            }
+            if let Some(v) = title {
+                t.title = v.trim().to_string();
+            }
+            if let Some(v) = description {
+                t.description = v;
+            }
+            if let Some(v) = acceptance {
+                t.acceptance = v;
+            }
+            t.updated_ms = now;
+            Ok(vec![("edited".to_string(), json!({}))])
+        })
+    })?;
+    eng.after(project);
+    Ok(())
+}
+
+/// Make the project's folder a git repo (first commit = its current files).
+pub fn board_git_init(eng: &TicketEngine, project: &str) -> Result<()> {
+    let dir = eng
+        .host()
+        .project_dir(project)
+        .ok_or_else(|| anyhow!("project folder not found"))?;
+    super::git::init_repo(&dir)?;
+    eng.after(project);
+    Ok(())
+}
+
+pub fn ticket_reorder(eng: &TicketEngine, project: &str, ids: &[u32]) -> Result<()> {
+    eng.with_db(|db| db.reorder_backlog(project, ids))?;
+    eng.after(project);
+    Ok(())
+}
+
+/// Manual start: also accepts a `proposed` ticket (the owner vouches for it).
+/// The flag is cleared only once Start succeeds, so a failed start leaves the
+/// ticket as proposed as before.
+pub fn ticket_start(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
+    eng.input(project, id, Input::Start)?;
+    let now = eng.host().now_ms();
+    eng.with_db(|db| {
+        db.transition(project, id, |t| {
+            if t.proposed {
+                t.proposed = false;
+                t.updated_ms = now;
+            }
+            Ok(vec![])
+        })
+    })?;
+    eng.after(project);
+    Ok(())
+}
+
+pub fn ticket_move(eng: &TicketEngine, project: &str, id: u32, to: &str) -> Result<()> {
+    let to = TicketState::parse(to).ok_or_else(|| anyhow!("unknown state {to:?}"))?;
+    match to {
+        TicketState::Done => eng.approve(project, id).map(|_| ()),
+        TicketState::Backlog => eng.input(project, id, Input::ResetToBacklog).map(|_| ()),
+        to => eng.input(project, id, Input::ManualMove { to }).map(|_| ()),
+    }
+}
+
+pub fn ticket_answer(eng: &TicketEngine, project: &str, id: u32, text: &str) -> Result<()> {
+    eng.answer(project, id, text)
+}
+
+/// Carry on after a block (the agent's tab is told, with the optional note).
+pub fn ticket_resume(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    note: Option<String>,
+) -> Result<()> {
+    let note = note.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+    eng.input(project, id, Input::Resume { note })?;
+    Ok(())
+}
+
+pub fn ticket_send_back(eng: &TicketEngine, project: &str, id: u32, notes: &str) -> Result<()> {
+    if notes.trim().is_empty() {
+        bail!("say what needs changing");
+    }
+    eng.input(
+        project,
+        id,
+        Input::SendBack {
+            notes: notes.to_string(),
+        },
+    )?;
+    Ok(())
+}
+
+pub fn ticket_approve(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
+    eng.approve(project, id)?;
+    Ok(())
+}
+
+pub fn ticket_reset(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
+    eng.input(project, id, Input::ResetToBacklog)?;
+    Ok(())
+}
+
+pub fn ticket_delete(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
+    eng.with_db(|db| db.delete_ticket(project, id))?;
+    eng.after(project);
+    Ok(())
+}
+
+pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<TicketDetailDto> {
+    let d = eng.detail(project, id)?;
+    let stat = match (&d.run, project_repo(eng, project)) {
+        (Some(r), Some(repo)) if d.ticket.state != TicketState::Backlog => {
+            git::diff_stat(&repo, &r.base_sha, &r.branch).ok()
+        }
+        _ => None,
+    };
+    let mut ticket = ticket_dto(
+        &d.ticket,
+        d.run.as_ref(),
+        last_check_failed(&d.checks),
+        stat,
+    );
+    if d.ticket.state == TicketState::Review {
+        ticket.last_error = last_merge_error(&d.events);
+    }
+    Ok(TicketDetailDto {
+        ticket,
+        run: d.run.as_ref().map(run_dto),
+        checks: d.checks.iter().map(check_dto).collect(),
+        events: d.events.iter().map(event_dto).collect(),
+    })
+}
+
+/// Files changed on the ticket's branch: `base..tip`, or with `since_review`
+/// `reviewed_sha..tip` (nothing when the owner has not reviewed yet).
+pub fn ticket_changes(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    since_review: bool,
+) -> Result<Vec<FileChangeDto>> {
+    let Some(run) = eng.with_db(|db| db.active_run(project, id))? else {
+        return Ok(Vec::new());
+    };
+    let from = if since_review {
+        match &run.reviewed_sha {
+            Some(sha) => sha.clone(),
+            None => return Ok(Vec::new()),
+        }
+    } else {
+        run.base_sha.clone()
+    };
+    let dir = if run.worktree_path.is_dir() {
+        run.worktree_path.clone()
+    } else {
+        project_repo(eng, project).ok_or_else(|| anyhow!("project is not a git repository"))?
+    };
+    Ok(git::changes(&dir, &from, &run.branch)?
+        .into_iter()
+        .map(change_dto)
+        .collect())
+}
+
+pub fn board_config_get(eng: &TicketEngine, project: Option<&str>) -> Result<BoardConfigDto> {
+    eng.with_db(|db| {
+        let global = db.config_raw(None)?;
+        let (cfg, raw) = match project {
+            None => (config::effective(global.as_ref(), None)?, global),
+            Some(p) => {
+                let raw = db.config_raw(Some(p))?;
+                (config::effective(global.as_ref(), raw.as_ref())?, raw)
+            }
+        };
+        Ok(BoardConfigDto {
+            effective: serde_json::to_value(cfg)?,
+            overridden: config::overridden_keys(raw.as_ref()),
+        })
+    })
+}
+
+pub fn board_config_set(
+    eng: &TicketEngine,
+    project: Option<&str>,
+    partial: &Value,
+) -> Result<BoardConfigDto, ValidationErrors> {
+    eng.with_db(|db| config::save_override_checked(db, project, partial))
+        .map_err(|e| match e {
+            SaveError::Invalid(errs) => ValidationErrors {
+                errors: errs
+                    .into_iter()
+                    .map(|(key, message)| FieldError { key, message })
+                    .collect(),
+            },
+            SaveError::Other(e) => ValidationErrors::general(format!("{e:#}")),
+        })?;
+    // A changed cap or auto-start may let queued tickets run: the project
+    // itself, or every project with tickets for a global change.
+    match project {
+        Some(p) => eng.schedule(p),
+        None => {
+            for p in eng.with_db(|db| db.projects()).unwrap_or_default() {
+                eng.schedule(&p);
+            }
+        }
+    }
+    board_config_get(eng, project).map_err(|e| ValidationErrors::general(format!("{e:#}")))
+}
+
+/// The `#[tauri::command]` wrappers, named as the UI invokes them.
+pub mod cmds {
+    use anyhow::Result;
+    use serde_json::Value;
+    use tauri::{AppHandle, Manager};
+
+    use super::*;
+
+    fn engine(app: &AppHandle) -> Result<TicketEngine, String> {
+        app.try_state::<TicketEngine>()
+            .map(|s| s.inner().clone())
+            .ok_or_else(|| "the ticket board is not available".to_string())
+    }
+
+    fn cmd<T>(r: Result<T>) -> Result<T, String> {
+        r.map_err(|e| format!("{e:#}"))
+    }
+
+    #[tauri::command(async)]
+    pub fn board_state(app: AppHandle, workspace_id: String) -> Result<BoardDto, String> {
+        cmd(super::board_state(&engine(&app)?, &workspace_id))
+    }
+
+    #[tauri::command(async)]
+    pub fn board_git_init(app: AppHandle, workspace_id: String) -> Result<(), String> {
+        cmd(super::board_git_init(&engine(&app)?, &workspace_id))
+    }
+
+    #[tauri::command(async)]
+    pub fn ticket_create(
+        app: AppHandle,
+        workspace_id: String,
+        title: String,
+        description: String,
+        acceptance: String,
+    ) -> Result<TicketDto, String> {
+        cmd(super::ticket_create(
+            &engine(&app)?,
+            &workspace_id,
+            &title,
+            &description,
+            &acceptance,
+        ))
+    }
+
+    #[tauri::command(async)]
+    pub fn ticket_update(
+        app: AppHandle,
+        workspace_id: String,
+        id: u32,
+        title: Option<String>,
+        description: Option<String>,
+        acceptance: Option<String>,
+    ) -> Result<(), String> {
+        cmd(super::ticket_update(
+            &engine(&app)?,
+            &workspace_id,
+            id,
+            title,
+            description,
+            acceptance,
+        ))
+    }
+
+    #[tauri::command(async)]
+    pub fn ticket_reorder(
+        app: AppHandle,
+        workspace_id: String,
+        ids: Vec<u32>,
+    ) -> Result<(), String> {
+        cmd(super::ticket_reorder(&engine(&app)?, &workspace_id, &ids))
+    }
+
+    #[tauri::command(async)]
+    pub fn ticket_start(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
+        cmd(super::ticket_start(&engine(&app)?, &workspace_id, id))
+    }
+
+    #[tauri::command(async)]
+    pub fn ticket_move(
+        app: AppHandle,
+        workspace_id: String,
+        id: u32,
+        to: String,
+    ) -> Result<(), String> {
+        cmd(super::ticket_move(&engine(&app)?, &workspace_id, id, &to))
+    }
+
+    #[tauri::command(async)]
+    pub fn ticket_answer(
+        app: AppHandle,
+        workspace_id: String,
+        id: u32,
+        text: String,
+    ) -> Result<(), String> {
+        cmd(super::ticket_answer(
+            &engine(&app)?,
+            &workspace_id,
+            id,
+            &text,
+        ))
+    }
+
+    #[tauri::command(async)]
+    pub fn ticket_resume(
+        app: AppHandle,
+        workspace_id: String,
+        id: u32,
+        note: Option<String>,
+    ) -> Result<(), String> {
+        cmd(super::ticket_resume(
+            &engine(&app)?,
+            &workspace_id,
+            id,
+            note,
+        ))
+    }
+
+    #[tauri::command(async)]
+    pub fn ticket_send_back(
+        app: AppHandle,
+        workspace_id: String,
+        id: u32,
+        notes: String,
+    ) -> Result<(), String> {
+        cmd(super::ticket_send_back(
+            &engine(&app)?,
+            &workspace_id,
+            id,
+            &notes,
+        ))
+    }
+
+    #[tauri::command(async)]
+    pub fn ticket_approve(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
+        cmd(super::ticket_approve(&engine(&app)?, &workspace_id, id))
+    }
+
+    #[tauri::command(async)]
+    pub fn ticket_reset(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
+        cmd(super::ticket_reset(&engine(&app)?, &workspace_id, id))
+    }
+
+    #[tauri::command(async)]
+    pub fn ticket_delete(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
+        cmd(super::ticket_delete(&engine(&app)?, &workspace_id, id))
+    }
+
+    #[tauri::command(async)]
+    pub fn ticket_detail(
+        app: AppHandle,
+        workspace_id: String,
+        id: u32,
+    ) -> Result<TicketDetailDto, String> {
+        cmd(super::ticket_detail(&engine(&app)?, &workspace_id, id))
+    }
+
+    #[tauri::command(async)]
+    pub fn ticket_changes(
+        app: AppHandle,
+        workspace_id: String,
+        id: u32,
+        since_review: bool,
+    ) -> Result<Vec<FileChangeDto>, String> {
+        cmd(super::ticket_changes(
+            &engine(&app)?,
+            &workspace_id,
+            id,
+            since_review,
+        ))
+    }
+
+    #[tauri::command(async)]
+    pub fn board_config_get(
+        app: AppHandle,
+        workspace_id: Option<String>,
+    ) -> Result<BoardConfigDto, String> {
+        cmd(super::board_config_get(
+            &engine(&app)?,
+            workspace_id.as_deref(),
+        ))
+    }
+
+    #[tauri::command(async)]
+    pub fn board_config_set(
+        app: AppHandle,
+        workspace_id: Option<String>,
+        partial: Value,
+    ) -> Result<BoardConfigDto, ValidationErrors> {
+        let eng = engine(&app).map_err(ValidationErrors::general)?;
+        super::board_config_set(&eng, workspace_id.as_deref(), &partial)
+    }
+}
+
+#[cfg(test)]
+#[path = "commands_tests.rs"]
+mod tests;

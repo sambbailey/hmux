@@ -15,6 +15,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { BoardService } from './board/board.service';
 import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, PermissionOption, QuestionContent } from './api.service';
 import { QuestionCardComponent } from './question-card.component';
 import { ClaudeActionId, actionsMenu, lockAccountRows, slashMenu } from './claude-actions';
@@ -561,6 +562,7 @@ export class ChatPaneComponent implements OnInit {
   });
 
   private readonly api = inject(HmuxApi);
+  private readonly board = inject(BoardService);
   private readonly drafts = inject(ChatDrafts);
   private readonly destroyRef = inject(DestroyRef);
   private readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
@@ -637,6 +639,10 @@ export class ChatPaneComponent implements OnInit {
         if (e.agentId === this.agent().id) this.actionNote.set(e.message);
       }),
       this.api.onFileDrop((e) => {
+        if (this.board.visible()) {
+          this.dropping.set(false);
+          return;
+        }
         this.dropping.set(e.type === 'enter' || e.type === 'over');
         if (e.type === 'drop' && e.paths.length) this.attach(e.paths);
       }),

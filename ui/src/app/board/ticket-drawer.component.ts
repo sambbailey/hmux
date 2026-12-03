@@ -1,0 +1,330 @@
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRender, computed, effect, inject, input, output, signal } from '@angular/core';
+import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, TicketEventDto } from '../api.service';
+import { renderMarkdown } from '../markdown';
+
+export function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function str(payload: unknown, key: string): string {
+  const v = (payload as Record<string, unknown> | null)?.[key];
+  return typeof v === 'string' ? v : '';
+}
+
+/** One timeline line for a ticket event: a short label and optional detail text. */
+export function eventLine(e: TicketEventDto): { label: string; detail: string } {
+  const p = e.payload;
+  switch (e.kind) {
+    case 'state': return { label: `${str(p, 'from')} → ${str(p, 'to')}`, detail: str(p, 'reason') };
+    case 'progress': return { label: 'Progress', detail: str(p, 'text') };
+    case 'ask': return { label: 'Asked', detail: str(p, 'question') };
+    case 'answer': return { label: 'Answered', detail: str(p, 'answer') };
+    case 'submit': return { label: 'Submitted', detail: str(p, 'summary') };
+    case 'submit_rejected': return { label: 'Submit rejected', detail: str(p, 'reason') };
+    case 'send_back': return { label: 'Sent back', detail: str(p, 'notes') };
+    case 'checks_passed': return { label: 'Checks passed', detail: '' };
+    case 'checks_failed': return { label: 'Checks failed', detail: str(p, 'output_tail') };
+    case 'checks_skipped': return { label: 'Checks skipped', detail: '' };
+    case 'approve': return { label: 'Approved', detail: '' };
+    case 'merge_error': return { label: 'Merge failed', detail: str(p, 'error') };
+    case 'merge_conflict': return { label: 'Merge conflict', detail: str(p, 'error') };
+    case 'behind_base': return { label: 'Behind base branch', detail: '' };
+    case 'nudge': return { label: 'Nudged', detail: '' };
+    case 'error': return { label: 'Error', detail: str(p, 'error') };
+    default: return { label: e.kind.replace(/_/g, ' '), detail: '' };
+  }
+}
+
+export function checkSummary(c: TicketCheckDto): string {
+  if (c.timedOut) return 'Checks timed out';
+  return c.exitCode === 0 ? 'Checks passed' : `Checks failed (exit ${c.exitCode ?? '?'})`;
+}
+
+/** Styles the ticket and review drawers share. */
+export const DRAWER_STYLES = `
+  :host {
+    outline: none; flex: none; display: flex; flex-direction: column; min-height: 0;
+    width: min(440px, 42%); box-sizing: border-box; background: var(--pane-bg); border-left: 1px solid var(--hairline);
+    font-size: calc(12.5px * var(--text-scale, 1));
+  }
+  button { font: inherit; color: inherit; cursor: default; }
+  .head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px 0 16px; border-bottom: 1px solid var(--divider); }
+  .id { color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
+  .title { flex: 1; min-width: 0; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .close { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); }
+  .close:hover { background: var(--hover); color: var(--text); }
+  .body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding: 12px 16px 16px; }
+  .foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--divider); }
+  .sec-title { margin: 0 0 6px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.06em; }
+  .btn {
+    min-height: 26px; padding: 0 10px; border: 1px solid var(--field-border); border-radius: 6px; background: transparent;
+    color: var(--text-2); font-size: calc(12px * var(--text-scale, 1));
+  }
+  .btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+  .btn:disabled { opacity: 0.4; }
+  .btn.primary { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); font-weight: 500; }
+  .btn.primary:hover:not(:disabled) { background: var(--primary-bg); color: var(--primary-fg); }
+  .btn.danger { color: var(--danger); }
+  .spacer { flex: 1; }
+  .error { color: var(--danger); overflow-wrap: anywhere; }
+  .muted { color: var(--text-3); }
+  .mono { font-family: var(--font-mono); }
+  pre {
+    margin: 6px 0 0; padding: 8px 10px; max-height: 240px; overflow: auto; background: var(--surface); border: 1px solid var(--hairline);
+    border-radius: 6px; font-family: var(--font-mono); font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  details > summary { color: var(--text-2); cursor: default; }
+  textarea {
+    width: 100%; box-sizing: border-box; padding: 6px 10px; color: var(--text); background: var(--pane-bg);
+    border: 1px solid var(--field-border); border-radius: 6px; font: inherit; resize: vertical;
+  }
+  textarea:focus { border-color: #5a5a63; outline: none; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
+  button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+`;
+
+/**
+ * A ticket's side panel (any state but a Review card, which gets the review
+ * drawer): description, history, latest check output, the question the agent
+ * is blocked on, and the ticket's actions. Reloads whenever the board row
+ * changes.
+ */
+@Component({
+  selector: 'hmx-ticket-drawer',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)' },
+  template: `
+    <header class="head">
+      <span class="id mono">T-{{ ticket().id }}</span>
+      <span class="title">{{ ticket().title }}</span>
+      <button type="button" class="close" title="Close (Esc)" aria-label="Close ticket" (click)="closed.emit()">
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      </button>
+    </header>
+    <div class="body">
+      @if (loadError(); as e) {
+        <div class="error" role="alert">{{ e }}</div>
+      }
+      @if (ticket().state === 'blocked') {
+        <section class="blocked">
+          <h3 class="sec-title">Needs you</h3>
+          @if (ticket().blockedKind === 'permission' && permission(); as p) {
+            <div class="q">Allow Claude to <b>{{ p.title }}</b>?</div>
+            <div class="actions">
+              @for (o of p.options; track o.id; let i = $index) {
+                <button type="button" class="btn" [class.primary]="i === 0" [class.danger]="o.kind.startsWith('reject')" (click)="decide(p.request_id, o.id)">{{ o.label }}</button>
+              }
+            </div>
+          } @else {
+            @if (ticket().blockedDetail; as d) {
+              <div class="q">{{ d }}</div>
+            }
+            @if (ticket().blockedKind === 'ask') {
+              <textarea class="answer" rows="3" placeholder="Your answer" aria-label="Answer" spellcheck="false"
+                [value]="answer()" (input)="answer.set($any($event.target).value)"></textarea>
+              <div class="actions">
+                <button type="button" class="btn primary" [disabled]="!answer().trim() || busy()" (click)="sendAnswer()">Answer</button>
+                <button type="button" class="btn" [disabled]="busy()" title="Carry on without answering" (click)="resume(false)">Resume</button>
+              </div>
+            } @else {
+              <textarea class="note" rows="2" placeholder="Note for the agent (optional)" aria-label="Note" spellcheck="false"
+                [value]="note()" (input)="note.set($any($event.target).value)"></textarea>
+              <div class="actions"><button type="button" class="btn primary" [disabled]="busy()" (click)="resume(true)">Resume</button></div>
+            }
+          }
+        </section>
+      }
+      @if (ticket().description.trim()) {
+        <section>
+          <h3 class="sec-title">Description</h3>
+          <div class="desc" [innerHTML]="html()"></div>
+        </section>
+      }
+      @if (ticket().acceptance.trim()) {
+        <section>
+          <h3 class="sec-title">Acceptance</h3>
+          <div class="desc" [innerHTML]="acceptanceHtml()"></div>
+        </section>
+      }
+      @if (lastCheck(); as c) {
+        <section>
+          <details class="check">
+            <summary>{{ summary(c) }} <span class="muted mono">{{ c.command }}</span></summary>
+            <pre>{{ c.outputTail || '(no output)' }}</pre>
+          </details>
+        </section>
+      }
+      <section>
+        <h3 class="sec-title">History</h3>
+        @if (events().length) {
+          <ol class="timeline">
+            @for (e of events(); track e.id) {
+              <li class="event">
+                <span class="when mono">{{ time(e.ms) }}</span>
+                <span class="what"><span class="label">{{ e.line.label }}</span>@if (e.line.detail) { <span class="detail"> {{ e.line.detail }}</span> }</span>
+              </li>
+            }
+          </ol>
+        } @else {
+          <div class="muted">Nothing yet.</div>
+        }
+      </section>
+      @if (actionError(); as e) {
+        <div class="error" role="alert">{{ e }}</div>
+      }
+    </div>
+    <footer class="foot">
+      @if (ticket().agentId) {
+        <button type="button" class="btn" (click)="openTab.emit(ticket().agentId!)">Open tab</button>
+      }
+      <span class="spacer"></span>
+      @if (ticket().state !== 'backlog' && ticket().state !== 'done') {
+        @if (confirming() === 'reset') {
+          <button type="button" class="btn" (click)="confirming.set(null)">Cancel</button>
+          <button type="button" class="btn danger" [disabled]="busy()" (click)="reset()">Confirm reset</button>
+        } @else {
+          <button type="button" class="btn" (click)="confirming.set('reset')">Reset</button>
+        }
+      }
+      @if (canDelete()) {
+        @if (confirming() === 'delete') {
+          <button type="button" class="btn" (click)="confirming.set(null)">Cancel</button>
+          <button type="button" class="btn danger" [disabled]="busy()" (click)="remove()">Confirm delete</button>
+        } @else {
+          <button type="button" class="btn danger" (click)="confirming.set('delete')">Delete</button>
+        }
+      }
+    </footer>
+  `,
+  styles: `
+    ${DRAWER_STYLES}
+    .q { color: var(--text); margin-bottom: 6px; overflow-wrap: anywhere; }
+    .actions { display: flex; gap: 8px; margin-top: 8px; }
+    .desc { color: var(--text-2); overflow-wrap: anywhere; }
+    .desc :first-child { margin-top: 0; }
+    .desc :last-child { margin-bottom: 0; }
+    .timeline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+    .event { display: flex; gap: 8px; align-items: baseline; }
+    .when { flex: none; width: 5.5em; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
+    .label { color: var(--text); }
+    .detail { color: var(--text-2); overflow-wrap: anywhere; white-space: pre-wrap; }
+  `,
+})
+export class TicketDrawerComponent {
+  private readonly api = inject(HmuxApi);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly destroyRef = inject(DestroyRef);
+
+  readonly workspaceId = input.required<string>();
+  readonly ticket = input.required<TicketDto>();
+  readonly closed = output<void>();
+  /** Show this agent's tab (and close the board). */
+  readonly openTab = output<string>();
+
+  protected readonly detail = signal<TicketDetailDto | null>(null);
+  protected readonly permission = signal<Extract<AcpTabState, { type: 'permission' }> | null>(null);
+  protected readonly loadError = signal('');
+  protected readonly actionError = signal('');
+  protected readonly answer = signal('');
+  protected readonly note = signal('');
+  protected readonly busy = signal(false);
+  protected readonly confirming = signal<'reset' | 'delete' | null>(null);
+  protected readonly html = computed(() => renderMarkdown(this.ticket().description));
+  protected readonly acceptanceHtml = computed(() => renderMarkdown(this.ticket().acceptance));
+  protected readonly events = computed(() => (this.detail()?.events ?? []).map((e) => ({ ...e, line: eventLine(e) })));
+  protected readonly lastCheck = computed(() => this.detail()?.checks.at(-1) ?? null);
+  protected readonly canDelete = computed(() => ['backlog', 'done'].includes(this.ticket().state));
+  protected readonly summary = checkSummary;
+  private seq = 0;
+  private alive = true;
+  private deciding = false;
+
+  constructor() {
+    afterNextRender(() => this.host.nativeElement.focus());
+    this.destroyRef.onDestroy(() => (this.alive = false));
+    // Reload on any change of the board row (it moves whenever the backend does).
+    effect(() => {
+      const t = this.ticket();
+      void this.load(t);
+    });
+  }
+
+  protected time(ms: number): string {
+    return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+
+  private async load(t: TicketDto): Promise<void> {
+    const seq = ++this.seq;
+    try {
+      const d = await this.api.ticketDetail(this.workspaceId(), t.id);
+      let perm: Extract<AcpTabState, { type: 'permission' }> | null = null;
+      if (t.state === 'blocked' && t.blockedKind === 'permission' && t.agentId) {
+        const s = await this.api.acpState(t.agentId).catch(() => null);
+        if (s?.type === 'permission') perm = s;
+      }
+      if (!this.alive || seq !== this.seq) return;
+      this.detail.set(d);
+      this.permission.set(perm);
+      this.loadError.set('');
+    } catch (e) {
+      if (this.alive && seq === this.seq) this.loadError.set(errText(e));
+    }
+  }
+
+  protected onEscape(e: Event): void {
+    e.stopPropagation();
+    this.closed.emit();
+  }
+
+  protected decide(requestId: string, optionId: string): void {
+    const id = this.ticket().agentId;
+    if (!id || this.deciding) return;
+    this.deciding = true;
+    this.actionError.set('');
+    // Keep the options until the answer lands; a failure leaves them to retry.
+    void this.api.acpPermission(id, requestId, optionId).then(
+      () => this.permission.set(null),
+      (e) => this.actionError.set(errText(e)),
+    ).finally(() => (this.deciding = false));
+  }
+
+  protected sendAnswer(): Promise<void> {
+    const text = this.answer().trim();
+    return this.act(async () => {
+      await this.api.ticketAnswer(this.workspaceId(), this.ticket().id, text);
+      this.answer.set('');
+    });
+  }
+
+  /** Carry on after a block; `withNote` sends the typed note to the agent. */
+  protected resume(withNote: boolean): Promise<void> {
+    const note = withNote ? this.note().trim() : '';
+    return this.act(async () => {
+      await this.api.ticketResume(this.workspaceId(), this.ticket().id, note || undefined);
+      this.note.set('');
+    });
+  }
+
+  protected reset(): Promise<void> {
+    return this.act(() => this.api.ticketReset(this.workspaceId(), this.ticket().id));
+  }
+
+  protected remove(): Promise<void> {
+    return this.act(async () => {
+      await this.api.ticketDelete(this.workspaceId(), this.ticket().id);
+      this.closed.emit();
+    });
+  }
+
+  private async act(f: () => Promise<unknown>): Promise<void> {
+    this.busy.set(true);
+    this.actionError.set('');
+    try {
+      await f();
+      this.confirming.set(null);
+    } catch (e) {
+      this.actionError.set(errText(e));
+    } finally {
+      this.busy.set(false);
+    }
+  }
+}

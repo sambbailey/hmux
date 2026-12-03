@@ -548,17 +548,30 @@ pub fn set_focused_agent(app: AppHandle, state: State<'_, AppState>, agent_id: O
 
 #[tauri::command(async)]
 pub fn stop_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
-    state
-        .stop_agent(&agent_id, &mut AppSink(app))
-        .map_err(|e| format!("{e:#}"))
+    let engine = app.try_state::<crate::tickets::engine::TicketEngine>().map(|e| e.inner().clone());
+    let r = state.stop_agent(&agent_id, &mut AppSink(app)).map_err(|e| format!("{e:#}"));
+    if r.is_ok() {
+        // A ticket's tab the owner stopped is no longer in progress.
+        if let Some(e) = engine {
+            e.on_agent_event(&agent_id, crate::tickets::engine::AgentEvent::OwnerStopped);
+        }
+    }
+    r
 }
 
 /// Kill the agent's session and delete it; emits `agent-removed`.
 #[tauri::command(async)]
 pub fn remove_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
-    state
-        .remove_agent(&agent_id, &mut AppSink(app))
-        .map_err(|e| format!("{e:#}"))
+    let engine = app.try_state::<crate::tickets::engine::TicketEngine>().map(|e| e.inner().clone());
+    let r = state.remove_agent(&agent_id, &mut AppSink(app)).map_err(|e| format!("{e:#}"));
+    if r.is_ok() {
+        // Closing a ticket's tab leaves it with no agent: block it (a no-op for other tabs).
+        if let Some(e) = engine {
+            let ev = crate::tickets::engine::AgentEvent::Exited { error: Some("tab closed".into()) };
+            e.on_agent_event(&agent_id, ev);
+        }
+    }
+    r
 }
 
 /// Rename (trimmed, 1–40 chars); emits `agent-updated`. Returns the agent.
@@ -782,13 +795,18 @@ fn acp(state: &AppState) -> CmdResult<&crate::acp_runtime::AcpRuntime> {
 /// Send a prompt (and attached files) to a Claude (ACP) tab, starting its
 /// adapter if needed.
 #[tauri::command(async)]
-pub fn acp_prompt(state: State<'_, AppState>, agent_id: String, text: String, files: Option<Vec<String>>) -> CmdResult<()> {
+pub fn acp_prompt(app: AppHandle, state: State<'_, AppState>, agent_id: String, text: String, files: Option<Vec<String>>) -> CmdResult<()> {
     let files = files.unwrap_or_default();
     if text.trim().is_empty() && files.is_empty() {
         return Err("empty prompt".into());
     }
     if files.iter().any(|f| !std::path::Path::new(f).is_absolute()) {
         return Err("attached files must be absolute paths".into());
+    }
+    // The owner typing in a Blocked ticket's tab answers / resumes it. Only this
+    // command (typed messages) tells the board; the engine's own prompts don't.
+    if let Some(engine) = app.try_state::<crate::tickets::engine::TicketEngine>() {
+        engine.on_owner_message(&agent_id, text.trim());
     }
     acp(&state)?.prompt_with_files(&agent_id, text.trim(), &files).map_err(err)
 }
