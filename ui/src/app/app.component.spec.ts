@@ -2735,27 +2735,6 @@ describe('AppComponent', () => {
       expect(stub.focus).toHaveBeenCalled();
     });
 
-    it('nudge_names_another_projects_agent_and_view_switches', async () => {
-      const h = setup(multi);
-      const f = await render();
-      const nudge = () => el(f).querySelector('.nudge');
-      expect(nudge()?.querySelector('b')?.textContent).toBe('pantry');
-      expect(nudge()?.textContent).toContain('needs you');
-      expect(nudge()?.querySelector('.n-ws')?.textContent).toBe('Scran');
-      expect(nudge()?.querySelector('.n-more')?.textContent).toBe('+1 more');
-      nudge()!.querySelector<HTMLButtonElement>('button.n-view')!.click();
-      await settle(f);
-      expect(f.componentInstance.selectedId()).toBe('b1');
-      expect(h.api.selectWorkspace).toHaveBeenCalledWith('w2');
-      // Now on pantry: garden (same project) is the one left.
-      expect(nudge()?.querySelector('b')?.textContent).toBe('garden');
-      expect(nudge()?.querySelector('.n-ws')).toBeNull();
-      expect(nudge()?.querySelector('.n-more')).toBeNull();
-      h['status']({ agentId: 'b2', status: 'running' });
-      await settle(f);
-      expect(nudge()).toBeNull();
-    });
-
     it('palette_shows_how_long_a_running_agent_has_been_running', async () => {
       vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
       vi.setSystemTime(1_000_000 + 252_000);

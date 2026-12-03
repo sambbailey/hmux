@@ -55,7 +55,7 @@ describe('MockHmuxApi', () => {
     const statuses = (i: number) => s.workspaces[i + 1].agents.map((a) => a.status);
     expect(statuses(0).filter((x) => x === 'needs_you').length).toBe(2);
     expect(new Set(statuses(0))).toEqual(new Set(['running', 'needs_you', 'done', 'stopped', 'idle']));
-    // A needs-you in another project, for the nudge strip.
+    // A needs-you in another project.
     expect(statuses(1)).toEqual(['done', 'needs_you']);
     expect(statuses(2)).toEqual(['running']);
     // Every agent has a status timestamp (the running timer); a1 is at 4:12.

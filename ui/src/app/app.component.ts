@@ -38,7 +38,6 @@ import { PaneLoading } from './pane-loading.service';
 import { AgentIconComponent } from './agent-icon.component';
 import { CommandPaletteComponent, PaletteEntry } from './command-palette.component';
 import { formatElapsed } from './elapsed';
-import { needsYouNudge } from './nudge';
 import { initials, tileColour } from './rail';
 import { tildePath } from './paths';
 import { matchShortcut } from './shortcuts';
@@ -427,22 +426,6 @@ export type AgentToast = AgentToastEvent & { id: number };
               }
             </div>
           }
-          @if (nudge(); as n) {
-            <div class="nudge" role="status">
-              <span class="n-dot" aria-hidden="true"></span>
-              <span class="n-text">
-                <b>{{ n.agent.name }}</b>
-                <span class="n-muted"> needs you</span>
-                @if (n.otherProject) {
-                  <span class="n-muted"> in </span><span class="n-ws">{{ n.workspace.name }}</span>
-                }
-                @if (n.more > 0) {
-                  <span class="n-more">+{{ n.more }} more</span>
-                }
-              </span>
-              <button type="button" class="n-view" (click)="viewNudge(n.agent.id)">View</button>
-            </div>
-          }
         </div>
         @if (boardOpen()) {
           @for (k of [workspace()!.id]; track k) {
@@ -627,24 +610,6 @@ export type AgentToast = AgentToastEvent & { id: number };
       .pane-body.footed { padding-bottom: 6px; }
       @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 
-      /* Another agent needs you: a slim amber strip above the bottom edge. */
-      .nudge {
-        flex: none; display: flex; align-items: center; gap: 12px; box-sizing: border-box;
-        margin: 0 16px 12px; min-height: 40px; padding: 0 6px 0 14px; border-radius: 10px;
-        background: #15120b; border: 1px solid rgba(245, 165, 36, 0.3);
-        animation: fade-in 160ms var(--ease);
-      }
-      .n-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-needs-you); box-shadow: 0 0 0 3px rgba(245, 165, 36, 0.16); }
-      .n-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .n-text b { font-weight: 600; }
-      .n-muted { color: var(--text-2); }
-      .n-more { margin-left: 8px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
-      .n-view {
-        flex: none; min-height: 28px; padding: 0 12px; border: 0; border-radius: 7px;
-        background: var(--primary-bg); color: var(--primary-fg); font-size: calc(12px * var(--text-scale, 1)); font-weight: 500;
-      }
-      .n-view:hover { background: #ffffff; }
-
       /* Empty states */
       .empty {
         flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -686,11 +651,11 @@ export type AgentToast = AgentToastEvent & { id: number };
       .primary:hover { background: #ffffff; }
       .primary:active { background: #d6d6da; }
       .icon-btn:focus-visible, .close:focus-visible, .primary:focus-visible, .secondary:focus-visible,
-      .palette-btn:focus-visible, .n-view:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .palette-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       .error { flex: none; color: var(--danger); white-space: pre-wrap; padding: 8px 24px; font-size: calc(12px * var(--text-scale, 1)); border-bottom: 1px solid var(--hairline); }
       .create .error { border: none; padding: 0; }
       @media (prefers-reduced-motion: reduce) {
-        .pane-body, .nudge { animation: none; }
+        .pane-body { animation: none; }
         * { transition: none !important; }
       }
     `,
@@ -766,10 +731,6 @@ export class AppComponent implements OnInit, OnDestroy {
     return this.workspace()?.agents.find((a) => a.id === id) ?? null;
   });
   readonly mac = IS_MAC;
-  /** Another agent (any project) needs you: the amber strip above the bottom edge. */
-  readonly nudge = computed(() =>
-    needsYouNudge(this.workspaces(), this.workspace()?.id ?? null, this.selectedAgent()?.id ?? null),
-  );
   /** Everything ⌘K can do: switch agent (any project), switch project, actions. */
   readonly paletteItems = computed<PaletteEntry[]>(() => {
     const cur = this.workspace();
@@ -1129,11 +1090,6 @@ export class AppComponent implements OnInit, OnDestroy {
     this.editingWsId.set(null);
     this.settingsOpen.set(false);
     this.paletteOpen.update((o) => !o);
-  }
-
-  /** Nudge "View": show that agent, switching project if needed. */
-  viewNudge(agentId: string): void {
-    this.focusAgent(agentId);
   }
 
   /** Tab tooltip: name, status, its ⌘N shortcut (first nine only) and the agent that opened it. */
