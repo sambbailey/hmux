@@ -2,9 +2,9 @@ import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRend
 
 /**
  * A ticket being written: a card-shaped draft at the top of Backlog that can
- * expand to a full-screen editor over the board. Both views edit the same
+ * expand to a centred modal editor over the board. Both views edit the same
  * fields (owned by the board, so collapsing or expanding loses nothing);
- * the board creates or discards. Esc collapses the full view, or cancels the
+ * the board creates or discards. Esc collapses the modal, or cancels the
  * inline one; ⌘/Ctrl+Enter creates from either.
  */
 @Component({
@@ -18,8 +18,8 @@ import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRend
   },
   template: `
     @if (expanded()) {
-      <div class="scrim draft-full" role="dialog" aria-modal="true" aria-label="New ticket">
-        <div class="sheet">
+      <div class="hmx-modal-backdrop draft-full" role="dialog" aria-modal="true" aria-label="New ticket">
+        <div class="hmx-modal sheet">
           <div class="bar">
             <span class="label">New ticket</span>
             <button type="button" class="icon collapse" aria-label="Collapse to card" title="Collapse (Esc)" (click)="setExpanded(false)">
@@ -95,9 +95,8 @@ import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRend
     .d-error { margin-top: 6px; color: var(--danger); font-size: calc(12px * var(--text-scale, 1)); overflow-wrap: anywhere; }
     .hint { margin-right: auto; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
 
-    /* Full-screen editor: over the board page. */
-    .scrim { position: fixed; inset: 0; z-index: 40; display: flex; justify-content: center; background: var(--pane-bg); overflow-y: auto; }
-    .sheet { width: min(860px, 100%); box-sizing: border-box; display: flex; flex-direction: column; gap: 14px; padding: 20px 32px 32px; }
+    /* Expanded editor: the shared modal frame (styles.css), as Settings used. */
+    .sheet { box-sizing: border-box; gap: 14px; padding: 20px 32px 24px; overflow-y: auto; }
     .bar { display: flex; align-items: center; }
     .bar .label { font-size: calc(12px * var(--text-scale, 1)); }
     .big { padding: 6px 0; font-size: calc(24px * var(--text-scale, 1)); font-weight: 600; border-bottom: 1px solid var(--hairline); border-radius: 0; }
@@ -107,7 +106,7 @@ import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRend
       font-size: calc(13.5px * var(--text-scale, 1)); line-height: 1.5; resize: vertical;
     }
     .field textarea:focus { border-color: #5a5a63; }
-    .grow { min-height: 40vh; }
+    .grow { flex: 1; min-height: 120px; }
   `,
 })
 export class TicketDraftComponent {

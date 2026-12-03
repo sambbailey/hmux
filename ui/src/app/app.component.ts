@@ -105,10 +105,6 @@ export type AgentToast = AgentToastEvent & { id: number };
           @if (flavorTag(); as tag) {
             <span class="hmx-tag" [attr.data-tone]="tag.tone" [title]="tag.title">{{ tag.label }}</span>
           }
-          <div class="view-switch" role="group" aria-label="View">
-            <button type="button" class="view-tabs" title="Tabs" [class.on]="!boardOpen() && !settingsOpen()" [attr.aria-pressed]="!boardOpen() && !settingsOpen()" (click)="showTabs()">Tabs</button>
-            <button type="button" class="board-btn" title="Board (⌘B)" [class.on]="boardOpen() && !settingsOpen()" [class.active]="boardOpen() && !settingsOpen()" [attr.aria-pressed]="boardOpen() && !settingsOpen()" (click)="showBoard()">Board</button>
-          </div>
           <span class="divider" aria-hidden="true"></span>
           <div class="tabs-wrap">
             <div
@@ -322,6 +318,20 @@ export type AgentToast = AgentToastEvent & { id: number };
           >
             <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
             <span class="mono">⌘K</span>
+          </button>
+          <button
+            type="button"
+            class="icon-btn board-btn"
+            [class.active]="boardOpen() && !settingsOpen()"
+            title="Board (⌘B)"
+            aria-label="Board"
+            [attr.aria-pressed]="boardOpen() && !settingsOpen()"
+            (click)="toggleBoard()"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2"/>
+              <path d="M9 3v18M15 3v18"/>
+            </svg>
           </button>
           <button
             type="button"

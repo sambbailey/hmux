@@ -153,6 +153,18 @@ describe('BoardComponent', () => {
     expect((draftEl(el)!.querySelector('.d-desc') as HTMLTextAreaElement).value).toBe('some notes');
   });
 
+  it('expanded draft renders as centred modal', async () => {
+    const { el, fixture } = await setup(board([]));
+    (el.querySelector('.new-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    (el.querySelector('.expand') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    const backdrop = el.querySelector('.draft-full') as HTMLElement;
+    expect(backdrop.classList).toContain('hmx-modal-backdrop');
+    expect(backdrop.getAttribute('role')).toBe('dialog');
+    expect(backdrop.querySelector('.hmx-modal.sheet')).toBeTruthy();
+  });
+
   it('cmd-enter creates from full-screen', async () => {
     const { el, fixture, api } = await setup(board([]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();

@@ -678,7 +678,7 @@ describe('AppComponent', () => {
     const el = (f: any) => f.nativeElement as HTMLElement;
     const btn = (f: any) => el(f).querySelector<HTMLButtonElement>('.chrome button.board-btn')!;
     const board = (f: any) => el(f).querySelector('main hmx-board');
-    const tabsBtn = (f: any) => el(f).querySelector<HTMLButtonElement>('.chrome button.view-tabs')!;
+    const tabsBtn = btn;
     const press = (init: KeyboardEventInit) => {
       const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
       document.body.dispatchEvent(ev);
@@ -742,20 +742,22 @@ describe('AppComponent', () => {
       expect(el(f).querySelector('main hmx-terminal-pane')).toBeTruthy();
     });
 
-    it('title bar has a Tabs / Board switch showing which view is active', async () => {
+    it('board icon sits next to settings and toggles board', async () => {
       setup(twoAgents);
       const f = await render();
-      const tabs = () => el(f).querySelector<HTMLButtonElement>('.chrome .view-switch button.view-tabs')!;
-      expect(tabs().getAttribute('aria-pressed')).toBe('true');
+      expect(el(f).querySelector('.chrome .view-switch')).toBeNull();
+      const gear = el(f).querySelector<HTMLButtonElement>('.chrome button.settings')!;
+      expect(btn(f).classList).toContain('icon-btn');
+      expect(btn(f).nextElementSibling).toBe(gear);
+      expect(btn(f).title).toBe('Board (⌘B)');
       expect(btn(f).getAttribute('aria-pressed')).toBe('false');
       btn(f).click();
       await settle(f);
-      expect(tabs().getAttribute('aria-pressed')).toBe('false');
+      expect(board(f)).toBeTruthy();
       expect(btn(f).getAttribute('aria-pressed')).toBe('true');
-      tabs().click();
+      btn(f).click();
       await settle(f);
       expect(board(f)).toBeNull();
-      expect(tabs().getAttribute('aria-pressed')).toBe('true');
       expect(btn(f).getAttribute('aria-pressed')).toBe('false');
     });
 
