@@ -83,6 +83,8 @@ pub struct BoardConfig {
     pub max_created_per_run: u32,
     pub max_nudges: u32,
     pub ask_timeout_secs: u64,
+    /// Seconds a chat tab's asking board tool waits for the owner's Allow.
+    pub confirm_timeout_secs: u64,
     pub branch_template: String,
     /// `None` = existing agent-folder root, resolved at use.
     pub worktree_root: Option<PathBuf>,
@@ -123,6 +125,7 @@ impl Default for BoardConfig {
             max_created_per_run: 5,
             max_nudges: 1,
             ask_timeout_secs: 600,
+            confirm_timeout_secs: 600,
             branch_template: "hmux/t-{{id}}-{{slug}}".to_string(),
             worktree_root: None,
             merge_style: MergeStyle::NoFf,
@@ -177,6 +180,9 @@ pub fn validate(c: &BoardConfig) -> Result<(), Vec<(String, String)>> {
     }
     if c.ask_timeout_secs < 1 {
         bad("ask_timeout_secs", "must be at least 1");
+    }
+    if c.confirm_timeout_secs < 10 {
+        bad("confirm_timeout_secs", "must be at least 10");
     }
     if c.blocked_after_secs < 1 {
         bad("blocked_after_secs", "must be at least 1");
@@ -295,6 +301,7 @@ mod tests {
         assert_eq!(c.merge_message_template, "T-{{id}}: {{title}}");
         assert_eq!(c.blocked_after_secs, 120);
         assert_eq!(c.check_timeout_secs, 900);
+        assert_eq!(c.confirm_timeout_secs, 600);
         assert!(!c.allow_teams && c.allow_subagents);
         assert_eq!(c.notify_on, vec![TicketState::Blocked, TicketState::Review]);
         assert_eq!(c.columns, ["Backlog", "In Progress", "Review", "Done"]);
@@ -337,6 +344,15 @@ mod tests {
         let err = save_override(&mut db, None, &json!({"branch_template": "no-id"})).unwrap_err();
         assert!(err.to_string().contains("branch_template"), "{err}");
         assert!(db.config_raw(None).unwrap().is_none());
+    }
+
+    #[test]
+    fn confirm_timeout_has_a_minimum() {
+        let mut db = Db::open_in_memory().unwrap();
+        let err = save_override(&mut db, Some("A"), &json!({"confirm_timeout_secs": 5})).unwrap_err();
+        assert!(err.to_string().contains("confirm_timeout_secs"), "{err}");
+        save_override(&mut db, Some("A"), &json!({"confirm_timeout_secs": 10})).unwrap();
+        assert_eq!(load(&db, "A").unwrap().confirm_timeout_secs, 10);
     }
 
     #[test]

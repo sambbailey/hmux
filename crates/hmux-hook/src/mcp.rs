@@ -181,8 +181,8 @@ fn board_tools() -> Vec<Value> {
         ),
         board_tool(
             "board_move",
-            asks("Move a ticket to another column. Only the user can approve and merge, so a ticket cannot be moved to Done."),
-            json!({"id": id_prop(), "to": {"type": "string", "enum": ["backlog", "in_progress", "review"], "description": "The column."}}),
+            asks("Move a ticket: to backlog resets it (its branch and work are discarded); to in_progress starts a Backlog ticket or resumes a blocked one. Tickets reach Review only when their agent submits, and only the user can approve and merge, so neither Review nor Done is a target."),
+            json!({"id": id_prop(), "to": {"type": "string", "enum": ["backlog", "in_progress"], "description": "The column."}}),
             &["id", "to"],
         ),
         board_tool(
@@ -411,7 +411,7 @@ mod tests {
         assert!(!names(&t).contains(&"board_approve"));
         let mv = t.iter().find(|t| t["name"] == "board_move").unwrap();
         let to: Vec<&str> = mv["inputSchema"]["properties"]["to"]["enum"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
-        assert_eq!(to, ["backlog", "in_progress", "review"]);
+        assert_eq!(to, ["backlog", "in_progress"]);
     }
 
     #[test]

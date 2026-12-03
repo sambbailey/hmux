@@ -1,0 +1,409 @@
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use super::*;
+use crate::tickets::commands;
+use crate::tickets::db::Db;
+use crate::tickets::fake_host::{FakeHost, HostCall};
+use crate::tickets::machine::Input;
+use crate::tickets::{config, CreatedBy, NewTicket, Ticket, TicketState};
+
+const P: &str = "p";
+const CHAT: &str = "chat-1";
+
+fn run_git(dir: &Path, args: &[&str]) {
+    let st = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(st.success(), "git {args:?}");
+}
+
+struct Env {
+    _repo: tempfile::TempDir,
+    _wt: tempfile::TempDir,
+    host: Arc<FakeHost>,
+    eng: TicketEngine,
+}
+
+/// A git project with an empty board and config `cfg`.
+fn env(cfg: Value) -> Option<Env> {
+    if Command::new("git").arg("--version").output().is_err() {
+        println!("git not available; skipping");
+        return None;
+    }
+    let repo = tempfile::tempdir().unwrap();
+    let wt = tempfile::tempdir().unwrap();
+    run_git(repo.path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.path().join("a.txt"), "a\n").unwrap();
+    run_git(repo.path(), &["add", "."]);
+    run_git(repo.path(), &["commit", "-q", "-m", "init"]);
+    let dir = repo.path().canonicalize().unwrap();
+    let host = Arc::new(FakeHost::new(Some(dir), wt.path().to_path_buf()));
+    let mut db = Db::open_in_memory().unwrap();
+    config::save_override(&mut db, Some(P), &cfg).unwrap();
+    let eng = TicketEngine::new(db, host.clone());
+    Some(Env { _repo: repo, _wt: wt, host, eng })
+}
+
+fn user_ticket(e: &Env, title: &str) -> Ticket {
+    let t = e
+        .eng
+        .create(
+            P,
+            NewTicket {
+                title: title.into(),
+                description: String::new(),
+                acceptance: String::new(),
+                created_by: CreatedBy::User,
+                proposed: false,
+                screenshots: Vec::new(),
+            },
+        )
+        .unwrap();
+    e.eng.idle();
+    t
+}
+
+fn ticket(e: &Env, id: u32) -> Option<Ticket> {
+    e.eng.with_db(|db| db.ticket(P, id)).unwrap()
+}
+
+fn call(e: &Env, tool: &str, args: Value) -> Result<String, String> {
+    e.eng.board_call(CHAT, P, tool, &args)
+}
+
+/// Answer the next confirm from another thread, once it shows.
+fn answer_next(e: &Env, allow: bool) -> std::thread::JoinHandle<()> {
+    let eng = e.eng.clone();
+    std::thread::spawn(move || {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(r) = eng.pending_confirms().first() {
+                eng.respond_confirm(r.id, allow).unwrap();
+                return;
+            }
+            assert!(Instant::now() < end, "no confirm showed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    })
+}
+
+fn confirm_calls(e: &Env) -> Vec<HostCall> {
+    e.host
+        .calls()
+        .into_iter()
+        .filter(|c| match c {
+            HostCall::ConfirmsChanged(_) | HostCall::Alert { .. } => true,
+            HostCall::NeedsYou { agent, .. } => agent == CHAT,
+            _ => false,
+        })
+        .collect()
+}
+
+#[test]
+fn parse_id_accepts_int_and_t_forms() {
+    for v in [json!(4), json!("T-4"), json!("t-4"), json!("4"), json!(" T-4 ")] {
+        assert_eq!(parse_id(Some(&v)), Ok(4), "{v}");
+    }
+    for v in [json!("x"), json!(-1), json!(0), json!("T-"), json!(4.5), json!(null)] {
+        assert_eq!(parse_id(Some(&v)), Err("give the ticket number, e.g. 4 or T-4".into()), "{v}");
+    }
+    assert!(parse_id(None).is_err());
+}
+
+#[test]
+fn board_create_is_parked_even_with_auto_start() {
+    let Some(e) = env(json!({"auto_start": true, "max_concurrent": 2})) else { return };
+    let out = call(&e, "board_create", json!({"title": " Fix login ", "description": "it loops"})).unwrap();
+    e.eng.idle();
+    assert!(out.contains("Created T-1") && out.contains("parked"), "{out}");
+    let t = ticket(&e, 1).unwrap();
+    assert_eq!((t.state, t.proposed, t.created_by), (TicketState::Backlog, true, CreatedBy::Chat));
+    assert_eq!((t.title.as_str(), t.description.as_str()), ("Fix login", "it loops"));
+    assert!(!e.host.calls().iter().any(|c| matches!(c, HostCall::CreateTab { .. })));
+    assert!(call(&e, "board_create", json!({"title": "  "})).is_err());
+}
+
+#[test]
+fn owner_create_still_auto_starts() {
+    let Some(e) = env(json!({})) else { return };
+    commands::ticket_create(&e.eng, P, "Owner's", "", "", &[]).unwrap();
+    e.eng.idle();
+    assert_eq!(ticket(&e, 1).unwrap().state, TicketState::InProgress);
+}
+
+#[test]
+fn board_list_groups_by_column_with_flags() {
+    let Some(e) = env(json!({"auto_start": false})) else { return };
+    call(&e, "board_create", json!({"title": "Parked one"})).unwrap();
+    user_ticket(&e, "Second");
+    e.eng.input(P, 2, Input::Start).unwrap();
+    e.eng.idle();
+    e.eng.input(P, 2, Input::Ask { question: "Which?".into() }).unwrap();
+    let out = call(&e, "board_list", json!({})).unwrap();
+    assert!(out.starts_with("Board: 0 running of 2 at once; git: yes"), "{out}");
+    let backlog = out.find("Backlog (1)").unwrap();
+    let progress = out.find("In Progress (1)").unwrap();
+    let one = out.find("T-1 [backlog] Parked one {proposed, from chat}").expect(&out);
+    let two = out.find("T-2 [blocked: ask] Second").expect(&out);
+    assert!(backlog < one && one < progress && progress < two, "{out}");
+    assert!(out.contains("Review (0)\n  (empty)"), "{out}");
+}
+
+#[test]
+fn board_get_includes_open_question_verbatim() {
+    let Some(e) = env(json!({})) else { return };
+    user_ticket(&e, "Pick a db");
+    e.eng.input(P, 1, Input::Ask { question: "Use Postgres?".into() }).unwrap();
+    let out = call(&e, "board_get", json!({"id": "T-1"})).unwrap();
+    assert!(out.starts_with("T-1: Pick a db\nState: blocked: ask"), "{out}");
+    assert!(out.contains("Blocked: Use Postgres?"), "{out}");
+    assert!(out.contains("Branch: "), "{out}");
+    assert_eq!(call(&e, "board_get", json!({"id": 9})), Err("no ticket T-9".into()));
+}
+
+#[test]
+fn board_update_edits_backlog_and_refuses_started() {
+    let Some(e) = env(json!({"auto_start": false})) else { return };
+    call(&e, "board_create", json!({"title": "Old"})).unwrap();
+    assert_eq!(call(&e, "board_update", json!({"id": 1, "title": "New", "acceptance": "works"})), Ok("Updated T-1.".into()));
+    let t = ticket(&e, 1).unwrap();
+    assert_eq!((t.title.as_str(), t.acceptance.as_str()), ("New", "works"));
+    user_ticket(&e, "Running");
+    e.eng.input(P, 2, Input::Start).unwrap();
+    e.eng.idle();
+    let err = call(&e, "board_update", json!({"id": 2, "title": "x"})).unwrap_err();
+    assert!(err.contains("only backlog tickets can be edited"), "{err}");
+}
+
+#[test]
+fn board_reorder_sets_backlog_order() {
+    let Some(e) = env(json!({"auto_start": false})) else { return };
+    for t in ["a", "b", "c"] {
+        call(&e, "board_create", json!({"title": t})).unwrap();
+    }
+    assert_eq!(call(&e, "board_reorder", json!({"ids": ["T-3", 1]})), Ok("Backlog order: T-3, T-1, T-2".into()));
+    assert!(call(&e, "board_reorder", json!({"ids": ["x"]})).is_err());
+    assert!(call(&e, "board_reorder", json!({})).is_err());
+}
+
+#[test]
+fn board_answer_delivers_to_open_question() {
+    let Some(e) = env(json!({})) else { return };
+    user_ticket(&e, "Pick a db");
+    assert_eq!(call(&e, "board_answer", json!({"id": 1, "text": "yes"})), Err("T-1 is not waiting on a question.".into()));
+    e.eng.input(P, 1, Input::Ask { question: "Use Postgres?".into() }).unwrap();
+    assert_eq!(call(&e, "board_answer", json!({"id": 1, "text": "Yes, Postgres"})), Ok("Answered T-1.".into()));
+    assert_eq!(ticket(&e, 1).unwrap().state, TicketState::InProgress);
+    let prompted = e.host.calls().into_iter().any(|c| matches!(c, HostCall::Prompt { text, .. } if text.contains("Yes, Postgres")));
+    assert!(prompted);
+}
+
+#[test]
+fn board_changes_lists_files() {
+    let Some(e) = env(json!({})) else { return };
+    user_ticket(&e, "Work");
+    assert_eq!(call(&e, "board_changes", json!({"id": 1})), Ok("No changes yet.".into()));
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    std::fs::write(run.worktree_path.join("b.txt"), "one\ntwo\n").unwrap();
+    run_git(&run.worktree_path, &["add", "."]);
+    run_git(&run.worktree_path, &["commit", "-q", "-m", "work"]);
+    assert_eq!(call(&e, "board_changes", json!({"id": 1})), Ok("A b.txt (+2 -0)".into()));
+    assert!(call(&e, "board_changes", json!({"id": 5})).is_err());
+}
+
+#[test]
+fn delete_allowed_deletes() {
+    let Some(e) = env(json!({"auto_start": false})) else { return };
+    call(&e, "board_create", json!({"title": "Doomed"})).unwrap();
+    let h = answer_next(&e, true);
+    assert_eq!(call(&e, "board_delete", json!({"id": 1})), Ok("Deleted T-1.".into()));
+    h.join().unwrap();
+    assert!(ticket(&e, 1).is_none());
+    assert_eq!(
+        confirm_calls(&e),
+        [
+            HostCall::ConfirmsChanged(1),
+            HostCall::NeedsYou { agent: CHAT.into(), on: true },
+            HostCall::Alert { agent: CHAT.into(), title: "Claude needs you".into(), body: "Delete T-1?".into(), kind: "needs-you".into(), ticket: None },
+            HostCall::NeedsYou { agent: CHAT.into(), on: false },
+            HostCall::ConfirmsChanged(0),
+        ]
+    );
+    assert!(e.eng.pending_confirms().is_empty());
+}
+
+#[test]
+fn delete_denied_keeps_ticket_and_errors() {
+    let Some(e) = env(json!({"auto_start": false})) else { return };
+    call(&e, "board_create", json!({"title": "Keep"})).unwrap();
+    let h = answer_next(&e, false);
+    assert_eq!(
+        call(&e, "board_delete", json!({"id": 1})),
+        Err("The user denied deleting T-1. Do not retry; ask them in chat if you need to.".into())
+    );
+    h.join().unwrap();
+    assert!(ticket(&e, 1).is_some());
+}
+
+#[test]
+fn confirm_times_out_with_clear_error() {
+    let Some(e) = env(json!({"auto_start": false, "confirm_timeout_secs": 600})) else { return };
+    call(&e, "board_create", json!({"title": "Keep"})).unwrap();
+    e.eng.set_confirm_wait(Duration::from_millis(50));
+    assert_eq!(
+        call(&e, "board_reset", json!({"id": 1})),
+        Err("No answer from the user within 10 minutes; nothing was changed. Ask them in chat before trying again.".into())
+    );
+    assert!(e.eng.pending_confirms().is_empty());
+    assert!(e.eng.respond_confirm(1, true).is_err(), "too late to allow");
+}
+
+#[test]
+fn cancel_confirms_ends_the_wait() {
+    let Some(e) = env(json!({"auto_start": false})) else { return };
+    call(&e, "board_create", json!({"title": "Keep"})).unwrap();
+    let eng = e.eng.clone();
+    let h = std::thread::spawn(move || {
+        while eng.pending_confirms().is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        eng.cancel_confirms("someone-else");
+        assert_eq!(eng.pending_confirms().len(), 1);
+        eng.cancel_confirms(CHAT);
+    });
+    assert_eq!(
+        call(&e, "board_start", json!({"id": 1})),
+        Err("The request was cancelled (the turn was stopped or the tab closed); nothing was changed.".into())
+    );
+    h.join().unwrap();
+    assert_eq!(ticket(&e, 1).unwrap().state, TicketState::Backlog);
+}
+
+#[test]
+fn refusals_come_before_any_card() {
+    let Some(e) = env(json!({"auto_start": false})) else { return };
+    call(&e, "board_create", json!({"title": "x"})).unwrap();
+    assert_eq!(
+        call(&e, "board_move", json!({"id": 1, "to": "done"})),
+        Err("Only the user can approve and merge; ask them to press Approve in Review.".into())
+    );
+    assert!(call(&e, "board_move", json!({"id": 1, "to": "blocked"})).is_err());
+    assert_eq!(
+        call(&e, "board_move", json!({"id": 1, "to": "review"})),
+        Err("A ticket reaches Review when its agent submits; it cannot be moved there.".into())
+    );
+    assert_eq!(call(&e, "board_move", json!({"id": 1, "to": "backlog"})), Err("T-1 is backlog; it cannot move to backlog.".into()));
+    assert_eq!(call(&e, "board_send_back", json!({"id": 1, "notes": " "})), Err("say what needs changing".into()));
+    assert_eq!(call(&e, "board_delete", json!({"id": 7})), Err("There is no T-7 on this board.".into()));
+    assert!(call(&e, "board_approve", json!({"id": 1})).is_err());
+    assert!(confirm_calls(&e).is_empty(), "{:?}", confirm_calls(&e));
+}
+
+#[test]
+fn start_allowed_clears_proposed_and_starts() {
+    let Some(e) = env(json!({})) else { return };
+    call(&e, "board_create", json!({"title": "Go"})).unwrap();
+    let h = answer_next(&e, true);
+    assert_eq!(call(&e, "board_start", json!({"id": "T-1"})), Ok("Started T-1.".into()));
+    h.join().unwrap();
+    e.eng.idle();
+    let t = ticket(&e, 1).unwrap();
+    assert_eq!((t.state, t.proposed), (TicketState::InProgress, false));
+}
+
+#[test]
+fn move_to_in_progress_starts_and_to_backlog_resets() {
+    let Some(e) = env(json!({"auto_start": false})) else { return };
+    call(&e, "board_create", json!({"title": "Work"})).unwrap();
+    let h = answer_next(&e, true);
+    assert_eq!(call(&e, "board_move", json!({"id": 1, "to": "in_progress"})), Ok("Moved T-1 to In Progress.".into()));
+    h.join().unwrap();
+    e.eng.idle();
+    let t = ticket(&e, 1).unwrap();
+    assert_eq!((t.state, t.proposed), (TicketState::InProgress, false));
+    assert!(e.host.calls().iter().any(|c| matches!(c, HostCall::Alert { body, .. } if body == "Move T-1 to In Progress?")));
+    let h = answer_next(&e, true);
+    assert_eq!(call(&e, "board_move", json!({"id": 1, "to": "backlog"})), Ok("Moved T-1 to Backlog.".into()));
+    h.join().unwrap();
+    e.eng.idle();
+    assert_eq!(ticket(&e, 1).unwrap().state, TicketState::Backlog);
+}
+
+#[test]
+fn reset_allowed() {
+    let Some(e) = env(json!({"auto_start": false})) else { return };
+    user_ticket(&e, "Work");
+    e.eng.input(P, 1, Input::Start).unwrap();
+    e.eng.idle();
+    let h = answer_next(&e, true);
+    assert_eq!(call(&e, "board_reset", json!({"id": 1})), Ok("Reset T-1 to Backlog.".into()));
+    h.join().unwrap();
+    e.eng.idle();
+    assert_eq!(ticket(&e, 1).unwrap().state, TicketState::Backlog);
+}
+
+#[test]
+fn resume_allowed_with_note() {
+    let Some(e) = env(json!({})) else { return };
+    user_ticket(&e, "Work");
+    e.eng.input(P, 1, Input::Ask { question: "Which?".into() }).unwrap();
+    let h = answer_next(&e, true);
+    assert_eq!(call(&e, "board_resume", json!({"id": 1, "note": "use the first"})), Ok("Resumed T-1.".into()));
+    h.join().unwrap();
+    assert_eq!(ticket(&e, 1).unwrap().state, TicketState::InProgress);
+    let told = e.host.calls().into_iter().any(|c| match c {
+        HostCall::Prompt { text, .. } | HostCall::QueuePrompt { text, .. } => text.contains("use the first"),
+        _ => false,
+    });
+    assert!(told);
+}
+
+#[test]
+fn engine_error_after_allow_is_the_tool_error() {
+    let Some(e) = env(json!({"auto_start": false})) else { return };
+    call(&e, "board_create", json!({"title": "x"})).unwrap();
+    let h = answer_next(&e, true);
+    let err = call(&e, "board_send_back", json!({"id": 1, "notes": "redo"})).unwrap_err();
+    h.join().unwrap();
+    assert!(!err.contains("denied") && !err.is_empty(), "{err}");
+    assert_eq!(ticket(&e, 1).unwrap().state, TicketState::Backlog);
+}
+
+#[test]
+fn two_confirms_of_one_tab_keep_needs_you_until_both_end() {
+    let Some(e) = env(json!({"auto_start": false})) else { return };
+    call(&e, "board_create", json!({"title": "a"})).unwrap();
+    call(&e, "board_create", json!({"title": "b"})).unwrap();
+    let (e1, e2) = (e.eng.clone(), e.eng.clone());
+    let t1 = std::thread::spawn(move || e1.board_call(CHAT, P, "board_delete", &json!({"id": 1})));
+    let end = Instant::now() + Duration::from_secs(10);
+    while e.eng.pending_confirms().is_empty() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let t2 = std::thread::spawn(move || e2.board_call(CHAT, P, "board_delete", &json!({"id": 2})));
+    while e.eng.pending_confirms().len() < 2 {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let p = e.eng.pending_confirms();
+    assert_eq!(p.iter().map(|r| r.ticket_id).collect::<Vec<_>>(), [1, 2], "oldest first");
+    e.eng.respond_confirm(p[0].id, false).unwrap();
+    assert!(t1.join().unwrap().is_err());
+    let offs = |e: &Env| e.host.calls().iter().filter(|c| matches!(c, HostCall::NeedsYou { agent, on: false } if agent == CHAT)).count();
+    assert_eq!(offs(&e), 0, "T-2's confirm still needs you");
+    e.eng.respond_confirm(p[1].id, true).unwrap();
+    assert_eq!(t2.join().unwrap(), Ok("Deleted T-2.".into()));
+    assert_eq!(offs(&e), 1);
+    assert!(ticket(&e, 1).is_some() && ticket(&e, 2).is_none());
+}

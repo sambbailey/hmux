@@ -7,7 +7,7 @@ const EFFECTIVE: Record<string, unknown> = {
   auto_start: true, max_concurrent: 2, base_branch: null, check_command: '', check_timeout_secs: 900,
   max_check_retries: 3, setup_command: '', model: null, effort: null, permission_mode: 'default',
   blocked_after_secs: 120, allow_subagents: true, allow_teams: false, agent_ticket_mode: 'auto',
-  max_created_per_run: 5, max_nudges: 1, ask_timeout_secs: 600, branch_template: 'hmux/t-{{id}}-{{slug}}',
+  max_created_per_run: 5, max_nudges: 1, ask_timeout_secs: 600, confirm_timeout_secs: 600, branch_template: 'hmux/t-{{id}}-{{slug}}',
   worktree_root: null, merge_style: 'no_ff', merge_message_template: 'T-{{id}}: {{title}}',
   rerun_checks_before_merge: 'when_base_moved', auto_rebase_on_behind: true, delete_branch_on_merge: true,
   archive_tab_on_done: true, on_restart: 'block', require_commits_to_submit: true, notify_on: ['blocked', 'review'],

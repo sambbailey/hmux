@@ -1,9 +1,11 @@
 //! Ticket board: persistent tickets that agents work in their own worktrees.
 //! Types live here; storage is in `db`.
 
+pub mod board_tools;
 pub mod checks;
 pub mod commands;
 pub mod config;
+pub mod confirm;
 pub mod db;
 pub mod effects;
 pub mod engine;
@@ -62,25 +64,31 @@ pub enum CreatedBy {
     User,
     /// Created by the agent working on this ticket id.
     Ticket(u32),
+    /// Created by Claude in one of the owner's chat tabs (`board_create`).
+    Chat,
 }
 
 impl CreatedBy {
-    /// Stored form: `"user"` or `"ticket:<n>"`.
+    /// Stored form: `"user"`, `"chat"` or `"ticket:<n>"`.
     pub fn to_db(self) -> String {
         match self {
             CreatedBy::User => "user".to_string(),
             CreatedBy::Ticket(n) => format!("ticket:{n}"),
+            CreatedBy::Chat => "chat".to_string(),
         }
     }
 
-    pub fn from_db(s: &str) -> Option<CreatedBy> {
-        if s == "user" {
-            return Some(CreatedBy::User);
+    /// Unknown values read as `User`, so a board written by a newer build
+    /// still loads.
+    pub fn from_db(s: &str) -> CreatedBy {
+        match s {
+            "chat" => CreatedBy::Chat,
+            _ => s
+                .strip_prefix("ticket:")
+                .and_then(|n| n.parse().ok())
+                .map(CreatedBy::Ticket)
+                .unwrap_or(CreatedBy::User),
         }
-        s.strip_prefix("ticket:")?
-            .parse()
-            .ok()
-            .map(CreatedBy::Ticket)
     }
 }
 
@@ -161,4 +169,18 @@ pub struct NewTicket {
     /// Stored screenshot paths (already copied by `screenshots::store`).
     #[serde(default)]
     pub screenshots: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CreatedBy;
+
+    #[test]
+    fn created_by_chat_round_trips_and_unknown_is_user() {
+        for c in [CreatedBy::User, CreatedBy::Chat, CreatedBy::Ticket(7)] {
+            assert_eq!(CreatedBy::from_db(&c.to_db()), c);
+        }
+        assert_eq!(CreatedBy::from_db("robot"), CreatedBy::User);
+        assert_eq!(CreatedBy::from_db("ticket:x"), CreatedBy::User);
+    }
 }

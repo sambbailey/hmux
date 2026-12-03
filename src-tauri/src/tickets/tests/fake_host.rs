@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use crate::tickets::config::BoardConfig;
+use crate::tickets::confirm::ConfirmRequest;
 use crate::tickets::host::TicketHost;
 use crate::tickets::{Ticket, TicketState};
 
@@ -31,13 +32,16 @@ pub enum HostCall {
         agent: Option<String>,
         state: TicketState,
     },
+    BoardChanged,
     Alert {
-        agent_id: String,
+        agent: String,
         title: String,
+        body: String,
         kind: String,
         ticket: Option<u32>,
     },
-    BoardChanged,
+    /// How many confirms were pending.
+    ConfirmsChanged(usize),
     NeedsYou {
         agent: String,
         on: bool,
@@ -171,16 +175,21 @@ impl TicketHost for FakeHost {
         &self,
         agent_id: &str,
         title: String,
-        _body: String,
+        body: String,
         kind: &str,
         ticket: Option<crate::notify::TicketRef>,
     ) {
         self.rec(HostCall::Alert {
-            agent_id: agent_id.to_string(),
+            agent: agent_id.to_string(),
             title,
+            body,
             kind: kind.to_string(),
             ticket: ticket.map(|t| t.ticket_id),
         });
+    }
+
+    fn confirms_changed(&self, pending: &[ConfirmRequest]) {
+        self.rec(HostCall::ConfirmsChanged(pending.len()));
     }
 
     fn board_changed(&self, _project: &str) {
