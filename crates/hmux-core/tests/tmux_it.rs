@@ -179,7 +179,7 @@ fn agent_shell_sources_interactive_rc() {
     let g = setup();
     let zdot = g.dir.path().join("zdot");
     let bin = g.dir.path().join("rcbin");
-    std::fs::create_dir_all(&zdot).unwrap();
+    quiet_zdotdir(&zdot);
     std::fs::create_dir_all(&bin).unwrap();
     let fake = bin.join("qa-claude");
     std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
@@ -211,6 +211,15 @@ fn agent_shell_sources_interactive_rc() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Startup files for a throwaway `ZDOTDIR`. Debian/Ubuntu's zsh prompts on a
+/// tty (blocking the test) when the dir has no startup files
+/// (zsh-newuser-install) or when its global `compinit` finds an insecure
+/// directory, so write a `.zshenv` that skips the latter and counts as the former.
+fn quiet_zdotdir(zdot: &std::path::Path) {
+    std::fs::create_dir_all(zdot).unwrap();
+    std::fs::write(zdot.join(".zshenv"), "skip_global_compinit=1\n").unwrap();
 }
 
 /// What a session's pane shows and whether it is still alive, for failure messages.
@@ -309,7 +318,7 @@ fn agent_command_runs_with_identity() {
     let g = setup();
     let out = g.dir.path().join("probe");
     let zdot = g.dir.path().join("zdot");
-    std::fs::create_dir_all(&zdot).unwrap();
+    quiet_zdotdir(&zdot);
     let mut cmd = hmux_core::tmux::agent_command("/bin/zsh");
     *cmd.last_mut().unwrap() = format!(
         "echo \"tp=$TERM_PROGRAM ct=$COLORTERM id=$HMUX_AGENT_ID\" > {}; sleep 5",
