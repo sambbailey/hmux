@@ -3,7 +3,7 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import type { FileDropEvent } from './drop';
-import { open } from '@tauri-apps/plugin-dialog';
+import { ask, open } from '@tauri-apps/plugin-dialog';
 
 /**
  * `claude` runs Claude Code in a terminal; `shell` is a plain login shell
@@ -384,6 +384,8 @@ export interface TicketDto {
   diffStat: [number, number, number] | null;
   checksFailing: boolean;
   retries: number;
+  /** Review only: why the last approve's merge failed. */
+  lastError?: string | null;
 }
 export interface BoardDto {
   isGit: boolean;
@@ -768,6 +770,10 @@ export class HmuxApi {
   }
   onWorkspaceRemoved(cb: (e: WorkspaceIdEvent) => void): Promise<Unlisten> {
     return this.on<WorkspaceIdEvent>('workspace-removed', cb);
+  }
+  /** Native warning dialog for a destructive board action; true when the user confirms. */
+  confirmAction(message: string, okLabel: string): Promise<boolean> {
+    return ask(message, { title: 'Ticket Board', kind: 'warning', okLabel, cancelLabel: 'Cancel' });
   }
   // Ticket board.
   boardState(workspaceId: string): Promise<BoardDto> {

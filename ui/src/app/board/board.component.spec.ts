@@ -24,6 +24,7 @@ async function setup(b: BoardDto, over: Record<string, unknown> = {}) {
     ticketReorder: vi.fn(async () => {}),
     ticketMove: vi.fn(async () => {}),
     ticketStart: vi.fn(async () => {}),
+    confirmAction: vi.fn(async () => true),
     onBoardChanged: vi.fn(async (cb: (e: BoardChangedEvent) => void) => {
       changed = cb;
       return () => {};
@@ -122,6 +123,7 @@ describe('BoardComponent', () => {
     el.querySelector(`hmx-ticket-card[data-id="${id}"]`)!.dispatchEvent(new Event('dragstart', { bubbles: true }));
     el.querySelectorAll('.col')[col].dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
     await fixture.whenStable();
+    await new Promise((r) => setTimeout(r));
   }
 
   it('drag backlog to in progress starts the ticket', async () => {
@@ -144,6 +146,45 @@ describe('BoardComponent', () => {
     await dragTo(el, fixture, 2, 1); // review -> in progress
     expect(api.ticketMove).not.toHaveBeenCalled();
     expect(api.ticketStart).not.toHaveBeenCalled();
+  });
+
+  it('drag to done and drag to backlog ask first; declining changes nothing', async () => {
+    const confirmAction = vi.fn(async (_message: string, _okLabel: string) => false);
+    const { el, fixture, api, notes } = await setup(board([ticket(2, 'review'), ticket(3, 'in_progress')]), { confirmAction });
+    await dragTo(el, fixture, 2, 3);
+    expect(confirmAction).toHaveBeenCalledTimes(1);
+    expect(confirmAction.mock.calls[0][0]).toContain('T-2');
+    expect(confirmAction.mock.calls[0][0]).toContain('merge');
+    await dragTo(el, fixture, 3, 0);
+    expect(confirmAction).toHaveBeenCalledTimes(2);
+    expect(confirmAction.mock.calls[1][0]).toContain('T-3');
+    expect(confirmAction.mock.calls[1][0]).toContain('delete');
+    expect(api.ticketMove).not.toHaveBeenCalled();
+    expect(notes).toEqual([]);
+    confirmAction.mockResolvedValue(true);
+    await dragTo(el, fixture, 3, 0);
+    expect(api.ticketMove).toHaveBeenCalledWith('w1', 3, 'backlog');
+  });
+
+  it('starting a ticket and reordering never ask', async () => {
+    const { el, fixture, api } = await setup(board([ticket(1, 'backlog'), ticket(2, 'backlog')]));
+    await dragTo(el, fixture, 1, 1);
+    expect(api.ticketStart).toHaveBeenCalled();
+    expect(api.confirmAction).not.toHaveBeenCalled();
+  });
+
+  it('toasts a merge error that newly appears on a review ticket', async () => {
+    const { fixture, api, notes, fire } = await setup(board([ticket(2, 'review')]));
+    api.boardState.mockResolvedValue(board([ticket(2, 'review', { lastError: 'commit or stash in /r first' })]));
+    fire({ workspaceId: 'w1' });
+    await fixture.whenStable();
+    await new Promise((r) => setTimeout(r));
+    expect(notes).toEqual(['T-2 merge failed: commit or stash in /r first']);
+    // The same error on the next refresh is not toasted again.
+    fire({ workspaceId: 'w1' });
+    await fixture.whenStable();
+    await new Promise((r) => setTimeout(r));
+    expect(notes.length).toBe(1);
   });
 
   it('escape in the new-ticket form closes the form, not the board', async () => {

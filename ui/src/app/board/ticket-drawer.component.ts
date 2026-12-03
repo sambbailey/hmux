@@ -236,6 +236,7 @@ export class TicketDrawerComponent {
   protected readonly summary = checkSummary;
   private seq = 0;
   private alive = true;
+  private deciding = false;
 
   constructor() {
     afterNextRender(() => this.host.nativeElement.focus());
@@ -276,13 +277,14 @@ export class TicketDrawerComponent {
 
   protected decide(requestId: string, optionId: string): void {
     const id = this.ticket().agentId;
-    if (!id) return;
+    if (!id || this.deciding) return;
+    this.deciding = true;
     this.actionError.set('');
     // Keep the options until the answer lands; a failure leaves them to retry.
     void this.api.acpPermission(id, requestId, optionId).then(
       () => this.permission.set(null),
       (e) => this.actionError.set(errText(e)),
-    );
+    ).finally(() => (this.deciding = false));
   }
 
   protected sendAnswer(): Promise<void> {

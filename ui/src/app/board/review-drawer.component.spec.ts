@@ -53,6 +53,13 @@ const btn = (el: HTMLElement, text: string) => [...el.querySelectorAll('button')
 const settle = flush;
 
 describe('ReviewDrawerComponent', () => {
+  it('shows why the last merge failed', async () => {
+    const { el } = await setup(ticket({ lastError: 'commit or stash in /r first' }));
+    expect(el.querySelector('.merge-error')?.textContent).toContain('commit or stash in /r first');
+    TestBed.resetTestingModule();
+    expect((await setup(ticket())).el.querySelector('.merge-error')).toBeNull();
+  });
+
   it('shows summary, check result, files and diffs', async () => {
     const { el } = await setup(ticket());
     expect(el.textContent).toContain('Did the thing');

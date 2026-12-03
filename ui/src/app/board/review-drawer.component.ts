@@ -41,6 +41,12 @@ function fileRows(f: FileChangeDto): DiffRow[] | null {
       @if (loadError(); as e) {
         <div class="error" role="alert">{{ e }}</div>
       }
+      @if (ticket().lastError; as e) {
+        <section>
+          <h3 class="sec-title">Merge failed</h3>
+          <div class="error merge-error" role="alert">{{ e }}</div>
+        </section>
+      }
       @if (summary(); as s) {
         <section>
           <h3 class="sec-title">Agent summary</h3>

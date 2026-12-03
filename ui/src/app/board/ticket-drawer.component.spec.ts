@@ -191,6 +191,18 @@ describe('TicketDrawerComponent', () => {
     expect(out.closed).toBe(1);
   });
 
+  it('a permission option cannot be sent twice while the answer is in flight', async () => {
+    const acp: AcpTabState = {
+      type: 'permission', request_id: 'r1', title: 'run x',
+      options: [{ id: 'o1', label: 'Allow', kind: 'allow_once' }, { id: 'o2', label: 'Deny', kind: 'reject_once' }],
+    };
+    const { el, api } = await setup(ticket({ state: 'blocked', blockedKind: 'permission', blockedDetail: 'x' }), {}, acp);
+    click(btn(el, 'Allow'));
+    click(btn(el, 'Allow'));
+    click(btn(el, 'Deny'));
+    expect(api.acpPermission).toHaveBeenCalledTimes(1);
+  });
+
   it('failed permission answer keeps options', async () => {
     const acp: AcpTabState = {
       type: 'permission', request_id: 'r1', title: 'run x',

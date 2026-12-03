@@ -34,6 +34,12 @@ describe('TicketCardComponent', () => {
     expect(tags).toEqual(['behind base', 'checks failing', 'retries 2/3', 'proposed', 'from T-1']);
   });
 
+  it('shows the merge error on a review card', () => {
+    const el = render({ state: 'review', lastError: 'commit or stash in /r first' });
+    expect(el.querySelector('.err')?.textContent).toContain('commit or stash in /r first');
+    expect(render({ state: 'review' }).querySelector('.err')).toBeNull();
+  });
+
   it('review ticket gets a done-coloured dot, backlog an idle one', () => {
     expect(render({ state: 'review' }).querySelector('.dot')!.getAttribute('data-status')).toBe('done');
     expect(render({ state: 'backlog' }).querySelector('.dot')!.getAttribute('data-status')).toBe('idle');

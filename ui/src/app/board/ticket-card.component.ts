@@ -35,6 +35,9 @@ export function ticketDot(t: Pick<TicketDto, 'state'>): string {
     } @else if (ticket().progress; as p) {
       <div class="line">{{ p }}</div>
     }
+    @if (ticket().state === 'review' && ticket().lastError; as e) {
+      <div class="line err" [title]="e">Merge failed: {{ e }}</div>
+    }
     @if (ticket().diffStat; as d) {
       <div class="diff mono">{{ d[0] }} {{ d[0] === 1 ? 'file' : 'files' }} <span class="add">+{{ d[1] }}</span> <span class="del">−{{ d[2] }}</span></div>
     }
@@ -67,6 +70,7 @@ export function ticketDot(t: Pick<TicketDto, 'state'>): string {
     .time { margin-left: auto; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
     .title { margin-top: 4px; color: var(--text); overflow-wrap: anywhere; }
     .line { margin-top: 2px; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .err { color: var(--danger); }
     .diff { margin-top: 4px; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
     .add { color: var(--st-done); }
     .del { color: var(--danger); }

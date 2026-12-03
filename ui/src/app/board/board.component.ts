@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, inject, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, effect, inject, input, output, signal } from '@angular/core';
 import { HmuxApi, TicketDto, TicketState } from '../api.service';
 import { chatPaths } from '../drop';
 import { BoardSettingsComponent } from './board-settings.component';
@@ -138,9 +138,21 @@ export class BoardComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
+  /** Merge errors already toasted, by ticket id, so a refetch does not repeat one. */
+  private readonly toasted = new Map<number, string>();
+
   constructor() {
     // Keyboard focus moves in from the (inert) panes underneath.
     afterNextRender(() => this.host.nativeElement.focus());
+    // A failed merge leaves the ticket in Review: say so once when the error appears.
+    effect(() => {
+      for (const t of this.board()?.tickets ?? []) {
+        const e = t.state === 'review' ? (t.lastError ?? '') : '';
+        if (e && this.toasted.get(t.id) !== e) this.notify.emit(`T-${t.id} merge failed: ${e}`);
+        if (e) this.toasted.set(t.id, e);
+        else this.toasted.delete(t.id);
+      }
+    });
   }
 
   readonly workspaceId = input.required<string>();
@@ -261,9 +273,19 @@ export class BoardComponent implements OnInit {
   private dropAction(d: TicketDto, to: TicketState): (() => Promise<void>) | null {
     if (this.sameColumn(d, to)) return null;
     if (to === 'in_progress' && d.state === 'backlog') return () => this.svc.start(d.id);
-    if (to === 'done' && d.state === 'review') return () => this.svc.move(d.id, 'done');
-    if (to === 'backlog') return () => this.svc.move(d.id, 'backlog');
+    if (to === 'done' && d.state === 'review') {
+      return () => this.confirmThen(`Approve T-${d.id} and merge it into the base branch?`, 'Merge', () => this.svc.move(d.id, 'done'));
+    }
+    if (to === 'backlog') {
+      const msg = `Reset T-${d.id} to Backlog? This stops its agent and will delete its worktree and branch, including any commits.`;
+      return () => this.confirmThen(msg, 'Reset', () => this.svc.move(d.id, 'backlog'));
+    }
     return null;
+  }
+
+  /** Ask first (native dialog); declining does nothing. */
+  private async confirmThen(message: string, okLabel: string, f: () => Promise<void>): Promise<void> {
+    if (await this.api.confirmAction(message, okLabel)) await f();
   }
 
   /** Run an action; a refusal toasts its reason and refetches so the board shows the truth. */

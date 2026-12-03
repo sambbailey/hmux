@@ -41,6 +41,8 @@ pub struct TicketDto {
     pub diff_stat: Option<[u32; 3]>,
     pub checks_failing: bool,
     pub retries: u32,
+    /// Review only: why the last approve's merge failed (cleared by the next approve).
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -177,6 +179,7 @@ fn ticket_dto(
         diff_stat: diff_stat.map(|(f, a, d)| [f, a, d]),
         checks_failing,
         retries: run.map_or(0, |r| r.check_failures),
+        last_error: None,
     }
 }
 
@@ -230,6 +233,25 @@ fn last_check_failed(checks: &[CheckRecord]) -> bool {
         .is_some_and(|c| c.timed_out || c.exit_code != Some(0))
 }
 
+/// Why the newest approve's merge failed: the last `merge_error` unless an
+/// `approve` came after it (a retry in flight or a conflict sent back).
+fn last_merge_error(events: &[EventRow]) -> Option<String> {
+    for e in events.iter().rev() {
+        match e.kind.as_str() {
+            "approve" => return None,
+            "merge_error" => {
+                return e
+                    .payload
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(String::from);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Repo root of the project's folder, `None` when it is not a git repo.
 fn project_repo(eng: &TicketEngine, project: &str) -> Option<PathBuf> {
     eng.host()
@@ -248,21 +270,28 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 Some(r) => last_check_failed(&db.checks(r.id)?),
                 None => false,
             };
-            rows.push((t, run, failing));
+            let last_error = if t.state == TicketState::Review {
+                last_merge_error(&db.events(project, t.id)?)
+            } else {
+                None
+            };
+            rows.push((t, run, failing, last_error));
         }
         Ok((cfg, rows))
     })?;
     // Git runs outside the db lock.
     let tickets: Vec<TicketDto> = rows
         .iter()
-        .map(|(t, run, failing)| {
+        .map(|(t, run, failing, last_error)| {
             let stat = match (&repo, run) {
                 (Some(repo), Some(r)) if t.state != TicketState::Backlog => {
                     git::diff_stat(repo, &r.base_sha, &r.branch).ok()
                 }
                 _ => None,
             };
-            ticket_dto(t, run.as_ref(), *failing, stat)
+            let mut dto = ticket_dto(t, run.as_ref(), *failing, stat);
+            dto.last_error = last_error.clone();
+            dto
         })
         .collect();
     let running = tickets
@@ -430,13 +459,17 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
         }
         _ => None,
     };
+    let mut ticket = ticket_dto(
+        &d.ticket,
+        d.run.as_ref(),
+        last_check_failed(&d.checks),
+        stat,
+    );
+    if d.ticket.state == TicketState::Review {
+        ticket.last_error = last_merge_error(&d.events);
+    }
     Ok(TicketDetailDto {
-        ticket: ticket_dto(
-            &d.ticket,
-            d.run.as_ref(),
-            last_check_failed(&d.checks),
-            stat,
-        ),
+        ticket,
         run: d.run.as_ref().map(run_dto),
         checks: d.checks.iter().map(check_dto).collect(),
         events: d.events.iter().map(event_dto).collect(),
@@ -536,12 +569,12 @@ pub mod cmds {
         r.map_err(|e| format!("{e:#}"))
     }
 
-    #[tauri::command]
+    #[tauri::command(async)]
     pub fn board_state(app: AppHandle, workspace_id: String) -> Result<BoardDto, String> {
         cmd(super::board_state(&engine(&app)?, &workspace_id))
     }
 
-    #[tauri::command]
+    #[tauri::command(async)]
     pub fn ticket_create(
         app: AppHandle,
         workspace_id: String,
@@ -558,7 +591,7 @@ pub mod cmds {
         ))
     }
 
-    #[tauri::command]
+    #[tauri::command(async)]
     pub fn ticket_update(
         app: AppHandle,
         workspace_id: String,
@@ -577,7 +610,7 @@ pub mod cmds {
         ))
     }
 
-    #[tauri::command]
+    #[tauri::command(async)]
     pub fn ticket_reorder(
         app: AppHandle,
         workspace_id: String,
@@ -586,12 +619,12 @@ pub mod cmds {
         cmd(super::ticket_reorder(&engine(&app)?, &workspace_id, &ids))
     }
 
-    #[tauri::command]
+    #[tauri::command(async)]
     pub fn ticket_start(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
         cmd(super::ticket_start(&engine(&app)?, &workspace_id, id))
     }
 
-    #[tauri::command]
+    #[tauri::command(async)]
     pub fn ticket_move(
         app: AppHandle,
         workspace_id: String,
@@ -601,7 +634,7 @@ pub mod cmds {
         cmd(super::ticket_move(&engine(&app)?, &workspace_id, id, &to))
     }
 
-    #[tauri::command]
+    #[tauri::command(async)]
     pub fn ticket_answer(
         app: AppHandle,
         workspace_id: String,
@@ -616,7 +649,7 @@ pub mod cmds {
         ))
     }
 
-    #[tauri::command]
+    #[tauri::command(async)]
     pub fn ticket_resume(
         app: AppHandle,
         workspace_id: String,
@@ -631,7 +664,7 @@ pub mod cmds {
         ))
     }
 
-    #[tauri::command]
+    #[tauri::command(async)]
     pub fn ticket_send_back(
         app: AppHandle,
         workspace_id: String,
@@ -646,22 +679,22 @@ pub mod cmds {
         ))
     }
 
-    #[tauri::command]
+    #[tauri::command(async)]
     pub fn ticket_approve(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
         cmd(super::ticket_approve(&engine(&app)?, &workspace_id, id))
     }
 
-    #[tauri::command]
+    #[tauri::command(async)]
     pub fn ticket_reset(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
         cmd(super::ticket_reset(&engine(&app)?, &workspace_id, id))
     }
 
-    #[tauri::command]
+    #[tauri::command(async)]
     pub fn ticket_delete(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
         cmd(super::ticket_delete(&engine(&app)?, &workspace_id, id))
     }
 
-    #[tauri::command]
+    #[tauri::command(async)]
     pub fn ticket_detail(
         app: AppHandle,
         workspace_id: String,
@@ -670,7 +703,7 @@ pub mod cmds {
         cmd(super::ticket_detail(&engine(&app)?, &workspace_id, id))
     }
 
-    #[tauri::command]
+    #[tauri::command(async)]
     pub fn ticket_changes(
         app: AppHandle,
         workspace_id: String,
@@ -685,7 +718,7 @@ pub mod cmds {
         ))
     }
 
-    #[tauri::command]
+    #[tauri::command(async)]
     pub fn board_config_get(
         app: AppHandle,
         workspace_id: Option<String>,
@@ -696,7 +729,7 @@ pub mod cmds {
         ))
     }
 
-    #[tauri::command]
+    #[tauri::command(async)]
     pub fn board_config_set(
         app: AppHandle,
         workspace_id: Option<String>,
