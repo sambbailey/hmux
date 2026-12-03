@@ -118,7 +118,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
  * Board config: one control per key, saved key by key as you change it. With a
  * `workspaceId` it edits that project's overrides: untouched keys say
  * "Inherited" and an overridden key has "Reset" (sends `null`). Without, it
- * edits the global defaults. Looks like the Settings dialog it sits in.
+ * edits the global defaults. Sits in Settings → Board and looks like the other sections.
  */
 @Component({
   selector: 'hmx-board-settings',
@@ -127,9 +127,6 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
   template: `
     @if (loadError(); as e) {
       <div class="field-error" role="alert">Could not load board settings: {{ e }}</div>
-    }
-    @if (workspaceId()) {
-      <p class="intro">This project’s overrides. “Reset” returns a setting to the inherited value (from your global Board settings or the default).</p>
     }
     @if (cfg(); as c) {
       @for (g of groups; track g.title) {
@@ -142,19 +139,6 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
                   <div class="label">{{ f.label }}</div>
                   @if (f.note) { <div class="note">{{ f.note }}</div> }
                 </div>
-                <span class="meta" aria-live="polite">
-                  @if (errors()[f.key]) {
-                    <!-- the error shows under the field instead -->
-                  } @else if (state()[f.key]?.kind === 'saving') { Saving…
-                  } @else if (state()[f.key]?.kind === 'saved') { Saved
-                  } @else if (workspaceId()) {
-                    @if (isOverridden(f.key)) {
-                      <button type="button" class="reset" (click)="reset(f.key)">Reset</button>
-                    } @else {
-                      <span class="inherited">Inherited</span>
-                    }
-                  }
-                </span>
                 @switch (f.kind) {
                   @case ('bool') {
                     <button type="button" role="switch" class="switch" [attr.aria-label]="f.label"
@@ -190,6 +174,19 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
                     </div>
                   }
                 }
+                <span class="meta" [class.scoped]="!!workspaceId()" aria-live="polite">
+                  @if (errors()[f.key]) {
+                    <!-- the error shows under the field instead -->
+                  } @else if (state()[f.key]?.kind === 'saving') { Saving…
+                  } @else if (state()[f.key]?.kind === 'saved') { Saved
+                  } @else if (workspaceId()) {
+                    @if (isOverridden(f.key)) {
+                      <button type="button" class="reset" (click)="reset(f.key)">Reset</button>
+                    } @else {
+                      <span class="inherited">Inherited</span>
+                    }
+                  }
+                </span>
               </div>
               @if (f.kind === 'textarea') {
                 <textarea rows="5" spellcheck="false" [attr.aria-label]="f.label"
@@ -220,19 +217,19 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
     }
   `,
   styles: `
-    :host { display: block; max-width: 640px; }
+    :host { display: block; }
     button { font: inherit; color: inherit; cursor: default; }
-    .intro { margin: 0 0 12px 2px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
-    h3.sub { margin: 16px 0 8px 2px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
-    h3.sub:first-of-type { margin-top: 0; }
-    .group { background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
+    h3.sub { margin: 20px 0 8px 2px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
+        .group { background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
     .row { display: flex; flex-direction: column; gap: 6px; min-height: 40px; box-sizing: border-box; padding: 10px 12px; }
     .row + .row { border-top: 1px solid var(--hairline); }
     .top { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
     .text { min-width: 0; flex: 1; }
     .label { color: var(--text); }
     .note { margin-top: 2px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
-    .meta { flex: none; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
+    .meta { flex: none; text-align: right; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
+    .meta.scoped { min-width: 64px; }
+    .meta:empty { display: none; }
     .inherited { color: var(--text-3); }
     .reset { padding: 0; border: none; background: transparent; color: var(--text-2); text-decoration: underline; }
     .reset:hover { color: var(--text); }

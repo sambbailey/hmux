@@ -2,7 +2,7 @@ import { vi } from 'vitest';
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { HmuxApi, HooksStatus, SettingsDto } from './api.service';
-import { SettingsPanelComponent } from './settings-panel.component';
+import { SettingsPanelComponent, SettingsSection } from './settings-panel.component';
 import { DEFAULT_SETTINGS } from './settings';
 import { MODELS } from './model';
 
@@ -13,6 +13,9 @@ import { MODELS } from './model';
     [version]="version()"
     (saved)="onSaved($event)"
     (close)="closes = closes + 1"
+    [workspaces]="workspaces"
+    [initialSection]="initialSection"
+    [initialBoardWorkspace]="initialBoardWorkspace"
   />`,
 })
 class Host {
@@ -20,13 +23,16 @@ class Host {
   version = signal<string | null>('0.1.0 · abc1234');
   saves: SettingsDto[] = [];
   closes = 0;
+  workspaces = [{ id: 'w1', name: 'alpha' }, { id: 'w2', name: 'beta' }];
+  initialSection: SettingsSection | undefined = undefined;
+  initialBoardWorkspace: string | undefined = undefined;
   onSaved(s: SettingsDto) {
     this.saves.push(s);
     this.settings.set(s);
   }
 }
 
-function setup(over: Partial<Record<string, unknown>> = {}) {
+function setup(over: Partial<Record<string, unknown>> = {}, hostInit: Partial<Host> = {}) {
   const api = {
     updateSettings: vi.fn(async (s: SettingsDto) => ({ ...s })),
     hooksStatus: vi.fn(async (): Promise<HooksStatus> => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
@@ -36,6 +42,7 @@ function setup(over: Partial<Record<string, unknown>> = {}) {
   };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
   const f = TestBed.createComponent(Host);
+  Object.assign(f.componentInstance, hostInit);
   f.detectChanges();
   const el: HTMLElement = f.nativeElement;
   const q = <T extends Element>(s: string) => el.querySelector<T>(s)!;
@@ -60,20 +67,48 @@ async function settle(f: { detectChanges(): void; whenStable(): Promise<unknown>
 describe('SettingsPanelComponent', () => {
   afterEach(() => vi.useRealTimers());
 
-  it('Board section hosts the global board settings', async () => {
+  it('Board section hosts the global board settings, with a Global defaults / project picker', async () => {
     const boardConfigGet = vi.fn(async () => ({ effective: { auto_start: true }, overridden: [] }));
     const { f, el } = setup({ boardConfigGet });
     await settle(f);
     await nav(f, 'Board');
     expect(el.querySelector('hmx-board-settings')).toBeTruthy();
     expect(boardConfigGet).toHaveBeenCalledWith(undefined);
+    const picker = el.querySelector<HTMLElement>('.board-scope hmx-select')!;
+    expect(picker.textContent).toContain('Global defaults');
   });
 
-  it('is a modal dialog with a section nav, showing one section at a time', async () => {
+  it('picking a project loads that project\'s overrides', async () => {
+    const boardConfigGet = vi.fn(async () => ({ effective: { auto_start: true }, overridden: ['auto_start'] }));
+    const { f, el } = setup({ boardConfigGet });
+    await settle(f);
+    await nav(f, 'Board');
+    el.querySelector<HTMLButtonElement>('.board-scope .trigger')!.click();
+    await settle(f);
+    const opts = Array.from(el.querySelectorAll<HTMLElement>('.board-scope [role=option]'));
+    expect(opts.map((o) => o.textContent!.trim().replace('✓', '').trim())).toEqual(['Global defaults', 'alpha', 'beta']);
+    opts[2].click();
+    await settle(f);
+    expect(boardConfigGet).toHaveBeenLastCalledWith('w2');
+    expect(el.querySelector('.reset')).toBeTruthy();
+  });
+
+  it('can open on the Board section with a project already picked', async () => {
+    const boardConfigGet = vi.fn(async () => ({ effective: {}, overridden: [] }));
+    const { f, el, host } = setup({ boardConfigGet }, { initialSection: 'board', initialBoardWorkspace: 'w2' });
+    await settle(f);
+    expect(el.querySelector('.nav-item.active')!.textContent!.trim()).toBe('Board');
+    expect(boardConfigGet).toHaveBeenCalledWith('w2');
+    expect(el.querySelector('.board-scope')!.textContent).toContain('beta');
+    expect(host.closes).toBe(0);
+  });
+
+  it('is a page with a section nav, showing one section at a time', async () => {
     const { f, el } = setup();
     await settle(f);
-    const dialog = el.querySelector('[role=dialog]')!;
-    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    expect(el.querySelector('[role=dialog]')).toBeNull();
+    expect(el.querySelector('[aria-modal]')).toBeNull();
+    expect(el.querySelector('[role=region][aria-label=Settings]')).toBeTruthy();
     expect(el.querySelector('#settings-title')!.textContent).toBe('Settings');
     const items = Array.from(el.querySelectorAll('.nav-item')).map((b) => b.textContent!.trim());
     expect(items).toEqual(['Agents', 'Board', 'Notifications', 'Appearance', 'About']);
@@ -87,38 +122,29 @@ describe('SettingsPanelComponent', () => {
     expect(el.querySelector('.version')!.textContent!.trim()).toBe('v0.1.0 · abc1234');
   });
 
-  it('focuses the dialog and traps Tab inside it', async () => {
+  it('focuses the page and does not trap Tab or steal focus back', async () => {
     const { f, el } = setup();
     await settle(f);
-    const dialog = el.querySelector<HTMLElement>('[role=dialog]')!;
-    expect(document.activeElement).toBe(dialog);
-    const items = Array.from(dialog.querySelectorAll<HTMLElement>('button:not([disabled]), input'));
-    const first = items[0];
+    const page = el.querySelector<HTMLElement>('[role=region]')!;
+    expect(document.activeElement).toBe(page);
+    const items = Array.from(page.querySelectorAll<HTMLElement>('button:not([disabled]), input'));
     const last = items[items.length - 1];
     last.focus();
     const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
     last.dispatchEvent(tab);
-    expect(tab.defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(first);
-    const back = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
-    first.dispatchEvent(back);
-    expect(back.defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(last);
-    // Focus escaping to the page comes back to the dialog.
+    expect(tab.defaultPrevented).toBe(false);
     const outside = document.createElement('button');
     document.body.appendChild(outside);
     outside.focus();
-    expect(document.activeElement).toBe(dialog);
+    expect(document.activeElement).toBe(outside);
     outside.remove();
   });
 
-  it('backdrop click closes, clicks inside the dialog do not', async () => {
+  it('has no backdrop: clicking the host does not close', async () => {
     const { f, el, host } = setup();
     await settle(f);
-    el.querySelector<HTMLElement>('.nav')!.click();
-    expect(host.closes).toBe(0);
     el.querySelector<HTMLElement>('hmx-settings-panel')!.click();
-    expect(host.closes).toBe(1);
+    expect(host.closes).toBe(0);
   });
 
   it('switching section saves a pending flags edit', async () => {
@@ -515,10 +541,10 @@ describe('SettingsPanelComponent', () => {
     expect(api.updateSettings).not.toHaveBeenCalled();
   });
 
-  it('close button emits close', async () => {
+  it('Back button emits close', async () => {
     const { f, q, host } = setup();
     await settle(f);
-    q<HTMLButtonElement>('button.close').click();
+    q<HTMLButtonElement>('button.back').click();
     expect(host.closes).toBe(1);
   });
 });

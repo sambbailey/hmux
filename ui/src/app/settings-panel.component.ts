@@ -39,32 +39,23 @@ export const SETTINGS_SECTIONS = [
 ] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
 
-const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
 /**
- * Settings as a modal dialog over the (still mounted) pane: a nav of
- * sections on the left, the chosen one on the right. Every change saves at
- * once (flags after a short pause). Backdrop click closes; Esc and ⌘, are the
- * app's (window keydown). Focus stays inside while open.
+ * Settings as a page filling the main area (the panes stay mounted, inert,
+ * beneath it): a nav of sections on the left with a Back control, the chosen
+ * section on the right. Every change saves at once (flags after a short
+ * pause). Back returns to the previous view; Esc and ⌘, are the app's (window keydown).
  */
 @Component({
   selector: 'hmx-settings-panel',
   imports: [SelectComponent, BoardSettingsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: {
-    '(click)': 'onBackdrop($event)',
-    '(keydown)': 'trapTab($event)',
-  },
   template: `
-    <div
-      #dialog
-      class="dialog"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="settings-title"
-      tabindex="-1"
-    >
+    <div #dialog class="page" role="region" aria-label="Settings" tabindex="-1">
       <nav class="nav" aria-label="Settings sections">
+        <button type="button" class="back" title="Back (Esc)" (click)="close.emit()">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg>
+          Back
+        </button>
         <div id="settings-title" class="title">Settings</div>
         @for (s of sections; track s.id) {
           <button
@@ -96,9 +87,6 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
               @case ('error') { Could not save: {{ saveError() }} }
             }
           </span>
-          <button type="button" class="close" title="Close (Esc)" aria-label="Close settings" (click)="close.emit()">
-            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-          </button>
         </header>
         <div class="body">
         @switch (section()) {
@@ -330,7 +318,21 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
           @case ('board') {
           <section>
             <h2>Board</h2>
-            <hmx-board-settings />
+            <div class="group board-scope">
+              <div class="row">
+                <div class="text">
+                  <div class="label">Settings for</div>
+                  <div class="note">
+                    @if (boardScope()) { This project’s overrides. “Reset” returns a setting to the inherited value (your global defaults, else the built-in default). }
+                    @else { Defaults for every project. A project can override any of them. }
+                  </div>
+                </div>
+                <hmx-select ariaLabel="Board settings for" [options]="scopeOptions()" [value]="boardScope()" (changed)="boardScope.set($event)" />
+              </div>
+            </div>
+            @for (k of [boardScope()]; track k) {
+              <hmx-board-settings [workspaceId]="k || undefined" />
+            }
           </section>
           }
           @case ('notifications') {
@@ -384,27 +386,21 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
     </div>
   `,
   styles: `
-    /* The host is the backdrop: the pane stays mounted and visible behind it. */
-    :host {
-      position: fixed; inset: 0; z-index: 100; display: grid; place-items: center;
-      padding: 32px; box-sizing: border-box; background: rgba(0, 0, 0, 0.55);
-      animation: fade-in 140ms var(--ease);
-    }
+    /* A page: it fills the main area, over the (inert, still mounted) panes. */
+    :host { position: absolute; inset: 0; z-index: 25; display: block; background: var(--pane-bg); }
     button { font: inherit; color: inherit; cursor: default; }
-    .dialog {
-      display: flex; width: min(1000px, 100%); height: min(720px, 100%); overflow: hidden;
-      background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 14px;
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
-      outline: none; animation: pop-in 160ms var(--ease);
-    }
-    @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
-    @keyframes pop-in { from { opacity: 0; transform: scale(0.98); } to { opacity: 1; transform: none; } }
+    .page { display: flex; height: 100%; outline: none; }
     .nav {
-      flex: none; width: 220px; box-sizing: border-box; padding: 16px 10px; overflow: auto;
+      flex: none; width: 200px; box-sizing: border-box; padding: 12px 10px; overflow: auto;
       display: flex; flex-direction: column; gap: 2px;
-      background: #0c0c0e; border-right: 1px solid var(--hairline);
+      background: var(--sidebar-bg); border-right: 1px solid var(--hairline);
       user-select: none; -webkit-user-select: none;
     }
+    .back {
+      align-self: flex-start; display: flex; align-items: center; gap: 6px; min-height: 28px; margin-bottom: 8px; padding: 0 8px 0 6px;
+      border: none; border-radius: 6px; background: transparent; color: var(--text-2);
+    }
+    .back:hover { background: var(--hover); color: var(--text); }
     .title { padding: 4px 10px 12px; font-size: calc(15px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
     .nav-item {
       display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 10px; border: none;
@@ -417,18 +413,14 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
     .nav-item.active svg { color: var(--text-2); }
     .content { flex: 1; min-width: 0; display: flex; flex-direction: column; }
     .head {
-      flex: none; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 10px 0 28px;
+      flex: none; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 28px;
       user-select: none; -webkit-user-select: none;
     }
     .save-state { flex: 1; text-align: right; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .save-state.err { color: var(--danger); }
-    .close {
-      flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0;
-      border: none; border-radius: 6px; background: transparent; color: var(--text-2);
-    }
-    .close:hover { background: var(--hover); color: var(--text); }
-    .body { flex: 1; min-height: 0; overflow: auto; padding: 0 28px 28px; }
-    section { max-width: 640px; }
+    .body { flex: 1; min-height: 0; overflow: auto; padding: 0 28px 32px; }
+    section { max-width: 680px; margin: 0 auto; }
+    .board-scope { margin-bottom: 20px; }
     h2 {
       margin: 0 0 10px 2px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; color: var(--text-3);
       text-transform: uppercase; letter-spacing: 0.06em;
@@ -486,8 +478,7 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not
     .version { color: var(--text-2); }
     button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     @media (prefers-reduced-motion: reduce) {
-      :host, .dialog { animation: none; }
-      .nav-item, .close { transition: none; }
+      .nav-item { transition: none; }
       .switch, .switch span, input, .reinstall { transition: none; }
     }
   `,
@@ -499,6 +490,12 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   /** A save succeeded (newest only). */
   readonly saved = output<SettingsDto>();
   readonly close = output<void>();
+  /** The section to open on (default Agents). */
+  readonly initialSection = input<SettingsSection | undefined>(undefined);
+  /** Projects for the Board section's picker. */
+  readonly workspaces = input<{ id: string; name: string }[]>([]);
+  /** The project the Board section opens on; unset means Global defaults. */
+  readonly initialBoardWorkspace = input<string | undefined>(undefined);
 
   protected readonly fontMin = FONT_MIN;
   protected readonly compactMin = COMPACT_MIN;
@@ -526,11 +523,16 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   });
 
   private readonly api = inject(HmuxApi);
-  private readonly el = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly dialog = viewChild.required<ElementRef<HTMLElement>>('dialog');
   protected readonly sections = SETTINGS_SECTIONS;
   /** The section shown on the right. */
   readonly section = signal<SettingsSection>('agents');
+  /** Board section scope: '' is the global defaults, else a workspace id. */
+  protected readonly boardScope = signal('');
+  protected readonly scopeOptions = computed<SelectOption[]>(() => [
+    { value: '', label: 'Global defaults' },
+    ...this.workspaces().map((w) => ({ value: w.id, label: w.name })),
+  ]);
   /** What the controls show: the saved settings plus an in-flight change. */
   protected readonly local = linkedSignal(() => this.settings());
   /** The flags field text. Kept while being edited so a save landing mid-typing can't clobber it. */
@@ -559,7 +561,9 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   private destroyed = false;
 
   ngOnInit(): void {
-    document.addEventListener('focusin', this.keepFocus, true);
+    const section = this.initialSection();
+    if (section) this.section.set(section);
+    if (section === 'board') this.boardScope.set(this.initialBoardWorkspace() ?? '');
     this.api.hooksStatus().then(
       (h) => this.hooks.set(h),
       (e: unknown) => this.hooksError.set(`Could not check hooks: ${errText(e)}`),
@@ -577,7 +581,6 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   }
 
   ngOnDestroy(): void {
-    document.removeEventListener('focusin', this.keepFocus, true);
     // Closing within the debounce still saves what was typed.
     this.flushArgs();
     this.destroyed = true;
@@ -588,38 +591,6 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   go(id: SettingsSection): void {
     this.flushArgs();
     this.section.set(id);
-  }
-
-  /** A click on the dimmed backdrop (not the dialog) closes. */
-  protected onBackdrop(e: MouseEvent): void {
-    if (e.target === this.el.nativeElement) this.close.emit();
-  }
-
-  /** Tab / ⇧Tab cycle within the dialog. */
-  protected trapTab(e: KeyboardEvent): void {
-    if (e.key !== 'Tab') return;
-    const items = this.focusables();
-    if (items.length === 0) return;
-    const first = items[0];
-    const last = items[items.length - 1];
-    const active = document.activeElement;
-    if (e.shiftKey && (active === first || active === this.dialog().nativeElement)) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && active === last) {
-      e.preventDefault();
-      first.focus();
-    }
-  }
-
-  /** Focus that lands outside the dialog (a click behind it, a stray script) comes back. */
-  private readonly keepFocus = (e: FocusEvent): void => {
-    const t = e.target as Node | null;
-    if (t && !this.el.nativeElement.contains(t)) this.dialog().nativeElement.focus({ preventScroll: true });
-  };
-
-  private focusables(): HTMLElement[] {
-    return Array.from(this.dialog().nativeElement.querySelectorAll<HTMLElement>(FOCUSABLE));
   }
 
   protected onArgsInput(value: string): void {
