@@ -1,7 +1,9 @@
 //! Ticket board: persistent tickets that agents work in their own worktrees.
 //! Types live here; storage is in `db`.
 
+pub mod config;
 pub mod db;
+pub mod prompt;
 
 use std::path::PathBuf;
 
