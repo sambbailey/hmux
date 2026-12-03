@@ -192,7 +192,7 @@ impl TicketEngine {
             out.push_str(&format!("\n{name} ({})\n", col.len()));
             let mut hidden = 0;
             if i == 3 {
-                col.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms));
+                col.sort_by_key(|t| std::cmp::Reverse(t.updated_ms));
                 hidden = col.len().saturating_sub(DONE_SHOWN);
                 col.truncate(DONE_SHOWN);
             }
