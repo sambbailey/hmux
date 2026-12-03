@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { TicketDto } from '../api.service';
 import { TicketCardComponent } from './ticket-card.component';
 
-function render(over: Partial<TicketDto>, now = 100_000) {
+function render(over: Partial<TicketDto>, now = 100_000, agentSinceMs: number | null = null) {
   const t: TicketDto = {
     id: 3, title: 'Fix it', description: '', acceptance: '', state: 'in_progress', subStatus: null, position: 0,
     blockedKind: null, blockedDetail: null, createdByLabel: null, proposed: false, progress: null, behindBase: false,
@@ -12,6 +12,7 @@ function render(over: Partial<TicketDto>, now = 100_000) {
   f.componentRef.setInput('ticket', t);
   f.componentRef.setInput('now', now);
   f.componentRef.setInput('maxRetries', 3);
+  f.componentRef.setInput('agentSinceMs', agentSinceMs);
   f.detectChanges();
   return f.nativeElement as HTMLElement;
 }
@@ -26,6 +27,12 @@ describe('TicketCardComponent', () => {
     expect(el.textContent).toContain('2 files');
     expect(el.textContent).toContain('+10');
     expect(el.textContent).toContain('−3');
+  });
+
+  it('times from the agent status change, like its tab, not the last ticket update', () => {
+    // Agent has been running 7:20; the ticket was touched (progress, diff) 1:56 ago.
+    const el = render({ updatedMs: 200_000 - 116_000 }, 200_000, 200_000 - 440_000);
+    expect(el.querySelector('.time')?.textContent).toBe('7:20');
   });
 
   it('shows badges', () => {
