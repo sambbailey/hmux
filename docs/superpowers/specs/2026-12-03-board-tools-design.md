@@ -1,8 +1,8 @@
 # Board tools for the chat tab, and ticket toasts that open the ticket
 
-Date: 2026-12-03. Status: section 2 (board tools) implemented in T-18; section 1 (toast click) is T-20; terminal Claude Code tabs are T-19.
+Date: 2026-12-03. Status: section 2 (board tools) implemented in T-18; section 1 (toast click) shipped in T-20; terminal Claude Code tabs are T-19.
 
-**As built, differs from below:** `board_move` takes `to: backlog | in_progress` only. The state machine allows manual moves only to Backlog (a reset) or Done (approve), so `in_progress` starts a Backlog ticket or resumes a blocked one, and `review` is refused before any card ("A ticket reaches Review when its agent submits; it cannot be moved there."). Confirm alerts carry no ticket ref (that arrives with T-20).
+**As built, differs from below:** `board_move` takes `to: backlog | in_progress` only. The state machine allows manual moves only to Backlog (a reset) or Done (approve), so `in_progress` starts a Backlog ticket or resumes a blocked one, and `review` is refused before any card ("A ticket reaches Review when its agent submits; it cannot be moved there."). Confirm alerts pass `ticket: None`, so a click opens the chat tab holding the card.
 Builds on `docs/superpowers/specs/2026-12-03-ticket-board-design.md`.
 
 Two related changes:
