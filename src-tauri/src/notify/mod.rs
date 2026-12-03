@@ -9,6 +9,14 @@ pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+/// The board ticket an alert is about: a click opens its drawer.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketRef {
+    pub workspace_id: String,
+    pub ticket_id: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Banner {
     pub agent_id: String,
@@ -16,6 +24,8 @@ pub struct Banner {
     pub body: String,
     /// Play the default notification sound (Settings → Play sound).
     pub sound: bool,
+    /// A ticket alert: a click opens the ticket rather than the tab.
+    pub ticket: Option<TicketRef>,
 }
 
 /// Alert sounds closer together than this play once: a burst of alerts (several

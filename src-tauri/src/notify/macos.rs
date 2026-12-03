@@ -244,6 +244,7 @@ mod tests {
             title: "t".into(),
             body: "b".into(),
             sound: true,
+            ticket: None,
         });
         let lines = lines.lock().unwrap();
         assert_eq!(lines.len(), 3);

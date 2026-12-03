@@ -31,6 +31,12 @@ pub enum HostCall {
         agent: Option<String>,
         state: TicketState,
     },
+    Alert {
+        agent_id: String,
+        title: String,
+        kind: String,
+        ticket: Option<u32>,
+    },
     BoardChanged,
     NeedsYou {
         agent: String,
@@ -158,6 +164,22 @@ impl TicketHost for FakeHost {
             id: ticket.id,
             agent: agent_id.map(String::from),
             state,
+        });
+    }
+
+    fn alert(
+        &self,
+        agent_id: &str,
+        title: String,
+        _body: String,
+        kind: &str,
+        ticket: Option<crate::notify::TicketRef>,
+    ) {
+        self.rec(HostCall::Alert {
+            agent_id: agent_id.to_string(),
+            title,
+            kind: kind.to_string(),
+            ticket: ticket.map(|t| t.ticket_id),
         });
     }
 
