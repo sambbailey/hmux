@@ -34,20 +34,32 @@ async function setup(b: BoardDto, over: Record<string, unknown> = {}) {
     ...over,
   };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
-  const fixture = TestBed.createComponent(BoardComponent);
-  fixture.componentRef.setInput('workspaceId', 'w1');
-  fixture.componentRef.setInput('workspaceName', 'Proj');
   const notes: string[] = [];
-  fixture.componentInstance.notify.subscribe((m: string) => notes.push(m));
-  document.body.appendChild(fixture.nativeElement);
-  fixture.detectChanges();
-  await fixture.whenStable();
-  fixture.detectChanges();
+  const mount = async (ws = 'w1') => {
+    const fixture = TestBed.createComponent(BoardComponent);
+    fixture.componentRef.setInput('workspaceId', ws);
+    fixture.componentRef.setInput('workspaceName', 'Proj');
+    fixture.componentInstance.notify.subscribe((m: string) => notes.push(m));
+    document.body.appendChild(fixture.nativeElement);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    return fixture;
+  };
+  const fixture = await mount();
   const el = fixture.nativeElement as HTMLElement;
-  return { fixture, el, api, notes, fire: (e: BoardChangedEvent) => changed(e) };
+  /** Close the board and open it again (as switching to an agent tab and back does). */
+  const reopen = async (ws = 'w1') => {
+    fixture.destroy();
+    el.remove();
+    const f = await mount(ws);
+    return { fixture: f, el: f.nativeElement as HTMLElement };
+  };
+  return { fixture, el, api, notes, reopen, fire: (e: BoardChangedEvent) => changed(e) };
 }
 
 describe('BoardComponent', () => {
+  beforeEach(() => localStorage.clear());
   it('renders columns from config names', async () => {
     const { el } = await setup(board([], { columns: ['Todo', 'Doing', 'Check', 'Shipped'] }));
     const titles = [...el.querySelectorAll('.col-title .t')].map((n) => n.textContent?.trim());
@@ -152,6 +164,101 @@ describe('BoardComponent', () => {
     expect(el.querySelector('.draft-full')).toBeNull();
     expect((draftEl(el)!.querySelector('.d-title') as HTMLInputElement).value).toBe('Big idea');
     expect((draftEl(el)!.querySelector('.d-desc') as HTMLTextAreaElement).value).toBe('some notes');
+  });
+
+  it('draft survives closing and reopening the board', async () => {
+    const { el, fixture, reopen } = await setup(board([ticket(1, 'backlog')]));
+    (el.querySelector('.new-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    type(el.querySelector('.d-title') as HTMLInputElement, 'Half written');
+    type(el.querySelector('.d-desc') as HTMLTextAreaElement, 'notes');
+    const r = await reopen();
+    r.fixture.detectChanges();
+    const d = draftEl(r.el)!;
+    expect(d).toBeTruthy();
+    expect((d.querySelector('.d-title') as HTMLInputElement).value).toBe('Half written');
+    expect((d.querySelector('.d-desc') as HTMLTextAreaElement).value).toBe('notes');
+  });
+
+  it('expanded draft reopens expanded', async () => {
+    const { el, fixture, reopen } = await setup(board([]));
+    (el.querySelector('.new-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    (el.querySelector('.expand') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    type(el.querySelector('.d-acc') as HTMLTextAreaElement, 'done when');
+    const r = await reopen();
+    r.fixture.detectChanges();
+    expect(r.el.querySelector('.draft-full')).toBeTruthy();
+    expect((r.el.querySelector('.d-acc') as HTMLTextAreaElement).value).toBe('done when');
+  });
+
+  it('open drawer restored on reopen', async () => {
+    const extra = {
+      ticketDetail: vi.fn(async () => ({ ticket: ticket(1, 'in_progress'), run: null, checks: [], events: [] })),
+      ticketChanges: vi.fn(async () => []),
+    };
+    const { el, fixture, reopen } = await setup(board([ticket(1, 'in_progress')]), extra);
+    (el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement).click();
+    fixture.detectChanges();
+    const r = await reopen();
+    r.fixture.detectChanges();
+    expect(r.el.querySelector('hmx-ticket-drawer')).toBeTruthy();
+  });
+
+  it('draft is per workspace', async () => {
+    const { el, fixture, reopen } = await setup(board([]));
+    (el.querySelector('.new-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    type(el.querySelector('.d-title') as HTMLInputElement, 'For w1');
+    const other = await reopen('w2');
+    expect(draftEl(other.el)).toBeNull();
+    other.fixture.destroy();
+    other.el.remove();
+    const back = TestBed.createComponent(BoardComponent);
+    back.componentRef.setInput('workspaceId', 'w1');
+    document.body.appendChild(back.nativeElement);
+    back.detectChanges();
+    await back.whenStable();
+    back.detectChanges();
+    expect((draftEl(back.nativeElement)!.querySelector('.d-title') as HTMLInputElement).value).toBe('For w1');
+  });
+
+  it('draft restored from localStorage', async () => {
+    localStorage.setItem(
+      'hmux.boardDraft.w1',
+      JSON.stringify({ open: true, expanded: false, title: 'Saved', description: 'd', acceptance: '' }),
+    );
+    const { el } = await setup(board([]));
+    expect((draftEl(el)!.querySelector('.d-title') as HTMLInputElement).value).toBe('Saved');
+  });
+
+  it('draft is saved to localStorage, and create clears it', async () => {
+    const { el, fixture } = await setup(board([]));
+    (el.querySelector('.new-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    type(el.querySelector('.d-title') as HTMLInputElement, 'Persist me');
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 600));
+    expect(JSON.parse(localStorage.getItem('hmux.boardDraft.w1')!).title).toBe('Persist me');
+    fixture.detectChanges();
+    (el.querySelector('.d-create') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    await new Promise((r) => setTimeout(r, 600));
+    expect(localStorage.getItem('hmux.boardDraft.w1')).toBeNull();
+  });
+
+  it('create clears saved draft', async () => {
+    const { el, fixture } = await setup(board([]));
+    (el.querySelector('.new-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    type(el.querySelector('.d-title') as HTMLInputElement, 'Gone');
+    fixture.detectChanges();
+    (el.querySelector('.d-create') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(draftEl(el)).toBeNull();
+    expect(localStorage.getItem('hmux.boardDraft.w1')).toBeNull();
   });
 
   it('expanded draft renders as centred modal', async () => {

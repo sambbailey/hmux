@@ -1,6 +1,31 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { BoardDto, HmuxApi, TicketState } from '../api.service';
 
+/** A ticket being written; kept per workspace so closing the board loses nothing. */
+export interface BoardDraft {
+  open: boolean;
+  expanded: boolean;
+  title: string;
+  description: string;
+  acceptance: string;
+}
+
+const EMPTY_DRAFT: BoardDraft = { open: false, expanded: false, title: '', description: '', acceptance: '' };
+const DRAFT_KEY = 'hmux.boardDraft.';
+const SAVE_DELAY_MS = 300;
+
+function loadDraft(ws: string): BoardDraft {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY + ws);
+    if (!raw) return EMPTY_DRAFT;
+    const d = JSON.parse(raw) as Partial<BoardDraft>;
+    const str = (v: unknown) => (typeof v === 'string' ? v : '');
+    return { open: d.open === true, expanded: d.expanded === true, title: str(d.title), description: str(d.description), acceptance: str(d.acceptance) };
+  } catch {
+    return EMPTY_DRAFT;
+  }
+}
+
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -23,9 +48,59 @@ export class BoardService {
   readonly board = signal<BoardDto | null>(null);
   /** The board's `max_check_retries`, for the retries badge; null until known. */
   readonly maxRetries = signal<number | null>(null);
+  private readonly drafts = signal<Record<string, BoardDraft>>({});
+  private readonly drawers = signal<Record<string, number>>({});
+  private readonly saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private ws: string | null = null;
   private seq = 0;
   private unlisten: Promise<() => void> | null = null;
+
+  /** The workspace's draft (restored from storage after a reload). */
+  draft(ws: string): BoardDraft {
+    return this.drafts()[ws] ?? loadDraft(ws);
+  }
+
+  patchDraft(ws: string, patch: Partial<BoardDraft>): void {
+    const next = { ...this.draft(ws), ...patch };
+    this.drafts.update((m) => ({ ...m, [ws]: next }));
+    clearTimeout(this.saveTimers.get(ws));
+    this.saveTimers.set(ws, setTimeout(() => this.persistDraft(ws), SAVE_DELAY_MS));
+  }
+
+  /** Drop the draft (after a create or cancel), in memory and in storage. */
+  clearDraft(ws: string): void {
+    clearTimeout(this.saveTimers.get(ws));
+    this.saveTimers.delete(ws);
+    this.drafts.update((m) => ({ ...m, [ws]: EMPTY_DRAFT }));
+    try {
+      localStorage.removeItem(DRAFT_KEY + ws);
+    } catch {
+      /* storage unavailable: the draft just won't survive a reload */
+    }
+  }
+
+  private persistDraft(ws: string): void {
+    this.saveTimers.delete(ws);
+    const d = this.drafts()[ws];
+    try {
+      if (d?.open) localStorage.setItem(DRAFT_KEY + ws, JSON.stringify(d));
+      else localStorage.removeItem(DRAFT_KEY + ws);
+    } catch {
+      /* storage unavailable */
+    }
+  }
+
+  /** The ticket whose drawer is open in this workspace (the drawer kind follows its state). */
+  selectedId(ws: string): number | null {
+    return this.drawers()[ws] ?? null;
+  }
+
+  select(ws: string, id: number | null): void {
+    this.drawers.update((m) => {
+      const { [ws]: _, ...rest } = m;
+      return id === null ? rest : { ...rest, [ws]: id };
+    });
+  }
 
   async open(workspaceId: string, onError?: (message: string) => void): Promise<void> {
     if (workspaceId !== this.ws) {

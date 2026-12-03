@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, effect, inject, input, output, signal } from '@angular/core';
 import { HmuxApi, TicketDto, TicketState } from '../api.service';
 import { chatPaths } from '../drop';
-import { BoardService } from './board.service';
+import { BoardDraft, BoardService } from './board.service';
 import { ReviewDrawerComponent } from './review-drawer.component';
 import { TicketCardComponent } from './ticket-card.component';
 import { TicketDraftComponent } from './ticket-draft.component';
@@ -63,7 +63,10 @@ function errText(e: unknown): string {
                   <div class="cards">
                     @if (i === 0 && formOpen()) {
                       <hmx-ticket-draft
-                        [(title)]="title" [(description)]="description" [(acceptance)]="acceptance" [(expanded)]="expanded"
+                        [title]="draft().title" (titleChange)="patch({ title: $event })"
+                        [description]="draft().description" (descriptionChange)="patch({ description: $event })"
+                        [acceptance]="draft().acceptance" (acceptanceChange)="patch({ acceptance: $event })"
+                        [expanded]="draft().expanded" (expandedChange)="patch({ expanded: $event })"
                         [creating]="creating()" [error]="createError()" (create)="create()" (cancel)="resetForm()"
                       />
                     }
@@ -71,7 +74,7 @@ function errText(e: unknown): string {
                       <hmx-ticket-card
                         [attr.data-id]="t.id" [ticket]="t" [now]="now()" [maxRetries]="maxRetries()"
                         (dragstart)="dragStart(t, $event)" (dragend)="dragged.set(null)"
-                        (drop)="dropOnCard(t, $event)" (click)="selectedId.set(t.id)"
+                        (drop)="dropOnCard(t, $event)" (click)="svc.select(workspaceId(), t.id)"
                       />
                     }
                   </div>
@@ -83,9 +86,9 @@ function errText(e: unknown): string {
       }
       @if (selected(); as t) {
         @if (t.state === 'review') {
-          <hmx-review-drawer [workspaceId]="workspaceId()" [ticket]="t" (closed)="selectedId.set(null)" (openTab)="openTab.emit($event)" />
+          <hmx-review-drawer [workspaceId]="workspaceId()" [ticket]="t" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
         } @else {
-          <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" (closed)="selectedId.set(null)" (openTab)="openTab.emit($event)" />
+          <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
         }
       }
     </div>
@@ -132,7 +135,7 @@ function errText(e: unknown): string {
 })
 export class BoardComponent implements OnInit {
   private readonly api = inject(HmuxApi);
-  private readonly svc = inject(BoardService);
+  protected readonly svc = inject(BoardService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
@@ -167,18 +170,15 @@ export class BoardComponent implements OnInit {
   protected readonly maxRetries = this.svc.maxRetries;
   protected readonly now = signal(Date.now());
   protected readonly dragged = signal<TicketDto | null>(null);
-  protected readonly selectedId = signal<number | null>(null);
+  protected readonly selectedId = computed(() => this.svc.selectedId(this.workspaceId()));
   /** The ticket whose drawer is open, from the live board so it follows the backend. */
   protected readonly selected = computed(() => this.board()?.tickets.find((t) => t.id === this.selectedId()) ?? null);
-  protected readonly formOpen = signal(false);
-  protected readonly expanded = signal(false);
+  protected readonly draft = computed(() => this.svc.draft(this.workspaceId()));
+  protected readonly formOpen = computed(() => this.draft().open);
   protected readonly creating = signal(false);
   protected readonly createError = signal('');
   protected readonly initing = signal(false);
   protected readonly initError = signal('');
-  protected readonly title = signal('');
-  protected readonly description = signal('');
-  protected readonly acceptance = signal('');
 
   private readonly byColumn = computed(() => {
     const cols: TicketDto[][] = [[], [], [], []];
@@ -194,7 +194,8 @@ export class BoardComponent implements OnInit {
     // A file dropped while the form is open adds its path to the description (the agent reads it).
     const un = this.api.onFileDrop((e) => {
       if (e.type === 'drop' && this.formOpen() && e.paths.length) {
-        this.description.update((d) => (d && !d.endsWith('\n') ? d + '\n' : d) + chatPaths(e.paths));
+        const d = this.draft().description;
+        this.patch({ description: (d && !d.endsWith('\n') ? d + '\n' : d) + chatPaths(e.paths) });
       }
     });
     this.destroyRef.onDestroy(() => {
@@ -214,24 +215,26 @@ export class BoardComponent implements OnInit {
   }
 
   protected openDraft(): void {
-    this.formOpen.set(true);
+    this.patch({ open: true });
   }
 
+  protected patch(p: Partial<BoardDraft>): void {
+    this.svc.patchDraft(this.workspaceId(), p);
+  }
+
+  /** Cancel or finish: the draft is discarded. */
   protected resetForm(): void {
-    this.formOpen.set(false);
-    this.expanded.set(false);
     this.createError.set('');
-    this.title.set('');
-    this.description.set('');
-    this.acceptance.set('');
+    this.svc.clearDraft(this.workspaceId());
   }
 
   protected async create(): Promise<void> {
-    if (!this.title().trim() || this.creating()) return;
+    const d = this.draft();
+    if (!d.title.trim() || this.creating()) return;
     this.creating.set(true);
     this.createError.set('');
     try {
-      await this.svc.create(this.title(), this.description(), this.acceptance());
+      await this.svc.create(d.title, d.description, d.acceptance);
       this.resetForm();
     } catch (e) {
       this.createError.set(errText(e));
