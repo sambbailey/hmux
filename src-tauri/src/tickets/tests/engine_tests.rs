@@ -593,17 +593,47 @@ fn approve_reruns_checks_and_failure_sends_back() {
 }
 
 #[test]
-fn entering_review_records_reviewed_sha() {
+fn reviewed_sha_set_on_send_back() {
     let Some(e) = env(json!({})) else { return };
     e.eng.create(P, nt("x", false)).unwrap();
     e.eng.idle();
-    assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().reviewed_sha, None);
     to_review(&e, 1, "b.txt", "b\n");
+    // First review: no baseline yet.
+    assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().reviewed_sha, None);
     let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    let tip = git::rev(&e.repo_path, &run.branch).unwrap();
+    e.eng
+        .input(
+            P,
+            1,
+            Input::SendBack {
+                notes: "more".into(),
+            },
+        )
+        .unwrap();
     assert_eq!(
-        run.reviewed_sha,
-        Some(git::rev(&e.repo_path, &run.branch).unwrap())
+        e.eng.detail(P, 1).unwrap().run.unwrap().reviewed_sha,
+        Some(tip.clone())
     );
+    // Work continues; a second review does not move the baseline.
+    to_review(&e, 1, "c.txt", "c\n");
+    assert_eq!(
+        e.eng.detail(P, 1).unwrap().run.unwrap().reviewed_sha,
+        Some(tip)
+    );
+}
+
+#[test]
+fn notify_carries_the_runs_agent_id() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    assert!(e.host.calls().contains(&HostCall::Notify {
+        id: 1,
+        agent: Some("agent-1".into()),
+        state: TicketState::Review
+    }));
 }
 
 #[test]

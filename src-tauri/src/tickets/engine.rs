@@ -134,7 +134,8 @@ impl TicketEngine {
     fn apply_step(&self, project: &str, id: u32, input: Input) -> Result<Ticket> {
         // Git facts for entering Review, read before the db lock is taken.
         let is_submit = matches!(input, Input::Submit { .. });
-        let facts = (is_submit || matches!(input, Input::ChecksPassed))
+        let is_send_back = matches!(input, Input::SendBack { .. });
+        let facts = (is_submit || is_send_back || matches!(input, Input::ChecksPassed))
             .then(|| self.branch_facts(project, id))
             .flatten();
         let (prev, new, run, step) = {
@@ -158,10 +159,9 @@ impl TicketEngine {
             let mut run_update = None;
             if let Some(r) = &run {
                 let mut r2 = r.clone();
-                if let (TicketState::Review, Some(f)) = (step.to, &facts) {
-                    if prev.state != TicketState::Review {
-                        r2.reviewed_sha = Some(f.tip.clone());
-                    }
+                // The review baseline is what the owner last saw: the tip when they sent it back.
+                if let (true, Some(f)) = (is_send_back, &facts) {
+                    r2.reviewed_sha = Some(f.tip.clone());
                 }
                 let d = &step.run_delta;
                 if let Some(n) = d.nudges {
@@ -247,7 +247,8 @@ impl TicketEngine {
                     self.host().set_needs_you(&r.agent_id, true);
                 }
                 if !was_blocked && cfg.notify_on.contains(&TicketState::Blocked) {
-                    self.host().notify(project, &t, TicketState::Blocked);
+                    let agent = run.as_ref().map(|r| r.agent_id.as_str());
+                    self.host().notify(project, &t, agent, TicketState::Blocked);
                 }
             }
             Ok(_) => {}

@@ -11,14 +11,30 @@ use crate::tickets::{Ticket, TicketState};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum HostCall {
-    CreateTab { name: String, cwd: PathBuf },
-    Prompt { agent: String, text: String },
-    QueuePrompt { agent: String, text: String },
+    CreateTab {
+        name: String,
+        cwd: PathBuf,
+    },
+    Prompt {
+        agent: String,
+        text: String,
+    },
+    QueuePrompt {
+        agent: String,
+        text: String,
+    },
     Stop(String),
     Archive(String),
-    Notify { id: u32, state: TicketState },
+    Notify {
+        id: u32,
+        agent: Option<String>,
+        state: TicketState,
+    },
     BoardChanged,
-    NeedsYou { agent: String, on: bool },
+    NeedsYou {
+        agent: String,
+        on: bool,
+    },
 }
 
 pub type PromptHook = Box<dyn Fn(&str) + Send>;
@@ -131,9 +147,10 @@ impl TicketHost for FakeHost {
         self.dead.lock().unwrap().remove(agent_id)
     }
 
-    fn notify(&self, _project: &str, ticket: &Ticket, state: TicketState) {
+    fn notify(&self, _project: &str, ticket: &Ticket, agent_id: Option<&str>, state: TicketState) {
         self.rec(HostCall::Notify {
             id: ticket.id,
+            agent: agent_id.map(String::from),
             state,
         });
     }

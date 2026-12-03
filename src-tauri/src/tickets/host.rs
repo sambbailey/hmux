@@ -40,7 +40,8 @@ pub trait TicketHost: Send + Sync {
     fn archive_tab(&self, agent_id: &str);
     fn tab_alive(&self, agent_id: &str) -> bool;
     fn resume(&self, agent_id: &str) -> bool;
-    fn notify(&self, project: &str, ticket: &Ticket, state: TicketState);
+    /// Alert the owner that `ticket` reached `state`; `agent_id` is its tab.
+    fn notify(&self, project: &str, ticket: &Ticket, agent_id: Option<&str>, state: TicketState);
     fn board_changed(&self, project: &str);
     /// Mark the tab as needing the user (on) or not (off).
     fn set_needs_you(&self, agent_id: &str, on: bool);
@@ -68,20 +69,6 @@ impl AppTicketHost {
             .get()
             .cloned()
             .ok_or_else(|| anyhow!("Claude tabs are not available"))
-    }
-
-    /// The newest tab of ticket `id` in `project`, by its `T-<id> ` name.
-    fn tab_of_ticket(&self, project: &str, id: u32) -> Option<String> {
-        let prefix = format!("T-{id} ");
-        let state = self.state();
-        let store = lock(&state.store);
-        store
-            .workspace(&WorkspaceId(project.to_string()))?
-            .agents
-            .iter()
-            .rev()
-            .find(|a| a.acp.is_some() && a.name.starts_with(&prefix))
-            .map(|a| a.id.0.clone())
     }
 }
 
@@ -184,13 +171,13 @@ impl TicketHost for AppTicketHost {
         self.rt().is_ok_and(|rt| rt.resume(agent_id))
     }
 
-    fn notify(&self, project: &str, ticket: &Ticket, state: TicketState) {
+    fn notify(&self, _project: &str, ticket: &Ticket, agent_id: Option<&str>, state: TicketState) {
         let (title, kind) = match state {
             TicketState::Blocked => (format!("T-{} needs you", ticket.id), "needs-you"),
             TicketState::Review => (format!("T-{} is ready for review", ticket.id), "done"),
             _ => return,
         };
-        let Some(agent_id) = self.tab_of_ticket(project, ticket.id) else {
+        let Some(agent_id) = agent_id.map(String::from) else {
             return;
         };
         let app_state = self.state();

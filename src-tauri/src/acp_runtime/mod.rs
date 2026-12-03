@@ -2306,7 +2306,6 @@ impl AcpRuntime {
                 self.set_state(agent_id, tab, AcpTabState::Ready);
                 self.flush_held_picks(agent_id, tab);
                 if tab.parent.is_none() {
-                    self.effect(Effect::Ticket(TicketNote::TurnEnded { agent_id: agent_id.to_string(), cancelled: end == subagents::TurnEnd::Cancelled }));
                     self.mark_due(agent_id);
                 }
                 // The next queued message continues the work: no Finished in between.
@@ -2327,7 +2326,14 @@ impl AcpRuntime {
                     Block::Text { text } => Some(text.clone()),
                     _ => None,
                 });
+                // The turn ends here (nothing queued or owed continues it): tell the board.
+                let turn_over = |rt: &Self| {
+                    if tab.parent.is_none() {
+                        rt.effect(Effect::Ticket(TicketNote::TurnEnded { agent_id: agent_id.to_string(), cancelled: end == subagents::TurnEnd::Cancelled }));
+                    }
+                };
                 if tab.parent.is_none() && self.defer_stop(agent_id, last.clone()) {
+                    turn_over(self);
                     return;
                 }
                 if tab.parent.is_none() && !tab.owner_stopped && self.wake_owed(agent_id) {
@@ -2336,6 +2342,7 @@ impl AcpRuntime {
                     self.set_status(agent_id, Status::Idle, "turn done, wake owed", false);
                     return;
                 }
+                turn_over(self);
                 hooks.push(HookEvent::Stopped { last_message: last });
             }
         }

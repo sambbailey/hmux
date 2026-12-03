@@ -108,7 +108,10 @@ impl TicketEngine {
                         self.remove_worktree(project, r, delete_branch);
                     }
                 }
-                Effect::Notify(state) => self.host().notify(project, ticket, state),
+                Effect::Notify(state) => {
+                    let agent = run.map(|r| r.agent_id.as_str());
+                    self.host().notify(project, ticket, agent, state)
+                }
                 Effect::Merge => {
                     let (p, id) = (project.to_string(), ticket.id);
                     self.spawn_worker(project, ticket.id, move |eng| eng.merge_run(&p, id))?;

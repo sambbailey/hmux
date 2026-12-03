@@ -575,6 +575,27 @@ fn sink_sees_turn_end_and_permission() {
 }
 
 #[test]
+fn turn_ended_not_fired_when_queue_continues() {
+    let f = fx(Script { permission: true, ..Script::default() });
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("permission", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    f.rt.prompt(&f.id, "second").unwrap();
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
+    f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
+    // The queued message goes out and asks for its own permission.
+    wait_for("second sent", || prompt_texts(&f) == ["first", "second"]);
+    wait_for("second card", || ticket_events(&f).iter().filter(|e| e.starts_with("permission_opened")).count() == 2);
+    assert!(!ticket_events(&f).iter().any(|e| e.starts_with("turn_ended")), "first turn handed straight on: {:?}", ticket_events(&f));
+    if let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) {
+        f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
+    }
+    wait_for("turn end", || ticket_events(&f).iter().any(|e| e.starts_with("turn_ended")));
+    std::thread::sleep(Duration::from_millis(100));
+    let n = ticket_events(&f).iter().filter(|e| e.starts_with("turn_ended")).count();
+    assert_eq!(n, 1, "{:?}", ticket_events(&f));
+}
+
+#[test]
 fn sink_sees_cancelled_permission_close_once() {
     let f = fx(Script { permission: true, ..Script::default() });
     f.rt.prompt(&f.id, "write it").unwrap();
