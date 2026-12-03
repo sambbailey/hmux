@@ -52,3 +52,163 @@ The reviewer sent T-{{id}} back with these notes:
 
 Address them, commit, and call `ticket_submit_for_review` again.
 ";
+
+pub struct PromptVars {
+    pub id: u32,
+    pub title: String,
+    pub description: String,
+    pub acceptance: String,
+    pub notes: String,
+    pub base_branch: String,
+    pub check_command: String,
+    pub branch: String,
+    pub output: String,
+    pub allow_subagents: bool,
+    pub allow_teams: bool,
+}
+
+fn yes_no(b: bool) -> &'static str {
+    if b {
+        "yes"
+    } else {
+        "no"
+    }
+}
+
+fn lookup(v: &PromptVars, name: &str) -> Option<String> {
+    Some(match name {
+        "id" => v.id.to_string(),
+        "title" => v.title.clone(),
+        "description" => v.description.clone(),
+        "acceptance" => v.acceptance.clone(),
+        "notes" => v.notes.clone(),
+        "base_branch" => v.base_branch.clone(),
+        "check_command" => v.check_command.clone(),
+        "branch" => v.branch.clone(),
+        "output" => v.output.clone(),
+        "allow_subagents" => yes_no(v.allow_subagents).to_string(),
+        "allow_teams" => yes_no(v.allow_teams).to_string(),
+        _ => return None,
+    })
+}
+
+/// Replace `{{name}}` placeholders in one pass (substituted values are never
+/// re-scanned). Unknown placeholders are left as-is. Template lines that use
+/// `{{check_command}}` are dropped when no check command is configured.
+pub fn render(template: &str, v: &PromptVars) -> String {
+    let mut out = String::with_capacity(template.len());
+    for line in template.split_inclusive('\n') {
+        if v.check_command.trim().is_empty() && line.contains("{{check_command}}") {
+            continue;
+        }
+        let mut rest = line;
+        while let Some(start) = rest.find("{{") {
+            out.push_str(&rest[..start]);
+            let after = &rest[start + 2..];
+            match after.find("}}") {
+                Some(end) => match lookup(v, &after[..end]) {
+                    Some(val) => {
+                        out.push_str(&val);
+                        rest = &after[end + 2..];
+                    }
+                    None => {
+                        out.push_str("{{");
+                        rest = after;
+                    }
+                },
+                None => {
+                    out.push_str("{{");
+                    rest = after;
+                }
+            }
+        }
+        out.push_str(rest);
+    }
+    out
+}
+
+/// Branch-safe slug of a ticket title, at most 40 chars.
+pub fn slug(title: &str) -> String {
+    let s = crate::acp_runtime::worktree::slug(title);
+    let t: String = s.chars().take(40).collect();
+    t.trim_end_matches('-').to_string()
+}
+
+/// Expand `{{id}}` and `{{slug}}` in a branch template.
+pub fn branch_name(template: &str, id: u32, title: &str) -> String {
+    template
+        .replace("{{id}}", &id.to_string())
+        .replace("{{slug}}", &slug(title))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vars() -> PromptVars {
+        PromptVars {
+            id: 7,
+            title: "Fix it".into(),
+            description: String::new(),
+            acceptance: String::new(),
+            notes: String::new(),
+            base_branch: "main".into(),
+            check_command: "cargo test".into(),
+            branch: "hmux/t-7-fix-it".into(),
+            output: String::new(),
+            allow_subagents: true,
+            allow_teams: false,
+        }
+    }
+
+    #[test]
+    fn render_replaces_known_and_keeps_unknown() {
+        assert_eq!(
+            render("T-{{id}} {{title}} {{zzz}}", &vars()),
+            "T-7 Fix it {{zzz}}"
+        );
+    }
+
+    #[test]
+    fn render_bools_and_no_rescan() {
+        let mut v = vars();
+        v.description = "see {{notes}}".into();
+        v.notes = "N".into();
+        assert_eq!(
+            render("{{description}} {{allow_subagents}} {{allow_teams}} {{", &v),
+            "see {{notes}} yes no {{"
+        );
+    }
+
+    #[test]
+    fn empty_check_command_drops_line() {
+        let mut v = vars();
+        v.check_command = String::new();
+        let out = render(DEFAULT_PROMPT, &v);
+        assert!(!out.contains("yourself"));
+        assert!(out.contains("Commit as you go"));
+        v.check_command = "make test".into();
+        assert!(render(DEFAULT_PROMPT, &v).contains("Run `make test` yourself"));
+    }
+
+    #[test]
+    fn branch_name_uses_slug() {
+        assert_eq!(
+            branch_name("hmux/t-{{id}}-{{slug}}", 3, "Add Dark Mode!"),
+            "hmux/t-3-add-dark-mode"
+        );
+    }
+
+    #[test]
+    fn slug_capped_at_40() {
+        let s = slug(&"word ".repeat(30));
+        assert!(s.len() <= 40 && !s.ends_with('-'));
+    }
+
+    #[test]
+    fn default_prompt_mentions_tools() {
+        for t in ["ticket_submit_for_review", "ticket_ask", "ticket_create"] {
+            assert!(DEFAULT_PROMPT.contains(t));
+        }
+    }
+}

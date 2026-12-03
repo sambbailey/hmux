@@ -178,8 +178,13 @@ pub fn validate(c: &BoardConfig) -> Result<(), Vec<(String, String)>> {
     if c.ask_timeout_secs < 1 {
         bad("ask_timeout_secs", "must be at least 1");
     }
+    if c.blocked_after_secs < 1 {
+        bad("blocked_after_secs", "must be at least 1");
+    }
     if c.columns.len() != 4 {
         bad("columns", "must have exactly 4 names");
+    } else if c.columns.iter().any(|n| n.trim().is_empty()) {
+        bad("columns", "names must not be blank");
     }
     if c.branch_template.trim().is_empty() {
         bad("branch_template", "must not be empty");
@@ -366,5 +371,23 @@ mod tests {
                 "branch_template"
             ]
         );
+    }
+
+    #[test]
+    fn blocked_after_zero_rejected() {
+        let c = BoardConfig {
+            blocked_after_secs: 0,
+            ..Default::default()
+        };
+        let keys: Vec<String> = validate(&c).unwrap_err().into_iter().map(|e| e.0).collect();
+        assert_eq!(keys, ["blocked_after_secs"]);
+    }
+
+    #[test]
+    fn blank_column_rejected() {
+        let mut c = BoardConfig::default();
+        c.columns[1] = "  ".into();
+        let keys: Vec<String> = validate(&c).unwrap_err().into_iter().map(|e| e.0).collect();
+        assert_eq!(keys, ["columns"]);
     }
 }
