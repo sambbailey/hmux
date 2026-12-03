@@ -88,7 +88,7 @@ describe('BoardSettingsComponent', () => {
   });
 
   it('text saves after a pause, empty optional text sends null', async () => {
-    const { el, api, f } = await setup(undefined, [], { ...EFFECTIVE, base_branch: 'main' });
+    const { el, api } = await setup(undefined, [], { ...EFFECTIVE, base_branch: 'main' });
     vi.useFakeTimers();
     const input = row(el, 'base_branch').querySelector<HTMLInputElement>('input')!;
     input.value = '';
@@ -96,7 +96,24 @@ describe('BoardSettingsComponent', () => {
     expect(api.boardConfigSet).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(500);
     expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { base_branch: null });
-    expect(f).toBeTruthy();
+  });
+
+  it('typing during save keeps newer text', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { el, f } = await setup(undefined, [], EFFECTIVE, async (_w, partial) => {
+      await gate;
+      return { effective: { ...EFFECTIVE, ...(partial as object) }, overridden: [] };
+    });
+    const input = row(el, 'check_command').querySelector<HTMLInputElement>('input')!;
+    input.value = 'abc';
+    input.dispatchEvent(new Event('input'));
+    input.dispatchEvent(new Event('blur'));
+    input.value = 'abcd';
+    input.dispatchEvent(new Event('input'));
+    release();
+    await settle(f);
+    expect(row(el, 'check_command').querySelector<HTMLInputElement>('input')!.value).toBe('abcd');
   });
 
   it('validation error under field', async () => {

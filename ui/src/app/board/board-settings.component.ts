@@ -144,6 +144,7 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
                 </div>
                 <span class="meta" aria-live="polite">
                   @if (errors()[f.key]) {
+                    <!-- the error shows under the field instead -->
                   } @else if (state()[f.key]?.kind === 'saving') { Saving…
                   } @else if (state()[f.key]?.kind === 'saved') { Saved
                   } @else if (workspaceId()) {
@@ -379,17 +380,18 @@ export class BoardSettingsComponent implements OnInit, OnDestroy {
       default:
         value = draft;
     }
-    void this.commit(f.key, value);
+    void this.commit(f.key, value, draft);
   }
 
-  protected async commit(key: string, value: unknown): Promise<void> {
+  /** `sent` is the draft text this value came from; it's dropped only if not edited meanwhile. */
+  protected async commit(key: string, value: unknown, sent?: string): Promise<void> {
     this.setError(key, null);
     this.setState(key, { kind: 'saving' });
     try {
       const d = await this.api.boardConfigSet(this.workspaceId(), { [key]: value });
       if (this.destroyed) return;
       this.data.set(d);
-      this.setDraft(key, undefined);
+      if (sent === undefined || this.drafts()[key] === sent) this.setDraft(key, undefined);
       this.setState(key, { kind: 'saved' });
       setTimeout(() => {
         if (!this.destroyed && this.state()[key]?.kind === 'saved') this.setState(key, undefined);
