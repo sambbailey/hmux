@@ -1,0 +1,699 @@
+//! Git operations behind the ticket board: branch/commit inspection, file
+//! diffs, and local merges. Everything shells out to `git -C <dir> …`, never
+//! panics, and returns failures to the caller.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use anyhow::{anyhow, Result};
+
+use super::config::MergeStyle;
+
+use std::process::{Command, Output};
+
+use crate::acp_runtime::worktree::git;
+
+/// Largest blob `changes` will return inline.
+const MAX_BLOB: usize = 1_000_000;
+
+fn raw(dir: &Path, args: &[&str]) -> Result<Output> {
+    Ok(Command::new("git").arg("-C").arg(dir).args(args).output()?)
+}
+
+fn stderr_of(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).trim().to_string()
+}
+
+/// Checked-out branch of `repo`; `None` when detached or not a repo.
+pub fn current_branch(repo: &Path) -> Option<String> {
+    git(repo, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
+/// Resolve `r` to a commit sha.
+pub fn rev(repo: &Path, r: &str) -> Result<String> {
+    git(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{r}^{{commit}}"),
+        ],
+    )
+    .map_err(|e| anyhow!("cannot resolve {r}: {e}"))
+}
+
+/// True when `status --porcelain` is non-empty (unreadable counts as dirty).
+pub fn is_dirty(dir: &Path) -> bool {
+    git(dir, &["status", "--porcelain"])
+        .map(|s| !s.is_empty())
+        .unwrap_or(true)
+}
+
+/// Commits reachable from `HEAD` but not from `base`.
+pub fn commits_past(dir: &Path, base: &str) -> Result<u32> {
+    let n = git(dir, &["rev-list", "--count", &format!("{base}..HEAD")])?;
+    Ok(n.parse()?)
+}
+
+/// True when `commit` is an ancestor of (or equal to) `branch`.
+pub fn contains(repo: &Path, branch: &str, commit: &str) -> bool {
+    raw(repo, &["merge-base", "--is-ancestor", commit, branch])
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileChange {
+    pub path: String,
+    /// `A`, `M`, `D` or `R`.
+    pub status: char,
+    /// Content at `from` (the old path for renames); `None` when absent,
+    /// binary or over 1 MB.
+    pub old: Option<String>,
+    /// Content at `to`; same rules as `old`.
+    pub new: Option<String>,
+}
+
+enum Blob {
+    Absent,
+    Text(String),
+    Skipped,
+}
+
+fn blob(repo: &Path, r: &str, path: &str) -> Blob {
+    let spec = format!("{r}:{path}");
+    let Ok(size) = git(repo, &["cat-file", "-s", &spec]) else {
+        return Blob::Absent;
+    };
+    if size.parse::<usize>().map(|n| n > MAX_BLOB).unwrap_or(true) {
+        return Blob::Skipped;
+    }
+    match raw(repo, &["show", &spec]) {
+        Ok(o) if o.status.success() => match String::from_utf8(o.stdout) {
+            Ok(t) if !t.contains('\0') => Blob::Text(t),
+            _ => Blob::Skipped,
+        },
+        _ => Blob::Absent,
+    }
+}
+
+fn text_of(b: Blob) -> Option<String> {
+    match b {
+        Blob::Text(t) => Some(t),
+        _ => None,
+    }
+}
+
+/// Files changed between `from` and `to` (two-dot), with both sides' text.
+pub fn changes(repo: &Path, from: &str, to: &str) -> Result<Vec<FileChange>> {
+    let o = raw(repo, &["diff", "--name-status", "-M", "-z", from, to])?;
+    if !o.status.success() {
+        return Err(anyhow!("git diff failed: {}", stderr_of(&o)));
+    }
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    let mut parts = text.split('\0').filter(|s| !s.is_empty());
+    let malformed = || anyhow!("malformed diff output");
+    let mut out = Vec::new();
+    while let Some(code) = parts.next() {
+        let first = code.chars().next().unwrap_or('M');
+        let (old_path, path) = if matches!(first, 'R' | 'C') {
+            let old = parts.next().ok_or_else(malformed)?;
+            (Some(old), parts.next().ok_or_else(malformed)?)
+        } else {
+            (None, parts.next().ok_or_else(malformed)?)
+        };
+        let status = match first {
+            'A' | 'C' => 'A',
+            'D' => 'D',
+            'R' => 'R',
+            _ => 'M',
+        };
+        let old = match status {
+            'A' => Blob::Absent,
+            _ => blob(repo, from, old_path.unwrap_or(path)),
+        };
+        let new = match status {
+            'D' => Blob::Absent,
+            _ => blob(repo, to, path),
+        };
+        let (old, new) = match (old, new) {
+            (Blob::Skipped, _) | (_, Blob::Skipped) => (None, None),
+            (o, n) => (text_of(o), text_of(n)),
+        };
+        out.push(FileChange {
+            path: path.to_string(),
+            status,
+            old,
+            new,
+        });
+    }
+    Ok(out)
+}
+
+/// `(files changed, insertions, deletions)` between `from` and `to`.
+pub fn diff_stat(repo: &Path, from: &str, to: &str) -> Result<(u32, u32, u32)> {
+    let s = git(repo, &["diff", "--numstat", "-M", from, to])?;
+    let (mut files, mut add, mut del) = (0, 0, 0);
+    for line in s.lines() {
+        let mut f = line.split('\t');
+        files += 1;
+        // Binary files show `-`; they count as a file but add no lines.
+        add += f.next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+        del += f.next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+    }
+    Ok((files, add, del))
+}
+
+/// Worktree path where `branch` is checked out, if any.
+pub fn checked_out_at(repo: &Path, branch: &str) -> Option<PathBuf> {
+    let s = git(repo, &["worktree", "list", "--porcelain"]).ok()?;
+    let want = format!("refs/heads/{branch}");
+    let mut path: Option<PathBuf> = None;
+    for line in s.lines() {
+        if let Some(p) = line.strip_prefix("worktree ") {
+            path = Some(PathBuf::from(p));
+        } else if line.strip_prefix("branch ") == Some(want.as_str()) {
+            return path;
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeError {
+    /// Base is checked out here with uncommitted changes.
+    Dirty(PathBuf),
+    Conflict(Vec<String>),
+    Other(String),
+}
+
+impl fmt::Display for MergeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MergeError::Dirty(p) => write!(f, "{} has uncommitted changes", p.display()),
+            MergeError::Conflict(paths) => write!(f, "merge conflict in {}", paths.join(", ")),
+            MergeError::Other(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+impl std::error::Error for MergeError {}
+
+/// Merge `branch` into `base` and return the new `base` sha. Never leaves a
+/// half-finished merge behind and never touches a dirty checkout.
+pub fn merge(
+    repo: &Path,
+    base: &str,
+    branch: &str,
+    style: MergeStyle,
+    message: &str,
+) -> Result<String, MergeError> {
+    let other = |e: anyhow::Error| MergeError::Other(e.to_string());
+    let base_ref = format!("refs/heads/{base}");
+    let branch_ref = format!("refs/heads/{branch}");
+    let old = rev(repo, &base_ref).map_err(other)?;
+    let tip = rev(repo, &branch_ref).map_err(other)?;
+    if contains(repo, &base_ref, &tip) {
+        return Ok(old); // already merged
+    }
+    match checked_out_at(repo, base) {
+        Some(p) => merge_in_checkout(&p, branch, style, message, &old),
+        None => merge_ref_only(repo, base, &old, &tip, style, message),
+    }
+}
+
+/// `base` is not checked out anywhere: build the commit in the object store
+/// and move the ref with a compare-and-swap on the old sha.
+fn merge_ref_only(
+    repo: &Path,
+    base: &str,
+    old: &str,
+    tip: &str,
+    style: MergeStyle,
+    message: &str,
+) -> Result<String, MergeError> {
+    let fail = |m: String| MergeError::Other(m);
+    let new = if style == MergeStyle::FfOnly {
+        if !contains(repo, tip, old) {
+            return Err(fail(format!(
+                "{base} cannot be fast-forwarded to the branch"
+            )));
+        }
+        tip.to_string()
+    } else {
+        let o = raw(
+            repo,
+            &["merge-tree", "--write-tree", "--name-only", old, tip],
+        )
+        .map_err(|e| fail(e.to_string()))?;
+        let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
+        match o.status.code() {
+            Some(0) => {}
+            Some(1) => {
+                let mut paths: Vec<String> = Vec::new();
+                for l in stdout.lines().skip(1).take_while(|l| !l.is_empty()) {
+                    if !paths.iter().any(|p| p == l) {
+                        paths.push(l.to_string());
+                    }
+                }
+                return Err(MergeError::Conflict(paths));
+            }
+            _ => return Err(fail(format!("git merge-tree failed: {}", stderr_of(&o)))),
+        }
+        let tree = stdout.lines().next().unwrap_or("").trim().to_string();
+        if tree.is_empty() {
+            return Err(fail("git merge-tree returned no tree".into()));
+        }
+        let mut args = vec!["commit-tree", tree.as_str(), "-p", old];
+        if style == MergeStyle::NoFf {
+            args.extend(["-p", tip]);
+        }
+        args.extend(["-m", message]);
+        git(repo, &args).map_err(|e| fail(e.to_string()))?
+    };
+    git(
+        repo,
+        &["update-ref", &format!("refs/heads/{base}"), &new, old],
+    )
+    .map_err(|e| fail(e.to_string()))?;
+    Ok(new)
+}
+
+/// `base` is checked out at `p`: merge there, restoring `old` on any failure.
+fn merge_in_checkout(
+    p: &Path,
+    branch: &str,
+    style: MergeStyle,
+    message: &str,
+    old: &str,
+) -> Result<String, MergeError> {
+    if is_dirty(p) {
+        return Err(MergeError::Dirty(p.to_path_buf()));
+    }
+    let attempt = || -> Result<(), MergeError> {
+        let mut args: Vec<&str> = vec!["merge"];
+        match style {
+            MergeStyle::NoFf => args.extend(["--no-ff", "-m", message]),
+            MergeStyle::Squash => args.push("--squash"),
+            MergeStyle::FfOnly => args.push("--ff-only"),
+        }
+        args.push(branch);
+        let o = raw(p, &args).map_err(|e| MergeError::Other(e.to_string()))?;
+        if !o.status.success() {
+            let unmerged = git(p, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
+            let paths: Vec<String> = unmerged.lines().map(str::to_string).collect();
+            if !paths.is_empty() {
+                return Err(MergeError::Conflict(paths));
+            }
+            return Err(MergeError::Other(format!(
+                "git merge failed: {}",
+                stderr_of(&o)
+            )));
+        }
+        if style == MergeStyle::Squash {
+            git(p, &["commit", "-m", message]).map_err(|e| MergeError::Other(e.to_string()))?;
+        }
+        Ok(())
+    };
+    match attempt() {
+        Ok(()) => rev(p, "HEAD").map_err(|e| MergeError::Other(e.to_string())),
+        Err(e) => {
+            // Back to exactly where we started: no MERGE_HEAD, no staged squash.
+            let _ = raw(p, &["merge", "--abort"]);
+            let _ = git(p, &["reset", "--hard", old]);
+            Err(e)
+        }
+    }
+}
+
+/// Force-delete a local branch.
+pub fn delete_branch(repo: &Path, branch: &str) -> Result<()> {
+    git(repo, &["branch", "-D", branch]).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acp_runtime::worktree;
+    use std::process::Command;
+
+    fn have_git() -> bool {
+        Command::new("git").arg("--version").output().is_ok()
+    }
+
+    fn run(dir: &Path, args: &[&str]) {
+        let st = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?}");
+    }
+
+    fn out(dir: &Path, args: &[&str]) -> String {
+        let o = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    fn write(dir: &Path, name: &str, body: &str) {
+        let p = dir.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    }
+
+    fn commit_file(dir: &Path, name: &str, body: &str, msg: &str) {
+        write(dir, name, body);
+        run(dir, &["add", "."]);
+        run(dir, &["commit", "-q", "-m", msg]);
+    }
+
+    /// Repo on `main` with `a.txt`.
+    fn init() -> Option<tempfile::TempDir> {
+        if !have_git() {
+            println!("git not available; skipping");
+            return None;
+        }
+        let d = tempfile::tempdir().unwrap();
+        run(d.path(), &["init", "-q", "-b", "main"]);
+        run(d.path(), &["config", "user.name", "t"]);
+        run(d.path(), &["config", "user.email", "t@t"]);
+        commit_file(d.path(), "a.txt", "a\n", "init");
+        Some(d)
+    }
+
+    /// `topic` branch adding `b.txt`; checkout ends on `main` (or `other` when `detach_main`).
+    fn with_topic(d: &Path, detach_main: bool) {
+        run(d, &["checkout", "-q", "-b", "topic"]);
+        commit_file(d, "b.txt", "b\n", "topic work");
+        run(d, &["checkout", "-q", "main"]);
+        if detach_main {
+            run(d, &["checkout", "-q", "-b", "other"]);
+        }
+    }
+
+    fn parents(d: &Path, r: &str) -> usize {
+        out(d, &["rev-list", "--parents", "-n1", r])
+            .split_whitespace()
+            .count()
+            - 1
+    }
+
+    fn no_merge_head(d: &Path) -> bool {
+        !Command::new("git")
+            .arg("-C")
+            .arg(d)
+            .args(["rev-parse", "-q", "--verify", "MERGE_HEAD"])
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    #[test]
+    fn create_from_starts_at_base_not_head() {
+        let Some(d) = init() else { return };
+        run(d.path(), &["checkout", "-q", "-b", "feature"]);
+        commit_file(d.path(), "f.txt", "f\n", "feature work");
+        let root = tempfile::tempdir().unwrap();
+        let wt =
+            worktree::create_from(d.path(), root.path(), "hmux/t-1", "main", d.path()).unwrap();
+        let main = out(d.path(), &["rev-parse", "main"]);
+        assert_eq!(wt.base, main);
+        assert_eq!(out(&wt.path, &["rev-parse", "HEAD"]), main);
+        assert_eq!(wt.branch, "hmux/t-1");
+        assert!(!wt.path.join("f.txt").exists());
+    }
+
+    #[test]
+    fn create_from_suffixes_on_clash() {
+        let Some(d) = init() else { return };
+        let root = tempfile::tempdir().unwrap();
+        worktree::create_from(d.path(), root.path(), "hmux/t-1", "main", d.path()).unwrap();
+        let wt =
+            worktree::create_from(d.path(), root.path(), "hmux/t-1", "main", d.path()).unwrap();
+        assert_eq!(wt.branch, "hmux/t-1-2");
+        assert_eq!(wt.path, root.path().join("t-1-2"));
+    }
+
+    #[test]
+    fn subdir_project_runs_in_subdir() {
+        let Some(d) = init() else { return };
+        write(d.path(), "app/x.txt", "x\n");
+        run(d.path(), &["add", "."]);
+        run(d.path(), &["commit", "-q", "-m", "app"]);
+        let root = tempfile::tempdir().unwrap();
+        let wt = worktree::create_from(
+            d.path(),
+            root.path(),
+            "hmux/t-2",
+            "main",
+            &d.path().join("app"),
+        )
+        .unwrap();
+        assert_eq!(wt.subdir, PathBuf::from("app"));
+        assert!(wt.path.join("app/x.txt").exists());
+    }
+
+    #[test]
+    fn inspection_helpers() {
+        let Some(d) = init() else { return };
+        let main = rev(d.path(), "main").unwrap();
+        assert_eq!(main, out(d.path(), &["rev-parse", "main"]));
+        assert!(rev(d.path(), "nope").is_err());
+        assert_eq!(current_branch(d.path()).as_deref(), Some("main"));
+        assert!(!is_dirty(d.path()));
+        write(d.path(), "a.txt", "changed\n");
+        assert!(is_dirty(d.path()));
+        run(d.path(), &["checkout", "-q", "."]);
+        run(d.path(), &["checkout", "-q", "-b", "topic"]);
+        commit_file(d.path(), "b.txt", "b\n", "one");
+        commit_file(d.path(), "c.txt", "c\n", "two");
+        assert_eq!(commits_past(d.path(), "main").unwrap(), 2);
+        assert!(contains(d.path(), "topic", &main));
+        assert!(!contains(d.path(), "main", "topic"));
+        assert_eq!(
+            checked_out_at(d.path(), "topic")
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            d.path().canonicalize().unwrap()
+        );
+        assert!(checked_out_at(d.path(), "main").is_none());
+    }
+
+    #[test]
+    fn changes_lists_old_and_new() {
+        let Some(d) = init() else { return };
+        commit_file(d.path(), "gone.txt", "bye\n", "add gone");
+        let from = rev(d.path(), "HEAD").unwrap();
+        write(d.path(), "a.txt", "a2\n");
+        write(d.path(), "new.txt", "n\n");
+        std::fs::remove_file(d.path().join("gone.txt")).unwrap();
+        write(d.path(), "bin.dat", "\0\u{1}\u{2}");
+        run(d.path(), &["add", "-A"]);
+        run(d.path(), &["commit", "-q", "-m", "edit"]);
+        let to = rev(d.path(), "HEAD").unwrap();
+        let mut ch = changes(d.path(), &from, &to).unwrap();
+        ch.sort_by(|a, b| a.path.cmp(&b.path));
+        let by = |p: &str| ch.iter().find(|c| c.path == p).unwrap().clone();
+        let a = by("a.txt");
+        assert_eq!(
+            (a.status, a.old.as_deref(), a.new.as_deref()),
+            ('M', Some("a\n"), Some("a2\n"))
+        );
+        let n = by("new.txt");
+        assert_eq!(
+            (n.status, n.old, n.new.as_deref()),
+            ('A', None, Some("n\n"))
+        );
+        let g = by("gone.txt");
+        assert_eq!(
+            (g.status, g.old.as_deref(), g.new),
+            ('D', Some("bye\n"), None)
+        );
+        let b = by("bin.dat");
+        assert_eq!((b.status, b.old, b.new), ('A', None, None));
+        assert_eq!(diff_stat(d.path(), &from, &to).unwrap().0, 4);
+    }
+
+    #[test]
+    fn changes_reports_rename_and_skips_big() {
+        let Some(d) = init() else { return };
+        write(d.path(), "big.txt", &"x".repeat(1_100_000));
+        run(d.path(), &["add", "."]);
+        run(d.path(), &["commit", "-q", "-m", "big"]);
+        let from = rev(d.path(), "HEAD").unwrap();
+        run(d.path(), &["mv", "a.txt", "z.txt"]);
+        write(d.path(), "big.txt", &"y".repeat(1_100_000));
+        run(d.path(), &["add", "-A"]);
+        run(d.path(), &["commit", "-q", "-m", "mv"]);
+        let ch = changes(d.path(), &from, "HEAD").unwrap();
+        let r = ch.iter().find(|c| c.status == 'R').unwrap();
+        assert_eq!(
+            (r.path.as_str(), r.old.as_deref(), r.new.as_deref()),
+            ("z.txt", Some("a\n"), Some("a\n"))
+        );
+        let big = ch.iter().find(|c| c.path == "big.txt").unwrap();
+        assert_eq!((big.status, &big.old, &big.new), ('M', &None, &None));
+        let (files, add, del) = diff_stat(d.path(), &from, "HEAD").unwrap();
+        assert_eq!((files, add, del), (2, 1, 1));
+    }
+
+    #[test]
+    fn merge_without_checkout_no_ff() {
+        let Some(d) = init() else { return };
+        with_topic(d.path(), true);
+        let old = rev(d.path(), "main").unwrap();
+        let new = merge(d.path(), "main", "topic", MergeStyle::NoFf, "T-1: X").unwrap();
+        assert_eq!(new, rev(d.path(), "main").unwrap());
+        assert_ne!(new, old);
+        assert_eq!(parents(d.path(), "main"), 2);
+        assert_eq!(
+            out(d.path(), &["log", "-1", "--format=%s", "main"]),
+            "T-1: X"
+        );
+        assert!(!d.path().join("b.txt").exists(), "checkout untouched");
+        assert!(out(d.path(), &["ls-tree", "--name-only", "main"]).contains("b.txt"));
+    }
+
+    #[test]
+    fn merge_in_clean_checkout() {
+        let Some(d) = init() else { return };
+        with_topic(d.path(), false);
+        let new = merge(d.path(), "main", "topic", MergeStyle::NoFf, "T-1: X").unwrap();
+        assert_eq!(new, rev(d.path(), "main").unwrap());
+        assert_eq!(parents(d.path(), "main"), 2);
+        assert_eq!(out(d.path(), &["log", "-1", "--format=%s"]), "T-1: X");
+        assert!(d.path().join("b.txt").exists());
+        assert!(no_merge_head(d.path()));
+    }
+
+    #[test]
+    fn merge_refuses_dirty_checkout() {
+        let Some(d) = init() else { return };
+        with_topic(d.path(), false);
+        write(d.path(), "a.txt", "dirty\n");
+        let old = rev(d.path(), "main").unwrap();
+        match merge(d.path(), "main", "topic", MergeStyle::NoFf, "m") {
+            Err(MergeError::Dirty(p)) => {
+                assert_eq!(p.canonicalize().unwrap(), d.path().canonicalize().unwrap())
+            }
+            other => panic!("expected Dirty, got {other:?}"),
+        }
+        assert_eq!(rev(d.path(), "main").unwrap(), old);
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("a.txt")).unwrap(),
+            "dirty\n"
+        );
+    }
+
+    fn conflict_setup(d: &Path, detach_main: bool) {
+        run(d, &["checkout", "-q", "-b", "topic"]);
+        commit_file(d, "a.txt", "topic\n", "topic edit");
+        run(d, &["checkout", "-q", "main"]);
+        commit_file(d, "a.txt", "main\n", "main edit");
+        if detach_main {
+            run(d, &["checkout", "-q", "-b", "other"]);
+        }
+    }
+
+    #[test]
+    fn merge_conflict_reports_paths_and_leaves_base() {
+        for style in [MergeStyle::NoFf, MergeStyle::Squash] {
+            for detach in [false, true] {
+                let Some(d) = init() else { return };
+                conflict_setup(d.path(), detach);
+                let old = rev(d.path(), "main").unwrap();
+                let r = merge(d.path(), "main", "topic", style, "m");
+                assert_eq!(
+                    r,
+                    Err(MergeError::Conflict(vec!["a.txt".into()])),
+                    "{style:?} detach={detach}"
+                );
+                assert_eq!(rev(d.path(), "main").unwrap(), old);
+                assert!(no_merge_head(d.path()));
+                assert!(
+                    out(d.path(), &["status", "--porcelain"]).is_empty(),
+                    "{style:?} clean"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn squash_has_one_parent() {
+        for detach in [false, true] {
+            let Some(d) = init() else { return };
+            with_topic(d.path(), detach);
+            let new = merge(d.path(), "main", "topic", MergeStyle::Squash, "T-1: X").unwrap();
+            assert_eq!(new, rev(d.path(), "main").unwrap());
+            assert_eq!(parents(d.path(), "main"), 1);
+            assert_eq!(
+                out(d.path(), &["log", "-1", "--format=%s", "main"]),
+                "T-1: X"
+            );
+            assert!(out(d.path(), &["ls-tree", "--name-only", "main"]).contains("b.txt"));
+        }
+    }
+
+    #[test]
+    fn ff_only_fast_forwards_or_errors() {
+        for detach in [false, true] {
+            let Some(d) = init() else { return };
+            with_topic(d.path(), detach);
+            let tip = rev(d.path(), "topic").unwrap();
+            assert_eq!(
+                merge(d.path(), "main", "topic", MergeStyle::FfOnly, "m").unwrap(),
+                tip
+            );
+            assert_eq!(rev(d.path(), "main").unwrap(), tip);
+        }
+        let Some(d) = init() else { return };
+        conflict_setup(d.path(), true);
+        run(d.path(), &["checkout", "-q", "-b", "side", "main~1"]);
+        commit_file(d.path(), "s.txt", "s\n", "side");
+        run(d.path(), &["checkout", "-q", "other"]);
+        let old = rev(d.path(), "main").unwrap();
+        assert!(matches!(
+            merge(d.path(), "main", "side", MergeStyle::FfOnly, "m"),
+            Err(MergeError::Other(_))
+        ));
+        assert_eq!(rev(d.path(), "main").unwrap(), old);
+    }
+
+    #[test]
+    fn merge_already_merged_is_noop() {
+        let Some(d) = init() else { return };
+        run(d.path(), &["branch", "same"]);
+        let old = rev(d.path(), "main").unwrap();
+        assert_eq!(
+            merge(d.path(), "main", "same", MergeStyle::NoFf, "m").unwrap(),
+            old
+        );
+        assert_eq!(rev(d.path(), "main").unwrap(), old);
+    }
+
+    #[test]
+    fn delete_branch_removes_it() {
+        let Some(d) = init() else { return };
+        run(d.path(), &["branch", "gone"]);
+        delete_branch(d.path(), "gone").unwrap();
+        assert!(out(d.path(), &["branch", "--list", "gone"]).is_empty());
+        assert!(delete_branch(d.path(), "gone").is_err());
+    }
+}

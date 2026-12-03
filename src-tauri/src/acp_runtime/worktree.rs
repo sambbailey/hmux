@@ -10,7 +10,7 @@ use hmux_core::store::AgentWorktree;
 
 use crate::eventlog;
 
-fn git(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
     if !out.status.success() {
         return Err(anyhow!(
@@ -38,7 +38,10 @@ pub fn subdir_of(repo: &Path, dir: &Path) -> PathBuf {
         return rel.to_path_buf();
     }
     match (repo.canonicalize(), dir.canonicalize()) {
-        (Ok(r), Ok(d)) => d.strip_prefix(&r).map(Path::to_path_buf).unwrap_or_default(),
+        (Ok(r), Ok(d)) => d
+            .strip_prefix(&r)
+            .map(Path::to_path_buf)
+            .unwrap_or_default(),
         _ => PathBuf::new(),
     }
 }
@@ -72,33 +75,61 @@ fn branch_exists(repo: &Path, branch: &str) -> bool {
 
 /// Create `<root>/<slug>` on a new branch `hmux/<slug>` from `HEAD`.
 pub fn create(repo: &Path, root: &Path, name: &str) -> Result<AgentWorktree> {
-    let base_slug = slug(name);
+    let s = slug(name);
+    create_from(repo, root, &format!("hmux/{s}"), "HEAD", repo)
+}
+
+/// Create a worktree on a new branch from `start_point`. The directory is
+/// `<root>/<last segment of branch>`; a clash on directory or branch gets a
+/// `-2`, `-3`, … suffix on both. `subdir` is `project_dir` relative to `repo`.
+pub fn create_from(
+    repo: &Path,
+    root: &Path,
+    branch: &str,
+    start_point: &str,
+    project_dir: &Path,
+) -> Result<AgentWorktree> {
+    let dir_base = branch
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("agent");
     std::fs::create_dir_all(root)?;
-    let base = git(repo, &["rev-parse", "HEAD"])?;
+    let base = git(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("{start_point}^{{commit}}"),
+        ],
+    )?;
     let mut n = 1u32;
     let (path, branch) = loop {
-        let s = if n == 1 {
-            base_slug.clone()
+        let sfx = if n == 1 {
+            String::new()
         } else {
-            format!("{base_slug}-{n}")
+            format!("-{n}")
         };
-        let path = root.join(&s);
-        let branch = format!("hmux/{s}");
+        let path = root.join(format!("{dir_base}{sfx}"));
+        let branch = format!("{branch}{sfx}");
         if !path.exists() && !branch_exists(repo, &branch) {
             break (path, branch);
         }
         n += 1;
         if n > 10_000 {
-            return Err(anyhow!("no free worktree slug for {base_slug}"));
+            return Err(anyhow!("no free worktree slug for {dir_base}"));
         }
     };
     let path_str = path.to_string_lossy().to_string();
-    git(
-        repo,
-        &["worktree", "add", "-b", &branch, &path_str, "HEAD"],
-    )?;
+    git(repo, &["worktree", "add", "-b", &branch, &path_str, &base])?;
     eventlog::log(format!("worktree created {path_str} branch {branch}"));
-    Ok(AgentWorktree { path, branch, base, subdir: PathBuf::new() })
+    let subdir = subdir_of(repo, project_dir);
+    Ok(AgentWorktree {
+        path,
+        branch,
+        base,
+        subdir,
+    })
 }
 
 /// True when the worktree has uncommitted changes or commits past `base`.
@@ -110,10 +141,17 @@ pub fn has_changes(wt: &AgentWorktree) -> bool {
     }
     // Commits on the branch count even when HEAD has moved off it.
     let branch_ref = format!("refs/heads/{}", wt.branch);
-    [format!("{}..HEAD", wt.base), format!("{}..{branch_ref}", wt.base)].iter().any(|range| match git(&wt.path, &["rev-list", "--count", range]) {
-        Ok(s) => s.parse::<u64>().map(|n| n > 0).unwrap_or(true),
-        Err(_) => true,
-    })
+    [
+        format!("{}..HEAD", wt.base),
+        format!("{}..{branch_ref}", wt.base),
+    ]
+    .iter()
+    .any(
+        |range| match git(&wt.path, &["rev-list", "--count", range]) {
+            Ok(s) => s.parse::<u64>().map(|n| n > 0).unwrap_or(true),
+            Err(_) => true,
+        },
+    )
 }
 
 /// Remove the worktree and its branch; errors are only logged.
@@ -148,7 +186,12 @@ mod tests {
         let st = Command::new("git")
             .arg("-C")
             .arg(dir)
-            .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
             .args(args)
             .status()
             .unwrap();
