@@ -16,6 +16,7 @@ pub mod statusline_setup;
 pub mod subagent_transcript;
 pub mod subagents_runtime;
 pub mod teams_runtime;
+pub mod tickets;
 pub mod term_ops;
 pub mod updater;
 pub mod usage_poller;
