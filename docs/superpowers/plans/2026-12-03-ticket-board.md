@@ -22,6 +22,7 @@
 - Running tickets keep the config they started with (snapshot in `ticket_runs.config_json`).
 - `ticket_*` tools are available only to a ticket's lead tab, never subagents/teammates.
 - Ticket ids are per-project integers shown as `T-<n>`.
+- **UI style: minimal, neat, native to hmux** (owner's requirement). Use only existing tokens from `ui/src/styles.css` (`--surface`, `--pane-bg`, `--border`, `--hairline`, `--divider`, `--text`/`--text-2`/`--text-3`, `--accent`, `--danger`, `--st-running`/`--st-needs-you`/`--st-done`/`--st-idle`, `--font-sans`/`--font-mono`, `--text-scale`, `--ease`, `--shadow-pop`) and shared classes (`.hmx-pill`, `.hmx-pop`, `.hmx-tag`, `PICKER_STYLES` rows). No new colours, gradients, heavy shadows, or icon sets. Cards: flat `--surface`, 1px `--hairline` border, 6px radius, 12.5px text scaled by `--text-scale`; status shown by the existing status dot, not coloured card fills. Badges use `.hmx-tag`. Drawers/settings follow `settings-panel.component.ts` layout and spacing. Density matches the tab bar and chat footer; no empty decorative space. Before writing UI, read `settings-panel`, `team-tasks`, `question-card` components and `docs/design/*.html` mocks and copy their spacing and type. Each UI task ends with a screenshot check against an existing pane for consistency (ask the owner before launching the app: it can quit a running prod hmux).
 - Logs carry ids and paths only, never ticket text or conversation text (existing `eventlog` rule).
 
 ## Review Focus
@@ -427,7 +428,7 @@ UI (`ui/src/app/board/`):
 
 - [ ] **Step 1: Failing specs:** `renders columns from config names`, `blocked card shows needs-you in progress column`, `create form requires title`, `illegal drop snaps back and toasts`, `non-git shows empty state`, `refetches on board-changed`.
 - [ ] **Step 2:** `npm --prefix ui test -- --watch=false board` → FAIL.
-- [ ] **Step 3:** Implement (follow the `frontend-design`/existing design language; reuse `picker-styles.ts` tokens).
+- [ ] **Step 3:** Implement following the Global Constraints UI style rule (existing tokens/classes only).
 - [ ] **Step 4:** PASS.
 - [ ] **Step 5:** Commit `feat(ui): ticket board pane`.
 
