@@ -90,11 +90,13 @@ function errText(e: unknown): string {
         <div class="loading" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>Setting up board…</div>
       }
       @if (selected(); as t) {
-        @if (t.state === 'review') {
-          <hmx-review-drawer [workspaceId]="workspaceId()" [ticket]="t" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
-        } @else {
-          <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
-        }
+        <div class="modal-backdrop" (pointerdown)="onBackdrop($event)">
+          @if (t.state === 'review') {
+            <hmx-review-drawer [workspaceId]="workspaceId()" [ticket]="t" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
+          } @else {
+            <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
+          }
+        </div>
       }
     </div>
   `,
@@ -102,6 +104,14 @@ function errText(e: unknown): string {
     /* A page: it fills the main area (the panes stay mounted, inert, beneath it). */
     :host { outline: none; position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; background: var(--pane-bg); }
     button { font: inherit; color: inherit; cursor: default; }
+    /* Ticket/review modal: the shared .hmx-modal-backdrop values (see styles.css). */
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 100; display: grid; place-items: center;
+      padding: 32px; box-sizing: border-box; background: rgba(0, 0, 0, 0.55);
+      animation: modal-fade-in 140ms var(--ease);
+    }
+    @keyframes modal-fade-in { from { opacity: 0; } to { opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .modal-backdrop { animation: none; } }
     .head { flex: none; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 24px; box-sizing: border-box; border-bottom: 1px solid var(--hairline); }
     .name { margin: 0; font-size: calc(14px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
     .count { color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
@@ -176,6 +186,12 @@ export class BoardComponent implements OnInit {
   readonly openTab = output<string>();
 
   protected readonly board = this.svc.board;
+
+  /** A pointerdown on the dimmed backdrop itself (not the modal) closes the open ticket. */
+  protected onBackdrop(e: PointerEvent): void {
+    if (e.target === e.currentTarget) this.svc.select(this.workspaceId(), null);
+  }
+
   protected readonly maxRetries = this.svc.maxRetries;
   protected readonly now = signal(Date.now());
   /** The ticket being dragged (set once the pointer has moved past the threshold). */

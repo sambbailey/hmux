@@ -138,6 +138,7 @@ function fileRows(f: FileChangeDto): DiffRow[] | null {
   `,
   styles: `
     ${DRAWER_STYLES}
+    :host { width: min(1100px, 100%); }
     .summary { color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
     .changes-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
     .changes-head .sec-title { margin: 0; }

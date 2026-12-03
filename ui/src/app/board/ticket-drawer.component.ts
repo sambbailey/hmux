@@ -48,10 +48,15 @@ export function checkSummary(c: TicketCheckDto): string {
 /** Styles the ticket and review drawers share. */
 export const DRAWER_STYLES = `
   :host {
-    outline: none; flex: none; display: flex; flex-direction: column; min-height: 0;
-    width: min(440px, 42%); box-sizing: border-box; background: var(--pane-bg); border-left: 1px solid var(--hairline);
+    outline: none; display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+    width: min(1000px, 100%); height: min(720px, 100%); box-sizing: border-box;
+    background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 14px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
+    animation: pop-in 160ms var(--ease);
     font-size: calc(12.5px * var(--text-scale, 1));
   }
+  @keyframes pop-in { from { opacity: 0; transform: scale(0.98); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) { :host { animation: none; } }
   button { font: inherit; color: inherit; cursor: default; }
   .head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px 0 16px; border-bottom: 1px solid var(--divider); }
   .id { color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }

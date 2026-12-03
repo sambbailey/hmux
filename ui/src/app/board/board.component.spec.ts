@@ -104,13 +104,14 @@ describe('BoardComponent', () => {
     expect(labels).toContain('New ticket');
   });
 
-  it('a ticket drawer sits beside the columns in the page, not over them', async () => {
+  it('a ticket modal floats over the board and leaves the columns where they are', async () => {
     const { fixture, el } = await setup(board([ticket(1, 'in_progress')]), { ticketGet: vi.fn(async () => ({})), ticketEvents: vi.fn(async () => []) });
     (el.querySelector('hmx-ticket-card') as HTMLElement).click();
     fixture.detectChanges();
     const drawer = el.querySelector('hmx-ticket-drawer') as HTMLElement;
-    expect(drawer.parentElement).toBe(el.querySelector('.page'));
+    expect(drawer.parentElement).toBe(el.querySelector('.modal-backdrop'));
     expect(el.querySelector('.work')!.parentElement).toBe(el.querySelector('.page'));
+    expect(el.querySelector('.page > hmx-ticket-drawer')).toBeNull();
   });
 
   it('blocked card shows needs-you in progress column', async () => {
@@ -706,6 +707,37 @@ describe('BoardComponent', () => {
     fixture.detectChanges();
     expect(el.querySelector('hmx-ticket-drawer')).toBeNull();
     expect(el.querySelector('hmx-review-drawer')).toBeTruthy();
+  });
+
+  it('the open ticket or review renders inside a modal backdrop', async () => {
+    const extra = {
+      ticketDetail: vi.fn(async () => ({ ticket: ticket(1, 'in_progress'), run: null, checks: [], events: [] })),
+      ticketChanges: vi.fn(async () => []),
+    };
+    const { el, fixture } = await setup(board([ticket(1, 'in_progress'), ticket(2, 'review')]), extra);
+    (el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement).click();
+    fixture.detectChanges();
+    expect(el.querySelector('.modal-backdrop hmx-ticket-drawer')).toBeTruthy();
+    (el.querySelector('hmx-ticket-card[data-id="2"]') as HTMLElement).click();
+    fixture.detectChanges();
+    expect(el.querySelector('.modal-backdrop hmx-review-drawer')).toBeTruthy();
+  });
+
+  it('a pointerdown on the backdrop closes the modal; one inside it does not', async () => {
+    const extra = {
+      ticketDetail: vi.fn(async () => ({ ticket: ticket(1, 'in_progress'), run: null, checks: [], events: [] })),
+      ticketChanges: vi.fn(async () => []),
+    };
+    const { el, fixture } = await setup(board([ticket(1, 'in_progress')]), extra);
+    (el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement).click();
+    fixture.detectChanges();
+    const drawer = el.querySelector('hmx-ticket-drawer') as HTMLElement;
+    drawer.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    fixture.detectChanges();
+    expect(el.querySelector('hmx-ticket-drawer')).toBeTruthy();
+    (el.querySelector('.modal-backdrop') as HTMLElement).dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    fixture.detectChanges();
+    expect(el.querySelector('hmx-ticket-drawer')).toBeNull();
   });
 
   it('open tab from a drawer is re-emitted', async () => {
