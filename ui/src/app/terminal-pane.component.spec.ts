@@ -39,6 +39,7 @@ import { HmuxApi } from './api.service';
 import { PaneClipboard } from './clipboard';
 import { PaneLoading } from './pane-loading.service';
 import { PANE_BG, TERMINAL_THEME, TerminalPaneComponent, quietTextInput } from './terminal-pane.component';
+import { BoardConfirmService } from './board/board-confirm.service';
 
 class FakeRO {
   observe() {}
@@ -86,6 +87,20 @@ describe('TerminalPaneComponent', () => {
     f.detectChanges();
     return f;
   }
+
+  it('shows_this_tabs_board_confirms_over_the_terminal', async () => {
+    const f = make();
+    const el = f.nativeElement as HTMLElement;
+    expect(el.querySelector('hmx-board-confirm-card')).toBeNull();
+    const svc = TestBed.inject(BoardConfirmService);
+    const c = (id: number, agentId: string) => ({ id, agentId, workspaceId: 'w1', ticketId: id, ticketTitle: 'T', action: 'start' as const, expiresMs: 0 });
+    svc.all.set([c(4, 'a1'), c(5, 'someone-else')]);
+    f.detectChanges();
+    const cards = el.querySelectorAll('hmx-board-confirm-stack hmx-board-confirm-card');
+    expect(cards.length).toBe(1);
+    expect(cards[0].textContent).toContain('Claude wants to start T-4');
+    f.destroy();
+  });
 
   it('opens_web_links_on_cmd_click_only', () => {
     term.loadAddon.mockClear();

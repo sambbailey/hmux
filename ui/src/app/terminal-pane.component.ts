@@ -18,6 +18,7 @@ import { HmuxApi } from './api.service';
 import { matchShortcut } from './shortcuts';
 import { PaneClipboard, decodeOsc52, isCopyKey, isPasteKey } from './clipboard';
 import { PaneLoading } from './pane-loading.service';
+import { BoardConfirmStackComponent } from './board/board-confirm-stack.component';
 
 /** How long "Connecting…" stays after attach when the pane prints nothing. */
 const LOADING_MAX_MS = 1500;
@@ -79,6 +80,7 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
 
 @Component({
   selector: 'hmx-terminal-pane',
+  imports: [BoardConfirmStackComponent],
   template: `
     <div #host class="host"></div>
     @if (loading()) {
@@ -93,6 +95,7 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
     @if (error(); as e) {
       <div class="ended error">[could not attach: {{ e }}]</div>
     }
+    <hmx-board-confirm-stack [agentId]="agentId()" />
   `,
   styles: [
     `

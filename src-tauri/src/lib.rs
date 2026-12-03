@@ -16,6 +16,7 @@ pub mod statusline_setup;
 pub mod subagent_transcript;
 pub mod subagents_runtime;
 pub mod teams_runtime;
+pub mod tab_mcp;
 pub mod tickets;
 pub mod term_ops;
 pub mod updater;
@@ -176,6 +177,8 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     let core = Arc::new(CoreState::new(store, paths, notifier).with_settings(settings));
     // Claude tabs live in tmux on the same socket as terminal tabs, so they outlive hmux.
     let hook = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("hmux-hook"))).filter(|p| p.is_file());
+    // Terminal Claude tabs run the same sidecar as their board tools server.
+    *core.board_hook.lock().unwrap_or_else(|e| e.into_inner()) = hook.clone();
     let host = hook.as_ref().map(|h| Arc::new(acp_runtime::host::Host::new(tmux.clone(), core.paths.data_dir.join("acp"), h.clone())));
     let launcher = match &host {
         Some(h) => acp_runtime::host::host_launcher(h.clone(), FLAVOR),

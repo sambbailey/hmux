@@ -42,6 +42,7 @@ pub use elicit::{FieldKind, QuestionField, QuestionOption};
 pub use launch::LaunchError;
 pub use notes::Origin;
 pub use subagents::SpawnOpts;
+pub(crate) use subagents::random_token;
 use notes::TurnKind;
 
 /// ACP's "authentication required" error code.

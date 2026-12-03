@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::anyhow;
-use hmux_core::ids::WorkspaceId;
+use hmux_core::ids::{AgentId, WorkspaceId};
 use hmux_core::status::{alert_surface, AlertSurface, Status, ViewCtx};
 use hmux_core::store::{AgentKind, AgentWorktree};
 use serde_json::json;
@@ -268,12 +268,14 @@ impl TicketHost for AppTicketHost {
     }
 
     fn set_needs_you(&self, agent_id: &str, on: bool) {
-        let status = match (on, self.rt().map(|rt| rt.state(agent_id))) {
-            (true, _) => Status::NeedsYou,
-            (false, Ok(AcpTabState::Running)) => Status::Running,
-            (false, _) => Status::Idle,
-        };
         let state = self.state();
+        // A terminal Claude tab asks from inside a tool call: its turn goes on.
+        let terminal = lock(&state.store).agent(&AgentId(agent_id.to_string())).is_some_and(|a| a.kind == AgentKind::Claude);
+        let status = match (on, terminal, self.rt().map(|rt| rt.state(agent_id))) {
+            (true, _, _) => Status::NeedsYou,
+            (false, true, _) | (false, _, Ok(AcpTabState::Running)) => Status::Running,
+            (false, _, _) => Status::Idle,
+        };
         if let Err(e) = state.core.set_status_direct(
             agent_id,
             status,

@@ -565,6 +565,18 @@ fn tmux_session_live(app: &AppHandle, name: &str) -> bool {
     }
 }
 
+/// A terminal Claude tab's own Claude (not a subagent or a teammate's pane)
+/// started a new prompt or session: whatever tool call was waiting on a board
+/// confirm was interrupted, so its card must not be answerable any more.
+pub fn ends_board_confirms(state: &CoreState, msg: &HookMessage) -> bool {
+    if msg.sub.is_some() || !matches!(msg.event, HookEvent::PromptSubmitted | HookEvent::SessionStart { .. } | HookEvent::SessionEnded { .. }) {
+        return false;
+    }
+    let store = lock(&state.store);
+    let Some(agent) = store.agent(&AgentId(msg.agent_id.clone())) else { return false };
+    agent.kind == AgentKind::Claude && !matches!((agent.lead_pane.as_deref(), msg.pane.as_deref()), (Some(l), Some(p)) if l != p)
+}
+
 pub fn start(app: AppHandle) -> anyhow::Result<()> {
     let core: Arc<CoreState> = app.state::<AppState>().core.clone();
     let server = HookServer::bind(&core.paths.socket)?;
@@ -581,6 +593,11 @@ pub fn start(app: AppHandle) -> anyhow::Result<()> {
         move |msg| {
             let mut sink = AppSink(server_app.clone());
             refresh_app_active(&server_app, &server_core);
+            if ends_board_confirms(&server_core, &msg) {
+                if let Some(e) = server_app.try_state::<crate::tickets::engine::TicketEngine>() {
+                    e.cancel_confirms(&msg.agent_id);
+                }
+            }
             let live = |s: &str| tmux_session_live(&server_app, s);
             handle_msg_with(&server_core, msg, &mut sink, &live);
         },
@@ -597,6 +614,13 @@ pub fn start(app: AppHandle) -> anyhow::Result<()> {
                 {
                     return resp;
                 }
+            }
+            // A terminal Claude Code tab's board tools (`hmux-hook mcp`, role `tab`).
+            let caller = |id: &str| lock(&state.store).agent(&AgentId(id.to_string())).map(|a| (a.kind, a.workspace_id.0.clone()));
+            let engine = request_app.try_state::<crate::tickets::engine::TicketEngine>();
+            let tools = engine.as_ref().map(|e| e.inner() as &dyn crate::acp_runtime::TicketTools);
+            if let Some(resp) = crate::tab_mcp::handle(&crate::tab_mcp::config_dir(&state.paths.data_dir), &caller, tools, &req) {
+                return resp;
             }
             // A Claude tab's subagent tools (`hmux-hook mcp`).
             if let Some(resp) = state.acp.get().and_then(|rt| crate::acp_runtime::mcp::handle(rt, &req)) {
@@ -618,6 +642,26 @@ mod tests {
     use hmux_core::store::Store;
 
     use super::*;
+
+    #[test]
+    fn a_terminal_tabs_next_prompt_ends_its_board_confirms() {
+        let f = fixture();
+        set_lead_pane(&f, Some("%0"));
+        let ends = |m: HookMessage| ends_board_confirms(&f.state, &m);
+        assert!(ends(msg_pane(&f.agent, HookEvent::PromptSubmitted, "%0")));
+        assert!(ends(msg(&f.agent, HookEvent::PromptSubmitted)));
+        assert!(ends(msg(&f.agent, HookEvent::SessionEnded { reason: "exit".into() })));
+        assert!(ends(msg(&f.agent, HookEvent::SessionStart { claude_session_id: "s".into() })));
+        // A teammate's pane, a subagent, or any other event: the lead's call still waits.
+        assert!(!ends(msg_pane(&f.agent, HookEvent::PromptSubmitted, "%1")));
+        assert!(!ends(msg_sub(&f.agent, HookEvent::PromptSubmitted)));
+        assert!(!ends(msg(&f.agent, HookEvent::ToolStarting { tool_name: "mcp__hmux__board_delete".into() })));
+        assert!(!ends(msg(&f.agent, HookEvent::Stopped { last_message: None })));
+        assert!(!ends(msg("gone", HookEvent::PromptSubmitted)));
+        // A shell tab running claude by hand has no board tools.
+        let sh = fixture_of(AgentKind::Shell);
+        assert!(!ends_board_confirms(&sh.state, &msg(&sh.agent, HookEvent::PromptSubmitted)));
+    }
 
     #[test]
     fn agent_toast_event_without_agent_omits_agent_id() {

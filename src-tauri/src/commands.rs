@@ -559,6 +559,8 @@ pub fn stop_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) 
     if r.is_ok() {
         // A ticket's tab the owner stopped is no longer in progress.
         if let Some(e) = engine {
+            // Its board confirms (terminal tabs; chat tabs end theirs as the turn stops).
+            e.cancel_confirms(&agent_id);
             e.on_agent_event(&agent_id, crate::tickets::engine::AgentEvent::OwnerStopped);
         }
     }
@@ -573,6 +575,8 @@ pub fn remove_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String
     if r.is_ok() {
         // Closing a ticket's tab leaves it with no agent: block it (a no-op for other tabs).
         if let Some(e) = engine {
+            // A closed terminal tab's board confirms end with it.
+            e.cancel_confirms(&agent_id);
             let ev = crate::tickets::engine::AgentEvent::Exited { error: Some("tab closed".into()) };
             e.on_agent_event(&agent_id, ev);
         }
@@ -618,6 +622,10 @@ pub fn set_model_choice(
 /// shell agents get a login shell. Emits `agent-status` idle.
 #[tauri::command(async)]
 pub fn restart_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
+    // The old Claude (and its board tools server) is going: so are its confirms.
+    if let Some(e) = app.try_state::<crate::tickets::engine::TicketEngine>() {
+        e.cancel_confirms(&agent_id);
+    }
     restart_agent_for(&state, &agent_id, &mut AppSink(app)).map_err(|e| format!("{e:#}"))
 }
 
@@ -637,6 +645,11 @@ pub fn restart_agent_for(
             if resume.is_none() {
                 eventlog::log(format!("restart {agent_id}: no transcript to resume, starting fresh"));
             }
+            // A terminal Claude tab gets hmux's board tools again, with a fresh token.
+            let args = match kind {
+                AgentKind::Claude => state.with_board_mcp(&AgentId(agent_id.to_string()), &args),
+                _ => args.clone(),
+            };
             restart_command_with(kind, &default_shell(), resume, &args)
         },
         sink,
