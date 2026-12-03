@@ -850,6 +850,13 @@ export class MockHmuxApi implements Api {
     this.boards.set(workspaceId, b.filter((t) => t.id !== id));
     this.boardChanged(workspaceId);
   }
+  async ticketArchiveDone(workspaceId: string): Promise<number> {
+    const b = this.boardOf(workspaceId);
+    const rest = b.filter((t) => t.state !== 'done');
+    this.boards.set(workspaceId, rest);
+    this.boardChanged(workspaceId);
+    return b.length - rest.length;
+  }
   async ticketDetail(workspaceId: string, id: number): Promise<TicketDetailDto> {
     return { ticket: { ...this.ticketOf(workspaceId, id) }, run: null, checks: [], events: [] };
   }

@@ -87,6 +87,9 @@ ALTER TABLE tickets ADD COLUMN screenshots TEXT NOT NULL DEFAULT '[]';
     r#"
 ALTER TABLE tickets ADD COLUMN base_conflicts TEXT NOT NULL DEFAULT '[]';
 "#,
+    r#"
+ALTER TABLE tickets ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// `board_config.project_id` value for the global defaults row.
@@ -326,11 +329,15 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// The board's tickets: everything not archived. Done tickets list newest
+    /// first (by `updated_ms`); the other states keep their `position` order.
     pub fn tickets(&self, project: &str) -> Result<Vec<Ticket>> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT {TICKET_COLS} FROM tickets WHERE project_id = ?1 ORDER BY CASE state \
+            "SELECT {TICKET_COLS} FROM tickets WHERE project_id = ?1 AND archived = 0 \
+             ORDER BY CASE state \
              WHEN 'backlog' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'blocked' THEN 2 \
-             WHEN 'review' THEN 3 ELSE 4 END, position, id"
+             WHEN 'review' THEN 3 ELSE 4 END, \
+             CASE WHEN state = 'done' THEN -updated_ms ELSE position END, id"
         ))?;
         let rows = stmt.query_map([project], row_ticket)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -428,6 +435,16 @@ impl Db {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Hide every Done ticket from the board (rows, runs and history stay).
+    /// Returns how many were archived.
+    pub fn archive_done(&mut self, project: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE tickets SET archived = 1 \
+             WHERE project_id = ?1 AND state = 'done' AND archived = 0",
+            [project],
+        )?)
     }
 
     /// Remove a ticket and all its rows (runs, checks, events). Storage only:
@@ -821,6 +838,49 @@ mod tests {
         let t = db.ticket("A", 1).unwrap().unwrap();
         assert_eq!(t.title, "old");
         assert!(t.screenshots.is_empty());
+    }
+
+    #[test]
+    fn archive_done_hides_only_done_tickets() {
+        let mut db = Db::open_in_memory().unwrap();
+        for t in ["a", "b", "c"] {
+            db.create_ticket("A", nt(t), 1).unwrap();
+        }
+        to_state(&mut db, 1, TicketState::Done);
+        to_state(&mut db, 2, TicketState::Done);
+        assert_eq!(db.archive_done("A").unwrap(), 2);
+        let ids: Vec<u32> = db.tickets("A").unwrap().iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![3]);
+        // Still loadable by id; a second archive finds nothing.
+        assert!(db.ticket("A", 1).unwrap().is_some());
+        assert_eq!(db.archive_done("A").unwrap(), 0);
+        // Other projects are untouched.
+        db.create_ticket("B", nt("x"), 1).unwrap();
+        db.transition("B", 1, |t| {
+            t.state = TicketState::Done;
+            Ok(vec![])
+        })
+        .unwrap();
+        assert_eq!(db.archive_done("A").unwrap(), 0);
+        assert_eq!(db.tickets("B").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn done_tickets_list_newest_first() {
+        let mut db = Db::open_in_memory().unwrap();
+        for t in ["a", "b", "c"] {
+            db.create_ticket("A", nt(t), 1).unwrap();
+        }
+        for (id, ms) in [(1, 30), (2, 10), (3, 20)] {
+            db.transition("A", id, |t| {
+                t.state = TicketState::Done;
+                t.updated_ms = ms;
+                Ok(vec![])
+            })
+            .unwrap();
+        }
+        let ids: Vec<u32> = db.tickets("A").unwrap().iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![1, 3, 2]);
     }
 
     #[test]

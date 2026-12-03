@@ -804,4 +804,50 @@ describe('BoardComponent', () => {
       expect(initBtn(el)!.disabled).toBe(false);
     });
   });
+
+  describe('done column', () => {
+    const doneTickets = (n: number) => Array.from({ length: n }, (_, k) => ticket(k + 1, 'done', { updatedMs: k }));
+    const doneIds = (el: HTMLElement) => [...el.querySelectorAll('.col:nth-child(4) hmx-ticket-card')].map((c) => c.getAttribute('data-id'));
+    const moreBtn = (el: HTMLElement) => el.querySelector<HTMLButtonElement>('.more-btn');
+    const archiveBtn = (el: HTMLElement) => el.querySelector<HTMLButtonElement>('.archive-btn');
+
+    it('lists the 10 most recent, newest first, with Show more', async () => {
+      const { el, fixture } = await setup(board(doneTickets(12)));
+      expect(doneIds(el)).toEqual(['12', '11', '10', '9', '8', '7', '6', '5', '4', '3']);
+      expect(el.querySelector('.col:nth-child(4) .n')!.textContent).toBe('12');
+      expect(moreBtn(el)!.textContent).toContain('2');
+      moreBtn(el)!.click();
+      fixture.detectChanges();
+      expect(doneIds(el).length).toBe(12);
+      expect(moreBtn(el)).toBeNull();
+    });
+
+    it('no Show more at 10 or fewer', async () => {
+      const { el } = await setup(board(doneTickets(10)));
+      expect(moreBtn(el)).toBeNull();
+    });
+
+    it('archive button only when something is done', async () => {
+      const { el } = await setup(board([ticket(1, 'backlog')]));
+      expect(archiveBtn(el)).toBeNull();
+    });
+
+    it('archives all done after confirm', async () => {
+      const ticketArchiveDone = vi.fn(async () => 3);
+      const confirmAction = vi.fn(async (_m: string, _l: string) => true);
+      const { el, fixture } = await setup(board(doneTickets(3)), { ticketArchiveDone, confirmAction });
+      archiveBtn(el)!.click();
+      await fixture.whenStable();
+      expect(confirmAction.mock.calls[0][0]).toContain('Archive 3 done tickets');
+      expect(ticketArchiveDone).toHaveBeenCalledWith('w1');
+    });
+
+    it('declining the confirm archives nothing', async () => {
+      const ticketArchiveDone = vi.fn(async () => 0);
+      const { el, fixture } = await setup(board(doneTickets(2)), { ticketArchiveDone, confirmAction: vi.fn(async () => false) });
+      archiveBtn(el)!.click();
+      await fixture.whenStable();
+      expect(ticketArchiveDone).not.toHaveBeenCalled();
+    });
+  });
 });

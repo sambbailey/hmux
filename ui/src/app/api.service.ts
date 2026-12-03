@@ -873,6 +873,10 @@ export class HmuxApi {
   ticketDelete(workspaceId: string, id: number): Promise<void> {
     return invoke<void>('ticket_delete', { workspaceId, id });
   }
+  /** Hide every Done ticket from the board; resolves to how many were archived. */
+  ticketArchiveDone(workspaceId: string): Promise<number> {
+    return invoke<number>('ticket_archive_done', { workspaceId });
+  }
   ticketDetail(workspaceId: string, id: number): Promise<TicketDetailDto> {
     return invoke<TicketDetailDto>('ticket_detail', { workspaceId, id });
   }
