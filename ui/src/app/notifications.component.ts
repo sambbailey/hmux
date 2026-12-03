@@ -83,7 +83,9 @@ import { AppNotification, NotificationCenter, ago } from './notifications.servic
       border-radius: 7px; background: var(--st-needs-you); color: #fff;
       font-size: 9.5px; line-height: 14px; font-weight: 600; text-align: center; pointer-events: none;
     }
-    .panel { position: absolute; top: calc(100% + 4px); right: 0; width: 340px; padding: 6px; outline: none; }
+    /* white-space: the title bar (.chrome) is nowrap; without the reset the
+       empty-state text runs out of the panel and bodies can't wrap. */
+    .panel { position: absolute; top: calc(100% + 4px); right: 0; width: 340px; padding: 6px; outline: none; white-space: normal; }
     .head { display: flex; align-items: center; gap: 4px; padding: 4px 6px 6px 8px; }
     .title { flex: 1; font-weight: 600; }
     .link {

@@ -101,6 +101,19 @@ describe('NotificationsComponent', () => {
     expect(center.items()).toEqual([]);
   });
 
+  it('panel text wraps even inside the nowrap title bar', async () => {
+    const { open, panel, el } = await setup();
+    // The real title bar (.chrome) sets white-space: nowrap, which the panel inherits.
+    el.style.whiteSpace = 'nowrap';
+    document.body.appendChild(el);
+    try {
+      await open();
+      expect(getComputedStyle(panel()!.querySelector('.empty')!).whiteSpace).toBe('normal');
+    } finally {
+      el.remove();
+    }
+  });
+
   it('Escape and an outside click close it', async () => {
     const { open, panel, settle, el, bell } = await setup();
     await open();
