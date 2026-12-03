@@ -454,6 +454,11 @@ export class MockHmuxApi implements Api {
     const ws = this.state.workspaces.find((w) => w.agents.some((a) => a.id === agentId));
     if (ws && agentId) ws.lastAgentId = agentId;
   }
+  /** Last value from `setOverlayOpen` (the board or Settings covers the tabs). */
+  overlayOpen = false;
+  async setOverlayOpen(open: boolean): Promise<void> {
+    this.overlayOpen = open;
+  }
   async stopAgent(agentId: string): Promise<void> {
     this.setStatus(agentId, 'stopped', false);
   }

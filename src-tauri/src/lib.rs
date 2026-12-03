@@ -441,6 +441,7 @@ pub fn run() {
             commands::resize_pane,
             commands::detach_pane,
             commands::set_focused_agent,
+            commands::set_overlay_open,
             commands::stop_agent,
             commands::remove_agent,
             commands::rename_agent,

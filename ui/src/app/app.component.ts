@@ -827,6 +827,12 @@ export class AppComponent implements OnInit, OnDestroy {
     effect(() => {
       document.documentElement.style.setProperty('--text-scale', String(uiTextScale(this.settings().fontSize)));
     });
+    // Tell the backend when the board or Settings covers the tabs, so a
+    // pane under it still gets its toasts and banners.
+    effect(() => {
+      const open = this.boardOpen() || this.settingsOpen();
+      untracked(() => this.api.setOverlayOpen(open).catch(() => {}));
+    });
     // Selecting a Claude tab: has the account changed meanwhile?
     effect(() => {
       if (this.selectedAgent()?.kind === 'acp') untracked(() => this.checkAccount());

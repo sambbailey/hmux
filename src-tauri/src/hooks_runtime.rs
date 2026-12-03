@@ -276,7 +276,7 @@ pub fn handle_msg_with(
     let view = {
         let v = lock(&state.view);
         ViewCtx {
-            pane_focused: v.focused_agent.as_deref() == Some(msg.agent_id.as_str()),
+            pane_focused: v.pane_focused(&msg.agent_id),
             app_active: v.app_active,
         }
     };

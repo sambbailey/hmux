@@ -546,6 +546,12 @@ pub fn set_focused_agent(app: AppHandle, state: State<'_, AppState>, agent_id: O
     state.set_focused_agent(agent_id, &mut AppSink(app));
 }
 
+/// The board or Settings covers (or stops covering) the tabs.
+#[tauri::command]
+pub fn set_overlay_open(state: State<'_, AppState>, open: bool) {
+    state.set_overlay_open(open);
+}
+
 #[tauri::command(async)]
 pub fn stop_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
     let engine = app.try_state::<crate::tickets::engine::TicketEngine>().map(|e| e.inner().clone());

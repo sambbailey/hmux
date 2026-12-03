@@ -75,6 +75,7 @@ function setup(
     revealWorkspace: vi.fn(async () => {}),
     pickFolder: vi.fn(async (): Promise<string | null> => null),
     setFocusedAgent: vi.fn(async () => {}),
+    setOverlayOpen: vi.fn(async () => {}),
     removeAgent: vi.fn(async () => {}),
     renameAgent: vi.fn(async (id: string, name: string) => ({ id, name: name.trim(), status: 'running' })),
     restartAgent: vi.fn(async () => {}),
@@ -887,6 +888,24 @@ describe('AppComponent', () => {
       };
       const chrome = z(AppComponent, '\\.chrome');
       expect(chrome).toBeGreaterThan(z(BoardComponent, '_nghost'));
+    });
+
+    it('reports_overlay_open_when_board_or_settings_shows', async () => {
+      const setOverlayOpen = vi.fn(async () => {});
+      setup(twoAgents, { setOverlayOpen });
+      const f = await render();
+      const c = f.componentInstance as any;
+      setOverlayOpen.mockClear();
+      c.toggleBoard();
+      await settle(f);
+      expect(setOverlayOpen).toHaveBeenLastCalledWith(true);
+      c.toggleBoard();
+      await settle(f);
+      expect(setOverlayOpen).toHaveBeenLastCalledWith(false);
+      c.toggleSettings();
+      await settle(f);
+      expect(setOverlayOpen).toHaveBeenLastCalledWith(true);
+      f.destroy();
     });
 
     it('board open keeps panes mounted', async () => {

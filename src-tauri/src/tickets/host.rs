@@ -214,7 +214,7 @@ impl TicketHost for AppTicketHost {
         let surface = {
             let v = lock(&app_state.view);
             alert_surface(ViewCtx {
-                pane_focused: v.focused_agent.as_deref() == Some(agent_id.as_str()),
+                pane_focused: v.pane_focused(&agent_id),
                 app_active: v.app_active,
             })
         };

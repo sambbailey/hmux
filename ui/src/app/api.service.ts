@@ -551,6 +551,10 @@ export class HmuxApi {
   setFocusedAgent(agentId: string | null): Promise<void> {
     return invoke('set_focused_agent', { agentId });
   }
+  /** The board or Settings covers the tabs: alerts treat the pane under it as unfocused. */
+  setOverlayOpen(open: boolean): Promise<void> {
+    return invoke('set_overlay_open', { open });
+  }
   stopAgent(agentId: string): Promise<void> {
     return invoke('stop_agent', { agentId });
   }
