@@ -123,10 +123,12 @@ impl TicketEngine {
             &cfg.merge_message_template,
             &vars(&ticket, Some(&run), &cfg, "", ""),
         );
-        let input = match merge_retrying_dirty(&repo, &base, &run.branch, &cfg, &msg) {
+        // A dirty base checkout only blocks when its changes overlap the
+        // merge (see `git::merge`); the owner has to resolve that, so no retry.
+        let input = match git::merge(&repo, &base, &run.branch, cfg.merge_style, &msg) {
             Ok(_) => Input::MergeOk,
-            Err(MergeError::Dirty(p)) => Input::MergeFailed {
-                error: format!("commit or stash in {} first", p.display()),
+            Err(e @ MergeError::Dirty(..)) => Input::MergeFailed {
+                error: e.to_string(),
                 conflict: false,
             },
             Err(e @ MergeError::Conflict(_)) => Input::MergeFailed {
@@ -172,32 +174,6 @@ impl TicketEngine {
             }
         }
     }
-}
-
-/// A dirty base checkout is usually transient (another merge or an agent
-/// mid-edit), so retry a few times before reporting it.
-fn merge_retrying_dirty(
-    repo: &Path,
-    base: &str,
-    branch: &str,
-    cfg: &BoardConfig,
-    msg: &str,
-) -> Result<String, MergeError> {
-    const ATTEMPTS: u32 = 6;
-    const DELAY: std::time::Duration = if cfg!(test) {
-        std::time::Duration::from_millis(5)
-    } else {
-        std::time::Duration::from_millis(1500)
-    };
-    let mut result = git::merge(repo, base, branch, cfg.merge_style, msg);
-    for _ in 1..ATTEMPTS {
-        if !matches!(result, Err(MergeError::Dirty(_))) {
-            break;
-        }
-        std::thread::sleep(DELAY);
-        result = git::merge(repo, base, branch, cfg.merge_style, msg);
-    }
-    result
 }
 
 fn rerun_needed(cfg: &BoardConfig, run: &Run, repo: &std::path::Path, base: &str) -> bool {

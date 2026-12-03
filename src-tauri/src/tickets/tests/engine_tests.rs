@@ -666,11 +666,30 @@ fn behind_base_approve_and_manual_done_trigger_rebase_flow_not_merge() {
 }
 
 #[test]
-fn dirty_checkout_keeps_review_with_error() {
+fn unrelated_dirty_checkout_still_merges() {
     let Some(e) = env(json!({})) else { return };
     e.eng.create(P, nt("x", false)).unwrap();
     e.eng.idle();
     to_review(&e, 1, "b.txt", "b\n");
+    std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
+    let before = base_sha(&e);
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert_ne!(base_sha(&e), before);
+    assert_eq!(
+        std::fs::read_to_string(e.repo_path.join("a.txt")).unwrap(),
+        "dirty\n"
+    );
+    assert!(e.repo_path.join("b.txt").exists());
+}
+
+#[test]
+fn overlapping_dirty_checkout_keeps_review_with_error() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "a.txt", "ticket\n");
     std::fs::write(e.repo_path.join("a.txt"), "dirty\n").unwrap();
     let before = base_sha(&e);
     e.eng.approve(P, 1).unwrap();
@@ -684,7 +703,10 @@ fn dirty_checkout_keeps_review_with_error() {
         .find(|ev| ev.kind == "merge_error")
         .expect("merge_error event");
     let msg = err.payload.to_string();
-    assert!(msg.contains("commit or stash in"), "{msg}");
+    assert!(
+        msg.contains("commit or stash your changes to a.txt"),
+        "{msg}"
+    );
     assert_eq!(base_sha(&e), before);
     assert_eq!(
         std::fs::read_to_string(e.repo_path.join("a.txt")).unwrap(),
