@@ -179,7 +179,7 @@ fn agent_shell_sources_interactive_rc() {
     let g = setup();
     let zdot = g.dir.path().join("zdot");
     let bin = g.dir.path().join("rcbin");
-    std::fs::create_dir_all(&zdot).unwrap();
+    quiet_zdotdir(&zdot);
     std::fs::create_dir_all(&bin).unwrap();
     let fake = bin.join("qa-claude");
     std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
@@ -204,9 +204,32 @@ fn agent_shell_sources_interactive_rc() {
         if got.contains("qa-claude") {
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(5), "qa-claude not found in agent shell: {got:?}");
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "qa-claude not found in agent shell: {got:?}\n{}",
+            pane_dump(&g, "hmx-wtest-rc")
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Startup files for a throwaway `ZDOTDIR`. Debian/Ubuntu's zsh prompts on a
+/// tty (blocking the test) when the dir has no startup files
+/// (zsh-newuser-install) or when its global `compinit` finds an insecure
+/// directory, so write a `.zshenv` that skips the latter and counts as the former.
+fn quiet_zdotdir(zdot: &std::path::Path) {
+    std::fs::create_dir_all(zdot).unwrap();
+    std::fs::write(zdot.join(".zshenv"), "skip_global_compinit=1\n").unwrap();
+}
+
+/// What a session's pane shows and whether it is still alive, for failure messages.
+fn pane_dump(g: &Guard, session: &str) -> String {
+    let state = g
+        .tmux
+        .raw(&["display-message", "-p", "-t", session, "dead=#{pane_dead} status=#{pane_dead_status} cmd=#{pane_current_command}"])
+        .unwrap_or_else(|e| format!("display-message failed: {e}"));
+    let text = g.tmux.capture_pane(session, 50).unwrap_or_else(|e| format!("capture failed: {e}"));
+    format!("pane: {state}\n--- pane text ---\n{text}")
 }
 
 /// Run a raw tmux command against the guard's private socket.
@@ -228,7 +251,8 @@ fn wait_file(path: &std::path::Path, needle: &str) -> String {
         if got.contains(needle) {
             return got;
         }
-        assert!(start.elapsed() < Duration::from_secs(5), "{needle:?} never written: {got:?}");
+        // Generous: a login+interactive zsh is slow to start on a loaded CI box.
+        assert!(start.elapsed() < Duration::from_secs(30), "{needle:?} never written: {got:?}");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -294,7 +318,7 @@ fn agent_command_runs_with_identity() {
     let g = setup();
     let out = g.dir.path().join("probe");
     let zdot = g.dir.path().join("zdot");
-    std::fs::create_dir_all(&zdot).unwrap();
+    quiet_zdotdir(&zdot);
     let mut cmd = hmux_core::tmux::agent_command("/bin/zsh");
     *cmd.last_mut().unwrap() = format!(
         "echo \"tp=$TERM_PROGRAM ct=$COLORTERM id=$HMUX_AGENT_ID\" > {}; sleep 5",
@@ -310,7 +334,19 @@ fn agent_command_runs_with_identity() {
         command: cmd,
     };
     g.tmux.new_session(&s).unwrap();
-    let got = wait_file(&out, "tp=");
+    let start = Instant::now();
+    let got = loop {
+        let got = std::fs::read_to_string(&out).unwrap_or_default();
+        if got.contains("tp=") {
+            break got;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "\"tp=\" never written: {got:?}\n{}",
+            pane_dump(&g, "hmx-wtest-agid")
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
     assert_eq!(got.trim(), "tp=hmux ct=truecolor id=a42");
 }
 

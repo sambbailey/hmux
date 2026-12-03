@@ -460,8 +460,11 @@ mod tests {
         let p = d.path().join("host.sock");
         std::fs::write(&p, b"old").unwrap();
         let mine = ident(&p).unwrap();
-        std::fs::remove_file(&p).unwrap();
-        std::fs::write(&p, b"new").unwrap();
+        // Create the replacement while the old file still exists, then rename over it:
+        // a remove-then-create can reuse the freed inode on Linux (same ident).
+        let q = d.path().join("host.sock.new");
+        std::fs::write(&q, b"new").unwrap();
+        std::fs::rename(&q, &p).unwrap();
         unlink_if_mine(&p, mine);
         assert!(p.exists());
     }

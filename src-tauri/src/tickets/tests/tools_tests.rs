@@ -419,6 +419,10 @@ fn submit_outside_in_progress_is_an_error() {
 // ---- Task 10: ask waiters per run, bounded submit wait ----
 
 fn spawn_ask(e: &Env, agent: &str) -> std::sync::mpsc::Receiver<Result<String, String>> {
+    // The ticket auto-starts asynchronously; asking before it is In Progress is refused.
+    wait_until("in progress before asking", || {
+        ticket(e, 1).state == TicketState::InProgress
+    });
     let (tx, rx) = std::sync::mpsc::channel();
     let eng = e.eng.clone();
     let agent = agent.to_string();
