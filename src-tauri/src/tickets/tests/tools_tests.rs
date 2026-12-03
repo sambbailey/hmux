@@ -1,0 +1,338 @@
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use super::*;
+use crate::tickets::db::Db;
+use crate::tickets::engine::TicketEngine;
+use crate::tickets::fake_host::{FakeHost, HostCall};
+use crate::tickets::machine::Input;
+use crate::tickets::{config, CreatedBy, NewTicket, Ticket, TicketState};
+
+const P: &str = "p";
+const AGENT: &str = "agent-1";
+
+fn run_git(dir: &Path, args: &[&str]) {
+    let st = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(st.success(), "git {args:?}");
+}
+
+struct Env {
+    _repo: tempfile::TempDir,
+    _wt: tempfile::TempDir,
+    host: Arc<FakeHost>,
+    eng: TicketEngine,
+}
+
+/// A project with one started ticket (T-1, agent-1) unless `start` is false.
+fn env(cfg: Value) -> Option<Env> {
+    if Command::new("git").arg("--version").output().is_err() {
+        println!("git not available; skipping");
+        return None;
+    }
+    let repo = tempfile::tempdir().unwrap();
+    let wt = tempfile::tempdir().unwrap();
+    run_git(repo.path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.path().join("a.txt"), "a\n").unwrap();
+    run_git(repo.path(), &["add", "."]);
+    run_git(repo.path(), &["commit", "-q", "-m", "init"]);
+    let dir = repo.path().canonicalize().unwrap();
+    let host = Arc::new(FakeHost::new(Some(dir), wt.path().to_path_buf()));
+    let mut db = Db::open_in_memory().unwrap();
+    config::save_override(&mut db, Some(P), &cfg).unwrap();
+    let eng = TicketEngine::new(db, host.clone());
+    eng.create(
+        P,
+        NewTicket {
+            title: "Add widget".into(),
+            description: "make a widget".into(),
+            acceptance: "widget exists".into(),
+            created_by: CreatedBy::User,
+            proposed: false,
+        },
+    )
+    .unwrap();
+    eng.idle();
+    Some(Env {
+        _repo: repo,
+        _wt: wt,
+        host,
+        eng,
+    })
+}
+
+fn ticket(e: &Env, id: u32) -> Ticket {
+    e.eng.detail(P, id).unwrap().ticket
+}
+
+fn call(e: &Env, tool: &str, args: Value) -> Result<String, String> {
+    e.eng.call(AGENT, tool, &args)
+}
+
+fn commit_file(e: &Env, name: &str) {
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    std::fs::write(run.worktree_path.join(name), "x\n").unwrap();
+    run_git(&run.worktree_path, &["add", "."]);
+    run_git(&run.worktree_path, &["commit", "-q", "-m", "work"]);
+}
+
+fn wait_until(what: &str, f: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !f() {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn prompts(e: &Env) -> Vec<String> {
+    e.host
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            HostCall::Prompt { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn only_agents_with_an_active_run_are_ticket_agents() {
+    let Some(e) = env(json!({})) else { return };
+    assert!(e.eng.is_ticket_agent(AGENT));
+    assert!(!e.eng.is_ticket_agent("stranger"));
+    let err = e
+        .eng
+        .call("stranger", "ticket_get", &json!({}))
+        .unwrap_err();
+    assert!(err.contains("not working on a ticket"), "{err}");
+    assert!(call(&e, "ticket_bogus", json!({})).is_err());
+}
+
+#[test]
+fn get_lists_the_ticket_and_send_back_notes() {
+    let Some(e) = env(json!({"check_command": "true"})) else {
+        return;
+    };
+    commit_file(&e, "w.txt");
+    call(&e, "ticket_submit_for_review", json!({"summary": "done"})).unwrap();
+    e.eng
+        .input(
+            P,
+            1,
+            Input::SendBack {
+                notes: "rename the widget".into(),
+            },
+        )
+        .unwrap();
+    let t = call(&e, "ticket_get", json!({})).unwrap();
+    for want in [
+        "Add widget",
+        "make a widget",
+        "widget exists",
+        "rename the widget",
+        "main",
+        "true",
+        "hmux/t-1-add-widget",
+    ] {
+        assert!(t.contains(want), "missing {want:?} in:\n{t}");
+    }
+}
+
+#[test]
+fn progress_sets_text_and_notifies_board() {
+    let Some(e) = env(json!({})) else { return };
+    let before = e.host.calls().len();
+    assert_eq!(
+        call(&e, "ticket_progress", json!({"text": "halfway"})).unwrap(),
+        "Noted."
+    );
+    assert_eq!(ticket(&e, 1).progress.as_deref(), Some("halfway"));
+    assert!(e.host.calls()[before..].contains(&HostCall::BoardChanged));
+    assert!(e
+        .eng
+        .detail(P, 1)
+        .unwrap()
+        .events
+        .iter()
+        .any(|ev| ev.kind == "progress"));
+}
+
+#[test]
+fn create_limit_per_run() {
+    let Some(e) = env(json!({"max_created_per_run": 2, "agent_ticket_mode": "hold"})) else {
+        return;
+    };
+    for n in 0..2 {
+        call(
+            &e,
+            "ticket_create",
+            json!({"title": format!("follow-up {n}")}),
+        )
+        .unwrap();
+    }
+    let err = call(&e, "ticket_create", json!({"title": "one too many"})).unwrap_err();
+    assert_eq!(
+        err,
+        "Ticket limit for this run reached (2). Mention the rest in your summary."
+    );
+    assert_eq!(e.eng.tickets(P).unwrap().len(), 3);
+    assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().created_count, 2);
+}
+
+#[test]
+fn held_tickets_never_autostart() {
+    let Some(e) = env(json!({"agent_ticket_mode": "hold"})) else {
+        return;
+    };
+    let out = call(&e, "ticket_create", json!({"title": "idea"})).unwrap();
+    assert!(out.contains("T-2"), "{out}");
+    e.eng.idle();
+    let t = ticket(&e, 2);
+    assert!(t.proposed);
+    assert_eq!(t.state, TicketState::Backlog);
+}
+
+#[test]
+fn auto_mode_created_tickets_start() {
+    let Some(e) = env(json!({"agent_ticket_mode": "auto"})) else {
+        return;
+    };
+    call(&e, "ticket_create", json!({"title": "idea"})).unwrap();
+    e.eng.idle();
+    assert!(!ticket(&e, 2).proposed);
+    assert_eq!(ticket(&e, 2).state, TicketState::InProgress);
+}
+
+#[test]
+fn created_ticket_records_parent() {
+    let Some(e) = env(json!({"agent_ticket_mode": "hold"})) else {
+        return;
+    };
+    call(
+        &e,
+        "ticket_create",
+        json!({"title": "child", "description": "d", "acceptance": "a"}),
+    )
+    .unwrap();
+    let t = ticket(&e, 2);
+    assert_eq!(t.created_by, CreatedBy::Ticket(1));
+    assert_eq!((t.description.as_str(), t.acceptance.as_str()), ("d", "a"));
+    assert!(call(&e, "ticket_create", json!({"title": "  "})).is_err());
+}
+
+#[test]
+fn ask_blocks_until_answer() {
+    let Some(e) = env(json!({})) else { return };
+    let eng = e.eng.clone();
+    let h = std::thread::spawn(move || {
+        eng.call(AGENT, "ticket_ask", &json!({"question": "which db?"}))
+    });
+    wait_until("blocked on ask", || {
+        ticket(&e, 1).state == TicketState::Blocked
+    });
+    assert!(ticket(&e, 1).blocked_reason.unwrap().contains("which db?"));
+    e.eng.answer(P, 1, "postgres").unwrap();
+    assert_eq!(h.join().unwrap().unwrap(), "postgres");
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+    assert!(
+        !prompts(&e)
+            .iter()
+            .any(|p| p.contains("Answer to your question")),
+        "waiter got it directly"
+    );
+}
+
+#[test]
+fn ask_times_out_then_answer_prompts() {
+    let Some(e) = env(json!({"ask_timeout_secs": 1})) else {
+        return;
+    };
+    let out = call(&e, "ticket_ask", json!({"question": "which db?"})).unwrap();
+    assert_eq!(
+        out,
+        "No answer yet. End your turn; the answer will arrive as a message."
+    );
+    assert_eq!(ticket(&e, 1).state, TicketState::Blocked);
+    e.eng.answer(P, 1, "postgres").unwrap();
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+    assert!(prompts(&e).contains(&"Answer to your question: postgres".to_string()));
+}
+
+#[test]
+fn answer_when_not_asking_is_an_error() {
+    let Some(e) = env(json!({})) else { return };
+    assert!(e.eng.answer(P, 1, "x").is_err());
+}
+
+#[test]
+fn submit_passes_checks_and_reports_review() {
+    let Some(e) = env(json!({"check_command": "true"})) else {
+        return;
+    };
+    commit_file(&e, "w.txt");
+    let out = call(&e, "ticket_submit_for_review", json!({"summary": "done"})).unwrap();
+    assert_eq!(out, "Checks passed; ticket is in Review.");
+    assert_eq!(ticket(&e, 1).state, TicketState::Review);
+}
+
+#[test]
+fn submit_reports_failed_checks_with_tail() {
+    let Some(e) = env(json!({"check_command": "echo nope-output; exit 1"})) else {
+        return;
+    };
+    commit_file(&e, "w.txt");
+    let out = call(&e, "ticket_submit_for_review", json!({"summary": "done"})).unwrap();
+    assert!(out.contains("nope-output"), "{out}");
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn submit_reports_blocked_after_too_many_failures() {
+    let Some(e) = env(json!({"check_command": "exit 1", "max_check_retries": 1})) else {
+        return;
+    };
+    commit_file(&e, "w.txt");
+    let out = call(&e, "ticket_submit_for_review", json!({"summary": "done"})).unwrap();
+    assert!(out.starts_with("Ticket is blocked: "), "{out}");
+}
+
+#[test]
+fn submit_refused_when_dirty_or_without_commits() {
+    let Some(e) = env(json!({"check_command": "true"})) else {
+        return;
+    };
+    let out = call(&e, "ticket_submit_for_review", json!({"summary": "done"})).unwrap();
+    assert!(out.to_lowercase().contains("commit"), "{out}");
+    commit_file(&e, "w.txt");
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    std::fs::write(run.worktree_path.join("dirty.txt"), "x").unwrap();
+    let out = call(&e, "ticket_submit_for_review", json!({"summary": "done"})).unwrap();
+    assert!(out.to_lowercase().contains("uncommitted"), "{out}");
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn submit_outside_in_progress_is_an_error() {
+    let Some(e) = env(json!({"check_command": "true"})) else {
+        return;
+    };
+    commit_file(&e, "w.txt");
+    call(&e, "ticket_submit_for_review", json!({"summary": "done"})).unwrap();
+    let err = call(&e, "ticket_submit_for_review", json!({"summary": "again"})).unwrap_err();
+    assert!(err.contains("not allowed"), "{err}");
+}

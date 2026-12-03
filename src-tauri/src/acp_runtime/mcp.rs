@@ -148,6 +148,16 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
     let Some(role) = rt.caller_role(lead) else {
         return Some(with_id(Response::err(0, "unauthorized", "not this Claude tab's subagent tools"), req.id));
     };
+    if tool.starts_with("ticket_") {
+        let r = match (role, rt.ticket_tools()) {
+            (CallerRole::Lead, Some(tools)) => match tools.call(lead, tool, args) {
+                Ok(body) => text(rt, lead, body),
+                Err(e) => Response::err(0, "ticket", e),
+            },
+            _ => Response::err(0, "unsupported", "ticket tools are not available here"),
+        };
+        return Some(with_id(r, req.id));
+    }
     if let Some(res) = team_op(rt, lead, tool, args) {
         let r = match res {
             Ok(body) => text(rt, lead, body),

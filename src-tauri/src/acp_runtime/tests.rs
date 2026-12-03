@@ -5057,3 +5057,63 @@ fn replayed_question_rebuilds_card_and_answered_one_does_not() {
     wait_for("running", || status(&g) == Status::Running);
     assert_eq!(g.rt.state(&g.id), AcpTabState::Running);
 }
+
+// ---- ticket tools ----
+
+struct FakeTicketTools {
+    agents: Vec<String>,
+    calls: Mutex<Vec<(String, String)>>,
+}
+
+impl super::TicketTools for FakeTicketTools {
+    fn is_ticket_agent(&self, agent_id: &str) -> bool {
+        self.agents.iter().any(|a| a == agent_id)
+    }
+    fn call(&self, agent_id: &str, tool: &str, _args: &Value) -> Result<String, String> {
+        lock(&self.calls).push((agent_id.into(), tool.into()));
+        Ok(format!("did {tool}"))
+    }
+}
+
+fn ticket_tools_for(f: &Fx, agents: &[&str]) -> Arc<FakeTicketTools> {
+    let t = Arc::new(FakeTicketTools { agents: agents.iter().map(|a| a.to_string()).collect(), calls: Mutex::new(Vec::new()) });
+    f.rt.set_ticket_tools(t.clone());
+    t
+}
+
+#[test]
+fn ticket_tools_refused_for_subagent() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let tools = ticket_tools_for(&f, &[&f.id]);
+    let tok = f.rt.issue_token(&f.id);
+    let ok = super::mcp::handle(&f.rt, &mcp_req(&f.id, "ticket_get", &tok, json!({}))).unwrap();
+    assert_eq!(mcp_text(&ok), "did ticket_get");
+    // A plain subagent has no standing at all; a teammate is told it is unsupported.
+    let plain = spawn(&f, "plain", "go");
+    let ptok = f.rt.issue_token(&plain.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&plain.id, "ticket_get", &ptok, json!({}))).unwrap();
+    assert!(!r.ok);
+    let tm = spawn_tm(&f, "alpha");
+    let ttok = f.rt.issue_token(&tm.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&tm.id, "ticket_get", &ttok, json!({}))).unwrap();
+    assert_eq!(r.error.unwrap().code, "unsupported");
+    assert_eq!(lock(&tools.calls).len(), 1, "only the lead's call reached the engine");
+}
+
+#[test]
+fn ticket_feature_only_for_ticket_leads() {
+    let f = fx(Script::default());
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    let lead2 = {
+        let mut store = lock(&f.core.store);
+        let ws = store.agent(&AgentId(f.id.clone())).unwrap().workspace_id.clone();
+        store.add_acp_agent(&ws, Some("Other"), "claude").unwrap().0
+    };
+    assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some(""), "no engine wired yet");
+    ticket_tools_for(&f, &[&f.id]);
+    assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some("tickets"));
+    assert_eq!(env_of(&f.rt.mcp_servers(&lead2), "HMUX_MCP_FEATURES").as_deref(), Some(""));
+    teams_on(&f);
+    assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some("teams,tickets"));
+}

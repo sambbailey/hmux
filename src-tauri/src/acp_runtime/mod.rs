@@ -574,6 +574,14 @@ struct Inner {
     effects_running: Mutex<()>,
 }
 
+/// The ticket board's side of the `ticket_*` MCP tools (see `tickets::tools`).
+pub trait TicketTools: Send + Sync {
+    /// True when this agent is working a ticket (it has an active run).
+    fn is_ticket_agent(&self, agent_id: &str) -> bool;
+    /// Run one `ticket_*` tool for `agent_id`; may block (ask, submit).
+    fn call(&self, agent_id: &str, tool: &str, args: &Value) -> Result<String, String>;
+}
+
 /// Every Claude tab's adapter connection and conversation.
 #[derive(Clone)]
 pub struct AcpRuntime(Arc<Inner>);

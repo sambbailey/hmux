@@ -35,6 +35,15 @@ pub struct TicketDetail {
     pub events: Vec<EventRow>,
 }
 
+/// Shared state for tool calls that block on a ticket.
+#[derive(Default)]
+pub(super) struct Signal {
+    /// Bumped after every state change; waiters re-check their ticket.
+    pub(super) gen: u64,
+    /// Open `ticket_ask` waiters: `None` until `answer` hands them the text.
+    pub(super) asks: HashMap<(String, u32), Option<String>>,
+}
+
 pub(super) struct Inner {
     pub(super) db: Mutex<Db>,
     pub(super) host: Arc<dyn TicketHost>,
@@ -42,6 +51,8 @@ pub(super) struct Inner {
     pub(super) workers: (Mutex<usize>, Condvar),
     /// Agents with an open permission prompt → generation of the open.
     perms: Mutex<(u64, HashMap<String, u64>)>,
+    /// Wakes `ticket_ask` / `ticket_submit_for_review` waiters (see `tools.rs`).
+    pub(super) signal: (Mutex<Signal>, Condvar),
     /// Serialises `schedule` so concurrent callers cannot overshoot the cap.
     sched: Mutex<()>,
 }
@@ -68,6 +79,7 @@ impl TicketEngine {
                 host,
                 workers: (Mutex::new(0), Condvar::new()),
                 perms: Mutex::new((0, HashMap::new())),
+                signal: (Mutex::new(Signal::default()), Condvar::new()),
                 sched: Mutex::new(()),
             }),
         }
@@ -98,6 +110,19 @@ impl TicketEngine {
 
     /// Step + persist + effects, without the board_changed/schedule epilogue.
     pub(super) fn apply(&self, project: &str, id: u32, input: Input) -> Result<Ticket> {
+        let t = self.apply_step(project, id, input);
+        self.wake_waiters();
+        t
+    }
+
+    /// Tell blocked tool calls that some ticket changed.
+    pub(super) fn wake_waiters(&self) {
+        let (m, cv) = &self.inner.signal;
+        lock(m).gen += 1;
+        cv.notify_all();
+    }
+
+    fn apply_step(&self, project: &str, id: u32, input: Input) -> Result<Ticket> {
         let (prev, new, run, step) = {
             let mut db = lock(&self.inner.db);
             let prev = db
@@ -203,6 +228,7 @@ impl TicketEngine {
             Ok(_) => {}
             Err(e) => eventlog::log(format!("ticket {project}/T-{id} fail() failed: {e:#}")),
         }
+        self.wake_waiters();
     }
 
     pub(super) fn after(&self, project: &str) {

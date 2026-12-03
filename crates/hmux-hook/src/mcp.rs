@@ -69,9 +69,51 @@ fn team_tools() -> Vec<Value> {
     ]
 }
 
+/// The ticket tools a lead working a board ticket gets (feature `tickets`).
+fn ticket_tools() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "ticket_get",
+            "description": "Show the ticket you are working on: title, description, acceptance criteria, notes from earlier reviews, base branch, check command and branch.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }),
+        json!({
+            "name": "ticket_progress",
+            "description": "Tell the user in one short line what you are doing right now. It shows on the ticket card.",
+            "inputSchema": {"type": "object", "properties": {
+                "text": {"type": "string", "description": "A short status line."}
+            }, "required": ["text"]}
+        }),
+        json!({
+            "name": "ticket_ask",
+            "description": "Ask the user a question you cannot settle yourself and wait for the answer. If no answer comes in time, end your turn; the answer arrives later as a message.",
+            "inputSchema": {"type": "object", "properties": {
+                "question": {"type": "string", "description": "The question."}
+            }, "required": ["question"]}
+        }),
+        json!({
+            "name": "ticket_submit_for_review",
+            "description": "Submit your finished work for review. Commit everything first. It runs the project's checks and returns when they finish: either the ticket is in Review, or you get the failure to fix.",
+            "inputSchema": {"type": "object", "properties": {
+                "summary": {"type": "string", "description": "What you did, for the reviewer."}
+            }, "required": ["summary"]}
+        }),
+        json!({
+            "name": "ticket_create",
+            "description": "Create a follow-up ticket for work you found but should not do now. The number you may create per run is limited.",
+            "inputSchema": {"type": "object", "properties": {
+                "title": {"type": "string", "description": "A short title."},
+                "description": {"type": "string", "description": "What needs doing (optional)."},
+                "acceptance": {"type": "string", "description": "How to tell it is done (optional)."}
+            }, "required": ["title"]}
+        }),
+    ]
+}
+
 /// The tools a Claude tab's bridge offers: a teammate gets only the team tools;
 /// a lead gets the subagent tools, plus the team tools and the `teammate`
-/// option with the `teams` feature and the `worktree` option with `worktree`.
+/// option with the `teams` feature, the `worktree` option with `worktree`, and
+/// the `ticket_*` tools with `tickets`.
 pub fn tools_for(role: &str, features: &str) -> Value {
     if role == "teammate" {
         return Value::Array(team_tools());
@@ -134,6 +176,9 @@ pub fn tools_for(role: &str, features: &str) -> Value {
     ];
     if teams {
         tools.extend(team_tools());
+    }
+    if has("tickets") {
+        tools.extend(ticket_tools());
     }
     Value::Array(tools)
 }
@@ -242,6 +287,18 @@ mod tests {
     fn teammate_role_lists_only_team_tools() {
         let t = listed("teammate", "teams");
         assert_eq!(names(&t), ["team_message", "team_roster", "team_tasks", "task_add", "task_claim", "task_done"]);
+    }
+
+    #[test]
+    fn ticket_tools_only_with_feature() {
+        let with = listed("lead", "tickets");
+        assert!(names(&with).contains(&"ticket_submit_for_review"));
+        for n in ["ticket_get", "ticket_progress", "ticket_ask", "ticket_create"] {
+            assert!(names(&with).contains(&n), "{n}");
+        }
+        assert!(!names(&listed("lead", "")).contains(&"ticket_submit_for_review"));
+        assert!(!names(&listed("lead", "teams")).contains(&"ticket_get"));
+        assert!(!names(&listed("teammate", "teams,tickets")).iter().any(|n| n.starts_with("ticket_")));
     }
 
     #[test]

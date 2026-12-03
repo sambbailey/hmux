@@ -10,6 +10,7 @@ pub mod git;
 pub mod host;
 pub mod machine;
 pub mod prompt;
+pub mod tools;
 
 #[cfg(test)]
 #[path = "tests/fake_host.rs"]
