@@ -205,12 +205,31 @@ pub fn load(db: &Db, project: &str) -> Result<BoardConfig> {
     effective(g.as_ref(), p.as_ref())
 }
 
+/// Why `save_override_checked` refused a change.
+#[derive(Debug)]
+pub enum SaveError {
+    /// The resulting config has field-level problems `(key, message)`.
+    Invalid(Vec<(String, String)>),
+    /// Anything else (bad shape or type, storage failure).
+    Other(anyhow::Error),
+}
+
+impl From<anyhow::Error> for SaveError {
+    fn from(e: anyhow::Error) -> Self {
+        SaveError::Other(e)
+    }
+}
+
 /// Apply `partial` to the stored overrides for `project` (`None` = global).
 /// A `null` value removes that override. The resulting effective config is
 /// validated before anything is written.
-pub fn save_override(db: &mut Db, project: Option<&str>, partial: &Value) -> Result<()> {
+pub fn save_override_checked(
+    db: &mut Db,
+    project: Option<&str>,
+    partial: &Value,
+) -> Result<(), SaveError> {
     let Value::Object(changes) = partial else {
-        bail!("config changes must be a JSON object");
+        return Err(anyhow!("config changes must be a JSON object").into());
     };
     let mut layer: Map<String, Value> = match db.config_raw(project)? {
         Some(Value::Object(m)) => m,
@@ -231,15 +250,24 @@ pub fn save_override(db: &mut Db, project: Option<&str>, partial: &Value) -> Res
             effective(g.as_ref(), Some(&new_layer))?
         }
     };
-    if let Err(errs) = validate(&cfg) {
-        let list = errs
-            .iter()
-            .map(|(k, m)| format!("{k}: {m}"))
-            .collect::<Vec<_>>()
-            .join("; ");
-        bail!("invalid board config ({list})");
-    }
-    db.set_config_raw(project, &new_layer)
+    validate(&cfg).map_err(SaveError::Invalid)?;
+    db.set_config_raw(project, &new_layer)?;
+    Ok(())
+}
+
+/// `save_override_checked` with the problems folded into one error message.
+pub fn save_override(db: &mut Db, project: Option<&str>, partial: &Value) -> Result<()> {
+    save_override_checked(db, project, partial).map_err(|e| match e {
+        SaveError::Invalid(errs) => {
+            let list = errs
+                .iter()
+                .map(|(k, m)| format!("{k}: {m}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            anyhow!("invalid board config ({list})")
+        }
+        SaveError::Other(e) => e,
+    })
 }
 
 /// Keys explicitly set in a raw override layer (for "inherited" labels).

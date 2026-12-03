@@ -2,6 +2,7 @@
 //! Types live here; storage is in `db`.
 
 pub mod checks;
+pub mod commands;
 pub mod config;
 pub mod db;
 pub mod effects;
