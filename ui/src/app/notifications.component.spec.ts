@@ -1,7 +1,10 @@
 import { TestBed } from '@angular/core/testing';
 import { Component } from '@angular/core';
 import { NotificationsComponent } from './notifications.component';
-import { NotificationCenter } from './notifications.service';
+import { NOTIFICATIONS_KEY, NotificationCenter } from './notifications.service';
+
+// The notification center persists to localStorage; start each test empty.
+beforeEach(() => localStorage.removeItem(NOTIFICATIONS_KEY));
 
 @Component({
   imports: [NotificationsComponent],

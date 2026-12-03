@@ -868,7 +868,7 @@ fn active_unfocused_sdk_alert_toasts_instead_of_banner() {
     f.rt.prompt(&f.id, "go").unwrap();
     wait_for("toast", || !lock(&f.sink.toasts).is_empty());
     let toasts = lock(&f.sink.toasts).clone();
-    assert_eq!(toasts[0].agent_id, f.id);
+    assert_eq!(toasts[0].agent_id.as_deref(), Some(f.id.as_str()));
     assert_eq!(toasts[0].kind, "needs-you");
     assert!(toasts[0].toast);
     assert!(lock(&f.banners.0).is_empty(), "{:?}", lock(&f.banners.0));

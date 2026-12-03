@@ -51,7 +51,10 @@ pub trait EventSink {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentToastEvent {
-    pub agent_id: String,
+    /// The tab it is about. None: no tab to open (a ticket alert for a ticket
+    /// with no agent run); recorded in the notification center only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
     pub title: String,
     pub body: String,
     pub kind: String,
@@ -447,7 +450,7 @@ pub fn handle_msg_with(
         // Every alert the owner is not already looking at lands in the
         // notification center; `toast` says whether it also pops up in-app.
         let event = |sound: bool, toast: bool| AgentToastEvent {
-            agent_id: msg.agent_id.clone(),
+            agent_id: Some(msg.agent_id.clone()),
             title: title.clone(),
             body: body.clone(),
             kind: kind.to_string(),
@@ -602,6 +605,23 @@ mod tests {
     use hmux_core::store::Store;
 
     use super::*;
+
+    #[test]
+    fn agent_toast_event_without_agent_omits_agent_id() {
+        let ev = |agent_id: Option<&str>| AgentToastEvent {
+            agent_id: agent_id.map(String::from),
+            title: "T-1 needs you".into(),
+            body: "Fix it".into(),
+            kind: "needs-you".into(),
+            sound: false,
+            toast: false,
+        };
+        let with = serde_json::to_value(ev(Some("a1"))).unwrap();
+        assert_eq!(with["agentId"], "a1");
+        let without = serde_json::to_value(ev(None)).unwrap();
+        assert!(without.get("agentId").is_none(), "{without}");
+        assert_eq!(without["title"], "T-1 needs you");
+    }
     use crate::notify::Notifier;
 
     /// No tmux in these tests: every session is gone unless a test says so.
@@ -709,7 +729,7 @@ mod tests {
         assert!(f.banners.lock().unwrap().is_empty());
         assert_eq!(sink.2.len(), 1);
         let t = &sink.2[0];
-        assert_eq!(t.agent_id, f.agent);
+        assert_eq!(t.agent_id, Some(f.agent));
         assert_eq!(t.kind, "needs-you");
         assert_eq!(t.title, "Scran · agent 2");
         assert_eq!(t.body, "Needs permission: Bash");

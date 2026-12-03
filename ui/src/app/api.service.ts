@@ -267,7 +267,11 @@ export interface AgentStatusEvent {
 }
 /** An in-app alert for an agent that finished or needs you (`agent-toast`). */
 export interface AgentToastEvent {
-  agentId: string;
+  /**
+   * The tab it is about. Absent: nothing to open (a ticket with no agent run);
+   * recorded in the notification center only.
+   */
+  agentId?: string;
   title: string;
   body: string;
   kind: 'needs-you' | 'done';
