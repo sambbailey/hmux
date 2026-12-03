@@ -44,7 +44,7 @@ import { matchShortcut } from './shortcuts';
 import { SettingsPanelComponent, SettingsSection } from './settings-panel.component';
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
-import { DEFAULT_SETTINGS } from './settings';
+import { DEFAULT_SETTINGS, uiTextScale } from './settings';
 import { NotificationsComponent } from './notifications.component';
 import { NotificationCenter } from './notifications.service';
 
@@ -317,7 +317,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
             [attr.aria-expanded]="paletteOpen()"
             (click)="togglePalette()"
           >
-            <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
             <span class="mono">⌘K</span>
           </button>
           <button
@@ -329,7 +329,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
             [attr.aria-pressed]="boardOpen() && !settingsOpen()"
             (click)="toggleBoard()"
           >
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="3.5" height="11" rx="1"/><rect x="6.25" y="2.5" width="3.5" height="7" rx="1"/><rect x="10.5" y="2.5" width="3.5" height="9" rx="1"/></svg>
+            <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="3.5" height="11" rx="1"/><rect x="6.25" y="2.5" width="3.5" height="7" rx="1"/><rect x="10.5" y="2.5" width="3.5" height="9" rx="1"/></svg>
           </button>
           <button
             type="button"
@@ -340,7 +340,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
             [attr.aria-pressed]="settingsOpen()"
             (click)="toggleSettings()"
           >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
               <circle cx="12" cy="12" r="3"/>
             </svg>
@@ -817,9 +817,9 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   constructor() {
-    // Appearance > Font size scales all UI text (CSS calc against --text-scale; 13pt = 1).
+    // Appearance > Font size scales all UI text (CSS calc against --text-scale; see uiTextScale).
     effect(() => {
-      document.documentElement.style.setProperty('--text-scale', String(this.settings().fontSize / 13));
+      document.documentElement.style.setProperty('--text-scale', String(uiTextScale(this.settings().fontSize)));
     });
     // Selecting a Claude tab: has the account changed meanwhile?
     effect(() => {

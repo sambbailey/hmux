@@ -102,7 +102,7 @@ export const DRAWER_STYLES = `
       <span class="id mono">T-{{ ticket().id }}</span>
       <span class="title">{{ ticket().title }}</span>
       <button type="button" class="close" title="Close (Esc)" aria-label="Close ticket" (click)="closed.emit()">
-        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        <svg width="12" height="12" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
       </button>
     </header>
     <div class="body">

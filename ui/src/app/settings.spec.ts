@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, plannedStart, validateSettings } from './settings';
+import { DEFAULT_SETTINGS, plannedStart, uiTextScale, validateSettings } from './settings';
 
 describe('validateSettings', () => {
   const ok = DEFAULT_SETTINGS;
@@ -66,5 +66,17 @@ describe('plannedStart', () => {
 
   it('an unknown effort or mode falls back to the defaults', () => {
     expect(plannedStart({ ...DEFAULT_SETTINGS, claudeEffort: 'turbo', claudeMode: 'yolo' })).toMatchObject({ effort: 'Default', mode: 'Manual' });
+  });
+});
+
+describe('uiTextScale', () => {
+  it('renders the default 13pt UI text slightly larger than the authored px sizes', () => {
+    expect(uiTextScale(DEFAULT_SETTINGS.fontSize)).toBeGreaterThan(1);
+    expect(uiTextScale(DEFAULT_SETTINGS.fontSize)).toBeLessThan(1.15);
+  });
+
+  it('scales linearly with the font size', () => {
+    expect(uiTextScale(12)).toBe(1);
+    expect(uiTextScale(18)).toBeCloseTo(1.5, 6);
   });
 });
