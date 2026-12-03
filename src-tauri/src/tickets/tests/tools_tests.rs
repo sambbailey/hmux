@@ -293,6 +293,31 @@ fn advisor_ask_escalates_once_logs_it_and_persists() {
 }
 
 #[test]
+fn failed_model_switch_is_not_recorded_as_escalated_and_retries_at_next_trigger() {
+    let Some(e) = env(json!({"advisor_enabled": true})) else { return };
+    e.host.fail_set_model.store(true, std::sync::atomic::Ordering::SeqCst);
+    let ask_and_answer = |q: &'static str| {
+        let eng = e.eng.clone();
+        let h = std::thread::spawn(move || eng.call(AGENT, "ticket_ask", &json!({"question": q})));
+        wait_until("blocked on ask", || ticket(&e, 1).state == TicketState::Blocked);
+        e.eng.answer(P, 1, "ok").unwrap();
+        h.join().unwrap().unwrap();
+    };
+    ask_and_answer("one?");
+    let kinds = || e.eng.detail(P, 1).unwrap().events.into_iter().map(|ev| ev.kind).collect::<Vec<_>>();
+    assert!(kinds().contains(&"advisor_escalation_failed".to_string()));
+    assert!(!kinds().contains(&"advisor_escalated".to_string()), "a failed switch is not an escalation");
+    let snap: serde_json::Value = serde_json::from_str(&e.eng.detail(P, 1).unwrap().run.unwrap().config_json).unwrap();
+    assert!(snap["model"].is_null(), "the run still counts as on the base model");
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress, "a failed switch does not block the ticket");
+    // Next trigger tries again and, once the switch works, records it.
+    e.host.fail_set_model.store(false, std::sync::atomic::Ordering::SeqCst);
+    ask_and_answer("two?");
+    assert!(kinds().contains(&"advisor_escalated".to_string()));
+    assert_eq!(model_switches(&e), ["claude-opus-5-5"]);
+}
+
+#[test]
 fn advisor_off_ask_never_switches_models() {
     let Some(e) = env(json!({})) else { return };
     let eng = e.eng.clone();

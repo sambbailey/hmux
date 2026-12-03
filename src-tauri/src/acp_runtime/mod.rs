@@ -126,6 +126,8 @@ pub enum AcpError {
     MemberStopped(String),
     /// A shared-task change was refused.
     Task(String),
+    /// The adapter doesn't offer this model (or has no model option yet).
+    ModelUnavailable(String),
     Io(String),
 }
 
@@ -147,6 +149,7 @@ impl std::fmt::Display for AcpError {
             AcpError::TeamsOff => write!(f, "Agent teams are off in Settings"),
             AcpError::MemberStopped(n) => write!(f, "\"{n}\" is stopped; ask the lead"),
             AcpError::Task(e) => write!(f, "{e}"),
+            AcpError::ModelUnavailable(m) => write!(f, "the model {m} is not available for this tab"),
             AcpError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -788,15 +791,20 @@ impl AcpRuntime {
     /// pick so a restart keeps it. Held until the turn ends if one is running.
     pub fn set_model(&self, agent_id: &str, model: &str) -> Result<(), AcpError> {
         let (id, value) = {
-            let mut tabs = self.tabs();
-            let tab = tabs.get_mut(agent_id).ok_or(AcpError::UnknownAgent)?;
-            tab.start_picks.get_or_insert_with(Default::default).model = Some(model.to_string());
-            let o = tab.config.iter().find(|o| o.category.as_deref() == Some("model")).ok_or(AcpError::UnknownAgent)?;
+            let tabs = self.tabs();
+            let tab = tabs.get(agent_id).ok_or(AcpError::UnknownAgent)?;
+            let unavailable = || AcpError::ModelUnavailable(model.to_string());
+            let o = tab.config.iter().find(|o| o.category.as_deref() == Some("model")).ok_or_else(unavailable)?;
             let offered = |v: &str| o.options.iter().any(|c| c.value == v);
-            let value = if offered(model) { model.to_string() } else { hmux_core::models::alias_for(model).filter(|a| offered(a)).map(String::from).ok_or(AcpError::UnknownAgent)? };
+            let value = if offered(model) { model.to_string() } else { hmux_core::models::alias_for(model).filter(|a| offered(a)).map(String::from).ok_or_else(unavailable)? };
             (o.id.clone(), value)
         };
-        self.set_config(agent_id, &id, &value)
+        self.set_config(agent_id, &id, &value)?;
+        // Only a pick the adapter accepted becomes the start pick a restart reuses.
+        if let Some(tab) = self.tabs().get_mut(agent_id) {
+            tab.start_picks.get_or_insert_with(Default::default).model = Some(model.to_string());
+        }
+        Ok(())
     }
 
     /// Send one pick to the adapter (the tab is idle and connected).

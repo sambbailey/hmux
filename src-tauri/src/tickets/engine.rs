@@ -207,14 +207,6 @@ impl TicketEngine {
                 if let Some(n) = d.check_failures {
                     r2.check_failures = n;
                 }
-                if let Some(m) = &d.model {
-                    if let Some(mut c) = snapshot(&r2) {
-                        c.model = Some(m.clone());
-                        if let Ok(j) = serde_json::to_string(&c) {
-                            r2.config_json = j;
-                        }
-                    }
-                }
                 if let Some(outcome) = &d.ended {
                     r2.ended_ms = Some(now);
                     r2.outcome = Some(outcome.clone());

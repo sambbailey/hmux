@@ -126,16 +126,19 @@ pub enum Effect {
     FlagBehindBaseOthers,
     /// Like `Prompt`, but delivered at the agent's next idle point.
     QueuePrompt(String, Option<String>),
-    /// Switch the agent to this model (advisor escalation).
-    SetModel(String),
+    /// Advisor escalation: switch the agent to `to`. The executor records the
+    /// `advisor_escalated` event and the run's new model only once it worked.
+    SetModel {
+        from: Option<String>,
+        to: String,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RunDelta {
     pub nudges: Option<u32>,
     pub check_failures: Option<u32>,
-    /// The run now works on this model: its config snapshot's `model` is set to it.
-    pub model: Option<String>,
     /// Run outcome to record when the run ends.
     pub ended: Option<String>,
 }
@@ -217,19 +220,17 @@ impl Step {
         self.events.push((kind.to_string(), payload));
     }
 
-    /// Advisor escalation: switch the agent to the advisor model and log why.
+    /// Advisor escalation: ask for a switch to the advisor model.
     /// No-op when the advisor is off or the run is already on that model.
     fn escalate(&mut self, cfg: &BoardConfig, reason: &str) {
         let Some(to) = cfg.escalation_target() else {
             return;
         };
-        let from = cfg.agent_model();
-        self.event(
-            "advisor_escalated",
-            json!({"from": from, "to": to, "reason": reason}),
-        );
-        self.effects.push(Effect::SetModel(to.clone()));
-        self.run_delta.model = Some(to);
+        self.effects.push(Effect::SetModel {
+            from: cfg.agent_model(),
+            to,
+            reason: reason.to_string(),
+        });
     }
 
     fn prompt(&mut self, key: &str, extra: Option<&str>) {
@@ -933,7 +934,7 @@ mod tests {
     }
 
     fn escalated(s: &Step) -> bool {
-        s.effects.iter().any(|e| matches!(e, Effect::SetModel(_))) || has_event(s, "advisor_escalated")
+        s.effects.iter().any(|e| matches!(e, Effect::SetModel { .. }))
     }
 
     fn fail_with(c: &BoardConfig, prior: u32) -> Step {
@@ -943,19 +944,19 @@ mod tests {
     }
 
     #[test]
-    fn advisor_escalates_on_second_check_failure_and_logs_it() {
+    fn advisor_escalates_on_second_check_failure() {
         let c = advisor_cfg();
         assert!(!escalated(&fail_with(&c, 0)), "first failure stays on the base model");
         let s = fail_with(&c, 1);
-        assert!(s.effects.contains(&Effect::SetModel("claude-opus-5-5".into())));
-        assert_eq!(s.run_delta.model.as_deref(), Some("claude-opus-5-5"));
-        let (_, p) = s.events.iter().find(|(k, _)| k == "advisor_escalated").unwrap();
-        assert_eq!(p["from"], "claude-sonnet-5-5");
-        assert_eq!(p["to"], "claude-opus-5-5");
-        assert_eq!(p["reason"], "checks failed 2 times");
+        assert!(s.effects.contains(&Effect::SetModel {
+            from: Some("claude-sonnet-5-5".into()),
+            to: "claude-opus-5-5".into(),
+            reason: "checks failed 2 times".into(),
+        }));
+        assert!(!has_event(&s, "advisor_escalated"), "recorded by the executor once the switch worked");
         // The model switch goes out before the retry prompt.
         let at = |f: fn(&Effect) -> bool| s.effects.iter().position(f).unwrap();
-        assert!(at(|e| matches!(e, Effect::SetModel(_))) < at(|e| matches!(e, Effect::Prompt(..))));
+        assert!(at(|e| matches!(e, Effect::SetModel { .. })) < at(|e| matches!(e, Effect::Prompt(..))));
     }
 
     #[test]
