@@ -411,6 +411,8 @@ export interface TicketDto {
   retries: number;
   /** Review only: why the last approve's merge failed. */
   lastError?: string | null;
+  /** Done only: total ms spent in progress across all rounds; absent/null when none recorded. */
+  activeMs?: number | null;
   /** Absolute paths of the owner's screenshots (at most 5), sent to the agent as images. */
   screenshots?: string[];
 }

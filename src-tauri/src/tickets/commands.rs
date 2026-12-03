@@ -52,6 +52,9 @@ pub struct TicketDto {
     pub last_error: Option<String>,
     /// Absolute paths of the ticket's stored screenshots.
     pub screenshots: Vec<String>,
+    /// Done only: total time spent `in_progress` across all rounds. `None` when
+    /// not Done or when no working time was recorded.
+    pub active_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -197,6 +200,7 @@ fn ticket_dto(
         retries: run.map_or(0, |r| r.check_failures),
         last_error: None,
         screenshots: t.screenshots.clone(),
+        active_ms: None,
     }
 }
 
@@ -269,6 +273,23 @@ fn last_merge_error(events: &[EventRow]) -> Option<String> {
     None
 }
 
+/// Total time spent `in_progress`, summed over every round (send-backs included),
+/// from the `state` events. Review and Blocked time is excluded. `None` when
+/// nothing was recorded. An interval still open at the end is not counted.
+pub(crate) fn active_ms(events: &[EventRow]) -> Option<u64> {
+    let mut since: Option<u64> = None;
+    let mut total = 0u64;
+    for e in events.iter().filter(|e| e.kind == "state") {
+        if let Some(start) = since.take() {
+            total += e.ms.saturating_sub(start);
+        }
+        if e.payload.get("to").and_then(Value::as_str) == Some("in_progress") {
+            since = Some(e.ms);
+        }
+    }
+    (total > 0).then_some(total)
+}
+
 /// Repo root of the project's folder, `None` when it is not a git repo.
 fn project_repo(eng: &TicketEngine, project: &str) -> Option<PathBuf> {
     eng.host()
@@ -292,14 +313,19 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
             } else {
                 None
             };
-            rows.push((t, run, failing, last_error));
+            let active = if t.state == TicketState::Done {
+                active_ms(&db.events(project, t.id)?)
+            } else {
+                None
+            };
+            rows.push((t, run, failing, last_error, active));
         }
         Ok((cfg, rows))
     })?;
     // Git runs outside the db lock.
     let tickets: Vec<TicketDto> = rows
         .iter()
-        .map(|(t, run, failing, last_error)| {
+        .map(|(t, run, failing, last_error, active)| {
             let stat = match (&repo, run) {
                 (Some(repo), Some(r)) if t.state != TicketState::Backlog => {
                     git::diff_stat(repo, &r.base_sha, &r.branch).ok()
@@ -308,6 +334,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
             };
             let mut dto = ticket_dto(t, run.as_ref(), *failing, stat);
             dto.last_error = last_error.clone();
+            dto.active_ms = *active;
             dto
         })
         .collect();
