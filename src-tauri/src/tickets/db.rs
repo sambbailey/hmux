@@ -147,6 +147,34 @@ fn row_run(r: &Row) -> rusqlite::Result<Run> {
     })
 }
 
+fn update_run_row(conn: &Connection, run: &Run) -> Result<()> {
+    let n = conn.execute(
+        "UPDATE ticket_runs SET agent_id = ?2, branch = ?3, worktree_path = ?4, \
+         base_sha = ?5, config_json = ?6, started_ms = ?7, ended_ms = ?8, outcome = ?9, \
+         nudges = ?10, check_failures = ?11, created_count = ?12, reviewed_sha = ?13 \
+         WHERE id = ?1",
+        params![
+            run.id,
+            run.agent_id,
+            run.branch,
+            run.worktree_path.to_string_lossy(),
+            run.base_sha,
+            run.config_json,
+            run.started_ms,
+            run.ended_ms,
+            run.outcome,
+            run.nudges,
+            run.check_failures,
+            run.created_count,
+            run.reviewed_sha
+        ],
+    )?;
+    if n == 0 {
+        bail!("no run {}", run.id);
+    }
+    Ok(())
+}
+
 fn load_ticket(conn: &Connection, project: &str, id: u32) -> Result<Option<Ticket>> {
     Ok(conn
         .query_row(
@@ -290,6 +318,19 @@ impl Db {
         id: u32,
         f: impl FnOnce(&mut Ticket) -> Result<Vec<(String, Value)>>,
     ) -> Result<Ticket> {
+        self.transition_with_run(project, id, f, None)
+    }
+
+    /// Like `transition`, and also writes `run_update` (an existing run row)
+    /// in the same transaction, after the events so they keep the run id of
+    /// the run active at the time. On `Err` neither ticket nor run changes.
+    pub fn transition_with_run(
+        &mut self,
+        project: &str,
+        id: u32,
+        f: impl FnOnce(&mut Ticket) -> Result<Vec<(String, Value)>>,
+        run_update: Option<&Run>,
+    ) -> Result<Ticket> {
         let tx = self.conn.transaction()?;
         let mut t = load_ticket(&tx, project, id)?.ok_or_else(|| anyhow!("no ticket T-{id}"))?;
         let events = f(&mut t)?;
@@ -323,6 +364,9 @@ impl Db {
             .optional()?;
         for (kind, payload) in &events {
             insert_event(&tx, project, id, run_id, t.updated_ms, kind, payload)?;
+        }
+        if let Some(run) = run_update {
+            update_run_row(&tx, run)?;
         }
         tx.commit()?;
         Ok(t)
@@ -430,31 +474,7 @@ impl Db {
     }
 
     pub fn update_run(&mut self, run: &Run) -> Result<()> {
-        let n = self.conn.execute(
-            "UPDATE ticket_runs SET agent_id = ?2, branch = ?3, worktree_path = ?4, \
-             base_sha = ?5, config_json = ?6, started_ms = ?7, ended_ms = ?8, outcome = ?9, \
-             nudges = ?10, check_failures = ?11, created_count = ?12, reviewed_sha = ?13 \
-             WHERE id = ?1",
-            params![
-                run.id,
-                run.agent_id,
-                run.branch,
-                run.worktree_path.to_string_lossy(),
-                run.base_sha,
-                run.config_json,
-                run.started_ms,
-                run.ended_ms,
-                run.outcome,
-                run.nudges,
-                run.check_failures,
-                run.created_count,
-                run.reviewed_sha
-            ],
-        )?;
-        if n == 0 {
-            bail!("no run {}", run.id);
-        }
-        Ok(())
+        update_run_row(&self.conn, run)
     }
 
     /// Latest unended run owned by this agent (tab) id.
@@ -624,6 +644,58 @@ mod tests {
         })
         .unwrap();
         assert_eq!(db.events("A", 1).unwrap().last().unwrap().kind, "state");
+    }
+
+    #[test]
+    fn transition_with_run_is_atomic() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("one"), 1).unwrap();
+        let mut run = Run {
+            id: 0,
+            ticket_id: 1,
+            project_id: "A".into(),
+            agent_id: "agent-1".into(),
+            branch: "b".into(),
+            worktree_path: PathBuf::from("/w"),
+            base_sha: "s".into(),
+            config_json: "{}".into(),
+            started_ms: 1,
+            ended_ms: None,
+            outcome: None,
+            nudges: 0,
+            check_failures: 0,
+            created_count: 0,
+            reviewed_sha: None,
+        };
+        run.id = db.insert_run(&run).unwrap();
+        let mut bumped = run.clone();
+        bumped.nudges = 5;
+        bumped.ended_ms = Some(9);
+        bumped.outcome = Some("reset".into());
+        // closure error: neither the ticket nor the run changes
+        let r = db.transition_with_run("A", 1, |_| anyhow::bail!("nope"), Some(&bumped));
+        assert!(r.is_err());
+        assert_eq!(db.active_run("A", 1).unwrap().unwrap().nudges, 0);
+        // success: ticket, event and run land together; event keeps the run id
+        db.transition_with_run(
+            "A",
+            1,
+            |t| {
+                t.state = TicketState::InProgress;
+                Ok(vec![("state".into(), json!({"to": "in_progress"}))])
+            },
+            Some(&bumped),
+        )
+        .unwrap();
+        assert_eq!(
+            db.ticket("A", 1).unwrap().unwrap().state,
+            TicketState::InProgress
+        );
+        assert!(db.active_run("A", 1).unwrap().is_none());
+        let ev = db.events("A", 1).unwrap();
+        assert_eq!(ev.last().unwrap().run_id, Some(run.id));
+        let got = db.run_by_agent("agent-1").unwrap();
+        assert!(got.is_none(), "ended run is no longer active");
     }
 
     #[test]

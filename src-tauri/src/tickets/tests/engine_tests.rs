@@ -357,3 +357,38 @@ fn reset_ends_run_and_removes_worktree() {
     assert!(e.eng.detail(P, 1).unwrap().run.is_none());
     assert!(git::rev(&e.repo_path, &run.branch).is_err());
 }
+
+#[test]
+fn reset_during_setup_leaves_no_orphan() {
+    let Some(e) = env(json!({"auto_start": false, "setup_command": "sleep 1"})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.input(P, 1, Input::Start).unwrap();
+    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+    e.eng.idle();
+    let d = e.eng.detail(P, 1).unwrap();
+    assert_eq!(d.ticket.state, TicketState::Backlog);
+    assert!(d.run.is_none(), "orphan run");
+    let leftovers = std::fs::read_dir(e._wt.path()).unwrap().count();
+    assert_eq!(leftovers, 0, "worktree dir left behind");
+    let branches = Command::new("git")
+        .arg("-C")
+        .arg(&e.repo_path)
+        .args(["branch", "--list", "hmux/*"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&branches.stdout).trim().is_empty());
+    assert!(prompts(&e).is_empty(), "no prompt for a reset ticket");
+}
+
+#[test]
+fn worker_panic_blocks_ticket() {
+    let Some(e) = env(json!({})) else { return };
+    e.host.panic_on_create_tab.store(true, Ordering::SeqCst);
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Blocked);
+    assert!(t.blocked_reason.unwrap().starts_with("error: "));
+}

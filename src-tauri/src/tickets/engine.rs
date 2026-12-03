@@ -110,14 +110,7 @@ impl TicketEngine {
             };
             let step = machine::step(&prev, run.as_ref(), &cfg, input)?;
             let now = self.host().now_ms();
-            let new = db.transition(project, id, |t| {
-                t.state = step.to;
-                t.sub_status = step.sub_status.clone();
-                t.blocked_reason = step.blocked_reason.clone();
-                t.behind_base = step.behind_base;
-                t.updated_ms = now;
-                Ok(step.events.clone())
-            })?;
+            let mut run_update = None;
             if let Some(r) = &run {
                 let mut r2 = r.clone();
                 let d = &step.run_delta;
@@ -132,9 +125,22 @@ impl TicketEngine {
                     r2.outcome = Some(outcome.clone());
                 }
                 if r2 != *r {
-                    db.update_run(&r2)?;
+                    run_update = Some(r2);
                 }
             }
+            let new = db.transition_with_run(
+                project,
+                id,
+                |t| {
+                    t.state = step.to;
+                    t.sub_status = step.sub_status.clone();
+                    t.blocked_reason = step.blocked_reason.clone();
+                    t.behind_base = step.behind_base;
+                    t.updated_ms = now;
+                    Ok(step.events.clone())
+                },
+                run_update.as_ref(),
+            )?;
             (prev, new, run, step)
         };
         if let Some(r) = &run {

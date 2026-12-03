@@ -2,6 +2,7 @@
 //! (worktree + setup + tab, checks) on worker threads that feed results back
 //! through `TicketEngine::apply`.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use super::engine::{lock, snapshot, TicketEngine};
 use super::git;
 use super::machine::{Effect, Input};
 use super::prompt::{self, PromptVars};
-use super::{CheckRecord, Run, Ticket};
+use super::{CheckRecord, Run, Ticket, TicketState};
 use crate::acp_runtime::worktree;
 use crate::eventlog;
 
@@ -46,6 +47,17 @@ fn template<'a>(cfg: &'a BoardConfig, key: &str) -> Result<&'a str> {
         "send_back_prompt" => &cfg.send_back_prompt,
         other => bail!("unknown prompt template {other}"),
     })
+}
+
+/// Decrements the worker count (and wakes `idle()`) when dropped.
+struct WorkerGuard(TicketEngine);
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        let (m, cv) = &self.0.inner.workers;
+        *lock(m) -= 1;
+        cv.notify_all();
+    }
 }
 
 impl TicketEngine {
@@ -168,13 +180,14 @@ impl TicketEngine {
         let spawned = std::thread::Builder::new()
             .name("ticket-worker".into())
             .spawn(move || {
-                if let Err(e) = f(&eng) {
-                    eng.fail(&project, id, &e);
+                // Declared first so the count drops even if anything below panics.
+                let _guard = WorkerGuard(eng.clone());
+                match catch_unwind(AssertUnwindSafe(|| f(&eng))) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => eng.fail(&project, id, &e),
+                    Err(_) => eng.fail(&project, id, &anyhow!("internal error")),
                 }
                 eng.after(&project);
-                let (m, cv) = &eng.inner.workers;
-                *lock(m) -= 1;
-                cv.notify_all();
             });
         if let Err(e) = spawned {
             *lock(&self.inner.workers.0) -= 1;
@@ -246,14 +259,33 @@ impl TicketEngine {
             created_count: 0,
             reviewed_sha: None,
         };
-        run.id = match self.with_db(|db| db.insert_run(&run)) {
-            Ok(i) => i,
+        // The ticket may have been reset (or otherwise moved) while we were
+        // busy. Check and insert under one lock so a reset either sees the run
+        // (and cleans it up) or we see the reset (and clean up here).
+        let inserted = self.with_db(|db| {
+            let current = db.ticket(project, id)?;
+            let live = current.is_some_and(|t| t.state == TicketState::InProgress)
+                && db.active_run(project, id)?.is_none();
+            if !live {
+                return Ok(None);
+            }
+            db.insert_run(&run).map(Some)
+        });
+        match inserted {
+            Ok(Some(i)) => run.id = i,
+            Ok(None) => {
+                eventlog::log(format!("ticket {project}/T-{id} start abandoned"));
+                self.host().stop_agent(&run.agent_id);
+                self.host().archive_tab(&run.agent_id);
+                worktree::remove(&repo, &wt);
+                return Ok(());
+            }
             Err(e) => {
                 self.host().stop_agent(&run.agent_id);
                 worktree::remove(&repo, &wt);
                 return Err(e);
             }
-        };
+        }
         let text = prompt::render(
             &cfg.prompt_template,
             &vars(&ticket, Some(&run), &cfg, "", ""),

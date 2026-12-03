@@ -29,6 +29,7 @@ pub struct FakeHost {
     clock: AtomicU64,
     dead: Mutex<HashSet<String>>,
     pub fail_prompts: AtomicBool,
+    pub panic_on_create_tab: AtomicBool,
 }
 
 impl FakeHost {
@@ -41,6 +42,7 @@ impl FakeHost {
             clock: AtomicU64::new(1_000),
             dead: Mutex::new(HashSet::new()),
             fail_prompts: AtomicBool::new(false),
+            panic_on_create_tab: AtomicBool::new(false),
         }
     }
 
@@ -73,6 +75,9 @@ impl TicketHost for FakeHost {
         cwd: &Path,
         _cfg: &BoardConfig,
     ) -> anyhow::Result<String> {
+        if self.panic_on_create_tab.load(Ordering::SeqCst) {
+            panic!("fake host: create_ticket_tab panicked");
+        }
         self.rec(HostCall::CreateTab {
             name: name.to_string(),
             cwd: cwd.to_path_buf(),
