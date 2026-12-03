@@ -191,7 +191,9 @@ submitting; call `ticket.ask` instead of guessing on real ambiguity; may use
 `ticket.submit_for_review` with a summary of what changed and how it was
 verified. Template variables: `{{title}}`, `{{description}}`,
 `{{acceptance}}`, `{{notes}}`, `{{base_branch}}`, `{{check_command}}`,
-`{{branch}}`.
+`{{branch}}`, `{{screenshots}}` (the owner's screenshot paths, one per line; a
+line using it is dropped when there are none — the images themselves are
+attached to the first prompt either way).
 
 ### Merge (Approve)
 

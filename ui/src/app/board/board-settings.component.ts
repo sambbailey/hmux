@@ -38,7 +38,7 @@ const STATES: { value: TicketState; label: string }[] = [
 /** Template variables a prompt may use. */
 export const PROMPT_VARS = [
   '{{id}}', '{{title}}', '{{description}}', '{{acceptance}}', '{{notes}}', '{{base_branch}}',
-  '{{check_command}}', '{{branch}}', '{{output}}', '{{allow_subagents}}', '{{allow_teams}}',
+  '{{check_command}}', '{{branch}}', '{{output}}', '{{allow_subagents}}', '{{allow_teams}}', '{{screenshots}}',
 ];
 
 /** One control per `BoardConfig` key (src-tauri/src/tickets/config.rs). */
