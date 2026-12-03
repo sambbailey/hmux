@@ -219,6 +219,16 @@ export class BoardComponent implements OnInit {
     if (!d || !to) return;
     const call = this.dropAction(d, to);
     if (call) void this.run(call);
+    else if (!this.sameColumn(d, to)) this.notify.emit(`Can't move a ticket from ${this.columnName(d.state)} to ${this.columnName(to)}`);
+  }
+
+  private sameColumn(d: TicketDto, to: TicketState): boolean {
+    return d.state === to || (d.state === 'blocked' && to === 'in_progress');
+  }
+
+  private columnName(state: TicketState): string {
+    const i = state === 'blocked' ? 1 : COLUMN_STATE.indexOf(state);
+    return this.board()?.columns[i] ?? state;
   }
 
   /**
@@ -228,7 +238,7 @@ export class BoardComponent implements OnInit {
    * In Progress.
    */
   private dropAction(d: TicketDto, to: TicketState): (() => Promise<void>) | null {
-    if (d.state === to || (d.state === 'blocked' && to === 'in_progress')) return null;
+    if (this.sameColumn(d, to)) return null;
     if (to === 'in_progress' && d.state === 'backlog') return () => this.svc.start(d.id);
     if (to === 'done' && d.state === 'review') return () => this.svc.move(d.id, 'done');
     if (to === 'backlog') return () => this.svc.move(d.id, 'backlog');

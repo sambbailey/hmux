@@ -765,6 +765,28 @@ describe('AppComponent', () => {
       expect(board(f)).toBeNull();
     });
 
+    it('esc inside new-ticket form keeps board open', async () => {
+      setup(twoAgents, {
+        boardState: vi.fn(async () => ({ isGit: true, columns: ['Backlog', 'In Progress', 'Review', 'Done'], tickets: [], running: 0, maxConcurrent: 2 })),
+        boardConfigGet: vi.fn(async () => ({ effective: {}, overridden: [] })),
+        onBoardChanged: vi.fn(async () => () => {}),
+      });
+      TestBed.overrideComponent(AppComponent, { remove: { imports: [StubBoard] }, add: { imports: [BoardComponent] } });
+      const f = await render();
+      document.body.appendChild(f.nativeElement);
+      btn(f).click();
+      await settle(f);
+      el(f).querySelector<HTMLButtonElement>('.new-btn')!.click();
+      await settle(f);
+      const input = el(f).querySelector<HTMLInputElement>('.new-form input')!;
+      input.focus();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+      await settle(f);
+      expect(el(f).querySelector('hmx-board')).toBeTruthy();
+      expect(el(f).querySelector('.new-form')).toBeNull();
+    });
+
     it('board_errors_show_as_a_toast', async () => {
       setup(twoAgents);
       const f = await render();

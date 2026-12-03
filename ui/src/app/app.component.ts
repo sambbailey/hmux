@@ -1624,6 +1624,8 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     if (e.key === 'Escape' && this.boardOpen() && !this.settingsOpen() && !this.paletteOpen()) {
       if (typingInField(active) && !active?.closest('hmx-board')) return;
+      // The new-ticket form takes the first Esc (it closes itself).
+      if (active?.closest('.new-form')) return;
       e.preventDefault();
       this.boardOpen.set(false);
       return;

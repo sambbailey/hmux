@@ -77,7 +77,7 @@ describe('BoardComponent', () => {
     expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Add login', '', '');
   });
 
-  it('illegal drop snaps back and toasts', async () => {
+  it('a backend refusal snaps back and toasts its reason', async () => {
     const { el, fixture, api, notes } = await setup(
       board([ticket(1, 'backlog'), ticket(2, 'review')], {}),
       { ticketMove: vi.fn(async () => Promise.reject('T-2 cannot move from review to backlog')) },
@@ -92,6 +92,18 @@ describe('BoardComponent', () => {
     expect(notes).toEqual(['T-2 cannot move from review to backlog']);
     expect(el.querySelectorAll('.col')[2].querySelector('hmx-ticket-card[data-id="2"]')).toBeTruthy();
     expect(doneCol.querySelector('hmx-ticket-card[data-id="2"]')).toBeNull();
+  });
+
+  it('illegal drop snaps back and toasts', async () => {
+    const { el, fixture, api, notes } = await setup(board([ticket(1, 'done')]));
+    el.querySelector('hmx-ticket-card[data-id="1"]')!.dispatchEvent(new Event('dragstart', { bubbles: true }));
+    el.querySelectorAll('.col')[2].dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(notes).toEqual(["Can't move a ticket from Done to Review"]);
+    expect(api.ticketMove).not.toHaveBeenCalled();
+    expect(api.ticketStart).not.toHaveBeenCalled();
+    expect(el.querySelectorAll('.col')[3].querySelector('hmx-ticket-card[data-id="1"]')).toBeTruthy();
   });
 
   async function dragTo(el: HTMLElement, fixture: { whenStable(): Promise<unknown> }, id: number, col: number) {
