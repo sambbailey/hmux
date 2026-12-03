@@ -1,6 +1,7 @@
 //! Ticket board: persistent tickets that agents work in their own worktrees.
 //! Types live here; storage is in `db`.
 
+pub mod checks;
 pub mod config;
 pub mod db;
 pub mod git;
