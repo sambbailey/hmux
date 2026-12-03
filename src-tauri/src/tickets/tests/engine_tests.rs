@@ -644,6 +644,12 @@ fn approve_merges_and_cleans_up() {
 }
 
 /// Every prompt (immediate or queued) sent to `agent`.
+/// The agent a ticket's run got. Concurrent starts race for host agent ids, so
+/// never assume `agent-N` belongs to `T-N`; call this while the run is active.
+fn agent_of(e: &Env, id: u32) -> String {
+    e.eng.detail(P, id).unwrap().run.unwrap().agent_id
+}
+
 fn agent_prompts(e: &Env, agent: &str) -> Vec<String> {
     e.host
         .calls()
@@ -674,6 +680,7 @@ fn conflicting_review_ticket_flagged_then_rebase_prompt_once_on_approve() {
     e.eng.create(P, nt("one", false)).unwrap();
     e.eng.create(P, nt("two", false)).unwrap();
     e.eng.idle();
+    let a2 = agent_of(&e, 2);
     to_review(&e, 1, "a.txt", "one\n");
     to_review(&e, 2, "a.txt", "two\n");
     e.eng.approve(P, 1).unwrap();
@@ -684,7 +691,7 @@ fn conflicting_review_ticket_flagged_then_rebase_prompt_once_on_approve() {
     assert!(t2.behind_base);
     assert_eq!(t2.base_conflicts, vec!["a.txt"], "conflict paths recorded");
     assert_eq!(t2.state, TicketState::Review, "no agent turn on the move");
-    assert_eq!(agent_prompts(&e, "agent-2").len(), 1, "only the first prompt");
+    assert_eq!(agent_prompts(&e, &a2).len(), 1, "only the first prompt");
     // Approving finds the conflict: base untouched, the agent rebases.
     e.eng.approve(P, 2).unwrap();
     e.eng.idle();
@@ -692,7 +699,7 @@ fn conflicting_review_ticket_flagged_then_rebase_prompt_once_on_approve() {
     let t2 = state(&e, 2);
     assert_eq!(t2.state, TicketState::InProgress);
     assert_eq!(t2.base_conflicts, vec!["a.txt"]);
-    let rebases: Vec<_> = agent_prompts(&e, "agent-2")
+    let rebases: Vec<_> = agent_prompts(&e, &a2)
         .into_iter()
         .filter(|p| p.starts_with("REBASE T-2"))
         .collect();
@@ -764,6 +771,7 @@ fn catch_up_then_checks_fail_sends_back_with_output() {
     e.eng.create(P, nt("one", false)).unwrap();
     e.eng.create(P, nt("two", false)).unwrap();
     e.eng.idle();
+    let a2 = agent_of(&e, 2);
     to_review(&e, 1, "x.txt", "x\n");
     to_review(&e, 2, "y.txt", "y\n");
     e.eng.approve(P, 1).unwrap();
@@ -774,7 +782,7 @@ fn catch_up_then_checks_fail_sends_back_with_output() {
     assert_eq!(base_sha(&e), after_first, "base unchanged");
     let t2 = state(&e, 2);
     assert_eq!(t2.state, TicketState::InProgress);
-    let sent = agent_prompts(&e, "agent-2");
+    let sent = agent_prompts(&e, &a2);
     let last = sent.last().unwrap();
     assert!(last.starts_with("FAILED "), "{sent:?}");
     assert!(last.contains("catching up to main"), "{last}");
@@ -793,6 +801,7 @@ fn catch_up_never_touches_a_dirty_worktree() {
     e.eng.create(P, nt("one", false)).unwrap();
     e.eng.create(P, nt("two", false)).unwrap();
     e.eng.idle();
+    let a2 = agent_of(&e, 2);
     to_review(&e, 1, "x.txt", "x\n");
     to_review(&e, 2, "y.txt", "y\n");
     e.eng.approve(P, 1).unwrap();
@@ -810,7 +819,7 @@ fn catch_up_never_touches_a_dirty_worktree() {
         "unsaved\n"
     );
     assert_eq!(state(&e, 2).state, TicketState::InProgress);
-    let sent = agent_prompts(&e, "agent-2");
+    let sent = agent_prompts(&e, &a2);
     assert!(
         sent.last().unwrap().contains("uncommitted changes"),
         "{sent:?}"
@@ -826,6 +835,7 @@ fn in_progress_conflict_queues_one_rebase_prompt() {
         e.eng.create(P, nt(n, false)).unwrap();
     }
     e.eng.idle();
+    let a2 = agent_of(&e, 2);
     work(&e, 2, "a.txt", "two\n"); // in progress, will conflict
     to_review(&e, 1, "a.txt", "one\n");
     e.eng.approve(P, 1).unwrap();
@@ -837,7 +847,7 @@ fn in_progress_conflict_queues_one_rebase_prompt() {
         e.host
             .calls()
             .into_iter()
-            .filter(|c| matches!(c, HostCall::QueuePrompt { agent, .. } if agent == "agent-2"))
+            .filter(|c| matches!(c, HostCall::QueuePrompt { agent, .. } if *agent == a2))
             .count()
     };
     assert_eq!(queued(&e), 1);
@@ -1060,6 +1070,8 @@ fn base_moving_during_checks_catches_up_again_and_lands() {
     e.eng.create(P, nt("one", false)).unwrap();
     e.eng.create(P, nt("two", false)).unwrap();
     e.eng.idle();
+    let a2 = agent_of(&e, 2);
+    let run2 = e.eng.detail(P, 2).unwrap().run.unwrap().id;
     to_review(&e, 1, "x.txt", "x\n");
     to_review(&e, 2, "slow", "y\n");
     e.eng.approve(P, 2).unwrap(); // up to date: no catch-up yet, checks start
@@ -1069,10 +1081,11 @@ fn base_moving_during_checks_catches_up_again_and_lands() {
     });
     e.eng.idle();
     // Inside the lock T-2 saw the moved base, caught up again and re-checked.
-    let d = e.eng.detail(P, 2).unwrap();
-    assert_eq!(d.ticket.state, TicketState::Done);
-    assert_eq!(d.checks.len(), 3, "submit + pre-merge + after catching up");
-    assert_eq!(agent_prompts(&e, "agent-2").len(), 1, "no agent turn");
+    // (A finished ticket has no active run, so read the run's checks directly.)
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    let checks = e.eng.with_db(|db| db.checks(run2)).unwrap();
+    assert_eq!(checks.len(), 3, "submit + pre-merge + after catching up");
+    assert_eq!(agent_prompts(&e, &a2).len(), 1, "no agent turn");
     assert!(e.repo_path.join("x.txt").exists() && e.repo_path.join("slow").exists());
 }
 
