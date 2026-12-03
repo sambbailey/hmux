@@ -57,6 +57,9 @@ pub struct AgentToastEvent {
     pub kind: String,
     /// Play the alert sound with it (Settings → Play sound).
     pub sound: bool,
+    /// Show it as an in-app toast. false: only record it in the UI's
+    /// notification center (a macOS banner showed instead, or banners are off).
+    pub toast: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -436,40 +439,45 @@ pub fn handle_msg_with(
             let s = lock(&state.settings);
             (s.banners, s.sound)
         };
+        let (title, body) = banner_for(&ws_name, &agent_name, &alert);
+        let kind = match alert {
+            Alert::NeedsYou { .. } => "needs-you",
+            Alert::Done { .. } => "done",
+        };
+        // Every alert the owner is not already looking at lands in the
+        // notification center; `toast` says whether it also pops up in-app.
+        let event = |sound: bool, toast: bool| AgentToastEvent {
+            agent_id: msg.agent_id.clone(),
+            title: title.clone(),
+            body: body.clone(),
+            kind: kind.to_string(),
+            sound,
+            toast,
+        };
         if !banners {
             eventlog::log(format!("banner suppressed {} (banners off)", msg.agent_id));
+            sink.agent_toast(event(false, false));
         } else {
             let surface = alert_surface(view);
             // A burst of alerts makes one sound (every banner and toast still shows).
             let sound = sound && surface != AlertSurface::None && state.sound_gate.allow(std::time::Instant::now());
             match surface {
                 AlertSurface::Banner => {
-                    let (title, body) = banner_for(&ws_name, &agent_name, &alert);
                     eventlog::log(format!(
                         "banner requested {} \"{title}\" \"{body}\" sound={sound}",
                         msg.agent_id
                     ));
                     state.notifier.notify(Banner {
                         agent_id: msg.agent_id.clone(),
-                        title,
-                        body,
+                        title: title.clone(),
+                        body: body.clone(),
                         sound,
                     });
+                    sink.agent_toast(event(false, false));
                 }
                 AlertSurface::Toast => {
-                    let (title, body) = banner_for(&ws_name, &agent_name, &alert);
-                    let kind = match alert {
-                        Alert::NeedsYou { .. } => "needs-you",
-                        Alert::Done { .. } => "done",
-                    };
                     eventlog::log(format!("toast requested {} {kind}", msg.agent_id));
-                    sink.agent_toast(AgentToastEvent {
-                        agent_id: msg.agent_id.clone(),
-                        title,
-                        body,
-                        kind: kind.to_string(),
-                        sound,
-                    });
+                    sink.agent_toast(event(sound, true));
                 }
                 AlertSurface::None => {
                     eventlog::log(format!("banner suppressed {} (pane focused)", msg.agent_id));
@@ -705,6 +713,7 @@ mod tests {
         assert_eq!(t.kind, "needs-you");
         assert_eq!(t.title, "Scran · agent 2");
         assert_eq!(t.body, "Needs permission: Bash");
+        assert!(t.toast);
     }
 
     #[test]
@@ -755,7 +764,12 @@ mod tests {
         let mut sink = RecSink::default();
         handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
         assert_eq!(f.banners.lock().unwrap().len(), 1);
-        assert!(sink.2.is_empty());
+        // Recorded in the notification center only: no toast, no second sound.
+        assert_eq!(sink.2.len(), 1);
+        assert!(!sink.2[0].toast);
+        assert!(!sink.2[0].sound);
+        assert_eq!(sink.2[0].kind, "needs-you");
+        assert_eq!(sink.2[0].title, "Scran · agent 2");
     }
 
     #[test]
@@ -769,7 +783,7 @@ mod tests {
     }
 
     #[test]
-    fn banners_off_suppresses_toast() {
+    fn banners_off_suppresses_toast_but_records_it() {
         let f = fixture();
         set_view(&f, false, true);
         *f.state.settings.lock().unwrap() = hmux_core::settings::Settings {
@@ -779,7 +793,9 @@ mod tests {
         let mut sink = RecSink::default();
         handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
         assert!(f.banners.lock().unwrap().is_empty());
-        assert!(sink.2.is_empty());
+        assert_eq!(sink.2.len(), 1);
+        assert!(!sink.2[0].toast);
+        assert!(!sink.2[0].sound);
     }
 
     #[test]

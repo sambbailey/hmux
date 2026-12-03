@@ -45,6 +45,8 @@ import { SettingsPanelComponent, SettingsSection } from './settings-panel.compon
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
 import { DEFAULT_SETTINGS } from './settings';
+import { NotificationsComponent } from './notifications.component';
+import { NotificationCenter } from './notifications.service';
 
 /** Matches the backend limit (hmux-core `MAX_AGENT_NAME`). */
 const MAX_NAME = 40;
@@ -69,12 +71,12 @@ function typingInField(el: Element | null): boolean {
   return el instanceof HTMLTextAreaElement && !el.classList.contains('xterm-helper-textarea') && !('appShortcuts' in el.dataset);
 }
 
-/** An agent alert toast with a local id for keyed rendering and timers. */
-export type AgentToast = AgentToastEvent & { id: number };
+/** An agent alert toast with a local id for keyed rendering and timers, and its notification center entry. */
+export type AgentToast = AgentToastEvent & { id: number; nid: number };
 
 @Component({
   selector: 'app-root',
-  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, SubagentPanelComponent, ChatPaneComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent, BoardComponent],
+  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, SubagentPanelComponent, ChatPaneComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent, BoardComponent, NotificationsComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()' },
   template: `
     @if (mac || workspace()) {
@@ -343,6 +345,7 @@ export type AgentToast = AgentToastEvent & { id: number };
               <circle cx="12" cy="12" r="3"/>
             </svg>
           </button>
+          <hmx-notifications (openAgent)="focusAgent($event)" />
         }
       </div>
     }
@@ -458,7 +461,7 @@ export type AgentToast = AgentToastEvent & { id: number };
             <span class="toast-title">{{ t.title }}</span>
             <span class="toast-sub">{{ t.body }}</span>
           </button>
-          <button type="button" class="toast-close" aria-label="Dismiss" (click)="dismissAgentToast(t.id); $event.stopPropagation()">
+          <button type="button" class="toast-close" aria-label="Dismiss" (click)="closeAgentToast(t); $event.stopPropagation()">
             <svg aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
           </button>
         </div>
@@ -715,6 +718,9 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Bottom-right notice after an update ("Updated to hmux 0.3.8"); fades after a few seconds. */
   readonly toast = signal<string | null>(null);
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The update/board toast's notification center entry. */
+  private toastNid: number | undefined;
+  private readonly notifications = inject(NotificationCenter);
   readonly agentToasts = signal<AgentToast[]>([]);
   private agentToastSeq = 0;
   private agentToastTimers = new Map<number, ReturnType<typeof setTimeout>>();
@@ -938,13 +944,18 @@ export class AppComponent implements OnInit, OnDestroy {
 
   private showToast(text: string): void {
     clearTimeout(this.toastTimer);
+    this.toastNid = this.notifications.add({ kind: 'info', title: text, body: '' });
     this.toast.set(text);
     this.toastTimer = setTimeout(() => this.toast.set(null), 6000);
   }
 
   private addAgentToast(e: AgentToastEvent): void {
+    const nid = this.notifications.add({ kind: e.kind, title: e.title, body: e.body, agentId: e.agentId });
+    // Raised while the owner was away (a macOS banner showed) or with banners
+    // off: it waits in the notification center, no in-app toast.
+    if (e.toast === false) return;
     const id = ++this.agentToastSeq;
-    const next = [...this.agentToasts(), { ...e, id }];
+    const next = [...this.agentToasts(), { ...e, id, nid }];
     next.slice(0, -3).forEach((t) => this.clearAgentToastTimer(t.id));
     this.agentToasts.set(next.slice(-3));
     this.startAgentToastTimer(id);
@@ -975,11 +986,22 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   openAgentToast(t: AgentToast): void {
+    this.notifications.markRead(t.nid);
     this.focusAgent(t.agentId);
     this.dismissAgentToast(t.id);
   }
 
+  /**
+   * The toast's ×: seen, so read. A toast that times out or is pushed out by
+   * newer ones stays unread in the notification center.
+   */
+  closeAgentToast(t: AgentToast): void {
+    this.notifications.markRead(t.nid);
+    this.dismissAgentToast(t.id);
+  }
+
   dismissToast(): void {
+    if (this.toastNid !== undefined) this.notifications.markRead(this.toastNid);
     clearTimeout(this.toastTimer);
     this.toast.set(null);
   }
@@ -1601,6 +1623,8 @@ export class AppComponent implements OnInit, OnDestroy {
    */
   private readonly onKeydown = (e: KeyboardEvent): void => {
     const active = document.activeElement;
+    // The notifications panel takes the first Esc (closes itself).
+    if (e.key === 'Escape' && active?.closest('hmx-notifications .panel')) return;
     if (e.key === 'Escape' && this.settingsOpen()) {
       if (typingInField(active) && !active?.closest('hmx-settings-panel')) return;
       e.preventDefault();
@@ -1766,6 +1790,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Remove an agent row; if it was selected, select the next (else previous, else none) in its workspace. */
   private dropAgent(agentId: string): void {
+    this.notifications.forgetAgent(agentId);
     const ws = this.workspaceOf(agentId);
     if (!ws) return;
     const i = ws.agents.findIndex((a) => a.id === agentId);

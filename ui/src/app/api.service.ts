@@ -273,6 +273,11 @@ export interface AgentToastEvent {
   kind: 'needs-you' | 'done';
   /** hmux plays the alert sound with it (Settings → Play sound). */
   sound: boolean;
+  /**
+   * false: only record it in the notification center (a macOS banner showed
+   * instead, or banners are off). Absent (older backend) shows a toast.
+   */
+  toast?: boolean;
 }
 export interface AgentIdEvent {
   agentId: string;
