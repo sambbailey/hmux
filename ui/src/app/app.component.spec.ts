@@ -710,6 +710,18 @@ describe('AppComponent', () => {
       expect(stub()).toBe(before);
     });
 
+    it('no sidebar tab shows as selected while the board is open', async () => {
+      setup(twoAgents);
+      const f = await render();
+      expect(el(f).querySelector('.selected')).toBeTruthy();
+      btn(f).click();
+      await settle(f);
+      expect(el(f).querySelector('.selected')).toBeNull();
+      tabsBtn(f).click();
+      await settle(f);
+      expect(el(f).querySelector('.selected')).toBeTruthy();
+    });
+
     it('opening board moves focus and makes panes inert', async () => {
       setup(twoAgents);
       const f = await render();

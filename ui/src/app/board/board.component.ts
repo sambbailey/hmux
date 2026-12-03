@@ -294,6 +294,9 @@ export class BoardComponent implements OnInit {
    */
   protected pointerDown(t: TicketDto, e: PointerEvent | MouseEvent): void {
     if (e.button !== 0 || this.press) return;
+    // Stop the press starting a text selection that spreads over the board as the card moves.
+    e.preventDefault();
+    window.getSelection()?.removeAllRanges();
     const el = e.currentTarget as HTMLElement;
     const r = el.getBoundingClientRect();
     this.press = { t, x: e.clientX, y: e.clientY, el, dx: e.clientX - r.left, dy: e.clientY - r.top, pointerId: (e as PointerEvent).pointerId };

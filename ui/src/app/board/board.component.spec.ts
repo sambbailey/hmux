@@ -473,6 +473,15 @@ describe('BoardComponent', () => {
     expect(api.ticketReorder).toHaveBeenCalledWith('w1', [2, 3, 1]);
   });
 
+  it('pressing a card does not start a text selection', async () => {
+    const { el } = await setup(board([ticket(1, 'backlog')]));
+    const card = el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement;
+    const down = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 10, clientY: 10 });
+    card.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    ptr('pointerup', card, 10, 10);
+  });
+
   it('click without movement opens the card', async () => {
     const { el, fixture, api } = await setup(board([ticket(1, 'backlog')]));
     const card = el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement;

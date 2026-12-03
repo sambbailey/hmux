@@ -123,7 +123,7 @@ export type AgentToast = AgentToastEvent & { id: number };
                 <div
                   class="tab"
                   role="presentation"
-                  [class.selected]="a.id === selectedId() && !focusedPane()[a.id] && !openSubFor(a)"
+                  [class.selected]="!boardOpen() && a.id === selectedId() && !focusedPane()[a.id] && !openSubFor(a)"
                   [class.editing]="editingId() === a.id"
                   [attr.data-status]="a.status"
                   [title]="tabTitle(a, i)"
@@ -205,7 +205,7 @@ export type AgentToast = AgentToastEvent & { id: number };
                       <div
                         class="tab mate"
                         role="presentation"
-                        [class.selected]="a.id === selectedId() && focusedPane()[a.id] === t.paneId"
+                        [class.selected]="!boardOpen() && a.id === selectedId() && focusedPane()[a.id] === t.paneId"
                         [attr.data-status]="t.status"
                         [title]="t.name + ' — ' + (t.done ? 'finished' : t.status)"
                         (click)="pickTeammate(a, t.paneId)"
@@ -225,7 +225,7 @@ export type AgentToast = AgentToastEvent & { id: number };
                     <div
                       class="tab mate sub"
                       role="presentation"
-                      [class.selected]="s.id === selectedId()"
+                      [class.selected]="!boardOpen() && s.id === selectedId()"
                       [attr.data-status]="s.status"
                       [title]="subTitle(a, s)"
                       (click)="pickAgent(s.id)"
@@ -256,7 +256,7 @@ export type AgentToast = AgentToastEvent & { id: number };
                   @let cs = chipState(a);
                   @if (cs.chips.length) {
                     @for (c of cs.chips; track c.id) {
-                      <button type="button" class="chip" [class.done]="!c.running" [class.selected]="openSubFor(a)?.id === c.id" [attr.aria-pressed]="openSubFor(a)?.id === c.id" (click)="openSubagent(a, c)" [title]="subagentTitle(c)" [attr.aria-label]="subagentTitle(c)">
+                      <button type="button" class="chip" [class.done]="!c.running" [class.selected]="!boardOpen() && openSubFor(a)?.id === c.id" [attr.aria-pressed]="openSubFor(a)?.id === c.id" (click)="openSubagent(a, c)" [title]="subagentTitle(c)" [attr.aria-label]="subagentTitle(c)">
                         <span class="chip-dot" aria-hidden="true"></span>
                         <span class="name">{{ c.label || c.agentType }}</span>
                         @if (c.running) {
