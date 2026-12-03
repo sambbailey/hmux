@@ -487,6 +487,11 @@ pub fn ticket_delete(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
     eng.delete(project, id)
 }
 
+/// Archive every Done ticket (hidden from the board, kept in storage).
+pub fn ticket_archive_done(eng: &TicketEngine, project: &str) -> Result<usize> {
+    eng.archive_done(project)
+}
+
 pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<TicketDetailDto> {
     let d = eng.detail(project, id)?;
     let stat = match (&d.run, project_repo(eng, project)) {
@@ -776,6 +781,11 @@ pub mod cmds {
     #[tauri::command(async)]
     pub fn ticket_reset(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
         cmd(super::ticket_reset(&engine(&app)?, &workspace_id, id))
+    }
+
+    #[tauri::command(async)]
+    pub fn ticket_archive_done(app: AppHandle, workspace_id: String) -> Result<usize, String> {
+        cmd(super::ticket_archive_done(&engine(&app)?, &workspace_id))
     }
 
     #[tauri::command(async)]

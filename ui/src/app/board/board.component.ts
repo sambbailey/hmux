@@ -7,6 +7,9 @@ import { TicketCardComponent } from './ticket-card.component';
 import { TicketDraftComponent } from './ticket-draft.component';
 import { TicketDrawerComponent } from './ticket-drawer.component';
 
+/** Done tickets shown before "Show more"; each click reveals this many more. */
+const DONE_PAGE = 10;
+
 /** Pixels the pointer must travel before a press becomes a drag. */
 const DRAG_THRESHOLD = 4;
 
@@ -61,6 +64,9 @@ function errText(e: unknown): string {
                     @if (i === 0) {
                       <button type="button" class="add-btn" aria-label="New ticket" title="New ticket" (click)="openDraft()">+</button>
                     }
+                    @if (i === 3 && column(i).length) {
+                      <button type="button" class="add-btn archive-btn" aria-label="Archive all done tickets" title="Archive all done tickets" (click)="archiveDone()">Archive all</button>
+                    }
                   </h2>
                   <div class="cards">
                     @if (i === 0 && formOpen()) {
@@ -73,13 +79,16 @@ function errText(e: unknown): string {
                         [creating]="creating()" [error]="createError()" (create)="create()" (cancel)="resetForm()"
                       />
                     }
-                    @for (t of column(i); track t.id) {
+                    @for (t of visible(i); track t.id) {
                       <hmx-ticket-card
                         [attr.data-id]="t.id" [ticket]="t" [now]="now()" [maxRetries]="maxRetries()"
                         [agentSinceMs]="t.agentId ? (agentSince()[t.agentId] ?? null) : null"
                         [class.lifted]="dragged()?.id === t.id" [class.insert-before]="overCard() === t.id"
                         (pointerdown)="pointerDown(t, $event)" (click)="cardClick(t)"
                       />
+                    }
+                    @if (i === 3 && column(i).length > visible(i).length) {
+                      <button type="button" class="more-btn" (click)="showMore()">Show more ({{ column(i).length - visible(i).length }})</button>
                     }
                   </div>
                 </section>
@@ -138,6 +147,9 @@ function errText(e: unknown): string {
     }
     .add-btn { float: right; width: 22px; height: 22px; margin: -4px -6px 0 0; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-3); font-size: calc(17px * var(--text-scale, 1)); line-height: 1; text-transform: none; }
     .add-btn:hover { background: var(--hover); color: var(--text); }
+    .archive-btn { width: auto; padding: 0 6px; font-size: calc(11px * var(--text-scale, 1)); letter-spacing: normal; text-transform: none; font-weight: 400; }
+    .more-btn { align-self: flex-end; flex: none; padding: 2px 6px; border: 0; border-radius: 4px; background: transparent; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
+    .more-btn:hover { background: var(--hover); color: var(--text); }
     .col-title .n { margin-left: 4px; font-weight: 400; font-variant-numeric: tabular-nums; }
     .col.over { border-color: var(--accent); }
     hmx-ticket-card { touch-action: none; user-select: none; -webkit-user-select: none; }
@@ -221,8 +233,12 @@ export class BoardComponent implements OnInit {
     for (const t of this.board()?.tickets ?? []) {
       cols[t.state === 'blocked' ? 1 : Math.max(0, COLUMN_STATE.indexOf(t.state))].push(t);
     }
+    // Done: most recently finished first.
+    cols[3].sort((a, b) => b.updatedMs - a.updatedMs);
     return cols;
   });
+  /** How many Done tickets are shown (grows by `DONE_PAGE` per "Show more"). */
+  private readonly doneShown = signal(DONE_PAGE);
 
   ngOnInit(): void {
     this.svc.open(this.workspaceId(), (m) => this.notify.emit(m)).catch((e) => this.notify.emit(errText(e)));
@@ -256,6 +272,24 @@ export class BoardComponent implements OnInit {
 
   protected column(i: number): TicketDto[] {
     return this.byColumn()[i] ?? [];
+  }
+
+  /** The cards shown in a column: Done is capped until "Show more". */
+  protected visible(i: number): TicketDto[] {
+    const c = this.column(i);
+    return i === 3 ? c.slice(0, this.doneShown()) : c;
+  }
+
+  protected showMore(): void {
+    this.doneShown.update((n) => n + DONE_PAGE);
+  }
+
+  /** Archive every Done ticket (after a native confirm); the board refetches. */
+  protected archiveDone(): void {
+    const n = this.column(3).length;
+    void this.run(() =>
+      this.confirmThen(`Archive ${n} done ticket${n === 1 ? '' : 's'}? They are hidden from the board.`, 'Archive', () => this.svc.archiveDone()),
+    );
   }
 
   protected toggleDraft(): void {

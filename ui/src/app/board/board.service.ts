@@ -203,6 +203,9 @@ export class BoardService {
   reset(id: number): Promise<void> {
     return this.act(() => this.api.ticketReset(this.id(), id));
   }
+  archiveDone(): Promise<void> {
+    return this.act(() => this.api.ticketArchiveDone(this.id()).then(() => undefined));
+  }
   remove(id: number): Promise<void> {
     return this.act(() => this.api.ticketDelete(this.id(), id));
   }
