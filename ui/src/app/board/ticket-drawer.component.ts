@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRender, computed, effect, inject, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRender, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, TicketEventDto } from '../api.service';
 import { renderMarkdown } from '../markdown';
 
@@ -150,6 +150,18 @@ export const DRAWER_STYLES = `
           <div class="desc" [innerHTML]="acceptanceHtml()"></div>
         </section>
       }
+      @if (ticket().screenshots?.length) {
+        <section>
+          <h3 class="sec-title">Screenshots</h3>
+          <div class="shots" role="list" aria-label="Screenshots">
+            @for (p of ticket().screenshots; track p) {
+              <div class="shot" role="listitem" [title]="p">
+                @if (previews()[p]; as src) { <img [src]="src" alt="Screenshot" /> }
+              </div>
+            }
+          </div>
+        </section>
+      }
       @if (lastCheck(); as c) {
         <section>
           <details class="check">
@@ -215,6 +227,9 @@ export const DRAWER_STYLES = `
     .when { flex: none; width: 5.5em; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
     .label { color: var(--text); }
     .detail { color: var(--text-2); overflow-wrap: anywhere; white-space: pre-wrap; }
+    .shots { display: flex; flex-wrap: wrap; gap: 8px; }
+    .shot { width: 120px; height: 80px; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; background: var(--hover); }
+    .shot img { display: block; width: 100%; height: 100%; object-fit: cover; }
   `,
 })
 export class TicketDrawerComponent {
@@ -245,6 +260,8 @@ export class TicketDrawerComponent {
   /** Deleting will tear down an agent, worktree and branch. */
   protected readonly hasRun = computed(() => !['backlog', 'done'].includes(this.ticket().state));
   protected readonly summary = checkSummary;
+  /** Screenshot thumbnails (data URLs) by path. */
+  protected readonly previews = signal<Record<string, string>>({});
   private seq = 0;
   private alive = true;
   private deciding = false;
@@ -256,6 +273,18 @@ export class TicketDrawerComponent {
     effect(() => {
       const t = this.ticket();
       void this.load(t);
+    });
+    effect(() => {
+      const paths = this.ticket().screenshots ?? [];
+      untracked(() => {
+        for (const p of paths) {
+          if (p in this.previews()) continue;
+          this.api
+            .imagePreview(p)
+            .then((src) => this.previews.update((m) => ({ ...m, [p]: src })))
+            .catch(() => {});
+        }
+      });
     });
   }
 

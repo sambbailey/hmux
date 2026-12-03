@@ -774,15 +774,19 @@ export class MockHmuxApi implements Api {
       maxConcurrent: 2,
     };
   }
-  async ticketCreate(workspaceId: string, title: string, description: string, acceptance: string): Promise<TicketDto> {
+  async pickImages(): Promise<string[]> {
+    return [`/tmp/hmux-mock/picked-${Date.now()}.png`];
+  }
+  async ticketCreate(workspaceId: string, title: string, description: string, acceptance: string, screenshots: string[] = []): Promise<TicketDto> {
     if (!title.trim()) throw 'a ticket needs a title';
+    if (screenshots.length > 5) throw 'a ticket can have at most 5 screenshots';
     const b = this.boardOf(workspaceId);
     const now = Date.now();
     const t: TicketDto = {
       id: this.nextTicket++, title: title.trim(), description, acceptance, state: 'backlog', subStatus: null,
       position: b.length, blockedKind: null, blockedDetail: null, createdByLabel: null, proposed: false,
       progress: null, behindBase: false, createdMs: now, updatedMs: now, agentId: null, branch: null,
-      diffStat: null, checksFailing: false, retries: 0,
+      diffStat: null, checksFailing: false, retries: 0, screenshots: [...screenshots],
     };
     b.push(t);
     this.boardChanged(workspaceId);

@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, effect, inject, input, output, signal } from '@angular/core';
 import { HmuxApi, TicketDto, TicketState } from '../api.service';
 import { chatPaths } from '../drop';
-import { BoardDraft, BoardService } from './board.service';
+import { BoardDraft, BoardService, MAX_SCREENSHOTS, isScreenshot } from './board.service';
 import { ReviewDrawerComponent } from './review-drawer.component';
 import { TicketCardComponent } from './ticket-card.component';
 import { TicketDraftComponent } from './ticket-draft.component';
@@ -68,6 +68,7 @@ function errText(e: unknown): string {
                         [title]="draft().title" (titleChange)="patch({ title: $event })"
                         [description]="draft().description" (descriptionChange)="patch({ description: $event })"
                         [acceptance]="draft().acceptance" (acceptanceChange)="patch({ acceptance: $event })"
+                        [screenshots]="draft().screenshots" (screenshotsChange)="patch({ screenshots: $event })"
                         [expanded]="draft().expanded" (expandedChange)="patch({ expanded: $event })"
                         [creating]="creating()" [error]="createError()" (create)="create()" (cancel)="resetForm()"
                       />
@@ -207,11 +208,23 @@ export class BoardComponent implements OnInit {
   ngOnInit(): void {
     this.svc.open(this.workspaceId(), (m) => this.notify.emit(m)).catch((e) => this.notify.emit(errText(e)));
     const tick = setInterval(() => this.now.set(Date.now()), 1000);
-    // A file dropped while the form is open adds its path to the description (the agent reads it).
+    // A file dropped while the form is open: images become screenshots (while
+    // there is room); anything else adds its path to the description (the agent reads it).
     const un = this.api.onFileDrop((e) => {
       if (e.type === 'drop' && this.formOpen() && e.paths.length) {
-        const d = this.draft().description;
-        this.patch({ description: (d && !d.endsWith('\n') ? d + '\n' : d) + chatPaths(e.paths) });
+        const shots = [...this.draft().screenshots];
+        const rest: string[] = [];
+        for (const p of e.paths) {
+          if (isScreenshot(p) && shots.length < MAX_SCREENSHOTS) {
+            if (!shots.includes(p)) shots.push(p);
+          } else rest.push(p);
+        }
+        const patch: Partial<BoardDraft> = { screenshots: shots };
+        if (rest.length) {
+          const d = this.draft().description;
+          patch.description = (d && !d.endsWith('\n') ? d + '\n' : d) + chatPaths(rest);
+        }
+        this.patch(patch);
       }
     });
     this.destroyRef.onDestroy(() => {
@@ -251,7 +264,7 @@ export class BoardComponent implements OnInit {
     this.creating.set(true);
     this.createError.set('');
     try {
-      await this.svc.create(d.title, d.description, d.acceptance);
+      await this.svc.create(d.title, d.description, d.acceptance, d.screenshots);
       this.resetForm();
     } catch (e) {
       this.createError.set(errText(e));

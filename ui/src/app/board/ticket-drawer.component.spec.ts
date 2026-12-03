@@ -31,6 +31,7 @@ async function setup(t: TicketDto, detail: Partial<TicketDetailDto> = {}, acp: A
     ticketDelete: vi.fn(async () => {}),
     acpState: vi.fn(async () => acp),
     acpPermission: vi.fn(async () => {}),
+    imagePreview: vi.fn(async (p: string) => `data:image/png;base64,${btoa(p)}`),
   };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
   const f = TestBed.createComponent(TicketDrawerComponent);
@@ -68,6 +69,19 @@ describe('TicketDrawerComponent', () => {
     expect(rows[3]).toContain('sqlite');
     expect(rows[4]).toContain('Checks failed');
     expect(rows[5]).toContain('kaput');
+  });
+
+  it('shows the ticket screenshots as thumbnails', async () => {
+    const { el, f, api } = await setup(ticket({ screenshots: ['/s/screenshot-1.png', '/s/screenshot-2.png'] }));
+    await flush(f);
+    const imgs = [...el.querySelectorAll<HTMLImageElement>('.shot img')];
+    expect(imgs.map((i) => i.src)).toEqual([`data:image/png;base64,${btoa('/s/screenshot-1.png')}`, `data:image/png;base64,${btoa('/s/screenshot-2.png')}`]);
+    expect(api.imagePreview).toHaveBeenCalledTimes(2);
+  });
+
+  it('no screenshots section without screenshots', async () => {
+    const { el } = await setup(ticket());
+    expect(el.textContent).not.toContain('Screenshots');
   });
 
   it('renders the description as markdown', async () => {
