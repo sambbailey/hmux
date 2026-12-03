@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, inject, input, output, signal } from '@angular/core';
 import { HmuxApi, TicketDto, TicketState } from '../api.service';
 import { chatPaths } from '../drop';
+import { BoardSettingsComponent } from './board-settings.component';
 import { BoardService } from './board.service';
 import { ReviewDrawerComponent } from './review-drawer.component';
 import { TicketCardComponent } from './ticket-card.component';
@@ -21,7 +22,7 @@ function errText(e: unknown): string {
  */
 @Component({
   selector: 'hmx-board',
-  imports: [TicketCardComponent, TicketDrawerComponent, ReviewDrawerComponent],
+  imports: [BoardSettingsComponent, TicketCardComponent, TicketDrawerComponent, ReviewDrawerComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1' },
   template: `
@@ -33,14 +34,17 @@ function errText(e: unknown): string {
         }
       }
       <span class="spacer"></span>
-      @if (board()?.isGit) {
+      @if (board()?.isGit && !settingsOpen()) {
         <button type="button" class="new-btn" [attr.aria-expanded]="formOpen()" (click)="formOpen.set(!formOpen())">New ticket</button>
       }
+      <button type="button" class="settings-btn" [attr.aria-pressed]="settingsOpen()" (click)="settingsOpen.set(!settingsOpen())">Settings</button>
       <button type="button" class="close" title="Close (Esc)" aria-label="Close board" (click)="closed.emit()">
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
       </button>
     </header>
-    @if (board(); as b) {
+    @if (settingsOpen()) {
+      <div class="settings"><hmx-board-settings [workspaceId]="workspaceId()" /></div>
+    } @else if (board(); as b) {
       @if (!b.isGit) {
         <div class="empty">
           <h2>This project needs a git repo for the board</h2>
@@ -94,11 +98,11 @@ function errText(e: unknown): string {
     .name { font-weight: 600; color: var(--text); }
     .count { color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .spacer { flex: 1; }
-    .new-btn, .secondary, .create {
+    .new-btn, .settings-btn, .secondary, .create {
       min-height: 26px; padding: 0 10px; border: 1px solid var(--field-border); border-radius: 6px; background: transparent;
       color: var(--text-2); font-size: calc(12px * var(--text-scale, 1));
     }
-    .new-btn:hover, .secondary:hover { background: var(--hover); color: var(--text); }
+    .new-btn:hover, .settings-btn:hover, .secondary:hover { background: var(--hover); color: var(--text); }
     .create { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); font-weight: 500; }
     .create:disabled { opacity: 0.4; }
     .close { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); }
@@ -121,6 +125,8 @@ function errText(e: unknown): string {
       text-transform: uppercase; letter-spacing: 0.06em;
     }
     .cards { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+    .settings { flex: 1; min-height: 0; overflow: auto; padding: 0 24px 24px; }
+    .settings-btn[aria-pressed='true'] { background: var(--selected); color: var(--text); }
     .empty { margin: auto; text-align: center; color: var(--text-3); }
     .empty h2 { margin: 0 0 4px; font-size: calc(14px * var(--text-scale, 1)); font-weight: 600; color: var(--text-2); }
     .empty p { margin: 0; }
@@ -144,6 +150,7 @@ export class BoardComponent implements OnInit {
   /** Show this agent's tab (the app selects it and closes the board). */
   readonly openTab = output<string>();
 
+  protected readonly settingsOpen = signal(false);
   protected readonly board = this.svc.board;
   protected readonly maxRetries = this.svc.maxRetries;
   protected readonly now = signal(Date.now());

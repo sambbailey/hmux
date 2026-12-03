@@ -60,6 +60,15 @@ async function settle(f: { detectChanges(): void; whenStable(): Promise<unknown>
 describe('SettingsPanelComponent', () => {
   afterEach(() => vi.useRealTimers());
 
+  it('Board section hosts the global board settings', async () => {
+    const boardConfigGet = vi.fn(async () => ({ effective: { auto_start: true }, overridden: [] }));
+    const { f, el } = setup({ boardConfigGet });
+    await settle(f);
+    await nav(f, 'Board');
+    expect(el.querySelector('hmx-board-settings')).toBeTruthy();
+    expect(boardConfigGet).toHaveBeenCalledWith(undefined);
+  });
+
   it('is a modal dialog with a section nav, showing one section at a time', async () => {
     const { f, el } = setup();
     await settle(f);
@@ -67,7 +76,7 @@ describe('SettingsPanelComponent', () => {
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(el.querySelector('#settings-title')!.textContent).toBe('Settings');
     const items = Array.from(el.querySelectorAll('.nav-item')).map((b) => b.textContent!.trim());
-    expect(items).toEqual(['Agents', 'Notifications', 'Appearance', 'About']);
+    expect(items).toEqual(['Agents', 'Board', 'Notifications', 'Appearance', 'About']);
     const heads = () => Array.from(el.querySelectorAll('h2')).map((h) => h.textContent!.trim());
     expect(heads()).toEqual(['Agents']);
     expect(el.querySelector('.nav-item.active')!.getAttribute('aria-current')).toBe('page');

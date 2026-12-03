@@ -51,6 +51,18 @@ describe('BoardComponent', () => {
     expect(titles).toEqual(['Todo', 'Doing', 'Check', 'Shipped']);
   });
 
+  it('settings button swaps the columns for this project\'s board settings', async () => {
+    const boardConfigGet = vi.fn(async () => ({ effective: { auto_start: true }, overridden: [] }));
+    const { fixture, el } = await setup(board([]), { boardConfigGet });
+    expect(el.querySelector('hmx-board-settings')).toBeNull();
+    (el.querySelector('.settings-btn') as HTMLElement).click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(el.querySelector('.cols')).toBeNull();
+    expect(el.querySelector('hmx-board-settings')).toBeTruthy();
+    expect(boardConfigGet).toHaveBeenCalledWith('w1');
+  });
+
   it('blocked card shows needs-you in progress column', async () => {
     const { el } = await setup(board([ticket(1, 'blocked', { blockedKind: 'question' }), ticket(2, 'in_progress')]));
     const cols = el.querySelectorAll('.col');
