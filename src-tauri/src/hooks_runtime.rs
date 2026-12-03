@@ -420,6 +420,15 @@ pub fn handle_msg_with(
         eventlog::log(format!("done banner suppressed {} (subagent)", msg.agent_id));
         alert = None;
     }
+    // A ticket's tab already notified when the ticket went to review: its own
+    // "Finished" would be a second alert for the same thing. Plain agents keep it.
+    if matches!(alert, Some(Alert::Done { .. })) {
+        let is_ticket = lock(&state.is_ticket_tab).clone();
+        if is_ticket.is_some_and(|f| f(&msg.agent_id)) {
+            eventlog::log(format!("done banner suppressed {} (ticket tab)", msg.agent_id));
+            alert = None;
+        }
+    }
     let claude_active = agent.claude_active;
     if claude_active != was_active {
         eventlog::log(format!("claude_active {} {was_active} → {claude_active}", msg.agent_id));
@@ -925,6 +934,30 @@ mod tests {
         assert!(sink.2.is_empty());
         handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
         assert_eq!(f.banners.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn ticket_tab_done_raises_no_alert_but_needs_you_still_does() {
+        let f = fixture();
+        let agent = f.agent.clone();
+        *f.state.is_ticket_tab.lock().unwrap() = Some(Arc::new(move |id: &str| id == agent));
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, HookEvent::Stopped { last_message: Some("done".into()) }), &mut sink);
+        assert!(f.banners.lock().unwrap().is_empty());
+        assert!(sink.2.is_empty());
+        assert_eq!(sink.0.last().map(|s| s.1), Some(Status::Done));
+        handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
+        assert_eq!(f.banners.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn non_ticket_tab_done_still_alerts_when_probe_set() {
+        let f = fixture();
+        *f.state.is_ticket_tab.lock().unwrap() = Some(Arc::new(|_: &str| false));
+        set_view(&f, false, true);
+        let mut sink = RecSink::default();
+        handle_msg(&f.state, msg(&f.agent, HookEvent::Stopped { last_message: Some("done".into()) }), &mut sink);
+        assert_eq!(sink.2.len(), 1);
     }
 
     #[test]

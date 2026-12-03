@@ -89,6 +89,9 @@ pub struct CoreState {
     /// The `hmux-hook` sidecar terminal Claude tabs run as their MCP server
     /// (board tools); unset: they launch without one.
     pub board_hook: Mutex<Option<PathBuf>>,
+    /// Says whether a tab is a ticket's (it ever worked one). Such a tab raises
+    /// no "Finished" alert: moving the ticket to review already notified.
+    pub is_ticket_tab: Mutex<Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>>,
 }
 
 impl CoreState {
@@ -104,6 +107,7 @@ impl CoreState {
             lead_claude: Mutex::new(Default::default()),
             sound_gate: Default::default(),
             board_hook: Mutex::new(None),
+            is_ticket_tab: Mutex::new(None),
             paths,
         }
     }

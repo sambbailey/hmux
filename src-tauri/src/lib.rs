@@ -253,6 +253,10 @@ fn start_ticket_board(app: &tauri::App, rt: &acp_runtime::AcpRuntime) {
             // reconcile never races a live call.
             engine.reconcile_all();
             rt.set_ticket_tools(Arc::new(engine.clone()));
+            let probe = engine.clone();
+            *lock(&app.state::<AppState>().core.is_ticket_tab) = Some(Arc::new(move |id: &str| {
+                acp_runtime::TicketTools::has_ticket_history(&probe, id)
+            }));
             app.manage(engine);
         }
         Err(e) => eventlog::log(format!("ticket board off: {e:#}")),
