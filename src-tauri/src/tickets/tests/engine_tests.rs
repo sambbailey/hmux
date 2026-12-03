@@ -47,6 +47,16 @@ fn env_with(cfg: Value, project_dir: Option<&dyn Fn(&Path) -> std::path::PathBuf
     let repo = tempfile::tempdir().unwrap();
     let wt = tempfile::tempdir().unwrap();
     run_git(repo.path(), &["init", "-q", "-b", "main"]);
+    // The engine's own merges commit without `-c` overrides: pin identity,
+    // signing and hooks in the repo so CI (no global identity) behaves.
+    for (k, v) in [
+        ("user.name", "t"),
+        ("user.email", "t@t"),
+        ("commit.gpgsign", "false"),
+        ("core.hooksPath", "/dev/null"),
+    ] {
+        run_git(repo.path(), &["config", k, v]);
+    }
     std::fs::write(repo.path().join("a.txt"), "a\n").unwrap();
     run_git(repo.path(), &["add", "."]);
     run_git(repo.path(), &["commit", "-q", "-m", "init"]);
