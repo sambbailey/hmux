@@ -72,7 +72,7 @@ function typingInField(el: Element | null): boolean {
 }
 
 /** An agent alert toast with a local id for keyed rendering and timers, and its notification center entry. */
-export type AgentToast = AgentToastEvent & { id: number; nid: number };
+export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: number };
 
 @Component({
   selector: 'app-root',
@@ -950,12 +950,13 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private addAgentToast(e: AgentToastEvent): void {
-    const nid = this.notifications.add({ kind: e.kind, title: e.title, body: e.body, agentId: e.agentId });
+    const nid = this.notifications.add({ kind: e.kind, title: e.title, body: e.body, ...(e.agentId ? { agentId: e.agentId } : {}) });
     // Raised while the owner was away (a macOS banner showed) or with banners
-    // off: it waits in the notification center, no in-app toast.
-    if (e.toast === false) return;
+    // off, or about no tab: it waits in the notification center, no in-app toast.
+    const agentId = e.agentId;
+    if (e.toast === false || !agentId) return;
     const id = ++this.agentToastSeq;
-    const next = [...this.agentToasts(), { ...e, id, nid }];
+    const next = [...this.agentToasts(), { ...e, agentId, id, nid }];
     next.slice(0, -3).forEach((t) => this.clearAgentToastTimer(t.id));
     this.agentToasts.set(next.slice(-3));
     this.startAgentToastTimer(id);
@@ -1723,6 +1724,8 @@ export class AppComponent implements OnInit, OnDestroy {
       });
     }
     this.liveStatus.clear();
+    // Saved notifications (from before a restart) can't open tabs that are gone.
+    this.notifications.keepAgents(new Set(list.flatMap((w) => w.agents.map((a) => a.id))));
     for (const w of list) {
       const mine = this.lastAgent[w.id];
       if (mine && w.agents.some((a) => a.id === mine)) continue;
@@ -1776,6 +1779,7 @@ export class AppComponent implements OnInit, OnDestroy {
     delete this.lastAgent[id];
     if (this.editingWsId() === id) this.editingWsId.set(null);
     if (list[i].agents.some((a) => a.id === this.editingId())) this.editingId.set(null);
+    for (const a of list[i].agents) this.notifications.forgetAgent(a.id);
     this.workspaces.set(list.filter((w) => w.id !== id));
     if (!shown) return;
     // The backend selected the same neighbour when it removed the workspace.

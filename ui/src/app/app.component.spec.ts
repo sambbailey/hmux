@@ -9,7 +9,10 @@ import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.se
 import { vi } from 'vitest';
 import { MODELS, ModelChoice } from './model';
 import { BoardComponent } from './board/board.component';
-import { NotificationCenter } from './notifications.service';
+import { NOTIFICATIONS_KEY, NotificationCenter } from './notifications.service';
+
+// The notification center persists to localStorage; start each test empty.
+beforeEach(() => localStorage.removeItem(NOTIFICATIONS_KEY));
 
 @Component({ selector: 'hmx-terminal-pane', template: '' })
 class StubPane {
@@ -769,6 +772,48 @@ describe('AppComponent', () => {
           h['removed']({ agentId: 'a2' });
           f.detectChanges();
           expect(center().items().map((n) => [n.title, n.agentId])).toEqual([['T1', undefined]]);
+        });
+
+        it('a_removed_workspace_unlinks_its_agents_entries', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          h['toast'](ev(1));
+          h['wsRemoved']({ workspaceId: 'w1' });
+          f.detectChanges();
+          expect(center().items().map((n) => [n.title, n.agentId])).toEqual([['T1', undefined]]);
+        });
+
+        it('an_alert_with_no_agent_goes_only_to_the_center_without_a_link', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          h['toast']({ title: 'T-7 needs you', body: 'Fix it', kind: 'needs-you', sound: false, toast: false });
+          h['toast']({ title: 'T-8 is ready for review', body: 'X', kind: 'done', sound: false });
+          f.detectChanges();
+          expect(stack(f).length).toBe(0);
+          expect(center().items().map((n) => [n.title, n.agentId, n.read])).toEqual([
+            ['T-8 is ready for review', undefined, false],
+            ['T-7 needs you', undefined, false],
+          ]);
+        });
+
+        it('saved_entries_survive_a_restart_and_lose_links_to_tabs_that_are_gone', async () => {
+          localStorage.setItem(
+            NOTIFICATIONS_KEY,
+            JSON.stringify([
+              { id: 2, kind: 'needs-you', title: 'live', body: '', agentId: 'a2', at: 2, read: false },
+              { id: 1, kind: 'done', title: 'gone', body: '', agentId: 'old', at: 1, read: true },
+            ]),
+          );
+          setup(twoAgents);
+          const f = await render();
+          await settle(f);
+          expect(center().items().map((n) => [n.title, n.agentId, n.read])).toEqual([
+            ['live', 'a2', false],
+            ['gone', undefined, true],
+          ]);
+          expect(badge(f)!.textContent!.trim()).toBe('1');
+          // The pruned link is saved too.
+          expect(JSON.parse(localStorage.getItem(NOTIFICATIONS_KEY)!)[1].agentId).toBeUndefined();
         });
       });
     });
