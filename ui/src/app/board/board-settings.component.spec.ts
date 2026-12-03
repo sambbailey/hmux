@@ -5,7 +5,7 @@ import { BoardSettingsComponent } from './board-settings.component';
 
 const EFFECTIVE: Record<string, unknown> = {
   auto_start: true, max_concurrent: 2, base_branch: null, check_command: '', check_timeout_secs: 900,
-  max_check_retries: 3, setup_command: '', model: null, effort: null, permission_mode: 'default',
+  max_check_retries: 3, setup_command: '', model: null, effort: null, advisor_enabled: false, advisor_model: 'claude-opus-5-5', permission_mode: 'default',
   blocked_after_secs: 120, allow_subagents: true, allow_teams: false, agent_ticket_mode: 'auto',
   max_created_per_run: 5, max_nudges: 1, ask_timeout_secs: 600, confirm_timeout_secs: 600, branch_template: 'hmux/t-{{id}}-{{slug}}',
   worktree_root: null, merge_style: 'no_ff', merge_message_template: 'T-{{id}}: {{title}}',
@@ -146,6 +146,13 @@ describe('BoardSettingsComponent', () => {
     done.click();
     await settle(f);
     expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { notify_on: ['blocked', 'review', 'done'] });
+  });
+
+  it('advisor switch saves advisor_enabled', async () => {
+    const { el, api, f } = await setup(undefined);
+    row(el, 'advisor_enabled').querySelector<HTMLButtonElement>('button.switch')!.click();
+    await settle(f);
+    expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { advisor_enabled: true });
   });
 
   it('prompts list their variables', async () => {

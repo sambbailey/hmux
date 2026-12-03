@@ -139,7 +139,7 @@ impl TicketHost for AppTicketHost {
             &id.0,
             StartPicks {
                 mode: Some(cfg.permission_mode.acp_id().to_string()),
-                model: cfg.model.clone(),
+                model: cfg.agent_model(),
                 effort: cfg.effort.clone(),
             },
         );

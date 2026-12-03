@@ -61,6 +61,11 @@ pub enum OnRestart {
     AutoResume,
 }
 
+/// Model a ticket agent works on in advisor mode when `model` is unset.
+pub const ADVISOR_BASE_MODEL: &str = "claude-sonnet-5-5";
+/// Default model consulted in advisor mode.
+pub const DEFAULT_ADVISOR_MODEL: &str = "claude-opus-5-5";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BoardConfig {
@@ -75,6 +80,11 @@ pub struct BoardConfig {
     /// `None` = hmux's Claude-tab default.
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Advisor mode: the agent works on a cheaper model ([`ADVISOR_BASE_MODEL`]
+    /// unless `model` is set) and consults `advisor_model` only when needed.
+    pub advisor_enabled: bool,
+    /// The model the agent consults (via a subagent) in advisor mode.
+    pub advisor_model: String,
     pub permission_mode: PermissionMode,
     pub blocked_after_secs: u64,
     pub allow_subagents: bool,
@@ -117,6 +127,8 @@ impl Default for BoardConfig {
             setup_command: String::new(),
             model: None,
             effort: None,
+            advisor_enabled: false,
+            advisor_model: DEFAULT_ADVISOR_MODEL.to_string(),
             permission_mode: PermissionMode::BypassPermissions,
             blocked_after_secs: 120,
             allow_subagents: true,
@@ -145,6 +157,18 @@ impl Default for BoardConfig {
             checks_failed_prompt: prompt::DEFAULT_CHECKS_FAILED.to_string(),
             rebase_prompt: prompt::DEFAULT_REBASE.to_string(),
             send_back_prompt: prompt::DEFAULT_SEND_BACK.to_string(),
+        }
+    }
+}
+
+impl BoardConfig {
+    /// The model a ticket's agent starts on: `model`, or in advisor mode the
+    /// cheaper [`ADVISOR_BASE_MODEL`] when none is set.
+    pub fn agent_model(&self) -> Option<String> {
+        match &self.model {
+            Some(m) => Some(m.clone()),
+            None if self.advisor_enabled => Some(ADVISOR_BASE_MODEL.to_string()),
+            None => None,
         }
     }
 }
@@ -186,6 +210,9 @@ pub fn validate(c: &BoardConfig) -> Result<(), Vec<(String, String)>> {
     }
     if c.blocked_after_secs < 1 {
         bad("blocked_after_secs", "must be at least 1");
+    }
+    if !hmux_core::models::valid_model(&c.advisor_model) {
+        bad("advisor_model", "must be opus, sonnet, haiku or a claude-… model id");
     }
     if c.columns.len() != 4 {
         bad("columns", "must have exactly 4 names");
@@ -305,6 +332,22 @@ mod tests {
         assert!(!c.allow_teams && c.allow_subagents);
         assert_eq!(c.notify_on, vec![TicketState::Blocked, TicketState::Review]);
         assert_eq!(c.columns, ["Backlog", "In Progress", "Review", "Done"]);
+        assert!(validate(&c).is_ok());
+    }
+
+    #[test]
+    fn advisor_defaults_and_agent_model() {
+        let mut c = BoardConfig::default();
+        assert!(!c.advisor_enabled);
+        assert_eq!(c.advisor_model, "claude-opus-5-5");
+        assert_eq!(c.agent_model(), None, "off: model untouched");
+        c.advisor_enabled = true;
+        assert_eq!(c.agent_model().as_deref(), Some("claude-sonnet-5-5"));
+        c.model = Some("haiku".into());
+        assert_eq!(c.agent_model().as_deref(), Some("haiku"), "explicit model wins");
+        c.advisor_model = "gpt".into();
+        assert!(validate(&c).is_err());
+        c.advisor_model = "opus".into();
         assert!(validate(&c).is_ok());
     }
 

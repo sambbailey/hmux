@@ -42,6 +42,7 @@ pub(super) fn vars(
         allow_subagents: cfg.allow_subagents,
         allow_teams: cfg.allow_teams,
         screenshots: t.screenshots.clone(),
+        advisor_model: cfg.advisor_enabled.then(|| cfg.advisor_model.clone()),
     }
 }
 

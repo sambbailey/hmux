@@ -20,6 +20,7 @@ Rules:
 - Run `{{check_command}}` yourself before submitting, and fix what it reports.
 - If something is genuinely ambiguous, call `ticket_ask` instead of guessing.
 - Subagents allowed: {{allow_subagents}}. Teams allowed: {{allow_teams}}.
+{{advisor}}
 - For follow-up work outside this ticket's scope, call `ticket_create` rather than doing it here.
 - When finished, call `ticket_submit_for_review` with a summary of what changed and how you verified it.
 ";
@@ -69,6 +70,8 @@ pub struct PromptVars {
     pub allow_teams: bool,
     /// Stored screenshot paths; `{{screenshots}}` lists them one per line.
     pub screenshots: Vec<String>,
+    /// Advisor mode's model; `None` when the advisor is off.
+    pub advisor_model: Option<String>,
 }
 
 fn yes_no(b: bool) -> &'static str {
@@ -92,6 +95,14 @@ fn lookup(v: &PromptVars, name: &str) -> Option<String> {
         "output" => v.output.clone(),
         "allow_subagents" => yes_no(v.allow_subagents).to_string(),
         "allow_teams" => yes_no(v.allow_teams).to_string(),
+        "advisor" => match &v.advisor_model {
+            Some(m) => format!(
+                "- Advisor: you work on a cheaper model. For a hard call (architecture, a subtle bug, \
+a risky change, or when you are stuck), spawn a subagent with model `{m}` and ask it; \
+otherwise do the work yourself. Do not consult it for routine edits."
+            ),
+            None => String::new(),
+        },
         "screenshots" => v.screenshots.iter().map(|p| format!("\n- {p}")).collect(),
         _ => return None,
     })
@@ -108,6 +119,9 @@ pub fn render(template: &str, v: &PromptVars) -> String {
             continue;
         }
         if v.screenshots.is_empty() && line.contains("{{screenshots}}") {
+            continue;
+        }
+        if v.advisor_model.is_none() && line.trim() == "{{advisor}}" {
             continue;
         }
         let mut rest = line;
@@ -168,6 +182,7 @@ mod tests {
             allow_subagents: true,
             allow_teams: false,
             screenshots: Vec::new(),
+            advisor_model: None,
         }
     }
 
@@ -188,6 +203,17 @@ mod tests {
             render("{{description}} {{allow_subagents}} {{allow_teams}} {{", &v),
             "see {{notes}} yes no {{"
         );
+    }
+
+    #[test]
+    fn advisor_line_only_when_enabled() {
+        let mut v = vars();
+        let off = render(DEFAULT_PROMPT, &v);
+        assert!(!off.contains("Advisor") && !off.contains("{{advisor}}"));
+        assert!(off.contains("Teams allowed: no.\n- For follow-up"));
+        v.advisor_model = Some("claude-opus-5-5".into());
+        let on = render(DEFAULT_PROMPT, &v);
+        assert!(on.contains("- Advisor:") && on.contains("`claude-opus-5-5`"));
     }
 
     #[test]

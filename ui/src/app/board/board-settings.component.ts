@@ -25,6 +25,7 @@ interface Group {
 const opt = (pairs: [string, string][]): SelectOption[] => pairs.map(([value, label]) => ({ value, label }));
 
 const MODEL_OPTIONS: SelectOption[] = DEFAULT_MODEL_CHOICES.map((m) => ({ value: m.value ?? '', label: m.label }));
+const ADVISOR_OPTIONS: SelectOption[] = MODEL_OPTIONS.filter((o) => o.value !== '');
 const EFFORT_OPTIONS: SelectOption[] = [{ value: '', label: 'Not set' }, ...EFFORTS.map((e) => ({ value: e.value, label: e.label }))];
 
 const STATES: { value: TicketState; label: string }[] = [
@@ -38,7 +39,7 @@ const STATES: { value: TicketState; label: string }[] = [
 /** Template variables a prompt may use. */
 export const PROMPT_VARS = [
   '{{id}}', '{{title}}', '{{description}}', '{{acceptance}}', '{{notes}}', '{{base_branch}}',
-  '{{check_command}}', '{{branch}}', '{{output}}', '{{allow_subagents}}', '{{allow_teams}}', '{{screenshots}}',
+  '{{check_command}}', '{{branch}}', '{{output}}', '{{allow_subagents}}', '{{allow_teams}}', '{{screenshots}}', '{{advisor}}',
 ];
 
 /** One control per `BoardConfig` key (src-tauri/src/tickets/config.rs). */
@@ -57,6 +58,8 @@ const GROUPS: Group[] = [
     fields: [
       { key: 'model', label: 'Model', kind: 'select', options: MODEL_OPTIONS },
       { key: 'effort', label: 'Effort', kind: 'select', options: EFFORT_OPTIONS },
+      { key: 'advisor_enabled', label: 'Opus 5.5 Advisor', note: 'Work on Sonnet 5.5 (unless a model is set above) and consult the advisor model only for hard calls.', kind: 'bool' },
+      { key: 'advisor_model', label: 'Advisor model', note: 'Consulted through a subagent. Needs the Advisor on.', kind: 'select', options: ADVISOR_OPTIONS },
       { key: 'permission_mode', label: 'Permission mode', kind: 'select', options: opt([['default', 'Ask first'], ['accept_edits', 'Accept edits'], ['bypass_permissions', 'Bypass permissions']]) },
       { key: 'allow_subagents', label: 'Allow subagents', kind: 'bool' },
       { key: 'allow_teams', label: 'Allow agent teams', kind: 'bool' },
