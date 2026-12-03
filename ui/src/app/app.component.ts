@@ -563,12 +563,11 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
       }
       .icon-btn {
         display: grid; place-items: center; width: 30px; height: 30px; padding: 0; flex: none;
-        border: none; border-radius: 8px; background: transparent; color: var(--text-2);
+        border: none; border-radius: 8px; background: transparent; color: var(--text-3);
         transition: background-color 120ms var(--ease), color 120ms var(--ease);
       }
       .icon-btn:hover { background: var(--hover); color: var(--text); }
       .icon-btn:active, .icon-btn.active { background: var(--selected); color: var(--text); }
-      .settings { color: var(--text-3); }
       .palette-btn {
         flex: none; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 10px;
         border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text-3);
