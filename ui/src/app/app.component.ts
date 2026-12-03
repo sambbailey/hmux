@@ -1536,6 +1536,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private addAndSelect(wsId: string, agent: AgentDto): void {
     this.error.set(null);
     this.settingsOpen.set(false);
+    this.boardOpen.set(false);
     this.workspaces.update((l) => l.map((w) => (w.id === wsId ? { ...w, agents: [...w.agents, agent] } : w)));
     this.select(agent.id);
   }

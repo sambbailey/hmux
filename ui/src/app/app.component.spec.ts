@@ -2387,6 +2387,15 @@ describe('AppComponent', () => {
     expect(h.api.renameAgent).toHaveBeenCalledTimes(1);
   });
 
+  it('new_agent_from_the_board_closes_it_and_selects_the_new_tab', async () => {
+    setup(twoAgents);
+    const f = await render();
+    f.componentInstance.showBoard();
+    expect(f.componentInstance.boardOpen()).toBe(true);
+    await f.componentInstance.newAgent();
+    expect(f.componentInstance.boardOpen()).toBe(false);
+    expect(f.componentInstance.selectedId()).not.toBeNull();
+  });
   it('shows_error_when_new_agent_fails', async () => {
     setup(twoAgents, {
       createAgent: async () => {
