@@ -86,6 +86,8 @@ function errText(e: unknown): string {
             </div>
           </div>
         }
+      } @else if (svc.loading()) {
+        <div class="loading" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>Setting up board…</div>
       }
       @if (selected(); as t) {
         @if (t.state === 'review') {
@@ -114,6 +116,10 @@ function errText(e: unknown): string {
     .new-btn[aria-expanded='true'] { background: var(--selected); color: var(--text); }
     button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .page { flex: 1; min-height: 0; display: flex; }
+    .loading { flex: 1; display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
+    .spinner { width: 14px; height: 14px; border: 2px solid var(--hairline); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
     .work { flex: 1; min-width: 0; display: flex; flex-direction: column; }
     .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 16px 24px 24px; }
     .col { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--sidebar-bg); border: 1px solid var(--hairline); border-radius: 8px; }
