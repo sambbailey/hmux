@@ -103,14 +103,6 @@ pub fn is_dirty(dir: &Path) -> bool {
         .unwrap_or(true)
 }
 
-/// Merge gate: true when tracked files differ from `HEAD` (untracked files
-/// do not block a merge; git itself refuses one they would be overwritten by).
-fn has_tracked_changes(dir: &Path) -> bool {
-    git(dir, &["status", "--porcelain", "--untracked-files=no"])
-        .map(|s| !s.is_empty())
-        .unwrap_or(true)
-}
-
 /// Commits reachable from `HEAD` but not from `base`.
 pub fn commits_past(dir: &Path, base: &str) -> Result<u32> {
     let n = git(dir, &["rev-list", "--count", &format!("{base}..HEAD")])?;
@@ -243,8 +235,9 @@ pub fn checked_out_at(repo: &Path, branch: &str) -> Option<PathBuf> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MergeError {
-    /// Base is checked out here with uncommitted changes.
-    Dirty(PathBuf),
+    /// Base is checked out here with uncommitted changes to these paths,
+    /// which the merge would also change.
+    Dirty(PathBuf, Vec<String>),
     Conflict(Vec<String>),
     Other(String),
 }
@@ -252,7 +245,12 @@ pub enum MergeError {
 impl fmt::Display for MergeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            MergeError::Dirty(p) => write!(f, "{} has uncommitted changes", p.display()),
+            MergeError::Dirty(p, paths) => write!(
+                f,
+                "commit or stash your changes to {} in {} first",
+                paths.join(", "),
+                p.display()
+            ),
             MergeError::Conflict(paths) => write!(f, "merge conflict in {}", paths.join(", ")),
             MergeError::Other(m) => write!(f, "{m}"),
         }
@@ -262,7 +260,8 @@ impl fmt::Display for MergeError {
 impl std::error::Error for MergeError {}
 
 /// Merge `branch` into `base` and return the new `base` sha. Never leaves a
-/// half-finished merge behind and never touches a dirty checkout.
+/// half-finished merge behind and never loses or commits uncommitted changes
+/// in the checkout where `base` is checked out.
 pub fn merge(
     repo: &Path,
     base: &str,
@@ -279,9 +278,62 @@ pub fn merge(
         return Ok(old); // already merged
     }
     match checked_out_at(repo, base) {
+        // Untracked files count too: a real merge would stop on one it would
+        // overwrite and then roll back; the fast-forward path names them.
+        Some(p) if is_dirty(&p) => merge_around_local_changes(&p, base, &old, &tip, style, message),
         Some(p) => merge_in_checkout(&p, branch, style, message),
         None => merge_ref_only(repo, base, &old, &tip, style, message),
     }
+}
+
+/// Build the commit `base` should move to when `tip` is merged into `old`,
+/// without moving any ref. For ff-only that is `tip` itself.
+fn build_merge_commit(
+    repo: &Path,
+    base: &str,
+    old: &str,
+    tip: &str,
+    style: MergeStyle,
+    message: &str,
+) -> Result<String, MergeError> {
+    let fail = |m: String| MergeError::Other(m);
+    if style == MergeStyle::FfOnly {
+        if !contains(repo, tip, old) {
+            return Err(fail(format!(
+                "{base} cannot be fast-forwarded to the branch"
+            )));
+        }
+        return Ok(tip.to_string());
+    }
+    let o = raw(
+        repo,
+        &["merge-tree", "--write-tree", "--name-only", old, tip],
+    )
+    .map_err(|e| fail(e.to_string()))?;
+    let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
+    match o.status.code() {
+        Some(0) => {}
+        Some(1) => {
+            let mut paths: Vec<String> = Vec::new();
+            for l in stdout.lines().skip(1).take_while(|l| !l.is_empty()) {
+                if !paths.iter().any(|p| p == l) {
+                    paths.push(l.to_string());
+                }
+            }
+            return Err(MergeError::Conflict(paths));
+        }
+        _ => return Err(fail(format!("git merge-tree failed: {}", stderr_of(&o)))),
+    }
+    let tree = stdout.lines().next().unwrap_or("").trim().to_string();
+    if tree.is_empty() {
+        return Err(fail("git merge-tree returned no tree".into()));
+    }
+    let mut args = vec!["commit-tree", tree.as_str(), "-p", old];
+    if style == MergeStyle::NoFf {
+        args.extend(["-p", tip]);
+    }
+    args.extend(["-m", message]);
+    git(repo, &args).map_err(|e| fail(e.to_string()))
 }
 
 /// `base` is not checked out anywhere: build the commit in the object store
@@ -294,66 +346,95 @@ fn merge_ref_only(
     style: MergeStyle,
     message: &str,
 ) -> Result<String, MergeError> {
-    let fail = |m: String| MergeError::Other(m);
-    let new = if style == MergeStyle::FfOnly {
-        if !contains(repo, tip, old) {
-            return Err(fail(format!(
-                "{base} cannot be fast-forwarded to the branch"
-            )));
-        }
-        tip.to_string()
-    } else {
-        let o = raw(
-            repo,
-            &["merge-tree", "--write-tree", "--name-only", old, tip],
-        )
-        .map_err(|e| fail(e.to_string()))?;
-        let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
-        match o.status.code() {
-            Some(0) => {}
-            Some(1) => {
-                let mut paths: Vec<String> = Vec::new();
-                for l in stdout.lines().skip(1).take_while(|l| !l.is_empty()) {
-                    if !paths.iter().any(|p| p == l) {
-                        paths.push(l.to_string());
-                    }
-                }
-                return Err(MergeError::Conflict(paths));
-            }
-            _ => return Err(fail(format!("git merge-tree failed: {}", stderr_of(&o)))),
-        }
-        let tree = stdout.lines().next().unwrap_or("").trim().to_string();
-        if tree.is_empty() {
-            return Err(fail("git merge-tree returned no tree".into()));
-        }
-        let mut args = vec!["commit-tree", tree.as_str(), "-p", old];
-        if style == MergeStyle::NoFf {
-            args.extend(["-p", tip]);
-        }
-        args.extend(["-m", message]);
-        git(repo, &args).map_err(|e| fail(e.to_string()))?
-    };
+    let new = build_merge_commit(repo, base, old, tip, style, message)?;
     git(
         repo,
         &["update-ref", &format!("refs/heads/{base}"), &new, old],
     )
-    .map_err(|e| fail(e.to_string()))?;
+    .map_err(|e| MergeError::Other(e.to_string()))?;
     Ok(new)
 }
 
-/// `base` is checked out at `p`: merge there. On failure the checkout goes
-/// back to the HEAD recorded right before the merge (never to an older sha,
-/// which could discard a merge that landed in between), and only while HEAD
-/// is still that commit.
+/// NUL-separated path list from `git diff --name-only -z …` (renames split
+/// into delete + add so both paths count).
+fn diff_names(dir: &Path, args: &[&str]) -> Result<Vec<String>, MergeError> {
+    let mut all = vec!["diff", "--name-only", "--no-renames", "-z"];
+    all.extend_from_slice(args);
+    let o = raw(dir, &all).map_err(|e| MergeError::Other(e.to_string()))?;
+    if !o.status.success() {
+        return Err(MergeError::Other(format!(
+            "git diff failed: {}",
+            stderr_of(&o)
+        )));
+    }
+    Ok(String::from_utf8_lossy(&o.stdout)
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// `base` is checked out at `p` with uncommitted tracked changes. Running a
+/// real merge there would sweep staged edits into a squash and could roll them
+/// back on failure, so build the merge commit in the object store and
+/// fast-forward the checkout to it. A fast-forward keeps local changes to
+/// files it does not touch and refuses (changing nothing) otherwise, so this
+/// never needs a rollback.
+fn merge_around_local_changes(
+    p: &Path,
+    base: &str,
+    old: &str,
+    tip: &str,
+    style: MergeStyle,
+    message: &str,
+) -> Result<String, MergeError> {
+    let moved = || MergeError::Other(format!("{base} moved while merging; rebase needed"));
+    let new = build_merge_commit(p, base, old, tip, style, message)?;
+    let touched = diff_names(p, &[old, &new])?;
+    let mut local = diff_names(p, &["--cached", old])?;
+    local.extend(diff_names(p, &[])?);
+    let untracked = git(p, &["ls-files", "-z", "--others", "--exclude-standard"])
+        .map_err(|e| MergeError::Other(e.to_string()))?;
+    local.extend(
+        untracked
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    );
+    let mut overlap: Vec<String> = touched.into_iter().filter(|t| local.contains(t)).collect();
+    overlap.sort();
+    overlap.dedup();
+    if !overlap.is_empty() {
+        return Err(MergeError::Dirty(p.to_path_buf(), overlap));
+    }
+    // The fast-forward only lands where `new` was built for.
+    if !rev(p, "HEAD").is_ok_and(|h| h == old) {
+        return Err(moved());
+    }
+    let o = raw(p, &["merge", "--ff-only", "--quiet", &new])
+        .map_err(|e| MergeError::Other(e.to_string()))?;
+    if !o.status.success() {
+        if !rev(p, "HEAD").is_ok_and(|h| h == old) {
+            return Err(moved());
+        }
+        return Err(MergeError::Other(format!(
+            "git merge failed: {}",
+            stderr_of(&o)
+        )));
+    }
+    rev(p, "HEAD").map_err(|e| MergeError::Other(e.to_string()))
+}
+
+/// `base` is checked out at `p` with no tracked changes: merge there. On
+/// failure the checkout goes back to the HEAD recorded right before the merge
+/// (never to an older sha, which could discard a merge that landed in
+/// between), and only while HEAD is still that commit.
 fn merge_in_checkout(
     p: &Path,
     branch: &str,
     style: MergeStyle,
     message: &str,
 ) -> Result<String, MergeError> {
-    if has_tracked_changes(p) {
-        return Err(MergeError::Dirty(p.to_path_buf()));
-    }
     let before = rev(p, "HEAD").map_err(|e| MergeError::Other(e.to_string()))?;
     let attempt = || -> Result<(), MergeError> {
         let mut args: Vec<&str> = vec!["merge"];
@@ -384,6 +465,7 @@ fn merge_in_checkout(
         Ok(()) => rev(p, "HEAD").map_err(|e| MergeError::Other(e.to_string())),
         Err(e) => {
             // Back to where this merge started: no MERGE_HEAD, no staged squash.
+            // The checkout was clean when we began, so this loses nothing.
             let _ = raw(p, &["merge", "--abort"]);
             if rev(p, "HEAD").is_ok_and(|h| h == before) {
                 let _ = git(p, &["reset", "--hard", &before]);
@@ -647,23 +729,173 @@ mod tests {
         assert!(no_merge_head(d.path()));
     }
 
-    #[test]
-    fn merge_refuses_dirty_checkout() {
-        let Some(d) = init() else { return };
-        with_topic(d.path(), false);
-        write(d.path(), "a.txt", "dirty\n");
-        let old = rev(d.path(), "main").unwrap();
-        match merge(d.path(), "main", "topic", MergeStyle::NoFf, "m") {
-            Err(MergeError::Dirty(p)) => {
-                assert_eq!(p.canonicalize().unwrap(), d.path().canonicalize().unwrap())
-            }
-            other => panic!("expected Dirty, got {other:?}"),
+    const STYLES: [MergeStyle; 3] = [MergeStyle::NoFf, MergeStyle::Squash, MergeStyle::FfOnly];
+
+    /// `topic` commits `file` on top of `main`; for non-ff styles `main` also
+    /// gains a commit so the merge is a real one. Checkout ends on `main`.
+    fn topic_touching(d: &Path, file: &str, style: MergeStyle) {
+        run(d, &["checkout", "-q", "-b", "topic"]);
+        commit_file(d, file, "topic\n", "topic work");
+        run(d, &["checkout", "-q", "main"]);
+        if style != MergeStyle::FfOnly {
+            commit_file(d, "c.txt", "c\n", "main work");
         }
-        assert_eq!(rev(d.path(), "main").unwrap(), old);
+    }
+
+    /// Leave `a.txt` modified in the checkout, staged or not.
+    fn dirty_a(d: &Path, staged: bool) {
+        write(d, "a.txt", "mine\n");
+        if staged {
+            run(d, &["add", "a.txt"]);
+        }
+    }
+
+    fn assert_a_still_dirty(d: &Path, staged: bool, ctx: &str) {
         assert_eq!(
-            std::fs::read_to_string(d.path().join("a.txt")).unwrap(),
-            "dirty\n"
+            std::fs::read_to_string(d.join("a.txt")).unwrap(),
+            "mine\n",
+            "{ctx}"
         );
+        let (cached, unstaged) = (
+            out(d, &["diff", "--cached", "--name-only"]),
+            out(d, &["diff", "--name-only"]),
+        );
+        if staged {
+            assert_eq!((cached.as_str(), unstaged.as_str()), ("a.txt", ""), "{ctx}");
+        } else {
+            assert_eq!((cached.as_str(), unstaged.as_str()), ("", "a.txt"), "{ctx}");
+        }
+    }
+
+    #[test]
+    fn merge_keeps_unrelated_local_changes() {
+        for style in STYLES {
+            for staged in [false, true] {
+                let ctx = format!("{style:?} staged={staged}");
+                let Some(d) = init() else { return };
+                let d = d.path();
+                topic_touching(d, "b.txt", style);
+                dirty_a(d, staged);
+                let old = rev(d, "main").unwrap();
+                let new = merge(d, "main", "topic", style, "T-1: X")
+                    .unwrap_or_else(|e| panic!("{ctx}: {e}"));
+                assert_eq!(rev(d, "main").unwrap(), new, "{ctx}");
+                assert_eq!(rev(d, "HEAD").unwrap(), new, "{ctx}");
+                assert_ne!(new, old, "{ctx}");
+                match style {
+                    MergeStyle::FfOnly => assert_eq!(new, rev(d, "topic").unwrap(), "{ctx}"),
+                    MergeStyle::NoFf => assert_eq!(parents(d, &new), 2, "{ctx}"),
+                    MergeStyle::Squash => assert_eq!(parents(d, &new), 1, "{ctx}"),
+                }
+                if style != MergeStyle::FfOnly {
+                    assert_eq!(out(d, &["log", "-1", "--format=%s", &new]), "T-1: X");
+                }
+                // The merge landed in the checkout, without the local edit.
+                assert_eq!(std::fs::read_to_string(d.join("b.txt")).unwrap(), "topic\n");
+                assert_eq!(out(d, &["show", "main:a.txt"]), "a", "{ctx}");
+                assert_a_still_dirty(d, staged, &ctx);
+                assert!(no_merge_head(d), "{ctx}");
+            }
+        }
+    }
+
+    #[test]
+    fn merge_refuses_overlapping_local_changes() {
+        for style in STYLES {
+            for staged in [false, true] {
+                let ctx = format!("{style:?} staged={staged}");
+                let Some(d) = init() else { return };
+                let d = d.path();
+                topic_touching(d, "a.txt", style);
+                dirty_a(d, staged);
+                let old = rev(d, "main").unwrap();
+                match merge(d, "main", "topic", style, "m") {
+                    Err(e @ MergeError::Dirty(..)) => {
+                        let MergeError::Dirty(p, paths) = &e else {
+                            unreachable!()
+                        };
+                        assert_eq!(
+                            p.canonicalize().unwrap(),
+                            d.canonicalize().unwrap(),
+                            "{ctx}"
+                        );
+                        assert_eq!(paths, &vec!["a.txt".to_string()], "{ctx}");
+                        assert!(e.to_string().contains("a.txt"), "{ctx}: {e}");
+                    }
+                    other => panic!("{ctx}: expected Dirty, got {other:?}"),
+                }
+                assert_eq!(rev(d, "main").unwrap(), old, "{ctx}");
+                assert_eq!(rev(d, "HEAD").unwrap(), old, "{ctx}");
+                assert_a_still_dirty(d, staged, &ctx);
+                assert!(no_merge_head(d), "{ctx}");
+            }
+        }
+    }
+
+    #[test]
+    fn merge_refuses_untracked_file_it_would_overwrite() {
+        for style in STYLES {
+            for also_tracked in [false, true] {
+                let ctx = format!("{style:?} also_tracked={also_tracked}");
+                let Some(d) = init() else { return };
+                let d = d.path();
+                topic_touching(d, "b.txt", style);
+                write(d, "b.txt", "untracked\n");
+                if also_tracked {
+                    dirty_a(d, false);
+                }
+                let old = rev(d, "main").unwrap();
+                match merge(d, "main", "topic", style, "m") {
+                    Err(MergeError::Dirty(_, paths)) => {
+                        assert_eq!(paths, vec!["b.txt".to_string()], "{ctx}")
+                    }
+                    other => panic!("{ctx}: expected Dirty, got {other:?}"),
+                }
+                assert_eq!(rev(d, "main").unwrap(), old, "{ctx}");
+                assert_eq!(
+                    std::fs::read_to_string(d.join("b.txt")).unwrap(),
+                    "untracked\n",
+                    "{ctx}"
+                );
+                if also_tracked {
+                    assert_a_still_dirty(d, false, &ctx);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dirty_checkout_reports_base_moved_when_head_is_not_old() {
+        let Some(d) = init() else { return };
+        let d = d.path();
+        topic_touching(d, "b.txt", MergeStyle::NoFf);
+        let stale = rev(d, "main~1").unwrap();
+        let tip = rev(d, "topic").unwrap();
+        dirty_a(d, false);
+        let head = rev(d, "HEAD").unwrap();
+        let r = merge_around_local_changes(d, "main", &stale, &tip, MergeStyle::NoFf, "m");
+        match r {
+            Err(MergeError::Other(m)) => assert!(m.contains("main moved"), "{m}"),
+            other => panic!("expected base moved, got {other:?}"),
+        }
+        assert_eq!(rev(d, "HEAD").unwrap(), head);
+        assert_a_still_dirty(d, false, "moved");
+    }
+
+    #[test]
+    fn dirty_checkout_conflict_leaves_everything() {
+        let Some(d) = init() else { return };
+        let d = d.path();
+        conflict_setup(d, false);
+        write(d, "z.txt", "z\n");
+        run(d, &["add", "z.txt"]);
+        let old = rev(d, "main").unwrap();
+        assert_eq!(
+            merge(d, "main", "topic", MergeStyle::NoFf, "m"),
+            Err(MergeError::Conflict(vec!["a.txt".into()]))
+        );
+        assert_eq!(rev(d, "main").unwrap(), old);
+        assert_eq!(out(d, &["status", "--porcelain"]), "A  z.txt");
     }
 
     #[test]
