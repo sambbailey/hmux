@@ -4600,6 +4600,55 @@ fn a_replayed_prompt_sent_mid_turn_shows_once_claude_took_it_in() {
     assert_eq!(h[&f.id].written(), "", "nothing sent again");
 }
 
+/// Regression: a message typed mid-turn, cancelled with the turn and re-sent by hmux
+/// (all in the host's log) was queued again on every reconnect and sent once more.
+#[test]
+fn a_cancelled_queued_prompt_already_re_sent_is_not_sent_again_on_reconnect() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let cancel = json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "sess-1"}});
+    let cancelled = |id: u64| json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "cancelled"}});
+    let h = attach(&f, vec![(f.id.clone(), vec![
+        sent(prompt_req(3, "work")),
+        sent(prompt_req(4, "later")), // typed mid-turn: into Claude Code's queue
+        sent(cancel),
+        out(cancelled(4)),
+        out(cancelled(3)),
+        sent(prompt_req(5, "later")), // hmux's own re-send of it, once the turn had ended
+        out(end_turn(5)),
+        LIVE.into(),
+    ])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("live", || f.rt.state(&f.id) != AcpTabState::Starting);
+    settle();
+    assert_eq!(h[&f.id].written(), "", "nothing sent again");
+    assert!(f.rt.queue(&f.id).is_empty(), "nothing left waiting: {:?}", f.rt.queue(&f.id));
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
+}
+
+/// The other half: hmux closed after the cancel but before it re-sent the message,
+/// so it is still owed, and goes out once.
+#[test]
+fn a_cancelled_queued_prompt_not_yet_re_sent_goes_out_once_on_reconnect() {
+    let f = fx(Script::default());
+    store_sid(&f);
+    let cancel = json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "sess-1"}});
+    let cancelled = |id: u64| json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "cancelled"}});
+    let h = attach(&f, vec![(f.id.clone(), vec![
+        sent(prompt_req(3, "work")),
+        sent(prompt_req(4, "later")),
+        sent(cancel),
+        out(cancelled(4)),
+        out(cancelled(3)),
+        LIVE.into(),
+    ])]);
+    assert_eq!(f.rt.reconnect_all(), 1);
+    wait_for("sent", || prompt_lines(&h[&f.id].written(), "later") == 1);
+    settle();
+    assert_eq!(prompt_lines(&h[&f.id].written(), "later"), 1, "sent exactly once");
+    assert!(f.rt.queue(&f.id).is_empty());
+}
+
 fn prompt_lines(w: &str, text: &str) -> usize {
     w.lines().filter(|l| l.contains("session/prompt") && l.contains(text)).count()
 }

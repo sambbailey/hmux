@@ -1939,6 +1939,17 @@ impl AcpRuntime {
                         .filter_map(|c| c["text"].as_str())
                         .collect();
                     let text = text.join("\n");
+                    if tab.quiet {
+                        // A cancelled message was put back in the queue when its cancel was
+                        // replayed; this prompt is hmux sending it from there (the queue goes
+                        // in order), so it is not owed again.
+                        let shown = shown_content(&msg["params"]["prompt"]);
+                        let it_is = |q: &AcpQueued| q.text == text || shown_prompt(&q.text, &q.files) == shown;
+                        if tab.queue.front().is_some_and(it_is) {
+                            tab.queue.pop_front();
+                            self.announce_queue(agent_id, tab);
+                        }
+                    }
                     if tab.quiet && (tab.parent.is_none() || tab.teammate) {
                         // The previous hmux wrote this prompt: what it carried was delivered,
                         // even if it died before it saved that (matched by id, not text).
