@@ -1686,7 +1686,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hmux"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "base64 0.21.7",
@@ -1714,7 +1714,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -1729,7 +1729,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-hook"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",

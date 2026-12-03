@@ -27,6 +27,9 @@ use crate::eventlog;
 use crate::hooks_runtime::EventSink;
 use crate::notify::Notifier;
 
+/// Says whether a tab id belongs to a ticket.
+pub type TicketTabFn = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// Which pane the user is looking at and whether the app window is focused.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ViewState {
@@ -91,7 +94,7 @@ pub struct CoreState {
     pub board_hook: Mutex<Option<PathBuf>>,
     /// Says whether a tab is a ticket's (it ever worked one). Such a tab raises
     /// no "Finished" alert: moving the ticket to review already notified.
-    pub is_ticket_tab: Mutex<Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>>,
+    pub is_ticket_tab: Mutex<Option<TicketTabFn>>,
 }
 
 impl CoreState {
