@@ -43,7 +43,9 @@ export function ticketDot(t: Pick<TicketDto, 'state'>): string {
     }
     @if (hasBadges()) {
       <div class="badges">
-        @if (ticket().behindBase) { <span class="hmx-tag">behind base</span> }
+        @if (conflicts().length) {
+          <span class="hmx-tag" style="--tag: var(--danger)" [title]="conflicts().join('\n')">conflicts with {{ ticket().baseBranch || 'base' }}</span>
+        }
         @if (ticket().checksFailing) { <span class="hmx-tag" style="--tag: var(--danger)">checks failing</span> }
         @if (ticket().retries > 0) {
           <span class="hmx-tag">retries {{ ticket().retries }}{{ maxRetries() === null ? '' : '/' + maxRetries() }}</span>
@@ -88,8 +90,9 @@ export class TicketCardComponent {
     const t = this.ticket();
     return t.state === 'in_progress' || t.state === 'blocked' ? formatElapsed(this.now() - t.updatedMs) : '';
   });
+  protected readonly conflicts = computed(() => this.ticket().baseConflicts ?? []);
   protected readonly hasBadges = computed(() => {
     const t = this.ticket();
-    return t.behindBase || t.checksFailing || t.retries > 0 || t.proposed || !!t.createdByLabel;
+    return this.conflicts().length > 0 || t.checksFailing || t.retries > 0 || t.proposed || !!t.createdByLabel;
   });
 }

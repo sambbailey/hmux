@@ -386,7 +386,12 @@ export interface TicketDto {
   createdByLabel: string | null;
   proposed: boolean;
   progress: string | null;
+  /** Branch lacks the base tip. Quiet: the board merges the base in on approve. */
   behindBase: boolean;
+  /** Paths that conflict with the base branch; only these need the agent. */
+  baseConflicts?: string[];
+  /** The run's base branch, set when there are conflicts. */
+  baseBranch?: string | null;
   createdMs: number;
   updatedMs: number;
   agentId: string | null;

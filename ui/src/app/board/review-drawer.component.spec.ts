@@ -79,8 +79,16 @@ describe('ReviewDrawerComponent', () => {
     expect(api.ticketChanges).toHaveBeenLastCalledWith('w1', 4, true);
   });
 
-  it('approve disabled when behind base: button becomes Rebase first, which sends back', async () => {
-    const { f, el, api } = await setup(ticket({ behindBase: true }));
+  it('clean behind base still approves, with a quiet hint', async () => {
+    const { el } = await setup(ticket({ behindBase: true, baseConflicts: [] }));
+    expect(btn(el, 'Approve & merge')).not.toBeNull();
+    expect(btn(el, 'Rebase first')).toBeNull();
+    expect(el.textContent).toContain('merged in on approve');
+  });
+
+  it('conflicts with base: button becomes Rebase first, which sends back', async () => {
+    const { f, el, api } = await setup(ticket({ behindBase: true, baseConflicts: ['a.ts'], baseBranch: 'master' }));
+    expect(el.textContent).toContain('Conflicts with master: a.ts');
     expect(btn(el, 'Approve & merge')).toBeNull();
     (btn(el, 'Rebase first') as HTMLElement).click();
     await settle(f);
