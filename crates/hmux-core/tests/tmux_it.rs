@@ -204,7 +204,7 @@ fn agent_shell_sources_interactive_rc() {
         if got.contains("qa-claude") {
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(5), "qa-claude not found in agent shell: {got:?}");
+        assert!(start.elapsed() < Duration::from_secs(30), "qa-claude not found in agent shell: {got:?}");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -228,7 +228,8 @@ fn wait_file(path: &std::path::Path, needle: &str) -> String {
         if got.contains(needle) {
             return got;
         }
-        assert!(start.elapsed() < Duration::from_secs(5), "{needle:?} never written: {got:?}");
+        // Generous: a login+interactive zsh is slow to start on a loaded CI box.
+        assert!(start.elapsed() < Duration::from_secs(30), "{needle:?} never written: {got:?}");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
