@@ -467,6 +467,21 @@ impl Db {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Latest run of the ticket, ended or not.
+    pub fn last_run(&self, project: &str, ticket: u32) -> Result<Option<Run>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {RUN_COLS} FROM ticket_runs WHERE project_id = ?1 AND ticket_id = ?2 \
+                     ORDER BY id DESC LIMIT 1"
+                ),
+                params![project, ticket],
+                row_run,
+            )
+            .optional()?)
+    }
+
     /// Latest run of the ticket that has not ended.
     pub fn active_run(&self, project: &str, ticket: u32) -> Result<Option<Run>> {
         Ok(self

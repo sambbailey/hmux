@@ -8,7 +8,7 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 
 use super::config::AgentTicketMode;
-use super::engine::{lock, snapshot, TicketEngine};
+use super::engine::{lock, snapshot, AskSlot, TicketEngine};
 use super::git;
 use super::machine::{block_kind, Input, BLOCK_ASK, SUB_RUNNING_CHECKS};
 use super::{CreatedBy, NewTicket, Run, TicketState};
@@ -34,14 +34,14 @@ impl TicketEngine {
     pub fn answer(&self, project: &str, id: u32, text: &str) -> Result<()> {
         let run = self.with_db(|db| db.active_run(project, id))?;
         let (m, cv) = &self.inner.signal;
-        // Hand the text to the open waiter before the state changes: the
-        // transition wakes it, and it must find the answer, not a ticket that
-        // merely moved on.
-        let delivered = run.as_ref().is_some_and(|r| {
+        // Mark the run's open question as being answered so its waiter keeps
+        // waiting through the transition; the text is handed over only once the
+        // transition has succeeded.
+        let claimed = run.as_ref().is_some_and(|r| {
             let mut g = lock(m);
             match g.asks.get_mut(&r.id) {
-                Some(slot @ None) => {
-                    *slot = Some(text.to_string());
+                Some(slot @ AskSlot::Open) => {
+                    *slot = AskSlot::Answering;
                     true
                 }
                 _ => false,
@@ -54,19 +54,22 @@ impl TicketEngine {
                 answer: text.to_string(),
             },
         );
-        if let Err(e) = res {
-            if let (true, Some(r)) = (delivered, &run) {
-                // Not an open question after all: take the text back.
-                if let Some(slot) = lock(m).asks.get_mut(&r.id) {
-                    *slot = None;
+        if let (true, Some(r)) = (claimed, &run) {
+            let mut g = lock(m);
+            match (&res, g.asks.get_mut(&r.id)) {
+                (Ok(_), Some(slot @ AskSlot::Answering)) => {
+                    *slot = AskSlot::Answered(text.to_string());
+                    cv.notify_all();
+                    return Ok(());
                 }
+                (Err(_), Some(slot @ AskSlot::Answering)) => {
+                    *slot = AskSlot::Open;
+                    cv.notify_all();
+                }
+                _ => {}
             }
-            return Err(e);
         }
-        if delivered {
-            cv.notify_all();
-            return Ok(());
-        }
+        res?;
         let run = run.ok_or_else(|| anyhow!("no active run"))?;
         self.host()
             .prompt(&run.agent_id, &format!("Answer to your question: {text}"))
@@ -206,7 +209,7 @@ impl TicketEngine {
             if g.asks.contains_key(&key) {
                 return Err("You already have a question open.".into());
             }
-            g.asks.insert(key, None);
+            g.asks.insert(key, AskSlot::Open);
         }
         let forget = || {
             lock(m).asks.remove(&key);
@@ -234,9 +237,23 @@ impl TicketEngine {
         let deadline = Instant::now() + Duration::from_secs(cfg.ask_timeout_secs);
         let mut g = lock(m);
         loop {
-            if let Some(Some(answer)) = g.asks.get(&key).cloned() {
-                g.asks.remove(&key);
-                return Ok(answer);
+            match g.asks.get(&key).cloned() {
+                Some(AskSlot::Answered(answer)) => {
+                    g.asks.remove(&key);
+                    return Ok(answer);
+                }
+                Some(AskSlot::Answering) => {
+                    // `answer` is mid-transition: the state change is its own.
+                    let now = Instant::now();
+                    if now < deadline {
+                        g = cv
+                            .wait_timeout(g, deadline - now)
+                            .unwrap_or_else(|e| e.into_inner())
+                            .0;
+                        continue;
+                    }
+                }
+                _ => {}
             }
             // Still this run's open question? Anything else (answered elsewhere,
             // resumed, reset, a newer run) ends the wait.

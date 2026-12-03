@@ -35,15 +35,24 @@ pub struct TicketDetail {
     pub events: Vec<EventRow>,
 }
 
+/// An open `ticket_ask`'s answer slot.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum AskSlot {
+    Open,
+    /// `answer` is applying the transition; the waiter must keep waiting.
+    Answering,
+    Answered(String),
+}
+
 /// Shared state for tool calls that block on a ticket.
 #[derive(Default)]
 pub(super) struct Signal {
     /// Bumped after every state change; waiters re-check their ticket.
     pub(super) gen: u64,
-    /// Open `ticket_ask` waiters by run id: `None` until `answer` hands them
-    /// the text. Keyed by run so a waiter of an ended run never sees an
+    /// Open `ticket_ask` waiters by run id (`Answered` once `answer` hands over
+    /// the text). Keyed by run so a waiter of an ended run never sees an
     /// answer meant for the ticket's next run.
-    pub(super) asks: HashMap<i64, Option<String>>,
+    pub(super) asks: HashMap<i64, AskSlot>,
 }
 
 pub(super) struct Inner {
@@ -56,7 +65,7 @@ pub(super) struct Inner {
     /// Wakes `ticket_ask` / `ticket_submit_for_review` waiters (see `tools.rs`).
     pub(super) signal: (Mutex<Signal>, Condvar),
     /// Serialises `schedule` so concurrent callers cannot overshoot the cap.
-    sched: Mutex<()>,
+    pub(super) sched: Mutex<()>,
     /// Test hook: replaces the `ticket_submit_for_review` wait bound.
     #[cfg(test)]
     pub(super) submit_wait: Mutex<Option<Duration>>,

@@ -227,11 +227,12 @@ fn start_ticket_board(app: &tauri::App, rt: &acp_runtime::AcpRuntime) {
         Ok(db) => {
             let host = Arc::new(tickets::host::AppTicketHost::new(app.handle().clone()));
             let engine = tickets::engine::TicketEngine::new(db, host);
+            // After ACP reconnect (`tab_alive` must see the reconnected tabs) and
+            // before anything can reach the engine (tools, commands, events), so
+            // reconcile never races a live call.
+            engine.reconcile_all();
             rt.set_ticket_tools(Arc::new(engine.clone()));
-            // After ACP reconnect: `tab_alive` must reflect the reconnected tabs.
-            let board = engine.clone();
             app.manage(engine);
-            board.reconcile_all();
         }
         Err(e) => eventlog::log(format!("ticket board off: {e:#}")),
     }

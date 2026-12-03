@@ -7,7 +7,7 @@ use hmux_core::store::AgentWorktree;
 use serde_json::json;
 
 use super::config::{self, BoardConfig, OnRestart};
-use super::engine::{snapshot, TicketEngine};
+use super::engine::{lock, snapshot, TicketEngine};
 use super::git;
 use super::machine::{Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_MERGING, SUB_RUNNING_CHECKS};
 use super::{Run, Ticket, TicketState};
@@ -47,23 +47,22 @@ impl TicketEngine {
 
     fn reconcile_ticket(&self, project: &str, t: &Ticket) {
         let id = t.id;
-        let run = match self.with_db(|db| db.active_run(project, id)) {
-            Ok(Some(r)) => r,
-            Ok(None) => {
-                // The worker that would have made the run died with hmux.
-                if t.state == TicketState::InProgress {
-                    self.block_directly(
-                        project,
-                        id,
-                        &format!("{BLOCK_ERROR}: hmux restarted before the run started"),
-                        "no run at restart",
-                    );
+        // Under the scheduler lock: a start in flight finishes (run inserted)
+        // before we look, so a live ticket is never mistaken for a dead one.
+        let run = {
+            let _sched = lock(&self.inner.sched);
+            match self.with_db(|db| db.active_run(project, id)) {
+                Ok(Some(r)) => r,
+                Ok(None) => {
+                    if t.state == TicketState::InProgress {
+                        self.block_if_runless(project, id);
+                    }
+                    return;
                 }
-                return;
-            }
-            Err(e) => {
-                eventlog::log(format!("reconcile {project}/T-{id} failed: {e:#}"));
-                return;
+                Err(e) => {
+                    eventlog::log(format!("reconcile {project}/T-{id} failed: {e:#}"));
+                    return;
+                }
             }
         };
         let cfg = snapshot(&run)
@@ -102,6 +101,26 @@ impl TicketEngine {
                 self.restart_dead_tab(project, id, &run, &cfg);
             }
             _ => {}
+        }
+    }
+
+    /// The worker that would have made the run died with hmux. Re-checked in
+    /// one db transaction: only a ticket still InProgress with no run blocks.
+    fn block_if_runless(&self, project: &str, id: u32) {
+        let still = self.with_db(|db| {
+            Ok::<_, anyhow::Error>(
+                db.ticket(project, id)?
+                    .is_some_and(|t| t.state == TicketState::InProgress)
+                    && db.active_run(project, id)?.is_none(),
+            )
+        });
+        if matches!(still, Ok(true)) {
+            self.block_directly(
+                project,
+                id,
+                &format!("{BLOCK_ERROR}: hmux restarted before the run started"),
+                "no run at restart",
+            );
         }
     }
 
@@ -166,7 +185,10 @@ impl TicketEngine {
 
     /// Remove worktrees under the project's worktree root that belong to a
     /// ticket branch whose ticket is back in Backlog or Done with no run.
+    /// Never touches uncommitted work or commits the base does not have; a
+    /// Done ticket's branch is kept when its run asked to keep it.
     fn sweep_orphans(&self, project: &str) {
+        let _sched = lock(&self.inner.sched);
         let Some(repo) = self
             .host()
             .project_dir(project)
@@ -188,21 +210,55 @@ impl TicketEngine {
             else {
                 continue;
             };
-            let orphan = self.with_db(|db| {
-                Ok::<_, anyhow::Error>(
-                    matches!(
-                        db.ticket(project, id)?.map(|t| t.state),
-                        Some(TicketState::Backlog | TicketState::Done)
-                    ) && db.active_run(project, id)?.is_none(),
-                )
+            let looked = self.with_db(|db| {
+                Ok::<_, anyhow::Error>((
+                    db.ticket(project, id)?.map(|t| t.state),
+                    db.active_run(project, id)?.is_some(),
+                    db.last_run(project, id)?,
+                ))
             });
-            if !matches!(orphan, Ok(true)) {
+            let (state, live, last) = match looked {
+                Ok(x) => x,
+                Err(e) => {
+                    eventlog::log(format!("reconcile {project}/T-{id} sweep failed: {e:#}"));
+                    continue;
+                }
+            };
+            if live || !matches!(state, Some(TicketState::Backlog | TicketState::Done)) {
+                continue;
+            }
+            let run_cfg = last
+                .as_ref()
+                .and_then(snapshot)
+                .unwrap_or_else(|| cfg.clone());
+            let Some(base) = run_cfg
+                .base_branch
+                .as_deref()
+                .or(cfg.base_branch.as_deref())
+            else {
+                continue;
+            };
+            let landed = git::rev(&repo, &format!("refs/heads/{branch}"))
+                .is_ok_and(|tip| git::contains(&repo, &format!("refs/heads/{base}"), &tip));
+            if git::is_dirty(&path) || !landed {
+                eventlog::log(format!(
+                    "reconcile {project}/T-{id}: keeping worktree {} (uncommitted or unmerged work)",
+                    path.display()
+                ));
                 continue;
             }
             eventlog::log(format!(
                 "reconcile {project}/T-{id}: removing orphan worktree {}",
                 path.display()
             ));
+            let keep_branch = state == Some(TicketState::Done) && !run_cfg.delete_branch_on_merge;
+            if keep_branch {
+                let p = path.to_string_lossy().to_string();
+                if let Err(e) = worktree::git(&repo, &["worktree", "remove", "--force", &p]) {
+                    eventlog::log(format!("worktree remove {p} failed: {e}"));
+                }
+                continue;
+            }
             worktree::remove(
                 &repo,
                 &AgentWorktree {

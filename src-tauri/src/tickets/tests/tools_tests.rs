@@ -408,3 +408,29 @@ fn submit_wait_is_bounded() {
         "checks still finish"
     );
 }
+
+#[test]
+fn answer_failure_never_reaches_waiter() {
+    let Some(e) = env(json!({})) else { return };
+    let rx = spawn_ask(&e, AGENT);
+    wait_until("blocked on ask", || {
+        ticket(&e, 1).state == TicketState::Blocked
+    });
+    // The ticket leaves Blocked behind the engine's back, so Answered is refused.
+    e.eng
+        .with_db(|db| {
+            db.transition(P, 1, |t| {
+                t.state = TicketState::Review;
+                t.blocked_reason = None;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    assert!(e.eng.answer(P, 1, "pg").is_err());
+    let out = recv(&rx, "after failed answer");
+    assert!(out.contains("moved on"), "waiter got {out:?}");
+    assert!(
+        !prompts(&e).iter().any(|p| p.contains("pg")),
+        "no stray prompt either"
+    );
+}

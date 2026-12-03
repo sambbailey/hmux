@@ -984,3 +984,117 @@ fn reconcile_sweeps_orphan_worktree() {
     assert!(live.worktree_path.exists(), "live run kept");
     assert_eq!(state(&e, 2).state, TicketState::InProgress);
 }
+
+// ---- Task 10 fix round 1 ----
+
+fn held_with_orphan(cfg: Value) -> Option<(Env, hmux_core::store::AgentWorktree)> {
+    let e = env(cfg)?;
+    e.eng.create(P, nt("held", true)).unwrap(); // T-1 stays in Backlog
+    e.eng.idle();
+    let wt = crate::acp_runtime::worktree::create_from(
+        &e.repo_path,
+        &e.host.worktree_root,
+        "hmux/t-1-held",
+        "HEAD",
+        &e.repo_path,
+    )
+    .unwrap();
+    Some((e, wt))
+}
+
+#[test]
+fn sweep_keeps_dirty_worktree() {
+    let Some((e, wt)) = held_with_orphan(json!({})) else {
+        return;
+    };
+    std::fs::write(wt.path.join("a.txt"), "edited\n").unwrap();
+    e.eng.reconcile_all();
+    assert!(wt.path.exists(), "uncommitted work kept");
+    assert!(branch_exists(&e, &wt.branch));
+}
+
+#[test]
+fn sweep_keeps_unmerged_commits() {
+    let Some((e, wt)) = held_with_orphan(json!({})) else {
+        return;
+    };
+    std::fs::write(wt.path.join("new.txt"), "n\n").unwrap();
+    run_git(&wt.path, &["add", "."]);
+    run_git(&wt.path, &["commit", "-q", "-m", "unmerged"]);
+    e.eng.reconcile_all();
+    assert!(wt.path.exists(), "unmerged commits kept");
+    assert!(branch_exists(&e, &wt.branch));
+}
+
+#[test]
+fn sweep_keeps_branch_when_delete_branch_off() {
+    let Some(e) = started(json!({"delete_branch_on_merge": false})) else {
+        return;
+    };
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    to_review(&e, 1, "b.txt", "b\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(branch_exists(&e, &run.branch), "branch kept after merge");
+    // Leave a clean checkout of the kept branch behind, as a crash would.
+    run_git(
+        &e.repo_path,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            run.worktree_path.to_str().unwrap(),
+            &run.branch,
+        ],
+    );
+    e.eng.reconcile_all();
+    assert!(!run.worktree_path.exists(), "clean worktree removed");
+    assert!(
+        branch_exists(&e, &run.branch),
+        "kept branch survives the sweep"
+    );
+}
+
+#[test]
+fn reconcile_skips_ticket_started_concurrently() {
+    let Some(e) = env(json!({"auto_start": false})) else {
+        return;
+    };
+    e.eng.create(P, nt("racing", false)).unwrap();
+    e.eng
+        .with_db(|db| {
+            db.transition(P, 1, |t| {
+                t.state = TicketState::InProgress;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    // The scheduler holds `sched` while it starts a ticket; reconcile must wait
+    // for it and then see the run the start produced.
+    let guard = lock(&e.eng.inner.sched);
+    let eng = e.eng.clone();
+    let h = std::thread::spawn(move || eng.reconcile_all());
+    std::thread::sleep(Duration::from_millis(200));
+    let run = crate::tickets::Run {
+        id: 0,
+        ticket_id: 1,
+        project_id: P.into(),
+        agent_id: "agent-x".into(),
+        branch: "hmux/t-1-racing".into(),
+        worktree_path: e.repo_path.clone(),
+        base_sha: base_sha(&e),
+        config_json: serde_json::to_string(&config::BoardConfig::default()).unwrap(),
+        started_ms: 1,
+        ended_ms: None,
+        outcome: None,
+        nudges: 0,
+        check_failures: 0,
+        created_count: 0,
+        reviewed_sha: None,
+    };
+    e.eng.with_db(|db| db.insert_run(&run)).unwrap();
+    drop(guard);
+    h.join().unwrap();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
