@@ -60,6 +60,9 @@ pub enum Input {
     ManualMove {
         to: TicketState,
     },
+    Resume {
+        note: Option<String>,
+    },
 }
 
 impl Input {
@@ -83,6 +86,7 @@ impl Input {
             Input::BaseMoved => "base_moved",
             Input::ResetToBacklog => "reset_to_backlog",
             Input::ManualMove { .. } => "manual_move",
+            Input::Resume { .. } => "resume",
         }
     }
 }
@@ -427,8 +431,10 @@ fn apply(
                 s.behind_base = true;
                 if !t.behind_base {
                     s.event("behind_base", json!({}));
-                    s.effects
-                        .push(Effect::QueuePrompt("rebase_prompt".into(), None));
+                    if cfg.auto_rebase_on_behind {
+                        s.effects
+                            .push(Effect::QueuePrompt("rebase_prompt".into(), None));
+                    }
                 }
                 Ok("")
             }
@@ -453,6 +459,14 @@ fn apply(
                 }
             }
         },
+        Input::Resume { note } => {
+            if t.state != Blocked {
+                return Err(not_allowed(t, &input));
+            }
+            s.resume_agent();
+            s.prompt("nudge_prompt", note.as_deref());
+            Ok("resumed")
+        }
         Input::ResetToBacklog => reset_from(t, &input, s),
         Input::ManualMove { to } => match (t.state, to) {
             (Review, Done) => approve_from(t, &input, s),
@@ -1108,5 +1122,77 @@ mod tests {
         assert_eq!(p["from"], "backlog");
         assert_eq!(p["to"], "in_progress");
         assert!(p["reason"].is_string());
+    }
+
+    #[test]
+    fn base_moved_in_progress_respects_auto_rebase() {
+        let c = BoardConfig {
+            auto_rebase_on_behind: false,
+            ..cfg()
+        };
+        let t = ticket(TicketState::InProgress);
+        let s = step(&t, None, &c, Input::BaseMoved).unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert!(s.behind_base);
+        assert!(s.effects.is_empty(), "{:?}", s.effects);
+        assert!(has_event(&s, "behind_base"));
+    }
+
+    #[test]
+    fn resume_from_any_blocked_kind() {
+        for kind in [
+            BLOCK_ASK,
+            BLOCK_PERMISSION,
+            BLOCK_STOPPED,
+            BLOCK_CHECKS,
+            BLOCK_ERROR,
+            BLOCK_MERGE,
+        ] {
+            let t = blocked(kind);
+            let s = step(
+                &t,
+                Some(&run(3, 3)),
+                &cfg(),
+                Input::Resume {
+                    note: Some("go on".into()),
+                },
+            )
+            .unwrap();
+            assert_eq!(s.to, TicketState::InProgress, "{kind}");
+            assert_eq!(s.blocked_reason, None);
+            assert_eq!(s.sub_status, None);
+            assert_eq!(s.run_delta.nudges, Some(0));
+            assert_eq!(s.run_delta.check_failures, Some(0));
+            assert_eq!(s.effects, vec![prompt("nudge_prompt", Some("go on"))]);
+            assert!(has_event(&s, "state"));
+        }
+        let s = step(
+            &blocked(BLOCK_STOPPED),
+            None,
+            &cfg(),
+            Input::Resume { note: None },
+        )
+        .unwrap();
+        assert_eq!(s.effects, vec![prompt("nudge_prompt", None)]);
+    }
+
+    #[test]
+    fn resume_not_allowed_outside_blocked() {
+        for st in [
+            TicketState::Backlog,
+            TicketState::InProgress,
+            TicketState::Review,
+            TicketState::Done,
+        ] {
+            assert!(
+                not_allowed(step(
+                    &ticket(st),
+                    None,
+                    &cfg(),
+                    Input::Resume { note: None }
+                )),
+                "{st:?}"
+            );
+        }
     }
 }
