@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, ElementRef, inject, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, ElementRef, inject, input, output, signal, untracked } from '@angular/core';
 import { AcpConfigOption, AgentDto, HmuxApi, SettingsDto } from './api.service';
 import { BUSY_HINT } from './model';
 import { OptionPickerComponent } from './option-picker.component';
@@ -7,6 +7,17 @@ import { plannedStart } from './settings';
 import { GaugeRingComponent } from './gauge-ring.component';
 
 const NOT_STARTED_HINT = 'Starts with your first message';
+/** localStorage key for the model/effort names the adapter last resolved (what "Default" turned out to be). */
+export const RESOLVED_KEY = 'hmux.resolvedDefaults';
+
+function loadResolved(): Partial<Record<'model' | 'effort', string>> {
+  try {
+    const v = JSON.parse(localStorage.getItem(RESOLVED_KEY) ?? '{}');
+    return v && typeof v === 'object' ? v : {};
+  } catch {
+    return {};
+  }
+}
 
 /**
  * The row under a Claude (ACP) tab's message box: the Model, Effort and
@@ -98,6 +109,8 @@ export class ChatFooterComponent {
   protected readonly menuOpen = signal(false);
   /** The saved defaults, to name what a not-yet-started tab will use. */
   private readonly settings = signal<SettingsDto | null>(null);
+  /** The last real model/effort names a started tab reported, to name "Default" before a tab starts. */
+  private readonly resolved = signal(loadResolved());
   private readonly host = inject(ElementRef<HTMLElement>);
 
   private readonly api = inject(HmuxApi);
@@ -128,8 +141,20 @@ export class ChatFooterComponent {
     inject(DestroyRef).onDestroy(() => void un.then((f) => f()));
     // Whatever the adapter reports next settles every pick.
     effect(() => {
-      this.config();
+      const cfg = this.config();
       this.picks.set({});
+      const next = { ...untracked(this.resolved) };
+      for (const [category, key] of [['model', 'model'], ['thought_level', 'effort']] as const) {
+        const o = cfg.find((x) => x.category === category);
+        const name = o?.options.find((c) => c.value === o.current)?.name;
+        if (name && o!.current !== 'default' && name.toLowerCase() !== 'default') next[key] = name;
+      }
+      if (next.model !== untracked(this.resolved).model || next.effort !== untracked(this.resolved).effort) {
+        this.resolved.set(next);
+        try {
+          localStorage.setItem(RESOLVED_KEY, JSON.stringify(next));
+        } catch {}
+      }
     });
   }
 
@@ -142,6 +167,9 @@ export class ChatFooterComponent {
       const pick = opt ? picks[opt.id] : undefined;
       const notStarted = cfg.length === 0;
       const planned = plannedStart(this.settings());
+      const known = this.resolved();
+      if (planned.model === 'Default' && known.model) planned.model = known.model;
+      if (planned.effort === 'Default' && known.effort) planned.effort = known.effort;
       return {
         fallback: notStarted ? planned[key] : 'Default',
         category,

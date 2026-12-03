@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { Component, signal } from '@angular/core';
 import { AcpConfigOption, AgentDto, HmuxApi, SettingsDto } from './api.service';
 import { DEFAULT_SETTINGS } from './settings';
-import { ChatFooterComponent } from './chat-footer.component';
+import { ChatFooterComponent, RESOLVED_KEY } from './chat-footer.component';
 
 @Component({
   imports: [ChatFooterComponent],
@@ -33,6 +33,7 @@ const api = {
   onAcpConfigError: vi.fn((cb: (e: { agentId: string; message: string }) => void) => ((fireError = cb), Promise.resolve(() => {}))),
 };
 beforeEach(() => {
+  localStorage.removeItem(RESOLVED_KEY);
   settings = { ...DEFAULT_SETTINGS };
   api.acpSetConfig.mockReset().mockResolvedValue(undefined);
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
@@ -124,6 +125,17 @@ describe('ChatFooterComponent', () => {
       f.detectChanges();
       await f.whenStable();
       expect(pills().map((p) => p.textContent!.trim())).toEqual(['Haiku 5.5', 'Low', 'Auto']);
+    });
+
+    it('before config, "Default" model/effort show what a started tab last resolved to', async () => {
+      localStorage.setItem(RESOLVED_KEY, JSON.stringify({ model: 'Opus 5.5', effort: 'High' }));
+      const { pills } = await withCfg([]);
+      expect(pills().map((p) => p.textContent!.trim())).toEqual(['Opus 5.5', 'High', 'Manual']);
+    });
+
+    it('a started tab records its resolved model and effort for the next new tab', async () => {
+      await withCfg(CFG);
+      expect(JSON.parse(localStorage.getItem(RESOLVED_KEY)!)).toEqual({ model: 'Opus', effort: 'Medium' });
     });
 
     it('a picker is hidden when its option is absent', async () => {
