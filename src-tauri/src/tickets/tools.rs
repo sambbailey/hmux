@@ -15,6 +15,8 @@ use super::{CreatedBy, NewTicket, Run, TicketState};
 use crate::acp_runtime::TicketTools;
 use crate::eventlog;
 
+const SUBMIT_WAIT_SLACK: Duration = Duration::from_secs(60);
+const SUBMIT_PENDING_TEXT: &str = "Still running checks; you'll be told the result.";
 const ASK_TIMEOUT_TEXT: &str = "No answer yet. End your turn; the answer will arrive as a message.";
 
 fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
@@ -31,21 +33,39 @@ impl TicketEngine {
     /// answer is sent to the agent as a prompt instead.
     pub fn answer(&self, project: &str, id: u32, text: &str) -> Result<()> {
         let run = self.with_db(|db| db.active_run(project, id))?;
-        self.input(
+        let (m, cv) = &self.inner.signal;
+        // Hand the text to the open waiter before the state changes: the
+        // transition wakes it, and it must find the answer, not a ticket that
+        // merely moved on.
+        let delivered = run.as_ref().is_some_and(|r| {
+            let mut g = lock(m);
+            match g.asks.get_mut(&r.id) {
+                Some(slot @ None) => {
+                    *slot = Some(text.to_string());
+                    true
+                }
+                _ => false,
+            }
+        });
+        let res = self.input(
             project,
             id,
             Input::Answered {
                 answer: text.to_string(),
             },
-        )?;
-        let (m, cv) = &self.inner.signal;
-        {
-            let mut g = lock(m);
-            if let Some(slot @ None) = g.asks.get_mut(&(project.to_string(), id)) {
-                *slot = Some(text.to_string());
-                cv.notify_all();
-                return Ok(());
+        );
+        if let Err(e) = res {
+            if let (true, Some(r)) = (delivered, &run) {
+                // Not an open question after all: take the text back.
+                if let Some(slot) = lock(m).asks.get_mut(&r.id) {
+                    *slot = None;
+                }
             }
+            return Err(e);
+        }
+        if delivered {
+            cv.notify_all();
+            return Ok(());
         }
         let run = run.ok_or_else(|| anyhow!("no active run"))?;
         self.host()
@@ -178,7 +198,7 @@ impl TicketEngine {
             return Err("ticket_ask needs a question".into());
         }
         let (project, id) = (run.project_id.clone(), run.ticket_id);
-        let key = (project.clone(), id);
+        let key = run.id;
         let cfg = snapshot(run).unwrap_or_default();
         let (m, cv) = &self.inner.signal;
         {
@@ -186,7 +206,7 @@ impl TicketEngine {
             if g.asks.contains_key(&key) {
                 return Err("You already have a question open.".into());
             }
-            g.asks.insert(key.clone(), None);
+            g.asks.insert(key, None);
         }
         let forget = || {
             lock(m).asks.remove(&key);
@@ -218,26 +238,23 @@ impl TicketEngine {
                 g.asks.remove(&key);
                 return Ok(answer);
             }
-            let gone = match self.with_db(|db| {
-                Ok::<_, anyhow::Error>((
-                    db.active_run(&project, id)?.is_some(),
-                    db.ticket(&project, id)?.map(|t| t.state),
-                ))
+            // Still this run's open question? Anything else (answered elsewhere,
+            // resumed, reset, a newer run) ends the wait.
+            let open = match self.with_db(|db| {
+                Ok::<_, anyhow::Error>((db.active_run(&project, id)?, db.ticket(&project, id)?))
             }) {
-                Ok((active, st)) => {
-                    !active
-                        || matches!(
-                            st,
-                            None | Some(
-                                TicketState::Backlog | TicketState::Review | TicketState::Done
-                            )
-                        )
+                Ok((Some(r), Some(t))) => {
+                    r.id == key
+                        && t.state == TicketState::Blocked
+                        && t.blocked_reason.as_deref().map(block_kind) == Some(BLOCK_ASK)
                 }
+                Ok(_) => false,
                 Err(e) => {
                     eventlog::log(format!("ask wait {project}/T-{id} failed: {e:#}"));
-                    true
+                    false
                 }
             };
+            let gone = !open;
             if gone {
                 g.asks.remove(&key);
                 return Ok("The ticket moved on; your question is no longer open.".into());
@@ -276,7 +293,16 @@ impl TicketEngine {
         )
         .map_err(|e| e.to_string())?;
 
-        // Wait for the checks worker (if any) to report back.
+        // Wait for the checks worker (if any) to report back, but not forever:
+        // the checks have their own timeout, plus slack for the merge-free tail.
+        let cfg = snapshot(run).unwrap_or_default();
+        #[allow(unused_mut)]
+        let mut wait = Duration::from_secs(cfg.check_timeout_secs) + SUBMIT_WAIT_SLACK;
+        #[cfg(test)]
+        if let Some(w) = *lock(&self.inner.submit_wait) {
+            wait = w;
+        }
+        let deadline = Instant::now() + wait;
         let (m, cv) = &self.inner.signal;
         let mut g = lock(m);
         let ticket = loop {
@@ -287,7 +313,14 @@ impl TicketEngine {
             if !busy_checking(&t) {
                 break t;
             }
-            g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(SUBMIT_PENDING_TEXT.into());
+            }
+            g = cv
+                .wait_timeout(g, deadline - now)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         };
         drop(g);
 

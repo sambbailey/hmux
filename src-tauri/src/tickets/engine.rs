@@ -40,8 +40,10 @@ pub struct TicketDetail {
 pub(super) struct Signal {
     /// Bumped after every state change; waiters re-check their ticket.
     pub(super) gen: u64,
-    /// Open `ticket_ask` waiters: `None` until `answer` hands them the text.
-    pub(super) asks: HashMap<(String, u32), Option<String>>,
+    /// Open `ticket_ask` waiters by run id: `None` until `answer` hands them
+    /// the text. Keyed by run so a waiter of an ended run never sees an
+    /// answer meant for the ticket's next run.
+    pub(super) asks: HashMap<i64, Option<String>>,
 }
 
 pub(super) struct Inner {
@@ -55,6 +57,9 @@ pub(super) struct Inner {
     pub(super) signal: (Mutex<Signal>, Condvar),
     /// Serialises `schedule` so concurrent callers cannot overshoot the cap.
     sched: Mutex<()>,
+    /// Test hook: replaces the `ticket_submit_for_review` wait bound.
+    #[cfg(test)]
+    pub(super) submit_wait: Mutex<Option<Duration>>,
 }
 
 #[derive(Clone)]
@@ -81,6 +86,8 @@ impl TicketEngine {
                 perms: Mutex::new((0, HashMap::new())),
                 signal: (Mutex::new(Signal::default()), Condvar::new()),
                 sched: Mutex::new(()),
+                #[cfg(test)]
+                submit_wait: Mutex::new(None),
             }),
         }
     }

@@ -336,3 +336,75 @@ fn submit_outside_in_progress_is_an_error() {
     let err = call(&e, "ticket_submit_for_review", json!({"summary": "again"})).unwrap_err();
     assert!(err.contains("not allowed"), "{err}");
 }
+
+// ---- Task 10: ask waiters per run, bounded submit wait ----
+
+fn spawn_ask(e: &Env, agent: &str) -> std::sync::mpsc::Receiver<Result<String, String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let eng = e.eng.clone();
+    let agent = agent.to_string();
+    std::thread::spawn(move || {
+        let _ = tx.send(eng.call(&agent, "ticket_ask", &json!({"question": "which db?"})));
+    });
+    rx
+}
+
+fn recv(rx: &std::sync::mpsc::Receiver<Result<String, String>>, what: &str) -> String {
+    rx.recv_timeout(Duration::from_secs(5))
+        .unwrap_or_else(|_| panic!("{what}: waiter did not return"))
+        .unwrap()
+}
+
+#[test]
+fn stale_ask_waiter_does_not_swallow_answer() {
+    let Some(e) = env(json!({})) else { return };
+    let old = spawn_ask(&e, AGENT);
+    wait_until("blocked on ask", || {
+        ticket(&e, 1).state == TicketState::Blocked
+    });
+    // Reset ends run 1; auto-start begins run 2 on agent-2.
+    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+    e.eng.idle();
+    assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().agent_id, "agent-2");
+    assert!(recv(&old, "old run").contains("moved on"));
+
+    let new = spawn_ask(&e, "agent-2");
+    wait_until("run 2 blocked on ask", || {
+        ticket(&e, 1).state == TicketState::Blocked
+    });
+    e.eng.answer(P, 1, "pg").unwrap();
+    assert_eq!(recv(&new, "new run"), "pg");
+}
+
+#[test]
+fn resume_wakes_ask_waiter() {
+    let Some(e) = env(json!({})) else { return };
+    let rx = spawn_ask(&e, AGENT);
+    wait_until("blocked on ask", || {
+        ticket(&e, 1).state == TicketState::Blocked
+    });
+    e.eng.input(P, 1, Input::Resume { note: None }).unwrap();
+    assert!(recv(&rx, "after resume").contains("moved on"));
+}
+
+#[test]
+fn submit_wait_is_bounded() {
+    let Some(e) = env(json!({"check_command": "sleep 2", "check_timeout_secs": 5})) else {
+        return;
+    };
+    commit_file(&e, "w.txt");
+    *crate::tickets::engine::lock(&e.eng.inner.submit_wait) = Some(Duration::from_millis(200));
+    let started = Instant::now();
+    let out = call(&e, "ticket_submit_for_review", json!({"summary": "done"})).unwrap();
+    assert_eq!(out, "Still running checks; you'll be told the result.");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "returned at the bound"
+    );
+    e.eng.idle();
+    assert_eq!(
+        ticket(&e, 1).state,
+        TicketState::Review,
+        "checks still finish"
+    );
+}
