@@ -6,6 +6,11 @@ export function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** Checks or a merge are in flight; the backend refuses reset/delete until they end. */
+export function isBusy(t: TicketDto): boolean {
+  return t.subStatus === 'running checks' || t.subStatus === 'merging';
+}
+
 function str(payload: unknown, key: string): string {
   const v = (payload as Record<string, unknown> | null)?.[key];
   return typeof v === 'string' ? v : '';
@@ -187,6 +192,9 @@ export const DRAWER_STYLES = `
       }
       @if (canDelete()) {
         @if (confirming() === 'delete') {
+          @if (hasRun()) {
+            <span class="muted">Stops its agent and deletes its worktree and branch, including any commits.</span>
+          }
           <button type="button" class="btn" (click)="confirming.set(null)">Cancel</button>
           <button type="button" class="btn danger" [disabled]="busy()" (click)="remove()">Confirm delete</button>
         } @else {
@@ -232,7 +240,10 @@ export class TicketDrawerComponent {
   protected readonly acceptanceHtml = computed(() => renderMarkdown(this.ticket().acceptance));
   protected readonly events = computed(() => (this.detail()?.events ?? []).map((e) => ({ ...e, line: eventLine(e) })));
   protected readonly lastCheck = computed(() => this.detail()?.checks.at(-1) ?? null);
-  protected readonly canDelete = computed(() => ['backlog', 'done'].includes(this.ticket().state));
+  /** Any state, except while checks or a merge are in flight. */
+  protected readonly canDelete = computed(() => !isBusy(this.ticket()));
+  /** Deleting will tear down an agent, worktree and branch. */
+  protected readonly hasRun = computed(() => !['backlog', 'done'].includes(this.ticket().state));
   protected readonly summary = checkSummary;
   private seq = 0;
   private alive = true;

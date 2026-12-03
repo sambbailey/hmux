@@ -174,15 +174,36 @@ describe('TicketDrawerComponent', () => {
     expect(api.ticketReset).toHaveBeenCalledWith('w1', 4);
   });
 
-  it('delete only in backlog or done', async () => {
-    const running = await setup(ticket());
-    expect(btn(running.el, 'Delete')).toBeNull();
-    TestBed.resetTestingModule();
-    const done = await setup(ticket({ state: 'done' }));
-    click(btn(done.el, 'Delete'));
-    done.f.detectChanges();
-    click(btn(done.el, 'Confirm delete'));
-    expect(done.api.ticketDelete).toHaveBeenCalledWith('w1', 4);
+  it('delete a running ticket warns about its agent and worktree, then closes', async () => {
+    const { f, el, api, out } = await setup(ticket());
+    click(btn(el, 'Delete'));
+    f.detectChanges();
+    expect(api.ticketDelete).not.toHaveBeenCalled();
+    expect(el.textContent).toContain('Stops its agent and deletes its worktree and branch');
+    click(btn(el, 'Confirm delete'));
+    await flush(f);
+    expect(api.ticketDelete).toHaveBeenCalledWith('w1', 4);
+    expect(out.closed).toBe(1);
+  });
+
+  it('delete a backlog or done ticket without the teardown warning', async () => {
+    for (const state of ['backlog', 'done'] as const) {
+      TestBed.resetTestingModule();
+      const { f, el, api } = await setup(ticket({ state, agentId: null }));
+      click(btn(el, 'Delete'));
+      f.detectChanges();
+      expect(el.textContent).not.toContain('Stops its agent');
+      click(btn(el, 'Confirm delete'));
+      expect(api.ticketDelete).toHaveBeenCalledWith('w1', 4);
+    }
+  });
+
+  it('no delete while checks or a merge are in flight', async () => {
+    for (const subStatus of ['running checks', 'merging']) {
+      TestBed.resetTestingModule();
+      const { el } = await setup(ticket({ subStatus }));
+      expect(btn(el, 'Delete')).toBeNull();
+    }
   });
 
   it('escape closes the drawer', async () => {

@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRender, computed, effect, inject, input, output, signal } from '@angular/core';
 import { FileChangeDto, HmuxApi, TicketDetailDto, TicketDto } from '../api.service';
 import { DiffRow, lineDiff } from '../diff';
-import { DRAWER_STYLES, checkSummary, errText } from './ticket-drawer.component';
+import { DRAWER_STYLES, checkSummary, errText, isBusy } from './ticket-drawer.component';
 
 /** What "Rebase first" sends back to the agent (the server requires notes). */
 export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
@@ -119,11 +119,20 @@ function fileRows(f: FileChangeDto): DiffRow[] | null {
       @if (ticket().behindBase) {
         <span class="muted">Behind the base branch.</span>
       }
-      <button type="button" class="btn" [disabled]="!notes().trim() || busy()" (click)="sendBack()">Send back</button>
-      @if (ticket().behindBase) {
-        <button type="button" class="btn primary" [disabled]="busy()" (click)="rebase()">Rebase first</button>
+      @if (confirmingDelete()) {
+        <span class="muted">Stops its agent and deletes its worktree and branch, including any commits.</span>
+        <button type="button" class="btn" (click)="confirmingDelete.set(false)">Cancel</button>
+        <button type="button" class="btn danger" [disabled]="busy()" (click)="remove()">Confirm delete</button>
       } @else {
-        <button type="button" class="btn primary" [disabled]="busy()" (click)="approve()">Approve &amp; merge</button>
+        @if (!isBusy(ticket())) {
+          <button type="button" class="btn danger" (click)="confirmingDelete.set(true)">Delete</button>
+        }
+        <button type="button" class="btn" [disabled]="!notes().trim() || busy()" (click)="sendBack()">Send back</button>
+        @if (ticket().behindBase) {
+          <button type="button" class="btn primary" [disabled]="busy()" (click)="rebase()">Rebase first</button>
+        } @else {
+          <button type="button" class="btn primary" [disabled]="busy()" (click)="approve()">Approve &amp; merge</button>
+        }
       }
     </footer>
   `,
@@ -168,6 +177,8 @@ export class ReviewDrawerComponent {
   protected readonly since = signal(false);
   protected readonly notes = signal('');
   protected readonly busy = signal(false);
+  protected readonly confirmingDelete = signal(false);
+  protected readonly isBusy = isBusy;
   protected readonly loadError = signal('');
   protected readonly actionError = signal('');
   protected readonly checkText = checkSummary;
@@ -231,6 +242,10 @@ export class ReviewDrawerComponent {
     const notes = this.notes().trim();
     if (!notes) return Promise.resolve();
     return this.act(() => this.api.ticketSendBack(this.workspaceId(), this.ticket().id, notes));
+  }
+
+  protected remove(): Promise<void> {
+    return this.act(() => this.api.ticketDelete(this.workspaceId(), this.ticket().id));
   }
 
   /** Run an action; success closes the drawer, a refusal shows its reason inline. */
