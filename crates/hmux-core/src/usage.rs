@@ -62,8 +62,8 @@ impl Usage {
     /// reset time is a new window and is taken as is.
     pub fn merged_onto(mut self, prev: Option<&Usage>) -> Usage {
         if let Some(p) = prev {
-            self.five_hour = merge_window(self.five_hour.take(), p.five_hour.as_ref());
-            self.seven_day = merge_window(self.seven_day.take(), p.seven_day.as_ref());
+            self.five_hour = merge_window(self.five_hour.take(), p.five_hour.as_ref(), self.observed_ms);
+            self.seven_day = merge_window(self.seven_day.take(), p.seven_day.as_ref(), self.observed_ms);
         }
         self
     }
@@ -72,10 +72,15 @@ impl Usage {
 /// Reset times this close are the same window (sources round differently).
 pub const SAME_WINDOW_SECS: u64 = 60;
 
-fn merge_window(new: Option<UsageWindow>, prev: Option<&UsageWindow>) -> Option<UsageWindow> {
+fn merge_window(new: Option<UsageWindow>, prev: Option<&UsageWindow>, now_ms: u64) -> Option<UsageWindow> {
     let (Some(mut n), Some(p)) = (new.clone(), prev) else {
         return new.or_else(|| prev.cloned());
     };
+    // No reset time while the known window is still live: a blank reading (`get_usage`
+    // sometimes answers 0% with no reset time), not a new window.
+    if n.resets_at.is_none() && n.pct < p.pct && p.resets_at.is_some_and(|r| r * 1000 > now_ms) {
+        return Some(p.clone());
+    }
     if let (Some(a), Some(b)) = (n.resets_at, p.resets_at) {
         if a.abs_diff(b) <= SAME_WINDOW_SECS && p.pct > n.pct {
             n.pct = p.pct;
@@ -187,6 +192,19 @@ mod tests {
         assert_eq!(m.seven_day.unwrap().pct, 76.0);
         assert_eq!(m.five_hour.unwrap().pct, 3.0);
         assert_eq!(m.observed_ms, 2);
+    }
+
+    #[test]
+    fn a_window_with_no_reset_time_never_lowers_a_live_one() {
+        // `get_usage` sometimes answers the 5 h window as 0% with no reset time.
+        let reset = 1_796_306_400;
+        let prev = at(1, w(9.0, reset), w(15.0, 1_796_756_400));
+        let blank = Usage { five_hour: Some(UsageWindow { pct: 0.0, resets_at: None }), ..at(2_000, None, w(15.0, 1_796_756_399)) };
+        let m = blank.merged_onto(Some(&prev));
+        assert_eq!(m.five_hour.unwrap(), UsageWindow { pct: 9.0, resets_at: Some(reset) });
+        // Once that window's reset time has passed, a 0% with no reset time is real.
+        let after = Usage { five_hour: Some(UsageWindow { pct: 0.0, resets_at: None }), ..at(reset * 1000 + 1, None, None) };
+        assert_eq!(after.merged_onto(Some(&prev)).five_hour.unwrap().pct, 0.0);
     }
 
     #[test]
