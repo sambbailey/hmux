@@ -472,6 +472,16 @@ impl TicketEngine {
         Ok(())
     }
 
+    /// Hide every Done ticket from the board (nothing is deleted). Returns how many.
+    pub fn archive_done(&self, project: &str) -> Result<usize> {
+        let n = self.with_db(|db| db.archive_done(project))?;
+        if n > 0 {
+            eventlog::log(format!("ticket {project}: archived {n} done ticket(s)"));
+            self.after(project);
+        }
+        Ok(n)
+    }
+
     pub fn tickets(&self, project: &str) -> Result<Vec<Ticket>> {
         self.with_db(|db| db.tickets(project))
     }
