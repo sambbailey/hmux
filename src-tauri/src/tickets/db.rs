@@ -410,15 +410,11 @@ impl Db {
         Ok(())
     }
 
+    /// Remove a ticket and all its rows (runs, checks, events). Storage only:
+    /// whether a ticket may go, and tearing down its run, is the engine's call.
     pub fn delete_ticket(&mut self, project: &str, id: u32) -> Result<()> {
         let tx = self.conn.transaction()?;
-        let t = load_ticket(&tx, project, id)?.ok_or_else(|| anyhow!("no ticket T-{id}"))?;
-        if !matches!(t.state, TicketState::Backlog | TicketState::Done) {
-            bail!(
-                "T-{id} is {}; only backlog or done tickets can be deleted",
-                t.state.as_str()
-            );
-        }
+        load_ticket(&tx, project, id)?.ok_or_else(|| anyhow!("no ticket T-{id}"))?;
         tx.execute(
             "DELETE FROM ticket_checks WHERE run_id IN \
              (SELECT id FROM ticket_runs WHERE project_id = ?1 AND ticket_id = ?2)",
@@ -723,14 +719,14 @@ mod tests {
     }
 
     #[test]
-    fn delete_refused_while_running() {
+    fn delete_removes_ticket_in_any_state() {
         let mut db = Db::open_in_memory().unwrap();
         db.create_ticket("A", nt("one"), 1).unwrap();
         to_state(&mut db, 1, TicketState::InProgress);
-        assert!(db.delete_ticket("A", 1).is_err());
-        to_state(&mut db, 1, TicketState::Backlog);
         db.delete_ticket("A", 1).unwrap();
         assert!(db.ticket("A", 1).unwrap().is_none());
+        assert!(db.events("A", 1).unwrap().is_empty());
+        assert!(db.delete_ticket("A", 1).is_err(), "already gone");
     }
 
     #[test]
