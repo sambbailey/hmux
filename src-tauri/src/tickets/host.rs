@@ -177,16 +177,13 @@ impl TicketHost for AppTicketHost {
             TicketState::Review => (format!("T-{} is ready for review", ticket.id), "done"),
             _ => return,
         };
-        let Some(agent_id) = agent_id.map(String::from) else {
-            return;
-        };
         let app_state = self.state();
         let (banners, sound) = {
             let s = lock(&app_state.settings);
             (s.banners, s.sound)
         };
-        let event = |sound: bool, toast: bool| AgentToastEvent {
-            agent_id: agent_id.clone(),
+        let make = |agent_id: Option<String>, sound: bool, toast: bool| AgentToastEvent {
+            agent_id,
             title: title.clone(),
             body: ticket.title.clone(),
             kind: kind.to_string(),
@@ -194,6 +191,13 @@ impl TicketHost for AppTicketHost {
             toast,
         };
         let mut sink = AppSink(self.app.clone());
+        let Some(agent_id) = agent_id.map(String::from) else {
+            // No agent run (e.g. blocked before one started): nothing to open,
+            // so no banner or toast, but it still lands in the notification center.
+            sink.agent_toast(make(None, false, false));
+            return;
+        };
+        let event = |sound: bool, toast: bool| make(Some(agent_id.clone()), sound, toast);
         if !banners {
             // Still recorded in the notification center.
             sink.agent_toast(event(false, false));
