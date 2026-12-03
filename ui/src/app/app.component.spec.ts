@@ -846,6 +846,24 @@ describe('AppComponent', () => {
       return ev;
     };
 
+    it('board icon rests in the same colour as the settings and notifications icons', async () => {
+      // Distinct tokens so a button on the wrong one shows up as a different colour.
+      const root = document.documentElement.style;
+      root.setProperty('--text-2', 'rgb(1, 2, 3)');
+      root.setProperty('--text-3', 'rgb(4, 5, 6)');
+      try {
+        setup(twoAgents);
+        const f = await render();
+        const color = (sel: string) => getComputedStyle(el(f).querySelector(`.chrome ${sel}`)!).color;
+        expect(color('button.board-btn')).toBe('rgb(4, 5, 6)');
+        expect(color('button.settings')).toBe('rgb(4, 5, 6)');
+        expect(color('hmx-notifications button.bell')).toBe('rgb(4, 5, 6)');
+      } finally {
+        root.removeProperty('--text-2');
+        root.removeProperty('--text-3');
+      }
+    });
+
     it('project menu opens above the board page', () => {
       // The chrome (and the popovers inside it) must out-stack the full-bleed pages in <main>.
       const z = (cmp: any, sel: string) => {
