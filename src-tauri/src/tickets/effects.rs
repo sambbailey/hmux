@@ -1,0 +1,316 @@
+//! Effect execution for the ticket engine: host calls inline, slow work
+//! (worktree + setup + tab, checks) on worker threads that feed results back
+//! through `TicketEngine::apply`.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Result};
+use hmux_core::store::AgentWorktree;
+use serde_json::json;
+
+use super::checks;
+use super::config::{self, BoardConfig};
+use super::engine::{lock, snapshot, TicketEngine};
+use super::git;
+use super::machine::{Effect, Input};
+use super::prompt::{self, PromptVars};
+use super::{CheckRecord, Run, Ticket};
+use crate::acp_runtime::worktree;
+use crate::eventlog;
+
+const TAIL_BYTES: usize = 4000;
+
+fn vars(t: &Ticket, run: Option<&Run>, cfg: &BoardConfig, notes: &str, output: &str) -> PromptVars {
+    PromptVars {
+        id: t.id,
+        title: t.title.clone(),
+        description: t.description.clone(),
+        acceptance: t.acceptance.clone(),
+        notes: notes.to_string(),
+        base_branch: cfg.base_branch.clone().unwrap_or_default(),
+        check_command: cfg.check_command.clone(),
+        branch: run.map(|r| r.branch.clone()).unwrap_or_default(),
+        output: output.to_string(),
+        allow_subagents: cfg.allow_subagents,
+        allow_teams: cfg.allow_teams,
+    }
+}
+
+fn template<'a>(cfg: &'a BoardConfig, key: &str) -> Result<&'a str> {
+    Ok(match key {
+        "prompt_template" => &cfg.prompt_template,
+        "nudge_prompt" => &cfg.nudge_prompt,
+        "checks_failed_prompt" => &cfg.checks_failed_prompt,
+        "rebase_prompt" => &cfg.rebase_prompt,
+        "send_back_prompt" => &cfg.send_back_prompt,
+        other => bail!("unknown prompt template {other}"),
+    })
+}
+
+impl TicketEngine {
+    /// Execute effects in order; the first failure aborts the rest.
+    pub(super) fn exec(
+        &self,
+        project: &str,
+        ticket: &Ticket,
+        run: Option<&Run>,
+        effects: Vec<Effect>,
+    ) -> Result<()> {
+        for eff in effects {
+            match eff {
+                Effect::CreateWorktreeAndTab => {
+                    let (p, id) = (project.to_string(), ticket.id);
+                    self.spawn_worker(project, ticket.id, move |eng| eng.start_run(&p, id))?;
+                }
+                Effect::Prompt(key, extra) => {
+                    let (r, text) = self.render_for(ticket, run, &key, extra.as_deref())?;
+                    self.host().prompt(&r.agent_id, &text)?;
+                }
+                Effect::QueuePrompt(key, extra) => {
+                    let (r, text) = self.render_for(ticket, run, &key, extra.as_deref())?;
+                    self.host().queue_prompt(&r.agent_id, &text)?;
+                }
+                Effect::RunChecks => {
+                    let (p, id) = (project.to_string(), ticket.id);
+                    self.spawn_worker(project, ticket.id, move |eng| eng.run_checks(&p, id))?;
+                }
+                Effect::StopAgent => {
+                    if let Some(r) = run {
+                        self.host().stop_agent(&r.agent_id);
+                    }
+                }
+                Effect::ArchiveTab => {
+                    if let Some(r) = run {
+                        self.host().archive_tab(&r.agent_id);
+                    }
+                }
+                Effect::RemoveWorktree { delete_branch } => {
+                    if let Some(r) = run {
+                        self.remove_worktree(project, r, delete_branch);
+                    }
+                }
+                Effect::Notify(state) => self.host().notify(project, ticket, state),
+                // Task 9 implements the local merge and the behind-base flagging.
+                Effect::Merge | Effect::FlagBehindBaseOthers => {
+                    eventlog::log(format!(
+                        "ticket {project}/T-{}: {eff:?} not implemented",
+                        ticket.id
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Render the template `key` from the run's config snapshot.
+    fn render_for<'r>(
+        &self,
+        ticket: &Ticket,
+        run: Option<&'r Run>,
+        key: &str,
+        extra: Option<&str>,
+    ) -> Result<(&'r Run, String)> {
+        let r = run.ok_or_else(|| anyhow!("no active run"))?;
+        let cfg = snapshot(r).ok_or_else(|| anyhow!("run config snapshot unreadable"))?;
+        let extra = extra.unwrap_or("");
+        let (notes, output) = if key == "checks_failed_prompt" {
+            ("", extra)
+        } else {
+            (extra, "")
+        };
+        let text = prompt::render(
+            template(&cfg, key)?,
+            &vars(ticket, run, &cfg, notes, output),
+        );
+        Ok((r, text))
+    }
+
+    fn remove_worktree(&self, project: &str, run: &Run, delete_branch: bool) {
+        let repo = self
+            .host()
+            .project_dir(project)
+            .and_then(|d| worktree::repo_root(&d));
+        let Some(repo) = repo else {
+            eventlog::log(format!(
+                "remove worktree {}: no repo",
+                run.worktree_path.display()
+            ));
+            return;
+        };
+        let wt = AgentWorktree {
+            path: run.worktree_path.clone(),
+            branch: run.branch.clone(),
+            base: run.base_sha.clone(),
+            subdir: PathBuf::new(),
+        };
+        if delete_branch {
+            worktree::remove(&repo, &wt);
+            return;
+        }
+        let p = wt.path.to_string_lossy().to_string();
+        if let Err(e) = worktree::git(&repo, &["worktree", "remove", "--force", &p]) {
+            eventlog::log(format!("worktree remove {p} failed: {e}"));
+        }
+    }
+
+    /// Run `f` on a counted worker thread. An `Err` blocks the ticket; the
+    /// board is refreshed and the scheduler run when the worker ends.
+    fn spawn_worker(
+        &self,
+        project: &str,
+        id: u32,
+        f: impl FnOnce(&TicketEngine) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        *lock(&self.inner.workers.0) += 1;
+        let eng = self.clone();
+        let project = project.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("ticket-worker".into())
+            .spawn(move || {
+                if let Err(e) = f(&eng) {
+                    eng.fail(&project, id, &e);
+                }
+                eng.after(&project);
+                let (m, cv) = &eng.inner.workers;
+                *lock(m) -= 1;
+                cv.notify_all();
+            });
+        if let Err(e) = spawned {
+            *lock(&self.inner.workers.0) -= 1;
+            bail!("cannot start worker: {e}");
+        }
+        Ok(())
+    }
+
+    /// Worker: worktree, setup command, tab, run record, initial prompt.
+    fn start_run(&self, project: &str, id: u32) -> Result<()> {
+        let (mut cfg, ticket) = self.with_db(|db| {
+            let t = db
+                .ticket(project, id)?
+                .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+            Ok::<_, anyhow::Error>((config::load(db, project)?, t))
+        })?;
+        let dir = self
+            .host()
+            .project_dir(project)
+            .ok_or_else(|| anyhow!("needs a git repo"))?;
+        let repo = worktree::repo_root(&dir).ok_or_else(|| anyhow!("needs a git repo"))?;
+        if cfg.base_branch.is_none() {
+            let b = git::current_branch(&repo)
+                .ok_or_else(|| anyhow!("cannot pick a base branch (detached HEAD)"))?;
+            self.with_db(|db| {
+                config::save_override(db, Some(project), &json!({"base_branch": b}))
+            })?;
+            cfg.base_branch = Some(b);
+        }
+        let base = cfg.base_branch.clone().unwrap_or_default();
+        let branch = prompt::branch_name(&cfg.branch_template, id, &ticket.title);
+        let root = self.host().worktree_root(project);
+        let wt = worktree::create_from(&repo, &root, &branch, &base, &dir)?;
+        let cwd = wt.path.join(&wt.subdir);
+        if !cfg.setup_command.trim().is_empty() {
+            let out = checks::run(
+                &cfg.setup_command,
+                &cwd,
+                Duration::from_secs(cfg.check_timeout_secs),
+                TAIL_BYTES,
+            );
+            if out.timed_out || out.exit_code != Some(0) {
+                worktree::remove(&repo, &wt);
+                bail!("setup failed: {}", out.output_tail.trim());
+            }
+        }
+        let name = format!("T-{id} {}", ticket.title);
+        let agent_id = match self.host().create_ticket_tab(project, &name, &cwd, &cfg) {
+            Ok(a) => a,
+            Err(e) => {
+                worktree::remove(&repo, &wt);
+                return Err(e);
+            }
+        };
+        let mut run = Run {
+            id: 0,
+            ticket_id: id,
+            project_id: project.to_string(),
+            agent_id,
+            branch: wt.branch.clone(),
+            worktree_path: wt.path.clone(),
+            base_sha: wt.base.clone(),
+            config_json: serde_json::to_string(&cfg)?,
+            started_ms: self.host().now_ms(),
+            ended_ms: None,
+            outcome: None,
+            nudges: 0,
+            check_failures: 0,
+            created_count: 0,
+            reviewed_sha: None,
+        };
+        run.id = match self.with_db(|db| db.insert_run(&run)) {
+            Ok(i) => i,
+            Err(e) => {
+                self.host().stop_agent(&run.agent_id);
+                worktree::remove(&repo, &wt);
+                return Err(e);
+            }
+        };
+        let text = prompt::render(
+            &cfg.prompt_template,
+            &vars(&ticket, Some(&run), &cfg, "", ""),
+        );
+        self.host().prompt(&run.agent_id, &text)
+    }
+
+    /// Worker: run the check command in the worktree, record, feed back.
+    fn run_checks(&self, project: &str, id: u32) -> Result<()> {
+        let run = self
+            .with_db(|db| db.active_run(project, id))?
+            .ok_or_else(|| anyhow!("no active run"))?;
+        let cfg = snapshot(&run).ok_or_else(|| anyhow!("run config snapshot unreadable"))?;
+        let cwd = self.run_cwd(project, &run);
+        let started_ms = self.host().now_ms();
+        let out = checks::run(
+            &cfg.check_command,
+            &cwd,
+            Duration::from_secs(cfg.check_timeout_secs),
+            TAIL_BYTES,
+        );
+        let passed = out.exit_code == Some(0) && !out.timed_out;
+        let tail = if out.timed_out {
+            format!(
+                "checks timed out after {}s\n{}",
+                cfg.check_timeout_secs, out.output_tail
+            )
+        } else {
+            out.output_tail.clone()
+        };
+        let rec = CheckRecord {
+            run_id: run.id,
+            command: cfg.check_command.clone(),
+            exit_code: out.exit_code,
+            timed_out: out.timed_out,
+            output_tail: out.output_tail,
+            started_ms,
+            ended_ms: self.host().now_ms(),
+        };
+        self.with_db(|db| db.add_check(&rec))?;
+        let input = if passed {
+            Input::ChecksPassed
+        } else {
+            Input::ChecksFailed { output_tail: tail }
+        };
+        self.apply(project, id, input).map(|_| ())
+    }
+
+    /// Where the agent works: the worktree plus the project's subdir.
+    fn run_cwd(&self, project: &str, run: &Run) -> PathBuf {
+        let sub = self.host().project_dir(project).and_then(|d| {
+            let repo = worktree::repo_root(&d)?;
+            Some(worktree::subdir_of(&repo, &d))
+        });
+        match sub {
+            Some(s) => run.worktree_path.join(s),
+            None => run.worktree_path.clone(),
+        }
+    }
+}

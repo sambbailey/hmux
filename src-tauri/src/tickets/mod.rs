@@ -4,9 +4,16 @@
 pub mod checks;
 pub mod config;
 pub mod db;
+pub mod effects;
+pub mod engine;
 pub mod git;
+pub mod host;
 pub mod machine;
 pub mod prompt;
+
+#[cfg(test)]
+#[path = "tests/fake_host.rs"]
+pub mod fake_host;
 
 use std::path::PathBuf;
 

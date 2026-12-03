@@ -1,0 +1,347 @@
+//! Ticket engine: feeds inputs to the pure state machine, persists the
+//! result and executes the effects. Scheduling (auto start) lives here too.
+//!
+//! Locking: one mutex around the `Db`. `input` holds it only for the step and
+//! the transition, never across git, checks or host calls. Slow effects run on
+//! worker threads (see `effects.rs`) and report back through `apply`.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
+
+use anyhow::{anyhow, Result};
+use serde_json::json;
+
+use super::config::{self, BoardConfig, PermissionMode};
+use super::db::Db;
+use super::host::TicketHost;
+use super::machine::{self, Input, BLOCK_ERROR};
+use super::{CheckRecord, EventRow, NewTicket, Run, Ticket, TicketState};
+use crate::eventlog;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AgentEvent {
+    TurnEnded,
+    PermissionOpened,
+    PermissionClosed,
+    Exited { error: Option<String> },
+}
+
+#[derive(Debug, Clone)]
+pub struct TicketDetail {
+    pub ticket: Ticket,
+    pub run: Option<Run>,
+    pub checks: Vec<CheckRecord>,
+    pub events: Vec<EventRow>,
+}
+
+pub(super) struct Inner {
+    pub(super) db: Mutex<Db>,
+    pub(super) host: Arc<dyn TicketHost>,
+    /// Running worker threads; `idle()` waits for zero.
+    pub(super) workers: (Mutex<usize>, Condvar),
+    /// Agents with an open permission prompt → generation of the open.
+    perms: Mutex<(u64, HashMap<String, u64>)>,
+    /// Serialises `schedule` so concurrent callers cannot overshoot the cap.
+    sched: Mutex<()>,
+}
+
+#[derive(Clone)]
+pub struct TicketEngine {
+    pub(super) inner: Arc<Inner>,
+}
+
+pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The config a run was started with, if it parses.
+pub(super) fn snapshot(run: &Run) -> Option<BoardConfig> {
+    serde_json::from_str(&run.config_json).ok()
+}
+
+impl TicketEngine {
+    pub fn new(db: Db, host: Arc<dyn TicketHost>) -> TicketEngine {
+        TicketEngine {
+            inner: Arc::new(Inner {
+                db: Mutex::new(db),
+                host,
+                workers: (Mutex::new(0), Condvar::new()),
+                perms: Mutex::new((0, HashMap::new())),
+                sched: Mutex::new(()),
+            }),
+        }
+    }
+
+    /// Run `f` with the database locked. Keep it short; never do IO inside.
+    pub fn with_db<R>(&self, f: impl FnOnce(&mut Db) -> R) -> R {
+        f(&mut lock(&self.inner.db))
+    }
+
+    pub(super) fn host(&self) -> &dyn TicketHost {
+        self.inner.host.as_ref()
+    }
+
+    pub fn create(&self, project: &str, t: NewTicket) -> Result<Ticket> {
+        let now = self.host().now_ms();
+        let ticket = self.with_db(|db| db.create_ticket(project, t, now))?;
+        self.after(project);
+        Ok(ticket)
+    }
+
+    /// Apply one input, execute its effects, then notify the UI and schedule.
+    pub fn input(&self, project: &str, id: u32, input: Input) -> Result<Ticket> {
+        let t = self.apply(project, id, input);
+        self.after(project);
+        t
+    }
+
+    /// Step + persist + effects, without the board_changed/schedule epilogue.
+    pub(super) fn apply(&self, project: &str, id: u32, input: Input) -> Result<Ticket> {
+        let (prev, new, run, step) = {
+            let mut db = lock(&self.inner.db);
+            let prev = db
+                .ticket(project, id)?
+                .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+            let run = db.active_run(project, id)?;
+            let cfg = match run.as_ref().and_then(snapshot) {
+                Some(c) => c,
+                None => config::load(&db, project)?,
+            };
+            let step = machine::step(&prev, run.as_ref(), &cfg, input)?;
+            let now = self.host().now_ms();
+            let new = db.transition(project, id, |t| {
+                t.state = step.to;
+                t.sub_status = step.sub_status.clone();
+                t.blocked_reason = step.blocked_reason.clone();
+                t.behind_base = step.behind_base;
+                t.updated_ms = now;
+                Ok(step.events.clone())
+            })?;
+            if let Some(r) = &run {
+                let mut r2 = r.clone();
+                let d = &step.run_delta;
+                if let Some(n) = d.nudges {
+                    r2.nudges = n;
+                }
+                if let Some(n) = d.check_failures {
+                    r2.check_failures = n;
+                }
+                if let Some(outcome) = &d.ended {
+                    r2.ended_ms = Some(now);
+                    r2.outcome = Some(outcome.clone());
+                }
+                if r2 != *r {
+                    db.update_run(&r2)?;
+                }
+            }
+            (prev, new, run, step)
+        };
+        if let Some(r) = &run {
+            let was = prev.state == TicketState::Blocked;
+            let is = new.state == TicketState::Blocked;
+            if was != is {
+                self.host().set_needs_you(&r.agent_id, is);
+            }
+        }
+        if let Err(e) = self.exec(project, &new, run.as_ref(), step.effects) {
+            self.fail(project, id, &e);
+        }
+        self.with_db(|db| db.ticket(project, id))?
+            .ok_or_else(|| anyhow!("no ticket T-{id}"))
+    }
+
+    /// Put a ticket in Blocked because an effect failed. This is the ONLY
+    /// place that bypasses the state machine: effect failures are not inputs
+    /// the machine models, and they must be able to block from any live state.
+    pub(super) fn fail(&self, project: &str, id: u32, err: &anyhow::Error) {
+        let msg = format!("{err:#}");
+        eventlog::log(format!("ticket {project}/T-{id} effect failed: {msg}"));
+        let reason = format!("{BLOCK_ERROR}: {msg}");
+        let now = self.host().now_ms();
+        let res = self.with_db(|db| {
+            let run = db.active_run(project, id)?;
+            let cfg = config::load(db, project)?;
+            let mut was_blocked = false;
+            let mut changed = false;
+            let t = db.transition(project, id, |t| {
+                if matches!(t.state, TicketState::Backlog | TicketState::Done) {
+                    return Ok(vec![]);
+                }
+                changed = true;
+                was_blocked = t.state == TicketState::Blocked;
+                let from = t.state;
+                t.state = TicketState::Blocked;
+                t.sub_status = None;
+                t.blocked_reason = Some(reason.clone());
+                t.updated_ms = now;
+                Ok(vec![
+                    (
+                        "state".to_string(),
+                        json!({"from": from.as_str(), "to": "blocked", "reason": msg}),
+                    ),
+                    ("error".to_string(), json!({"error": msg})),
+                ])
+            })?;
+            Ok::<_, anyhow::Error>((t, run, cfg, changed, was_blocked))
+        });
+        match res {
+            Ok((t, run, cfg, true, was_blocked)) => {
+                if let (Some(r), false) = (&run, was_blocked) {
+                    self.host().set_needs_you(&r.agent_id, true);
+                }
+                if !was_blocked && cfg.notify_on.contains(&TicketState::Blocked) {
+                    self.host().notify(project, &t, TicketState::Blocked);
+                }
+            }
+            Ok(_) => {}
+            Err(e) => eventlog::log(format!("ticket {project}/T-{id} fail() failed: {e:#}")),
+        }
+    }
+
+    pub(super) fn after(&self, project: &str) {
+        self.schedule_inner(project);
+        self.host().board_changed(project);
+    }
+
+    /// Start Backlog tickets (top first, never `proposed`) while fewer than
+    /// `max_concurrent` are InProgress. Returns how many were started.
+    fn schedule_inner(&self, project: &str) -> usize {
+        let _g = lock(&self.inner.sched);
+        let (cfg, tickets) = match self.with_db(|db| {
+            Ok::<_, anyhow::Error>((config::load(db, project)?, db.tickets(project)?))
+        }) {
+            Ok(x) => x,
+            Err(e) => {
+                eventlog::log(format!("schedule {project} failed: {e:#}"));
+                return 0;
+            }
+        };
+        if !cfg.auto_start {
+            return 0;
+        }
+        let mut running = tickets
+            .iter()
+            .filter(|t| t.state == TicketState::InProgress)
+            .count();
+        let mut started = 0;
+        for t in tickets
+            .iter()
+            .filter(|t| t.state == TicketState::Backlog && !t.proposed)
+        {
+            if running >= cfg.max_concurrent as usize {
+                break;
+            }
+            match self.apply(project, t.id, Input::Start) {
+                Ok(_) => {
+                    running += 1;
+                    started += 1;
+                }
+                Err(e) => eventlog::log(format!("start {project}/T-{} failed: {e:#}", t.id)),
+            }
+        }
+        started
+    }
+
+    pub fn schedule(&self, project: &str) {
+        if self.schedule_inner(project) > 0 {
+            self.host().board_changed(project);
+        }
+    }
+
+    /// Map an agent (tab) event onto its ticket. Non-ticket agents are ignored.
+    pub fn on_agent_event(&self, agent_id: &str, ev: AgentEvent) {
+        let run = match self.with_db(|db| db.run_by_agent(agent_id)) {
+            Ok(Some(r)) => r,
+            Ok(None) => return,
+            Err(e) => {
+                eventlog::log(format!("agent event lookup {agent_id} failed: {e:#}"));
+                return;
+            }
+        };
+        let (project, id) = (run.project_id.clone(), run.ticket_id);
+        let input = match ev {
+            AgentEvent::TurnEnded => Input::TurnEnded,
+            AgentEvent::PermissionOpened => {
+                self.arm_permission_timer(&run);
+                Input::PermissionOpened
+            }
+            AgentEvent::PermissionClosed => {
+                lock(&self.inner.perms).1.remove(agent_id);
+                Input::PermissionClosed
+            }
+            AgentEvent::Exited { error } => {
+                lock(&self.inner.perms).1.remove(agent_id);
+                Input::TabExited { error }
+            }
+        };
+        if let Err(e) = self.input(&project, id, input) {
+            eventlog::log(format!("agent event on {project}/T-{id} failed: {e:#}"));
+        }
+    }
+
+    fn arm_permission_timer(&self, run: &Run) {
+        let cfg = snapshot(run).unwrap_or_default();
+        let generation = {
+            let mut p = lock(&self.inner.perms);
+            p.0 += 1;
+            let g = p.0;
+            p.1.insert(run.agent_id.clone(), g);
+            g
+        };
+        if cfg.permission_mode == PermissionMode::BypassPermissions {
+            return;
+        }
+        let eng = self.clone();
+        let (agent, project, id) = (run.agent_id.clone(), run.project_id.clone(), run.ticket_id);
+        let secs = cfg.blocked_after_secs;
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(secs));
+            if lock(&eng.inner.perms).1.get(&agent) != Some(&generation) {
+                return;
+            }
+            if let Err(e) = eng.input(&project, id, Input::PermissionStale) {
+                eventlog::log(format!(
+                    "permission timer on {project}/T-{id} failed: {e:#}"
+                ));
+            }
+        });
+    }
+
+    pub fn tickets(&self, project: &str) -> Result<Vec<Ticket>> {
+        self.with_db(|db| db.tickets(project))
+    }
+
+    pub fn detail(&self, project: &str, id: u32) -> Result<TicketDetail> {
+        self.with_db(|db| {
+            let ticket = db
+                .ticket(project, id)?
+                .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+            let run = db.active_run(project, id)?;
+            let checks = match &run {
+                Some(r) => db.checks(r.id)?,
+                None => Vec::new(),
+            };
+            let events = db.events(project, id)?;
+            Ok(TicketDetail {
+                ticket,
+                run,
+                checks,
+                events,
+            })
+        })
+    }
+
+    /// Block until no worker thread is running (test hook).
+    pub fn idle(&self) {
+        let (m, cv) = &self.inner.workers;
+        let mut n = lock(m);
+        while *n > 0 {
+            n = cv.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/engine_tests.rs"]
+mod tests;

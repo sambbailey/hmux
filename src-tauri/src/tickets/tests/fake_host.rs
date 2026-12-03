@@ -1,0 +1,142 @@
+//! Recording `TicketHost` for engine tests.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+
+use crate::tickets::config::BoardConfig;
+use crate::tickets::host::TicketHost;
+use crate::tickets::{Ticket, TicketState};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum HostCall {
+    CreateTab { name: String, cwd: PathBuf },
+    Prompt { agent: String, text: String },
+    QueuePrompt { agent: String, text: String },
+    Stop(String),
+    Archive(String),
+    Notify { id: u32, state: TicketState },
+    BoardChanged,
+    NeedsYou { agent: String, on: bool },
+}
+
+pub struct FakeHost {
+    pub project_dir: Mutex<Option<PathBuf>>,
+    pub worktree_root: PathBuf,
+    calls: Mutex<Vec<HostCall>>,
+    next_agent: AtomicU64,
+    clock: AtomicU64,
+    dead: Mutex<HashSet<String>>,
+    pub fail_prompts: AtomicBool,
+}
+
+impl FakeHost {
+    pub fn new(project_dir: Option<PathBuf>, worktree_root: PathBuf) -> FakeHost {
+        FakeHost {
+            project_dir: Mutex::new(project_dir),
+            worktree_root,
+            calls: Mutex::new(Vec::new()),
+            next_agent: AtomicU64::new(1),
+            clock: AtomicU64::new(1_000),
+            dead: Mutex::new(HashSet::new()),
+            fail_prompts: AtomicBool::new(false),
+        }
+    }
+
+    pub fn calls(&self) -> Vec<HostCall> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    pub fn mark_dead(&self, agent: &str) {
+        self.dead.lock().unwrap().insert(agent.to_string());
+    }
+
+    fn rec(&self, c: HostCall) {
+        self.calls.lock().unwrap().push(c);
+    }
+}
+
+impl TicketHost for FakeHost {
+    fn project_dir(&self, _project: &str) -> Option<PathBuf> {
+        self.project_dir.lock().unwrap().clone()
+    }
+
+    fn worktree_root(&self, _project: &str) -> PathBuf {
+        self.worktree_root.clone()
+    }
+
+    fn create_ticket_tab(
+        &self,
+        _project: &str,
+        name: &str,
+        cwd: &Path,
+        _cfg: &BoardConfig,
+    ) -> anyhow::Result<String> {
+        self.rec(HostCall::CreateTab {
+            name: name.to_string(),
+            cwd: cwd.to_path_buf(),
+        });
+        Ok(format!(
+            "agent-{}",
+            self.next_agent.fetch_add(1, Ordering::SeqCst)
+        ))
+    }
+
+    fn prompt(&self, agent_id: &str, text: &str) -> anyhow::Result<()> {
+        if self.fail_prompts.load(Ordering::SeqCst) {
+            anyhow::bail!("prompt refused");
+        }
+        self.rec(HostCall::Prompt {
+            agent: agent_id.to_string(),
+            text: text.to_string(),
+        });
+        Ok(())
+    }
+
+    fn queue_prompt(&self, agent_id: &str, text: &str) -> anyhow::Result<()> {
+        self.rec(HostCall::QueuePrompt {
+            agent: agent_id.to_string(),
+            text: text.to_string(),
+        });
+        Ok(())
+    }
+
+    fn stop_agent(&self, agent_id: &str) {
+        self.rec(HostCall::Stop(agent_id.to_string()));
+    }
+
+    fn archive_tab(&self, agent_id: &str) {
+        self.rec(HostCall::Archive(agent_id.to_string()));
+    }
+
+    fn tab_alive(&self, agent_id: &str) -> bool {
+        !self.dead.lock().unwrap().contains(agent_id)
+    }
+
+    fn resume(&self, agent_id: &str) -> bool {
+        self.dead.lock().unwrap().remove(agent_id)
+    }
+
+    fn notify(&self, _project: &str, ticket: &Ticket, state: TicketState) {
+        self.rec(HostCall::Notify {
+            id: ticket.id,
+            state,
+        });
+    }
+
+    fn board_changed(&self, _project: &str) {
+        self.rec(HostCall::BoardChanged);
+    }
+
+    fn set_needs_you(&self, agent_id: &str, on: bool) {
+        self.rec(HostCall::NeedsYou {
+            agent: agent_id.to_string(),
+            on,
+        });
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.clock.fetch_add(1, Ordering::SeqCst)
+    }
+}
