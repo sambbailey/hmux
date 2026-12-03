@@ -1,0 +1,227 @@
+import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, input, output, signal } from '@angular/core';
+import { HmuxApi, TicketDto, TicketState } from '../api.service';
+import { chatPaths } from '../drop';
+import { BoardService } from './board.service';
+import { TicketCardComponent } from './ticket-card.component';
+
+/** The state a drop on each column asks for (Blocked cards live in In Progress). */
+const COLUMN_STATE: TicketState[] = ['backlog', 'in_progress', 'review', 'done'];
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/**
+ * A project's ticket board: four columns, cards you drag between them (or
+ * within Backlog to reorder). Replaces the tab area while open. The board
+ * only changes when the backend does, so a refused drop leaves the card in
+ * place and says why through `notify`.
+ */
+@Component({
+  selector: 'hmx-board',
+  imports: [TicketCardComponent],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <header class="head">
+      <span class="name">Board</span>
+      @if (board(); as b) {
+        @if (b.isGit) {
+          <span class="count">{{ b.running }}/{{ b.maxConcurrent }} running</span>
+        }
+      }
+      <span class="spacer"></span>
+      @if (board()?.isGit) {
+        <button type="button" class="new-btn" [attr.aria-expanded]="formOpen()" (click)="formOpen.set(!formOpen())">New ticket</button>
+      }
+      <button type="button" class="close" title="Close (Esc)" aria-label="Close board" (click)="closed.emit()">
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      </button>
+    </header>
+    @if (board(); as b) {
+      @if (!b.isGit) {
+        <div class="empty">
+          <h2>This project needs a git repo for the board</h2>
+          <p>Tickets run in their own git worktrees.</p>
+        </div>
+      } @else {
+        @if (formOpen()) {
+          <form class="new-form" (submit)="$event.preventDefault(); create()">
+            <input type="text" placeholder="Title" aria-label="Title" autocomplete="off" spellcheck="false"
+              [value]="title()" (input)="title.set($any($event.target).value)" />
+            <textarea rows="4" placeholder="Description (markdown)" aria-label="Description" spellcheck="false"
+              [value]="description()" (input)="description.set($any($event.target).value)"></textarea>
+            <textarea rows="2" placeholder="Acceptance criteria" aria-label="Acceptance" spellcheck="false"
+              [value]="acceptance()" (input)="acceptance.set($any($event.target).value)"></textarea>
+            <div class="actions">
+              <button type="button" class="secondary" (click)="resetForm()">Cancel</button>
+              <button type="submit" class="create" [disabled]="!title().trim() || creating()">Create</button>
+            </div>
+          </form>
+        }
+        <div class="cols">
+          @for (name of b.columns; track $index; let i = $index) {
+            <section class="col" (dragover)="$event.preventDefault()" (drop)="dropOnColumn(i, $event)">
+              <h3 class="col-title">{{ name }}</h3>
+              <div class="cards">
+                @for (t of column(i); track t.id) {
+                  <hmx-ticket-card
+                    [attr.data-id]="t.id" [ticket]="t" [now]="now()" [maxRetries]="maxRetries()"
+                    (dragstart)="dragStart(t, $event)" (dragend)="dragged.set(null)"
+                    (drop)="dropOnCard(t, $event)"
+                  />
+                }
+              </div>
+            </section>
+          }
+        </div>
+      }
+    }
+  `,
+  styles: `
+    :host { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--pane-bg); }
+    button { font: inherit; color: inherit; cursor: default; }
+    .head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px 0 24px; }
+    .name { font-weight: 600; color: var(--text); }
+    .count { color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
+    .spacer { flex: 1; }
+    .new-btn, .secondary, .create {
+      min-height: 26px; padding: 0 10px; border: 1px solid var(--field-border); border-radius: 6px; background: transparent;
+      color: var(--text-2); font-size: calc(12px * var(--text-scale, 1));
+    }
+    .new-btn:hover, .secondary:hover { background: var(--hover); color: var(--text); }
+    .create { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); font-weight: 500; }
+    .create:disabled { opacity: 0.4; }
+    .close { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); }
+    .close:hover { background: var(--hover); color: var(--text); }
+    button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .new-form {
+      flex: none; display: flex; flex-direction: column; gap: 8px; max-width: 640px; margin: 0 24px 12px; padding: 12px;
+      box-sizing: border-box; background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px;
+    }
+    input, textarea {
+      width: 100%; box-sizing: border-box; padding: 6px 10px; color: var(--text); background: var(--pane-bg);
+      border: 1px solid var(--field-border); border-radius: 6px; font: inherit; font-size: calc(12.5px * var(--text-scale, 1)); resize: vertical;
+    }
+    input:focus, textarea:focus { border-color: #5a5a63; outline: none; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
+    .actions { display: flex; justify-content: flex-end; gap: 8px; }
+    .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 0 24px 16px; }
+    .col { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+    .col-title {
+      margin: 0 0 8px 2px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; color: var(--text-3);
+      text-transform: uppercase; letter-spacing: 0.06em;
+    }
+    .cards { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+    .empty { margin: auto; text-align: center; color: var(--text-3); }
+    .empty h2 { margin: 0 0 4px; font-size: calc(14px * var(--text-scale, 1)); font-weight: 600; color: var(--text-2); }
+    .empty p { margin: 0; }
+  `,
+})
+export class BoardComponent implements OnInit {
+  private readonly api = inject(HmuxApi);
+  private readonly svc = inject(BoardService);
+  private readonly destroyRef = inject(DestroyRef);
+
+  readonly workspaceId = input.required<string>();
+  /** An error to show as a toast. */
+  readonly notify = output<string>();
+  readonly closed = output<void>();
+
+  protected readonly board = this.svc.board;
+  protected readonly maxRetries = this.svc.maxRetries;
+  protected readonly now = signal(Date.now());
+  protected readonly dragged = signal<TicketDto | null>(null);
+  protected readonly formOpen = signal(false);
+  protected readonly creating = signal(false);
+  protected readonly title = signal('');
+  protected readonly description = signal('');
+  protected readonly acceptance = signal('');
+
+  private readonly byColumn = computed(() => {
+    const cols: TicketDto[][] = [[], [], [], []];
+    for (const t of this.board()?.tickets ?? []) {
+      cols[t.state === 'blocked' ? 1 : Math.max(0, COLUMN_STATE.indexOf(t.state))].push(t);
+    }
+    return cols;
+  });
+
+  ngOnInit(): void {
+    this.svc.open(this.workspaceId()).catch((e) => this.notify.emit(errText(e)));
+    const tick = setInterval(() => this.now.set(Date.now()), 1000);
+    // A file dropped while the form is open adds its path to the description (the agent reads it).
+    const un = this.api.onFileDrop((e) => {
+      if (e.type === 'drop' && this.formOpen() && e.paths.length) {
+        this.description.update((d) => (d && !d.endsWith('\n') ? d + '\n' : d) + chatPaths(e.paths));
+      }
+    });
+    this.destroyRef.onDestroy(() => {
+      clearInterval(tick);
+      void un.then((f) => f());
+      this.svc.close();
+    });
+  }
+
+  protected column(i: number): TicketDto[] {
+    return this.byColumn()[i] ?? [];
+  }
+
+  protected resetForm(): void {
+    this.formOpen.set(false);
+    this.title.set('');
+    this.description.set('');
+    this.acceptance.set('');
+  }
+
+  protected async create(): Promise<void> {
+    if (!this.title().trim() || this.creating()) return;
+    this.creating.set(true);
+    try {
+      await this.svc.create(this.title(), this.description(), this.acceptance());
+      this.resetForm();
+    } catch (e) {
+      this.notify.emit(errText(e));
+    } finally {
+      this.creating.set(false);
+    }
+  }
+
+  protected dragStart(t: TicketDto, e: DragEvent): void {
+    this.dragged.set(t);
+    e.dataTransfer?.setData('text/plain', `T-${t.id}`);
+  }
+
+  /** Drop on a card: reorders within Backlog; anywhere else it is a drop on that card's column. */
+  protected dropOnCard(target: TicketDto, e: Event): void {
+    const d = this.dragged();
+    if (!d) return;
+    if (d.state === 'backlog' && target.state === 'backlog') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.dragged.set(null);
+      if (d.id === target.id) return;
+      const ids = this.column(0).map((t) => t.id).filter((id) => id !== d.id);
+      ids.splice(this.column(0).findIndex((t) => t.id === target.id), 0, d.id);
+      void this.run(() => this.svc.reorder(ids));
+    }
+  }
+
+  protected dropOnColumn(i: number, e: Event): void {
+    e.preventDefault();
+    const d = this.dragged();
+    this.dragged.set(null);
+    const to = COLUMN_STATE[i];
+    if (!d || !to) return;
+    // A blocked card already sits in In Progress.
+    if (d.state === to || (d.state === 'blocked' && to === 'in_progress')) return;
+    void this.run(() => this.svc.move(d.id, to));
+  }
+
+  /** Run an action; a refusal toasts its reason and refetches so the board shows the truth. */
+  private async run(f: () => Promise<void>): Promise<void> {
+    try {
+      await f();
+    } catch (e) {
+      this.notify.emit(errText(e));
+      void this.svc.refetch().catch(() => {});
+    }
+  }
+}

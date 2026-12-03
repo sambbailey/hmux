@@ -5,6 +5,13 @@
  */
 import type {
   AcpBlocksEvent,
+  BoardChangedEvent,
+  BoardConfigDto,
+  BoardDto,
+  FileChangeDto,
+  TicketDetailDto,
+  TicketDto,
+  TicketState,
   AcpBlocksPage,
   AcpCommand,
   AcpCommandsEvent,
@@ -740,6 +747,103 @@ export class MockHmuxApi implements Api {
   }
   onAcpSubagents(cb: (e: AcpSubagentsEvent) => void): Promise<Unlisten> {
     return this.on('acp-subagents', cb);
+  }
+  // Ticket board: in memory, one board per workspace.
+  private boards = new Map<string, TicketDto[]>();
+  private nextTicket = 1;
+  private boardOf(ws: string): TicketDto[] {
+    let b = this.boards.get(ws);
+    if (!b) this.boards.set(ws, (b = []));
+    return b;
+  }
+  private ticketOf(ws: string, id: number): TicketDto {
+    const t = this.boardOf(ws).find((x) => x.id === id);
+    if (!t) throw 'no such ticket';
+    return t;
+  }
+  private boardChanged(ws: string): void {
+    this.emit('board-changed', { workspaceId: ws } satisfies BoardChangedEvent);
+  }
+  async boardState(workspaceId: string): Promise<BoardDto> {
+    const tickets = this.boardOf(workspaceId).map((t) => ({ ...t }));
+    return {
+      isGit: true,
+      columns: ['Backlog', 'In Progress', 'Review', 'Done'],
+      tickets,
+      running: tickets.filter((t) => t.state === 'in_progress').length,
+      maxConcurrent: 2,
+    };
+  }
+  async ticketCreate(workspaceId: string, title: string, description: string, acceptance: string): Promise<TicketDto> {
+    if (!title.trim()) throw 'a ticket needs a title';
+    const b = this.boardOf(workspaceId);
+    const now = Date.now();
+    const t: TicketDto = {
+      id: this.nextTicket++, title: title.trim(), description, acceptance, state: 'backlog', subStatus: null,
+      position: b.length, blockedKind: null, blockedDetail: null, createdByLabel: null, proposed: false,
+      progress: null, behindBase: false, createdMs: now, updatedMs: now, agentId: null, branch: null,
+      diffStat: null, checksFailing: false, retries: 0,
+    };
+    b.push(t);
+    this.boardChanged(workspaceId);
+    return { ...t };
+  }
+  async ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string }): Promise<void> {
+    const t = this.ticketOf(workspaceId, id);
+    if (t.state !== 'backlog') throw `T-${id} is ${t.state}; only backlog tickets can be edited`;
+    Object.assign(t, fields);
+    this.boardChanged(workspaceId);
+  }
+  async ticketReorder(workspaceId: string, ids: number[]): Promise<void> {
+    const b = this.boardOf(workspaceId);
+    ids.forEach((id, i) => (this.ticketOf(workspaceId, id).position = i));
+    b.sort((x, y) => x.position - y.position);
+    this.boardChanged(workspaceId);
+  }
+  async ticketStart(workspaceId: string, id: number): Promise<void> {
+    this.ticketOf(workspaceId, id).state = 'in_progress';
+    this.boardChanged(workspaceId);
+  }
+  async ticketMove(workspaceId: string, id: number, to: TicketState): Promise<void> {
+    const t = this.ticketOf(workspaceId, id);
+    if (t.state === 'done' || to === 'blocked') throw `T-${id} cannot move from ${t.state} to ${to}`;
+    t.state = to;
+    this.boardChanged(workspaceId);
+  }
+  async ticketAnswer(_w: string, _id: number, _text: string): Promise<void> {}
+  async ticketSendBack(workspaceId: string, id: number, _notes: string): Promise<void> {
+    this.ticketOf(workspaceId, id).state = 'in_progress';
+    this.boardChanged(workspaceId);
+  }
+  async ticketApprove(workspaceId: string, id: number): Promise<void> {
+    this.ticketOf(workspaceId, id).state = 'done';
+    this.boardChanged(workspaceId);
+  }
+  async ticketReset(workspaceId: string, id: number): Promise<void> {
+    this.ticketOf(workspaceId, id).state = 'backlog';
+    this.boardChanged(workspaceId);
+  }
+  async ticketDelete(workspaceId: string, id: number): Promise<void> {
+    const b = this.boardOf(workspaceId);
+    this.boards.set(workspaceId, b.filter((t) => t.id !== id));
+    this.boardChanged(workspaceId);
+  }
+  async ticketDetail(workspaceId: string, id: number): Promise<TicketDetailDto> {
+    return { ticket: { ...this.ticketOf(workspaceId, id) }, run: null, checks: [], events: [] };
+  }
+  async ticketChanges(_w: string, _id: number, _sinceReview: boolean): Promise<FileChangeDto[]> {
+    return [];
+  }
+  private boardConfig: Record<string, unknown> = { auto_start: true, max_concurrent: 2, columns: ['Backlog', 'In Progress', 'Review', 'Done'] };
+  async boardConfigGet(_workspaceId?: string): Promise<BoardConfigDto> {
+    return { effective: { ...this.boardConfig }, overridden: [] };
+  }
+  async boardConfigSet(_workspaceId: string | undefined, partial: Record<string, unknown>): Promise<BoardConfigDto> {
+    Object.assign(this.boardConfig, partial);
+    return { effective: { ...this.boardConfig }, overridden: Object.keys(partial) };
+  }
+  onBoardChanged(cb: (e: BoardChangedEvent) => void): Promise<Unlisten> {
+    return this.on('board-changed', cb);
   }
   async acpSubagents(_agentId: string): Promise<AcpSubagentDto[]> {
     return [];

@@ -1,0 +1,41 @@
+import { TestBed } from '@angular/core/testing';
+import { TicketDto } from '../api.service';
+import { TicketCardComponent } from './ticket-card.component';
+
+function render(over: Partial<TicketDto>, now = 100_000) {
+  const t: TicketDto = {
+    id: 3, title: 'Fix it', description: '', acceptance: '', state: 'in_progress', subStatus: null, position: 0,
+    blockedKind: null, blockedDetail: null, createdByLabel: null, proposed: false, progress: null, behindBase: false,
+    createdMs: 0, updatedMs: 40_000, agentId: 'a1', branch: 'b', diffStat: null, checksFailing: false, retries: 0, ...over,
+  };
+  const f = TestBed.createComponent(TicketCardComponent);
+  f.componentRef.setInput('ticket', t);
+  f.componentRef.setInput('now', now);
+  f.componentRef.setInput('maxRetries', 3);
+  f.detectChanges();
+  return f.nativeElement as HTMLElement;
+}
+
+describe('TicketCardComponent', () => {
+  it('shows id, title, progress, elapsed and diff stat', () => {
+    const el = render({ progress: 'writing tests', diffStat: [2, 10, 3] });
+    expect(el.textContent).toContain('T-3');
+    expect(el.textContent).toContain('Fix it');
+    expect(el.textContent).toContain('writing tests');
+    expect(el.textContent).toContain('1:00');
+    expect(el.textContent).toContain('2 files');
+    expect(el.textContent).toContain('+10');
+    expect(el.textContent).toContain('−3');
+  });
+
+  it('shows badges', () => {
+    const el = render({ behindBase: true, checksFailing: true, retries: 2, proposed: true, createdByLabel: 'T-1' });
+    const tags = [...el.querySelectorAll('.hmx-tag')].map((n) => n.textContent?.trim());
+    expect(tags).toEqual(['behind base', 'checks failing', 'retries 2/3', 'proposed', 'from T-1']);
+  });
+
+  it('review ticket gets a done-coloured dot, backlog an idle one', () => {
+    expect(render({ state: 'review' }).querySelector('.dot')!.getAttribute('data-status')).toBe('done');
+    expect(render({ state: 'backlog' }).querySelector('.dot')!.getAttribute('data-status')).toBe('idle');
+  });
+});

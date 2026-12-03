@@ -8,12 +8,20 @@ import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.service';
 import { vi } from 'vitest';
 import { MODELS, ModelChoice } from './model';
+import { BoardComponent } from './board/board.component';
 
 @Component({ selector: 'hmx-terminal-pane', template: '' })
 class StubPane {
   agentId = input.required<string>();
   fontSize = input(13);
   focus = vi.fn();
+}
+
+@Component({ selector: 'hmx-board', template: '' })
+class StubBoard {
+  workspaceId = input.required<string>();
+  notify = output<string>();
+  closed = output<void>();
 }
 
 let menu: {
@@ -115,8 +123,8 @@ function setup(
     ],
   });
   TestBed.overrideComponent(AppComponent, {
-    remove: { imports: [TerminalPaneComponent] },
-    add: { imports: [StubPane] },
+    remove: { imports: [TerminalPaneComponent, BoardComponent] },
+    add: { imports: [StubPane, StubBoard] },
   });
   return Object.assign(handlers, { api });
 }
@@ -661,6 +669,69 @@ describe('AppComponent', () => {
       expect(pill(f)?.textContent?.trim()).toBe('Update');
       expect(pill(f)?.disabled).toBe(false);
       expect((f.nativeElement as HTMLElement).querySelector('.error')?.textContent).toContain('offline');
+    });
+  });
+
+  describe('board', () => {
+    const el = (f: any) => f.nativeElement as HTMLElement;
+    const btn = (f: any) => el(f).querySelector<HTMLButtonElement>('.chrome button.board-btn')!;
+    const board = (f: any) => el(f).querySelector('main hmx-board');
+    const press = (init: KeyboardEventInit) => {
+      const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+      document.body.dispatchEvent(ev);
+      return ev;
+    };
+
+    it('board_button_replaces_the_tab_area_and_toggles', async () => {
+      setup(twoAgents);
+      const f = await render();
+      expect(board(f)).toBeNull();
+      btn(f).click();
+      await settle(f);
+      expect(board(f)).toBeTruthy();
+      expect(el(f).querySelector('main hmx-terminal-pane')).toBeNull();
+      expect(btn(f).classList).toContain('active');
+      btn(f).click();
+      await settle(f);
+      expect(board(f)).toBeNull();
+      expect(el(f).querySelector('main hmx-terminal-pane')).toBeTruthy();
+    });
+
+    it('cmd_b_toggles_and_escape_closes', async () => {
+      setup(twoAgents);
+      const f = await render();
+      press({ code: 'KeyB', metaKey: true });
+      await settle(f);
+      expect(board(f)).toBeTruthy();
+      press({ code: 'KeyB', metaKey: true });
+      await settle(f);
+      expect(board(f)).toBeNull();
+      press({ code: 'KeyB', metaKey: true });
+      await settle(f);
+      press({ key: 'Escape', code: 'Escape' });
+      await settle(f);
+      expect(board(f)).toBeNull();
+    });
+
+    it('picking_a_tab_returns_to_the_tabs', async () => {
+      setup(twoAgents);
+      const f = await render();
+      btn(f).click();
+      await settle(f);
+      rows(f)[1].click();
+      await settle(f);
+      expect(board(f)).toBeNull();
+    });
+
+    it('board_errors_show_as_a_toast', async () => {
+      setup(twoAgents);
+      const f = await render();
+      btn(f).click();
+      await settle(f);
+      const b = f.debugElement.query((d) => d.name === 'hmx-board').componentInstance as StubBoard;
+      b.notify.emit('T-1 cannot move');
+      await settle(f);
+      expect(el(f).querySelector('.toast')?.textContent).toContain('T-1 cannot move');
     });
   });
 
@@ -2449,7 +2520,7 @@ describe('AppComponent', () => {
       const ids = f.componentInstance.paletteItems().map((i) => i.id);
       expect(ids).toEqual([
         'agent:a1', 'agent:a2', 'agent:b1', 'agent:b2', 'ws:w1', 'ws:w2',
-        'new:acp', 'new:claude', 'new:shell', 'add', 'settings',
+        'new:acp', 'new:claude', 'new:shell', 'add', 'board', 'settings',
       ]);
       expect(el(f).querySelector('hmx-command-palette input')).toBe(document.activeElement);
       press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);

@@ -359,6 +359,91 @@ export interface HooksStatus {
   /** Dev build: uses prod's installed hooks and never reinstalls them. */
   devBuild?: boolean;
 }
+/** Ticket board (backend `tickets/commands.rs`). `state` is `backlog|in_progress|blocked|review|done`. */
+export type TicketState = 'backlog' | 'in_progress' | 'blocked' | 'review' | 'done';
+export interface TicketDto {
+  id: number;
+  title: string;
+  description: string;
+  acceptance: string;
+  state: TicketState;
+  subStatus: string | null;
+  position: number;
+  blockedKind: string | null;
+  blockedDetail: string | null;
+  /** `T-n` when an agent working on ticket n created it. */
+  createdByLabel: string | null;
+  proposed: boolean;
+  progress: string | null;
+  behindBase: boolean;
+  createdMs: number;
+  updatedMs: number;
+  agentId: string | null;
+  branch: string | null;
+  /** [files, additions, deletions]. */
+  diffStat: [number, number, number] | null;
+  checksFailing: boolean;
+  retries: number;
+}
+export interface BoardDto {
+  isGit: boolean;
+  columns: string[];
+  tickets: TicketDto[];
+  running: number;
+  maxConcurrent: number;
+}
+export interface TicketRunDto {
+  agentId: string;
+  branch: string;
+  worktreePath: string;
+  baseSha: string;
+  startedMs: number;
+  endedMs: number | null;
+  outcome: string | null;
+  nudges: number;
+  checkFailures: number;
+  reviewedSha: string | null;
+}
+export interface TicketCheckDto {
+  command: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  outputTail: string;
+  startedMs: number;
+  endedMs: number;
+}
+export interface TicketEventDto {
+  id: number;
+  ms: number;
+  kind: string;
+  payload: unknown;
+}
+export interface TicketDetailDto {
+  ticket: TicketDto;
+  run: TicketRunDto | null;
+  checks: TicketCheckDto[];
+  events: TicketEventDto[];
+}
+export interface FileChangeDto {
+  path: string;
+  /** `A`, `M`, `D` or `R`. */
+  status: string;
+  old: string | null;
+  new: string | null;
+}
+export interface BoardConfigDto {
+  /** Merged config, keyed by the config's own snake_case names. */
+  effective: Record<string, unknown>;
+  /** Keys set at this level (the rest are inherited). */
+  overridden: string[];
+}
+/** Rejection payload of `board_config_set`. */
+export interface BoardConfigErrors {
+  errors: { key: string; message: string }[];
+}
+export interface BoardChangedEvent {
+  workspaceId: string;
+}
 /** Compile-time build flavour (`hmux` vs `hmux Dev`). */
 export type AppFlavor = 'prod' | 'dev' | 'qa';
 
@@ -683,6 +768,58 @@ export class HmuxApi {
   }
   onWorkspaceRemoved(cb: (e: WorkspaceIdEvent) => void): Promise<Unlisten> {
     return this.on<WorkspaceIdEvent>('workspace-removed', cb);
+  }
+  // Ticket board.
+  boardState(workspaceId: string): Promise<BoardDto> {
+    return invoke<BoardDto>('board_state', { workspaceId });
+  }
+  ticketCreate(workspaceId: string, title: string, description: string, acceptance: string): Promise<TicketDto> {
+    return invoke<TicketDto>('ticket_create', { workspaceId, title, description, acceptance });
+  }
+  ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string }): Promise<void> {
+    return invoke<void>('ticket_update', { workspaceId, id, ...fields });
+  }
+  ticketReorder(workspaceId: string, ids: number[]): Promise<void> {
+    return invoke<void>('ticket_reorder', { workspaceId, ids });
+  }
+  ticketStart(workspaceId: string, id: number): Promise<void> {
+    return invoke<void>('ticket_start', { workspaceId, id });
+  }
+  ticketMove(workspaceId: string, id: number, to: TicketState): Promise<void> {
+    return invoke<void>('ticket_move', { workspaceId, id, to });
+  }
+  ticketAnswer(workspaceId: string, id: number, text: string): Promise<void> {
+    return invoke<void>('ticket_answer', { workspaceId, id, text });
+  }
+  ticketSendBack(workspaceId: string, id: number, notes: string): Promise<void> {
+    return invoke<void>('ticket_send_back', { workspaceId, id, notes });
+  }
+  ticketApprove(workspaceId: string, id: number): Promise<void> {
+    return invoke<void>('ticket_approve', { workspaceId, id });
+  }
+  ticketReset(workspaceId: string, id: number): Promise<void> {
+    return invoke<void>('ticket_reset', { workspaceId, id });
+  }
+  ticketDelete(workspaceId: string, id: number): Promise<void> {
+    return invoke<void>('ticket_delete', { workspaceId, id });
+  }
+  ticketDetail(workspaceId: string, id: number): Promise<TicketDetailDto> {
+    return invoke<TicketDetailDto>('ticket_detail', { workspaceId, id });
+  }
+  ticketChanges(workspaceId: string, id: number, sinceReview: boolean): Promise<FileChangeDto[]> {
+    return invoke<FileChangeDto[]>('ticket_changes', { workspaceId, id, sinceReview });
+  }
+  /** Effective board config; global when `workspaceId` is omitted. */
+  boardConfigGet(workspaceId?: string): Promise<BoardConfigDto> {
+    return invoke<BoardConfigDto>('board_config_get', { workspaceId: workspaceId ?? null });
+  }
+  /** Rejects with `BoardConfigErrors` when a value is invalid. */
+  boardConfigSet(workspaceId: string | undefined, partial: Record<string, unknown>): Promise<BoardConfigDto> {
+    return invoke<BoardConfigDto>('board_config_set', { workspaceId: workspaceId ?? null, partial });
+  }
+  /** A project's board changed: refetch its state. */
+  onBoardChanged(cb: (e: BoardChangedEvent) => void): Promise<Unlisten> {
+    return this.on<BoardChangedEvent>('board-changed', cb);
   }
   private on<T>(event: string, cb: (e: T) => void): Promise<Unlisten> {
     return listen<T>(event, (e) => cb(e.payload));
