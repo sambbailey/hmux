@@ -63,6 +63,8 @@ function initials(name: string): string {
   imports: [NgTemplateOutlet, FileDiffsComponent, GitPanelComponent, ConfirmDialogComponent],
   host: {
     '(window:focus)': 'reload()',
+    '(window:click)': 'menu.set(null)',
+    '(window:keydown.escape)': 'menu.set(null)',
     '[class.changes]': "svc.tab() === 'changes'",
   },
   template: `
@@ -100,15 +102,10 @@ function initials(name: string): string {
           @if (shownLocal().length) { <div class="sh">Local</div> }
           @for (b of shownLocal(); track b.name) {
             <div class="brw">
-              @if (selectable(b)) {
-                <input type="checkbox" class="bsel" [checked]="picked().has(b.name)" [attr.aria-label]="'Select ' + b.name" (click)="toggleSelect(b, $event)" />
-              } @else {
-                <span class="bsel-gap"></span>
-              }
               @if (renaming() === b.name) {
                 <input type="text" class="bren-in mono" aria-label="New branch name" spellcheck="false" autocomplete="off" [value]="b.name" (keydown.enter)="commitRename(b, $any($event.target).value)" (keydown.escape)="cancelRename($event)" (blur)="cancelRename()" />
               } @else {
-                <button type="button" class="br" [class.on]="selectedBranch() === b.name" [title]="b.name" (click)="pickBranch(b)">
+                <button type="button" class="br" [class.on]="selectedBranch() === b.name" [class.picked]="picked().has(b.name)" [title]="b.name" (click)="onBranchClick(b, $event)" (contextmenu)="onBranchContext(b, $event)">
                   <span class="bdot" [style.background]="branchColor(b)"></span>
                   <span class="bn mono">{{ b.name }}</span>
                   @if (b.current) { <span class="cur">HEAD</span> }
@@ -128,13 +125,9 @@ function initials(name: string): string {
               }
             </div>
           }
-          @if (mergedNames().length) {
-            <button type="button" class="bbtn bmerged" (click)="selectMerged()">Select merged</button>
-          }
-          @if (picked().size) {
-            <div class="bbar" role="group" aria-label="Selected branches">
-              <button type="button" class="bbtn danger" [disabled]="busyDelete()" (click)="requestDelete([...picked()])">Delete {{ picked().size }}</button>
-              <button type="button" class="bbtn" (click)="picked.set(emptySet)">Clear</button>
+          @if (menu(); as m) {
+            <div class="bmenu" role="menu" [style.left.px]="m.x" [style.top.px]="m.y" (click)="$event.stopPropagation()">
+              <button type="button" role="menuitem" class="danger" [disabled]="busyDelete()" (click)="deletePicked()">{{ m.count === 1 ? 'Delete branch' : 'Delete ' + m.count + ' branches' }}</button>
             </div>
           }
           @if (deleted().length) {
@@ -147,7 +140,7 @@ function initials(name: string): string {
             <div class="sh">Tickets</div>
             @for (tb of shownTickets(); track tb.b.name) {
               <div class="brw">
-                <button type="button" class="br" [class.on]="selectedBranch() === tb.b.name" [title]="tb.b.name + ' · ' + tb.t.title" (click)="pickBranch(tb.b)">
+                <button type="button" class="br" [class.on]="selectedBranch() === tb.b.name" [class.picked]="picked().has(tb.b.name)" [title]="tb.b.name + ' · ' + tb.t.title" (click)="onBranchClick(tb.b, $event)" (contextmenu)="onBranchContext(tb.b, $event)">
                   <span class="bdot" [style.background]="branchColor(tb.b)"></span>
                   <span class="bn mono">T-{{ tb.t.id }}</span>
                   <span class="bs">{{ state(tb.t) }}</span>
@@ -401,9 +394,11 @@ function initials(name: string): string {
     .br:hover { background: var(--hover); color: var(--text); }
     .brw { position: relative; display: flex; align-items: center; }
     .brw .br { flex: 1; min-width: 0; }
-    .bsel, .bsel-gap { flex: none; width: 14px; height: 14px; margin: 0 0 0 6px; }
-    .bbar { position: sticky; bottom: 0; display: flex; gap: 6px; padding: 8px 4px; margin-top: 4px; background: var(--sidebar-bg); border-top: 1px solid var(--hairline); }
-    .bmerged { margin: 4px 10px; align-self: flex-start; }
+    .br.picked { background: var(--selected); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent); }
+    .bmenu { position: fixed; z-index: 50; min-width: 150px; padding: 4px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--surface); box-shadow: 0 6px 20px rgba(0,0,0,.35); }
+    .bmenu button { display: block; width: 100%; min-height: 26px; padding: 0 10px; border: 0; border-radius: 5px; background: transparent; color: var(--text); text-align: left; font-size: calc(12px * var(--text-scale, 1)); }
+    .bmenu button:hover:not(:disabled) { background: var(--hover); }
+    .bmenu button.danger { color: var(--danger); }
     .bdel { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: none; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: var(--hover); color: var(--text-3); }
     .brw:hover .bdel, .bdel:focus-visible { display: grid; }
     .brw:hover .bc { visibility: hidden; }
@@ -782,24 +777,59 @@ export class GitViewComponent implements OnDestroy {
     return !b.remote && !b.current && b.name !== this.graph()?.defaultBranch;
   }
 
-  protected readonly mergedNames = computed(() => this.localBranches().filter((b) => this.selectable(b) && b.ahead === 0).map((b) => b.name));
+  /** Open right-click menu: viewport position and how many branches it acts on. */
+  protected readonly menu = signal<{ x: number; y: number; count: number } | null>(null);
 
-  protected toggleSelect(b: BranchDto, e: MouseEvent): void {
-    const order = this.localBranches().filter((x) => this.selectable(x)).map((x) => x.name);
+  /** Plain click opens the branch; Ctrl/Cmd+click toggles it in the selection; Shift+click selects a range. */
+  protected onBranchClick(b: BranchDto, e: MouseEvent): void {
+    this.menu.set(null);
+    if (!this.selectable(b) || !(e.ctrlKey || e.metaKey || e.shiftKey)) {
+      this.picked.set(this.emptySet);
+      this.anchor = null;
+      this.pickBranch(b);
+      return;
+    }
+    this.toggleSelect(b, e);
+  }
+
+  /** Ctrl/Cmd toggles a branch in the selection; Shift selects a range from the anchor. */
+  private toggleSelect(b: BranchDto, e: MouseEvent): void {
+    const order = [...this.shownLocal(), ...this.shownTickets().map((x) => x.b)].filter((x) => this.selectable(x)).map((x) => x.name);
     const next = new Set(this.picked());
-    const on = !next.has(b.name);
     if (e.shiftKey && this.anchor && order.includes(this.anchor)) {
       const [i, j] = [order.indexOf(this.anchor), order.indexOf(b.name)];
-      for (const n of order.slice(Math.min(i, j), Math.max(i, j) + 1)) on ? next.add(n) : next.delete(n);
+      if (!e.ctrlKey && !e.metaKey) next.clear();
+      for (const n of order.slice(Math.min(i, j), Math.max(i, j) + 1)) next.add(n);
     } else {
-      on ? next.add(b.name) : next.delete(b.name);
+      if (next.has(b.name)) next.delete(b.name);
+      else next.add(b.name);
+      this.anchor = b.name;
     }
-    this.anchor = b.name;
     this.picked.set(next);
   }
 
-  protected selectMerged(): void {
-    this.picked.set(new Set(this.mergedNames()));
+  /** Right-click: act on the whole selection if the row is in it, else on just this row. */
+  protected onBranchContext(b: BranchDto, e: MouseEvent): void {
+    // macOS reports Ctrl+click as `contextmenu` (button 0) with no `click`: treat it as a toggle.
+    if (e.ctrlKey && e.button === 0) {
+      e.preventDefault();
+      this.menu.set(null);
+      if (this.selectable(b)) this.toggleSelect(b, e);
+      return;
+    }
+    if (!this.selectable(b)) return;
+    e.preventDefault();
+    if (!this.picked().has(b.name)) {
+      this.picked.set(new Set([b.name]));
+      this.anchor = b.name;
+    }
+    this.menu.set({ x: e.clientX, y: e.clientY, count: this.picked().size });
+  }
+
+  protected deletePicked(): void {
+    const names = [...this.picked()];
+    this.menu.set(null);
+    this.requestDelete(names, names.some((n) => this.ticketByBranch().has(n)));
   }
 
   protected confirmTitle(): string {
