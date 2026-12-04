@@ -48,6 +48,10 @@ fn env(cfg: Value) -> Option<Env> {
     let repo = tempfile::tempdir().unwrap();
     let wt = tempfile::tempdir().unwrap();
     run_git(repo.path(), &["init", "-q", "-b", "main"]);
+    // The engine's own `git merge` has no -c flags: without a repo identity it
+    // fails on a machine with no global one (CI), so the tests would too.
+    run_git(repo.path(), &["config", "user.name", "t"]);
+    run_git(repo.path(), &["config", "user.email", "t@t"]);
     std::fs::write(repo.path().join("a.txt"), "a\n").unwrap();
     run_git(repo.path(), &["add", "."]);
     run_git(repo.path(), &["commit", "-q", "-m", "init"]);
