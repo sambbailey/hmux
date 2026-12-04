@@ -92,7 +92,8 @@ describe('ReviewDrawerComponent', () => {
 
   it('locks approve and send back while the reviewer works', async () => {
     const { el } = await setup(ticket({ subStatus: 'reviewing', reviewRound: 0, reviewMaxRounds: 3 }));
-    expect(el.textContent).toContain('Reviewing… round 1/4');
+    expect(el.textContent).toContain('Reviewing…. Approve')
+    expect(el.textContent).not.toContain('round 1/4');
     expect((btn(el, 'Approve & merge') as HTMLButtonElement).disabled).toBe(true);
     expect((btn(el, 'Send back') as HTMLButtonElement).disabled).toBe(true);
     expect(btn(el, 'Delete')).toBeNull();

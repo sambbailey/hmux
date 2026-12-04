@@ -42,7 +42,7 @@ export function ticketDot(t: Pick<TicketDto, 'state'>): string {
     @if (ticket().state === 'blocked') {
       <div class="line needs">Needs you{{ ticket().blockedDetail ? ' — ' + ticket().blockedDetail : '' }}</div>
     } @else if (reviewing()) {
-      <div class="line reviewing">Reviewing… round {{ round() }}/{{ rounds() }}</div>
+      <div class="line reviewing">Reviewing…{{ round() > 1 ? ' round ' + round() + '/' + rounds() : '' }}</div>
     } @else if (ticket().state === 'review' && ticket().lastError; as e) {
       <div class="line err" [title]="e">Merge failed: {{ e }}</div>
     } @else if (problems(); as p) {

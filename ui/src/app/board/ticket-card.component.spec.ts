@@ -57,7 +57,8 @@ describe('TicketCardComponent', () => {
   it('shows Reviewing… with the round while a reviewer works', () => {
     const el = render({ state: 'review', subStatus: 'reviewing', reviewRound: 1, reviewMaxRounds: 3, diffStat: [1, 2, 3] });
     expect(el.querySelector('.reviewing')?.textContent?.trim()).toBe('Reviewing… round 2/4');
-    expect(render({ state: 'review', subStatus: 'reviewing' }).querySelector('.reviewing')?.textContent?.trim()).toBe('Reviewing… round 1/1');
+    expect(render({ state: 'review', subStatus: 'reviewing' }).querySelector('.reviewing')?.textContent?.trim()).toBe('Reviewing…');
+    expect(render({ state: 'review', subStatus: 'reviewing', reviewRound: 0, reviewMaxRounds: 3 }).querySelector('.reviewing')?.textContent?.trim()).toBe('Reviewing…');
     expect(render({ state: 'review', subStatus: null }).querySelector('.reviewing')).toBeNull();
   });
 
