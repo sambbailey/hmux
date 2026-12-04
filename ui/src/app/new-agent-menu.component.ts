@@ -114,8 +114,8 @@ const ENTRIES: Entry[] = [
     }
     .ic-term svg { display: block; }
     .lead svg { display: block; }
-    .ic-claude { color: #c96f50; }
-    .ic-shell { color: #8a8a93; }
+    .ic-claude { color: var(--brand-claude); }
+    .ic-shell { color: var(--icon-dim); }
     .label { min-width: 0; white-space: nowrap; }
     .hint { margin-left: auto; }
     .hint { flex: none; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }

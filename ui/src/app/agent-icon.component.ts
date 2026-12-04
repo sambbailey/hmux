@@ -36,8 +36,8 @@ import { effectiveKind } from './status';
   `,
   styles: `
     :host { display: contents; }
-    .kind { position: relative; flex: none; display: grid; place-items: center; width: 14px; height: 14px; color: #c96f50; }
-    .kind.shell { color: #8a8a93; }
+    .kind { position: relative; flex: none; display: grid; place-items: center; width: 14px; height: 14px; color: var(--brand-claude); }
+    .kind.shell { color: var(--icon-dim); }
     .kind svg { display: block; }
     /* No colour transition: the dot must change with its label, not after it. */
     .dot {
@@ -55,10 +55,10 @@ import { effectiveKind } from './status';
     .dot[data-dot='running'] { background: var(--st-running); }
     .dot[data-dot='needs_you'] {
       background: var(--st-needs-you);
-      box-shadow: 0 0 0 2px var(--icon-cut, var(--pane-bg)), 0 0 0 4px rgba(245, 165, 36, 0.22);
+      box-shadow: 0 0 0 2px var(--icon-cut, var(--pane-bg)), 0 0 0 4px color-mix(in srgb, var(--st-needs-you) 22%, transparent);
     }
     .dot[data-dot='stopped'] { background: var(--st-stopped); }
-    .dot[data-dot='shell'] { background: var(--icon-cut, var(--pane-bg)); border: 1px solid #5a5a63; }
+    .dot[data-dot='shell'] { background: var(--icon-cut, var(--pane-bg)); border: 1px solid var(--focus-border); }
     .pulse { animation: pulse 1.8s ease-in-out infinite; }
     @keyframes pulse { 50% { opacity: 0.3; } }
     @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }

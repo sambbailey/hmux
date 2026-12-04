@@ -18,7 +18,7 @@ export const PICKER_STYLES = `
     border: 0; border-radius: 6px; background: transparent; text-align: left;
     font: inherit; font-size: calc(12.5px * var(--text-scale, 1)); color: var(--text); cursor: default;
   }
-  .row.active:not(:disabled) { background: #1f1f24; }
+  .row.active:not(:disabled) { background: var(--row-active); }
   .row:disabled { color: var(--text-3); }
   .label { font-weight: 500; }
   .check { margin-left: auto; padding-left: 12px; color: var(--text-2); font-size: calc(11px * var(--text-scale, 1)); }

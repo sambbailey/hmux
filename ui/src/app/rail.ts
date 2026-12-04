@@ -22,7 +22,7 @@ export function initials(name: string): string {
   return (Array.from(words[0])[0] + Array.from(words[1])[0]).toUpperCase();
 }
 
-/** Muted hues, each readable (>= 4.5:1) as text on #1b1c1f. */
+/** Muted hues, each readable (>= 4.5:1) as text on #1b1c1f (Dark). Light/Nord render them through --ident-strength (mixed toward --text). */
 export const TILE_COLOURS = [
   '#7aa2f7',
   '#9ece6a',

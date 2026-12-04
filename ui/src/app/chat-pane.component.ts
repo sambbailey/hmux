@@ -279,7 +279,7 @@ export class ChatDrafts {
   styles: `
     :host { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--pane-bg); position: relative; }
     .more { position: absolute; top: 6px; right: 8px; z-index: 6; width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }
-    .more:hover, .more[aria-expanded='true'] { background: var(--hover, rgba(255, 255, 255, 0.08)); color: var(--text); }
+    .more:hover, .more[aria-expanded='true'] { background: var(--hover); color: var(--text); }
     .sub-head { flex: none; padding: 8px 56px 0 0; text-align: center; color: var(--text-3); font-size: 11.5px; }
     .actions-pop { position: absolute; top: 36px; right: 8px; z-index: 7; width: 260px; }
     /* The tab body already insets 24px left / 20px right, like a terminal. */
@@ -294,31 +294,22 @@ export class ChatDrafts {
       flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
       padding: 24px; text-align: center; user-select: none; -webkit-user-select: none; animation: fade-in 160ms var(--ease);
     }
-    .logo { color: #c96f50; margin-bottom: 4px; }
+    .logo { color: var(--brand-claude); margin-bottom: 4px; }
     .welcome h2 { margin: 0; display: inline-flex; align-items: center; gap: 8px; font-size: calc(15px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
     .welcome p { margin: 0; max-width: 340px; color: var(--text-2); text-wrap: pretty; }
     .loading { padding: 14px 0; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     /* A message sent while Claude starts: shown dimmed until Claude has it. */
     .pending {
-      margin: 4px 0 10px; padding: 8px 12px; border-radius: 6px; background: rgba(255, 255, 255, 0.05);
+      margin: 4px 0 10px; padding: 8px 12px; border-radius: 6px; background: var(--wash-5);
       color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1)); white-space: pre-wrap; overflow-wrap: anywhere; opacity: 0.7;
     }
-    /* Permission card: the same amber as the "needs you" strip. */
-    .permission {
-      flex: none; margin: 10px 0 4px; padding: 12px 14px; border-radius: 10px;
-      background: #15120b; border: 1px solid rgba(245, 165, 36, 0.3); animation: fade-in 160ms var(--ease);
-    }
-    .p-head { display: flex; align-items: center; gap: 10px; color: var(--text); }
-    .p-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-needs-you); box-shadow: 0 0 0 3px rgba(245, 165, 36, 0.16); }
-    .p-text { min-width: 0; overflow-wrap: anywhere; }
-    .p-text b { font-weight: 600; font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); }
-    .p-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0 16px; }
+    /* The permission card's rules live in styles.css (this component's style budget is full). */
     /* Notices above the composer: not logged in, not installed, stopped. */
     .notice {
       flex: none; display: flex; align-items: center; gap: 12px; margin-bottom: 8px; padding: 10px 8px 10px 14px;
       border-radius: 10px; background: var(--surface); border: 1px solid var(--border); animation: fade-in 160ms var(--ease);
     }
-    .notice[data-kind='crashed'] { border-color: rgba(239, 106, 111, 0.3); }
+    .notice[data-kind='crashed'] { border-color: var(--danger-line); }
     .n-main { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; }
     .n-title { font-weight: 600; color: var(--text); }
     .n-text { color: var(--text-2); }
@@ -334,10 +325,10 @@ export class ChatDrafts {
     .slash { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 6px; z-index: 5; }
     .box {
       display: flex; flex-direction: column; gap: 6px; padding: 8px 8px 8px 14px; border-radius: 8px;
-      background: #111113; border: 1px solid var(--field-border);
+      background: var(--pop-bg); border: 1px solid var(--field-border);
       transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
     }
-    .box:focus-within { border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
+    .box:focus-within { border-color: var(--focus-border); box-shadow: 0 0 0 3px var(--focus-ring); }
     /* Resting: a three-line area; expand at the top right, send at the bottom right. */
     .row { display: flex; align-items: stretch; gap: 8px; min-height: 66px; }
     .actions { flex: none; display: flex; flex-direction: column; justify-content: space-between; align-items: center; }
@@ -356,7 +347,7 @@ export class ChatDrafts {
     .files { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
     .file {
       display: inline-flex; align-items: center; gap: 6px; min-height: 24px; max-width: 260px; padding: 0 4px 0 8px;
-      border-radius: 4px; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border); color: var(--text);
+      border-radius: 4px; background: var(--wash-5); border: 1px solid var(--border); color: var(--text);
       font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); animation: fade-in 120ms var(--ease);
     }
     .f-icon { flex: none; color: var(--text-3); }
@@ -369,7 +360,7 @@ export class ChatDrafts {
     .f-remove:hover { background: var(--hover); color: var(--text); }
     .f-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     /* Files dragged over the window land here. */
-    .box.dropping { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(139, 139, 255, 0.18); }
+    .box.dropping { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-halo); }
     textarea {
       flex: 1; min-width: 0; resize: none; border: 0; outline: none; background: transparent; color: var(--text);
       /* 20px lines from the top, level with the expand button's middle. */
@@ -382,13 +373,13 @@ export class ChatDrafts {
       transition: background-color 120ms var(--ease), opacity 120ms var(--ease);
     }
     .send { border: 0; background: var(--primary-bg); color: var(--primary-fg); }
-    .send:hover:not(:disabled) { background: #ffffff; }
+    .send:hover:not(:disabled) { background: var(--primary-hover); }
     .send:disabled { opacity: 0.25; }
     .stop { border: 1px solid var(--border); background: transparent; color: var(--text); }
     .stop:hover { background: var(--hover); border-color: var(--field-border); }
     /* Messages waiting for the turn to end: a panel joined to the top of the message box. */
     .queue {
-      background: #111113; border: 1px solid var(--field-border); border-bottom: 0; border-radius: 8px 8px 0 0;
+      background: var(--pop-bg); border: 1px solid var(--field-border); border-bottom: 0; border-radius: 8px 8px 0 0;
       font-size: calc(12.5px * var(--text-scale, 1)); animation: fade-in 120ms var(--ease);
     }
     .box.joined { border-top-left-radius: 0; border-top-right-radius: 0; }    .q-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; padding: 0 6px 0 8px; }
@@ -407,7 +398,7 @@ export class ChatDrafts {
     .q-btn:hover { background: var(--hover); color: var(--text); }
     .q-list { display: flex; flex-direction: column; padding: 3px 0; max-height: 168px; overflow-y: auto; }
     .q-item { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 0 6px 0 12px; }
-    .q-item:hover { background: rgba(255, 255, 255, 0.025); }
+    .q-item:hover { background: color-mix(in srgb, var(--wash) 2.5%, transparent); }
     .q-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); opacity: 0.6; }
     .q-item.next .q-dot { background: var(--accent); opacity: 1; }
     .q-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
@@ -432,8 +423,8 @@ export class ChatDrafts {
     button { font: inherit; cursor: default; }
     .primary, .secondary { min-height: 28px; padding: 0 12px; border-radius: 8px; font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; transition: background-color 120ms var(--ease), border-color 120ms var(--ease); }
     .primary { border: none; background: var(--primary-bg); color: var(--primary-fg); }
-    .primary:hover { background: #ffffff; }
-    .primary:active { background: #d6d6da; }
+    .primary:hover { background: var(--primary-hover); }
+    .primary:active { background: var(--primary-active); }
     .secondary { border: 1px solid var(--border); background: transparent; color: var(--text); }
     .secondary:hover { background: var(--hover); border-color: var(--field-border); }
     .secondary:active { background: var(--selected); }

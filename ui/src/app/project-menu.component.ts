@@ -151,7 +151,7 @@ interface Row {
     .trigger.open svg { transform: rotate(180deg); }
     .trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .current { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .attn { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-needs-you); box-shadow: 0 0 0 3px rgba(245, 165, 36, 0.16); }
+    .attn { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-needs-you); box-shadow: 0 0 0 3px var(--needs-you-halo); }
 
     .panel {
       position: absolute; z-index: 30; top: calc(100% - 6px); left: 0; width: 340px; max-height: min(480px, calc(100vh - 80px));
@@ -169,12 +169,12 @@ interface Row {
     .row.current .name { color: var(--text); }
     .tile {
       flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px;
-      background: color-mix(in srgb, var(--tint) 13%, #0f0f11); color: var(--tint);
+      background: color-mix(in srgb, var(--tint) 13%, var(--sidebar-bg)); color: color-mix(in oklab, var(--tint) var(--ident-strength), var(--text));
       font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; letter-spacing: 0.02em;
       box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 18%, transparent);
     }
-    .tile.home { --tint: #a9b1d6; }
-    .tile.plus { --tint: #7c7c85; color: var(--text-2); background: transparent; box-shadow: inset 0 0 0 1px var(--border); }
+    .tile.home { --tint: var(--ident-home); }
+    .tile.plus { --tint: var(--text-3); color: var(--text-2); background: transparent; box-shadow: inset 0 0 0 1px var(--border); }
     .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
     .name { display: flex; align-items: center; gap: 6px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .row.active .name { color: var(--text); }
@@ -183,7 +183,7 @@ interface Row {
     .status { flex: none; display: flex; align-items: center; }
     .badge {
       min-width: 16px; min-height: 16px; padding: 0 5px; box-sizing: border-box; border-radius: 999px;
-      background: var(--st-needs-you); color: #0a0a0b; font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; line-height: calc(16px * var(--text-scale, 1)); text-align: center;
+      background: var(--st-needs-you); color: var(--on-needs-you); font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; line-height: calc(16px * var(--text-scale, 1)); text-align: center;
     }
     .done { color: var(--st-done); }
     .working { width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
@@ -195,7 +195,7 @@ interface Row {
       opacity: 0; transition: opacity 120ms var(--ease);
     }
     .row.active .more { opacity: 1; }
-    .more:hover { background: #232328; color: var(--text); }
+    .more:hover { background: var(--button-hover); color: var(--text); }
     .sep { height: 1px; margin: 6px 4px; background: var(--hairline); }
     .row.add { min-height: 36px; }
     @media (prefers-reduced-motion: reduce) { .pulse, .panel { animation: none; } .trigger svg { transition: none; } }

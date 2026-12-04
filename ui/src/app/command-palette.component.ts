@@ -110,7 +110,7 @@ export interface PaletteEntry extends PaletteItem {
     :host { position: fixed; inset: 0; z-index: 50; }
     .backdrop {
       position: absolute; inset: 0; display: flex; justify-content: center; align-items: flex-start;
-      padding: 96px 16px 16px; background: rgba(0, 0, 0, 0.5); animation: fade 120ms var(--ease);
+      padding: 96px 16px 16px; background: color-mix(in srgb, var(--shade) 50%, transparent); animation: fade 120ms var(--ease);
     }
     .dialog {
       width: 600px; max-width: 100%; max-height: min(460px, calc(100vh - 128px)); display: flex; flex-direction: column;
@@ -135,10 +135,10 @@ export interface PaletteEntry extends PaletteItem {
     }
     .item.active { --icon-cut: var(--selected); background: var(--selected); color: var(--text); }
     .lead { flex: none; display: grid; place-items: center; width: 18px; color: var(--text-3); }
-    .lead .ic-claude { color: #c96f50; }
+    .lead .ic-claude { color: var(--brand-claude); }
     .tile {
       display: grid; place-items: center; width: 18px; height: 18px; border-radius: 5px;
-      background: color-mix(in srgb, var(--tint) 13%, #0f0f11); color: var(--tint); font-size: calc(9px * var(--text-scale, 1)); font-weight: 600;
+      background: color-mix(in srgb, var(--tint) 13%, var(--sidebar-bg)); color: color-mix(in oklab, var(--tint) var(--ident-strength), var(--text)); font-size: calc(9px * var(--text-scale, 1)); font-weight: 600;
     }
     .label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .detail { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }

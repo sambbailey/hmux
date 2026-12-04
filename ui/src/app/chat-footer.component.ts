@@ -77,15 +77,15 @@ function loadResolved(): Partial<Record<'model' | 'effort', string>> {
     .ctx-wrap .ctx { margin-left: 0; }
     .ctx.act { cursor: pointer; }
     .ctx.act:hover { border-color: var(--lvl); }
-    .menu { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 10; display: flex; flex-direction: column; min-width: 190px; padding: 4px; background: var(--surface, #1b1b1f); border: 1px solid var(--border); border-radius: 8px; }
+    .menu { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 10; display: flex; flex-direction: column; min-width: 190px; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
     .menu button { text-align: left; padding: 6px 10px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; cursor: pointer; }
-    .menu button:hover:not(:disabled) { background: var(--hover, rgba(255,255,255,0.08)); }
+    .menu button:hover:not(:disabled) { background: var(--hover); }
     .menu button:disabled { color: var(--text-3); cursor: default; }
     /* Not interactive: no hover border. */
     .ctx:not(.act):hover { border-color: var(--border); }
-    .ctx { --lvl: #ededef; }
-    .ctx[data-level='warn'] { --lvl: #f5a524; }
-    .ctx[data-level='crit'] { --lvl: #ef6a6f; }
+    .ctx { --lvl: var(--text); }
+    .ctx[data-level='warn'] { --lvl: var(--st-needs-you); }
+    .ctx[data-level='crit'] { --lvl: var(--danger); }
     .pct { color: var(--text); font-variant-numeric: tabular-nums; }
     .ctx[data-level='warn'] .pct, .ctx[data-level='crit'] .pct { color: var(--lvl); }
     .label { color: var(--text-3); }

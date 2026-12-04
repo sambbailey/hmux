@@ -69,12 +69,12 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
   `,
   styles: [
     `
-      :host { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; background: var(--pane-bg, #0a0a0b); }
+      :host { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; background: var(--pane-bg); }
       /* No padding or border: FitAddon measures this element. */
       .host { flex: 1; min-height: 0; padding: 0; border: 0; }
       .loading {
         position: absolute; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; gap: 10px;
-        pointer-events: none; color: var(--text-3); font: calc(12px * var(--text-scale, 1)) system-ui, sans-serif; background: var(--pane-bg, #0a0a0b);
+        pointer-events: none; color: var(--text-3); font: calc(12px * var(--text-scale, 1)) system-ui, sans-serif; background: var(--pane-bg);
       }
       .spinner {
         width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--text-3);
