@@ -188,4 +188,34 @@ describe('QuestionCardComponent', () => {
     submit();
     expect(host.answers).toEqual([{}]);
   });
+
+  it('collapses to the header and expands again, keeping picks', async () => {
+    const { el, inputs, f, click, submit, host } = await setup();
+    inputs('question_0')[1].click();
+    f.detectChanges();
+    const toggle = () => {
+      el.querySelector<HTMLButtonElement>('.q-toggle')!.click();
+      f.detectChanges();
+    };
+    toggle();
+    expect(el.querySelector('.q-body')).toBeNull();
+    expect(el.querySelector('.q-actions')).toBeNull();
+    expect(el.querySelector('.q-head-title')).not.toBeNull();
+    expect(el.querySelector('.q-toggle')!.getAttribute('aria-expanded')).toBe('false');
+    toggle();
+    expect(el.querySelector('.q-body')).not.toBeNull();
+    expect(inputs('question_0')[1].checked).toBe(true);
+    click('Next');
+    submit();
+    expect(host.answers).toEqual([{ question_0: 'Blue' }]);
+  });
+
+  it('a new card starts expanded', async () => {
+    const { el, f } = await setup();
+    el.querySelector<HTMLButtonElement>('.q-toggle')!.click();
+    f.detectChanges();
+    f.componentInstance.card.set({ ...CARD, request_id: '43' });
+    f.detectChanges();
+    expect(el.querySelector('.q-body')).not.toBeNull();
+  });
 });

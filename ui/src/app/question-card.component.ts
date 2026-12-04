@@ -12,6 +12,7 @@ let nextId = 0;
  * boxes, the "Other" box under its question. Submit answers with every field
  * the owner filled (nothing is required); Skip declines. ↑/↓ move between a
  * question's options, Enter goes to the next question (submits on the last).
+ * The chevron in the header collapses the card to its header and expands it again.
  * All text is interpolated, never rendered as HTML.
  */
 @Component({
@@ -31,7 +32,11 @@ let nextId = 0;
         } @else {
           <span class="q-status">Waiting for input</span>
         }
+        <button type="button" class="q-toggle" [attr.aria-expanded]="!collapsed()" [attr.aria-label]="collapsed() ? 'Expand question' : 'Collapse question'" [title]="collapsed() ? 'Expand question' : 'Collapse question'" (click)="collapsed.set(!collapsed())">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path [attr.d]="collapsed() ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4'" /></svg>
+        </button>
       </div>
+      @if (!collapsed()) {
       <div class="q-body">
         <div class="q-msg">{{ groups().length > 1 ? 'Question ' + (step() + 1) + ' of ' + groups().length : card().message }}</div>
         @for (f of groups()[step()] ?? []; track f.key) {
@@ -91,6 +96,7 @@ let nextId = 0;
         }
         <button type="button" class="act skip" (click)="skip.emit()">Skip</button>
       </div>
+      }
     </form>
   `,
   styles: `
@@ -108,6 +114,14 @@ let nextId = 0;
     .q-icon { flex: none; width: 13px; height: 13px; fill: none; stroke: var(--accent); stroke-width: 1.3; stroke-linecap: round; }
     .q-head-title { color: var(--text); font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; }
     .q-status { margin-left: auto; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
+    .q-tabs + .q-toggle, .q-status + .q-toggle { margin-left: 0; }
+    .q-toggle {
+      flex: none; display: grid; place-content: center; width: 22px; height: 22px; padding: 0; border: none; border-radius: 5px;
+      background: transparent; color: var(--text-2); cursor: default;
+    }
+    .q-toggle:hover { background: var(--hover); color: var(--text); }
+    .q-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .q-toggle svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
     .q-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
     .q-tab {
       min-height: 20px; padding: 0 8px; border: 1px solid transparent; border-radius: 5px; background: transparent;
@@ -188,6 +202,8 @@ export class QuestionCardComponent {
     return out;
   });
   protected readonly step = signal(0);
+  /** Folded to just the header so the chat above can be read; answers are kept. */
+  protected readonly collapsed = signal(false);
   protected readonly last = computed(() => this.step() >= this.groups().length - 1);
 
   constructor() {
@@ -197,6 +213,7 @@ export class QuestionCardComponent {
       this.values.set({});
       this.focused.set(null);
       this.step.set(0);
+      this.collapsed.set(false);
     });
   }
 
