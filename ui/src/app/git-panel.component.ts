@@ -334,6 +334,8 @@ const STATUS_MARK: Record<GitFileDto['status'], string> = {
 })
 export class GitPanelComponent implements AfterViewInit, OnDestroy {
   readonly workspaceId = input.required<string>();
+  /** Start with the push confirm showing (from the pill card's Push). */
+  readonly autoPush = input(false);
   readonly close = output<void>();
   /** A commit or push succeeded: the pill should refresh. */
   readonly changed = output<void>();
@@ -393,6 +395,7 @@ export class GitPanelComponent implements AfterViewInit, OnDestroy {
     return d.oldText === null && rows.at(-1)?.kind === 'add' && rows.at(-1)!.text === '' ? rows.slice(0, -1) : rows;
   });
 
+  private autoPushed = false;
   private known = new Set<string>();
   private seq = 0;
   private diffSeq = 0;
@@ -463,6 +466,10 @@ export class GitPanelComponent implements AfterViewInit, OnDestroy {
         this.applyStatus(s);
         this.log.set(s && l ? l : { commits: [], total: 0 });
         this.loaded.set(true);
+        if (this.autoPush() && !this.autoPushed) {
+          this.autoPushed = true;
+          this.askPush();
+        }
       })
       .catch((e) => {
         if (!this.alive) return;

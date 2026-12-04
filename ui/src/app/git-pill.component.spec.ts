@@ -15,11 +15,15 @@ const status = (over: Partial<GitStatusDto> = {}): GitStatusDto => ({
 
 function setup(initial: GitStatusDto | null) {
   const gitStatus = vi.fn(async (_id: string): Promise<GitStatusDto | null> => initial);
-  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: { gitStatus } }] });
+  const gitLog = vi.fn(async (_id: string, _n: number) => ({
+    total: 7,
+    commits: [{ hash: 'h1', short: 's1', subject: 'first subject', author: 'a', timeSecs: 1 }],
+  }));
+  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: { gitStatus, gitLog } }] });
   const fixture = TestBed.createComponent(GitPillComponent);
   fixture.componentRef.setInput('workspaceId', 'w1');
   fixture.detectChanges();
-  return { fixture, gitStatus, el: fixture.nativeElement as HTMLElement };
+  return { fixture, gitStatus, gitLog, el: fixture.nativeElement as HTMLElement };
 }
 const settle = async (f: { detectChanges(): void }) => {
   await new Promise((r) => setTimeout(r, 0));
@@ -64,6 +68,37 @@ describe('GitPillComponent', () => {
     fixture.detectChanges();
     await settle(fixture);
     expect(gitStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it('click opens a summary card with recent commits; Esc closes', async () => {
+    const { fixture, el, gitLog } = setup(status());
+    await settle(fixture);
+    el.querySelector<HTMLButtonElement>('.pill')!.click();
+    await settle(fixture);
+    const card = el.querySelector('.card')!;
+    expect(gitLog).toHaveBeenCalledWith('w1', 5);
+    expect(card.textContent).toContain('↑18 ahead');
+    expect(card.textContent).toContain('first subject');
+    expect(card.textContent).toContain('and 6 more');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await settle(fixture);
+    expect(el.querySelector('.card')).toBeNull();
+  });
+
+  it('card buttons emit open changes / push', async () => {
+    const { fixture, el } = setup(status());
+    const got: string[] = [];
+    fixture.componentInstance.open.subscribe((w) => got.push(w));
+    await settle(fixture);
+    const openCard = async () => {
+      el.querySelector<HTMLButtonElement>('.pill')!.click();
+      await settle(fixture);
+    };
+    await openCard();
+    [...el.querySelectorAll<HTMLButtonElement>('.act')].find((b) => b.textContent!.includes('Open changes'))!.click();
+    await openCard();
+    [...el.querySelectorAll<HTMLButtonElement>('.act')].find((b) => b.textContent!.includes('Push ↑18'))!.click();
+    expect(got).toEqual(['changes', 'push']);
   });
 
   it('polls every 30 s', async () => {

@@ -310,7 +310,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
             </button>
           }
           @if (workspace(); as gw) {
-            <hmx-git-pill [workspaceId]="gw.id" [refresh]="gitTick()" (open)="openGit()" (repo)="gitRepo.set($event)" />
+            <hmx-git-pill [workspaceId]="gw.id" [refresh]="gitTick()" (open)="openGit($event === 'push')" (repo)="gitRepo.set($event)" />
           }
           @if (settings().usageMeter) {
             <hmx-usage-meter [usage]="usage()" [status]="usageStatus()" (history)="openUsageHistory()" />
@@ -444,7 +444,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
         }
         @if (gitOpen() && workspace(); as gw) {
           @for (k of [gw.id]; track k) {
-            <hmx-git-panel [workspaceId]="k" (close)="gitOpen.set(false)" (changed)="gitTick.set(gitTick() + 1)" />
+            <hmx-git-panel [workspaceId]="k" [autoPush]="gitAutoPush()" (close)="gitOpen.set(false)" (changed)="gitTick.set(gitTick() + 1)" />
           }
         }
         @if (settingsOpen()) {
@@ -722,6 +722,8 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly gitOpen = signal(false);
   /** Whether the current project is a git repo (reported by the pill). */
   readonly gitRepo = signal(false);
+  /** Open the overlay with the push confirm showing. */
+  protected readonly gitAutoPush = signal(false);
   /** Bumped after a commit or push so the pill refreshes at once. */
   protected readonly gitTick = signal(0);
   /** The ticket board replaces the tab area while open. */
@@ -808,7 +810,7 @@ export class AppComponent implements OnInit, OnDestroy {
       { id: 'board', group: 'Actions', label: 'Board', hint: '⌘B', run: () => this.toggleBoard() },
       ...(this.settings().usageMeter ? [{ id: 'usage-history', group: 'Actions' as const, label: 'Usage history', run: () => this.openUsageHistory() }] : []),
       { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => this.openSettingsAt(undefined) },
-      ...(this.gitRepo() && cur ? [{ id: 'git', group: 'Actions' as const, label: 'Git: Changes', run: () => this.openGit() }] : []),
+      ...(this.gitRepo() && cur ? [{ id: 'git', group: 'Actions' as const, label: 'Git: Changes', run: () => this.openGit(false) }] : []),
     ];
     return [...agents, ...projects, ...actions];
   });
@@ -1446,8 +1448,9 @@ export class AppComponent implements OnInit, OnDestroy {
     this.boardOpen.set(board);
   }
 
-  openGit(): void {
+  openGit(push = false): void {
     if (!this.workspace()) return;
+    this.gitAutoPush.set(push);
     this.editingId.set(null);
     this.editingWsId.set(null);
     this.paletteOpen.set(false);

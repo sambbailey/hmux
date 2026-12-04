@@ -261,6 +261,28 @@ describe('GitPanelComponent', () => {
     expect(el.textContent).toContain('not a git repository');
   });
 
+  it('autoPush shows the confirm after loading', async () => {
+    TestBed.resetTestingModule();
+    const api = {
+      gitStatus: vi.fn(async () => status()),
+      gitLog: vi.fn(async () => commits(18)),
+      gitFileDiff: vi.fn(),
+      gitCommit: vi.fn(),
+      gitPush: vi.fn(),
+    };
+    TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
+    const f = TestBed.createComponent(GitPanelComponent);
+    f.componentRef.setInput('workspaceId', 'w1');
+    f.componentRef.setInput('autoPush', true);
+    f.detectChanges();
+    for (let i = 0; i < 3; i++) {
+      await new Promise((r) => setTimeout(r, 0));
+      f.detectChanges();
+    }
+    expect((f.nativeElement as HTMLElement).querySelector('.confirm')?.textContent).toContain('Push 18 commits');
+    expect(api.gitPush).not.toHaveBeenCalled();
+  });
+
   it('is keyboard reachable: native buttons, checkboxes and labels', async () => {
     const { settle, qa } = setup();
     await settle();

@@ -3193,6 +3193,9 @@ describe('AppComponent', () => {
         expect(pill.textContent).toContain('master ↑18');
         pill.click();
         await flush(f);
+        expect(el(f).querySelector('hmx-git-panel')).toBeNull(); // the card comes first
+        el(f).querySelector<HTMLButtonElement>('hmx-git-pill .act')!.click();
+        await flush(f);
         expect(el(f).querySelector('hmx-git-panel')).toBeTruthy();
         expect(el(f).querySelector('[data-under]')?.getAttribute('inert')).toBe('');
         el(f).querySelector('hmx-git-panel')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
