@@ -104,7 +104,7 @@ export function layoutGraph(commits: GraphNode[], main?: string | null): GraphLa
 }
 
 /** Lane colors: 0 is the default branch (neutral), the rest cycle. */
-export const LANE_COLORS = ['var(--text-2)', '#8b8bff', '#e0a458', '#45c46e', '#e879a8', '#5ec8e5', '#c79bff', '#f0c05a', '#ff8a65'];
+export const LANE_COLORS = ['var(--text-2)', '#8b8bff', '#e0a458', '#45c46e', '#e879a8', '#5ec8e5', '#c79bff', '#f0c05a', '#ff8a65']; // theme-ok: branch identity hues, the same in every theme
 
 export function laneColor(i: number): string {
   return i === 0 ? LANE_COLORS[0] : LANE_COLORS[1 + ((i - 1) % (LANE_COLORS.length - 1))];
