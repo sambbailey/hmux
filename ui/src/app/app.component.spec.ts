@@ -805,6 +805,20 @@ describe('AppComponent', () => {
           ]);
         });
 
+        it('selecting_a_tab_reads_its_entries_but_keeps_them', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          h['toast']({ ...ev(1), toast: false });
+          h['toast']({ ...ev(2), agentId: 'a1', toast: false });
+          f.detectChanges();
+          expect(center().unread()).toBe(2);
+          f.componentInstance.focusAgent('a2');
+          f.detectChanges();
+          await f.whenStable();
+          expect(center().items().map((n) => [n.agentId, n.read])).toEqual([['a1', false], ['a2', true]]);
+          expect(center().unread()).toBe(1);
+        });
+
         it('the_toast_close_button_marks_its_entry_read', async () => {
           const h = setup(twoAgents);
           const f = await render();

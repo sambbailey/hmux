@@ -107,6 +107,21 @@ export class NotificationCenter {
     this.update((l) => l.map((n) => (n.id === id ? { ...n, read: true } : n)));
   }
 
+  /** The owner is looking at this tab: its unread entries are seen. */
+  markAgentRead(agentId: string): void {
+    this.markWhere((n) => n.agentId === agentId);
+  }
+
+  /** The owner is looking at this ticket: its unread entries are seen. */
+  markTicketRead(workspaceId: string, ticketId: number): void {
+    this.markWhere((n) => n.ticket?.workspaceId === workspaceId && n.ticket.ticketId === ticketId);
+  }
+
+  private markWhere(match: (n: AppNotification) => boolean): void {
+    if (!this.list().some((n) => !n.read && match(n))) return;
+    this.update((l) => l.map((n) => (!n.read && match(n) ? { ...n, read: true } : n)));
+  }
+
   markAllRead(): void {
     if (!this.unread()) return;
     this.update((l) => l.map((n) => (n.read ? n : { ...n, read: true })));

@@ -989,6 +989,19 @@ export class AppComponent implements OnInit, OnDestroy {
       const open = this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.gitOpen();
       untracked(() => this.api.setOverlayOpen(open).catch(() => {}));
     });
+    // Looking at a tab or an open ticket reads its notifications (they stay in the center).
+    effect(() => {
+      const overlay = this.settingsOpen() || this.usageHistoryOpen() || this.gitOpen();
+      if (overlay) return;
+      const ws = this.workspace()?.id;
+      if (this.boardOpen()) {
+        const t = ws ? this.boardSvc.selectedId(ws) : null;
+        if (ws && t !== null) untracked(() => this.notifications.markTicketRead(ws, t));
+        return;
+      }
+      const id = this.selectedAgent()?.id;
+      if (id) untracked(() => this.notifications.markAgentRead(id));
+    });
     // Landing on the home workspace takes the board with it (no board there).
     effect(() => {
       if (!this.boardAvailable()) untracked(() => this.boardOpen.set(false));

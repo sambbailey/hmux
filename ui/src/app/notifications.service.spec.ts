@@ -72,6 +72,24 @@ describe('NotificationCenter', () => {
     expect(c.items().at(-1)!.title).toBe('t5');
   });
 
+  it('reads a tab\'s entries, keeping them in the list', () => {
+    const c = new NotificationCenter(mem());
+    c.add(n('a', 'a1'));
+    c.add(n('b', 'a2'));
+    c.markAgentRead('a1');
+    expect(c.items().map((x) => [x.title, x.read])).toEqual([['b', false], ['a', true]]);
+    expect(c.unread()).toBe(1);
+  });
+
+  it('reads a ticket\'s entries only', () => {
+    const c = new NotificationCenter(mem());
+    c.add({ kind: 'done', title: 't4', body: '', ticket: { workspaceId: 'w1', ticketId: 4 } });
+    c.add({ kind: 'done', title: 't5', body: '', ticket: { workspaceId: 'w1', ticketId: 5 } });
+    c.add({ kind: 'done', title: 'other', body: '', ticket: { workspaceId: 'w2', ticketId: 4 } });
+    c.markTicketRead('w1', 4);
+    expect(c.items().map((x) => [x.title, x.read])).toEqual([['other', false], ['t5', false], ['t4', true]]);
+  });
+
   it('forgets a closed tab but keeps its entries', () => {
     const c = new NotificationCenter(mem());
     c.add(n('a', 'a1'));
