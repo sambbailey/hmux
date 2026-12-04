@@ -339,6 +339,15 @@ pub fn step(
         if cfg.notify_on.contains(&s.to) && !reviewing {
             s.effects.push(Effect::Notify(s.to));
         }
+    } else if s.to == TicketState::Blocked && cfg.notify_on.contains(&s.to) {
+        // Blocked again for a different reason (e.g. a stale block, then the
+        // agent asks): worth one alert. The same reason never re-alerts.
+        let kind = |r: &Option<String>| r.as_deref().map(|r| block_kind(r).to_string());
+        if kind(&s.blocked_reason) != kind(&t.blocked_reason) {
+            s.effects.push(Effect::Notify(s.to));
+        }
+    }
+    if s.to != t.state {
         // Back to work with a rebase message still waiting: deliver it now.
         let delivers = s
             .effects
@@ -368,6 +377,11 @@ fn apply(
     let in_progress = t.state == InProgress;
     let in_review = t.state == Review;
     let reason_kind = t.blocked_reason.as_deref().map(block_kind);
+    // A Blocked ticket whose block is only a guess that the agent is stuck
+    // (stale permission prompt, stopped turn) still lets the agent act: it
+    // submits or asks, which proves it is alive.
+    let agent_active = in_progress
+        || (t.state == Blocked && matches!(reason_kind, Some(BLOCK_PERMISSION | BLOCK_STOPPED)));
     match &input {
         Input::Start => {
             if t.state != Backlog {
@@ -428,7 +442,7 @@ fn apply(
             if busy(t) {
                 return Ok("");
             }
-            if !in_progress {
+            if !agent_active {
                 return Err(not_allowed(t, &input));
             }
             s.block(BLOCK_ASK, question);
@@ -451,8 +465,13 @@ fn apply(
             has_commits,
             dirty,
         } => {
-            if !in_progress || busy(t) {
+            if !agent_active || busy(t) {
                 return Err(not_allowed(t, &input));
+            }
+            // The agent is demonstrably working: a stale permission/stopped
+            // block is over. Later branches may move on from here.
+            if t.state == Blocked {
+                s.go(InProgress);
             }
             if *dirty {
                 s.prompt(
@@ -913,6 +932,52 @@ mod tests {
             &r,
             &step(&r, None, &cfg(), Input::PermissionClosed).unwrap(),
         );
+    }
+
+    #[test]
+    fn submit_and_ask_recover_from_stale_blocks() {
+        for kind in [BLOCK_PERMISSION, BLOCK_STOPPED] {
+            let b = blocked(kind);
+            let s = step(&b, None, &cfg(), submit(true, false)).unwrap();
+            assert_eq!(s.to, TicketState::Review, "submit from {kind}");
+            assert_eq!(s.blocked_reason, None);
+            // Dirty submit: back in progress, nudged to commit.
+            let s = step(&b, None, &cfg(), submit(true, true)).unwrap();
+            assert_eq!(s.to, TicketState::InProgress, "dirty submit from {kind}");
+            assert_eq!(s.blocked_reason, None);
+            let ask = Input::Ask {
+                question: "q?".into(),
+            };
+            let s = step(&b, None, &cfg(), ask).unwrap();
+            assert_eq!(s.to, TicketState::Blocked);
+            assert_eq!(block_kind(s.blocked_reason.as_deref().unwrap()), BLOCK_ASK);
+            // Different reason: one alert for the new block.
+            assert!(s.effects.contains(&Effect::Notify(TicketState::Blocked)));
+        }
+        // Other blocks still refuse.
+        for kind in [BLOCK_ASK, BLOCK_ERROR, BLOCK_CHECKS] {
+            let b = blocked(kind);
+            assert!(not_allowed(step(&b, None, &cfg(), submit(true, false))));
+        }
+    }
+
+    #[test]
+    fn no_repeat_alert_for_same_block() {
+        let b = blocked(BLOCK_PERMISSION);
+        let s = step(&b, None, &cfg(), Input::PermissionStale).unwrap();
+        assert_noop(&b, &s);
+        let b = blocked(BLOCK_STOPPED);
+        let s = step(&b, None, &cfg(), Input::TurnEnded).unwrap();
+        assert!(!s.effects.contains(&Effect::Notify(TicketState::Blocked)));
+        // Stale on an in-progress ticket alerts exactly once.
+        let t = ticket(TicketState::InProgress);
+        let s = step(&t, None, &cfg(), Input::PermissionStale).unwrap();
+        let n = s
+            .effects
+            .iter()
+            .filter(|e| matches!(e, Effect::Notify(_)))
+            .count();
+        assert_eq!(n, 1);
     }
 
     #[test]
