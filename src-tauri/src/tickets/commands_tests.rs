@@ -154,6 +154,9 @@ fn changes_since_review_uses_reviewed_sha() {
         check_failures: 0,
         created_count: 0,
         reviewed_sha: None,
+        review_rounds: 0,
+        review_agent_id: None,
+        review_raised: 0,
     };
     let rid = eng.with_db(|db| db.insert_run(&run)).unwrap();
     run.id = rid;
@@ -219,6 +222,9 @@ fn commits_list_and_commit_changes() {
         check_failures: 0,
         created_count: 0,
         reviewed_sha: None,
+        review_rounds: 0,
+        review_agent_id: None,
+        review_raised: 0,
     };
     eng.with_db(|db| db.insert_run(&run)).unwrap();
 
@@ -664,6 +670,9 @@ fn moved_base_does_not_inflate_diff_or_stats() {
         check_failures: 0,
         created_count: 0,
         reviewed_sha: Some(own.clone()),
+        review_rounds: 0,
+        review_agent_id: None,
+        review_raised: 0,
     };
     eng.with_db(|db| db.insert_run(&run)).unwrap();
     eng.with_db(|db| {

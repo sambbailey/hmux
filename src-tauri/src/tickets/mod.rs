@@ -150,6 +150,15 @@ pub struct Run {
     pub check_failures: u32,
     pub created_count: u32,
     pub reviewed_sha: Option<String>,
+    /// Times the reviewer sent this run back to its agent.
+    #[serde(default)]
+    pub review_rounds: u32,
+    /// Tab id of the live reviewer, while the ticket is `reviewing`.
+    #[serde(default)]
+    pub review_agent_id: Option<String>,
+    /// Follow-up tickets this run's reviews have raised.
+    #[serde(default)]
+    pub review_raised: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

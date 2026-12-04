@@ -1476,6 +1476,9 @@ fn reconcile_skips_ticket_started_concurrently() {
         check_failures: 0,
         created_count: 0,
         reviewed_sha: None,
+        review_rounds: 0,
+        review_agent_id: None,
+        review_raised: 0,
     };
     e.eng.with_db(|db| db.insert_run(&run)).unwrap();
     drop(guard);

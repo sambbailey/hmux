@@ -643,6 +643,9 @@ mod tests {
             check_failures,
             created_count: 0,
             reviewed_sha: None,
+            review_rounds: 0,
+            review_agent_id: None,
+            review_raised: 0,
         }
     }
 
