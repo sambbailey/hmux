@@ -45,6 +45,8 @@ import type {
   SettingsDto,
   StateDto,
   UsageDto,
+  UsageHistoryDto,
+  UsageWeekDto,
   UpdateDto,
   UsageStatusDto,
   WorkspaceDto,
@@ -290,6 +292,66 @@ export function mockUsage(kind: MockUsage, now = Date.now()): UsageDto | null {
     sevenDay: { pct: w, resetsAt: week },
     observedMs: kind === 'stale' ? now - 7 * 60 * 60_000 : now - 40_000,
     source: 'claude_code',
+  };
+}
+
+const DAY = 86_400_000;
+
+/** A week's curve ending at `endPct` at `upTo`, plus its local-day burn. */
+function mockWeek(start: number, upTo: number, endPct: number, bounds: number[]): UsageWeekDto {
+  const end = start + 7 * DAY;
+  const points: UsageWeekDto['points'] = [];
+  for (let t = start + 3_600_000; t <= upTo; t += 3 * 3_600_000) {
+    const x = (t - start) / (upTo - start);
+    // Monotonic, with a daily rhythm.
+    const f = x + (0.15 * Math.sin(2 * Math.PI * 7 * x)) / (2 * Math.PI * 7);
+    points.push({ tMs: t, pct: Math.round(endPct * f * 10) / 10 });
+  }
+  const edges = [start, ...bounds.filter((b) => b > start && b < end), end];
+  const days: UsageWeekDto['days'] = [];
+  for (let i = 0; i + 1 < edges.length; i++) {
+    const [a, b] = [edges[i], edges[i + 1]];
+    if (a >= upTo) {
+      days.push({ startMs: a, endMs: b, burn: null });
+      continue;
+    }
+    let burn = 0;
+    let prev = 0;
+    for (const p of points) {
+      if (p.tMs >= a && p.tMs < b) burn += Math.max(0, p.pct - prev);
+      prev = p.pct;
+    }
+    days.push({ startMs: a, endMs: b, burn: Math.round(burn * 10) / 10 });
+  }
+  return { startMs: start, endMs: end, points, days };
+}
+
+/** Sample usage history per `?usage=` kind (matches `mockUsage`'s reset time). */
+export function mockUsageHistory(kind: MockUsage, bounds: number[], now = Date.now()): UsageHistoryDto {
+  const u = mockUsage(kind, now);
+  if (!u?.sevenDay?.resetsAt) {
+    return { nowMs: now, recording: false, recordingSinceMs: null, thisWeek: null, lastWeek: null, verdict: { kind: 'notEnoughData' }, fiveHourPct: null };
+  }
+  const resetsAtMs = u.sevenDay.resetsAt * 1000;
+  const start = resetsAtMs - 7 * DAY;
+  const upTo = u.observedMs;
+  const hot = kind === 'hot';
+  const endPct = hot ? 82 : 48;
+  const thisWeek = mockWeek(start, upTo, endPct, bounds);
+  const lastWeek = mockWeek(start - 7 * DAY, start - 1, 88, bounds);
+  const elapsed = upTo - start;
+  const projected = endPct + (endPct / elapsed) * (resetsAtMs - upTo);
+  return {
+    nowMs: now,
+    recording: true,
+    recordingSinceMs: start - 7 * DAY + 3_600_000,
+    thisWeek,
+    lastWeek,
+    verdict:
+      projected >= 100
+        ? { kind: 'hitsLimit', atMs: upTo + ((100 - endPct) / endPct) * elapsed, resetsAtMs }
+        : { kind: 'onPace', projectedPct: Math.round(projected * 10) / 10, resetsAtMs },
+    fiveHourPct: u.fiveHour?.pct ?? null,
   };
 }
 
@@ -924,6 +986,9 @@ export class MockHmuxApi implements Api {
   }
   async getUsage(): Promise<UsageDto | null> {
     return mockUsage(this.usageKind);
+  }
+  async getUsageHistory(dayBoundsMs: number[]): Promise<UsageHistoryDto> {
+    return mockUsageHistory(this.usageKind, dayBoundsMs);
   }
   onUsageChanged(cb: (e: UsageDto) => void): Promise<Unlisten> {
     return this.on('usage-changed', cb);

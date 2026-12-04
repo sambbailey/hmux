@@ -729,6 +729,13 @@ pub fn get_usage(state: State<'_, AppState>) -> Option<UsageDto> {
     state.usage().as_ref().map(UsageDto::from)
 }
 
+/// Usage history for the History view: this/last week, burn per local day
+/// (`day_bounds_ms` = local midnights computed by the UI) and the verdict.
+#[tauri::command]
+pub fn get_usage_history(state: State<'_, AppState>, day_bounds_ms: Vec<i64>) -> crate::usage_history::analysis::UsageHistoryDto {
+    state.usage_history_view(&day_bounds_ms, now_ms())
+}
+
 /// Poll state for the usage card ("next check in 4m").
 #[tauri::command]
 pub fn get_usage_status(poller: State<'_, Arc<Poller>>) -> UsageStatusDto {

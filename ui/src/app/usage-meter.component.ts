@@ -7,11 +7,13 @@ import {
   effect,
   inject,
   input,
+  output,
   signal,
   untracked,
 } from '@angular/core';
 import { HmuxApi, type UsageDto, type UsageStatusDto } from './api.service';
 import { GaugeRingComponent } from './gauge-ring.component';
+import { UsageHistoryPeekComponent } from './usage-history-peek.component';
 import { freshnessFooter, gauges, hasUsage, isStale } from './usage';
 
 /** How often the reset countdowns refresh while nothing else changes. */
@@ -28,7 +30,7 @@ const LEAVE_MS = 160;
 @Component({
   selector: 'hmx-usage-meter',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [GaugeRingComponent],
+  imports: [GaugeRingComponent, UsageHistoryPeekComponent],
   host: {
     '[class.hidden]': '!visible()',
     '(document:pointerdown)': 'onDocPointer($event)',
@@ -62,7 +64,21 @@ const LEAVE_MS = 160;
       @if (open()) {
         <div class="hmx-pop card" role="dialog" aria-label="Claude plan usage">
           @for (g of gauges(); track g.key) {
-            <div class="row" [attr.data-level]="g.level" [attr.data-key]="g.key">
+            <div
+              class="row"
+              [class.hoverable]="g.key === 'week'"
+              [attr.data-level]="g.level"
+              [attr.data-key]="g.key"
+              [attr.tabindex]="g.key === 'week' ? 0 : null"
+              [attr.role]="g.key === 'week' ? 'button' : null"
+              [attr.aria-label]="g.key === 'week' ? 'Weekly usage history' : null"
+              (pointerenter)="g.key === 'week' && peekOn($event)"
+              (pointerleave)="g.key === 'week' && peekLater()"
+              (focus)="g.key === 'week' && peekOn($event)"
+              (blur)="g.key === 'week' && peek.set(false)"
+              (click)="g.key === 'week' && openHistory()"
+              (keydown.enter)="g.key === 'week' && openHistory()"
+            >
               <div class="row-head">
                 <span class="title">{{ g.title }}</span>
                 <span class="row-pct">{{ g.pct }}%</span>
@@ -71,6 +87,11 @@ const LEAVE_MS = 160;
               @if (g.resets) {
                 <div class="resets hmx-pop-muted">{{ g.resets }}</div>
               }
+            </div>
+          }
+          @if (peek()) {
+            <div class="peek-wrap" [style.top.px]="peekTop()" (pointerenter)="clearPeek()" (pointerleave)="peek.set(false)">
+              <hmx-usage-history-peek class="hmx-pop" />
             </div>
           }
           @if (footer(); as f) {
@@ -115,6 +136,7 @@ const LEAVE_MS = 160;
     .card {
       position: absolute; top: calc(100% - 6px); right: 0; width: 248px;
       padding: 12px 14px; display: flex; flex-direction: column; gap: 14px;
+      white-space: normal; /* the title bar is nowrap; the card's text must wrap */
     }
     .row { display: flex; flex-direction: column; gap: 7px; }
     .row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: calc(12.5px * var(--text-scale, 1)); }
@@ -127,6 +149,10 @@ const LEAVE_MS = 160;
     .resets { font-variant-numeric: tabular-nums; }
     .footer { margin-top: -2px; padding-top: 10px; border-top: 1px solid var(--hairline); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .fresh { min-width: 0; overflow-wrap: anywhere; }
+    .row.hoverable { cursor: pointer; border-radius: 6px; margin: -4px -6px; padding: 4px 6px; outline: none; }
+    .row.hoverable:hover, .row.hoverable:focus-visible { background: var(--hover); }
+    .row.hoverable:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .peek-wrap { position: absolute; top: 0; right: 100%; padding-right: 8px; }
     .refresh { flex: none; border: 0; background: none; color: var(--text-3); font: inherit; cursor: pointer; padding: 0 2px; border-radius: 4px; }
     .refresh:hover:not(:disabled) { color: var(--text); }
     .refresh:disabled { opacity: 0.4; cursor: default; }
@@ -139,6 +165,8 @@ export class UsageMeterComponent implements OnDestroy {
   readonly now = input<number | null>(null);
   /** Poll state ("next check in 4m" while backing off). */
   readonly status = input<UsageStatusDto | null>(null);
+  /** The popover's History link: open the usage history view. */
+  readonly history = output<void>();
 
   private readonly api = inject(HmuxApi, { optional: true });
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -149,6 +177,10 @@ export class UsageMeterComponent implements OnDestroy {
   private pinned = false;
 
   readonly open = signal(false);
+  /** The weekly history flyout beside the card (Week row hovered or focused). */
+  readonly peek = signal(false);
+  readonly peekTop = signal(0);
+  private peekTimer: ReturnType<typeof setTimeout> | null = null;
   readonly refreshing = signal(false);
   /** Why the last ↻ was refused ("next check in 20s"), until the next try. */
   readonly refreshNote = signal<string | null>(null);
@@ -190,6 +222,29 @@ export class UsageMeterComponent implements OnDestroy {
     }
   }
 
+  peekOn(e: Event): void {
+    // Level with the Week row (the card is its offset parent).
+    this.peekTop.set((e.currentTarget as HTMLElement).offsetTop);
+    this.clearPeek();
+    this.peek.set(true);
+  }
+
+  /** Leaving the row: close after a beat, so the pointer can cross to the flyout. */
+  peekLater(): void {
+    this.clearPeek();
+    this.peekTimer = setTimeout(() => this.peek.set(false), LEAVE_MS);
+  }
+
+  clearPeek(): void {
+    if (this.peekTimer) clearTimeout(this.peekTimer);
+    this.peekTimer = null;
+  }
+
+  openHistory(): void {
+    this.close();
+    this.history.emit();
+  }
+
   toggle(): void {
     if (this.open() && this.pinned) {
       this.close();
@@ -202,6 +257,8 @@ export class UsageMeterComponent implements OnDestroy {
   close(): void {
     this.pinned = false;
     this.clearLeave();
+    this.clearPeek();
+    this.peek.set(false);
     this.open.set(false);
   }
 
@@ -223,6 +280,7 @@ export class UsageMeterComponent implements OnDestroy {
   ngOnDestroy(): void {
     clearInterval(this.ticker);
     this.clearLeave();
+    this.clearPeek();
   }
 
   private show(): void {

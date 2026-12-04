@@ -20,6 +20,7 @@ pub mod tab_mcp;
 pub mod tickets;
 pub mod term_ops;
 pub mod updater;
+pub mod usage_history;
 pub mod usage_poller;
 pub mod window_theme;
 mod writing_tools;
@@ -191,6 +192,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
             acp_runtime::app::real_launcher(FLAVOR)
         }
     };
+    core.start_usage_history();
     app.manage(AppState::new(core.clone(), tmux));
     let _ = app.state::<AppState>().acp.set(acp_runtime::AcpRuntime::new(
         core,
@@ -484,6 +486,7 @@ pub fn run() {
             commands::set_system_dark,
             commands::get_settings,
             commands::get_usage,
+            commands::get_usage_history,
             commands::get_usage_status,
             commands::refresh_usage,
             commands::set_usage_card_open,

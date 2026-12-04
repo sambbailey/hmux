@@ -80,6 +80,9 @@ pub struct CoreState {
     pub settings: Mutex<Settings>,
     /// Latest Claude plan usage (`paths.usage`), if any was ever observed.
     pub usage: Mutex<Option<Usage>>,
+    /// Usage samples over time (`hmux.db`); unset until [`CoreState::start_usage_history`]
+    /// succeeds. Fed from [`CoreState::apply_usage`], never under the `usage` lock.
+    pub history: std::sync::OnceLock<crate::usage_history::UsageHistory>,
     /// Agent-team teammates per lead agent id (runtime only, see `teams_runtime`).
     pub teammates: Mutex<std::collections::HashMap<String, Vec<crate::teams_runtime::Teammate>>>,
     /// Background subagents per lead agent id (runtime only, see `subagents_runtime`).
@@ -108,6 +111,7 @@ impl CoreState {
             notifier,
             settings: Mutex::new(Settings::default()),
             usage: Mutex::new(usage::load(&paths.usage)),
+            history: std::sync::OnceLock::new(),
             teammates: Mutex::new(Default::default()),
             subagents: Mutex::new(Default::default()),
             lead_claude: Mutex::new(Default::default()),
@@ -143,16 +147,71 @@ impl CoreState {
     /// Make `u` current and persist it, unless it is not newer than the
     /// current observation. Returns whether it was applied.
     pub fn apply_usage(&self, u: Usage) -> bool {
-        let mut cur = lock(&self.usage);
-        if !u.is_newer_than(cur.as_ref()) {
-            return false;
-        }
-        let u = u.merged_onto(cur.as_ref());
-        if let Err(e) = usage::save(&self.paths.usage, &u) {
-            eventlog::log(format!("usage save failed: {e:#}"));
-        }
-        *cur = Some(u);
+        let merged = {
+            let mut cur = lock(&self.usage);
+            if !u.is_newer_than(cur.as_ref()) {
+                return false;
+            }
+            let u = u.merged_onto(cur.as_ref());
+            if let Err(e) = usage::save(&self.paths.usage, &u) {
+                eventlog::log(format!("usage save failed: {e:#}"));
+            }
+            *cur = Some(u.clone());
+            u
+        };
+        // After the lock is released: history never delays or fails usage.
+        self.record_usage_sample(&merged, merged.observed_ms);
         true
+    }
+
+    fn record_usage_sample(&self, u: &Usage, t_ms: u64) {
+        if !self.settings().usage_meter {
+            return;
+        }
+        if let Some(h) = self.history.get() {
+            h.record(u, t_ms);
+        }
+    }
+
+    /// Open the usage history db (`<data_dir>/hmux.db`) and record the loaded
+    /// `usage.json` reading when it is newer than the last stored row (readings
+    /// taken while hmux was closed). A failure is logged and history stays off.
+    pub fn start_usage_history(&self) {
+        match crate::usage_history::UsageHistory::start(&self.paths.data_dir.join("hmux.db")) {
+            Ok(h) => {
+                let _ = self.history.set(h);
+                if let Some(u) = self.usage() {
+                    self.record_usage_sample(&u, u.observed_ms);
+                }
+            }
+            Err(e) => eventlog::log(format!("usage history unavailable: {e:#}")),
+        }
+    }
+
+    /// The usage history view model: this and last week, burn per local day
+    /// (`day_bounds_ms`: ascending local midnights from the UI) and the verdict.
+    /// Empty and `recording: false` when history is off or unreadable.
+    pub fn usage_history_view(&self, day_bounds_ms: &[i64], now_ms: u64) -> crate::usage_history::analysis::UsageHistoryDto {
+        use crate::usage_history::analysis::{build, UsageHistoryDto};
+        let Some(h) = self.history.get().filter(|_| self.settings().usage_meter) else {
+            return UsageHistoryDto::empty(now_ms, false);
+        };
+        let from = now_ms.saturating_sub(15 * 86_400_000);
+        match h.read(from, now_ms.saturating_add(86_400_000)) {
+            Ok((samples, first)) => build(&samples, first, day_bounds_ms, now_ms),
+            Err(e) => {
+                eventlog::log(format!("usage history read failed: {e:#}"));
+                UsageHistoryDto::empty(now_ms, false)
+            }
+        }
+    }
+
+    /// Heartbeat sample (the poller calls it about once a minute; the recorder
+    /// stores one per 10 minutes), so "open and idle" differs from "closed".
+    pub fn usage_heartbeat(&self, now_ms: u64) {
+        if let Some(u) = self.usage() {
+            self.record_usage_sample(&u, now_ms);
+        }
     }
 
     /// Replace the in-memory settings (startup: the loaded file).
@@ -2292,5 +2351,128 @@ mod tests {
     fn status_names_are_snake_case() {
         assert_eq!(status_name(Status::NeedsYou), "needs_you");
         assert_eq!(status_name(Status::Idle), "idle");
+    }
+
+    mod usage_history_tests {
+        use super::*;
+        use hmux_core::usage::{UsageSource, UsageWindow};
+
+        const T: u64 = 1_800_000_000_000;
+
+        struct NoNotify;
+        impl Notifier for NoNotify {
+            fn request_permission(&self) {}
+            fn notify(&self, _b: crate::notify::Banner) {}
+        }
+
+        fn core_at(dir: &Path) -> CoreState {
+            let paths = Paths::at(dir);
+            let store = Store::load(&paths.store).unwrap();
+            CoreState::new(store, paths, Box::new(NoNotify))
+        }
+
+        fn reading(t: u64, pct: f64) -> Usage {
+            Usage {
+                five_hour: None,
+                seven_day: Some(UsageWindow { pct, resets_at: Some(T / 1000 + 86_400) }),
+                observed_ms: t,
+                source: UsageSource::Statusline,
+            }
+        }
+
+        fn rows(core: &CoreState) -> Vec<crate::usage_history::recorder::Sample> {
+            core.history.get().unwrap().read(0, u64::MAX / 4).unwrap().0
+        }
+
+        #[test]
+        fn apply_usage_records_a_sample() {
+            let dir = tempfile::tempdir().unwrap();
+            let core = core_at(dir.path());
+            core.start_usage_history();
+            assert!(core.apply_usage(reading(T, 12.0)));
+            let r = rows(&core);
+            assert_eq!(r.len(), 1);
+            assert_eq!(r[0].t_ms, T, "t_ms is the reading's observed_ms");
+            assert_eq!(r[0].seven_day_pct, Some(12.0));
+        }
+
+        #[test]
+        fn meter_off_records_nothing() {
+            let dir = tempfile::tempdir().unwrap();
+            let core = core_at(dir.path());
+            core.start_usage_history();
+            let mut s = core.settings();
+            s.usage_meter = false;
+            *lock(&core.settings) = s;
+            assert!(core.apply_usage(reading(T, 12.0)));
+            core.usage_heartbeat(T + 1);
+            assert!(rows(&core).is_empty());
+        }
+
+        #[test]
+        fn broken_db_does_not_affect_apply_usage() {
+            let dir = tempfile::tempdir().unwrap();
+            // hmux.db is a directory: it cannot be opened as a database.
+            std::fs::create_dir(dir.path().join("hmux.db")).unwrap();
+            let core = core_at(dir.path());
+            core.start_usage_history();
+            assert!(core.history.get().is_none());
+            assert!(core.apply_usage(reading(T, 12.0)));
+            assert_eq!(usage::load(&core.paths.usage).unwrap().seven_day.unwrap().pct, 12.0);
+        }
+
+        #[test]
+        fn startup_records_usage_json_newer_than_last_row() {
+            let dir = tempfile::tempdir().unwrap();
+            {
+                let core = core_at(dir.path());
+                core.start_usage_history();
+                core.apply_usage(reading(T, 12.0));
+                core.history.get().unwrap().flush();
+            }
+            // hmux closed: the hook updates usage.json only.
+            usage::save(&Paths::at(dir.path()).usage, &reading(T + 5_000, 20.0)).unwrap();
+            let core = core_at(dir.path());
+            core.start_usage_history();
+            let r = rows(&core);
+            assert_eq!(r.len(), 2);
+            assert_eq!(r[1].t_ms, T + 5_000);
+            assert_eq!(r[1].seven_day_pct, Some(20.0));
+        }
+
+        #[test]
+        fn get_usage_history_is_empty_when_history_never_started() {
+            let dir = tempfile::tempdir().unwrap();
+            let core = core_at(dir.path());
+            let v = core.usage_history_view(&[], T);
+            assert!(!v.recording);
+            assert!(v.this_week.is_none() && v.last_week.is_none());
+        }
+
+        #[test]
+        fn history_view_reports_recorded_week() {
+            let dir = tempfile::tempdir().unwrap();
+            let core = core_at(dir.path());
+            core.start_usage_history();
+            core.apply_usage(reading(T, 12.0));
+            let v = core.usage_history_view(&[], T + 1000);
+            assert!(v.recording);
+            assert_eq!(v.recording_since_ms, Some(T));
+            assert_eq!(v.this_week.unwrap().points.len(), 1);
+        }
+
+        #[test]
+        fn heartbeat_records_when_idle() {
+            let dir = tempfile::tempdir().unwrap();
+            let core = core_at(dir.path());
+            core.start_usage_history();
+            core.apply_usage(reading(T, 12.0));
+            core.usage_heartbeat(T + 60_000);
+            assert_eq!(rows(&core).len(), 1, "nothing changed inside 10 minutes");
+            core.usage_heartbeat(T + 600_000);
+            let r = rows(&core);
+            assert_eq!(r.len(), 2);
+            assert_eq!(r[1].t_ms, T + 600_000, "heartbeat uses its own time");
+        }
     }
 }

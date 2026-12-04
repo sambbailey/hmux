@@ -1007,6 +1007,82 @@ describe('AppComponent', () => {
       f.destroy();
     });
 
+    describe('usage history', () => {
+      const openCard = async (f: any, h: any) => {
+        h['usage']({ fiveHour: { pct: 26, resetsAt: null }, sevenDay: { pct: 71, resetsAt: null }, observedMs: Date.now() });
+        await settle(f);
+        el(f).querySelector<HTMLButtonElement>('hmx-usage-meter .pill')!.click();
+        await settle(f);
+      };
+
+      it('History link opens the overlay and Escape closes it', async () => {
+        const h = setup(twoAgents, { getUsageHistory: vi.fn(async () => ({ nowMs: 1, recording: false, recordingSinceMs: null, thisWeek: null, lastWeek: null, verdict: { kind: 'notEnoughData' }, fiveHourPct: null })) });
+        const f = await render();
+        await openCard(f, h);
+        el(f).querySelector<HTMLElement>('hmx-usage-meter .row[data-key="week"]')!.click();
+        await settle(f);
+        expect(el(f).querySelector('hmx-usage-history')).toBeTruthy();
+        expect(el(f).querySelector('[data-under]')!.hasAttribute('inert')).toBe(true);
+        const ev = press({ key: 'Escape', code: 'Escape' });
+        await settle(f);
+        expect(ev.defaultPrevented).toBe(true);
+        expect(el(f).querySelector('hmx-usage-history')).toBeNull();
+        expect(el(f).querySelector('[data-under]')!.hasAttribute('inert')).toBe(false);
+        f.destroy();
+      });
+
+      it('reports overlay open while shown', async () => {
+        const setOverlayOpen = vi.fn(async () => {});
+        setup(twoAgents, { setOverlayOpen, getUsageHistory: vi.fn(async () => ({ recording: false })) });
+        const f = await render();
+        const c = f.componentInstance as any;
+        setOverlayOpen.mockClear();
+        c.openUsageHistory();
+        await settle(f);
+        expect(setOverlayOpen).toHaveBeenLastCalledWith(true);
+        c.closeUsageHistory();
+        await settle(f);
+        expect(setOverlayOpen).toHaveBeenLastCalledWith(false);
+        f.destroy();
+      });
+
+      it('command palette has a "Usage history" entry that opens it', async () => {
+        setup(twoAgents, { getUsageHistory: vi.fn(async () => ({ recording: false })) });
+        const f = await render();
+        const item = f.componentInstance.paletteItems().find((i) => i.id === 'usage-history')!;
+        expect(item.label).toBe('Usage history');
+        item.run();
+        await settle(f);
+        expect(el(f).querySelector('hmx-usage-history')).toBeTruthy();
+        f.destroy();
+      });
+
+      it('entry points are absent when the usage meter is off', async () => {
+        const off = { claudeArgs: '', banners: true, sound: true, fontSize: 13, hmuxStatusline: false, usageMeter: false, usageBackground: true, usagePollMins: 1, theme: 'dark' };
+        setup(twoAgents, { getSettings: async () => off });
+        const f = await render();
+        expect(f.componentInstance.paletteItems().some((i) => i.id === 'usage-history')).toBe(false);
+        (f.componentInstance as any).openUsageHistory();
+        await settle(f);
+        expect(el(f).querySelector('hmx-usage-history')).toBeNull();
+        expect(el(f).querySelector('hmx-usage-meter')).toBeNull();
+        f.destroy();
+      });
+
+      it('turning the meter off closes an open history view', async () => {
+        const h = setup(twoAgents, { getUsageHistory: vi.fn(async () => ({ recording: false })) });
+        const f = await render();
+        (f.componentInstance as any).openUsageHistory();
+        await settle(f);
+        expect(el(f).querySelector('hmx-usage-history')).toBeTruthy();
+        f.componentInstance.settings.set({ ...f.componentInstance.settings(), usageMeter: false });
+        await settle(f);
+        expect(el(f).querySelector('hmx-usage-history')).toBeNull();
+        void h;
+        f.destroy();
+      });
+    });
+
     it('board open keeps panes mounted', async () => {
       setup(twoAgents);
       const f = await render();
@@ -3086,7 +3162,7 @@ describe('AppComponent', () => {
       const ids = f.componentInstance.paletteItems().map((i) => i.id);
       expect(ids).toEqual([
         'agent:a1', 'agent:a2', 'agent:b1', 'agent:b2', 'ws:w1', 'ws:w2',
-        'new:acp', 'new:claude', 'new:shell', 'add', 'board', 'settings',
+        'new:acp', 'new:claude', 'new:shell', 'add', 'board', 'usage-history', 'settings',
       ]);
       expect(el(f).querySelector('hmx-command-palette input')).toBe(document.activeElement);
       press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);
