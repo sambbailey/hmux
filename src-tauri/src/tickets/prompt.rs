@@ -21,7 +21,7 @@ Rules:
 - If something is genuinely ambiguous, call `ticket_ask` instead of guessing.
 - Subagents allowed: {{allow_subagents}}. Teams allowed: {{allow_teams}}.
 - For follow-up work outside this ticket's scope, call `ticket_create` rather than doing it here. If a follow-up needs this ticket's changes merged first, pass after_this=true so it waits.
-- When finished, call `ticket_submit_for_review` with a summary of what changed and how you verified it.
+- When finished, call `ticket_submit_for_review` with a non-empty summary (required; an empty one is rejected) of what changed and how you verified it.
 ";
 
 pub const DEFAULT_NUDGE: &str = "\

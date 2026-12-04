@@ -74,6 +74,19 @@ describe('ReviewDrawerComponent', () => {
     expect(el.textContent).toContain('not shown');
   });
 
+  it('says so when the agent gave no summary', async () => {
+    const { el } = await setup(ticket(), {
+      ticketDetail: vi.fn(async () => ({
+        ticket: ticket(),
+        run: null,
+        checks: [],
+        events: [{ id: 1, ms: 1, kind: 'submit', payload: { summary: '' } }],
+      })),
+    });
+    expect(el.textContent).toContain('Agent summary');
+    expect(el.textContent).toContain('No summary from the agent.');
+  });
+
   it('since-last-review toggles request', async () => {
     const { f, el, api } = await setup(ticket());
     expect(api.ticketChanges).toHaveBeenLastCalledWith('w1', 4, false);

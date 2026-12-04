@@ -38,12 +38,14 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
           <div class="error merge-error" role="alert">{{ e }}</div>
         </section>
       }
-      @if (summary(); as s) {
-        <section>
-          <h3 class="sec-title">Agent summary</h3>
+      <section>
+        <h3 class="sec-title">Agent summary</h3>
+        @if (summary(); as s) {
           <div class="summary">{{ s }}</div>
-        </section>
-      }
+        } @else {
+          <div class="summary muted">No summary from the agent.</div>
+        }
+      </section>
       @if (check(); as c) {
         <section>
           <details class="check">

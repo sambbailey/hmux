@@ -517,6 +517,31 @@ fn submit_refused_when_dirty_or_without_commits() {
 }
 
 #[test]
+fn submit_without_summary_rejected_then_valid_reaches_review() {
+    let Some(e) = env(json!({"check_command": "true"})) else {
+        return;
+    };
+    commit_file(&e, "w.txt");
+    for blank in ["", "  \n "] {
+        let out = call(&e, "ticket_submit_for_review", json!({"summary": blank})).unwrap();
+        assert!(out.contains("no summary"), "{out}");
+        assert!(out.contains("Submit again with a summary"), "{out}");
+        assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+    }
+    let events = e.eng.detail(P, 1).unwrap().events;
+    assert!(events
+        .iter()
+        .any(|ev| ev.kind == "submit_rejected" && ev.payload["reason"] == "no summary"));
+    assert!(!events.iter().any(|ev| ev.kind == "submit"));
+    let out = call(&e, "ticket_submit_for_review", json!({"summary": "did it"})).unwrap();
+    assert_eq!(out, "Checks passed; ticket is in Review.");
+    assert_eq!(ticket(&e, 1).state, TicketState::Review);
+    let events = e.eng.detail(P, 1).unwrap().events;
+    let sub = events.iter().rev().find(|ev| ev.kind == "submit").unwrap();
+    assert_eq!(sub.payload["summary"], "did it");
+}
+
+#[test]
 fn submit_outside_in_progress_is_an_error() {
     let Some(e) = env(json!({"check_command": "true"})) else {
         return;
