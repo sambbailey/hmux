@@ -85,6 +85,16 @@ describe('GitPillComponent', () => {
     expect(el.querySelector('.card')).toBeNull();
   });
 
+  it('card header truncates long branch/upstream and exposes full text via title', async () => {
+    const long = 'fix/YGP-328-resend-rates-with-a-very-long-suffix';
+    const { fixture, el } = setup(status({ branch: long, upstream: 'origin/' + long }));
+    await settle(fixture);
+    el.querySelector<HTMLElement>('.pill')!.click();
+    await settle(fixture);
+    expect(el.querySelector('.row-head .title')?.getAttribute('title')).toBe(long);
+    expect(el.querySelector('.row-head .upstream')?.getAttribute('title')).toBe('origin/' + long);
+  });
+
   it('card buttons emit open changes / push', async () => {
     const { fixture, el } = setup(status());
     const got: string[] = [];

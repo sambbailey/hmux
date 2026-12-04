@@ -38,8 +38,8 @@ const LEAVE_MS = 160;
       @if (card()) {
         <div class="hmx-pop card" role="dialog" aria-label="Git summary">
           <div class="row-head">
-            <span class="title mono">{{ s.branch }}</span>
-            <span class="muted">{{ s.upstream ?? s.base ?? 'no upstream' }}</span>
+            <span class="title mono" [title]="s.branch">{{ s.branch }}</span>
+            <span class="muted upstream" [title]="s.upstream ?? s.base ?? 'no upstream'">{{ s.upstream ?? s.base ?? 'no upstream' }}</span>
           </div>
           <div class="stats">
             <span>↑{{ s.ahead }} ahead</span>
@@ -72,9 +72,11 @@ const LEAVE_MS = 160;
     .pill { gap: 6px; color: var(--text-2); max-width: 220px; }
     .mark { color: var(--text-3); }
     .label { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
-    .card { position: absolute; top: calc(100% - 6px); right: 0; width: 300px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+    .card { position: absolute; top: calc(100% - 6px); right: 0; width: 300px; box-sizing: border-box; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
     .row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-    .title { color: var(--text); font-weight: 500; }
+    .title, .upstream { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .title { color: var(--text); font-weight: 500; flex: 0 1 auto; }
+    .upstream { flex: 1 1 0; text-align: right; }
     .muted { color: var(--text-3); }
     .mono { font-family: var(--mono, ui-monospace, monospace); }
     .stats { display: flex; gap: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
