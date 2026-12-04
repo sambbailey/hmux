@@ -3909,3 +3909,43 @@ describe('Claude tab subagents', () => {
     expect(f.componentInstance.selectedId()).toBe('a2');
   });
 });
+
+describe('background tasks of a Claude tab', () => {
+  const acpApi = {
+    acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false,
+    onAcpBlocks: async () => () => {}, onAcpState: async () => () => {}, onAcpCommands: async () => () => {}, acpCommands: async () => [],
+    onAcpConfig: async () => () => {}, onAcpConfigError: async () => () => {}, acpConfig: async () => [], onAcpQueue: async () => () => {},
+    onAcpNotice: async () => () => {}, acpQueue: async () => [], authStatus: async () => ({ loggedIn: true, email: null, orgName: null, plan: null }),
+    acpBgTaskOutput: vi.fn(async () => ({ text: 'ready\n', offset: 6, skipped: false })),
+    acpBgTasks: vi.fn(async (id: string) =>
+      id === 'c1'
+        ? [{ id: 'k1', toolCallId: 't1', command: 'npm run dev', description: null, outputPath: '/t/k1.output', state: 'running', startedMs: Date.now(), endedMs: null, endAt: null, stopping: false }]
+        : [],
+    ),
+  };
+  const withAcp = (): StateDto => ({ ...twoAgents, workspaces: [{ ...twoAgents.workspaces[0], agents: [...twoAgents.workspaces[0].agents, { id: 'c1', name: 'Claude', status: 'idle', kind: 'acp' as const }] }] });
+
+  it('badges the tab, lists them in the status line, and opens one in a panel', async () => {
+    setup(withAcp(), acpApi);
+    const f = await render();
+    f.componentInstance.select('c1');
+    await settle(f);
+    await settle(f);
+    const el = f.nativeElement as HTMLElement;
+    expect(rows(f)[2].querySelector('.bg-badge')!.textContent!.trim()).toBe('1');
+    expect(rows(f)[0].querySelector('.bg-badge')).toBeNull();
+    const pill = el.querySelector<HTMLElement>('.status-line hmx-bg-tasks-menu button')!;
+    expect(pill.textContent).toContain('1 in background');
+    pill.click();
+    await settle(f);
+    el.querySelector<HTMLElement>('hmx-bg-tasks-menu li')!.click();
+    await settle(f);
+    expect(el.querySelector('hmx-chat-pane')).toBeNull();
+    expect(el.querySelector('hmx-bg-task-panel .cmd')!.textContent).toContain('npm run dev');
+    // Picking the tab again goes back to the chat.
+    f.componentInstance.pickAgent('c1');
+    await settle(f);
+    expect(el.querySelector('hmx-bg-task-panel')).toBeNull();
+    f.destroy();
+  });
+});

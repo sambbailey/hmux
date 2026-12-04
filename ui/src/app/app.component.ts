@@ -14,7 +14,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { AcpSubagentDto, AgentDto, AgentKind, AgentToastEvent, HmuxApi, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentKind, BgTaskDto, AgentToastEvent, HmuxApi, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
 import { GitViewComponent } from './git/git-view.component';
@@ -37,6 +37,9 @@ import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './t
 import { chipState, subagentTitle } from './subagent-chips';
 import { chipsFor, isTeammateTab, memberColor, reviewsOf, subsOf, topLevel } from './acp-subagents';
 import { SubagentPanelComponent } from './subagent-panel.component';
+import { BgTaskPanelComponent } from './bg-task-panel.component';
+import { BgTasksMenuComponent } from './bg-tasks-menu.component';
+import { BgTasks } from './bg-tasks';
 import { PaneLoading } from './pane-loading.service';
 import { AgentIconComponent } from './agent-icon.component';
 import { CommandPaletteComponent, PaletteEntry } from './command-palette.component';
@@ -81,7 +84,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
 
 @Component({
   selector: 'app-root',
-  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, SubagentPanelComponent, ChatPaneComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent, BoardComponent, NotificationsComponent],
+  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, SubagentPanelComponent, BgTaskPanelComponent, BgTasksMenuComponent, ChatPaneComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent, BoardComponent, NotificationsComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   template: `
     @if (mac || workspace()) {
@@ -164,6 +167,9 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
                     @if (isClaude(a)) {
                       @if (chipState(a).running > 0) {
                         <span class="meta sub-badge mono" [title]="chipState(a).running + ' background agents running'" aria-hidden="true">◯ {{ chipState(a).running }}</span>
+                      }
+                      @if (bg.running(a.id); as n) {
+                        <span class="meta sub-badge bg-badge mono" [title]="n + ' background ' + (n === 1 ? 'task' : 'tasks') + ' running'" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 4.5l3.5 3.5L3 11.5M8.5 12H13"/></svg>{{ n }}</span>
                       }
                       @switch (a.status) {
                         @case ('running') {
@@ -451,11 +457,20 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
               @if (isClaude(a) && a.status === 'running' && elapsed(a); as t) {
                 <span class="st-time mono">· {{ t }}</span>
               }
+              @if (a.kind === 'acp') {
+                <hmx-bg-tasks-menu [agentId]="a.id" />
+              }
             }
             <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
           </div>
           @if (selectedAgent(); as a) {
-            @if (openSubFor(a); as sb) {
+            @if (bgOpenFor(a); as bt) {
+              <div class="pane-body sub-body">
+                @for (k of [bt.id]; track k) {
+                  <hmx-bg-task-panel [agentId]="a.id" [task]="bt" (closed)="bg.open.set(null)" />
+                }
+              </div>
+            } @else if (openSubFor(a); as sb) {
               <div class="pane-body sub-body">
                 @for (k of [sb.id]; track k) {
                   <hmx-subagent-panel [agentId]="a.id" [sub]="sb" (closed)="closeSub()" (messageLead)="messageViaLead(a, sb)" />
@@ -693,7 +708,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
       .status-line {
         flex: none; display: flex; align-items: center; gap: 6px; box-sizing: border-box;
         min-height: 34px; padding: 0 24px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3);
-        user-select: none; -webkit-user-select: none; white-space: nowrap; overflow: hidden;
+        user-select: none; -webkit-user-select: none; white-space: nowrap; overflow: visible;
       }
       .st[data-status='needs_you'] { color: var(--st-needs-you); }
       .st[data-status='stopped'] { color: var(--st-stopped); }
@@ -769,6 +784,8 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
 })
 export class AppComponent implements OnInit, OnDestroy {
   private readonly api = inject(HmuxApi);
+  /** Background tasks of the Claude tabs (badge, status line, panel). */
+  protected readonly bg = inject(BgTasks);
   protected readonly paneLoading = inject(PaneLoading);
   private readonly menu = inject(AgentMenuService);
   private readonly wsMenu = inject(WorkspaceMenuService);
@@ -1402,6 +1419,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.boardOpen.set(false);
     this.gitView.hide();
     this.closeSub();
+    this.bg.open.set(null);
     // A banner or chip can point at a subagent whose tab was closed.
     if (this.workspaceOf(id)?.agents.find((a) => a.id === id)?.parentId) this.openSubTabIds.update((s) => new Set(s).add(id));
     this.select(id);
@@ -1524,6 +1542,13 @@ export class AppComponent implements OnInit, OnDestroy {
 
   private refreshAllSubs(): void {
     for (const w of this.workspaces()) for (const a of topLevel(w.agents)) if (a.kind === 'acp') void this.refreshSubs(a.id);
+    for (const w of this.workspaces()) for (const a of w.agents) if (a.kind === 'acp') void this.bg.refresh(a.id);
+  }
+
+  /** The background task whose panel is open in tab `a`, live from its list. */
+  protected bgOpenFor(a: AgentDto): BgTaskDto | null {
+    const o = this.bg.open();
+    return o && o.agentId === a.id ? this.bg.task(a.id, o.taskId) : null;
   }
 
   /** The subagent whose transcript panel is open (agent id + subagent id). */
@@ -1537,6 +1562,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   protected openSubagent(a: AgentDto, s: SubagentDto): void {
     this.pickAgent(a.id);
+    this.bg.open.set(null);
     this.openSub.set({ agentId: a.id, subId: s.id });
   }
 
@@ -2086,6 +2112,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Remove an agent row; if it was selected, select the next (else previous, else none) in its workspace. */
   private dropAgent(agentId: string): void {
+    this.bg.forget(agentId);
     this.notifications.forgetAgent(agentId);
     const ws = this.workspaceOf(agentId);
     if (!ws) return;
