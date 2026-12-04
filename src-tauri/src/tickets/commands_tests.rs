@@ -700,3 +700,106 @@ fn moved_base_does_not_inflate_diff_or_stats() {
     assert!(!subjects.iter().any(|s| s == "big"), "{subjects:?}");
     assert!(subjects.contains(&"own".to_string()) && subjects.contains(&"own2".to_string()));
 }
+
+fn run_for(ticket_id: u32, branch: &str, base_sha: &str, config: &str, wt: &Path) -> Run {
+    Run {
+        id: 0,
+        ticket_id,
+        project_id: P.into(),
+        agent_id: "a1".into(),
+        branch: branch.into(),
+        worktree_path: wt.to_path_buf(),
+        base_sha: base_sha.into(),
+        config_json: config.into(),
+        started_ms: 1,
+        ended_ms: None,
+        outcome: None,
+        nudges: 0,
+        check_failures: 0,
+        created_count: 0,
+        reviewed_sha: None,
+    }
+}
+
+/// Repo on `main` with one commit, then a `feat` branch with one commit; leaves
+/// `main` checked out. Returns (init sha, feat tip).
+fn repo_with_feat(r: &Path) -> (String, String) {
+    run_git(r, &["init", "-q", "-b", "main"]);
+    std::fs::write(r.join("a.txt"), "a\n").unwrap();
+    run_git(r, &["add", "."]);
+    run_git(r, &["commit", "-q", "-m", "init"]);
+    let base = crate::tickets::git::rev(r, "HEAD").unwrap();
+    run_git(r, &["checkout", "-q", "-b", "feat"]);
+    std::fs::write(r.join("own.txt"), "1\n2\n").unwrap();
+    run_git(r, &["add", "."]);
+    run_git(r, &["commit", "-q", "-m", "own"]);
+    let tip = crate::tickets::git::rev(r, "HEAD").unwrap();
+    run_git(r, &["checkout", "-q", "main"]);
+    (base, tip)
+}
+
+/// T-50: base branch deleted/unknown -> recorded base_sha.
+#[test]
+fn effective_base_falls_back_when_base_branch_missing() {
+    let repo = tempfile::tempdir().unwrap();
+    let r = repo.path();
+    let (base, _) = repo_with_feat(r);
+    let gone = run_for(
+        1,
+        "feat",
+        &base,
+        r#"{"base_branch":"deleted"}"#,
+        &r.join("x"),
+    );
+    assert_eq!(effective_base(r, &gone), base);
+    let unset = run_for(1, "feat", &base, "{}", &r.join("x"));
+    assert_eq!(effective_base(r, &unset), base);
+}
+
+/// T-50: branch already merged into base (merge-base == tip) -> base_sha.
+#[test]
+fn effective_base_falls_back_when_branch_merged_into_base() {
+    let repo = tempfile::tempdir().unwrap();
+    let r = repo.path();
+    let (base, _) = repo_with_feat(r);
+    run_git(r, &["merge", "-q", "--ff-only", "feat"]);
+    let run = run_for(1, "feat", &base, r#"{"base_branch":"main"}"#, &r.join("x"));
+    assert_eq!(effective_base(r, &run), base);
+}
+
+/// T-50: base merged into the branch (CaughtUp) -> merge-base is the base tip,
+/// and stats cover only the ticket's own changes.
+#[test]
+fn effective_base_when_base_merged_into_branch_counts_own_changes_only() {
+    let repo = tempfile::tempdir().unwrap();
+    let r = repo.path();
+    let (base, _) = repo_with_feat(r);
+    for i in 0..10 {
+        std::fs::write(r.join(format!("big{i}.txt")), "x\n".repeat(50)).unwrap();
+    }
+    run_git(r, &["add", "."]);
+    run_git(r, &["commit", "-q", "-m", "big"]);
+    let main_tip = crate::tickets::git::rev(r, "HEAD").unwrap();
+    run_git(r, &["checkout", "-q", "feat"]);
+    run_git(r, &["merge", "-q", "--no-edit", "main"]);
+    run_git(r, &["checkout", "-q", "main"]);
+    let run = run_for(1, "feat", &base, r#"{"base_branch":"main"}"#, &r.join("x"));
+    let eb = effective_base(r, &run);
+    assert_eq!(eb, main_tip);
+    assert_eq!(
+        crate::tickets::git::diff_stat(r, &eb, "feat").ok(),
+        Some((1, 2, 0))
+    );
+}
+
+/// T-50: no reviewed_sha -> empty list even if worktree and repo are missing.
+#[test]
+fn changes_since_review_without_reviewed_sha_is_empty_with_no_dir() {
+    let (eng, _wt) = engine(None);
+    let t = eng.create(P, new_ticket("x")).unwrap();
+    let run = run_for(t.id, "feat", "abc", "{}", Path::new("/nonexistent/wt"));
+    eng.with_db(|db| db.insert_run(&run)).unwrap();
+    assert!(ticket_changes(&eng, P, t.id, true).unwrap().is_empty());
+    // Non-since_review still needs a dir and errors.
+    assert!(ticket_changes(&eng, P, t.id, false).is_err());
+}
