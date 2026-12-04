@@ -3336,6 +3336,41 @@ describe('AppComponent', () => {
         expect(el(f).querySelector('hmx-git-view')).toBeNull();
       });
 
+      it('narrow_title_bar_more_menu_opens_search_and_settings', async () => {
+        setup(multi, gitApi(repoStatus));
+        const f = await render();
+        await flush(f);
+        const more = el(f).querySelector<HTMLButtonElement>('.more-btn')!;
+        expect(more).toBeTruthy();
+        more.click();
+        await flush(f);
+        const items = [...el(f).querySelectorAll<HTMLButtonElement>('.tb-menu.more .tb-mi')];
+        expect(items.map((i) => i.querySelector('.tb-mn')!.textContent)).toEqual(['Search', 'Settings']);
+        items[1].click();
+        await flush(f);
+        expect(el(f).querySelector('.tb-menu.more')).toBeNull();
+        expect(f.componentInstance.settingsOpen()).toBe(true);
+      });
+
+      it('tab_list_shows_when_tabs_overflow_and_picks_a_tab', async () => {
+        setup(multi, gitApi(repoStatus));
+        const f = await render();
+        await flush(f);
+        expect(el(f).querySelector('.tlist-btn')).toBeNull();
+        f.componentInstance.stripScroll.set({ left: 0, width: 50, atStart: true, atEnd: false });
+        await flush(f);
+        el(f).querySelector<HTMLButtonElement>('.tlist-btn')!.click();
+        await flush(f);
+        const items = [...el(f).querySelectorAll<HTMLButtonElement>('.tb-menu.tlist .tb-mi')];
+        expect(items.length).toBeGreaterThan(1);
+        const target = items.find((i) => !i.classList.contains('on'))!;
+        const name = target.querySelector('.tb-mn')!.textContent;
+        target.click();
+        await flush(f);
+        expect(el(f).querySelector('.tb-menu.tlist')).toBeNull();
+        expect(el(f).querySelector('.tab.selected .name')!.textContent).toBe(name);
+      });
+
       it('entry_points_absent_when_not_a_repo', async () => {
         setup(multi, gitApi(null));
         const f = await render();

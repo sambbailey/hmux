@@ -82,7 +82,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
 @Component({
   selector: 'app-root',
   imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, SubagentPanelComponent, ChatPaneComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent, BoardComponent, NotificationsComponent],
-  host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()' },
+  host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   template: `
     @if (mac || workspace()) {
       <!-- Title bar: window controls (macOS), project switcher, agent tabs, palette and settings. -->
@@ -294,6 +294,34 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
               </div>
             }
           </div>
+          @if (stripScroll()) {
+            <div class="tlist-wrap">
+              <button
+                type="button"
+                class="tlist-btn mono"
+                title="All tabs"
+                aria-label="All tabs"
+                aria-haspopup="menu"
+                [attr.aria-expanded]="tabListOpen()"
+                (click)="tabListOpen.set(!tabListOpen()); moreOpen.set(false)"
+              >
+                {{ top(w.agents).length }}
+                <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1.5 3l2.5 2.5L6.5 3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+              </button>
+              @if (tabListOpen()) {
+                <div class="hmx-pop tb-menu tlist" role="menu" aria-label="All tabs">
+                  @for (a of top(w.agents); track a.id; let i = $index) {
+                    <button type="button" role="menuitem" class="tb-mi" [class.on]="a.id === selectedId()" (click)="tabListOpen.set(false); pickLead(a)">
+                      <hmx-agent-icon [agent]="a" [connecting]="false" />
+                      <span class="tb-mn">{{ a.name }}</span>
+                      @if (a.status === 'needs_you') { <span class="tb-dot" aria-label="needs you"></span> }
+                      @if (i < 9) { <span class="tb-kh mono">⌘{{ i + 1 }}</span> }
+                    </button>
+                  }
+                </div>
+              }
+            </div>
+          }
           <hmx-new-agent-menu (pick)="newAgent($event)" />
           <div class="spacer" data-tauri-drag-region></div>
           @if (update(); as u) {
@@ -369,6 +397,31 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
             </svg>
           </button>
           <hmx-notifications (openAgent)="focusAgent($event)" (openTicket)="openTicket($event.workspaceId, $event.ticketId)" />
+          <div class="more-wrap">
+            <button
+              type="button"
+              class="icon-btn more-btn"
+              title="More"
+              aria-label="More"
+              aria-haspopup="menu"
+              [attr.aria-expanded]="moreOpen()"
+              (click)="moreOpen.set(!moreOpen()); tabListOpen.set(false)"
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg>
+            </button>
+            @if (moreOpen()) {
+              <div class="hmx-pop tb-menu more" role="menu" aria-label="More">
+                <button type="button" role="menuitem" class="tb-mi" (click)="moreOpen.set(false); togglePalette()">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+                  <span class="tb-mn">Search</span><span class="tb-kh mono">⌘K</span>
+                </button>
+                <button type="button" role="menuitem" class="tb-mi" (click)="moreOpen.set(false); toggleSettings()">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>
+                  <span class="tb-mn">Settings</span><span class="tb-kh mono">⌘,</span>
+                </button>
+              </div>
+            }
+          </div>
         }
       </div>
     }
@@ -520,7 +573,11 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
         background: var(--pane-bg); border-bottom: 1px solid var(--hairline);
         display: flex; align-items: center; gap: 6px; padding: 0 12px 0 14px;
         user-select: none; -webkit-user-select: none; white-space: nowrap;
+        /* The title bar gives way in steps as it narrows (its own width, so side panels count). */
+        container: chrome / inline-size;
       }
+      .more-wrap, .tlist-wrap { position: relative; display: flex; align-items: center; flex: none; height: 100%; }
+      .more-wrap { display: none; }
       /* Clear of the traffic lights (x 20 + ~52pt of buttons, plus a 24px gap). */
       :host(.mac) .chrome { padding-left: 96px; }
       button { font: inherit; color: inherit; cursor: default; }
@@ -692,6 +749,19 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
         .pane-body { animation: none; }
         * { transition: none !important; }
       }
+      /* Narrow title bar steps; last so they beat the base rules above. */
+      @container chrome (max-width: 1280px) {
+        .palette-btn { width: 30px; padding: 0; justify-content: center; border-color: transparent; }
+        .palette-btn:hover { background: var(--hover); }
+        .palette-btn .mono { display: none; }
+      }
+      @container chrome (max-width: 1100px) {
+        .hmx-tag[data-tone='beta'] { display: none; }
+      }
+      @container chrome (max-width: 960px) {
+        .palette-btn, .icon-btn.settings { display: none; }
+        .more-wrap { display: flex; }
+      }
     `,
   ],
 })
@@ -714,6 +784,15 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly paneRef = viewChild<{ focus(): void }>('pane');
   private readonly injector = inject(Injector);
   private stripObserver: ResizeObserver | null = null;
+  /** Title-bar menus for narrow windows: every tab, and the ⋯ overflow. */
+  protected readonly tabListOpen = signal(false);
+  protected readonly moreOpen = signal(false);
+
+  protected onChromePointer(e: Event): void {
+    const t = e.target as Element | null;
+    if (this.tabListOpen() && !t?.closest?.('.tlist-wrap')) this.tabListOpen.set(false);
+    if (this.moreOpen() && !t?.closest?.('.more-wrap')) this.moreOpen.set(false);
+  }
   /** Tab strip overflow: thumb position/size in % of the strip, or null when it all fits. */
   readonly stripScroll = signal<{ left: number; width: number; atStart: boolean; atEnd: boolean } | null>(null);
   readonly workspaces = signal<WorkspaceDto[]>([]);
@@ -1777,6 +1856,12 @@ export class AppComponent implements OnInit, OnDestroy {
     if (e.key === 'Escape' && active?.closest('hmx-notifications .panel')) return;
     // An open dropdown takes the first Esc (closes itself; a theme preview reverts).
     if (e.key === 'Escape' && active?.closest('hmx-select .panel')) return;
+    if (e.key === 'Escape' && (this.tabListOpen() || this.moreOpen())) {
+      e.preventDefault();
+      this.tabListOpen.set(false);
+      this.moreOpen.set(false);
+      return;
+    }
     if (e.key === 'Escape' && this.gitOpen() && !this.paletteOpen()) {
       // The panel handles its own Esc (confirm first, then close).
       if (active?.closest('hmx-git-panel') || typingInField(active)) return;
