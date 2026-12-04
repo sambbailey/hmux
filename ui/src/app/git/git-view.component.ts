@@ -78,6 +78,7 @@ function initials(name: string): string {
                 <span class="bdot" [style.background]="branchColor(b)"></span>
                 <span class="bn mono">{{ b.name }}</span>
                 @if (b.current) { <span class="cur">HEAD</span> }
+                @if (mergeBadge(b); as mb) { <span class="mbadge" [class.merged]="mb === 'merged'" [title]="mergeTip(b)">{{ mb }}</span> }
                 <span class="bc mono">{{ counts(b) }}</span>
               </button>
               @if (selectable(b)) {
@@ -109,6 +110,7 @@ function initials(name: string): string {
                 <span class="bdot" [style.background]="branchColor(tb.b)"></span>
                 <span class="bn mono">T-{{ tb.t.id }}</span>
                 <span class="bs">{{ state(tb.t) }}</span>
+                @if (mergeBadge(tb.b); as mb) { <span class="mbadge" [class.merged]="mb === 'merged'" [title]="mergeTip(tb.b)">{{ mb }}</span> }
                 <span class="bc mono">{{ counts(tb.b) }}</span>
               </button>
             }
@@ -321,6 +323,8 @@ function initials(name: string): string {
     .bn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12px * var(--text-scale, 1)); }
     .bs { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
     .cur { font-size: calc(10px * var(--text-scale, 1)); color: var(--text-3); border: 1px solid var(--hairline); border-radius: 4px; padding: 0 4px; }
+    .mbadge { flex: none; font-size: calc(10px * var(--text-scale, 1)); color: var(--text-3); border: 1px solid var(--hairline); border-radius: 4px; padding: 0 4px; }
+    .mbadge.merged { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
     .bc { margin-left: auto; flex: none; color: var(--text-3); font-size: calc(10.5px * var(--text-scale, 1)); }
 
     .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -734,6 +738,18 @@ export class GitViewComponent implements OnDestroy {
     this.changed.emit();
     await this.reload();
     if (this.alive && errors.length) this.error.set(errors.join('\n'));
+  }
+
+  /** Local non-default branches: merged into the default branch (ahead 0) or not. */
+  protected mergeBadge(b: BranchDto): 'merged' | 'unmerged' | null {
+    const g = this.graph();
+    if (!g?.defaultBranch || b.remote || b.name === g.defaultBranch) return null;
+    return b.ahead === 0 ? 'merged' : 'unmerged';
+  }
+
+  protected mergeTip(b: BranchDto): string {
+    const base = this.graph()?.defaultBranch ?? 'the default branch';
+    return b.ahead === 0 ? `Merged: nothing on ${b.name} that is not on ${base}` : `${b.ahead} ${b.ahead === 1 ? 'commit' : 'commits'} not on ${base}`;
   }
 
   protected counts(b: BranchDto): string {

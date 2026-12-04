@@ -243,4 +243,18 @@ describe('GitViewComponent', () => {
     expect(el.textContent).toContain("done/b: 'done/b' is checked out in another worktree");
     expect(el.querySelector('.btoast')!.textContent).toContain('Deleted done/a.');
   });
+
+  it('local branch rows badge merged vs unmerged with a commit-count tooltip', async () => {
+    const { el } = await setup({ graph: many() });
+    const badge = (n: string) => row(el, n).querySelector('.mbadge') as HTMLElement | null;
+    expect(badge('master')).toBeNull();
+    expect(badge('feature/x')!.textContent).toBe('unmerged');
+    expect(badge('feature/x')!.title).toBe('2 commits not on master');
+    expect(badge('done/a')!.textContent).toBe('merged');
+    expect(badge('done/a')!.title).toContain('Merged');
+    const t = [...el.querySelectorAll('.br')].find((b) => b.textContent!.includes('T-35'))!;
+    expect(t.querySelector('.mbadge')!.getAttribute('title')).toBe('1 commit not on master');
+    const remote = [...el.querySelectorAll('.br')].find((b) => b.textContent!.includes('origin/master'))!;
+    expect(remote.querySelector('.mbadge')).toBeNull();
+  });
 });
