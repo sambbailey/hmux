@@ -62,6 +62,7 @@ import type {
   AgentToastEvent,
   OpenTicketEvent,
   QuestionContent,
+  BranchDeleteResult,
 } from './api.service';
 import type { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { removeMessage, type WorkspaceMenuHandlers, type WorkspaceMenuService } from './workspace-menu.service';
@@ -491,6 +492,9 @@ export class MockHmuxApi implements Api {
   }
   async gitDeleteBranch(_w: string, _name: string): Promise<string> {
     return '0000000000000000000000000000000000000000';
+  }
+  async gitDeleteBranches(_w: string, names: string[]): Promise<BranchDeleteResult[]> {
+    return names.map((name) => ({ name, hash: '0000000000000000000000000000000000000000', error: null }));
   }
   async gitRestoreBranch(_w: string, _name: string, _hash: string): Promise<void> {}
   async gitSwitchBranch(_w: string, name: string, _create: boolean): Promise<void> {

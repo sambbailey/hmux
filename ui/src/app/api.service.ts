@@ -405,6 +405,13 @@ export interface GraphCommitDto {
   /** HEAD points here. */
   head: boolean;
 }
+/** One branch's outcome in a batch delete. */
+export interface BranchDeleteResult {
+  name: string;
+  hash: string | null;
+  error: string | null;
+}
+
 export interface BranchDto {
   name: string;
   hash: string;
@@ -949,6 +956,10 @@ export class HmuxApi {
   /** Delete a local branch; resolves to its tip, for Undo. */
   gitDeleteBranch(workspaceId: string, name: string): Promise<string> {
     return invoke('git_delete_branch', { workspaceId, name });
+  }
+  /** Delete several local branches; each result is its tip (for Undo) or an error. */
+  gitDeleteBranches(workspaceId: string, names: string[]): Promise<BranchDeleteResult[]> {
+    return invoke('git_delete_branches', { workspaceId, names });
   }
   gitRestoreBranch(workspaceId: string, name: string, hash: string): Promise<void> {
     return invoke('git_restore_branch', { workspaceId, name, hash });
