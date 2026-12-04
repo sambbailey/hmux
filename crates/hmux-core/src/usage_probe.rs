@@ -104,7 +104,10 @@ pub fn run_probe(cfg: &ProbeConfig, now_ms: impl Fn() -> u64) -> anyhow::Result<
     .process_group(0);
     for (k, _) in std::env::vars_os() {
         let name = k.to_string_lossy();
-        if ["HMUX_", "MAVVY_", "AGMEN_"].iter().any(|p| name.starts_with(p)) {
+        if ["HMUX_", "MAVVY_", "AGMEN_"]
+            .iter()
+            .any(|p| name.starts_with(p))
+        {
             cmd.env_remove(&k);
         }
     }
@@ -132,10 +135,14 @@ pub fn run_probe(cfg: &ProbeConfig, now_ms: impl Fn() -> u64) -> anyhow::Result<
         let left = deadline.saturating_duration_since(Instant::now());
         let line = match rx.recv_timeout(left) {
             Ok(l) => l,
-            Err(RecvTimeoutError::Timeout) => bail!("claude did not answer get_usage in {:?}", cfg.timeout),
+            Err(RecvTimeoutError::Timeout) => {
+                bail!("claude did not answer get_usage in {:?}", cfg.timeout)
+            }
             Err(RecvTimeoutError::Disconnected) => bail!("claude exited without a get_usage reply"),
         };
-        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
         let resp = &v["response"];
         if v["type"] != "control_response" || resp["request_id"] != "u1" {
             continue;
@@ -213,7 +220,10 @@ fn window(v: Option<&Value>) -> Option<UsageWindow> {
     let pct = number(v.get("utilization")?)?;
     Some(UsageWindow {
         pct: pct.clamp(0.0, 100.0),
-        resets_at: v.get("resets_at").and_then(Value::as_str).and_then(iso8601_secs),
+        resets_at: v
+            .get("resets_at")
+            .and_then(Value::as_str)
+            .and_then(iso8601_secs),
     })
 }
 
@@ -222,14 +232,20 @@ fn window(v: Option<&Value>) -> Option<UsageWindow> {
 fn iso8601_secs(s: &str) -> Option<u64> {
     let (date, time) = s.trim().split_once(['T', ' '])?;
     let mut d = date.splitn(3, '-');
-    let (y, m, day): (i64, i64, i64) =
-        (d.next()?.parse().ok()?, d.next()?.parse().ok()?, d.next()?.parse().ok()?);
+    let (y, m, day): (i64, i64, i64) = (
+        d.next()?.parse().ok()?,
+        d.next()?.parse().ok()?,
+        d.next()?.parse().ok()?,
+    );
     let (clock, offset_secs) = match time.find(['Z', '+', '-']) {
         Some(i) if time[i..].starts_with('Z') => (&time[..i], 0),
         Some(i) => {
             let sign = if time[i..].starts_with('-') { -1 } else { 1 };
             let (oh, om) = time[i + 1..].split_once(':')?;
-            (&time[..i], sign * (oh.parse::<i64>().ok()? * 3600 + om.parse::<i64>().ok()? * 60))
+            (
+                &time[..i],
+                sign * (oh.parse::<i64>().ok()? * 3600 + om.parse::<i64>().ok()? * 60),
+            )
         }
         None => (time, 0),
     };
@@ -282,7 +298,9 @@ mod tests {
         let r = json(
             r#"{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":12,"resets_at":"2026-11-30T14:00:00+00:00"},"seven_day":null}}"#,
         );
-        let ProbeOutcome::Usage(u) = parse_reply(&r, 1) else { panic!("expected usage") };
+        let ProbeOutcome::Usage(u) = parse_reply(&r, 1) else {
+            panic!("expected usage")
+        };
         assert_eq!(u.five_hour.unwrap().resets_at, Some(1_796_047_200));
         assert_eq!(u.seven_day, None);
     }
@@ -298,11 +316,22 @@ mod tests {
         assert_eq!(
             parse_model_scoped(&r),
             vec![
-                ModelScoped { name: "opus".into(), pct: 41.5, resets_at: Some(1_796_047_200) },
-                ModelScoped { name: "sonnet".into(), pct: 3.0, resets_at: None },
+                ModelScoped {
+                    name: "opus".into(),
+                    pct: 41.5,
+                    resets_at: Some(1_796_047_200)
+                },
+                ModelScoped {
+                    name: "sonnet".into(),
+                    pct: 3.0,
+                    resets_at: None
+                },
             ]
         );
-        assert!(parse_model_scoped(&fixture()).is_empty(), "all null in the fixture");
+        assert!(
+            parse_model_scoped(&fixture()).is_empty(),
+            "all null in the fixture"
+        );
     }
 
     #[test]
@@ -321,13 +350,20 @@ mod tests {
     fn parse_rate_limited_reads_retry_after() {
         assert_eq!(
             parse_error("Request failed with status 429 (retry-after: 90)"),
-            ProbeOutcome::RateLimited { retry_after_secs: Some(90) }
+            ProbeOutcome::RateLimited {
+                retry_after_secs: Some(90)
+            }
         );
         assert_eq!(
             parse_error("rate limit exceeded"),
-            ProbeOutcome::RateLimited { retry_after_secs: None }
+            ProbeOutcome::RateLimited {
+                retry_after_secs: None
+            }
         );
-        assert_eq!(parse_error("something else broke"), ProbeOutcome::Unavailable);
+        assert_eq!(
+            parse_error("something else broke"),
+            ProbeOutcome::Unavailable
+        );
     }
 
     #[test]
@@ -349,7 +385,9 @@ mod tests {
         let r = json(
             r#"{"rate_limits":{"five_hour":{"utilization":"73","resets_at":"not a date"},"seven_day":{"utilization":250,"resets_at":12}}}"#,
         );
-        let ProbeOutcome::Usage(u) = parse_reply(&r, 1) else { panic!("expected usage") };
+        let ProbeOutcome::Usage(u) = parse_reply(&r, 1) else {
+            panic!("expected usage")
+        };
         let five = u.five_hour.unwrap();
         assert_eq!((five.pct, five.resets_at), (73.0, None));
         let week = u.seven_day.unwrap();

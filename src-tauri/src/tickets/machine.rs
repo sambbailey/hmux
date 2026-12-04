@@ -13,6 +13,8 @@ pub const BLOCK_CHECKS: &str = "checks";
 pub const BLOCK_ERROR: &str = "error";
 pub const BLOCK_MERGE: &str = "merge";
 
+pub const NO_SUMMARY_NUDGE: &str = "Submit again with a summary: what changed and why, how you verified it, anything the reviewer should look at.";
+
 pub const SUB_RUNNING_CHECKS: &str = "running checks";
 pub const SUB_MERGING: &str = "merging";
 
@@ -394,6 +396,11 @@ fn apply(
                 s.event("submit_rejected", json!({"reason": "no commits"}));
                 return Ok("");
             }
+            if summary.trim().is_empty() {
+                s.prompt("nudge_prompt", Some(NO_SUMMARY_NUDGE));
+                s.event("submit_rejected", json!({"reason": "no summary"}));
+                return Ok("");
+            }
             s.event("submit", json!({"summary": summary}));
             if cfg.check_command.trim().is_empty() {
                 s.event("checks_skipped", json!({}));
@@ -658,6 +665,14 @@ mod tests {
         }
     }
 
+    fn submit_with(summary: &str) -> Input {
+        Input::Submit {
+            summary: summary.into(),
+            has_commits: true,
+            dirty: false,
+        }
+    }
+
     fn prompt(key: &str, extra: Option<&str>) -> Effect {
         Effect::Prompt(key.into(), extra.map(String::from))
     }
@@ -870,6 +885,33 @@ mod tests {
         };
         let s = step(&t, None, &c, submit(false, false)).unwrap();
         assert_eq!(s.effects, vec![Effect::RunChecks]);
+    }
+
+    #[test]
+    fn submit_without_summary_refused() {
+        let t = ticket(TicketState::InProgress);
+        for blank in ["", "   ", "\n\t "] {
+            for c in [cfg(), cfg_checks()] {
+                let s = step(&t, None, &c, submit_with(blank)).unwrap();
+                assert_eq!(s.to, TicketState::InProgress);
+                assert_eq!(s.sub_status, None);
+                assert_eq!(
+                    s.effects,
+                    vec![prompt("nudge_prompt", Some(NO_SUMMARY_NUDGE))]
+                );
+                assert!(!has_event(&s, "submit"));
+                let (_, p) = s
+                    .events
+                    .iter()
+                    .find(|(k, _)| k == "submit_rejected")
+                    .unwrap();
+                assert_eq!(p["reason"], "no summary");
+            }
+        }
+        // A short but non-empty summary is accepted.
+        let s = step(&t, None, &cfg_checks(), submit_with("ok")).unwrap();
+        assert_eq!(s.effects, vec![Effect::RunChecks]);
+        assert!(has_event(&s, "submit"));
     }
 
     #[test]

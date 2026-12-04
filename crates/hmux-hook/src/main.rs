@@ -100,7 +100,14 @@ fn run() {
     let Some(mut event) = parse_hook(&event_name, &payload) else {
         return;
     };
-    if let HookEvent::Stopped { last_message: Some(m) } | HookEvent::SubagentStopped { last_message: Some(m), .. } = &mut event {
+    if let HookEvent::Stopped {
+        last_message: Some(m),
+    }
+    | HookEvent::SubagentStopped {
+        last_message: Some(m),
+        ..
+    } = &mut event
+    {
         truncate_chars(m, LAST_MESSAGE_CAP);
     }
     let msg = HookMessage {
@@ -119,7 +126,9 @@ fn run() {
 fn deliver(msg: &HookMessage) {
     let sent = match env_nonempty("SOCKET") {
         Some(sock) => ipc::send(&PathBuf::from(sock), msg, SEND_TIMEOUT),
-        None => Err(std::io::Error::other("HMUX_SOCKET (or MAVVY_/AGMEN_SOCKET) unset")),
+        None => Err(std::io::Error::other(
+            "HMUX_SOCKET (or MAVVY_/AGMEN_SOCKET) unset",
+        )),
     };
     let Err(e) = sent else {
         return;
@@ -171,7 +180,9 @@ fn scan_string_field(text: &str, key: &str) -> Option<String> {
         let after = from + i + needle.len();
         from = after;
         let rest = text[after..].trim_start();
-        let Some(rest) = rest.strip_prefix(':') else { continue };
+        let Some(rest) = rest.strip_prefix(':') else {
+            continue;
+        };
         let rest = rest.trim_start();
         if !rest.starts_with('"') {
             continue;

@@ -188,8 +188,13 @@ export class BoardService {
   move(id: number, to: TicketState): Promise<void> {
     return this.act(() => this.api.ticketMove(this.id(), id, to));
   }
-  start(id: number): Promise<void> {
-    return this.act(() => this.api.ticketStart(this.id(), id));
+  /** Start a ticket; resolves to the queued message when the board is full. */
+  async start(id: number): Promise<string | null> {
+    try {
+      return await this.api.ticketStart(this.id(), id);
+    } catch (e) {
+      throw new Error(errText(e));
+    }
   }
   answer(id: number, text: string): Promise<void> {
     return this.act(() => this.api.ticketAnswer(this.id(), id, text));

@@ -29,9 +29,7 @@ pub fn transcript_exists(config: &Path, session_id: &str) -> bool {
     let Ok(entries) = std::fs::read_dir(config.join("projects")) else {
         return false;
     };
-    entries
-        .flatten()
-        .any(|e| e.path().join(&file).is_file())
+    entries.flatten().any(|e| e.path().join(&file).is_file())
 }
 
 /// `resume` if its transcript exists under the default config dir, else None.

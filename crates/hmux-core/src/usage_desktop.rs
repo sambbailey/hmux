@@ -49,7 +49,10 @@ pub fn read_desktop_usage(
     let u = sample.get("u").unwrap_or(sample);
     let window = |key: &str, prev: Option<&UsageWindow>| {
         let pct = number(u.get(key)?)?.clamp(0.0, 100.0);
-        Some(UsageWindow { pct, resets_at: prev.and_then(|w| w.resets_at) })
+        Some(UsageWindow {
+            pct,
+            resets_at: prev.and_then(|w| w.resets_at),
+        })
     };
     let five_hour = window("fh", prev.and_then(|p| p.five_hour.as_ref()));
     let seven_day = window("sd", prev.and_then(|p| p.seven_day.as_ref()));
@@ -57,8 +60,16 @@ pub fn read_desktop_usage(
         return None;
     }
     Some(DesktopRead {
-        usage: Usage { five_hour, seven_day, observed_ms: t, source: UsageSource::Desktop },
-        org: sample.get("org").and_then(Value::as_str).map(str::to_string),
+        usage: Usage {
+            five_hour,
+            seven_day,
+            observed_ms: t,
+            source: UsageSource::Desktop,
+        },
+        org: sample
+            .get("org")
+            .and_then(Value::as_str)
+            .map(str::to_string),
     })
 }
 
@@ -76,8 +87,14 @@ mod tests {
 
     fn prev() -> Usage {
         Usage {
-            five_hour: Some(UsageWindow { pct: 1.0, resets_at: Some(1_796_043_600) }),
-            seven_day: Some(UsageWindow { pct: 2.0, resets_at: Some(1_796_151_599) }),
+            five_hour: Some(UsageWindow {
+                pct: 1.0,
+                resets_at: Some(1_796_043_600),
+            }),
+            seven_day: Some(UsageWindow {
+                pct: 2.0,
+                resets_at: Some(1_796_151_599),
+            }),
             observed_ms: 1,
             source: UsageSource::ClaudeCode,
         }
@@ -92,8 +109,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let r = read_desktop_usage(&write(&dir, V2), NOW, None, None).unwrap();
         assert_eq!(r.org.as_deref(), Some("o1"));
-        assert_eq!(r.usage.five_hour, Some(UsageWindow { pct: 17.0, resets_at: None }));
-        assert_eq!(r.usage.seven_day, Some(UsageWindow { pct: 71.0, resets_at: None }));
+        assert_eq!(
+            r.usage.five_hour,
+            Some(UsageWindow {
+                pct: 17.0,
+                resets_at: None
+            })
+        );
+        assert_eq!(
+            r.usage.seven_day,
+            Some(UsageWindow {
+                pct: 71.0,
+                resets_at: None
+            })
+        );
         assert_eq!(r.usage.observed_ms, 1_795_980_988_402);
         assert_eq!(r.usage.source, UsageSource::Desktop);
         let v1 = r#"{"version":1,"samples":[{"t":1795980988402,"fh":40,"sd":"60.5"}]}"#;
@@ -129,8 +158,20 @@ mod tests {
     fn keeps_last_known_reset_times() {
         let dir = tempfile::tempdir().unwrap();
         let r = read_desktop_usage(&write(&dir, V2), NOW, Some(&prev()), None).unwrap();
-        assert_eq!(r.usage.five_hour, Some(UsageWindow { pct: 17.0, resets_at: Some(1_796_043_600) }));
-        assert_eq!(r.usage.seven_day, Some(UsageWindow { pct: 71.0, resets_at: Some(1_796_151_599) }));
+        assert_eq!(
+            r.usage.five_hour,
+            Some(UsageWindow {
+                pct: 17.0,
+                resets_at: Some(1_796_043_600)
+            })
+        );
+        assert_eq!(
+            r.usage.seven_day,
+            Some(UsageWindow {
+                pct: 71.0,
+                resets_at: Some(1_796_151_599)
+            })
+        );
     }
 
     #[test]
@@ -146,7 +187,10 @@ mod tests {
             r#"{"samples":[{"t":"soon","u":{"fh":1}}]}"#,
             r#"{"samples":[{"t":1795980988402,"u":{"xu":1}}]}"#,
         ] {
-            assert!(read_desktop_usage(&write(&dir, bad), NOW, None, None).is_none(), "{bad:?}");
+            assert!(
+                read_desktop_usage(&write(&dir, bad), NOW, None, None).is_none(),
+                "{bad:?}"
+            );
         }
     }
 

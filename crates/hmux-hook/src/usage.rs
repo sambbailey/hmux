@@ -124,14 +124,23 @@ mod tests {
 
     /// Plain usage, as an older hook (or a non-agent statusline) sends it.
     fn deliver(u: &Usage, socket: &Path, file: &Path) {
-        let msg = UsageMessage { usage: Some(u.clone()), ..Default::default() };
+        let msg = UsageMessage {
+            usage: Some(u.clone()),
+            ..Default::default()
+        };
         deliver_msg(&msg, socket, file);
     }
 
     fn sample(ms: u64) -> Usage {
         Usage {
-            five_hour: Some(UsageWindow { pct: 26.0, resets_at: Some(1_764_445_800) }),
-            seven_day: Some(UsageWindow { pct: 71.0, resets_at: None }),
+            five_hour: Some(UsageWindow {
+                pct: 26.0,
+                resets_at: Some(1_764_445_800),
+            }),
+            seven_day: Some(UsageWindow {
+                pct: 71.0,
+                resets_at: None,
+            }),
             observed_ms: ms,
             source: usage::UsageSource::default(),
         }
@@ -164,7 +173,10 @@ mod tests {
     fn message_carries_model_only_inside_an_agent() {
         let m = message(PAYLOAD.as_bytes(), None, 9).unwrap();
         assert!(m.usage.is_some());
-        assert_eq!((m.agent_id, m.model_id, m.model_display), (None, None, None));
+        assert_eq!(
+            (m.agent_id, m.model_id, m.model_display),
+            (None, None, None)
+        );
 
         let m = message(PAYLOAD.as_bytes(), Some("a000001".into()), 9).unwrap();
         assert_eq!(m.usage.as_ref().unwrap().observed_ms, 9);
@@ -180,7 +192,10 @@ mod tests {
         assert_eq!(m.usage, None);
         assert_eq!(m.model_display.as_deref(), Some("Sonnet 4.5"));
         assert_eq!(message(no_limits, None, 1), None, "no usage, no agent");
-        assert_eq!(message(br#"{"model":{"id":" "}}"#, Some("a1".into()), 1), None);
+        assert_eq!(
+            message(br#"{"model":{"id":" "}}"#, Some("a1".into()), 1),
+            None
+        );
         assert_eq!(message(b"not json", Some("a1".into()), 1), None);
         assert_eq!(message(no_limits, Some(String::new()), 1), None);
     }
@@ -198,7 +213,12 @@ mod tests {
                 let _ = tx.lock().unwrap().send(u);
             },
         );
-        let msg = message(br#"{"model":{"display_name":"Haiku 4.5"}}"#, Some("a1".into()), 1).unwrap();
+        let msg = message(
+            br#"{"model":{"display_name":"Haiku 4.5"}}"#,
+            Some("a1".into()),
+            1,
+        )
+        .unwrap();
         deliver_msg(&msg, &sock, &file);
         assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), msg);
         deliver_msg(&msg, &dir.path().join("none.sock"), &file);
@@ -236,7 +256,13 @@ mod tests {
 
     #[test]
     fn unknown_effort_level_is_ignored() {
-        for bad in [r#"{"effort":{"level":"ultracode"}}"#, r#"{"effort":{"level":""}}"#, r#"{"effort":{"level":3}}"#, r#"{"effort":"high"}"#, r#"{"effort":{}}"#] {
+        for bad in [
+            r#"{"effort":{"level":"ultracode"}}"#,
+            r#"{"effort":{"level":""}}"#,
+            r#"{"effort":{"level":3}}"#,
+            r#"{"effort":"high"}"#,
+            r#"{"effort":{}}"#,
+        ] {
             assert_eq!(message(bad.as_bytes(), Some("a1".into()), 1), None, "{bad}");
         }
     }
@@ -267,25 +293,58 @@ mod tests {
 
     #[test]
     fn context_null_string_nan_negative_over_100() {
-        let line = |ctx: &str| format!(r#"{{"model":{{"display_name":"Opus"}},"context_window":{{"used_percentage":{ctx}}}}}"#);
-        for (raw, want) in [("null", None), ("\"x\"", None), ("-5", None), ("140", Some(100.0)), ("0", Some(0.0)), ("100", Some(100.0))] {
+        let line = |ctx: &str| {
+            format!(
+                r#"{{"model":{{"display_name":"Opus"}},"context_window":{{"used_percentage":{ctx}}}}}"#
+            )
+        };
+        for (raw, want) in [
+            ("null", None),
+            ("\"x\"", None),
+            ("-5", None),
+            ("140", Some(100.0)),
+            ("0", Some(0.0)),
+            ("100", Some(100.0)),
+        ] {
             let m = message(line(raw).as_bytes(), Some("a1".into()), 1).unwrap();
             assert_eq!(m.context_pct, want, "{raw}");
-            assert_eq!(m.model_display.as_deref(), Some("Opus"), "the model still travels: {raw}");
+            assert_eq!(
+                m.model_display.as_deref(),
+                Some("Opus"),
+                "the model still travels: {raw}"
+            );
         }
     }
 
     #[test]
     fn payload_without_context_window_leaves_it_unset() {
-        let m = message(br#"{"model":{"display_name":"Opus"}}"#, Some("a1".into()), 1).unwrap();
+        let m = message(
+            br#"{"model":{"display_name":"Opus"}}"#,
+            Some("a1".into()),
+            1,
+        )
+        .unwrap();
         assert_eq!(m.context_pct, None);
-        let m = message(br#"{"model":{"display_name":"Opus"},"context_window":{}}"#, Some("a1".into()), 1).unwrap();
+        let m = message(
+            br#"{"model":{"display_name":"Opus"},"context_window":{}}"#,
+            Some("a1".into()),
+            1,
+        )
+        .unwrap();
         assert_eq!(m.context_pct, None);
     }
 
     #[test]
     fn context_only_line_still_carries_agent_id() {
-        let m = message(br#"{"context_window":{"used_percentage":12}}"#, Some("a1".into()), 1).unwrap();
-        assert_eq!((m.agent_id.as_deref(), m.context_pct, m.usage), (Some("a1"), Some(12.0), None));
+        let m = message(
+            br#"{"context_window":{"used_percentage":12}}"#,
+            Some("a1".into()),
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            (m.agent_id.as_deref(), m.context_pct, m.usage),
+            (Some("a1"), Some(12.0), None)
+        );
     }
 }

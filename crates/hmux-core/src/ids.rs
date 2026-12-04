@@ -92,7 +92,10 @@ mod tests {
 
     #[test]
     fn session_names_old_and_new() {
-        assert!(is_session_name(&session_name(&WorkspaceId::new(), &AgentId::new())));
+        assert!(is_session_name(&session_name(
+            &WorkspaceId::new(),
+            &AgentId::new()
+        )));
         assert!(is_session_name("agm-wabc123-aabc123"));
         assert!(is_session_name("mvy-wabc123-aabc123"));
         assert!(!is_session_name("personal"));

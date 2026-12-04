@@ -63,7 +63,9 @@ fn cfg(f: &Fake, cwd: &Path) -> ProbeConfig {
 fn probe_returns_parsed_usage() {
     let f = fake(GOOD);
     let out = run_probe(&cfg(&f, f.dir.path()), || 1234).unwrap();
-    let ProbeOutcome::Usage(u) = out else { panic!("expected usage, got {out:?}") };
+    let ProbeOutcome::Usage(u) = out else {
+        panic!("expected usage, got {out:?}")
+    };
     assert_eq!(u.seven_day.unwrap().pct, 76.0);
     assert_eq!(u.observed_ms, 1234);
     assert_eq!(u.source, UsageSource::ClaudeCode);
@@ -113,7 +115,10 @@ fn runs_in_the_given_cwd() {
     run_probe(&cfg(&f, cwd.path()), || 1).unwrap();
     let real = std::fs::canonicalize(cwd.path()).unwrap();
     assert!(
-        f.log("env").lines().any(|l| l == format!("PWD={}", real.display()) || l == format!("PWD={}", cwd.path().display())),
+        f.log("env")
+            .lines()
+            .any(|l| l == format!("PWD={}", real.display())
+                || l == format!("PWD={}", cwd.path().display())),
         "{}",
         f.log("env")
     );
@@ -126,7 +131,10 @@ fn null_reply_backs_off() {
     *'"request_id":"u1"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"u1","response":{"rate_limits_available":true,"rate_limits":null}}}';;
   esac"#,
     );
-    assert_eq!(run_probe(&cfg(&f, f.dir.path()), || 1).unwrap(), ProbeOutcome::Unavailable);
+    assert_eq!(
+        run_probe(&cfg(&f, f.dir.path()), || 1).unwrap(),
+        ProbeOutcome::Unavailable
+    );
 }
 
 #[test]
@@ -138,7 +146,9 @@ fn error_reply_429_is_rate_limited() {
     );
     assert_eq!(
         run_probe(&cfg(&f, f.dir.path()), || 1).unwrap(),
-        ProbeOutcome::RateLimited { retry_after_secs: Some(90) }
+        ProbeOutcome::RateLimited {
+            retry_after_secs: Some(90)
+        }
     );
 }
 
@@ -147,7 +157,14 @@ fn hung_claude_is_killed_at_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let pidfile = dir.path().join("pid");
     let bin = dir.path().join("claude");
-    std::fs::write(&bin, format!("#!/bin/sh\necho $$ > {}\nexec sleep 60\n", pidfile.display())).unwrap();
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\necho $$ > {}\nexec sleep 60\n",
+            pidfile.display()
+        ),
+    )
+    .unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let cfg = ProbeConfig {
         claude_bin: bin,
@@ -158,7 +175,11 @@ fn hung_claude_is_killed_at_timeout() {
     let t = Instant::now();
     assert!(run_probe(&cfg, || 1).is_err());
     assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
-    let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+    let pid: i32 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "child {pid} still alive");
 }
 

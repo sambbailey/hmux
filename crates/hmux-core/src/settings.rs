@@ -17,7 +17,13 @@ pub const MAX_CLAUDE_ARGS: usize = 500;
 pub const USAGE_POLL_MINS: [u8; 3] = [1, 2, 5];
 pub const DEFAULT_USAGE_POLL_MINS: u8 = 1;
 /// Claude tab permission modes (the ACP adapter's `session/set_mode` ids).
-pub const CLAUDE_MODES: [&str; 5] = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
+pub const CLAUDE_MODES: [&str; 5] = [
+    "default",
+    "acceptEdits",
+    "plan",
+    "auto",
+    "bypassPermissions",
+];
 /// Manual: ask before every tool use.
 pub const DEFAULT_CLAUDE_MODE: &str = "default";
 /// Where a Claude tab's subagents work: `same` folder as the lead, its own
@@ -164,7 +170,9 @@ fn check_agent_folders(m: &str) -> anyhow::Result<()> {
 
 fn check_pick(v: Option<&str>) -> anyhow::Result<()> {
     match v {
-        Some(v) if v.chars().count() > MAX_PICK_LEN => Err(anyhow!("a remembered pick must be at most {MAX_PICK_LEN} characters")),
+        Some(v) if v.chars().count() > MAX_PICK_LEN => Err(anyhow!(
+            "a remembered pick must be at most {MAX_PICK_LEN} characters"
+        )),
         _ => Ok(()),
     }
 }
@@ -203,7 +211,10 @@ impl Settings {
     pub fn normalized(mut self) -> anyhow::Result<Settings> {
         self.claude_args = self.claude_args.trim().to_string();
         self.default_model = self.default_model.filter(|m| !m.trim().is_empty());
-        self.claude_effort = self.claude_effort.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+        self.claude_effort = self
+            .claude_effort
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
         self.validate()?;
         Ok(self)
     }
@@ -238,7 +249,10 @@ impl Settings {
         if check_theme(&s.theme).is_err() {
             s.theme = d.theme;
         }
-        s.claude_effort = s.claude_effort.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+        s.claude_effort = s
+            .claude_effort
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
         if check_pick(s.claude_effort.as_deref()).is_err() {
             s.claude_effort = None;
         }
@@ -282,9 +296,22 @@ mod tests {
     fn claude_mode_defaults_to_manual_and_rejects_unknown_modes() {
         assert_eq!(Settings::default().claude_mode, "default");
         for m in CLAUDE_MODES {
-            assert!(Settings { claude_mode: m.into(), ..Settings::default() }.validate().is_ok(), "{m}");
+            assert!(
+                Settings {
+                    claude_mode: m.into(),
+                    ..Settings::default()
+                }
+                .validate()
+                .is_ok(),
+                "{m}"
+            );
         }
-        assert!(Settings { claude_mode: "yolo".into(), ..Settings::default() }.validate().is_err());
+        assert!(Settings {
+            claude_mode: "yolo".into(),
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.json");
         std::fs::write(&p, r#"{"claudeMode":"yolo","sound":false}"#).unwrap();
@@ -350,10 +377,20 @@ mod tests {
     #[test]
     fn validate_accepts_each_theme_and_rejects_others() {
         for t in THEMES {
-            assert!(Settings { theme: t.into(), ..Settings::default() }.validate().is_ok());
+            assert!(Settings {
+                theme: t.into(),
+                ..Settings::default()
+            }
+            .validate()
+            .is_ok());
         }
         for t in ["", "Dark", "solarized"] {
-            assert!(Settings { theme: t.into(), ..Settings::default() }.validate().is_err());
+            assert!(Settings {
+                theme: t.into(),
+                ..Settings::default()
+            }
+            .validate()
+            .is_err());
         }
     }
 
@@ -373,7 +410,11 @@ mod tests {
         assert_eq!(d.usage_poll_mins, 1);
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.json");
-        std::fs::write(&p, r#"{"usagePollMins": 7, "usageBackground": false, "sound": false}"#).unwrap();
+        std::fs::write(
+            &p,
+            r#"{"usagePollMins": 7, "usageBackground": false, "sound": false}"#,
+        )
+        .unwrap();
         let s = Settings::load(&p);
         assert_eq!(s.usage_poll_mins, 1, "invalid value resets alone");
         assert!(!s.usage_background);
@@ -386,7 +427,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.json");
         std::fs::write(&p, r#"{"sound": false}"#).unwrap();
-        assert!(Settings::load(&p).usage_meter, "files without the key show the meter");
+        assert!(
+            Settings::load(&p).usage_meter,
+            "files without the key show the meter"
+        );
         std::fs::write(&p, r#"{"usageMeter": false}"#).unwrap();
         assert!(!Settings::load(&p).usage_meter);
     }
@@ -394,17 +438,33 @@ mod tests {
     #[test]
     fn usage_poll_mins_rejects_other_than_1_2_5() {
         for ok in [1, 2, 5] {
-            assert!(Settings { usage_poll_mins: ok, ..Settings::default() }.validate().is_ok());
+            assert!(Settings {
+                usage_poll_mins: ok,
+                ..Settings::default()
+            }
+            .validate()
+            .is_ok());
         }
         for bad in [0, 3, 4, 6, 60] {
-            assert!(Settings { usage_poll_mins: bad, ..Settings::default() }.validate().is_err(), "{bad}");
+            assert!(
+                Settings {
+                    usage_poll_mins: bad,
+                    ..Settings::default()
+                }
+                .validate()
+                .is_err(),
+                "{bad}"
+            );
         }
     }
 
     #[test]
     fn missing_file_gives_defaults() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(Settings::load(&dir.path().join("nope.json")), Settings::default());
+        assert_eq!(
+            Settings::load(&dir.path().join("nope.json")),
+            Settings::default()
+        );
     }
 
     #[test]
@@ -477,11 +537,17 @@ mod tests {
     #[test]
     fn validate_rejects_out_of_range_font() {
         for bad in [0u8, 9, 21, 255] {
-            let s = Settings { font_size: bad, ..Settings::default() };
+            let s = Settings {
+                font_size: bad,
+                ..Settings::default()
+            };
             assert!(s.validate().is_err(), "{bad}");
         }
         for ok in [10u8, 13, 20] {
-            let s = Settings { font_size: ok, ..Settings::default() };
+            let s = Settings {
+                font_size: ok,
+                ..Settings::default()
+            };
             assert!(s.validate().is_ok(), "{ok}");
         }
     }
@@ -489,43 +555,76 @@ mod tests {
     #[test]
     fn validate_rejects_newlines_and_long_args() {
         for bad in ["a\nb", "a\rb", "x\r\n"] {
-            let s = Settings { claude_args: bad.into(), ..Settings::default() };
+            let s = Settings {
+                claude_args: bad.into(),
+                ..Settings::default()
+            };
             assert!(s.validate().is_err(), "{bad:?}");
         }
-        let long = Settings { claude_args: "x".repeat(501), ..Settings::default() };
+        let long = Settings {
+            claude_args: "x".repeat(501),
+            ..Settings::default()
+        };
         assert!(long.validate().is_err());
-        let max = Settings { claude_args: "é".repeat(500), ..Settings::default() };
+        let max = Settings {
+            claude_args: "é".repeat(500),
+            ..Settings::default()
+        };
         assert!(max.validate().is_ok(), "limit counts characters");
     }
 
     #[test]
     fn normalized_trims_args() {
-        let s = Settings { claude_args: "  --verbose \t".into(), ..Settings::default() }
-            .normalized()
-            .unwrap();
+        let s = Settings {
+            claude_args: "  --verbose \t".into(),
+            ..Settings::default()
+        }
+        .normalized()
+        .unwrap();
         assert_eq!(s.claude_args, "--verbose");
         // Trailing newline is trimmed away, not rejected.
-        let s = Settings { claude_args: "--verbose\n".into(), ..Settings::default() }
-            .normalized()
-            .unwrap();
+        let s = Settings {
+            claude_args: "--verbose\n".into(),
+            ..Settings::default()
+        }
+        .normalized()
+        .unwrap();
         assert_eq!(s.claude_args, "--verbose");
-        assert!(Settings { claude_args: "a\nb".into(), ..Settings::default() }
-            .normalized()
-            .is_err());
+        assert!(Settings {
+            claude_args: "a\nb".into(),
+            ..Settings::default()
+        }
+        .normalized()
+        .is_err());
     }
 
     #[test]
     fn default_model_validated_and_reset_on_load() {
-        let ok = Settings { default_model: Some("opus".into()), ..Settings::default() };
+        let ok = Settings {
+            default_model: Some("opus".into()),
+            ..Settings::default()
+        };
         assert!(ok.validate().is_ok());
-        let bad = Settings { default_model: Some("gpt".into()), ..Settings::default() };
+        let bad = Settings {
+            default_model: Some("gpt".into()),
+            ..Settings::default()
+        };
         assert!(bad.validate().is_err());
-        let id = Settings { default_model: Some("claude-fable-5-2".into()), ..Settings::default() };
+        let id = Settings {
+            default_model: Some("claude-fable-5-2".into()),
+            ..Settings::default()
+        };
         assert!(id.validate().is_ok());
-        let blank = Settings { default_model: Some(" ".into()), ..Settings::default() }
-            .normalized()
-            .unwrap();
-        assert_eq!(blank.default_model, None, "blank means Claude Code's default");
+        let blank = Settings {
+            default_model: Some(" ".into()),
+            ..Settings::default()
+        }
+        .normalized()
+        .unwrap();
+        assert_eq!(
+            blank.default_model, None,
+            "blank means Claude Code's default"
+        );
         let v = serde_json::to_value(&ok).unwrap();
         assert_eq!(v["defaultModel"], "opus");
 
@@ -544,16 +643,35 @@ mod tests {
         let d = Settings::default();
         assert!(d.auto_compact);
         assert_eq!(d.auto_compact_threshold, 90);
-        assert_eq!((MIN_AUTO_COMPACT_THRESHOLD, MAX_AUTO_COMPACT_THRESHOLD), (50, 95));
+        assert_eq!(
+            (MIN_AUTO_COMPACT_THRESHOLD, MAX_AUTO_COMPACT_THRESHOLD),
+            (50, 95)
+        );
     }
 
     #[test]
     fn auto_compact_threshold_rejects_outside_50_95() {
         for t in [49, 96, 0, 255] {
-            assert!(Settings { auto_compact_threshold: t, ..Settings::default() }.validate().is_err(), "{t}");
+            assert!(
+                Settings {
+                    auto_compact_threshold: t,
+                    ..Settings::default()
+                }
+                .validate()
+                .is_err(),
+                "{t}"
+            );
         }
         for t in [50, 90, 95] {
-            assert!(Settings { auto_compact_threshold: t, ..Settings::default() }.validate().is_ok(), "{t}");
+            assert!(
+                Settings {
+                    auto_compact_threshold: t,
+                    ..Settings::default()
+                }
+                .validate()
+                .is_ok(),
+                "{t}"
+            );
         }
     }
 
@@ -561,7 +679,11 @@ mod tests {
     fn bad_threshold_in_file_falls_back_alone() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.json");
-        std::fs::write(&p, r#"{"autoCompactThreshold":3,"autoCompact":false,"sound":false}"#).unwrap();
+        std::fs::write(
+            &p,
+            r#"{"autoCompactThreshold":3,"autoCompact":false,"sound":false}"#,
+        )
+        .unwrap();
         let s = Settings::load(&p);
         assert_eq!(s.auto_compact_threshold, 90);
         assert!(!s.auto_compact && !s.sound, "other fields kept");
@@ -571,14 +693,32 @@ mod tests {
     fn remembered_effort_round_trips_and_blank_is_none() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.json");
-        let s = Settings { claude_effort: Some("xhigh".into()), ..Settings::default() };
+        let s = Settings {
+            claude_effort: Some("xhigh".into()),
+            ..Settings::default()
+        };
         s.save(&p).unwrap();
         let raw = std::fs::read_to_string(&p).unwrap();
         assert!(raw.contains("\"claudeEffort\": \"xhigh\""), "{raw}");
         assert_eq!(Settings::load(&p), s);
-        let blank = Settings { claude_effort: Some(String::new()), ..Settings::default() }.normalized().unwrap();
+        let blank = Settings {
+            claude_effort: Some(String::new()),
+            ..Settings::default()
+        }
+        .normalized()
+        .unwrap();
         assert_eq!(blank.claude_effort, None);
-        assert!(Settings { claude_effort: Some("x".repeat(101)), ..Settings::default() }.validate().is_err());
-        assert!(!serde_json::to_string(&Settings::default()).unwrap().contains("claudeEffort"), "none is not written");
+        assert!(Settings {
+            claude_effort: Some("x".repeat(101)),
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(
+            !serde_json::to_string(&Settings::default())
+                .unwrap()
+                .contains("claudeEffort"),
+            "none is not written"
+        );
     }
 }

@@ -62,8 +62,16 @@ impl Usage {
     /// reset time is a new window and is taken as is.
     pub fn merged_onto(mut self, prev: Option<&Usage>) -> Usage {
         if let Some(p) = prev {
-            self.five_hour = merge_window(self.five_hour.take(), p.five_hour.as_ref(), self.observed_ms);
-            self.seven_day = merge_window(self.seven_day.take(), p.seven_day.as_ref(), self.observed_ms);
+            self.five_hour = merge_window(
+                self.five_hour.take(),
+                p.five_hour.as_ref(),
+                self.observed_ms,
+            );
+            self.seven_day = merge_window(
+                self.seven_day.take(),
+                p.seven_day.as_ref(),
+                self.observed_ms,
+            );
         }
         self
     }
@@ -72,7 +80,11 @@ impl Usage {
 /// Reset times this close are the same window (sources round differently).
 pub const SAME_WINDOW_SECS: u64 = 60;
 
-fn merge_window(new: Option<UsageWindow>, prev: Option<&UsageWindow>, now_ms: u64) -> Option<UsageWindow> {
+fn merge_window(
+    new: Option<UsageWindow>,
+    prev: Option<&UsageWindow>,
+    now_ms: u64,
+) -> Option<UsageWindow> {
     let (Some(mut n), Some(p)) = (new.clone(), prev) else {
         return new.or_else(|| prev.cloned());
     };
@@ -175,11 +187,19 @@ pub fn save_if_newer(path: &Path, usage: &Usage) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     fn w(pct: f64, resets_at: u64) -> Option<UsageWindow> {
-        Some(UsageWindow { pct, resets_at: Some(resets_at) })
+        Some(UsageWindow {
+            pct,
+            resets_at: Some(resets_at),
+        })
     }
 
     fn at(observed_ms: u64, five: Option<UsageWindow>, week: Option<UsageWindow>) -> Usage {
-        Usage { five_hour: five, seven_day: week, observed_ms, source: UsageSource::Statusline }
+        Usage {
+            five_hour: five,
+            seven_day: week,
+            observed_ms,
+            source: UsageSource::Statusline,
+        }
     }
 
     #[test]
@@ -199,11 +219,29 @@ mod tests {
         // `get_usage` sometimes answers the 5 h window as 0% with no reset time.
         let reset = 1_796_306_400;
         let prev = at(1, w(9.0, reset), w(15.0, 1_796_756_400));
-        let blank = Usage { five_hour: Some(UsageWindow { pct: 0.0, resets_at: None }), ..at(2_000, None, w(15.0, 1_796_756_399)) };
+        let blank = Usage {
+            five_hour: Some(UsageWindow {
+                pct: 0.0,
+                resets_at: None,
+            }),
+            ..at(2_000, None, w(15.0, 1_796_756_399))
+        };
         let m = blank.merged_onto(Some(&prev));
-        assert_eq!(m.five_hour.unwrap(), UsageWindow { pct: 9.0, resets_at: Some(reset) });
+        assert_eq!(
+            m.five_hour.unwrap(),
+            UsageWindow {
+                pct: 9.0,
+                resets_at: Some(reset)
+            }
+        );
         // Once that window's reset time has passed, a 0% with no reset time is real.
-        let after = Usage { five_hour: Some(UsageWindow { pct: 0.0, resets_at: None }), ..at(reset * 1000 + 1, None, None) };
+        let after = Usage {
+            five_hour: Some(UsageWindow {
+                pct: 0.0,
+                resets_at: None,
+            }),
+            ..at(reset * 1000 + 1, None, None)
+        };
         assert_eq!(after.merged_onto(Some(&prev)).five_hour.unwrap().pct, 0.0);
     }
 
@@ -211,9 +249,13 @@ mod tests {
     fn higher_pct_and_new_windows_are_taken() {
         let prev = at(1, w(3.0, 1_796_043_600), w(76.0, 1_796_151_599));
         let up = at(2, w(4.0, 1_796_043_600), w(77.0, 1_796_151_600)).merged_onto(Some(&prev));
-        assert_eq!((up.five_hour.unwrap().pct, up.seven_day.unwrap().pct), (4.0, 77.0));
+        assert_eq!(
+            (up.five_hour.unwrap().pct, up.seven_day.unwrap().pct),
+            (4.0, 77.0)
+        );
         // The 5 h window rolled over: a lower percentage is real.
-        let rolled = at(3, w(1.0, 1_796_043_600 + 18_000), w(76.0, 1_796_151_599)).merged_onto(Some(&prev));
+        let rolled =
+            at(3, w(1.0, 1_796_043_600 + 18_000), w(76.0, 1_796_151_599)).merged_onto(Some(&prev));
         assert_eq!(rolled.five_hour.unwrap().pct, 1.0);
     }
 
@@ -224,21 +266,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(u.source, UsageSource::Statusline);
-        let json = serde_json::to_string(&Usage { source: UsageSource::ClaudeCode, ..u }).unwrap();
+        let json = serde_json::to_string(&Usage {
+            source: UsageSource::ClaudeCode,
+            ..u
+        })
+        .unwrap();
         assert!(json.contains(r#""source":"claude_code""#), "{json}");
     }
 
     #[test]
     fn missing_window_is_carried_over_from_previous() {
         let prev = Usage {
-            five_hour: Some(UsageWindow { pct: 26.0, resets_at: Some(100) }),
-            seven_day: Some(UsageWindow { pct: 70.0, resets_at: Some(200) }),
+            five_hour: Some(UsageWindow {
+                pct: 26.0,
+                resets_at: Some(100),
+            }),
+            seven_day: Some(UsageWindow {
+                pct: 70.0,
+                resets_at: Some(200),
+            }),
             observed_ms: 1,
             source: UsageSource::default(),
         };
         let next = Usage {
             five_hour: None,
-            seven_day: Some(UsageWindow { pct: 74.0, resets_at: Some(200) }),
+            seven_day: Some(UsageWindow {
+                pct: 74.0,
+                resets_at: Some(200),
+            }),
             observed_ms: 2,
             source: UsageSource::default(),
         };
@@ -264,8 +319,14 @@ mod tests {
         assert_eq!(
             u,
             Usage {
-                five_hour: Some(UsageWindow { pct: 26.4, resets_at: Some(1764445800) }),
-                seven_day: Some(UsageWindow { pct: 71.0, resets_at: Some(1764576000) }),
+                five_hour: Some(UsageWindow {
+                    pct: 26.4,
+                    resets_at: Some(1764445800)
+                }),
+                seven_day: Some(UsageWindow {
+                    pct: 71.0,
+                    resets_at: Some(1764576000)
+                }),
                 observed_ms: 42,
                 source: UsageSource::default(),
             }
@@ -274,12 +335,15 @@ mod tests {
 
     #[test]
     fn missing_fields_are_optional() {
-        let u = parse_statusline(
-            br#"{"rate_limits":{"five_hour":{"used_percentage":5}}}"#,
-            1,
-        )
-        .unwrap();
-        assert_eq!(u.five_hour, Some(UsageWindow { pct: 5.0, resets_at: None }));
+        let u =
+            parse_statusline(br#"{"rate_limits":{"five_hour":{"used_percentage":5}}}"#, 1).unwrap();
+        assert_eq!(
+            u.five_hour,
+            Some(UsageWindow {
+                pct: 5.0,
+                resets_at: None
+            })
+        );
         assert_eq!(u.seven_day, None);
 
         let u = parse_statusline(
@@ -288,7 +352,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(u.five_hour, None, "no pct → no window");
-        assert_eq!(u.seven_day, Some(UsageWindow { pct: 12.5, resets_at: Some(1764576000) }));
+        assert_eq!(
+            u.seven_day,
+            Some(UsageWindow {
+                pct: 12.5,
+                resets_at: Some(1764576000)
+            })
+        );
     }
 
     #[test]
@@ -298,8 +368,20 @@ mod tests {
             1,
         )
         .unwrap();
-        assert_eq!(u.five_hour, Some(UsageWindow { pct: 100.0, resets_at: Some(1764445800) }));
-        assert_eq!(u.seven_day, Some(UsageWindow { pct: 0.0, resets_at: None }));
+        assert_eq!(
+            u.five_hour,
+            Some(UsageWindow {
+                pct: 100.0,
+                resets_at: Some(1764445800)
+            })
+        );
+        assert_eq!(
+            u.seven_day,
+            Some(UsageWindow {
+                pct: 0.0,
+                resets_at: None
+            })
+        );
     }
 
     #[test]
@@ -314,7 +396,12 @@ mod tests {
             br#"{"rate_limits":{"five_hour":{"used_percentage":"lots"}}}"#,
             br#"{"rate_limits":{"five_hour":{"used_percentage":true},"seven_day":[]}}"#,
         ] {
-            assert_eq!(parse_statusline(bad, 1), None, "{:?}", String::from_utf8_lossy(bad));
+            assert_eq!(
+                parse_statusline(bad, 1),
+                None,
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
         }
     }
 
@@ -347,13 +434,26 @@ mod tests {
         let p = dir.path().join("usage.json");
         let new = parse_statusline(FULL.as_bytes(), 100).unwrap();
         assert!(save_if_newer(&p, &new).unwrap());
-        let old = Usage { observed_ms: 50, ..new.clone() };
+        let old = Usage {
+            observed_ms: 50,
+            ..new.clone()
+        };
         assert!(!save_if_newer(&p, &old).unwrap());
         assert!(!save_if_newer(&p, &new).unwrap(), "equal is not newer");
         assert_eq!(load(&p), Some(new.clone()));
-        let newer = Usage { observed_ms: 200, seven_day: None, ..new.clone() };
+        let newer = Usage {
+            observed_ms: 200,
+            seven_day: None,
+            ..new.clone()
+        };
         assert!(save_if_newer(&p, &newer).unwrap());
         // The missing week window is carried over from the saved one.
-        assert_eq!(load(&p), Some(Usage { observed_ms: 200, ..new }));
+        assert_eq!(
+            load(&p),
+            Some(Usage {
+                observed_ms: 200,
+                ..new
+            })
+        );
     }
 }

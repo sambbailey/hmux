@@ -39,8 +39,10 @@ mod tests {
     use std::collections::HashMap;
 
     fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let m: HashMap<String, String> =
-            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let m: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         move |k| m.get(k).cloned()
     }
 
@@ -60,11 +62,19 @@ mod tests {
 
     #[test]
     fn lookup_order_is_hmux_mavvy_agmen() {
-        let all = [("HMUX_SOCKET", "/h"), ("MAVVY_SOCKET", "/m"), ("AGMEN_SOCKET", "/a")];
+        let all = [
+            ("HMUX_SOCKET", "/h"),
+            ("MAVVY_SOCKET", "/m"),
+            ("AGMEN_SOCKET", "/a"),
+        ];
         assert_eq!(var_with("SOCKET", lookup(&all)).as_deref(), Some("/h"));
         assert_eq!(var_with("SOCKET", lookup(&all[1..])).as_deref(), Some("/m"));
         assert_eq!(var_with("SOCKET", lookup(&all[2..])).as_deref(), Some("/a"));
-        let g = lookup(&[("HMUX_SOCKET", ""), ("MAVVY_SOCKET", ""), ("AGMEN_SOCKET", "/a")]);
+        let g = lookup(&[
+            ("HMUX_SOCKET", ""),
+            ("MAVVY_SOCKET", ""),
+            ("AGMEN_SOCKET", "/a"),
+        ]);
         assert_eq!(var_with("SOCKET", g).as_deref(), Some("/a"));
     }
 

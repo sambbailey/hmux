@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::commands::{self, TicketDto};
 use super::config;
 use super::confirm::{ConfirmAction, ConfirmRequest, Decision};
-use super::engine::TicketEngine;
+use super::engine::{StartOutcome, TicketEngine};
 use super::machine::{block_kind, BLOCK_ASK};
 use super::{CreatedBy, NewTicket, Ticket, TicketState};
 use crate::eventlog;
@@ -500,10 +500,10 @@ impl TicketEngine {
 
     fn board_do(&self, project: &str, id: u32, action: ConfirmAction) -> Result<String> {
         Ok(match action {
-            ConfirmAction::Start => {
-                commands::ticket_start(self, project, id)?;
-                format!("Started T-{id}.")
-            }
+            ConfirmAction::Start => match commands::ticket_start(self, project, id)? {
+                StartOutcome::Started => format!("Started T-{id}."),
+                StartOutcome::Queued(m) => format!("T-{id} queued: {m}."),
+            },
             ConfirmAction::Resume { note } => {
                 commands::ticket_resume(self, project, id, note)?;
                 format!("Resumed T-{id}.")
@@ -517,7 +517,10 @@ impl TicketEngine {
                     .state;
                 match (to, state) {
                     (TicketState::InProgress, TicketState::Backlog) => {
-                        commands::ticket_start(self, project, id)?
+                        if let StartOutcome::Queued(m) = commands::ticket_start(self, project, id)?
+                        {
+                            return Ok(format!("T-{id} queued: {m}."));
+                        }
                     }
                     (TicketState::InProgress, _) => {
                         commands::ticket_resume(self, project, id, None)?

@@ -611,3 +611,35 @@ fn two_confirms_of_one_tab_keep_needs_you_until_both_end() {
     assert_eq!(offs(&e), 1);
     assert!(ticket(&e, 1).is_some() && ticket(&e, 2).is_none());
 }
+
+#[test]
+fn start_and_move_on_a_full_board_report_queued() {
+    let Some(e) = env(json!({"max_concurrent": 1})) else {
+        return;
+    };
+    for t in ["a", "b", "c"] {
+        call(&e, "board_create", json!({"title": t})).unwrap();
+    }
+    let h = answer_next(&e, true);
+    assert_eq!(
+        call(&e, "board_start", json!({"id": 1})),
+        Ok("Started T-1.".into())
+    );
+    h.join().unwrap();
+    e.eng.idle();
+    let h = answer_next(&e, true);
+    assert_eq!(
+        call(&e, "board_start", json!({"id": 2})),
+        Ok("T-2 queued: Waiting for a free slot (1 of 1 running).".into())
+    );
+    h.join().unwrap();
+    let h = answer_next(&e, true);
+    assert_eq!(
+        call(&e, "board_move", json!({"id": 3, "to": "in_progress"})),
+        Ok("T-3 queued: Waiting for a free slot (1 of 1 running).".into())
+    );
+    h.join().unwrap();
+    e.eng.idle();
+    assert_eq!(ticket(&e, 2).unwrap().state, TicketState::Backlog);
+    assert_eq!(ticket(&e, 3).unwrap().state, TicketState::Backlog);
+}

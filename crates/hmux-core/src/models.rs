@@ -78,7 +78,13 @@ pub fn launch_args(
         return args.to_string();
     }
     let alias = last_model_id
-        .and_then(|id| if valid_model(id) { Some(id) } else { alias_for(id) })
+        .and_then(|id| {
+            if valid_model(id) {
+                Some(id)
+            } else {
+                alias_for(id)
+            }
+        })
         .or(default_model.filter(|m| valid_model(m)));
     match alias {
         Some(a) if args.is_empty() => format!("--model {a}"),
@@ -134,7 +140,11 @@ pub fn with_claude_theme(args: &str, dark: bool) -> String {
     if has_settings_flag(args) {
         return args.to_string();
     }
-    let flag = if dark { "--settings '{\"theme\":\"dark\"}'" } else { "--settings '{\"theme\":\"light\"}'" };
+    let flag = if dark {
+        "--settings '{\"theme\":\"dark\"}'"
+    } else {
+        "--settings '{\"theme\":\"light\"}'"
+    };
     if args.is_empty() {
         flag.to_string()
     } else {
@@ -146,7 +156,10 @@ pub fn with_claude_theme(args: &str, dark: bool) -> String {
 /// unless the user's own flags already set a mode.
 pub fn with_teammate_mode(args: &str) -> String {
     let args = args.trim();
-    if args.split_whitespace().any(|t| t == "--teammate-mode" || t.starts_with("--teammate-mode=")) {
+    if args
+        .split_whitespace()
+        .any(|t| t == "--teammate-mode" || t.starts_with("--teammate-mode="))
+    {
         return args.to_string();
     }
     if args.is_empty() {
@@ -160,14 +173,26 @@ pub fn with_teammate_mode(args: &str) -> String {
 mod tests {
     #[test]
     fn claude_theme_flag_is_per_process_json() {
-        assert_eq!(with_claude_theme("", false), "--settings '{\"theme\":\"light\"}'");
-        assert_eq!(with_claude_theme("--verbose", true), "--verbose --settings '{\"theme\":\"dark\"}'");
+        assert_eq!(
+            with_claude_theme("", false),
+            "--settings '{\"theme\":\"light\"}'"
+        );
+        assert_eq!(
+            with_claude_theme("--verbose", true),
+            "--verbose --settings '{\"theme\":\"dark\"}'"
+        );
     }
 
     #[test]
     fn claude_theme_flag_yields_to_the_users_settings_flag() {
-        assert_eq!(with_claude_theme("--settings x.json", false), "--settings x.json");
-        assert_eq!(with_claude_theme("--settings=x.json -c", true), "--settings=x.json -c");
+        assert_eq!(
+            with_claude_theme("--settings x.json", false),
+            "--settings x.json"
+        );
+        assert_eq!(
+            with_claude_theme("--settings=x.json -c", true),
+            "--settings=x.json -c"
+        );
     }
 
     use super::*;
@@ -184,11 +209,24 @@ mod tests {
     #[test]
     fn initial_choice_from_flags_else_default() {
         assert_eq!(initial_choice("", None), None);
-        assert_eq!(initial_choice("", Some("claude-opus-5-5")).as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(
+            initial_choice("", Some("claude-opus-5-5")).as_deref(),
+            Some("claude-opus-5-5")
+        );
         assert_eq!(initial_choice("", Some("gpt")), None, "invalid default");
-        assert_eq!(initial_choice("--verbose --model sonnet", Some("opus")).as_deref(), Some("sonnet"));
-        assert_eq!(initial_choice("--model=haiku", None).as_deref(), Some("haiku"));
-        assert_eq!(initial_choice("--model weird", Some("opus")), None, "flag wins even if unknown");
+        assert_eq!(
+            initial_choice("--verbose --model sonnet", Some("opus")).as_deref(),
+            Some("sonnet")
+        );
+        assert_eq!(
+            initial_choice("--model=haiku", None).as_deref(),
+            Some("haiku")
+        );
+        assert_eq!(
+            initial_choice("--model weird", Some("opus")),
+            None,
+            "flag wins even if unknown"
+        );
     }
 
     #[test]
@@ -203,20 +241,50 @@ mod tests {
     #[test]
     fn default_model_appended() {
         assert_eq!(launch_args("", Some("opus"), None), "--model opus");
-        assert_eq!(launch_args(" --verbose ", Some("haiku"), None), "--verbose --model haiku");
+        assert_eq!(
+            launch_args(" --verbose ", Some("haiku"), None),
+            "--verbose --model haiku"
+        );
         assert_eq!(launch_args("--verbose", None, None), "--verbose");
         assert_eq!(launch_args("", None, None), "");
-        assert_eq!(launch_args("", Some("gpt"), None), "", "invalid default ignored");
-        assert_eq!(launch_args("", Some("claude-fable-5-2"), None), "--model claude-fable-5-2");
-        assert_eq!(launch_args("", Some("claude-x; rm -rf"), None), "", "unsafe default ignored");
+        assert_eq!(
+            launch_args("", Some("gpt"), None),
+            "",
+            "invalid default ignored"
+        );
+        assert_eq!(
+            launch_args("", Some("claude-fable-5-2"), None),
+            "--model claude-fable-5-2"
+        );
+        assert_eq!(
+            launch_args("", Some("claude-x; rm -rf"), None),
+            "",
+            "unsafe default ignored"
+        );
     }
 
     #[test]
     fn model_validation() {
-        for ok in ["opus", "sonnet", "haiku", "claude-opus-5-5", "claude-sonnet-5", "claude-haiku-4-5-20251001"] {
+        for ok in [
+            "opus",
+            "sonnet",
+            "haiku",
+            "claude-opus-5-5",
+            "claude-sonnet-5",
+            "claude-haiku-4-5-20251001",
+        ] {
             assert!(valid_model(ok), "{ok}");
         }
-        for bad in ["", "default", "gpt-5", "claude-", "claude-Opus", "claude-x y", "claude-x;y", "claude-opus-5-5[1m]"] {
+        for bad in [
+            "",
+            "default",
+            "gpt-5",
+            "claude-",
+            "claude-Opus",
+            "claude-x y",
+            "claude-x;y",
+            "claude-opus-5-5[1m]",
+        ] {
             assert!(!valid_model(bad), "{bad}");
         }
         assert!(!valid_model(&format!("claude-{}", "a".repeat(64))));
@@ -224,7 +292,10 @@ mod tests {
 
     #[test]
     fn claude_args_model_wins() {
-        assert_eq!(launch_args("--model sonnet", Some("opus"), None), "--model sonnet");
+        assert_eq!(
+            launch_args("--model sonnet", Some("opus"), None),
+            "--model sonnet"
+        );
         assert_eq!(
             launch_args("--model=haiku -c", Some("opus"), Some("claude-opus-5-5")),
             "--model=haiku -c"
@@ -233,8 +304,14 @@ mod tests {
 
     #[test]
     fn last_model_beats_default() {
-        assert_eq!(launch_args("", Some("opus"), Some("claude-haiku-4-5")), "--model claude-haiku-4-5");
-        assert_eq!(launch_args("", None, Some("claude-sonnet-4-5")), "--model claude-sonnet-4-5");
+        assert_eq!(
+            launch_args("", Some("opus"), Some("claude-haiku-4-5")),
+            "--model claude-haiku-4-5"
+        );
+        assert_eq!(
+            launch_args("", None, Some("claude-sonnet-4-5")),
+            "--model claude-sonnet-4-5"
+        );
         assert_eq!(
             launch_args("", None, Some("claude-opus-5-5[1m]")),
             "--model opus",
@@ -269,16 +346,31 @@ mod tests {
     #[test]
     fn with_teammate_mode_appends_tmux_unless_user_set() {
         assert_eq!(with_teammate_mode(""), "--teammate-mode tmux");
-        assert_eq!(with_teammate_mode(" --verbose "), "--verbose --teammate-mode tmux");
-        assert_eq!(with_teammate_mode("--teammate-mode auto"), "--teammate-mode auto");
-        assert_eq!(with_teammate_mode("--teammate-mode=in-process --x"), "--teammate-mode=in-process --x");
+        assert_eq!(
+            with_teammate_mode(" --verbose "),
+            "--verbose --teammate-mode tmux"
+        );
+        assert_eq!(
+            with_teammate_mode("--teammate-mode auto"),
+            "--teammate-mode auto"
+        );
+        assert_eq!(
+            with_teammate_mode("--teammate-mode=in-process --x"),
+            "--teammate-mode=in-process --x"
+        );
     }
 
     #[test]
     fn with_effort_appends_unless_user_set() {
         assert_eq!(with_effort("", Some("high")), "--effort high");
-        assert_eq!(with_effort("--verbose", Some("max")), "--verbose --effort max");
-        assert_eq!(with_effort("  --verbose ", Some("low")), "--verbose --effort low");
+        assert_eq!(
+            with_effort("--verbose", Some("max")),
+            "--verbose --effort max"
+        );
+        assert_eq!(
+            with_effort("  --verbose ", Some("low")),
+            "--verbose --effort low"
+        );
         assert_eq!(with_effort("--effort=low", Some("high")), "--effort=low");
         assert_eq!(with_effort("--verbose", None), "--verbose");
         assert_eq!(with_effort("--verbose", Some("bogus")), "--verbose");
