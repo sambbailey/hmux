@@ -170,17 +170,32 @@ describe('UsageMeterComponent', () => {
     expect(t.api.setUsageCardOpen).toHaveBeenLastCalledWith(false);
   });
 
-  it('footer has a History link that emits history and closes the popover', async () => {
-    const t = await setup();
-    t.f.componentInstance.history = 0;
+  it('hovering the Week row shows the history flyout; clicking it opens the history view', async () => {
+    const t = await setup(sample(), { getUsageHistory: vi.fn(async () => ({ nowMs: 1, recording: true, recordingSinceMs: 1, thisWeek: null, lastWeek: null, verdict: { kind: 'notEnoughData' }, fiveHourPct: null })) });
     t.pill()!.click();
     await t.settle();
-    const link = t.card()!.querySelector<HTMLButtonElement>('button.history')!;
-    expect(link.textContent!.trim()).toBe('History');
-    link.click();
+    expect(t.card()!.querySelector('hmx-usage-history-peek')).toBeNull();
+    const week = t.card()!.querySelector<HTMLElement>('.row[data-key="week"]')!;
+    const session = t.card()!.querySelector<HTMLElement>('.row[data-key="session"]')!;
+    session.dispatchEvent(new Event('pointerenter'));
+    await t.settle();
+    expect(t.card()!.querySelector('hmx-usage-history-peek')).toBeNull();
+    week.dispatchEvent(new Event('pointerenter'));
+    await t.settle();
+    expect(t.card()!.querySelector('hmx-usage-history-peek')).not.toBeNull();
+    expect((t.api as unknown as { getUsageHistory: unknown }).getUsageHistory).toHaveBeenCalledTimes(1);
+    t.f.componentInstance.history = 0;
+    week.click();
     await t.settle();
     expect(t.f.componentInstance.history).toBe(1);
     expect(t.card()).toBeNull();
+  });
+
+  it('the card text wraps even inside the nowrap title bar', async () => {
+    const t = await setup();
+    t.pill()!.click();
+    await t.settle();
+    expect(getComputedStyle(t.card()!).whiteSpace).toBe('normal');
   });
 
   it('↻ Refresh asks for a check; a rejection shows when the next one is', async () => {

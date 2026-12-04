@@ -1019,7 +1019,7 @@ describe('AppComponent', () => {
         const h = setup(twoAgents, { getUsageHistory: vi.fn(async () => ({ nowMs: 1, recording: false, recordingSinceMs: null, thisWeek: null, lastWeek: null, verdict: { kind: 'notEnoughData' }, fiveHourPct: null })) });
         const f = await render();
         await openCard(f, h);
-        el(f).querySelector<HTMLButtonElement>('hmx-usage-meter button.history')!.click();
+        el(f).querySelector<HTMLElement>('hmx-usage-meter .row[data-key="week"]')!.click();
         await settle(f);
         expect(el(f).querySelector('hmx-usage-history')).toBeTruthy();
         expect(el(f).querySelector('[data-under]')!.hasAttribute('inert')).toBe(true);
