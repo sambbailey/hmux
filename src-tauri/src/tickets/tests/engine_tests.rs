@@ -1760,3 +1760,165 @@ fn proposed_waiting_ticket_stays_parked_after_parent_done() {
     assert_eq!(state(&e, 1).state, TicketState::Done);
     assert_eq!(state(&e, 2).state, TicketState::Backlog);
 }
+
+// ---- T-51: every start obeys max_concurrent ----
+
+/// Three parked (proposed) tickets; the first two are started by hand.
+fn full_board(cfg: Value) -> Option<Env> {
+    let e = env(cfg)?;
+    for n in 1..=3 {
+        e.eng.create(P, nt(&format!("job {n}"), true)).unwrap();
+    }
+    for id in [1, 2] {
+        assert_eq!(
+            crate::tickets::commands::ticket_start(&e.eng, P, id).unwrap(),
+            StartOutcome::Started
+        );
+    }
+    e.eng.idle();
+    Some(e)
+}
+
+fn queued(e: &Env) -> StartOutcome {
+    let out = crate::tickets::commands::ticket_start(&e.eng, P, 3).unwrap();
+    e.eng.idle();
+    out
+}
+
+#[test]
+fn manual_start_on_a_full_board_queues() {
+    let Some(e) = full_board(json!({"max_concurrent": 2})) else {
+        return;
+    };
+    assert_eq!(
+        queued(&e),
+        StartOutcome::Queued("Waiting for a free slot (2 of 2 running)".into())
+    );
+    let t = state(&e, 3);
+    assert_eq!(t.state, TicketState::Backlog);
+    assert!(!t.proposed, "queued ticket is released to the scheduler");
+}
+
+#[test]
+fn queued_ticket_starts_when_a_slot_frees() {
+    for free in ["review", "blocked", "done"] {
+        let Some(e) = full_board(json!({"max_concurrent": 2})) else {
+            return;
+        };
+        queued(&e);
+        match free {
+            "review" => {
+                e.eng.input(P, 1, submit()).unwrap();
+            }
+            "blocked" => e.eng.on_agent_event("agent-1", AgentEvent::OwnerStopped),
+            _ => {
+                to_review(&e, 1, "b.txt", "b\n");
+                e.eng.approve(P, 1).unwrap();
+            }
+        }
+        e.eng.idle();
+        assert_eq!(state(&e, 3).state, TicketState::InProgress, "after {free}");
+    }
+}
+
+#[test]
+fn max_concurrent_change_applies_to_next_start() {
+    let Some(e) = full_board(json!({"max_concurrent": 2})) else {
+        return;
+    };
+    crate::tickets::commands::board_config_set(&e.eng, Some(P), &json!({"max_concurrent": 3}))
+        .unwrap();
+    assert_eq!(queued(&e), StartOutcome::Started);
+    assert_eq!(state(&e, 3).state, TicketState::InProgress);
+}
+
+#[test]
+fn lowered_limit_queues_manual_start() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nt("a", true)).unwrap();
+    e.eng.create(P, nt("b", true)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    crate::tickets::commands::board_config_set(&e.eng, Some(P), &json!({"max_concurrent": 1}))
+        .unwrap();
+    assert!(matches!(
+        crate::tickets::commands::ticket_start(&e.eng, P, 2).unwrap(),
+        StartOutcome::Queued(_)
+    ));
+    assert_eq!(state(&e, 2).state, TicketState::Backlog);
+}
+
+#[test]
+fn resume_from_blocked_obeys_the_limit() {
+    let Some(e) = full_board(json!({"max_concurrent": 2})) else {
+        return;
+    };
+    wait_until("T-1 setup done", || state(&e, 1).sub_status.is_none());
+    let a = e.eng.detail(P, 1).unwrap().run.unwrap().agent_id;
+    e.eng.on_agent_event(&a, AgentEvent::OwnerStopped);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    // Blocked frees the slot, so the queued ticket takes it...
+    queued(&e);
+    assert_eq!(state(&e, 3).state, TicketState::InProgress);
+    // ...and the resume now has to wait.
+    let err = crate::tickets::commands::ticket_resume(&e.eng, P, 1, None).unwrap_err();
+    assert!(err.to_string().contains("2 of 2 running"), "{err}");
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+}
+
+#[test]
+fn start_after_parent_obeys_the_limit() {
+    let Some(e) = env(json!({"max_concurrent": 2})) else {
+        return;
+    };
+    parent_and_child(&e);
+    e.eng.create(P, nt("other", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    e.eng.create(P, nt("filler", false)).unwrap();
+    e.eng.idle();
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert_eq!(state(&e, 2).state, TicketState::Backlog, "board is full");
+    let running = (1..=4)
+        .filter(|i| state(&e, *i).state == TicketState::InProgress)
+        .count();
+    assert_eq!(running, 2);
+    e.eng.input(P, 3, submit()).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+}
+
+#[test]
+fn reconcile_never_starts_past_the_limit() {
+    let Some(e) = env(json!({"max_concurrent": 2})) else {
+        return;
+    };
+    for n in 1..=3 {
+        e.eng.create(P, nt(&format!("job {n}"), false)).unwrap();
+    }
+    e.eng.idle();
+    e.eng.reconcile_all();
+    e.eng.idle();
+    let running = (1..=3)
+        .filter(|i| state(&e, *i).state == TicketState::InProgress)
+        .count();
+    assert_eq!(running, 2);
+    assert_eq!(state(&e, 3).state, TicketState::Backlog);
+}
+
+#[test]
+fn reset_then_restart_obeys_the_limit() {
+    let Some(e) = full_board(json!({"max_concurrent": 2})) else {
+        return;
+    };
+    // Reset frees the slot; the released T-1 is first in line and retakes it.
+    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert!(matches!(queued(&e), StartOutcome::Queued(_)));
+    assert_eq!(state(&e, 3).state, TicketState::Backlog);
+}

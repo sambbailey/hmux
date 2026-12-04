@@ -16,7 +16,12 @@ pub struct PtySession {
 }
 
 fn size(cols: u16, rows: u16) -> PtySize {
-    PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }
+    PtySize {
+        rows,
+        cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    }
 }
 
 /// Spawn `argv` on a new PTY. `on_data` receives output chunks (up to 16 KiB);
@@ -41,7 +46,10 @@ pub fn spawn(
         cmd.env(k, v);
     }
 
-    let mut child = pair.slave.spawn_command(cmd).context("spawning attach client")?;
+    let mut child = pair
+        .slave
+        .spawn_command(cmd)
+        .context("spawning attach client")?;
     let killer = child.clone_killer();
     // Release our copy of the slave so EOF is seen when the child exits.
     drop(pair.slave);
@@ -77,14 +85,20 @@ pub fn spawn(
 
 impl PtySession {
     pub fn write(&self, data: &[u8]) -> anyhow::Result<()> {
-        let mut w = self.writer.lock().map_err(|_| anyhow!("pty writer poisoned"))?;
+        let mut w = self
+            .writer
+            .lock()
+            .map_err(|_| anyhow!("pty writer poisoned"))?;
         w.write_all(data)?;
         w.flush()?;
         Ok(())
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
-        let m = self.master.lock().map_err(|_| anyhow!("pty master poisoned"))?;
+        let m = self
+            .master
+            .lock()
+            .map_err(|_| anyhow!("pty master poisoned"))?;
         m.resize(size(cols, rows))?;
         Ok(())
     }

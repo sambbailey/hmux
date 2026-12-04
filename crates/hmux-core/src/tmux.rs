@@ -31,7 +31,11 @@ pub struct Tmux {
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Run `c` capturing stdout/stderr, killing it after `timeout`.
-pub(crate) fn output_with_timeout(mut c: Command, timeout: Duration, what: &str) -> anyhow::Result<Output> {
+pub(crate) fn output_with_timeout(
+    mut c: Command,
+    timeout: Duration,
+    what: &str,
+) -> anyhow::Result<Output> {
     let mut child = c
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -48,11 +52,24 @@ pub(crate) fn output_with_timeout(mut c: Command, timeout: Duration, what: &str)
             buf
         })
     };
-    let out = drain(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
-    let err = drain(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
+    let out = drain(
+        child
+            .stdout
+            .take()
+            .map(|r| Box::new(r) as Box<dyn Read + Send>),
+    );
+    let err = drain(
+        child
+            .stderr
+            .take()
+            .map(|r| Box::new(r) as Box<dyn Read + Send>),
+    );
     let deadline = Instant::now() + timeout;
     let status = loop {
-        if let Some(st) = child.try_wait().with_context(|| format!("waiting for {what}"))? {
+        if let Some(st) = child
+            .try_wait()
+            .with_context(|| format!("waiting for {what}"))?
+        {
             break st;
         }
         if Instant::now() >= deadline {
@@ -177,7 +194,11 @@ pub fn resolve_bin() -> Option<PathBuf> {
         .filter(|d| !d.is_empty())
         .map(|d| Path::new(d).join("tmux"))
         .collect();
-    for fixed in ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"] {
+    for fixed in [
+        "/opt/homebrew/bin/tmux",
+        "/usr/local/bin/tmux",
+        "/usr/bin/tmux",
+    ] {
         candidates.push(PathBuf::from(fixed));
     }
     candidates.into_iter().find(|p| p.is_file())
@@ -191,7 +212,12 @@ impl Tmux {
 
     /// A manager using a specific tmux binary (tests use stand-ins).
     pub fn with_bin(socket_name: &str, conf: PathBuf, bin: PathBuf) -> Tmux {
-        Tmux { socket_name: socket_name.to_string(), conf, bin, timeout: DEFAULT_TIMEOUT }
+        Tmux {
+            socket_name: socket_name.to_string(),
+            conf,
+            bin,
+            timeout: DEFAULT_TIMEOUT,
+        }
     }
 
     /// The tmux binary this manager runs.
@@ -242,9 +268,18 @@ impl Tmux {
         // as GHOSTTY_*) are also unset by this session's wrapper.
         let leaked = self.scrub_global_env().unwrap_or_default();
         let mut c = self.cmd();
-        c.args(["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", &s.name, "-c"])
-            .arg(&s.cwd)
-            .args(["-x", "200", "-y", "50"]);
+        c.args([
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-s",
+            &s.name,
+            "-c",
+        ])
+        .arg(&s.cwd)
+        .args(["-x", "200", "-y", "50"]);
         for (k, v) in &s.env {
             c.arg("-e").arg(format!("{k}={v}"));
             // tmux gives a new pane the *client's* PATH, overriding `-e PATH`,
@@ -256,7 +291,10 @@ impl Tmux {
         c.arg("--").args(with_identity(&s.command, &leaked)?);
         let out = output_with_timeout(c, self.timeout, "tmux new-session")?;
         if !out.status.success() {
-            bail!("tmux new-session failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+            bail!(
+                "tmux new-session failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
@@ -266,7 +304,11 @@ impl Tmux {
     pub fn raw(&self, args: &[&str]) -> anyhow::Result<String> {
         let out = self.run(args)?;
         if !out.status.success() {
-            bail!("tmux {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+            bail!(
+                "tmux {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
     }
@@ -308,7 +350,9 @@ impl Tmux {
     /// the window when `zoom` (and the window has other panes), else unzoomed.
     /// Used to show an agent-team teammate in the lead's terminal view.
     pub fn focus_pane(&self, session: &str, pane: &str, zoom: bool) -> anyhow::Result<()> {
-        let valid = pane.strip_prefix('%').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        let valid = pane
+            .strip_prefix('%')
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
         if !valid {
             bail!("not a tmux pane id: {pane:?}");
         }
@@ -433,7 +477,10 @@ impl Tmux {
         let target = format!("={session}:");
         let out = self.run(&["capture-pane", "-p", "-J", "-t", &target, "-S", &start])?;
         if !out.status.success() {
-            bail!("tmux capture-pane failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+            bail!(
+                "tmux capture-pane failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
         }
         let text = String::from_utf8_lossy(&out.stdout);
         let lines: Vec<&str> = text.trim_end().lines().collect();
@@ -450,12 +497,18 @@ impl Tmux {
         let mut parts = text_chunks(text, SEND_CHUNK_BYTES).peekable();
         if parts.peek().is_none() {
             // Nothing to type, but an unknown session is still an error.
-            return self.has_session(session)?.then_some(()).ok_or_else(|| anyhow!("no session {session}"));
+            return self
+                .has_session(session)?
+                .then_some(())
+                .ok_or_else(|| anyhow!("no session {session}"));
         }
         for part in parts {
             let out = self.run(&["send-keys", "-t", &target, "-l", "--", part])?;
             if !out.status.success() {
-                bail!("tmux send-keys failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+                bail!(
+                    "tmux send-keys failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
             }
         }
         Ok(())
@@ -464,7 +517,9 @@ impl Tmux {
     /// Like [`Tmux::send_literal`] but into one pane (`%N`), e.g. an agent's
     /// lead pane while a teammate is zoomed. Nothing is interpreted.
     pub fn send_literal_pane(&self, pane: &str, text: &str) -> anyhow::Result<()> {
-        let valid = pane.strip_prefix('%').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        let valid = pane
+            .strip_prefix('%')
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
         if !valid {
             bail!("not a tmux pane id: {pane:?}");
         }
@@ -479,7 +534,10 @@ impl Tmux {
         let target = format!("={session}:");
         let out = self.run(&["send-keys", "-t", &target, "Enter"])?;
         if !out.status.success() {
-            bail!("tmux send-keys failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+            bail!(
+                "tmux send-keys failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
         }
         Ok(())
     }
@@ -487,7 +545,10 @@ impl Tmux {
     pub fn kill_session(&self, name: &str) -> anyhow::Result<()> {
         let out = self.run(&["kill-session", "-t", &format!("={name}")])?;
         if !out.status.success() {
-            bail!("tmux kill-session failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+            bail!(
+                "tmux kill-session failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
         }
         Ok(())
     }
@@ -581,7 +642,8 @@ fn is_no_server(stderr: &str) -> bool {
     stderr.contains("no server running")
         || stderr.contains("server exited unexpectedly")
         || (stderr.contains("error connecting")
-            && (stderr.contains("No such file or directory") || stderr.contains("Connection refused")))
+            && (stderr.contains("No such file or directory")
+                || stderr.contains("Connection refused")))
 }
 
 /// `[shell, "-l", "-i", "-c", "exec claude"]` — interactive login shell so
@@ -680,7 +742,11 @@ mod tests {
 
     #[test]
     fn attach_forces_utf8_client() {
-        let t = Tmux::with_bin("hmux-test-utf8", "/tmp/x.conf".into(), "/usr/bin/tmux".into());
+        let t = Tmux::with_bin(
+            "hmux-test-utf8",
+            "/tmp/x.conf".into(),
+            "/usr/bin/tmux".into(),
+        );
         let argv = t.attach_argv("s");
         assert_eq!(argv[5], "-u");
         assert_eq!(argv[6..], ["attach-session", "-t", "s"]);
@@ -726,8 +792,14 @@ mod tests {
 
     #[test]
     fn agent_command_appends_claude_args() {
-        assert_eq!(agent_command_with("/bin/zsh", ""), agent_command("/bin/zsh"));
-        assert_eq!(agent_command_with("/bin/zsh", "   "), agent_command("/bin/zsh"));
+        assert_eq!(
+            agent_command_with("/bin/zsh", ""),
+            agent_command("/bin/zsh")
+        );
+        assert_eq!(
+            agent_command_with("/bin/zsh", "   "),
+            agent_command("/bin/zsh")
+        );
         let c = agent_command_with("/bin/zsh", "--dangerously-skip-permissions --model opus");
         assert_eq!(c[..4], agent_command("/bin/zsh")[..4]);
         assert_eq!(
@@ -739,11 +811,15 @@ mod tests {
     #[test]
     fn resume_command_puts_args_before_resume() {
         assert_eq!(
-            resume_command_with("/bin/zsh", Some("abc-123"), "--verbose").last().unwrap(),
+            resume_command_with("/bin/zsh", Some("abc-123"), "--verbose")
+                .last()
+                .unwrap(),
             "exec claude --verbose --resume abc-123"
         );
         assert_eq!(
-            resume_command_with("/bin/zsh", None, "--verbose").last().unwrap(),
+            resume_command_with("/bin/zsh", None, "--verbose")
+                .last()
+                .unwrap(),
             "exec claude --verbose"
         );
         assert_eq!(
@@ -773,7 +849,16 @@ mod tests {
     fn resume_ids_are_validated() {
         assert!(valid_resume_id("4f1c2a9e-0b7d-4e5f-9a3b-1c2d3e4f5a6b"));
         assert!(valid_resume_id("abc123"));
-        for bad in ["", "a b", "x;rm -rf ~", "$(id)", "a'b", "a\nb", "a_b", "../x"] {
+        for bad in [
+            "",
+            "a b",
+            "x;rm -rf ~",
+            "$(id)",
+            "a'b",
+            "a\nb",
+            "a_b",
+            "../x",
+        ] {
             assert!(!valid_resume_id(bad), "{bad:?}");
         }
     }
@@ -806,7 +891,15 @@ mod tests {
         ] {
             assert!(is_foreign_terminal_var(v), "{v}");
         }
-        for v in ["TERM", "TERM_PROGRAM", "COLORTERM", "PATH", "LC_ALL", "HMUX_AGENT_ID", "GHOSTTY"] {
+        for v in [
+            "TERM",
+            "TERM_PROGRAM",
+            "COLORTERM",
+            "PATH",
+            "LC_ALL",
+            "HMUX_AGENT_ID",
+            "GHOSTTY",
+        ] {
             assert!(!is_foreign_terminal_var(v), "{v}");
         }
     }
@@ -814,7 +907,11 @@ mod tests {
     #[test]
     fn with_identity_wraps_command() {
         let cmd = agent_command("/bin/zsh");
-        let extra = ["GHOSTTY_BIN_DIR".to_string(), "PATH".to_string(), "TERMINFO".to_string()];
+        let extra = [
+            "GHOSTTY_BIN_DIR".to_string(),
+            "PATH".to_string(),
+            "TERMINFO".to_string(),
+        ];
         let argv = with_identity(&cmd, &extra).unwrap();
         assert_eq!(argv[0], "/usr/bin/env");
         // Original argv preserved verbatim at the end.
@@ -836,12 +933,18 @@ mod tests {
 
     #[test]
     fn no_server_only_for_missing_or_stale_socket() {
-        assert!(is_no_server("no server running on /private/tmp/tmux-501/hmux"));
+        assert!(is_no_server(
+            "no server running on /private/tmp/tmux-501/hmux"
+        ));
         assert!(is_no_server(
             "error connecting to /private/tmp/tmux-501/hmux (No such file or directory)"
         ));
-        assert!(is_no_server("error connecting to /tmp/tmux-501/hmux (Connection refused)"));
-        assert!(!is_no_server("error connecting to /tmp/tmux-501/hmux (Permission denied)"));
+        assert!(is_no_server(
+            "error connecting to /tmp/tmux-501/hmux (Connection refused)"
+        ));
+        assert!(!is_no_server(
+            "error connecting to /tmp/tmux-501/hmux (Permission denied)"
+        ));
         assert!(!is_no_server("can't find session: x"));
         // Linux tmux, connecting while the server shuts down after its last session.
         assert!(is_no_server("server exited unexpectedly"));
@@ -870,7 +973,10 @@ mod tests {
         for max in [1, 2, 3, 4, 5, 7] {
             let parts: Vec<&str> = text_chunks(&uni, max).collect();
             assert_eq!(parts.concat(), uni, "max {max}");
-            assert!(parts.iter().all(|p| !p.is_empty() && p.len() <= max.max(3)), "max {max}: {parts:?}");
+            assert!(
+                parts.iter().all(|p| !p.is_empty() && p.len() <= max.max(3)),
+                "max {max}: {parts:?}"
+            );
         }
         let emoji = "a🚀b🚀🚀c";
         assert_eq!(text_chunks(emoji, 5).collect::<Vec<_>>().concat(), emoji);

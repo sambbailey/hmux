@@ -36,8 +36,15 @@ fn writes_usage_file_when_app_is_down() {
     let saved = hmux_core::usage::load(&dir.path().join("usage.json")).expect("usage.json");
     assert_eq!(saved.five_hour.unwrap().pct, 26.0);
     assert_eq!(saved.seven_day.unwrap().resets_at, Some(1764576000));
-    let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(names, vec![std::ffi::OsString::from("usage.json")], "no spool, no temp");
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        names,
+        vec![std::ffi::OsString::from("usage.json")],
+        "no spool, no temp"
+    );
 }
 
 #[test]

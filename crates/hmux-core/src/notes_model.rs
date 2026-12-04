@@ -16,11 +16,19 @@ pub enum NoteKind {
     /// A teammate sent this to another teammate (shown to the lead).
     PeerMessage { from: String, text: String },
     /// The lead is shown a copy of a message between two teammates.
-    PeerCopy { from: String, to: String, text: String },
+    PeerCopy {
+        from: String,
+        to: String,
+        text: String,
+    },
     /// Two teammates were messaging each other in a loop; it was paused.
     LoopPaused { a: String, b: String },
     /// A subagent was removed but its worktree and branch were kept.
-    KeptWorktree { sub: String, branch: String, path: String },
+    KeptWorktree {
+        sub: String,
+        branch: String,
+        path: String,
+    },
     /// The user removed a subagent.
     OwnerRemoved { sub: String },
 }
