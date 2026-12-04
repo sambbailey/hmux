@@ -7,6 +7,7 @@ import {
   effect,
   inject,
   input,
+  output,
   signal,
   untracked,
 } from '@angular/core';
@@ -76,6 +77,7 @@ const LEAVE_MS = 160;
           @if (footer(); as f) {
             <div class="footer hmx-pop-muted">
               <span class="fresh">{{ f }}</span>
+              <button type="button" class="history" (click)="openHistory()">History</button>
               <button
                 type="button"
                 class="refresh"
@@ -127,6 +129,9 @@ const LEAVE_MS = 160;
     .resets { font-variant-numeric: tabular-nums; }
     .footer { margin-top: -2px; padding-top: 10px; border-top: 1px solid var(--hairline); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .fresh { min-width: 0; overflow-wrap: anywhere; }
+    .history { flex: none; margin-left: auto; border: 0; background: none; color: var(--text-2); font: inherit; cursor: pointer; padding: 0 2px; border-radius: 4px; }
+    .history:hover { color: var(--text); }
+    .history:focus-visible, .refresh:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .refresh { flex: none; border: 0; background: none; color: var(--text-3); font: inherit; cursor: pointer; padding: 0 2px; border-radius: 4px; }
     .refresh:hover:not(:disabled) { color: var(--text); }
     .refresh:disabled { opacity: 0.4; cursor: default; }
@@ -139,6 +144,8 @@ export class UsageMeterComponent implements OnDestroy {
   readonly now = input<number | null>(null);
   /** Poll state ("next check in 4m" while backing off). */
   readonly status = input<UsageStatusDto | null>(null);
+  /** The popover's History link: open the usage history view. */
+  readonly history = output<void>();
 
   private readonly api = inject(HmuxApi, { optional: true });
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -188,6 +195,11 @@ export class UsageMeterComponent implements OnDestroy {
     } finally {
       this.refreshing.set(false);
     }
+  }
+
+  openHistory(): void {
+    this.close();
+    this.history.emit();
   }
 
   toggle(): void {

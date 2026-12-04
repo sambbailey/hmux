@@ -42,6 +42,7 @@ import { initials, tileColour } from './rail';
 import { tildePath } from './paths';
 import { matchShortcut } from './shortcuts';
 import { SettingsPanelComponent, SettingsSection } from './settings-panel.component';
+import { UsageHistoryComponent } from './usage-history.component';
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
 import { DEFAULT_SETTINGS, uiTextScale } from './settings';
@@ -77,7 +78,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
 
 @Component({
   selector: 'app-root',
-  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, SubagentPanelComponent, ChatPaneComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageMeterComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent, BoardComponent, NotificationsComponent],
+  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, SubagentPanelComponent, ChatPaneComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent, BoardComponent, NotificationsComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()' },
   template: `
     @if (mac || workspace()) {
@@ -307,7 +308,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
             </button>
           }
           @if (settings().usageMeter) {
-            <hmx-usage-meter [usage]="usage()" [status]="usageStatus()" />
+            <hmx-usage-meter [usage]="usage()" [status]="usageStatus()" (history)="openUsageHistory()" />
           }
           <button
             type="button"
@@ -367,7 +368,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
         @if (error(); as e) {
           <div class="error">{{ e }}</div>
         }
-        <div data-under style="display: contents" [attr.inert]="boardOpen() || settingsOpen() ? '' : null">
+        <div data-under style="display: contents" [attr.inert]="boardOpen() || settingsOpen() || usageHistoryOpen() ? '' : null">
           <div class="status-line">
             @if (selectedAgent(); as a) {
               <span class="st" [attr.data-status]="showDot(a) ? a.status : 'shell'">{{ statusText(a) }}</span>
@@ -433,7 +434,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
         </div>
         @if (boardOpen()) {
           @for (k of [workspace()!.id]; track k) {
-            <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [attr.inert]="settingsOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" />
+            <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" />
           }
         }
         @if (settingsOpen()) {
@@ -447,6 +448,9 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
             (themePreview)="themePreview.set($event)"
             (close)="settingsOpen.set(false)"
           />
+        }
+        @if (usageHistoryOpen()) {
+          <hmx-usage-history (close)="closeUsageHistory()" />
         }
       </main>
       @if (paletteOpen()) {
@@ -700,6 +704,8 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly flavorTag = signal<{ label: string; tone: string; title: string } | null>(null);
   /** Settings is a modal over the pane (which stays mounted behind it). */
   readonly settingsOpen = signal(false);
+  /** Usage history is a modal over the pane, like Settings (opened from the usage card or ⌘K). */
+  readonly usageHistoryOpen = signal(false);
   /** The Settings section to open on (Board when arriving from the board's link). */
   protected readonly settingsSection = signal<SettingsSection | undefined>(undefined);
   /** The ticket board replaces the tab area while open. */
@@ -784,6 +790,7 @@ export class AppComponent implements OnInit, OnDestroy {
       { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => void this.newAgent('shell') },
       { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => void this.addWorkspace() },
       { id: 'board', group: 'Actions', label: 'Board', hint: '⌘B', run: () => this.toggleBoard() },
+      ...(this.settings().usageMeter ? [{ id: 'usage-history', group: 'Actions' as const, label: 'Usage history', run: () => this.openUsageHistory() }] : []),
       { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => this.openSettingsAt(undefined) },
     ];
     return [...agents, ...projects, ...actions];
@@ -851,8 +858,12 @@ export class AppComponent implements OnInit, OnDestroy {
     // Tell the backend when the board or Settings covers the tabs, so a
     // pane under it still gets its toasts and banners.
     effect(() => {
-      const open = this.boardOpen() || this.settingsOpen();
+      const open = this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen();
       untracked(() => this.api.setOverlayOpen(open).catch(() => {}));
+    });
+    // The meter turning off takes its history view with it.
+    effect(() => {
+      if (!this.settings().usageMeter) this.usageHistoryOpen.set(false);
     });
     // Selecting a Claude tab: has the account changed meanwhile?
     effect(() => {
@@ -1146,6 +1157,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.editingId.set(null);
     this.editingWsId.set(null);
     this.settingsOpen.set(false);
+    this.usageHistoryOpen.set(false);
     this.paletteOpen.update((o) => !o);
   }
 
@@ -1413,6 +1425,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.editingWsId.set(null);
     this.paletteOpen.set(false);
     this.settingsOpen.set(false);
+    this.usageHistoryOpen.set(false);
     this.boardOpen.set(board);
   }
 
@@ -1421,7 +1434,31 @@ export class AppComponent implements OnInit, OnDestroy {
     this.editingWsId.set(null);
     this.paletteOpen.set(false);
     this.settingsSection.set(section);
+    this.usageHistoryOpen.set(false);
     this.settingsOpen.set(true);
+  }
+
+  /** Open the usage history view (only while the usage meter is on). */
+  openUsageHistory(): void {
+    if (!this.settings().usageMeter) return;
+    this.editingId.set(null);
+    this.editingWsId.set(null);
+    this.paletteOpen.set(false);
+    this.settingsOpen.set(false);
+    this.usageHistoryOpen.set(true);
+  }
+
+  /** Close it and hand focus back to the usage pill (else the pane). */
+  closeUsageHistory(): void {
+    this.usageHistoryOpen.set(false);
+    afterNextRender(
+      () => {
+        const pill = document.querySelector<HTMLElement>('hmx-usage-meter .pill');
+        if (pill) pill.focus();
+        else this.paneRef()?.focus();
+      },
+      { injector: this.injector },
+    );
   }
 
   onBoardNotify(text: string): void {
@@ -1658,6 +1695,11 @@ export class AppComponent implements OnInit, OnDestroy {
     if (e.key === 'Escape' && active?.closest('hmx-notifications .panel')) return;
     // An open dropdown takes the first Esc (closes itself; a theme preview reverts).
     if (e.key === 'Escape' && active?.closest('hmx-select .panel')) return;
+    if (e.key === 'Escape' && this.usageHistoryOpen()) {
+      e.preventDefault();
+      this.closeUsageHistory();
+      return;
+    }
     if (e.key === 'Escape' && this.settingsOpen()) {
       if (typingInField(active) && !active?.closest('hmx-settings-panel')) return;
       e.preventDefault();

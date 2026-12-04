@@ -19,12 +19,13 @@ const sample = (over: Partial<UsageDto> = {}): UsageDto => ({
 
 @Component({
   imports: [UsageMeterComponent],
-  template: `<hmx-usage-meter [usage]="usage()" [status]="status()" [now]="now" /><button class="outside">x</button>`,
+  template: `<hmx-usage-meter [usage]="usage()" [status]="status()" [now]="now" (history)="history = history + 1" /><button class="outside">x</button>`,
 })
 class Host {
   usage = signal<UsageDto | null>(sample());
   status = signal<UsageStatusDto | null>(null);
   now = NOW;
+  history = 0;
 }
 
 async function setup(u: UsageDto | null = sample(), apiOver: Record<string, unknown> = {}) {
@@ -167,6 +168,19 @@ describe('UsageMeterComponent', () => {
     t.pill()!.click();
     await t.settle();
     expect(t.api.setUsageCardOpen).toHaveBeenLastCalledWith(false);
+  });
+
+  it('footer has a History link that emits history and closes the popover', async () => {
+    const t = await setup();
+    t.f.componentInstance.history = 0;
+    t.pill()!.click();
+    await t.settle();
+    const link = t.card()!.querySelector<HTMLButtonElement>('button.history')!;
+    expect(link.textContent!.trim()).toBe('History');
+    link.click();
+    await t.settle();
+    expect(t.f.componentInstance.history).toBe(1);
+    expect(t.card()).toBeNull();
   });
 
   it('↻ Refresh asks for a check; a rejection shows when the next one is', async () => {
