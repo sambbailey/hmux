@@ -992,7 +992,11 @@ pub fn merge_in_progress(dir: &Path) -> Result<Option<Vec<String>>, String> {
     let Some(dir) = root(dir) else {
         return Ok(None);
     };
-    let o = run(&dir, &["rev-parse", "-q", "--verify", "MERGE_HEAD"], TIMEOUT)?;
+    let o = run(
+        &dir,
+        &["rev-parse", "-q", "--verify", "MERGE_HEAD"],
+        TIMEOUT,
+    )?;
     Ok(o.ok.then(|| conflicted(&dir)))
 }
 
@@ -1014,7 +1018,12 @@ pub fn merge_preview(dir: &Path, source: &str) -> Result<MergePreview, String> {
         .trim()
         .parse()
         .unwrap_or(0);
-    let fast_forward = run(dir, &["merge-base", "--is-ancestor", "HEAD", source], TIMEOUT)?.ok;
+    let fast_forward = run(
+        dir,
+        &["merge-base", "--is-ancestor", "HEAD", source],
+        TIMEOUT,
+    )?
+    .ok;
     Ok(MergePreview {
         source: source.to_string(),
         target,
@@ -1037,7 +1046,9 @@ pub fn merge_branch(dir: &Path, source: &str) -> Result<MergeResult, String> {
     }
     let o = run(dir, &["merge", "--no-edit", "--", source], PUSH_TIMEOUT)?;
     if o.ok {
-        return Ok(MergeResult { conflicts: Vec::new() });
+        return Ok(MergeResult {
+            conflicts: Vec::new(),
+        });
     }
     if let Some(files) = merge_in_progress(dir)? {
         if !files.is_empty() {
@@ -1077,9 +1088,7 @@ pub struct StashDto {
 /// Parse a stash reflog subject: `WIP on master: abc1234 subject` or
 /// `On master: message` → (branch, message).
 fn parse_stash_subject(s: &str) -> (String, String) {
-    let rest = s
-        .strip_prefix("WIP on ")
-        .or_else(|| s.strip_prefix("On "));
+    let rest = s.strip_prefix("WIP on ").or_else(|| s.strip_prefix("On "));
     match rest.and_then(|r| r.split_once(": ")) {
         Some((b, m)) => (b.to_string(), m.to_string()),
         None => (String::new(), s.to_string()),
@@ -1133,7 +1142,9 @@ pub fn stash_apply(dir: &Path, hash: &str, pop: bool) -> Result<MergeResult, Str
     let verb = if pop { "pop" } else { "apply" };
     let o = run(dir, &["stash", verb, "--quiet", &name], PUSH_TIMEOUT)?;
     if o.ok {
-        return Ok(MergeResult { conflicts: Vec::new() });
+        return Ok(MergeResult {
+            conflicts: Vec::new(),
+        });
     }
     let files = conflicted(dir);
     if !files.is_empty() {
@@ -1225,7 +1236,10 @@ fn split_remote<'a>(dir: &Path, full: &'a str) -> Option<(String, &'a str)> {
         .lines()
         .map(str::trim)
         .filter(|r| !r.is_empty())
-        .filter(|r| full.strip_prefix(r).is_some_and(|rest| rest.starts_with('/')))
+        .filter(|r| {
+            full.strip_prefix(r)
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
         .max_by_key(|r| r.len())
         .map(|r| (r.to_string(), &full[r.len() + 1..]))
 }
@@ -1238,9 +1252,7 @@ pub fn delete_remote_branch(dir: &Path, full: &str) -> Result<(), String> {
     let full = full.trim();
     let dir = root(dir).ok_or("not a git repository")?;
     let dir = dir.as_path();
-    if full.is_empty()
-        || full.starts_with('-')
-        || !ref_exists(dir, &format!("refs/remotes/{full}"))
+    if full.is_empty() || full.starts_with('-') || !ref_exists(dir, &format!("refs/remotes/{full}"))
     {
         return Err(format!("No remote branch named '{full}'."));
     }
@@ -2425,7 +2437,9 @@ mod tests {
         assert!(e.contains("default branch"), "{e}");
         assert!(g(o.path(), &["branch"]).contains("master"));
         assert!(delete_remote_branch(d, "origin/HEAD").is_err());
-        assert!(delete_remote_branch(d, "origin/nope").unwrap_err().contains("No remote branch"));
+        assert!(delete_remote_branch(d, "origin/nope")
+            .unwrap_err()
+            .contains("No remote branch"));
         assert!(delete_remote_branch(d, "-x").is_err());
     }
 
@@ -2451,7 +2465,10 @@ mod tests {
         g(d, &["switch", "master"]);
         g(o.path(), &["config", "receive.denyDeletes", "true"]);
         let e = delete_remote_branch(d, "origin/keep").unwrap_err();
-        assert!(e.to_lowercase().contains("den") || e.contains("rejected") || e.contains("failed"), "{e}");
+        assert!(
+            e.to_lowercase().contains("den") || e.contains("rejected") || e.contains("failed"),
+            "{e}"
+        );
         assert!(g(o.path(), &["branch"]).contains("keep"));
     }
 
@@ -2467,11 +2484,20 @@ mod tests {
         let e = rename_branch(d, "feat/new", "taken").unwrap_err();
         assert!(e.contains("already exists"), "{e}");
         for bad in ["", "-x", "a b", "a..b", "x.lock", "bad~name"] {
-            assert!(rename_branch(d, "feat/new", bad).unwrap_err().contains("not a valid"), "{bad}");
+            assert!(
+                rename_branch(d, "feat/new", bad)
+                    .unwrap_err()
+                    .contains("not a valid"),
+                "{bad}"
+            );
         }
-        assert!(rename_branch(d, "ghost", "z").unwrap_err().contains("No branch"));
+        assert!(rename_branch(d, "ghost", "z")
+            .unwrap_err()
+            .contains("No branch"));
         assert!(rename_branch(d, "feat/new", "feat/new").is_err());
-        assert!(rename_branch(d, "master", "main2").unwrap_err().contains("default branch"));
+        assert!(rename_branch(d, "master", "main2")
+            .unwrap_err()
+            .contains("default branch"));
         assert!(ref_exists(d, "refs/heads/master"));
     }
 
@@ -2532,7 +2558,12 @@ mod tests {
         assert!(r.conflicts.is_empty());
         assert!(d.join("b.txt").exists());
         assert_eq!(merge_in_progress(d).unwrap(), None);
-        assert_eq!(g(d, &["rev-list", "--parents", "-n1", "HEAD"]).split_whitespace().count(), 3);
+        assert_eq!(
+            g(d, &["rev-list", "--parents", "-n1", "HEAD"])
+                .split_whitespace()
+                .count(),
+            3
+        );
     }
 
     #[test]
@@ -2542,8 +2573,13 @@ mod tests {
         let before = g(d, &["rev-parse", "HEAD"]);
         let r = merge_branch(d, "side").unwrap();
         assert_eq!(r.conflicts, vec!["a.txt".to_string()]);
-        assert_eq!(merge_in_progress(d).unwrap(), Some(vec!["a.txt".to_string()]));
-        assert!(merge_branch(d, "side").unwrap_err().contains("already in progress"));
+        assert_eq!(
+            merge_in_progress(d).unwrap(),
+            Some(vec!["a.txt".to_string()])
+        );
+        assert!(merge_branch(d, "side")
+            .unwrap_err()
+            .contains("already in progress"));
         merge_abort(d).unwrap();
         assert_eq!(merge_in_progress(d).unwrap(), None);
         assert_eq!(g(d, &["rev-parse", "HEAD"]), before);
@@ -2580,9 +2616,15 @@ mod tests {
         g(d, &["stash"]);
         let l = stash_list(d).unwrap();
         assert_eq!(l.len(), 2);
-        assert_eq!((l[0].name.as_str(), l[0].branch.as_str()), ("stash@{0}", "master"));
+        assert_eq!(
+            (l[0].name.as_str(), l[0].branch.as_str()),
+            ("stash@{0}", "master")
+        );
         assert!(l[0].message.contains("edit a.txt"), "{}", l[0].message);
-        assert_eq!((l[1].name.as_str(), l[1].message.as_str()), ("stash@{1}", "my idea"));
+        assert_eq!(
+            (l[1].name.as_str(), l[1].message.as_str()),
+            ("stash@{1}", "my idea")
+        );
         assert_eq!(l[1].hash.len(), 40);
         assert!(l[1].time_secs > 0);
         // The stash diff is readable through the commit file view.
@@ -2600,12 +2642,17 @@ mod tests {
         let h = stash_list(d).unwrap()[0].hash.clone();
         let r = stash_apply(d, &h, false).unwrap();
         assert!(r.conflicts.is_empty());
-        assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), "stashed\ntwo\n");
+        assert_eq!(
+            fs::read_to_string(d.join("a.txt")).unwrap(),
+            "stashed\ntwo\n"
+        );
         assert_eq!(stash_list(d).unwrap().len(), 1);
         g(d, &["checkout", "--", "a.txt"]);
         stash_apply(d, &h, true).unwrap();
         assert!(stash_list(d).unwrap().is_empty());
-        assert!(stash_apply(d, &h, true).unwrap_err().contains("no longer exists"));
+        assert!(stash_apply(d, &h, true)
+            .unwrap_err()
+            .contains("no longer exists"));
     }
 
     #[test]
@@ -2617,7 +2664,11 @@ mod tests {
         let h = stash_list(d).unwrap()[0].hash.clone();
         let r = stash_apply(d, &h, true).unwrap();
         assert_eq!(r.conflicts, vec!["a.txt".to_string()]);
-        assert_eq!(stash_list(d).unwrap().len(), 1, "pop must keep the stash on conflict");
+        assert_eq!(
+            stash_list(d).unwrap().len(),
+            1,
+            "pop must keep the stash on conflict"
+        );
     }
 
     #[test]

@@ -45,13 +45,14 @@ pub(super) fn vars(
     }
 }
 
-fn template<'a>(cfg: &'a BoardConfig, key: &str) -> Result<&'a str> {
+pub(super) fn template<'a>(cfg: &'a BoardConfig, key: &str) -> Result<&'a str> {
     Ok(match key {
         "prompt_template" => &cfg.prompt_template,
         "nudge_prompt" => &cfg.nudge_prompt,
         "checks_failed_prompt" => &cfg.checks_failed_prompt,
         "rebase_prompt" => &cfg.rebase_prompt,
         "send_back_prompt" => &cfg.send_back_prompt,
+        "reviewer_prompt" => &cfg.reviewer_prompt,
         other => bail!("unknown prompt template {other}"),
     })
 }
@@ -121,6 +122,8 @@ impl TicketEngine {
                     let (p, id) = (project.to_string(), ticket.id);
                     self.spawn_worker(project, ticket.id, move |eng| eng.merge_run(&p, id))?;
                 }
+                Effect::StartReviewer => self.schedule_reviewers(project),
+                Effect::StopReviewer => self.stop_reviewer(project, ticket.id),
                 Effect::FlagBehindBaseOthers => {
                     let base = run
                         .and_then(snapshot)
@@ -345,7 +348,7 @@ impl TicketEngine {
 
     /// Run `f` on a counted worker thread. An `Err` blocks the ticket; the
     /// board is refreshed and the scheduler run when the worker ends.
-    fn spawn_worker(
+    pub(super) fn spawn_worker(
         &self,
         project: &str,
         id: u32,
@@ -443,6 +446,9 @@ impl TicketEngine {
             check_failures: 0,
             created_count: 0,
             reviewed_sha: None,
+            review_rounds: 0,
+            review_agent_id: None,
+            review_raised: 0,
         };
         // The ticket may have been reset (or otherwise moved) while we were
         // busy. Check and insert under one lock so a reset either sees the run
@@ -534,7 +540,7 @@ impl TicketEngine {
     }
 
     /// Where the agent works: the worktree plus the project's subdir.
-    fn run_cwd(&self, project: &str, run: &Run) -> PathBuf {
+    pub(super) fn run_cwd(&self, project: &str, run: &Run) -> PathBuf {
         let sub = self.host().project_dir(project).and_then(|d| {
             let repo = worktree::repo_root(&d)?;
             Some(worktree::subdir_of(&repo, &d))

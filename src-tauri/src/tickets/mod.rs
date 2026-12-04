@@ -15,6 +15,7 @@ pub mod machine;
 pub mod merge;
 pub mod prompt;
 pub mod reconcile;
+pub mod review;
 pub mod screenshots;
 pub mod tools;
 
@@ -66,6 +67,8 @@ pub enum CreatedBy {
     Ticket(u32),
     /// Created by Claude in one of the owner's chat tabs (`board_create`).
     Chat,
+    /// Raised by the reviewer of this ticket id (`review_raise_ticket`).
+    Reviewer(u32),
 }
 
 impl CreatedBy {
@@ -75,6 +78,7 @@ impl CreatedBy {
             CreatedBy::User => "user".to_string(),
             CreatedBy::Ticket(n) => format!("ticket:{n}"),
             CreatedBy::Chat => "chat".to_string(),
+            CreatedBy::Reviewer(n) => format!("review:{n}"),
         }
     }
 
@@ -83,11 +87,11 @@ impl CreatedBy {
     pub fn from_db(s: &str) -> CreatedBy {
         match s {
             "chat" => CreatedBy::Chat,
-            _ => s
-                .strip_prefix("ticket:")
-                .and_then(|n| n.parse().ok())
-                .map(CreatedBy::Ticket)
-                .unwrap_or(CreatedBy::User),
+            _ => match s.split_once(':') {
+                Some(("ticket", n)) => n.parse().map(CreatedBy::Ticket).unwrap_or(CreatedBy::User),
+                Some(("review", n)) => n.parse().map(CreatedBy::Reviewer).unwrap_or(CreatedBy::User),
+                _ => CreatedBy::User,
+            },
         }
     }
 }
@@ -161,6 +165,15 @@ pub struct Run {
     pub check_failures: u32,
     pub created_count: u32,
     pub reviewed_sha: Option<String>,
+    /// Times the reviewer sent this run back to its agent.
+    #[serde(default)]
+    pub review_rounds: u32,
+    /// Tab id of the live reviewer, while the ticket is `reviewing`.
+    #[serde(default)]
+    pub review_agent_id: Option<String>,
+    /// Follow-up tickets this run's reviews have raised.
+    #[serde(default)]
+    pub review_raised: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -205,10 +218,16 @@ mod tests {
 
     #[test]
     fn created_by_chat_round_trips_and_unknown_is_user() {
-        for c in [CreatedBy::User, CreatedBy::Chat, CreatedBy::Ticket(7)] {
+        for c in [
+            CreatedBy::User,
+            CreatedBy::Chat,
+            CreatedBy::Ticket(7),
+            CreatedBy::Reviewer(3),
+        ] {
             assert_eq!(CreatedBy::from_db(&c.to_db()), c);
         }
         assert_eq!(CreatedBy::from_db("robot"), CreatedBy::User);
         assert_eq!(CreatedBy::from_db("ticket:x"), CreatedBy::User);
+        assert_eq!(CreatedBy::from_db("review:x"), CreatedBy::User);
     }
 }

@@ -51,7 +51,7 @@ const LEAVE_MS = 160;
         (click)="toggle()"
       >
         @for (g of gauges(); track g.key; let last = $last) {
-          <span class="gauge" [attr.data-level]="g.level" [attr.data-key]="g.key">
+          <span class="gauge" [class.top]="g.key === topKey()" [attr.data-level]="g.level" [attr.data-key]="g.key">
             <hmx-gauge-ring [pct]="g.pct" />
             <span class="pct">{{ g.pct }}%</span>
             <span class="label">{{ g.label }}</span>
@@ -127,9 +127,13 @@ const LEAVE_MS = 160;
     .gauge[data-level='warn'] .pct, .gauge[data-level='crit'] .pct { color: var(--lvl); }
     .label { color: var(--text-3); }
     .sep { flex: none; width: 1px; height: 14px; background: var(--border); }
-    @media (max-width: 900px) {
+    /* Narrow title bar (container on .chrome): drop the words, then show only the higher gauge. */
+    @container chrome (max-width: 1280px) {
       .label { display: none; }
       .pill { gap: 8px; }
+    }
+    @container chrome (max-width: 960px) {
+      .gauge:not(.top), .sep { display: none; }
     }
 
     /* Look: .hmx-pop (styles.css), shared with the model picker. */
@@ -195,6 +199,11 @@ export class UsageMeterComponent implements OnDestroy {
   private readonly t = computed(() => this.now() ?? this.clock());
   readonly visible = computed(() => hasUsage(this.usage()));
   readonly gauges = computed(() => gauges(this.usage(), this.t()));
+  /** The fuller gauge: the one kept when the title bar is narrow. */
+  readonly topKey = computed(() => {
+    const gs = this.gauges();
+    return gs.length ? gs.reduce((m, g) => (g.pct > m.pct ? g : m)).key : null;
+  });
   readonly stale = computed(() => {
     const u = this.usage();
     return !!u && isStale(u, this.t());

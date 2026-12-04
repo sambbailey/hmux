@@ -146,6 +146,9 @@ interface Row {
       font-weight: 600; color: var(--text); max-width: 220px;
       transition: background-color 120ms var(--ease);
     }
+    @container chrome (max-width: 800px) {
+      .trigger { max-width: 120px; }
+    }
     .trigger svg { flex: none; color: var(--text-3); transition: transform 160ms var(--ease); }
     .trigger:hover, .trigger.open { background: var(--hover); }
     .trigger.open svg { transform: rotate(180deg); }

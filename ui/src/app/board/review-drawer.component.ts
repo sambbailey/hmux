@@ -3,7 +3,9 @@ import { FileChangeDto, HmuxApi, TicketDetailDto, TicketDto } from '../api.servi
 import { FileView, fileRows } from './file-rows';
 import { FileDiffsComponent } from './file-diffs.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
-import { DRAWER_STYLES, checkSummary, errText, isBusy } from './ticket-drawer.component';
+import { DRAWER_STYLES, checkSummary, errText, eventLine, isBusy } from './ticket-drawer.component';
+
+const REVIEW_EVENTS = ['review_pass', 'review_send_back', 'review_gave_up', 'reviewer_failed', 'review_raised'];
 
 /** What "Rebase first" sends back to the agent (the server requires notes). */
 export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
@@ -37,6 +39,27 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
           <h3 class="sec-title">Merge failed</h3>
           <div class="error merge-error" role="alert">{{ e }}</div>
         </section>
+      }
+      @if (ticket().subStatus === 'reviewing') {
+        <section>
+          <h3 class="sec-title">Reviewer</h3>
+          <div class="muted reviewing">Reviewing… round {{ (ticket().reviewRound ?? 0) + 1 }}/{{ (ticket().reviewMaxRounds ?? 0) + 1 }}. Approve and send back unlock when it finishes.</div>
+        </section>
+      }
+      @if (verdicts(); as vs) {
+        @if (vs.length) {
+          <section>
+            <h3 class="sec-title">Reviewer</h3>
+            <ul class="verdicts">
+              @for (v of vs; track v.id) {
+                <li class="verdict">
+                  <span class="vlabel">{{ v.line.label }}</span>
+                  @if (v.line.detail) { <div class="vdetail">{{ v.line.detail }}</div> }
+                </li>
+              }
+            </ul>
+          </section>
+        }
       }
       <section>
         <h3 class="sec-title">Agent summary</h3>
@@ -110,11 +133,11 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
         @if (!isBusy(ticket())) {
           <button type="button" class="btn danger" (click)="confirmingDelete.set(true)">Delete</button>
         }
-        <button type="button" class="btn" [disabled]="!notes().trim() || busy()" (click)="sendBack()">Send back</button>
+        <button type="button" class="btn" [disabled]="!notes().trim() || busy() || isBusy(ticket())" (click)="sendBack()">Send back</button>
         @if (conflicts().length) {
-          <button type="button" class="btn primary" [disabled]="busy()" (click)="rebase()">Rebase first</button>
+          <button type="button" class="btn primary" [disabled]="busy() || isBusy(ticket())" (click)="rebase()">Rebase first</button>
         } @else {
-          <button type="button" class="btn primary" [disabled]="busy()" (click)="approve()">Approve &amp; merge</button>
+          <button type="button" class="btn primary" [disabled]="busy() || isBusy(ticket())" (click)="approve()">Approve &amp; merge</button>
         }
       }
     </footer>
@@ -122,6 +145,10 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
   styles: `
     ${DRAWER_STYLES}
     :host { width: min(760px, 100%); }
+    .verdicts { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+    .vlabel { color: var(--text); }
+    .vdetail { color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 2px; }
+    .reviewing { color: var(--st-running); }
     .summary { color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
     .changes-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
     .changes-head button { white-space: nowrap; }
@@ -168,6 +195,12 @@ export class ReviewDrawerComponent {
     const s = (e?.payload as { summary?: unknown } | undefined)?.summary;
     return typeof s === 'string' ? s : '';
   });
+  /** What the reviewer did on this run, oldest first: verdicts, send-backs, raised tickets. */
+  protected readonly verdicts = computed(() =>
+    (this.detail()?.events ?? [])
+      .filter((e) => REVIEW_EVENTS.includes(e.kind))
+      .map((e) => ({ id: e.id, line: eventLine(e) })),
+  );
   private seq = 0;
   private alive = true;
 

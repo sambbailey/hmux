@@ -548,10 +548,7 @@ pub async fn git_merge_status(
 
 /// `git merge --abort`.
 #[tauri::command]
-pub async fn git_merge_abort(
-    state: State<'_, AppState>,
-    workspace_id: String,
-) -> CmdResult<()> {
+pub async fn git_merge_abort(state: State<'_, AppState>, workspace_id: String) -> CmdResult<()> {
     let dir = workspace_dir(&state, &workspace_id)?;
     git_blocking(move || {
         crate::git_panel::with_write_lock(&workspace_id, || crate::git_panel::merge_abort(&dir))

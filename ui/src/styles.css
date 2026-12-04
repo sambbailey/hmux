@@ -387,3 +387,24 @@ hmx-chat-pane .p-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; 
 hmx-chat-pane .p-text { min-width: 0; overflow-wrap: anywhere; }
 hmx-chat-pane .p-text b { font-weight: 600; font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); }
 hmx-chat-pane .p-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0 16px; }
+
+/* Title-bar overflow menus (app chrome, narrow windows). */
+.tlist-btn {
+  display: flex; align-items: center; gap: 5px; min-height: 26px; padding: 0 8px; margin-left: 4px;
+  border: 1px solid var(--border); border-radius: 7px; background: transparent; color: var(--text-2);
+  font-size: calc(11.5px * var(--text-scale, 1));
+}
+.tlist-btn:hover, .tlist-btn[aria-expanded='true'] { border-color: var(--field-border); color: var(--text); }
+.tb-menu { position: absolute; top: calc(100% - 6px); z-index: 40; min-width: 220px; padding: 5px; display: flex; flex-direction: column; white-space: normal; }
+.tb-menu.tlist { left: 0; max-height: 60vh; overflow: auto; }
+.tb-menu.more { right: 0; }
+.tb-mi {
+  display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 0 10px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--text-2); text-align: left; font-size: calc(12.5px * var(--text-scale, 1));
+}
+.tb-mi:hover, .tb-mi:focus-visible { background: var(--hover); color: var(--text); outline: none; }
+.tb-mi.on { background: var(--selected); color: var(--text); }
+.tb-mi svg { flex: none; }
+.tb-mn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tb-kh { margin-left: auto; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
+.tb-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-needs-you); }

@@ -94,6 +94,11 @@ ALTER TABLE tickets ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tickets ADD COLUMN starts_after INTEGER;
 "#,
     r#"
+ALTER TABLE ticket_runs ADD COLUMN review_rounds INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE ticket_runs ADD COLUMN review_agent_id TEXT;
+ALTER TABLE ticket_runs ADD COLUMN review_raised INTEGER NOT NULL DEFAULT 0;
+"#,
+    r#"
 ALTER TABLE tickets ADD COLUMN rebase_status TEXT;
 ALTER TABLE tickets ADD COLUMN rebase_at INTEGER;
 "#,
@@ -108,7 +113,7 @@ const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state
 
 const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
      config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
-     reviewed_sha";
+     reviewed_sha, review_rounds, review_agent_id, review_raised";
 
 pub struct Db {
     conn: Connection,
@@ -170,6 +175,9 @@ fn row_run(r: &Row) -> rusqlite::Result<Run> {
         check_failures: r.get(12)?,
         created_count: r.get(13)?,
         reviewed_sha: r.get(14)?,
+        review_rounds: r.get(15)?,
+        review_agent_id: r.get(16)?,
+        review_raised: r.get(17)?,
     })
 }
 
@@ -177,7 +185,8 @@ fn update_run_row(conn: &Connection, run: &Run) -> Result<()> {
     let n = conn.execute(
         "UPDATE ticket_runs SET agent_id = ?2, branch = ?3, worktree_path = ?4, \
          base_sha = ?5, config_json = ?6, started_ms = ?7, ended_ms = ?8, outcome = ?9, \
-         nudges = ?10, check_failures = ?11, created_count = ?12, reviewed_sha = ?13 \
+         nudges = ?10, check_failures = ?11, created_count = ?12, reviewed_sha = ?13, \
+         review_rounds = ?14, review_agent_id = ?15, review_raised = ?16 \
          WHERE id = ?1",
         params![
             run.id,
@@ -192,7 +201,10 @@ fn update_run_row(conn: &Connection, run: &Run) -> Result<()> {
             run.nudges,
             run.check_failures,
             run.created_count,
-            run.reviewed_sha
+            run.reviewed_sha,
+            run.review_rounds,
+            run.review_agent_id,
+            run.review_raised
         ],
     )?;
     if n == 0 {
@@ -544,8 +556,8 @@ impl Db {
         self.conn.execute(
             "INSERT INTO ticket_runs (project_id, ticket_id, agent_id, branch, worktree_path, \
              base_sha, config_json, started_ms, ended_ms, outcome, nudges, check_failures, \
-             created_count, reviewed_sha) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+             created_count, reviewed_sha, review_rounds, review_agent_id, review_raised) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 run.project_id,
                 run.ticket_id,
@@ -560,7 +572,10 @@ impl Db {
                 run.nudges,
                 run.check_failures,
                 run.created_count,
-                run.reviewed_sha
+                run.reviewed_sha,
+                run.review_rounds,
+                run.review_agent_id,
+                run.review_raised
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -613,6 +628,45 @@ impl Db {
                 row_run,
             )
             .optional()?)
+    }
+
+    /// Set (or clear) the live reviewer tab of a run.
+    pub fn set_review_agent(&mut self, project: &str, id: u32, agent: Option<&str>) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE ticket_runs SET review_agent_id = ?3 WHERE id = (SELECT id FROM ticket_runs \
+             WHERE project_id = ?1 AND ticket_id = ?2 ORDER BY id DESC LIMIT 1)",
+            params![project, id, agent],
+        )?;
+        if n == 0 {
+            bail!("no run for T-{id}");
+        }
+        Ok(())
+    }
+
+    /// Unended run whose live reviewer tab is `agent_id`.
+    pub fn run_by_review_agent(&self, agent_id: &str) -> Result<Option<Run>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {RUN_COLS} FROM ticket_runs WHERE review_agent_id = ?1 \
+                     AND ended_ms IS NULL ORDER BY id DESC LIMIT 1"
+                ),
+                [agent_id],
+                row_run,
+            )
+            .optional()?)
+    }
+
+    /// Unended runs of tickets waiting in Review as `reviewing`, oldest first.
+    pub fn reviewing_runs(&self, project: &str) -> Result<Vec<Run>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {RUN_COLS} FROM ticket_runs WHERE project_id = ?1 AND ended_ms IS NULL \
+             AND ticket_id IN (SELECT id FROM tickets WHERE project_id = ?1 \
+             AND state = 'review' AND sub_status = 'reviewing') ORDER BY id"
+        ))?;
+        let rows = st.query_map([project], row_run)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Whether `agent_id` ever ran a ticket, ended or not.
@@ -804,6 +858,9 @@ mod tests {
             check_failures: 0,
             created_count: 0,
             reviewed_sha: None,
+            review_rounds: 0,
+            review_agent_id: None,
+            review_raised: 0,
         };
         run.id = db.insert_run(&run).unwrap();
         let mut bumped = run.clone();
@@ -929,6 +986,80 @@ mod tests {
         assert_eq!(db.ticket("A", 1).unwrap().unwrap().starts_after, None);
     }
 
+    fn run_for(project: &str, ticket: u32, agent: &str) -> Run {
+        Run {
+            id: 0,
+            ticket_id: ticket,
+            project_id: project.into(),
+            agent_id: agent.into(),
+            branch: "b".into(),
+            worktree_path: PathBuf::from("/w"),
+            base_sha: "s".into(),
+            config_json: "{}".into(),
+            started_ms: 1,
+            ended_ms: None,
+            outcome: None,
+            nudges: 0,
+            check_failures: 0,
+            created_count: 0,
+            reviewed_sha: None,
+            review_rounds: 0,
+            review_agent_id: None,
+            review_raised: 0,
+        }
+    }
+
+    #[test]
+    fn migration_adds_review_columns() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("one"), 1).unwrap();
+        let id = db.insert_run(&run_for("A", 1, "ag")).unwrap();
+        let r = db.active_run("A", 1).unwrap().unwrap();
+        assert_eq!((r.id, r.review_rounds, r.review_raised), (id, 0, 0));
+        assert_eq!(r.review_agent_id, None);
+        // An upgraded DB (before the migration) gets the same defaults.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("hmux.db");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
+                .unwrap();
+            for m in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+                conn.execute_batch(m).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                [(MIGRATIONS.len() - 1) as i64],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO ticket_runs (project_id, ticket_id, agent_id, branch, worktree_path, \
+                 base_sha, config_json, started_ms, nudges, check_failures, created_count) \
+                 VALUES ('A', 1, 'old', 'b', '/w', 's', '{}', 1, 0, 0, 0);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&p).unwrap();
+        let r = db.last_run("A", 1).unwrap().unwrap();
+        assert_eq!((r.review_rounds, r.review_raised), (0, 0));
+        assert_eq!(r.review_agent_id, None);
+    }
+
+    #[test]
+    fn set_review_agent_round_trips() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.create_ticket("A", nt("one"), 1).unwrap();
+        db.insert_run(&run_for("A", 1, "ag")).unwrap();
+        db.set_review_agent("A", 1, Some("rv-1")).unwrap();
+        let r = db.run_by_review_agent("rv-1").unwrap().unwrap();
+        assert_eq!(r.review_agent_id.as_deref(), Some("rv-1"));
+        assert_eq!(r.agent_id, "ag", "ticket agent untouched");
+        assert!(db.run_by_review_agent("other").unwrap().is_none());
+        db.set_review_agent("A", 1, None).unwrap();
+        assert!(db.run_by_review_agent("rv-1").unwrap().is_none());
+        assert!(db.set_review_agent("A", 9, Some("x")).is_err());
+    }
+
     #[test]
     fn old_database_without_column_migrates() {
         let dir = tempfile::tempdir().unwrap();
@@ -1036,6 +1167,9 @@ mod tests {
             check_failures: 0,
             created_count: 0,
             reviewed_sha: None,
+            review_rounds: 0,
+            review_agent_id: None,
+            review_raised: 0,
         };
         run.id = db.insert_run(&run).unwrap();
         assert_eq!(db.active_run("A", 1).unwrap().unwrap(), run);

@@ -30,7 +30,7 @@ const LEAVE_MS = 160;
     @if (status(); as s) {
       <button type="button" class="hmx-pill pill" [class.open]="card()" [class.active]="active()" aria-haspopup="dialog" [attr.aria-expanded]="card()" [attr.aria-label]="aria()" [title]="aria()" (click)="toggleCard()">
         <span class="mark" aria-hidden="true">⎇</span>
-        <span class="label">{{ label() }}</span>
+        <span class="label"><span class="bn">{{ s.branch }}</span>@if (counts(); as c) {<span class="cn"> {{ c }}</span>}</span>
         @if (s.files.length) {
           <span class="dot" aria-hidden="true"></span>
         }
@@ -73,7 +73,13 @@ const LEAVE_MS = 160;
     .pill { gap: 6px; color: var(--text-2); max-width: 220px; }
     .mark { color: var(--text-3); }
     .pill.active { background: var(--selected); border-color: var(--field-border); }
-    .label { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .label { display: flex; min-width: 0; color: var(--text); white-space: pre; font-variant-numeric: tabular-nums; }
+    .bn { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .cn { flex: none; }
+    /* Narrow title bar: the branch name gives way; ↑/↓ always stay. */
+    @container chrome (max-width: 1100px) {
+      .bn { max-width: 120px; }
+    }
     .card { position: absolute; top: calc(100% - 6px); right: 0; width: 300px; box-sizing: border-box; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
     .row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
     .title, .upstream { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -110,6 +116,10 @@ export class GitPillComponent implements OnDestroy {
   private readonly api = inject(HmuxApi);
   protected readonly status = signal<GitStatusDto | null>(null);
   protected readonly label = computed(() => (this.status() ? pillLabel(this.status()!) : ''));
+  protected readonly counts = computed(() => {
+    const st = this.status();
+    return st ? [st.ahead ? `↑${st.ahead}` : '', st.behind ? `↓${st.behind}` : ''].filter(Boolean).join(' ') : '';
+  });
   protected readonly aria = computed(() => (this.status() ? pillAria(this.status()!) : ''));
   protected readonly card = signal(false);
   protected readonly commits = signal<GitCommitDto[]>([]);

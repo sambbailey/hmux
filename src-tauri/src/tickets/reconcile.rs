@@ -9,7 +9,7 @@ use serde_json::json;
 use super::config::{self, BoardConfig, OnRestart};
 use super::engine::{lock, snapshot, TicketEngine};
 use super::git;
-use super::machine::{Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_MERGING, SUB_RUNNING_CHECKS};
+use super::machine::{Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_MERGING, SUB_REVIEWING, SUB_RUNNING_CHECKS};
 use super::{Run, Ticket, TicketState};
 use crate::acp_runtime::worktree;
 use crate::eventlog;
@@ -81,6 +81,10 @@ impl TicketEngine {
             if let Err(e) = self.apply(project, id, Input::MergeOk) {
                 self.fail(project, id, &e);
             }
+            return;
+        }
+        if t.state == TicketState::Review && interrupted.as_deref() == Some(SUB_REVIEWING) {
+            self.reconcile_reviewing(project, id, &run);
             return;
         }
         if interrupted.is_some() {

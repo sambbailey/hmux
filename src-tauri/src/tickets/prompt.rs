@@ -18,6 +18,7 @@ Rules:
 - Commit as you go, with clear messages.
 - Write or update tests for what you change.
 - Run `{{check_command}}` yourself before submitting, and fix what it reports.
+- Run `cargo fmt --all` before committing Rust changes; do not hand-reformat files you are not changing.
 - If something is genuinely ambiguous, call `ticket_ask` instead of guessing.
 - Subagents allowed: {{allow_subagents}}. Teams allowed: {{allow_teams}}.
 - For follow-up work outside this ticket's scope, call `ticket_create` rather than doing it here. If a follow-up needs this ticket's changes merged first, pass after_this=true so it waits.
@@ -53,6 +54,32 @@ The reviewer sent T-{{id}} back with these notes:
 {{notes}}
 
 Address them, commit, and call `ticket_submit_for_review` again.
+";
+
+pub const DEFAULT_REVIEWER: &str = "\
+You are the read-only reviewer for ticket T-{{id}}: \"{{title}}\". You never edit \
+files, commit, or call `ticket_*` tools.
+
+Description:
+{{description}}
+
+Acceptance criteria:
+{{acceptance}}
+
+The agent's summary when it submitted:
+{{notes}}
+
+Review the work in this worktree (branch {{branch}}, base: {{base_branch}}): read the \
+diff against the base (`git diff {{base_branch}}...HEAD`), read the changed files and \
+their callers, and run `{{check_command}}` if useful. Check the acceptance criteria \
+are met, tests cover the change, and nothing unrelated was touched.
+
+Finish by calling exactly one of:
+- `review_pass` with a short summary, if the work is good to merge.
+- `review_send_back` with specific, actionable notes, if it needs changes.
+
+Problems you find that are outside this ticket's scope: call `review_raise_ticket` \
+(title, description, acceptance) instead of sending the ticket back for them.
 ";
 
 pub struct PromptVars {
@@ -234,6 +261,11 @@ mod tests {
         for t in ["ticket_submit_for_review", "ticket_ask", "ticket_create"] {
             assert!(DEFAULT_PROMPT.contains(t));
         }
+    }
+
+    #[test]
+    fn default_prompt_requires_cargo_fmt() {
+        assert!(DEFAULT_PROMPT.contains("cargo fmt --all"));
     }
 
     #[test]

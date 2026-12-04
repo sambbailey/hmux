@@ -13,6 +13,7 @@ const EFFECTIVE: Record<string, unknown> = {
   archive_tab_on_done: true, on_restart: 'block', require_commits_to_submit: true, notify_on: ['blocked', 'review'],
   columns: ['Backlog', 'In Progress', 'Review', 'Done'], prompt_template: 'Do {{title}}', nudge_prompt: 'n',
   checks_failed_prompt: 'c', rebase_prompt: 'r', send_back_prompt: 's',
+  reviewer_enabled: false, reviewer_model: null, reviewer_effort: null, reviewer_auto_merge: false, reviewer_max_rounds: 3, reviewer_max_raised: 3, reviewer_max_concurrent: 1, reviewer_prompt: 'rv',
 };
 
 async function setup(workspaceId: string | undefined, overridden: string[] = [], effective = EFFECTIVE, setImpl?: (...a: unknown[]) => Promise<BoardConfigDto>) {
@@ -156,6 +157,20 @@ describe('BoardSettingsComponent', () => {
     await settle(f);
     expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { advisor_enabled: true });
     expect(sw().getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('Reviewer group renders, off by default, and the switch saves', async () => {
+    const { el, api, f } = await setup(undefined);
+    expect(el.textContent).toContain('Reviewer');
+    const sw = (k: string) => row(el, k).querySelector<HTMLButtonElement>('button.switch')!;
+    expect(sw('reviewer_enabled').getAttribute('aria-checked')).toBe('false');
+    expect(sw('reviewer_auto_merge').getAttribute('aria-checked')).toBe('false');
+    expect(row(el, 'reviewer_max_rounds').querySelector<HTMLInputElement>('input')!.value).toBe('3');
+    expect(row(el, 'reviewer_max_concurrent').querySelector<HTMLInputElement>('input')!.value).toBe('1');
+    expect(row(el, 'reviewer_prompt').querySelector('textarea')).toBeTruthy();
+    sw('reviewer_enabled').click();
+    await settle(f);
+    expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { reviewer_enabled: true });
   });
 
   it('Model select is disabled while the advisor is on', async () => {

@@ -8442,9 +8442,21 @@ struct FakeTicketTools {
     /// (agent, project, tool) of each board call.
     board: Mutex<Vec<(String, String, String)>>,
     board_err: Mutex<Option<String>>,
+    /// Reviewer tabs (read-only agents of a ticket in review).
+    reviewers: Mutex<Vec<String>>,
 }
 
 impl super::TicketTools for FakeTicketTools {
+    fn is_reviewer_agent(&self, agent_id: &str) -> bool {
+        lock(&self.reviewers).iter().any(|a| a == agent_id)
+    }
+    fn review_call(&self, agent_id: &str, tool: &str, _args: &Value) -> Result<String, String> {
+        lock(&self.calls).push((agent_id.into(), tool.into()));
+        Ok(format!("reviewed {tool}"))
+    }
+    fn reviewer_allowed_tools(&self, _agent_id: &str) -> Vec<String> {
+        vec!["Read".into(), "Bash(git diff:*)".into()]
+    }
     fn is_ticket_agent(&self, agent_id: &str) -> bool {
         self.agents.iter().any(|a| a == agent_id)
     }
@@ -8477,6 +8489,7 @@ fn ticket_tools_for(f: &Fx, agents: &[&str]) -> Arc<FakeTicketTools> {
         calls: Mutex::new(Vec::new()),
         board: Mutex::new(Vec::new()),
         board_err: Mutex::new(None),
+        reviewers: Mutex::new(Vec::new()),
     });
     f.rt.set_ticket_tools(t.clone());
     t
@@ -8539,6 +8552,73 @@ fn ticket_feature_only_for_ticket_leads() {
         env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
         Some("teams,tickets")
     );
+}
+
+#[test]
+fn reviewer_gets_only_the_review_feature_and_read_only_session() {
+    let f = fx(Script::default());
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    teams_on(&f);
+    let tools = ticket_tools_for(&f, &[]);
+    lock(&tools.reviewers).push(f.id.clone());
+    assert_eq!(
+        env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
+        Some("review"),
+        "no teams, tickets or board for a reviewer"
+    );
+    let meta = f.rt.session_meta(&f.id);
+    let opts = &meta["claudeCode"]["options"];
+    let disallowed: Vec<&str> = opts["disallowedTools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for t in ["Edit", "Write", "MultiEdit", "NotebookEdit", "Agent", "Task"] {
+        assert!(disallowed.contains(&t), "{t} must be denied: {disallowed:?}");
+    }
+    let allowed: Vec<&str> = opts["allowedTools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(allowed, ["mcp__hmux__*", "Read", "Bash(git diff:*)"]);
+}
+
+#[test]
+fn review_tools_route_only_for_a_reviewer_tab() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let tools = ticket_tools_for(&f, &[]);
+    let tok = f.rt.issue_token(&f.id);
+    // A tab that is no reviewer is refused.
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "review_pass", &tok, json!({}))).unwrap();
+    assert_eq!(r.error.unwrap().code, "unsupported");
+    lock(&tools.reviewers).push(f.id.clone());
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "review_pass", &tok, json!({}))).unwrap();
+    assert_eq!(mcp_text(&r), "reviewed review_pass");
+    // A subagent or teammate of a reviewer never gets the tools.
+    let plain = spawn(&f, "plain", "go");
+    lock(&tools.reviewers).push(plain.id.clone());
+    let ptok = f.rt.issue_token(&plain.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&plain.id, "review_pass", &ptok, json!({}))).unwrap();
+    assert!(!r.ok);
+    let tm = spawn_tm(&f, "alpha");
+    let ttok = f.rt.issue_token(&tm.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&tm.id, "review_pass", &ttok, json!({}))).unwrap();
+    assert_eq!(r.error.unwrap().code, "unsupported");
+    assert_eq!(lock(&tools.calls).len(), 1, "only the reviewer's call got through");
+}
+
+#[test]
+fn ticket_agent_is_not_given_review_tools() {
+    let f = fx(Script::default());
+    let tools = ticket_tools_for(&f, &[&f.id]);
+    let tok = f.rt.issue_token(&f.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "review_send_back", &tok, json!({}))).unwrap();
+    assert_eq!(r.error.unwrap().code, "unsupported");
+    assert!(lock(&tools.calls).is_empty());
 }
 
 // ---- board tools ----

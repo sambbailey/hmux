@@ -62,6 +62,13 @@ pub struct TicketDto {
     /// Done only: total time spent `in_progress` across all rounds. `None` when
     /// not Done or when no working time was recorded.
     pub active_ms: Option<u64>,
+    /// Times the reviewer has sent this run back to its agent.
+    pub review_round: u32,
+    /// `reviewer_max_rounds` of the run's config (0 without a run).
+    pub review_max_rounds: u32,
+    /// Review only: how the reviewer ended its last review of this submit:
+    /// `pass`, `gave_up` or `failed`. `None` while reviewing or no reviewer ran.
+    pub review_verdict: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -209,6 +216,7 @@ fn ticket_dto(
             CreatedBy::User => None,
             CreatedBy::Ticket(n) => Some(format!("T-{n}")),
             CreatedBy::Chat => Some("chat".to_string()),
+            CreatedBy::Reviewer(n) => Some(format!("review of T-{n}")),
         },
         proposed: t.proposed,
         starts_after: t.starts_after,
@@ -232,6 +240,11 @@ fn ticket_dto(
         last_error: None,
         screenshots: t.screenshots.clone(),
         active_ms: None,
+        review_round: run.map_or(0, |r| r.review_rounds),
+        review_max_rounds: run
+            .and_then(snapshot)
+            .map_or(0, |c| c.reviewer_max_rounds),
+        review_verdict: None,
     }
 }
 
@@ -283,6 +296,21 @@ fn last_check_failed(checks: &[CheckRecord]) -> bool {
     checks
         .last()
         .is_some_and(|c| c.timed_out || c.exit_code != Some(0))
+}
+
+/// How the reviewer ended its review of the latest submit, if it did: the
+/// newest verdict event, unless a newer submit, send-back or approve came after.
+fn last_review_verdict(events: &[EventRow]) -> Option<String> {
+    for e in events.iter().rev() {
+        match e.kind.as_str() {
+            "review_pass" => return Some("pass".into()),
+            "review_gave_up" => return Some("gave_up".into()),
+            "reviewer_failed" => return Some("failed".into()),
+            "submit" | "send_back" | "review_send_back" | "approve" => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Why the newest approve's merge failed: the last `merge_error` unless an
@@ -360,17 +388,18 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 Some(r) => last_check_failed(&db.checks(r.id)?),
                 None => false,
             };
-            let last_error = if t.state == TicketState::Review {
-                last_merge_error(&db.events(project, t.id)?)
+            let (last_error, verdict) = if t.state == TicketState::Review {
+                let ev = db.events(project, t.id)?;
+                (last_merge_error(&ev), last_review_verdict(&ev))
             } else {
-                None
+                (None, None)
             };
             let active = if t.state == TicketState::Done {
                 active_ms(&db.events(project, t.id)?)
             } else {
                 None
             };
-            rows.push((t, run, failing, last_error, active, waiting));
+            rows.push((t, run, failing, (last_error, verdict), active, waiting));
         }
         Ok((cfg, rows))
     })?;
@@ -385,7 +414,8 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 _ => None,
             };
             let mut dto = ticket_dto(t, run.as_ref(), *failing, stat);
-            dto.last_error = last_error.clone();
+            dto.last_error = last_error.0.clone();
+            dto.review_verdict = last_error.1.clone();
             dto.active_ms = *active;
             dto.waiting = *waiting;
             dto
@@ -601,6 +631,7 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
     );
     if d.ticket.state == TicketState::Review {
         ticket.last_error = last_merge_error(&d.events);
+        ticket.review_verdict = last_review_verdict(&d.events);
     }
     if d.ticket.starts_after.is_some() {
         let all = eng.with_db(|db| db.tickets(project))?;

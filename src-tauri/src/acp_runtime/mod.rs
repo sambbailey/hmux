@@ -692,6 +692,19 @@ pub trait TicketTools: Send + Sync {
     /// True when this agent ever worked a ticket, ended or not: such a tab
     /// never gets the `board_*` tools.
     fn has_ticket_history(&self, agent_id: &str) -> bool;
+    /// True when this agent is the read-only reviewer of a ticket in review.
+    fn is_reviewer_agent(&self, _agent_id: &str) -> bool {
+        false
+    }
+    /// Run one `review_*` tool for reviewer tab `agent_id`.
+    fn review_call(&self, _agent_id: &str, _tool: &str, _args: &Value) -> Result<String, String> {
+        Err("review tools are not available here".into())
+    }
+    /// The tool patterns a reviewer tab may use without a card (the rest of
+    /// its commands ask the owner), on top of hmux's own tools.
+    fn reviewer_allowed_tools(&self, _agent_id: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// Run one `board_*` tool for chat tab `agent_id` on its project; the
     /// asking ones block until the owner answers.
     fn board_call(

@@ -195,6 +195,19 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
         };
         return Some(with_id(r, req.id));
     }
+    if tool.starts_with("review_") {
+        // Only a reviewer's own tab, as the engine knows it.
+        let r = match (role, rt.ticket_tools()) {
+            (CallerRole::Lead, Some(tools)) if tools.is_reviewer_agent(lead) => {
+                match tools.review_call(lead, tool, args) {
+                    Ok(body) => text(rt, lead, body),
+                    Err(e) => Response::err(0, "review", e),
+                }
+            }
+            _ => Response::err(0, "unsupported", "review tools are not available here"),
+        };
+        return Some(with_id(r, req.id));
+    }
     if tool.starts_with("ticket_") {
         let r = match (role, rt.ticket_tools()) {
             (CallerRole::Lead, Some(tools)) => match tools.call(lead, tool, args) {

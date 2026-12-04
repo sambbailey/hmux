@@ -66,11 +66,13 @@ pub(super) struct Inner {
     /// Running worker threads; `idle()` waits for zero.
     pub(super) workers: (Mutex<usize>, Condvar),
     /// Agents with an open permission prompt → generation of the open.
-    perms: Mutex<(u64, HashMap<String, u64>)>,
+    pub(super) perms: Mutex<(u64, HashMap<String, u64>)>,
     /// Wakes `ticket_ask` / `ticket_submit_for_review` waiters (see `tools.rs`).
     pub(super) signal: (Mutex<Signal>, Condvar),
     /// Serialises `schedule` so concurrent callers cannot overshoot the cap.
     pub(super) sched: Mutex<()>,
+    /// Same for reviewer slots (`schedule_reviewers`).
+    pub(super) rsched: Mutex<()>,
     /// Chat tabs' asking board tools waiting for the owner (see `board_tools`).
     pub(super) confirms: Confirms,
     /// Test hook: replaces the confirm wait bound (the config still names it).
@@ -113,6 +115,7 @@ impl TicketEngine {
                 perms: Mutex::new((0, HashMap::new())),
                 signal: (Mutex::new(Signal::default()), Condvar::new()),
                 sched: Mutex::new(()),
+                rsched: Mutex::new(()),
                 confirms: Confirms::default(),
                 #[cfg(test)]
                 confirm_wait: Mutex::new(None),
@@ -262,6 +265,9 @@ impl TicketEngine {
                     r2.reviewed_sha = Some(f.tip.clone());
                 }
                 let d = &step.run_delta;
+                if let Some(n) = d.review_rounds {
+                    r2.review_rounds = n;
+                }
                 if let Some(n) = d.nudges {
                     r2.nudges = n;
                 }
@@ -377,6 +383,7 @@ impl TicketEngine {
     }
 
     pub(super) fn after(&self, project: &str) {
+        self.schedule_reviewers(project);
         self.schedule_inner(project);
         self.host().board_changed(project);
     }
@@ -430,7 +437,7 @@ impl TicketEngine {
     pub fn on_agent_event(&self, agent_id: &str, ev: AgentEvent) {
         let run = match self.with_db(|db| db.run_by_agent(agent_id)) {
             Ok(Some(r)) => r,
-            Ok(None) => return,
+            Ok(None) => return self.on_reviewer_event(agent_id, ev),
             Err(e) => {
                 eventlog::log(format!("agent event lookup {agent_id} failed: {e:#}"));
                 return;
@@ -481,25 +488,42 @@ impl TicketEngine {
 
     fn arm_permission_timer(&self, run: &Run) {
         let cfg = snapshot(run).unwrap_or_default();
+        if cfg.permission_mode == PermissionMode::BypassPermissions {
+            // Still recorded, so a close finds the open; nothing to time.
+            self.arm_timer(&run.agent_id, run, &cfg, None);
+            return;
+        }
+        self.arm_timer(&run.agent_id, run, &cfg, Some(Input::PermissionStale));
+    }
+
+    /// Record `agent`'s open permission prompt and, with `stale`, apply it to
+    /// the ticket if the prompt is still open after `blocked_after_secs`.
+    pub(super) fn arm_timer(
+        &self,
+        agent: &str,
+        run: &Run,
+        cfg: &BoardConfig,
+        stale: Option<Input>,
+    ) {
         let generation = {
             let mut p = lock(&self.inner.perms);
             p.0 += 1;
             let g = p.0;
-            p.1.insert(run.agent_id.clone(), g);
+            p.1.insert(agent.to_string(), g);
             g
         };
-        if cfg.permission_mode == PermissionMode::BypassPermissions {
+        let Some(stale) = stale else {
             return;
-        }
+        };
         let eng = self.clone();
-        let (agent, project, id) = (run.agent_id.clone(), run.project_id.clone(), run.ticket_id);
+        let (agent, project, id) = (agent.to_string(), run.project_id.clone(), run.ticket_id);
         let secs = cfg.blocked_after_secs;
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(secs));
             if lock(&eng.inner.perms).1.get(&agent) != Some(&generation) {
                 return;
             }
-            if let Err(e) = eng.input(&project, id, Input::PermissionStale) {
+            if let Err(e) = eng.input(&project, id, stale) {
                 eventlog::log(format!(
                     "permission timer on {project}/T-{id} failed: {e:#}"
                 ));
