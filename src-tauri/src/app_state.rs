@@ -1266,6 +1266,7 @@ mod tests {
                 Settings { font_size: 21, ..Settings::default() },
                 Settings { claude_args: "a\nb".into(), ..Settings::default() },
                 Settings { claude_args: "x".repeat(501), ..Settings::default() },
+                Settings { theme: "solarized".into(), ..Settings::default() },
             ] {
                 assert!(core.update_settings(bad).is_err());
             }
