@@ -267,7 +267,11 @@ impl TicketHost for AppTicketHost {
     }
 
     fn notify(&self, project: &str, ticket: &Ticket, agent_id: Option<&str>, state: TicketState) {
-        let Some((title, kind, tref)) = ticket_alert(project, ticket, state) else {
+        let name = lock(&self.state().store)
+            .workspace(&WorkspaceId(project.to_string()))
+            .map(|w| w.name.clone());
+        let Some((title, kind, tref)) = ticket_alert(project, name.as_deref(), ticket, state)
+        else {
             return;
         };
         let Some(agent_id) = agent_id else {
@@ -385,9 +389,11 @@ impl TicketHost for AppTicketHost {
 }
 
 /// The title and kind of the owner's alert when `ticket` reaches `state`, and
-/// the ref a click opens. None: that state does not alert.
+/// the ref a click opens. The title leads with the workspace name when known.
+/// None: that state does not alert.
 pub(super) fn ticket_alert(
     project: &str,
+    workspace_name: Option<&str>,
     ticket: &Ticket,
     state: TicketState,
 ) -> Option<(String, &'static str, TicketRef)> {
@@ -395,6 +401,10 @@ pub(super) fn ticket_alert(
         TicketState::Blocked => (format!("T-{} needs you", ticket.id), "needs-you"),
         TicketState::Review => (format!("T-{} is ready for review", ticket.id), "done"),
         _ => return None,
+    };
+    let title = match workspace_name {
+        Some(n) if !n.is_empty() => format!("{n} · {title}"),
+        _ => title,
     };
     let tref = TicketRef {
         workspace_id: project.to_string(),
@@ -441,15 +451,19 @@ mod tests {
             ticket_id: 4,
         };
         assert_eq!(
-            ticket_alert("w1", &ticket(4), TicketState::Blocked),
+            ticket_alert("w1", None, &ticket(4), TicketState::Blocked),
             Some(("T-4 needs you".to_string(), "needs-you", r.clone()))
         );
         assert_eq!(
-            ticket_alert("w1", &ticket(4), TicketState::Review),
-            Some(("T-4 is ready for review".to_string(), "done", r))
+            ticket_alert("w1", Some("agmen"), &ticket(4), TicketState::Blocked),
+            Some(("agmen · T-4 needs you".to_string(), "needs-you", r.clone()))
         );
         assert_eq!(
-            ticket_alert("w1", &ticket(4), TicketState::InProgress),
+            ticket_alert("w1", Some("agmen"), &ticket(4), TicketState::Review),
+            Some(("agmen · T-4 is ready for review".to_string(), "done", r))
+        );
+        assert_eq!(
+            ticket_alert("w1", Some("agmen"), &ticket(4), TicketState::InProgress),
             None
         );
     }
