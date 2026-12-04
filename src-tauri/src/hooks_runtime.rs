@@ -414,6 +414,16 @@ pub fn handle_msg_with(
         new = Status::Idle;
         alert = None;
     }
+    // An idle prompt ends a turn the user interrupted, but a lead waiting on
+    // background subagents/teammates is idle at its prompt while work runs.
+    if matches!(&msg.event, HookEvent::Notification { kind: hmux_core::hook_event::NotificationKind::IdlePrompt, .. })
+        && old == Status::Running
+        && new == Status::Idle
+        && (crate::subagents_runtime::has_running(state, &msg.agent_id, now_ms())
+            || crate::teams_runtime::has_running(state, &msg.agent_id))
+    {
+        new = Status::Running;
+    }
     // A spawned subagent finishing tells its lead, not the owner: the lead
     // reports when the work is done. "Needs you" alerts still show.
     if matches!(alert, Some(Alert::Done { .. })) && agent.acp.as_ref().is_some_and(|i| i.parent_id.is_some()) {
@@ -1540,6 +1550,20 @@ mod tests {
         );
         assert_eq!(stored(&f).status, Status::Idle);
         assert_eq!(sink.0, vec![(f.agent.clone(), Status::Idle)]);
+    }
+
+    #[test]
+    fn idle_prompt_ends_a_running_turn_without_alert() {
+        let f = fixture();
+        f.state.store.lock().unwrap().agent_mut(&AgentId(f.agent.clone())).unwrap().status = Status::Running;
+        let mut sink = RecSink::default();
+        let idle = || HookEvent::Notification {
+            kind: hmux_core::hook_event::NotificationKind::IdlePrompt,
+            message: String::new(),
+        };
+        handle_msg_with(&f.state, msg(&f.agent, idle()), &mut sink, &|_: &str| true);
+        assert_eq!(stored(&f).status, Status::Idle);
+        assert!(f.banners.lock().unwrap().is_empty());
     }
 
     #[test]
