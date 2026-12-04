@@ -47,7 +47,8 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
           <div class="actions">
             <span class="hint">⌘↵ to create</span>
             <button type="button" class="btn d-cancel" (click)="cancel.emit()">Cancel</button>
-            <button type="button" class="btn primary d-create" title="Create (⌘↵)" [disabled]="!title().trim() || creating()" (click)="create.emit()">Create</button>
+            <button type="button" class="btn d-save-draft" title="Save as a draft: not started until you mark it ready" [disabled]="!title().trim() || creating()" (click)="saveDraft.emit()">Save draft</button>
+          <button type="button" class="btn primary d-create" title="Create (⌘↵)" [disabled]="!title().trim() || creating()" (click)="create.emit()">Create</button>
           </div>
         </div>
       </div>
@@ -69,6 +70,7 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
         <div class="actions">
           <span class="hint" aria-hidden="true">⌘↵</span>
           <button type="button" class="btn d-cancel" (click)="cancel.emit()">Cancel</button>
+          <button type="button" class="btn d-save-draft" title="Save as a draft: not started until you mark it ready" [disabled]="!title().trim() || creating()" (click)="saveDraft.emit()">Save draft</button>
           <button type="button" class="btn primary d-create" title="Create (⌘↵)" [disabled]="!title().trim() || creating()" (click)="create.emit()">Create</button>
         </div>
       </div>
@@ -180,6 +182,8 @@ export class TicketDraftComponent {
   /** Why the last create failed; shown in whichever view is open. */
   readonly error = input('');
   readonly create = output<void>();
+  /** Create parked: a draft the owner marks ready later. */
+  readonly saveDraft = output<void>();
   readonly cancel = output<void>();
 
   constructor() {

@@ -159,6 +159,17 @@ describe('BoardComponent', () => {
     expect(draftEl(el)).toBeTruthy();
   });
 
+  it('Save draft creates a parked ticket', async () => {
+    const { el, fixture, api } = await setup(board([]));
+    (el.querySelector('.new-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    type(el.querySelector('.d-title') as HTMLInputElement, 'Idea');
+    fixture.detectChanges();
+    (el.querySelector('.d-save-draft') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Idea', '', '', [], true);
+  });
+
   it('enter in title creates', async () => {
     const { el, fixture, api } = await setup(board([]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
@@ -172,7 +183,7 @@ describe('BoardComponent', () => {
     title.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await fixture.whenStable();
     fixture.detectChanges();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Add login', 'short', '', []);
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Add login', 'short', '', [], false);
     expect(draftEl(el)).toBeNull();
   });
 
@@ -336,7 +347,7 @@ describe('BoardComponent', () => {
     el.querySelector('.d-desc')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
     await fixture.whenStable();
     fixture.detectChanges();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Ship it', '', 'green', []);
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Ship it', '', 'green', [], false);
     expect(el.querySelector('hmx-ticket-draft')).toBeNull();
   });
 
@@ -360,7 +371,7 @@ describe('BoardComponent', () => {
     await fixture.whenStable();
     fixture.detectChanges();
     expect(api.ticketCreate).toHaveBeenCalledTimes(1);
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Inline', 'from the card', '', []);
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Inline', 'from the card', '', [], false);
     expect(el.querySelector('hmx-ticket-draft')).toBeNull();
   });
 
@@ -372,7 +383,7 @@ describe('BoardComponent', () => {
     el.querySelector('.d-desc')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
     await fixture.whenStable();
     fixture.detectChanges();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Ctrl', '', '', []);
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Ctrl', '', '', [], false);
   });
 
   it('create error keeps draft', async () => {
@@ -592,7 +603,7 @@ describe('BoardComponent', () => {
       fixture.detectChanges();
       (el.querySelector('.d-create') as HTMLButtonElement).click();
       await fixture.whenStable();
-      expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Look at this', '', '', ['/p/b.png']);
+      expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Look at this', '', '', ['/p/b.png'], false);
     });
 
     it('a pasted image is saved and attached', async () => {

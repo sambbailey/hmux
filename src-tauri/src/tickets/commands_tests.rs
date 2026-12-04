@@ -69,7 +69,7 @@ fn create_with_screenshots_copies_them_and_delete_removes_them() {
     let shot = src.path().join("Screen Shot.png");
     std::fs::write(&shot, b"png").unwrap();
     let shot = shot.to_string_lossy().into_owned();
-    let dto = ticket_create(&eng, P, "t", "", "", std::slice::from_ref(&shot)).unwrap();
+    let dto = ticket_create(&eng, P, "t", "", "", std::slice::from_ref(&shot), false).unwrap();
     assert_eq!(dto.screenshots.len(), 1);
     let stored = Path::new(&dto.screenshots[0]);
     assert!(stored.starts_with(wt.path().join(".screenshots")));
@@ -92,11 +92,11 @@ fn create_rejects_six_screenshots_and_creates_nothing() {
             p.to_string_lossy().into_owned()
         })
         .collect();
-    let e = ticket_create(&eng, P, "t", "", "", &six).unwrap_err();
+    let e = ticket_create(&eng, P, "t", "", "", &six, false).unwrap_err();
     assert!(e.to_string().contains("at most 5"), "{e}");
     assert!(board_state(&eng, P).unwrap().tickets.is_empty());
     assert_eq!(
-        ticket_create(&eng, P, "t", "", "", &six[..5])
+        ticket_create(&eng, P, "t", "", "", &six[..5], false)
             .unwrap()
             .screenshots
             .len(),
@@ -899,4 +899,24 @@ fn ticket_dto_carries_review_round_and_cap() {
     };
     let d = ticket_dto(&t, Some(&run), false, None);
     assert_eq!((d.review_round, d.review_max_rounds), (2, 3));
+}
+
+#[test]
+fn draft_is_parked_until_marked_ready() {
+    let (eng, _wt) = engine(None);
+    let d = ticket_create(&eng, P, "idea", "", "", &[], true).unwrap();
+    assert!(d.proposed);
+    assert_eq!(d.state, "backlog");
+    // Drafts stay editable.
+    ticket_update(&eng, P, d.id, Some("better idea".into()), None, None).unwrap();
+    ticket_ready(&eng, P, d.id).unwrap();
+    let t = eng.with_db(|db| db.ticket(P, d.id)).unwrap().unwrap();
+    assert!(!t.proposed);
+    assert_eq!(t.state, TicketState::Backlog);
+    assert_eq!(t.title, "better idea");
+    // Not a draft any more, and non-drafts are refused.
+    assert!(ticket_ready(&eng, P, d.id).is_err());
+    let plain = ticket_create(&eng, P, "plain", "", "", &[], false).unwrap();
+    assert!(!plain.proposed);
+    assert!(ticket_ready(&eng, P, plain.id).is_err());
 }

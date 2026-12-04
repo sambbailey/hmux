@@ -1043,14 +1043,20 @@ export class MockHmuxApi implements Api {
   async pickImages(): Promise<string[]> {
     return [`/tmp/hmux-mock/picked-${Date.now()}.png`];
   }
-  async ticketCreate(workspaceId: string, title: string, description: string, acceptance: string, screenshots: string[] = []): Promise<TicketDto> {
+  async ticketReady(workspaceId: string, id: number): Promise<void> {
+    const t = this.ticketOf(workspaceId, id);
+    if (t.state !== 'backlog' || !t.proposed) throw `T-${id} is not a draft`;
+    t.proposed = false;
+    this.boardChanged(workspaceId);
+  }
+  async ticketCreate(workspaceId: string, title: string, description: string, acceptance: string, screenshots: string[] = [], draft = false): Promise<TicketDto> {
     if (!title.trim()) throw 'a ticket needs a title';
     if (screenshots.length > 5) throw 'a ticket can have at most 5 screenshots';
     const b = this.boardOf(workspaceId);
     const now = Date.now();
     const t: TicketDto = {
       id: this.nextTicket++, title: title.trim(), description, acceptance, state: 'backlog', subStatus: null,
-      position: b.length, blockedKind: null, blockedDetail: null, createdByLabel: null, proposed: false,
+      position: b.length, blockedKind: null, blockedDetail: null, createdByLabel: null, proposed: draft,
       progress: null, behindBase: false, createdMs: now, updatedMs: now, agentId: null, branch: null,
       diffStat: null, checksFailing: false, retries: 0, screenshots: [...screenshots],
     };

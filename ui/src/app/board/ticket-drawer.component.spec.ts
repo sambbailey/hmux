@@ -31,6 +31,7 @@ async function setup(t: TicketDto, detail: Partial<TicketDetailDto> = {}, acp: A
     ticketDelete: vi.fn(async () => {}),
     ticketUpdate: vi.fn(async () => {}),
     ticketStart: vi.fn(async () => {}),
+    ticketReady: vi.fn(async () => {}),
     acpState: vi.fn(async () => acp),
     acpPermission: vi.fn(async () => {}),
     imagePreview: vi.fn(async (p: string) => `data:image/png;base64,${btoa(p)}`),
@@ -287,6 +288,19 @@ describe('TicketDrawerComponent', () => {
       i.value = v;
       i.dispatchEvent(new Event('input'));
     };
+
+    it('Mark ready queues a draft without starting it; absent for a non-draft', async () => {
+      const { f, el, api } = await setup(backlog());
+      click(btn(el, 'Mark ready'));
+      await flush(f);
+      expect(api.ticketReady).toHaveBeenCalledWith('w1', 4);
+      expect(api.ticketStart).not.toHaveBeenCalled();
+    });
+
+    it('no Mark ready for a non-draft backlog ticket', async () => {
+      const { el } = await setup(ticket({ state: 'backlog', agentId: null, proposed: false }));
+      expect(btn(el, 'Mark ready')).toBeFalsy();
+    });
 
     it('saves edited title, description and acceptance', async () => {
       const { f, el, api } = await setup(backlog());

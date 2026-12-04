@@ -176,8 +176,8 @@ export class BoardService {
     }
   }
 
-  create(title: string, description: string, acceptance: string, screenshots: string[] = []): Promise<void> {
-    return this.act(() => this.api.ticketCreate(this.id(), title.trim(), description, acceptance, screenshots));
+  create(title: string, description: string, acceptance: string, screenshots: string[] = [], draft = false): Promise<void> {
+    return this.act(() => this.api.ticketCreate(this.id(), title.trim(), description, acceptance, screenshots, draft));
   }
   gitInit(): Promise<void> {
     return this.act(() => this.api.boardGitInit(this.id()));

@@ -49,8 +49,8 @@ describe('TicketCardComponent', () => {
   });
 
   it('shows provenance quietly when nothing else needs saying', () => {
-    expect(render({ state: 'backlog', proposed: true, createdByLabel: 'T-1' }).querySelector('.tags')?.textContent).toBe('From T-1 · proposed');
-    expect(render({ state: 'backlog', proposed: true }).querySelector('.tags')?.textContent).toBe('Proposed');
+    expect(render({ state: 'backlog', proposed: true, createdByLabel: 'T-1' }).querySelector('.tags')?.textContent).toBe('From T-1 · draft');
+    expect(render({ state: 'backlog', proposed: true }).querySelector('.tags')?.textContent).toBe('Draft');
     expect(render({ state: 'backlog' }).querySelector('.line')).toBeNull();
   });
 
@@ -65,7 +65,7 @@ describe('TicketCardComponent', () => {
     expect(render({ state: 'review', reviewVerdict: 'pass' }).querySelector('.tags')?.textContent).toBe('Reviewer passed');
     expect(render({ state: 'review', reviewVerdict: 'gave_up' }).querySelector('.tags')?.textContent).toBe('Reviewer gave up');
     expect(render({ state: 'review', reviewVerdict: 'failed' }).querySelector('.tags')?.textContent).toBe('Reviewer failed');
-    expect(render({ state: 'backlog', proposed: true, createdByLabel: 'review of T-5' }).querySelector('.tags')?.textContent).toBe('From review of T-5 · proposed');
+    expect(render({ state: 'backlog', proposed: true, createdByLabel: 'review of T-5' }).querySelector('.tags')?.textContent).toBe('From review of T-5 · draft');
     expect(render({ state: 'review' }).querySelector('.tags')).toBeNull();
   });
 
