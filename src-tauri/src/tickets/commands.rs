@@ -3,7 +3,7 @@
 //! wrappers are thin. Nothing here waits on agent work: approve and start only
 //! kick work off, and results arrive through `board-changed`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::config::{self, SaveError};
 use super::confirm::{ConfirmAction, ConfirmRequest};
@@ -318,6 +318,25 @@ pub(crate) fn active_ms(events: &[EventRow]) -> Option<u64> {
 }
 
 /// Repo root of the project's folder, `None` when it is not a git repo.
+/// The ticket's own base: merge-base of its branch and the *current* base
+/// branch, so a base that moved (or was merged into the branch) never counts
+/// as ticket work. Falls back to the run's recorded `base_sha` when the base
+/// branch is unknown/gone, or the branch is already merged into it.
+fn effective_base(repo: &Path, run: &Run) -> String {
+    let Some(base) = snapshot(run).and_then(|c| c.base_branch) else {
+        return run.base_sha.clone();
+    };
+    let base_ref = format!("refs/heads/{base}");
+    let branch_ref = format!("refs/heads/{}", run.branch);
+    match (
+        git::merge_base(repo, &base_ref, &branch_ref),
+        git::rev(repo, &branch_ref),
+    ) {
+        (Some(mb), Ok(tip)) if mb != tip => mb,
+        _ => run.base_sha.clone(),
+    }
+}
+
 fn project_repo(eng: &TicketEngine, project: &str) -> Option<PathBuf> {
     eng.host()
         .project_dir(project)
@@ -357,7 +376,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
         .map(|(t, run, failing, last_error, active, waiting)| {
             let stat = match (&repo, run) {
                 (Some(repo), Some(r)) if t.state != TicketState::Backlog => {
-                    git::diff_stat(repo, &r.base_sha, &r.branch).ok()
+                    git::diff_stat(repo, &effective_base(repo, r), &r.branch).ok()
                 }
                 _ => None,
             };
@@ -562,7 +581,7 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
     let d = eng.detail(project, id)?;
     let stat = match (&d.run, project_repo(eng, project)) {
         (Some(r), Some(repo)) if d.ticket.state != TicketState::Backlog => {
-            git::diff_stat(&repo, &r.base_sha, &r.branch).ok()
+            git::diff_stat(&repo, &effective_base(&repo, r), &r.branch).ok()
         }
         _ => None,
     };
@@ -598,18 +617,14 @@ pub fn ticket_changes(
     let Some(run) = eng.with_db(|db| db.active_run(project, id))? else {
         return Ok(Vec::new());
     };
+    let dir = run_dir(eng, project, &run)?;
     let from = if since_review {
         match &run.reviewed_sha {
             Some(sha) => sha.clone(),
             None => return Ok(Vec::new()),
         }
     } else {
-        run.base_sha.clone()
-    };
-    let dir = if run.worktree_path.is_dir() {
-        run.worktree_path.clone()
-    } else {
-        project_repo(eng, project).ok_or_else(|| anyhow!("project is not a git repository"))?
+        effective_base(&dir, &run)
     };
     Ok(git::changes(&dir, &from, &run.branch)?
         .into_iter()
@@ -638,7 +653,8 @@ pub fn ticket_commits(eng: &TicketEngine, project: &str, id: u32) -> Result<Tick
         });
     };
     let dir = run_dir(eng, project, &run)?;
-    let commits = git::log_range(&dir, &run.base_sha, &run.branch, MAX_COMMITS)?
+    let base = effective_base(&dir, &run);
+    let commits = git::log_range(&dir, &base, &run.branch, MAX_COMMITS)?
         .into_iter()
         .map(|c| TicketCommitDto {
             hash: c.hash,
@@ -659,7 +675,7 @@ pub fn ticket_commits(eng: &TicketEngine, project: &str, id: u32) -> Result<Tick
         None
     };
     Ok(TicketCommitsDto {
-        base_short: Some(run.base_sha.chars().take(7).collect()),
+        base_short: Some(base.chars().take(7).collect()),
         commits,
         uncommitted,
     })
@@ -682,7 +698,9 @@ pub fn ticket_commit_changes(
     // On the branch but not already in the base: one of the ticket's own commits.
     let full =
         git::rev(&dir, hash).map_err(|_| anyhow!("commit is not on this ticket's branch"))?;
-    if !git::contains(&dir, &run.branch, &full) || git::contains(&dir, &run.base_sha, &full) {
+    if !git::contains(&dir, &run.branch, &full)
+        || git::contains(&dir, &effective_base(&dir, &run), &full)
+    {
         return Err(anyhow!("commit is not on this ticket's branch"));
     }
     Ok(git::changes(&dir, &format!("{full}^"), &full)?
