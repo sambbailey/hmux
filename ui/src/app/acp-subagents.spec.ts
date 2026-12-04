@@ -1,5 +1,5 @@
 import { AcpSubagentDto, AgentDto } from './api.service';
-import { chipsFor, isTeammateTab, memberColor, orderTabs, subsOf, topLevel } from './acp-subagents';
+import { chipsFor, isTeammateTab, memberColor, orderTabs, reviewsOf, subsOf, topLevel } from './acp-subagents';
 
 const ag = (id: string, parentId?: string): AgentDto => ({ id, name: id, status: 'idle', kind: 'acp', ...(parentId ? { parentId } : {}) });
 const dto = (id: string, over: Partial<AcpSubagentDto> = {}): AcpSubagentDto => ({
@@ -50,6 +50,18 @@ describe('acp subagent tabs', () => {
 
   it('plain Claude tab: no subagents, no chips', () => {
     expect(chipsFor([], new Set())).toEqual([]);
+  });
+});
+
+describe('ticket reviewer tabs', () => {
+  const rv = (id: string, reviewOf: string): AgentDto => ({ ...ag(id), reviewOf });
+  it('group after their lead, and are top level only when the lead is gone', () => {
+    const agents = [ag('a'), rv('r', 'a'), ag('s', 'a'), ag('b')];
+    expect(topLevel(agents).map((a) => a.id)).toEqual(['a', 'b']);
+    expect(reviewsOf(agents, 'a').map((a) => a.id)).toEqual(['r']);
+    expect(subsOf(agents, 'a').map((a) => a.id)).toEqual(['s']);
+    expect(orderTabs(agents).map((a) => a.id)).toEqual(['a', 's', 'r', 'b']);
+    expect(topLevel([rv('r', 'gone'), ag('b')]).map((a) => a.id)).toEqual(['r', 'b']);
   });
 });
 

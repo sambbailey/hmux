@@ -21,6 +21,7 @@ pub enum HostCall {
         cwd: PathBuf,
         model: Option<String>,
         effort: Option<String>,
+        parent: String,
     },
     Prompt {
         agent: String,
@@ -158,6 +159,7 @@ impl TicketHost for FakeHost {
         name: &str,
         cwd: &Path,
         cfg: &BoardConfig,
+        parent: &str,
     ) -> anyhow::Result<String> {
         if self.fail_reviewer_tab.load(Ordering::SeqCst) {
             anyhow::bail!("no reviewer tab");
@@ -167,6 +169,7 @@ impl TicketHost for FakeHost {
             cwd: cwd.to_path_buf(),
             model: cfg.reviewer_model.clone(),
             effort: cfg.reviewer_effort.clone(),
+            parent: parent.to_string(),
         });
         Ok(format!(
             "reviewer-{}",

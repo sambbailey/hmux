@@ -35,7 +35,7 @@ import { ProjectMenuComponent } from './project-menu.component';
 import { NewAgentMenuComponent } from './new-agent-menu.component';
 import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
 import { chipState, subagentTitle } from './subagent-chips';
-import { chipsFor, isTeammateTab, memberColor, subsOf, topLevel } from './acp-subagents';
+import { chipsFor, isTeammateTab, memberColor, reviewsOf, subsOf, topLevel } from './acp-subagents';
 import { SubagentPanelComponent } from './subagent-panel.component';
 import { PaneLoading } from './pane-loading.service';
 import { AgentIconComponent } from './agent-icon.component';
@@ -245,9 +245,11 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
                       @if (s.status === 'needs_you') {
                         <span class="meta pill" aria-hidden="true">!</span>
                       }
-                      <button type="button" class="close" tabindex="-1" [attr.aria-label]="'Close ' + s.name" title="Close tab (the subagent keeps its conversation)" (click)="$event.stopPropagation(); closeSubTab(s)">
-                        <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-                      </button>
+                      @if (!s.reviewOf) {
+                        <button type="button" class="close" tabindex="-1" [attr.aria-label]="'Close ' + s.name" title="Close tab (the subagent keeps its conversation)" (click)="$event.stopPropagation(); closeSubTab(s)">
+                          <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                        </button>
+                      }
                     </div>
                   }
                   @for (c of subChips(a); track c.id) {
@@ -1413,12 +1415,12 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly top = topLevel;
 
   protected hasSubTabs(agents: AgentDto[], lead: AgentDto): boolean {
-    return subsOf(agents, lead.id).length > 0;
+    return subsOf(agents, lead.id).length > 0 || reviewsOf(agents, lead.id).length > 0;
   }
 
   protected openSubTabs(agents: AgentDto[], lead: AgentDto): AgentDto[] {
     const open = this.openSubTabIds();
-    return subsOf(agents, lead.id).filter((s) => open.has(s.id));
+    return [...subsOf(agents, lead.id).filter((s) => open.has(s.id)), ...reviewsOf(agents, lead.id)];
   }
 
   /** The lead has a teammate (its Tasks button shows). */

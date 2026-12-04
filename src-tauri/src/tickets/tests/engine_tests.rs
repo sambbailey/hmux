@@ -2139,10 +2139,15 @@ fn reviewer_tab_starts_in_worktree_after_checks_pass() {
             cwd,
             model,
             effort,
-        } => Some((name, cwd, model, effort)),
+            parent,
+        } => Some((name, cwd, model, effort, parent)),
         _ => None,
     });
-    let (name, cwd, model, effort) = tab.expect("reviewer tab created");
+    let (name, cwd, model, effort, parent) = tab.expect("reviewer tab created");
+    assert_eq!(
+        parent, run.agent_id,
+        "reviewer attaches to the ticket agent's tab"
+    );
     assert_eq!(name, "T-1 review");
     assert_eq!(cwd, run.worktree_path);
     assert_eq!(model.as_deref(), Some("opus"));

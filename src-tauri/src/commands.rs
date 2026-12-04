@@ -66,6 +66,9 @@ pub struct AgentDto {
     /// The Claude tab this agent is a subagent of (hmux-owned subagents).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
+    /// The ticket agent's tab this ticket reviewer is attached to (display only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_of: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -109,6 +112,7 @@ impl From<&Agent> for AgentDto {
             teammates: Vec::new(),
             subagents: Vec::new(),
             parent_id: a.acp.as_ref().and_then(|i| i.parent_id.clone()),
+            review_of: a.acp.as_ref().and_then(|i| i.review_of.clone()),
         }
     }
 }
@@ -1710,6 +1714,25 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "sync acp commands (main thread): {bad:?}");
+    }
+
+    #[test]
+    fn reviewer_dto_attaches_to_ticket_tab() {
+        let d = tempfile::tempdir().unwrap();
+        let mut store = Store::load(&d.path().join("store.json")).unwrap();
+        let ws = store.add_workspace("p", d.path()).unwrap().0;
+        let lead = store.add_acp_agent(&ws, None, "claude").unwrap();
+        let rv = store.add_acp_agent(&ws, None, "claude").unwrap();
+        store
+            .agent_mut(&rv)
+            .and_then(|a| a.acp.as_mut())
+            .unwrap()
+            .review_of = Some(lead.0.clone());
+        let dto = AgentDto::from(store.agent(&rv).unwrap());
+        assert_eq!(dto.review_of.as_deref(), Some(lead.0.as_str()));
+        assert_eq!(dto.parent_id, None);
+        // Display only: the reviewer is still a lead, not a subagent.
+        assert!(store.subagents_of(&lead).is_empty());
     }
 
     #[test]

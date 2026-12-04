@@ -3638,6 +3638,42 @@ describe('Claude tab subagents', () => {
     expect(f.nativeElement.querySelectorAll('.chrome .grp')).toHaveLength(2);
   });
 
+  describe('ticket reviewer tab', () => {
+    const withReviewer = (lead = true): StateDto => ({
+      workspaces: [
+        {
+          id: 'w1',
+          name: 'Scran',
+          path: '/x',
+          agents: [
+            ...(lead ? [{ id: 'c1', name: 'Claude', status: 'running' as const, kind: 'acp' as const }] : []),
+            { id: 'r1', name: 'T-1 review', status: 'running', kind: 'acp', reviewOf: 'c1' },
+            { id: 'a2', name: 'agent 2', status: 'idle' },
+          ],
+        },
+      ],
+    });
+
+    it('is an always-open tab right after its lead, without a close button', async () => {
+      const { f } = await open(withReviewer(), []);
+      expect(names(f)).toEqual(['Claude', 'T-1 review', 'agent 2']);
+      expect(rows(f)[1].classList.contains('sub')).toBe(true);
+      expect(rows(f)[1].querySelector('.close')).toBeNull();
+    });
+
+    it('survives a subagent refresh that returns no subagents', async () => {
+      const { f, h } = await open(withReviewer(), []);
+      expect(h.api.removeAgent).not.toHaveBeenCalled();
+      expect(names(f)).toContain('T-1 review');
+    });
+
+    it('is a top-level tab once its lead is gone', async () => {
+      const { f } = await open(withReviewer(false), []);
+      expect(names(f)).toEqual(['T-1 review', 'agent 2']);
+      expect(rows(f)[0].classList.contains('sub')).toBe(false);
+    });
+  });
+
   it('clicking it selects it and shows its own chat pane', async () => {
     const { f } = await open();
     rows(f)[1].click();
