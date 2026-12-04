@@ -49,6 +49,7 @@ async function setup(opts: { dirty?: boolean; graph?: GraphDto | null } = {}) {
     gitCommitFiles: vi.fn(async () => [{ path: 'src/a.ts', status: 'M', old: 'x\n', new: 'y\n' }]),
     gitDeleteBranches: vi.fn(async (_w: string, names: string[]) => names.map((name) => ({ name, hash: H(9) as string | null, error: null as string | null }))),
     gitRestoreBranch: vi.fn(async () => undefined),
+    gitDeleteRemoteBranch: vi.fn(async (_w: string, _n: string) => undefined),
     boardState: vi.fn(async () => ({ tickets: [ticket(35, 'hmux/t-35-prefetch', 'Prefetch git log'), ticket(39, null, 'Notification opens ticket')] })),
   };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
@@ -318,6 +319,58 @@ describe('GitViewComponent', () => {
       more.click();
       await flush(f);
       expect(tags()).toBe(12);
+    });
+  });
+
+  describe('deleting remote and ticket branches', () => {
+    const withRemote = (): GraphDto => ({
+      ...GRAPH,
+      branches: [...GRAPH.branches, { name: 'origin/feat/x', hash: H(1), remote: true, current: false, upstream: null, ahead: 0, behind: 0, timeSecs: 1 }, { name: 'origin/HEAD', hash: H(2), remote: true, current: false, upstream: null, ahead: 0, behind: 0, timeSecs: 1 }],
+    });
+    const remoteRow = (el: HTMLElement, name: string) => [...el.querySelectorAll('.brw')].find((r) => r.querySelector('.bn')!.textContent === name) as HTMLElement;
+    const confirm = (el: HTMLElement, label: string) => ([...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent!.trim() === label))!;
+
+    it('never offers to delete the default branch or the remote HEAD', async () => {
+      const { el } = await setup({ graph: withRemote() });
+      expect(remoteRow(el, 'origin/master').querySelector('.bdel')).toBeNull();
+      expect(remoteRow(el, 'origin/HEAD').querySelector('.bdel')).toBeNull();
+      expect(remoteRow(el, 'origin/feat/x').querySelector('.bdel')).toBeTruthy();
+    });
+
+    it('a remote branch is deleted only after the modal confirms', async () => {
+      const { f, el, api } = await setup({ graph: withRemote() });
+      (remoteRow(el, 'origin/feat/x').querySelector('.bdel') as HTMLButtonElement).click();
+      f.detectChanges();
+      expect(el.querySelector('hmx-confirm-dialog')!.textContent).toContain('Delete origin/feat/x from the remote?');
+      expect(api.gitDeleteRemoteBranch).not.toHaveBeenCalled();
+      confirm(el, 'Delete from remote').click();
+      await flush(f);
+      expect(api.gitDeleteRemoteBranch).toHaveBeenCalledWith('w1', 'origin/feat/x');
+      expect(el.querySelector('hmx-confirm-dialog')).toBeNull();
+    });
+
+    it('shows git\'s error when the remote refuses', async () => {
+      const { f, el, api } = await setup({ graph: withRemote() });
+      api.gitDeleteRemoteBranch.mockRejectedValueOnce(new Error('remote: Permission denied'));
+      (remoteRow(el, 'origin/feat/x').querySelector('.bdel') as HTMLButtonElement).click();
+      f.detectChanges();
+      confirm(el, 'Delete from remote').click();
+      await flush(f);
+      expect(el.querySelector('.error')!.textContent).toContain('Permission denied');
+    });
+
+    it('a ticket branch always asks, and warns when the ticket is still active', async () => {
+      const { f, el, api } = await setup();
+      const t = remoteRow(el, 'T-35');
+      (t.querySelector('.bdel') as HTMLButtonElement).click();
+      f.detectChanges();
+      const dlg = el.querySelector('hmx-confirm-dialog')!;
+      expect(dlg.textContent).toContain('hmux/t-35-prefetch');
+      expect(dlg.textContent).toContain('T-35 is still in progress');
+      expect(api.gitDeleteBranches).not.toHaveBeenCalled();
+      confirm(el, 'Delete').click();
+      await flush(f);
+      expect(api.gitDeleteBranches).toHaveBeenCalledWith('w1', ['hmux/t-35-prefetch']);
     });
   });
 });

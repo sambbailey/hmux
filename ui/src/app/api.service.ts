@@ -961,6 +961,10 @@ export class HmuxApi {
   gitDeleteBranches(workspaceId: string, names: string[]): Promise<BranchDeleteResult[]> {
     return invoke('git_delete_branches', { workspaceId, names });
   }
+  /** `git push <remote> --delete`; `name` is the remote-tracking name (`origin/feat/x`). */
+  gitDeleteRemoteBranch(workspaceId: string, name: string): Promise<void> {
+    return invoke<void>('git_delete_remote_branch', { workspaceId, name });
+  }
   gitRestoreBranch(workspaceId: string, name: string, hash: string): Promise<void> {
     return invoke('git_restore_branch', { workspaceId, name, hash });
   }

@@ -113,22 +113,36 @@ function initials(name: string): string {
           @if (shownTickets().length) {
             <div class="sh">Tickets</div>
             @for (tb of shownTickets(); track tb.b.name) {
-              <button type="button" class="br" [class.on]="selectedBranch() === tb.b.name" [title]="tb.b.name + ' · ' + tb.t.title" (click)="pickBranch(tb.b)">
-                <span class="bdot" [style.background]="branchColor(tb.b)"></span>
-                <span class="bn mono">T-{{ tb.t.id }}</span>
-                <span class="bs">{{ state(tb.t) }}</span>
-                @if (mergeBadge(tb.b); as mb) { <span class="mbadge" [class.merged]="mb === 'merged'" [title]="mergeTip(tb.b)">{{ mb }}</span> }
-                <span class="bc mono">{{ counts(tb.b) }}</span>
-              </button>
+              <div class="brw">
+                <button type="button" class="br" [class.on]="selectedBranch() === tb.b.name" [title]="tb.b.name + ' · ' + tb.t.title" (click)="pickBranch(tb.b)">
+                  <span class="bdot" [style.background]="branchColor(tb.b)"></span>
+                  <span class="bn mono">T-{{ tb.t.id }}</span>
+                  <span class="bs">{{ state(tb.t) }}</span>
+                  @if (mergeBadge(tb.b); as mb) { <span class="mbadge" [class.merged]="mb === 'merged'" [title]="mergeTip(tb.b)">{{ mb }}</span> }
+                  <span class="bc mono">{{ counts(tb.b) }}</span>
+                </button>
+                @if (selectable(tb.b)) {
+                  <button type="button" class="bdel" [attr.aria-label]="'Delete branch ' + tb.b.name" title="Delete branch" (click)="requestDelete([tb.b.name], true)">
+                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true"><path d="M2 3h8M4.5 3V2h3v1M3 3l.5 7h5L9 3"/></svg>
+                  </button>
+                }
+              </div>
             }
           }
           @if (shownRemote().length) {
             <div class="sh">Remote</div>
             @for (b of shownRemote(); track b.name) {
-              <button type="button" class="br" [class.on]="selectedBranch() === b.name" [title]="b.name" (click)="pickBranch(b)">
-                <span class="bdot ring"></span>
-                <span class="bn mono">{{ b.name }}</span>
-              </button>
+              <div class="brw">
+                <button type="button" class="br" [class.on]="selectedBranch() === b.name" [title]="b.name" (click)="pickBranch(b)">
+                  <span class="bdot ring"></span>
+                  <span class="bn mono">{{ b.name }}</span>
+                </button>
+                @if (remoteDeletable(b)) {
+                  <button type="button" class="bdel" [attr.aria-label]="'Delete remote branch ' + b.name" title="Delete from remote" (click)="requestDeleteRemote(b)">
+                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true"><path d="M2 3h8M4.5 3V2h3v1M3 3l.5 7h5L9 3"/></svg>
+                  </button>
+                }
+              </div>
             }
           }
           @if (shownTags().length) {
@@ -148,7 +162,7 @@ function initials(name: string): string {
         }
       </nav>
       @if (confirming(); as c) {
-        <hmx-confirm-dialog [title]="confirmTitle()" [body]="confirmBody()" [items]="c" confirmLabel="Delete" [danger]="true" (confirmed)="confirmDelete()" (cancelled)="confirming.set(null)" />
+        <hmx-confirm-dialog [title]="confirmTitle()" [body]="confirmBody()" [items]="c" [confirmLabel]="pendingRemote ? 'Delete from remote' : 'Delete'" [danger]="true" (confirmed)="confirmDelete()" (cancelled)="confirming.set(null)" />
       }
     }
     <section class="main">
@@ -671,6 +685,8 @@ export class GitViewComponent implements OnDestroy {
   /** Branches awaiting the confirm modal, as dialog rows. */
   protected readonly confirming = signal<{ label: string; note?: string }[] | null>(null);
   private pendingNames: string[] = [];
+  /** The pending delete is of a remote branch (`git push --delete`). */
+  protected pendingRemote = false;
   /** Last batch deleted, for Undo. */
   protected readonly deleted = signal<{ name: string; hash: string }[]>([]);
 
@@ -701,46 +717,90 @@ export class GitViewComponent implements OnDestroy {
 
   protected confirmTitle(): string {
     const n = this.pendingNames.length;
+    if (this.pendingRemote) return `Delete ${this.pendingNames[0]} from the remote?`;
     return n === 1 ? `Delete branch ${this.pendingNames[0]}?` : `Delete ${n} branches?`;
   }
 
   protected confirmBody(): string {
     const base = this.graph()?.defaultBranch ?? 'the default branch';
+    if (this.pendingRemote) return 'Runs git push --delete. Anyone using this branch on the remote loses it, and this cannot be undone here.';
     return this.pendingNames.some((n) => this.aheadOf(n) > 0)
       ? `Commits not on ${base} will be lost from these branches. You can undo right after.`
       : 'You can undo right after.';
   }
 
   private aheadOf(name: string): number {
-    return this.localBranches().find((b) => b.name === name)?.ahead ?? 0;
+    return this.graph()?.branches.find((b) => !b.remote && b.name === name)?.ahead ?? 0;
   }
 
-  /** Delete now when it is one fully merged branch; otherwise ask first. */
-  protected requestDelete(names: string[]): void {
+  /** Delete now when it is one fully merged branch; otherwise ask first. `ask` always asks (ticket branches). */
+  protected requestDelete(names: string[], ask = false): void {
     if (!names.length) return;
     const base = this.graph()?.defaultBranch ?? 'the default branch';
-    if (names.length === 1 && this.aheadOf(names[0]) === 0) {
+    if (!ask && names.length === 1 && this.aheadOf(names[0]) === 0) {
       void this.runDelete(names);
       return;
     }
+    this.pendingRemote = false;
     this.pendingNames = names;
     this.confirming.set(
       names.map((n) => {
         const a = this.aheadOf(n);
-        return a > 0 ? { label: n, note: `${a} ${a === 1 ? 'commit' : 'commits'} not on ${base}` } : { label: n };
+        const notes = [a > 0 ? `${a} ${a === 1 ? 'commit' : 'commits'} not on ${base}` : '', this.ticketNote(n)].filter(Boolean);
+        return notes.length ? { label: n, note: notes.join(' · ') } : { label: n };
       }),
     );
+  }
+
+  /** Warning for a ticket's branch while the ticket is still being worked. */
+  private ticketNote(branch: string): string {
+    const t = this.ticketByBranch().get(branch);
+    return t && t.state !== 'done' ? `T-${t.id} is still ${stateLabel(t.state).toLowerCase()}. Deleting its branch loses the work on it.` : '';
+  }
+
+  /** Remote branches the UI offers to delete: never the default branch or the remote's HEAD. */
+  protected remoteDeletable(b: BranchDto): boolean {
+    const d = this.graph()?.defaultBranch;
+    const rest = b.name.slice(b.name.indexOf('/') + 1);
+    return b.remote && rest !== 'HEAD' && rest !== d;
+  }
+
+  protected requestDeleteRemote(b: BranchDto): void {
+    if (!this.remoteDeletable(b)) return;
+    this.pendingRemote = true;
+    this.pendingNames = [b.name];
+    this.confirming.set([{ label: b.name }]);
   }
 
   protected confirmDelete(): void {
     const names = this.pendingNames;
     this.confirming.set(null);
-    void this.runDelete(names);
+    void (this.pendingRemote ? this.runDeleteRemote(names[0]) : this.runDelete(names));
   }
 
   protected deletedLabel(): string {
     const d = this.deleted();
     return d.length === 1 ? d[0].name : `${d.length} branches`;
+  }
+
+  private async runDeleteRemote(name: string): Promise<void> {
+    this.busyDelete.set(true);
+    this.error.set('');
+    let err = '';
+    try {
+      await this.api.gitDeleteRemoteBranch(this.workspaceId(), name);
+      if (this.alive && this.selectedBranch() === name) this.selectedBranch.set(null);
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    }
+    if (!this.alive) return;
+    this.changed.emit();
+    await this.reload();
+    // After the reload, which clears the error line on success.
+    if (this.alive) {
+      if (err) this.error.set(err);
+      this.busyDelete.set(false);
+    }
   }
 
   private async runDelete(names: string[]): Promise<void> {

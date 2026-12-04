@@ -509,6 +509,22 @@ pub async fn git_delete_branches(
     .await
 }
 
+/// Delete a branch on its remote (`origin/feat/x`).
+#[tauri::command]
+pub async fn git_delete_remote_branch(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    name: String,
+) -> CmdResult<()> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || {
+            crate::git_panel::delete_remote_branch(&dir, &name)
+        })
+    })
+    .await
+}
+
 /// Recreate a deleted branch at `hash`.
 #[tauri::command]
 pub async fn git_restore_branch(

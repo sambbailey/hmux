@@ -965,6 +965,56 @@ pub fn delete_branches(dir: &Path, names: &[String]) -> Vec<BranchDeleteResult> 
         .collect()
 }
 
+/// Split a remote-tracking short name (`origin/feat/x`) into (remote, branch),
+/// matching the longest configured remote name.
+fn split_remote<'a>(dir: &Path, full: &'a str) -> Option<(String, &'a str)> {
+    let remotes = ok(dir, &["remote"]).ok()?;
+    remotes
+        .lines()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .filter(|r| full.strip_prefix(r).is_some_and(|rest| rest.starts_with('/')))
+        .max_by_key(|r| r.len())
+        .map(|r| (r.to_string(), &full[r.len() + 1..]))
+}
+
+/// Delete a branch on its remote (`git push <remote> --delete <branch>`);
+/// `full` is the remote-tracking name, e.g. `origin/feat/x`. Refuses the
+/// remote's HEAD and the default branch. When the remote no longer has it,
+/// the stale tracking ref is dropped and the error says so.
+pub fn delete_remote_branch(dir: &Path, full: &str) -> Result<(), String> {
+    let full = full.trim();
+    let dir = root(dir).ok_or("not a git repository")?;
+    let dir = dir.as_path();
+    if full.is_empty()
+        || full.starts_with('-')
+        || !ref_exists(dir, &format!("refs/remotes/{full}"))
+    {
+        return Err(format!("No remote branch named '{full}'."));
+    }
+    let (remote, branch) =
+        split_remote(dir, full).ok_or_else(|| format!("'{full}' is not on a known remote."))?;
+    if branch == "HEAD" || default_branch(dir).as_deref() == Some(branch) {
+        return Err(format!("'{full}' is the default branch."));
+    }
+    let o = run(
+        dir,
+        &["push", &remote, "--delete", "--", branch],
+        PUSH_TIMEOUT,
+    )?;
+    if o.ok {
+        return Ok(());
+    }
+    let msg = o.message();
+    if msg.contains("remote ref does not exist") {
+        let _ = run(dir, &["branch", "-d", "-r", "--", full], TIMEOUT);
+        return Err(format!(
+            "'{branch}' is already gone from {remote}; removed the stale local reference."
+        ));
+    }
+    Err(msg)
+}
+
 /// Undo of `delete_branch`: recreate `name` at `hash`.
 pub fn restore_branch(dir: &Path, name: &str, hash: &str) -> Result<(), String> {
     let name = name.trim();
@@ -2097,5 +2147,59 @@ mod tests {
             "Fix it\n\nBody"
         );
         assert_eq!(clean_message("  \"Add thing\"  "), "Add thing");
+    }
+
+    #[test]
+    fn deletes_a_remote_branch() {
+        let Some((t, o)) = with_origin() else { return };
+        let d = t.path();
+        g(d, &["switch", "-c", "feat/x"]);
+        commit_file(d, "b.txt", "b");
+        g(d, &["push", "-u", "origin", "feat/x"]);
+        g(d, &["switch", "master"]);
+        assert!(g(o.path(), &["branch"]).contains("feat/x"));
+        delete_remote_branch(d, "origin/feat/x").unwrap();
+        assert!(!g(o.path(), &["branch"]).contains("feat/x"));
+        assert!(!ref_exists(d, "refs/remotes/origin/feat/x"));
+        // The local branch is untouched.
+        assert!(ref_exists(d, "refs/heads/feat/x"));
+    }
+
+    #[test]
+    fn remote_delete_refuses_default_head_and_unknown() {
+        let Some((t, o)) = with_origin() else { return };
+        let d = t.path();
+        let e = delete_remote_branch(d, "origin/master").unwrap_err();
+        assert!(e.contains("default branch"), "{e}");
+        assert!(g(o.path(), &["branch"]).contains("master"));
+        assert!(delete_remote_branch(d, "origin/HEAD").is_err());
+        assert!(delete_remote_branch(d, "origin/nope").unwrap_err().contains("No remote branch"));
+        assert!(delete_remote_branch(d, "-x").is_err());
+    }
+
+    #[test]
+    fn remote_delete_already_gone_drops_stale_ref() {
+        let Some((t, o)) = with_origin() else { return };
+        let d = t.path();
+        g(d, &["switch", "-c", "gone"]);
+        g(d, &["push", "-u", "origin", "gone"]);
+        g(d, &["switch", "master"]);
+        g(o.path(), &["branch", "-D", "gone"]);
+        let e = delete_remote_branch(d, "origin/gone").unwrap_err();
+        assert!(e.contains("already gone"), "{e}");
+        assert!(!ref_exists(d, "refs/remotes/origin/gone"));
+    }
+
+    #[test]
+    fn remote_delete_surfaces_a_rejection() {
+        let Some((t, o)) = with_origin() else { return };
+        let d = t.path();
+        g(d, &["switch", "-c", "keep"]);
+        g(d, &["push", "-u", "origin", "keep"]);
+        g(d, &["switch", "master"]);
+        g(o.path(), &["config", "receive.denyDeletes", "true"]);
+        let e = delete_remote_branch(d, "origin/keep").unwrap_err();
+        assert!(e.to_lowercase().contains("den") || e.contains("rejected") || e.contains("failed"), "{e}");
+        assert!(g(o.path(), &["branch"]).contains("keep"));
     }
 }

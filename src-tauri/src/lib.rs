@@ -545,6 +545,7 @@ pub fn run() {
             commands::git_switch_branch,
             commands::git_delete_branch,
             commands::git_delete_branches,
+            commands::git_delete_remote_branch,
             commands::git_restore_branch,
             commands::git_suggest_message,
             commands::git_file_diff,
