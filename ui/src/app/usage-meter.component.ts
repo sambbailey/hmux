@@ -72,9 +72,9 @@ const LEAVE_MS = 160;
               [attr.tabindex]="g.key === 'week' ? 0 : null"
               [attr.role]="g.key === 'week' ? 'button' : null"
               [attr.aria-label]="g.key === 'week' ? 'Weekly usage history' : null"
-              (pointerenter)="g.key === 'week' && peekOn()"
+              (pointerenter)="g.key === 'week' && peekOn($event)"
               (pointerleave)="g.key === 'week' && peekLater()"
-              (focus)="g.key === 'week' && peekOn()"
+              (focus)="g.key === 'week' && peekOn($event)"
               (blur)="g.key === 'week' && peek.set(false)"
               (click)="g.key === 'week' && openHistory()"
               (keydown.enter)="g.key === 'week' && openHistory()"
@@ -90,7 +90,7 @@ const LEAVE_MS = 160;
             </div>
           }
           @if (peek()) {
-            <div class="peek-wrap" (pointerenter)="clearPeek()" (pointerleave)="peek.set(false)">
+            <div class="peek-wrap" [style.top.px]="peekTop()" (pointerenter)="clearPeek()" (pointerleave)="peek.set(false)">
               <hmx-usage-history-peek class="hmx-pop" />
             </div>
           }
@@ -179,6 +179,7 @@ export class UsageMeterComponent implements OnDestroy {
   readonly open = signal(false);
   /** The weekly history flyout beside the card (Week row hovered or focused). */
   readonly peek = signal(false);
+  readonly peekTop = signal(0);
   private peekTimer: ReturnType<typeof setTimeout> | null = null;
   readonly refreshing = signal(false);
   /** Why the last ↻ was refused ("next check in 20s"), until the next try. */
@@ -221,7 +222,9 @@ export class UsageMeterComponent implements OnDestroy {
     }
   }
 
-  peekOn(): void {
+  peekOn(e: Event): void {
+    // Level with the Week row (the card is its offset parent).
+    this.peekTop.set((e.currentTarget as HTMLElement).offsetTop);
     this.clearPeek();
     this.peek.set(true);
   }
