@@ -206,6 +206,7 @@ fn ticket_dto(
             CreatedBy::User => None,
             CreatedBy::Ticket(n) => Some(format!("T-{n}")),
             CreatedBy::Chat => Some("chat".to_string()),
+            CreatedBy::Reviewer(n) => Some(format!("review of T-{n}")),
         },
         proposed: t.proposed,
         starts_after: t.starts_after,

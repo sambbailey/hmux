@@ -10,7 +10,9 @@ use serde_json::{json, Value};
 use super::config::AgentTicketMode;
 use super::engine::{lock, snapshot, AskSlot, TicketEngine};
 use super::git;
-use super::machine::{block_kind, Input, BLOCK_ASK, NO_SUMMARY_NUDGE, SUB_RUNNING_CHECKS};
+use super::machine::{
+    block_kind, Input, BLOCK_ASK, NO_SUMMARY_NUDGE, SUB_REVIEWING, SUB_RUNNING_CHECKS,
+};
 use super::{CreatedBy, NewTicket, Run, TicketState};
 use crate::acp_runtime::TicketTools;
 use crate::eventlog;
@@ -26,6 +28,25 @@ fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
 fn busy_checking(t: &super::Ticket) -> bool {
     t.state == TicketState::InProgress && t.sub_status.as_deref() == Some(SUB_RUNNING_CHECKS)
 }
+
+/// What a reviewer may run without asking: reading the code and the diff.
+const REVIEWER_READ_TOOLS: [&str; 15] = [
+    "Read",
+    "Grep",
+    "Glob",
+    "Bash(git diff:*)",
+    "Bash(git log:*)",
+    "Bash(git show:*)",
+    "Bash(git status:*)",
+    "Bash(git blame:*)",
+    "Bash(git ls-files:*)",
+    "Bash(ls:*)",
+    "Bash(cat:*)",
+    "Bash(head:*)",
+    "Bash(tail:*)",
+    "Bash(wc:*)",
+    "Bash(rg:*)",
+];
 
 impl TicketEngine {
     /// Deliver the user's answer to a blocked ticket. The agent's open
@@ -86,6 +107,149 @@ impl TicketEngine {
             "ticket_submit_for_review" => self.tool_submit(run, arg(args, "summary")),
             "ticket_create" => self.tool_create(run, args),
             other => Err(format!("unknown tool {other}")),
+        }
+    }
+
+    /// The run of the ticket `agent_id` is reviewing right now. A tab that is
+    /// no reviewer, or whose verdict is in, has none.
+    fn reviewing_run(&self, agent_id: &str) -> Result<Run, String> {
+        let run = match self.with_db(|db| db.run_by_review_agent(agent_id)) {
+            Ok(Some(r)) => r,
+            Ok(None) => {
+                return Err(
+                    "This tab is not reviewing a ticket, or its verdict is already in.".into(),
+                )
+            }
+            Err(e) => {
+                eventlog::log(format!("review tool lookup {agent_id} failed: {e:#}"));
+                return Err("internal error".into());
+            }
+        };
+        let live = self
+            .with_db(|db| db.ticket(&run.project_id, run.ticket_id))
+            .ok()
+            .flatten()
+            .is_some_and(|t| {
+                t.state == TicketState::Review && t.sub_status.as_deref() == Some(SUB_REVIEWING)
+            });
+        if live {
+            Ok(run)
+        } else {
+            Err("This ticket is no longer under review; your verdict was not used.".into())
+        }
+    }
+
+    fn review_tool(&self, run: &Run, tool: &str, args: &Value) -> Result<String, String> {
+        let (project, id) = (run.project_id.as_str(), run.ticket_id);
+        let cfg = snapshot(run).unwrap_or_default();
+        match tool {
+            "review_pass" => {
+                let summary = arg(args, "summary").trim();
+                if summary.is_empty() {
+                    return Err("review_pass needs a summary".into());
+                }
+                self.input(
+                    project,
+                    id,
+                    Input::ReviewPass {
+                        summary: summary.to_string(),
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(if cfg.reviewer_auto_merge {
+                    "Verdict recorded: pass. The ticket is being merged. You are done."
+                } else {
+                    "Verdict recorded: pass. The owner will approve the merge. You are done."
+                }
+                .into())
+            }
+            "review_send_back" => {
+                let notes = arg(args, "notes").trim();
+                if notes.is_empty() {
+                    return Err("review_send_back needs notes".into());
+                }
+                let t = self
+                    .input(
+                        project,
+                        id,
+                        Input::ReviewSendBack {
+                            notes: notes.to_string(),
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                Ok(if t.state == TicketState::InProgress {
+                    "Verdict recorded: sent back to the agent with your notes. You are done."
+                } else {
+                    "Verdict recorded. The send-back limit for this ticket is reached, so it waits for the owner. You are done."
+                }
+                .into())
+            }
+            "review_raise_ticket" => self.tool_raise(run, &cfg, args),
+            other => Err(format!("unknown tool {other}")),
+        }
+    }
+
+    /// Park a follow-up ticket from a review: capped per run, never a copy of
+    /// an open ticket, never started on its own.
+    fn tool_raise(
+        &self,
+        run: &Run,
+        cfg: &super::config::BoardConfig,
+        args: &Value,
+    ) -> Result<String, String> {
+        let title = arg(args, "title").trim();
+        if title.is_empty() {
+            return Err("review_raise_ticket needs a title".into());
+        }
+        let (project, id) = (run.project_id.as_str(), run.ticket_id);
+        let now = self.host().now_ms();
+        let raised = self.with_db(|db| {
+            let mut r = db
+                .active_run(project, id)?
+                .ok_or_else(|| anyhow!("this run has ended"))?;
+            if r.review_raised >= cfg.reviewer_max_raised {
+                return Ok(Err(format!(
+                    "Skipped: you have already raised {} tickets for this ticket, which is the limit. Put anything else in your verdict notes.",
+                    cfg.reviewer_max_raised
+                )));
+            }
+            let dup = db.tickets(project)?.into_iter().find(|t| {
+                t.state != TicketState::Done && t.title.trim().eq_ignore_ascii_case(title)
+            });
+            if let Some(d) = dup {
+                return Ok(Err(format!(
+                    "Skipped: T-{} already tracks that. Nothing was created.",
+                    d.id
+                )));
+            }
+            let t = db.create_ticket(
+                project,
+                NewTicket {
+                    title: title.to_string(),
+                    description: arg(args, "description").trim().to_string(),
+                    acceptance: arg(args, "acceptance").trim().to_string(),
+                    created_by: CreatedBy::Reviewer(id),
+                    proposed: true,
+                    screenshots: Vec::new(),
+                    starts_after: None,
+                },
+                now,
+            )?;
+            r.review_raised += 1;
+            db.update_run(&r)?;
+            db.transition(project, id, |_| {
+                Ok(vec![("review_raised".to_string(), json!({"ticket": t.id}))])
+            })?;
+            Ok::<_, anyhow::Error>(Ok(t.id))
+        });
+        match raised.map_err(|e| e.to_string())? {
+            Ok(n) => {
+                self.after(project);
+                Ok(format!(
+                    "Raised T-{n}. It is parked in the backlog for the owner. Your verdict is still needed."
+                ))
+            }
+            Err(skipped) => Ok(skipped),
         }
     }
 
@@ -441,6 +605,40 @@ impl TicketTools for TicketEngine {
             ));
         }
         res
+    }
+
+    fn is_reviewer_agent(&self, agent_id: &str) -> bool {
+        matches!(
+            self.with_db(|db| db.run_by_review_agent(agent_id)),
+            Ok(Some(_))
+        )
+    }
+
+    fn review_call(&self, agent_id: &str, tool: &str, args: &Value) -> Result<String, String> {
+        let run = self.reviewing_run(agent_id)?;
+        let res = self.review_tool(&run, tool, args);
+        if let Err(e) = &res {
+            eventlog::log(format!(
+                "review tool {tool} on {}/T-{} failed ({} bytes)",
+                run.project_id,
+                run.ticket_id,
+                e.len()
+            ));
+        }
+        res
+    }
+
+    fn reviewer_allowed_tools(&self, agent_id: &str) -> Vec<String> {
+        let Ok(Some(run)) = self.with_db(|db| db.run_by_review_agent(agent_id)) else {
+            return Vec::new();
+        };
+        let mut tools: Vec<String> = REVIEWER_READ_TOOLS.iter().map(|s| s.to_string()).collect();
+        let check = snapshot(&run).map(|c| c.check_command).unwrap_or_default();
+        let check = check.trim();
+        if !check.is_empty() {
+            tools.push(format!("Bash({check}:*)"));
+        }
+        tools
     }
 
     fn has_ticket_history(&self, agent_id: &str) -> bool {

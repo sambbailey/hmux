@@ -237,6 +237,27 @@ fn subagent_meta(setup: bool) -> Value {
     m
 }
 
+/// Tools a ticket's reviewer never has: it reads and runs checks, it does not
+/// change anything.
+pub const REVIEWER_DISALLOWED_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+
+/// `_meta` for a reviewer's `session/new` and `session/load`: no editing
+/// tools and no subagents; hmux's `review_*` tools and the read-only `allowed`
+/// patterns need no card, every other command asks the owner.
+pub fn reviewer_meta(setup: bool, allowed: Vec<String>) -> Value {
+    let mut m = session_options_meta(setup);
+    let disallowed: Vec<&str> = DISALLOWED_TOOLS
+        .iter()
+        .chain(REVIEWER_DISALLOWED_TOOLS.iter())
+        .copied()
+        .collect();
+    m["claudeCode"]["options"]["disallowedTools"] = json!(disallowed);
+    let mut tools: Vec<String> = ALLOWED_TOOLS.iter().map(|s| s.to_string()).collect();
+    tools.extend(allowed);
+    m["claudeCode"]["options"]["allowedTools"] = json!(tools);
+    m
+}
+
 /// The first thing a teammate is told.
 pub fn teammate_preamble(name: &str, lead: &str, roster: &[String]) -> String {
     let mates = if roster.is_empty() {
@@ -254,6 +275,12 @@ impl AcpRuntime {
     /// the disabled subagent tools for a subagent.
     pub(super) fn session_meta(&self, agent_id: &str) -> Value {
         let setup = self.0.core.settings().use_default_settings;
+        if let Some(t) = self
+            .ticket_tools()
+            .filter(|t| self.parent_of(agent_id).is_none() && t.is_reviewer_agent(agent_id))
+        {
+            return reviewer_meta(setup, t.reviewer_allowed_tools(agent_id));
+        }
         if self.parent_of(agent_id).is_some() {
             let mut m = subagent_meta(setup);
             if self.is_teammate(agent_id) && lock(&self.0.subs.mcp).is_some() {
@@ -429,7 +456,10 @@ impl AcpRuntime {
                 f.push("worktree");
             }
             if let Some(t) = self.ticket_tools() {
-                if t.is_ticket_agent(agent_id) {
+                if t.is_reviewer_agent(agent_id) {
+                    f.clear();
+                    f.push("review");
+                } else if t.is_ticket_agent(agent_id) {
                     f.push("tickets");
                 } else if !t.has_ticket_history(agent_id) {
                     f.push("board");
