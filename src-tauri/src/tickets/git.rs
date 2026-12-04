@@ -109,6 +109,13 @@ pub fn commits_past(dir: &Path, base: &str) -> Result<u32> {
     Ok(n.parse()?)
 }
 
+/// Merge-base of two refs, if any.
+pub fn merge_base(repo: &Path, a: &str, b: &str) -> Option<String> {
+    git(repo, &["merge-base", a, b])
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
 /// True when `commit` is an ancestor of (or equal to) `branch`.
 pub fn contains(repo: &Path, branch: &str, commit: &str) -> bool {
     raw(repo, &["merge-base", "--is-ancestor", commit, branch])
