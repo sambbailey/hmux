@@ -327,6 +327,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
             <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
             <span class="mono">⌘K</span>
           </button>
+          @if (boardAvailable()) {
           <button
             type="button"
             class="icon-btn board-btn"
@@ -338,6 +339,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
           >
             <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="3.5" height="11" rx="1"/><rect x="6.25" y="2.5" width="3.5" height="7" rx="1"/><rect x="10.5" y="2.5" width="3.5" height="9" rx="1"/></svg>
           </button>
+          }
           <button
             type="button"
             class="icon-btn settings"
@@ -437,7 +439,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
             </div>
           }
         </div>
-        @if (boardOpen()) {
+        @if (boardOpen() && boardAvailable()) {
           @for (k of [workspace()!.id]; track k) {
             <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [attr.inert]="settingsOpen() || usageHistoryOpen() || gitOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" />
           }
@@ -766,6 +768,11 @@ export class AppComponent implements OnInit, OnDestroy {
     const id = this.selectedWorkspaceId();
     return list.find((w) => w.id === id) ?? list[0] ?? null;
   });
+  /** The board needs a git project: the home workspace has none, so no board there. */
+  readonly boardAvailable = computed(() => {
+    const w = this.workspace();
+    return !!w && !w.isHome;
+  });
   /** Agent id → last status change, for the board's ticket timers (they match the tabs). */
   protected readonly agentSince = computed(() => {
     const out: Record<string, number> = {};
@@ -807,7 +814,7 @@ export class AppComponent implements OnInit, OnDestroy {
       { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌘T', run: () => void this.newAgent('claude') },
       { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => void this.newAgent('shell') },
       { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => void this.addWorkspace() },
-      { id: 'board', group: 'Actions', label: 'Board', hint: '⌘B', run: () => this.toggleBoard() },
+      ...(this.boardAvailable() ? [{ id: 'board', group: 'Actions' as const, label: 'Board', hint: '⌘B', run: () => this.toggleBoard() }] : []),
       ...(this.settings().usageMeter ? [{ id: 'usage-history', group: 'Actions' as const, label: 'Usage history', run: () => this.openUsageHistory() }] : []),
       { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => this.openSettingsAt(undefined) },
       ...(this.gitRepo() && cur ? [{ id: 'git', group: 'Actions' as const, label: 'Git: Changes', run: () => this.openGit(false) }] : []),
@@ -879,6 +886,10 @@ export class AppComponent implements OnInit, OnDestroy {
     effect(() => {
       const open = this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.gitOpen();
       untracked(() => this.api.setOverlayOpen(open).catch(() => {}));
+    });
+    // Landing on the home workspace takes the board with it (no board there).
+    effect(() => {
+      if (!this.boardAvailable()) untracked(() => this.boardOpen.set(false));
     });
     // The meter turning off takes its history view with it.
     effect(() => {
@@ -1445,7 +1456,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.paletteOpen.set(false);
     this.settingsOpen.set(false);
     this.usageHistoryOpen.set(false);
-    this.boardOpen.set(board);
+    this.boardOpen.set(board && this.boardAvailable());
   }
 
   openGit(push = false): void {
@@ -1758,7 +1769,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (!s) return;
     if (s.kind === 'board') {
       e.preventDefault();
-      if (this.workspace()) this.toggleBoard();
+      if (this.boardAvailable()) this.toggleBoard();
       return;
     }
     if (s.kind === 'settings') {
