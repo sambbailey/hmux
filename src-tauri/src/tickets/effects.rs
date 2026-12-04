@@ -52,6 +52,7 @@ fn template<'a>(cfg: &'a BoardConfig, key: &str) -> Result<&'a str> {
         "checks_failed_prompt" => &cfg.checks_failed_prompt,
         "rebase_prompt" => &cfg.rebase_prompt,
         "send_back_prompt" => &cfg.send_back_prompt,
+        "reviewer_prompt" => &cfg.reviewer_prompt,
         other => bail!("unknown prompt template {other}"),
     })
 }

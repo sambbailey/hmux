@@ -77,6 +77,19 @@ const GROUPS: Group[] = [
     ],
   },
   {
+    title: 'Reviewer',
+    fields: [
+      { key: 'reviewer_enabled', label: 'Reviewer agent', note: 'A read-only Claude reviews each ticket that passes checks: pass, send back with notes, or raise follow-up tickets. Off: you review every ticket.', kind: 'bool' },
+      { key: 'reviewer_model', label: 'Reviewer: model', note: 'Use a model at least as strong as the ticket model.', kind: 'select', options: MODEL_OPTIONS },
+      { key: 'reviewer_effort', label: 'Reviewer: effort', kind: 'select', options: EFFORT_OPTIONS },
+      { key: 'reviewer_auto_merge', label: 'Reviewer: auto-merge', note: 'Merge to base when the reviewer passes. Off: you still approve.', kind: 'bool' },
+      { key: 'reviewer_max_rounds', label: 'Reviewer: max send-backs', note: 'Per run. After this the ticket waits for you.', kind: 'int' },
+      { key: 'reviewer_max_raised', label: 'Reviewer: max raised tickets', note: 'Follow-up tickets one run’s reviews may raise.', kind: 'int' },
+      { key: 'reviewer_max_concurrent', label: 'Reviewer: run at once', note: 'Reviewers in parallel, separate from Run at once.', kind: 'int' },
+      { key: 'reviewer_prompt', label: 'Reviewer prompt', kind: 'textarea' },
+    ],
+  },
+  {
     title: 'Checks',
     fields: [
       { key: 'check_command', label: 'Check command', note: 'Runs in the ticket’s worktree. Empty skips checks.', kind: 'text' },

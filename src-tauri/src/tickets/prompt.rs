@@ -55,6 +55,32 @@ The reviewer sent T-{{id}} back with these notes:
 Address them, commit, and call `ticket_submit_for_review` again.
 ";
 
+pub const DEFAULT_REVIEWER: &str = "\
+You are the read-only reviewer for ticket T-{{id}}: \"{{title}}\". You never edit \
+files, commit, or call `ticket_*` tools.
+
+Description:
+{{description}}
+
+Acceptance criteria:
+{{acceptance}}
+
+The agent's summary when it submitted:
+{{notes}}
+
+Review the work in this worktree (branch {{branch}}, base: {{base_branch}}): read the \
+diff against the base (`git diff {{base_branch}}...HEAD`), read the changed files and \
+their callers, and run `{{check_command}}` if useful. Check the acceptance criteria \
+are met, tests cover the change, and nothing unrelated was touched.
+
+Finish by calling exactly one of:
+- `review_pass` with a short summary, if the work is good to merge.
+- `review_send_back` with specific, actionable notes, if it needs changes.
+
+Problems you find that are outside this ticket's scope: call `review_raise_ticket` \
+(title, description, acceptance) instead of sending the ticket back for them.
+";
+
 pub struct PromptVars {
     pub id: u32,
     pub title: String,
