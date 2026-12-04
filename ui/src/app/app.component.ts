@@ -1455,6 +1455,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.editingWsId.set(null);
     this.paletteOpen.set(false);
     this.settingsOpen.set(false);
+    this.usageHistoryOpen.set(false);
     this.gitOpen.set(true);
   }
 
@@ -1475,6 +1476,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.editingWsId.set(null);
     this.paletteOpen.set(false);
     this.settingsOpen.set(false);
+    this.gitOpen.set(false);
     this.usageHistoryOpen.set(true);
   }
 
