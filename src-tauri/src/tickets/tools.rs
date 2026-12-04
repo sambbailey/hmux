@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::config::AgentTicketMode;
 use super::engine::{lock, snapshot, AskSlot, TicketEngine};
 use super::git;
-use super::machine::{block_kind, Input, BLOCK_ASK, SUB_RUNNING_CHECKS};
+use super::machine::{block_kind, Input, BLOCK_ASK, NO_SUMMARY_NUDGE, SUB_RUNNING_CHECKS};
 use super::{CreatedBy, NewTicket, Run, TicketState};
 use crate::acp_runtime::TicketTools;
 use crate::eventlog;
@@ -403,6 +403,9 @@ impl TicketEngine {
                         .get("reason")
                         .and_then(Value::as_str)
                         .unwrap_or("not ready");
+                    if why == "no summary" {
+                        return format!("Not submitted: no summary. {NO_SUMMARY_NUDGE}");
+                    }
                     return format!("Not submitted: {why}. Fix that, then submit again.");
                 }
                 _ => {}
