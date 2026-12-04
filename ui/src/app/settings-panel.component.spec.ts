@@ -105,6 +105,12 @@ describe('SettingsPanelComponent', () => {
     expect(host.closes).toBe(0);
   });
 
+  it('sizes the dialog responsively: grows with the viewport, never exceeds the available space', () => {
+    const css = (SettingsPanelComponent as unknown as { ɵcmp: { styles: string[] } }).ɵcmp.styles.join('\n');
+    expect(css).toContain('width: min(max(1000px, 82vw), 1400px, 100%)');
+    expect(css).toContain('height: min(max(720px, 84vh), 1000px, 100%)');
+  });
+
   it('is a modal dialog with a section nav, showing one section at a time', async () => {
     const { f, el } = setup();
     await settle(f);
