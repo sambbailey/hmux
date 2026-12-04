@@ -2,7 +2,7 @@ import { Provider } from '@angular/core';
 import { HmuxApi } from './api.service';
 import { AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
-import { MockAgentMenuService, MockHmuxApi, MockScenario, MockUsage, MockWorkspaceMenuService } from './mock-api';
+import { MockAgentMenuService, MockHmuxApi, MOCK_GIT_KINDS, MockScenario, MockUsage, MockWorkspaceMenuService } from './mock-api';
 
 /**
  * Dev-only browser mock: on only when the page runs outside Tauri (no
@@ -22,7 +22,8 @@ export function createHmuxApi(win: Window): HmuxApi {
   const pick = known.find((k) => k === scenario) ?? 'full';
   const usageKinds: MockUsage[] = ['normal', 'hot', 'stale', 'none'];
   const usage = usageKinds.find((k) => k === params.get('usage')) ?? 'normal';
-  return new MockHmuxApi(pick, params.get('still') === '1', usage) as unknown as HmuxApi;
+  const git = MOCK_GIT_KINDS.find((k) => k === params.get('git')) ?? 'dirty-ahead';
+  return new MockHmuxApi(pick, params.get('still') === '1', usage, git) as unknown as HmuxApi;
 }
 
 export function createAgentMenu(win: Window): AgentMenuService {

@@ -44,6 +44,10 @@ import type {
   AppFlavor,
   SettingsDto,
   StateDto,
+  GitFileDiffDto,
+  GitLogDto,
+  GitPushResult,
+  GitStatusDto,
   UsageDto,
   UsageHistoryDto,
   UsageWeekDto,
@@ -355,6 +359,59 @@ export function mockUsageHistory(kind: MockUsage, bounds: number[], now = Date.n
   };
 }
 
+/** `?git=` variants for the browser mock. */
+export type MockGit = 'clean' | 'dirty-ahead' | 'behind' | 'no-upstream' | 'not-a-repo';
+export const MOCK_GIT_KINDS: MockGit[] = ['clean', 'dirty-ahead', 'behind', 'no-upstream', 'not-a-repo'];
+
+function gitFile(path: string, status: GitStatusDto['files'][number]['status'], added: number | null, removed: number | null): GitStatusDto['files'][number] {
+  const i = path.lastIndexOf('/');
+  return {
+    path,
+    dir: i < 0 ? '' : path.slice(0, i),
+    name: path.slice(i + 1),
+    status,
+    added,
+    removed,
+    tracked: status !== 'untracked',
+    origPath: null,
+  };
+}
+
+const MOCK_COMMIT_SUBJECTS = [
+  'feat(ui): git pill in the title bar',
+  'fix(board): keep the card selected after a merge',
+  'docs: usage history spec',
+  'refactor(rail): split the agent row',
+  'test: cover the palette ordering',
+  'chore: bump tauri',
+];
+
+/** Mock repo for a `?git=` kind; `null` = not a repo. */
+export function mockGitStatus(kind: MockGit): GitStatusDto | null {
+  if (kind === 'not-a-repo') return null;
+  const base = { branch: 'master', detached: false, upstream: 'origin/master' as string | null, base: 'origin/master' as string | null, ahead: 0, behind: 0, files: [] as GitStatusDto['files'] };
+  switch (kind) {
+    case 'dirty-ahead':
+      return {
+        ...base,
+        ahead: 18,
+        files: [
+          gitFile('ui/src/app/app.component.ts', 'modified', 12, 3),
+          gitFile('src-tauri/src/lib.rs', 'modified', 2, 0),
+          gitFile('docs/old-notes.md', 'deleted', 0, 24),
+          gitFile('ui/src/app/git-pill.component.ts', 'untracked', null, null),
+          gitFile('scratch.txt', 'untracked', null, null),
+        ],
+      };
+    case 'behind':
+      return { ...base, ahead: 2, behind: 4 };
+    case 'no-upstream':
+      return { ...base, branch: 'feature/git-panel', upstream: null, base: 'master', ahead: 3 };
+    default:
+      return base;
+  }
+}
+
 /** Status sequence the first agent loops through, one step per tick. */
 const CYCLE = ['running', 'needs_you', 'running', 'done', 'idle'];
 const TICK_MS = 4000;
@@ -378,8 +435,50 @@ export class MockHmuxApi implements Api {
     scenario: MockScenario = 'full',
     private readonly still = false,
     private readonly usageKind: MockUsage = 'normal',
+    gitKind: MockGit = 'dirty-ahead',
   ) {
     this.state = stamp(initialState(scenario));
+    this.git = mockGitStatus(gitKind);
+  }
+
+  private git: GitStatusDto | null;
+
+  async gitStatus(_workspaceId: string): Promise<GitStatusDto | null> {
+    return this.git ? structuredClone(this.git) : null;
+  }
+  async gitLog(_workspaceId: string, limit: number): Promise<GitLogDto> {
+    const ahead = this.git?.ahead ?? 0;
+    const commits = Array.from({ length: Math.min(ahead, limit) }, (_, i) => ({
+      hash: `${(0xabc1230 + i).toString(16)}0000000000000000000000000000000`.slice(0, 40),
+      short: (0xabc1230 + i).toString(16),
+      subject: MOCK_COMMIT_SUBJECTS[i % MOCK_COMMIT_SUBJECTS.length],
+      author: 'Sam Bailey',
+      timeSecs: Math.floor(Date.now() / 1000) - (i + 1) * 5400,
+    }));
+    return { commits, total: ahead };
+  }
+  async gitFileDiff(_workspaceId: string, path: string): Promise<GitFileDiffDto> {
+    const f = this.git?.files.find((x) => x.path === path);
+    if (!f) throw 'no changes in ' + path;
+    const oldText = 'line one\nline two\nline three\n';
+    if (f.status === 'untracked') return { oldText: null, newText: 'brand new file\nsecond line\n', binary: false, tooLarge: false };
+    if (f.status === 'deleted') return { oldText, newText: null, binary: false, tooLarge: false };
+    return { oldText, newText: 'line one\nline 2\nline three\nline four\n', binary: false, tooLarge: false };
+  }
+  async gitCommit(_workspaceId: string, paths: string[], message: string): Promise<void> {
+    if (!this.git) throw 'not a git repository';
+    if (message.includes('hook-fail')) throw 'pre-commit hook failed: lint says no';
+    this.git.files = this.git.files.filter((f) => !paths.includes(f.path));
+    this.git.ahead += 1;
+  }
+  async gitPush(_workspaceId: string): Promise<GitPushResult> {
+    if (!this.git) throw 'not a git repository';
+    const pushed = this.git.ahead;
+    const upstream = this.git.upstream ?? `origin/${this.git.branch}`;
+    this.git.upstream = upstream;
+    this.git.base = upstream;
+    this.git.ahead = 0;
+    return { pushed, upstream };
   }
 
   async appVersion(): Promise<string> {

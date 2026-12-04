@@ -81,6 +81,23 @@ pub struct PushResult {
     pub upstream: String,
 }
 
+/// Run `f` while holding the workspace's write lock, so a commit and a push
+/// for the same workspace never overlap.
+pub fn with_write_lock<T>(workspace: &str, f: impl FnOnce() -> T) -> T {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let lock = {
+        let mut m = LOCKS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        m.entry(workspace.to_string()).or_default().clone()
+    };
+    let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    f()
+}
+
 struct Out {
     ok: bool,
     stdout: Vec<u8>,
@@ -231,7 +248,9 @@ fn letter_status(c: char) -> FileStatus {
 }
 
 /// Parse `git status --porcelain=v2 --branch -z`.
-fn parse_status(text: &str) -> (String, bool, Option<String>, Option<(u32, u32)>, Vec<FileEntryDto>) {
+type Parsed = (String, bool, Option<String>, Option<(u32, u32)>, Vec<FileEntryDto>);
+
+fn parse_status(text: &str) -> Parsed {
     let mut head = String::new();
     let mut oid = String::new();
     let mut upstream = None;
@@ -933,6 +952,31 @@ mod tests {
         assert!(e.contains("rejected") || e.contains("non-fast-forward"), "{e}");
         // origin untouched by a force
         assert_eq!(g(o.path(), &["rev-parse", "master"]), g(c.path(), &["rev-parse", "HEAD"]));
+    }
+
+    #[test]
+    fn write_lock_serialises_per_workspace() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Arc;
+        let active = Arc::new(AtomicU32::new(0));
+        let peak = Arc::new(AtomicU32::new(0));
+        let hs: Vec<_> = (0..4)
+            .map(|_| {
+                let (a, p) = (active.clone(), peak.clone());
+                std::thread::spawn(move || {
+                    with_write_lock("w-lock-test", || {
+                        let n = a.fetch_add(1, Ordering::SeqCst) + 1;
+                        p.fetch_max(n, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(20));
+                        a.fetch_sub(1, Ordering::SeqCst);
+                    })
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        assert_eq!(peak.load(Ordering::SeqCst), 1);
     }
 
     #[test]

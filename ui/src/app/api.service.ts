@@ -368,6 +368,51 @@ export interface UsageStatusDto {
 export interface UpdateDto {
   version: string;
 }
+export type GitFileStatus = 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflicted';
+export interface GitFileDto {
+  path: string;
+  dir: string;
+  name: string;
+  status: GitFileStatus;
+  /** Lines added/removed; null for untracked and binary files. */
+  added: number | null;
+  removed: number | null;
+  tracked: boolean;
+  origPath: string | null;
+}
+/** Main-checkout git state (`git_status`); null when not a repo. */
+export interface GitStatusDto {
+  branch: string;
+  detached: boolean;
+  upstream: string | null;
+  /** What ahead/behind were measured against (upstream, else default branch). */
+  base: string | null;
+  ahead: number;
+  behind: number;
+  files: GitFileDto[];
+}
+export interface GitCommitDto {
+  hash: string;
+  short: string;
+  subject: string;
+  author: string;
+  timeSecs: number;
+}
+export interface GitLogDto {
+  commits: GitCommitDto[];
+  total: number;
+}
+export interface GitFileDiffDto {
+  oldText: string | null;
+  newText: string | null;
+  binary: boolean;
+  tooLarge: boolean;
+}
+export interface GitPushResult {
+  pushed: number;
+  upstream: string;
+}
+
 /** Claude plan usage (`get_usage`, `usage-changed`). */
 export interface UsageDto {
   fiveHour: UsageWindowDto | null;
@@ -788,6 +833,25 @@ export class HmuxApi {
   /** Validates and saves; rejects with a string error when invalid. */
   updateSettings(settings: SettingsDto): Promise<SettingsDto> {
     return invoke<SettingsDto>('update_settings', { settings });
+  }
+  /** Git state of the workspace's main checkout; null when not a repo. */
+  gitStatus(workspaceId: string): Promise<GitStatusDto | null> {
+    return invoke<GitStatusDto | null>('git_status', { workspaceId });
+  }
+  /** Unpushed commits, newest first (at most `limit`) and the total. */
+  gitLog(workspaceId: string, limit: number): Promise<GitLogDto> {
+    return invoke<GitLogDto>('git_log', { workspaceId, limit });
+  }
+  gitFileDiff(workspaceId: string, path: string): Promise<GitFileDiffDto> {
+    return invoke<GitFileDiffDto>('git_file_diff', { workspaceId, path });
+  }
+  /** Commit exactly `paths`; rejects with git's message (hook, identity). */
+  gitCommit(workspaceId: string, paths: string[], message: string): Promise<void> {
+    return invoke<void>('git_commit', { workspaceId, paths, message });
+  }
+  /** Push the current branch (never forced); rejects with git's message. */
+  gitPush(workspaceId: string): Promise<GitPushResult> {
+    return invoke<GitPushResult>('git_push', { workspaceId });
   }
   /** Latest plan usage; null when none was ever observed. */
   getUsage(): Promise<UsageDto | null> {
