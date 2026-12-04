@@ -578,6 +578,8 @@ mod tests {
         assert!(groups_to_stop(&[(1000, 1000), (1, 1)], 1000).is_empty());
     }
 
+    // Needs macOS's /usr/sbin/lsof; CI's Linux runner has none there.
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_real_background_shell_is_seen_and_stopped() {
         use std::os::unix::process::CommandExt;

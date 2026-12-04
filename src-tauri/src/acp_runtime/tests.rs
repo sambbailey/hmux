@@ -8760,6 +8760,8 @@ fn board_tool_error_is_a_tool_error() {
     assert_eq!((e.code.as_str(), e.message.as_str()), ("board", "x"));
 }
 
+// Needs macOS's /usr/sbin/lsof; CI's Linux runner has none there.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_background_bash_task_shows_until_stopped() {
     use std::os::unix::process::CommandExt;

@@ -395,7 +395,7 @@ function initials(name: string): string {
     .brw { position: relative; display: flex; align-items: center; }
     .brw .br { flex: 1; min-width: 0; }
     .br.picked { background: var(--selected); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent); }
-    .bmenu { position: fixed; z-index: 50; min-width: 150px; padding: 4px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--surface); box-shadow: 0 6px 20px rgba(0,0,0,.35); }
+    .bmenu { position: fixed; z-index: 50; min-width: 150px; padding: 4px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--surface); box-shadow: 0 6px 20px color-mix(in srgb, var(--shade) 35%, transparent); }
     .bmenu button { display: block; width: 100%; min-height: 26px; padding: 0 10px; border: 0; border-radius: 5px; background: transparent; color: var(--text); text-align: left; font-size: calc(12px * var(--text-scale, 1)); }
     .bmenu button:hover:not(:disabled) { background: var(--hover); }
     .bmenu button.danger { color: var(--danger); }
