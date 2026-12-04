@@ -121,6 +121,8 @@ export class GitPillComponent implements OnDestroy {
       this.refresh();
       untracked(() => {
         this.status.set(null);
+        this.commits.set([]);
+        this.total.set(0);
         this.repo.emit(false);
         this.load();
       });
@@ -152,14 +154,18 @@ export class GitPillComponent implements OnDestroy {
   private showCard(): void {
     if (this.card()) return;
     this.card.set(true);
-    this.commits.set([]);
-    this.total.set(0);
-    const ws = this.workspaceId();
+    // Cached commits (prefetched by load()) show instantly; refresh behind them.
     this.load();
+    this.loadLog();
+  }
+
+  /** Fetch recent commits into the cache; stale results for another workspace are dropped. */
+  private loadLog(): void {
+    const ws = this.workspaceId();
     Promise.resolve()
       .then(() => this.api.gitLog(ws, 5))
       .then((l) => {
-        if (ws === this.workspaceId() && this.card()) {
+        if (ws === this.workspaceId()) {
           this.commits.set(l.commits);
           this.total.set(l.total);
         }
@@ -207,6 +213,7 @@ export class GitPillComponent implements OnDestroy {
         if (ws !== this.workspaceId()) return;
         this.status.set(s);
         this.repo.emit(!!s);
+        if (s) this.loadLog();
       })
       .finally(() => {
         this.inflight = false;
