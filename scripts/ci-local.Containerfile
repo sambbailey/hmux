@@ -29,7 +29,8 @@ RUN set -eux; \
 # CI runs as an unprivileged user, so permission-dependent tests behave the same.
 # /cache/target and the cargo registry/git dirs are the folders ci-local.sh
 # mounts named volumes on, so re-runs reuse downloads and builds.
-RUN useradd -m -u 1000 ci \
+RUN (userdel -r ubuntu 2>/dev/null || true) \
+    && useradd -m -u 1000 ci \
     && mkdir -p /cache/target /home/ci/.cargo/registry /home/ci/.cargo/git \
     && chown -R ci:ci /cache /home/ci
 USER ci

@@ -14,6 +14,10 @@
 # (hmux-ci-target, hmux-ci-cargo-registry, hmux-ci-cargo-git), so later runs
 # are incremental. 
 #
+# Cargo runs HMUX_CI_JOBS (default 3) jobs at once: a default Docker Desktop VM
+# (~4 GiB) is OOM-killed by rustc at full parallelism, and debug info is off
+# so the linker fits too.
+#
 # Note: the container is the host's architecture (arm64 on Apple Silicon), CI
 # is x86_64. It catches Linux-vs-macOS differences, not arm-vs-x86 ones.
 # Volumes are Docker/Podman named volumes; reset with `<engine> volume rm hmux-ci-target ...`.
@@ -66,7 +70,7 @@ case "$job" in
   rust) steps="$rust_steps" ;;
   ui) steps="$ui_steps" ;;
   all) steps="$rust_steps
-cd /work
+cd /home/ci/work
 $ui_steps" ;;
 esac
 
@@ -81,6 +85,8 @@ git archive HEAD | "$engine" run --rm -i \
   -v hmux-ci-target:/cache/target \
   -v hmux-ci-cargo-registry:/home/ci/.cargo/registry \
   -v hmux-ci-cargo-git:/home/ci/.cargo/git \
-  "$image" bash -c "set -euo pipefail; mkdir /work && tar -x -C /work && cd /work && $steps"
+  -e CARGO_BUILD_JOBS="${HMUX_CI_JOBS:-3}" \
+  -e CARGO_PROFILE_DEV_DEBUG=0 \
+  "$image" bash -c "set -euo pipefail; mkdir /home/ci/work && tar -x -C /home/ci/work && cd /home/ci/work && $steps"
 echo
 echo "ci-local: all green ($job) on $(git rev-parse --short HEAD)"

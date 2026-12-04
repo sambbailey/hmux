@@ -742,8 +742,14 @@ fn review_pass_with_auto_merge_merges() {
     };
     rcall(&e, &rv, "review_pass", json!({"summary": "ok"})).unwrap();
     e.eng.idle();
-    let t = ticket(&e, 1);
-    assert_eq!(t.state, TicketState::Done, "ticket: {t:?}");
+    let d = e.eng.detail(P, 1).unwrap();
+    assert_eq!(
+        d.ticket.state,
+        TicketState::Done,
+        "ticket: {:?}\nevents: {:?}",
+        d.ticket,
+        d.events
+    );
 }
 
 #[test]
