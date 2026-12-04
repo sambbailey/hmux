@@ -317,7 +317,6 @@ pub(crate) fn active_ms(events: &[EventRow]) -> Option<u64> {
     (total > 0).then_some(total)
 }
 
-/// Repo root of the project's folder, `None` when it is not a git repo.
 /// The ticket's own base: merge-base of its branch and the *current* base
 /// branch, so a base that moved (or was merged into the branch) never counts
 /// as ticket work. Falls back to the run's recorded `base_sha` when the base
@@ -337,6 +336,7 @@ fn effective_base(repo: &Path, run: &Run) -> String {
     }
 }
 
+/// Repo root of the project's folder, `None` when it is not a git repo.
 fn project_repo(eng: &TicketEngine, project: &str) -> Option<PathBuf> {
     eng.host()
         .project_dir(project)
@@ -621,14 +621,15 @@ pub fn ticket_changes(
     let Some(run) = eng.with_db(|db| db.active_run(project, id))? else {
         return Ok(Vec::new());
     };
-    let dir = run_dir(eng, project, &run)?;
-    let from = if since_review {
+    let (dir, from) = if since_review {
         match &run.reviewed_sha {
-            Some(sha) => sha.clone(),
+            Some(sha) => (run_dir(eng, project, &run)?, sha.clone()),
             None => return Ok(Vec::new()),
         }
     } else {
-        effective_base(&dir, &run)
+        let dir = run_dir(eng, project, &run)?;
+        let base = effective_base(&dir, &run);
+        (dir, base)
     };
     Ok(git::changes(&dir, &from, &run.branch)?
         .into_iter()
