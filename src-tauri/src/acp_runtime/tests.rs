@@ -4941,6 +4941,9 @@ done
     rt.prompt(&id, "ping").unwrap();
     wait_for("reply", || rt.state(&id) == AcpTabState::Ready && texts_of(&rt) == ["ping", "pong"]);
     let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+    // The finished turn's own banner is delivered asynchronously: let it land
+    // before counting, or a slow runner counts it as an alert for the past.
+    wait_for("first banner", || !lock(&banners.0).is_empty());
 
     // Quit: the adapter keeps running in its session.
     rt.detach_all();
