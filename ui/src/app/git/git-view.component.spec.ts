@@ -49,6 +49,10 @@ async function setup(opts: { dirty?: boolean; graph?: GraphDto | null } = {}) {
     gitCommitFiles: vi.fn(async () => [{ path: 'src/a.ts', status: 'M', old: 'x\n', new: 'y\n' }]),
     gitDeleteBranches: vi.fn(async (_w: string, names: string[]) => names.map((name) => ({ name, hash: H(9) as string | null, error: null as string | null }))),
     gitRestoreBranch: vi.fn(async () => undefined),
+    gitMergePreview: vi.fn(async (_w: string, source: string) => ({ source, target: 'master', commits: 2, fastForward: false })),
+    gitMergeBranch: vi.fn(async (_w: string, _s: string) => ({ conflicts: [] as string[] })),
+    gitMergeStatus: vi.fn(async (_w: string) => null as string[] | null),
+    gitMergeAbort: vi.fn(async (_w: string) => undefined),
     gitRenameBranch: vi.fn(async (_w: string, _o: string, _n: string) => undefined),
     gitDeleteRemoteBranch: vi.fn(async (_w: string, _n: string) => undefined),
     boardState: vi.fn(async () => ({ tickets: [ticket(35, 'hmux/t-35-prefetch', 'Prefetch git log'), ticket(39, null, 'Notification opens ticket')] })),
@@ -412,6 +416,82 @@ describe('GitViewComponent', () => {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
       await flush(f);
       expect(el.querySelector('.error')!.textContent).toContain("already exists");
+    });
+  });
+
+  describe('merge', () => {
+    const pick = async (f: Parameters<typeof flush>[0], el: HTMLElement, name: string) => {
+      (row(el, name).querySelector('.br') as HTMLButtonElement).click();
+      await flush(f);
+    };
+    const go = (el: HTMLElement) => el.querySelector('.bmergego') as HTMLButtonElement | null;
+    const confirm = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent!.trim() === 'Merge')!;
+
+    it('offers merging the picked branch, never the checked-out one', async () => {
+      const { f, el } = await setup({ graph: many() });
+      expect(go(el)).toBeNull();
+      await pick(f, el, 'master');
+      expect(go(el)).toBeNull();
+      await pick(f, el, 'feature/x');
+      expect(go(el)!.textContent).toContain('Merge feature/x into master');
+    });
+
+    it('the modal shows source, target and commit count before merging', async () => {
+      const { f, el, api } = await setup({ graph: many() });
+      await pick(f, el, 'feature/x');
+      go(el)!.click();
+      await flush(f);
+      const dlg = el.querySelector('hmx-confirm-dialog')!;
+      expect(api.gitMergePreview).toHaveBeenCalledWith('w1', 'feature/x');
+      expect(dlg.textContent).toContain('Merge feature/x into master?');
+      expect(dlg.textContent).toContain('feature/x → master');
+      expect(dlg.textContent).toContain('2 commits');
+      expect(api.gitMergeBranch).not.toHaveBeenCalled();
+      confirm(el).click();
+      await flush(f);
+      expect(api.gitMergeBranch).toHaveBeenCalledWith('w1', 'feature/x');
+      expect(el.querySelector('.bmerge')).toBeNull();
+    });
+
+    it('a conflict lists the files and offers Abort', async () => {
+      const { f, el, api } = await setup({ graph: many() });
+      await pick(f, el, 'feature/x');
+      go(el)!.click();
+      await flush(f);
+      api.gitMergeBranch.mockResolvedValueOnce({ conflicts: ['a.txt', 'src/b.ts'] });
+      api.gitMergeStatus.mockResolvedValue(['a.txt', 'src/b.ts']);
+      confirm(el).click();
+      await flush(f);
+      const box = el.querySelector('.bmerge')!;
+      expect(box.textContent).toContain('a.txt');
+      expect(box.textContent).toContain('src/b.ts');
+      expect(go(el)!.disabled).toBe(true);
+      api.gitMergeStatus.mockResolvedValue(null);
+      (box.querySelector('.bbtn.danger') as HTMLButtonElement).click();
+      await flush(f);
+      expect(api.gitMergeAbort).toHaveBeenCalledWith('w1');
+      expect(el.querySelector('.bmerge')).toBeNull();
+    });
+
+    it('a merge left in progress shows its conflicts after a reload', async () => {
+      const { f, el, api } = await setup({ graph: many() });
+      expect(el.querySelector('.bmerge')).toBeNull();
+      api.gitMergeStatus.mockResolvedValue(['a.txt']);
+      await f.componentInstance.reload();
+      await flush(f);
+      expect(el.querySelector('.bmerge')!.textContent).toContain('a.txt');
+    });
+
+    it("git's refusal on a dirty tree is shown", async () => {
+      const { f, el, api } = await setup({ graph: many() });
+      await pick(f, el, 'feature/x');
+      go(el)!.click();
+      await flush(f);
+      api.gitMergeBranch.mockRejectedValueOnce(new Error('error: Your local changes to the following files would be overwritten by merge:\n\ta.txt'));
+      confirm(el).click();
+      await flush(f);
+      expect(el.querySelector('.error')!.textContent).toContain('would be overwritten by merge');
+      expect(el.querySelector('.bmerge')).toBeNull();
     });
   });
 });

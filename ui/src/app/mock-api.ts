@@ -63,6 +63,8 @@ import type {
   OpenTicketEvent,
   QuestionContent,
   BranchDeleteResult,
+  MergePreviewDto,
+  MergeResultDto,
 } from './api.service';
 import type { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { removeMessage, type WorkspaceMenuHandlers, type WorkspaceMenuService } from './workspace-menu.service';
@@ -496,6 +498,16 @@ export class MockHmuxApi implements Api {
   async gitDeleteBranches(_w: string, names: string[]): Promise<BranchDeleteResult[]> {
     return names.map((name) => ({ name, hash: '0000000000000000000000000000000000000000', error: null }));
   }
+  async gitMergePreview(_w: string, source: string): Promise<MergePreviewDto> {
+    return { source, target: this.git?.branch ?? 'master', commits: 1, fastForward: true };
+  }
+  async gitMergeBranch(_w: string, _source: string): Promise<MergeResultDto> {
+    return { conflicts: [] };
+  }
+  async gitMergeStatus(_w: string): Promise<string[] | null> {
+    return null;
+  }
+  async gitMergeAbort(_w: string): Promise<void> {}
   async gitRenameBranch(_w: string, _old: string, _name: string): Promise<void> {}
   async gitDeleteRemoteBranch(_w: string, _name: string): Promise<void> {}
   async gitRestoreBranch(_w: string, _name: string, _hash: string): Promise<void> {}

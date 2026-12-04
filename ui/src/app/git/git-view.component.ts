@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
-import { HmuxApi, type BranchDto, type GitStatusDto, type GraphCommitDto, type GraphDto, type TicketDto } from '../api.service';
+import { HmuxApi, type BranchDto, type GitStatusDto, type GraphCommitDto, type GraphDto, type MergePreviewDto, type TicketDto } from '../api.service';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { FileDiffsComponent } from '../board/file-diffs.component';
 import { FileView, fileRows } from '../board/file-rows';
@@ -72,6 +72,19 @@ function initials(name: string): string {
             <input type="search" class="bfin" placeholder="Filter branches" aria-label="Filter branches" autocomplete="off" spellcheck="false" [value]="filter()" (input)="filter.set($any($event.target).value)" (keydown.escape)="clearFilter($event)" />
             @if (filtering()) { <span class="bfc mono" role="status">{{ filterCount() }} {{ filterCount() === 1 ? 'match' : 'matches' }}</span> }
           </div>
+          @if (mergeConflicts(); as files) {
+            <div class="bmerge" role="alert">
+              <strong>Merge has conflicts</strong>
+              <ul class="mono">
+                @for (f of files; track f) { <li>{{ f }}</li> }
+              </ul>
+              <span class="muted">Resolve them in the working tree, or abort to go back.</span>
+              <button type="button" class="bbtn danger" [disabled]="busyMerge()" (click)="abortMerge()">Abort merge</button>
+            </div>
+          }
+          @if (mergeSource(); as src) {
+            <button type="button" class="bbtn bmergego" [disabled]="busyMerge() || !!mergeConflicts()" (click)="requestMerge(src)">Merge {{ src }} into {{ status()?.branch ?? 'current' }}…</button>
+          }
           @if (filtering() && !filterCount()) { <div class="bnone">No matches</div> }
           @if (shownLocal().length) { <div class="sh">Local</div> }
           @for (b of shownLocal(); track b.name) {
@@ -170,6 +183,9 @@ function initials(name: string): string {
           }
         }
       </nav>
+      @if (mergePlan(); as m) {
+        <hmx-confirm-dialog [title]="'Merge ' + m.source + ' into ' + m.target + '?'" [body]="mergeBody(m)" [items]="[{ label: m.source + ' → ' + m.target, note: m.commits + (m.commits === 1 ? ' commit' : ' commits') }]" confirmLabel="Merge" (confirmed)="confirmMerge()" (cancelled)="mergePlan.set(null)" />
+      }
       @if (confirming(); as c) {
         <hmx-confirm-dialog [title]="confirmTitle()" [body]="confirmBody()" [items]="c" [confirmLabel]="pendingRemote ? 'Delete from remote' : 'Delete'" [danger]="true" (confirmed)="confirmDelete()" (cancelled)="confirming.set(null)" />
       }
@@ -366,6 +382,10 @@ function initials(name: string): string {
     .bfin { flex: 1; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--field-border); border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-size: calc(12px * var(--text-scale, 1)); }
     .bfin:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
     .bfc { position: absolute; right: 24px; color: var(--text-3); font-size: calc(10.5px * var(--text-scale, 1)); pointer-events: none; }
+    .bmerge { display: flex; flex-direction: column; gap: 6px; margin: 2px 2px 8px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--danger) 50%, transparent); border-radius: 8px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); }
+    .bmerge ul { margin: 0; padding: 0 0 0 14px; overflow-wrap: anywhere; font-size: calc(11.5px * var(--text-scale, 1)); }
+    .bmerge .bbtn { align-self: flex-start; }
+    .bmergego { margin: 0 2px 6px; align-self: stretch; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .bnone { padding: 8px 10px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .mbadge { flex: none; font-size: calc(10px * var(--text-scale, 1)); color: var(--text-3); border: 1px solid var(--hairline); border-radius: 4px; padding: 0 4px; }
     .mbadge.merged { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
@@ -612,12 +632,14 @@ export class GitViewComponent implements OnDestroy {
       this.api.gitGraph(ws, this.limit()),
       this.api.gitStatus(ws).catch(() => null),
       this.api.boardState(ws).then((b) => b.tickets).catch(() => [] as TicketDto[]),
+      this.api.gitMergeStatus(ws).catch(() => null),
     ])
-      .then(([g, s, t]) => {
+      .then(([g, s, t, m]) => {
         if (!this.alive || seq !== this.seq) return;
         this.graph.set(g);
         this.status.set(s);
         this.tickets.set(t);
+        this.mergeConflicts.set(m);
         this.error.set('');
         const sel = this.selected();
         if (!sel || !g?.commits.some((c) => c.hash === sel) && sel !== WORKING) {
@@ -857,6 +879,76 @@ export class GitViewComponent implements OnDestroy {
     this.changed.emit();
     await this.reload();
     if (this.alive && errors.length) this.error.set(errors.join('\n'));
+  }
+
+  /** Conflicted files of a merge in progress, else null. */
+  protected readonly mergeConflicts = signal<string[] | null>(null);
+  protected readonly mergePlan = signal<MergePreviewDto | null>(null);
+  protected readonly busyMerge = signal(false);
+
+  /** The picked branch, when it could be merged into the checked-out one. */
+  protected readonly mergeSource = computed(() => {
+    const name = this.selectedBranch();
+    const b = this.graph()?.branches.find((x) => x.name === name);
+    return b && !b.current && this.status()?.branch && !this.status()?.detached ? b.name : null;
+  });
+
+  protected mergeBody(m: MergePreviewDto): string {
+    if (!m.commits) return `${m.target} already has everything on ${m.source}.`;
+    return m.fastForward ? `${m.target} moves forward to ${m.source}; no merge commit.` : `Creates a merge commit on ${m.target}.`;
+  }
+
+  protected async requestMerge(source: string): Promise<void> {
+    this.error.set('');
+    try {
+      const plan = await this.api.gitMergePreview(this.workspaceId(), source);
+      if (this.alive) this.mergePlan.set(plan);
+    } catch (e) {
+      if (this.alive) this.error.set(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  protected async confirmMerge(): Promise<void> {
+    const m = this.mergePlan();
+    this.mergePlan.set(null);
+    if (!m) return;
+    this.busyMerge.set(true);
+    this.error.set('');
+    let err = '';
+    try {
+      const r = await this.api.gitMergeBranch(this.workspaceId(), m.source);
+      if (this.alive) this.mergeConflicts.set(r.conflicts.length ? r.conflicts : null);
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    }
+    if (!this.alive) return;
+    this.cache.clear();
+    this.changed.emit();
+    await this.reload();
+    if (this.alive) {
+      if (err) this.error.set(err);
+      this.busyMerge.set(false);
+    }
+  }
+
+  protected async abortMerge(): Promise<void> {
+    this.busyMerge.set(true);
+    this.error.set('');
+    let err = '';
+    try {
+      await this.api.gitMergeAbort(this.workspaceId());
+      if (this.alive) this.mergeConflicts.set(null);
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    }
+    if (!this.alive) return;
+    this.cache.clear();
+    this.changed.emit();
+    await this.reload();
+    if (this.alive) {
+      if (err) this.error.set(err);
+      this.busyMerge.set(false);
+    }
   }
 
   /** The branch being renamed inline. */

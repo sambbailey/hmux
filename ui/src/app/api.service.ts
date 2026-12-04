@@ -412,6 +412,18 @@ export interface BranchDeleteResult {
   error: string | null;
 }
 
+/** What merging `source` into the checked-out branch would do. */
+export interface MergePreviewDto {
+  source: string;
+  target: string;
+  commits: number;
+  fastForward: boolean;
+}
+export interface MergeResultDto {
+  /** Conflicted files; empty when the merge completed. */
+  conflicts: string[];
+}
+
 export interface BranchDto {
   name: string;
   hash: string;
@@ -960,6 +972,20 @@ export class HmuxApi {
   /** Delete several local branches; each result is its tip (for Undo) or an error. */
   gitDeleteBranches(workspaceId: string, names: string[]): Promise<BranchDeleteResult[]> {
     return invoke('git_delete_branches', { workspaceId, names });
+  }
+  gitMergePreview(workspaceId: string, source: string): Promise<MergePreviewDto> {
+    return invoke<MergePreviewDto>('git_merge_preview', { workspaceId, source });
+  }
+  /** Conflicts are a result, not an error; git's refusals reject. */
+  gitMergeBranch(workspaceId: string, source: string): Promise<MergeResultDto> {
+    return invoke<MergeResultDto>('git_merge_branch', { workspaceId, source });
+  }
+  /** Conflicted files of a merge still in progress; null when none. */
+  gitMergeStatus(workspaceId: string): Promise<string[] | null> {
+    return invoke<string[] | null>('git_merge_status', { workspaceId });
+  }
+  gitMergeAbort(workspaceId: string): Promise<void> {
+    return invoke<void>('git_merge_abort', { workspaceId });
   }
   gitRenameBranch(workspaceId: string, old: string, name: string): Promise<void> {
     return invoke<void>('git_rename_branch', { workspaceId, old, new: name });

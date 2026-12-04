@@ -948,6 +948,116 @@ pub fn rename_branch(dir: &Path, old: &str, new: &str) -> Result<(), String> {
     }
 }
 
+/// What merging a branch into the checked-out one would do.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MergePreview {
+    pub source: String,
+    /// The checked-out branch the merge lands on.
+    pub target: String,
+    /// Commits on `source` that `target` lacks.
+    pub commits: u32,
+    /// `target` is an ancestor of `source`: no merge commit needed.
+    pub fast_forward: bool,
+}
+
+/// Outcome of a merge that git accepted to start.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeResult {
+    /// Files left conflicted; empty when the merge completed.
+    pub conflicts: Vec<String>,
+}
+
+fn merge_source_ok(dir: &Path, source: &str) -> Result<(), String> {
+    if source.is_empty()
+        || source.starts_with('-')
+        || !(ref_exists(dir, &format!("refs/heads/{source}"))
+            || ref_exists(dir, &format!("refs/remotes/{source}")))
+    {
+        return Err(format!("No branch named '{source}'."));
+    }
+    Ok(())
+}
+
+/// Files with unresolved merge conflicts.
+fn conflicted(dir: &Path) -> Vec<String> {
+    ok(dir, &["diff", "--name-only", "--diff-filter=U"])
+        .map(|s| s.lines().map(String::from).collect())
+        .unwrap_or_default()
+}
+
+/// A merge is waiting to be finished or aborted: its conflicted files.
+pub fn merge_in_progress(dir: &Path) -> Result<Option<Vec<String>>, String> {
+    let Some(dir) = root(dir) else {
+        return Ok(None);
+    };
+    let o = run(&dir, &["rev-parse", "-q", "--verify", "MERGE_HEAD"], TIMEOUT)?;
+    Ok(o.ok.then(|| conflicted(&dir)))
+}
+
+/// Count and fast-forwardness of merging `source` into the checked-out branch.
+pub fn merge_preview(dir: &Path, source: &str) -> Result<MergePreview, String> {
+    let source = source.trim();
+    let dir = root(dir).ok_or("not a git repository")?;
+    let dir = dir.as_path();
+    merge_source_ok(dir, source)?;
+    let target = ok(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map_err(|_| "HEAD is detached; switch to a branch first.".to_string())?
+        .trim()
+        .to_string();
+    if target == source {
+        return Err("Cannot merge a branch into itself.".into());
+    }
+    let range = format!("HEAD..{source}");
+    let commits = ok(dir, &["rev-list", "--count", &range])?
+        .trim()
+        .parse()
+        .unwrap_or(0);
+    let fast_forward = run(dir, &["merge-base", "--is-ancestor", "HEAD", source], TIMEOUT)?.ok;
+    Ok(MergePreview {
+        source: source.to_string(),
+        target,
+        commits,
+        fast_forward,
+    })
+}
+
+/// Merge `source` into the checked-out branch (`--no-edit`). `Err` carries
+/// git's message when it refuses (e.g. local changes would be overwritten);
+/// conflicts come back as `Ok` with the files, leaving the merge in progress
+/// for `merge_abort`.
+pub fn merge_branch(dir: &Path, source: &str) -> Result<MergeResult, String> {
+    let source = source.trim();
+    let dir = root(dir).ok_or("not a git repository")?;
+    let dir = dir.as_path();
+    merge_source_ok(dir, source)?;
+    if merge_in_progress(dir)?.is_some() {
+        return Err("A merge is already in progress. Abort it first.".into());
+    }
+    let o = run(dir, &["merge", "--no-edit", "--", source], PUSH_TIMEOUT)?;
+    if o.ok {
+        return Ok(MergeResult { conflicts: Vec::new() });
+    }
+    if let Some(files) = merge_in_progress(dir)? {
+        if !files.is_empty() {
+            return Ok(MergeResult { conflicts: files });
+        }
+    }
+    Err(o.message())
+}
+
+/// `git merge --abort`.
+pub fn merge_abort(dir: &Path) -> Result<(), String> {
+    let dir = root(dir).ok_or("not a git repository")?;
+    let o = run(&dir, &["merge", "--abort"], TIMEOUT)?;
+    if o.ok {
+        Ok(())
+    } else {
+        Err(o.message())
+    }
+}
+
 /// Delete local branch `name` (even if unmerged; the UI confirms and offers
 /// Undo). Returns the tip it pointed at so `restore_branch` can bring it
 /// back. Refuses the checked-out and default branches; git itself refuses a
@@ -2283,5 +2393,79 @@ mod tests {
         // Not a ticket branch: `hmux/t-x` has no number.
         g(d, &["branch", "hmux/t-x"]);
         rename_branch(d, "hmux/t-x", "other").unwrap();
+    }
+
+    /// master has a.txt "one\ntwo\n"; `side` edits line one, master edits it differently.
+    fn conflicting() -> Option<tempfile::TempDir> {
+        let t = repo()?;
+        let d = t.path();
+        g(d, &["switch", "-c", "side"]);
+        commit_file(d, "a.txt", "side\ntwo\n");
+        g(d, &["switch", "master"]);
+        commit_file(d, "a.txt", "main\ntwo\n");
+        Some(t)
+    }
+
+    #[test]
+    fn merge_preview_counts_commits_and_fast_forward() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        g(d, &["switch", "-c", "f"]);
+        commit_file(d, "b.txt", "b");
+        commit_file(d, "c.txt", "c");
+        g(d, &["switch", "master"]);
+        let p = merge_preview(d, "f").unwrap();
+        assert_eq!((p.commits, p.fast_forward), (2, true));
+        assert_eq!((p.source.as_str(), p.target.as_str()), ("f", "master"));
+        commit_file(d, "m.txt", "m");
+        assert!(!merge_preview(d, "f").unwrap().fast_forward);
+        assert!(merge_preview(d, "master").unwrap_err().contains("itself"));
+        assert!(merge_preview(d, "nope").is_err());
+        assert!(merge_preview(d, "-x").is_err());
+    }
+
+    #[test]
+    fn merge_branch_merges_cleanly() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        g(d, &["switch", "-c", "f"]);
+        commit_file(d, "b.txt", "b");
+        g(d, &["switch", "master"]);
+        commit_file(d, "m.txt", "m");
+        let r = merge_branch(d, "f").unwrap();
+        assert!(r.conflicts.is_empty());
+        assert!(d.join("b.txt").exists());
+        assert_eq!(merge_in_progress(d).unwrap(), None);
+        assert_eq!(g(d, &["rev-list", "--parents", "-n1", "HEAD"]).split_whitespace().count(), 3);
+    }
+
+    #[test]
+    fn merge_conflict_lists_files_and_abort_restores() {
+        let Some(t) = conflicting() else { return };
+        let d = t.path();
+        let before = g(d, &["rev-parse", "HEAD"]);
+        let r = merge_branch(d, "side").unwrap();
+        assert_eq!(r.conflicts, vec!["a.txt".to_string()]);
+        assert_eq!(merge_in_progress(d).unwrap(), Some(vec!["a.txt".to_string()]));
+        assert!(merge_branch(d, "side").unwrap_err().contains("already in progress"));
+        merge_abort(d).unwrap();
+        assert_eq!(merge_in_progress(d).unwrap(), None);
+        assert_eq!(g(d, &["rev-parse", "HEAD"]), before);
+        assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), "main\ntwo\n");
+        assert!(merge_abort(d).is_err());
+    }
+
+    #[test]
+    fn merge_refuses_when_local_changes_would_be_overwritten() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        g(d, &["switch", "-c", "f"]);
+        commit_file(d, "a.txt", "changed\ntwo\n");
+        g(d, &["switch", "master"]);
+        write(d, "a.txt", "dirty\ntwo\n");
+        let e = merge_branch(d, "f").unwrap_err();
+        assert!(e.contains("would be overwritten"), "{e}");
+        assert_eq!(merge_in_progress(d).unwrap(), None);
+        assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), "dirty\ntwo\n");
     }
 }
