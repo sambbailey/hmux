@@ -352,7 +352,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
               <circle cx="12" cy="12" r="3"/>
             </svg>
           </button>
-          <hmx-notifications (openAgent)="focusAgent($event)" />
+          <hmx-notifications (openAgent)="focusAgent($event)" (openTicket)="openTicket($event.workspaceId, $event.ticketId)" />
         }
       </div>
     }
@@ -1013,7 +1013,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private addAgentToast(e: AgentToastEvent): void {
-    const nid = this.notifications.add({ kind: e.kind, title: e.title, body: e.body, ...(e.agentId ? { agentId: e.agentId } : {}) });
+    const nid = this.notifications.add({ kind: e.kind, title: e.title, body: e.body, ...(e.agentId ? { agentId: e.agentId } : {}), ...(e.ticket ? { ticket: e.ticket } : {}) });
     // Raised while the owner was away (a macOS banner showed) or with banners
     // off, or about no tab: it waits in the notification center, no in-app toast.
     const agentId = e.agentId;

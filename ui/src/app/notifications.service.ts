@@ -1,3 +1,4 @@
+import type { TicketRef } from './api.service';
 import { Inject, Injectable, InjectionToken, Signal, WritableSignal, computed, signal } from '@angular/core';
 
 /** What raised it: an agent alert (needs you / done) or an app message. */
@@ -11,6 +12,8 @@ export interface AppNotification {
   body: string;
   /** The tab it is about; clicking the entry opens it. */
   agentId?: string;
+  /** The board ticket it is about; clicking the entry opens it in place of the tab. */
+  ticket?: TicketRef;
   /** Epoch ms when it arrived. */
   at: number;
   /** Seen: clicked (here or on its toast) or dismissed. */
@@ -43,12 +46,18 @@ function parseEntry(v: unknown): AppNotification | null {
   if (typeof o['kind'] !== 'string' || !KINDS.includes(o['kind'])) return null;
   if (typeof o['title'] !== 'string' || typeof o['body'] !== 'string') return null;
   const agentId = typeof o['agentId'] === 'string' ? o['agentId'] : undefined;
+  const t = o['ticket'];
+  const ticket =
+    t && typeof t === 'object' && typeof (t as TicketRef).workspaceId === 'string' && typeof (t as TicketRef).ticketId === 'number'
+      ? { workspaceId: (t as TicketRef).workspaceId, ticketId: (t as TicketRef).ticketId }
+      : undefined;
   return {
     id: o['id'],
     kind: o['kind'] as NotificationKind,
     title: o['title'],
     body: o['body'],
     ...(agentId ? { agentId } : {}),
+    ...(ticket ? { ticket } : {}),
     at: o['at'],
     read: o['read'] === true,
   };

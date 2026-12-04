@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, ElementRef, afterRenderEffect, inject, output, signal, viewChild } from '@angular/core';
+import type { TicketRef } from './api.service';
 import { AppNotification, NotificationCenter, ago } from './notifications.service';
 
 /**
@@ -42,7 +43,7 @@ import { AppNotification, NotificationCenter, ago } from './notifications.servic
           <ul class="list">
             @for (n of center.items(); track n.id) {
               <li class="item" [class.unread]="!n.read" [attr.data-kind]="n.kind">
-                <button type="button" class="entry" (click)="choose(n)" [title]="n.agentId ? 'Open this tab' : ''">
+                <button type="button" class="entry" (click)="choose(n)" [title]="n.ticket ? 'Open this ticket' : n.agentId ? 'Open this tab' : ''">
                   <span class="mark" aria-hidden="true"></span>
                   <span class="text">
                     <span class="t">{{ n.title }}</span>
@@ -126,6 +127,8 @@ export class NotificationsComponent {
   protected readonly center = inject(NotificationCenter);
   /** Open this agent's tab. */
   readonly openAgent = output<string>();
+  /** Open this ticket on its board (wins over the tab for a ticket alert). */
+  readonly openTicket = output<TicketRef>();
   readonly open = signal(false);
   /** Re-read on each open so the relative times are fresh. */
   private readonly now = signal(Date.now());
@@ -155,7 +158,10 @@ export class NotificationsComponent {
 
   choose(n: AppNotification): void {
     this.center.markRead(n.id);
-    if (n.agentId) {
+    if (n.ticket) {
+      this.close();
+      this.openTicket.emit(n.ticket);
+    } else if (n.agentId) {
       this.close();
       this.openAgent.emit(n.agentId);
     }
