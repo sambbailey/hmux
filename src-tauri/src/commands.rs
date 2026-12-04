@@ -493,6 +493,22 @@ pub async fn git_delete_branch(
     .await
 }
 
+/// Delete several local branches; per-branch failures are reported, not fatal.
+#[tauri::command]
+pub async fn git_delete_branches(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    names: Vec<String>,
+) -> CmdResult<Vec<crate::git_panel::BranchDeleteResult>> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || {
+            Ok(crate::git_panel::delete_branches(&dir, &names))
+        })
+    })
+    .await
+}
+
 /// Recreate a deleted branch at `hash`.
 #[tauri::command]
 pub async fn git_restore_branch(

@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { HmuxApi, type BranchDto, type GitStatusDto, type GraphCommitDto, type GraphDto, type TicketDto } from '../api.service';
+import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { FileDiffsComponent } from '../board/file-diffs.component';
 import { FileView, fileRows } from '../board/file-rows';
 import { stateLabel } from '../board/ticket-drawer.component';
@@ -56,7 +57,7 @@ function initials(name: string): string {
 @Component({
   selector: 'hmx-git-view',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [FileDiffsComponent, GitPanelComponent],
+  imports: [FileDiffsComponent, GitPanelComponent, ConfirmDialogComponent],
   host: {
     '(window:focus)': 'reload()',
     '[class.changes]': "svc.tab() === 'changes'",
@@ -67,37 +68,38 @@ function initials(name: string): string {
         @if (graph(); as g) {
           <div class="sh">Local</div>
           @for (b of localBranches(); track b.name) {
-            @if (deleting() === b.name) {
-              <div class="bconfirm" role="group" [attr.aria-label]="'Delete ' + b.name">
-                <div class="bq">Delete <span class="mono">{{ b.name }}</span>?</div>
-                @if (b.ahead) {
-                  <div class="bw">{{ b.ahead }} {{ b.ahead === 1 ? 'commit is' : 'commits are' }} not on {{ g.defaultBranch ?? 'the default branch' }}.</div>
-                }
-                <div class="bacts">
-                  <button type="button" class="bbtn danger" [disabled]="busyDelete()" (click)="deleteBranch(b)">{{ busyDelete() ? 'Deleting…' : 'Delete' }}</button>
-                  <button type="button" class="bbtn" (click)="deleting.set(null)">Cancel</button>
-                </div>
-              </div>
-            } @else {
-              <div class="brw">
-                <button type="button" class="br" [class.on]="selectedBranch() === b.name" [title]="b.name" (click)="pickBranch(b)">
-                  <span class="bdot" [style.background]="branchColor(b)"></span>
-                  <span class="bn mono">{{ b.name }}</span>
-                  @if (b.current) { <span class="cur">HEAD</span> }
-                  <span class="bc mono">{{ counts(b) }}</span>
+            <div class="brw">
+              @if (selectable(b)) {
+                <input type="checkbox" class="bsel" [checked]="picked().has(b.name)" [attr.aria-label]="'Select ' + b.name" (click)="toggleSelect(b, $event)" />
+              } @else {
+                <span class="bsel-gap"></span>
+              }
+              <button type="button" class="br" [class.on]="selectedBranch() === b.name" [title]="b.name" (click)="pickBranch(b)">
+                <span class="bdot" [style.background]="branchColor(b)"></span>
+                <span class="bn mono">{{ b.name }}</span>
+                @if (b.current) { <span class="cur">HEAD</span> }
+                <span class="bc mono">{{ counts(b) }}</span>
+              </button>
+              @if (selectable(b)) {
+                <button type="button" class="bdel" [attr.aria-label]="'Delete branch ' + b.name" title="Delete branch" (click)="requestDelete([b.name])">
+                  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true"><path d="M2 3h8M4.5 3V2h3v1M3 3l.5 7h5L9 3"/></svg>
                 </button>
-                @if (!b.current && b.name !== g.defaultBranch) {
-                  <button type="button" class="bdel" [attr.aria-label]="'Delete branch ' + b.name" title="Delete branch" (click)="askDelete(b)">
-                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true"><path d="M2 3h8M4.5 3V2h3v1M3 3l.5 7h5L9 3"/></svg>
-                  </button>
-                }
-              </div>
-            }
+              }
+            </div>
           }
-          @if (deleted(); as d) {
+          @if (mergedNames().length) {
+            <button type="button" class="bbtn bmerged" (click)="selectMerged()">Select merged</button>
+          }
+          @if (picked().size) {
+            <div class="bbar" role="group" aria-label="Selected branches">
+              <button type="button" class="bbtn danger" [disabled]="busyDelete()" (click)="requestDelete([...picked()])">Delete {{ picked().size }}</button>
+              <button type="button" class="bbtn" (click)="picked.set(emptySet)">Clear</button>
+            </div>
+          }
+          @if (deleted().length) {
             <div class="btoast" role="status">
-              <span>Deleted <span class="mono">{{ d.name }}</span>.</span>
-              <button type="button" class="bbtn" (click)="restoreBranch()">Undo</button>
+              <span>Deleted <span class="mono">{{ deletedLabel() }}</span>.</span>
+              <button type="button" class="bbtn" (click)="restoreBranches()">Undo</button>
             </div>
           }
           @if (ticketBranches().length) {
@@ -131,6 +133,9 @@ function initials(name: string): string {
           }
         }
       </nav>
+      @if (confirming(); as c) {
+        <hmx-confirm-dialog [title]="confirmTitle()" [body]="confirmBody()" [items]="c" confirmLabel="Delete" [danger]="true" (confirmed)="confirmDelete()" (cancelled)="confirming.set(null)" />
+      }
     }
     <section class="main">
       <div class="head">
@@ -296,15 +301,15 @@ function initials(name: string): string {
     .sh:first-child { padding-top: 4px; }
     .br { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); text-align: left; font-size: calc(12.5px * var(--text-scale, 1)); }
     .br:hover { background: var(--hover); color: var(--text); }
-    .brw { position: relative; display: flex; flex-direction: column; }
+    .brw { position: relative; display: flex; align-items: center; }
+    .brw .br { flex: 1; min-width: 0; }
+    .bsel, .bsel-gap { flex: none; width: 14px; height: 14px; margin: 0 0 0 6px; }
+    .bbar { position: sticky; bottom: 0; display: flex; gap: 6px; padding: 8px 4px; margin-top: 4px; background: var(--sidebar-bg); border-top: 1px solid var(--hairline); }
+    .bmerged { margin: 4px 10px; align-self: flex-start; }
     .bdel { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: none; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: var(--hover); color: var(--text-3); }
     .brw:hover .bdel, .bdel:focus-visible { display: grid; }
     .brw:hover .bc { visibility: hidden; }
     .bdel:hover { color: var(--danger); background: var(--selected); }
-    .bconfirm { margin: 2px 0; padding: 8px 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--hairline); font-size: calc(12px * var(--text-scale, 1)); display: flex; flex-direction: column; gap: 6px; }
-    .bq { color: var(--text); overflow-wrap: anywhere; }
-    .bw { color: var(--text-3); }
-    .bacts { display: flex; gap: 6px; }
     .bbtn { min-height: 24px; padding: 0 9px; border: 1px solid var(--hairline); border-radius: 6px; background: transparent; color: var(--text-2); font-size: calc(11.5px * var(--text-scale, 1)); }
     .bbtn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
     .bbtn.danger { border-color: color-mix(in srgb, var(--danger) 50%, transparent); color: var(--danger); }
@@ -608,29 +613,103 @@ export class GitViewComponent implements OnDestroy {
     return stateLabel(t.state);
   }
 
-  /** Branch whose delete is being confirmed. */
-  protected readonly deleting = signal<string | null>(null);
+  protected readonly emptySet: ReadonlySet<string> = new Set();
   protected readonly busyDelete = signal(false);
-  /** Last deleted branch, for Undo. */
-  protected readonly deleted = signal<{ name: string; hash: string } | null>(null);
+  /** Ticked local branches (a set of names). */
+  protected readonly picked = signal<ReadonlySet<string>>(this.emptySet);
+  private anchor: string | null = null;
+  /** Branches awaiting the confirm modal, as dialog rows. */
+  protected readonly confirming = signal<{ label: string; note?: string }[] | null>(null);
+  private pendingNames: string[] = [];
+  /** Last batch deleted, for Undo. */
+  protected readonly deleted = signal<{ name: string; hash: string }[]>([]);
 
-  protected askDelete(b: BranchDto): void {
-    this.deleted.set(null);
-    this.deleting.set(b.name);
+  /** Not the checked-out branch and not the default branch. */
+  protected selectable(b: BranchDto): boolean {
+    return !b.remote && !b.current && b.name !== this.graph()?.defaultBranch;
   }
 
-  protected async deleteBranch(b: BranchDto): Promise<void> {
+  protected readonly mergedNames = computed(() => this.localBranches().filter((b) => this.selectable(b) && b.ahead === 0).map((b) => b.name));
+
+  protected toggleSelect(b: BranchDto, e: MouseEvent): void {
+    const order = this.localBranches().filter((x) => this.selectable(x)).map((x) => x.name);
+    const next = new Set(this.picked());
+    const on = !next.has(b.name);
+    if (e.shiftKey && this.anchor && order.includes(this.anchor)) {
+      const [i, j] = [order.indexOf(this.anchor), order.indexOf(b.name)];
+      for (const n of order.slice(Math.min(i, j), Math.max(i, j) + 1)) on ? next.add(n) : next.delete(n);
+    } else {
+      on ? next.add(b.name) : next.delete(b.name);
+    }
+    this.anchor = b.name;
+    this.picked.set(next);
+  }
+
+  protected selectMerged(): void {
+    this.picked.set(new Set(this.mergedNames()));
+  }
+
+  protected confirmTitle(): string {
+    const n = this.pendingNames.length;
+    return n === 1 ? `Delete branch ${this.pendingNames[0]}?` : `Delete ${n} branches?`;
+  }
+
+  protected confirmBody(): string {
+    const base = this.graph()?.defaultBranch ?? 'the default branch';
+    return this.pendingNames.some((n) => this.aheadOf(n) > 0)
+      ? `Commits not on ${base} will be lost from these branches. You can undo right after.`
+      : 'You can undo right after.';
+  }
+
+  private aheadOf(name: string): number {
+    return this.localBranches().find((b) => b.name === name)?.ahead ?? 0;
+  }
+
+  /** Delete now when it is one fully merged branch; otherwise ask first. */
+  protected requestDelete(names: string[]): void {
+    if (!names.length) return;
+    const base = this.graph()?.defaultBranch ?? 'the default branch';
+    if (names.length === 1 && this.aheadOf(names[0]) === 0) {
+      void this.runDelete(names);
+      return;
+    }
+    this.pendingNames = names;
+    this.confirming.set(
+      names.map((n) => {
+        const a = this.aheadOf(n);
+        return a > 0 ? { label: n, note: `${a} ${a === 1 ? 'commit' : 'commits'} not on ${base}` } : { label: n };
+      }),
+    );
+  }
+
+  protected confirmDelete(): void {
+    const names = this.pendingNames;
+    this.confirming.set(null);
+    void this.runDelete(names);
+  }
+
+  protected deletedLabel(): string {
+    const d = this.deleted();
+    return d.length === 1 ? d[0].name : `${d.length} branches`;
+  }
+
+  private async runDelete(names: string[]): Promise<void> {
     const ws = this.workspaceId();
     this.busyDelete.set(true);
     this.error.set('');
     try {
-      const hash = await this.api.gitDeleteBranch(ws, b.name);
+      const results = await this.api.gitDeleteBranches(ws, names);
       if (!this.alive) return;
-      if (this.selectedBranch() === b.name) this.selectedBranch.set(null);
-      this.deleted.set({ name: b.name, hash });
-      this.deleting.set(null);
-      this.changed.emit();
+      const ok = results.filter((r): r is typeof r & { hash: string } => !r.error && !!r.hash);
+      const failed = results.filter((r) => r.error);
+      const gone = new Set(ok.map((r) => r.name));
+      if (gone.has(this.selectedBranch() ?? '')) this.selectedBranch.set(null);
+      this.picked.update((p) => new Set([...p].filter((n) => !gone.has(n))));
+      this.deleted.set(ok.map((r) => ({ name: r.name, hash: r.hash })));
+      if (ok.length) this.changed.emit();
       await this.reload();
+      // After the reload, which clears the error line on success.
+      if (this.alive && failed.length) this.error.set(failed.map((r) => `${r.name}: ${r.error}`).join('\n'));
     } catch (e) {
       if (this.alive) this.error.set(e instanceof Error ? e.message : String(e));
     } finally {
@@ -638,19 +717,23 @@ export class GitViewComponent implements OnDestroy {
     }
   }
 
-  protected async restoreBranch(): Promise<void> {
-    const d = this.deleted();
-    if (!d) return;
+  protected async restoreBranches(): Promise<void> {
+    const list = this.deleted();
+    if (!list.length) return;
     this.error.set('');
-    try {
-      await this.api.gitRestoreBranch(this.workspaceId(), d.name, d.hash);
-      if (!this.alive) return;
-      this.deleted.set(null);
-      this.changed.emit();
-      await this.reload();
-    } catch (e) {
-      if (this.alive) this.error.set(e instanceof Error ? e.message : String(e));
+    const errors: string[] = [];
+    for (const d of list) {
+      try {
+        await this.api.gitRestoreBranch(this.workspaceId(), d.name, d.hash);
+      } catch (e) {
+        errors.push(`${d.name}: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
+    if (!this.alive) return;
+    this.deleted.set([]);
+    this.changed.emit();
+    await this.reload();
+    if (this.alive && errors.length) this.error.set(errors.join('\n'));
   }
 
   protected counts(b: BranchDto): string {
