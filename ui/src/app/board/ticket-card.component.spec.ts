@@ -63,6 +63,13 @@ describe('TicketCardComponent', () => {
     expect(render({ behindBase: true, baseConflicts: [] }).querySelector('.problems')).toBeNull();
   });
 
+  it('shows whether the rebase message reached the agent of a conflicting in-progress ticket', () => {
+    const base = { state: 'in_progress' as const, baseConflicts: ['a.ts'], baseBranch: 'master' };
+    expect(render({ ...base, rebaseStatus: 'queued' }).querySelector('.problems')?.textContent).toContain('rebase message queued');
+    expect(render({ ...base, rebaseStatus: 'sent' }).querySelector('.problems')?.textContent).toContain('rebase message sent');
+    expect(render({ ...base }).querySelector('.problems')?.textContent).not.toContain('rebase message');
+  });
+
   it('shows the merge error on a review card', () => {
     const el = render({ state: 'review', lastError: 'commit or stash in /r first' });
     expect(el.querySelector('.err')?.textContent).toContain('commit or stash in /r first');

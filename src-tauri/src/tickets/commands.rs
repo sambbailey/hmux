@@ -42,6 +42,9 @@ pub struct TicketDto {
     pub behind_base: bool,
     /// Paths that conflict with the base; only these need the agent.
     pub base_conflicts: Vec<String>,
+    /// Whether the agent has been told to rebase: `queued` (waiting for it to
+    /// go idle or for the steer timeout) or `sent`. None: nothing pending.
+    pub rebase_status: Option<String>,
     /// The run's base branch, set when `base_conflicts` is non-empty.
     pub base_branch: Option<String>,
     pub created_ms: u64,
@@ -213,6 +216,7 @@ fn ticket_dto(
         progress: t.progress.clone(),
         behind_base: t.behind_base,
         base_conflicts: t.base_conflicts.clone(),
+        rebase_status: t.rebase_status.clone(),
         base_branch: if t.base_conflicts.is_empty() {
             None
         } else {
