@@ -613,3 +613,90 @@ fn ticket_dto_marks_waiting() {
     assert_eq!(v["startsAfter"], parent.id);
     assert_eq!(v["waiting"], true);
 }
+
+/// T-48: the base moves (a big commit lands) and the branch catches up with
+/// it. Stats, file list and commit list must cover only the ticket's own
+/// commits, and agree with each other.
+#[test]
+fn moved_base_does_not_inflate_diff_or_stats() {
+    let repo = tempfile::tempdir().unwrap();
+    let r = repo.path();
+    run_git(r, &["init", "-q", "-b", "main"]);
+    std::fs::write(r.join("a.txt"), "a\n").unwrap();
+    run_git(r, &["add", "."]);
+    run_git(r, &["commit", "-q", "-m", "init"]);
+    let base = crate::tickets::git::rev(r, "HEAD").unwrap();
+    run_git(r, &["checkout", "-q", "-b", "feat"]);
+    std::fs::write(r.join("own.txt"), "1\n2\n3\n").unwrap();
+    run_git(r, &["add", "."]);
+    run_git(r, &["commit", "-q", "-m", "own"]);
+    let own = crate::tickets::git::rev(r, "HEAD").unwrap();
+    // Base gains a large unrelated commit.
+    run_git(r, &["checkout", "-q", "main"]);
+    for i in 0..20 {
+        std::fs::write(r.join(format!("big{i}.txt")), "x\n".repeat(100)).unwrap();
+    }
+    run_git(r, &["add", "."]);
+    run_git(r, &["commit", "-q", "-m", "big"]);
+    // Branch catches up by merging base in, then adds a commit.
+    run_git(r, &["checkout", "-q", "feat"]);
+    run_git(r, &["merge", "-q", "--no-edit", "main"]);
+    std::fs::write(r.join("own2.txt"), "z\n").unwrap();
+    run_git(r, &["add", "."]);
+    run_git(r, &["commit", "-q", "-m", "own2"]);
+    run_git(r, &["checkout", "-q", "main"]);
+
+    let (eng, _wt) = engine(Some(r));
+    let t = eng.create(P, new_ticket("x")).unwrap();
+    let run = Run {
+        id: 0,
+        ticket_id: t.id,
+        project_id: P.into(),
+        agent_id: "a1".into(),
+        branch: "feat".into(),
+        worktree_path: r.join("gone"),
+        base_sha: base,
+        config_json: r#"{"base_branch":"main"}"#.into(),
+        started_ms: 1,
+        ended_ms: None,
+        outcome: None,
+        nudges: 0,
+        check_failures: 0,
+        created_count: 0,
+        reviewed_sha: Some(own.clone()),
+    };
+    eng.with_db(|db| db.insert_run(&run)).unwrap();
+    eng.with_db(|db| {
+        db.transition(P, t.id, |t| {
+            t.state = TicketState::Review;
+            Ok(vec![])
+        })
+    })
+    .unwrap();
+
+    let d = ticket_detail(&eng, P, t.id).unwrap();
+    assert_eq!(d.ticket.diff_stat, Some([2, 4, 0]));
+    let board = board_state(&eng, P).unwrap();
+    let on_board = board.tickets.iter().find(|x| x.id == t.id).unwrap();
+    assert_eq!(on_board.diff_stat, Some([2, 4, 0]));
+
+    let mut paths: Vec<String> = ticket_changes(&eng, P, t.id, false)
+        .unwrap()
+        .into_iter()
+        .map(|f| f.path)
+        .collect();
+    paths.sort();
+    assert_eq!(paths, ["own.txt", "own2.txt"]);
+    // Since last review still works: reviewed_sha..tip includes the merge's
+    // base changes, but is untouched by this fix (explicit baseline).
+    assert!(!ticket_changes(&eng, P, t.id, true).unwrap().is_empty());
+
+    let subjects: Vec<String> = ticket_commits(&eng, P, t.id)
+        .unwrap()
+        .commits
+        .into_iter()
+        .map(|c| c.subject)
+        .collect();
+    assert!(!subjects.iter().any(|s| s == "big"), "{subjects:?}");
+    assert!(subjects.contains(&"own".to_string()) && subjects.contains(&"own2".to_string()));
+}
