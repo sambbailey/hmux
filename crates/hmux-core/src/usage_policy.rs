@@ -54,7 +54,8 @@ pub fn is_due(i: &PollInputs) -> bool {
     // about freshness: it is stamped on arrival but can carry a stale cached
     // snapshot, and sessions push every few seconds.
     let interval = poll_interval_ms(i.foreground, i.interval_min);
-    i.last_poll_ms.is_none_or(|t| i.now_ms.saturating_sub(t) >= interval)
+    i.last_poll_ms
+        .is_none_or(|t| i.now_ms.saturating_sub(t) >= interval)
 }
 
 /// Manual ↻ Refresh needs 30 s since the last poll.
@@ -67,7 +68,8 @@ pub fn manual_refresh_allowed(now_ms: u64, last_poll_ms: Option<u64>) -> bool {
 pub fn backoff_delay_secs(consecutive_failures: u32, retry_after_secs: Option<u64>) -> u64 {
     let step = consecutive_failures.saturating_sub(1).min(16);
     let base = BACKOFF_FIRST_SECS << step;
-    base.max(retry_after_secs.unwrap_or(0)).min(BACKOFF_CAP_SECS)
+    base.max(retry_after_secs.unwrap_or(0))
+        .min(BACKOFF_CAP_SECS)
 }
 
 /// Epoch ms of the next poll if nothing changes (for "next check in 4m").
@@ -205,7 +207,11 @@ mod tests {
     #[test]
     fn retry_after_honoured_and_capped() {
         assert_eq!(backoff_delay_secs(1, Some(600)), 600);
-        assert_eq!(backoff_delay_secs(3, Some(60)), 480, "smaller retry-after loses");
+        assert_eq!(
+            backoff_delay_secs(3, Some(60)),
+            480,
+            "smaller retry-after loses"
+        );
         assert_eq!(backoff_delay_secs(1, Some(99_999)), 7200);
     }
 

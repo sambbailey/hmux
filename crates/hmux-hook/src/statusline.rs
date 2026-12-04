@@ -43,8 +43,8 @@ pub fn run() {
             .spawn(move || crate::usage::forward(&bytes))
             .ok()
     });
-    let line = std::panic::catch_unwind(|| line_for(input.as_deref()))
-        .unwrap_or_else(|_| minimal_line());
+    let line =
+        std::panic::catch_unwind(|| line_for(input.as_deref())).unwrap_or_else(|_| minimal_line());
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{line}");
     let _ = out.flush();
@@ -59,7 +59,13 @@ fn line_for(input: Option<&[u8]>) -> String {
         .and_then(|b| serde_json::from_slice::<Value>(b).ok())
         .unwrap_or(Value::Null);
     let home = dirs::home_dir();
-    let info = gather(&v, home.as_deref(), crate::now_ms() / 1000, &local_hhmm, &git_info);
+    let info = gather(
+        &v,
+        home.as_deref(),
+        crate::now_ms() / 1000,
+        &local_hhmm,
+        &git_info,
+    );
     let line = render(&info);
     if line.is_empty() {
         minimal_line()
@@ -179,7 +185,9 @@ fn at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a Value> {
 }
 
 fn str_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
-    at(v, path).and_then(Value::as_str).filter(|s| !s.is_empty())
+    at(v, path)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
 }
 
 fn number(v: &Value) -> Option<f64> {
@@ -243,7 +251,11 @@ pub fn find_git_dir(dir: &Path) -> Option<PathBuf> {
             return None;
         }
         let p = Path::new(target);
-        return Some(if p.is_absolute() { p.to_path_buf() } else { d.join(p) });
+        return Some(if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            d.join(p)
+        });
     }
     None
 }
@@ -341,7 +353,10 @@ mod tests {
     }
 
     fn dirty_master(_: &Path) -> Option<Git> {
-        Some(Git { head: "master".into(), dirty: Some(true) })
+        Some(Git {
+            head: "master".into(),
+            dirty: Some(true),
+        })
     }
 
     const NOW: u64 = 1_764_440_000;
@@ -374,12 +389,18 @@ mod tests {
             strip_ansi(&l),
             "~/Developer/Remux (master*) · Opus 5.5 · ctx 7% · 5h 26% ↻21:50 · wk 71%"
         );
-        assert!(l.contains(&format!("{BOLD}~/Developer/Remux{RESET}")), "{l:?}");
+        assert!(
+            l.contains(&format!("{BOLD}~/Developer/Remux{RESET}")),
+            "{l:?}"
+        );
         assert!(l.contains(&format!("{CYAN}(master*){RESET}")), "{l:?}");
         assert!(l.contains(&format!("{MUTED}Opus 5.5{RESET}")), "{l:?}");
         // 71% is past the 70% warn line; nothing is red.
         assert!(l.contains(&format!("{AMBER}wk 71%{RESET}")), "{l:?}");
-        assert!(!l.contains("5h 26%{RESET}") || !l.contains(&format!("{AMBER}5h")), "{l:?}");
+        assert!(
+            !l.contains("5h 26%{RESET}") || !l.contains(&format!("{AMBER}5h")),
+            "{l:?}"
+        );
         assert!(!l.contains(RED), "{l:?}");
         assert!(!l.contains('\n'));
     }
@@ -393,11 +414,23 @@ mod tests {
         let v = json!({"rate_limits": {"seven_day": {"used_percentage": "12.5"}}});
         assert_eq!(strip_ansi(&line(&v, &no_git)), "wk 13%");
         let v = json!({"context_window": {"used_percentage": 50}, "rate_limits": {"five_hour": {"used_percentage": 3}}});
-        assert_eq!(strip_ansi(&line(&v, &no_git)), "ctx 50% · 5h 3%", "no reset time → no ↻");
+        assert_eq!(
+            strip_ansi(&line(&v, &no_git)),
+            "ctx 50% · 5h 3%",
+            "no reset time → no ↻"
+        );
         // Clean repo: no star; unknown dirty: no star.
         for dirty in [Some(false), None] {
-            let g = move |_: &Path| Some(Git { head: "dev".into(), dirty });
-            assert_eq!(strip_ansi(&line(&json!({"cwd": "/Users/sam"}), &g)), "~ (dev)");
+            let g = move |_: &Path| {
+                Some(Git {
+                    head: "dev".into(),
+                    dirty,
+                })
+            };
+            assert_eq!(
+                strip_ansi(&line(&json!({"cwd": "/Users/sam"}), &g)),
+                "~ (dev)"
+            );
         }
         // A reset in the past is not shown.
         let mut v = full();
@@ -418,13 +451,19 @@ mod tests {
         assert!(!l.contains(AMBER) && !l.contains(RED), "{l:?}");
         let l = at(70.0, 69.6);
         assert!(l.contains(&format!("{AMBER}5h 70%{RESET}")), "{l:?}");
-        assert!(l.contains(&format!("{AMBER}wk 70%{RESET}")), "rounded value decides: {l:?}");
+        assert!(
+            l.contains(&format!("{AMBER}wk 70%{RESET}")),
+            "rounded value decides: {l:?}"
+        );
         let l = at(89.4, 90.0);
         assert!(l.contains(&format!("{AMBER}5h 89%{RESET}")), "{l:?}");
         assert!(l.contains(&format!("{RED}wk 90%{RESET}")), "{l:?}");
         let l = at(100.0, 150.0);
         assert!(l.contains(&format!("{RED}5h 100%{RESET}")), "{l:?}");
-        assert!(l.contains(&format!("{RED}wk 100%{RESET}")), "clamped: {l:?}");
+        assert!(
+            l.contains(&format!("{RED}wk 100%{RESET}")),
+            "clamped: {l:?}"
+        );
         // ctx is never coloured.
         let l = line(&json!({"context_window": {"used_percentage": 99}}), &no_git);
         assert_eq!(l, "ctx 99%");
@@ -450,14 +489,22 @@ mod tests {
         let sub = d.path().join("a/b");
         std::fs::create_dir_all(&sub).unwrap();
         assert_eq!(git_head(d.path()).as_deref(), Some("feature/x"));
-        assert_eq!(git_head(&sub).as_deref(), Some("feature/x"), "found from a subdir");
+        assert_eq!(
+            git_head(&sub).as_deref(),
+            Some("feature/x"),
+            "found from a subdir"
+        );
     }
 
     #[test]
     fn git_head_detached_is_short_sha() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join(".git")).unwrap();
-        std::fs::write(d.path().join(".git/HEAD"), "0123456789abcdef0123456789abcdef01234567\n").unwrap();
+        std::fs::write(
+            d.path().join(".git/HEAD"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        )
+        .unwrap();
         assert_eq!(git_head(d.path()).as_deref(), Some("0123456"));
         std::fs::write(d.path().join(".git/HEAD"), "garbage\n").unwrap();
         assert_eq!(git_head(d.path()), None);
@@ -489,14 +536,26 @@ mod tests {
     fn no_repo_no_branch() {
         let d = tempfile::tempdir().unwrap();
         // tempdirs live under /var/folders or /tmp, never inside a repo.
-        assert_eq!(find_git_dir(d.path()).filter(|g| g.starts_with(d.path())), None);
+        assert_eq!(
+            find_git_dir(d.path()).filter(|g| g.starts_with(d.path())),
+            None
+        );
     }
 
     fn git(dir: &Path, args: &[&str]) -> bool {
         Command::new("git")
             .arg("-C")
             .arg(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
             .args(args)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")

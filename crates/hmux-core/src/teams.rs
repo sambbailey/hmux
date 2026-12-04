@@ -29,11 +29,15 @@ pub struct Team {
 }
 
 fn str_of(v: &Value, key: &str) -> Option<String> {
-    v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from)
+    v.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
 }
 
 fn is_pane_id(s: &str) -> bool {
-    s.strip_prefix('%').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+    s.strip_prefix('%')
+        .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn parse_member(v: &Value) -> Option<Member> {
@@ -64,7 +68,12 @@ pub fn parse_team(json: &str) -> Option<Team> {
         .and_then(|p| p.get("pid"))
         .and_then(Value::as_u64)
         .and_then(|p| u32::try_from(p).ok());
-    Some(Team { name: str_of(&v, "name")?, lead_session_id: str_of(&v, "leadSessionId")?, lead_pid, members })
+    Some(Team {
+        name: str_of(&v, "name")?,
+        lead_session_id: str_of(&v, "leadSessionId")?,
+        lead_pid,
+        members,
+    })
 }
 
 /// The team whose lead process is `pid`: how hmux finds a team when its stored
@@ -122,7 +131,10 @@ mod tests {
     fn parse_rejects_garbage_and_missing_fields() {
         assert!(parse_team("not json").is_none());
         assert!(parse_team("{}").is_none());
-        assert!(parse_team(r#"{"name":"x","members":[]}"#).is_none(), "no leadSessionId");
+        assert!(
+            parse_team(r#"{"name":"x","members":[]}"#).is_none(),
+            "no leadSessionId"
+        );
         let empty = parse_team(r#"{"name":"x","leadSessionId":"s","members":"nope"}"#).unwrap();
         assert!(empty.members.is_empty());
     }
@@ -132,7 +144,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("session-aaaa1111");
         std::fs::create_dir_all(&p).unwrap();
-        let c = CONFIG.replace("\"members\"", "\"leadProcess\":{\"pid\":4242,\"x\":1},\"members\"");
+        let c = CONFIG.replace(
+            "\"members\"",
+            "\"leadProcess\":{\"pid\":4242,\"x\":1},\"members\"",
+        );
         std::fs::write(p.join("config.json"), &c).unwrap();
         assert_eq!(parse_team(&c).unwrap().lead_pid, Some(4242));
         assert_eq!(parse_team(CONFIG).unwrap().lead_pid, None);
@@ -143,10 +158,15 @@ mod tests {
     #[test]
     fn find_team_matches_lead_session_and_ignores_others() {
         let dir = tempfile::tempdir().unwrap();
-        for (d, sess) in [("session-aaaa1111", "aaaa1111-x"), ("session-bbbb2222", "bbbb2222-y")] {
+        for (d, sess) in [
+            ("session-aaaa1111", "aaaa1111-x"),
+            ("session-bbbb2222", "bbbb2222-y"),
+        ] {
             let p = dir.path().join(d);
             std::fs::create_dir_all(&p).unwrap();
-            let c = CONFIG.replace("8914c97b-693a-41a1-8872-672f75721ebf", sess).replace("session-8914c97b", d);
+            let c = CONFIG
+                .replace("8914c97b-693a-41a1-8872-672f75721ebf", sess)
+                .replace("session-8914c97b", d);
             std::fs::write(p.join("config.json"), c).unwrap();
         }
         std::fs::create_dir_all(dir.path().join("session-broken")).unwrap();

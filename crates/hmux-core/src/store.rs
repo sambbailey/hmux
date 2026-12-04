@@ -251,7 +251,9 @@ fn validate_name(what: &str, name: &str) -> anyhow::Result<String> {
         return Err(anyhow!("{what} name cannot be empty"));
     }
     if name.chars().count() > MAX_AGENT_NAME {
-        return Err(anyhow!("{what} name is longer than {MAX_AGENT_NAME} characters"));
+        return Err(anyhow!(
+            "{what} name is longer than {MAX_AGENT_NAME} characters"
+        ));
     }
     // Names end up in tab-separated CLI output, log lines and terminal
     // titles: no newlines, tabs, escapes or other control characters.
@@ -357,9 +359,9 @@ impl Store {
     /// Index of the workspace at canonical path `canon`. Stored paths may
     /// predate canonical storage, so each is compared in canonical form too.
     fn position_by_path(&self, canon: &Path) -> Option<usize> {
-        self.workspaces
-            .iter()
-            .position(|w| w.path == canon || std::fs::canonicalize(&w.path).is_ok_and(|p| p == canon))
+        self.workspaces.iter().position(|w| {
+            w.path == canon || std::fs::canonicalize(&w.path).is_ok_and(|p| p == canon)
+        })
     }
 
     /// Make sure the built-in Home workspace exists at `home`: adopt the
@@ -446,7 +448,9 @@ impl Store {
                 .iter()
                 .all(|id| seen.insert(id) && self.workspace(id).is_some());
         if !ok {
-            return Err(anyhow!("reorder ids must be a permutation of the workspace ids"));
+            return Err(anyhow!(
+                "reorder ids must be a permutation of the workspace ids"
+            ));
         }
         let mut old = std::mem::take(&mut self.workspaces);
         for id in ids {
@@ -454,7 +458,12 @@ impl Store {
             self.workspaces.push(old.swap_remove(i));
         }
         // Home always stays first.
-        if let Some(i) = self.workspaces.iter().position(|w| self.is_home(w)).filter(|&i| i != 0) {
+        if let Some(i) = self
+            .workspaces
+            .iter()
+            .position(|w| self.is_home(w))
+            .filter(|&i| i != 0)
+        {
             let w = self.workspaces.remove(i);
             self.workspaces.insert(0, w);
         }
@@ -549,19 +558,36 @@ impl Store {
 
     /// Add an ACP agent (`agent`, e.g. `"claude"`) named `name`, or
     /// "Claude" by default. It has no tmux session.
-    pub fn add_acp_agent(&mut self, ws: &WorkspaceId, name: Option<&str>, agent: &str) -> anyhow::Result<AgentId> {
+    pub fn add_acp_agent(
+        &mut self,
+        ws: &WorkspaceId,
+        name: Option<&str>,
+        agent: &str,
+    ) -> anyhow::Result<AgentId> {
         let id = self.add_agent(ws, Some(name.unwrap_or("Claude")), AgentKind::Acp)?;
         let a = self.agent_mut(&id).expect("just added");
         a.session = String::new();
-        a.acp = Some(AcpAgentInfo { agent: agent.to_string(), ..Default::default() });
+        a.acp = Some(AcpAgentInfo {
+            agent: agent.to_string(),
+            ..Default::default()
+        });
         Ok(id)
     }
 
     /// Add a subagent of the Claude tab `parent`: an ACP agent in the same
     /// workspace, named `name` (a repeat among the parent's subagents gets
     /// " 2", " 3", ...).
-    pub fn add_acp_subagent(&mut self, ws: &WorkspaceId, parent: &AgentId, name: &str) -> anyhow::Result<AgentId> {
-        let taken: Vec<String> = self.subagents_of(parent).iter().map(|a| a.name.clone()).collect();
+    pub fn add_acp_subagent(
+        &mut self,
+        ws: &WorkspaceId,
+        parent: &AgentId,
+        name: &str,
+    ) -> anyhow::Result<AgentId> {
+        let taken: Vec<String> = self
+            .subagents_of(parent)
+            .iter()
+            .map(|a| a.name.clone())
+            .collect();
         let unique = std::iter::once(name.to_string())
             .chain((2..).map(|n| format!("{name} {n}")))
             .find(|c| !taken.contains(c))
@@ -578,7 +604,9 @@ impl Store {
         self.workspaces
             .iter()
             .flat_map(|w| w.agents.iter())
-            .filter(|a| a.acp.as_ref().and_then(|i| i.parent_id.as_deref()) == Some(parent.0.as_str()))
+            .filter(|a| {
+                a.acp.as_ref().and_then(|i| i.parent_id.as_deref()) == Some(parent.0.as_str())
+            })
             .collect()
     }
 
@@ -633,7 +661,9 @@ impl Store {
     /// characters. Returns the stored name.
     pub fn rename_agent(&mut self, id: &AgentId, name: &str) -> anyhow::Result<String> {
         let name = validate_agent_name(name)?;
-        let a = self.agent_mut(id).ok_or_else(|| anyhow!("unknown agent {id}"))?;
+        let a = self
+            .agent_mut(id)
+            .ok_or_else(|| anyhow!("unknown agent {id}"))?;
         a.name = name.clone();
         Ok(name)
     }
@@ -707,13 +737,17 @@ impl Store {
     /// Claude Code's default; anything else must be a
     /// [`crate::models::valid_model`]. Returns whether it changed.
     pub fn set_model_choice(&mut self, id: &AgentId, choice: Option<&str>) -> anyhow::Result<bool> {
-        let choice = choice.map(str::trim).filter(|c| !c.is_empty() && *c != "default");
+        let choice = choice
+            .map(str::trim)
+            .filter(|c| !c.is_empty() && *c != "default");
         if let Some(c) = choice {
             if !crate::models::valid_model(c) {
                 return Err(anyhow!("invalid model {c:?}"));
             }
         }
-        let a = self.agent_mut(id).ok_or_else(|| anyhow!("unknown agent {id}"))?;
+        let a = self
+            .agent_mut(id)
+            .ok_or_else(|| anyhow!("unknown agent {id}"))?;
         if a.model_choice.as_deref() == choice {
             return Ok(false);
         }
@@ -748,7 +782,10 @@ impl Store {
             if a.has_tmux() && !live_sessions.contains(&a.session) && a.status != Status::Stopped {
                 a.status = Status::Stopped;
                 a.status_changed_ms = now;
-            } else if a.has_tmux() && live_sessions.contains(&a.session) && a.status == Status::Stopped {
+            } else if a.has_tmux()
+                && live_sessions.contains(&a.session)
+                && a.status == Status::Stopped
+            {
                 // Wrongly stopped (a check that raced its creation): the session is alive.
                 a.status = Status::Idle;
                 a.status_changed_ms = now;
@@ -797,19 +834,24 @@ mod tests {
         assert!(!d.path().join("store.json.tmp").exists());
         let s2 = Store::load(&d.path().join("store.json")).unwrap();
         assert_eq!(s2.workspaces, s.workspaces);
-        assert_eq!(s2.agent(&a).unwrap().claude_session_id.as_deref(), Some("sid"));
+        assert_eq!(
+            s2.agent(&a).unwrap().claude_session_id.as_deref(),
+            Some("sid")
+        );
     }
 
     #[test]
     fn old_store_json_without_new_fields_loads() {
-        let info: AcpAgentInfo = serde_json::from_str(r#"{"agent":"claude","session_id":"s1"}"#).unwrap();
+        let info: AcpAgentInfo =
+            serde_json::from_str(r#"{"agent":"claude","session_id":"s1"}"#).unwrap();
         assert_eq!(info.parent_id, None);
         assert!(info.pending_notes.is_empty() && info.pending_wakes.is_empty());
     }
 
     #[test]
     fn acp_info_new_fields_default_and_roundtrip() {
-        let info: AcpAgentInfo = serde_json::from_str(r#"{"agent":"claude","session_id":"s1"}"#).unwrap();
+        let info: AcpAgentInfo =
+            serde_json::from_str(r#"{"agent":"claude","session_id":"s1"}"#).unwrap();
         assert!(!info.teammate && !info.ended);
         assert_eq!(info.worktree, None);
         assert!(info.team_tasks.is_empty());
@@ -820,7 +862,12 @@ mod tests {
         let full = AcpAgentInfo {
             teammate: true,
             ended: true,
-            worktree: Some(AgentWorktree { path: "/w".into(), branch: "b".into(), base: "abc".into(), subdir: PathBuf::new() }),
+            worktree: Some(AgentWorktree {
+                path: "/w".into(),
+                branch: "b".into(),
+                base: "abc".into(),
+                subdir: PathBuf::new(),
+            }),
             team_tasks: vec![crate::team_tasks::TeamTask {
                 id: 1,
                 title: "t".into(),
@@ -831,7 +878,8 @@ mod tests {
             }],
             ..Default::default()
         };
-        let back: AcpAgentInfo = serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
+        let back: AcpAgentInfo =
+            serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
         assert_eq!(back, full);
     }
 
@@ -839,34 +887,73 @@ mod tests {
     fn in_flight_is_absent_by_default_and_restores_in_front() {
         let mut old: AcpAgentInfo = serde_json::from_str(r#"{"agent":"claude"}"#).unwrap();
         assert!(old.in_flight.is_empty());
-        assert!(serde_json::to_value(&old).unwrap().get("in_flight").is_none(), "no key when unset");
+        assert!(
+            serde_json::to_value(&old)
+                .unwrap()
+                .get("in_flight")
+                .is_none(),
+            "no key when unset"
+        );
         old.pending_wakes = vec!["new".into()];
-        old.in_flight = vec![InFlight { prompt_id: 4, wakes: vec!["old".into()], notes: vec![] }];
-        let back: AcpAgentInfo = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+        old.in_flight = vec![InFlight {
+            prompt_id: 4,
+            wakes: vec!["old".into()],
+            notes: vec![],
+        }];
+        let back: AcpAgentInfo =
+            serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
         assert_eq!(back, old);
         assert!(old.restore_in_flight());
-        assert_eq!(old.pending_wakes, vec!["old".to_string(), "new".to_string()]);
+        assert_eq!(
+            old.pending_wakes,
+            vec!["old".to_string(), "new".to_string()]
+        );
         assert!(old.in_flight.is_empty() && !old.restore_in_flight());
     }
 
     #[test]
     fn persisted_turn_defaults_to_none_and_round_trips() {
-        let old: AcpAgentInfo = serde_json::from_str(r#"{"agent":"claude","session_id":"s1","parent_id":"a1"}"#).unwrap();
+        let old: AcpAgentInfo =
+            serde_json::from_str(r#"{"agent":"claude","session_id":"s1","parent_id":"a1"}"#)
+                .unwrap();
         assert_eq!(old.turn, None);
-        assert!(serde_json::to_value(&old).unwrap().get("turn").is_none(), "no key when unset");
-        let with = AcpAgentInfo { turn: Some(PersistedTurn { origin: "lead".into(), prompt_id: 7 }), ..old };
+        assert!(
+            serde_json::to_value(&old).unwrap().get("turn").is_none(),
+            "no key when unset"
+        );
+        let with = AcpAgentInfo {
+            turn: Some(PersistedTurn {
+                origin: "lead".into(),
+                prompt_id: 7,
+            }),
+            ..old
+        };
         let raw = serde_json::to_string(&with).unwrap();
-        assert!(raw.contains(r#""turn":{"origin":"lead","prompt_id":7}"#), "{raw}");
+        assert!(
+            raw.contains(r#""turn":{"origin":"lead","prompt_id":7}"#),
+            "{raw}"
+        );
         let back: AcpAgentInfo = serde_json::from_str(&raw).unwrap();
         assert_eq!(back, with);
     }
 
     #[test]
     fn owner_touched_defaults_to_false_and_round_trips() {
-        let old: AcpAgentInfo = serde_json::from_str(r#"{"agent":"claude","session_id":"s1","parent_id":"a1"}"#).unwrap();
+        let old: AcpAgentInfo =
+            serde_json::from_str(r#"{"agent":"claude","session_id":"s1","parent_id":"a1"}"#)
+                .unwrap();
         assert!(!old.owner_touched);
-        assert!(serde_json::to_value(&old).unwrap().get("owner_touched").is_none(), "no key when unset");
-        let with = AcpAgentInfo { owner_touched: true, ..old };
+        assert!(
+            serde_json::to_value(&old)
+                .unwrap()
+                .get("owner_touched")
+                .is_none(),
+            "no key when unset"
+        );
+        let with = AcpAgentInfo {
+            owner_touched: true,
+            ..old
+        };
         let raw = serde_json::to_string(&with).unwrap();
         assert!(raw.contains(r#""owner_touched":true"#), "{raw}");
         let back: AcpAgentInfo = serde_json::from_str(&raw).unwrap();
@@ -883,8 +970,21 @@ mod tests {
         let b = s.add_acp_subagent(&ws, &lead, "tests").unwrap();
         assert_eq!(s.agent(&a).unwrap().name, "tests");
         assert_eq!(s.agent(&b).unwrap().name, "tests 2");
-        assert_eq!(s.agent(&a).unwrap().acp.as_ref().unwrap().parent_id.as_deref(), Some(lead.0.as_str()));
-        let names: Vec<_> = s.subagents_of(&lead).iter().map(|a| a.name.clone()).collect();
+        assert_eq!(
+            s.agent(&a)
+                .unwrap()
+                .acp
+                .as_ref()
+                .unwrap()
+                .parent_id
+                .as_deref(),
+            Some(lead.0.as_str())
+        );
+        let names: Vec<_> = s
+            .subagents_of(&lead)
+            .iter()
+            .map(|a| a.name.clone())
+            .collect();
         assert_eq!(names, vec!["tests", "tests 2"]);
     }
 
@@ -915,7 +1015,13 @@ mod tests {
         assert_eq!(ag.name, "Claude");
         assert_eq!(ag.session, "");
         assert!(!ag.has_tmux());
-        assert_eq!(ag.acp, Some(AcpAgentInfo { agent: "claude".into(), ..Default::default() }));
+        assert_eq!(
+            ag.acp,
+            Some(AcpAgentInfo {
+                agent: "claude".into(),
+                ..Default::default()
+            })
+        );
         let raw = std::fs::read_to_string(d.path().join("store.json")).unwrap();
         assert!(raw.contains("\"kind\": \"acp\""), "{raw}");
     }
@@ -943,7 +1049,16 @@ mod tests {
         assert_eq!(s.agent(&a).unwrap().name, "mine");
         assert!(s.set_acp_session_id(&a, Some("sid-1")));
         assert!(!s.set_acp_session_id(&a, Some("sid-1")));
-        assert_eq!(s.agent(&a).unwrap().acp.as_ref().unwrap().session_id.as_deref(), Some("sid-1"));
+        assert_eq!(
+            s.agent(&a)
+                .unwrap()
+                .acp
+                .as_ref()
+                .unwrap()
+                .session_id
+                .as_deref(),
+            Some("sid-1")
+        );
         let c = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
         assert!(!s.set_acp_session_id(&c, Some("x")), "not an ACP agent");
     }
@@ -1019,7 +1134,11 @@ mod tests {
         let max = "é".repeat(MAX_AGENT_NAME);
         assert_eq!(s.rename_agent(&a, &max).unwrap(), max);
         assert!(s.rename_agent(&AgentId("anope00".into()), "x").is_err());
-        assert_eq!(s.agent(&a).unwrap().name, max, "failed renames change nothing");
+        assert_eq!(
+            s.agent(&a).unwrap().name,
+            max,
+            "failed renames change nothing"
+        );
     }
 
     #[test]
@@ -1070,7 +1189,10 @@ mod tests {
         let a = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
         assert_eq!(s.agent(&a).unwrap().model, None);
         assert!(s.set_agent_model(&a, Some("claude-opus-5-5"), Some("Opus 5.5")));
-        assert!(!s.set_agent_model(&a, Some("claude-opus-5-5"), Some("Opus 5.5")), "unchanged");
+        assert!(
+            !s.set_agent_model(&a, Some("claude-opus-5-5"), Some("Opus 5.5")),
+            "unchanged"
+        );
         assert!(!s.set_agent_model(&a, Some(""), None), "blank ignored");
         assert!(!s.set_agent_model(&AgentId("nope".into()), Some("x"), None));
         s.save().unwrap();
@@ -1086,13 +1208,24 @@ mod tests {
         let mut s = store_in(&d);
         let ws = s.add_workspace("p", d.path()).unwrap().0;
         let a = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
-        assert_eq!(s.agent(&a).unwrap().model_choice, None, "new agent: Default");
+        assert_eq!(
+            s.agent(&a).unwrap().model_choice,
+            None,
+            "new agent: Default"
+        );
         assert!(s.set_model_choice(&a, Some("claude-haiku-4-5")).unwrap());
-        assert!(!s.set_model_choice(&a, Some("claude-haiku-4-5")).unwrap(), "unchanged");
+        assert!(
+            !s.set_model_choice(&a, Some("claude-haiku-4-5")).unwrap(),
+            "unchanged"
+        );
         assert!(s.set_model_choice(&a, Some("opus")).unwrap());
         assert!(s.set_model_choice(&a, Some("claude-x; rm -rf")).is_err());
         assert!(s.set_model_choice(&AgentId("nope".into()), None).is_err());
-        assert_eq!(s.agent(&a).unwrap().model_choice.as_deref(), Some("opus"), "invalid left it alone");
+        assert_eq!(
+            s.agent(&a).unwrap().model_choice.as_deref(),
+            Some("opus"),
+            "invalid left it alone"
+        );
         s.save().unwrap();
         let mut s2 = Store::load(&d.path().join("store.json")).unwrap();
         assert_eq!(s2.agent(&a).unwrap().model_choice.as_deref(), Some("opus"));
@@ -1163,7 +1296,10 @@ mod tests {
         assert!(new_session.starts_with("hmx-"), "{new_session}");
         let old = AgentId("aabc123".into());
         let live = vec!["agm-wabc123-aabc123".to_string(), new_session.clone()];
-        assert!(s.reconcile(&live).is_empty(), "both are known, none orphaned");
+        assert!(
+            s.reconcile(&live).is_empty(),
+            "both are known, none orphaned"
+        );
         assert_eq!(s.agent(&old).unwrap().status, Status::Running);
         s.save().unwrap();
         let s2 = Store::load(&p).unwrap();
@@ -1195,7 +1331,10 @@ mod tests {
             "mvy-wabc123-adef456".to_string(),
             new_session.clone(),
         ];
-        assert!(s.reconcile(&live).is_empty(), "all are known, none orphaned");
+        assert!(
+            s.reconcile(&live).is_empty(),
+            "all are known, none orphaned"
+        );
         let mvy = AgentId("adef456".into());
         assert_eq!(s.agent(&mvy).unwrap().status, Status::Running);
         s.save().unwrap();
@@ -1261,9 +1400,17 @@ mod tests {
         let (mut s, w) = three(&d);
         s.select_workspace(&w[1]).unwrap();
         assert_eq!(s.remove_workspace(&w[1]).unwrap().id, w[1]);
-        assert_eq!(s.selected_workspace_id, Some(w[2].clone()), "next at same index");
+        assert_eq!(
+            s.selected_workspace_id,
+            Some(w[2].clone()),
+            "next at same index"
+        );
         assert_eq!(s.remove_workspace(&w[2]).unwrap().id, w[2]);
-        assert_eq!(s.selected_workspace_id, Some(w[0].clone()), "last removed -> previous");
+        assert_eq!(
+            s.selected_workspace_id,
+            Some(w[0].clone()),
+            "last removed -> previous"
+        );
         s.remove_workspace(&w[0]).unwrap();
         assert_eq!(s.selected_workspace_id, None, "only removed -> none");
         assert!(s.remove_workspace(&w[0]).is_none());
@@ -1285,29 +1432,44 @@ mod tests {
         assert!(s.rename_workspace(&w[0], "").is_err());
         assert!(s.rename_workspace(&w[0], "   ").is_err());
         assert!(s.rename_workspace(&w[0], &"x".repeat(41)).is_err());
-        assert_eq!(s.workspace(&w[0]).unwrap().name, "a", "failed renames change nothing");
+        assert_eq!(
+            s.workspace(&w[0]).unwrap().name,
+            "a",
+            "failed renames change nothing"
+        );
         s.rename_workspace(&w[0], "  X ").unwrap();
         assert_eq!(s.workspace(&w[0]).unwrap().name, "X");
         let max = "é".repeat(MAX_AGENT_NAME);
         s.rename_workspace(&w[0], &max).unwrap();
         assert_eq!(s.workspace(&w[0]).unwrap().name, max);
-        assert!(s.rename_workspace(&WorkspaceId("wnope00".into()), "x").is_err());
+        assert!(s
+            .rename_workspace(&WorkspaceId("wnope00".into()), "x")
+            .is_err());
     }
 
     #[test]
     fn reorder_requires_permutation() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, w) = three(&d);
-        assert!(s.reorder_workspaces(&[w[0].clone(), w[1].clone()]).is_err(), "missing");
-        assert!(s
-            .reorder_workspaces(&[w[0].clone(), w[0].clone(), w[1].clone()])
-            .is_err(), "duplicate");
-        assert!(s
-            .reorder_workspaces(&[w[0].clone(), w[1].clone(), WorkspaceId("wnope00".into())])
-            .is_err(), "unknown");
-        assert!(s
-            .reorder_workspaces(&[w[0].clone(), w[1].clone(), w[2].clone(), w[2].clone()])
-            .is_err(), "too many");
+        assert!(
+            s.reorder_workspaces(&[w[0].clone(), w[1].clone()]).is_err(),
+            "missing"
+        );
+        assert!(
+            s.reorder_workspaces(&[w[0].clone(), w[0].clone(), w[1].clone()])
+                .is_err(),
+            "duplicate"
+        );
+        assert!(
+            s.reorder_workspaces(&[w[0].clone(), w[1].clone(), WorkspaceId("wnope00".into())])
+                .is_err(),
+            "unknown"
+        );
+        assert!(
+            s.reorder_workspaces(&[w[0].clone(), w[1].clone(), w[2].clone(), w[2].clone()])
+                .is_err(),
+            "too many"
+        );
         assert_eq!(ids(&s), w, "failed reorders change nothing");
         let new = vec![w[2].clone(), w[0].clone(), w[1].clone()];
         s.reorder_workspaces(&new).unwrap();
@@ -1330,16 +1492,30 @@ mod tests {
         assert_eq!(empty.resolve_selection(), (None, None));
 
         let (mut s, w) = three(&d);
-        assert_eq!(s.resolve_selection(), (Some(w[0].clone()), None), "nothing selected");
+        assert_eq!(
+            s.resolve_selection(),
+            (Some(w[0].clone()), None),
+            "nothing selected"
+        );
         let a1 = s.add_agent(&w[1], None, AgentKind::Claude).unwrap();
         let a2 = s.add_agent(&w[1], None, AgentKind::Claude).unwrap();
         s.select_workspace(&w[1]).unwrap();
-        assert_eq!(s.resolve_selection(), (Some(w[1].clone()), Some(a1.clone())), "first agent");
+        assert_eq!(
+            s.resolve_selection(),
+            (Some(w[1].clone()), Some(a1.clone())),
+            "first agent"
+        );
         s.set_last_agent(&w[1], Some(&a2));
-        assert_eq!(s.resolve_selection(), (Some(w[1].clone()), Some(a2.clone())));
+        assert_eq!(
+            s.resolve_selection(),
+            (Some(w[1].clone()), Some(a2.clone()))
+        );
         // Stale last agent (hand-edited store).
         s.workspaces[1].last_agent_id = Some(AgentId("agone00".into()));
-        assert_eq!(s.resolve_selection(), (Some(w[1].clone()), Some(a1.clone())));
+        assert_eq!(
+            s.resolve_selection(),
+            (Some(w[1].clone()), Some(a1.clone()))
+        );
         // Last agent that lives in another workspace is not valid here.
         let other = s.add_agent(&w[2], None, AgentKind::Claude).unwrap();
         s.workspaces[1].last_agent_id = Some(other);
@@ -1357,7 +1533,11 @@ mod tests {
         let a2 = s.add_agent(&w[0], None, AgentKind::Claude).unwrap();
         s.set_last_agent(&w[0], Some(&a1));
         s.remove_agent(&a2).unwrap();
-        assert_eq!(s.workspaces[0].last_agent_id, Some(a1.clone()), "other agent: kept");
+        assert_eq!(
+            s.workspaces[0].last_agent_id,
+            Some(a1.clone()),
+            "other agent: kept"
+        );
         s.remove_agent(&a1).unwrap();
         assert_eq!(s.workspaces[0].last_agent_id, None);
         s.set_last_agent(&w[0], None);
@@ -1391,16 +1571,25 @@ mod tests {
         assert_eq!(s.workspaces.len(), 1);
         assert_eq!(s.workspaces[0].last_agent_id, None);
         assert_eq!(s.selected_workspace_id, None);
-        assert!(!s.workspaces[0].agents[0].claude_active, "missing claude_active defaults off");
+        assert!(
+            !s.workspaces[0].agents[0].claude_active,
+            "missing claude_active defaults off"
+        );
         assert_eq!(
             s.resolve_selection(),
-            (Some(WorkspaceId("wabc123".into())), Some(AgentId("aabc123".into())))
+            (
+                Some(WorkspaceId("wabc123".into())),
+                Some(AgentId("aabc123".into()))
+            )
         );
     }
 
     #[test]
     fn status_serializes_snake() {
-        assert_eq!(serde_json::to_string(&Status::NeedsYou).unwrap(), "\"needs_you\"");
+        assert_eq!(
+            serde_json::to_string(&Status::NeedsYou).unwrap(),
+            "\"needs_you\""
+        );
         assert_eq!(serde_json::to_string(&Status::Idle).unwrap(), "\"idle\"");
     }
 
@@ -1425,7 +1614,10 @@ mod tests {
         let a = s.add_agent(&ws, None, AgentKind::Shell).unwrap();
         s.agent_mut(&a).unwrap().created_by = Some("agent 1".into());
         s.save().unwrap();
-        assert_eq!(store_in(&d).agent(&a).unwrap().created_by.as_deref(), Some("agent 1"));
+        assert_eq!(
+            store_in(&d).agent(&a).unwrap().created_by.as_deref(),
+            Some("agent 1")
+        );
     }
 
     #[test]
@@ -1472,8 +1664,14 @@ mod tests {
         let a = s.add_agent(&ws, None, AgentKind::Claude).unwrap();
         assert_eq!(s.agent(&a).unwrap().effort, None);
         assert!(s.set_agent_effort(&a, "high"));
-        assert!(!s.set_agent_effort(&a, "high"), "same level, already live: no change");
-        assert!(!s.set_agent_effort(&a, "ultracode"), "unknown level ignored");
+        assert!(
+            !s.set_agent_effort(&a, "high"),
+            "same level, already live: no change"
+        );
+        assert!(
+            !s.set_agent_effort(&a, "ultracode"),
+            "unknown level ignored"
+        );
         assert!(!s.set_agent_effort(&AgentId("nope".into()), "low"));
         assert_eq!(s.agent(&a).unwrap().effort.as_deref(), Some("high"));
         assert!(s.set_agent_effort(&a, "max"));
@@ -1491,7 +1689,10 @@ mod tests {
         assert_eq!(store_in(&d).agent(&a).unwrap().effort, None);
         s.set_agent_effort(&a, "low");
         s.save().unwrap();
-        assert_eq!(store_in(&d).agent(&a).unwrap().effort.as_deref(), Some("low"));
+        assert_eq!(
+            store_in(&d).agent(&a).unwrap().effort.as_deref(),
+            Some("low")
+        );
     }
 
     #[test]
@@ -1506,8 +1707,15 @@ mod tests {
         assert!(s.clear_agent_effort_live(&a), "was live");
         assert!(!s.clear_agent_effort_live(&a), "already not live");
         let ag = s.agent(&a).unwrap();
-        assert_eq!((ag.live_effort(), ag.effort.as_deref()), (None, Some("high")), "kept for restart");
-        assert!(s.set_agent_effort(&a, "high"), "reported again: live flips back, so a change");
+        assert_eq!(
+            (ag.live_effort(), ag.effort.as_deref()),
+            (None, Some("high")),
+            "kept for restart"
+        );
+        assert!(
+            s.set_agent_effort(&a, "high"),
+            "reported again: live flips back, so a change"
+        );
         assert_eq!(s.agent(&a).unwrap().live_effort(), Some("high"));
     }
 
@@ -1520,19 +1728,42 @@ mod tests {
         s.set_agent_effort(&a, "low");
         s.save().unwrap();
         let ag = store_in(&d).agent(&a).unwrap().clone();
-        assert_eq!((ag.effort.as_deref(), ag.live_effort()), (Some("low"), None), "after a relaunch: remembered, not live");
+        assert_eq!(
+            (ag.effort.as_deref(), ag.live_effort()),
+            (Some("low"), None),
+            "after a relaunch: remembered, not live"
+        );
     }
 
     #[test]
     fn names_with_control_characters_are_rejected() {
-        for bad in ["a\nb", "a\tb", "esc\x1b[31mRED", "bell\x07", "del\x7f", "nel\u{85}x", "nul\0x", "cr\rx"] {
+        for bad in [
+            "a\nb",
+            "a\tb",
+            "esc\x1b[31mRED",
+            "bell\x07",
+            "del\x7f",
+            "nel\u{85}x",
+            "nul\0x",
+            "cr\rx",
+        ] {
             assert!(validate_agent_name(bad).is_err(), "agent {bad:?}");
             assert!(validate_workspace_name(bad).is_err(), "workspace {bad:?}");
         }
-        for ok in ["dev server", "ünïcode ✓", "emoji 🚀", "tabs-and-spaces", "  padded  "] {
+        for ok in [
+            "dev server",
+            "ünïcode ✓",
+            "emoji 🚀",
+            "tabs-and-spaces",
+            "  padded  ",
+        ] {
             assert!(validate_agent_name(ok).is_ok(), "{ok:?}");
         }
-        assert_eq!(validate_agent_name("  trimmed \n").unwrap(), "trimmed", "edge whitespace still trims");
+        assert_eq!(
+            validate_agent_name("  trimmed \n").unwrap(),
+            "trimmed",
+            "edge whitespace still trims"
+        );
     }
 
     #[test]
@@ -1554,10 +1785,16 @@ mod tests {
         assert_eq!(s.agent(&a).unwrap().context_pct, None);
         assert!(s.set_agent_context(&a, Some(6.4)));
         assert_eq!(s.agent(&a).unwrap().context_pct, Some(6), "whole percent");
-        assert!(!s.set_agent_context(&a, Some(6.3)), "rounds to the same value: no change");
+        assert!(
+            !s.set_agent_context(&a, Some(6.3)),
+            "rounds to the same value: no change"
+        );
         assert!(s.set_agent_context(&a, Some(6.6)));
         assert_eq!(s.agent(&a).unwrap().context_pct, Some(7));
-        assert!(s.set_agent_context(&a, Some(0.0)), "0% is a value, not none");
+        assert!(
+            s.set_agent_context(&a, Some(0.0)),
+            "0% is a value, not none"
+        );
         assert_eq!(s.agent(&a).unwrap().context_pct, Some(0));
         assert!(s.set_agent_context(&a, None), "cleared");
         assert!(!s.set_agent_context(&a, None), "already none");
@@ -1670,7 +1907,8 @@ mod tests {
         let h = s.home_id().unwrap();
         let a = s.add_workspace("a", &mkdir(&d, "a")).unwrap().0;
         let b = s.add_workspace("b", &mkdir(&d, "b")).unwrap().0;
-        s.reorder_workspaces(&[b.clone(), h.clone(), a.clone()]).unwrap();
+        s.reorder_workspaces(&[b.clone(), h.clone(), a.clone()])
+            .unwrap();
         let ids: Vec<_> = s.workspaces.iter().map(|w| w.id.clone()).collect();
         assert_eq!(ids, vec![h, b, a]);
     }
@@ -1711,7 +1949,10 @@ mod tests {
             agents: vec![],
             last_agent_id: None,
         });
-        assert!(s.ensure_home(&real).unwrap(), "path rewrite counts as a change");
+        assert!(
+            s.ensure_home(&real).unwrap(),
+            "path rewrite counts as a change"
+        );
         assert_eq!(s.workspaces[0].path, std::fs::canonicalize(&real).unwrap());
     }
 

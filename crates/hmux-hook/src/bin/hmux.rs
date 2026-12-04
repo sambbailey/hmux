@@ -67,7 +67,10 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
             }
             "--tail" if sub == "read" => {
                 let n = it.next().ok_or("--tail needs a number")?;
-                tail_lines = Some(n.parse().map_err(|_| format!("--tail: {n} is not a number"))?);
+                tail_lines = Some(
+                    n.parse()
+                        .map_err(|_| format!("--tail: {n} is not a number"))?,
+                );
             }
             f if f.starts_with('-') && f.len() > 1 => return Err(format!("unknown option {f}")),
             p => positional.push(p),
@@ -111,7 +114,10 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
                 ([t, text], None) => (*t, (*text).to_string()),
                 _ => return Err("expected <name|id> and the text to type".into()),
             };
-            ("term.send", json!({"target": target, "text": text, "enter": enter}))
+            (
+                "term.send",
+                json!({"target": target, "text": text, "enter": enter}),
+            )
         }
         "close" => {
             need(1, "<name|id>")?;
@@ -119,7 +125,13 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
         }
         other => return Err(format!("unknown term command {other}")),
     };
-    Ok(Cmd { op, args, json: json_out, qa: false, socket: None })
+    Ok(Cmd {
+        op,
+        args,
+        json: json_out,
+        qa: false,
+        socket: None,
+    })
 }
 
 /// `hmux qa <sub> …` (the QA build's driver).
@@ -148,7 +160,10 @@ fn parse_qa(sub: &str, rest: &[String]) -> Result<Cmd, String> {
             "--selector" if sub == "key" => selector = Some(value("a selector")?),
             "--index" if sub == "click" => {
                 let n = value("a number")?;
-                index = Some(n.parse().map_err(|_| format!("--index: {n} is not a number"))?);
+                index = Some(
+                    n.parse()
+                        .map_err(|_| format!("--index: {n} is not a number"))?,
+                );
             }
             "--ctrl" if sub == "key" => ctrl = true,
             "--alt" if sub == "key" => alt = true,
@@ -168,15 +183,27 @@ fn parse_qa(sub: &str, rest: &[String]) -> Result<Cmd, String> {
         }
     };
     let none = || -> Result<(), String> {
-        if positional.is_empty() { Ok(()) } else { Err("expected no arguments".into()) }
+        if positional.is_empty() {
+            Ok(())
+        } else {
+            Err("expected no arguments".into())
+        }
     };
     let (op, args) = match sub {
         "eval" => ("qa.eval", json!({"js": one("the JS to run")?})),
-        "click" => ("qa.click", json!({"selector": one("a CSS selector")?, "index": index.unwrap_or(0)})),
+        "click" => (
+            "qa.click",
+            json!({"selector": one("a CSS selector")?, "index": index.unwrap_or(0)}),
+        ),
         "text" => ("qa.text", json!({"selector": one("a CSS selector")?})),
         "key" => {
             let mut a = json!({"key": one("a key, e.g. Enter or t")?});
-            for (flag, on) in [("ctrl", ctrl), ("alt", alt), ("shift", shift), ("meta", meta)] {
+            for (flag, on) in [
+                ("ctrl", ctrl),
+                ("alt", alt),
+                ("shift", shift),
+                ("meta", meta),
+            ] {
                 if on {
                     a[flag] = json!(true);
                 }
@@ -216,7 +243,13 @@ fn parse_qa(sub: &str, rest: &[String]) -> Result<Cmd, String> {
         }
         other => return Err(format!("unknown qa command {other}")),
     };
-    Ok(Cmd { op, args, json: json_out, qa: true, socket })
+    Ok(Cmd {
+        op,
+        args,
+        json: json_out,
+        qa: true,
+        socket,
+    })
 }
 
 /// The QA app's socket: `--socket`, `HMUX_QA_SOCKET`, `HMUX_SOCKET` (only when
@@ -225,8 +258,16 @@ fn parse_qa(sub: &str, rest: &[String]) -> Result<Cmd, String> {
 /// is never followed: `hmux qa` must not talk to those apps.
 fn qa_socket(flag: Option<String>) -> Option<PathBuf> {
     flag.map(PathBuf::from)
-        .or_else(|| std::env::var_os("HMUX_QA_SOCKET").filter(|v| !v.is_empty()).map(PathBuf::from))
-        .or_else(|| hmux_core::env::var("SOCKET").filter(|p| p.contains("hmux-qa")).map(PathBuf::from))
+        .or_else(|| {
+            std::env::var_os("HMUX_QA_SOCKET")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| {
+            hmux_core::env::var("SOCKET")
+                .filter(|p| p.contains("hmux-qa"))
+                .map(PathBuf::from)
+        })
         .or_else(|| dirs::data_dir().map(|d| d.join("hmux-qa").join("hmux.sock")))
 }
 
@@ -260,7 +301,15 @@ fn render(op: &str, data: &Value) -> String {
             .as_array()
             .map(|rows| {
                 rows.iter()
-                    .map(|r| format!("{}\t{}\t{}\t{}\n", cell(&r["id"]), cell(&r["name"]), cell(&r["kind"]), cell(&r["status"])))
+                    .map(|r| {
+                        format!(
+                            "{}\t{}\t{}\t{}\n",
+                            cell(&r["id"]),
+                            cell(&r["name"]),
+                            cell(&r["kind"]),
+                            cell(&r["status"])
+                        )
+                    })
                     .collect()
             })
             .unwrap_or_default(),
@@ -303,11 +352,17 @@ fn main() {
     };
     let resp = match ipc::request(&socket, &req, deadline) {
         Ok(r) => r,
-        Err(e) if cmd.qa => die(2, format!("cannot reach the hmux QA app at {} ({e})", socket.display())),
+        Err(e) if cmd.qa => die(
+            2,
+            format!("cannot reach the hmux QA app at {} ({e})", socket.display()),
+        ),
         Err(e) => die(2, format!("cannot reach the hmux app ({e})")),
     };
     if !resp.ok {
-        let e = resp.error.unwrap_or(ipc::ErrorBody { code: "error".into(), message: "request failed".into() });
+        let e = resp.error.unwrap_or(ipc::ErrorBody {
+            code: "error".into(),
+            message: "request failed".into(),
+        });
         die(if e.code == "not_found" { 3 } else { 1 }, e.message);
     }
     let data = resp.data.unwrap_or(Value::Null);

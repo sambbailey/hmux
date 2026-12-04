@@ -1089,8 +1089,9 @@ export class HmuxApi {
   ticketReorder(workspaceId: string, ids: number[]): Promise<void> {
     return invoke<void>('ticket_reorder', { workspaceId, ids });
   }
-  ticketStart(workspaceId: string, id: number): Promise<void> {
-    return invoke<void>('ticket_start', { workspaceId, id });
+  /** Resolves to a "Waiting for a free slot (n of m running)" message when the board is full and the ticket was queued, else null. */
+  ticketStart(workspaceId: string, id: number): Promise<string | null> {
+    return invoke<string | null>('ticket_start', { workspaceId, id });
   }
   ticketMove(workspaceId: string, id: number, to: TicketState): Promise<void> {
     return invoke<void>('ticket_move', { workspaceId, id, to });

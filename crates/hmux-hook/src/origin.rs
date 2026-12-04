@@ -35,12 +35,22 @@ fn resolve(me: u32, info: &dyn Fn(u32) -> Option<(u32, String)>) -> Option<Origi
         ancestors.push(ppid);
         pid = ppid;
     }
-    Some(Origin { claude_pid, ancestors })
+    Some(Origin {
+        claude_pid,
+        ancestors,
+    })
 }
 
 fn is_shell(name: &str) -> bool {
-    let base = name.rsplit('/').next().unwrap_or(name).trim_start_matches('-');
-    matches!(base, "sh" | "bash" | "zsh" | "dash" | "fish" | "ksh" | "mksh" | "csh" | "tcsh")
+    let base = name
+        .rsplit('/')
+        .next()
+        .unwrap_or(name)
+        .trim_start_matches('-');
+    matches!(
+        base,
+        "sh" | "bash" | "zsh" | "dash" | "fish" | "ksh" | "mksh" | "csh" | "tcsh"
+    )
 }
 
 /// The parent pid and command name of `pid`.
@@ -50,12 +60,23 @@ fn proc_info(pid: u32) -> Option<(u32, String)> {
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: `info` is a properly sized, writable proc_bsdinfo.
     let n = unsafe {
-        libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size)
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
     };
     if n != size {
         return None;
     }
-    let comm: Vec<u8> = info.pbi_comm.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+    let comm: Vec<u8> = info
+        .pbi_comm
+        .iter()
+        .take_while(|&&c| c != 0)
+        .map(|&c| c as u8)
+        .collect();
     Some((info.pbi_ppid, String::from_utf8_lossy(&comm).into_owned()))
 }
 
@@ -66,7 +87,12 @@ fn proc_info(pid: u32) -> Option<(u32, String)> {
     // `pid (comm) state ppid ...`; comm may itself contain parentheses.
     let (open, close) = (stat.find('(')?, stat.rfind(')')?);
     let name = stat.get(open + 1..close)?.to_string();
-    let ppid = stat.get(close + 1..)?.split_whitespace().nth(1)?.parse().ok()?;
+    let ppid = stat
+        .get(close + 1..)?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()?;
     Some((ppid, name))
 }
 
@@ -97,14 +123,32 @@ mod tests {
     #[test]
     fn the_origin_is_the_first_ancestor_that_is_not_a_shell() {
         let o = resolve(10, &table).unwrap();
-        assert_eq!(o, Origin { claude_pid: 8, ancestors: vec![7, 6, 5, 1] });
+        assert_eq!(
+            o,
+            Origin {
+                claude_pid: 8,
+                ancestors: vec![7, 6, 5, 1]
+            }
+        );
     }
 
     #[test]
     fn a_hook_run_directly_by_claude_has_claude_as_origin() {
         // claude 6 ran hook 11 with no shell in between.
-        let t = |pid| if pid == 11 { Some((6, "hmux-hook".to_string())) } else { table(pid) };
-        assert_eq!(resolve(11, &t).unwrap(), Origin { claude_pid: 6, ancestors: vec![5, 1] });
+        let t = |pid| {
+            if pid == 11 {
+                Some((6, "hmux-hook".to_string()))
+            } else {
+                table(pid)
+            }
+        };
+        assert_eq!(
+            resolve(11, &t).unwrap(),
+            Origin {
+                claude_pid: 6,
+                ancestors: vec![5, 1]
+            }
+        );
     }
 
     #[test]

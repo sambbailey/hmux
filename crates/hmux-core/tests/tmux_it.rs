@@ -38,9 +38,15 @@ fn spec(name: &str, cmd: &[&str], env: Vec<(String, String)>) -> SessionSpec {
 #[test]
 fn create_list_kill() {
     let g = setup();
-    g.tmux.new_session(&spec("hmx-wtest-a1", &["sleep", "30"], vec![])).unwrap();
+    g.tmux
+        .new_session(&spec("hmx-wtest-a1", &["sleep", "30"], vec![]))
+        .unwrap();
     assert!(g.tmux.has_session("hmx-wtest-a1").unwrap());
-    assert!(g.tmux.list_sessions().unwrap().contains(&"hmx-wtest-a1".to_string()));
+    assert!(g
+        .tmux
+        .list_sessions()
+        .unwrap()
+        .contains(&"hmx-wtest-a1".to_string()));
     g.tmux.kill_session("hmx-wtest-a1").unwrap();
     assert!(!g.tmux.has_session("hmx-wtest-a1").unwrap());
 }
@@ -48,18 +54,34 @@ fn create_list_kill() {
 #[test]
 fn new_session_returns_the_first_pane_id() {
     let g = setup();
-    let pane = g.tmux.new_session(&spec("hmx-wtest-pane", &["sleep", "30"], vec![])).unwrap();
-    assert!(pane.starts_with('%') && pane[1..].chars().all(|c| c.is_ascii_digit()), "{pane:?}");
+    let pane = g
+        .tmux
+        .new_session(&spec("hmx-wtest-pane", &["sleep", "30"], vec![]))
+        .unwrap();
+    assert!(
+        pane.starts_with('%') && pane[1..].chars().all(|c| c.is_ascii_digit()),
+        "{pane:?}"
+    );
 }
 
 #[test]
 fn list_panes_sees_split_panes_and_empty_for_missing() {
     let g = setup();
-    let first = g.tmux.new_session(&spec("hmx-wtest-lp", &["sleep", "30"], vec![])).unwrap();
-    g.tmux.raw(&["split-window", "-d", "-t", "=hmx-wtest-lp:", "sleep", "30"]).unwrap();
+    let first = g
+        .tmux
+        .new_session(&spec("hmx-wtest-lp", &["sleep", "30"], vec![]))
+        .unwrap();
+    g.tmux
+        .raw(&["split-window", "-d", "-t", "=hmx-wtest-lp:", "sleep", "30"])
+        .unwrap();
     let panes = g.tmux.list_panes("hmx-wtest-lp").unwrap();
     assert_eq!(panes.len(), 2, "{panes:?}");
-    assert!(panes.iter().all(|p| p.id.starts_with('%') && !p.dead && !p.zoomed), "{panes:?}");
+    assert!(
+        panes
+            .iter()
+            .all(|p| p.id.starts_with('%') && !p.dead && !p.zoomed),
+        "{panes:?}"
+    );
     assert!(panes.iter().any(|p| p.id == first));
     assert!(panes.iter().all(|p| p.pid > 1), "pane pids: {panes:?}");
     assert!(g.tmux.list_panes("hmx-wtest-nope").unwrap().is_empty());
@@ -68,7 +90,13 @@ fn list_panes_sees_split_panes_and_empty_for_missing() {
 fn active_and_zoomed(g: &Guard, session: &str) -> (String, bool) {
     let out = g
         .tmux
-        .raw(&["display-message", "-p", "-t", &format!("={session}:"), "#{pane_id} #{window_zoomed_flag}"])
+        .raw(&[
+            "display-message",
+            "-p",
+            "-t",
+            &format!("={session}:"),
+            "#{pane_id} #{window_zoomed_flag}",
+        ])
         .unwrap();
     let (id, z) = out.split_once(' ').unwrap();
     (id.to_string(), z == "1")
@@ -77,9 +105,21 @@ fn active_and_zoomed(g: &Guard, session: &str) -> (String, bool) {
 #[test]
 fn focus_pane_zooms_a_teammate_then_returns_to_the_lead_unzoomed() {
     let g = setup();
-    let lead = g.tmux.new_session(&spec("hmx-wtest-fp", &["sleep", "30"], vec![])).unwrap();
-    g.tmux.raw(&["split-window", "-d", "-t", "=hmx-wtest-fp:", "sleep", "30"]).unwrap();
-    let other = g.tmux.list_panes("hmx-wtest-fp").unwrap().into_iter().map(|p| p.id).find(|id| *id != lead).unwrap();
+    let lead = g
+        .tmux
+        .new_session(&spec("hmx-wtest-fp", &["sleep", "30"], vec![]))
+        .unwrap();
+    g.tmux
+        .raw(&["split-window", "-d", "-t", "=hmx-wtest-fp:", "sleep", "30"])
+        .unwrap();
+    let other = g
+        .tmux
+        .list_panes("hmx-wtest-fp")
+        .unwrap()
+        .into_iter()
+        .map(|p| p.id)
+        .find(|id| *id != lead)
+        .unwrap();
     g.tmux.focus_pane("hmx-wtest-fp", &other, true).unwrap();
     assert_eq!(active_and_zoomed(&g, "hmx-wtest-fp"), (other.clone(), true));
     // Zoomed on one pane, jump to another zoomed pane, then back unzoomed.
@@ -94,19 +134,39 @@ fn focus_pane_zooms_a_teammate_then_returns_to_the_lead_unzoomed() {
 #[test]
 fn focus_pane_rejects_unknown_and_malformed_ids() {
     let g = setup();
-    g.tmux.new_session(&spec("hmx-wtest-fq", &["sleep", "30"], vec![])).unwrap();
+    g.tmux
+        .new_session(&spec("hmx-wtest-fq", &["sleep", "30"], vec![]))
+        .unwrap();
     assert!(g.tmux.focus_pane("hmx-wtest-fq", "%999", true).is_err());
-    assert!(g.tmux.focus_pane("hmx-wtest-fq", "%1;kill-server", true).is_err());
+    assert!(g
+        .tmux
+        .focus_pane("hmx-wtest-fq", "%1;kill-server", true)
+        .is_err());
     assert!(g.tmux.focus_pane("hmx-wtest-fq", "-t", true).is_err());
-    assert!(g.tmux.has_session("hmx-wtest-fq").unwrap(), "server untouched");
+    assert!(
+        g.tmux.has_session("hmx-wtest-fq").unwrap(),
+        "server untouched"
+    );
 }
 
 #[test]
 fn send_literal_pane_types_into_that_pane_only_and_rejects_bad_ids() {
     let g = setup();
-    let lead = g.tmux.new_session(&spec("hmx-wtest-sp", &["cat"], vec![])).unwrap();
-    g.tmux.raw(&["split-window", "-d", "-t", "=hmx-wtest-sp:", "cat"]).unwrap();
-    let other = g.tmux.list_panes("hmx-wtest-sp").unwrap().into_iter().map(|p| p.id).find(|id| *id != lead).unwrap();
+    let lead = g
+        .tmux
+        .new_session(&spec("hmx-wtest-sp", &["cat"], vec![]))
+        .unwrap();
+    g.tmux
+        .raw(&["split-window", "-d", "-t", "=hmx-wtest-sp:", "cat"])
+        .unwrap();
+    let other = g
+        .tmux
+        .list_panes("hmx-wtest-sp")
+        .unwrap()
+        .into_iter()
+        .map(|p| p.id)
+        .find(|id| *id != lead)
+        .unwrap();
     g.tmux.send_literal_pane(&lead, "typed-in-lead").unwrap();
     std::thread::sleep(Duration::from_millis(300));
     let lead_text = g.tmux.raw(&["capture-pane", "-p", "-t", &lead]).unwrap();
@@ -123,8 +183,12 @@ fn kill_session_if_exists_ignores_missing() {
     let g = setup();
     // No server yet.
     assert!(!g.tmux.kill_session_if_exists("hmx-wtest-k1").unwrap());
-    g.tmux.new_session(&spec("hmx-wtest-k1", &["sleep", "30"], vec![])).unwrap();
-    g.tmux.new_session(&spec("hmx-wtest-k2", &["sleep", "30"], vec![])).unwrap();
+    g.tmux
+        .new_session(&spec("hmx-wtest-k1", &["sleep", "30"], vec![]))
+        .unwrap();
+    g.tmux
+        .new_session(&spec("hmx-wtest-k2", &["sleep", "30"], vec![]))
+        .unwrap();
     // Server up, wrong name.
     assert!(!g.tmux.kill_session_if_exists("hmx-wtest-nope").unwrap());
     assert!(g.tmux.kill_session_if_exists("hmx-wtest-k1").unwrap());
@@ -146,7 +210,10 @@ fn env_is_injected() {
         .unwrap();
     let start = Instant::now();
     loop {
-        if std::fs::read_to_string(&out).map(|s| s.contains("a123456")).unwrap_or(false) {
+        if std::fs::read_to_string(&out)
+            .map(|s| s.contains("a123456"))
+            .unwrap_or(false)
+        {
             break;
         }
         assert!(start.elapsed() < Duration::from_secs(2), "env not injected");
@@ -164,7 +231,9 @@ fn list_empty_without_server() {
 #[test]
 fn remain_on_exit_keeps_session() {
     let g = setup();
-    g.tmux.new_session(&spec("hmx-wtest-roe", &["true"], vec![])).unwrap();
+    g.tmux
+        .new_session(&spec("hmx-wtest-roe", &["true"], vec![]))
+        .unwrap();
     std::thread::sleep(Duration::from_millis(500));
     assert!(g.tmux.has_session("hmx-wtest-roe").unwrap());
 }
@@ -184,7 +253,11 @@ fn agent_shell_sources_interactive_rc() {
     let fake = bin.join("qa-claude");
     std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::write(zdot.join(".zshrc"), format!("export PATH=\"{}:$PATH\"\n", bin.display())).unwrap();
+    std::fs::write(
+        zdot.join(".zshrc"),
+        format!("export PATH=\"{}:$PATH\"\n", bin.display()),
+    )
+    .unwrap();
     let out = g.dir.path().join("probe");
     let mut cmd = hmux_core::tmux::agent_command("/bin/zsh");
     *cmd.last_mut().unwrap() = format!("command -v qa-claude > {}; sleep 5", out.display());
@@ -226,9 +299,18 @@ fn quiet_zdotdir(zdot: &std::path::Path) {
 fn pane_dump(g: &Guard, session: &str) -> String {
     let state = g
         .tmux
-        .raw(&["display-message", "-p", "-t", session, "dead=#{pane_dead} status=#{pane_dead_status} cmd=#{pane_current_command}"])
+        .raw(&[
+            "display-message",
+            "-p",
+            "-t",
+            session,
+            "dead=#{pane_dead} status=#{pane_dead_status} cmd=#{pane_current_command}",
+        ])
         .unwrap_or_else(|e| format!("display-message failed: {e}"));
-    let text = g.tmux.capture_pane(session, 50).unwrap_or_else(|e| format!("capture failed: {e}"));
+    let text = g
+        .tmux
+        .capture_pane(session, 50)
+        .unwrap_or_else(|e| format!("capture failed: {e}"));
     format!("pane: {state}\n--- pane text ---\n{text}")
 }
 
@@ -252,7 +334,10 @@ fn wait_file(path: &std::path::Path, needle: &str) -> String {
             return got;
         }
         // Generous: a login+interactive zsh is slow to start on a loaded CI box.
-        assert!(start.elapsed() < Duration::from_secs(30), "{needle:?} never written: {got:?}");
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{needle:?} never written: {got:?}"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -263,7 +348,9 @@ fn wait_file(path: &std::path::Path, needle: &str) -> String {
 fn sessions_get_hmux_terminal_identity() {
     let g = setup();
     // Start the server, then pollute its global env like a Ghostty-launched one.
-    g.tmux.new_session(&spec("hmx-wtest-keep", &["sleep", "30"], vec![])).unwrap();
+    g.tmux
+        .new_session(&spec("hmx-wtest-keep", &["sleep", "30"], vec![]))
+        .unwrap();
     let pollute = || {
         for (k, v) in [
             ("TERM_PROGRAM", "ghostty"),
@@ -282,12 +369,22 @@ fn sessions_get_hmux_terminal_identity() {
     pollute();
     let mut leaked = g.tmux.scrub_global_env().unwrap();
     leaked.sort();
-    assert_eq!(leaked, ["GHOSTTY_RESOURCES_DIR", "ITERM_SESSION_ID", "LC_TERMINAL", "TERMINFO"]);
+    assert_eq!(
+        leaked,
+        [
+            "GHOSTTY_RESOURCES_DIR",
+            "ITERM_SESSION_ID",
+            "LC_TERMINAL",
+            "TERMINFO"
+        ]
+    );
     pollute();
     let out = g.dir.path().join("env");
     let marker = "HMUX_ENV_DUMP_DONE";
     let cmd = format!("env > {0}; echo {marker} >> {0}; sleep 5", out.display());
-    g.tmux.new_session(&spec("hmx-wtest-ident", &["sh", "-c", &cmd], vec![])).unwrap();
+    g.tmux
+        .new_session(&spec("hmx-wtest-ident", &["sh", "-c", &cmd], vec![]))
+        .unwrap();
     let env = wait_file(&out, marker);
     let lines: Vec<&str> = env.lines().collect();
     assert!(lines.contains(&"TERM_PROGRAM=hmux"), "{env}");
@@ -298,13 +395,25 @@ fn sessions_get_hmux_terminal_identity() {
     assert!(lines.contains(&version.as_str()), "{env}");
     assert!(lines.contains(&"TERM=tmux-256color"), "{env}");
     for bad in ["TERMINFO=", "GHOSTTY_", "ITERM_", "LC_TERMINAL="] {
-        assert!(!lines.iter().any(|l| l.starts_with(bad)), "{bad} leaked: {env}");
+        assert!(
+            !lines.iter().any(|l| l.starts_with(bad)),
+            "{bad} leaked: {env}"
+        );
     }
 
     // The server's global env is scrubbed too (new windows, run-shell, ...).
     let global = String::from_utf8(raw_tmux(&g, &["show-environment", "-g"]).stdout).unwrap();
-    for bad in ["TERMINFO=", "GHOSTTY_", "ITERM_", "LC_TERMINAL=", "TERM_PROGRAM=ghostty"] {
-        assert!(!global.lines().any(|l| l.starts_with(bad)), "{bad} in global env: {global}");
+    for bad in [
+        "TERMINFO=",
+        "GHOSTTY_",
+        "ITERM_",
+        "LC_TERMINAL=",
+        "TERM_PROGRAM=ghostty",
+    ] {
+        assert!(
+            !global.lines().any(|l| l.starts_with(bad)),
+            "{bad} in global env: {global}"
+        );
     }
     assert!(global.lines().any(|l| l == "TERM_PROGRAM=hmux"), "{global}");
 }
@@ -359,7 +468,11 @@ fn injected_path_survives_identity_wrapper() {
     let cmd = format!("echo \"path=$PATH\" > {}; sleep 5", out.display());
     let path = "/hmux/probe/bin:/usr/bin:/bin";
     g.tmux
-        .new_session(&spec("hmx-wtest-path", &["/bin/sh", "-c", &cmd], vec![("PATH".into(), path.into())]))
+        .new_session(&spec(
+            "hmx-wtest-path",
+            &["/bin/sh", "-c", &cmd],
+            vec![("PATH".into(), path.into())],
+        ))
         .unwrap();
     let got = wait_file(&out, "path=");
     assert_eq!(got.trim(), format!("path={path}"));
@@ -385,7 +498,10 @@ fn identity_wrapper_alone_strips_foreign_env() {
     let env = String::from_utf8(out.stdout).unwrap();
     let lines: Vec<&str> = env.lines().collect();
     for bad in ["GHOSTTY_X=", "TERMINFO=", "LC_TERMINAL="] {
-        assert!(!lines.iter().any(|l| l.starts_with(bad)), "{bad} leaked: {env}");
+        assert!(
+            !lines.iter().any(|l| l.starts_with(bad)),
+            "{bad} leaked: {env}"
+        );
     }
     assert!(lines.contains(&"TERM_PROGRAM=hmux"), "{env}");
     assert!(lines.contains(&"COLORTERM=truecolor"), "{env}");
@@ -405,8 +521,12 @@ fn new_session_rejects_missing_cwd() {
 #[test]
 fn live_sessions_excludes_dead_panes() {
     let g = setup();
-    g.tmux.new_session(&spec("hmx-wtest-dead", &["sh", "-c", "exit 127"], vec![])).unwrap();
-    g.tmux.new_session(&spec("hmx-wtest-live", &["sleep", "30"], vec![])).unwrap();
+    g.tmux
+        .new_session(&spec("hmx-wtest-dead", &["sh", "-c", "exit 127"], vec![]))
+        .unwrap();
+    g.tmux
+        .new_session(&spec("hmx-wtest-live", &["sleep", "30"], vec![]))
+        .unwrap();
     std::thread::sleep(Duration::from_millis(800));
     // Still listed (remain-on-exit keeps the pane visible)...
     assert!(g.tmux.has_session("hmx-wtest-dead").unwrap());
@@ -438,7 +558,9 @@ fn tmux_bin_resolves_without_path() {
 fn uses_private_socket() {
     let g = setup();
     let name = "hmx-wtest-private";
-    g.tmux.new_session(&spec(name, &["sleep", "30"], vec![])).unwrap();
+    g.tmux
+        .new_session(&spec(name, &["sleep", "30"], vec![]))
+        .unwrap();
     // Plain invocation = the user's default tmux server.
     let out = std::process::Command::new("tmux")
         .arg("list-sessions")
@@ -446,7 +568,10 @@ fn uses_private_socket() {
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains(name), "session leaked to default socket: {text}");
+    assert!(
+        !text.contains(name),
+        "session leaked to default socket: {text}"
+    );
 }
 
 // ---- Task 8: PTY bridge ----
@@ -459,7 +584,12 @@ mod pty_bridge {
 
     type Buf = Arc<Mutex<Vec<u8>>>;
 
-    fn attach(g: &Guard, name: &str, cols: u16, rows: u16) -> (pty::PtySession, Buf, Arc<AtomicBool>) {
+    fn attach(
+        g: &Guard,
+        name: &str,
+        cols: u16,
+        rows: u16,
+    ) -> (pty::PtySession, Buf, Arc<AtomicBool>) {
         let buf: Buf = Arc::new(Mutex::new(Vec::new()));
         let exited = Arc::new(AtomicBool::new(false));
         let (b, e) = (buf.clone(), exited.clone());
@@ -490,7 +620,11 @@ mod pty_bridge {
     fn attach_streams_output() {
         let g = setup();
         g.tmux
-            .new_session(&spec("hmx-wpty-a1", &["sh", "-c", "echo HELLO_HMUX; sleep 30"], vec![]))
+            .new_session(&spec(
+                "hmx-wpty-a1",
+                &["sh", "-c", "echo HELLO_HMUX; sleep 30"],
+                vec![],
+            ))
             .unwrap();
         let (_s, buf, _) = attach(&g, "hmx-wpty-a1", 80, 24);
         assert!(wait_for(&buf, "HELLO_HMUX", 2));
@@ -499,7 +633,9 @@ mod pty_bridge {
     #[test]
     fn write_reaches_session() {
         let g = setup();
-        g.tmux.new_session(&spec("hmx-wpty-a2", &["cat"], vec![])).unwrap();
+        g.tmux
+            .new_session(&spec("hmx-wpty-a2", &["cat"], vec![]))
+            .unwrap();
         let (s, buf, _) = attach(&g, "hmx-wpty-a2", 80, 24);
         std::thread::sleep(Duration::from_millis(300));
         s.write(b"ping\r").unwrap();
@@ -509,7 +645,9 @@ mod pty_bridge {
     #[test]
     fn close_keeps_session_alive() {
         let g = setup();
-        g.tmux.new_session(&spec("hmx-wpty-a3", &["sleep", "30"], vec![])).unwrap();
+        g.tmux
+            .new_session(&spec("hmx-wpty-a3", &["sleep", "30"], vec![]))
+            .unwrap();
         let (s, _, _) = attach(&g, "hmx-wpty-a3", 80, 24);
         std::thread::sleep(Duration::from_millis(300));
         s.close();
@@ -526,7 +664,9 @@ mod pty_bridge {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("in.bin");
         let cmd = format!("stty raw -echo; exec cat > '{}'", out.display());
-        g.tmux.new_session(&spec(name, &["sh", "-c", &cmd], vec![])).unwrap();
+        g.tmux
+            .new_session(&spec(name, &["sh", "-c", &cmd], vec![]))
+            .unwrap();
         let (s, _, _) = attach(&g, name, 80, 24);
         std::thread::sleep(Duration::from_millis(500));
         if drop_instead_of_close {
@@ -556,7 +696,11 @@ mod pty_bridge {
     fn reattach_repaints() {
         let g = setup();
         g.tmux
-            .new_session(&spec("hmx-wpty-a4", &["sh", "-c", "echo HELLO_HMUX; sleep 30"], vec![]))
+            .new_session(&spec(
+                "hmx-wpty-a4",
+                &["sh", "-c", "echo HELLO_HMUX; sleep 30"],
+                vec![],
+            ))
             .unwrap();
         let (s, buf, _) = attach(&g, "hmx-wpty-a4", 80, 24);
         assert!(wait_for(&buf, "HELLO_HMUX", 2));
@@ -568,7 +712,9 @@ mod pty_bridge {
     #[test]
     fn pty_on_exit_fires_when_session_killed() {
         let g = setup();
-        g.tmux.new_session(&spec("hmx-wpty-a5", &["sleep", "30"], vec![])).unwrap();
+        g.tmux
+            .new_session(&spec("hmx-wpty-a5", &["sleep", "30"], vec![]))
+            .unwrap();
         let (_s, _, exited) = attach(&g, "hmx-wpty-a5", 80, 24);
         std::thread::sleep(Duration::from_millis(300));
         g.tmux.kill_session("hmx-wpty-a5").unwrap();
@@ -582,7 +728,9 @@ mod pty_bridge {
     #[test]
     fn resize_ok() {
         let g = setup();
-        g.tmux.new_session(&spec("hmx-wpty-a6", &["sleep", "30"], vec![])).unwrap();
+        g.tmux
+            .new_session(&spec("hmx-wpty-a6", &["sleep", "30"], vec![]))
+            .unwrap();
         let (s, _, _) = attach(&g, "hmx-wpty-a6", 80, 24);
         std::thread::sleep(Duration::from_millis(300));
         s.resize(120, 40).unwrap();
@@ -598,7 +746,10 @@ mod pty_bridge {
             if String::from_utf8_lossy(&out.stdout).trim() == "120" {
                 break;
             }
-            assert!(start.elapsed() < Duration::from_secs(1), "width never became 120");
+            assert!(
+                start.elapsed() < Duration::from_secs(1),
+                "width never became 120"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -611,7 +762,10 @@ fn wait_capture(g: &Guard, session: &str, needle: &str) -> String {
         if got.contains(needle) {
             return got;
         }
-        assert!(start.elapsed() < Duration::from_secs(3), "{needle:?} not in {got:?}");
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "{needle:?} not in {got:?}"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -619,15 +773,26 @@ fn wait_capture(g: &Guard, session: &str, needle: &str) -> String {
 #[test]
 fn capture_returns_recent_output() {
     let g = setup();
-    g.tmux.new_session(&spec("hmx-wtest-cap", &["sh", "-c", "echo hello; sleep 30"], vec![])).unwrap();
+    g.tmux
+        .new_session(&spec(
+            "hmx-wtest-cap",
+            &["sh", "-c", "echo hello; sleep 30"],
+            vec![],
+        ))
+        .unwrap();
     let got = wait_capture(&g, "hmx-wtest-cap", "hello");
-    assert!(!got.ends_with('\n'), "trailing blank lines trimmed: {got:?}");
+    assert!(
+        !got.ends_with('\n'),
+        "trailing blank lines trimmed: {got:?}"
+    );
 }
 
 #[test]
 fn send_literal_is_not_key_names() {
     let g = setup();
-    g.tmux.new_session(&spec("hmx-wtest-lit", &["cat"], vec![])).unwrap();
+    g.tmux
+        .new_session(&spec("hmx-wtest-lit", &["cat"], vec![]))
+        .unwrap();
     g.tmux.send_literal("hmx-wtest-lit", "Enter").unwrap();
     g.tmux.send_enter("hmx-wtest-lit").unwrap();
     // Typed (tty echo) first, then echoed again by `cat` once Enter is read.
@@ -637,7 +802,10 @@ fn send_literal_is_not_key_names() {
         if got.matches("Enter").count() == 2 {
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(3), "never echoed by cat: {got:?}");
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "never echoed by cat: {got:?}"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -645,7 +813,9 @@ fn send_literal_is_not_key_names() {
 #[test]
 fn send_leading_dash_is_literal() {
     let g = setup();
-    g.tmux.new_session(&spec("hmx-wtest-dash", &["cat"], vec![])).unwrap();
+    g.tmux
+        .new_session(&spec("hmx-wtest-dash", &["cat"], vec![]))
+        .unwrap();
     g.tmux.send_literal("hmx-wtest-dash", "-n").unwrap();
     wait_capture(&g, "hmx-wtest-dash", "-n");
 }
@@ -661,19 +831,34 @@ fn capture_unknown_session_errors() {
 fn capture_returns_exactly_the_last_n_lines() {
     let g = setup();
     g.tmux
-        .new_session(&spec("hmx-wtest-tail", &["sh", "-c", "seq 1 300; sleep 30"], vec![]))
+        .new_session(&spec(
+            "hmx-wtest-tail",
+            &["sh", "-c", "seq 1 300; sleep 30"],
+            vec![],
+        ))
         .unwrap();
     wait_capture(&g, "hmx-wtest-tail", "300");
     let one = g.tmux.capture_pane("hmx-wtest-tail", 1).unwrap();
     assert_eq!(one, "300", "the last line only, not the visible screen");
     let five = g.tmux.capture_pane("hmx-wtest-tail", 5).unwrap();
-    assert_eq!(five.lines().collect::<Vec<_>>(), ["296", "297", "298", "299", "300"]);
+    assert_eq!(
+        five.lines().collect::<Vec<_>>(),
+        ["296", "297", "298", "299", "300"]
+    );
     let many = g.tmux.capture_pane("hmx-wtest-tail", 250).unwrap();
     assert_eq!(many.lines().count(), 250, "more than one screen of history");
     assert_eq!(many.lines().next(), Some("51"));
-    assert_eq!(g.tmux.capture_pane("hmx-wtest-tail", 0).unwrap(), "", "tail 0 is nothing");
+    assert_eq!(
+        g.tmux.capture_pane("hmx-wtest-tail", 0).unwrap(),
+        "",
+        "tail 0 is nothing"
+    );
     let all = g.tmux.capture_pane("hmx-wtest-tail", 100_000).unwrap();
-    assert_eq!(all.lines().count(), 300, "asking for more than exists returns what exists");
+    assert_eq!(
+        all.lines().count(),
+        300,
+        "asking for more than exists returns what exists"
+    );
 }
 
 #[test]
@@ -682,7 +867,9 @@ fn send_literal_accepts_text_far_beyond_one_tmux_argument() {
     let out = g.dir.path().join("big.txt");
     // `head -c N` exits after exactly N bytes: no need to type Ctrl-D.
     let cmd = format!("head -c 200000 > {}; sleep 30", out.display());
-    g.tmux.new_session(&spec("hmx-wtest-big", &["sh", "-c", &cmd], vec![])).unwrap();
+    g.tmux
+        .new_session(&spec("hmx-wtest-big", &["sh", "-c", &cmd], vec![]))
+        .unwrap();
     // 200 000 bytes in 80-byte lines (stay under the tty's line limit).
     let line = format!("{}\n", "y".repeat(79));
     let text = line.repeat(2500);
@@ -694,7 +881,10 @@ fn send_literal_accepts_text_far_beyond_one_tmux_argument() {
         if size == 200_000 {
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(15), "only {size} bytes arrived");
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "only {size} bytes arrived"
+        );
         std::thread::sleep(Duration::from_millis(100));
     }
     let got = std::fs::read_to_string(&out).unwrap();
@@ -705,26 +895,40 @@ fn send_literal_accepts_text_far_beyond_one_tmux_argument() {
 fn kill_server_removes_its_socket_file() {
     let g = setup();
     assert_eq!(g.tmux.socket_path().unwrap(), None, "no server yet");
-    g.tmux.new_session(&spec("hmx-wtest-sock", &["sleep", "30"], vec![])).unwrap();
+    g.tmux
+        .new_session(&spec("hmx-wtest-sock", &["sleep", "30"], vec![]))
+        .unwrap();
     let path = g.tmux.socket_path().unwrap().expect("server running");
     assert!(path.exists(), "{}", path.display());
     g.tmux.kill_server().unwrap();
-    assert!(!path.exists(), "socket file left behind: {}", path.display());
+    assert!(
+        !path.exists(),
+        "socket file left behind: {}",
+        path.display()
+    );
     g.tmux.kill_server().unwrap(); // idempotent
 }
 
 #[test]
 fn kill_server_removes_the_stale_socket_left_when_the_server_exited_by_itself() {
     let g = setup();
-    g.tmux.new_session(&spec("hmx-wtest-stale", &["sleep", "30"], vec![])).unwrap();
+    g.tmux
+        .new_session(&spec("hmx-wtest-stale", &["sleep", "30"], vec![]))
+        .unwrap();
     let path = g.tmux.socket_path().unwrap().expect("server running");
     g.tmux.kill_session("hmx-wtest-stale").unwrap(); // last session: the server exits on its own
     let start = Instant::now();
     while g.tmux.socket_path().unwrap().is_some() {
-        assert!(start.elapsed() < Duration::from_secs(3), "server did not exit");
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "server did not exit"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(path.exists(), "precondition: tmux leaves the socket file when it exits by itself");
+    assert!(
+        path.exists(),
+        "precondition: tmux leaves the socket file when it exits by itself"
+    );
     g.tmux.kill_server().unwrap();
     assert!(!path.exists(), "stale socket file kept: {}", path.display());
 }

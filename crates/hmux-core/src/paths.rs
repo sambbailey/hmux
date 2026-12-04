@@ -218,7 +218,10 @@ mod tests {
         assert_eq!(super::tmux_socket_name(None), "hmux");
         assert_eq!(super::tmux_socket_name(Some("".into())), "hmux");
         assert_eq!(super::tmux_socket_name(Some("  ".into())), "hmux");
-        assert_eq!(super::tmux_socket_name(Some("hmux-e2e-42".into())), "hmux-e2e-42");
+        assert_eq!(
+            super::tmux_socket_name(Some("hmux-e2e-42".into())),
+            "hmux-e2e-42"
+        );
     }
 
     #[test]
@@ -226,9 +229,15 @@ mod tests {
         use crate::flavor::Flavor;
         assert_eq!(super::tmux_socket_name_for(None, Flavor::Prod), "hmux");
         assert_eq!(super::tmux_socket_name_for(None, Flavor::Dev), "hmux-dev");
-        assert_eq!(super::tmux_socket_name_for(Some(" ".into()), Flavor::Dev), "hmux-dev");
+        assert_eq!(
+            super::tmux_socket_name_for(Some(" ".into()), Flavor::Dev),
+            "hmux-dev"
+        );
         // The e2e override still wins in either flavour.
-        assert_eq!(super::tmux_socket_name_for(Some("hmux-e2e-1".into()), Flavor::Dev), "hmux-e2e-1");
+        assert_eq!(
+            super::tmux_socket_name_for(Some("hmux-e2e-1".into()), Flavor::Dev),
+            "hmux-e2e-1"
+        );
     }
 
     #[test]
@@ -236,9 +245,15 @@ mod tests {
         use crate::flavor::Flavor;
         let base = Some(PathBuf::from("/Users/u/Library/Application Support"));
         let prod = Paths::resolve(None, base.clone(), Flavor::Prod).unwrap();
-        assert_eq!(prod.data_dir, PathBuf::from("/Users/u/Library/Application Support/hmux"));
+        assert_eq!(
+            prod.data_dir,
+            PathBuf::from("/Users/u/Library/Application Support/hmux")
+        );
         let dev = Paths::resolve(None, base.clone(), Flavor::Dev).unwrap();
-        assert_eq!(dev.data_dir, PathBuf::from("/Users/u/Library/Application Support/hmux-dev"));
+        assert_eq!(
+            dev.data_dir,
+            PathBuf::from("/Users/u/Library/Application Support/hmux-dev")
+        );
         assert_ne!(prod.socket, dev.socket);
         assert_ne!(prod.spool, dev.spool);
         // An empty override is ignored; a real one wins in either flavour.
@@ -262,7 +277,10 @@ mod tests {
         assert_eq!(p.tmux_conf, PathBuf::from("/x/hmux.tmux.conf"));
         assert_eq!(p.event_log, PathBuf::from("/x/events.log"));
         assert_eq!(p.usage, PathBuf::from("/x/usage.json"));
-        assert_eq!(p.statusline_backup, PathBuf::from("/x/statusline-backup.json"));
+        assert_eq!(
+            p.statusline_backup,
+            PathBuf::from("/x/statusline-backup.json")
+        );
     }
 
     #[test]
@@ -273,7 +291,11 @@ mod tests {
         assert!(a.starts_with("/tmp"), "{}", a.display());
         assert_eq!(a, Paths::at(&deep).socket, "stable across calls");
         let other = PathBuf::from(format!("/private/tmp/{}/data", "e".repeat(120)));
-        assert_ne!(a, Paths::at(&other).socket, "distinct dirs → distinct sockets");
+        assert_ne!(
+            a,
+            Paths::at(&other).socket,
+            "distinct dirs → distinct sockets"
+        );
     }
 
     #[test]
@@ -298,7 +320,9 @@ mod tests {
         // Always overwritten so config updates ship.
         std::fs::write(&p.tmux_conf, "stale").unwrap();
         p.ensure().unwrap();
-        assert!(std::fs::read_to_string(&p.tmux_conf).unwrap().contains("remain-on-exit on"));
+        assert!(std::fs::read_to_string(&p.tmux_conf)
+            .unwrap()
+            .contains("remain-on-exit on"));
     }
 
     #[test]
@@ -312,8 +336,12 @@ mod tests {
         assert!(lines.contains(&r#"set -as terminal-features ",xterm-256color:clipboard""#));
         // Keep tmux's copy-and-cancel mouse bindings (drag-release, double
         // and triple click): overriding them could leave panes in copy mode.
-        assert!(!lines.iter().any(|l| !l.starts_with('#') && l.contains("Click1Pane")));
-        assert!(!lines.iter().any(|l| !l.starts_with('#') && l.contains("MouseDragEnd1Pane")));
+        assert!(!lines
+            .iter()
+            .any(|l| !l.starts_with('#') && l.contains("Click1Pane")));
+        assert!(!lines
+            .iter()
+            .any(|l| !l.starts_with('#') && l.contains("MouseDragEnd1Pane")));
     }
 
     #[test]
@@ -343,7 +371,10 @@ mod tests {
             LOGIN_PATH_TIMEOUT,
         )
         .expect("login path");
-        assert!(path.split(':').any(|d| d == "/qa/zshrc/bin"), "PATH was: {path}");
+        assert!(
+            path.split(':').any(|d| d == "/qa/zshrc/bin"),
+            "PATH was: {path}"
+        );
     }
 
     #[test]
@@ -351,11 +382,19 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let sh = dir.path().join("fakeshell.sh");
-        std::fs::write(&sh, "#!/bin/sh\nsleep 20 &\nprintf '__HMUX_PATH__=/fake/bin__HMUX_END__'\n").unwrap();
+        std::fs::write(
+            &sh,
+            "#!/bin/sh\nsleep 20 &\nprintf '__HMUX_PATH__=/fake/bin__HMUX_END__'\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
         let start = Instant::now();
         let got = query_login_path_with(sh.to_str().unwrap(), &[], LOGIN_PATH_TIMEOUT);
-        assert!(start.elapsed() < Duration::from_secs(4), "took {:?}", start.elapsed());
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "took {:?}",
+            start.elapsed()
+        );
         assert_eq!(got.as_deref(), Some("/fake/bin"));
     }
 
@@ -368,7 +407,11 @@ mod tests {
         std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
         let start = Instant::now();
         let got = query_login_path_with(sh.to_str().unwrap(), &[], Duration::from_millis(500));
-        assert!(start.elapsed() < Duration::from_secs(2), "took {:?}", start.elapsed());
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            start.elapsed()
+        );
         assert_eq!(got, None);
     }
 

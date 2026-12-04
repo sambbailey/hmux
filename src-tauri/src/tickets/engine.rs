@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use serde_json::json;
 
 use super::config::{self, BoardConfig, PermissionMode};
@@ -81,6 +81,14 @@ pub(super) struct Inner {
     pub(super) submit_wait: Mutex<Option<Duration>>,
 }
 
+/// Result of a start request.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StartOutcome {
+    Started,
+    /// Board full: the ticket waits in Backlog; the message says why.
+    Queued(String),
+}
+
 #[derive(Clone)]
 pub struct TicketEngine {
     pub(super) inner: Arc<Inner>,
@@ -137,8 +145,61 @@ impl TicketEngine {
         Ok(ticket)
     }
 
+    /// How many tickets are running now: In Progress (Blocked and Review are
+    /// not). Read with the current config limit.
+    fn slots(&self, project: &str) -> Result<(usize, usize)> {
+        self.with_db(|db| {
+            let max = config::load(db, project)?.max_concurrent as usize;
+            let running = db
+                .tickets(project)?
+                .iter()
+                .filter(|t| t.state == TicketState::InProgress)
+                .count();
+            Ok((running, max))
+        })
+    }
+
+    /// Start a Backlog ticket if a slot is free. A full board leaves it in
+    /// Backlog and returns `Queued` with the message to show; the scheduler
+    /// starts it when a slot frees. The check and the start share the
+    /// scheduler lock so concurrent starts cannot overshoot the limit.
+    pub fn start_if_free(&self, project: &str, id: u32) -> Result<StartOutcome> {
+        let outcome = {
+            let _g = lock(&self.inner.sched);
+            let (running, max) = self.slots(project)?;
+            let is_backlog = self
+                .with_db(|db| db.ticket(project, id))?
+                .is_some_and(|t| t.state == TicketState::Backlog);
+            if is_backlog && running >= max {
+                StartOutcome::Queued(format!(
+                    "Waiting for a free slot ({running} of {max} running)"
+                ))
+            } else {
+                self.apply(project, id, Input::Start)?;
+                StartOutcome::Started
+            }
+        };
+        self.after(project);
+        Ok(outcome)
+    }
+
     /// Apply one input, execute its effects, then notify the UI and schedule.
     pub fn input(&self, project: &str, id: u32, input: Input) -> Result<Ticket> {
+        // Resuming a Blocked ticket takes a running slot again.
+        if matches!(input, Input::Resume { .. }) {
+            let _g = lock(&self.inner.sched);
+            let (running, max) = self.slots(project)?;
+            let blocked = self
+                .with_db(|db| db.ticket(project, id))?
+                .is_some_and(|t| t.state == TicketState::Blocked);
+            if blocked && running >= max {
+                bail!("Waiting for a free slot ({running} of {max} running); resume it when one frees");
+            }
+            let t = self.apply(project, id, input);
+            drop(_g);
+            self.after(project);
+            return t;
+        }
         // Dragging a card to Done is an approval: same checks as the button.
         if matches!(
             input,
