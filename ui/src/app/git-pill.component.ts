@@ -71,7 +71,7 @@ const LEAVE_MS = 160;
     :host(.hidden) { display: none; }
     .pill { gap: 6px; color: var(--text-2); max-width: 220px; }
     .mark { color: var(--text-3); }
-    .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .label { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .card { position: absolute; top: calc(100% - 6px); right: 0; width: 300px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
     .row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
     .title { color: var(--text); font-weight: 500; }
