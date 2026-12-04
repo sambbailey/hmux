@@ -21,6 +21,8 @@ import type {
   AcpQueued,
   AcpQueueEvent,
   AcpSubagentDto,
+  BgOutputDto,
+  BgTaskDto,
   TeamTaskDto,
   AcpSubagentsEvent,
   AcpConfigEvent,
@@ -996,6 +998,9 @@ export class MockHmuxApi implements Api {
   onAcpQueue(cb: (e: AcpQueueEvent) => void): Promise<Unlisten> {
     return this.on('acp-queue', cb);
   }
+  onAcpBgTasks(_cb: (e: AcpSubagentsEvent) => void): Promise<Unlisten> {
+    return Promise.resolve(() => {});
+  }
   onAcpSubagents(cb: (e: AcpSubagentsEvent) => void): Promise<Unlisten> {
     return this.on('acp-subagents', cb);
   }
@@ -1167,6 +1172,13 @@ export class MockHmuxApi implements Api {
   async acpSubagents(_agentId: string): Promise<AcpSubagentDto[]> {
     return [];
   }
+  async acpBgTasks(_agentId: string): Promise<BgTaskDto[]> {
+    return [];
+  }
+  async acpBgTaskOutput(_agentId: string, _taskId: string, fromOffset: number): Promise<BgOutputDto> {
+    return { text: '', offset: fromOffset, skipped: false };
+  }
+  async acpBgTaskStop(_agentId: string, _taskId: string): Promise<void> {}
   async acpTeamTasks(_agentId: string): Promise<TeamTaskDto[]> {
     return [];
   }

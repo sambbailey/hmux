@@ -81,7 +81,7 @@ fn clip(s: &str) -> String {
 }
 
 /// Text of an ACP content block, or of a tool call's `content` list.
-fn content_text(v: &Value) -> String {
+pub(super) fn content_text(v: &Value) -> String {
     match v {
         Value::Array(items) => items
             .iter()

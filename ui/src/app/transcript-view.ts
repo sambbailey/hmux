@@ -21,7 +21,9 @@ export type Item =
   | { type: 'text'; text: string }
   | { type: 'thinking'; text: string }
   | GroupItem
-  | { type: 'orphan_result'; summary: string; text: string; isError: boolean };
+  | { type: 'orphan_result'; summary: string; text: string; isError: boolean }
+  /** A background task ended here (Claude tabs; see `bg-tasks.ts`). */
+  | { type: 'bg_end'; taskId: string };
 
 const CATEGORIES: Record<string, Category> = {
   Grep: 'search',
@@ -45,11 +47,19 @@ export function categoryOf(toolName: string): Category {
  * (a call still without a result); a result whose call is not in `blocks`
  * (it fell off the cap) is kept as an orphan.
  */
-export function buildView(blocks: TranscriptBlock[]): Item[] {
+export function buildView(blocks: TranscriptBlock[], ends?: ReadonlyMap<number, readonly { id: string }[]>): Item[] {
   const items: Item[] = [];
   const calls = new Map<string, CallView>();
   let group: GroupItem | null = null;
-  for (const b of blocks) {
+  // End rows go before the block at their index; any past the end go last.
+  const endsAt = (i: number): void => {
+    const here = ends?.get(i);
+    if (!here?.length) return;
+    for (const t of here) items.push({ type: 'bg_end', taskId: t.id });
+    group = null;
+  };
+  for (const [i, b] of blocks.entries()) {
+    endsAt(i);
     switch (b.kind) {
       case 'prompt':
       case 'text':
@@ -82,6 +92,7 @@ export function buildView(blocks: TranscriptBlock[]): Item[] {
       }
     }
   }
+  if (ends) for (const i of [...ends.keys()].filter((k) => k >= blocks.length).sort((a, b) => a - b)) endsAt(i);
   const last = [...items].reverse().find((i): i is GroupItem => i.type === 'group');
   if (last) last.active = last.calls.some((c) => c.result === null);
   return items;

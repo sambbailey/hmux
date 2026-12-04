@@ -301,6 +301,7 @@ body {
 .chrome .chip-time { flex: none; font-size: calc(10.5px * var(--text-scale, 1)); }
 .chrome .chip-check { flex: none; color: var(--st-done); }
 .chrome .sub-badge { font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
+.chrome .bg-badge { display: inline-flex; align-items: center; gap: 3px; }
 .chrome .chip-more-wrap { position: relative; flex: none; }
 .chrome .chip-more {
   min-height: 22px; padding: 0 7px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3);

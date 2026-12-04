@@ -207,6 +207,16 @@ impl AcpSink for AppAcpSink {
             eventlog::log(format!("emit acp-subagents failed: {e}"));
         }
     }
+    fn bg_tasks_changed(&self, agent_id: &str) {
+        if let Err(e) = self.0.emit(
+            "acp-bg-tasks",
+            AcpSubagentsEvent {
+                agent_id: agent_id.into(),
+            },
+        ) {
+            eventlog::log(format!("emit acp-bg-tasks failed: {e}"));
+        }
+    }
     fn settings_changed(&self, settings: &hmux_core::settings::Settings) {
         if let Err(e) = self.0.emit("settings-changed", settings.clone()) {
             eventlog::log(format!("emit settings-changed failed: {e}"));

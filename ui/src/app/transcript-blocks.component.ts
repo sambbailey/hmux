@@ -1,7 +1,8 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, output, signal } from '@angular/core';
 import { CallView, GroupItem, Item, groupSummary } from './transcript-view';
 import { DiffRow, lineDiff } from './diff';
-import { HmuxApi } from './api.service';
+import { BgTaskDto, HmuxApi } from './api.service';
+import { BgTaskRowComponent } from './bg-task-row.component';
 import { SAFE_HREF, renderMarkdown } from './markdown';
 
 /** Characters of a result shown before "show more" (the backend keeps at most 2000). */
@@ -14,6 +15,7 @@ const PROMPT_LINES = 6;
 @Component({
   selector: 'hmx-transcript-blocks',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [BgTaskRowComponent],
   host: { '(click)': 'onLinkClick($event)' },
   template: `
     @for (it of items(); track $index) {
@@ -34,6 +36,10 @@ const PROMPT_LINES = 6;
           <summary>Thinking</summary>
           <div class="thinking-text md" [innerHTML]="md(it.text)"></div>
         </details>
+      } @else if (it.type === 'bg_end') {
+        @if (bgById().get(it.taskId); as t) {
+          <hmx-bg-task-row [task]="t" mode="end" [now]="now()" (opened)="bgOpen.emit(t.id)" />
+        }
       } @else if (it.type === 'orphan_result') {
         <div class="call-result" [class.err]="it.isError">⎿ {{ it.summary }}</div>
       } @else if (it.type === 'group') {
@@ -55,7 +61,11 @@ const PROMPT_LINES = 6;
                   }
                 </div>
               }
-              <div class="call-result" [class.err]="c.result?.isError">⎿ {{ c.result ? resultLine(c) : running() ? 'running…' : 'no result' }}</div>
+              @if (bgByCall().get(c.id); as t) {
+                <hmx-bg-task-row [task]="t" [now]="now()" (opened)="bgOpen.emit(t.id)" (stopped)="bgStop.emit(t.id)" />
+              } @else {
+                <div class="call-result" [class.err]="c.result?.isError">⎿ {{ c.result ? resultLine(c) : running() ? 'running…' : 'no result' }}</div>
+              }
               @if (callOpen().has(c.id) && c.result; as r) {
                 <pre class="call-text">{{ shown(c) }}</pre>
                 @if (r.text.length > PREVIEW && !moreOpen().has(c.id)) {
@@ -117,6 +127,14 @@ export class TranscriptBlocksComponent {
   readonly hiddenCount = input(0);
   /** False once the subagent has finished: an unresolved call is then "no result", not running. */
   readonly running = input(true);
+  /** Background tasks of a Claude tab: start rows under their Bash call, end rows in place. */
+  readonly bg = input<readonly BgTaskDto[]>([]);
+  /** Clock for the background tasks' elapsed times. */
+  readonly now = input(0);
+  readonly bgOpen = output<string>();
+  readonly bgStop = output<string>();
+  protected readonly bgByCall = computed(() => new Map(this.bg().map((t) => [t.toolCallId, t])));
+  protected readonly bgById = computed(() => new Map(this.bg().map((t) => [t.id, t])));
 
   private readonly api = inject(HmuxApi);
   protected readonly PREVIEW = PREVIEW;

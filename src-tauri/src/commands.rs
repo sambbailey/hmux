@@ -1476,6 +1476,42 @@ pub fn acp_subagents(
         .collect())
 }
 
+/// A Claude tab's background tasks, oldest first.
+#[tauri::command(async)]
+pub fn acp_bg_tasks(
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> CmdResult<Vec<crate::acp_runtime::bg_tasks::BgTask>> {
+    Ok(acp(&state)?.bg_tasks(&agent_id))
+}
+
+/// Output of a background task from byte `from_offset`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BgOutputDto {
+    pub text: String,
+    pub offset: u64,
+    /// Earlier output was left out (a long log is read from its end).
+    pub skipped: bool,
+}
+
+#[tauri::command(async)]
+pub fn acp_bg_task_output(
+    state: State<'_, AppState>,
+    agent_id: String,
+    task_id: String,
+    from_offset: u64,
+) -> CmdResult<BgOutputDto> {
+    let (text, offset, skipped) = acp(&state)?.bg_task_output(&agent_id, &task_id, from_offset)?;
+    Ok(BgOutputDto { text, offset, skipped })
+}
+
+/// Stop a running background task.
+#[tauri::command(async)]
+pub fn acp_bg_task_stop(state: State<'_, AppState>, agent_id: String, task_id: String) -> CmdResult<()> {
+    acp(&state)?.stop_bg_task(&agent_id, &task_id)
+}
+
 /// Delete one of a Claude tab's subagents (by id or name); the lead is told.
 #[tauri::command(async)]
 pub fn acp_remove_subagent(

@@ -11,6 +11,7 @@
 
 pub mod app;
 pub mod auth;
+pub mod bg_tasks;
 pub mod blocks;
 mod elicit;
 pub mod host;
@@ -22,7 +23,7 @@ pub mod teams;
 pub mod worktree;
 
 use std::cell::Cell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -401,6 +402,8 @@ pub trait AcpSink: Send + Sync {
     fn queue_changed(&self, agent_id: &str, queue: &[AcpQueued]);
     /// The set or state of the lead's subagents changed (the view asks again).
     fn subagents_changed(&self, lead_id: &str);
+    /// A tab's background tasks changed (started, ended, stopping).
+    fn bg_tasks_changed(&self, _agent_id: &str) {}
     /// An alert should show as an in-app toast (as `agent-toast`).
     fn agent_toast(&self, _event: crate::hooks_runtime::AgentToastEvent) {}
     /// Re-read the real window state into `core.view.app_active` before an
@@ -508,6 +511,8 @@ struct Conn {
 struct Tab {
     state: Option<AcpTabState>,
     conv: Conversation,
+    /// Shell commands Claude left running in the background (see [`bg_tasks`]).
+    bg: bg_tasks::BgTasks,
     conn: Option<Conn>,
     /// A prompt typed while the adapter starts, sent once it is ready.
     queued: Option<(String, Vec<String>)>,
@@ -759,6 +764,15 @@ impl AcpRuntime {
             std::thread::sleep(subagents::TIDY_TICK);
             match weak.upgrade() {
                 Some(inner) => AcpRuntime(inner).tidy_due(),
+                None => break,
+            }
+        });
+        // Background tasks end when nothing holds their output open any more.
+        let weak = Arc::downgrade(&rt.0);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(bg_tasks::POLL_TICK);
+            match weak.upgrade() {
+                Some(inner) => AcpRuntime(inner).bg_poll(),
                 None => break,
             }
         });
@@ -1022,6 +1036,100 @@ impl AcpRuntime {
     }
 
     /// The tab's blocks from index `from`.
+    /// A tab's background tasks, oldest first.
+    pub fn bg_tasks(&self, agent_id: &str) -> Vec<bg_tasks::BgTask> {
+        self.tabs()
+            .get(agent_id)
+            .map(|t| t.bg.shown())
+            .unwrap_or_default()
+    }
+
+    /// How many of a tab's background tasks are running.
+    pub fn bg_running(&self, agent_id: &str) -> usize {
+        self.tabs().get(agent_id).map_or(0, |t| t.bg.running())
+    }
+
+    /// Output of a tab's background task from byte `from` (see [`bg_tasks::read_output`]).
+    pub fn bg_task_output(
+        &self,
+        agent_id: &str,
+        task_id: &str,
+        from: u64,
+    ) -> Result<(String, u64, bool), String> {
+        let path = self
+            .tabs()
+            .get(agent_id)
+            .and_then(|t| t.bg.output_path(task_id))
+            .ok_or_else(|| "No such background task.".to_string())?;
+        bg_tasks::read_output(&path, from).map_err(|_| "Could not read the task's output.".to_string())
+    }
+
+    /// Stop a running background task: end the shell writing its output.
+    pub fn stop_bg_task(&self, agent_id: &str, task_id: &str) -> Result<(), String> {
+        let path = {
+            let mut tabs = self.tabs();
+            let tab = tabs
+                .get_mut(agent_id)
+                .ok_or_else(|| "No such tab.".to_string())?;
+            tab.bg
+                .begin_stop(task_id)
+                .ok_or_else(|| "That task is not running.".to_string())?
+        };
+        self.0.sink.bg_tasks_changed(agent_id);
+        eventlog::log(format!("acp {agent_id} stop background task"));
+        if bg_tasks::stop_writer(&path) == 0 {
+            // Nothing to signal: it ended meanwhile; the next check settles it.
+            eventlog::log(format!("acp {agent_id} background task had no shell to stop"));
+        }
+        Ok(())
+    }
+
+    /// Check which running background tasks still have their output held open.
+    fn bg_poll(&self) {
+        let watched: Vec<(String, String, std::path::PathBuf)> = self
+            .tabs()
+            .iter()
+            .flat_map(|(a, t)| t.bg.watched().into_iter().map(move |(id, p)| (a.clone(), id, p)))
+            .collect();
+        if watched.is_empty() {
+            return;
+        }
+        let paths: Vec<_> = watched.iter().map(|(_, _, p)| p.clone()).collect();
+        let held = bg_tasks::holders(&paths);
+        let mut checked: HashMap<String, (HashSet<String>, HashSet<String>)> = HashMap::new();
+        for (agent, id, path) in watched {
+            let e = checked.entry(agent).or_default();
+            if held.contains_key(&path) {
+                e.1.insert(id.clone());
+            }
+            e.0.insert(id);
+        }
+        // Ended ones: the exit code Claude Code wrote at the end of the output.
+        let exits: HashMap<String, i32> = checked
+            .values()
+            .flat_map(|(ids, alive)| ids.difference(alive))
+            .filter_map(|id| {
+                let path = paths.iter().find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(id))?;
+                bg_tasks::exit_code_of(path).map(|c| (id.clone(), c))
+            })
+            .collect();
+        let mut changed = Vec::new();
+        {
+            let mut tabs = self.tabs();
+            for (agent, (ids, alive)) in &checked {
+                if let Some(tab) = tabs.get_mut(agent) {
+                    let at = tab.conv.len();
+                    if tab.bg.settle(ids, alive, &exits, at, now_ms()) {
+                        changed.push(agent.clone());
+                    }
+                }
+            }
+        }
+        for agent in changed {
+            self.0.sink.bg_tasks_changed(&agent);
+        }
+    }
+
     pub fn blocks(&self, agent_id: &str, from: usize) -> Vec<ChatBlock> {
         self.tabs()
             .get(agent_id)
@@ -2602,8 +2710,19 @@ impl AcpRuntime {
                             }) {
                                 self.0.sink.context_changed(ev);
                             }
-                        } else if let Some(&first) = tab.conv.apply(u).iter().min() {
-                            self.0.sink.blocks_changed(agent_id, first);
+                        } else {
+                            if let Some(&first) = tab.conv.apply(u).iter().min() {
+                                self.0.sink.blocks_changed(agent_id, first);
+                            }
+                            // A replay (reconnect or loaded session) tells of tasks
+                            // that may be long over: the next liveness check decides.
+                            let replay = tab.quiet
+                                || tab.conn.as_ref().is_some_and(|c| {
+                                    c.pending.values().any(|k| *k == Pending::Load)
+                                });
+                            if tab.bg.observe(u, replay, now_ms()) {
+                                self.0.sink.bg_tasks_changed(agent_id);
+                            }
                         }
                     }
                 }

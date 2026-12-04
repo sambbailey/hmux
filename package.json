@@ -16,6 +16,7 @@
     "build:qa": "scripts/build-qa.sh",
     "qa:app": "scripts/build-qa.sh --open",
     "e2e": "scripts/e2e-phase1.sh",
+    "ci:local": "scripts/ci-local.sh",
     "test": "cargo test --workspace && cargo test -p hmux --features dev && cargo test -p hmux --features qa && npm --prefix ui test -- --watch=false",
     "tauri": "tauri"
   },

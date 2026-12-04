@@ -27,6 +27,7 @@ import { CommandMenuComponent } from './command-menu.component';
 import { TranscriptBlocksComponent } from './transcript-blocks.component';
 import { VERBS, formatElapsed } from './transcript-status';
 import { buildView } from './transcript-view';
+import { BgTasks, bgEnds } from './bg-tasks';
 import { BRIEF_PROMPT } from './handoff';
 
 
@@ -103,7 +104,7 @@ export class ChatDrafts {
           </div>
         }
       } @else {
-        <hmx-transcript-blocks [items]="items()" [running]="busy()" />
+        <hmx-transcript-blocks [items]="items()" [running]="busy()" [bg]="bgList()" [now]="bgTasks.now()" (bgOpen)="openBg($event)" (bgStop)="stopBg($event)" />
       }
       @if (pending(); as p) {
         <div class="pending mono" aria-label="Sending">{{ p }}</div>
@@ -456,7 +457,10 @@ export class ChatPaneComponent implements OnInit {
   /** The message box is a tall editor (long prompts). */
   protected readonly expanded = signal(false);
 
-  protected readonly items = computed(() => buildView(this.blocks()));
+  /** Shell commands Claude left running in the background (rows in the chat). */
+  protected readonly bgTasks = inject(BgTasks);
+  protected readonly bgList = computed(() => this.bgTasks.tasks(this.agent().id));
+  protected readonly items = computed(() => buildView(this.blocks(), bgEnds(this.bgList())));
   /** Text just sent, until it shows up as a prompt block (or the send fails). */
   protected readonly pending = signal<string | null>(null);
   protected readonly busy = computed(() => ['starting', 'running', 'permission', 'question'].includes(this.state().type));
@@ -615,7 +619,16 @@ export class ChatPaneComponent implements OnInit {
     });
   }
 
+  protected openBg(taskId: string): void {
+    this.bgTasks.open.set({ agentId: this.agent().id, taskId });
+  }
+
+  protected stopBg(taskId: string): void {
+    void this.bgTasks.stop(this.agent().id, taskId).catch(() => {});
+  }
+
   ngOnInit(): void {
+    void this.bgTasks.refresh(this.agent().id);
     const id = this.agent().id;
     // Like a terminal pane taking focus: the backend remembers this tab as its
     // workspace's last one (reopened on relaunch) and marks a Done tab viewed.

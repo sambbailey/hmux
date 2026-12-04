@@ -201,6 +201,33 @@ export interface TeamTaskDto {
 export interface AcpSubagentsEvent {
   agentId: string;
 }
+/** A shell command Claude left running in the background of a Claude tab. */
+export interface BgTaskDto {
+  id: string;
+  /** The Bash call that started it. */
+  toolCallId: string;
+  command: string;
+  description: string | null;
+  outputPath: string;
+  /** `done`: it ended by itself (or Claude ended it); `failed`: it ended with a
+   * non-zero exit code; `stopped`: you stopped it. */
+  state: 'running' | 'done' | 'failed' | 'stopped';
+  startedMs: number;
+  endedMs: number | null;
+  /** Its exit code, when Claude Code wrote one at the end of its output. */
+  exitCode: number | null;
+  /** Transcript length when it ended: its end row goes before that block. */
+  endAt: number | null;
+  /** You asked hmux to stop it. */
+  stopping: boolean;
+}
+/** Output of a background task from a byte offset. */
+export interface BgOutputDto {
+  text: string;
+  offset: number;
+  /** Earlier output was left out (a long log is read from its end). */
+  skipped: boolean;
+}
 /** The Claude Code login the app sees (from `claude auth status`). */
 export interface AuthStatus {
   loggedIn: boolean;
@@ -839,6 +866,18 @@ export class HmuxApi {
   acpSubagents(agentId: string): Promise<AcpSubagentDto[]> {
     return invoke<AcpSubagentDto[]>('acp_subagents', { agentId });
   }
+  /** A Claude tab's background tasks, oldest first. */
+  acpBgTasks(agentId: string): Promise<BgTaskDto[]> {
+    return invoke<BgTaskDto[]>('acp_bg_tasks', { agentId });
+  }
+  /** Output of a background task from byte `fromOffset`. */
+  acpBgTaskOutput(agentId: string, taskId: string, fromOffset: number): Promise<BgOutputDto> {
+    return invoke<BgOutputDto>('acp_bg_task_output', { agentId, taskId, fromOffset });
+  }
+  /** Stop a running background task (ends its shell). */
+  acpBgTaskStop(agentId: string, taskId: string): Promise<void> {
+    return invoke<void>('acp_bg_task_stop', { agentId, taskId });
+  }
   /** The shared task list of the team a Claude tab leads. */
   acpTeamTasks(agentId: string): Promise<TeamTaskDto[]> {
     return invoke<TeamTaskDto[]>('acp_team_tasks', { agentId });
@@ -924,6 +963,10 @@ export class HmuxApi {
   }
   onAcpQueue(cb: (e: AcpQueueEvent) => void): Promise<Unlisten> {
     return this.on('acp-queue', cb);
+  }
+  /** A Claude tab's background tasks changed; ask again with `acpBgTasks`. */
+  onAcpBgTasks(cb: (e: AcpSubagentsEvent) => void): Promise<Unlisten> {
+    return this.on('acp-bg-tasks', cb);
   }
   /** A Claude tab's subagents changed (spawned, removed, or changed state). */
   onAcpSubagents(cb: (e: AcpSubagentsEvent) => void): Promise<Unlisten> {

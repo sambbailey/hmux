@@ -516,6 +516,7 @@ struct RecSink {
     settings: Mutex<Vec<hmux_core::settings::Settings>>,
     queues: Mutex<Vec<(String, Vec<AcpQueued>)>>,
     sub_events: Mutex<Vec<String>>,
+    bg_events: Mutex<Vec<String>>,
     /// `turn_ended` / `permission_*` / `tab_exited` calls, as short strings.
     ticket_events: Mutex<Vec<String>>,
     toasts: Mutex<Vec<crate::hooks_runtime::AgentToastEvent>>,
@@ -570,6 +571,9 @@ impl AcpSink for RecSink {
     }
     fn subagents_changed(&self, lead_id: &str) {
         lock(&self.sub_events).push(lead_id.into());
+    }
+    fn bg_tasks_changed(&self, agent_id: &str) {
+        lock(&self.bg_events).push(agent_id.into());
     }
     fn turn_ended(&self, agent_id: &str, cancelled: bool) {
         lock(&self.ticket_events).push(format!("turn_ended {agent_id} {cancelled}"));
@@ -8754,4 +8758,46 @@ fn board_tool_error_is_a_tool_error() {
     assert!(!r.ok);
     let e = r.error.unwrap();
     assert_eq!((e.code.as_str(), e.message.as_str()), ("board", "x"));
+}
+
+#[test]
+fn a_background_bash_task_shows_until_stopped() {
+    use std::os::unix::process::CommandExt;
+    let f = fx(cfg_script());
+    ready(&f);
+    let dir = std::env::temp_dir().join(format!("hmux-bgrt-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tk1.output");
+    let mut child = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg("echo up; sleep 30")
+        .stdout(std::fs::File::create(&path).unwrap())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let gen = lock(&f.rt.0.tabs)[&f.id].conn.as_ref().unwrap().gen;
+    f.rt.on_message(&f.id, gen, &update("sess-1", json!({"sessionUpdate": "tool_call", "toolCallId": "b1",
+        "_meta": {"claudeCode": {"toolName": "Bash"}}, "rawInput": {"command": "npm run dev", "run_in_background": true}})));
+    assert!(f.rt.bg_tasks(&f.id).is_empty());
+    f.rt.on_message(&f.id, gen, &update("sess-1", json!({"sessionUpdate": "tool_call_update", "toolCallId": "b1", "status": "completed",
+        "rawOutput": format!("Command running in background with ID: tk1. Output is being written to: {}", path.display())})));
+    let tasks = f.rt.bg_tasks(&f.id);
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].command, "npm run dev");
+    assert_eq!(f.rt.bg_running(&f.id), 1);
+    assert_eq!(*lock(&f.sink.bg_events), vec![f.id.clone()]);
+    std::thread::sleep(Duration::from_millis(150));
+    f.rt.bg_poll();
+    assert_eq!(f.rt.bg_running(&f.id), 1, "still running while its shell holds the output");
+    let (text, _, _) = f.rt.bg_task_output(&f.id, "tk1", 0).unwrap();
+    assert_eq!(text, "up\n");
+    f.rt.stop_bg_task(&f.id, "tk1").unwrap();
+    let _ = child.wait();
+    f.rt.bg_poll();
+    let t = &f.rt.bg_tasks(&f.id)[0];
+    assert_eq!(t.state, bg_tasks::BgState::Stopped);
+    assert!(t.end_at.is_some());
+    assert_eq!(f.rt.bg_running(&f.id), 0);
+    assert!(f.rt.stop_bg_task(&f.id, "tk1").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
 }

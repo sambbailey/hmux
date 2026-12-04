@@ -3919,7 +3919,7 @@ describe('background tasks of a Claude tab', () => {
     acpBgTaskOutput: vi.fn(async () => ({ text: 'ready\n', offset: 6, skipped: false })),
     acpBgTasks: vi.fn(async (id: string) =>
       id === 'c1'
-        ? [{ id: 'k1', toolCallId: 't1', command: 'npm run dev', description: null, outputPath: '/t/k1.output', state: 'running', startedMs: Date.now(), endedMs: null, endAt: null, stopping: false }]
+        ? [{ id: 'k1', toolCallId: 't1', command: 'npm run dev', description: null, outputPath: '/t/k1.output', state: 'running', startedMs: Date.now(), endedMs: null, exitCode: null, endAt: null, stopping: false }]
         : [],
     ),
   };
