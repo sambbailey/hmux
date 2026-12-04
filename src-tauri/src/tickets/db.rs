@@ -98,6 +98,10 @@ ALTER TABLE ticket_runs ADD COLUMN review_rounds INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE ticket_runs ADD COLUMN review_agent_id TEXT;
 ALTER TABLE ticket_runs ADD COLUMN review_raised INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+ALTER TABLE tickets ADD COLUMN rebase_status TEXT;
+ALTER TABLE tickets ADD COLUMN rebase_at INTEGER;
+"#,
 ];
 
 /// `board_config.project_id` value for the global defaults row.
@@ -105,7 +109,7 @@ const GLOBAL_CONFIG_KEY: &str = "";
 
 const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state, sub_status, \
      position, blocked_reason, created_by, proposed, progress, behind_base, created_ms, updated_ms, screenshots, \
-     base_conflicts, starts_after";
+     base_conflicts, starts_after, rebase_status, rebase_at";
 
 const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
      config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
@@ -148,6 +152,8 @@ fn row_ticket(r: &Row) -> rusqlite::Result<Ticket> {
         base_conflicts: serde_json::from_str(&conflicts)
             .map_err(|_| bad("base_conflicts", &conflicts))?,
         starts_after: r.get(17)?,
+        rebase_status: r.get(18)?,
+        rebase_at: r.get(19)?,
     })
 }
 
@@ -338,6 +344,56 @@ impl Db {
         load_ticket(&self.conn, project, id)
     }
 
+    /// Record an event outside a transition (against the active run, if any).
+    pub fn add_event(
+        &self,
+        project: &str,
+        id: u32,
+        kind: &str,
+        payload: &Value,
+        ms: u64,
+    ) -> Result<()> {
+        let run_id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM ticket_runs WHERE project_id = ?1 AND ticket_id = ?2 \
+                 AND ended_ms IS NULL ORDER BY id DESC LIMIT 1",
+                params![project, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        insert_event(&self.conn, project, id, run_id, ms, kind, payload)
+    }
+
+    /// Set the rebase-message delivery status (None clears it).
+    pub fn set_rebase(
+        &self,
+        project: &str,
+        id: u32,
+        status: Option<&str>,
+        at: Option<u64>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tickets SET rebase_status = ?3, rebase_at = ?4 \
+             WHERE project_id = ?1 AND id = ?2",
+            params![project, id, status, at],
+        )?;
+        Ok(())
+    }
+
+    /// Mark the rebase message sent unless it already was. True when this
+    /// caller won the right to send it (the turn-end hook and the steer timer
+    /// can race).
+    pub fn claim_rebase_send(&self, project: &str, id: u32, at: u64) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE tickets SET rebase_status = 'sent', rebase_at = ?3 \
+             WHERE project_id = ?1 AND id = ?2 \
+             AND (rebase_status IS NULL OR rebase_status = 'queued')",
+            params![project, id, at],
+        )?;
+        Ok(n > 0)
+    }
+
     /// Every project that has at least one ticket.
     pub fn projects(&self) -> Result<Vec<String>> {
         let mut stmt = self
@@ -389,7 +445,8 @@ impl Db {
         tx.execute(
             "UPDATE tickets SET title = ?3, description = ?4, acceptance = ?5, state = ?6, \
              sub_status = ?7, position = ?8, blocked_reason = ?9, proposed = ?10, progress = ?11, \
-             behind_base = ?12, updated_ms = ?13, base_conflicts = ?14, starts_after = ?15 \
+             behind_base = ?12, updated_ms = ?13, base_conflicts = ?14, starts_after = ?15, \
+             rebase_status = ?16, rebase_at = ?17 \
              WHERE project_id = ?1 AND id = ?2",
             params![
                 project,
@@ -406,7 +463,9 @@ impl Db {
                 t.behind_base,
                 t.updated_ms,
                 serde_json::to_string(&t.base_conflicts)?,
-                t.starts_after
+                t.starts_after,
+                t.rebase_status,
+                t.rebase_at
             ],
         )?;
         let run_id: Option<i64> = tx

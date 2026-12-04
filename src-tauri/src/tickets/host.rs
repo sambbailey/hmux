@@ -14,7 +14,6 @@ use tauri::{AppHandle, Emitter, Manager};
 use super::config::BoardConfig;
 use super::confirm::ConfirmRequest;
 use super::{Ticket, TicketState};
-use crate::acp_runtime::notes::Origin;
 use crate::acp_runtime::subagents::StartPicks;
 use crate::acp_runtime::{AcpRuntime, AcpTabState};
 use crate::app_state::{lock, now_ms, AppState};
@@ -48,8 +47,9 @@ pub trait TicketHost: Send + Sync {
     ) -> anyhow::Result<String>;
     /// Send `text` with `files` (absolute paths; images go inline) attached.
     fn prompt(&self, agent_id: &str, text: &str, files: &[String]) -> anyhow::Result<()>;
-    /// Delivered at the agent's next idle point.
-    fn queue_prompt(&self, agent_id: &str, text: &str) -> anyhow::Result<()>;
+    /// True while the agent is mid-turn (running, or waiting on a permission
+    /// or question), so a prompt would only steer or queue.
+    fn agent_busy(&self, agent_id: &str) -> bool;
     fn stop_agent(&self, agent_id: &str);
     /// Switch the agent's model (advisor escalation).
     fn set_model(&self, agent_id: &str, model: &str) -> anyhow::Result<()>;
@@ -207,11 +207,15 @@ impl TicketHost for AppTicketHost {
             .map_err(|e| anyhow!("{e}"))
     }
 
-    fn queue_prompt(&self, agent_id: &str, text: &str) -> anyhow::Result<()> {
-        // Not from the owner: waits in the end-of-turn queue instead of steering.
-        self.rt()?
-            .prompt_from(agent_id, text, &[], Origin::Lead)
-            .map_err(|e| anyhow!("{e}"))
+    fn agent_busy(&self, agent_id: &str) -> bool {
+        self.rt().is_ok_and(|rt| {
+            matches!(
+                rt.state(agent_id),
+                AcpTabState::Running
+                    | AcpTabState::Permission { .. }
+                    | AcpTabState::Question { .. }
+            )
+        })
     }
 
     fn set_model(&self, agent_id: &str, model: &str) -> anyhow::Result<()> {
@@ -408,6 +412,8 @@ mod tests {
             screenshots: vec![],
             starts_after: None,
             base_conflicts: vec![],
+            rebase_status: None,
+            rebase_at: None,
         }
     }
 

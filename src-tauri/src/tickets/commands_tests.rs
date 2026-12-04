@@ -320,6 +320,8 @@ fn dto_maps_blocked_kind_and_creator() {
         screenshots: Vec::new(),
         starts_after: None,
         base_conflicts: Vec::new(),
+        rebase_status: None,
+        rebase_at: None,
     };
     let d = ticket_dto(&t, None, false, Some((2, 10, 3)));
     assert_eq!(d.state, "blocked");
@@ -869,6 +871,8 @@ fn ticket_dto_carries_review_round_and_cap() {
         screenshots: Vec::new(),
         starts_after: None,
         base_conflicts: Vec::new(),
+        rebase_status: None,
+        rebase_at: None,
     };
     let none = ticket_dto(&t, None, false, None);
     assert_eq!((none.review_round, none.review_max_rounds), (0, 0));

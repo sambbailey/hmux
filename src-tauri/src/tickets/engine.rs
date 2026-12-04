@@ -291,6 +291,14 @@ impl TicketEngine {
                     t.blocked_reason = step.blocked_reason.clone();
                     t.behind_base = step.behind_base;
                     t.base_conflicts = step.base_conflicts.clone();
+                    // Nothing left to tell the agent once the conflict is gone or
+                    // the ticket is out of the agent's hands (Blocked keeps it).
+                    if step.base_conflicts.is_empty()
+                        || !matches!(step.to, TicketState::InProgress | TicketState::Blocked)
+                    {
+                        t.rebase_status = None;
+                        t.rebase_at = None;
+                    }
                     t.updated_ms = now;
                     Ok(step.events.clone())
                 },

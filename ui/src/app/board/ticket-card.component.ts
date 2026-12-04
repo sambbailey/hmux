@@ -107,7 +107,10 @@ export class TicketCardComponent {
     const t = this.ticket();
     const out: string[] = [];
     if (t.checksFailing) out.push('Checks failing');
-    if (this.conflicts().length) out.push(`conflicts with ${t.baseBranch || 'base'}`);
+    if (this.conflicts().length) {
+      const rebase = t.state === 'in_progress' && t.rebaseStatus ? ` — rebase message ${t.rebaseStatus}` : '';
+      out.push(`conflicts with ${t.baseBranch || 'base'}${rebase}`);
+    }
     if (t.retries > 0) out.push(`retry ${t.retries}${this.maxRetries() === null ? '' : '/' + this.maxRetries()}`);
     if (!out.length) return '';
     out[0] = out[0][0].toUpperCase() + out[0].slice(1);

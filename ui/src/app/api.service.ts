@@ -568,6 +568,8 @@ export interface TicketDto {
   behindBase: boolean;
   /** Paths that conflict with the base branch; only these need the agent. */
   baseConflicts?: string[];
+  /** Whether the agent was told to rebase: `queued` (not delivered yet) or `sent`. */
+  rebaseStatus?: 'queued' | 'sent' | null;
   /** The run's base branch, set when there are conflicts. */
   baseBranch?: string | null;
   createdMs: number;

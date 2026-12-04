@@ -109,6 +109,9 @@ pub struct BoardConfig {
     pub merge_message_template: String,
     pub rerun_checks_before_merge: RerunChecks,
     pub auto_rebase_on_behind: bool,
+    /// Seconds a base-moved rebase message may wait for the agent to go idle
+    /// before it is steered into the running turn.
+    pub rebase_steer_after_secs: u64,
     pub delete_branch_on_merge: bool,
     pub archive_tab_on_done: bool,
     pub on_restart: OnRestart,
@@ -168,6 +171,7 @@ impl Default for BoardConfig {
             merge_message_template: "T-{{id}}: {{title}}".to_string(),
             rerun_checks_before_merge: RerunChecks::WhenBaseMoved,
             auto_rebase_on_behind: true,
+            rebase_steer_after_secs: 300,
             delete_branch_on_merge: true,
             archive_tab_on_done: true,
             on_restart: OnRestart::Block,

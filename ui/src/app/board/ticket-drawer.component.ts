@@ -52,6 +52,9 @@ export function eventLine(e: TicketEventDto): { label: string; detail: string } 
     case 'merge_conflict': return { label: 'Merge conflict', detail: str(p, 'error') };
     case 'behind_base': return { label: 'Behind base branch', detail: '' };
     case 'base_conflict': return { label: 'Conflicts with base', detail: strs(p, 'paths') };
+    case 'rebase_queued': return { label: 'Rebase message queued', detail: strs(p, 'paths') };
+    case 'rebase_sent': return { label: (p as Record<string, unknown> | null)?.['steered'] ? 'Rebase message steered in' : 'Rebase message sent', detail: strs(p, 'paths') };
+    case 'base_conflict_sent_back': return { label: 'Sent back to rebase', detail: strs(p, 'paths') };
     case 'caught_up': return { label: `Merged ${str(p, 'base') || 'base'} in`, detail: '' };
     case 'advisor_escalated': return { label: `Escalated to ${str(p, 'to')}`, detail: `${str(p, 'reason')} (was ${str(p, 'from')})` };
     case 'advisor_escalation_failed': return { label: `Escalation to ${str(p, 'to')} failed`, detail: `${str(p, 'error')} (${str(p, 'reason')}); tries again at the next trigger` };
