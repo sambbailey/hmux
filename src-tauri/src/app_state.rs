@@ -448,8 +448,12 @@ impl CoreState {
                 status_name(a.status),
                 status_name(to)
             ));
+            // Setting the status it already has (a tab reconnecting after an hmux
+            // restart) keeps the timer running from when the status really began.
+            if a.status != to {
+                a.status_changed_ms = now_ms();
+            }
             a.status = to;
-            a.status_changed_ms = now_ms();
             a.claude_active = false;
         }
         store.save()?;
@@ -1360,6 +1364,21 @@ mod tests {
             store.agent_mut(&a).unwrap().status = Status::NeedsYou;
             store.agent_mut(&b).unwrap().status = Status::Running;
             (CoreState::new(store, paths, Box::new(NoNotify)), a, b)
+        }
+
+        #[test]
+        fn set_status_direct_keeps_the_timer_when_the_status_is_unchanged() {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, _, b) = core(&dir);
+            lock(&core.store).agent_mut(&b).unwrap().status_changed_ms = 42;
+            let mut sink = RecSink::default();
+            // A tab reconnecting after an hmux restart sets the status it already has.
+            core.set_status_direct(&b.0, Status::Running, "reconnected", &mut sink)
+                .unwrap();
+            assert_eq!(lock(&core.store).agent(&b).unwrap().status_changed_ms, 42);
+            core.set_status_direct(&b.0, Status::Idle, "done", &mut sink)
+                .unwrap();
+            assert!(lock(&core.store).agent(&b).unwrap().status_changed_ms > 42);
         }
 
         #[test]

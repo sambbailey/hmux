@@ -3493,6 +3493,23 @@ describe('AppComponent', () => {
       }
     });
 
+    it('status_event_before_first_load_keeps_the_saved_timer', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+      vi.setSystemTime(2_000_000);
+      try {
+        setup(multi);
+        const f = await render();
+        const c = f.componentInstance as any;
+        const saved = f.componentInstance.workspaces()[0].agents[0];
+        // A reconnecting tab reports the status it already has before the list is loaded.
+        c.liveStatus.set(saved.id, { status: saved.status, statusChangedMs: undefined, seq: c.stateSeq + 1 });
+        c.applyState({ workspaces: f.componentInstance.workspaces() }, c.stateSeq);
+        expect(f.componentInstance.workspaces()[0].agents[0].statusChangedMs).toBe(saved.statusChangedMs);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('status_event_restarts_the_timer', async () => {
       vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
       vi.setSystemTime(2_000_000);
