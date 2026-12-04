@@ -13,6 +13,8 @@ import { GitViewService } from './git-view.service';
 export const GRAPH_PAGE = 400;
 /** Background fetch while the Git view is open. */
 const FETCH_MS = 5 * 60_000;
+/** Tags shown before "Show all". */
+const TAGS_COLLAPSED = 8;
 const POLL_MS = 30_000;
 const RH = 32;
 const MID = RH / 2;
@@ -66,8 +68,13 @@ function initials(name: string): string {
     @if (svc.tab() === 'history') {
       <nav class="branches" aria-label="Branches">
         @if (graph(); as g) {
-          <div class="sh">Local</div>
-          @for (b of localBranches(); track b.name) {
+          <div class="bfilter">
+            <input type="search" class="bfin" placeholder="Filter branches" aria-label="Filter branches" autocomplete="off" spellcheck="false" [value]="filter()" (input)="filter.set($any($event.target).value)" (keydown.escape)="clearFilter($event)" />
+            @if (filtering()) { <span class="bfc mono" role="status">{{ filterCount() }} {{ filterCount() === 1 ? 'match' : 'matches' }}</span> }
+          </div>
+          @if (filtering() && !filterCount()) { <div class="bnone">No matches</div> }
+          @if (shownLocal().length) { <div class="sh">Local</div> }
+          @for (b of shownLocal(); track b.name) {
             <div class="brw">
               @if (selectable(b)) {
                 <input type="checkbox" class="bsel" [checked]="picked().has(b.name)" [attr.aria-label]="'Select ' + b.name" (click)="toggleSelect(b, $event)" />
@@ -103,9 +110,9 @@ function initials(name: string): string {
               <button type="button" class="bbtn" (click)="restoreBranches()">Undo</button>
             </div>
           }
-          @if (ticketBranches().length) {
+          @if (shownTickets().length) {
             <div class="sh">Tickets</div>
-            @for (tb of ticketBranches(); track tb.b.name) {
+            @for (tb of shownTickets(); track tb.b.name) {
               <button type="button" class="br" [class.on]="selectedBranch() === tb.b.name" [title]="tb.b.name + ' · ' + tb.t.title" (click)="pickBranch(tb.b)">
                 <span class="bdot" [style.background]="branchColor(tb.b)"></span>
                 <span class="bn mono">T-{{ tb.t.id }}</span>
@@ -115,21 +122,26 @@ function initials(name: string): string {
               </button>
             }
           }
-          @if (remoteBranches().length) {
+          @if (shownRemote().length) {
             <div class="sh">Remote</div>
-            @for (b of remoteBranches(); track b.name) {
+            @for (b of shownRemote(); track b.name) {
               <button type="button" class="br" [class.on]="selectedBranch() === b.name" [title]="b.name" (click)="pickBranch(b)">
                 <span class="bdot ring"></span>
                 <span class="bn mono">{{ b.name }}</span>
               </button>
             }
           }
-          @if (g.tags.length) {
+          @if (shownTags().length) {
             <div class="sh">Tags</div>
-            @for (t of g.tags.slice(0, 8); track t.name) {
+            @for (t of visibleTags(); track t.name) {
               <button type="button" class="br" [title]="t.name" (click)="pick(t.hash)">
                 <span class="bn mono muted">{{ t.name }}</span>
                 <span class="bc mono">{{ when(t.timeSecs) }}</span>
+              </button>
+            }
+            @if (shownTags().length > TAGS_COLLAPSED) {
+              <button type="button" class="bbtn bmerged" [attr.aria-expanded]="tagsOpen()" (click)="tagsOpen.set(!tagsOpen())">
+                {{ tagsOpen() || filtering() ? 'Show fewer' : 'Show all ' + shownTags().length }}
               </button>
             }
           }
@@ -323,6 +335,11 @@ function initials(name: string): string {
     .bn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12px * var(--text-scale, 1)); }
     .bs { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
     .cur { font-size: calc(10px * var(--text-scale, 1)); color: var(--text-3); border: 1px solid var(--hairline); border-radius: 4px; padding: 0 4px; }
+    .bfilter { position: relative; display: flex; align-items: center; margin: 0 2px 4px; }
+    .bfin { flex: 1; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--field-border); border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-size: calc(12px * var(--text-scale, 1)); }
+    .bfin:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+    .bfc { position: absolute; right: 24px; color: var(--text-3); font-size: calc(10.5px * var(--text-scale, 1)); pointer-events: none; }
+    .bnone { padding: 8px 10px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .mbadge { flex: none; font-size: calc(10px * var(--text-scale, 1)); color: var(--text-3); border: 1px solid var(--hairline); border-radius: 4px; padding: 0 4px; }
     .mbadge.merged { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
     .bc { margin-left: auto; flex: none; color: var(--text-3); font-size: calc(10.5px * var(--text-scale, 1)); }
@@ -472,6 +489,35 @@ export class GitViewComponent implements OnDestroy {
       .sort((a, b) => b.t.id - a.t.id);
   });
   protected readonly remoteBranches = computed(() => (this.graph()?.branches ?? []).filter((b) => b.remote));
+
+  protected readonly TAGS_COLLAPSED = TAGS_COLLAPSED;
+  /** Sidebar filter text. */
+  protected readonly filter = signal('');
+  protected readonly tagsOpen = signal(false);
+  private readonly needle = computed(() => this.filter().trim().toLowerCase());
+  protected readonly filtering = computed(() => !!this.needle());
+  protected readonly shownLocal = computed(() => this.localBranches().filter((b) => this.hit(b.name)));
+  protected readonly shownTickets = computed(() => this.ticketBranches().filter(({ b, t }) => this.hit(b.name, `t-${t.id}`, t.title)));
+  protected readonly shownRemote = computed(() => this.remoteBranches().filter((b) => this.hit(b.name)));
+  protected readonly shownTags = computed(() => (this.graph()?.tags ?? []).filter((t) => this.hit(t.name)));
+  protected readonly visibleTags = computed(() => {
+    const t = this.shownTags();
+    return this.tagsOpen() || this.filtering() ? t : t.slice(0, TAGS_COLLAPSED);
+  });
+  protected readonly filterCount = computed(() => this.shownLocal().length + this.shownTickets().length + this.shownRemote().length + this.shownTags().length);
+
+  /** True with no filter, or when any of the texts contains it (case-insensitive). */
+  private hit(...texts: string[]): boolean {
+    const n = this.needle();
+    return !n || texts.some((t) => t.toLowerCase().includes(n));
+  }
+
+  protected clearFilter(e: Event): void {
+    if (!this.filter()) return;
+    e.stopPropagation();
+    this.filter.set('');
+    (e.target as HTMLInputElement).value = '';
+  }
 
   protected readonly selectedRow = computed(() => this.rows().find((r) => r.c.hash === this.selected()) ?? null);
   protected readonly selectedCommit = computed(() => {

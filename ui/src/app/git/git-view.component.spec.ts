@@ -257,4 +257,67 @@ describe('GitViewComponent', () => {
     const remote = [...el.querySelectorAll('.br')].find((b) => b.textContent!.includes('origin/master'))!;
     expect(remote.querySelector('.mbadge')).toBeNull();
   });
+
+  describe('sidebar filter', () => {
+    const tagged = (): GraphDto => ({
+      ...many(),
+      tags: Array.from({ length: 12 }, (_, i) => ({ name: `v${i + 1}`, hash: H(3), timeSecs: 1 })),
+    });
+    const type = async (f: Parameters<typeof flush>[0], el: HTMLElement, v: string) => {
+      const input = el.querySelector('.bfin') as HTMLInputElement;
+      input.value = v;
+      input.dispatchEvent(new Event('input'));
+      await flush(f);
+    };
+    const names = (el: HTMLElement) => [...el.querySelectorAll('.branches .bn')].map((n) => n.textContent);
+
+    it('narrows Local, Remote and Tags by substring and shows a count', async () => {
+      const { f, el } = await setup({ graph: tagged() });
+      await type(f, el, 'DONE');
+      expect(names(el)).toEqual(['done/a', 'done/b']);
+      expect(el.querySelector('.bfc')!.textContent).toBe('2 matches');
+      await type(f, el, 'origin');
+      expect(names(el)).toEqual(['origin/master']);
+      expect(el.querySelector('.bfc')!.textContent).toBe('1 match');
+      expect([...el.querySelectorAll('.sh')].map((h) => h.textContent)).toEqual(['Remote']);
+      await type(f, el, 'v1');
+      expect(names(el)).toEqual(['v1', 'v10', 'v11', 'v12']);
+    });
+
+    it('matches a ticket branch by T-n and by title', async () => {
+      const { f, el } = await setup();
+      await type(f, el, 't-35');
+      expect(names(el)).toEqual(['T-35']);
+      await type(f, el, 'prefetch git');
+      expect(names(el)).toEqual(['T-35']);
+      await type(f, el, 'nothing-like-this');
+      expect(names(el)).toEqual([]);
+      expect(el.querySelector('.bnone')!.textContent).toContain('No matches');
+    });
+
+    it('Esc clears the filter without closing the view', async () => {
+      const { f, el } = await setup();
+      const closed = vi.fn();
+      f.componentInstance.closed.subscribe(closed);
+      await type(f, el, 'master');
+      expect(names(el)).not.toContain('T-35');
+      const input = el.querySelector('.bfin') as HTMLInputElement;
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await flush(f);
+      expect(input.value).toBe('');
+      expect(names(el)).toContain('T-35');
+      expect(el.querySelector('.bfc')).toBeNull();
+      expect(closed).not.toHaveBeenCalled();
+    });
+
+    it('tags are no longer capped at 8: expandable', async () => {
+      const { f, el } = await setup({ graph: tagged() });
+      const tags = () => [...el.querySelectorAll('.branches .bn.muted')].length;
+      expect(tags()).toBe(8);
+      const more = [...el.querySelectorAll<HTMLButtonElement>('.branches .bbtn')].find((b) => b.textContent!.includes('Show all 12'))!;
+      more.click();
+      await flush(f);
+      expect(tags()).toBe(12);
+    });
+  });
 });
