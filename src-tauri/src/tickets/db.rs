@@ -90,6 +90,9 @@ ALTER TABLE tickets ADD COLUMN base_conflicts TEXT NOT NULL DEFAULT '[]';
     r#"
 ALTER TABLE tickets ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+ALTER TABLE tickets ADD COLUMN starts_after INTEGER;
+"#,
 ];
 
 /// `board_config.project_id` value for the global defaults row.
@@ -97,7 +100,7 @@ const GLOBAL_CONFIG_KEY: &str = "";
 
 const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state, sub_status, \
      position, blocked_reason, created_by, proposed, progress, behind_base, created_ms, updated_ms, screenshots, \
-     base_conflicts";
+     base_conflicts, starts_after";
 
 const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
      config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
@@ -139,6 +142,7 @@ fn row_ticket(r: &Row) -> rusqlite::Result<Ticket> {
         screenshots: serde_json::from_str(&shots).map_err(|_| bad("screenshots", &shots))?,
         base_conflicts: serde_json::from_str(&conflicts)
             .map_err(|_| bad("base_conflicts", &conflicts))?,
+        starts_after: r.get(17)?,
     })
 }
 
@@ -282,8 +286,8 @@ impl Db {
         tx.execute(
             "INSERT INTO tickets (project_id, id, title, description, acceptance, state, \
              sub_status, position, blocked_reason, created_by, proposed, progress, behind_base, \
-             created_ms, updated_ms, screenshots) \
-             VALUES (?1, ?2, ?3, ?4, ?5, 'backlog', NULL, ?6, NULL, ?7, ?8, NULL, 0, ?9, ?9, ?10)",
+             created_ms, updated_ms, screenshots, starts_after) \
+             VALUES (?1, ?2, ?3, ?4, ?5, 'backlog', NULL, ?6, NULL, ?7, ?8, NULL, 0, ?9, ?9, ?10, ?11)",
             params![
                 project,
                 id,
@@ -294,7 +298,8 @@ impl Db {
                 t.created_by.to_db(),
                 t.proposed,
                 now_ms,
-                serde_json::to_string(&t.screenshots)?
+                serde_json::to_string(&t.screenshots)?,
+                t.starts_after
             ],
         )?;
         insert_event(
@@ -308,6 +313,7 @@ impl Db {
                 "created_by": t.created_by.to_db(),
                 "proposed": t.proposed,
                 "screenshots": t.screenshots.len(),
+                "starts_after": t.starts_after,
             }),
         )?;
         let ticket = load_ticket(&tx, project, id)?
@@ -371,7 +377,7 @@ impl Db {
         tx.execute(
             "UPDATE tickets SET title = ?3, description = ?4, acceptance = ?5, state = ?6, \
              sub_status = ?7, position = ?8, blocked_reason = ?9, proposed = ?10, progress = ?11, \
-             behind_base = ?12, updated_ms = ?13, base_conflicts = ?14 \
+             behind_base = ?12, updated_ms = ?13, base_conflicts = ?14, starts_after = ?15 \
              WHERE project_id = ?1 AND id = ?2",
             params![
                 project,
@@ -387,7 +393,8 @@ impl Db {
                 t.progress,
                 t.behind_base,
                 t.updated_ms,
-                serde_json::to_string(&t.base_conflicts)?
+                serde_json::to_string(&t.base_conflicts)?,
+                t.starts_after
             ],
         )?;
         let run_id: Option<i64> = tx
@@ -662,6 +669,7 @@ mod tests {
             created_by: CreatedBy::User,
             proposed: false,
             screenshots: Vec::new(),
+            starts_after: None,
         }
     }
 
@@ -838,6 +846,53 @@ mod tests {
         let t = db.ticket("A", 1).unwrap().unwrap();
         assert_eq!(t.title, "old");
         assert!(t.screenshots.is_empty());
+    }
+
+    #[test]
+    fn starts_after_roundtrips() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut n = nt("child");
+        n.starts_after = Some(7);
+        db.create_ticket("A", n, 1).unwrap();
+        assert_eq!(db.ticket("A", 1).unwrap().unwrap().starts_after, Some(7));
+        db.transition("A", 1, |t| {
+            t.starts_after = None;
+            Ok(vec![])
+        })
+        .unwrap();
+        assert_eq!(db.ticket("A", 1).unwrap().unwrap().starts_after, None);
+    }
+
+    #[test]
+    fn old_database_without_column_migrates() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("hmux.db");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
+                .unwrap();
+            for m in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+                conn.execute_batch(m).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                [(MIGRATIONS.len() - 1) as i64],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO tickets (project_id, id, title, description, acceptance, state, \
+                 position, created_by, proposed, behind_base, created_ms, updated_ms) \
+                 VALUES ('A', 1, 'old', '', '', 'backlog', 1, 'user', 0, 0, 1, 1);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&p).unwrap();
+        assert_eq!(db.ticket("A", 1).unwrap().unwrap().starts_after, None);
+        let v: i64 = db
+            .conn
+            .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v as usize, MIGRATIONS.len());
     }
 
     #[test]

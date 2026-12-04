@@ -65,6 +65,7 @@ fn env(cfg: Value) -> Option<Env> {
             created_by: CreatedBy::User,
             proposed: false,
             screenshots: Vec::new(),
+            starts_after: None,
         },
     )
     .unwrap();
@@ -234,6 +235,51 @@ fn created_ticket_records_parent() {
     assert_eq!(t.created_by, CreatedBy::Ticket(1));
     assert_eq!((t.description.as_str(), t.acceptance.as_str()), ("d", "a"));
     assert!(call(&e, "ticket_create", json!({"title": "  "})).is_err());
+}
+
+#[test]
+fn create_with_after_this_records_the_parent() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    let out = call(
+        &e,
+        "ticket_create",
+        json!({"title": "child", "after_this": true}),
+    )
+    .unwrap();
+    assert!(out.contains("It will start after T-1 is done."), "{out}");
+    e.eng.idle();
+    let t = ticket(&e, 2);
+    assert_eq!(t.starts_after, Some(1));
+    assert_eq!(t.state, TicketState::Backlog, "waits for T-1");
+}
+
+#[test]
+fn create_without_flag_is_unchanged() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    let out = call(&e, "ticket_create", json!({"title": "child", "after_this": false})).unwrap();
+    assert_eq!(out, "Created T-2.");
+    call(&e, "ticket_create", json!({"title": "other"})).unwrap();
+    e.eng.idle();
+    assert_eq!(ticket(&e, 2).starts_after, None);
+    assert_eq!(ticket(&e, 3).starts_after, None);
+    assert_eq!(ticket(&e, 2).state, TicketState::InProgress);
+}
+
+#[test]
+fn create_with_after_this_in_hold_mode_is_still_proposed_and_waiting() {
+    let Some(e) = env(json!({"agent_ticket_mode": "hold"})) else {
+        return;
+    };
+    let out = call(&e, "ticket_create", json!({"title": "c", "after_this": true})).unwrap();
+    assert!(out.contains("held in the backlog"), "{out}");
+    assert!(out.contains("It will start after T-1 is done."), "{out}");
+    let t = ticket(&e, 2);
+    assert!(t.proposed);
+    assert_eq!(t.starts_after, Some(1));
 }
 
 #[test]

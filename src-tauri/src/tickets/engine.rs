@@ -312,7 +312,8 @@ impl TicketEngine {
         self.host().board_changed(project);
     }
 
-    /// Start Backlog tickets (top first, never `proposed`) while fewer than
+    /// Start Backlog tickets (top first, never `proposed`, never one still
+    /// waiting for its parent) while fewer than
     /// `max_concurrent` are InProgress. Returns how many were started.
     fn schedule_inner(&self, project: &str) -> usize {
         let _g = lock(&self.inner.sched);
@@ -335,7 +336,9 @@ impl TicketEngine {
         let mut started = 0;
         for t in tickets
             .iter()
-            .filter(|t| t.state == TicketState::Backlog && !t.proposed)
+            .filter(|t| {
+                t.state == TicketState::Backlog && !t.proposed && !super::is_waiting(t, &tickets)
+            })
         {
             if running >= cfg.max_concurrent as usize {
                 break;

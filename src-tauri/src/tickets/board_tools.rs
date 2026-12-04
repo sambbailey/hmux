@@ -306,6 +306,7 @@ impl TicketEngine {
                 created_by: CreatedBy::Chat,
                 proposed: true,
                 screenshots: Vec::new(),
+                starts_after: None,
             },
         )
     }

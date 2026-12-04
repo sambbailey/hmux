@@ -333,6 +333,7 @@ mod tests {
             created_ms: 0,
             updated_ms: 0,
             screenshots: vec![],
+            starts_after: None,
             base_conflicts: vec![],
         }
     }

@@ -44,6 +44,13 @@ describe('TicketCardComponent', () => {
     expect(tags).toEqual(['conflicts with master', 'checks failing', 'retries 2/3', 'proposed', 'from T-1']);
   });
 
+  it('shows an "after T-N" tag while waiting and none otherwise', () => {
+    const tags = (over: object) => [...render(over).querySelectorAll('.hmx-tag')].map((n) => n.textContent?.trim());
+    expect(tags({ state: 'backlog', startsAfter: 3, waiting: true })).toEqual(['after T-3']);
+    expect(tags({ state: 'backlog', startsAfter: 3, waiting: false })).toEqual([]);
+    expect(tags({ state: 'backlog' })).toEqual([]);
+  });
+
   it('shows no badge for a clean behind-base ticket, only for conflicts', () => {
     const clean = render({ behindBase: true, baseConflicts: [] });
     expect(clean.querySelector('.badges')).toBeNull();

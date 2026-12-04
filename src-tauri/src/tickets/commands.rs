@@ -11,7 +11,7 @@ use super::engine::{snapshot, TicketEngine};
 use super::git::{self, FileChange};
 use super::machine::{block_kind, Input};
 use super::screenshots;
-use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketState};
+use super::{is_waiting, CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketState};
 use crate::acp_runtime::worktree;
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
@@ -33,6 +33,10 @@ pub struct TicketDto {
     /// `"T-n"` when an agent working on ticket n created it.
     pub created_by_label: Option<String>,
     pub proposed: bool,
+    /// Ticket this one starts after (see `Ticket::starts_after`).
+    pub starts_after: Option<u32>,
+    /// `starts_after` is set and that ticket is not Done yet.
+    pub waiting: bool,
     pub progress: Option<String>,
     /// The branch lacks the base tip. Quiet: the board catches up on approve.
     pub behind_base: bool,
@@ -183,6 +187,8 @@ fn ticket_dto(
             CreatedBy::Chat => Some("chat".to_string()),
         },
         proposed: t.proposed,
+        starts_after: t.starts_after,
+        waiting: false,
         progress: t.progress.clone(),
         behind_base: t.behind_base,
         base_conflicts: t.base_conflicts.clone(),
@@ -302,7 +308,9 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
     let (cfg, rows) = eng.with_db(|db| -> Result<_> {
         let cfg = config::load(db, project)?;
         let mut rows = Vec::new();
-        for t in db.tickets(project)? {
+        let all = db.tickets(project)?;
+        for t in all.iter().cloned() {
+            let waiting = is_waiting(&t, &all);
             let run = db.active_run(project, t.id)?;
             let failing = match &run {
                 Some(r) => last_check_failed(&db.checks(r.id)?),
@@ -318,14 +326,14 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
             } else {
                 None
             };
-            rows.push((t, run, failing, last_error, active));
+            rows.push((t, run, failing, last_error, active, waiting));
         }
         Ok((cfg, rows))
     })?;
     // Git runs outside the db lock.
     let tickets: Vec<TicketDto> = rows
         .iter()
-        .map(|(t, run, failing, last_error, active)| {
+        .map(|(t, run, failing, last_error, active, waiting)| {
             let stat = match (&repo, run) {
                 (Some(repo), Some(r)) if t.state != TicketState::Backlog => {
                     git::diff_stat(repo, &r.base_sha, &r.branch).ok()
@@ -335,6 +343,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
             let mut dto = ticket_dto(t, run.as_ref(), *failing, stat);
             dto.last_error = last_error.clone();
             dto.active_ms = *active;
+            dto.waiting = *waiting;
             dto
         })
         .collect();
@@ -376,6 +385,7 @@ pub fn ticket_create(
                 created_by: CreatedBy::User,
                 proposed: false,
                 screenshots: stored.clone(),
+                starts_after: None,
             },
         )
         .inspect_err(|_| screenshots::remove(&root, &stored))?;
@@ -448,11 +458,19 @@ pub fn ticket_start(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
     let now = eng.host().now_ms();
     eng.with_db(|db| {
         db.transition(project, id, |t| {
+            let mut events = vec![];
             if t.proposed {
                 t.proposed = false;
                 t.updated_ms = now;
             }
-            Ok(vec![])
+            if let Some(parent) = t.starts_after.take() {
+                t.updated_ms = now;
+                events.push((
+                    "start_after_cleared".to_string(),
+                    serde_json::json!({"after": parent}),
+                ));
+            }
+            Ok(events)
         })
     })?;
     eng.after(project);
@@ -535,6 +553,10 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
     );
     if d.ticket.state == TicketState::Review {
         ticket.last_error = last_merge_error(&d.events);
+    }
+    if d.ticket.starts_after.is_some() {
+        let all = eng.with_db(|db| db.tickets(project))?;
+        ticket.waiting = is_waiting(&d.ticket, &all);
     }
     Ok(TicketDetailDto {
         ticket,

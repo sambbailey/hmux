@@ -922,8 +922,23 @@ export class MockHmuxApi implements Api {
   private nextTicket = 1;
   private boardOf(ws: string): TicketDto[] {
     let b = this.boards.get(ws);
-    if (!b) this.boards.set(ws, (b = []));
+    if (!b) this.boards.set(ws, (b = this.seedBoard()));
     return b;
+  }
+  /** A running ticket and a follow-up that waits for it, so the "after T-N" tag and Start now can be tried. */
+  private seedBoard(): TicketDto[] {
+    const now = Date.now();
+    const base = {
+      description: '', acceptance: '', subStatus: null, blockedKind: null, blockedDetail: null, createdByLabel: null,
+      proposed: false, progress: null, behindBase: false, createdMs: now, updatedMs: now, branch: null,
+      diffStat: null, checksFailing: false, retries: 0, screenshots: [],
+    };
+    const parent: TicketDto = { ...base, id: this.nextTicket++, title: 'Add the export button', state: 'in_progress', position: 0, agentId: null };
+    const child: TicketDto = {
+      ...base, id: this.nextTicket++, title: 'Document the export button', state: 'backlog', position: 0, agentId: null,
+      createdByLabel: `T-${parent.id}`, startsAfter: parent.id, waiting: true,
+    };
+    return [parent, child];
   }
   private ticketOf(ws: string, id: number): TicketDto {
     const t = this.boardOf(ws).find((x) => x.id === id);
@@ -977,7 +992,10 @@ export class MockHmuxApi implements Api {
     this.boardChanged(workspaceId);
   }
   async ticketStart(workspaceId: string, id: number): Promise<void> {
-    this.ticketOf(workspaceId, id).state = 'in_progress';
+    const t = this.ticketOf(workspaceId, id);
+    t.state = 'in_progress';
+    t.startsAfter = null;
+    t.waiting = false;
     this.boardChanged(workspaceId);
   }
   async ticketMove(workspaceId: string, id: number, to: TicketState): Promise<void> {

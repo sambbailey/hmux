@@ -123,6 +123,12 @@ export const DRAWER_STYLES = `
       @if (loadError(); as e) {
         <div class="error" role="alert">{{ e }}</div>
       }
+      @if (waitingFor(); as n) {
+        <section class="waiting">
+          <span>Starts after <button type="button" class="link mono" (click)="openTicket.emit(n)">T-{{ n }}</button></span>
+          <button type="button" class="btn" [disabled]="busy()" (click)="start()">Start now</button>
+        </section>
+      }
       @if (ticket().state === 'blocked') {
         <section class="blocked">
           <h3 class="sec-title">Needs you</h3>
@@ -255,6 +261,9 @@ export const DRAWER_STYLES = `
       border: 1px solid var(--field-border); border-radius: 6px; font: inherit;
     }
     .edit .sec-title:not(:first-child) { margin-top: 10px; }
+    .waiting { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text-2); }
+    .link { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
+    .link:hover { text-decoration: underline; }
     .q { color: var(--text); margin-bottom: 6px; overflow-wrap: anywhere; }
     .actions { display: flex; gap: 8px; margin-top: 8px; }
     .desc { color: var(--text-2); overflow-wrap: anywhere; }
@@ -280,9 +289,17 @@ export class TicketDrawerComponent {
   readonly closed = output<void>();
   /** Show this agent's tab (and close the board). */
   readonly openTab = output<string>();
+  /** Select another ticket (the one this ticket starts after). */
+  readonly openTicket = output<number>();
 
   protected readonly detail = signal<TicketDetailDto | null>(null);
   protected readonly permission = signal<Extract<AcpTabState, { type: 'permission' }> | null>(null);
+  /** Set once Start now succeeded, so the waiting line goes before the board refreshes. */
+  private readonly released = signal(false);
+  protected readonly waitingFor = computed(() => {
+    const t = this.ticket();
+    return t.waiting && !this.released() && t.startsAfter != null ? t.startsAfter : null;
+  });
   protected readonly loadError = signal('');
   protected readonly actionError = signal('');
   protected readonly answer = signal('');
@@ -417,7 +434,7 @@ export class TicketDrawerComponent {
 
   /** Move to In Progress; the backend also clears "proposed". */
   protected async start(): Promise<void> {
-    await this.act(() => this.api.ticketStart(this.workspaceId(), this.ticket().id));
+    if (await this.act(() => this.api.ticketStart(this.workspaceId(), this.ticket().id))) this.released.set(true);
   }
 
   protected reset(): Promise<boolean> {

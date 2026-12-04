@@ -104,7 +104,8 @@ fn ticket_tools() -> Vec<Value> {
             "inputSchema": {"type": "object", "properties": {
                 "title": {"type": "string", "description": "A short title."},
                 "description": {"type": "string", "description": "What needs doing (optional)."},
-                "acceptance": {"type": "string", "description": "How to tell it is done (optional)."}
+                "acceptance": {"type": "string", "description": "How to tell it is done (optional)."},
+                "after_this": {"type": "boolean", "description": "Set true when this follow-up needs the current ticket's changes merged first; it will not start until then. Default false."}
             }, "required": ["title"]}
         }),
     ]
@@ -414,6 +415,17 @@ mod tests {
         assert_eq!(op_prefix("lead"), "acp");
         assert_eq!(op_prefix("teammate"), "acp");
         assert_eq!(request_for(op_prefix("tab"), "a1", "tok", "board_list", &json!({})).op, "tab.board_list");
+    }
+
+    #[test]
+    fn ticket_create_schema_lists_after_this() {
+        let tools = listed("lead", "tickets");
+        let create = tools.iter().find(|t| t["name"] == "ticket_create").unwrap();
+        let prop = &create["inputSchema"]["properties"]["after_this"];
+        assert_eq!(prop["type"], "boolean");
+        assert!(prop["description"].as_str().unwrap().contains("merged first"));
+        let required = create["inputSchema"]["required"].as_array().unwrap();
+        assert!(!required.iter().any(|r| r == "after_this"));
     }
 
     #[test]

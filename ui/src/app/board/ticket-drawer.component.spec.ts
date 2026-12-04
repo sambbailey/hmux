@@ -253,6 +253,33 @@ describe('TicketDrawerComponent', () => {
     expect(el.querySelector('.error')?.textContent).toContain('gone');
   });
 
+  describe('waiting for a parent', () => {
+    const waiting = () => ticket({ state: 'backlog', agentId: null, startsAfter: 3, waiting: true });
+
+    it('shows "Starts after T-N" with a link that opens the parent', async () => {
+      const { f, el } = await setup(waiting());
+      const opened: number[] = [];
+      f.componentInstance.openTicket.subscribe((n: number) => opened.push(n));
+      expect(el.querySelector('.waiting')?.textContent).toContain('Starts after T-3');
+      click(el.querySelector('.waiting .link') as HTMLElement);
+      expect(opened).toEqual([3]);
+    });
+
+    it('Start now starts the ticket and the line disappears', async () => {
+      const { f, el, api } = await setup(waiting());
+      click(btn(el, 'Start now'));
+      await flush(f);
+      expect(api.ticketStart).toHaveBeenCalledWith('w1', 4);
+      expect(el.querySelector('.waiting')).toBeNull();
+    });
+
+    it('has no line for a non-waiting ticket', async () => {
+      const { el } = await setup(ticket({ state: 'backlog', agentId: null, startsAfter: 3, waiting: false }));
+      expect(el.querySelector('.waiting')).toBeNull();
+      expect(btn(el, 'Start now')).toBeFalsy();
+    });
+  });
+
   describe('backlog edit and start', () => {
     const backlog = () => ticket({ state: 'backlog', agentId: null, acceptance: 'Does X', proposed: true });
     const type = (el: Element | null, v: string) => {

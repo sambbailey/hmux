@@ -117,6 +117,20 @@ pub struct Ticket {
     /// `git merge-tree`). Empty when the branch is up to date or merges cleanly.
     #[serde(default)]
     pub base_conflicts: Vec<String>,
+    /// Id of a ticket in the same project that must be Done (merged) before
+    /// the scheduler auto-starts this one. Cleared by a manual start.
+    #[serde(default)]
+    pub starts_after: Option<u32>,
+}
+
+/// True while `t` waits for its parent: `starts_after` names a ticket that
+/// still exists on the board (archived Done tickets are not listed) and is not
+/// Done. A missing parent means there is nothing to wait for.
+pub fn is_waiting(t: &Ticket, all: &[Ticket]) -> bool {
+    t.starts_after.is_some_and(|n| {
+        all.iter()
+            .any(|p| p.id == n && p.project_id == t.project_id && p.state != TicketState::Done)
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -169,6 +183,9 @@ pub struct NewTicket {
     /// Stored screenshot paths (already copied by `screenshots::store`).
     #[serde(default)]
     pub screenshots: Vec<String>,
+    /// See [`Ticket::starts_after`].
+    #[serde(default)]
+    pub starts_after: Option<u32>,
 }
 
 #[cfg(test)]

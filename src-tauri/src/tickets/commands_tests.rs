@@ -47,6 +47,7 @@ fn new_ticket(title: &str) -> NewTicket {
         created_by: CreatedBy::User,
         proposed: false,
         screenshots: Vec::new(),
+        starts_after: None,
     }
 }
 
@@ -215,6 +216,7 @@ fn dto_maps_blocked_kind_and_creator() {
         created_ms: 1,
         updated_ms: 2,
         screenshots: Vec::new(),
+        starts_after: None,
         base_conflicts: Vec::new(),
     };
     let d = ticket_dto(&t, None, false, Some((2, 10, 3)));
@@ -241,6 +243,7 @@ fn start_clears_proposed_and_move_rejects_unknown_state() {
             NewTicket {
                 proposed: true,
                 screenshots: Vec::new(),
+                starts_after: None,
                 ..new_ticket("p")
             },
         )
@@ -265,6 +268,7 @@ fn failed_start_keeps_proposed() {
             NewTicket {
                 proposed: true,
                 screenshots: Vec::new(),
+                starts_after: None,
                 ..new_ticket("p")
             },
         )
@@ -478,4 +482,23 @@ fn active_ms_none_without_working_time() {
     assert_eq!(active_ms(&[state_ev(5, "done")]), None);
     let other = EventRow { kind: "approve".into(), ..state_ev(9, "in_progress") };
     assert_eq!(active_ms(&[other]), None);
+}
+
+#[test]
+fn ticket_dto_marks_waiting() {
+    let (eng, _wt) = engine(None);
+    let parent = eng.create(P, new_ticket("parent")).unwrap();
+    let mut c = new_ticket("child");
+    c.starts_after = Some(parent.id);
+    let child = eng.create(P, c).unwrap();
+    let find = |b: &BoardDto, id| b.tickets.iter().find(|t| t.id == id).cloned().unwrap();
+    let b = board_state(&eng, P).unwrap();
+    let d = find(&b, child.id);
+    assert_eq!(d.starts_after, Some(parent.id));
+    assert!(d.waiting);
+    assert!(!find(&b, parent.id).waiting);
+    assert!(ticket_detail(&eng, P, child.id).unwrap().ticket.waiting);
+    let v = serde_json::to_value(&d).unwrap();
+    assert_eq!(v["startsAfter"], parent.id);
+    assert_eq!(v["waiting"], true);
 }
