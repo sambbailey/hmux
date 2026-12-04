@@ -509,6 +509,132 @@ pub async fn git_delete_branches(
     .await
 }
 
+/// What merging `source` into the checked-out branch would do.
+#[tauri::command]
+pub async fn git_merge_preview(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    source: String,
+) -> CmdResult<crate::git_panel::MergePreview> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || crate::git_panel::merge_preview(&dir, &source)).await
+}
+
+/// Merge `source` into the checked-out branch; conflicts are returned, not failed.
+#[tauri::command]
+pub async fn git_merge_branch(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    source: String,
+) -> CmdResult<crate::git_panel::MergeResult> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || {
+            crate::git_panel::merge_branch(&dir, &source)
+        })
+    })
+    .await
+}
+
+/// Conflicted files of a merge still in progress, if any.
+#[tauri::command]
+pub async fn git_merge_status(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> CmdResult<Option<Vec<String>>> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || crate::git_panel::merge_in_progress(&dir)).await
+}
+
+/// `git merge --abort`.
+#[tauri::command]
+pub async fn git_merge_abort(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> CmdResult<()> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || crate::git_panel::merge_abort(&dir))
+    })
+    .await
+}
+
+/// The stash stack, newest first.
+#[tauri::command]
+pub async fn git_stash_list(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> CmdResult<Vec<crate::git_panel::StashDto>> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || crate::git_panel::stash_list(&dir)).await
+}
+
+/// Apply (`pop` false) or pop the stash commit `hash`; conflicts are returned.
+#[tauri::command]
+pub async fn git_stash_apply(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    hash: String,
+    pop: bool,
+) -> CmdResult<crate::git_panel::MergeResult> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || {
+            crate::git_panel::stash_apply(&dir, &hash, pop)
+        })
+    })
+    .await
+}
+
+/// Drop the stash commit `hash`.
+#[tauri::command]
+pub async fn git_stash_drop(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    hash: String,
+) -> CmdResult<()> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || {
+            crate::git_panel::stash_drop(&dir, &hash)
+        })
+    })
+    .await
+}
+
+/// Rename local branch `old` to `new`.
+#[tauri::command]
+pub async fn git_rename_branch(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    old: String,
+    new: String,
+) -> CmdResult<()> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || {
+            crate::git_panel::rename_branch(&dir, &old, &new)
+        })
+    })
+    .await
+}
+
+/// Delete a branch on its remote (`origin/feat/x`).
+#[tauri::command]
+pub async fn git_delete_remote_branch(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    name: String,
+) -> CmdResult<()> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || {
+            crate::git_panel::delete_remote_branch(&dir, &name)
+        })
+    })
+    .await
+}
+
 /// Recreate a deleted branch at `hash`.
 #[tauri::command]
 pub async fn git_restore_branch(

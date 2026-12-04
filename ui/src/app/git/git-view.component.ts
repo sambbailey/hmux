@@ -1,5 +1,6 @@
+import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
-import { HmuxApi, type BranchDto, type GitStatusDto, type GraphCommitDto, type GraphDto, type TicketDto } from '../api.service';
+import { HmuxApi, type BranchDto, type GitStatusDto, type GraphCommitDto, type GraphDto, type MergePreviewDto, type StashDto, type TicketDto } from '../api.service';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { FileDiffsComponent } from '../board/file-diffs.component';
 import { FileView, fileRows } from '../board/file-rows';
@@ -13,6 +14,8 @@ import { GitViewService } from './git-view.service';
 export const GRAPH_PAGE = 400;
 /** Background fetch while the Git view is open. */
 const FETCH_MS = 5 * 60_000;
+/** Tags shown before "Show all". */
+const TAGS_COLLAPSED = 8;
 const POLL_MS = 30_000;
 const RH = 32;
 const MID = RH / 2;
@@ -57,7 +60,7 @@ function initials(name: string): string {
 @Component({
   selector: 'hmx-git-view',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [FileDiffsComponent, GitPanelComponent, ConfirmDialogComponent],
+  imports: [NgTemplateOutlet, FileDiffsComponent, GitPanelComponent, ConfirmDialogComponent],
   host: {
     '(window:focus)': 'reload()',
     '[class.changes]': "svc.tab() === 'changes'",
@@ -66,20 +69,58 @@ function initials(name: string): string {
     @if (svc.tab() === 'history') {
       <nav class="branches" aria-label="Branches">
         @if (graph(); as g) {
-          <div class="sh">Local</div>
-          @for (b of localBranches(); track b.name) {
+          <div class="bfilter">
+            <input type="search" class="bfin" placeholder="Filter branches" aria-label="Filter branches" autocomplete="off" spellcheck="false" [value]="filter()" (input)="filter.set($any($event.target).value)" (keydown.escape)="clearFilter($event)" />
+            @if (filtering()) { <span class="bfc mono" role="status">{{ filterCount() }} {{ filterCount() === 1 ? 'match' : 'matches' }}</span> }
+          </div>
+          @if (mergeConflicts(); as files) {
+            <div class="bmerge" role="alert">
+              <strong>Merge has conflicts</strong>
+              <ul class="mono">
+                @for (f of files; track f) { <li>{{ f }}</li> }
+              </ul>
+              <span class="muted">Resolve them in the working tree, or abort to go back.</span>
+              <button type="button" class="bbtn danger" [disabled]="busyMerge()" (click)="abortMerge()">Abort merge</button>
+            </div>
+          }
+          @if (stashConflicts(); as sc) {
+            <div class="bmerge" role="alert">
+              <strong>Stash {{ sc.op }} has conflicts</strong>
+              <ul class="mono">
+                @for (f of sc.files; track f) { <li>{{ f }}</li> }
+              </ul>
+              <span class="muted">The stash was kept. Resolve the files in the working tree; drop the stash once done.</span>
+              <button type="button" class="bbtn" (click)="stashConflicts.set(null)">Dismiss</button>
+            </div>
+          }
+          @if (mergeSource(); as src) {
+            <button type="button" class="bbtn bmergego" [disabled]="busyMerge() || !!mergeConflicts()" (click)="requestMerge(src)">Merge {{ src }} into {{ status()?.branch ?? 'current' }}…</button>
+          }
+          @if (filtering() && !filterCount()) { <div class="bnone">No matches</div> }
+          @if (shownLocal().length) { <div class="sh">Local</div> }
+          @for (b of shownLocal(); track b.name) {
             <div class="brw">
               @if (selectable(b)) {
                 <input type="checkbox" class="bsel" [checked]="picked().has(b.name)" [attr.aria-label]="'Select ' + b.name" (click)="toggleSelect(b, $event)" />
               } @else {
                 <span class="bsel-gap"></span>
               }
-              <button type="button" class="br" [class.on]="selectedBranch() === b.name" [title]="b.name" (click)="pickBranch(b)">
-                <span class="bdot" [style.background]="branchColor(b)"></span>
-                <span class="bn mono">{{ b.name }}</span>
-                @if (b.current) { <span class="cur">HEAD</span> }
-                <span class="bc mono">{{ counts(b) }}</span>
-              </button>
+              @if (renaming() === b.name) {
+                <input type="text" class="bren-in mono" aria-label="New branch name" spellcheck="false" autocomplete="off" [value]="b.name" (keydown.enter)="commitRename(b, $any($event.target).value)" (keydown.escape)="cancelRename($event)" (blur)="cancelRename()" />
+              } @else {
+                <button type="button" class="br" [class.on]="selectedBranch() === b.name" [title]="b.name" (click)="pickBranch(b)">
+                  <span class="bdot" [style.background]="branchColor(b)"></span>
+                  <span class="bn mono">{{ b.name }}</span>
+                  @if (b.current) { <span class="cur">HEAD</span> }
+                  @if (mergeBadge(b); as mb) { <span class="mbadge" [class.merged]="mb === 'merged'" [title]="mergeTip(b)">{{ mb }}</span> }
+                  <span class="bc mono">{{ counts(b) }}</span>
+                </button>
+                @if (b.name !== g.defaultBranch) {
+                  <button type="button" class="bren" [attr.aria-label]="'Rename branch ' + b.name" title="Rename branch" (click)="startRename(b)">
+                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 2.5l2 2M2 10l.5-2.5L8 2l2 2-5.5 5.5z"/></svg>
+                  </button>
+                }
+              }
               @if (selectable(b)) {
                 <button type="button" class="bdel" [attr.aria-label]="'Delete branch ' + b.name" title="Delete branch" (click)="requestDelete([b.name])">
                   <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true"><path d="M2 3h8M4.5 3V2h3v1M3 3l.5 7h5L9 3"/></svg>
@@ -102,39 +143,74 @@ function initials(name: string): string {
               <button type="button" class="bbtn" (click)="restoreBranches()">Undo</button>
             </div>
           }
-          @if (ticketBranches().length) {
+          @if (shownTickets().length) {
             <div class="sh">Tickets</div>
-            @for (tb of ticketBranches(); track tb.b.name) {
-              <button type="button" class="br" [class.on]="selectedBranch() === tb.b.name" [title]="tb.b.name + ' · ' + tb.t.title" (click)="pickBranch(tb.b)">
-                <span class="bdot" [style.background]="branchColor(tb.b)"></span>
-                <span class="bn mono">T-{{ tb.t.id }}</span>
-                <span class="bs">{{ state(tb.t) }}</span>
-                <span class="bc mono">{{ counts(tb.b) }}</span>
-              </button>
+            @for (tb of shownTickets(); track tb.b.name) {
+              <div class="brw">
+                <button type="button" class="br" [class.on]="selectedBranch() === tb.b.name" [title]="tb.b.name + ' · ' + tb.t.title" (click)="pickBranch(tb.b)">
+                  <span class="bdot" [style.background]="branchColor(tb.b)"></span>
+                  <span class="bn mono">T-{{ tb.t.id }}</span>
+                  <span class="bs">{{ state(tb.t) }}</span>
+                  @if (mergeBadge(tb.b); as mb) { <span class="mbadge" [class.merged]="mb === 'merged'" [title]="mergeTip(tb.b)">{{ mb }}</span> }
+                  <span class="bc mono">{{ counts(tb.b) }}</span>
+                </button>
+                @if (selectable(tb.b)) {
+                  <button type="button" class="bdel" [attr.aria-label]="'Delete branch ' + tb.b.name" title="Delete branch" (click)="requestDelete([tb.b.name], true)">
+                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true"><path d="M2 3h8M4.5 3V2h3v1M3 3l.5 7h5L9 3"/></svg>
+                  </button>
+                }
+              </div>
             }
           }
-          @if (remoteBranches().length) {
+          @if (shownRemote().length) {
             <div class="sh">Remote</div>
-            @for (b of remoteBranches(); track b.name) {
-              <button type="button" class="br" [class.on]="selectedBranch() === b.name" [title]="b.name" (click)="pickBranch(b)">
-                <span class="bdot ring"></span>
-                <span class="bn mono">{{ b.name }}</span>
-              </button>
+            @for (b of shownRemote(); track b.name) {
+              <div class="brw">
+                <button type="button" class="br" [class.on]="selectedBranch() === b.name" [title]="b.name" (click)="pickBranch(b)">
+                  <span class="bdot ring"></span>
+                  <span class="bn mono">{{ b.name }}</span>
+                </button>
+                @if (remoteDeletable(b)) {
+                  <button type="button" class="bdel" [attr.aria-label]="'Delete remote branch ' + b.name" title="Delete from remote" (click)="requestDeleteRemote(b)">
+                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true"><path d="M2 3h8M4.5 3V2h3v1M3 3l.5 7h5L9 3"/></svg>
+                  </button>
+                }
+              </div>
             }
           }
-          @if (g.tags.length) {
+          @if (shownTags().length) {
             <div class="sh">Tags</div>
-            @for (t of g.tags.slice(0, 8); track t.name) {
+            @for (t of visibleTags(); track t.name) {
               <button type="button" class="br" [title]="t.name" (click)="pick(t.hash)">
                 <span class="bn mono muted">{{ t.name }}</span>
                 <span class="bc mono">{{ when(t.timeSecs) }}</span>
               </button>
             }
+            @if (shownTags().length > TAGS_COLLAPSED) {
+              <button type="button" class="bbtn bmerged" [attr.aria-expanded]="tagsOpen()" (click)="tagsOpen.set(!tagsOpen())">
+                {{ tagsOpen() || filtering() ? 'Show fewer' : 'Show all ' + shownTags().length }}
+              </button>
+            }
+          }
+          @if (shownStashes().length) {
+            <div class="sh">Stashes</div>
+            @for (st of shownStashes(); track st.hash) {
+              <button type="button" class="br stash" [class.on]="selectedStash() === st.hash" [title]="st.name + ' · ' + st.message" (click)="pickStash(st)">
+                <span class="bn mono">{{ st.message }}</span>
+                <span class="bc mono">{{ st.branch ? st.branch + ' · ' : '' }}{{ when(st.timeSecs) }}</span>
+              </button>
+            }
           }
         }
       </nav>
+      @if (mergePlan(); as m) {
+        <hmx-confirm-dialog [title]="'Merge ' + m.source + ' into ' + m.target + '?'" [body]="mergeBody(m)" [items]="[{ label: m.source + ' → ' + m.target, note: m.commits + (m.commits === 1 ? ' commit' : ' commits') }]" confirmLabel="Merge" (confirmed)="confirmMerge()" (cancelled)="mergePlan.set(null)" />
+      }
+      @if (dropPlan(); as st) {
+        <hmx-confirm-dialog title="Drop this stash?" body="The stashed changes are deleted and cannot be brought back from here." [items]="[{ label: st.message, note: st.name + (st.branch ? ' on ' + st.branch : '') }]" confirmLabel="Drop stash" [danger]="true" (confirmed)="confirmDrop()" (cancelled)="dropPlan.set(null)" />
+      }
       @if (confirming(); as c) {
-        <hmx-confirm-dialog [title]="confirmTitle()" [body]="confirmBody()" [items]="c" confirmLabel="Delete" [danger]="true" (confirmed)="confirmDelete()" (cancelled)="confirming.set(null)" />
+        <hmx-confirm-dialog [title]="confirmTitle()" [body]="confirmBody()" [items]="c" [confirmLabel]="pendingRemote ? 'Delete from remote' : 'Delete'" [danger]="true" (confirmed)="confirmDelete()" (cancelled)="confirming.set(null)" />
       }
     }
     <section class="main">
@@ -227,7 +303,28 @@ function initials(name: string): string {
     </section>
     @if (svc.tab() === 'history') {
       <aside class="detail" aria-label="Commit">
-        @if (selectedCommit(); as c) {
+        @if (stashEntry(); as st) {
+          <div class="dh">
+            <div class="refs"><span class="ref tag mono">{{ st.name }}</span></div>
+            <h2 class="dt">{{ st.message }}</h2>
+            <dl class="kv">
+              <dt>Branch</dt>
+              <dd>{{ st.branch || 'unknown' }}</dd>
+              <dt>Stashed</dt>
+              <dd>{{ when(st.timeSecs) }} ago</dd>
+              @if (files(); as fs) {
+                <dt>Changes</dt>
+                <dd class="mono">{{ fs.length }} {{ fs.length === 1 ? 'file' : 'files' }}</dd>
+              }
+            </dl>
+            <div class="sacts" role="group" aria-label="Stash actions">
+              <button type="button" class="bbtn" [disabled]="busyStash()" (click)="applyStash(st, false)">Apply</button>
+              <button type="button" class="bbtn" [disabled]="busyStash()" (click)="applyStash(st, true)">Pop</button>
+              <button type="button" class="bbtn danger" [disabled]="busyStash()" (click)="dropPlan.set(st)">Drop…</button>
+            </div>
+          </div>
+          <div class="files"><ng-container *ngTemplateOutlet="filesTpl" /></div>
+        } @else if (selectedCommit(); as c) {
           <div class="dh">
             @if (c.refs.length || c.tags.length) {
               <div class="refs">
@@ -266,8 +363,13 @@ function initials(name: string): string {
               </button>
             }
           </div>
-          <div class="files">
-            @if (filesError(); as e) {
+          <div class="files"><ng-container *ngTemplateOutlet="filesTpl" /></div>
+        } @else if (loaded() && graph()) {
+          <div class="empty">Pick a commit to see its changes.</div>
+        }
+      </aside>
+      <ng-template #filesTpl>
+@if (filesError(); as e) {
               <div class="error">{{ e }}</div>
             } @else if (files(); as fs) {
               @if (fs.length) {
@@ -278,11 +380,7 @@ function initials(name: string): string {
             } @else {
               <div class="muted pad">Loading…</div>
             }
-          </div>
-        } @else if (loaded() && graph()) {
-          <div class="empty">Pick a commit to see its changes.</div>
-        }
-      </aside>
+      </ng-template>
     }
   `,
   styles: `
@@ -309,6 +407,10 @@ function initials(name: string): string {
     .bdel { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: none; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: var(--hover); color: var(--text-3); }
     .brw:hover .bdel, .bdel:focus-visible { display: grid; }
     .brw:hover .bc { visibility: hidden; }
+    .bren { position: absolute; right: 28px; top: 50%; transform: translateY(-50%); display: none; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: var(--hover); color: var(--text-3); }
+    .brw:hover .bren, .bren:focus-visible { display: grid; }
+    .bren:hover { color: var(--text); background: var(--selected); }
+    .bren-in { flex: 1; min-width: 0; height: 26px; margin: 0 2px; padding: 0 8px; border: 1px solid var(--accent); border-radius: 6px; background: transparent; color: var(--text); font-size: calc(12px * var(--text-scale, 1)); }
     .bdel:hover { color: var(--danger); background: var(--selected); }
     .bbtn { min-height: 24px; padding: 0 9px; border: 1px solid var(--hairline); border-radius: 6px; background: transparent; color: var(--text-2); font-size: calc(11.5px * var(--text-scale, 1)); }
     .bbtn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
@@ -321,6 +423,19 @@ function initials(name: string): string {
     .bn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12px * var(--text-scale, 1)); }
     .bs { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
     .cur { font-size: calc(10px * var(--text-scale, 1)); color: var(--text-3); border: 1px solid var(--hairline); border-radius: 4px; padding: 0 4px; }
+    .bfilter { position: relative; display: flex; align-items: center; margin: 0 2px 4px; }
+    .bfin { flex: 1; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--field-border); border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-size: calc(12px * var(--text-scale, 1)); }
+    .bfin:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+    .bfc { position: absolute; right: 24px; color: var(--text-3); font-size: calc(10.5px * var(--text-scale, 1)); pointer-events: none; }
+    .bmerge { display: flex; flex-direction: column; gap: 6px; margin: 2px 2px 8px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--danger) 50%, transparent); border-radius: 8px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); }
+    .bmerge ul { margin: 0; padding: 0 0 0 14px; overflow-wrap: anywhere; font-size: calc(11.5px * var(--text-scale, 1)); }
+    .bmerge .bbtn { align-self: flex-start; }
+    .bmergego { margin: 0 2px 6px; align-self: stretch; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sacts { display: flex; gap: 6px; }
+    .stash .bc { max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bnone { padding: 8px 10px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
+    .mbadge { flex: none; font-size: calc(10px * var(--text-scale, 1)); color: var(--text-3); border: 1px solid var(--hairline); border-radius: 4px; padding: 0 4px; }
+    .mbadge.merged { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
     .bc { margin-left: auto; flex: none; color: var(--text-3); font-size: calc(10.5px * var(--text-scale, 1)); }
 
     .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -469,6 +584,35 @@ export class GitViewComponent implements OnDestroy {
   });
   protected readonly remoteBranches = computed(() => (this.graph()?.branches ?? []).filter((b) => b.remote));
 
+  protected readonly TAGS_COLLAPSED = TAGS_COLLAPSED;
+  /** Sidebar filter text. */
+  protected readonly filter = signal('');
+  protected readonly tagsOpen = signal(false);
+  private readonly needle = computed(() => this.filter().trim().toLowerCase());
+  protected readonly filtering = computed(() => !!this.needle());
+  protected readonly shownLocal = computed(() => this.localBranches().filter((b) => this.hit(b.name)));
+  protected readonly shownTickets = computed(() => this.ticketBranches().filter(({ b, t }) => this.hit(b.name, `t-${t.id}`, t.title)));
+  protected readonly shownRemote = computed(() => this.remoteBranches().filter((b) => this.hit(b.name)));
+  protected readonly shownTags = computed(() => (this.graph()?.tags ?? []).filter((t) => this.hit(t.name)));
+  protected readonly visibleTags = computed(() => {
+    const t = this.shownTags();
+    return this.tagsOpen() || this.filtering() ? t : t.slice(0, TAGS_COLLAPSED);
+  });
+  protected readonly filterCount = computed(() => this.shownLocal().length + this.shownTickets().length + this.shownRemote().length + this.shownTags().length + this.shownStashes().length);
+
+  /** True with no filter, or when any of the texts contains it (case-insensitive). */
+  private hit(...texts: string[]): boolean {
+    const n = this.needle();
+    return !n || texts.some((t) => t.toLowerCase().includes(n));
+  }
+
+  protected clearFilter(e: Event): void {
+    if (!this.filter()) return;
+    e.stopPropagation();
+    this.filter.set('');
+    (e.target as HTMLInputElement).value = '';
+  }
+
   protected readonly selectedRow = computed(() => this.rows().find((r) => r.c.hash === this.selected()) ?? null);
   protected readonly selectedCommit = computed(() => {
     const r = this.selectedRow();
@@ -499,9 +643,9 @@ export class GitViewComponent implements OnDestroy {
     });
     // Load the picked commit's files.
     effect(() => {
-      const c = this.selectedCommit();
+      const hash = this.stashEntry()?.hash ?? this.selectedCommit()?.hash ?? null;
       const ws = this.workspaceId();
-      untracked(() => this.loadFiles(ws, c?.hash ?? null));
+      untracked(() => this.loadFiles(ws, hash));
     });
     // A branch asked for (from a ticket) once the graph is in.
     effect(() => {
@@ -535,12 +679,17 @@ export class GitViewComponent implements OnDestroy {
       this.api.gitGraph(ws, this.limit()),
       this.api.gitStatus(ws).catch(() => null),
       this.api.boardState(ws).then((b) => b.tickets).catch(() => [] as TicketDto[]),
+      this.api.gitMergeStatus(ws).catch(() => null),
+      this.api.gitStashList(ws).catch(() => [] as StashDto[]),
     ])
-      .then(([g, s, t]) => {
+      .then(([g, s, t, m, st]) => {
         if (!this.alive || seq !== this.seq) return;
         this.graph.set(g);
         this.status.set(s);
         this.tickets.set(t);
+        this.mergeConflicts.set(m);
+        this.stashes.set(st);
+        if (this.selectedStash() && !st.some((x) => x.hash === this.selectedStash())) this.selectedStash.set(null);
         this.error.set('');
         const sel = this.selected();
         if (!sel || !g?.commits.some((c) => c.hash === sel) && sel !== WORKING) {
@@ -577,12 +726,14 @@ export class GitViewComponent implements OnDestroy {
       return;
     }
     this.selectedBranch.set(null);
+    this.selectedStash.set(null);
     this.selected.set(hash);
     this.scrollTo(hash);
   }
 
   protected pickBranch(b: BranchDto): void {
     this.selected.set(b.hash);
+    this.selectedStash.set(null);
     this.selectedBranch.set(b.name);
     if (this.scope() === 'head' && !this.rows().some((r) => r.c.hash === b.hash)) this.scope.set('all');
     this.scrollTo(b.hash);
@@ -621,6 +772,8 @@ export class GitViewComponent implements OnDestroy {
   /** Branches awaiting the confirm modal, as dialog rows. */
   protected readonly confirming = signal<{ label: string; note?: string }[] | null>(null);
   private pendingNames: string[] = [];
+  /** The pending delete is of a remote branch (`git push --delete`). */
+  protected pendingRemote = false;
   /** Last batch deleted, for Undo. */
   protected readonly deleted = signal<{ name: string; hash: string }[]>([]);
 
@@ -651,46 +804,90 @@ export class GitViewComponent implements OnDestroy {
 
   protected confirmTitle(): string {
     const n = this.pendingNames.length;
+    if (this.pendingRemote) return `Delete ${this.pendingNames[0]} from the remote?`;
     return n === 1 ? `Delete branch ${this.pendingNames[0]}?` : `Delete ${n} branches?`;
   }
 
   protected confirmBody(): string {
     const base = this.graph()?.defaultBranch ?? 'the default branch';
+    if (this.pendingRemote) return 'Runs git push --delete. Anyone using this branch on the remote loses it, and this cannot be undone here.';
     return this.pendingNames.some((n) => this.aheadOf(n) > 0)
       ? `Commits not on ${base} will be lost from these branches. You can undo right after.`
       : 'You can undo right after.';
   }
 
   private aheadOf(name: string): number {
-    return this.localBranches().find((b) => b.name === name)?.ahead ?? 0;
+    return this.graph()?.branches.find((b) => !b.remote && b.name === name)?.ahead ?? 0;
   }
 
-  /** Delete now when it is one fully merged branch; otherwise ask first. */
-  protected requestDelete(names: string[]): void {
+  /** Delete now when it is one fully merged branch; otherwise ask first. `ask` always asks (ticket branches). */
+  protected requestDelete(names: string[], ask = false): void {
     if (!names.length) return;
     const base = this.graph()?.defaultBranch ?? 'the default branch';
-    if (names.length === 1 && this.aheadOf(names[0]) === 0) {
+    if (!ask && names.length === 1 && this.aheadOf(names[0]) === 0) {
       void this.runDelete(names);
       return;
     }
+    this.pendingRemote = false;
     this.pendingNames = names;
     this.confirming.set(
       names.map((n) => {
         const a = this.aheadOf(n);
-        return a > 0 ? { label: n, note: `${a} ${a === 1 ? 'commit' : 'commits'} not on ${base}` } : { label: n };
+        const notes = [a > 0 ? `${a} ${a === 1 ? 'commit' : 'commits'} not on ${base}` : '', this.ticketNote(n)].filter(Boolean);
+        return notes.length ? { label: n, note: notes.join(' · ') } : { label: n };
       }),
     );
+  }
+
+  /** Warning for a ticket's branch while the ticket is still being worked. */
+  private ticketNote(branch: string): string {
+    const t = this.ticketByBranch().get(branch);
+    return t && t.state !== 'done' ? `T-${t.id} is still ${stateLabel(t.state).toLowerCase()}. Deleting its branch loses the work on it.` : '';
+  }
+
+  /** Remote branches the UI offers to delete: never the default branch or the remote's HEAD. */
+  protected remoteDeletable(b: BranchDto): boolean {
+    const d = this.graph()?.defaultBranch;
+    const rest = b.name.slice(b.name.indexOf('/') + 1);
+    return b.remote && rest !== 'HEAD' && rest !== d;
+  }
+
+  protected requestDeleteRemote(b: BranchDto): void {
+    if (!this.remoteDeletable(b)) return;
+    this.pendingRemote = true;
+    this.pendingNames = [b.name];
+    this.confirming.set([{ label: b.name }]);
   }
 
   protected confirmDelete(): void {
     const names = this.pendingNames;
     this.confirming.set(null);
-    void this.runDelete(names);
+    void (this.pendingRemote ? this.runDeleteRemote(names[0]) : this.runDelete(names));
   }
 
   protected deletedLabel(): string {
     const d = this.deleted();
     return d.length === 1 ? d[0].name : `${d.length} branches`;
+  }
+
+  private async runDeleteRemote(name: string): Promise<void> {
+    this.busyDelete.set(true);
+    this.error.set('');
+    let err = '';
+    try {
+      await this.api.gitDeleteRemoteBranch(this.workspaceId(), name);
+      if (this.alive && this.selectedBranch() === name) this.selectedBranch.set(null);
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    }
+    if (!this.alive) return;
+    this.changed.emit();
+    await this.reload();
+    // After the reload, which clears the error line on success.
+    if (this.alive) {
+      if (err) this.error.set(err);
+      this.busyDelete.set(false);
+    }
   }
 
   private async runDelete(names: string[]): Promise<void> {
@@ -734,6 +931,181 @@ export class GitViewComponent implements OnDestroy {
     this.changed.emit();
     await this.reload();
     if (this.alive && errors.length) this.error.set(errors.join('\n'));
+  }
+
+  protected readonly stashes = signal<StashDto[]>([]);
+  protected readonly selectedStash = signal<string | null>(null);
+  protected readonly stashEntry = computed(() => this.stashes().find((s) => s.hash === this.selectedStash()) ?? null);
+  protected readonly shownStashes = computed(() => this.stashes().filter((s) => this.hit(s.message, s.branch, s.name)));
+  protected readonly dropPlan = signal<StashDto | null>(null);
+  protected readonly busyStash = signal(false);
+  protected readonly stashConflicts = signal<{ op: string; files: string[] } | null>(null);
+
+  protected pickStash(st: StashDto): void {
+    this.selectedBranch.set(null);
+    this.selectedStash.set(st.hash);
+  }
+
+  protected async applyStash(st: StashDto, pop: boolean): Promise<void> {
+    this.busyStash.set(true);
+    this.error.set('');
+    this.stashConflicts.set(null);
+    let err = '';
+    let conflicts: string[] = [];
+    try {
+      conflicts = (await this.api.gitStashApply(this.workspaceId(), st.hash, pop)).conflicts;
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    }
+    if (!this.alive) return;
+    this.cache.clear();
+    this.changed.emit();
+    await this.reload();
+    if (!this.alive) return;
+    if (conflicts.length) this.stashConflicts.set({ op: pop ? 'pop' : 'apply', files: conflicts });
+    if (err) this.error.set(err);
+    this.busyStash.set(false);
+  }
+
+  protected async confirmDrop(): Promise<void> {
+    const st = this.dropPlan();
+    this.dropPlan.set(null);
+    if (!st) return;
+    this.busyStash.set(true);
+    this.error.set('');
+    let err = '';
+    try {
+      await this.api.gitStashDrop(this.workspaceId(), st.hash);
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    }
+    if (!this.alive) return;
+    await this.reload();
+    if (!this.alive) return;
+    if (err) this.error.set(err);
+    this.busyStash.set(false);
+  }
+
+  /** Conflicted files of a merge in progress, else null. */
+  protected readonly mergeConflicts = signal<string[] | null>(null);
+  protected readonly mergePlan = signal<MergePreviewDto | null>(null);
+  protected readonly busyMerge = signal(false);
+
+  /** The picked branch, when it could be merged into the checked-out one. */
+  protected readonly mergeSource = computed(() => {
+    const name = this.selectedBranch();
+    const b = this.graph()?.branches.find((x) => x.name === name);
+    return b && !b.current && this.status()?.branch && !this.status()?.detached ? b.name : null;
+  });
+
+  protected mergeBody(m: MergePreviewDto): string {
+    if (!m.commits) return `${m.target} already has everything on ${m.source}.`;
+    return m.fastForward ? `${m.target} moves forward to ${m.source}; no merge commit.` : `Creates a merge commit on ${m.target}.`;
+  }
+
+  protected async requestMerge(source: string): Promise<void> {
+    this.error.set('');
+    try {
+      const plan = await this.api.gitMergePreview(this.workspaceId(), source);
+      if (this.alive) this.mergePlan.set(plan);
+    } catch (e) {
+      if (this.alive) this.error.set(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  protected async confirmMerge(): Promise<void> {
+    const m = this.mergePlan();
+    this.mergePlan.set(null);
+    if (!m) return;
+    this.busyMerge.set(true);
+    this.error.set('');
+    let err = '';
+    try {
+      const r = await this.api.gitMergeBranch(this.workspaceId(), m.source);
+      if (this.alive) this.mergeConflicts.set(r.conflicts.length ? r.conflicts : null);
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    }
+    if (!this.alive) return;
+    this.cache.clear();
+    this.changed.emit();
+    await this.reload();
+    if (this.alive) {
+      if (err) this.error.set(err);
+      this.busyMerge.set(false);
+    }
+  }
+
+  protected async abortMerge(): Promise<void> {
+    this.busyMerge.set(true);
+    this.error.set('');
+    let err = '';
+    try {
+      await this.api.gitMergeAbort(this.workspaceId());
+      if (this.alive) this.mergeConflicts.set(null);
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    }
+    if (!this.alive) return;
+    this.cache.clear();
+    this.changed.emit();
+    await this.reload();
+    if (this.alive) {
+      if (err) this.error.set(err);
+      this.busyMerge.set(false);
+    }
+  }
+
+  /** The branch being renamed inline. */
+  protected readonly renaming = signal<string | null>(null);
+
+  protected startRename(b: BranchDto): void {
+    this.error.set('');
+    this.renaming.set(b.name);
+    queueMicrotask(() => {
+      const el = this.host.nativeElement.querySelector<HTMLInputElement>('.bren-in');
+      el?.focus();
+      el?.select();
+    });
+  }
+
+  protected cancelRename(e?: Event): void {
+    e?.stopPropagation();
+    this.renaming.set(null);
+  }
+
+  protected async commitRename(b: BranchDto, value: string): Promise<void> {
+    const name = value.trim();
+    if (!name || name === b.name) {
+      this.renaming.set(null);
+      return;
+    }
+    this.renaming.set(null);
+    this.error.set('');
+    let err = '';
+    try {
+      await this.api.gitRenameBranch(this.workspaceId(), b.name, name);
+      if (this.selectedBranch() === b.name) this.selectedBranch.set(name);
+      this.picked.update((p) => new Set([...p].map((n) => (n === b.name ? name : n))));
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    }
+    if (!this.alive) return;
+    this.changed.emit();
+    await this.reload();
+    if (this.alive && err) this.error.set(`Rename failed: ${err}`);
+  }
+
+  /** Local non-default branches: merged into the default branch (ahead 0) or not. */
+  protected mergeBadge(b: BranchDto): 'merged' | 'unmerged' | null {
+    const g = this.graph();
+    if (!g?.defaultBranch || b.remote || b.name === g.defaultBranch) return null;
+    return b.ahead === 0 ? 'merged' : 'unmerged';
+  }
+
+  protected mergeTip(b: BranchDto): string {
+    const base = this.graph()?.defaultBranch ?? 'the default branch';
+    return b.ahead === 0 ? `Merged: nothing on ${b.name} that is not on ${base}` : `${b.ahead} ${b.ahead === 1 ? 'commit' : 'commits'} not on ${base}`;
   }
 
   protected counts(b: BranchDto): string {

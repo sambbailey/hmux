@@ -902,6 +902,258 @@ pub fn switch_branch(dir: &Path, name: &str, create: bool) -> Result<(), String>
     }
 }
 
+/// Is `name` a board-managed ticket branch (`hmux/t-<n>-slug`)? The board
+/// records these by name, so renaming one would orphan its ticket.
+fn is_ticket_branch(name: &str) -> bool {
+    name.strip_prefix("hmux/t-")
+        .and_then(|r| r.split('-').next())
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Rename local branch `old` to `new` (`git branch -m`). Validated like
+/// `switch_branch`; refuses an existing name, the default branch, and ticket
+/// branches (the board records them by name).
+pub fn rename_branch(dir: &Path, old: &str, new: &str) -> Result<(), String> {
+    let (old, new) = (old.trim(), new.trim());
+    let dir = root(dir).ok_or("not a git repository")?;
+    let dir = dir.as_path();
+    if old.is_empty() || old.starts_with('-') || !ref_exists(dir, &format!("refs/heads/{old}")) {
+        return Err(format!("No branch named '{old}'."));
+    }
+    if new.is_empty()
+        || new.starts_with('-')
+        || ok(dir, &["check-ref-format", "--branch", new]).is_err()
+    {
+        return Err(format!("'{new}' is not a valid branch name"));
+    }
+    if old == new {
+        return Err("The new name is the same as the old one.".into());
+    }
+    if ref_exists(dir, &format!("refs/heads/{new}")) {
+        return Err(format!("A branch named '{new}' already exists."));
+    }
+    if default_branch(dir).as_deref() == Some(old) {
+        return Err(format!("'{old}' is the default branch."));
+    }
+    if is_ticket_branch(old) {
+        return Err(format!(
+            "'{old}' belongs to a ticket; the board tracks it by name, so it cannot be renamed."
+        ));
+    }
+    let o = run(dir, &["branch", "-m", "--", old, new], TIMEOUT)?;
+    if o.ok {
+        Ok(())
+    } else {
+        Err(o.message())
+    }
+}
+
+/// What merging a branch into the checked-out one would do.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MergePreview {
+    pub source: String,
+    /// The checked-out branch the merge lands on.
+    pub target: String,
+    /// Commits on `source` that `target` lacks.
+    pub commits: u32,
+    /// `target` is an ancestor of `source`: no merge commit needed.
+    pub fast_forward: bool,
+}
+
+/// Outcome of a merge that git accepted to start.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeResult {
+    /// Files left conflicted; empty when the merge completed.
+    pub conflicts: Vec<String>,
+}
+
+fn merge_source_ok(dir: &Path, source: &str) -> Result<(), String> {
+    if source.is_empty()
+        || source.starts_with('-')
+        || !(ref_exists(dir, &format!("refs/heads/{source}"))
+            || ref_exists(dir, &format!("refs/remotes/{source}")))
+    {
+        return Err(format!("No branch named '{source}'."));
+    }
+    Ok(())
+}
+
+/// Files with unresolved merge conflicts.
+fn conflicted(dir: &Path) -> Vec<String> {
+    ok(dir, &["diff", "--name-only", "--diff-filter=U"])
+        .map(|s| s.lines().map(String::from).collect())
+        .unwrap_or_default()
+}
+
+/// A merge is waiting to be finished or aborted: its conflicted files.
+pub fn merge_in_progress(dir: &Path) -> Result<Option<Vec<String>>, String> {
+    let Some(dir) = root(dir) else {
+        return Ok(None);
+    };
+    let o = run(&dir, &["rev-parse", "-q", "--verify", "MERGE_HEAD"], TIMEOUT)?;
+    Ok(o.ok.then(|| conflicted(&dir)))
+}
+
+/// Count and fast-forwardness of merging `source` into the checked-out branch.
+pub fn merge_preview(dir: &Path, source: &str) -> Result<MergePreview, String> {
+    let source = source.trim();
+    let dir = root(dir).ok_or("not a git repository")?;
+    let dir = dir.as_path();
+    merge_source_ok(dir, source)?;
+    let target = ok(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map_err(|_| "HEAD is detached; switch to a branch first.".to_string())?
+        .trim()
+        .to_string();
+    if target == source {
+        return Err("Cannot merge a branch into itself.".into());
+    }
+    let range = format!("HEAD..{source}");
+    let commits = ok(dir, &["rev-list", "--count", &range])?
+        .trim()
+        .parse()
+        .unwrap_or(0);
+    let fast_forward = run(dir, &["merge-base", "--is-ancestor", "HEAD", source], TIMEOUT)?.ok;
+    Ok(MergePreview {
+        source: source.to_string(),
+        target,
+        commits,
+        fast_forward,
+    })
+}
+
+/// Merge `source` into the checked-out branch (`--no-edit`). `Err` carries
+/// git's message when it refuses (e.g. local changes would be overwritten);
+/// conflicts come back as `Ok` with the files, leaving the merge in progress
+/// for `merge_abort`.
+pub fn merge_branch(dir: &Path, source: &str) -> Result<MergeResult, String> {
+    let source = source.trim();
+    let dir = root(dir).ok_or("not a git repository")?;
+    let dir = dir.as_path();
+    merge_source_ok(dir, source)?;
+    if merge_in_progress(dir)?.is_some() {
+        return Err("A merge is already in progress. Abort it first.".into());
+    }
+    let o = run(dir, &["merge", "--no-edit", "--", source], PUSH_TIMEOUT)?;
+    if o.ok {
+        return Ok(MergeResult { conflicts: Vec::new() });
+    }
+    if let Some(files) = merge_in_progress(dir)? {
+        if !files.is_empty() {
+            return Ok(MergeResult { conflicts: files });
+        }
+    }
+    Err(o.message())
+}
+
+/// `git merge --abort`.
+pub fn merge_abort(dir: &Path) -> Result<(), String> {
+    let dir = root(dir).ok_or("not a git repository")?;
+    let o = run(&dir, &["merge", "--abort"], TIMEOUT)?;
+    if o.ok {
+        Ok(())
+    } else {
+        Err(o.message())
+    }
+}
+
+/// One entry of the stash stack.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StashDto {
+    /// `stash@{n}`.
+    pub name: String,
+    /// The stash commit; its first parent is the commit it was made on, so
+    /// `commit_files` shows its diff.
+    pub hash: String,
+    /// What the user typed, or git's `<sha> <subject>` for an unnamed stash.
+    pub message: String,
+    /// Branch it was made on; empty when git did not record one.
+    pub branch: String,
+    pub time_secs: i64,
+}
+
+/// Parse a stash reflog subject: `WIP on master: abc1234 subject` or
+/// `On master: message` → (branch, message).
+fn parse_stash_subject(s: &str) -> (String, String) {
+    let rest = s
+        .strip_prefix("WIP on ")
+        .or_else(|| s.strip_prefix("On "));
+    match rest.and_then(|r| r.split_once(": ")) {
+        Some((b, m)) => (b.to_string(), m.to_string()),
+        None => (String::new(), s.to_string()),
+    }
+}
+
+/// The stash stack, newest first. Shared by every worktree of the repo.
+pub fn stash_list(dir: &Path) -> Result<Vec<StashDto>, String> {
+    let Some(dir) = root(dir) else {
+        return Ok(Vec::new());
+    };
+    let raw = ok(
+        &dir,
+        &["stash", "list", "--format=%gd%x1f%H%x1f%ct%x1f%gs%x1e"],
+    )?;
+    Ok(raw
+        .split('\x1e')
+        .filter_map(|rec| {
+            let f: Vec<&str> = rec.trim_start_matches('\n').split('\x1f').collect();
+            (f.len() == 4).then(|| {
+                let (branch, message) = parse_stash_subject(f[3].trim());
+                StashDto {
+                    name: f[0].to_string(),
+                    hash: f[1].to_string(),
+                    message,
+                    branch,
+                    time_secs: f[2].trim().parse().unwrap_or(0),
+                }
+            })
+        })
+        .collect())
+}
+
+/// The current `stash@{n}` of the stash commit `hash` (indexes shift as
+/// others drop or push, so the UI names stashes by hash).
+fn stash_ref(dir: &Path, hash: &str) -> Result<String, String> {
+    stash_list(dir)?
+        .into_iter()
+        .find(|s| s.hash == hash)
+        .map(|s| s.name)
+        .ok_or_else(|| "That stash no longer exists.".to_string())
+}
+
+/// Apply (or pop) the stash `hash`. Conflicts come back as `Ok` with the
+/// files; the stash is then kept (git never drops it on a failed apply), as
+/// it is when git refuses outright (`Err`, e.g. local changes in the way).
+pub fn stash_apply(dir: &Path, hash: &str, pop: bool) -> Result<MergeResult, String> {
+    let dir = root(dir).ok_or("not a git repository")?;
+    let dir = dir.as_path();
+    let name = stash_ref(dir, hash)?;
+    let verb = if pop { "pop" } else { "apply" };
+    let o = run(dir, &["stash", verb, "--quiet", &name], PUSH_TIMEOUT)?;
+    if o.ok {
+        return Ok(MergeResult { conflicts: Vec::new() });
+    }
+    let files = conflicted(dir);
+    if !files.is_empty() {
+        return Ok(MergeResult { conflicts: files });
+    }
+    Err(o.message())
+}
+
+/// Drop the stash `hash`. Not undoable from the UI, so it asks first.
+pub fn stash_drop(dir: &Path, hash: &str) -> Result<(), String> {
+    let dir = root(dir).ok_or("not a git repository")?;
+    let name = stash_ref(&dir, hash)?;
+    let o = run(&dir, &["stash", "drop", "--quiet", &name], TIMEOUT)?;
+    if o.ok {
+        Ok(())
+    } else {
+        Err(o.message())
+    }
+}
+
 /// Delete local branch `name` (even if unmerged; the UI confirms and offers
 /// Undo). Returns the tip it pointed at so `restore_branch` can bring it
 /// back. Refuses the checked-out and default branches; git itself refuses a
@@ -963,6 +1215,56 @@ pub fn delete_branches(dir: &Path, names: &[String]) -> Vec<BranchDeleteResult> 
             },
         })
         .collect()
+}
+
+/// Split a remote-tracking short name (`origin/feat/x`) into (remote, branch),
+/// matching the longest configured remote name.
+fn split_remote<'a>(dir: &Path, full: &'a str) -> Option<(String, &'a str)> {
+    let remotes = ok(dir, &["remote"]).ok()?;
+    remotes
+        .lines()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .filter(|r| full.strip_prefix(r).is_some_and(|rest| rest.starts_with('/')))
+        .max_by_key(|r| r.len())
+        .map(|r| (r.to_string(), &full[r.len() + 1..]))
+}
+
+/// Delete a branch on its remote (`git push <remote> --delete <branch>`);
+/// `full` is the remote-tracking name, e.g. `origin/feat/x`. Refuses the
+/// remote's HEAD and the default branch. When the remote no longer has it,
+/// the stale tracking ref is dropped and the error says so.
+pub fn delete_remote_branch(dir: &Path, full: &str) -> Result<(), String> {
+    let full = full.trim();
+    let dir = root(dir).ok_or("not a git repository")?;
+    let dir = dir.as_path();
+    if full.is_empty()
+        || full.starts_with('-')
+        || !ref_exists(dir, &format!("refs/remotes/{full}"))
+    {
+        return Err(format!("No remote branch named '{full}'."));
+    }
+    let (remote, branch) =
+        split_remote(dir, full).ok_or_else(|| format!("'{full}' is not on a known remote."))?;
+    if branch == "HEAD" || default_branch(dir).as_deref() == Some(branch) {
+        return Err(format!("'{full}' is the default branch."));
+    }
+    let o = run(
+        dir,
+        &["push", &remote, "--delete", "--", branch],
+        PUSH_TIMEOUT,
+    )?;
+    if o.ok {
+        return Ok(());
+    }
+    let msg = o.message();
+    if msg.contains("remote ref does not exist") {
+        let _ = run(dir, &["branch", "-d", "-r", "--", full], TIMEOUT);
+        return Err(format!(
+            "'{branch}' is already gone from {remote}; removed the stale local reference."
+        ));
+    }
+    Err(msg)
 }
 
 /// Undo of `delete_branch`: recreate `name` at `hash`.
@@ -2097,5 +2399,252 @@ mod tests {
             "Fix it\n\nBody"
         );
         assert_eq!(clean_message("  \"Add thing\"  "), "Add thing");
+    }
+
+    #[test]
+    fn deletes_a_remote_branch() {
+        let Some((t, o)) = with_origin() else { return };
+        let d = t.path();
+        g(d, &["switch", "-c", "feat/x"]);
+        commit_file(d, "b.txt", "b");
+        g(d, &["push", "-u", "origin", "feat/x"]);
+        g(d, &["switch", "master"]);
+        assert!(g(o.path(), &["branch"]).contains("feat/x"));
+        delete_remote_branch(d, "origin/feat/x").unwrap();
+        assert!(!g(o.path(), &["branch"]).contains("feat/x"));
+        assert!(!ref_exists(d, "refs/remotes/origin/feat/x"));
+        // The local branch is untouched.
+        assert!(ref_exists(d, "refs/heads/feat/x"));
+    }
+
+    #[test]
+    fn remote_delete_refuses_default_head_and_unknown() {
+        let Some((t, o)) = with_origin() else { return };
+        let d = t.path();
+        let e = delete_remote_branch(d, "origin/master").unwrap_err();
+        assert!(e.contains("default branch"), "{e}");
+        assert!(g(o.path(), &["branch"]).contains("master"));
+        assert!(delete_remote_branch(d, "origin/HEAD").is_err());
+        assert!(delete_remote_branch(d, "origin/nope").unwrap_err().contains("No remote branch"));
+        assert!(delete_remote_branch(d, "-x").is_err());
+    }
+
+    #[test]
+    fn remote_delete_already_gone_drops_stale_ref() {
+        let Some((t, o)) = with_origin() else { return };
+        let d = t.path();
+        g(d, &["switch", "-c", "gone"]);
+        g(d, &["push", "-u", "origin", "gone"]);
+        g(d, &["switch", "master"]);
+        g(o.path(), &["branch", "-D", "gone"]);
+        let e = delete_remote_branch(d, "origin/gone").unwrap_err();
+        assert!(e.contains("already gone"), "{e}");
+        assert!(!ref_exists(d, "refs/remotes/origin/gone"));
+    }
+
+    #[test]
+    fn remote_delete_surfaces_a_rejection() {
+        let Some((t, o)) = with_origin() else { return };
+        let d = t.path();
+        g(d, &["switch", "-c", "keep"]);
+        g(d, &["push", "-u", "origin", "keep"]);
+        g(d, &["switch", "master"]);
+        g(o.path(), &["config", "receive.denyDeletes", "true"]);
+        let e = delete_remote_branch(d, "origin/keep").unwrap_err();
+        assert!(e.to_lowercase().contains("den") || e.contains("rejected") || e.contains("failed"), "{e}");
+        assert!(g(o.path(), &["branch"]).contains("keep"));
+    }
+
+    #[test]
+    fn renames_a_local_branch_with_validation() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        g(d, &["branch", "old"]);
+        g(d, &["branch", "taken"]);
+        rename_branch(d, "old", "feat/new").unwrap();
+        assert!(ref_exists(d, "refs/heads/feat/new"));
+        assert!(!ref_exists(d, "refs/heads/old"));
+        let e = rename_branch(d, "feat/new", "taken").unwrap_err();
+        assert!(e.contains("already exists"), "{e}");
+        for bad in ["", "-x", "a b", "a..b", "x.lock", "bad~name"] {
+            assert!(rename_branch(d, "feat/new", bad).unwrap_err().contains("not a valid"), "{bad}");
+        }
+        assert!(rename_branch(d, "ghost", "z").unwrap_err().contains("No branch"));
+        assert!(rename_branch(d, "feat/new", "feat/new").is_err());
+        assert!(rename_branch(d, "master", "main2").unwrap_err().contains("default branch"));
+        assert!(ref_exists(d, "refs/heads/master"));
+    }
+
+    #[test]
+    fn rename_current_branch_keeps_checkout_and_blocks_ticket_branches() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        g(d, &["switch", "-c", "wip"]);
+        rename_branch(d, "wip", "wip2").unwrap();
+        assert_eq!(g(d, &["branch", "--show-current"]), "wip2");
+        g(d, &["branch", "hmux/t-47-git-view"]);
+        let e = rename_branch(d, "hmux/t-47-git-view", "other").unwrap_err();
+        assert!(e.contains("ticket"), "{e}");
+        assert!(ref_exists(d, "refs/heads/hmux/t-47-git-view"));
+        // Not a ticket branch: `hmux/t-x` has no number.
+        g(d, &["branch", "hmux/t-x"]);
+        rename_branch(d, "hmux/t-x", "other").unwrap();
+    }
+
+    /// master has a.txt "one\ntwo\n"; `side` edits line one, master edits it differently.
+    fn conflicting() -> Option<tempfile::TempDir> {
+        let t = repo()?;
+        let d = t.path();
+        g(d, &["switch", "-c", "side"]);
+        commit_file(d, "a.txt", "side\ntwo\n");
+        g(d, &["switch", "master"]);
+        commit_file(d, "a.txt", "main\ntwo\n");
+        Some(t)
+    }
+
+    #[test]
+    fn merge_preview_counts_commits_and_fast_forward() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        g(d, &["switch", "-c", "f"]);
+        commit_file(d, "b.txt", "b");
+        commit_file(d, "c.txt", "c");
+        g(d, &["switch", "master"]);
+        let p = merge_preview(d, "f").unwrap();
+        assert_eq!((p.commits, p.fast_forward), (2, true));
+        assert_eq!((p.source.as_str(), p.target.as_str()), ("f", "master"));
+        commit_file(d, "m.txt", "m");
+        assert!(!merge_preview(d, "f").unwrap().fast_forward);
+        assert!(merge_preview(d, "master").unwrap_err().contains("itself"));
+        assert!(merge_preview(d, "nope").is_err());
+        assert!(merge_preview(d, "-x").is_err());
+    }
+
+    #[test]
+    fn merge_branch_merges_cleanly() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        g(d, &["switch", "-c", "f"]);
+        commit_file(d, "b.txt", "b");
+        g(d, &["switch", "master"]);
+        commit_file(d, "m.txt", "m");
+        let r = merge_branch(d, "f").unwrap();
+        assert!(r.conflicts.is_empty());
+        assert!(d.join("b.txt").exists());
+        assert_eq!(merge_in_progress(d).unwrap(), None);
+        assert_eq!(g(d, &["rev-list", "--parents", "-n1", "HEAD"]).split_whitespace().count(), 3);
+    }
+
+    #[test]
+    fn merge_conflict_lists_files_and_abort_restores() {
+        let Some(t) = conflicting() else { return };
+        let d = t.path();
+        let before = g(d, &["rev-parse", "HEAD"]);
+        let r = merge_branch(d, "side").unwrap();
+        assert_eq!(r.conflicts, vec!["a.txt".to_string()]);
+        assert_eq!(merge_in_progress(d).unwrap(), Some(vec!["a.txt".to_string()]));
+        assert!(merge_branch(d, "side").unwrap_err().contains("already in progress"));
+        merge_abort(d).unwrap();
+        assert_eq!(merge_in_progress(d).unwrap(), None);
+        assert_eq!(g(d, &["rev-parse", "HEAD"]), before);
+        assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), "main\ntwo\n");
+        assert!(merge_abort(d).is_err());
+    }
+
+    #[test]
+    fn merge_refuses_when_local_changes_would_be_overwritten() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        g(d, &["switch", "-c", "f"]);
+        commit_file(d, "a.txt", "changed\ntwo\n");
+        g(d, &["switch", "master"]);
+        write(d, "a.txt", "dirty\ntwo\n");
+        let e = merge_branch(d, "f").unwrap_err();
+        assert!(e.contains("would be overwritten"), "{e}");
+        assert_eq!(merge_in_progress(d).unwrap(), None);
+        assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), "dirty\ntwo\n");
+    }
+
+    fn stash_with(d: &Path, file: &str, body: &str, msg: &str) {
+        write(d, file, body);
+        g(d, &["stash", "push", "-m", msg, "--", file]);
+    }
+
+    #[test]
+    fn stash_list_has_message_branch_and_hash() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        assert!(stash_list(d).unwrap().is_empty());
+        stash_with(d, "a.txt", "named\ntwo\n", "my idea");
+        write(d, "a.txt", "unnamed\ntwo\n");
+        g(d, &["stash"]);
+        let l = stash_list(d).unwrap();
+        assert_eq!(l.len(), 2);
+        assert_eq!((l[0].name.as_str(), l[0].branch.as_str()), ("stash@{0}", "master"));
+        assert!(l[0].message.contains("edit a.txt"), "{}", l[0].message);
+        assert_eq!((l[1].name.as_str(), l[1].message.as_str()), ("stash@{1}", "my idea"));
+        assert_eq!(l[1].hash.len(), 40);
+        assert!(l[1].time_secs > 0);
+        // The stash diff is readable through the commit file view.
+        let files = commit_files(d, &l[1].hash).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "a.txt");
+        assert_eq!(files[0].new.as_deref(), Some("named\ntwo\n"));
+    }
+
+    #[test]
+    fn stash_apply_keeps_and_pop_removes() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        stash_with(d, "a.txt", "stashed\ntwo\n", "s1");
+        let h = stash_list(d).unwrap()[0].hash.clone();
+        let r = stash_apply(d, &h, false).unwrap();
+        assert!(r.conflicts.is_empty());
+        assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), "stashed\ntwo\n");
+        assert_eq!(stash_list(d).unwrap().len(), 1);
+        g(d, &["checkout", "--", "a.txt"]);
+        stash_apply(d, &h, true).unwrap();
+        assert!(stash_list(d).unwrap().is_empty());
+        assert!(stash_apply(d, &h, true).unwrap_err().contains("no longer exists"));
+    }
+
+    #[test]
+    fn stash_conflict_is_reported_and_the_stash_survives() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        stash_with(d, "a.txt", "stashed\ntwo\n", "s1");
+        commit_file(d, "a.txt", "other\ntwo\n");
+        let h = stash_list(d).unwrap()[0].hash.clone();
+        let r = stash_apply(d, &h, true).unwrap();
+        assert_eq!(r.conflicts, vec!["a.txt".to_string()]);
+        assert_eq!(stash_list(d).unwrap().len(), 1, "pop must keep the stash on conflict");
+    }
+
+    #[test]
+    fn stash_apply_refused_by_dirty_tree_keeps_stash() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        stash_with(d, "a.txt", "stashed\ntwo\n", "s1");
+        let h = stash_list(d).unwrap()[0].hash.clone();
+        write(d, "a.txt", "dirty\ntwo\n");
+        let e = stash_apply(d, &h, true).unwrap_err();
+        assert!(e.contains("overwritten"), "{e}");
+        assert_eq!(stash_list(d).unwrap().len(), 1);
+        assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), "dirty\ntwo\n");
+    }
+
+    #[test]
+    fn stash_drop_by_hash_survives_index_shift() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        stash_with(d, "a.txt", "eins\ntwo\n", "first");
+        let first = stash_list(d).unwrap()[0].hash.clone();
+        stash_with(d, "a.txt", "uno\ntwo\n", "second");
+        // `first` is now stash@{1}; dropping by hash still hits it.
+        stash_drop(d, &first).unwrap();
+        let l = stash_list(d).unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].message, "second");
+        assert!(stash_drop(d, &first).is_err());
     }
 }
