@@ -449,11 +449,19 @@ pub fn ticket_start(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
     let now = eng.host().now_ms();
     eng.with_db(|db| {
         db.transition(project, id, |t| {
+            let mut events = vec![];
             if t.proposed {
                 t.proposed = false;
                 t.updated_ms = now;
             }
-            Ok(vec![])
+            if let Some(parent) = t.starts_after.take() {
+                t.updated_ms = now;
+                events.push((
+                    "start_after_cleared".to_string(),
+                    serde_json::json!({"after": parent}),
+                ));
+            }
+            Ok(events)
         })
     })?;
     eng.after(project);

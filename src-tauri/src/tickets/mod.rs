@@ -123,6 +123,16 @@ pub struct Ticket {
     pub starts_after: Option<u32>,
 }
 
+/// True while `t` waits for its parent: `starts_after` names a ticket that
+/// still exists on the board (archived Done tickets are not listed) and is not
+/// Done. A missing parent means there is nothing to wait for.
+pub fn is_waiting(t: &Ticket, all: &[Ticket]) -> bool {
+    t.starts_after.is_some_and(|n| {
+        all.iter()
+            .any(|p| p.id == n && p.project_id == t.project_id && p.state != TicketState::Done)
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     pub id: i64,

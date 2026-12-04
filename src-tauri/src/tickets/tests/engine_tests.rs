@@ -1569,3 +1569,175 @@ fn worktree_root_setting_is_honoured() {
     );
     assert!(!run.worktree_path.starts_with(&e.host.worktree_root));
 }
+
+// ---- starts_after: a ticket that waits for its parent to be Done ----
+
+fn waiting(title: &str, parent: u32) -> NewTicket {
+    let mut t = nt(title, false);
+    t.starts_after = Some(parent);
+    t
+}
+
+/// T-1 running, T-2 waiting on it.
+fn parent_and_child(e: &Env) {
+    e.eng.create(P, nt("parent", false)).unwrap();
+    e.eng.create(P, waiting("child", 1)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(e, 1).state, TicketState::InProgress);
+    assert_eq!(state(e, 2).state, TicketState::Backlog);
+}
+
+#[test]
+fn waiting_ticket_is_not_auto_started() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    parent_and_child(&e);
+    e.eng.schedule(P);
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::Backlog);
+}
+
+#[test]
+fn child_starts_when_parent_is_merged() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    parent_and_child(&e);
+    to_review(&e, 1, "b.txt", "b\n");
+    assert_eq!(state(&e, 2).state, TicketState::Backlog, "review still waits");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+    // Branched after the merge: the parent's change is in the child's tree.
+    let run = e.eng.detail(P, 2).unwrap().run.unwrap();
+    assert!(run.worktree_path.join("b.txt").exists());
+}
+
+#[test]
+fn child_keeps_waiting_while_parent_is_blocked_review_or_reset() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    parent_and_child(&e);
+    e.eng
+        .with_db(|db| {
+            db.transition(P, 1, |t| {
+                t.state = TicketState::Blocked;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    e.eng.schedule(P);
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::Backlog, "blocked parent");
+    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress, "parent restarted");
+    assert_eq!(state(&e, 2).state, TicketState::Backlog, "reset parent");
+    to_review(&e, 1, "b.txt", "b\n");
+    e.eng.schedule(P);
+    assert_eq!(state(&e, 2).state, TicketState::Backlog, "review parent");
+}
+
+#[test]
+fn deleted_or_archived_done_parent_releases_child() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    // Deleted parent.
+    parent_and_child(&e);
+    e.eng.delete(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+    // Archived Done parent.
+    e.eng.create(P, nt("parent b", false)).unwrap();
+    e.eng.create(P, waiting("child b", 3)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 4).state, TicketState::Backlog);
+    to_review(&e, 3, "c.txt", "c\n");
+    e.eng.approve(P, 3).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 4).state, TicketState::InProgress);
+    // And archiving after the fact keeps it released (no longer listed).
+    e.eng.archive_done(P).unwrap();
+    e.eng.schedule(P);
+    assert_eq!(state(&e, 4).state, TicketState::InProgress);
+}
+
+#[test]
+fn archived_done_parent_releases_a_still_waiting_child() {
+    let Some(e) = env(json!({"max_concurrent": 1})) else {
+        return;
+    };
+    e.eng.create(P, nt("parent", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    // Child created while the parent is in Review, with no free slot... then
+    // the parent merges and is archived before the child could start.
+    e.eng.create(P, waiting("child", 1)).unwrap();
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    e.eng.archive_done(P).unwrap();
+    e.eng.schedule(P);
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+}
+
+#[test]
+fn waiting_ticket_does_not_block_others() {
+    let Some(e) = env(json!({"max_concurrent": 2})) else {
+        return;
+    };
+    e.eng.create(P, nt("parent", false)).unwrap();
+    e.eng.create(P, waiting("child", 1)).unwrap();
+    e.eng.create(P, nt("other", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert_eq!(state(&e, 2).state, TicketState::Backlog);
+    assert_eq!(state(&e, 3).state, TicketState::InProgress);
+}
+
+#[test]
+fn waiting_ticket_does_not_use_a_slot() {
+    let Some(e) = env(json!({"max_concurrent": 2})) else {
+        return;
+    };
+    parent_and_child(&e);
+    // One running, one waiting: the second slot is still free.
+    e.eng.create(P, nt("other", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 3).state, TicketState::InProgress);
+}
+
+#[test]
+fn manual_start_overrides_and_clears_the_wait() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    parent_and_child(&e);
+    crate::tickets::commands::ticket_start(&e.eng, P, 2).unwrap();
+    e.eng.idle();
+    let d = e.eng.detail(P, 2).unwrap();
+    assert_eq!(d.ticket.state, TicketState::InProgress);
+    assert_eq!(d.ticket.starts_after, None);
+    assert!(d.events.iter().any(|ev| ev.kind == "start_after_cleared"));
+}
+
+#[test]
+fn proposed_waiting_ticket_stays_parked_after_parent_done() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nt("parent", false)).unwrap();
+    let mut c = waiting("child", 1);
+    c.proposed = true;
+    e.eng.create(P, c).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert_eq!(state(&e, 2).state, TicketState::Backlog);
+}
