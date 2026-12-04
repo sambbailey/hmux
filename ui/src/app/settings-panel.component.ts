@@ -418,7 +418,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
     }
     button { font: inherit; color: inherit; cursor: default; }
     .dialog {
-      display: flex; width: min(1000px, 100%); height: min(720px, 100%); overflow: hidden;
+      display: flex; width: min(max(1000px, 82vw), 1400px, 100%); height: min(max(720px, 84vh), 1000px, 100%); overflow: hidden;
       background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 14px;
       box-shadow: 0 24px 64px color-mix(in srgb, var(--shade) 50%, transparent), 0 2px 8px color-mix(in srgb, var(--shade) 30%, transparent);
       outline: none; animation: pop-in 160ms var(--ease);
@@ -454,7 +454,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
     }
     .close:hover { background: var(--hover); color: var(--text); }
     .body { flex: 1; min-height: 0; overflow: auto; padding: 0 28px 28px; }
-    section { max-width: 640px; }
+    section { max-width: clamp(640px, 52vw, 880px); }
     .board-scope { margin-bottom: 20px; }
     h2 {
       margin: 0 0 10px 2px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; color: var(--text-3);
