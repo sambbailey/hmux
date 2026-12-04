@@ -15,6 +15,7 @@ pub mod machine;
 pub mod merge;
 pub mod prompt;
 pub mod reconcile;
+pub mod review;
 pub mod screenshots;
 pub mod tools;
 

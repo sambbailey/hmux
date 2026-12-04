@@ -1924,4 +1924,217 @@ fn reset_then_restart_obeys_the_limit() {
     assert_eq!(state(&e, 1).state, TicketState::InProgress);
     assert!(matches!(queued(&e), StartOutcome::Queued(_)));
     assert_eq!(state(&e, 3).state, TicketState::Backlog);
+
+// ---- Reviewer agent ----
+
+fn reviewer_cfg() -> Value {
+    json!({"reviewer_enabled": true, "reviewer_model": "opus", "reviewer_effort": "high", "max_concurrent": 2})
+}
+
+fn reviewer_of(e: &Env, id: u32) -> Option<String> {
+    e.eng
+        .detail(P, id)
+        .unwrap()
+        .run
+        .and_then(|r| r.review_agent_id)
+}
+
+fn reviewer_tabs(e: &Env) -> usize {
+    e.host
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, HostCall::CreateReviewerTab { .. }))
+        .count()
+}
+
+fn has_event(e: &Env, id: u32, kind: &str) -> bool {
+    e.eng
+        .detail(P, id)
+        .unwrap()
+        .events
+        .iter()
+        .any(|ev| ev.kind == kind)
+}
+
+/// A ticket in Review with its reviewer tab running; returns the tab id.
+fn reviewing(cfg: Value) -> Option<(Env, String)> {
+    let e = started(cfg)?;
+    to_review(&e, 1, "b.txt", "b\n");
+    let a = reviewer_of(&e, 1).expect("reviewer tab");
+    Some((e, a))
+}
+
+#[test]
+fn reviewer_tab_starts_in_worktree_after_checks_pass() {
+    let Some((e, agent)) = reviewing(reviewer_cfg()) else {
+        return;
+    };
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::Review);
+    assert_eq!(t.sub_status.as_deref(), Some("reviewing"));
+    let run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    let tab = e.host.calls().into_iter().find_map(|c| match c {
+        HostCall::CreateReviewerTab {
+            name,
+            cwd,
+            model,
+            effort,
+        } => Some((name, cwd, model, effort)),
+        _ => None,
+    });
+    let (name, cwd, model, effort) = tab.expect("reviewer tab created");
+    assert_eq!(name, "T-1 review");
+    assert_eq!(cwd, run.worktree_path);
+    assert_eq!(model.as_deref(), Some("opus"));
+    assert_eq!(effort.as_deref(), Some("high"));
+    let texts = agent_prompts(&e, &agent);
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].contains("Add widget"), "{}", texts[0]);
+    assert!(texts[0].contains("done"), "agent summary rides along");
+    assert!(texts[0].contains("review_pass"));
+    // No review notification yet: the owner hears about the verdict.
+    assert!(!e
+        .host
+        .calls()
+        .iter()
+        .any(|c| matches!(c, HostCall::Notify { state: TicketState::Review, .. })));
+}
+
+#[test]
+fn reviewer_off_goes_straight_to_owner_review() {
+    let Some(e) = started(json!({})) else { return };
+    to_review(&e, 1, "b.txt", "b\n");
+    assert_eq!(state(&e, 1).sub_status, None);
+    assert_eq!(reviewer_tabs(&e), 0);
+}
+
+#[test]
+fn reviewer_respects_max_concurrent() {
+    let Some(e) = env(reviewer_cfg()) else { return };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    to_review(&e, 2, "c.txt", "c\n");
+    assert_eq!(reviewer_tabs(&e), 1, "second waits for the slot");
+    assert!(reviewer_of(&e, 1).is_some());
+    assert_eq!(reviewer_of(&e, 2), None);
+    assert_eq!(state(&e, 2).sub_status.as_deref(), Some("reviewing"));
+    e.eng
+        .input(P, 1, Input::ReviewPass { summary: "ok".into() })
+        .unwrap();
+    e.eng.idle();
+    assert_eq!(reviewer_tabs(&e), 2, "slot handed on");
+    assert!(reviewer_of(&e, 2).is_some());
+}
+
+#[test]
+fn verdict_archives_reviewer_tab() {
+    let Some((e, agent)) = reviewing(reviewer_cfg()) else {
+        return;
+    };
+    e.eng
+        .input(P, 1, Input::ReviewPass { summary: "ok".into() })
+        .unwrap();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!((t.state, t.sub_status), (TicketState::Review, None));
+    assert!(e.host.calls().contains(&HostCall::Archive(agent.clone())));
+    assert_eq!(reviewer_of(&e, 1), None);
+    // The archived tab's exit is not a failure.
+    e.eng
+        .on_agent_event(&agent, AgentEvent::Exited { error: None });
+    assert!(!has_event(&e, 1, "reviewer_failed"));
+}
+
+#[test]
+fn reviewer_tab_exit_without_verdict_fails_review() {
+    let Some((e, agent)) = reviewing(reviewer_cfg()) else {
+        return;
+    };
+    e.eng.on_agent_event(
+        &agent,
+        AgentEvent::Exited {
+            error: Some("crashed".into()),
+        },
+    );
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!((t.state, t.sub_status), (TicketState::Review, None));
+    assert!(has_event(&e, 1, "reviewer_failed"));
+    assert!(e.host.calls().contains(&HostCall::Archive(agent)));
+    assert_eq!(reviewer_tabs(&e), 1, "no retry");
+}
+
+#[test]
+fn reviewer_ending_its_turn_without_verdict_fails_review() {
+    let Some((e, agent)) = reviewing(reviewer_cfg()) else {
+        return;
+    };
+    e.eng.on_agent_event(&agent, AgentEvent::TurnEnded);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).sub_status, None);
+    assert!(has_event(&e, 1, "reviewer_failed"));
+}
+
+#[test]
+fn reviewer_tab_that_cannot_start_fails_review() {
+    let Some(e) = started(reviewer_cfg()) else {
+        return;
+    };
+    e.host.fail_reviewer_tab.store(true, Ordering::SeqCst);
+    to_review(&e, 1, "b.txt", "b\n");
+    let t = state(&e, 1);
+    assert_eq!((t.state, t.sub_status), (TicketState::Review, None));
+    assert!(has_event(&e, 1, "reviewer_failed"));
+    assert_eq!(reviewer_of(&e, 1), None, "slot released");
+}
+
+#[test]
+fn owner_cannot_approve_reset_or_delete_while_reviewing() {
+    let Some((e, _)) = reviewing(reviewer_cfg()) else {
+        return;
+    };
+    assert!(e.eng.approve(P, 1).is_err());
+    assert!(e.eng.input(P, 1, Input::ResetToBacklog).is_err());
+    assert!(e.eng.delete(P, 1).is_err());
+    assert_eq!(state(&e, 1).sub_status.as_deref(), Some("reviewing"));
+}
+
+#[test]
+fn restart_with_reviewing_and_dead_tab_fails_review() {
+    let Some((e, agent)) = reviewing(reviewer_cfg()) else {
+        return;
+    };
+    e.host.mark_dead(&agent);
+    e.eng.reconcile_all();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!((t.state, t.sub_status), (TicketState::Review, None));
+    assert!(has_event(&e, 1, "reviewer_failed"));
+}
+
+#[test]
+fn restart_with_reviewing_and_live_tab_keeps_waiting() {
+    let Some((e, _)) = reviewing(reviewer_cfg()) else {
+        return;
+    };
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).sub_status.as_deref(), Some("reviewing"));
+    assert!(!has_event(&e, 1, "reviewer_failed"));
+}
+
+#[test]
+fn restart_with_queued_review_fails_review() {
+    let Some(e) = env(reviewer_cfg()) else { return };
+    e.eng.create(P, nt("one", false)).unwrap();
+    e.eng.create(P, nt("two", false)).unwrap();
+    e.eng.idle();
+    to_review(&e, 1, "b.txt", "b\n");
+    to_review(&e, 2, "c.txt", "c\n");
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).sub_status, None, "queued review is not stuck");
+    assert!(has_event(&e, 2, "reviewer_failed"));
 }

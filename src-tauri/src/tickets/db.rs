@@ -599,6 +599,17 @@ impl Db {
             .optional()?)
     }
 
+    /// Unended runs of tickets waiting in Review as `reviewing`, oldest first.
+    pub fn reviewing_runs(&self, project: &str) -> Result<Vec<Run>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {RUN_COLS} FROM ticket_runs WHERE project_id = ?1 AND ended_ms IS NULL \
+             AND ticket_id IN (SELECT id FROM tickets WHERE project_id = ?1 \
+             AND state = 'review' AND sub_status = 'reviewing') ORDER BY id"
+        ))?;
+        let rows = st.query_map([project], row_run)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Whether `agent_id` ever ran a ticket, ended or not.
     pub fn any_run_by_agent(&self, agent_id: &str) -> Result<bool> {
         Ok(self
