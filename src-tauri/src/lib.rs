@@ -20,6 +20,7 @@ pub mod tab_mcp;
 pub mod tickets;
 pub mod term_ops;
 pub mod updater;
+pub mod usage_history;
 pub mod usage_poller;
 pub mod window_theme;
 mod writing_tools;
