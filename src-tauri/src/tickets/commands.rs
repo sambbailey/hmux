@@ -439,6 +439,7 @@ pub fn ticket_create(
     description: &str,
     acceptance: &str,
     screenshots: &[String],
+    draft: bool,
 ) -> Result<TicketDto> {
     if title.trim().is_empty() {
         bail!("a ticket needs a title");
@@ -455,7 +456,9 @@ pub fn ticket_create(
                 description: description.to_string(),
                 acceptance: acceptance.to_string(),
                 created_by: CreatedBy::User,
-                proposed: false,
+                // A draft is parked (`proposed`): never auto-started until
+                // `ticket_ready` or Start.
+                proposed: draft,
                 screenshots: stored.clone(),
                 starts_after: None,
             },
@@ -512,6 +515,24 @@ pub fn board_git_init(eng: &TicketEngine, project: &str) -> Result<()> {
         .project_dir(project)
         .ok_or_else(|| anyhow!("project folder not found"))?;
     super::git::init_repo(&dir)?;
+    eng.after(project);
+    Ok(())
+}
+
+/// Mark a draft ready: it joins the queue (auto-start may pick it up) without
+/// being started by hand. Only a parked Backlog ticket can be marked ready.
+pub fn ticket_ready(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
+    let now = eng.host().now_ms();
+    eng.with_db(|db| {
+        db.transition(project, id, |t| {
+            if t.state != TicketState::Backlog || !t.proposed {
+                bail!("T-{id} is not a draft");
+            }
+            t.proposed = false;
+            t.updated_ms = now;
+            Ok(vec![("marked_ready".to_string(), json!({}))])
+        })
+    })?;
     eng.after(project);
     Ok(())
 }
@@ -874,6 +895,7 @@ pub mod cmds {
         description: String,
         acceptance: String,
         screenshots: Option<Vec<String>>,
+        draft: Option<bool>,
     ) -> Result<TicketDto, String> {
         cmd(super::ticket_create(
             &engine(&app)?,
@@ -882,7 +904,13 @@ pub mod cmds {
             &description,
             &acceptance,
             &screenshots.unwrap_or_default(),
+            draft.unwrap_or(false),
         ))
+    }
+
+    #[tauri::command(async)]
+    pub fn ticket_ready(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
+        cmd(super::ticket_ready(&engine(&app)?, &workspace_id, id))
     }
 
     #[tauri::command(async)]

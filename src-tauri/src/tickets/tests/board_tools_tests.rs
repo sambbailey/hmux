@@ -184,7 +184,7 @@ fn board_create_is_parked_even_with_auto_start() {
 #[test]
 fn owner_create_still_auto_starts() {
     let Some(e) = env(json!({})) else { return };
-    commands::ticket_create(&e.eng, P, "Owner's", "", "", &[]).unwrap();
+    commands::ticket_create(&e.eng, P, "Owner's", "", "", &[], false).unwrap();
     e.eng.idle();
     assert_eq!(ticket(&e, 1).unwrap().state, TicketState::InProgress);
 }
