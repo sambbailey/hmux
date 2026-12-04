@@ -13,6 +13,12 @@ function mem(init: Record<string, string> = {}): NotificationStore & { data: Rec
 }
 
 describe('NotificationCenter', () => {
+  it('keeps a ticket link across a restart', () => {
+    const store = mem();
+    new NotificationCenter(store).add({ kind: 'done', title: 'T', body: '', ticket: { workspaceId: 'w1', ticketId: 4 } }, 1);
+    expect(new NotificationCenter(store).items()[0].ticket).toEqual({ workspaceId: 'w1', ticketId: 4 });
+  });
+
   const n = (title: string, agentId?: string) => ({ kind: 'done' as const, title, body: '', agentId });
 
   it('keeps entries newest first, all unread', () => {

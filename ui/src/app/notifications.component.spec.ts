@@ -8,10 +8,11 @@ beforeEach(() => localStorage.removeItem(NOTIFICATIONS_KEY));
 
 @Component({
   imports: [NotificationsComponent],
-  template: `<button class="outside">x</button><hmx-notifications (openAgent)="opened.push($event)" />`,
+  template: `<button class="outside">x</button><hmx-notifications (openAgent)="opened.push($event)" (openTicket)="tickets.push($event.ticketId)" />`,
 })
 class Host {
   opened: string[] = [];
+  tickets: number[] = [];
 }
 
 async function setup() {
@@ -70,6 +71,16 @@ describe('NotificationsComponent', () => {
     expect(center.items().find((n) => n.id === id)!.read).toBe(true);
     expect(host.opened).toEqual(['a1']);
     expect(panel()).toBeNull();
+  });
+
+  it('clicking a ticket entry opens the ticket, not the tab', async () => {
+    const { center, open, items, settle, host } = await setup();
+    center.add({ kind: 'done', title: 'T-4 ready', body: '', agentId: 'a1', ticket: { workspaceId: 'w1', ticketId: 4 } });
+    await open();
+    items()[0].querySelector<HTMLButtonElement>('.entry')!.click();
+    await settle();
+    expect(host.tickets).toEqual([4]);
+    expect(host.opened).toEqual([]);
   });
 
   it('clicking an entry without a tab only marks it read', async () => {
