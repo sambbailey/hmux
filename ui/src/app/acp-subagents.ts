@@ -11,7 +11,12 @@ export interface SubChip {
 /** Agents that are tabs of their own: not an hmux-owned subagent of a tab that is still here. */
 export function topLevel(agents: AgentDto[]): AgentDto[] {
   const ids = new Set(agents.map((a) => a.id));
-  return agents.filter((a) => !a.parentId || !ids.has(a.parentId));
+  return agents.filter((a) => !(a.parentId && ids.has(a.parentId)) && !(a.reviewOf && ids.has(a.reviewOf)));
+}
+
+/** The ticket reviewer tabs attached to `leadId`: always open, never subagents. */
+export function reviewsOf(agents: AgentDto[], leadId: string): AgentDto[] {
+  return agents.filter((a) => a.reviewOf === leadId);
 }
 
 /** The subagents of `leadId`, in list order. */
@@ -21,7 +26,7 @@ export function subsOf(agents: AgentDto[], leadId: string): AgentDto[] {
 
 /** Every agent in tab order: each lead followed by its subagents. */
 export function orderTabs(agents: AgentDto[]): AgentDto[] {
-  return topLevel(agents).flatMap((a) => [a, ...subsOf(agents, a.id)]);
+  return topLevel(agents).flatMap((a) => [a, ...subsOf(agents, a.id), ...reviewsOf(agents, a.id)]);
 }
 
 /** Tab dot colours for team members, by position. */

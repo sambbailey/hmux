@@ -43,6 +43,8 @@ export interface AgentDto {
   subagents?: SubagentDto[];
   /** The Claude tab this agent is an hmux-owned subagent of. */
   parentId?: string;
+  /** The ticket agent's tab this ticket reviewer is attached to (not a subagent). */
+  reviewOf?: string;
 }
 /** A background subagent, shown as a quiet chip in its lead's tray. */
 export interface SubagentDto {
