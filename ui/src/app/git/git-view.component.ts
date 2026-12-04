@@ -1,5 +1,6 @@
+import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, ElementRef, OnDestroy, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
-import { HmuxApi, type BranchDto, type GitStatusDto, type GraphCommitDto, type GraphDto, type MergePreviewDto, type TicketDto } from '../api.service';
+import { HmuxApi, type BranchDto, type GitStatusDto, type GraphCommitDto, type GraphDto, type MergePreviewDto, type StashDto, type TicketDto } from '../api.service';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { FileDiffsComponent } from '../board/file-diffs.component';
 import { FileView, fileRows } from '../board/file-rows';
@@ -59,7 +60,7 @@ function initials(name: string): string {
 @Component({
   selector: 'hmx-git-view',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [FileDiffsComponent, GitPanelComponent, ConfirmDialogComponent],
+  imports: [NgTemplateOutlet, FileDiffsComponent, GitPanelComponent, ConfirmDialogComponent],
   host: {
     '(window:focus)': 'reload()',
     '[class.changes]': "svc.tab() === 'changes'",
@@ -80,6 +81,16 @@ function initials(name: string): string {
               </ul>
               <span class="muted">Resolve them in the working tree, or abort to go back.</span>
               <button type="button" class="bbtn danger" [disabled]="busyMerge()" (click)="abortMerge()">Abort merge</button>
+            </div>
+          }
+          @if (stashConflicts(); as sc) {
+            <div class="bmerge" role="alert">
+              <strong>Stash {{ sc.op }} has conflicts</strong>
+              <ul class="mono">
+                @for (f of sc.files; track f) { <li>{{ f }}</li> }
+              </ul>
+              <span class="muted">The stash was kept. Resolve the files in the working tree; drop the stash once done.</span>
+              <button type="button" class="bbtn" (click)="stashConflicts.set(null)">Dismiss</button>
             </div>
           }
           @if (mergeSource(); as src) {
@@ -181,10 +192,22 @@ function initials(name: string): string {
               </button>
             }
           }
+          @if (shownStashes().length) {
+            <div class="sh">Stashes</div>
+            @for (st of shownStashes(); track st.hash) {
+              <button type="button" class="br stash" [class.on]="selectedStash() === st.hash" [title]="st.name + ' · ' + st.message" (click)="pickStash(st)">
+                <span class="bn mono">{{ st.message }}</span>
+                <span class="bc mono">{{ st.branch ? st.branch + ' · ' : '' }}{{ when(st.timeSecs) }}</span>
+              </button>
+            }
+          }
         }
       </nav>
       @if (mergePlan(); as m) {
         <hmx-confirm-dialog [title]="'Merge ' + m.source + ' into ' + m.target + '?'" [body]="mergeBody(m)" [items]="[{ label: m.source + ' → ' + m.target, note: m.commits + (m.commits === 1 ? ' commit' : ' commits') }]" confirmLabel="Merge" (confirmed)="confirmMerge()" (cancelled)="mergePlan.set(null)" />
+      }
+      @if (dropPlan(); as st) {
+        <hmx-confirm-dialog title="Drop this stash?" body="The stashed changes are deleted and cannot be brought back from here." [items]="[{ label: st.message, note: st.name + (st.branch ? ' on ' + st.branch : '') }]" confirmLabel="Drop stash" [danger]="true" (confirmed)="confirmDrop()" (cancelled)="dropPlan.set(null)" />
       }
       @if (confirming(); as c) {
         <hmx-confirm-dialog [title]="confirmTitle()" [body]="confirmBody()" [items]="c" [confirmLabel]="pendingRemote ? 'Delete from remote' : 'Delete'" [danger]="true" (confirmed)="confirmDelete()" (cancelled)="confirming.set(null)" />
@@ -280,7 +303,28 @@ function initials(name: string): string {
     </section>
     @if (svc.tab() === 'history') {
       <aside class="detail" aria-label="Commit">
-        @if (selectedCommit(); as c) {
+        @if (stashEntry(); as st) {
+          <div class="dh">
+            <div class="refs"><span class="ref tag mono">{{ st.name }}</span></div>
+            <h2 class="dt">{{ st.message }}</h2>
+            <dl class="kv">
+              <dt>Branch</dt>
+              <dd>{{ st.branch || 'unknown' }}</dd>
+              <dt>Stashed</dt>
+              <dd>{{ when(st.timeSecs) }} ago</dd>
+              @if (files(); as fs) {
+                <dt>Changes</dt>
+                <dd class="mono">{{ fs.length }} {{ fs.length === 1 ? 'file' : 'files' }}</dd>
+              }
+            </dl>
+            <div class="sacts" role="group" aria-label="Stash actions">
+              <button type="button" class="bbtn" [disabled]="busyStash()" (click)="applyStash(st, false)">Apply</button>
+              <button type="button" class="bbtn" [disabled]="busyStash()" (click)="applyStash(st, true)">Pop</button>
+              <button type="button" class="bbtn danger" [disabled]="busyStash()" (click)="dropPlan.set(st)">Drop…</button>
+            </div>
+          </div>
+          <div class="files"><ng-container *ngTemplateOutlet="filesTpl" /></div>
+        } @else if (selectedCommit(); as c) {
           <div class="dh">
             @if (c.refs.length || c.tags.length) {
               <div class="refs">
@@ -319,8 +363,13 @@ function initials(name: string): string {
               </button>
             }
           </div>
-          <div class="files">
-            @if (filesError(); as e) {
+          <div class="files"><ng-container *ngTemplateOutlet="filesTpl" /></div>
+        } @else if (loaded() && graph()) {
+          <div class="empty">Pick a commit to see its changes.</div>
+        }
+      </aside>
+      <ng-template #filesTpl>
+@if (filesError(); as e) {
               <div class="error">{{ e }}</div>
             } @else if (files(); as fs) {
               @if (fs.length) {
@@ -331,11 +380,7 @@ function initials(name: string): string {
             } @else {
               <div class="muted pad">Loading…</div>
             }
-          </div>
-        } @else if (loaded() && graph()) {
-          <div class="empty">Pick a commit to see its changes.</div>
-        }
-      </aside>
+      </ng-template>
     }
   `,
   styles: `
@@ -386,6 +431,8 @@ function initials(name: string): string {
     .bmerge ul { margin: 0; padding: 0 0 0 14px; overflow-wrap: anywhere; font-size: calc(11.5px * var(--text-scale, 1)); }
     .bmerge .bbtn { align-self: flex-start; }
     .bmergego { margin: 0 2px 6px; align-self: stretch; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sacts { display: flex; gap: 6px; }
+    .stash .bc { max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .bnone { padding: 8px 10px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .mbadge { flex: none; font-size: calc(10px * var(--text-scale, 1)); color: var(--text-3); border: 1px solid var(--hairline); border-radius: 4px; padding: 0 4px; }
     .mbadge.merged { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
@@ -551,7 +598,7 @@ export class GitViewComponent implements OnDestroy {
     const t = this.shownTags();
     return this.tagsOpen() || this.filtering() ? t : t.slice(0, TAGS_COLLAPSED);
   });
-  protected readonly filterCount = computed(() => this.shownLocal().length + this.shownTickets().length + this.shownRemote().length + this.shownTags().length);
+  protected readonly filterCount = computed(() => this.shownLocal().length + this.shownTickets().length + this.shownRemote().length + this.shownTags().length + this.shownStashes().length);
 
   /** True with no filter, or when any of the texts contains it (case-insensitive). */
   private hit(...texts: string[]): boolean {
@@ -596,9 +643,9 @@ export class GitViewComponent implements OnDestroy {
     });
     // Load the picked commit's files.
     effect(() => {
-      const c = this.selectedCommit();
+      const hash = this.stashEntry()?.hash ?? this.selectedCommit()?.hash ?? null;
       const ws = this.workspaceId();
-      untracked(() => this.loadFiles(ws, c?.hash ?? null));
+      untracked(() => this.loadFiles(ws, hash));
     });
     // A branch asked for (from a ticket) once the graph is in.
     effect(() => {
@@ -633,13 +680,16 @@ export class GitViewComponent implements OnDestroy {
       this.api.gitStatus(ws).catch(() => null),
       this.api.boardState(ws).then((b) => b.tickets).catch(() => [] as TicketDto[]),
       this.api.gitMergeStatus(ws).catch(() => null),
+      this.api.gitStashList(ws).catch(() => [] as StashDto[]),
     ])
-      .then(([g, s, t, m]) => {
+      .then(([g, s, t, m, st]) => {
         if (!this.alive || seq !== this.seq) return;
         this.graph.set(g);
         this.status.set(s);
         this.tickets.set(t);
         this.mergeConflicts.set(m);
+        this.stashes.set(st);
+        if (this.selectedStash() && !st.some((x) => x.hash === this.selectedStash())) this.selectedStash.set(null);
         this.error.set('');
         const sel = this.selected();
         if (!sel || !g?.commits.some((c) => c.hash === sel) && sel !== WORKING) {
@@ -676,12 +726,14 @@ export class GitViewComponent implements OnDestroy {
       return;
     }
     this.selectedBranch.set(null);
+    this.selectedStash.set(null);
     this.selected.set(hash);
     this.scrollTo(hash);
   }
 
   protected pickBranch(b: BranchDto): void {
     this.selected.set(b.hash);
+    this.selectedStash.set(null);
     this.selectedBranch.set(b.name);
     if (this.scope() === 'head' && !this.rows().some((r) => r.c.hash === b.hash)) this.scope.set('all');
     this.scrollTo(b.hash);
@@ -879,6 +931,59 @@ export class GitViewComponent implements OnDestroy {
     this.changed.emit();
     await this.reload();
     if (this.alive && errors.length) this.error.set(errors.join('\n'));
+  }
+
+  protected readonly stashes = signal<StashDto[]>([]);
+  protected readonly selectedStash = signal<string | null>(null);
+  protected readonly stashEntry = computed(() => this.stashes().find((s) => s.hash === this.selectedStash()) ?? null);
+  protected readonly shownStashes = computed(() => this.stashes().filter((s) => this.hit(s.message, s.branch, s.name)));
+  protected readonly dropPlan = signal<StashDto | null>(null);
+  protected readonly busyStash = signal(false);
+  protected readonly stashConflicts = signal<{ op: string; files: string[] } | null>(null);
+
+  protected pickStash(st: StashDto): void {
+    this.selectedBranch.set(null);
+    this.selectedStash.set(st.hash);
+  }
+
+  protected async applyStash(st: StashDto, pop: boolean): Promise<void> {
+    this.busyStash.set(true);
+    this.error.set('');
+    this.stashConflicts.set(null);
+    let err = '';
+    let conflicts: string[] = [];
+    try {
+      conflicts = (await this.api.gitStashApply(this.workspaceId(), st.hash, pop)).conflicts;
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    }
+    if (!this.alive) return;
+    this.cache.clear();
+    this.changed.emit();
+    await this.reload();
+    if (!this.alive) return;
+    if (conflicts.length) this.stashConflicts.set({ op: pop ? 'pop' : 'apply', files: conflicts });
+    if (err) this.error.set(err);
+    this.busyStash.set(false);
+  }
+
+  protected async confirmDrop(): Promise<void> {
+    const st = this.dropPlan();
+    this.dropPlan.set(null);
+    if (!st) return;
+    this.busyStash.set(true);
+    this.error.set('');
+    let err = '';
+    try {
+      await this.api.gitStashDrop(this.workspaceId(), st.hash);
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    }
+    if (!this.alive) return;
+    await this.reload();
+    if (!this.alive) return;
+    if (err) this.error.set(err);
+    this.busyStash.set(false);
   }
 
   /** Conflicted files of a merge in progress, else null. */

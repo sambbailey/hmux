@@ -440,6 +440,16 @@ export interface TagDto {
   hash: string;
   timeSecs: number;
 }
+export interface StashDto {
+  /** `stash@{n}`. */
+  name: string;
+  /** The stash commit; `gitCommitFiles` shows its diff. */
+  hash: string;
+  message: string;
+  branch: string;
+  timeSecs: number;
+}
+
 export interface GraphDto {
   defaultBranch: string | null;
   /** Newest first, children before parents. */
@@ -972,6 +982,16 @@ export class HmuxApi {
   /** Delete several local branches; each result is its tip (for Undo) or an error. */
   gitDeleteBranches(workspaceId: string, names: string[]): Promise<BranchDeleteResult[]> {
     return invoke('git_delete_branches', { workspaceId, names });
+  }
+  gitStashList(workspaceId: string): Promise<StashDto[]> {
+    return invoke<StashDto[]>('git_stash_list', { workspaceId });
+  }
+  /** Apply (keeps the stash) or pop; conflicts are a result and the stash is kept. */
+  gitStashApply(workspaceId: string, hash: string, pop: boolean): Promise<MergeResultDto> {
+    return invoke<MergeResultDto>('git_stash_apply', { workspaceId, hash, pop });
+  }
+  gitStashDrop(workspaceId: string, hash: string): Promise<void> {
+    return invoke<void>('git_stash_drop', { workspaceId, hash });
   }
   gitMergePreview(workspaceId: string, source: string): Promise<MergePreviewDto> {
     return invoke<MergePreviewDto>('git_merge_preview', { workspaceId, source });

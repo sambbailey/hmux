@@ -65,6 +65,7 @@ import type {
   BranchDeleteResult,
   MergePreviewDto,
   MergeResultDto,
+  StashDto,
 } from './api.service';
 import type { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { removeMessage, type WorkspaceMenuHandlers, type WorkspaceMenuService } from './workspace-menu.service';
@@ -498,6 +499,13 @@ export class MockHmuxApi implements Api {
   async gitDeleteBranches(_w: string, names: string[]): Promise<BranchDeleteResult[]> {
     return names.map((name) => ({ name, hash: '0000000000000000000000000000000000000000', error: null }));
   }
+  async gitStashList(_w: string): Promise<StashDto[]> {
+    return [];
+  }
+  async gitStashApply(_w: string, _hash: string, _pop: boolean): Promise<MergeResultDto> {
+    return { conflicts: [] };
+  }
+  async gitStashDrop(_w: string, _hash: string): Promise<void> {}
   async gitMergePreview(_w: string, source: string): Promise<MergePreviewDto> {
     return { source, target: this.git?.branch ?? 'master', commits: 1, fastForward: true };
   }

@@ -559,6 +559,49 @@ pub async fn git_merge_abort(
     .await
 }
 
+/// The stash stack, newest first.
+#[tauri::command]
+pub async fn git_stash_list(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> CmdResult<Vec<crate::git_panel::StashDto>> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || crate::git_panel::stash_list(&dir)).await
+}
+
+/// Apply (`pop` false) or pop the stash commit `hash`; conflicts are returned.
+#[tauri::command]
+pub async fn git_stash_apply(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    hash: String,
+    pop: bool,
+) -> CmdResult<crate::git_panel::MergeResult> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || {
+            crate::git_panel::stash_apply(&dir, &hash, pop)
+        })
+    })
+    .await
+}
+
+/// Drop the stash commit `hash`.
+#[tauri::command]
+pub async fn git_stash_drop(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    hash: String,
+) -> CmdResult<()> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || {
+            crate::git_panel::stash_drop(&dir, &hash)
+        })
+    })
+    .await
+}
+
 /// Rename local branch `old` to `new`.
 #[tauri::command]
 pub async fn git_rename_branch(

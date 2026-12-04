@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
-import { GraphCommitDto, GraphDto, HmuxApi, TicketDto } from '../api.service';
+import { GraphCommitDto, GraphDto, HmuxApi, StashDto, TicketDto } from '../api.service';
 import { GitViewComponent } from './git-view.component';
 import { GitViewService } from './git-view.service';
 
@@ -41,7 +41,7 @@ async function flush(f: { detectChanges(): void; whenStable(): Promise<unknown> 
   }
 }
 
-async function setup(opts: { dirty?: boolean; graph?: GraphDto | null } = {}) {
+async function setup(opts: { dirty?: boolean; graph?: GraphDto | null; stashes?: StashDto[] } = {}) {
   const api = {
     gitGraph: vi.fn(async () => (opts.graph === undefined ? GRAPH : opts.graph)),
     gitStatus: vi.fn(async () => ({ branch: 'master', detached: false, upstream: 'origin/master', base: 'origin/master', ahead: 0, behind: 0, files: opts.dirty ? [{ path: 'a', dir: '', name: 'a', status: 'modified', added: 1, removed: 0, tracked: true, origPath: null }] : [] })),
@@ -49,6 +49,9 @@ async function setup(opts: { dirty?: boolean; graph?: GraphDto | null } = {}) {
     gitCommitFiles: vi.fn(async () => [{ path: 'src/a.ts', status: 'M', old: 'x\n', new: 'y\n' }]),
     gitDeleteBranches: vi.fn(async (_w: string, names: string[]) => names.map((name) => ({ name, hash: H(9) as string | null, error: null as string | null }))),
     gitRestoreBranch: vi.fn(async () => undefined),
+    gitStashList: vi.fn(async (_w: string) => opts.stashes ?? ([] as StashDto[])),
+    gitStashApply: vi.fn(async (_w: string, _h: string, _p: boolean) => ({ conflicts: [] as string[] })),
+    gitStashDrop: vi.fn(async (_w: string, _h: string) => undefined),
     gitMergePreview: vi.fn(async (_w: string, source: string) => ({ source, target: 'master', commits: 2, fastForward: false })),
     gitMergeBranch: vi.fn(async (_w: string, _s: string) => ({ conflicts: [] as string[] })),
     gitMergeStatus: vi.fn(async (_w: string) => null as string[] | null),
@@ -492,6 +495,97 @@ describe('GitViewComponent', () => {
       await flush(f);
       expect(el.querySelector('.error')!.textContent).toContain('would be overwritten by merge');
       expect(el.querySelector('.bmerge')).toBeNull();
+    });
+  });
+
+  describe('stashes', () => {
+    const STASHES: StashDto[] = [
+      { name: 'stash@{0}', hash: H(70), message: 'half-done filter', branch: 'master', timeSecs: 5 },
+      { name: 'stash@{1}', hash: H(71), message: 'spike', branch: 'feature/x', timeSecs: 4 },
+    ];
+    const open = async (f: Parameters<typeof flush>[0], el: HTMLElement, i = 0) => {
+      ([...el.querySelectorAll('.br.stash')][i] as HTMLButtonElement).click();
+      await flush(f);
+    };
+    const act = (el: HTMLElement, label: string) => [...el.querySelectorAll<HTMLButtonElement>('.sacts button')].find((b) => b.textContent!.trim().startsWith(label))!;
+
+    it('lists stashes with message, branch and age; hidden when there are none', async () => {
+      const none = await setup();
+      expect(none.el.querySelector('.br.stash')).toBeNull();
+      TestBed.resetTestingModule();
+      const { el } = await setup({ stashes: STASHES });
+      const rows = [...el.querySelectorAll('.br.stash')];
+      expect(rows.map((r) => r.querySelector('.bn')!.textContent)).toEqual(['half-done filter', 'spike']);
+      expect(rows[1].querySelector('.bc')!.textContent).toContain('feature/x');
+      expect([...el.querySelectorAll('.sh')].map((h) => h.textContent)).toContain('Stashes');
+    });
+
+    it("shows a stash's diff in the file view", async () => {
+      const { f, el, api } = await setup({ stashes: STASHES });
+      await open(f, el, 1);
+      expect(api.gitCommitFiles).toHaveBeenCalledWith('w1', H(71));
+      expect(el.querySelector('.dt')!.textContent).toBe('spike');
+      expect(el.querySelector('.detail hmx-file-diffs .path')!.textContent).toBe('src/a.ts');
+    });
+
+    it('the filter narrows stashes too', async () => {
+      const { f, el } = await setup({ stashes: STASHES });
+      const input = el.querySelector('.bfin') as HTMLInputElement;
+      input.value = 'spike';
+      input.dispatchEvent(new Event('input'));
+      await flush(f);
+      expect([...el.querySelectorAll('.br.stash')].length).toBe(1);
+    });
+
+    it('apply and pop call the API for that stash', async () => {
+      const { f, el, api } = await setup({ stashes: STASHES });
+      await open(f, el);
+      act(el, 'Apply').click();
+      await flush(f);
+      expect(api.gitStashApply).toHaveBeenCalledWith('w1', H(70), false);
+      act(el, 'Pop').click();
+      await flush(f);
+      expect(api.gitStashApply).toHaveBeenLastCalledWith('w1', H(70), true);
+    });
+
+    it('a conflict is listed and says the stash was kept', async () => {
+      const { f, el, api } = await setup({ stashes: STASHES });
+      await open(f, el);
+      api.gitStashApply.mockResolvedValueOnce({ conflicts: ['a.txt'] });
+      act(el, 'Pop').click();
+      await flush(f);
+      const box = el.querySelector('.bmerge')!;
+      expect(box.textContent).toContain('Stash pop has conflicts');
+      expect(box.textContent).toContain('a.txt');
+      expect(box.textContent).toContain('stash was kept');
+      expect(el.querySelectorAll('.br.stash').length).toBe(2);
+    });
+
+    it('git refusing an apply shows its message', async () => {
+      const { f, el, api } = await setup({ stashes: STASHES });
+      await open(f, el);
+      api.gitStashApply.mockRejectedValueOnce(new Error('error: Your local changes to the following files would be overwritten by merge:\n\ta.txt'));
+      act(el, 'Apply').click();
+      await flush(f);
+      expect(el.querySelector('.error')!.textContent).toContain('would be overwritten');
+    });
+
+    it('drop asks in the modal first', async () => {
+      const { f, el, api } = await setup({ stashes: STASHES });
+      await open(f, el, 1);
+      act(el, 'Drop').click();
+      f.detectChanges();
+      const dlg = el.querySelector('hmx-confirm-dialog')!;
+      expect(dlg.textContent).toContain('spike');
+      expect(api.gitStashDrop).not.toHaveBeenCalled();
+      ([...dlg.querySelectorAll('button')].find((b) => b.textContent === 'Cancel') as HTMLButtonElement).click();
+      f.detectChanges();
+      expect(api.gitStashDrop).not.toHaveBeenCalled();
+      act(el, 'Drop').click();
+      f.detectChanges();
+      ([...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent === 'Drop stash'))!.click();
+      await flush(f);
+      expect(api.gitStashDrop).toHaveBeenCalledWith('w1', H(71));
     });
   });
 });

@@ -1058,6 +1058,102 @@ pub fn merge_abort(dir: &Path) -> Result<(), String> {
     }
 }
 
+/// One entry of the stash stack.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StashDto {
+    /// `stash@{n}`.
+    pub name: String,
+    /// The stash commit; its first parent is the commit it was made on, so
+    /// `commit_files` shows its diff.
+    pub hash: String,
+    /// What the user typed, or git's `<sha> <subject>` for an unnamed stash.
+    pub message: String,
+    /// Branch it was made on; empty when git did not record one.
+    pub branch: String,
+    pub time_secs: i64,
+}
+
+/// Parse a stash reflog subject: `WIP on master: abc1234 subject` or
+/// `On master: message` → (branch, message).
+fn parse_stash_subject(s: &str) -> (String, String) {
+    let rest = s
+        .strip_prefix("WIP on ")
+        .or_else(|| s.strip_prefix("On "));
+    match rest.and_then(|r| r.split_once(": ")) {
+        Some((b, m)) => (b.to_string(), m.to_string()),
+        None => (String::new(), s.to_string()),
+    }
+}
+
+/// The stash stack, newest first. Shared by every worktree of the repo.
+pub fn stash_list(dir: &Path) -> Result<Vec<StashDto>, String> {
+    let Some(dir) = root(dir) else {
+        return Ok(Vec::new());
+    };
+    let raw = ok(
+        &dir,
+        &["stash", "list", "--format=%gd%x1f%H%x1f%ct%x1f%gs%x1e"],
+    )?;
+    Ok(raw
+        .split('\x1e')
+        .filter_map(|rec| {
+            let f: Vec<&str> = rec.trim_start_matches('\n').split('\x1f').collect();
+            (f.len() == 4).then(|| {
+                let (branch, message) = parse_stash_subject(f[3].trim());
+                StashDto {
+                    name: f[0].to_string(),
+                    hash: f[1].to_string(),
+                    message,
+                    branch,
+                    time_secs: f[2].trim().parse().unwrap_or(0),
+                }
+            })
+        })
+        .collect())
+}
+
+/// The current `stash@{n}` of the stash commit `hash` (indexes shift as
+/// others drop or push, so the UI names stashes by hash).
+fn stash_ref(dir: &Path, hash: &str) -> Result<String, String> {
+    stash_list(dir)?
+        .into_iter()
+        .find(|s| s.hash == hash)
+        .map(|s| s.name)
+        .ok_or_else(|| "That stash no longer exists.".to_string())
+}
+
+/// Apply (or pop) the stash `hash`. Conflicts come back as `Ok` with the
+/// files; the stash is then kept (git never drops it on a failed apply), as
+/// it is when git refuses outright (`Err`, e.g. local changes in the way).
+pub fn stash_apply(dir: &Path, hash: &str, pop: bool) -> Result<MergeResult, String> {
+    let dir = root(dir).ok_or("not a git repository")?;
+    let dir = dir.as_path();
+    let name = stash_ref(dir, hash)?;
+    let verb = if pop { "pop" } else { "apply" };
+    let o = run(dir, &["stash", verb, "--quiet", &name], PUSH_TIMEOUT)?;
+    if o.ok {
+        return Ok(MergeResult { conflicts: Vec::new() });
+    }
+    let files = conflicted(dir);
+    if !files.is_empty() {
+        return Ok(MergeResult { conflicts: files });
+    }
+    Err(o.message())
+}
+
+/// Drop the stash `hash`. Not undoable from the UI, so it asks first.
+pub fn stash_drop(dir: &Path, hash: &str) -> Result<(), String> {
+    let dir = root(dir).ok_or("not a git repository")?;
+    let name = stash_ref(&dir, hash)?;
+    let o = run(&dir, &["stash", "drop", "--quiet", &name], TIMEOUT)?;
+    if o.ok {
+        Ok(())
+    } else {
+        Err(o.message())
+    }
+}
+
 /// Delete local branch `name` (even if unmerged; the UI confirms and offers
 /// Undo). Returns the tip it pointed at so `restore_branch` can bring it
 /// back. Refuses the checked-out and default branches; git itself refuses a
@@ -2467,5 +2563,88 @@ mod tests {
         assert!(e.contains("would be overwritten"), "{e}");
         assert_eq!(merge_in_progress(d).unwrap(), None);
         assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), "dirty\ntwo\n");
+    }
+
+    fn stash_with(d: &Path, file: &str, body: &str, msg: &str) {
+        write(d, file, body);
+        g(d, &["stash", "push", "-m", msg, "--", file]);
+    }
+
+    #[test]
+    fn stash_list_has_message_branch_and_hash() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        assert!(stash_list(d).unwrap().is_empty());
+        stash_with(d, "a.txt", "named\ntwo\n", "my idea");
+        write(d, "a.txt", "unnamed\ntwo\n");
+        g(d, &["stash"]);
+        let l = stash_list(d).unwrap();
+        assert_eq!(l.len(), 2);
+        assert_eq!((l[0].name.as_str(), l[0].branch.as_str()), ("stash@{0}", "master"));
+        assert!(l[0].message.contains("edit a.txt"), "{}", l[0].message);
+        assert_eq!((l[1].name.as_str(), l[1].message.as_str()), ("stash@{1}", "my idea"));
+        assert_eq!(l[1].hash.len(), 40);
+        assert!(l[1].time_secs > 0);
+        // The stash diff is readable through the commit file view.
+        let files = commit_files(d, &l[1].hash).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "a.txt");
+        assert_eq!(files[0].new.as_deref(), Some("named\ntwo\n"));
+    }
+
+    #[test]
+    fn stash_apply_keeps_and_pop_removes() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        stash_with(d, "a.txt", "stashed\ntwo\n", "s1");
+        let h = stash_list(d).unwrap()[0].hash.clone();
+        let r = stash_apply(d, &h, false).unwrap();
+        assert!(r.conflicts.is_empty());
+        assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), "stashed\ntwo\n");
+        assert_eq!(stash_list(d).unwrap().len(), 1);
+        g(d, &["checkout", "--", "a.txt"]);
+        stash_apply(d, &h, true).unwrap();
+        assert!(stash_list(d).unwrap().is_empty());
+        assert!(stash_apply(d, &h, true).unwrap_err().contains("no longer exists"));
+    }
+
+    #[test]
+    fn stash_conflict_is_reported_and_the_stash_survives() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        stash_with(d, "a.txt", "stashed\ntwo\n", "s1");
+        commit_file(d, "a.txt", "other\ntwo\n");
+        let h = stash_list(d).unwrap()[0].hash.clone();
+        let r = stash_apply(d, &h, true).unwrap();
+        assert_eq!(r.conflicts, vec!["a.txt".to_string()]);
+        assert_eq!(stash_list(d).unwrap().len(), 1, "pop must keep the stash on conflict");
+    }
+
+    #[test]
+    fn stash_apply_refused_by_dirty_tree_keeps_stash() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        stash_with(d, "a.txt", "stashed\ntwo\n", "s1");
+        let h = stash_list(d).unwrap()[0].hash.clone();
+        write(d, "a.txt", "dirty\ntwo\n");
+        let e = stash_apply(d, &h, true).unwrap_err();
+        assert!(e.contains("overwritten"), "{e}");
+        assert_eq!(stash_list(d).unwrap().len(), 1);
+        assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), "dirty\ntwo\n");
+    }
+
+    #[test]
+    fn stash_drop_by_hash_survives_index_shift() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        stash_with(d, "a.txt", "eins\ntwo\n", "first");
+        let first = stash_list(d).unwrap()[0].hash.clone();
+        stash_with(d, "a.txt", "uno\ntwo\n", "second");
+        // `first` is now stash@{1}; dropping by hash still hits it.
+        stash_drop(d, &first).unwrap();
+        let l = stash_list(d).unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].message, "second");
+        assert!(stash_drop(d, &first).is_err());
     }
 }
