@@ -13,7 +13,7 @@ const EFFECTIVE: Record<string, unknown> = {
   archive_tab_on_done: true, on_restart: 'block', require_commits_to_submit: true, notify_on: ['blocked', 'review'],
   columns: ['Backlog', 'In Progress', 'Review', 'Done'], prompt_template: 'Do {{title}}', nudge_prompt: 'n',
   checks_failed_prompt: 'c', rebase_prompt: 'r', send_back_prompt: 's',
-  reviewer_enabled: false, reviewer_model: null, reviewer_effort: null, reviewer_auto_merge: false, reviewer_max_rounds: 3, reviewer_max_raised: 3, reviewer_max_concurrent: 1, reviewer_prompt: 'rv',
+  reviewer_enabled: false, reviewer_model: null, reviewer_effort: null, reviewer_permission_mode: 'default', reviewer_auto_merge: false, reviewer_max_rounds: 3, reviewer_max_raised: 3, reviewer_max_concurrent: 1, reviewer_prompt: 'rv',
 };
 
 async function setup(workspaceId: string | undefined, overridden: string[] = [], effective = EFFECTIVE, setImpl?: (...a: unknown[]) => Promise<BoardConfigDto>) {

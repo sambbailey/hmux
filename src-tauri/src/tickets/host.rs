@@ -180,8 +180,9 @@ impl TicketHost for AppTicketHost {
         )
     }
 
-    /// The reviewer asks before anything outside its allowed read commands
-    /// (`default` mode); edits are denied outright (see `session_meta`).
+    /// The reviewer runs in `cfg.reviewer_permission_mode` (default: asks
+    /// before anything outside its allowed read commands); edits are denied
+    /// outright in every mode (see `reviewer_meta`).
     fn create_reviewer_tab(
         &self,
         project: &str,
@@ -194,7 +195,7 @@ impl TicketHost for AppTicketHost {
             name,
             cwd,
             StartPicks {
-                mode: Some("default".to_string()),
+                mode: Some(cfg.reviewer_permission_mode.acp_id().to_string()),
                 model: cfg.reviewer_model.clone(),
                 effort: cfg.reviewer_effort.clone(),
             },

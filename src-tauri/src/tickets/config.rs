@@ -128,6 +128,9 @@ pub struct BoardConfig {
     /// `None` = hmux's Claude-tab default.
     pub reviewer_model: Option<String>,
     pub reviewer_effort: Option<String>,
+    /// Permission mode of the reviewer's tab. `Default` asks before any
+    /// command outside its read-only list; edits are denied in every mode.
+    pub reviewer_permission_mode: PermissionMode,
     /// Merge to base when the reviewer passes. Off: the owner still approves.
     pub reviewer_auto_merge: bool,
     /// Send-backs per run before the ticket is left for the owner.
@@ -188,6 +191,7 @@ impl Default for BoardConfig {
             reviewer_enabled: false,
             reviewer_model: None,
             reviewer_effort: None,
+            reviewer_permission_mode: PermissionMode::Default,
             reviewer_auto_merge: false,
             reviewer_max_rounds: 3,
             reviewer_max_raised: 3,
@@ -398,6 +402,7 @@ mod tests {
         assert_eq!(c.reviewer_max_concurrent, 1);
         assert_eq!(c.reviewer_model, None);
         assert_eq!(c.reviewer_effort, None);
+        assert_eq!(c.reviewer_permission_mode, PermissionMode::Default);
         assert_eq!(c.reviewer_prompt, prompt::DEFAULT_REVIEWER);
         assert!(validate(&c).is_ok());
         let bad = BoardConfig {
