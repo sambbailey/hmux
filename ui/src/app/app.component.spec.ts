@@ -3218,6 +3218,8 @@ describe('AppComponent', () => {
         files: [{ path: 'a.ts', dir: '', name: 'a.ts', status: 'modified', added: 1, removed: 0, tracked: true, origPath: null }],
       };
       const gitApi = (status: unknown) => ({
+        gitMergeStatus: vi.fn(async () => null),
+        gitStashList: vi.fn(async () => []),
         gitStatus: vi.fn(async () => status),
         gitLog: vi.fn(async () => ({ commits: [], total: 0 })),
         gitFileDiff: vi.fn(async () => ({ oldText: null, newText: null, binary: false, tooLarge: false })),
