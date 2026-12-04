@@ -486,6 +486,7 @@ pub fn run() {
             commands::set_system_dark,
             commands::get_settings,
             commands::get_usage,
+            commands::get_usage_history,
             commands::get_usage_status,
             commands::refresh_usage,
             commands::set_usage_card_open,

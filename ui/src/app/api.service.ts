@@ -376,6 +376,40 @@ export interface UsageDto {
   observedMs: number;
   source: UsageSource;
 }
+/** One reading on a week's curve. */
+export interface UsagePointDto {
+  tMs: number;
+  pct: number;
+}
+/** One local day of a week (clipped to it); `burn: null` = no data. */
+export interface DayBurnDto {
+  startMs: number;
+  endMs: number;
+  burn: number | null;
+}
+/** One 7-day usage window. */
+export interface UsageWeekDto {
+  startMs: number;
+  endMs: number;
+  points: UsagePointDto[];
+  days: DayBurnDto[];
+}
+export type UsageVerdictDto =
+  | { kind: 'notEnoughData' }
+  | { kind: 'onPace'; projectedPct: number; resetsAtMs: number }
+  | { kind: 'hitsLimit'; atMs: number; resetsAtMs: number }
+  | { kind: 'reached'; resetsAtMs: number };
+/** Usage history view model (`get_usage_history`). */
+export interface UsageHistoryDto {
+  nowMs: number;
+  /** False when history is off (meter off or db unavailable). */
+  recording: boolean;
+  recordingSinceMs: number | null;
+  thisWeek: UsageWeekDto | null;
+  lastWeek: UsageWeekDto | null;
+  verdict: UsageVerdictDto;
+  fiveHourPct: number | null;
+}
 export interface HooksStatus {
   installed: boolean;
   settingsPath: string | null;
@@ -758,6 +792,10 @@ export class HmuxApi {
   /** Latest plan usage; null when none was ever observed. */
   getUsage(): Promise<UsageDto | null> {
     return invoke<UsageDto | null>('get_usage');
+  }
+  /** Weeks, burn per local day and the verdict; `dayBoundsMs` = local midnights. */
+  getUsageHistory(dayBoundsMs: number[]): Promise<UsageHistoryDto> {
+    return invoke<UsageHistoryDto>('get_usage_history', { dayBoundsMs });
   }
   onUsageChanged(cb: (e: UsageDto) => void): Promise<Unlisten> {
     return this.on<UsageDto>('usage-changed', cb);

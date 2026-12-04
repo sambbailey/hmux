@@ -188,6 +188,24 @@ impl CoreState {
         }
     }
 
+    /// The usage history view model: this and last week, burn per local day
+    /// (`day_bounds_ms`: ascending local midnights from the UI) and the verdict.
+    /// Empty and `recording: false` when history is off or unreadable.
+    pub fn usage_history_view(&self, day_bounds_ms: &[i64], now_ms: u64) -> crate::usage_history::analysis::UsageHistoryDto {
+        use crate::usage_history::analysis::{build, UsageHistoryDto};
+        let Some(h) = self.history.get().filter(|_| self.settings().usage_meter) else {
+            return UsageHistoryDto::empty(now_ms, false);
+        };
+        let from = now_ms.saturating_sub(15 * 86_400_000);
+        match h.read(from, now_ms.saturating_add(86_400_000)) {
+            Ok((samples, first)) => build(&samples, first, day_bounds_ms, now_ms),
+            Err(e) => {
+                eventlog::log(format!("usage history read failed: {e:#}"));
+                UsageHistoryDto::empty(now_ms, false)
+            }
+        }
+    }
+
     /// Heartbeat sample (the poller calls it about once a minute; the recorder
     /// stores one per 10 minutes), so "open and idle" differs from "closed".
     pub fn usage_heartbeat(&self, now_ms: u64) {
@@ -2420,6 +2438,27 @@ mod tests {
             assert_eq!(r.len(), 2);
             assert_eq!(r[1].t_ms, T + 5_000);
             assert_eq!(r[1].seven_day_pct, Some(20.0));
+        }
+
+        #[test]
+        fn get_usage_history_is_empty_when_history_never_started() {
+            let dir = tempfile::tempdir().unwrap();
+            let core = core_at(dir.path());
+            let v = core.usage_history_view(&[], T);
+            assert!(!v.recording);
+            assert!(v.this_week.is_none() && v.last_week.is_none());
+        }
+
+        #[test]
+        fn history_view_reports_recorded_week() {
+            let dir = tempfile::tempdir().unwrap();
+            let core = core_at(dir.path());
+            core.start_usage_history();
+            core.apply_usage(reading(T, 12.0));
+            let v = core.usage_history_view(&[], T + 1000);
+            assert!(v.recording);
+            assert_eq!(v.recording_since_ms, Some(T));
+            assert_eq!(v.this_week.unwrap().points.len(), 1);
         }
 
         #[test]
