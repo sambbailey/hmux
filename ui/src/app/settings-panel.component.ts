@@ -1,3 +1,4 @@
+import { THEMES, type ThemeId } from './theme';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -369,6 +370,17 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
             <h2>Appearance</h2>
             <div class="group">
               <div class="row">
+                <div class="text"><div class="label">Theme</div><div class="note">Colours across hmux, including terminals. System follows macOS. Claude Code tabs pick it up when (re)started.</div></div>
+                <hmx-select
+                  ariaLabel="Theme"
+                  [options]="themeOptions"
+                  [value]="local().theme"
+                  (changed)="patch({ theme: $any($event) })"
+                  (previewed)="themePreview.emit($any($event))"
+                  (previewEnded)="themePreview.emit(null)"
+                />
+              </div>
+              <div class="row">
                 <div class="text"><div class="label">Font size</div><div class="note">Text size across hmux, including terminals.</div></div>
                 <div class="stepper" role="group" aria-label="Font size">
                   <button type="button" aria-label="Decrease font size" [disabled]="local().fontSize <= fontMin"
@@ -514,6 +526,8 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   /** A save succeeded (newest only). */
   readonly saved = output<SettingsDto>();
   readonly close = output<void>();
+  /** A theme being previewed from the picker (arrow keys; not saved), or null to drop it. */
+  readonly themePreview = output<ThemeId | null>();
   /** The section to open on (default Agents). */
   readonly initialSection = input<SettingsSection | undefined>(undefined);
   /** Projects for the Board section's picker. */
@@ -528,6 +542,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   protected readonly compactAt = computed(() => this.local().autoCompactThreshold ?? 90);
   protected readonly fontMax = FONT_MAX;
   protected readonly maxArgs = MAX_ARGS;
+  protected readonly themeOptions: SelectOption[] = THEMES.map((t) => ({ value: t.id, label: t.label }));
   protected readonly defaultModelOptions: SelectOption[] = DEFAULT_MODEL_CHOICES.map((m) => ({
     value: m.value ?? '',
     label: m.label,

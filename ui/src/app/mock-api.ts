@@ -910,6 +910,7 @@ export class MockHmuxApi implements Api {
   async restartAgent(agentId: string): Promise<void> {
     this.setStatus(agentId, 'idle', false);
   }
+  async setSystemDark(_dark: boolean): Promise<void> {}
   async getSettings(): Promise<SettingsDto> {
     return { ...this.settings };
   }

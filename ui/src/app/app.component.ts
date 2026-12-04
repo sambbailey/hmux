@@ -45,6 +45,7 @@ import { SettingsPanelComponent, SettingsSection } from './settings-panel.compon
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
 import { DEFAULT_SETTINGS, uiTextScale } from './settings';
+import { applyTheme, mirrorTheme, readStoredTheme, resolveTheme, systemPrefersDark, watchSystemDark, type ResolvedTheme, type ThemeId } from './theme';
 import { NotificationsComponent } from './notifications.component';
 import { NotificationCenter } from './notifications.service';
 
@@ -392,7 +393,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
             } @else {
             <div class="pane-body" [class.footed]="showsModel(a)">
               @for (k of [paneKey(a.id)]; track k) {
-                <hmx-terminal-pane #pane [agentId]="a.id" [fontSize]="settings().fontSize" />
+                <hmx-terminal-pane #pane [agentId]="a.id" [fontSize]="settings().fontSize" [theme]="resolvedTheme()" />
               }
             </div>
             }
@@ -442,7 +443,8 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
             [workspaces]="workspaces()"
             [initialSection]="settingsSection()"
             [initialBoardWorkspace]="workspace()!.id"
-            (saved)="settings.set($event)"
+            (saved)="settings.set($event); themePreview.set(null)"
+            (themePreview)="themePreview.set($event)"
             (close)="settingsOpen.set(false)"
           />
         }
@@ -707,7 +709,16 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly paletteOpen = signal(false);
   /** Wall clock for the running timers; ticks each second only while one is shown. */
   readonly now = signal(Date.now());
-  readonly settings = signal<SettingsDto>({ ...DEFAULT_SETTINGS });
+  /** Starts on the mirrored theme (not Dark) so the first settings-less frame keeps the pre-boot theme. */
+  readonly settings = signal<SettingsDto>({ ...DEFAULT_SETTINGS, theme: readStoredTheme() });
+  /** macOS is in dark appearance (live; drives the `system` theme). */
+  private readonly systemDark = signal(systemPrefersDark());
+  /** A theme being previewed in Settings' picker (not saved); null = show the saved one. */
+  protected readonly themePreview = signal<ThemeId | null>(null);
+  /** The theme the window and terminals render: preview, else saved, `system` resolved. */
+  protected readonly resolvedTheme = computed<ResolvedTheme>(() =>
+    resolveTheme((this.settingsOpen() ? this.themePreview() : null) ?? this.settings().theme, this.systemDark()),
+  );
   /** Claude plan usage (title-bar meter); null until any was observed. */
   readonly usage = signal<UsageDto | null>(null);
   /** Usage poll state for the card's footer. */
@@ -829,6 +840,14 @@ export class AppComponent implements OnInit, OnDestroy {
     effect(() => {
       document.documentElement.style.setProperty('--text-scale', String(uiTextScale(this.settings().fontSize)));
     });
+    // Theme: `<html data-theme>` always holds the resolved id (previews included).
+    effect(() => applyTheme(this.resolvedTheme()));
+    // The saved setting (never a preview) is mirrored for the next launch's pre-boot apply.
+    effect(() => mirrorTheme(this.settings().theme));
+    // macOS appearance: follow live; tell the backend so new Claude Code tabs launch matching.
+    const stopWatching = watchSystemDark((dark) => this.systemDark.set(dark));
+    this.unlisteners.push(stopWatching);
+    effect(() => void this.api.setSystemDark(this.systemDark()).catch(() => {}));
     // Tell the backend when the board or Settings covers the tabs, so a
     // pane under it still gets its toasts and banners.
     effect(() => {
@@ -1637,6 +1656,8 @@ export class AppComponent implements OnInit, OnDestroy {
     const active = document.activeElement;
     // The notifications panel takes the first Esc (closes itself).
     if (e.key === 'Escape' && active?.closest('hmx-notifications .panel')) return;
+    // An open dropdown takes the first Esc (closes itself; a theme preview reverts).
+    if (e.key === 'Escape' && active?.closest('hmx-select .panel')) return;
     if (e.key === 'Escape' && this.settingsOpen()) {
       if (typingInField(active) && !active?.closest('hmx-settings-panel')) return;
       e.preventDefault();

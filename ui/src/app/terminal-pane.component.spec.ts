@@ -38,7 +38,12 @@ import { TestBed } from '@angular/core/testing';
 import { HmuxApi } from './api.service';
 import { PaneClipboard } from './clipboard';
 import { PaneLoading } from './pane-loading.service';
-import { PANE_BG, TERMINAL_THEME, TerminalPaneComponent, quietTextInput } from './terminal-pane.component';
+import { TerminalPaneComponent, quietTextInput } from './terminal-pane.component';
+import { PANE_BG, TERMINAL_THEMES } from './terminal-themes';
+
+const TERMINAL_THEME = TERMINAL_THEMES.dark as Record<string, string> & {
+  background: string; foreground: string; yellow: string; red: string; green: string; blue: string; brightBlack: string;
+};
 import { BoardConfirmService } from './board/board-confirm.service';
 
 class FakeRO {
@@ -220,7 +225,7 @@ describe('TerminalPaneComponent', () => {
       'brightBlue', 'brightMagenta', 'brightCyan', 'brightWhite',
     ];
     for (const k of keys) {
-      expect(TERMINAL_THEME[k as keyof typeof TERMINAL_THEME], k).toMatch(/^(#[0-9a-f]{6}|rgba\()/i);
+      expect(TERMINAL_THEME[k], k).toMatch(/^(#[0-9a-f]{6}|rgba\()/i);
     }
     expect(TERMINAL_THEME.background).toBe(PANE_BG);
   });
@@ -254,7 +259,7 @@ describe('TerminalPaneComponent', () => {
 
   it('passes_theme_to_terminal', () => {
     make();
-    expect((term.options as { theme?: unknown }).theme).toBe(TERMINAL_THEME);
+    expect((term.options as { theme?: unknown }).theme).toBe(TERMINAL_THEMES.dark);
   });
 
   it('fit_host_has_no_padding_or_border', () => {
@@ -392,6 +397,28 @@ describe('TerminalPaneComponent', () => {
     await f.whenStable();
     expect((term.options as { fontSize: number }).fontSize).toBe(18);
     expect(api.resizePane).toHaveBeenCalledWith('a1', 100, 30);
+    f.destroy();
+  });
+
+  it('opens_with_the_theme_inputs_palette', () => {
+    const f = TestBed.createComponent(TerminalPaneComponent);
+    f.componentRef.setInput('agentId', 'a1');
+    f.componentRef.setInput('theme', 'nord');
+    f.detectChanges();
+    expect((term.options as { theme?: unknown }).theme).toBe(TERMINAL_THEMES.nord);
+  });
+
+  it('switching_theme_updates_a_live_terminal_without_reattach_or_resize', async () => {
+    const f = make();
+    await f.whenStable();
+    api.attachPane.mockClear();
+    api.resizePane.mockClear();
+    f.componentRef.setInput('theme', 'light');
+    f.detectChanges();
+    await f.whenStable();
+    expect((term.options as { theme?: unknown }).theme).toBe(TERMINAL_THEMES.light);
+    expect(api.attachPane).not.toHaveBeenCalled();
+    expect(api.resizePane).not.toHaveBeenCalled();
     f.destroy();
   });
 

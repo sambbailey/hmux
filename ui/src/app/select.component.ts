@@ -20,6 +20,10 @@ export interface SelectOption {
  * hmux's own dropdown (the native <select> popup ignores the theme): a
  * pill showing the chosen label that opens a themed panel below it, ✓ on
  * the current option. ↑/↓ + Enter pick, Esc closes, a click outside closes.
+ *
+ * Optional live preview (off unless bound): ↑/↓/Home/End emit `previewed` with
+ * the highlighted value (hover never does); closing without a pick (Esc, Tab,
+ * outside click, the trigger) emits `previewEnded`, a pick emits only `changed`.
  */
 @Component({
   selector: 'hmx-select',
@@ -103,6 +107,11 @@ export class SelectComponent {
   readonly ariaLabel = input<string>('');
   readonly disabled = input<boolean>(false);
   readonly changed = output<string>();
+  /** The highlighted option moved by keyboard while open: its value (not committed). */
+  readonly previewed = output<string>();
+  /** The list closed without a pick after a preview: drop it. */
+  readonly previewEnded = output<void>();
+  private previewing = false;
 
   readonly open = signal(false);
   readonly active = signal(0);
@@ -138,11 +147,21 @@ export class SelectComponent {
   close(refocus = false): void {
     this.open.set(false);
     if (refocus) this.triggerRef().nativeElement.focus();
+    if (this.previewing) {
+      this.previewing = false;
+      this.previewEnded.emit();
+    }
   }
 
   choose(value: string): void {
+    this.previewing = false;
     this.close(true);
     this.changed.emit(value);
+  }
+
+  private preview(): void {
+    this.previewing = true;
+    this.previewed.emit(this.options()[this.active()].value);
   }
 
   protected onKeydown(e: KeyboardEvent): void {
@@ -150,15 +169,19 @@ export class SelectComponent {
     switch (e.key) {
       case 'ArrowDown':
         this.active.update((i) => (i + 1) % n);
+        this.preview();
         break;
       case 'ArrowUp':
         this.active.update((i) => (i - 1 + n) % n);
+        this.preview();
         break;
       case 'Home':
         this.active.set(0);
+        this.preview();
         break;
       case 'End':
         this.active.set(n - 1);
+        this.preview();
         break;
       case 'Enter':
       case ' ':

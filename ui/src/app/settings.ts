@@ -1,5 +1,6 @@
 import type { SettingsDto } from './api.service';
 import { effortByValue } from './effort';
+import { isTheme } from './theme';
 import { DEFAULT_MODEL, modelByValue, validModelValue } from './model';
 
 /** Limits match the backend (hmux-core `settings.rs` `validate`). */
@@ -36,6 +37,7 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   autoCompact: true,
   autoCompactThreshold: 90,
   useDefaultSettings: true,
+  theme: 'dark',
 };
 
 /** Why the settings would be rejected, or null when they are valid. Never clamps. */
@@ -43,6 +45,7 @@ export function validateSettings(s: SettingsDto): string | null {
   if (!Number.isInteger(s.fontSize) || s.fontSize < FONT_MIN || s.fontSize > FONT_MAX) {
     return `Font size must be a whole number from ${FONT_MIN} to ${FONT_MAX}.`;
   }
+  if (!isTheme(s.theme)) return 'Theme must be System, Dark, Light or Nord.';
   if (s.defaultModel != null && (s.defaultModel === DEFAULT_MODEL || !validModelValue(s.defaultModel))) {
     return 'Default model must be one of the listed models.';
   }
