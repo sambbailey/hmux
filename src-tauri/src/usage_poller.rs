@@ -198,15 +198,21 @@ impl Poller {
 /// Spawn the polling thread: one policy step per second.
 pub fn start(app: AppHandle, poller: Arc<Poller>) {
     let data_dir = app.state::<AppState>().paths.data_dir.clone();
+    let core = app.state::<AppState>().core.clone();
     std::thread::spawn(move || {
         let mut cfg = ProbeConfig::new(&data_dir);
         if let Some(bin) = std::env::var_os("HMUX_USAGE_CLAUDE_BIN").filter(|b| !b.is_empty()) {
             cfg.claude_bin = bin.into(); // tests / dev: a fake claude
         }
         let probe = move |started: u64| run_probe(&cfg, || started);
+        let mut ticks = 0u32;
         loop {
             std::thread::sleep(Duration::from_secs(1));
             poller.tick(now_ms(), &probe, &mut AppSink(app.clone()));
+            ticks += 1;
+            if ticks % 60 == 0 {
+                core.usage_heartbeat(now_ms());
+            }
         }
     });
 }

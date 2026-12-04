@@ -192,6 +192,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
             acp_runtime::app::real_launcher(FLAVOR)
         }
     };
+    core.start_usage_history();
     app.manage(AppState::new(core.clone(), tmux));
     let _ = app.state::<AppState>().acp.set(acp_runtime::AcpRuntime::new(
         core,
