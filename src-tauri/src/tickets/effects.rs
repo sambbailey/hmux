@@ -212,10 +212,7 @@ impl TicketEngine {
             worktree::remove(&repo, &wt);
             return;
         }
-        let p = wt.path.to_string_lossy().to_string();
-        if let Err(e) = worktree::git(&repo, &["worktree", "remove", "--force", &p]) {
-            eventlog::log(format!("worktree remove {p} failed: {e}"));
-        }
+        worktree::remove_keep_branch(&repo, &wt.path);
     }
 
     /// Run `f` on a counted worker thread. An `Err` blocks the ticket; the

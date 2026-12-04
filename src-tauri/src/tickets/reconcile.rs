@@ -253,10 +253,7 @@ impl TicketEngine {
             ));
             let keep_branch = state == Some(TicketState::Done) && !run_cfg.delete_branch_on_merge;
             if keep_branch {
-                let p = path.to_string_lossy().to_string();
-                if let Err(e) = worktree::git(&repo, &["worktree", "remove", "--force", &p]) {
-                    eventlog::log(format!("worktree remove {p} failed: {e}"));
-                }
+                worktree::remove_keep_branch(&repo, &path);
                 continue;
             }
             worktree::remove(

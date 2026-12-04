@@ -1,14 +1,23 @@
 //! Git worktrees for agents: one isolated checkout + branch per agent.
-//! Every function shells out to `git -C <dir> …`, holds no lock, and never
-//! panics; failures are returned or logged (ids and paths only).
+//! Every function shells out to `git -C <dir> …` and never panics; failures
+//! are returned or logged (ids and paths only). Adding and removing worktrees
+//! holds [`WORKTREE_LOCK`]: concurrent `git worktree add` in one repo can read
+//! another add's half-written `.git/worktrees/<name>` and fail.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard};
 
 use anyhow::{anyhow, Result};
 use hmux_core::store::AgentWorktree;
 
 use crate::eventlog;
+
+static WORKTREE_LOCK: Mutex<()> = Mutex::new(());
+
+fn worktree_lock() -> MutexGuard<'static, ()> {
+    WORKTREE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
@@ -103,6 +112,8 @@ pub fn create_from(
             &format!("{start_point}^{{commit}}"),
         ],
     )?;
+    // Held from picking a free slug to the add: both race with a parallel start.
+    let _lock = worktree_lock();
     let mut n = 1u32;
     let (path, branch) = loop {
         let sfx = if n == 1 {
@@ -122,6 +133,7 @@ pub fn create_from(
     };
     let path_str = path.to_string_lossy().to_string();
     git(repo, &["worktree", "add", "-b", &branch, &path_str, &base])?;
+    drop(_lock);
     eventlog::log(format!("worktree created {path_str} branch {branch}"));
     let subdir = subdir_of(repo, project_dir);
     Ok(AgentWorktree {
@@ -156,12 +168,23 @@ pub fn has_changes(wt: &AgentWorktree) -> bool {
 
 /// Remove the worktree and its branch; errors are only logged.
 pub fn remove(repo: &Path, wt: &AgentWorktree) {
-    let p = wt.path.to_string_lossy().to_string();
-    if let Err(e) = git(repo, &["worktree", "remove", "--force", &p]) {
-        eventlog::log(format!("worktree remove {p} failed: {e}"));
-    }
+    let _lock = worktree_lock();
+    remove_dir_locked(repo, &wt.path);
     if let Err(e) = git(repo, &["branch", "-D", &wt.branch]) {
         eventlog::log(format!("worktree branch {} delete failed: {e}", wt.branch));
+    }
+}
+
+/// Remove the worktree's checkout and keep its branch.
+pub fn remove_keep_branch(repo: &Path, path: &Path) {
+    let _lock = worktree_lock();
+    remove_dir_locked(repo, path);
+}
+
+fn remove_dir_locked(repo: &Path, path: &Path) {
+    let p = path.to_string_lossy().to_string();
+    if let Err(e) = git(repo, &["worktree", "remove", "--force", &p]) {
+        eventlog::log(format!("worktree remove {p} failed: {e}"));
     }
 }
 
