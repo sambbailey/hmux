@@ -294,6 +294,100 @@ fn workspace_dto(state: &AppState, id: &WorkspaceId) -> CmdResult<WorkspaceDto> 
         .ok_or_else(|| format!("unknown workspace {id}"))
 }
 
+/// The main-checkout folder of a workspace, resolved from the store.
+fn workspace_dir(state: &AppState, id: &str) -> CmdResult<std::path::PathBuf> {
+    workspace_path(&lock(&state.store), id)
+}
+
+fn workspace_path(store: &Store, id: &str) -> CmdResult<std::path::PathBuf> {
+    store
+        .workspace(&WorkspaceId(id.to_string()))
+        .map(|w| w.path.clone())
+        .ok_or_else(|| format!("unknown workspace {id}"))
+}
+
+/// Run blocking git work off the async runtime's threads.
+async fn git_blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> CmdResult<T> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitLogDto {
+    pub commits: Vec<crate::git_panel::CommitDto>,
+    pub total: u32,
+}
+
+/// Branch, ahead/behind and changed files of the workspace's main checkout;
+/// `None` when it is not a git repo.
+#[tauri::command]
+pub async fn git_status(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> CmdResult<Option<crate::git_panel::GitStatusDto>> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || crate::git_panel::status(&dir)).await
+}
+
+/// Unpushed commits (newest first, at most `limit`) and the total.
+#[tauri::command]
+pub async fn git_log(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    limit: u32,
+) -> CmdResult<GitLogDto> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::log_ahead(&dir, limit).map(|(commits, total)| GitLogDto { commits, total })
+    })
+    .await
+}
+
+/// Old and new text of one changed file.
+#[tauri::command]
+pub async fn git_file_diff(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    path: String,
+) -> CmdResult<crate::git_panel::FileDiffDto> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || crate::git_panel::file_diff(&dir, &path)).await
+}
+
+/// Commit exactly the given paths with `message`.
+#[tauri::command]
+pub async fn git_commit(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    paths: Vec<String>,
+    message: String,
+) -> CmdResult<()> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || {
+            crate::git_panel::commit(&dir, &paths, &message)
+        })
+    })
+    .await
+}
+
+/// Push the current branch (never forced).
+#[tauri::command]
+pub async fn git_push(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> CmdResult<crate::git_panel::PushResult> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || crate::git_panel::push(&dir))
+    })
+    .await
+}
+
 /// Add a workspace for the folder `path` (empty `name` → the folder's base
 /// name) and select it. A folder that already is a workspace returns (and
 /// selects) the existing one. Emits `workspaces-changed`.
@@ -1442,5 +1536,15 @@ mod tests {
         assert_eq!(super::version_string("0.1.0", Some("abc1234")), "0.1.0 · abc1234");
         assert_eq!(super::version_string("0.1.0", None), "0.1.0");
         assert_eq!(super::version_string("0.1.0", Some("")), "0.1.0");
+    }
+
+    #[test]
+    fn git_status_unknown_workspace_errors() {
+        let d = tempfile::tempdir().unwrap();
+        let mut store = Store::load(&d.path().join("store.json")).unwrap();
+        let ws = store.add_workspace("p", d.path()).unwrap().0;
+        assert_eq!(workspace_path(&store, &ws.0).unwrap(), d.path().canonicalize().unwrap());
+        let e = workspace_path(&store, "w-nope").unwrap_err();
+        assert!(e.contains("unknown workspace"), "{e}");
     }
 }

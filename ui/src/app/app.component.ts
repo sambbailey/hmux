@@ -16,6 +16,8 @@ import {
 } from '@angular/core';
 import { AcpSubagentDto, AgentDto, AgentKind, AgentToastEvent, HmuxApi, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
+import { GitPillComponent } from './git-pill.component';
+import { GitPanelComponent } from './git-panel.component';
 import { ModelPickerComponent } from './model-picker.component';
 import { EffortPickerComponent } from './effort-picker.component';
 import { showsEffort } from './effort';
@@ -78,7 +80,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
 
 @Component({
   selector: 'app-root',
-  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, SubagentPanelComponent, ChatPaneComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent, BoardComponent, NotificationsComponent],
+  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, SubagentPanelComponent, ChatPaneComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitPanelComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent, BoardComponent, NotificationsComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()' },
   template: `
     @if (mac || workspace()) {
@@ -307,6 +309,9 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
               {{ updating() ? 'Updating' : 'Update' }}
             </button>
           }
+          @if (workspace(); as gw) {
+            <hmx-git-pill [workspaceId]="gw.id" [refresh]="gitTick()" (open)="openGit($event === 'push')" (repo)="gitRepo.set($event)" />
+          }
           @if (settings().usageMeter) {
             <hmx-usage-meter [usage]="usage()" [status]="usageStatus()" (history)="openUsageHistory()" />
           }
@@ -368,7 +373,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
         @if (error(); as e) {
           <div class="error">{{ e }}</div>
         }
-        <div data-under style="display: contents" [attr.inert]="boardOpen() || settingsOpen() || usageHistoryOpen() ? '' : null">
+        <div data-under style="display: contents" [attr.inert]="boardOpen() || settingsOpen() || usageHistoryOpen() || gitOpen() ? '' : null">
           <div class="status-line">
             @if (selectedAgent(); as a) {
               <span class="st" [attr.data-status]="showDot(a) ? a.status : 'shell'">{{ statusText(a) }}</span>
@@ -434,7 +439,12 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
         </div>
         @if (boardOpen()) {
           @for (k of [workspace()!.id]; track k) {
-            <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" />
+            <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [attr.inert]="settingsOpen() || usageHistoryOpen() || gitOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" />
+          }
+        }
+        @if (gitOpen() && workspace(); as gw) {
+          @for (k of [gw.id]; track k) {
+            <hmx-git-panel [workspaceId]="k" [autoPush]="gitAutoPush()" (close)="gitOpen.set(false)" (changed)="gitTick.set(gitTick() + 1)" />
           }
         }
         @if (settingsOpen()) {
@@ -708,6 +718,14 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly usageHistoryOpen = signal(false);
   /** The Settings section to open on (Board when arriving from the board's link). */
   protected readonly settingsSection = signal<SettingsSection | undefined>(undefined);
+  /** Git overlay (main checkout of the current project), a modal like Settings. */
+  readonly gitOpen = signal(false);
+  /** Whether the current project is a git repo (reported by the pill). */
+  readonly gitRepo = signal(false);
+  /** Open the overlay with the push confirm showing. */
+  protected readonly gitAutoPush = signal(false);
+  /** Bumped after a commit or push so the pill refreshes at once. */
+  protected readonly gitTick = signal(0);
   /** The ticket board replaces the tab area while open. */
   private readonly boardSvc = inject(BoardService);
   readonly boardOpen = this.boardSvc.visible;
@@ -792,6 +810,7 @@ export class AppComponent implements OnInit, OnDestroy {
       { id: 'board', group: 'Actions', label: 'Board', hint: '⌘B', run: () => this.toggleBoard() },
       ...(this.settings().usageMeter ? [{ id: 'usage-history', group: 'Actions' as const, label: 'Usage history', run: () => this.openUsageHistory() }] : []),
       { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => this.openSettingsAt(undefined) },
+      ...(this.gitRepo() && cur ? [{ id: 'git', group: 'Actions' as const, label: 'Git: Changes', run: () => this.openGit(false) }] : []),
     ];
     return [...agents, ...projects, ...actions];
   });
@@ -858,7 +877,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // Tell the backend when the board or Settings covers the tabs, so a
     // pane under it still gets its toasts and banners.
     effect(() => {
-      const open = this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen();
+      const open = this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.gitOpen();
       untracked(() => this.api.setOverlayOpen(open).catch(() => {}));
     });
     // The meter turning off takes its history view with it.
@@ -880,7 +899,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // Settings or the palette closing hands the keyboard back to the terminal.
     let wasOpen = false;
     afterRenderEffect(() => {
-      const open = this.settingsOpen() || this.paletteOpen() || this.boardOpen();
+      const open = this.settingsOpen() || this.paletteOpen() || this.boardOpen() || this.gitOpen();
       if (wasOpen && !open) this.paneRef()?.focus();
       wasOpen = open;
     });
@@ -1429,7 +1448,19 @@ export class AppComponent implements OnInit, OnDestroy {
     this.boardOpen.set(board);
   }
 
+  openGit(push = false): void {
+    if (!this.workspace()) return;
+    this.gitAutoPush.set(push);
+    this.editingId.set(null);
+    this.editingWsId.set(null);
+    this.paletteOpen.set(false);
+    this.settingsOpen.set(false);
+    this.usageHistoryOpen.set(false);
+    this.gitOpen.set(true);
+  }
+
   private openSettingsAt(section: SettingsSection | undefined): void {
+    this.gitOpen.set(false);
     this.editingId.set(null);
     this.editingWsId.set(null);
     this.paletteOpen.set(false);
@@ -1445,6 +1476,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.editingWsId.set(null);
     this.paletteOpen.set(false);
     this.settingsOpen.set(false);
+    this.gitOpen.set(false);
     this.usageHistoryOpen.set(true);
   }
 
@@ -1695,6 +1727,13 @@ export class AppComponent implements OnInit, OnDestroy {
     if (e.key === 'Escape' && active?.closest('hmx-notifications .panel')) return;
     // An open dropdown takes the first Esc (closes itself; a theme preview reverts).
     if (e.key === 'Escape' && active?.closest('hmx-select .panel')) return;
+    if (e.key === 'Escape' && this.gitOpen() && !this.paletteOpen()) {
+      // The panel handles its own Esc (confirm first, then close).
+      if (active?.closest('hmx-git-panel') || typingInField(active)) return;
+      e.preventDefault();
+      this.gitOpen.set(false);
+      return;
+    }
     if (e.key === 'Escape' && this.usageHistoryOpen()) {
       e.preventDefault();
       this.closeUsageHistory();

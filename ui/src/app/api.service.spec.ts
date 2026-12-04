@@ -228,6 +228,23 @@ describe('HmuxApi', () => {
     expect(got).toEqual([payload]);
   });
 
+  it('git: invoke names and args', async () => {
+    invoke.mockClear();
+    const api = new HmuxApi();
+    await api.gitStatus('w1');
+    await api.gitLog('w1', 200);
+    await api.gitFileDiff('w1', 'a b.txt');
+    await api.gitCommit('w1', ['a.txt'], 'msg');
+    await api.gitPush('w1');
+    expect(invoke.mock.calls).toEqual([
+      ['git_status', { workspaceId: 'w1' }],
+      ['git_log', { workspaceId: 'w1', limit: 200 }],
+      ['git_file_diff', { workspaceId: 'w1', path: 'a b.txt' }],
+      ['git_commit', { workspaceId: 'w1', paths: ['a.txt'], message: 'msg' }],
+      ['git_push', { workspaceId: 'w1' }],
+    ]);
+  });
+
   it('listens for settings-changed', async () => {
     listen.mockClear();
     const got: unknown[] = [];

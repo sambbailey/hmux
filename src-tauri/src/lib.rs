@@ -9,6 +9,7 @@ pub mod cli_link;
 pub mod clipboard;
 pub mod commands;
 pub mod eventlog;
+pub mod git_panel;
 pub mod hooks_runtime;
 pub mod hooks_setup;
 pub mod lifecycle;
@@ -487,6 +488,11 @@ pub fn run() {
             commands::get_settings,
             commands::get_usage,
             commands::get_usage_history,
+            commands::git_status,
+            commands::git_log,
+            commands::git_file_diff,
+            commands::git_commit,
+            commands::git_push,
             commands::get_usage_status,
             commands::refresh_usage,
             commands::set_usage_card_open,
