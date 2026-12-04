@@ -471,6 +471,22 @@ fn resume_wakes_ask_waiter() {
 }
 
 #[test]
+fn ask_answered_before_it_returns_is_not_refused() {
+    let Some(e) = env(json!({})) else { return };
+    wait_until("in progress before asking", || {
+        ticket(&e, 1).state == TicketState::InProgress
+    });
+    // The owner resumes the moment the ticket blocks, before the ask call returns.
+    let eng = e.eng.clone();
+    *e.host.on_needs_you.lock().unwrap() = Some(Box::new(move |_, on| {
+        assert!(on, "first change is the ask blocking");
+        eng.input(P, 1, Input::Resume { note: None }).unwrap();
+    }));
+    let out = call(&e, "ticket_ask", json!({"question": "which db?"})).unwrap();
+    assert!(out.contains("moved on"), "{out}");
+}
+
+#[test]
 fn submit_wait_is_bounded() {
     let Some(e) = env(json!({"check_command": "sleep 2", "check_timeout_secs": 5})) else {
         return;
