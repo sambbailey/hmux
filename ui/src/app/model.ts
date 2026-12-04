@@ -86,6 +86,14 @@ export function validModelValue(v: string): boolean {
 /** Shown while busy: `/model` would land in the middle of a task. */
 export const BUSY_HINT = 'Finish or stop the current task first';
 
+/** Shown while mid-task: a pick is held and sent when the task ends. */
+export const HELD_HINT = 'Applies when the current task finishes';
+
+/** Mid-task: a pick is held until the agent is back at its prompt. */
+export function canHoldPick(agent: AgentDto): boolean {
+  return agent.status === 'running' || agent.status === 'needs_you';
+}
+
 /** `/model` is only sent to an agent that is waiting at its prompt. */
 export function canSwitchModel(agent: AgentDto): boolean {
   return agent.status === 'idle' || agent.status === 'done';
@@ -192,6 +200,23 @@ export class ModelSwitcher {
    * backend's `agent-model` event patches the agent.
    */
   readonly choices = signal<Record<string, string | null>>({});
+  /** Picks made mid-task, by agent id: sent once the agent is idle or done. */
+  readonly held = signal<Record<string, ModelChoice>>({});
+
+  /** Hold a pick made mid-task; false when the agent can't hold one (stopped). */
+  hold(agent: AgentDto, choice: ModelChoice): boolean {
+    if (!canHoldPick(agent)) return false;
+    this.held.update((h) => ({ ...h, [agent.id]: choice }));
+    return true;
+  }
+
+  /** Send the held pick, if any, once the agent can take it. */
+  async flush(agent: AgentDto): Promise<void> {
+    const c = this.held()[agent.id];
+    if (!c || !canSwitchModel(agent)) return;
+    this.held.update(({ [agent.id]: _, ...rest }) => rest);
+    await this.choose(agent, c);
+  }
 
   /** `agent` with any choice just made applied. */
   withChoice(agent: AgentDto): AgentDto {
@@ -206,6 +231,8 @@ export class ModelSwitcher {
    */
   display(agent: AgentDto, now = Date.now()): ModelDisplay {
     const a = this.withChoice(agent);
+    const h = this.held()[a.id];
+    if (h) return { label: h.label, pending: true, isDefault: false };
     const p = this.pending()[a.id];
     const reported = a.model ?? null;
     if (p && p.from === reported && now - p.at < PENDING_MS) return { label: p.label, pending: true, isDefault: false };
