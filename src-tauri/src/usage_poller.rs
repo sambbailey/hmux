@@ -210,7 +210,7 @@ pub fn start(app: AppHandle, poller: Arc<Poller>) {
             std::thread::sleep(Duration::from_secs(1));
             poller.tick(now_ms(), &probe, &mut AppSink(app.clone()));
             ticks += 1;
-            if ticks % 60 == 0 {
+            if ticks.is_multiple_of(60) {
                 core.usage_heartbeat(now_ms());
             }
         }
