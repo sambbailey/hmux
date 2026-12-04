@@ -548,6 +548,23 @@ export interface FileChangeDto {
   old: string | null;
   new: string | null;
 }
+/** One commit on a ticket's branch (`ticket_commits`), newest first. */
+export interface TicketCommitDto {
+  hash: string;
+  short: string;
+  subject: string;
+  timeSecs: number;
+  files: number;
+  additions: number;
+  deletions: number;
+}
+export interface TicketCommitsDto {
+  /** Short sha the run branched from; null when the ticket has no run. */
+  baseShort: string | null;
+  commits: TicketCommitDto[];
+  /** [files, additions, deletions] not yet committed in the worktree; null when clean. */
+  uncommitted: [number, number, number] | null;
+}
 export interface BoardConfigDto {
   /** Merged config, keyed by the config's own snake_case names. */
   effective: Record<string, unknown>;
@@ -997,6 +1014,14 @@ export class HmuxApi {
   }
   ticketChanges(workspaceId: string, id: number, sinceReview: boolean): Promise<FileChangeDto[]> {
     return invoke<FileChangeDto[]>('ticket_changes', { workspaceId, id, sinceReview });
+  }
+  /** Commits on the ticket's branch since it started, newest first. */
+  ticketCommits(workspaceId: string, id: number): Promise<TicketCommitsDto> {
+    return invoke<TicketCommitsDto>('ticket_commits', { workspaceId, id });
+  }
+  /** Files one of the ticket's commits changed, with their old and new text. */
+  ticketCommitChanges(workspaceId: string, id: number, hash: string): Promise<FileChangeDto[]> {
+    return invoke<FileChangeDto[]>('ticket_commit_changes', { workspaceId, id, hash });
   }
   /** Effective board config; global when `workspaceId` is omitted. */
   boardConfigGet(workspaceId?: string): Promise<BoardConfigDto> {

@@ -178,6 +178,94 @@ fn changes_since_review_uses_reviewed_sha() {
 }
 
 #[test]
+fn commits_list_and_commit_changes() {
+    let repo = tempfile::tempdir().unwrap();
+    let r = repo.path();
+    run_git(r, &["init", "-q", "-b", "main"]);
+    std::fs::write(r.join("a.txt"), "a\n").unwrap();
+    run_git(r, &["add", "."]);
+    run_git(r, &["commit", "-q", "-m", "init"]);
+    let base = crate::tickets::git::rev(r, "HEAD").unwrap();
+    run_git(r, &["checkout", "-q", "-b", "feat"]);
+    std::fs::write(r.join("b.txt"), "b1\nb2\n").unwrap();
+    run_git(r, &["add", "."]);
+    run_git(r, &["commit", "-q", "-m", "first"]);
+    let first = crate::tickets::git::rev(r, "HEAD").unwrap();
+    std::fs::write(r.join("c.txt"), "c\n").unwrap();
+    std::fs::write(r.join("a.txt"), "a\nmore\n").unwrap();
+    run_git(r, &["add", "."]);
+    run_git(r, &["commit", "-q", "-m", "second"]);
+    let second = crate::tickets::git::rev(r, "HEAD").unwrap();
+
+    let (eng, _wt) = engine(Some(r));
+    let t = eng.create(P, new_ticket("x")).unwrap();
+    // Before any run: empty.
+    let none = ticket_commits(&eng, P, t.id).unwrap();
+    assert!(none.base_short.is_none() && none.commits.is_empty() && none.uncommitted.is_none());
+
+    let run = Run {
+        id: 0,
+        ticket_id: t.id,
+        project_id: P.into(),
+        agent_id: "a1".into(),
+        branch: "feat".into(),
+        worktree_path: r.to_path_buf(),
+        base_sha: base.clone(),
+        config_json: "{}".into(),
+        started_ms: 1,
+        ended_ms: None,
+        outcome: None,
+        nudges: 0,
+        check_failures: 0,
+        created_count: 0,
+        reviewed_sha: None,
+    };
+    eng.with_db(|db| db.insert_run(&run)).unwrap();
+
+    let c = ticket_commits(&eng, P, t.id).unwrap();
+    assert_eq!(c.base_short.as_deref(), Some(&base[..7]));
+    assert_eq!(c.commits.len(), 2);
+    assert_eq!(c.commits[0].hash, second);
+    assert_eq!(c.commits[0].subject, "second");
+    assert_eq!(
+        (c.commits[0].files, c.commits[0].additions, c.commits[0].deletions),
+        (2, 2, 0)
+    );
+    assert_eq!(c.commits[1].hash, first);
+    assert_eq!(
+        (c.commits[1].files, c.commits[1].additions, c.commits[1].deletions),
+        (1, 2, 0)
+    );
+    assert!(c.commits[0].time_secs > 0);
+    assert_eq!(c.uncommitted, None);
+
+    // Uncommitted tracked change shows up, then clears after commit.
+    std::fs::write(r.join("a.txt"), "changed\n").unwrap();
+    let c = ticket_commits(&eng, P, t.id).unwrap();
+    assert_eq!(c.uncommitted, Some([1, 1, 2]));
+    run_git(r, &["commit", "-q", "-am", "third"]);
+    let c = ticket_commits(&eng, P, t.id).unwrap();
+    assert_eq!(c.commits.len(), 3);
+    assert_eq!(c.uncommitted, None);
+
+    let mut paths: Vec<String> = ticket_commit_changes(&eng, P, t.id, &first)
+        .unwrap()
+        .into_iter()
+        .map(|f| f.path)
+        .collect();
+    paths.sort();
+    assert_eq!(paths, ["b.txt"]);
+    // Short hash works too.
+    assert!(ticket_commit_changes(&eng, P, t.id, &second[..8]).is_ok());
+
+    // The base commit is outside base..branch; junk is not hex.
+    assert!(ticket_commit_changes(&eng, P, t.id, &base).is_err());
+    assert!(ticket_commit_changes(&eng, P, t.id, "--output=/tmp/x").is_err());
+    assert!(ticket_commit_changes(&eng, P, t.id, "feat").is_err());
+    assert!(ticket_commit_changes(&eng, P, t.id, "abc").is_err());
+}
+
+#[test]
 fn update_only_in_backlog_and_send_back_needs_notes() {
     let (eng, _wt) = engine(None);
     let t = eng.create(P, new_ticket("x")).unwrap();

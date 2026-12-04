@@ -33,6 +33,9 @@ async function setup(t: TicketDto, over: Record<string, unknown> = {}) {
   const api = {
     ticketDetail: vi.fn(async () => detail),
     ticketChanges: vi.fn(async () => CHANGES),
+    ticketCommits: vi.fn(async () => ({ baseShort: 'abc1234', uncommitted: null, commits: [
+      { hash: 'c2393aaff', short: 'c2393aa', subject: 'T-4: Fix it', timeSecs: 0, files: 1, additions: 1, deletions: 1 },
+    ] })),
     ticketApprove: vi.fn(async () => {}),
     ticketSendBack: vi.fn(async () => {}),
     ticketDelete: vi.fn(async () => {}),
@@ -66,8 +69,8 @@ describe('ReviewDrawerComponent', () => {
     expect(el.textContent).toContain('Did the thing');
     expect(el.textContent).toContain('Checks passed');
     expect(el.querySelectorAll('.file').length).toBe(2);
-    expect(el.querySelector('.file .row.add')?.textContent).toContain('three');
-    expect(el.querySelector('.file .row.del')?.textContent).toContain('two');
+    expect(el.querySelector('hmx-file-diffs .row.add')?.textContent).toContain('three');
+    expect(el.querySelector('hmx-file-diffs .row.del')?.textContent).toContain('two');
     expect(el.textContent).toContain('not shown');
   });
 
@@ -158,5 +161,19 @@ describe('ReviewDrawerComponent', () => {
     const { el } = await setup(ticket(), { ticketChanges: vi.fn(async () => { throw new Error('git failed'); }) });
     expect(el.querySelector('.error')?.textContent).toContain('git failed');
     expect(el.textContent).not.toContain('Loading');
+  });
+
+  it('is one view: no tabs, and the commit list opens under Changes without diffs', async () => {
+    const { f, el } = await setup(ticket());
+    expect(el.querySelector('[role="tab"]')).toBeNull();
+    const btn = el.querySelector('.commits-btn') as HTMLButtonElement;
+    expect(btn.textContent?.trim()).toBe('1 commit');
+    expect(el.querySelector('hmx-ticket-commits')).toBeNull();
+    btn.click();
+    await flush(f);
+    const list = el.querySelector('hmx-ticket-commits') as HTMLElement;
+    expect(list.querySelector('.subject')?.textContent).toBe('T-4: Fix it');
+    expect(list.querySelector('.c-toggle')).toBeNull();
+    expect(list.querySelector('.files')).toBeNull();
   });
 });

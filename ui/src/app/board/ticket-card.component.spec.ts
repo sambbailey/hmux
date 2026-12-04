@@ -18,15 +18,12 @@ function render(over: Partial<TicketDto>, now = 100_000, agentSinceMs: number | 
 }
 
 describe('TicketCardComponent', () => {
-  it('shows id, title, progress, elapsed and diff stat', () => {
+  it('shows id, title, progress and elapsed while running', () => {
     const el = render({ progress: 'writing tests', diffStat: [2, 10, 3] });
     expect(el.textContent).toContain('T-3');
     expect(el.textContent).toContain('Fix it');
     expect(el.textContent).toContain('writing tests');
-    expect(el.textContent).toContain('1:00');
-    expect(el.textContent).toContain('2 files');
-    expect(el.textContent).toContain('+10');
-    expect(el.textContent).toContain('−3');
+    expect(el.querySelector('.meta')?.textContent).toBe('1:00');
   });
 
   it('times from the agent status change, like its tab, not the last ticket update', () => {
@@ -35,29 +32,35 @@ describe('TicketCardComponent', () => {
     expect(el.querySelector('.time')?.textContent).toBe('7:20');
   });
 
-  it('shows badges', () => {
-    const el = render({
-      behindBase: true, baseConflicts: ['a.ts'], baseBranch: 'master',
-      checksFailing: true, retries: 2, proposed: true, createdByLabel: 'T-1',
-    });
-    const tags = [...el.querySelectorAll('.hmx-tag')].map((n) => n.textContent?.trim());
-    expect(tags).toEqual(['conflicts with master', 'checks failing', 'retries 2/3', 'proposed', 'from T-1']);
+  it('shows the diff stat in place of the timer on a review card', () => {
+    const el = render({ state: 'review', diffStat: [2, 10, 3] });
+    const meta = el.querySelector('.meta.diff')!.textContent!;
+    expect(meta).toContain('2 files');
+    expect(meta).toContain('+10');
+    expect(meta).toContain('−3');
   });
 
-  it('shows an "after T-N" tag while waiting and none otherwise', () => {
-    const tags = (over: object) => [...render(over).querySelectorAll('.hmx-tag')].map((n) => n.textContent?.trim());
-    expect(tags({ state: 'backlog', startsAfter: 3, waiting: true })).toEqual(['after T-3']);
-    expect(tags({ state: 'backlog', startsAfter: 3, waiting: false })).toEqual([]);
-    expect(tags({ state: 'backlog' })).toEqual([]);
+  it('collapses problems into one line', () => {
+    const el = render({ state: 'review', baseConflicts: ['a.ts'], baseBranch: 'master', checksFailing: true, retries: 2 });
+    const line = el.querySelector('.problems') as HTMLElement;
+    expect(line.textContent?.trim()).toBe('Checks failing · conflicts with master · retry 2/3');
+    expect(line.title).toBe('a.ts');
+    expect(el.querySelectorAll('.line').length).toBe(1);
   });
 
-  it('shows no badge for a clean behind-base ticket, only for conflicts', () => {
-    const clean = render({ behindBase: true, baseConflicts: [] });
-    expect(clean.querySelector('.badges')).toBeNull();
-    const conflicted = render({ behindBase: true, baseConflicts: ['a.ts', 'b.ts'], baseBranch: 'master' });
-    const tag = conflicted.querySelector('.hmx-tag') as HTMLElement;
-    expect(tag.textContent?.trim()).toBe('conflicts with master');
-    expect(tag.title).toBe('a.ts\nb.ts');
+  it('shows provenance quietly when nothing else needs saying', () => {
+    expect(render({ state: 'backlog', proposed: true, createdByLabel: 'T-1' }).querySelector('.tags')?.textContent).toBe('From T-1 · proposed');
+    expect(render({ state: 'backlog', proposed: true }).querySelector('.tags')?.textContent).toBe('Proposed');
+    expect(render({ state: 'backlog' }).querySelector('.line')).toBeNull();
+  });
+
+  it('shows "after T-N" while waiting and nothing otherwise', () => {
+    expect(render({ state: 'backlog', startsAfter: 3, waiting: true }).querySelector('.wait')?.textContent).toBe('after T-3');
+    expect(render({ state: 'backlog', startsAfter: 3, waiting: false }).querySelector('.meta')).toBeNull();
+  });
+
+  it('shows no problem line for a clean behind-base ticket', () => {
+    expect(render({ behindBase: true, baseConflicts: [] }).querySelector('.problems')).toBeNull();
   });
 
   it('shows the merge error on a review card', () => {
@@ -66,19 +69,27 @@ describe('TicketCardComponent', () => {
     expect(render({ state: 'review' }).querySelector('.err')).toBeNull();
   });
 
-  it('review ticket gets a done-coloured dot, backlog an idle one', () => {
-    expect(render({ state: 'review' }).querySelector('.dot')!.getAttribute('data-status')).toBe('done');
-    expect(render({ state: 'backlog' }).querySelector('.dot')!.getAttribute('data-status')).toBe('idle');
+  it('marks blocked tickets with an amber dot and a needs-you line', () => {
+    const el = render({ state: 'blocked', blockedDetail: 'which base?' });
+    expect(el.querySelector('.dot')!.getAttribute('data-status')).toBe('needs_you');
+    expect(el.querySelector('.needs')?.textContent).toBe('Needs you — which base?');
   });
 
-  it('shows "Completed in" on a done ticket with working time', () => {
+  it('only running and blocked tickets get a dot', () => {
+    expect(render({ state: 'in_progress' }).querySelector('.dot')!.getAttribute('data-status')).toBe('running');
+    expect(render({ state: 'review' }).querySelector('.dot')).toBeNull();
+    expect(render({ state: 'backlog' }).querySelector('.dot')).toBeNull();
+  });
+
+  it('shows the completed-in time on a done ticket', () => {
     const el = render({ state: 'done', activeMs: 72 * 60_000 });
-    expect(el.querySelector('.completed')?.textContent).toContain('Completed in 1h 12m');
+    expect(el.querySelector('.completed')?.textContent).toBe('1h 12m');
+    expect((el.querySelector('.completed') as HTMLElement).title).toBe('Completed in 1h 12m');
   });
 
-  it('hides "Completed in" when not done or no time recorded', () => {
-    expect(render({ state: 'review', activeMs: 60_000 }).textContent).not.toContain('Completed in');
-    expect(render({ state: 'done', activeMs: null }).textContent).not.toContain('Completed in');
-    expect(render({ state: 'done' }).textContent).not.toContain('Completed in');
+  it('hides the completed-in time when not done or no time recorded', () => {
+    expect(render({ state: 'review', activeMs: 60_000 }).querySelector('.completed')).toBeNull();
+    expect(render({ state: 'done', activeMs: null }).querySelector('.completed')).toBeNull();
+    expect(render({ state: 'done' }).querySelector('.completed')).toBeNull();
   });
 });

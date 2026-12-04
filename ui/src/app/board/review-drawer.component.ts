@@ -1,24 +1,12 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRender, computed, effect, inject, input, output, signal } from '@angular/core';
 import { FileChangeDto, HmuxApi, TicketDetailDto, TicketDto } from '../api.service';
-import { DiffRow, lineDiff } from '../diff';
+import { FileView, fileRows } from './file-rows';
+import { FileDiffsComponent } from './file-diffs.component';
+import { TicketCommitsComponent } from './ticket-commits.component';
 import { DRAWER_STYLES, checkSummary, errText, isBusy } from './ticket-drawer.component';
 
 /** What "Rebase first" sends back to the agent (the server requires notes). */
 export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
-
-interface FileView {
-  path: string;
-  status: string;
-  rows: DiffRow[] | null;
-}
-
-/** Rows to show for a changed file; null when the backend sent no text (binary or too large). */
-function fileRows(f: FileChangeDto): DiffRow[] | null {
-  if (f.status === 'D') {
-    return f.old === null ? null : f.old.split('\n').map((text, i) => ({ kind: 'del', no: i + 1, text }));
-  }
-  return f.new === null ? null : lineDiff(f.old, f.new);
-}
 
 /**
  * Review panel for a ticket waiting on the owner: what changed (all, or since
@@ -27,16 +15,19 @@ function fileRows(f: FileChangeDto): DiffRow[] | null {
  */
 @Component({
   selector: 'hmx-review-drawer',
+  imports: [TicketCommitsComponent, FileDiffsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Review T-" + ticket().id', '(keydown.escape)': 'onEscape($event)' },
   template: `
     <header class="head">
-      <span class="id mono">T-{{ ticket().id }}</span>
-      <span class="title">{{ ticket().title }}</span>
+      <span class="id mono">T-{{ ticket().id }} · Review</span>
       <button type="button" class="close" title="Close (Esc)" aria-label="Close review" (click)="closed.emit()">
         <svg width="12" height="12" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
       </button>
     </header>
+    <div class="hero">
+      <h2 class="title">{{ ticket().title }}</h2>
+    </div>
     <div class="body">
       @if (loadError(); as e) {
         <div class="error" role="alert">{{ e }}</div>
@@ -62,50 +53,38 @@ function fileRows(f: FileChangeDto): DiffRow[] | null {
         </section>
       }
       <section>
+        <h3 class="sec-title">Send back</h3>
+        <textarea class="notes" rows="2" placeholder="What should change?" aria-label="Notes for the agent" spellcheck="false"
+          [value]="notes()" (input)="notes.set($any($event.target).value)"></textarea>
+      </section>
+      <section>
         <div class="changes-head">
           <h3 class="sec-title">Changes</h3>
+          @if (commitCount(); as n) {
+            <button type="button" class="commits-btn mono" [attr.aria-expanded]="showCommits()" (click)="showCommits.set(!showCommits())">
+              <svg class="chev" width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M2.5 1.5L5.5 4 2.5 6.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+              {{ n }} {{ n === 1 ? 'commit' : 'commits' }}
+            </button>
+          }
           <span class="spacer"></span>
           <div class="seg" role="group" aria-label="Changes to show">
             <button type="button" class="btn" [class.on]="!since()" [attr.aria-pressed]="!since()" (click)="setSince(false)">All changes</button>
             <button type="button" class="btn" [class.on]="since()" [attr.aria-pressed]="since()" [disabled]="!hasReviewed()" (click)="setSince(true)">Since last review</button>
           </div>
         </div>
+        @if (showCommits()) {
+          <hmx-ticket-commits class="commit-list" [compact]="true" [workspaceId]="workspaceId()" [ticketId]="ticket().id" [branch]="ticket().branch" [version]="ticket().updatedMs" />
+        }
         @if (files(); as fs) {
           @if (!fs.length && !loadError()) {
             <div class="muted">No changes.</div>
           }
-          @for (f of fs; track f.path) {
-            <details class="file" open>
-              <summary><span class="st mono">{{ f.status }}</span> <span class="path mono">{{ f.path }}</span></summary>
-              @if (f.rows; as rows) {
-                @if (rows.length) {
-                  <div class="diff mono">
-                    @for (r of rows; track $index) {
-                      @if (r.kind === 'gap') {
-                        <div class="row gap">⋯</div>
-                      } @else {
-                        <div class="row" [class.add]="r.kind === 'add'" [class.del]="r.kind === 'del'">
-                          <span class="no">{{ r.no }}</span><span class="sign">{{ r.kind === 'add' ? '+' : r.kind === 'del' ? '−' : ' ' }}</span><span class="txt">{{ r.text }}</span>
-                        </div>
-                      }
-                    }
-                  </div>
-                } @else {
-                  <div class="muted note">No line changes.</div>
-                }
-              } @else {
-                <div class="muted note">Diff not shown (binary or too large).</div>
-              }
-            </details>
+          @if (fs.length) {
+            <hmx-file-diffs [files]="fs" />
           }
         } @else {
           <div class="muted">Loading…</div>
         }
-      </section>
-      <section>
-        <h3 class="sec-title">Send back</h3>
-        <textarea class="notes" rows="3" placeholder="What should change?" aria-label="Notes for the agent" spellcheck="false"
-          [value]="notes()" (input)="notes.set($any($event.target).value)"></textarea>
       </section>
       @if (actionError(); as e) {
         <div class="error" role="alert">{{ e }}</div>
@@ -140,28 +119,19 @@ function fileRows(f: FileChangeDto): DiffRow[] | null {
   `,
   styles: `
     ${DRAWER_STYLES}
-    :host { width: min(1100px, 100%); }
+    :host { width: min(760px, 100%); }
     .summary { color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
-    .changes-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .changes-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+    .changes-head button { white-space: nowrap; }
     .changes-head .sec-title { margin: 0; }
+    .commits-btn { display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
+    .commits-btn:hover, .commits-btn[aria-expanded='true'] { background: var(--hover); color: var(--text-2); }
+    .commits-btn .chev { transition: transform 120ms var(--ease); }
+    .commits-btn[aria-expanded='true'] .chev { transform: rotate(90deg); }
+    .commit-list { display: flex; margin: 0 0 14px; padding: 12px 14px; border-radius: 8px; background: var(--hover); }
     .seg { display: flex; gap: 4px; }
-    .seg .btn.on { background: var(--hover); color: var(--text); }
-    .file { margin-bottom: 8px; }
-    .file > summary { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; }
-    .st { color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
-    .path { color: var(--text); overflow-wrap: anywhere; }
-    .diff {
-      margin-top: 4px; max-height: 320px; overflow: auto; background: var(--surface); border: 1px solid var(--hairline);
-      border-radius: 6px; font-size: calc(11.5px * var(--text-scale, 1));
-    }
-    .row { display: flex; min-width: max-content; color: var(--text-2); }
-    .row.add { color: var(--st-done); }
-    .row.del { color: var(--danger); }
-    .row.gap { color: var(--text-3); padding-left: 4.5em; }
-    .no { flex: none; width: 3.5em; padding-right: 8px; text-align: right; color: var(--text-3); }
-    .sign { flex: none; width: 1.5em; }
-    .txt { white-space: pre; }
-    .note { padding: 4px 0; }
+    .seg .btn { background: transparent; color: var(--text-3); }
+    .seg .btn.on { background: var(--selected); color: var(--text); }
   `,
 })
 export class ReviewDrawerComponent {
@@ -176,6 +146,9 @@ export class ReviewDrawerComponent {
   readonly openTab = output<string>();
 
   protected readonly detail = signal<TicketDetailDto | null>(null);
+  /** Commits on the branch; the list itself opens under Changes on demand. */
+  protected readonly commitCount = signal(0);
+  protected readonly showCommits = signal(false);
   protected readonly files = signal<FileView[] | null>(null);
   protected readonly since = signal(false);
   protected readonly notes = signal('');
@@ -219,6 +192,10 @@ export class ReviewDrawerComponent {
       ]);
       if (!this.alive || seq !== this.seq) return;
       this.detail.set(d);
+      void this.api.ticketCommits(this.workspaceId(), t.id).then(
+        (c) => this.alive && seq === this.seq && this.commitCount.set(c.commits.length),
+        () => {},
+      );
       this.files.set(changes.map((f) => ({ path: f.path, status: f.status, rows: fileRows(f) })));
       this.loadError.set('');
     } catch (e) {

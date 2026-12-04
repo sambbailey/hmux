@@ -127,6 +127,27 @@ pub struct FileChangeDto {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TicketCommitDto {
+    pub hash: String,
+    pub short: String,
+    pub subject: String,
+    pub time_secs: i64,
+    pub files: u32,
+    pub additions: u32,
+    pub deletions: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketCommitsDto {
+    pub base_short: Option<String>,
+    pub commits: Vec<TicketCommitDto>,
+    /// `[files, additions, deletions]`; `None` when clean or no worktree.
+    pub uncommitted: Option<[u32; 3]>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BoardConfigDto {
     /// The merged config; keys are the config's own snake_case names.
     pub effective: Value,
@@ -596,6 +617,79 @@ pub fn ticket_changes(
         .collect())
 }
 
+const MAX_COMMITS: usize = 200;
+
+fn run_dir(eng: &TicketEngine, project: &str, run: &Run) -> Result<std::path::PathBuf> {
+    if run.worktree_path.is_dir() {
+        Ok(run.worktree_path.clone())
+    } else {
+        project_repo(eng, project).ok_or_else(|| anyhow!("project is not a git repository"))
+    }
+}
+
+/// Commits on the ticket's branch (`base..branch`, newest first) plus the
+/// worktree's uncommitted stats.
+pub fn ticket_commits(eng: &TicketEngine, project: &str, id: u32) -> Result<TicketCommitsDto> {
+    let Some(run) = eng.with_db(|db| db.active_run(project, id))? else {
+        return Ok(TicketCommitsDto {
+            base_short: None,
+            commits: Vec::new(),
+            uncommitted: None,
+        });
+    };
+    let dir = run_dir(eng, project, &run)?;
+    let commits = git::log_range(&dir, &run.base_sha, &run.branch, MAX_COMMITS)?
+        .into_iter()
+        .map(|c| TicketCommitDto {
+            hash: c.hash,
+            short: c.short,
+            subject: c.subject,
+            time_secs: c.time_secs,
+            files: c.files,
+            additions: c.additions,
+            deletions: c.deletions,
+        })
+        .collect();
+    let uncommitted = if run.worktree_path.is_dir() {
+        git::uncommitted_stat(&run.worktree_path)
+            .ok()
+            .filter(|s| s.0 > 0)
+            .map(|(f, a, d)| [f, a, d])
+    } else {
+        None
+    };
+    Ok(TicketCommitsDto {
+        base_short: Some(run.base_sha.chars().take(7).collect()),
+        commits,
+        uncommitted,
+    })
+}
+
+/// Files changed by one commit on the ticket's branch.
+pub fn ticket_commit_changes(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    hash: &str,
+) -> Result<Vec<FileChangeDto>> {
+    if !(7..=40).contains(&hash.len()) || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(anyhow!("invalid commit hash"));
+    }
+    let Some(run) = eng.with_db(|db| db.active_run(project, id))? else {
+        return Err(anyhow!("ticket has no active run"));
+    };
+    let dir = run_dir(eng, project, &run)?;
+    // On the branch but not already in the base: one of the ticket's own commits.
+    let full = git::rev(&dir, hash).map_err(|_| anyhow!("commit is not on this ticket's branch"))?;
+    if !git::contains(&dir, &run.branch, &full) || git::contains(&dir, &run.base_sha, &full) {
+        return Err(anyhow!("commit is not on this ticket's branch"));
+    }
+    Ok(git::changes(&dir, &format!("{full}^"), &full)?
+        .into_iter()
+        .map(change_dto)
+        .collect())
+}
+
 pub fn board_config_get(eng: &TicketEngine, project: Option<&str>) -> Result<BoardConfigDto> {
     eng.with_db(|db| {
         let global = db.config_raw(None)?;
@@ -863,6 +957,30 @@ pub mod cmds {
             &workspace_id,
             id,
             since_review,
+        ))
+    }
+
+    #[tauri::command(async)]
+    pub fn ticket_commits(
+        app: AppHandle,
+        workspace_id: String,
+        id: u32,
+    ) -> Result<TicketCommitsDto, String> {
+        cmd(super::ticket_commits(&engine(&app)?, &workspace_id, id))
+    }
+
+    #[tauri::command(async)]
+    pub fn ticket_commit_changes(
+        app: AppHandle,
+        workspace_id: String,
+        id: u32,
+        hash: String,
+    ) -> Result<Vec<FileChangeDto>, String> {
+        cmd(super::ticket_commit_changes(
+            &engine(&app)?,
+            &workspace_id,
+            id,
+            &hash,
         ))
     }
 

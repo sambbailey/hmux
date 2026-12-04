@@ -36,12 +36,12 @@ function errText(e: unknown): string {
       <h1 class="name">{{ workspaceName() }}</h1>
       @if (board(); as b) {
         @if (b.isGit) {
-          <span class="count">{{ b.running }} of {{ b.maxConcurrent }} running</span>
+          <span class="count">@if (b.running) {<span class="live" aria-hidden="true"></span>}{{ b.running }} of {{ b.maxConcurrent }} running</span>
         }
       }
       <span class="spacer"></span>
       @if (board()?.isGit) {
-        <button type="button" class="new-btn" [attr.aria-expanded]="formOpen()" (click)="toggleDraft()">New ticket</button>
+        <button type="button" class="new-btn" [attr.aria-expanded]="formOpen()" (click)="toggleDraft()"><svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v9M1.5 6h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>New ticket</button>
       }
     </header>
     <div class="page">
@@ -115,19 +115,24 @@ function errText(e: unknown): string {
     :host { outline: none; position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; background: var(--pane-bg); }
     button { font: inherit; color: inherit; cursor: default; }
     /* Ticket/review modal: the shared .hmx-modal-backdrop values (see styles.css). */
+    /* Ticket detail: a side panel over the right of the board, which stays visible (dimmed) beside it. */
     .modal-backdrop {
-      position: fixed; inset: 0; z-index: 100; display: grid; place-items: center;
-      padding: 32px; box-sizing: border-box; background: color-mix(in srgb, var(--shade) 55%, transparent);
+      position: absolute; inset: 0; z-index: 100; display: flex; justify-content: flex-end;
+      background: color-mix(in srgb, var(--shade) 35%, transparent);
       animation: modal-fade-in 140ms var(--ease);
     }
+    .modal-backdrop > * { animation: panel-in 180ms var(--ease); }
     @keyframes modal-fade-in { from { opacity: 0; } to { opacity: 1; } }
-    @media (prefers-reduced-motion: reduce) { .modal-backdrop { animation: none; } }
-    .head { flex: none; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 24px; box-sizing: border-box; border-bottom: 1px solid var(--hairline); }
-    .name { margin: 0; font-size: calc(14px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
-    .count { color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
+    @keyframes panel-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .modal-backdrop, .modal-backdrop > * { animation: none; } }
+    .head { flex: none; display: flex; align-items: center; gap: 16px; min-height: 60px; padding: 8px 40px 0; box-sizing: border-box; flex-wrap: wrap; }
+    /* The project name is already in the title bar's picker: keep it for screen readers only. */
+    .name { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+    .count { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
+    .live { width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
     .spacer { flex: 1; }
     .new-btn {
-      min-height: 28px; padding: 0 12px; border: 1px solid var(--field-border); border-radius: 6px; background: transparent;
+      display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 12px; border: 0; border-radius: 6px; background: transparent;
       color: var(--text-2); font-size: calc(12px * var(--text-scale, 1));
     }
     .new-btn:hover { background: var(--hover); color: var(--text); }
@@ -139,23 +144,22 @@ function errText(e: unknown): string {
     @keyframes spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
     .work { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-    .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 16px 24px 24px; }
-    .col { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--sidebar-bg); border: 1px solid var(--hairline); border-radius: 8px; }
+    .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(200px, 1fr)); gap: 32px; padding: 12px 40px 0; overflow-x: auto; }
+    .col { display: flex; flex-direction: column; min-height: 0; min-width: 0; margin: 0 -8px; padding: 0 8px; border-radius: 10px; transition: background 120ms var(--ease); }
     .col-title {
-      flex: none; margin: 0; padding: 10px 12px 8px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; color: var(--text-3);
-      text-transform: uppercase; letter-spacing: 0.06em;
+      flex: none; display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 0 12px; font-size: calc(12.5px * var(--text-scale, 1)); font-weight: 500; color: var(--text-2);
     }
-    .add-btn { float: right; width: 22px; height: 22px; margin: -4px -6px 0 0; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-3); font-size: calc(17px * var(--text-scale, 1)); line-height: 1; text-transform: none; }
+    .add-btn { margin-left: auto; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); font-size: calc(16px * var(--text-scale, 1)); line-height: 1; }
     .add-btn:hover { background: var(--hover); color: var(--text); }
-    .archive-btn { width: auto; padding: 0 6px; font-size: calc(11px * var(--text-scale, 1)); letter-spacing: normal; text-transform: none; font-weight: 400; }
-    .more-btn { align-self: flex-end; flex: none; padding: 2px 6px; border: 0; border-radius: 4px; background: transparent; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
+    .archive-btn { width: auto; padding: 0 8px; font-size: calc(11.5px * var(--text-scale, 1)); font-weight: 400; }
+    .more-btn { flex: none; min-height: 32px; padding: 0 13px; border: 0; border-radius: 8px; background: transparent; color: var(--text-3); text-align: left; font-size: calc(12px * var(--text-scale, 1)); }
     .more-btn:hover { background: var(--hover); color: var(--text); }
-    .col-title .n { margin-left: 4px; font-weight: 400; font-variant-numeric: tabular-nums; }
-    .col.over { border-color: var(--accent); }
+    .col-title .n { color: var(--text-3); font-weight: 400; font-variant-numeric: tabular-nums; }
+    .col.over { background: var(--hover); }
     hmx-ticket-card { touch-action: none; user-select: none; -webkit-user-select: none; }
     hmx-ticket-card.lifted { opacity: 0.4; }
-    hmx-ticket-card.insert-before { box-shadow: 0 -5px 0 -3px var(--accent); }
-    .cards { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 0 8px 8px; }
+    hmx-ticket-card.insert-before { box-shadow: 0 -4px 0 -2px var(--accent); }
+    .cards { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 0 0 32px; }
     .empty { margin: auto; text-align: center; color: var(--text-3); }
     .empty h2 { margin: 0 0 4px; font-size: calc(14px * var(--text-scale, 1)); font-weight: 600; color: var(--text-2); }
     .empty p { margin: 0; }

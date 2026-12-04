@@ -129,7 +129,7 @@ describe('BoardComponent', () => {
     const card = cols[1].querySelector('hmx-ticket-card[data-id="1"]');
     expect(card).toBeTruthy();
     expect(card!.querySelector('.dot')!.getAttribute('data-status')).toBe('needs_you');
-    expect(card!.textContent).toContain('needs you');
+    expect(card!.textContent).toContain('Needs you');
     expect(cols[1].querySelector('hmx-ticket-card[data-id="2"] .dot')!.getAttribute('data-status')).toBe('running');
   });
 
@@ -202,10 +202,10 @@ describe('BoardComponent', () => {
       return [svg.getAttribute('width'), svg.getAttribute('height')];
     };
     const add = el.querySelector('.add-btn') as HTMLButtonElement;
-    expect(getComputedStyle(add).width).toBe('22px');
+    expect(getComputedStyle(add).width).toBe('24px');
     document.documentElement.style.setProperty('--text-scale', '2');
     try {
-      expect(getComputedStyle(add).fontSize).toBe('34px');
+      expect(getComputedStyle(add).fontSize).toBe('32px');
     } finally {
       document.documentElement.style.removeProperty('--text-scale');
     }

@@ -218,6 +218,83 @@ pub fn diff_stat(repo: &Path, from: &str, to: &str) -> Result<(u32, u32, u32)> {
     Ok((files, add, del))
 }
 
+/// One commit from `log_range`, with its numstat totals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogEntry {
+    pub hash: String,
+    pub short: String,
+    pub subject: String,
+    pub time_secs: i64,
+    pub files: u32,
+    pub additions: u32,
+    pub deletions: u32,
+}
+
+/// Commits in `from..to`, newest first, at most `limit`.
+pub fn log_range(repo: &Path, from: &str, to: &str, limit: usize) -> Result<Vec<LogEntry>> {
+    let range = format!("{from}..{to}");
+    let max = format!("--max-count={limit}");
+    let o = raw(
+        repo,
+        &[
+            "log",
+            "--format=%x1e%H%x1f%h%x1f%s%x1f%ct",
+            "--numstat",
+            "-M",
+            &max,
+            &range,
+            "--",
+        ],
+    )?;
+    if !o.status.success() {
+        return Err(anyhow!("git log failed: {}", stderr_of(&o)));
+    }
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    let mut out = Vec::new();
+    for rec in text.split('\x1e').filter(|r| !r.trim().is_empty()) {
+        let mut lines = rec.lines();
+        let head = lines.next().unwrap_or("");
+        let mut f = head.split('\x1f');
+        let (Some(hash), Some(short), Some(subject), Some(ct)) =
+            (f.next(), f.next(), f.next(), f.next())
+        else {
+            continue;
+        };
+        let (mut files, mut add, mut del) = (0, 0, 0);
+        for l in lines.filter(|l| !l.trim().is_empty()) {
+            let mut n = l.split('\t');
+            files += 1;
+            // Binary files show `-`: counted as a file, no lines.
+            add += n.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+            del += n.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+        }
+        out.push(LogEntry {
+            hash: hash.to_string(),
+            short: short.to_string(),
+            subject: subject.to_string(),
+            time_secs: ct.trim().parse().unwrap_or(0),
+            files,
+            additions: add,
+            deletions: del,
+        });
+    }
+    Ok(out)
+}
+
+/// `(files, insertions, deletions)` of tracked changes (staged + unstaged)
+/// in `dir` versus `HEAD`.
+pub fn uncommitted_stat(dir: &Path) -> Result<(u32, u32, u32)> {
+    let s = git(dir, &["diff", "--numstat", "-M", "HEAD", "--"])?;
+    let (mut files, mut add, mut del) = (0, 0, 0);
+    for line in s.lines() {
+        let mut f = line.split('\t');
+        files += 1;
+        add += f.next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+        del += f.next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+    }
+    Ok((files, add, del))
+}
+
 /// Worktree path where `branch` is checked out, if any.
 pub fn checked_out_at(repo: &Path, branch: &str) -> Option<PathBuf> {
     let s = git(repo, &["worktree", "list", "--porcelain"]).ok()?;

@@ -10,7 +10,7 @@ import type {
   BoardConfirmsEvent,
   BoardConfigDto,
   BoardDto,
-  FileChangeDto,
+  FileChangeDto, TicketCommitsDto,
   TicketDetailDto,
   TicketDto,
   TicketState,
@@ -1040,6 +1040,12 @@ export class MockHmuxApi implements Api {
     return { ticket: { ...this.ticketOf(workspaceId, id) }, run: null, checks: [], events: [] };
   }
   async ticketChanges(_w: string, _id: number, _sinceReview: boolean): Promise<FileChangeDto[]> {
+    return [];
+  }
+  async ticketCommits(_w: string, _id: number): Promise<TicketCommitsDto> {
+    return { baseShort: null, commits: [], uncommitted: null };
+  }
+  async ticketCommitChanges(_w: string, _id: number, _hash: string): Promise<FileChangeDto[]> {
     return [];
   }
   private boardConfig: Record<string, unknown> = { auto_start: true, max_concurrent: 2, columns: ['Backlog', 'In Progress', 'Review', 'Done'] };

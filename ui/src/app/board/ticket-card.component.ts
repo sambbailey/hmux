@@ -13,75 +13,61 @@ export function ticketDot(t: Pick<TicketDto, 'state'>): string {
   }
 }
 
-/** One ticket on the board: id, title, status dot, progress, elapsed, diff stat, badges. */
+/**
+ * One ticket on the board, three lines at most: id with one fact on the right
+ * (timer, diff stat, completed-in or wait), the title, and one status line.
+ * Colour only marks what needs attention.
+ */
 @Component({
   selector: 'hmx-ticket-card',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '[class.blocked]': 'ticket().state === "blocked"' },
   template: `
-    <div class="top">
-      <span class="dot" [attr.data-status]="dot()" aria-hidden="true"></span>
-      <span class="id mono">T-{{ ticket().id }}</span>
-      @if (ticket().state === 'blocked') {
-        <span class="needs">needs you</span>
+    <div class="top mono">
+      @if (dot() === 'running' || dot() === 'needs_you') {
+        <span class="dot" [attr.data-status]="dot()" aria-hidden="true"></span>
       }
+      <span class="id">T-{{ ticket().id }}</span>
       @if (elapsed(); as e) {
-        <span class="time mono">{{ e }}</span>
+        <span class="meta time">{{ e }}</span>
+      } @else if (ticket().state === 'review' && ticket().diffStat; as d) {
+        <span class="meta diff">{{ d[0] }} {{ d[0] === 1 ? 'file' : 'files' }}&nbsp; <span class="add">+{{ d[1] }}</span> <span class="del">−{{ d[2] }}</span></span>
+      } @else if (completedIn(); as c) {
+        <span class="meta completed" [title]="'Completed in ' + c">{{ c }}</span>
+      } @else if (ticket().waiting && ticket().startsAfter != null) {
+        <span class="meta wait">after T-{{ ticket().startsAfter }}</span>
       }
     </div>
     <div class="title">{{ ticket().title }}</div>
-    @if (ticket().state === 'blocked' && ticket().blockedDetail; as d) {
-      <div class="line">{{ d }}</div>
-    } @else if (ticket().progress; as p) {
-      <div class="line">{{ p }}</div>
-    }
-    @if (ticket().state === 'review' && ticket().lastError; as e) {
+    @if (ticket().state === 'blocked') {
+      <div class="line needs">Needs you{{ ticket().blockedDetail ? ' — ' + ticket().blockedDetail : '' }}</div>
+    } @else if (ticket().state === 'review' && ticket().lastError; as e) {
       <div class="line err" [title]="e">Merge failed: {{ e }}</div>
-    }
-    @if (ticket().diffStat; as d) {
-      <div class="diff mono">{{ d[0] }} {{ d[0] === 1 ? 'file' : 'files' }} <span class="add">+{{ d[1] }}</span> <span class="del">−{{ d[2] }}</span></div>
-    }
-    @if (completedIn(); as c) {
-      <div class="completed mono">Completed in {{ c }}</div>
-    }
-    @if (hasBadges()) {
-      <div class="badges">
-        @if (conflicts().length) {
-          <span class="hmx-tag" style="--tag: var(--danger)" [title]="conflicts().join('\n')">conflicts with {{ ticket().baseBranch || 'base' }}</span>
-        }
-        @if (ticket().checksFailing) { <span class="hmx-tag" style="--tag: var(--danger)">checks failing</span> }
-        @if (ticket().retries > 0) {
-          <span class="hmx-tag">retries {{ ticket().retries }}{{ maxRetries() === null ? '' : '/' + maxRetries() }}</span>
-        }
-        @if (ticket().proposed) { <span class="hmx-tag">proposed</span> }
-        @if (ticket().waiting && ticket().startsAfter != null) { <span class="hmx-tag">after T-{{ ticket().startsAfter }}</span> }
-        @if (ticket().createdByLabel; as l) { <span class="hmx-tag">from {{ l }}</span> }
-      </div>
+    } @else if (problems(); as p) {
+      <div class="line err problems" [title]="conflicts().join('\n')">{{ p }}</div>
+    } @else if (ticket().progress && ticket().state === 'in_progress') {
+      <div class="line">{{ ticket().progress }}</div>
+    } @else if (tags(); as t) {
+      <div class="line tags">{{ t }}</div>
     }
   `,
   styles: `
     :host {
-      display: block; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--hairline); border-radius: 6px;
-      background: var(--surface); font-size: calc(12.5px * var(--text-scale, 1)); cursor: default;
-      transition: border-color 120ms var(--ease);
+      display: flex; flex-direction: column; gap: 5px; box-sizing: border-box; padding: 11px 13px; border-radius: 8px;
+      background: var(--sidebar-bg); font-size: calc(12.5px * var(--text-scale, 1)); cursor: default;
+      transition: background 120ms var(--ease);
     }
-    :host(:hover) { border-color: var(--border); }
-    .top { display: flex; align-items: center; gap: 6px; min-height: 16px; }
-    .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--st-idle); }
-    .dot[data-status='running'] { background: var(--st-running); }
+    :host(:hover) { background: var(--hover); }
+    .top { display: flex; align-items: center; gap: 7px; min-height: 15px; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
+    .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
     .dot[data-status='needs_you'] { background: var(--st-needs-you); }
-    .dot[data-status='done'] { background: var(--st-done); }
-    .id { color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
-    .needs { color: var(--st-needs-you); font-size: calc(11.5px * var(--text-scale, 1)); }
-    .time { margin-left: auto; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
-    .title { margin-top: 4px; color: var(--text); overflow-wrap: anywhere; }
-    .line { margin-top: 2px; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .err { color: var(--danger); }
-    .diff { margin-top: 4px; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
+    .meta { margin-left: auto; white-space: nowrap; }
     .add { color: var(--st-done); }
     .del { color: var(--danger); }
-    .completed { margin-top: 4px; text-align: right; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
-    .badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+    .title { color: var(--text); line-height: 1.4; overflow-wrap: anywhere; }
+    .line { color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .needs { color: var(--st-needs-you); }
+    .err { color: var(--danger); }
   `,
 })
 export class TicketCardComponent {
@@ -108,8 +94,23 @@ export class TicketCardComponent {
     return t.state === 'done' && t.activeMs ? formatDuration(t.activeMs) : '';
   });
   protected readonly conflicts = computed(() => this.ticket().baseConflicts ?? []);
-  protected readonly hasBadges = computed(() => {
+  /** Problems that need attention, collapsed to one line. */
+  protected readonly problems = computed(() => {
     const t = this.ticket();
-    return this.conflicts().length > 0 || t.checksFailing || t.retries > 0 || t.proposed || !!t.waiting || !!t.createdByLabel;
+    const out: string[] = [];
+    if (t.checksFailing) out.push('Checks failing');
+    if (this.conflicts().length) out.push(`conflicts with ${t.baseBranch || 'base'}`);
+    if (t.retries > 0) out.push(`retry ${t.retries}${this.maxRetries() === null ? '' : '/' + this.maxRetries()}`);
+    if (!out.length) return '';
+    out[0] = out[0][0].toUpperCase() + out[0].slice(1);
+    return out.join(' · ');
+  });
+  /** Quiet provenance: who made it, whether it is only proposed. */
+  protected readonly tags = computed(() => {
+    const t = this.ticket();
+    const out: string[] = [];
+    if (t.createdByLabel) out.push(`From ${t.createdByLabel}`);
+    if (t.proposed) out.push(out.length ? 'proposed' : 'Proposed');
+    return out.join(' · ');
   });
 }

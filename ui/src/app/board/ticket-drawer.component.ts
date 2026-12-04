@@ -1,6 +1,8 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRender, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, TicketEventDto } from '../api.service';
 import { renderMarkdown } from '../markdown';
+import { ticketDot } from './ticket-card.component';
+import { TicketCommitsComponent } from './ticket-commits.component';
 
 export function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -58,48 +60,62 @@ export function checkSummary(c: TicketCheckDto): string {
 export const DRAWER_STYLES = `
   :host {
     outline: none; display: flex; flex-direction: column; min-height: 0; overflow: hidden;
-    width: min(1000px, 100%); height: min(720px, 100%); box-sizing: border-box;
-    background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 14px;
-    box-shadow: 0 24px 64px color-mix(in srgb, var(--shade) 50%, transparent), 0 2px 8px color-mix(in srgb, var(--shade) 30%, transparent);
-    animation: pop-in 160ms var(--ease);
+    width: min(560px, 100%); height: 100%; box-sizing: border-box;
+    background: var(--sidebar-bg); border-left: 1px solid var(--hairline);
+    box-shadow: -24px 0 64px color-mix(in srgb, var(--shade) 25%, transparent);
     font-size: calc(12.5px * var(--text-scale, 1));
   }
-  @keyframes pop-in { from { opacity: 0; transform: scale(0.98); } to { opacity: 1; transform: none; } }
-  @media (prefers-reduced-motion: reduce) { :host { animation: none; } }
   button { font: inherit; color: inherit; cursor: default; }
-  .head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px 0 16px; border-bottom: 1px solid var(--divider); }
-  .id { color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
-  .title { flex: 1; min-width: 0; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .close { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); }
+  .head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 10px 16px 0 28px; box-sizing: border-box; }
+  .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
+  .dot[data-status='needs_you'] { background: var(--st-needs-you); }
+  .id { color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
+  .close { flex: none; margin-left: auto; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }
   .close:hover { background: var(--hover); color: var(--text); }
-  .body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding: 12px 16px 16px; }
-  .foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--divider); }
-  .sec-title { margin: 0 0 6px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.06em; }
+  .hero { flex: none; display: flex; flex-direction: column; gap: 14px; padding: 4px 28px 0; }
+  .title { margin: 0; font-size: calc(18px * var(--text-scale, 1)); font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; color: var(--text); overflow-wrap: anywhere; }
+  .tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--hairline); }
+  .tab { margin-bottom: -1px; padding: 0 0 9px; border: 0; border-bottom: 1.5px solid transparent; background: transparent; color: var(--text-3); font-size: calc(12.5px * var(--text-scale, 1)); }
+  .tab:hover { color: var(--text-2); }
+  .tab[aria-selected='true'] { border-bottom-color: var(--text); color: var(--text); }
+  .tab .n { color: var(--text-3); margin-left: 3px; }
+  .body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 24px; padding: 20px 28px 28px; }
+  .foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 14px 28px; border-top: 1px solid var(--hairline); }
+  .sec-title { margin: 0 0 8px; font-size: calc(12px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
   .btn {
-    min-height: 26px; padding: 0 10px; border: 1px solid var(--field-border); border-radius: 6px; background: transparent;
-    color: var(--text-2); font-size: calc(12px * var(--text-scale, 1));
+    min-height: 30px; padding: 0 12px; border: 0; border-radius: 6px; background: var(--selected);
+    color: var(--text); font-size: calc(12px * var(--text-scale, 1));
   }
-  .btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+  .btn:hover:not(:disabled) { background: var(--hover-strong); }
   .btn:disabled { opacity: 0.4; }
-  .btn.primary { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); font-weight: 500; }
+  .btn.primary { background: var(--primary-bg); color: var(--primary-fg); font-weight: 500; }
   .btn.primary:hover:not(:disabled) { background: var(--primary-bg); color: var(--primary-fg); }
-  .btn.danger { color: var(--danger); }
+  .btn.danger { background: transparent; color: var(--danger); }
+  .btn.danger:hover:not(:disabled) { background: var(--hover); }
   .spacer { flex: 1; }
   .error { color: var(--danger); overflow-wrap: anywhere; }
   .muted { color: var(--text-3); }
   .mono { font-family: var(--font-mono); }
+  .now { display: flex; align-items: center; gap: 10px; padding: 11px 14px; border-radius: 8px; background: var(--hover); color: var(--text); }
   pre {
-    margin: 6px 0 0; padding: 8px 10px; max-height: 240px; overflow: auto; background: var(--surface); border: 1px solid var(--hairline);
-    border-radius: 6px; font-family: var(--font-mono); font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere;
+    margin: 6px 0 0; padding: 8px 10px; max-height: 240px; overflow: auto; background: var(--pane-bg); border-radius: 6px;
+    font-family: var(--font-mono); font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere;
   }
   details > summary { color: var(--text-2); cursor: default; }
   textarea {
-    width: 100%; box-sizing: border-box; padding: 6px 10px; color: var(--text); background: var(--pane-bg);
-    border: 1px solid var(--field-border); border-radius: 6px; font: inherit; resize: vertical;
+    width: 100%; box-sizing: border-box; padding: 8px 12px; color: var(--text); background: var(--pane-bg);
+    border: 1px solid var(--hairline); border-radius: 8px; font: inherit; resize: vertical;
   }
   textarea:focus { border-color: var(--focus-border); outline: none; box-shadow: 0 0 0 3px var(--focus-ring); }
   button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 `;
+
+const STATE_LABEL: Record<string, string> = { backlog: 'Backlog', in_progress: 'In progress', blocked: 'Needs you', review: 'Review', done: 'Done' };
+/** `In progress`, `Review`… for the panel's meta line. */
+export function stateLabel(state: string): string {
+  return STATE_LABEL[state] ?? state;
+}
+
 
 /**
  * A ticket's side panel (any state but a Review card, which gets the review
@@ -109,19 +125,35 @@ export const DRAWER_STYLES = `
  */
 @Component({
   selector: 'hmx-ticket-drawer',
+  imports: [TicketCommitsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)' },
   template: `
     <header class="head">
-      <span class="id mono">T-{{ ticket().id }}</span>
-      <span class="title">{{ ticket().title }}</span>
+      @if (dot(); as d) { <span class="dot" [attr.data-status]="d" aria-hidden="true"></span> }
+      <span class="id mono">T-{{ ticket().id }} · {{ label() }}</span>
       <button type="button" class="close" title="Close (Esc)" aria-label="Close ticket" (click)="closed.emit()">
         <svg width="12" height="12" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
       </button>
     </header>
+    <div class="hero">
+      <h2 class="title">{{ ticket().title }}</h2>
+      @if (ticket().branch) {
+        <div class="tabs" role="tablist" aria-label="Ticket sections">
+          <button type="button" role="tab" class="tab" [attr.aria-selected]="tab() === 'overview'" (click)="tab.set('overview')">Overview</button>
+          <button type="button" role="tab" class="tab" [attr.aria-selected]="tab() === 'commits'" (click)="tab.set('commits')">Commits</button>
+        </div>
+      }
+    </div>
     <div class="body">
       @if (loadError(); as e) {
         <div class="error" role="alert">{{ e }}</div>
+      }
+      @if (tab() === 'commits' && ticket().branch) {
+        <hmx-ticket-commits [workspaceId]="workspaceId()" [ticketId]="ticket().id" [branch]="ticket().branch" [version]="ticket().updatedMs" />
+      } @else {
+      @if (ticket().state === 'in_progress' && ticket().progress; as p) {
+        <div class="now"><span class="dot" aria-hidden="true"></span>{{ p }}</div>
       }
       @if (waitingFor(); as n) {
         <section class="waiting">
@@ -206,7 +238,7 @@ export const DRAWER_STYLES = `
         </section>
       }
       <section>
-        <h3 class="sec-title">History</h3>
+        <h3 class="sec-title">Activity</h3>
         @if (events().length) {
           <ol class="timeline">
             @for (e of events(); track e.id) {
@@ -220,6 +252,7 @@ export const DRAWER_STYLES = `
           <div class="muted">Nothing yet.</div>
         }
       </section>
+      }
       @if (actionError(); as e) {
         <div class="error" role="alert">{{ e }}</div>
       }
@@ -293,6 +326,12 @@ export class TicketDrawerComponent {
   readonly openTicket = output<number>();
 
   protected readonly detail = signal<TicketDetailDto | null>(null);
+  protected readonly tab = signal<'overview' | 'commits'>('overview');
+  protected readonly label = computed(() => stateLabel(this.ticket().state));
+  protected readonly dot = computed(() => {
+    const d = ticketDot(this.ticket());
+    return d === 'running' || d === 'needs_you' ? d : null;
+  });
   protected readonly permission = signal<Extract<AcpTabState, { type: 'permission' }> | null>(null);
   /** Set once Start now succeeded, so the waiting line goes before the board refreshes. */
   private readonly released = signal(false);
