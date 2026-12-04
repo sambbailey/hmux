@@ -3170,6 +3170,57 @@ describe('AppComponent', () => {
       expect(el(f).querySelector('hmx-command-palette')).toBeNull();
     });
 
+    describe('git panel', () => {
+      const repoStatus = {
+        branch: 'master', detached: false, upstream: 'origin/master', base: 'origin/master', ahead: 18, behind: 0,
+        files: [{ path: 'a.ts', dir: '', name: 'a.ts', status: 'modified', added: 1, removed: 0, tracked: true, origPath: null }],
+      };
+      const gitApi = (status: unknown) => ({
+        gitStatus: vi.fn(async () => status),
+        gitLog: vi.fn(async () => ({ commits: [], total: 0 })),
+        gitFileDiff: vi.fn(async () => ({ oldText: null, newText: null, binary: false, tooLarge: false })),
+      });
+      const flush = async (f: Parameters<typeof settle>[0]) => {
+        await new Promise((r) => setTimeout(r, 0));
+        await settle(f);
+      };
+
+      it('pill_opens_the_overlay_and_escape_closes_it', async () => {
+        setup(multi, gitApi(repoStatus));
+        const f = await render();
+        await flush(f);
+        const pill = el(f).querySelector<HTMLButtonElement>('hmx-git-pill button')!;
+        expect(pill.textContent).toContain('master ↑18');
+        pill.click();
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-panel')).toBeTruthy();
+        expect(el(f).querySelector('[data-under]')?.getAttribute('inert')).toBe('');
+        el(f).querySelector('hmx-git-panel')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-panel')).toBeNull();
+        expect(el(f).querySelector('[data-under]')?.getAttribute('inert')).toBeNull();
+      });
+
+      it('palette_git_changes_opens_it', async () => {
+        setup(multi, gitApi(repoStatus));
+        const f = await render();
+        await flush(f);
+        const item = f.componentInstance.paletteItems().find((i) => i.id === 'git')!;
+        expect(item.label).toBe('Git: Changes');
+        item.run();
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-panel')).toBeTruthy();
+      });
+
+      it('entry_points_absent_when_not_a_repo', async () => {
+        setup(multi, gitApi(null));
+        const f = await render();
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-pill button')).toBeNull();
+        expect(f.componentInstance.paletteItems().some((i) => i.id === 'git')).toBe(false);
+      });
+    });
+
     it('palette_shows_home_with_the_home_icon', async () => {
       setup({
         ...multi,
