@@ -819,6 +819,20 @@ describe('AppComponent', () => {
           expect(center().unread()).toBe(1);
         });
 
+        it('an_alert_on_the_viewed_tab_stays_unread_across_status_events', async () => {
+          const h = setup(twoAgents);
+          const f = await render();
+          f.componentInstance.focusAgent('a2');
+          f.detectChanges();
+          await f.whenStable();
+          h['toast']({ ...ev(1), toast: false });
+          h['status']({ agentId: 'a1', status: 'needs_you' });
+          h['status']({ agentId: 'a2', status: 'idle' });
+          f.detectChanges();
+          await f.whenStable();
+          expect(center().items().map((n) => [n.agentId, n.read])).toEqual([['a2', false]]);
+        });
+
         it('the_toast_close_button_marks_its_entry_read', async () => {
           const h = setup(twoAgents);
           const f = await render();

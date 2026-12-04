@@ -880,6 +880,9 @@ export class AppComponent implements OnInit, OnDestroy {
     const id = this.selectedId();
     return this.workspace()?.agents.find((a) => a.id === id) ?? null;
   });
+  /** String keys, so status events and refetches (new objects, same ids) don't re-run effects reading them. */
+  private readonly workspaceKey = computed(() => this.workspace()?.id ?? null);
+  private readonly selectedAgentKey = computed(() => this.selectedAgent()?.id ?? null);
   readonly mac = IS_MAC;
   /** Everything ⌘K can do: switch agent (any project), switch project, actions. */
   readonly paletteItems = computed<PaletteEntry[]>(() => {
@@ -993,13 +996,13 @@ export class AppComponent implements OnInit, OnDestroy {
     effect(() => {
       const overlay = this.settingsOpen() || this.usageHistoryOpen() || this.gitOpen();
       if (overlay) return;
-      const ws = this.workspace()?.id;
+      const ws = this.workspaceKey();
       if (this.boardOpen()) {
         const t = ws ? this.boardSvc.selectedId(ws) : null;
         if (ws && t !== null) untracked(() => this.notifications.markTicketRead(ws, t));
         return;
       }
-      const id = this.selectedAgent()?.id;
+      const id = this.selectedAgentKey();
       if (id) untracked(() => this.notifications.markAgentRead(id));
     });
     // Landing on the home workspace takes the board with it (no board there).
