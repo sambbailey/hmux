@@ -773,6 +773,7 @@ pub fn update_settings(
         crate::claude_skill_setup::apply_for(crate::FLAVOR, settings.hmux_skill)
             .map_err(|e| format!("{e:#}"))?;
     }
+    let theme_was = state.settings().theme;
     let saved = state
         .update_settings_with(settings, |enabled| {
             crate::statusline_setup::apply_for(crate::FLAVOR, &backup, enabled).map(|_| ())
@@ -783,8 +784,18 @@ pub fn update_settings(
             }
             format!("{e:#}")
         })?;
+    if saved.theme != theme_was {
+        crate::window_theme::apply(&app, &saved.theme);
+    }
     let _ = app.emit("settings-changed", saved.clone());
     Ok(saved)
+}
+
+/// The UI reports whether the OS appearance is dark. Used when the theme
+/// setting is `system`, so new Claude Code tabs launch with a matching theme.
+#[tauri::command]
+pub fn set_system_dark(state: State<'_, AppState>, dark: bool) {
+    state.set_system_dark(dark);
 }
 
 /// `"prod"` or `"dev"` (the UI shows a DEV tag for dev builds).

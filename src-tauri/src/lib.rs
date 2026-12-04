@@ -21,6 +21,7 @@ pub mod tickets;
 pub mod term_ops;
 pub mod updater;
 pub mod usage_poller;
+pub mod window_theme;
 mod writing_tools;
 pub mod notify;
 #[cfg(feature = "qa")]
@@ -174,7 +175,10 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     if settings.hmux_skill {
         let _ = claude_skill_setup::apply_for(FLAVOR, true);
     }
+    // Native appearance + background follow the theme before the window is shown.
+    window_theme::apply(app.handle(), &settings.theme);
     let core = Arc::new(CoreState::new(store, paths, notifier).with_settings(settings));
+    core.set_system_dark(window_theme::system_is_dark(app.handle()));
     // Claude tabs live in tmux on the same socket as terminal tabs, so they outlive hmux.
     let hook = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("hmux-hook"))).filter(|p| p.is_file());
     // Terminal Claude tabs run the same sidecar as their board tools server.
@@ -477,6 +481,7 @@ pub fn run() {
             commands::restart_agent,
             commands::app_version,
             commands::app_flavor,
+            commands::set_system_dark,
             commands::get_settings,
             commands::get_usage,
             commands::get_usage_status,
