@@ -404,7 +404,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
               <circle cx="12" cy="12" r="3"/>
             </svg>
           </button>
-          <hmx-notifications [workspaceNames]="workspaceNames()" (openAgent)="focusAgent($event)" (openTicket)="openTicket($event.workspaceId, $event.ticketId)" />
+          <hmx-notifications (openAgent)="focusAgent($event)" (openTicket)="openTicket($event.workspaceId, $event.ticketId)" />
           <div class="more-wrap">
             <button
               type="button"
@@ -815,8 +815,6 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Tab strip overflow: thumb position/size in % of the strip, or null when it all fits. */
   readonly stripScroll = signal<{ left: number; width: number; atStart: boolean; atEnd: boolean } | null>(null);
   readonly workspaces = signal<WorkspaceDto[]>([]);
-  /** Workspace names by id, for notification headings. */
-  protected readonly workspaceNames = computed(() => Object.fromEntries(this.workspaces().map((w) => [w.id, w.name])));
   /** The first state load finished (or failed): until then there is nothing to
    * show, and the first-run card must not flash while projects are on their way. */
   readonly loaded = signal(false);

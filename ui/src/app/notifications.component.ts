@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, ElementRef, afterRenderEffect, inject, input, output, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, afterRenderEffect, inject, output, signal, viewChild } from '@angular/core';
 import type { TicketRef } from './api.service';
 import { AppNotification, NotificationCenter, ago } from './notifications.service';
 
@@ -46,7 +46,7 @@ import { AppNotification, NotificationCenter, ago } from './notifications.servic
                 <button type="button" class="entry" (click)="choose(n)" [title]="n.ticket ? 'Open this ticket' : n.agentId ? 'Open this tab' : ''">
                   <span class="mark" aria-hidden="true"></span>
                   <span class="text">
-                    <span class="t">{{ heading(n) }}</span>
+                    <span class="t">{{ n.title }}</span>
                     @if (n.body) {
                       <span class="b">{{ n.body }}</span>
                     }
@@ -130,8 +130,6 @@ export class NotificationsComponent {
   readonly openAgent = output<string>();
   /** Open this ticket on its board (wins over the tab for a ticket alert). */
   readonly openTicket = output<TicketRef>();
-  /** Workspace names by id, so a ticket alert says which workspace its ticket is in. */
-  readonly workspaceNames = input<Readonly<Record<string, string>>>({});
   readonly open = signal(false);
   /** Re-read on each open so the relative times are fresh. */
   private readonly now = signal(Date.now());
@@ -144,12 +142,6 @@ export class NotificationsComponent {
     afterRenderEffect(() => {
       this.panelRef()?.nativeElement.focus({ preventScroll: true });
     });
-  }
-
-  /** A ticket alert leads with its workspace ("agmen · T-2 needs you"). */
-  protected heading(n: AppNotification): string {
-    const name = n.ticket ? this.workspaceNames()[n.ticket.workspaceId] : undefined;
-    return name ? `${name} · ${n.title}` : n.title;
   }
 
   toggle(): void {

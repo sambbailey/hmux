@@ -8,7 +8,7 @@ beforeEach(() => localStorage.removeItem(NOTIFICATIONS_KEY));
 
 @Component({
   imports: [NotificationsComponent],
-  template: `<button class="outside">x</button><hmx-notifications [workspaceNames]="{ w1: 'agmen' }" (openAgent)="opened.push($event)" (openTicket)="tickets.push($event.ticketId)" />`,
+  template: `<button class="outside">x</button><hmx-notifications (openAgent)="opened.push($event)" (openTicket)="tickets.push($event.ticketId)" />`,
 })
 class Host {
   opened: string[] = [];
@@ -81,15 +81,6 @@ describe('NotificationsComponent', () => {
     await settle();
     expect(host.tickets).toEqual([4]);
     expect(host.opened).toEqual([]);
-  });
-
-  it('a ticket entry leads with its workspace name', async () => {
-    const { center, open, items } = await setup();
-    center.add({ kind: 'needs-you', title: 'T-2 needs you', body: 'x', ticket: { workspaceId: 'w1', ticketId: 2 } });
-    center.add({ kind: 'needs-you', title: 'T-3 needs you', body: 'x', ticket: { workspaceId: 'gone', ticketId: 3 } });
-    await open();
-    const titles = items().map((i) => i.querySelector('.t')!.textContent!.trim());
-    expect(titles).toEqual(['T-3 needs you', 'agmen · T-2 needs you']);
   });
 
   it('clicking an entry without a tab only marks it read', async () => {
