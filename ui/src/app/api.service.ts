@@ -476,6 +476,10 @@ export interface TicketDto {
   /** `T-n` when an agent working on ticket n created it. */
   createdByLabel: string | null;
   proposed: boolean;
+  /** Ticket this one starts after; it is not auto-started until that ticket is Done. */
+  startsAfter?: number | null;
+  /** `startsAfter` is set and that ticket is not Done yet. */
+  waiting?: boolean;
   progress: string | null;
   /** Branch lacks the base tip. Quiet: the board merges the base in on approve. */
   behindBase: boolean;

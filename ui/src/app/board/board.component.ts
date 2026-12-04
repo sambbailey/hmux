@@ -104,7 +104,7 @@ function errText(e: unknown): string {
           @if (t.state === 'review') {
             <hmx-review-drawer [workspaceId]="workspaceId()" [ticket]="t" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
           } @else {
-            <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
+            <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" (openTicket)="svc.select(workspaceId(), $event)" />
           }
         </div>
       }

@@ -483,3 +483,22 @@ fn active_ms_none_without_working_time() {
     let other = EventRow { kind: "approve".into(), ..state_ev(9, "in_progress") };
     assert_eq!(active_ms(&[other]), None);
 }
+
+#[test]
+fn ticket_dto_marks_waiting() {
+    let (eng, _wt) = engine(None);
+    let parent = eng.create(P, new_ticket("parent")).unwrap();
+    let mut c = new_ticket("child");
+    c.starts_after = Some(parent.id);
+    let child = eng.create(P, c).unwrap();
+    let find = |b: &BoardDto, id| b.tickets.iter().find(|t| t.id == id).cloned().unwrap();
+    let b = board_state(&eng, P).unwrap();
+    let d = find(&b, child.id);
+    assert_eq!(d.starts_after, Some(parent.id));
+    assert!(d.waiting);
+    assert!(!find(&b, parent.id).waiting);
+    assert!(ticket_detail(&eng, P, child.id).unwrap().ticket.waiting);
+    let v = serde_json::to_value(&d).unwrap();
+    assert_eq!(v["startsAfter"], parent.id);
+    assert_eq!(v["waiting"], true);
+}

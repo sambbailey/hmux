@@ -54,6 +54,7 @@ export function ticketDot(t: Pick<TicketDto, 'state'>): string {
           <span class="hmx-tag">retries {{ ticket().retries }}{{ maxRetries() === null ? '' : '/' + maxRetries() }}</span>
         }
         @if (ticket().proposed) { <span class="hmx-tag">proposed</span> }
+        @if (ticket().waiting && ticket().startsAfter != null) { <span class="hmx-tag">after T-{{ ticket().startsAfter }}</span> }
         @if (ticket().createdByLabel; as l) { <span class="hmx-tag">from {{ l }}</span> }
       </div>
     }
@@ -109,6 +110,6 @@ export class TicketCardComponent {
   protected readonly conflicts = computed(() => this.ticket().baseConflicts ?? []);
   protected readonly hasBadges = computed(() => {
     const t = this.ticket();
-    return this.conflicts().length > 0 || t.checksFailing || t.retries > 0 || t.proposed || !!t.createdByLabel;
+    return this.conflicts().length > 0 || t.checksFailing || t.retries > 0 || t.proposed || !!t.waiting || !!t.createdByLabel;
   });
 }
