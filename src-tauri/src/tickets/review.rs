@@ -95,7 +95,10 @@ impl TicketEngine {
         };
         let cwd = self.run_cwd(project, &run);
         let name = format!("T-{id} review");
-        let agent = match self.host().create_reviewer_tab(project, &name, &cwd, &cfg) {
+        let agent = match self
+            .host()
+            .create_reviewer_tab(project, &name, &cwd, &cfg, &run.agent_id)
+        {
             Ok(a) => a,
             Err(e) => {
                 self.reviewer_failed(project, id, &format!("cannot start the reviewer: {e:#}"));

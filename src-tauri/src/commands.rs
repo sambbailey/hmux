@@ -108,7 +108,10 @@ impl From<&Agent> for AgentDto {
             context_pct: a.context_pct,
             teammates: Vec::new(),
             subagents: Vec::new(),
-            parent_id: a.acp.as_ref().and_then(|i| i.parent_id.clone()),
+            parent_id: a
+                .acp
+                .as_ref()
+                .and_then(|i| i.parent_id.clone().or_else(|| i.review_of.clone())),
         }
     }
 }
@@ -1710,6 +1713,24 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "sync acp commands (main thread): {bad:?}");
+    }
+
+    #[test]
+    fn reviewer_dto_attaches_to_ticket_tab() {
+        let d = tempfile::tempdir().unwrap();
+        let mut store = Store::load(&d.path().join("store.json")).unwrap();
+        let ws = store.add_workspace("p", d.path()).unwrap().0;
+        let lead = store.add_acp_agent(&ws, None, "claude").unwrap();
+        let rv = store.add_acp_agent(&ws, None, "claude").unwrap();
+        store
+            .agent_mut(&rv)
+            .and_then(|a| a.acp.as_mut())
+            .unwrap()
+            .review_of = Some(lead.0.clone());
+        let dto = AgentDto::from(store.agent(&rv).unwrap());
+        assert_eq!(dto.parent_id.as_deref(), Some(lead.0.as_str()));
+        // Display only: the reviewer is still a lead, not a subagent.
+        assert!(store.subagents_of(&lead).is_empty());
     }
 
     #[test]

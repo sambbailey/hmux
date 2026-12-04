@@ -38,12 +38,14 @@ pub trait TicketHost: Send + Sync {
     /// Create the read-only reviewer's ACP tab in `cwd` (the ticket's
     /// worktree), on `cfg.reviewer_model` and `cfg.reviewer_effort`. Returns
     /// the agent (tab) id.
+    /// `parent` is the ticket agent's tab the reviewer is attached to.
     fn create_reviewer_tab(
         &self,
         project: &str,
         name: &str,
         cwd: &Path,
         cfg: &BoardConfig,
+        parent: &str,
     ) -> anyhow::Result<String>;
     /// Send `text` with `files` (absolute paths; images go inline) attached.
     fn prompt(&self, agent_id: &str, text: &str, files: &[String]) -> anyhow::Result<()>;
@@ -189,8 +191,9 @@ impl TicketHost for AppTicketHost {
         name: &str,
         cwd: &Path,
         cfg: &BoardConfig,
+        parent: &str,
     ) -> anyhow::Result<String> {
-        self.create_tab(
+        let id = self.create_tab(
             project,
             name,
             cwd,
@@ -199,7 +202,20 @@ impl TicketHost for AppTicketHost {
                 model: cfg.reviewer_model.clone(),
                 effort: cfg.reviewer_effort.clone(),
             },
-        )
+        )?;
+        {
+            let state = self.state();
+            let mut store = lock(&state.store);
+            if let Some(info) = store
+                .agent_mut(&AgentId(id.clone()))
+                .and_then(|a| a.acp.as_mut())
+            {
+                info.review_of = Some(parent.to_string());
+            }
+            store.save()?;
+        }
+        AppSink(self.app.clone()).workspaces_changed();
+        Ok(id)
     }
 
     fn prompt(&self, agent_id: &str, text: &str, files: &[String]) -> anyhow::Result<()> {

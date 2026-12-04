@@ -30,6 +30,11 @@ pub struct AcpAgentInfo {
     /// The lead's agent id when this is a subagent of a Claude tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
+    /// The ticket agent's tab this ticket reviewer is attached to. Display
+    /// only: the reviewer stays a lead (it is not a subagent), but the tab
+    /// strip groups it under that tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_of: Option<String>,
     /// Things the owner told this lead's subagents (or they answered) that
     /// the lead has not been told yet; persisted so a quit loses none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
