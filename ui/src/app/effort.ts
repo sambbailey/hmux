@@ -1,6 +1,6 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { AgentDto, HmuxApi } from './api.service';
-import { PENDING_MS, canSwitchModel, showsModel, typeSlashCommand } from './model';
+import { PENDING_MS, canHoldPick, canSwitchModel, showsModel, typeSlashCommand } from './model';
 
 /** One row of the effort picker: what `/effort <value>` gets, and its label. */
 export interface EffortChoice {
@@ -48,9 +48,28 @@ export class EffortSwitcher {
   private readonly api = inject(HmuxApi);
   /** Optimistic picks by agent id. */
   readonly pending = signal<Record<string, PendingEffort>>({});
+  /** Picks made mid-task, by agent id: sent once the agent is idle or done. */
+  readonly held = signal<Record<string, string>>({});
+
+  /** Hold a pick made mid-task; false when the agent can't hold one (stopped). */
+  hold(agent: AgentDto, level: string): boolean {
+    if (!canHoldPick(agent) || !effortByValue(level)) return false;
+    this.held.update((h) => ({ ...h, [agent.id]: level }));
+    return true;
+  }
+
+  /** Send the held pick, if any, once the agent can take it. */
+  async flush(agent: AgentDto): Promise<void> {
+    const level = this.held()[agent.id];
+    if (!level || !canSwitchModel(agent)) return;
+    this.held.update(({ [agent.id]: _, ...rest }) => rest);
+    await this.choose(agent, level);
+  }
 
   /** The pending pick while unconfirmed and fresh, else the reported level. */
   display(agent: AgentDto, now = Date.now()): EffortDisplay {
+    const h = this.held()[agent.id];
+    if (h) return { label: effortByValue(h)!.label, value: h, pending: true };
     const p = this.pending()[agent.id];
     const reported = agent.effort ?? null;
     if (p && p.from === reported && now - p.at < PENDING_MS) {

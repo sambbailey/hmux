@@ -4,15 +4,17 @@ import {
   ElementRef,
   afterRenderEffect,
   computed,
+  effect,
   inject,
   input,
   output,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import type { AgentDto } from './api.service';
 import { PICKER_STYLES } from './picker-styles';
-import { BUSY_HINT, DEFAULT_MODEL, FAVORITE_MODELS, MODELS, ModelChoice, ModelSwitcher, canSwitchModel, chosenValue } from './model';
+import { HELD_HINT, canHoldPick, DEFAULT_MODEL, FAVORITE_MODELS, MODELS, ModelChoice, ModelSwitcher, canSwitchModel, chosenValue } from './model';
 
 /** One clickable row of the panel; `key` is unique (a model can be in both sections). */
 interface Row {
@@ -113,7 +115,7 @@ export function matchesModel(m: ModelChoice, q: string): boolean {
                   [attr.data-value]="r.model.value"
                   [class.active]="r.key === activeRow()?.key"
                   [attr.aria-selected]="r.model.value === current()"
-                  [disabled]="busy()"
+                  [disabled]="stopped()"
                   (pointermove)="hover(r)"
                   (click)="pick(r.model)"
                 >
@@ -171,14 +173,17 @@ export class ModelPickerComponent {
   private readonly searchEl = viewChild<ElementRef<HTMLInputElement>>('search');
   private readonly listEl = viewChild<ElementRef<HTMLElement>>('list');
 
-  protected readonly busyHint = BUSY_HINT;
+  protected readonly busyHint = HELD_HINT;
   protected readonly defaultValue = DEFAULT_MODEL;
   readonly open = signal(false);
   readonly query = signal('');
   readonly active = signal(0);
   /** Distance from the window's bottom/right edges: the panel grows upward from the pill. */
   readonly pos = signal({ bottom: 0, right: 0 });
-  readonly busy = computed(() => !canSwitchModel(this.agent()));
+  /** Mid-task: picks are held, not sent. */
+  readonly busy = computed(() => canHoldPick(this.agent()));
+  /** Process gone: nothing can be picked. */
+  readonly stopped = computed(() => !canSwitchModel(this.agent()) && !canHoldPick(this.agent()));
   readonly shown = computed(() => {
     this.switcher.pending();
     this.switcher.choices();
@@ -209,6 +214,12 @@ export class ModelPickerComponent {
   constructor() {
     // Autofocus the search field when the panel opens.
     afterRenderEffect(() => this.searchEl()?.nativeElement.focus());
+    // A pick made mid-task goes out once the agent is back at its prompt.
+    effect(() => {
+      const a = this.agent();
+      this.switcher.held();
+      untracked(() => void this.switcher.flush(a).catch((e) => console.warn('model switch failed', e)));
+    });
   }
 
   toggle(): void {
@@ -260,9 +271,10 @@ export class ModelPickerComponent {
   }
 
   async pick(m: ModelChoice): Promise<void> {
-    if (this.busy()) return;
+    if (this.stopped()) return;
     this.close();
     this.picked.emit();
+    if (this.switcher.hold(this.agent(), m)) return;
     try {
       await this.switcher.choose(this.agent(), m);
     } catch (e) {

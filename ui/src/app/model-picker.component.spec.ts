@@ -3,7 +3,7 @@ import { Component, signal } from '@angular/core';
 import { vi } from 'vitest';
 import { AgentDto, HmuxApi } from './api.service';
 import { ModelPickerComponent, matchesModel } from './model-picker.component';
-import { BUSY_HINT, slashCommandWrites, MODELS, ModelSwitcher, modelByValue } from './model';
+import { HELD_HINT, slashCommandWrites, MODELS, ModelSwitcher, modelByValue } from './model';
 
 const opus: AgentDto = { id: 'a1', name: 'agent 1', status: 'idle', model: 'Opus 5.5', modelId: 'claude-opus-5-5' };
 
@@ -274,22 +274,35 @@ describe('ModelPickerComponent', () => {
     }
   });
 
-  it.each(['running', 'needs_you'])('while %s rows are disabled under a note at the top and nothing is sent', async (status) => {
+  it.each(['running', 'needs_you'])('while %s a pick is held under a note and nothing is sent until idle', async (status) => {
     const t = await setup({ ...opus, status });
     await t.openPanel();
     expect(t.rows().length).toBe(MODELS.length + 1);
-    expect(t.rows().every((r) => r.disabled)).toBe(true);
+    expect(t.rows().every((r) => !r.disabled)).toBe(true);
     const note = t.panel()!.firstElementChild as HTMLElement;
     expect(note.classList).toContain('busy');
-    expect(note.textContent).toContain(BUSY_HINT);
+    expect(note.textContent).toContain(HELD_HINT);
+    t.row('all-claude-haiku-5-5').click();
+    await new Promise((r) => setTimeout(r, 600));
+    t.f.detectChanges();
+    expect(t.api.writePane).not.toHaveBeenCalled();
+    expect(t.btn().classList).toContain('pending');
+    expect(t.btn().textContent).toContain('Haiku 5.5');
+    // The task ends: the held pick goes out.
+    t.f.componentInstance.agent.set({ ...opus, status: 'idle' });
+    t.f.detectChanges();
+    await new Promise((r) => setTimeout(r, 600));
+    expect(t.api.writePane.mock.calls.map((c) => c[1])).toContain('/model claude-haiku-5-5');
+  });
+
+  it('a stopped agent has its rows disabled and nothing is sent', async () => {
+    const t = await setup({ ...opus, status: 'stopped' });
+    await t.openPanel();
+    expect(t.rows().every((r) => r.disabled)).toBe(true);
     t.row('all-claude-haiku-5-5').click();
     await t.key('Enter');
     expect(t.api.writePane).not.toHaveBeenCalled();
-    // Search still filters while busy.
-    await t.type('haiku');
-    expect(t.rows().length).toBe(2);
-    expect(await TestBed.inject(ModelSwitcher).choose({ ...opus, status }, MODELS[4])).toBe(false);
-    expect(t.api.writePane).not.toHaveBeenCalled();
+    expect(await TestBed.inject(ModelSwitcher).choose({ ...opus, status: 'stopped' }, MODELS[4])).toBe(false);
   });
 
   it('picking records the choice: a model by value, Default as null; the ✓ follows at once', async () => {

@@ -9,11 +9,12 @@ import {
   input,
   output,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import type { AgentDto } from './api.service';
 import { EFFORTS, EffortSwitcher } from './effort';
-import { BUSY_HINT, canSwitchModel } from './model';
+import { HELD_HINT, canHoldPick, canSwitchModel } from './model';
 import { PICKER_STYLES } from './picker-styles';
 
 /** Gap between the pill and the panel above it. */
@@ -75,7 +76,7 @@ const GAP = 6;
               [attr.data-value]="e.value"
               [class.active]="i === active()"
               [attr.aria-selected]="e.value === current()"
-              [disabled]="busy()"
+              [disabled]="stopped()"
               (pointermove)="active.set(i)"
               (click)="pick(e.value)"
             >
@@ -108,12 +109,15 @@ export class EffortPickerComponent {
   private readonly listEl = viewChild<ElementRef<HTMLElement>>('list');
 
   protected readonly efforts = EFFORTS;
-  protected readonly busyHint = BUSY_HINT;
+  protected readonly busyHint = HELD_HINT;
   readonly open = signal(false);
   readonly active = signal(0);
   /** Distance from the window's bottom/right edges: the panel grows upward from the pill. */
   readonly pos = signal({ bottom: 0, right: 0 });
-  readonly busy = computed(() => !canSwitchModel(this.agent()));
+  /** Mid-task: picks are held, not sent. */
+  readonly busy = computed(() => canHoldPick(this.agent()));
+  /** Process gone: nothing can be picked. */
+  readonly stopped = computed(() => !canSwitchModel(this.agent()) && !canHoldPick(this.agent()));
   readonly shown = computed(() => {
     this.switcher.pending();
     return this.switcher.display(this.agent());
@@ -126,6 +130,12 @@ export class EffortPickerComponent {
     afterRenderEffect(() => this.listEl()?.nativeElement.focus());
     // A pick the statusline has answered is over.
     effect(() => this.switcher.settle(this.agent()));
+    // A pick made mid-task goes out once the agent is back at its prompt.
+    effect(() => {
+      const a = this.agent();
+      this.switcher.held();
+      untracked(() => void this.switcher.flush(a).catch((e) => console.warn('effort switch failed', e)));
+    });
   }
 
   toggle(): void {
@@ -162,9 +172,10 @@ export class EffortPickerComponent {
   }
 
   async pick(level: string): Promise<void> {
-    if (this.busy()) return;
+    if (this.stopped()) return;
     this.close();
     this.picked.emit();
+    if (this.switcher.hold(this.agent(), level)) return;
     try {
       await this.switcher.choose(this.agent(), level);
     } catch (e) {

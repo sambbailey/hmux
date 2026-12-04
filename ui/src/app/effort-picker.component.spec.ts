@@ -5,7 +5,7 @@ import { AgentDto, HmuxApi } from './api.service';
 import { EffortPickerComponent } from './effort-picker.component';
 import { ModelPickerComponent } from './model-picker.component';
 import { PICKER_STYLES } from './picker-styles';
-import { BUSY_HINT, slashCommandWrites } from './model';
+import { HELD_HINT, slashCommandWrites } from './model';
 
 const medium: AgentDto = { id: 'a1', name: 'agent 1', status: 'idle', effort: 'medium' };
 
@@ -120,11 +120,26 @@ describe('EffortPickerComponent', () => {
     expect(panel()).toBeNull();
   });
 
-  it('busy_agent_rows_disabled_with_hint', async () => {
-    const { el, api, rows, row, openPanel, settle } = await setup({ ...medium, status: 'running' });
+  it('busy_agent_pick_is_held_under_a_note_and_sent_when_idle', async () => {
+    const { f, el, api, btn, rows, row, openPanel, settle } = await setup({ ...medium, status: 'running' });
+    await openPanel();
+    expect(rows().every((r) => !r.disabled)).toBe(true);
+    expect(el.querySelector('.busy')!.textContent).toContain(HELD_HINT);
+    row('max').click();
+    await settle();
+    expect(api.writePane).not.toHaveBeenCalled();
+    expect(btn().classList).toContain('pending');
+    expect(btn().textContent).toContain('Max');
+    f.componentInstance.agent.set({ ...medium, status: 'idle' });
+    await settle();
+    await new Promise((r) => setTimeout(r, 600));
+    expect(api.writePane.mock.calls.map((c) => c[1])).toEqual(slashCommandWrites('/effort max'));
+  });
+
+  it('stopped_agent_rows_disabled', async () => {
+    const { api, rows, row, openPanel, settle } = await setup({ ...medium, status: 'stopped' });
     await openPanel();
     expect(rows().every((r) => r.disabled)).toBe(true);
-    expect(el.querySelector('.busy')!.textContent).toContain(BUSY_HINT);
     row('max').click();
     await settle();
     expect(api.writePane).not.toHaveBeenCalled();
@@ -188,8 +203,8 @@ describe('EffortPickerComponent', () => {
     expect(btn().textContent).toContain('Medium');
   });
 
-  it('busy_pick_is_ignored_even_when_called_directly', async () => {
-    const { f, api, key, openPanel, settle } = await setup({ ...medium, status: 'running' });
+  it('stopped_pick_is_ignored_even_when_called_directly', async () => {
+    const { f, api, key, openPanel, settle } = await setup({ ...medium, status: 'stopped' });
     await openPanel();
     await key('Enter');
     await settle();
