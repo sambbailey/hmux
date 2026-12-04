@@ -53,14 +53,15 @@ impl TicketEngine {
         self.with_db(|db| {
             let cap = config::load(db, project)?.reviewer_max_concurrent as usize;
             let runs = db.reviewing_runs(project)?;
-            let mut live = runs.iter().filter(|r| r.review_agent_id.is_some()).count();
+            let live = runs.iter().filter(|r| r.review_agent_id.is_some()).count();
+            let free = cap.saturating_sub(live);
             let mut claimed = Vec::new();
-            for r in runs.iter().filter(|r| r.review_agent_id.is_none()) {
-                if live >= cap {
-                    break;
-                }
+            for r in runs
+                .iter()
+                .filter(|r| r.review_agent_id.is_none())
+                .take(free)
+            {
                 db.set_review_agent(project, r.ticket_id, Some(STARTING))?;
-                live += 1;
                 claimed.push(r.ticket_id);
             }
             Ok(claimed)
