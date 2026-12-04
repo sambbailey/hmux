@@ -101,6 +101,27 @@ describe('GitPillComponent', () => {
     expect(got).toEqual(['changes', 'push']);
   });
 
+  it('hover opens the card and leaving closes it after a grace; click pins it', async () => {
+    const { fixture, el } = setup(status());
+    await settle(fixture);
+    el.dispatchEvent(new Event('pointerenter'));
+    await settle(fixture);
+    expect(el.querySelector('.card')).not.toBeNull();
+    el.dispatchEvent(new Event('pointerleave'));
+    await new Promise((r) => setTimeout(r, 250));
+    fixture.detectChanges();
+    expect(el.querySelector('.card')).toBeNull();
+    // Click while hovering pins it: it survives the pointer leaving.
+    el.dispatchEvent(new Event('pointerenter'));
+    await settle(fixture);
+    el.querySelector<HTMLButtonElement>('.pill')!.click();
+    await settle(fixture);
+    el.dispatchEvent(new Event('pointerleave'));
+    await new Promise((r) => setTimeout(r, 250));
+    fixture.detectChanges();
+    expect(el.querySelector('.card')).not.toBeNull();
+  });
+
   it('polls every 30 s', async () => {
     vi.useFakeTimers();
     try {

@@ -5,6 +5,8 @@ import { ago } from './notifications.service';
 
 /** Refresh period while the pill is visible. */
 export const GIT_POLL_MS = 30_000;
+/** Grace before a hover-opened card closes, so the pointer can cross to it. */
+const LEAVE_MS = 160;
 
 /**
  * Title-bar git pill for the workspace's main checkout: branch, commits
@@ -21,6 +23,8 @@ export const GIT_POLL_MS = 30_000;
     '(window:focus)': 'load()',
     '(document:pointerdown)': 'onDocPointer($event)',
     '(document:keydown.escape)': 'closeCard()',
+    '(pointerenter)': 'onEnter()',
+    '(pointerleave)': 'onLeave()',
   },
   template: `
     @if (status(); as s) {
@@ -103,6 +107,8 @@ export class GitPillComponent implements OnDestroy {
   protected readonly total = signal(0);
   protected readonly push = computed(() => (this.status() ? pushLabel(this.status()!) : { text: 'Push', enabled: false }));
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private pinned = false;
+  private leaveTimer: ReturnType<typeof setTimeout> | null = null;
   private inflight = false;
   private again = false;
   private readonly timer = setInterval(() => this.load(), GIT_POLL_MS);
@@ -120,7 +126,29 @@ export class GitPillComponent implements OnDestroy {
   }
 
   protected toggleCard(): void {
-    if (this.card()) return this.closeCard();
+    if (this.card() && this.pinned) return this.closeCard();
+    this.pinned = true;
+    this.showCard();
+  }
+
+  protected onEnter(): void {
+    this.clearLeave();
+    if (this.status() && !this.card()) this.showCard();
+  }
+
+  protected onLeave(): void {
+    if (this.pinned) return;
+    this.clearLeave();
+    this.leaveTimer = setTimeout(() => this.card.set(false), LEAVE_MS);
+  }
+
+  private clearLeave(): void {
+    if (this.leaveTimer) clearTimeout(this.leaveTimer);
+    this.leaveTimer = null;
+  }
+
+  private showCard(): void {
+    if (this.card()) return;
     this.card.set(true);
     this.commits.set([]);
     this.total.set(0);
@@ -138,6 +166,8 @@ export class GitPillComponent implements OnDestroy {
   }
 
   protected closeCard(): void {
+    this.pinned = false;
+    this.clearLeave();
     this.card.set(false);
   }
 
@@ -157,6 +187,7 @@ export class GitPillComponent implements OnDestroy {
 
   ngOnDestroy(): void {
     clearInterval(this.timer);
+    this.clearLeave();
   }
 
   /** Fetch now; a call during a fetch schedules one more after it. */
