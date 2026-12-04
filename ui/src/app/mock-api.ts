@@ -496,6 +496,7 @@ export class MockHmuxApi implements Api {
   async gitDeleteBranches(_w: string, names: string[]): Promise<BranchDeleteResult[]> {
     return names.map((name) => ({ name, hash: '0000000000000000000000000000000000000000', error: null }));
   }
+  async gitRenameBranch(_w: string, _old: string, _name: string): Promise<void> {}
   async gitDeleteRemoteBranch(_w: string, _name: string): Promise<void> {}
   async gitRestoreBranch(_w: string, _name: string, _hash: string): Promise<void> {}
   async gitSwitchBranch(_w: string, name: string, _create: boolean): Promise<void> {

@@ -49,6 +49,7 @@ async function setup(opts: { dirty?: boolean; graph?: GraphDto | null } = {}) {
     gitCommitFiles: vi.fn(async () => [{ path: 'src/a.ts', status: 'M', old: 'x\n', new: 'y\n' }]),
     gitDeleteBranches: vi.fn(async (_w: string, names: string[]) => names.map((name) => ({ name, hash: H(9) as string | null, error: null as string | null }))),
     gitRestoreBranch: vi.fn(async () => undefined),
+    gitRenameBranch: vi.fn(async (_w: string, _o: string, _n: string) => undefined),
     gitDeleteRemoteBranch: vi.fn(async (_w: string, _n: string) => undefined),
     boardState: vi.fn(async () => ({ tickets: [ticket(35, 'hmux/t-35-prefetch', 'Prefetch git log'), ticket(39, null, 'Notification opens ticket')] })),
   };
@@ -371,6 +372,46 @@ describe('GitViewComponent', () => {
       confirm(el, 'Delete').click();
       await flush(f);
       expect(api.gitDeleteBranches).toHaveBeenCalledWith('w1', ['hmux/t-35-prefetch']);
+    });
+  });
+
+  describe('rename', () => {
+    const start = async (f: Parameters<typeof flush>[0], el: HTMLElement, name: string) => {
+      (row(el, name).querySelector('.bren') as HTMLButtonElement).click();
+      await flush(f);
+      return el.querySelector('.bren-in') as HTMLInputElement;
+    };
+
+    it('the default branch has no rename button', async () => {
+      const { el } = await setup({ graph: many() });
+      expect(row(el, 'master').querySelector('.bren')).toBeNull();
+      expect(row(el, 'feature/x').querySelector('.bren')).toBeTruthy();
+    });
+
+    it('Enter renames and reloads; Esc cancels', async () => {
+      const { f, el, api } = await setup({ graph: many() });
+      let input = await start(f, el, 'feature/x');
+      expect(input.value).toBe('feature/x');
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await flush(f);
+      expect(el.querySelector('.bren-in')).toBeNull();
+      expect(api.gitRenameBranch).not.toHaveBeenCalled();
+      input = await start(f, el, 'feature/x');
+      input.value = 'feature/y';
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await flush(f);
+      expect(api.gitRenameBranch).toHaveBeenCalledWith('w1', 'feature/x', 'feature/y');
+      expect(api.gitGraph.mock.calls.length).toBeGreaterThan(1);
+    });
+
+    it('shows git\'s reason when the rename is rejected', async () => {
+      const { f, el, api } = await setup({ graph: many() });
+      api.gitRenameBranch.mockRejectedValueOnce(new Error("A branch named 'done/a' already exists."));
+      const input = await start(f, el, 'feature/x');
+      input.value = 'done/a';
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await flush(f);
+      expect(el.querySelector('.error')!.textContent).toContain("already exists");
     });
   });
 });

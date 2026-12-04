@@ -81,13 +81,22 @@ function initials(name: string): string {
               } @else {
                 <span class="bsel-gap"></span>
               }
-              <button type="button" class="br" [class.on]="selectedBranch() === b.name" [title]="b.name" (click)="pickBranch(b)">
-                <span class="bdot" [style.background]="branchColor(b)"></span>
-                <span class="bn mono">{{ b.name }}</span>
-                @if (b.current) { <span class="cur">HEAD</span> }
-                @if (mergeBadge(b); as mb) { <span class="mbadge" [class.merged]="mb === 'merged'" [title]="mergeTip(b)">{{ mb }}</span> }
-                <span class="bc mono">{{ counts(b) }}</span>
-              </button>
+              @if (renaming() === b.name) {
+                <input type="text" class="bren-in mono" aria-label="New branch name" spellcheck="false" autocomplete="off" [value]="b.name" (keydown.enter)="commitRename(b, $any($event.target).value)" (keydown.escape)="cancelRename($event)" (blur)="cancelRename()" />
+              } @else {
+                <button type="button" class="br" [class.on]="selectedBranch() === b.name" [title]="b.name" (click)="pickBranch(b)">
+                  <span class="bdot" [style.background]="branchColor(b)"></span>
+                  <span class="bn mono">{{ b.name }}</span>
+                  @if (b.current) { <span class="cur">HEAD</span> }
+                  @if (mergeBadge(b); as mb) { <span class="mbadge" [class.merged]="mb === 'merged'" [title]="mergeTip(b)">{{ mb }}</span> }
+                  <span class="bc mono">{{ counts(b) }}</span>
+                </button>
+                @if (b.name !== g.defaultBranch) {
+                  <button type="button" class="bren" [attr.aria-label]="'Rename branch ' + b.name" title="Rename branch" (click)="startRename(b)">
+                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 2.5l2 2M2 10l.5-2.5L8 2l2 2-5.5 5.5z"/></svg>
+                  </button>
+                }
+              }
               @if (selectable(b)) {
                 <button type="button" class="bdel" [attr.aria-label]="'Delete branch ' + b.name" title="Delete branch" (click)="requestDelete([b.name])">
                   <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true"><path d="M2 3h8M4.5 3V2h3v1M3 3l.5 7h5L9 3"/></svg>
@@ -337,6 +346,10 @@ function initials(name: string): string {
     .bdel { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: none; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: var(--hover); color: var(--text-3); }
     .brw:hover .bdel, .bdel:focus-visible { display: grid; }
     .brw:hover .bc { visibility: hidden; }
+    .bren { position: absolute; right: 28px; top: 50%; transform: translateY(-50%); display: none; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: var(--hover); color: var(--text-3); }
+    .brw:hover .bren, .bren:focus-visible { display: grid; }
+    .bren:hover { color: var(--text); background: var(--selected); }
+    .bren-in { flex: 1; min-width: 0; height: 26px; margin: 0 2px; padding: 0 8px; border: 1px solid var(--accent); border-radius: 6px; background: transparent; color: var(--text); font-size: calc(12px * var(--text-scale, 1)); }
     .bdel:hover { color: var(--danger); background: var(--selected); }
     .bbtn { min-height: 24px; padding: 0 9px; border: 1px solid var(--hairline); border-radius: 6px; background: transparent; color: var(--text-2); font-size: calc(11.5px * var(--text-scale, 1)); }
     .bbtn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
@@ -844,6 +857,46 @@ export class GitViewComponent implements OnDestroy {
     this.changed.emit();
     await this.reload();
     if (this.alive && errors.length) this.error.set(errors.join('\n'));
+  }
+
+  /** The branch being renamed inline. */
+  protected readonly renaming = signal<string | null>(null);
+
+  protected startRename(b: BranchDto): void {
+    this.error.set('');
+    this.renaming.set(b.name);
+    queueMicrotask(() => {
+      const el = this.host.nativeElement.querySelector<HTMLInputElement>('.bren-in');
+      el?.focus();
+      el?.select();
+    });
+  }
+
+  protected cancelRename(e?: Event): void {
+    e?.stopPropagation();
+    this.renaming.set(null);
+  }
+
+  protected async commitRename(b: BranchDto, value: string): Promise<void> {
+    const name = value.trim();
+    if (!name || name === b.name) {
+      this.renaming.set(null);
+      return;
+    }
+    this.renaming.set(null);
+    this.error.set('');
+    let err = '';
+    try {
+      await this.api.gitRenameBranch(this.workspaceId(), b.name, name);
+      if (this.selectedBranch() === b.name) this.selectedBranch.set(name);
+      this.picked.update((p) => new Set([...p].map((n) => (n === b.name ? name : n))));
+    } catch (e) {
+      err = e instanceof Error ? e.message : String(e);
+    }
+    if (!this.alive) return;
+    this.changed.emit();
+    await this.reload();
+    if (this.alive && err) this.error.set(`Rename failed: ${err}`);
   }
 
   /** Local non-default branches: merged into the default branch (ahead 0) or not. */

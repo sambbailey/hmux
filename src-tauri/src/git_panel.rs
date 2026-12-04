@@ -902,6 +902,52 @@ pub fn switch_branch(dir: &Path, name: &str, create: bool) -> Result<(), String>
     }
 }
 
+/// Is `name` a board-managed ticket branch (`hmux/t-<n>-slug`)? The board
+/// records these by name, so renaming one would orphan its ticket.
+fn is_ticket_branch(name: &str) -> bool {
+    name.strip_prefix("hmux/t-")
+        .and_then(|r| r.split('-').next())
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Rename local branch `old` to `new` (`git branch -m`). Validated like
+/// `switch_branch`; refuses an existing name, the default branch, and ticket
+/// branches (the board records them by name).
+pub fn rename_branch(dir: &Path, old: &str, new: &str) -> Result<(), String> {
+    let (old, new) = (old.trim(), new.trim());
+    let dir = root(dir).ok_or("not a git repository")?;
+    let dir = dir.as_path();
+    if old.is_empty() || old.starts_with('-') || !ref_exists(dir, &format!("refs/heads/{old}")) {
+        return Err(format!("No branch named '{old}'."));
+    }
+    if new.is_empty()
+        || new.starts_with('-')
+        || ok(dir, &["check-ref-format", "--branch", new]).is_err()
+    {
+        return Err(format!("'{new}' is not a valid branch name"));
+    }
+    if old == new {
+        return Err("The new name is the same as the old one.".into());
+    }
+    if ref_exists(dir, &format!("refs/heads/{new}")) {
+        return Err(format!("A branch named '{new}' already exists."));
+    }
+    if default_branch(dir).as_deref() == Some(old) {
+        return Err(format!("'{old}' is the default branch."));
+    }
+    if is_ticket_branch(old) {
+        return Err(format!(
+            "'{old}' belongs to a ticket; the board tracks it by name, so it cannot be renamed."
+        ));
+    }
+    let o = run(dir, &["branch", "-m", "--", old, new], TIMEOUT)?;
+    if o.ok {
+        Ok(())
+    } else {
+        Err(o.message())
+    }
+}
+
 /// Delete local branch `name` (even if unmerged; the UI confirms and offers
 /// Undo). Returns the tip it pointed at so `restore_branch` can bring it
 /// back. Refuses the checked-out and default branches; git itself refuses a
@@ -2201,5 +2247,41 @@ mod tests {
         let e = delete_remote_branch(d, "origin/keep").unwrap_err();
         assert!(e.to_lowercase().contains("den") || e.contains("rejected") || e.contains("failed"), "{e}");
         assert!(g(o.path(), &["branch"]).contains("keep"));
+    }
+
+    #[test]
+    fn renames_a_local_branch_with_validation() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        g(d, &["branch", "old"]);
+        g(d, &["branch", "taken"]);
+        rename_branch(d, "old", "feat/new").unwrap();
+        assert!(ref_exists(d, "refs/heads/feat/new"));
+        assert!(!ref_exists(d, "refs/heads/old"));
+        let e = rename_branch(d, "feat/new", "taken").unwrap_err();
+        assert!(e.contains("already exists"), "{e}");
+        for bad in ["", "-x", "a b", "a..b", "x.lock", "bad~name"] {
+            assert!(rename_branch(d, "feat/new", bad).unwrap_err().contains("not a valid"), "{bad}");
+        }
+        assert!(rename_branch(d, "ghost", "z").unwrap_err().contains("No branch"));
+        assert!(rename_branch(d, "feat/new", "feat/new").is_err());
+        assert!(rename_branch(d, "master", "main2").unwrap_err().contains("default branch"));
+        assert!(ref_exists(d, "refs/heads/master"));
+    }
+
+    #[test]
+    fn rename_current_branch_keeps_checkout_and_blocks_ticket_branches() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        g(d, &["switch", "-c", "wip"]);
+        rename_branch(d, "wip", "wip2").unwrap();
+        assert_eq!(g(d, &["branch", "--show-current"]), "wip2");
+        g(d, &["branch", "hmux/t-47-git-view"]);
+        let e = rename_branch(d, "hmux/t-47-git-view", "other").unwrap_err();
+        assert!(e.contains("ticket"), "{e}");
+        assert!(ref_exists(d, "refs/heads/hmux/t-47-git-view"));
+        // Not a ticket branch: `hmux/t-x` has no number.
+        g(d, &["branch", "hmux/t-x"]);
+        rename_branch(d, "hmux/t-x", "other").unwrap();
     }
 }
