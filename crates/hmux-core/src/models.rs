@@ -119,6 +119,29 @@ pub fn with_effort(args: &str, effort: Option<&str>) -> String {
     }
 }
 
+/// True when the user's `claude` flags already pass `--settings`.
+pub fn has_settings_flag(claude_args: &str) -> bool {
+    claude_args
+        .split_whitespace()
+        .any(|t| t == "--settings" || t.starts_with("--settings="))
+}
+
+/// `args` plus `--settings '{"theme":"dark"|"light"}'`: Claude Code's own
+/// colour theme for this process only (nothing is written to the user's
+/// Claude config). Left alone when the user's flags already pass `--settings`.
+pub fn with_claude_theme(args: &str, dark: bool) -> String {
+    let args = args.trim();
+    if has_settings_flag(args) {
+        return args.to_string();
+    }
+    let flag = if dark { "--settings '{\"theme\":\"dark\"}'" } else { "--settings '{\"theme\":\"light\"}'" };
+    if args.is_empty() {
+        flag.to_string()
+    } else {
+        format!("{args} {flag}")
+    }
+}
+
 /// `args` plus `--teammate-mode tmux` (agent-team teammates as tmux panes),
 /// unless the user's own flags already set a mode.
 pub fn with_teammate_mode(args: &str) -> String {
@@ -135,6 +158,18 @@ pub fn with_teammate_mode(args: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn claude_theme_flag_is_per_process_json() {
+        assert_eq!(with_claude_theme("", false), "--settings '{\"theme\":\"light\"}'");
+        assert_eq!(with_claude_theme("--verbose", true), "--verbose --settings '{\"theme\":\"dark\"}'");
+    }
+
+    #[test]
+    fn claude_theme_flag_yields_to_the_users_settings_flag() {
+        assert_eq!(with_claude_theme("--settings x.json", false), "--settings x.json");
+        assert_eq!(with_claude_theme("--settings=x.json -c", true), "--settings=x.json -c");
+    }
+
     use super::*;
 
     #[test]

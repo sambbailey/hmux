@@ -24,7 +24,7 @@ import { BoardConfirmService } from './board-confirm.service';
     :host { position: absolute; right: 16px; bottom: 12px; z-index: 6; width: min(440px, calc(100% - 32px)); pointer-events: none; }
     .stack {
       display: flex; flex-direction: column; max-height: 70vh; overflow: auto; pointer-events: auto;
-      border-radius: 8px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+      border-radius: 8px; box-shadow: 0 8px 28px color-mix(in srgb, var(--shade) 45%, transparent);
     }
   `,
 })

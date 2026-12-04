@@ -773,6 +773,7 @@ pub fn update_settings(
         crate::claude_skill_setup::apply_for(crate::FLAVOR, settings.hmux_skill)
             .map_err(|e| format!("{e:#}"))?;
     }
+    let theme_was = state.settings().theme;
     let saved = state
         .update_settings_with(settings, |enabled| {
             crate::statusline_setup::apply_for(crate::FLAVOR, &backup, enabled).map(|_| ())
@@ -783,8 +784,18 @@ pub fn update_settings(
             }
             format!("{e:#}")
         })?;
+    if saved.theme != theme_was {
+        crate::window_theme::apply(&app, &saved.theme);
+    }
     let _ = app.emit("settings-changed", saved.clone());
     Ok(saved)
+}
+
+/// The UI reports whether the OS appearance is dark. Used when the theme
+/// setting is `system`, so new Claude Code tabs launch with a matching theme.
+#[tauri::command]
+pub fn set_system_dark(state: State<'_, AppState>, dark: bool) {
+    state.set_system_dark(dark);
 }
 
 /// `"prod"` or `"dev"` (the UI shows a DEV tag for dev builds).
@@ -1390,7 +1401,7 @@ mod tests {
         let v = serde_json::to_value(SettingsDto::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark"})
         );
         let d: SettingsDto =
             serde_json::from_value(serde_json::json!({"claudeArgs": "--x", "fontSize": 15}))

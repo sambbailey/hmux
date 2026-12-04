@@ -175,4 +175,9 @@ describe('ProjectMenuComponent', () => {
     el.querySelector<HTMLElement>('.row.add')!.click();
     expect(host.adds).toBe(1);
   });
+
+  it('identity hues render through --ident-strength so Light/Nord can soften them', () => {
+    const css = (ProjectMenuComponent as unknown as { ɵcmp: { styles: string[] } }).ɵcmp.styles.join('').replaceAll('%NS%', '').replace(/\s+/g, ' ');
+    expect(css).toContain('color: color-mix(in oklab, var(--tint) var(--ident-strength), var(--text))');
+  });
 });

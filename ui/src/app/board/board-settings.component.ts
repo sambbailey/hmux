@@ -245,14 +245,14 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
     .reset:hover { color: var(--text); }
     code { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: calc(12px * var(--text-scale, 1)); }
     input[type='text'], input[type='number'], textarea {
-      color: var(--text); background: #0a0a0b; border: 1px solid var(--field-border); border-radius: 6px;
+      color: var(--text); background: var(--input-bg); border: 1px solid var(--field-border); border-radius: 6px;
       padding: 6px 8px; outline: none; font: inherit; box-sizing: border-box;
       transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
     }
     input.num { flex: none; width: 88px; font-variant-numeric: tabular-nums; }
     input.wide { flex: none; width: 240px; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: calc(12px * var(--text-scale, 1)); }
     textarea { width: 100%; resize: vertical; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: calc(12px * var(--text-scale, 1)); }
-    input:focus, textarea:focus { border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
+    input:focus, textarea:focus { border-color: var(--focus-border); box-shadow: 0 0 0 3px var(--focus-ring); }
     [aria-invalid='true'] { border-color: var(--danger) !important; }
     .cols { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
     .cols input { width: 100%; }
@@ -265,11 +265,11 @@ type KeyState = { kind: 'saving' } | { kind: 'saved' };
     .vars code { color: var(--text-2); }
     .switch {
       flex: none; position: relative; width: 32px; height: 18px; padding: 0; border: none; border-radius: 9px;
-      background: #2c2c32; transition: background-color 120ms var(--ease);
+      background: var(--switch-off); transition: background-color 120ms var(--ease);
     }
     .switch span {
-      position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff;
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4); transition: transform 120ms var(--ease);
+      position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--switch-knob);
+      box-shadow: 0 1px 2px color-mix(in srgb, var(--shade) 40%, transparent); transition: transform 120ms var(--ease);
     }
     .switch[aria-checked='true'] { background: var(--accent-fill); }
     .switch[aria-checked='true'] span { transform: translateX(14px); }

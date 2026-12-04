@@ -28,11 +28,11 @@ import { GaugeRingComponent } from './gauge-ring.component';
   `,
   styles: `
     :host { display: flex; flex: none; align-items: center; }
-    .ctx { gap: 6px; --lvl: #ededef; }
+    .ctx { gap: 6px; --lvl: var(--text); }
     /* Not interactive: no hover border like the pickers' pills. */
     .ctx:hover { border-color: var(--border); }
-    .ctx.warn { --lvl: #f5a524; }
-    .ctx.danger { --lvl: #ef6a6f; }
+    .ctx.warn { --lvl: var(--st-needs-you); }
+    .ctx.danger { --lvl: var(--danger); }
     .pct { color: var(--text); font-variant-numeric: tabular-nums; }
     .ctx.warn .pct, .ctx.danger .pct { color: var(--lvl); }
     .label { color: var(--text-3); }

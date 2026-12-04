@@ -45,6 +45,7 @@ import { SettingsPanelComponent, SettingsSection } from './settings-panel.compon
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
 import { DEFAULT_SETTINGS, uiTextScale } from './settings';
+import { applyTheme, mirrorTheme, readStoredTheme, resolveTheme, systemPrefersDark, watchSystemDark, type ResolvedTheme, type ThemeId } from './theme';
 import { NotificationsComponent } from './notifications.component';
 import { NotificationCenter } from './notifications.service';
 
@@ -392,7 +393,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
             } @else {
             <div class="pane-body" [class.footed]="showsModel(a)">
               @for (k of [paneKey(a.id)]; track k) {
-                <hmx-terminal-pane #pane [agentId]="a.id" [fontSize]="settings().fontSize" />
+                <hmx-terminal-pane #pane [agentId]="a.id" [fontSize]="settings().fontSize" [theme]="resolvedTheme()" />
               }
             </div>
             }
@@ -442,7 +443,8 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
             [workspaces]="workspaces()"
             [initialSection]="settingsSection()"
             [initialBoardWorkspace]="workspace()!.id"
-            (saved)="settings.set($event)"
+            (saved)="settings.set($event); themePreview.set(null)"
+            (themePreview)="themePreview.set($event)"
             (close)="settingsOpen.set(false)"
           />
         }
@@ -504,8 +506,8 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
         flex: 1; min-width: 0; height: 100%; box-sizing: border-box;
         display: flex; align-items: center; gap: 2px;
         overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: none;
-        --fl: #000; --fr: #000;
-        mask-image: linear-gradient(to right, var(--fl), #000 24px, #000 calc(100% - 24px), var(--fr));
+        --fl: #000; --fr: #000; /* theme-ok: alpha mask, not a colour */
+        mask-image: linear-gradient(to right, var(--fl), #000 24px, #000 calc(100% - 24px), var(--fr)); /* theme-ok */
       }
       .tabs::-webkit-scrollbar { display: none; }
       .tabs.fade-l { --fl: transparent; }
@@ -516,9 +518,9 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
       }
       .thumb {
         position: absolute; top: 0; height: 100%; border-radius: 1px;
-        background: rgba(255, 255, 255, 0.12); transition: background-color 120ms var(--ease);
+        background: color-mix(in srgb, var(--wash) 12%, transparent); transition: background-color 120ms var(--ease);
       }
-      .tabs-wrap:hover .thumb { background: rgba(255, 255, 255, 0.24); }
+      .tabs-wrap:hover .thumb { background: color-mix(in srgb, var(--wash) 24%, transparent); }
       .tab {
         --icon-cut: var(--pane-bg);
         position: relative; flex: none; box-sizing: border-box;
@@ -544,7 +546,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
       .elapsed { font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); font-variant-numeric: tabular-nums; }
       .pill {
         min-width: 16px; box-sizing: border-box; padding: 0 5px; border-radius: 999px; text-align: center;
-        background: var(--st-needs-you); color: #0a0a0b; font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; line-height: calc(16px * var(--text-scale, 1));
+        background: var(--st-needs-you); color: var(--on-needs-you); font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; line-height: calc(16px * var(--text-scale, 1));
       }
       .check { color: var(--st-done); }
       /* × overlays the tab's right end on hover (no reserved gap), on the tab's own fill. */
@@ -555,7 +557,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
         opacity: 0; transition: opacity 120ms var(--ease), background-color 120ms var(--ease), color 120ms var(--ease);
       }
       .tab:hover .close { opacity: 1; }
-      .close:hover { background: #26262b; color: var(--text); }
+      .close:hover { background: var(--hover-strong); color: var(--text); }
       .tab.editing { padding-right: 12px; }
       .rename {
         flex: 1; min-width: 0; width: 140px; padding: 2px 4px; margin: 0 -4px; font-size: inherit;
@@ -574,11 +576,11 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
         transition: border-color 120ms var(--ease), color 120ms var(--ease);
       }
       .palette-btn .mono { font-size: calc(11px * var(--text-scale, 1)); }
-      .palette-btn:hover { border-color: #3a3a40; color: var(--text-2); }
+      .palette-btn:hover { border-color: var(--field-border); color: var(--text-2); }
       .toast {
         position: fixed; right: 16px; bottom: 64px; z-index: 50; display: flex; align-items: center; gap: 10px;
         max-width: 320px; padding: 10px 10px 10px 14px; border: 1px solid var(--border); border-radius: 10px;
-        background: var(--surface); color: var(--text); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+        background: var(--surface); color: var(--text); box-shadow: 0 8px 24px color-mix(in srgb, var(--shade) 45%, transparent);
         font-size: calc(13px * var(--text-scale, 1)); animation: toast-in 180ms var(--ease);
       }
       .toast-mark { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--st-done); }
@@ -625,7 +627,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
         min-height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--border); background: transparent;
         color: var(--text); font-weight: 500; transition: background-color 120ms var(--ease), border-color 120ms var(--ease);
       }
-      .secondary:hover { background: var(--hover); border-color: #3a3a40; }
+      .secondary:hover { background: var(--hover); border-color: var(--field-border); }
       .secondary:active { background: var(--selected); }
 
       /* First run */
@@ -640,18 +642,18 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
       .brand { display: block; margin-bottom: 4px; }
       .lede { margin: -4px 0 4px; color: var(--text-2); text-wrap: pretty; }
       input {
-        font: inherit; font-size: calc(13px * var(--text-scale, 1)); color: var(--text); background: #111113;
+        font: inherit; font-size: calc(13px * var(--text-scale, 1)); color: var(--text); background: var(--pop-bg);
         border: 1px solid var(--field-border); border-radius: 6px; padding: 4px 8px; outline: none;
         transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
       }
-      input:focus { border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
+      input:focus { border-color: var(--focus-border); box-shadow: 0 0 0 3px var(--focus-ring); }
       .primary {
         min-height: 30px; padding: 0 12px; border-radius: 8px; border: none; background: var(--primary-bg); color: var(--primary-fg);
         font-weight: 500; transition: background-color 120ms var(--ease);
       }
       .create .primary { margin-top: 4px; min-height: 34px; align-self: stretch; }
-      .primary:hover { background: #ffffff; }
-      .primary:active { background: #d6d6da; }
+      .primary:hover { background: var(--primary-hover); }
+      .primary:active { background: var(--primary-active); }
       .icon-btn:focus-visible, .close:focus-visible, .primary:focus-visible, .secondary:focus-visible,
       .palette-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       .error { flex: none; color: var(--danger); white-space: pre-wrap; padding: 8px 24px; font-size: calc(12px * var(--text-scale, 1)); border-bottom: 1px solid var(--hairline); }
@@ -707,7 +709,16 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly paletteOpen = signal(false);
   /** Wall clock for the running timers; ticks each second only while one is shown. */
   readonly now = signal(Date.now());
-  readonly settings = signal<SettingsDto>({ ...DEFAULT_SETTINGS });
+  /** Starts on the mirrored theme (not Dark) so the first settings-less frame keeps the pre-boot theme. */
+  readonly settings = signal<SettingsDto>({ ...DEFAULT_SETTINGS, theme: readStoredTheme() });
+  /** macOS is in dark appearance (live; drives the `system` theme). */
+  private readonly systemDark = signal(systemPrefersDark());
+  /** A theme being previewed in Settings' picker (not saved); null = show the saved one. */
+  protected readonly themePreview = signal<ThemeId | null>(null);
+  /** The theme the window and terminals render: preview, else saved, `system` resolved. */
+  protected readonly resolvedTheme = computed<ResolvedTheme>(() =>
+    resolveTheme((this.settingsOpen() ? this.themePreview() : null) ?? this.settings().theme, this.systemDark()),
+  );
   /** Claude plan usage (title-bar meter); null until any was observed. */
   readonly usage = signal<UsageDto | null>(null);
   /** Usage poll state for the card's footer. */
@@ -829,6 +840,14 @@ export class AppComponent implements OnInit, OnDestroy {
     effect(() => {
       document.documentElement.style.setProperty('--text-scale', String(uiTextScale(this.settings().fontSize)));
     });
+    // Theme: `<html data-theme>` always holds the resolved id (previews included).
+    effect(() => applyTheme(this.resolvedTheme()));
+    // The saved setting (never a preview) is mirrored for the next launch's pre-boot apply.
+    effect(() => mirrorTheme(this.settings().theme));
+    // macOS appearance: follow live; tell the backend so new Claude Code tabs launch matching.
+    const stopWatching = watchSystemDark((dark) => this.systemDark.set(dark));
+    this.unlisteners.push(stopWatching);
+    effect(() => void this.api.setSystemDark(this.systemDark()).catch(() => {}));
     // Tell the backend when the board or Settings covers the tabs, so a
     // pane under it still gets its toasts and banners.
     effect(() => {
@@ -1637,6 +1656,8 @@ export class AppComponent implements OnInit, OnDestroy {
     const active = document.activeElement;
     // The notifications panel takes the first Esc (closes itself).
     if (e.key === 'Escape' && active?.closest('hmx-notifications .panel')) return;
+    // An open dropdown takes the first Esc (closes itself; a theme preview reverts).
+    if (e.key === 'Escape' && active?.closest('hmx-select .panel')) return;
     if (e.key === 'Escape' && this.settingsOpen()) {
       if (typingInField(active) && !active?.closest('hmx-settings-panel')) return;
       e.preventDefault();

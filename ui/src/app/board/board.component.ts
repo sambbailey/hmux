@@ -117,7 +117,7 @@ function errText(e: unknown): string {
     /* Ticket/review modal: the shared .hmx-modal-backdrop values (see styles.css). */
     .modal-backdrop {
       position: fixed; inset: 0; z-index: 100; display: grid; place-items: center;
-      padding: 32px; box-sizing: border-box; background: rgba(0, 0, 0, 0.55);
+      padding: 32px; box-sizing: border-box; background: color-mix(in srgb, var(--shade) 55%, transparent);
       animation: modal-fade-in 140ms var(--ease);
     }
     @keyframes modal-fade-in { from { opacity: 0; } to { opacity: 1; } }

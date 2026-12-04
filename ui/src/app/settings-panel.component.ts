@@ -1,3 +1,4 @@
+import { THEMES, type ThemeId } from './theme';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -369,6 +370,17 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
             <h2>Appearance</h2>
             <div class="group">
               <div class="row">
+                <div class="text"><div class="label">Theme</div><div class="note">Colours across hmux, including terminals. System follows macOS. Claude Code tabs pick it up when (re)started.</div></div>
+                <hmx-select
+                  ariaLabel="Theme"
+                  [options]="themeOptions"
+                  [value]="local().theme"
+                  (changed)="patch({ theme: $any($event) })"
+                  (previewed)="themePreview.emit($any($event))"
+                  (previewEnded)="themePreview.emit(null)"
+                />
+              </div>
+              <div class="row">
                 <div class="text"><div class="label">Font size</div><div class="note">Text size across hmux, including terminals.</div></div>
                 <div class="stepper" role="group" aria-label="Font size">
                   <button type="button" aria-label="Decrease font size" [disabled]="local().fontSize <= fontMin"
@@ -401,14 +413,14 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
     /* The host is the backdrop (shared .hmx-modal-backdrop values): the pane stays mounted and visible behind it. */
     :host {
       position: fixed; inset: 0; z-index: 100; display: grid; place-items: center;
-      padding: 32px; box-sizing: border-box; background: rgba(0, 0, 0, 0.55);
+      padding: 32px; box-sizing: border-box; background: color-mix(in srgb, var(--shade) 55%, transparent);
       animation: fade-in 140ms var(--ease);
     }
     button { font: inherit; color: inherit; cursor: default; }
     .dialog {
       display: flex; width: min(1000px, 100%); height: min(720px, 100%); overflow: hidden;
       background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 14px;
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
+      box-shadow: 0 24px 64px color-mix(in srgb, var(--shade) 50%, transparent), 0 2px 8px color-mix(in srgb, var(--shade) 30%, transparent);
       outline: none; animation: pop-in 160ms var(--ease);
     }
     @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
@@ -416,7 +428,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
     .nav {
       flex: none; width: 220px; box-sizing: border-box; padding: 16px 10px; overflow: auto;
       display: flex; flex-direction: column; gap: 2px;
-      background: #0c0c0e; border-right: 1px solid var(--hairline);
+      background: var(--nav-bg); border-right: 1px solid var(--hairline);
       user-select: none; -webkit-user-select: none;
     }
     .title { padding: 4px 10px 12px; font-size: calc(15px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
@@ -466,20 +478,20 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
     code, .flags, .path, .version { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: calc(12px * var(--text-scale, 1)); }
     .label code { font-size: calc(12px * var(--text-scale, 1)); }
     input {
-      color: var(--text); background: #0a0a0b; border: 1px solid var(--field-border); border-radius: 6px;
+      color: var(--text); background: var(--input-bg); border: 1px solid var(--field-border); border-radius: 6px;
       padding: 6px 8px; outline: none; transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
     }
-    input:focus { border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
+    input:focus { border-color: var(--focus-border); box-shadow: 0 0 0 3px var(--focus-ring); }
     input[aria-invalid='true'] { border-color: var(--danger); }
     .preview { color: var(--text-2); overflow-wrap: anywhere; }
     .field-error { font-size: calc(12px * var(--text-scale, 1)); color: var(--danger); }
     .switch {
       flex: none; position: relative; width: 32px; height: 18px; padding: 0; border: none; border-radius: 9px;
-      background: #2c2c32; transition: background-color 120ms var(--ease);
+      background: var(--switch-off); transition: background-color 120ms var(--ease);
     }
     .switch span {
-      position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff;
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4); transition: transform 120ms var(--ease);
+      position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--switch-knob);
+      box-shadow: 0 1px 2px color-mix(in srgb, var(--shade) 40%, transparent); transition: transform 120ms var(--ease);
     }
     .switch[aria-checked='true'] { background: var(--accent-fill); }
     .switch[aria-checked='true'] span { transform: translateX(14px); }
@@ -494,9 +506,9 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
     .mark.ok { background: var(--st-done); }
     .reinstall {
       flex: none; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--field-border);
-      background: #1a1a1e; transition: background-color 120ms var(--ease);
+      background: var(--selected); transition: background-color 120ms var(--ease);
     }
-    .reinstall:hover:not(:disabled) { background: #232328; }
+    .reinstall:hover:not(:disabled) { background: var(--button-hover); }
     .reinstall:disabled { color: var(--text-3); }
     .version { color: var(--text-2); }
     button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -514,6 +526,8 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   /** A save succeeded (newest only). */
   readonly saved = output<SettingsDto>();
   readonly close = output<void>();
+  /** A theme being previewed from the picker (arrow keys; not saved), or null to drop it. */
+  readonly themePreview = output<ThemeId | null>();
   /** The section to open on (default Agents). */
   readonly initialSection = input<SettingsSection | undefined>(undefined);
   /** Projects for the Board section's picker. */
@@ -528,6 +542,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   protected readonly compactAt = computed(() => this.local().autoCompactThreshold ?? 90);
   protected readonly fontMax = FONT_MAX;
   protected readonly maxArgs = MAX_ARGS;
+  protected readonly themeOptions: SelectOption[] = THEMES.map((t) => ({ value: t.id, label: t.label }));
   protected readonly defaultModelOptions: SelectOption[] = DEFAULT_MODEL_CHOICES.map((m) => ({
     value: m.value ?? '',
     label: m.label,

@@ -19,6 +19,7 @@ beforeEach(() => localStorage.removeItem(NOTIFICATIONS_KEY));
 class StubPane {
   agentId = input.required<string>();
   fontSize = input(13);
+  theme = input('dark');
   focus = vi.fn();
 }
 
@@ -84,9 +85,10 @@ function setup(
     getState: async () => state,
     appVersion: async () => '0.1.0 · abc1234',
     appFlavor: async () => 'prod',
+    setSystemDark: vi.fn(async () => {}),
     createWorkspace: async () => ({}),
     createAgent: async () => ({}),
-    getSettings: vi.fn(async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 13, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1 })),
+    getSettings: vi.fn(async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 13, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1, theme: 'dark' })),
     updateSettings: vi.fn(async (x: unknown) => x),
     hooksStatus: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
     reinstallHooks: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json' })),
@@ -1357,12 +1359,12 @@ describe('AppComponent', () => {
 
     it('font_size_sets_text_scale_on_the_document_root', async () => {
       const h = setup(twoAgents, {
-        getSettings: async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 15, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1 }),
+        getSettings: async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 15, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1, theme: 'dark' }),
       });
       const f = await render();
       const scale = () => Number(document.documentElement.style.getPropertyValue('--text-scale'));
       expect(scale()).toBeCloseTo(15 / 12, 4);
-      h['settings']({ claudeArgs: '', banners: true, sound: true, fontSize: 13, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1 });
+      h['settings']({ claudeArgs: '', banners: true, sound: true, fontSize: 13, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1, theme: 'dark' });
       await settle(f);
       expect(scale()).toBeCloseTo(13 / 12, 4);
       f.destroy();
@@ -1370,12 +1372,12 @@ describe('AppComponent', () => {
 
     it('passes_font_size_to_the_pane_and_follows_saves_and_events', async () => {
       const h = setup(twoAgents, {
-        getSettings: async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 15, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1 }),
+        getSettings: async () => ({ claudeArgs: '', banners: true, sound: true, fontSize: 15, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1, theme: 'dark' }),
       });
       const f = await render();
       const size = () => f.debugElement.query((d) => d.name === 'hmx-terminal-pane')!.componentInstance.fontSize();
       expect(size()).toBe(15);
-      h['settings']({ claudeArgs: '', banners: true, sound: true, fontSize: 17, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1 });
+      h['settings']({ claudeArgs: '', banners: true, sound: true, fontSize: 17, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1, theme: 'dark' });
       await settle(f);
       expect(size()).toBe(17);
       gear(f).click();
@@ -1384,10 +1386,84 @@ describe('AppComponent', () => {
       await settle(f);
       el(f).querySelector<HTMLButtonElement>('button[aria-label="Increase font size"]')!.click();
       await settle(f);
-      expect(h.api.updateSettings).toHaveBeenCalledWith({ claudeArgs: '', banners: true, sound: true, fontSize: 18, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1 });
+      expect(h.api.updateSettings).toHaveBeenCalledWith({ claudeArgs: '', banners: true, sound: true, fontSize: 18, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1, theme: 'dark' });
       gear(f).click();
       await settle(f);
       expect(size()).toBe(18);
+    });
+  });
+
+  describe('theme', () => {
+    const S = (theme: string) => ({ claudeArgs: '', banners: true, sound: true, fontSize: 13, hmuxStatusline: false, usageMeter: true, usageBackground: true, usagePollMins: 1, theme });
+    const el = (f: any) => f.nativeElement as HTMLElement;
+    const gear = (f: any) => el(f).querySelector<HTMLButtonElement>('.chrome button.settings')!;
+    const dataTheme = () => document.documentElement.dataset['theme'];
+    const paneTheme = (f: any) => f.debugElement.query((d: any) => d.name === 'hmx-terminal-pane')!.componentInstance.theme();
+    afterEach(() => {
+      localStorage.removeItem('hmux.theme');
+      delete document.documentElement.dataset['theme'];
+      vi.unstubAllGlobals();
+    });
+
+    it('settings theme overrides the stored mirror, and a settings-changed event flips it', async () => {
+      localStorage.setItem('hmux.theme', 'nord');
+      const h = setup(twoAgents, { getSettings: async () => S('light') });
+      const f = await render();
+      expect(dataTheme()).toBe('light');
+      expect(localStorage.getItem('hmux.theme')).toBe('light');
+      expect(paneTheme(f)).toBe('light');
+      h['settings'](S('dark'));
+      await settle(f);
+      expect(dataTheme()).toBe('dark');
+      expect(localStorage.getItem('hmux.theme')).toBe('dark');
+      expect(paneTheme(f)).toBe('dark');
+      f.destroy();
+    });
+
+    it('system follows matchMedia live, keeps the saved value, and tells the backend', async () => {
+      let on: ((e: { matches: boolean }) => void) | undefined;
+      let dark = true;
+      vi.stubGlobal('matchMedia', (q: string) => ({
+        matches: dark, media: q,
+        addEventListener: (_: string, cb: (e: { matches: boolean }) => void) => (on = cb),
+        removeEventListener: () => {},
+      }));
+      const h = setup(twoAgents, { getSettings: async () => S('system') });
+      const f = await render();
+      expect(dataTheme()).toBe('dark');
+      expect(localStorage.getItem('hmux.theme')).toBe('system');
+      expect(h.api.setSystemDark).toHaveBeenLastCalledWith(true);
+      dark = false;
+      on!({ matches: false });
+      await settle(f);
+      expect(dataTheme()).toBe('light');
+      expect(paneTheme(f)).toBe('light');
+      expect(localStorage.getItem('hmux.theme')).toBe('system');
+      expect(h.api.setSystemDark).toHaveBeenLastCalledWith(false);
+      f.destroy();
+    });
+
+    it('a previewed theme applies to the window and terminals without saving; closing restores the saved one', async () => {
+      const h = setup(twoAgents, { getSettings: async () => S('dark') });
+      const f = await render();
+      gear(f).click();
+      await settle(f);
+      Array.from(el(f).querySelectorAll<HTMLButtonElement>('.nav-item')).find((b) => b.textContent!.includes('Appearance'))!.click();
+      await settle(f);
+      el(f).querySelector<HTMLButtonElement>('hmx-select button[aria-label="Theme"]')!.click();
+      await settle(f);
+      const panel = el(f).querySelector<HTMLElement>('hmx-select .panel')!;
+      panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+      await settle(f);
+      expect(dataTheme()).toBe('nord');
+      expect(paneTheme(f)).toBe('nord');
+      expect(localStorage.getItem('hmux.theme')).toBe('dark');
+      expect(h.api.updateSettings).not.toHaveBeenCalled();
+      panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await settle(f);
+      expect(dataTheme()).toBe('dark');
+      expect(el(f).querySelector('hmx-settings-panel')).not.toBeNull();
+      f.destroy();
     });
   });
 

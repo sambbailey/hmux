@@ -77,7 +77,7 @@ const VERB_MS = 4000;
     .body { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 14px 14px; outline: none; }
     .foot { flex: none; display: flex; align-items: center; gap: 14px; min-height: 28px; padding: 0 14px; border-top: 1px solid var(--hairline); font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); font-family: ui-monospace, 'SF Mono', Menlo, monospace; }
     .foot:empty { display: none; }
-    .stuck, .running-tool { color: #c8a86b; }
+    .stuck, .running-tool { color: var(--tool-run); }
     .loading { padding: 14px 0; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
   `,
 })

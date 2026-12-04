@@ -51,7 +51,7 @@ const COLUMN: Partial<Record<TicketState, string>> = { backlog: 'Backlog', in_pr
     :host { display: block; width: 100%; box-sizing: border-box; margin-bottom: 8px; }
     .q {
       display: flex; flex-direction: column; border-radius: 8px; overflow: hidden;
-      background: #111113; border: 1px solid var(--field-border); animation: fade-in 160ms var(--ease);
+      background: var(--pop-bg); border: 1px solid var(--field-border); animation: fade-in 160ms var(--ease);
     }
     .q:focus { outline: none; }
     .q:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

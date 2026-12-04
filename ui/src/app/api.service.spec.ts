@@ -180,7 +180,7 @@ describe('HmuxApi', () => {
 
   it('settings commands invoke the right commands', async () => {
     const api = new HmuxApi();
-    const settings = { claudeArgs: '--x', banners: true, sound: false, fontSize: 14, hmuxStatusline: true, hmuxSkill: false, usageMeter: true, usageBackground: true, usagePollMins: 2, agentTeams: false, agentFolders: 'same' as const };
+    const settings = { claudeArgs: '--x', banners: true, sound: false, fontSize: 14, hmuxStatusline: true, hmuxSkill: false, usageMeter: true, usageBackground: true, usagePollMins: 2, agentTeams: false, agentFolders: 'same' as const, theme: 'dark' as const };
     await api.getSettings();
     await api.updateSettings(settings);
     await api.hooksStatus();

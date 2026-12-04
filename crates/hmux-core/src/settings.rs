@@ -28,6 +28,9 @@ pub const DEFAULT_AGENT_FOLDERS: &str = "same";
 pub const DEFAULT_AUTO_COMPACT_THRESHOLD: u8 = 90;
 pub const MIN_AUTO_COMPACT_THRESHOLD: u8 = 50;
 pub const MAX_AUTO_COMPACT_THRESHOLD: u8 = 95;
+/// UI themes. `system` follows the OS and resolves to dark or light in the UI.
+pub const THEMES: [&str; 4] = ["system", "dark", "light", "nord"];
+pub const DEFAULT_THEME: &str = "dark";
 /// Max length (in characters) of a remembered model/effort value.
 pub const MAX_PICK_LEN: usize = 100;
 
@@ -81,6 +84,8 @@ pub struct Settings {
     /// hooks and CLAUDE.md, and start with Claude Code's own model, effort and
     /// mode instead of hmux's remembered picks.
     pub use_default_settings: bool,
+    /// UI theme, one of [`THEMES`].
+    pub theme: String,
 }
 
 impl Default for Settings {
@@ -103,6 +108,7 @@ impl Default for Settings {
             auto_compact: true,
             auto_compact_threshold: DEFAULT_AUTO_COMPACT_THRESHOLD,
             use_default_settings: true,
+            theme: DEFAULT_THEME.into(),
         }
     }
 }
@@ -138,6 +144,13 @@ fn check_usage_poll_mins(m: u8) -> anyhow::Result<()> {
 fn check_claude_mode(m: &str) -> anyhow::Result<()> {
     if !CLAUDE_MODES.contains(&m) {
         return Err(anyhow!("unknown Claude permission mode {m}"));
+    }
+    Ok(())
+}
+
+fn check_theme(t: &str) -> anyhow::Result<()> {
+    if !THEMES.contains(&t) {
+        return Err(anyhow!("unknown theme {t}"));
     }
     Ok(())
 }
@@ -180,6 +193,7 @@ impl Settings {
         check_usage_poll_mins(self.usage_poll_mins)?;
         check_claude_mode(&self.claude_mode)?;
         check_agent_folders(&self.agent_folders)?;
+        check_theme(&self.theme)?;
         check_pick(self.claude_effort.as_deref())?;
         check_auto_compact_threshold(self.auto_compact_threshold)?;
         check_claude_args(&self.claude_args)
@@ -220,6 +234,9 @@ impl Settings {
         }
         if check_agent_folders(&s.agent_folders).is_err() {
             s.agent_folders = d.agent_folders;
+        }
+        if check_theme(&s.theme).is_err() {
+            s.theme = d.theme;
         }
         s.claude_effort = s.claude_effort.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
         if check_pick(s.claude_effort.as_deref()).is_err() {
@@ -304,11 +321,48 @@ mod tests {
     }
 
     #[test]
+    fn theme_defaults_to_dark() {
+        assert_eq!(Settings::default().theme, "dark");
+    }
+
+    #[test]
+    fn older_file_without_theme_is_dark() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, r#"{"sound": false}"#).unwrap();
+        let s = Settings::load(&p);
+        assert_eq!(s.theme, "dark");
+        assert!(!s.sound);
+    }
+
+    #[test]
+    fn unknown_theme_resets_alone_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, r#"{"theme": "solarized", "banners": false}"#).unwrap();
+        let s = Settings::load(&p);
+        assert_eq!(s.theme, "dark");
+        assert!(!s.banners);
+        std::fs::write(&p, r#"{"theme": "system"}"#).unwrap();
+        assert_eq!(Settings::load(&p).theme, "system");
+    }
+
+    #[test]
+    fn validate_accepts_each_theme_and_rejects_others() {
+        for t in THEMES {
+            assert!(Settings { theme: t.into(), ..Settings::default() }.validate().is_ok());
+        }
+        for t in ["", "Dark", "solarized"] {
+            assert!(Settings { theme: t.into(), ..Settings::default() }.validate().is_err());
+        }
+    }
+
+    #[test]
     fn serializes_camel_case() {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark"})
         );
     }
 
@@ -413,6 +467,7 @@ mod tests {
             auto_compact: false,
             auto_compact_threshold: 75,
             use_default_settings: false,
+            theme: "nord".into(),
         };
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);

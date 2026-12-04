@@ -1,3 +1,5 @@
+import { TERMINAL_THEMES } from './terminal-themes';
+import type { ResolvedTheme } from './theme';
 import {
   Component,
   ElementRef,
@@ -29,38 +31,6 @@ let focusedPane: string | null = null;
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
-
-/** Matches --pane-bg in styles.css. */
-export const PANE_BG = '#0a0a0b';
-
-/**
- * ANSI palette tied to the app tokens (styles.css): status amber, red,
- * green and accent blue, so agent output and the UI read as one system.
- * brightBlack (dim text) meets AA on the pane.
- */
-export const TERMINAL_THEME = {
-  background: PANE_BG,
-  foreground: '#dcdce0',
-  cursor: '#ededef',
-  cursorAccent: PANE_BG,
-  selectionBackground: 'rgba(120, 120, 140, 0.35)',
-  black: '#000000',
-  red: '#ef6a6f',
-  green: '#45c46e',
-  yellow: '#f5a524',
-  blue: '#4c8dff',
-  magenta: '#bc3fbc',
-  cyan: '#11a8cd',
-  white: '#e5e5e5',
-  brightBlack: '#7c7c85',
-  brightRed: '#ff6b6b',
-  brightGreen: '#62d987',
-  brightYellow: '#f5c451',
-  brightBlue: '#74a7ff',
-  brightMagenta: '#d670d6',
-  brightCyan: '#29b8db',
-  brightWhite: '#ededef',
-};
 
 /** ui-monospace resolves to SF Mono in WKWebView even where the name does not. */
 export const TERMINAL_FONT = 'ui-monospace, "SF Mono", Menlo, monospace';
@@ -99,12 +69,12 @@ export function quietTextInput(ta: HTMLTextAreaElement): void {
   `,
   styles: [
     `
-      :host { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; background: var(--pane-bg, #0a0a0b); }
+      :host { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; background: var(--pane-bg); }
       /* No padding or border: FitAddon measures this element. */
       .host { flex: 1; min-height: 0; padding: 0; border: 0; }
       .loading {
         position: absolute; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; gap: 10px;
-        pointer-events: none; color: var(--text-3); font: calc(12px * var(--text-scale, 1)) system-ui, sans-serif; background: var(--pane-bg, #0a0a0b);
+        pointer-events: none; color: var(--text-3); font: calc(12px * var(--text-scale, 1)) system-ui, sans-serif; background: var(--pane-bg);
       }
       .spinner {
         width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--text-3);
@@ -129,6 +99,8 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
   readonly agentId = input.required<string>();
   /** From Settings → Terminal; changes apply live (refit + resize). */
   readonly fontSize = input(13);
+  /** The resolved UI theme; the xterm palette follows it live. */
+  readonly theme = input<ResolvedTheme>('dark');
   readonly exited = signal(false);
   readonly error = signal<string | null>(null);
   /** True from creation until the pane shows something (first output, a failed
@@ -162,6 +134,12 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
 
   constructor() {
     effect(() => {
+      const palette = TERMINAL_THEMES[this.theme()];
+      const term = this.term;
+      if (!term || this.destroyed) return;
+      term.options.theme = palette;
+    });
+    effect(() => {
       const size = this.fontSize();
       const term = this.term;
       if (!term || this.destroyed || term.options.fontSize === size) return;
@@ -190,7 +168,7 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
       fontSize: this.fontSize(),
       lineHeight: 1.15,
       scrollback: 0,
-      theme: TERMINAL_THEME,
+      theme: TERMINAL_THEMES[this.theme()],
       // tmux owns the mouse (drag selects in copy mode); ⌥-drag makes a
       // native xterm selection instead, copied with ⌘C.
       macOptionClickForcesSelection: true,

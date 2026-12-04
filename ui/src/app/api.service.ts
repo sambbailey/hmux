@@ -3,6 +3,7 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import type { FileDropEvent } from './drop';
+import type { ThemeId } from './theme';
 import { ask, open } from '@tauri-apps/plugin-dialog';
 
 /**
@@ -344,6 +345,8 @@ export interface SettingsDto {
   autoCompactThreshold?: number;
   /** Claude tabs load your Claude Code settings, plugins, skills, hooks and CLAUDE.md, and start with its model, effort and mode. */
   useDefaultSettings?: boolean;
+  /** UI theme; `system` follows macOS (resolves to dark or light). */
+  theme: ThemeId;
 }
 /** One Claude plan rate-limit window. */
 export interface UsageWindowDto {
@@ -740,6 +743,10 @@ export class HmuxApi {
   /** Show a teammate (`paneId`) in the lead's terminal; `null` returns to the lead. */
   focusTeammate(agentId: string, paneId: string | null): Promise<void> {
     return invoke('focus_teammate', { agentId, paneId });
+  }
+  /** Tell the backend whether macOS is dark (new Claude Code tabs launch with a matching theme). */
+  setSystemDark(dark: boolean): Promise<void> {
+    return invoke<void>('set_system_dark', { dark });
   }
   getSettings(): Promise<SettingsDto> {
     return invoke<SettingsDto>('get_settings');

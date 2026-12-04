@@ -13,6 +13,7 @@ import { MODELS } from './model';
     [version]="version()"
     (saved)="onSaved($event)"
     (close)="closes = closes + 1"
+    (themePreview)="previews.push($event)"
     [workspaces]="workspaces"
     [initialSection]="initialSection"
     [initialBoardWorkspace]="initialBoardWorkspace"
@@ -23,6 +24,7 @@ class Host {
   version = signal<string | null>('0.1.0 · abc1234');
   saves: SettingsDto[] = [];
   closes = 0;
+  previews: (string | null)[] = [];
   workspaces = [{ id: 'w1', name: 'alpha' }, { id: 'w2', name: 'beta' }];
   initialSection: SettingsSection | undefined = undefined;
   initialBoardWorkspace: string | undefined = undefined;
@@ -228,12 +230,57 @@ describe('SettingsPanelComponent', () => {
     expect(row.textContent).toContain('toast');
   });
 
-  it('Appearance section holds the Font size control', async () => {
-    const { f, q } = setup();
+  it('Appearance section holds Theme above Font size', async () => {
+    const { f, q, el } = setup();
     await settle(f);
     await nav(f, 'Appearance');
     expect(q('h2').textContent!.trim()).toBe('Appearance');
-    expect(q('.label').textContent!.trim()).toBe('Font size');
+    expect(Array.from(el.querySelectorAll('.group > .row > .text > .label')).map((l) => l.textContent!.trim())).toEqual(['Theme', 'Font size']);
+  });
+
+  async function openTheme(f: any, q: any, el: HTMLElement) {
+    await settle(f);
+    await nav(f, 'Appearance');
+    q('hmx-select button[aria-label="Theme"]').click();
+    await settle(f);
+    expect(Array.from(el.querySelectorAll('.panel .row .label')).map((o) => o.textContent)).toEqual(['System', 'Dark', 'Light', 'Nord']);
+  }
+  const themeKey = async (f: any, el: HTMLElement, k: string) => {
+    el.querySelector<HTMLElement>('hmx-select .panel')!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    await settle(f);
+  };
+
+  it('picking a theme saves it immediately and shows Saved', async () => {
+    const { f, q, el, api, host } = setup();
+    await openTheme(f, q, el);
+    Array.from(el.querySelectorAll<HTMLElement>('.panel .row')).find((r) => r.querySelector('.label')!.textContent === 'Nord')!.click();
+    await settle(f);
+    expect(api.updateSettings).toHaveBeenCalledTimes(1);
+    expect(api.updateSettings).toHaveBeenCalledWith({ ...DEFAULT_SETTINGS, theme: 'nord' });
+    expect(host.saves.at(-1)!.theme).toBe('nord');
+    expect(q('.save-state').textContent).toContain('Saved');
+  });
+
+  it('previewing a theme with the arrow keys emits it and does not save; Escape drops it', async () => {
+    const { f, q, el, api, host } = setup();
+    await openTheme(f, q, el);
+    // Opens on Dark (saved); ↓ → Light, ↓ → Nord.
+    await themeKey(f, el, 'ArrowDown');
+    await themeKey(f, el, 'ArrowDown');
+    expect(host.previews).toEqual(['light', 'nord']);
+    expect(api.updateSettings).not.toHaveBeenCalled();
+    await themeKey(f, el, 'Escape');
+    expect(host.previews).toEqual(['light', 'nord', null]);
+    expect(api.updateSettings).not.toHaveBeenCalled();
+  });
+
+  it('Enter commits the previewed theme and saves it', async () => {
+    const { f, q, el, api } = setup();
+    await openTheme(f, q, el);
+    await themeKey(f, el, 'ArrowDown');
+    await themeKey(f, el, 'Enter');
+    expect(api.updateSettings).toHaveBeenCalledTimes(1);
+    expect(api.updateSettings).toHaveBeenCalledWith({ ...DEFAULT_SETTINGS, theme: 'light' });
   });
 
   it('steps the font size within 10–20', async () => {

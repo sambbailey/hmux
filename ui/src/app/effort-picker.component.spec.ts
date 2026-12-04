@@ -147,17 +147,17 @@ describe('EffortPickerComponent', () => {
   });
 
   it('uses_the_same_style_block_as_the_model_picker', () => {
-    const css = (c: unknown) => ((c as { ɵcmp: { styles: string[] } }).ɵcmp.styles ?? []).join('\n');
-    expect(PICKER_STYLES).toContain('#1f1f24');
+    const css = (c: unknown) => ((c as { ɵcmp: { styles: string[] } }).ɵcmp.styles ?? []).join('\n').replaceAll('%NS%', '');
+    expect(PICKER_STYLES).toContain('var(--row-active)');
     for (const c of [ModelPickerComponent, EffortPickerComponent]) {
       const s = css(c);
-      for (const rule of ['#1f1f24', 'height: 30px', 'position: fixed', 'margin-left: auto']) {
+      for (const rule of ['var(--row-active)', 'height: 30px', 'position: fixed', 'margin-left: auto']) {
         expect(s, `${c.name} has ${rule}`).toContain(rule);
       }
     }
     // One definition: the model picker no longer carries its own copy of the row rule.
-    const own = (ModelPickerComponent as unknown as { ɵcmp: { styles: string[] } }).ɵcmp.styles.join('\n');
-    expect(own.split('#1f1f24').length - 1).toBe(1);
+    const own = (ModelPickerComponent as unknown as { ɵcmp: { styles: string[] } }).ɵcmp.styles.join('\n').replaceAll('%NS%', '');
+    expect(own.split('var(--row-active)').length - 1).toBe(1);
   });
 
   it('check_stays_on_the_reported_level_while_a_pick_is_pending', async () => {

@@ -1,7 +1,7 @@
 # Built-in Themes: Design
 
 **Date:** 2026-12-03
-**Status:** Approved approach (owner decisions below); plan in `docs/superpowers/plans/2026-12-03-themes.md`.
+**Status:** Approved approach; owner decisions below, amended 2026-12-04 (System choice, per-process Claude Code theme, live arrow-key preview, lifted Nord); plan in `docs/superpowers/plans/2026-12-03-themes.md`.
 **Supersedes:** the "themes out of scope" line in `2026-11-28-agmen-settings-design.md`.
 
 ## Intent
@@ -10,7 +10,7 @@ Agmen (hmux) ships one dark look. Other apps people use beside it (editors, term
 
 ## Goals
 
-- Three themes: **Dark** (today's look, unchanged), **Light**, **Nord**.
+- Three themes: **Dark** (today's look, unchanged), **Light**, **Nord**, plus a **System** choice that follows macOS light/dark (resolves to Dark or Light, never Nord).
 - Every surface follows the theme: chrome, menus, popovers, settings, Claude (chat) tabs, board, transcript, and the xterm terminal palette.
 - Status colours (`--st-running`, `--st-needs-you`, `--st-done`, `--st-idle`, `--st-stopped`, `--danger`, `--accent-fill`, …) are tuned per theme so text and dots stay readable (WCAG AA: 4.5:1 for text, 3:1 for non-text marks) on that theme's backgrounds.
 - Choice persists in the existing settings file and applies at launch with no flash of the wrong theme.
@@ -19,16 +19,19 @@ Agmen (hmux) ships one dark look. Other apps people use beside it (editors, term
 ## Non-goals
 
 - User-defined or editable themes, theme import, per-project themes.
-- "Follow macOS appearance" (auto). Not requested; possible later (open question).
 - Changing the Dark look. Converting literals to variables must leave Dark pixel-identical (or within an alpha rounding of ≤ 0.01 where two near-identical washes are merged).
-- Theming Claude Code's own TUI colours inside terminal tabs (Claude Code picks its 24-bit colours from its own `/theme`; see Open questions).
+- Restyling Claude Code's own TUI beyond choosing its built-in dark or light theme (see *Claude Code terminal tabs*).
 
 ## Decisions (owner)
 
 1. Three fixed built-ins: Dark, Light, Nord. Why: parity with other apps.
 2. Status colours re-tuned per theme, not shared.
 3. xterm palette follows the UI theme.
-4. **Token swap.** `:root` in `ui/src/styles.css` stays Dark. `[data-theme='light']` and `[data-theme='nord']` blocks override the same CSS custom properties. The attribute lives on `<html>`.
+4. **System** (2026-12-04). A fourth choice, stored as `"theme": "system"`. The UI resolves it with `matchMedia('(prefers-color-scheme: dark)')` to `dark` or `light` (never Nord) and re-resolves live when macOS changes. `data-theme` on `<html>` always holds the *resolved* id. For System, Rust sets the native window appearance to follow the system (no override).
+5. **Claude Code tabs follow the resolved theme** (2026-12-04), per process, without touching the user's global config. See *Claude Code terminal tabs*.
+6. **Picker** (2026-12-04): stays the existing `hmx-select` dropdown, with live preview (see *Settings UI*). Options order: System, Dark, Light, Nord.
+7. **Nord** (2026-12-04): red/magenta/comment colours are lifted to meet AA as proposed under Palettes (not canonical Nord values).
+8. **Token swap.** `:root` in `ui/src/styles.css` stays Dark. `[data-theme='light']` and `[data-theme='nord']` blocks override the same CSS custom properties. The attribute lives on `<html>`.
 
 ## Approaches considered
 
@@ -63,24 +66,36 @@ Values with contrast against the theme's main backgrounds. A `scripts/check-them
 
 ### Applying the theme
 
-- `settings.json` gains `"theme": "dark" | "light" | "nord"` (default `dark`; unknown values on load fall back to `dark`, like every other field).
-- The UI sets `<html data-theme="…">` from settings (Dark removes nothing: `:root` already is Dark, but the attribute is still set for clarity) and mirrors the choice to `localStorage`.
-- **No flash:** `main.ts` applies the mirrored theme synchronously before Angular bootstraps (CSP forbids inline scripts in `index.html`). Rust also sets the native window background colour and macOS appearance (`set_theme`: Light → light, Dark/Nord → dark, which also fixes traffic-light and overlay title bar contrast) at startup, before the window is shown, and again on save.
+- `settings.json` gains `"theme": "system" | "dark" | "light" | "nord"` (default `dark`; unknown values on load fall back to `dark`, like every other field). `system` is valid in Rust and the UI validator.
+- The UI resolves the setting to a concrete id (`system` → `dark`/`light` via `matchMedia`, listening for `change`), sets `<html data-theme="…">` to the resolved id (Dark removes nothing: `:root` already is Dark, but the attribute is still set for clarity) and mirrors the **setting** (`system` included) to `localStorage`.
+- **No flash:** `main.ts` reads the mirrored setting, resolves it synchronously (for `system`, via `matchMedia`) and sets `data-theme` before Angular bootstraps (CSP forbids inline scripts in `index.html`). Rust also sets the native window background colour and macOS appearance (`set_theme`: Light → light, Dark/Nord → dark, which also fixes traffic-light and overlay title bar contrast; **System → `set_theme(None)`**, follow the system) at startup, before the window is shown, and again on save. For System the background colour is taken from the window's current system theme (dark `#0a0a0b` / light `#ffffff`).
+- Terminals receive the *resolved* theme as an input (like `fontSize`) and swap `term.options.theme` live.
+
+### Claude Code terminal tabs
+
+Claude Code tabs in a terminal draw with Claude Code's own 24-bit colours, which are unreadable on a white pane in its dark theme. hmux therefore launches each Claude Code process with `--settings '{"theme":"light"}'` when the resolved hmux theme is Light and `{"theme":"dark"}` otherwise (Nord = dark).
+
+- **Spike result (2026-12-04, Claude Code 2.1.336):** `theme` is a documented settings key valid in any settings file; `--settings <json>` is applied per session, above user/project files and below managed policy, and writes nothing to disk. This is the per-process mechanism. It does not touch `~/.claude.json` or `~/.claude/settings.json`. Not used: `COLORFGBG` (only drives Claude Code's `auto` choice, which may not be selected) and any global write.
+- Rust keeps the resolved theme: explicit themes come from settings; for `system` the UI reports the macOS appearance (`set_system_dark`), seeded at startup from the window theme.
+- The flag is added in `launch_args` (new tabs and restarts). Skipped when the user's own `claude` flags already contain `--settings`. Already-running Claude Code tabs keep the theme they launched with until restarted (a running process cannot be re-themed without writing global config); Settings notes this.
+- Managed (organisation) settings that pin `theme` still win; that is Claude Code's policy order.
 - Terminals receive the theme as an input (like `fontSize`) and swap `term.options.theme` live.
 
 ### Settings UI
 
-Settings → Appearance gains a **Theme** row above Font size, using the existing `hmx-select` (Dark / Light / Nord). Saves immediately, like every other setting.
+Settings → Appearance gains a **Theme** row above Font size, using the existing `hmx-select`, options in order **System, Dark, Light, Nord**. Committing a choice saves immediately, like every other setting.
+
+**Live preview** (generic, in `hmx-select`): the component gains optional `(previewed)` and `(previewEnded)` outputs. While the list is open, ArrowUp/ArrowDown/Home/End move the highlight and emit `previewed` with that option's value; the Theme row applies it to the whole window and terminals **without saving**. Enter or click commits (`changed`, saved). Escape, Tab or an outside click closes without committing and emits `previewEnded`, and the row reverts to the saved theme. Hover does not preview. Selects that do not bind the outputs behave exactly as before. A previewed theme never writes the `localStorage` mirror or the native window appearance until committed.
 
 ## Risks
 
-- **Claude Code TUI colours on Light.** Claude Code terminal tabs draw with their own 24-bit colours; in its dark theme some text is near-white and unreadable on a white pane. Mitigation is outside this feature (user sets Claude Code `/theme light`) unless the owner wants us to do more (open question).
+- **Claude Code TUI colours on Light.** Mitigated by the per-process `--settings` theme (see *Claude Code terminal tabs*). Residual: running tabs keep their launch theme until restarted; a managed policy `theme` wins.
 - **Missed literals** leave dark patches in Light. Mitigation: a literal scan in the same CI script fails on any new hex/rgba in component styles outside an allowlist.
 - **Angular component style budget** (`anyComponentStyle` warning at 7 kB): `color-mix(...)` strings are longer than hex; AppComponent is near its budget. Mitigation: move shared rules into `styles.css` as earlier features did.
 
-## Open questions (owner)
+## Open questions (owner): resolved 2026-12-04
 
-1. Add a fourth "System" choice that follows macOS light/dark? (Out of scope now.)
-2. On Light, should hmux nudge or set Claude Code's own theme for terminal tabs (e.g. pass a theme in the tab's environment/config), or leave it to the user with a note in Settings?
-3. Theme picker: plain dropdown (planned), or swatch cards showing a preview of each theme?
-4. Nord accuracy vs contrast: OK to lift Nord's red/magenta/comment colours to meet AA (planned), or keep canonical Nord values?
+1. Fourth "System" choice: **yes**, resolves to Dark or Light.
+2. Claude Code theme on Light: **hmux sets it per process** (not a global write, not a note).
+3. Picker: **existing dropdown** with live arrow-key preview, no swatch cards.
+4. Nord: **lift** red/magenta/comment colours to AA (as in Palettes).

@@ -98,7 +98,7 @@ let nextId = 0;
     :host { display: block; width: 100%; box-sizing: border-box; margin-bottom: 8px; }
     .q {
       display: flex; flex-direction: column; max-height: 55vh; border-radius: 8px; overflow: hidden;
-      background: #111113; border: 1px solid var(--field-border); animation: fade-in 160ms var(--ease);
+      background: var(--pop-bg); border: 1px solid var(--field-border); animation: fade-in 160ms var(--ease);
     }
     .q-body { flex: 1; min-height: 0; overflow-y: auto; }
     .q-head {

@@ -20,6 +20,10 @@ export interface SelectOption {
  * hmux's own dropdown (the native <select> popup ignores the theme): a
  * pill showing the chosen label that opens a themed panel below it, ✓ on
  * the current option. ↑/↓ + Enter pick, Esc closes, a click outside closes.
+ *
+ * Optional live preview (off unless bound): ↑/↓/Home/End emit `previewed` with
+ * the highlighted value (hover never does); closing without a pick (Esc, Tab,
+ * outside click, the trigger) emits `previewEnded`, a pick emits only `changed`.
  */
 @Component({
   selector: 'hmx-select',
@@ -74,13 +78,13 @@ export interface SelectOption {
     button { font: inherit; color: inherit; cursor: default; }
     .trigger {
       display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 10px; box-sizing: border-box;
-      font-size: calc(12.5px * var(--text-scale, 1)); color: var(--text); background: #0a0a0b;
+      font-size: calc(12.5px * var(--text-scale, 1)); color: var(--text); background: var(--input-bg);
       border: 1px solid var(--field-border); border-radius: 6px;
       transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
     }
     .trigger:disabled { opacity: 0.5; }
-    .trigger:hover:not(:disabled), .trigger.open { border-color: #5a5a63; }
-    .trigger:focus-visible { outline: none; border-color: #5a5a63; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
+    .trigger:hover:not(:disabled), .trigger.open { border-color: var(--focus-border); }
+    .trigger:focus-visible { outline: none; border-color: var(--focus-border); box-shadow: 0 0 0 3px var(--focus-ring); }
     .chev { flex: none; color: var(--text-3); transition: transform 160ms var(--ease); }
     .trigger.open .chev { transform: rotate(180deg); }
     .panel {
@@ -91,7 +95,7 @@ export interface SelectOption {
       display: flex; align-items: center; gap: 12px; min-height: 30px; padding: 0 10px; border-radius: 6px;
       color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1));
     }
-    .row.active { background: #1f1f24; color: var(--text); }
+    .row.active { background: var(--row-active); color: var(--text); }
     .label { flex: 1; white-space: nowrap; font-weight: 500; }
     .check { flex: none; color: var(--text-2); }
     @media (prefers-reduced-motion: reduce) { .chev { transition: none; } }
@@ -103,6 +107,11 @@ export class SelectComponent {
   readonly ariaLabel = input<string>('');
   readonly disabled = input<boolean>(false);
   readonly changed = output<string>();
+  /** The highlighted option moved by keyboard while open: its value (not committed). */
+  readonly previewed = output<string>();
+  /** The list closed without a pick after a preview: drop it. */
+  readonly previewEnded = output<void>();
+  private previewing = false;
 
   readonly open = signal(false);
   readonly active = signal(0);
@@ -138,11 +147,21 @@ export class SelectComponent {
   close(refocus = false): void {
     this.open.set(false);
     if (refocus) this.triggerRef().nativeElement.focus();
+    if (this.previewing) {
+      this.previewing = false;
+      this.previewEnded.emit();
+    }
   }
 
   choose(value: string): void {
+    this.previewing = false;
     this.close(true);
     this.changed.emit(value);
+  }
+
+  private preview(): void {
+    this.previewing = true;
+    this.previewed.emit(this.options()[this.active()].value);
   }
 
   protected onKeydown(e: KeyboardEvent): void {
@@ -150,15 +169,19 @@ export class SelectComponent {
     switch (e.key) {
       case 'ArrowDown':
         this.active.update((i) => (i + 1) % n);
+        this.preview();
         break;
       case 'ArrowUp':
         this.active.update((i) => (i - 1 + n) % n);
+        this.preview();
         break;
       case 'Home':
         this.active.set(0);
+        this.preview();
         break;
       case 'End':
         this.active.set(n - 1);
+        this.preview();
         break;
       case 'Enter':
       case ' ':

@@ -138,7 +138,7 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
       padding: 8px 10px; color: var(--text); border: 1px solid var(--field-border); border-radius: 6px;
       font-size: calc(13.5px * var(--text-scale, 1)); line-height: 1.5; resize: vertical;
     }
-    .field textarea:focus { border-color: #5a5a63; }
+    .field textarea:focus { border-color: var(--focus-border); }
     .grow { flex: 1; min-height: 120px; }
 
     .shots { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
@@ -148,7 +148,7 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
     .shot .ph { display: block; width: 100%; height: 100%; }
     .shot-remove {
       position: absolute; top: 2px; right: 2px; display: grid; place-items: center; width: 18px; height: 18px; padding: 0;
-      border: 0; border-radius: 50%; background: rgba(0, 0, 0, 0.6); color: #fff; opacity: 0;
+      border: 0; border-radius: 50%; background: var(--img-chip-bg); color: var(--img-chip-fg); opacity: 0;
     }
     .shot:hover .shot-remove, .shot-remove:focus-visible { opacity: 1; }
     .shot-add {

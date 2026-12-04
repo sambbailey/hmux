@@ -60,7 +60,7 @@ export const DRAWER_STYLES = `
     outline: none; display: flex; flex-direction: column; min-height: 0; overflow: hidden;
     width: min(1000px, 100%); height: min(720px, 100%); box-sizing: border-box;
     background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 14px;
-    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
+    box-shadow: 0 24px 64px color-mix(in srgb, var(--shade) 50%, transparent), 0 2px 8px color-mix(in srgb, var(--shade) 30%, transparent);
     animation: pop-in 160ms var(--ease);
     font-size: calc(12.5px * var(--text-scale, 1));
   }
@@ -97,7 +97,7 @@ export const DRAWER_STYLES = `
     width: 100%; box-sizing: border-box; padding: 6px 10px; color: var(--text); background: var(--pane-bg);
     border: 1px solid var(--field-border); border-radius: 6px; font: inherit; resize: vertical;
   }
-  textarea:focus { border-color: #5a5a63; outline: none; box-shadow: 0 0 0 3px rgba(237, 237, 239, 0.08); }
+  textarea:focus { border-color: var(--focus-border); outline: none; box-shadow: 0 0 0 3px var(--focus-ring); }
   button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 `;
 

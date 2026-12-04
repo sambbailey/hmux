@@ -6,7 +6,8 @@
     "start": "ng serve",
     "build": "ng build",
     "watch": "ng build --watch --configuration development",
-    "test": "ng test"
+    "test": "ng test",
+    "pretest": "node ../scripts/check-themes.mjs && node --test ../scripts/check-themes.test.mjs"
   },
   "private": true,
   "packageManager": "npm@10.9.9",

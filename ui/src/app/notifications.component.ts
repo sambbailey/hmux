@@ -80,7 +80,7 @@ import { AppNotification, NotificationCenter, ago } from './notifications.servic
     .bell:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .badge {
       position: absolute; top: 2px; right: 1px; min-width: 14px; height: 14px; padding: 0 3px; box-sizing: border-box;
-      border-radius: 7px; background: var(--st-needs-you); color: #fff;
+      border-radius: 7px; background: var(--st-needs-you); color: var(--on-badge);
       font-size: 9.5px; line-height: 14px; font-weight: 600; text-align: center; pointer-events: none;
     }
     /* white-space: the title bar (.chrome) is nowrap; without the reset the

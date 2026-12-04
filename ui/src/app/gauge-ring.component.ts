@@ -26,7 +26,7 @@ export function ringDash(pct: number): string {
   styles: `
     :host { display: flex; flex: none; }
     .ring { flex: none; display: block; }
-    .track { fill: none; stroke: #26262b; stroke-width: 2; }
+    .track { fill: none; stroke: var(--divider); stroke-width: 2; }
     .fill { fill: none; stroke: var(--lvl); stroke-width: 2; stroke-linecap: round; transition: stroke-dasharray 300ms var(--ease); }
   `,
 })

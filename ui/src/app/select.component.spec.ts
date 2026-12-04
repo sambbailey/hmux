@@ -84,3 +84,90 @@ describe('SelectComponent', () => {
     expect(trigger().textContent).toContain('Default (recommended)');
   });
 });
+
+@Component({
+  imports: [SelectComponent],
+  template: `<hmx-select ariaLabel="Theme" [options]="opts" value="a" (changed)="log.push('changed:' + $event)" (previewed)="log.push('preview:' + $event)" (previewEnded)="log.push('ended')" />`,
+})
+class PreviewHost {
+  opts = OPTS;
+  log: string[] = [];
+}
+
+describe('SelectComponent preview', () => {
+  async function setupPreview() {
+    const f = TestBed.createComponent(PreviewHost);
+    f.detectChanges();
+    await f.whenStable();
+    const el: HTMLElement = f.nativeElement;
+    const settle = async () => {
+      f.detectChanges();
+      await f.whenStable();
+    };
+    const open = async () => {
+      el.querySelector<HTMLButtonElement>('button.trigger')!.click();
+      await settle();
+    };
+    const key = async (k: string) => {
+      el.querySelector<HTMLElement>('.panel')!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+      await settle();
+    };
+    return { f, el, settle, open, key, log: f.componentInstance.log };
+  }
+
+  it('arrow keys, Home and End preview the highlighted option; opening alone does not', async () => {
+    const { open, key, log } = await setupPreview();
+    await open();
+    expect(log).toEqual([]);
+    await key('ArrowDown');
+    await key('ArrowUp');
+    await key('End');
+    await key('Home');
+    expect(log).toEqual(['preview:b', 'preview:a', 'preview:b', 'preview:']);
+  });
+
+  it('hover does not preview', async () => {
+    const { el, open, settle, log } = await setupPreview();
+    await open();
+    el.querySelectorAll<HTMLElement>('.panel .row')[2].dispatchEvent(new Event('pointerenter'));
+    await settle();
+    expect(log).toEqual([]);
+  });
+
+  it('Enter and click commit without previewEnded', async () => {
+    const p = await setupPreview();
+    await p.open();
+    await p.key('ArrowDown');
+    await p.key('Enter');
+    expect(p.log).toEqual(['preview:b', 'changed:b']);
+    p.log.length = 0;
+    await p.open();
+    await p.key('ArrowUp');
+    p.el.querySelectorAll<HTMLElement>('.panel .row')[0].click();
+    await p.settle();
+    expect(p.log).toEqual(['preview:', 'changed:']);
+  });
+
+  it('Escape, Tab and an outside click end the preview without committing', async () => {
+    for (const how of ['Escape', 'Tab', 'outside']) {
+      const p = await setupPreview();
+      await p.open();
+      await p.key('ArrowDown');
+      if (how === 'outside') {
+        document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        await p.settle();
+      } else {
+        await p.key(how);
+      }
+      expect(p.log, how).toEqual(['preview:b', 'ended']);
+      p.f.destroy();
+    }
+  });
+
+  it('closing without ever previewing emits nothing', async () => {
+    const p = await setupPreview();
+    await p.open();
+    await p.key('Escape');
+    expect(p.log).toEqual([]);
+  });
+});

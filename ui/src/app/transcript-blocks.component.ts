@@ -71,14 +71,14 @@ const PROMPT_LINES = 6;
   styles: `
     :host { display: block; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); }
     .hidden-note { padding: 6px 0; color: var(--text-3); font-style: italic; }
-    .prompt { background: var(--field-bg, rgba(255,255,255,.05)); border-radius: 6px; padding: 8px 12px; margin: 4px 0 10px; color: var(--text); cursor: text; transition: background-color 120ms var(--ease); }
-    .prompt:hover { background: var(--field-bg-hover, rgba(255,255,255,.09)); }
+    .prompt { background: var(--wash-5); border-radius: 6px; padding: 8px 12px; margin: 4px 0 10px; color: var(--text); cursor: text; transition: background-color 120ms var(--ease); }
+    .prompt:hover { background: color-mix(in srgb, var(--wash) 9%, transparent); }
     .prompt-text { white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
     .prompt.open .prompt-text { display: block; -webkit-line-clamp: unset; }
     button { font: inherit; color: var(--text-3); background: transparent; border: 0; padding: 2px 0; cursor: default; text-align: left; }
     button:hover { color: var(--text); }
     .text-block { color: var(--text); padding: 8px 12px; border-radius: 6px; cursor: text; transition: background-color 120ms var(--ease); }
-    .text-block:hover { background: var(--field-bg, rgba(255,255,255,.05)); }
+    .text-block:hover { background: var(--wash-5); }
     .prompt-text, .thinking-text, .call-result, .call-text, .d-text { cursor: text; }
     .thinking { color: var(--text-3); padding: 2px 0; }
     .thinking summary { cursor: default; }
@@ -87,27 +87,27 @@ const PROMPT_LINES = 6;
     .group-head { color: var(--text-3); }
     .chev { display: inline-block; width: 12px; }
     .call { display: block; width: 100%; padding: 2px 0 0 14px; color: var(--text); cursor: default; }
-    .dot { color: #6bb27b; }
-    .dot.run { color: #c8a86b; }
+    .dot { color: var(--tool-ok); }
+    .dot.run { color: var(--tool-run); }
     .name { font-weight: 600; }
     .arg { color: var(--text-2); overflow-wrap: anywhere; }
     .call-result { padding: 0 0 2px 28px; color: var(--text-3); white-space: pre-wrap; overflow-wrap: anywhere; }
     .call-result.err { color: var(--danger); }
-    .call-text { margin: 2px 0 2px 28px; padding: 6px 8px; background: rgba(255,255,255,.04); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); font: inherit; }
+    .call-text { margin: 2px 0 2px 28px; padding: 6px 8px; background: color-mix(in srgb, var(--wash) 4%, transparent); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); font: inherit; }
     .show-more { margin-left: 28px; }
     /* A file change: numbered lines, additions green, removals red. */
     .diff {
       margin: 4px 0 4px 28px; max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: 4px;
-      background: rgba(255, 255, 255, 0.02); font: inherit; line-height: 1.55;
+      background: color-mix(in srgb, var(--wash) 2%, transparent); font: inherit; line-height: 1.55;
     }
     .d-row { display: flex; min-width: max-content; white-space: pre; }
     .d-no { flex: none; width: 40px; padding-right: 8px; text-align: right; color: var(--text-3); opacity: 0.7; user-select: none; -webkit-user-select: none; }
     .d-sign { flex: none; width: 14px; color: var(--text-3); user-select: none; -webkit-user-select: none; }
     .d-text { flex: 1; padding-right: 12px; color: var(--text-2); }
-    .d-row[data-kind='add'] { background: rgba(69, 196, 110, 0.13); }
-    .d-row[data-kind='add'] .d-text, .d-row[data-kind='add'] .d-sign { color: #b9ecc8; }
-    .d-row[data-kind='del'] { background: rgba(239, 106, 111, 0.12); }
-    .d-row[data-kind='del'] .d-text, .d-row[data-kind='del'] .d-sign { color: #f3b8ba; }
+    .d-row[data-kind='add'] { background: color-mix(in srgb, var(--st-done) 13%, transparent); }
+    .d-row[data-kind='add'] .d-text, .d-row[data-kind='add'] .d-sign { color: var(--diff-add-fg); }
+    .d-row[data-kind='del'] { background: color-mix(in srgb, var(--danger) 12%, transparent); }
+    .d-row[data-kind='del'] .d-text, .d-row[data-kind='del'] .d-sign { color: var(--diff-del-fg); }
     .d-gap { padding-left: 54px; color: var(--text-3); line-height: 1.3; user-select: none; -webkit-user-select: none; }
   `,
 })
