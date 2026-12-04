@@ -936,6 +936,35 @@ pub fn delete_branch(dir: &Path, name: &str) -> Result<String, String> {
     }
 }
 
+/// One branch's outcome in a batch delete: the tip it pointed at (for Undo)
+/// or why it could not be deleted.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct BranchDeleteResult {
+    pub name: String,
+    pub hash: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Delete several local branches, applying `delete_branch`'s guards to each.
+/// A failure is reported for that branch only; the rest still run.
+pub fn delete_branches(dir: &Path, names: &[String]) -> Vec<BranchDeleteResult> {
+    names
+        .iter()
+        .map(|name| match delete_branch(dir, name) {
+            Ok(hash) => BranchDeleteResult {
+                name: name.clone(),
+                hash: Some(hash),
+                error: None,
+            },
+            Err(e) => BranchDeleteResult {
+                name: name.clone(),
+                hash: None,
+                error: Some(e),
+            },
+        })
+        .collect()
+}
+
 /// Undo of `delete_branch`: recreate `name` at `hash`.
 pub fn restore_branch(dir: &Path, name: &str, hash: &str) -> Result<(), String> {
     let name = name.trim();
@@ -1989,6 +2018,31 @@ mod tests {
         assert!(switch_branch(d, "bad name", true).is_err());
         assert!(switch_branch(d, "-x", true).is_err());
         assert!(switch_branch(d, "nope", false).is_err());
+    }
+
+    #[test]
+    fn delete_branches_reports_failures_and_continues() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        switch_branch(d, "a", true).unwrap();
+        switch_branch(d, "master", false).unwrap();
+        switch_branch(d, "b", true).unwrap();
+        commit_file(d, "b.txt", "b\n");
+        // On "b": "b" is checked out, "master" is default, "nope" is missing.
+        let names: Vec<String> = ["master", "a", "nope", "b"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let r = delete_branches(d, &names);
+        assert_eq!(r.len(), 4);
+        assert!(r[0].error.as_deref().unwrap().contains("default"));
+        assert!(r[1].error.is_none() && r[1].hash.is_some());
+        assert!(r[2].error.is_some());
+        assert!(r[3].error.as_deref().unwrap().contains("checked out"));
+        assert!(!ref_exists(d, "refs/heads/a"));
+        assert!(ref_exists(d, "refs/heads/b"));
+        restore_branch(d, "a", r[1].hash.as_deref().unwrap()).unwrap();
+        assert!(ref_exists(d, "refs/heads/a"));
     }
 
     #[test]
