@@ -17,6 +17,8 @@ pub const NO_SUMMARY_NUDGE: &str = "Submit again with a summary: what changed an
 
 pub const SUB_RUNNING_CHECKS: &str = "running checks";
 pub const SUB_MERGING: &str = "merging";
+/// A reviewer agent is reviewing the ticket in Review.
+pub const SUB_REVIEWING: &str = "reviewing";
 
 /// Kind prefix of a stored `blocked_reason` (`"<kind>: <detail>"`).
 pub fn block_kind(reason: &str) -> &str {
@@ -81,6 +83,18 @@ pub enum Input {
     },
     /// The owner stopped the ticket's tab.
     OwnerStopped,
+    /// The reviewer passed the ticket.
+    ReviewPass {
+        summary: String,
+    },
+    /// The reviewer sent the ticket back to its agent.
+    ReviewSendBack {
+        notes: String,
+    },
+    /// The reviewer tab died or ended without a verdict.
+    ReviewerFailed {
+        error: String,
+    },
 }
 
 impl Input {
@@ -108,6 +122,9 @@ impl Input {
             Input::Resume { .. } => "resume",
             Input::OwnerReply { .. } => "owner_reply",
             Input::OwnerStopped => "owner_stopped",
+            Input::ReviewPass { .. } => "review_pass",
+            Input::ReviewSendBack { .. } => "review_send_back",
+            Input::ReviewerFailed { .. } => "reviewer_failed",
         }
     }
 }
@@ -119,6 +136,10 @@ pub enum Effect {
     Prompt(String, Option<String>),
     RunChecks,
     Merge,
+    /// Start the read-only reviewer tab for the ticket in Review.
+    StartReviewer,
+    /// Stop and archive the ticket's reviewer tab (no-op without one).
+    StopReviewer,
     ArchiveTab,
     RemoveWorktree {
         delete_branch: bool,
@@ -141,6 +162,7 @@ pub enum Effect {
 pub struct RunDelta {
     pub nudges: Option<u32>,
     pub check_failures: Option<u32>,
+    pub review_rounds: Option<u32>,
     /// Run outcome to record when the run ends.
     pub ended: Option<String>,
 }
@@ -187,7 +209,7 @@ fn not_allowed(t: &Ticket, input: &Input) -> MachineError {
 pub(super) fn busy(t: &Ticket) -> bool {
     matches!(
         t.sub_status.as_deref(),
-        Some(SUB_RUNNING_CHECKS) | Some(SUB_MERGING)
+        Some(SUB_RUNNING_CHECKS) | Some(SUB_MERGING) | Some(SUB_REVIEWING)
     )
 }
 
@@ -211,6 +233,27 @@ impl Step {
         self.to = to;
         self.sub_status = None;
         self.blocked_reason = None;
+    }
+
+    /// Into Review. With the reviewer on, the ticket waits in Review as
+    /// `reviewing` while a reviewer tab runs; the owner is notified on its
+    /// verdict instead.
+    fn enter_review(&mut self, cfg: &BoardConfig) {
+        self.go(TicketState::Review);
+        if cfg.reviewer_enabled {
+            self.sub_status = Some(SUB_REVIEWING.into());
+            self.effects.push(Effect::StartReviewer);
+        }
+    }
+
+    /// The reviewer is done without handing the ticket on: back to Review for
+    /// the owner, who is notified.
+    fn review_for_owner(&mut self, cfg: &BoardConfig) {
+        self.sub_status = None;
+        self.effects.push(Effect::StopReviewer);
+        if cfg.notify_on.contains(&TicketState::Review) {
+            self.effects.push(Effect::Notify(TicketState::Review));
+        }
     }
 
     fn block(&mut self, kind: &str, detail: &str) {
@@ -285,7 +328,8 @@ pub fn step(
             s.behind_base = false;
             s.base_conflicts.clear();
         }
-        if cfg.notify_on.contains(&s.to) {
+        let reviewing = s.sub_status.as_deref() == Some(SUB_REVIEWING);
+        if cfg.notify_on.contains(&s.to) && !reviewing {
             s.effects.push(Effect::Notify(s.to));
         }
     }
@@ -404,7 +448,7 @@ fn apply(
             s.event("submit", json!({"summary": summary}));
             if cfg.check_command.trim().is_empty() {
                 s.event("checks_skipped", json!({}));
-                s.go(Review);
+                s.enter_review(cfg);
                 Ok("submitted")
             } else {
                 s.sub_status = Some(SUB_RUNNING_CHECKS.into());
@@ -417,7 +461,7 @@ fn apply(
                 return Ok("");
             }
             s.event("checks_passed", json!({}));
-            s.go(Review);
+            s.enter_review(cfg);
             Ok("checks passed")
         }
         Input::ChecksFailed { output_tail } => {
@@ -494,6 +538,54 @@ fn apply(
             s.event("send_back", json!({"notes": notes}));
             s.prompt("send_back_prompt", Some(notes));
             Ok("sent back")
+        }
+        Input::ReviewPass { summary } => {
+            if !in_review || t.sub_status.as_deref() != Some(SUB_REVIEWING) {
+                return Ok("");
+            }
+            s.event(
+                "review_pass",
+                json!({"summary": summary, "auto_merge": cfg.reviewer_auto_merge}),
+            );
+            if cfg.reviewer_auto_merge {
+                s.sub_status = Some(SUB_MERGING.into());
+                s.effects.push(Effect::StopReviewer);
+                s.effects.push(Effect::Merge);
+            } else {
+                s.review_for_owner(cfg);
+            }
+            Ok("")
+        }
+        Input::ReviewSendBack { notes } => {
+            if !in_review || t.sub_status.as_deref() != Some(SUB_REVIEWING) {
+                return Ok("");
+            }
+            let rounds = run.map_or(0, |r| r.review_rounds);
+            if rounds >= cfg.reviewer_max_rounds {
+                s.event(
+                    "review_gave_up",
+                    json!({"notes": notes, "rounds": rounds, "max_rounds": cfg.reviewer_max_rounds}),
+                );
+                s.review_for_owner(cfg);
+                return Ok("");
+            }
+            s.resume_agent();
+            s.effects.push(Effect::StopReviewer);
+            s.run_delta.review_rounds = Some(rounds + 1);
+            s.event(
+                "review_send_back",
+                json!({"notes": notes, "round": rounds + 1, "max_rounds": cfg.reviewer_max_rounds}),
+            );
+            s.prompt("send_back_prompt", Some(notes));
+            Ok("sent back by reviewer")
+        }
+        Input::ReviewerFailed { error } => {
+            if !in_review || t.sub_status.as_deref() != Some(SUB_REVIEWING) {
+                return Ok("");
+            }
+            s.event("reviewer_failed", json!({"error": error}));
+            s.review_for_owner(cfg);
+            Ok("")
         }
         Input::BaseMoved { conflicts } => {
             if matches!(t.state, Backlog | Done) {
@@ -643,6 +735,9 @@ mod tests {
             check_failures,
             created_count: 0,
             reviewed_sha: None,
+            review_rounds: 0,
+            review_agent_id: None,
+            review_raised: 0,
         }
     }
 
@@ -1686,5 +1781,205 @@ mod tests {
         let busy_t = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
         let s = step(&busy_t, None, &cfg(), Input::OwnerStopped).unwrap();
         assert_eq!(s.to, TicketState::InProgress);
+    }
+
+    fn cfg_reviewer() -> BoardConfig {
+        BoardConfig {
+            reviewer_enabled: true,
+            ..cfg_checks()
+        }
+    }
+
+    fn reviewing() -> Ticket {
+        sub(TicketState::Review, SUB_REVIEWING)
+    }
+
+    fn run_rounds(rounds: u32) -> Run {
+        Run {
+            review_rounds: rounds,
+            ..run(0, 0)
+        }
+    }
+
+    #[test]
+    fn checks_passed_with_reviewer_enters_reviewing() {
+        let t = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
+        let s = step(&t, None, &cfg_reviewer(), Input::ChecksPassed).unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_REVIEWING));
+        assert_eq!(s.effects, vec![Effect::StartReviewer]);
+        assert!(!s.effects.contains(&Effect::Notify(TicketState::Review)));
+        assert!(has_event(&s, "checks_passed"));
+    }
+
+    #[test]
+    fn checks_passed_with_reviewer_off_is_unchanged() {
+        let t = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
+        let s = step(&t, None, &cfg_checks(), Input::ChecksPassed).unwrap();
+        assert_eq!(s.sub_status, None);
+        assert_eq!(s.effects, vec![Effect::Notify(TicketState::Review)]);
+    }
+
+    #[test]
+    fn checks_skipped_with_reviewer_goes_to_reviewing() {
+        let cfg = BoardConfig {
+            reviewer_enabled: true,
+            ..cfg()
+        };
+        let t = ticket(TicketState::InProgress);
+        let s = step(&t, None, &cfg, submit(true, false)).unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_REVIEWING));
+        assert_eq!(s.effects, vec![Effect::StartReviewer]);
+        assert!(has_event(&s, "checks_skipped"));
+    }
+
+    #[test]
+    fn review_pass_auto_merge_approves() {
+        let cfg = BoardConfig {
+            reviewer_auto_merge: true,
+            ..cfg_reviewer()
+        };
+        let s = step(
+            &reviewing(),
+            None,
+            &cfg,
+            Input::ReviewPass {
+                summary: "good".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGING));
+        assert_eq!(s.effects, vec![Effect::StopReviewer, Effect::Merge]);
+        assert!(has_event(&s, "review_pass"));
+    }
+
+    #[test]
+    fn review_pass_without_auto_merge_waits_for_owner() {
+        let s = step(
+            &reviewing(),
+            None,
+            &cfg_reviewer(),
+            Input::ReviewPass {
+                summary: "good".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.sub_status, None);
+        assert_eq!(
+            s.effects,
+            vec![Effect::StopReviewer, Effect::Notify(TicketState::Review)]
+        );
+        let ev = s.events.iter().find(|(k, _)| k == "review_pass").unwrap();
+        assert_eq!(ev.1["summary"], "good");
+        assert_eq!(ev.1["auto_merge"], false);
+        assert!(!s.effects.contains(&Effect::Merge));
+    }
+
+    #[test]
+    fn review_send_back_resumes_agent_and_counts_round() {
+        let s = step(
+            &reviewing(),
+            Some(&run_rounds(1)),
+            &cfg_reviewer(),
+            Input::ReviewSendBack {
+                notes: "fix x".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert_eq!(s.sub_status, None);
+        assert_eq!(
+            s.effects,
+            vec![Effect::StopReviewer, prompt("send_back_prompt", Some("fix x"))]
+        );
+        assert_eq!(s.run_delta.review_rounds, Some(2));
+        assert_eq!(s.run_delta.nudges, Some(0));
+        assert!(has_event(&s, "review_send_back"));
+    }
+
+    #[test]
+    fn review_send_back_at_cap_stays_in_review() {
+        let cfg = cfg_reviewer();
+        let s = step(
+            &reviewing(),
+            Some(&run_rounds(cfg.reviewer_max_rounds)),
+            &cfg,
+            Input::ReviewSendBack {
+                notes: "still bad".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.sub_status, None);
+        assert!(has_event(&s, "review_gave_up"));
+        assert!(!has_event(&s, "review_send_back"));
+        assert_eq!(s.run_delta.review_rounds, None);
+        assert_eq!(
+            s.effects,
+            vec![Effect::StopReviewer, Effect::Notify(TicketState::Review)]
+        );
+    }
+
+    #[test]
+    fn reviewer_failed_stops_and_notifies() {
+        let s = step(
+            &reviewing(),
+            None,
+            &cfg_reviewer(),
+            Input::ReviewerFailed {
+                error: "tab died".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.sub_status, None);
+        assert!(has_event(&s, "reviewer_failed"));
+        assert_eq!(
+            s.effects,
+            vec![Effect::StopReviewer, Effect::Notify(TicketState::Review)]
+        );
+    }
+
+    #[test]
+    fn verdict_ignored_when_not_reviewing() {
+        for t in [
+            ticket(TicketState::Review),
+            sub(TicketState::Review, SUB_MERGING),
+            ticket(TicketState::InProgress),
+            ticket(TicketState::Done),
+        ] {
+            for i in [
+                Input::ReviewPass {
+                    summary: "s".into(),
+                },
+                Input::ReviewSendBack { notes: "n".into() },
+                Input::ReviewerFailed { error: "e".into() },
+            ] {
+                let s = step(&t, None, &cfg_reviewer(), i).unwrap();
+                assert_noop(&t, &s);
+            }
+        }
+    }
+
+    #[test]
+    fn owner_actions_refused_while_reviewing() {
+        let t = reviewing();
+        for i in [
+            Input::Approve,
+            Input::ResetToBacklog,
+            Input::SendBack { notes: "n".into() },
+            Input::ManualMove {
+                to: TicketState::Done,
+            },
+            Input::ManualMove {
+                to: TicketState::Backlog,
+            },
+        ] {
+            assert!(not_allowed(step(&t, None, &cfg_reviewer(), i)));
+        }
+        assert!(busy(&t));
     }
 }

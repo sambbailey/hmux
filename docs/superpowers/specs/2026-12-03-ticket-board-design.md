@@ -314,9 +314,10 @@ integers shown as `T-<n>`.
 
 ## Later (slots kept, not built)
 
-- **Reviewer agent**: a state between checks-pass and Review where a separate
-  agent reviews the diff against the ticket and either passes or sends back with
-  notes. The engine's submit flow has one hook point for it.
+- **Reviewer agent**: built; see
+  `2026-12-04-ticket-reviewer-agent-design.md`. A ticket passing checks waits in
+  Review as `reviewing` while a read-only reviewer tab passes it, sends it back
+  or raises follow-up tickets. Off by default.
 - Planner agent for splitting tickets; dependencies between tickets.
 - Create PR instead of local merge.
 - Per-worktree ports and file copy (from `docs/ideas.md`).

@@ -120,6 +120,20 @@ pub struct BoardConfig {
     pub checks_failed_prompt: String,
     pub rebase_prompt: String,
     pub send_back_prompt: String,
+    /// Reviewer agent: reviews tickets that pass checks, before the owner.
+    pub reviewer_enabled: bool,
+    /// `None` = hmux's Claude-tab default.
+    pub reviewer_model: Option<String>,
+    pub reviewer_effort: Option<String>,
+    /// Merge to base when the reviewer passes. Off: the owner still approves.
+    pub reviewer_auto_merge: bool,
+    /// Send-backs per run before the ticket is left for the owner.
+    pub reviewer_max_rounds: u32,
+    /// Follow-up tickets one run's reviews may raise.
+    pub reviewer_max_raised: u32,
+    /// Reviewer tabs running at once (separate from `max_concurrent`).
+    pub reviewer_max_concurrent: u32,
+    pub reviewer_prompt: String,
 }
 
 impl Default for BoardConfig {
@@ -167,6 +181,14 @@ impl Default for BoardConfig {
             checks_failed_prompt: prompt::DEFAULT_CHECKS_FAILED.to_string(),
             rebase_prompt: prompt::DEFAULT_REBASE.to_string(),
             send_back_prompt: prompt::DEFAULT_SEND_BACK.to_string(),
+            reviewer_enabled: false,
+            reviewer_model: None,
+            reviewer_effort: None,
+            reviewer_auto_merge: false,
+            reviewer_max_rounds: 3,
+            reviewer_max_raised: 3,
+            reviewer_max_concurrent: 1,
+            reviewer_prompt: prompt::DEFAULT_REVIEWER.to_string(),
         }
     }
 }
@@ -229,6 +251,9 @@ pub fn validate(c: &BoardConfig) -> Result<(), Vec<(String, String)>> {
     }
     if c.blocked_after_secs < 1 {
         bad("blocked_after_secs", "must be at least 1");
+    }
+    if c.reviewer_max_concurrent < 1 {
+        bad("reviewer_max_concurrent", "must be at least 1");
     }
     for (k, m) in [
         ("advisor_model", &c.advisor_model),
@@ -357,6 +382,36 @@ mod tests {
         assert_eq!(c.notify_on, vec![TicketState::Blocked, TicketState::Review]);
         assert_eq!(c.columns, ["Backlog", "In Progress", "Review", "Done"]);
         assert!(validate(&c).is_ok());
+    }
+
+    #[test]
+    fn reviewer_defaults_are_off_and_bounded() {
+        let c = BoardConfig::default();
+        assert!(!c.reviewer_enabled);
+        assert!(!c.reviewer_auto_merge);
+        assert_eq!(c.reviewer_max_rounds, 3);
+        assert_eq!(c.reviewer_max_raised, 3);
+        assert_eq!(c.reviewer_max_concurrent, 1);
+        assert_eq!(c.reviewer_model, None);
+        assert_eq!(c.reviewer_effort, None);
+        assert_eq!(c.reviewer_prompt, prompt::DEFAULT_REVIEWER);
+        assert!(validate(&c).is_ok());
+        let bad = BoardConfig {
+            reviewer_max_concurrent: 0,
+            ..Default::default()
+        };
+        assert_eq!(validate(&bad).unwrap_err()[0].0, "reviewer_max_concurrent");
+    }
+
+    #[test]
+    fn old_config_json_without_reviewer_keys_loads_defaults() {
+        let c: BoardConfig = serde_json::from_value(json!({"max_concurrent": 4})).unwrap();
+        assert_eq!(c.max_concurrent, 4);
+        assert!(!c.reviewer_enabled);
+        assert_eq!(c.reviewer_max_rounds, 3);
+        let c = effective(Some(&json!({"reviewer_enabled": true, "reviewer_model": "opus"})), None)
+            .unwrap();
+        assert!(c.reviewer_enabled && c.reviewer_model.as_deref() == Some("opus"));
     }
 
     #[test]

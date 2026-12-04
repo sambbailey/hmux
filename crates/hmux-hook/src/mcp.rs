@@ -111,6 +111,36 @@ fn ticket_tools() -> Vec<Value> {
     ]
 }
 
+/// The tools of a ticket's reviewer tab (feature `review`): its verdict, and
+/// follow-up tickets for problems outside the ticket. Nothing else.
+fn review_tools() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "review_pass",
+            "description": "Give your verdict: the work is good. Call this exactly once, as your last action, when the ticket meets its acceptance criteria. Only one verdict counts.",
+            "inputSchema": {"type": "object", "properties": {
+                "summary": {"type": "string", "description": "What you checked and why it is good."}
+            }, "required": ["summary"]}
+        }),
+        json!({
+            "name": "review_send_back",
+            "description": "Give your verdict: the work needs changes. The ticket goes back to its agent with your notes. Call this exactly once, as your last action. Only one verdict counts.",
+            "inputSchema": {"type": "object", "properties": {
+                "notes": {"type": "string", "description": "Specific, actionable changes the agent must make."}
+            }, "required": ["notes"]}
+        }),
+        json!({
+            "name": "review_raise_ticket",
+            "description": "Raise a separate ticket for a real problem outside this ticket's scope. It is parked in the backlog for the owner; this does not change the verdict. The number you may raise is limited, and a title matching an open ticket is skipped.",
+            "inputSchema": {"type": "object", "properties": {
+                "title": {"type": "string", "description": "A short title."},
+                "description": {"type": "string", "description": "What is wrong or needs doing."},
+                "acceptance": {"type": "string", "description": "How to tell it is done (optional)."}
+            }, "required": ["title", "description"]}
+        }),
+    ]
+}
+
 /// The text every asking board tool carries, so Claude knows the call blocks.
 const ASKS: &str = " This waits for the user to Allow it in hmux; if they deny it, do not retry.";
 
@@ -200,7 +230,8 @@ fn board_tools() -> Vec<Value> {
 /// The tools a Claude tab's bridge offers: a teammate gets only the team tools;
 /// a lead gets the subagent tools, plus the team tools and the `teammate`
 /// option with the `teams` feature, the `worktree` option with `worktree`, the
-/// `ticket_*` tools with `tickets`, and the `board_*` tools with `board`.
+/// `ticket_*` tools with `tickets`, and the `board_*` tools with `board`. A
+/// ticket's reviewer (`review`) gets only the `review_*` tools.
 ///
 /// A terminal Claude Code tab (role [`TAB_ROLE`]) gets only the `board_*`
 /// tools, and only with `board`.
@@ -211,6 +242,10 @@ pub fn tools_for(role: &str, features: &str) -> Value {
     }
     if role == TAB_ROLE {
         return Value::Array(if has("board") { board_tools() } else { vec![] });
+    }
+    if has("review") {
+        // A reviewer is read-only: no subagents, no tickets, no board.
+        return Value::Array(review_tools());
     }
     let (teams, worktree) = (has("teams"), has("worktree"));
     let mut spawn_props = json!({
@@ -530,6 +565,22 @@ mod tests {
         assert!(!names(&listed("teammate", "teams,tickets"))
             .iter()
             .any(|n| n.starts_with("ticket_")));
+    }
+
+    #[test]
+    fn review_feature_lists_only_review_tools() {
+        let t = listed("lead", "review");
+        assert_eq!(names(&t), ["review_pass", "review_send_back", "review_raise_ticket"]);
+        // Even combined with other features: a reviewer never gets more.
+        let t = listed("lead", "review,tickets,board,teams");
+        assert_eq!(names(&t), ["review_pass", "review_send_back", "review_raise_ticket"]);
+        for f in ["", "tickets", "board", "teams,worktree"] {
+            assert!(!names(&listed("lead", f)).iter().any(|n| n.starts_with("review_")), "{f}");
+        }
+        assert!(!names(&listed("teammate", "review")).iter().any(|n| n.starts_with("review_")));
+        assert!(listed("tab", "review").is_empty());
+        let pass = t.iter().find(|t| t["name"] == "review_pass").unwrap();
+        assert_eq!(pass["inputSchema"]["required"], json!(["summary"]));
     }
 
     const BOARD: [&str; 13] = [

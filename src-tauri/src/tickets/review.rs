@@ -1,0 +1,215 @@
+//! The reviewer agent's runtime side: slots, the read-only tab, its
+//! lifecycle events and restart reconcile. The verdicts themselves are
+//! machine inputs (`ReviewPass`, `ReviewSendBack`, `ReviewerFailed`); the
+//! `review_*` tools that feed them live in `tools.rs`.
+
+use anyhow::{anyhow, Result};
+
+use super::config;
+use super::effects::{template, vars};
+use super::engine::{lock, snapshot, AgentEvent, TicketEngine};
+use super::machine::{Input, SUB_REVIEWING};
+use super::prompt;
+use super::{Run, Ticket, TicketState};
+use crate::eventlog;
+
+/// `review_agent_id` of a reviewer slot that is claimed but whose tab is not
+/// created yet. Never a real tab id.
+pub(super) const STARTING: &str = "starting";
+
+/// True while `t` waits on a reviewer.
+fn is_reviewing(t: &Ticket) -> bool {
+    t.state == TicketState::Review && t.sub_status.as_deref() == Some(SUB_REVIEWING)
+}
+
+impl TicketEngine {
+    /// Start reviewer tabs for tickets that wait in `reviewing`, while fewer
+    /// than `reviewer_max_concurrent` reviewers hold a slot. A ticket without
+    /// a slot stays `reviewing` (queued) until one frees up.
+    pub(super) fn schedule_reviewers(&self, project: &str) {
+        let claimed = self.claim_reviewer_slots(project);
+        match claimed {
+            Ok(ids) => {
+                for id in ids {
+                    let p = project.to_string();
+                    let spawned = {
+                        let _g = lock(&self.inner.rsched);
+                        self.spawn_worker(project, id, move |eng| eng.start_reviewer(&p, id))
+                    };
+                    if let Err(e) = spawned {
+                        eventlog::log(format!("reviewer start {project}/T-{id} failed: {e:#}"));
+                        self.reviewer_failed(project, id, &format!("{e:#}"));
+                    }
+                }
+            }
+            Err(e) => eventlog::log(format!("schedule reviewers {project} failed: {e:#}")),
+        }
+    }
+
+    /// Give free reviewer slots to queued tickets; returns the tickets that
+    /// got one.
+    fn claim_reviewer_slots(&self, project: &str) -> Result<Vec<u32>> {
+        let _g = lock(&self.inner.rsched);
+        self.with_db(|db| {
+            let cap = config::load(db, project)?.reviewer_max_concurrent as usize;
+            let runs = db.reviewing_runs(project)?;
+            let mut live = runs.iter().filter(|r| r.review_agent_id.is_some()).count();
+            let mut claimed = Vec::new();
+            for r in runs.iter().filter(|r| r.review_agent_id.is_none()) {
+                if live >= cap {
+                    break;
+                }
+                db.set_review_agent(project, r.ticket_id, Some(STARTING))?;
+                live += 1;
+                claimed.push(r.ticket_id);
+            }
+            Ok(claimed)
+        })
+    }
+
+    /// Worker: reviewer tab, run record, review prompt. Any failure fails the
+    /// review (the ticket stays in Review for the owner) instead of blocking.
+    pub(super) fn start_reviewer(&self, project: &str, id: u32) -> Result<()> {
+        let (ticket, run, summary) = self.with_db(|db| {
+            let t = db
+                .ticket(project, id)?
+                .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+            let r = db.active_run(project, id)?;
+            let summary = db
+                .events(project, id)?
+                .into_iter()
+                .rev()
+                .find(|e| e.kind == "submit")
+                .and_then(|e| e.payload["summary"].as_str().map(String::from))
+                .unwrap_or_default();
+            Ok::<_, anyhow::Error>((t, r, summary))
+        })?;
+        let Some(run) = run.filter(|_| is_reviewing(&ticket)) else {
+            // The ticket moved on while the slot was claimed.
+            self.with_db(|db| db.set_review_agent(project, id, None))?;
+            return Ok(());
+        };
+        let Some(cfg) = snapshot(&run) else {
+            self.reviewer_failed(project, id, "run config snapshot unreadable");
+            return Ok(());
+        };
+        let cwd = self.run_cwd(project, &run);
+        let name = format!("T-{id} review");
+        let agent = match self.host().create_reviewer_tab(project, &name, &cwd, &cfg) {
+            Ok(a) => a,
+            Err(e) => {
+                self.reviewer_failed(project, id, &format!("cannot start the reviewer: {e:#}"));
+                return Ok(());
+            }
+        };
+        // The tab's adapter starts on its first prompt: record its id first so
+        // `session/new` offers it the `review` tools and nothing else.
+        let kept = self.with_db(|db| {
+            let still = db.ticket(project, id)?.is_some_and(|t| is_reviewing(&t));
+            if still {
+                db.set_review_agent(project, id, Some(&agent))?;
+            }
+            Ok::<_, anyhow::Error>(still)
+        })?;
+        if !kept {
+            self.host().archive_tab(&agent);
+            return Ok(());
+        }
+        let text = prompt::render(
+            template(&cfg, "reviewer_prompt")?,
+            &vars(&ticket, Some(&run), &cfg, &summary, ""),
+        );
+        if let Err(e) = self.host().prompt(&agent, &text, &[]) {
+            self.reviewer_failed(project, id, &format!("cannot prompt the reviewer: {e:#}"));
+        }
+        Ok(())
+    }
+
+    /// Release the ticket's reviewer slot and take its tab down. The id is
+    /// cleared first, so the tab's own exit event no longer maps to the
+    /// ticket. The tab goes on a worker: the caller may be the reviewer's own
+    /// tool call.
+    pub(super) fn stop_reviewer(&self, project: &str, id: u32) {
+        let agent = self.with_db(|db| {
+            let a = db.active_run(project, id)?.and_then(|r| r.review_agent_id);
+            if a.is_some() {
+                db.set_review_agent(project, id, None)?;
+            }
+            Ok::<_, anyhow::Error>(a)
+        });
+        let agent = match agent {
+            Ok(Some(a)) if a != STARTING => a,
+            Ok(_) => return,
+            Err(e) => {
+                eventlog::log(format!("stop reviewer {project}/T-{id} failed: {e:#}"));
+                return;
+            }
+        };
+        lock(&self.inner.perms).1.remove(&agent);
+        let spawned = self.spawn_worker(project, id, move |eng| {
+            eng.host().archive_tab(&agent);
+            Ok(())
+        });
+        if let Err(e) = spawned {
+            eventlog::log(format!("stop reviewer {project}/T-{id} failed: {e:#}"));
+        }
+    }
+
+    /// Feed `ReviewerFailed`; a ticket not `reviewing` ignores it.
+    pub(super) fn reviewer_failed(&self, project: &str, id: u32, error: &str) {
+        let input = Input::ReviewerFailed {
+            error: error.to_string(),
+        };
+        if let Err(e) = self.input(project, id, input) {
+            eventlog::log(format!("reviewer failed on {project}/T-{id}: {e:#}"));
+        }
+    }
+
+    /// An event from a reviewer tab (any other agent is ignored).
+    pub(super) fn on_reviewer_event(&self, agent_id: &str, ev: AgentEvent) {
+        let run = match self.with_db(|db| db.run_by_review_agent(agent_id)) {
+            Ok(Some(r)) => r,
+            Ok(None) => return,
+            Err(e) => {
+                eventlog::log(format!("reviewer event lookup {agent_id} failed: {e:#}"));
+                return;
+            }
+        };
+        let (project, id) = (run.project_id.clone(), run.ticket_id);
+        let error = match ev {
+            AgentEvent::PermissionOpened => {
+                // A prompt nobody answers must not leave the ticket reviewing.
+                let cfg = snapshot(&run).unwrap_or_default();
+                let stale = Input::ReviewerFailed {
+                    error: "the reviewer is waiting on a permission prompt".into(),
+                };
+                self.arm_timer(agent_id, &run, &cfg, Some(stale));
+                return;
+            }
+            AgentEvent::PermissionClosed => {
+                lock(&self.inner.perms).1.remove(agent_id);
+                return;
+            }
+            // The verdict tool call lands before the turn ends.
+            AgentEvent::TurnEnded => "the reviewer finished without a verdict".to_string(),
+            AgentEvent::OwnerStopped => "the reviewer was stopped".to_string(),
+            AgentEvent::Exited { error } => {
+                lock(&self.inner.perms).1.remove(agent_id);
+                error.unwrap_or_else(|| "the reviewer tab exited".to_string())
+            }
+        };
+        self.reviewer_failed(&project, id, &error);
+    }
+
+    /// Restart: a ticket left `reviewing` has no running reviewer unless its
+    /// tab is still connected. Fail the review (owner decides) otherwise.
+    pub(super) fn reconcile_reviewing(&self, project: &str, id: u32, run: &Run) {
+        let live = run
+            .review_agent_id
+            .as_deref()
+            .is_some_and(|a| a != STARTING && self.host().tab_alive(a));
+        if !live {
+            self.reviewer_failed(project, id, "hmux restarted during the review");
+        }
+    }
+}

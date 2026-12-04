@@ -36,6 +36,16 @@ pub trait TicketHost: Send + Sync {
         cwd: &Path,
         cfg: &BoardConfig,
     ) -> anyhow::Result<String>;
+    /// Create the read-only reviewer's ACP tab in `cwd` (the ticket's
+    /// worktree), on `cfg.reviewer_model` and `cfg.reviewer_effort`. Returns
+    /// the agent (tab) id.
+    fn create_reviewer_tab(
+        &self,
+        project: &str,
+        name: &str,
+        cwd: &Path,
+        cfg: &BoardConfig,
+    ) -> anyhow::Result<String>;
     /// Send `text` with `files` (absolute paths; images go inline) attached.
     fn prompt(&self, agent_id: &str, text: &str, files: &[String]) -> anyhow::Result<()>;
     /// Delivered at the agent's next idle point.
@@ -91,6 +101,45 @@ impl AppTicketHost {
     }
 }
 
+impl AppTicketHost {
+    fn create_tab(
+        &self,
+        project: &str,
+        name: &str,
+        cwd: &Path,
+        picks: StartPicks,
+    ) -> anyhow::Result<String> {
+        let rt = self.rt()?;
+        let state = self.state();
+        let ws = WorkspaceId(project.to_string());
+        let id = state.spawn_agent_full(
+            &ws,
+            Some(name),
+            AgentKind::Acp,
+            None,
+            Some(cwd.to_path_buf()),
+            Some("board".into()),
+        )?;
+        {
+            // The tab works in the ticket's worktree. The empty base and branch
+            // make `worktree::release` keep it: the engine owns its removal.
+            let mut store = lock(&state.store);
+            if let Some(info) = store.agent_mut(&id).and_then(|a| a.acp.as_mut()) {
+                info.worktree = Some(AgentWorktree {
+                    path: cwd.to_path_buf(),
+                    branch: String::new(),
+                    base: String::new(),
+                    subdir: PathBuf::new(),
+                });
+            }
+            store.save()?;
+        }
+        rt.set_start_picks(&id.0, picks);
+        AppSink(self.app.clone()).workspaces_changed();
+        Ok(id.0)
+    }
+}
+
 impl TicketHost for AppTicketHost {
     fn project_dir(&self, project: &str) -> Option<PathBuf> {
         let state = self.state();
@@ -119,41 +168,37 @@ impl TicketHost for AppTicketHost {
         cwd: &Path,
         cfg: &BoardConfig,
     ) -> anyhow::Result<String> {
-        let rt = self.rt()?;
-        let state = self.state();
-        let ws = WorkspaceId(project.to_string());
-        let id = state.spawn_agent_full(
-            &ws,
-            Some(name),
-            AgentKind::Acp,
-            None,
-            Some(cwd.to_path_buf()),
-            Some("board".into()),
-        )?;
-        {
-            // The tab works in the ticket's worktree. The empty base and branch
-            // make `worktree::release` keep it: the engine owns its removal.
-            let mut store = lock(&state.store);
-            if let Some(info) = store.agent_mut(&id).and_then(|a| a.acp.as_mut()) {
-                info.worktree = Some(AgentWorktree {
-                    path: cwd.to_path_buf(),
-                    branch: String::new(),
-                    base: String::new(),
-                    subdir: PathBuf::new(),
-                });
-            }
-            store.save()?;
-        }
-        rt.set_start_picks(
-            &id.0,
+        self.create_tab(
+            project,
+            name,
+            cwd,
             StartPicks {
                 mode: Some(cfg.permission_mode.acp_id().to_string()),
                 model: cfg.agent_model(),
                 effort: cfg.effort.clone(),
             },
-        );
-        AppSink(self.app.clone()).workspaces_changed();
-        Ok(id.0)
+        )
+    }
+
+    /// The reviewer asks before anything outside its allowed read commands
+    /// (`default` mode); edits are denied outright (see `session_meta`).
+    fn create_reviewer_tab(
+        &self,
+        project: &str,
+        name: &str,
+        cwd: &Path,
+        cfg: &BoardConfig,
+    ) -> anyhow::Result<String> {
+        self.create_tab(
+            project,
+            name,
+            cwd,
+            StartPicks {
+                mode: Some("default".to_string()),
+                model: cfg.reviewer_model.clone(),
+                effort: cfg.reviewer_effort.clone(),
+            },
+        )
     }
 
     fn prompt(&self, agent_id: &str, text: &str, files: &[String]) -> anyhow::Result<()> {

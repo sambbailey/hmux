@@ -16,6 +16,12 @@ pub enum HostCall {
         name: String,
         cwd: PathBuf,
     },
+    CreateReviewerTab {
+        name: String,
+        cwd: PathBuf,
+        model: Option<String>,
+        effort: Option<String>,
+    },
     Prompt {
         agent: String,
         text: String,
@@ -65,6 +71,7 @@ pub struct FakeHost {
     pub fail_prompts: AtomicBool,
     pub fail_set_model: AtomicBool,
     pub panic_on_create_tab: AtomicBool,
+    pub fail_reviewer_tab: AtomicBool,
     /// Runs on every prompt, before it is recorded (agent id).
     pub on_prompt: Mutex<Option<PromptHook>>,
     /// Runs once, on the next "needs you" change (agent id, on): it lands
@@ -85,6 +92,7 @@ impl FakeHost {
             fail_prompts: AtomicBool::new(false),
             fail_set_model: AtomicBool::new(false),
             panic_on_create_tab: AtomicBool::new(false),
+            fail_reviewer_tab: AtomicBool::new(false),
             on_prompt: Mutex::new(None),
             on_needs_you: Mutex::new(None),
         }
@@ -132,6 +140,28 @@ impl TicketHost for FakeHost {
         });
         Ok(format!(
             "agent-{}",
+            self.next_agent.fetch_add(1, Ordering::SeqCst)
+        ))
+    }
+
+    fn create_reviewer_tab(
+        &self,
+        _project: &str,
+        name: &str,
+        cwd: &Path,
+        cfg: &BoardConfig,
+    ) -> anyhow::Result<String> {
+        if self.fail_reviewer_tab.load(Ordering::SeqCst) {
+            anyhow::bail!("no reviewer tab");
+        }
+        self.rec(HostCall::CreateReviewerTab {
+            name: name.to_string(),
+            cwd: cwd.to_path_buf(),
+            model: cfg.reviewer_model.clone(),
+            effort: cfg.reviewer_effort.clone(),
+        });
+        Ok(format!(
+            "reviewer-{}",
             self.next_agent.fetch_add(1, Ordering::SeqCst)
         ))
     }

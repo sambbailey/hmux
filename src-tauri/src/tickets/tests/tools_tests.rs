@@ -669,3 +669,238 @@ fn answer_failure_never_reaches_waiter() {
         "no stray prompt either"
     );
 }
+
+// ---- review_* tools ----
+
+/// A ticket under review by a live reviewer tab; returns the tab id.
+fn under_review(mut cfg: Value) -> Option<(Env, String)> {
+    cfg["reviewer_enabled"] = json!(true);
+    cfg["check_command"] = json!("true");
+    let e = env(cfg)?;
+    commit_file(&e, "w.txt");
+    call(&e, "ticket_submit_for_review", json!({"summary": "done"})).unwrap();
+    e.eng.idle();
+    let t = ticket(&e, 1);
+    assert_eq!(t.sub_status.as_deref(), Some("reviewing"));
+    let agent = e
+        .eng
+        .detail(P, 1)
+        .unwrap()
+        .run
+        .and_then(|r| r.review_agent_id)
+        .expect("reviewer tab");
+    Some((e, agent))
+}
+
+fn rcall(e: &Env, agent: &str, tool: &str, args: Value) -> Result<String, String> {
+    e.eng.review_call(agent, tool, &args)
+}
+
+fn titles(e: &Env) -> Vec<String> {
+    e.eng
+        .tickets(P)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.title)
+        .collect()
+}
+
+#[test]
+fn reviewer_agent_is_recognised_and_ticket_agent_is_not() {
+    let Some((e, rv)) = under_review(json!({})) else {
+        return;
+    };
+    assert!(e.eng.is_reviewer_agent(&rv));
+    assert!(!e.eng.is_reviewer_agent(AGENT));
+    assert!(!e.eng.is_reviewer_agent("stranger"));
+    assert!(e.eng.is_ticket_agent(AGENT));
+    assert!(!e.eng.is_ticket_agent(&rv), "reviewer is not a ticket agent");
+}
+
+#[test]
+fn review_pass_without_auto_merge_leaves_the_ticket_for_the_owner() {
+    let Some((e, rv)) = under_review(json!({})) else {
+        return;
+    };
+    let out = rcall(&e, &rv, "review_pass", json!({"summary": "looks right"})).unwrap();
+    assert!(out.contains("owner will approve"), "{out}");
+    e.eng.idle();
+    let t = ticket(&e, 1);
+    assert_eq!((t.state, t.sub_status), (TicketState::Review, None));
+    let ev = e.eng.detail(P, 1).unwrap().events;
+    let pass = ev.iter().find(|x| x.kind == "review_pass").unwrap();
+    assert_eq!(pass.payload["summary"], "looks right");
+}
+
+#[test]
+fn review_pass_with_auto_merge_merges() {
+    let Some((e, rv)) = under_review(json!({"reviewer_auto_merge": true})) else {
+        return;
+    };
+    rcall(&e, &rv, "review_pass", json!({"summary": "ok"})).unwrap();
+    e.eng.idle();
+    assert_eq!(ticket(&e, 1).state, TicketState::Done);
+}
+
+#[test]
+fn review_send_back_sends_notes_to_the_agent() {
+    let Some((e, rv)) = under_review(json!({})) else {
+        return;
+    };
+    let out = rcall(&e, &rv, "review_send_back", json!({"notes": "add a test"})).unwrap();
+    assert!(out.contains("sent back"), "{out}");
+    e.eng.idle();
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+    assert!(prompts(&e).iter().any(|p| p.contains("add a test")));
+    assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().review_rounds, 1);
+}
+
+#[test]
+fn review_send_back_at_the_round_cap_waits_for_the_owner() {
+    let Some((e, rv)) = under_review(json!({"reviewer_max_rounds": 0})) else {
+        return;
+    };
+    let out = rcall(&e, &rv, "review_send_back", json!({"notes": "again"})).unwrap();
+    assert!(out.contains("limit"), "{out}");
+    e.eng.idle();
+    let t = ticket(&e, 1);
+    assert_eq!((t.state, t.sub_status), (TicketState::Review, None));
+    assert!(e
+        .eng
+        .detail(P, 1)
+        .unwrap()
+        .events
+        .iter()
+        .any(|x| x.kind == "review_gave_up"));
+}
+
+#[test]
+fn second_verdict_is_ignored() {
+    let Some((e, rv)) = under_review(json!({})) else {
+        return;
+    };
+    rcall(&e, &rv, "review_pass", json!({"summary": "ok"})).unwrap();
+    assert!(rcall(&e, &rv, "review_send_back", json!({"notes": "no"})).is_err());
+    assert!(rcall(&e, &rv, "review_pass", json!({"summary": "again"})).is_err());
+    e.eng.idle();
+    let t = ticket(&e, 1);
+    assert_eq!((t.state, t.sub_status), (TicketState::Review, None));
+    let ev = e.eng.detail(P, 1).unwrap().events;
+    assert_eq!(ev.iter().filter(|x| x.kind == "review_pass").count(), 1);
+    assert!(!ev.iter().any(|x| x.kind == "review_send_back"));
+}
+
+#[test]
+fn review_tools_refused_for_ticket_agent_and_strangers() {
+    let Some((e, rv)) = under_review(json!({})) else {
+        return;
+    };
+    for who in [AGENT, "stranger"] {
+        for (tool, args) in [
+            ("review_pass", json!({"summary": "s"})),
+            ("review_send_back", json!({"notes": "n"})),
+            ("review_raise_ticket", json!({"title": "t", "description": "d"})),
+        ] {
+            assert!(rcall(&e, who, tool, args).is_err(), "{who} {tool}");
+        }
+    }
+    assert_eq!(ticket(&e, 1).sub_status.as_deref(), Some("reviewing"));
+    assert!(rcall(&e, &rv, "review_bogus", json!({})).is_err());
+}
+
+#[test]
+fn ticket_tools_refused_for_the_reviewer() {
+    let Some((e, rv)) = under_review(json!({})) else {
+        return;
+    };
+    for tool in ["ticket_get", "ticket_submit_for_review", "ticket_create"] {
+        let err = e.eng.call(&rv, tool, &json!({"title": "x"})).unwrap_err();
+        assert!(err.contains("not working on a ticket"), "{tool}: {err}");
+    }
+}
+
+#[test]
+fn verdicts_need_their_text() {
+    let Some((e, rv)) = under_review(json!({})) else {
+        return;
+    };
+    assert!(rcall(&e, &rv, "review_pass", json!({"summary": " "})).is_err());
+    assert!(rcall(&e, &rv, "review_send_back", json!({})).is_err());
+    assert!(rcall(&e, &rv, "review_raise_ticket", json!({})).is_err());
+    assert_eq!(ticket(&e, 1).sub_status.as_deref(), Some("reviewing"));
+}
+
+#[test]
+fn raise_creates_parked_ticket_tagged_with_source() {
+    let Some((e, rv)) = under_review(json!({})) else {
+        return;
+    };
+    let out = rcall(
+        &e,
+        &rv,
+        "review_raise_ticket",
+        json!({"title": "Fix flaky test", "description": "it flakes", "acceptance": "stable"}),
+    )
+    .unwrap();
+    assert!(out.contains("T-2"), "{out}");
+    e.eng.idle();
+    let t = ticket(&e, 2);
+    assert_eq!(t.state, TicketState::Backlog);
+    assert!(t.proposed, "parked, never auto-started");
+    assert_eq!(t.created_by, CreatedBy::Reviewer(1));
+    assert_eq!(t.description, "it flakes");
+    assert_eq!(t.acceptance, "stable");
+    // The reviewed ticket is untouched and records what was raised.
+    let t1 = ticket(&e, 1);
+    assert_eq!(t1.sub_status.as_deref(), Some("reviewing"));
+    let ev = e.eng.detail(P, 1).unwrap().events;
+    let raised = ev.iter().find(|x| x.kind == "review_raised").unwrap();
+    assert_eq!(raised.payload["ticket"], 2);
+}
+
+#[test]
+fn raise_over_cap_is_skipped() {
+    let Some((e, rv)) = under_review(json!({"reviewer_max_raised": 1})) else {
+        return;
+    };
+    rcall(&e, &rv, "review_raise_ticket", json!({"title": "one", "description": "d"})).unwrap();
+    let out = rcall(&e, &rv, "review_raise_ticket", json!({"title": "two", "description": "d"}))
+        .unwrap();
+    assert!(out.contains("Skipped") && out.contains("limit"), "{out}");
+    assert!(!titles(&e).contains(&"two".to_string()));
+    assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().review_raised, 1);
+}
+
+#[test]
+fn raise_duplicate_open_title_is_skipped() {
+    let Some((e, rv)) = under_review(json!({})) else {
+        return;
+    };
+    let out = rcall(
+        &e,
+        &rv,
+        "review_raise_ticket",
+        json!({"title": " add WIDGET ", "description": "d"}),
+    )
+    .unwrap();
+    assert!(out.contains("Skipped") && out.contains("T-1"), "{out}");
+    rcall(&e, &rv, "review_raise_ticket", json!({"title": "dup", "description": "d"})).unwrap();
+    let again = rcall(&e, &rv, "review_raise_ticket", json!({"title": "DUP", "description": "d"}))
+        .unwrap();
+    assert!(again.contains("Skipped"), "{again}");
+    assert_eq!(e.eng.tickets(P).unwrap().len(), 2, "only one was created");
+    assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().review_raised, 1);
+}
+
+#[test]
+fn reviewer_may_read_and_run_the_check_command_but_edits_are_not_listed() {
+    let Some((e, rv)) = under_review(json!({})) else {
+        return;
+    };
+    let allowed = e.eng.reviewer_allowed_tools(&rv);
+    assert!(allowed.contains(&"Read".to_string()));
+    assert!(allowed.contains(&"Bash(git diff:*)".to_string()));
+    assert!(allowed.contains(&"Bash(true:*)".to_string()), "{allowed:?}");
+    assert!(!allowed.iter().any(|t| t.starts_with("Edit") || t.starts_with("Write")));
+    assert!(e.eng.reviewer_allowed_tools(AGENT).is_empty());
+}

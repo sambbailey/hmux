@@ -154,6 +154,9 @@ fn changes_since_review_uses_reviewed_sha() {
         check_failures: 0,
         created_count: 0,
         reviewed_sha: None,
+        review_rounds: 0,
+        review_agent_id: None,
+        review_raised: 0,
     };
     let rid = eng.with_db(|db| db.insert_run(&run)).unwrap();
     run.id = rid;
@@ -219,6 +222,9 @@ fn commits_list_and_commit_changes() {
         check_failures: 0,
         created_count: 0,
         reviewed_sha: None,
+        review_rounds: 0,
+        review_agent_id: None,
+        review_raised: 0,
     };
     eng.with_db(|db| db.insert_run(&run)).unwrap();
 
@@ -664,6 +670,9 @@ fn moved_base_does_not_inflate_diff_or_stats() {
         check_failures: 0,
         created_count: 0,
         reviewed_sha: Some(own.clone()),
+        review_rounds: 0,
+        review_agent_id: None,
+        review_raised: 0,
     };
     eng.with_db(|db| db.insert_run(&run)).unwrap();
     eng.with_db(|db| {
@@ -718,6 +727,9 @@ fn run_for(ticket_id: u32, branch: &str, base_sha: &str, config: &str, wt: &Path
         check_failures: 0,
         created_count: 0,
         reviewed_sha: None,
+        review_rounds: 0,
+        review_agent_id: None,
+        review_raised: 0,
     }
 }
 
@@ -802,4 +814,85 @@ fn changes_since_review_without_reviewed_sha_is_empty_with_no_dir() {
     assert!(ticket_changes(&eng, P, t.id, true).unwrap().is_empty());
     // Non-since_review still needs a dir and errors.
     assert!(ticket_changes(&eng, P, t.id, false).is_err());
+}
+
+fn ev(id: i64, kind: &str) -> EventRow {
+    EventRow {
+        id,
+        ticket_id: 1,
+        run_id: None,
+        ms: id as u64,
+        kind: kind.into(),
+        payload: json!({}),
+    }
+}
+
+#[test]
+fn review_verdict_is_the_newest_unsuperseded_one() {
+    let v = |kinds: &[&str]| {
+        let evs: Vec<EventRow> = kinds
+            .iter()
+            .enumerate()
+            .map(|(i, k)| ev(i as i64, k))
+            .collect();
+        last_review_verdict(&evs)
+    };
+    assert_eq!(v(&["submit", "review_pass"]).as_deref(), Some("pass"));
+    assert_eq!(v(&["submit", "review_gave_up"]).as_deref(), Some("gave_up"));
+    assert_eq!(v(&["submit", "reviewer_failed"]).as_deref(), Some("failed"));
+    assert_eq!(v(&["submit", "checks_passed"]), None);
+    // A later submit, send-back or approve starts a new review.
+    assert_eq!(v(&["review_pass", "submit"]), None);
+    assert_eq!(v(&["review_pass", "send_back"]), None);
+    assert_eq!(v(&["review_pass", "approve", "merge_error"]), None);
+    assert_eq!(v(&[]), None);
+}
+
+#[test]
+fn ticket_dto_carries_review_round_and_cap() {
+    let t = Ticket {
+        id: 1,
+        project_id: P.into(),
+        title: "t".into(),
+        description: String::new(),
+        acceptance: String::new(),
+        state: TicketState::Review,
+        sub_status: Some("reviewing".into()),
+        position: 0,
+        blocked_reason: None,
+        created_by: CreatedBy::Reviewer(4),
+        proposed: false,
+        progress: None,
+        behind_base: false,
+        created_ms: 0,
+        updated_ms: 0,
+        screenshots: Vec::new(),
+        starts_after: None,
+        base_conflicts: Vec::new(),
+    };
+    let none = ticket_dto(&t, None, false, None);
+    assert_eq!((none.review_round, none.review_max_rounds), (0, 0));
+    assert_eq!(none.created_by_label.as_deref(), Some("review of T-4"));
+    let run = Run {
+        id: 1,
+        ticket_id: 1,
+        project_id: P.into(),
+        agent_id: "a".into(),
+        branch: "b".into(),
+        worktree_path: "/w".into(),
+        base_sha: "s".into(),
+        config_json: serde_json::to_string(&config::BoardConfig::default()).unwrap(),
+        started_ms: 0,
+        ended_ms: None,
+        outcome: None,
+        nudges: 0,
+        check_failures: 0,
+        created_count: 0,
+        reviewed_sha: None,
+        review_rounds: 2,
+        review_agent_id: None,
+        review_raised: 0,
+    };
+    let d = ticket_dto(&t, Some(&run), false, None);
+    assert_eq!((d.review_round, d.review_max_rounds), (2, 3));
 }
