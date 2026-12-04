@@ -2139,3 +2139,81 @@ fn restart_with_queued_review_fails_review() {
     assert_eq!(state(&e, 2).sub_status, None, "queued review is not stuck");
     assert!(has_event(&e, 2, "reviewer_failed"));
 }
+
+#[test]
+fn full_loop_send_back_then_pass_auto_merges() {
+    let Some((e, first)) = reviewing(json!({
+        "reviewer_enabled": true, "reviewer_auto_merge": true
+    })) else {
+        return;
+    };
+    e.eng
+        .input(P, 1, Input::ReviewSendBack { notes: "add a test".into() })
+        .unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert_eq!(reviewer_of(&e, 1), None);
+    assert!(e.host.calls().contains(&HostCall::Archive(first.clone())));
+    let worker = agent_of(&e, 1);
+    assert!(
+        agent_prompts(&e, &worker).iter().any(|p| p.contains("add a test")),
+        "the agent got the reviewer's notes"
+    );
+    assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().review_rounds, 1);
+    // The agent resubmits: a new review starts on a new tab.
+    work(&e, 1, "c.txt", "c\n");
+    e.eng.input(P, 1, submit()).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).sub_status.as_deref(), Some("reviewing"));
+    let second = reviewer_of(&e, 1).expect("second reviewer tab");
+    assert_ne!(first, second);
+    assert_eq!(reviewer_tabs(&e), 2);
+    e.eng
+        .input(P, 1, Input::ReviewPass { summary: "good now".into() })
+        .unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(e.repo_path.join("b.txt").exists() && e.repo_path.join("c.txt").exists());
+    assert!(e.host.calls().contains(&HostCall::Archive(second)));
+    let events: Vec<String> = e
+        .eng
+        .detail(P, 1)
+        .unwrap()
+        .events
+        .into_iter()
+        .map(|ev| ev.kind)
+        .collect();
+    for k in ["review_send_back", "review_pass"] {
+        assert!(events.iter().any(|x| x == k), "{k} in {events:?}");
+    }
+}
+
+#[test]
+fn loop_stops_at_round_cap_and_leaves_ticket_for_owner() {
+    let Some((e, _)) = reviewing(json!({
+        "reviewer_enabled": true, "reviewer_max_rounds": 1
+    })) else {
+        return;
+    };
+    e.eng
+        .input(P, 1, Input::ReviewSendBack { notes: "first".into() })
+        .unwrap();
+    e.eng.idle();
+    work(&e, 1, "c.txt", "c\n");
+    e.eng.input(P, 1, submit()).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).sub_status.as_deref(), Some("reviewing"));
+    e.eng
+        .input(P, 1, Input::ReviewSendBack { notes: "second".into() })
+        .unwrap();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!((t.state, t.sub_status), (TicketState::Review, None));
+    assert!(has_event(&e, 1, "review_gave_up"));
+    assert_eq!(reviewer_tabs(&e), 2, "no third review");
+    assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().review_rounds, 1);
+    // The owner takes it from here.
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+}
