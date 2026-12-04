@@ -54,6 +54,21 @@ describe('TicketCardComponent', () => {
     expect(render({ state: 'backlog' }).querySelector('.line')).toBeNull();
   });
 
+  it('shows Reviewing… with the round while a reviewer works', () => {
+    const el = render({ state: 'review', subStatus: 'reviewing', reviewRound: 1, reviewMaxRounds: 3, diffStat: [1, 2, 3] });
+    expect(el.querySelector('.reviewing')?.textContent?.trim()).toBe('Reviewing… round 2/4');
+    expect(render({ state: 'review', subStatus: 'reviewing' }).querySelector('.reviewing')?.textContent?.trim()).toBe('Reviewing… round 1/1');
+    expect(render({ state: 'review', subStatus: null }).querySelector('.reviewing')).toBeNull();
+  });
+
+  it('badges how the reviewer ended in Review, and where a ticket came from', () => {
+    expect(render({ state: 'review', reviewVerdict: 'pass' }).querySelector('.tags')?.textContent).toBe('Reviewer passed');
+    expect(render({ state: 'review', reviewVerdict: 'gave_up' }).querySelector('.tags')?.textContent).toBe('Reviewer gave up');
+    expect(render({ state: 'review', reviewVerdict: 'failed' }).querySelector('.tags')?.textContent).toBe('Reviewer failed');
+    expect(render({ state: 'backlog', proposed: true, createdByLabel: 'review of T-5' }).querySelector('.tags')?.textContent).toBe('From review of T-5 · proposed');
+    expect(render({ state: 'review' }).querySelector('.tags')).toBeNull();
+  });
+
   it('shows "after T-N" while waiting and nothing otherwise', () => {
     expect(render({ state: 'backlog', startsAfter: 3, waiting: true }).querySelector('.wait')?.textContent).toBe('after T-3');
     expect(render({ state: 'backlog', startsAfter: 3, waiting: false }).querySelector('.meta')).toBeNull();

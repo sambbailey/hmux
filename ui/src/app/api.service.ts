@@ -556,7 +556,7 @@ export interface TicketDto {
   position: number;
   blockedKind: string | null;
   blockedDetail: string | null;
-  /** `T-n` when an agent working on ticket n created it. */
+  /** `T-n` when an agent working on ticket n created it; `review of T-n` when its reviewer raised it. */
   createdByLabel: string | null;
   proposed: boolean;
   /** Ticket this one starts after; it is not auto-started until that ticket is Done. */
@@ -584,6 +584,12 @@ export interface TicketDto {
   activeMs?: number | null;
   /** Absolute paths of the owner's screenshots (at most 5), sent to the agent as images. */
   screenshots?: string[];
+  /** Times the reviewer sent this run back to its agent. */
+  reviewRound?: number;
+  /** Send-backs the reviewer may make before the ticket waits for the owner. */
+  reviewMaxRounds?: number;
+  /** Review only: how the reviewer ended its last review. Absent while reviewing or when none ran. */
+  reviewVerdict?: 'pass' | 'gave_up' | 'failed' | null;
 }
 export interface BoardDto {
   isGit: boolean;

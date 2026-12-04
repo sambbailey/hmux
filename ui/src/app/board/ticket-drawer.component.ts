@@ -8,14 +8,19 @@ export function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** Checks or a merge are in flight; the backend refuses reset/delete until they end. */
+/** Checks, a review or a merge are in flight; the backend refuses reset/delete until they end. */
 export function isBusy(t: TicketDto): boolean {
-  return t.subStatus === 'running checks' || t.subStatus === 'merging';
+  return t.subStatus === 'running checks' || t.subStatus === 'merging' || t.subStatus === 'reviewing';
 }
 
 function str(payload: unknown, key: string): string {
   const v = (payload as Record<string, unknown> | null)?.[key];
   return typeof v === 'string' ? v : '';
+}
+
+function num(payload: unknown, key: string): number | string {
+  const v = (payload as Record<string, unknown> | null)?.[key];
+  return typeof v === 'number' ? v : '?';
 }
 
 function strs(payload: unknown, key: string): string {
@@ -34,6 +39,11 @@ export function eventLine(e: TicketEventDto): { label: string; detail: string } 
     case 'submit': return { label: 'Submitted', detail: str(p, 'summary') };
     case 'submit_rejected': return { label: 'Submit rejected', detail: str(p, 'reason') };
     case 'send_back': return { label: 'Sent back', detail: str(p, 'notes') };
+    case 'review_pass': return { label: 'Reviewer passed', detail: str(p, 'summary') };
+    case 'review_send_back': return { label: `Reviewer sent back (round ${num(p, 'round')}/${num(p, 'max_rounds')})`, detail: str(p, 'notes') };
+    case 'review_gave_up': return { label: 'Reviewer gave up: send-back limit reached', detail: str(p, 'notes') };
+    case 'reviewer_failed': return { label: 'Reviewer failed', detail: str(p, 'error') };
+    case 'review_raised': return { label: `Reviewer raised T-${num(p, 'ticket')}`, detail: '' };
     case 'checks_passed': return { label: 'Checks passed', detail: '' };
     case 'checks_failed': return { label: 'Checks failed', detail: str(p, 'output_tail') };
     case 'checks_skipped': return { label: 'Checks skipped', detail: '' };

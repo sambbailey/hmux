@@ -1924,6 +1924,7 @@ fn reset_then_restart_obeys_the_limit() {
     assert_eq!(state(&e, 1).state, TicketState::InProgress);
     assert!(matches!(queued(&e), StartOutcome::Queued(_)));
     assert_eq!(state(&e, 3).state, TicketState::Backlog);
+}
 
 // ---- Reviewer agent ----
 

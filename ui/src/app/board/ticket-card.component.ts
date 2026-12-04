@@ -41,6 +41,8 @@ export function ticketDot(t: Pick<TicketDto, 'state'>): string {
     <div class="title">{{ ticket().title }}</div>
     @if (ticket().state === 'blocked') {
       <div class="line needs">Needs you{{ ticket().blockedDetail ? ' — ' + ticket().blockedDetail : '' }}</div>
+    } @else if (reviewing()) {
+      <div class="line reviewing">Reviewing… round {{ round() }}/{{ rounds() }}</div>
     } @else if (ticket().state === 'review' && ticket().lastError; as e) {
       <div class="line err" [title]="e">Merge failed: {{ e }}</div>
     } @else if (problems(); as p) {
@@ -67,6 +69,7 @@ export function ticketDot(t: Pick<TicketDto, 'state'>): string {
     .title { color: var(--text); line-height: 1.4; overflow-wrap: anywhere; }
     .line { color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .needs { color: var(--st-needs-you); }
+    .reviewing { color: var(--st-running); }
     .err { color: var(--danger); }
   `,
 })
@@ -93,6 +96,11 @@ export class TicketCardComponent {
     const t = this.ticket();
     return t.state === 'done' && t.activeMs ? formatDuration(t.activeMs) : '';
   });
+  protected readonly reviewing = computed(() => this.ticket().state === 'review' && this.ticket().subStatus === 'reviewing');
+  /** This review's number: the send-backs so far, plus this one. */
+  protected readonly round = computed(() => (this.ticket().reviewRound ?? 0) + 1);
+  /** Reviews a run gets at most: the allowed send-backs, plus the last. */
+  protected readonly rounds = computed(() => (this.ticket().reviewMaxRounds ?? 0) + 1);
   protected readonly conflicts = computed(() => this.ticket().baseConflicts ?? []);
   /** Problems that need attention, collapsed to one line. */
   protected readonly problems = computed(() => {
@@ -109,6 +117,9 @@ export class TicketCardComponent {
   protected readonly tags = computed(() => {
     const t = this.ticket();
     const out: string[] = [];
+    if (t.state === 'review' && t.reviewVerdict === 'pass') out.push('Reviewer passed');
+    if (t.state === 'review' && t.reviewVerdict === 'gave_up') out.push('Reviewer gave up');
+    if (t.state === 'review' && t.reviewVerdict === 'failed') out.push('Reviewer failed');
     if (t.createdByLabel) out.push(`From ${t.createdByLabel}`);
     if (t.proposed) out.push(out.length ? 'proposed' : 'Proposed');
     return out.join(' · ');

@@ -64,6 +64,43 @@ describe('ReviewDrawerComponent', () => {
     expect((await setup(ticket())).el.querySelector('.merge-error')).toBeNull();
   });
 
+  it('lists the reviewer verdicts, notes and raised tickets', async () => {
+    const detail: TicketDetailDto = {
+      ticket: ticket(),
+      run: null,
+      checks: [],
+      events: [
+        { id: 1, ms: 1, kind: 'submit', payload: { summary: 'Did the thing' } },
+        { id: 2, ms: 2, kind: 'review_send_back', payload: { notes: 'add a test', round: 1, max_rounds: 3 } },
+        { id: 3, ms: 3, kind: 'review_raised', payload: { ticket: 9 } },
+        { id: 4, ms: 4, kind: 'review_pass', payload: { summary: 'looks right', auto_merge: false } },
+      ],
+    };
+    const { el } = await setup(ticket({ reviewVerdict: 'pass' }), { ticketDetail: vi.fn(async () => detail) });
+    const items = [...el.querySelectorAll('.verdict')].map((n) => n.textContent!.replace(/\s+/g, ' ').trim());
+    expect(items).toEqual([
+      'Reviewer sent back (round 1/3)add a test',
+      'Reviewer raised T-9',
+      'Reviewer passedlooks right',
+    ]);
+  });
+
+  it('shows no reviewer section when no reviewer ran', async () => {
+    const { el } = await setup(ticket());
+    expect(el.querySelector('.verdicts')).toBeNull();
+  });
+
+  it('locks approve and send back while the reviewer works', async () => {
+    const { el } = await setup(ticket({ subStatus: 'reviewing', reviewRound: 0, reviewMaxRounds: 3 }));
+    expect(el.textContent).toContain('Reviewing… round 1/4');
+    expect((btn(el, 'Approve & merge') as HTMLButtonElement).disabled).toBe(true);
+    expect((btn(el, 'Send back') as HTMLButtonElement).disabled).toBe(true);
+    expect(btn(el, 'Delete')).toBeNull();
+    TestBed.resetTestingModule();
+    const idle = await setup(ticket());
+    expect((btn(idle.el, 'Approve & merge') as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it('shows summary, check result, files and diffs', async () => {
     const { el } = await setup(ticket());
     expect(el.textContent).toContain('Did the thing');
