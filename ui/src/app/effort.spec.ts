@@ -49,6 +49,19 @@ describe('EffortSwitcher', () => {
     expect(writePane).not.toHaveBeenCalled();
   });
 
+  it('a pick mid-task is held, shown pending, and sent once the agent is idle', async () => {
+    const { sw, writePane } = setup();
+    for (const status of ['running', 'needs_you']) expect(sw.hold(agent({ status }), 'high')).toBe(true);
+    expect(sw.hold(agent({ status: 'stopped' }), 'max')).toBe(false);
+    expect(sw.display(agent({ status: 'running' }))).toEqual({ label: 'High', value: 'high', pending: true });
+    await sw.flush(agent({ status: 'running' }));
+    expect(writePane).not.toHaveBeenCalled();
+    await sw.flush(agent({ status: 'idle' }));
+    expect(writePane.mock.calls).toEqual(slashCommandWrites('/effort high').map((d) => ['a1', d]));
+    await sw.flush(agent({ status: 'idle' }));
+    expect(writePane).toHaveBeenCalledTimes(slashCommandWrites('/effort high').length);
+  });
+
   it('pick_of_current_level_types_nothing', async () => {
     const { sw, writePane } = setup();
     expect(await sw.choose(agent({ effort: 'high' }), 'high')).toBe(false);
