@@ -123,6 +123,7 @@ impl TicketEngine {
                     let (p, id) = (project.to_string(), ticket.id);
                     self.spawn_worker(project, ticket.id, move |eng| eng.merge_run(&p, id))?;
                 }
+                Effect::StartReviewer | Effect::StopReviewer => {} // Task 4
                 Effect::FlagBehindBaseOthers => {
                     let base = run
                         .and_then(snapshot)
