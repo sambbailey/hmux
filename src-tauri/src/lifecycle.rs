@@ -72,7 +72,9 @@ pub fn setup(app: &mut App) -> anyhow::Result<()> {
     let handle = app.handle().clone();
     app.listen_any("agent-removed", move |_| refresh_counts_detached(&handle));
     let handle = app.handle().clone();
-    app.listen_any("workspace-removed", move |_| refresh_counts_detached(&handle));
+    app.listen_any("workspace-removed", move |_| {
+        refresh_counts_detached(&handle)
+    });
     refresh_counts(app.handle());
 
     let args: Vec<String> = std::env::args().collect();
@@ -115,7 +117,9 @@ pub fn tray_icon() -> Image<'static> {
 
 /// Run `f` on its own thread and return at once.
 fn run_detached(f: impl FnOnce() + Send + 'static) {
-    let _ = std::thread::Builder::new().name("hmux-tray-refresh".into()).spawn(f);
+    let _ = std::thread::Builder::new()
+        .name("hmux-tray-refresh".into())
+        .spawn(f);
 }
 
 /// Runs one work function at a time on a background thread, re-running it once more if it
@@ -156,7 +160,8 @@ impl Coalescer {
     }
 }
 
-static TRAY_REFRESH: std::sync::LazyLock<std::sync::Arc<Coalescer>> = std::sync::LazyLock::new(Default::default);
+static TRAY_REFRESH: std::sync::LazyLock<std::sync::Arc<Coalescer>> =
+    std::sync::LazyLock::new(Default::default);
 
 /// [`refresh_counts`] off the calling thread: setting the tray title waits for the main
 /// thread, and event emitters can hold locks the main thread is waiting for.
@@ -208,7 +213,9 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
                     rt.detach_all();
                 }
             }
-            eventlog::log("exit: panes detached, tmux sessions left running, Claude tabs left running");
+            eventlog::log(
+                "exit: panes detached, tmux sessions left running, Claude tabs left running",
+            );
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show_main(app),
@@ -246,7 +253,11 @@ mod tests {
             while co.busy() && t.elapsed() < std::time::Duration::from_secs(2) {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            assert_eq!(applied.load(Ordering::SeqCst), latest.load(Ordering::SeqCst), "the badge ended on a stale count");
+            assert_eq!(
+                applied.load(Ordering::SeqCst),
+                latest.load(Ordering::SeqCst),
+                "the badge ended on a stale count"
+            );
         }
     }
 
@@ -258,7 +269,11 @@ mod tests {
         let src = include_str!("lifecycle.rs");
         let bad: Vec<&str> = src
             .lines()
-            .filter(|l| l.contains("listen_any") && l.contains("refresh_counts(") && !l.contains("refresh_counts_detached"))
+            .filter(|l| {
+                l.contains("listen_any")
+                    && l.contains("refresh_counts(")
+                    && !l.contains("refresh_counts_detached")
+            })
             .collect();
         assert!(bad.is_empty(), "inline refresh in a listener: {bad:?}");
     }
@@ -273,7 +288,9 @@ mod tests {
         });
         // We got here although the work is still blocked.
         tx.send(()).unwrap();
-        done_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
     }
 
     use super::*;
@@ -302,7 +319,9 @@ mod tests {
         assert_eq!((icon.width(), icon.height()), (36, 36));
         let rgba = icon.rgba();
         // Template images must be pure black; only alpha carries the shape.
-        assert!(rgba.chunks(4).all(|p| p[3] == 0 || (p[0], p[1], p[2]) == (0, 0, 0)));
+        assert!(rgba
+            .chunks(4)
+            .all(|p| p[3] == 0 || (p[0], p[1], p[2]) == (0, 0, 0)));
         let opaque = rgba.chunks(4).filter(|p| p[3] > 128).count();
         assert!(opaque > 100 && opaque < 36 * 36 / 2, "opaque px: {opaque}");
     }

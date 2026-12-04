@@ -40,7 +40,10 @@ impl Notifier for LinuxNotifier {
             match shown {
                 Ok(handle) => {
                     log(format!("banner posted {}-{}", b.agent_id, handle.id()));
-                    let click = BannerClick { agent_id: b.agent_id, ticket: b.ticket };
+                    let click = BannerClick {
+                        agent_id: b.agent_id,
+                        ticket: b.ticket,
+                    };
                     handle.wait_for_action(|action| {
                         if action == "default" {
                             on_click(click.clone());

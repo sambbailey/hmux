@@ -44,11 +44,19 @@ pub struct WeekDto {
 pub enum VerdictDto {
     NotEnoughData,
     #[serde(rename_all = "camelCase")]
-    OnPace { projected_pct: f64, resets_at_ms: u64 },
+    OnPace {
+        projected_pct: f64,
+        resets_at_ms: u64,
+    },
     #[serde(rename_all = "camelCase")]
-    HitsLimit { at_ms: u64, resets_at_ms: u64 },
+    HitsLimit {
+        at_ms: u64,
+        resets_at_ms: u64,
+    },
     #[serde(rename_all = "camelCase")]
-    Reached { resets_at_ms: u64 },
+    Reached {
+        resets_at_ms: u64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -101,7 +109,10 @@ fn group_weeks(samples: &[Sample]) -> Vec<Week> {
         if s.seven_day_resets_at.is_some() {
             known = Some(reset);
         }
-        match weeks.iter_mut().find(|w| w.reset_s.abs_diff(reset) <= SAME_WINDOW_SECS) {
+        match weeks
+            .iter_mut()
+            .find(|w| w.reset_s.abs_diff(reset) <= SAME_WINDOW_SECS)
+        {
             Some(w) => w.pts.push((s.t_ms, pct)),
             None => weeks.push(Week {
                 reset_s: reset,
@@ -123,7 +134,11 @@ fn group_weeks(samples: &[Sample]) -> Vec<Week> {
 }
 
 fn week_dto(w: &Week, first_ever_ms: Option<u64>, bounds: &[i64]) -> WeekDto {
-    let points: Vec<PointDto> = w.pts.iter().map(|&(t_ms, pct)| PointDto { t_ms, pct }).collect();
+    let points: Vec<PointDto> = w
+        .pts
+        .iter()
+        .map(|&(t_ms, pct)| PointDto { t_ms, pct })
+        .collect();
     // Day buckets: consecutive local-midnight boundaries clipped to the week.
     let (ws, we) = (w.start_ms as i64, w.end_ms as i64);
     let mut days: Vec<DayBurnDto> = Vec::new();
@@ -132,7 +147,11 @@ fn week_dto(w: &Week, first_ever_ms: Option<u64>, bounds: &[i64]) -> WeekDto {
     edges.push(we);
     for pair in edges.windows(2) {
         if pair[1] > pair[0] {
-            days.push(DayBurnDto { start_ms: pair[0], end_ms: pair[1], burn: None });
+            days.push(DayBurnDto {
+                start_ms: pair[0],
+                end_ms: pair[1],
+                burn: None,
+            });
         }
     }
     let (first_t, last_t) = (w.pts[0].0 as i64, w.pts[w.pts.len() - 1].0 as i64);
@@ -147,7 +166,10 @@ fn week_dto(w: &Week, first_ever_ms: Option<u64>, bounds: &[i64]) -> WeekDto {
         prev = pct;
         if inc > 0.0 && !days.is_empty() {
             let t = t as i64;
-            let i = days.iter().position(|d| t >= d.start_ms && t < d.end_ms).unwrap_or(days.len() - 1);
+            let i = days
+                .iter()
+                .position(|d| t >= d.start_ms && t < d.end_ms)
+                .unwrap_or(days.len() - 1);
             sums[i] += inc;
         }
     }
@@ -156,34 +178,56 @@ fn week_dto(w: &Week, first_ever_ms: Option<u64>, bounds: &[i64]) -> WeekDto {
             d.burn = Some((sum * 10.0).round() / 10.0);
         }
     }
-    WeekDto { start_ms: w.start_ms, end_ms: w.end_ms, points, days }
+    WeekDto {
+        start_ms: w.start_ms,
+        end_ms: w.end_ms,
+        points,
+        days,
+    }
 }
 
 fn verdict(w: &Week) -> VerdictDto {
-    let Some(&(latest_t, pct)) = w.pts.last() else { return VerdictDto::NotEnoughData };
+    let Some(&(latest_t, pct)) = w.pts.last() else {
+        return VerdictDto::NotEnoughData;
+    };
     let elapsed = latest_t.saturating_sub(w.start_ms);
     if w.pts.len() < MIN_SAMPLES || elapsed < MIN_ELAPSED_MS {
         return VerdictDto::NotEnoughData;
     }
     if pct >= 100.0 {
-        return VerdictDto::Reached { resets_at_ms: w.end_ms };
+        return VerdictDto::Reached {
+            resets_at_ms: w.end_ms,
+        };
     }
     let rate = pct / elapsed as f64; // percent per ms, average over the week so far
     let remaining = w.end_ms.saturating_sub(latest_t) as f64;
     let projected = pct + rate * remaining;
     if projected >= 100.0 {
         let at = latest_t + ((100.0 - pct) / rate) as u64;
-        VerdictDto::HitsLimit { at_ms: at, resets_at_ms: w.end_ms }
+        VerdictDto::HitsLimit {
+            at_ms: at,
+            resets_at_ms: w.end_ms,
+        }
     } else {
-        VerdictDto::OnPace { projected_pct: (projected * 10.0).round() / 10.0, resets_at_ms: w.end_ms }
+        VerdictDto::OnPace {
+            projected_pct: (projected * 10.0).round() / 10.0,
+            resets_at_ms: w.end_ms,
+        }
     }
 }
 
 /// Build the view model. `samples` oldest first; `day_bounds_ms` ascending
 /// local midnights; `first_ever_ms` the first stored sample's time.
-pub fn build(samples: &[Sample], first_ever_ms: Option<u64>, day_bounds_ms: &[i64], now_ms: u64) -> UsageHistoryDto {
+pub fn build(
+    samples: &[Sample],
+    first_ever_ms: Option<u64>,
+    day_bounds_ms: &[i64],
+    now_ms: u64,
+) -> UsageHistoryDto {
     let weeks = group_weeks(samples);
-    let this_i = weeks.iter().position(|w| w.start_ms <= now_ms && now_ms < w.end_ms);
+    let this_i = weeks
+        .iter()
+        .position(|w| w.start_ms <= now_ms && now_ms < w.end_ms);
     let last_i = match this_i {
         Some(i) => i.checked_sub(1),
         None => weeks
@@ -233,7 +277,9 @@ mod tests {
     }
 
     fn bounds() -> Vec<i64> {
-        (0..=16).map(|i| (MID + i * DAY_MS) as i64 - 2 * DAY_MS as i64).collect()
+        (0..=16)
+            .map(|i| (MID + i * DAY_MS) as i64 - 2 * DAY_MS as i64)
+            .collect()
     }
 
     fn burns(w: &WeekDto) -> Vec<Option<f64>> {
@@ -242,11 +288,17 @@ mod tests {
 
     #[test]
     fn groups_samples_into_weeks_by_reset_within_tolerance() {
-        let a = [s(MID + H, 1.0, Some(RESET)), s(MID + 2 * H, 2.0, Some(RESET + 59))];
+        let a = [
+            s(MID + H, 1.0, Some(RESET)),
+            s(MID + 2 * H, 2.0, Some(RESET + 59)),
+        ];
         let d = build(&a, None, &bounds(), MID + 3 * H);
         assert_eq!(d.this_week.as_ref().unwrap().points.len(), 2);
         assert!(d.last_week.is_none());
-        let b = [s(MID + H, 1.0, Some(RESET)), s(MID + 8 * DAY_MS, 2.0, Some(RESET + 7 * 86_400))];
+        let b = [
+            s(MID + H, 1.0, Some(RESET)),
+            s(MID + 8 * DAY_MS, 2.0, Some(RESET + 7 * 86_400)),
+        ];
         let d = build(&b, None, &bounds(), MID + 8 * DAY_MS + H);
         assert_eq!(d.this_week.unwrap().points.len(), 1);
         assert_eq!(d.last_week.unwrap().points.len(), 1);
@@ -267,7 +319,10 @@ mod tests {
     fn early_reset_clips_previous_week() {
         // New window starts a day before the old one would have ended.
         let new_reset = RESET + 6 * 86_400;
-        let a = [s(MID + H, 50.0, Some(RESET)), s(MID + 6 * DAY_MS + H, 3.0, Some(new_reset))];
+        let a = [
+            s(MID + H, 50.0, Some(RESET)),
+            s(MID + 6 * DAY_MS + H, 3.0, Some(new_reset)),
+        ];
         let d = build(&a, None, &bounds(), MID + 6 * DAY_MS + 2 * H);
         let (this, last) = (d.this_week.unwrap(), d.last_week.unwrap());
         assert_eq!(last.end_ms, this.start_ms);
@@ -276,7 +331,10 @@ mod tests {
 
     #[test]
     fn this_week_contains_now_last_week_is_the_one_before() {
-        let a = [s(MID + H, 1.0, Some(RESET)), s(MID + 8 * DAY_MS, 2.0, Some(RESET + 7 * 86_400))];
+        let a = [
+            s(MID + H, 1.0, Some(RESET)),
+            s(MID + 8 * DAY_MS, 2.0, Some(RESET + 7 * 86_400)),
+        ];
         let d = build(&a, None, &bounds(), MID + 3 * DAY_MS);
         assert!(d.this_week.as_ref().is_some_and(|w| w.points[0].pct == 1.0));
         assert!(d.last_week.is_none());
@@ -326,15 +384,30 @@ mod tests {
 
     #[test]
     fn first_ever_sample_has_no_burn_before_it() {
-        let a = [s(MID + 2 * DAY_MS + 10 * H, 40.0, Some(RESET)), s(MID + 2 * DAY_MS + 12 * H, 45.0, Some(RESET))];
-        let d = build(&a, Some(MID + 2 * DAY_MS + 10 * H), &bounds(), MID + 2 * DAY_MS + 13 * H);
+        let a = [
+            s(MID + 2 * DAY_MS + 10 * H, 40.0, Some(RESET)),
+            s(MID + 2 * DAY_MS + 12 * H, 45.0, Some(RESET)),
+        ];
+        let d = build(
+            &a,
+            Some(MID + 2 * DAY_MS + 10 * H),
+            &bounds(),
+            MID + 2 * DAY_MS + 13 * H,
+        );
         let b = burns(&d.this_week.unwrap());
-        assert_eq!(&b[..3], &[None, None, Some(5.0)], "own pct is the base; earlier days are no data");
+        assert_eq!(
+            &b[..3],
+            &[None, None, Some(5.0)],
+            "own pct is the base; earlier days are no data"
+        );
     }
 
     #[test]
     fn day_with_no_samples_and_no_spanning_gap_is_no_data() {
-        let a = [s(MID + 2 * H, 5.0, Some(RESET)), s(MID + 4 * H, 9.0, Some(RESET))];
+        let a = [
+            s(MID + 2 * H, 5.0, Some(RESET)),
+            s(MID + 4 * H, 9.0, Some(RESET)),
+        ];
         let d = build(&a, Some(MID + 2 * H), &bounds(), MID + 3 * DAY_MS);
         let b = burns(&d.this_week.unwrap());
         assert_eq!(b[0], Some(4.0));
@@ -358,13 +431,18 @@ mod tests {
     fn dst_days_follow_the_passed_boundaries() {
         // Local days of 23 h and 25 h.
         let day0 = MID as i64;
-        let bounds = vec![day0, day0 + 23 * H as i64, day0 + 48 * H as i64, day0 + 72 * H as i64];
+        let bounds = vec![
+            day0,
+            day0 + 23 * H as i64,
+            day0 + 48 * H as i64,
+            day0 + 72 * H as i64,
+        ];
         let a = [
             s(MID + 22 * H, 0.0, Some(RESET)),
             s(MID + 22 * H + 30 * 60_000, 4.0, Some(RESET)), // 22:30, day 1 (23 h)
             s(MID + 23 * H + 30 * 60_000, 6.0, Some(RESET)), // 23:30 civil = inside day 2 (25 h)
-            s(MID + 47 * H, 9.0, Some(RESET)),                // still day 2
-            s(MID + 49 * H, 10.0, Some(RESET)),               // day 3
+            s(MID + 47 * H, 9.0, Some(RESET)),               // still day 2
+            s(MID + 49 * H, 10.0, Some(RESET)),              // day 3
         ];
         let d = build(&a, Some(MID + 22 * H), &bounds, MID + 50 * H);
         let b = burns(&d.this_week.unwrap());
@@ -381,7 +459,13 @@ mod tests {
         // 30% after 3.5 days → 60% at the reset.
         let t = MID + 3 * DAY_MS + 12 * H;
         let d = week_of(&[(MID + H, 1.0), (MID + DAY_MS, 10.0), (t, 30.0)], t);
-        assert_eq!(d.verdict, VerdictDto::OnPace { projected_pct: 60.0, resets_at_ms: RESET * 1000 });
+        assert_eq!(
+            d.verdict,
+            VerdictDto::OnPace {
+                projected_pct: 60.0,
+                resets_at_ms: RESET * 1000
+            }
+        );
     }
 
     #[test]
@@ -389,7 +473,13 @@ mod tests {
         // 70% after 3.5 days → 140%: hits 100% at 5 days.
         let t = MID + 3 * DAY_MS + 12 * H;
         let d = week_of(&[(MID + H, 1.0), (MID + DAY_MS, 30.0), (t, 70.0)], t);
-        let VerdictDto::HitsLimit { at_ms, resets_at_ms } = d.verdict else { panic!("{:?}", d.verdict) };
+        let VerdictDto::HitsLimit {
+            at_ms,
+            resets_at_ms,
+        } = d.verdict
+        else {
+            panic!("{:?}", d.verdict)
+        };
         assert_eq!(resets_at_ms, RESET * 1000);
         let expect = t + (30.0 / 70.0 * (3.5 * DAY_MS as f64)) as u64;
         assert!(at_ms.abs_diff(expect) < 1000, "{at_ms} vs {expect}");
@@ -399,7 +489,12 @@ mod tests {
     fn reached_at_100() {
         let t = MID + 3 * DAY_MS;
         let d = week_of(&[(MID + H, 1.0), (MID + DAY_MS, 50.0), (t, 100.0)], t);
-        assert_eq!(d.verdict, VerdictDto::Reached { resets_at_ms: RESET * 1000 });
+        assert_eq!(
+            d.verdict,
+            VerdictDto::Reached {
+                resets_at_ms: RESET * 1000
+            }
+        );
     }
 
     #[test]
@@ -419,8 +514,17 @@ mod tests {
     #[test]
     fn projection_uses_latest_sample_time_not_now() {
         let t = MID + 3 * DAY_MS + 12 * H;
-        let d = week_of(&[(MID + H, 1.0), (MID + DAY_MS, 10.0), (t, 30.0)], MID + 6 * DAY_MS);
-        assert_eq!(d.verdict, VerdictDto::OnPace { projected_pct: 60.0, resets_at_ms: RESET * 1000 });
+        let d = week_of(
+            &[(MID + H, 1.0), (MID + DAY_MS, 10.0), (t, 30.0)],
+            MID + 6 * DAY_MS,
+        );
+        assert_eq!(
+            d.verdict,
+            VerdictDto::OnPace {
+                projected_pct: 60.0,
+                resets_at_ms: RESET * 1000
+            }
+        );
     }
 
     #[test]

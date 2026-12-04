@@ -334,12 +334,9 @@ impl TicketEngine {
             .filter(|t| t.state == TicketState::InProgress)
             .count();
         let mut started = 0;
-        for t in tickets
-            .iter()
-            .filter(|t| {
-                t.state == TicketState::Backlog && !t.proposed && !super::is_waiting(t, &tickets)
-            })
-        {
+        for t in tickets.iter().filter(|t| {
+            t.state == TicketState::Backlog && !t.proposed && !super::is_waiting(t, &tickets)
+        }) {
             if running >= cfg.max_concurrent as usize {
                 break;
             }

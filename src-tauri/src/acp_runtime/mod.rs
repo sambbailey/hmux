@@ -41,9 +41,9 @@ pub use blocks::{Block, ChatBlock, Conversation};
 pub use elicit::{FieldKind, QuestionField, QuestionOption};
 pub use launch::LaunchError;
 pub use notes::Origin;
-pub use subagents::SpawnOpts;
-pub(crate) use subagents::random_token;
 use notes::TurnKind;
+pub(crate) use subagents::random_token;
+pub use subagents::SpawnOpts;
 
 /// ACP's "authentication required" error code.
 const AUTH_REQUIRED: i64 = -32000;
@@ -88,12 +88,22 @@ pub enum AcpTabState {
     Starting,
     Ready,
     Running,
-    Permission { request_id: String, title: String, options: Vec<PermissionOption> },
+    Permission {
+        request_id: String,
+        title: String,
+        options: Vec<PermissionOption>,
+    },
     /// Claude asks the owner something (`elicitation/create`, form mode).
-    Question { request_id: String, message: String, fields: Vec<QuestionField> },
+    Question {
+        request_id: String,
+        message: String,
+        fields: Vec<QuestionField>,
+    },
     NotLoggedIn,
     ClaudeNotInstalled,
-    Crashed { stderr_tail: String },
+    Crashed {
+        stderr_tail: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,10 +147,14 @@ impl std::fmt::Display for AcpError {
             AcpError::Busy => write!(f, "Claude is busy"),
             AcpError::UnknownAgent => write!(f, "not a Claude tab"),
             AcpError::NoSuchPermission => write!(f, "that permission request is no longer open"),
-            AcpError::BadAnswer(field) => write!(f, "the answer doesn't match the question ({field})"),
+            AcpError::BadAnswer(field) => {
+                write!(f, "the answer doesn't match the question ({field})")
+            }
             AcpError::NotQueued => write!(f, "that message is no longer queued"),
             AcpError::Empty => write!(f, "the brief is empty"),
-            AcpError::AmbiguousSubagent => write!(f, "more than one subagent has that name; use its id"),
+            AcpError::AmbiguousSubagent => {
+                write!(f, "more than one subagent has that name; use its id")
+            }
             AcpError::SubagentCrashed => write!(f, "the subagent's adapter stopped"),
             AcpError::Cancelled => write!(f, "cancelled"),
             AcpError::SubagentStopped => write!(f, "the subagent was stopped before it finished"),
@@ -149,7 +163,9 @@ impl std::fmt::Display for AcpError {
             AcpError::TeamsOff => write!(f, "Agent teams are off in Settings"),
             AcpError::MemberStopped(n) => write!(f, "\"{n}\" is stopped; ask the lead"),
             AcpError::Task(e) => write!(f, "{e}"),
-            AcpError::ModelUnavailable(m) => write!(f, "the model {m} is not available for this tab"),
+            AcpError::ModelUnavailable(m) => {
+                write!(f, "the model {m} is not available for this tab")
+            }
             AcpError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -161,7 +177,10 @@ impl std::error::Error for AcpError {}
 /// The assistant's top-level text since the last user prompt, joined; `None`
 /// when that turn wrote none (never an earlier turn's reply).
 pub fn reply_since_last_prompt(blocks: &[ChatBlock]) -> Option<String> {
-    let start = blocks.iter().rposition(|b| matches!(b.block, Block::Prompt { .. })).map_or(0, |i| i + 1);
+    let start = blocks
+        .iter()
+        .rposition(|b| matches!(b.block, Block::Prompt { .. }))
+        .map_or(0, |i| i + 1);
     let parts: Vec<&str> = blocks[start..]
         .iter()
         .filter(|b| b.parent.is_none())
@@ -170,7 +189,11 @@ pub fn reply_since_last_prompt(blocks: &[ChatBlock]) -> Option<String> {
             _ => None,
         })
         .collect();
-    if parts.is_empty() { None } else { Some(parts.join("\n\n")) }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n\n"))
+    }
 }
 
 pub fn seed_prompt(brief: &str) -> String {
@@ -185,7 +208,11 @@ mod seed_tests {
     use super::{reply_since_last_prompt, seed_prompt, Block, ChatBlock};
 
     fn cb(block: Block, parent: Option<&str>) -> ChatBlock {
-        ChatBlock { block, parent: parent.map(String::from), diff: None }
+        ChatBlock {
+            block,
+            parent: parent.map(String::from),
+            diff: None,
+        }
     }
     fn text(t: &str) -> ChatBlock {
         cb(Block::Text { text: t.into() }, None)
@@ -196,8 +223,26 @@ mod seed_tests {
 
     #[test]
     fn reply_is_the_top_level_text_after_the_last_prompt_joined() {
-        let blocks = [prompt("a"), text("old"), prompt("brief?"), text("one"), cb(Block::ToolUse { id: "t".into(), name: "n".into(), arg: String::new(), ts_ms: None }, None), text("two")];
-        assert_eq!(reply_since_last_prompt(&blocks).as_deref(), Some("one\n\ntwo"));
+        let blocks = [
+            prompt("a"),
+            text("old"),
+            prompt("brief?"),
+            text("one"),
+            cb(
+                Block::ToolUse {
+                    id: "t".into(),
+                    name: "n".into(),
+                    arg: String::new(),
+                    ts_ms: None,
+                },
+                None,
+            ),
+            text("two"),
+        ];
+        assert_eq!(
+            reply_since_last_prompt(&blocks).as_deref(),
+            Some("one\n\ntwo")
+        );
     }
 
     #[test]
@@ -208,7 +253,11 @@ mod seed_tests {
 
     #[test]
     fn subagent_text_is_not_the_reply() {
-        let blocks = [prompt("brief?"), cb(Block::Text { text: "sub".into() }, Some("tool-1")), text("mine")];
+        let blocks = [
+            prompt("brief?"),
+            cb(Block::Text { text: "sub".into() }, Some("tool-1")),
+            text("mine"),
+        ];
         assert_eq!(reply_since_last_prompt(&blocks).as_deref(), Some("mine"));
     }
 
@@ -249,8 +298,15 @@ impl AcpCommand {
     fn parse(v: &Value) -> Option<AcpCommand> {
         Some(AcpCommand {
             name: v.get("name")?.as_str()?.to_string(),
-            description: v.get("description").and_then(Value::as_str).unwrap_or("").to_string(),
-            hint: v.pointer("/input/hint").and_then(Value::as_str).map(str::to_string),
+            description: v
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            hint: v
+                .pointer("/input/hint")
+                .and_then(Value::as_str)
+                .map(str::to_string),
         })
     }
 }
@@ -276,7 +332,10 @@ pub struct AcpConfigOption {
 impl AcpConfigOption {
     /// Parse one select option; none without an id, a current value, or choices.
     fn parse(v: &Value) -> Option<AcpConfigOption> {
-        if v.get("type").and_then(Value::as_str).is_some_and(|t| t != "select") {
+        if v.get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t != "select")
+        {
             return None;
         }
         let options: Vec<AcpConfigChoice> = v
@@ -285,21 +344,37 @@ impl AcpConfigOption {
             .iter()
             .filter_map(|o| {
                 let value = o.get("value")?.as_str()?.to_string();
-                let name = o.get("name").and_then(Value::as_str).unwrap_or(&value).to_string();
+                let name = o
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&value)
+                    .to_string();
                 Some(AcpConfigChoice { value, name })
             })
             .collect();
         Some(AcpConfigOption {
             id: v.get("id")?.as_str()?.to_string(),
-            name: v.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
-            category: v.get("category").and_then(Value::as_str).map(str::to_string),
+            name: v
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            category: v
+                .get("category")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             current: v.get("currentValue")?.as_str()?.to_string(),
             options,
         })
     }
 
     fn parse_all(v: &Value) -> Option<Vec<AcpConfigOption>> {
-        Some(v.as_array()?.iter().filter_map(AcpConfigOption::parse).collect())
+        Some(
+            v.as_array()?
+                .iter()
+                .filter_map(AcpConfigOption::parse)
+                .collect(),
+        )
     }
 }
 
@@ -524,17 +599,28 @@ enum Effect {
     Hook(HookMessage),
     /// A status set directly (roll-ups, reconnects); `if_changed` skips a set to the
     /// status the agent already has when the effect runs.
-    Status { agent_id: String, status: Status, why: &'static str, if_changed: bool },
+    Status {
+        agent_id: String,
+        status: Status,
+        why: &'static str,
+        if_changed: bool,
+    },
     /// A tab event for the ticket board (see [`AcpSink::turn_ended`]).
     Ticket(TicketNote),
 }
 
 /// A top-level tab event the sink hears about, after the runtime locks are released.
 enum TicketNote {
-    TurnEnded { agent_id: String, cancelled: bool },
+    TurnEnded {
+        agent_id: String,
+        cancelled: bool,
+    },
     PermissionOpened(String),
     PermissionClosed(String),
-    TabExited { agent_id: String, error: Option<String> },
+    TabExited {
+        agent_id: String,
+        error: Option<String>,
+    },
 }
 
 thread_local! {
@@ -608,7 +694,13 @@ pub trait TicketTools: Send + Sync {
     fn has_ticket_history(&self, agent_id: &str) -> bool;
     /// Run one `board_*` tool for chat tab `agent_id` on its project; the
     /// asking ones block until the owner answers.
-    fn board_call(&self, agent_id: &str, project: &str, tool: &str, args: &Value) -> Result<String, String>;
+    fn board_call(
+        &self,
+        agent_id: &str,
+        project: &str,
+        tool: &str,
+        args: &Value,
+    ) -> Result<String, String>;
 }
 
 /// Every Claude tab's adapter connection and conversation.
@@ -664,7 +756,10 @@ impl AcpRuntime {
     pub(crate) fn held<'a, T>(&'a self, m: &'a Mutex<T>) -> Held<'a, T> {
         let guard = lock(m);
         HELD.with(|h| h.set(h.get() + 1));
-        Held { guard: Some(guard), rt: self }
+        Held {
+            guard: Some(guard),
+            rt: self,
+        }
     }
 
     /// The tabs lock (see [`Held`]).
@@ -679,8 +774,19 @@ impl AcpRuntime {
     }
 
     /// Set an agent's status directly, in order with the hook events (see [`Effect`]).
-    pub(super) fn set_status(&self, agent_id: &str, status: Status, why: &'static str, if_changed: bool) {
-        self.effect(Effect::Status { agent_id: agent_id.to_string(), status, why, if_changed });
+    pub(super) fn set_status(
+        &self,
+        agent_id: &str,
+        status: Status,
+        why: &'static str,
+        if_changed: bool,
+    ) {
+        self.effect(Effect::Status {
+            agent_id: agent_id.to_string(),
+            status,
+            why,
+            if_changed,
+        });
     }
 
     /// Run the queued effects, oldest first, unless this thread holds a runtime lock
@@ -699,7 +805,9 @@ impl AcpRuntime {
                     Err(std::sync::TryLockError::WouldBlock) => return,
                 };
                 loop {
-                    let Some(e) = lock(&self.0.effects).pop_front() else { break };
+                    let Some(e) = lock(&self.0.effects).pop_front() else {
+                        break;
+                    };
                     self.apply_effect(e);
                 }
             }
@@ -718,17 +826,35 @@ impl AcpRuntime {
                 self.0.sink.refresh_view(&self.0.core);
                 handle_msg_with(&self.0.core, msg, &mut sink, &|_| true);
             }
-            Effect::Status { agent_id, status, why, if_changed } => {
-                if if_changed && lock(&self.0.core.store).agent(&AgentId(agent_id.clone())).map(|a| a.status) == Some(status) {
+            Effect::Status {
+                agent_id,
+                status,
+                why,
+                if_changed,
+            } => {
+                if if_changed
+                    && lock(&self.0.core.store)
+                        .agent(&AgentId(agent_id.clone()))
+                        .map(|a| a.status)
+                        == Some(status)
+                {
                     return;
                 }
-                let _ = self.0.core.set_status_direct(&agent_id, status, why, &mut sink);
+                let _ = self
+                    .0
+                    .core
+                    .set_status_direct(&agent_id, status, why, &mut sink);
             }
             Effect::Ticket(note) => match note {
-                TicketNote::TurnEnded { agent_id, cancelled } => self.0.sink.turn_ended(&agent_id, cancelled),
+                TicketNote::TurnEnded {
+                    agent_id,
+                    cancelled,
+                } => self.0.sink.turn_ended(&agent_id, cancelled),
                 TicketNote::PermissionOpened(id) => self.0.sink.permission_opened(&id),
                 TicketNote::PermissionClosed(id) => self.0.sink.permission_closed(&id),
-                TicketNote::TabExited { agent_id, error } => self.0.sink.tab_exited(&agent_id, error.as_deref()),
+                TicketNote::TabExited { agent_id, error } => {
+                    self.0.sink.tab_exited(&agent_id, error.as_deref())
+                }
             },
         }
     }
@@ -741,28 +867,43 @@ impl AcpRuntime {
 
     /// The agent's launch/reconnect lock. Never taken with the tabs lock held.
     fn launch_lock(&self, agent_id: &str) -> Arc<Mutex<()>> {
-        lock(&self.0.launch_locks).entry(agent_id.to_string()).or_default().clone()
+        lock(&self.0.launch_locks)
+            .entry(agent_id.to_string())
+            .or_default()
+            .clone()
     }
 
     /// The tab's state.
     pub fn state(&self, agent_id: &str) -> AcpTabState {
-        self.tabs().get(agent_id).map(Tab::state).unwrap_or(AcpTabState::NotStarted)
+        self.tabs()
+            .get(agent_id)
+            .map(Tab::state)
+            .unwrap_or(AcpTabState::NotStarted)
     }
 
     /// The slash commands the tab's adapter advertised.
     pub fn commands(&self, agent_id: &str) -> Vec<AcpCommand> {
-        self.tabs().get(agent_id).map(|t| t.commands.clone()).unwrap_or_default()
+        self.tabs()
+            .get(agent_id)
+            .map(|t| t.commands.clone())
+            .unwrap_or_default()
     }
 
     /// The session config options the tab's adapter reported.
     pub fn config(&self, agent_id: &str) -> Vec<AcpConfigOption> {
-        self.tabs().get(agent_id).map(|t| t.config.clone()).unwrap_or_default()
+        self.tabs()
+            .get(agent_id)
+            .map(|t| t.config.clone())
+            .unwrap_or_default()
     }
 
     /// The mode, model and effort the tab's next session starts with (a ticket's
     /// config), in place of Settings' saved ones. Does not start the adapter.
     pub fn set_start_picks(&self, agent_id: &str, picks: subagents::StartPicks) {
-        self.tabs().entry(agent_id.to_string()).or_default().start_picks = Some(picks);
+        self.tabs()
+            .entry(agent_id.to_string())
+            .or_default()
+            .start_picks = Some(picks);
     }
 
     /// Ask the adapter to set a config option (model, effort). The new list
@@ -774,10 +915,13 @@ impl AcpRuntime {
         match tab.state() {
             AcpTabState::Starting => return Err(AcpError::Busy),
             _ if tab.quiet || tab.reattaching => return Err(AcpError::Busy),
-            AcpTabState::Running | AcpTabState::Permission { .. } | AcpTabState::Question { .. } => {
+            AcpTabState::Running
+            | AcpTabState::Permission { .. }
+            | AcpTabState::Question { .. } => {
                 // Mid-turn: the pick waits (the latest per option) and goes out when the turn ends.
                 tab.held_picks.retain(|(id, _)| id != config_id);
-                tab.held_picks.push((config_id.to_string(), value.to_string()));
+                tab.held_picks
+                    .push((config_id.to_string(), value.to_string()));
                 return Ok(());
             }
             _ => {}
@@ -794,9 +938,20 @@ impl AcpRuntime {
             let tabs = self.tabs();
             let tab = tabs.get(agent_id).ok_or(AcpError::UnknownAgent)?;
             let unavailable = || AcpError::ModelUnavailable(model.to_string());
-            let o = tab.config.iter().find(|o| o.category.as_deref() == Some("model")).ok_or_else(unavailable)?;
+            let o = tab
+                .config
+                .iter()
+                .find(|o| o.category.as_deref() == Some("model"))
+                .ok_or_else(unavailable)?;
             let offered = |v: &str| o.options.iter().any(|c| c.value == v);
-            let value = if offered(model) { model.to_string() } else { hmux_core::models::alias_for(model).filter(|a| offered(a)).map(String::from).ok_or_else(unavailable)? };
+            let value = if offered(model) {
+                model.to_string()
+            } else {
+                hmux_core::models::alias_for(model)
+                    .filter(|a| offered(a))
+                    .map(String::from)
+                    .ok_or_else(unavailable)?
+            };
             (o.id.clone(), value)
         };
         self.set_config(agent_id, &id, &value)?;
@@ -809,10 +964,25 @@ impl AcpRuntime {
 
     /// Send one pick to the adapter (the tab is idle and connected).
     fn send_pick(&self, tab: &mut Tab, sid: &str, config_id: &str, value: &str) {
-        let category = tab.config.iter().find(|o| o.id == config_id).and_then(|o| o.category.clone());
-        let Some(conn) = tab.conn.as_mut() else { return };
-        tab.picks.push_back(category.filter(|c| matches!(c.as_str(), "mode" | "thought_level")).map(|c| (c, value.to_string())));
-        Self::request(conn, "session/set_config_option", Pending::SetConfig, json!({"sessionId": sid, "configId": config_id, "value": value}));
+        let category = tab
+            .config
+            .iter()
+            .find(|o| o.id == config_id)
+            .and_then(|o| o.category.clone());
+        let Some(conn) = tab.conn.as_mut() else {
+            return;
+        };
+        tab.picks.push_back(
+            category
+                .filter(|c| matches!(c.as_str(), "mode" | "thought_level"))
+                .map(|c| (c, value.to_string())),
+        );
+        Self::request(
+            conn,
+            "session/set_config_option",
+            Pending::SetConfig,
+            json!({"sessionId": sid, "configId": config_id, "value": value}),
+        );
     }
 
     /// Send the picks made during the turn that just ended.
@@ -821,7 +991,9 @@ impl AcpRuntime {
         if held.is_empty() {
             return;
         }
-        let Some(sid) = self.session_id(agent_id) else { return };
+        let Some(sid) = self.session_id(agent_id) else {
+            return;
+        };
         for (id, value) in held {
             self.send_pick(tab, &sid, &id, &value);
         }
@@ -838,7 +1010,10 @@ impl AcpRuntime {
 
     /// The tab's blocks from index `from`.
     pub fn blocks(&self, agent_id: &str, from: usize) -> Vec<ChatBlock> {
-        self.tabs().get(agent_id).map(|t| t.conv.blocks_from(from).to_vec()).unwrap_or_default()
+        self.tabs()
+            .get(agent_id)
+            .map(|t| t.conv.blocks_from(from).to_vec())
+            .unwrap_or_default()
     }
 
     /// The tab's blocks from `from`, and the index to ask from next.
@@ -857,19 +1032,38 @@ impl AcpRuntime {
 
     /// [`AcpRuntime::prompt`] with files attached (absolute paths), sent as
     /// ACP `resource_link`s after the text.
-    pub fn prompt_with_files(&self, agent_id: &str, text: &str, files: &[String]) -> Result<(), AcpError> {
+    pub fn prompt_with_files(
+        &self,
+        agent_id: &str,
+        text: &str,
+        files: &[String],
+    ) -> Result<(), AcpError> {
         self.prompt_from(agent_id, text, files, Origin::Owner)
     }
 
     /// [`AcpRuntime::prompt_with_files`] for a prompt started by `origin`.
-    pub(crate) fn prompt_from(&self, agent_id: &str, text: &str, files: &[String], origin: Origin) -> Result<(), AcpError> {
+    pub(crate) fn prompt_from(
+        &self,
+        agent_id: &str,
+        text: &str,
+        files: &[String],
+        origin: Origin,
+    ) -> Result<(), AcpError> {
         let cwd = self.agent_cwd(agent_id).ok_or(AcpError::UnknownAgent)?;
         let mut tabs = self.tabs();
         let tab = tabs.entry(agent_id.to_string()).or_default();
         self.adopt_parent(agent_id, tab);
         // The owner typing to a lead that is blocked in one of hmux's wait tools frees it
         // (nothing is cancelled); its short turn then ends and this message goes out.
-        if tab.parent.is_none() && origin == Origin::Owner && matches!(tab.state(), AcpTabState::Running | AcpTabState::Permission { .. } | AcpTabState::Question { .. }) {
+        if tab.parent.is_none()
+            && origin == Origin::Owner
+            && matches!(
+                tab.state(),
+                AcpTabState::Running
+                    | AcpTabState::Permission { .. }
+                    | AcpTabState::Question { .. }
+            )
+        {
             self.release_waits(agent_id);
         }
         if tab.parent.is_some() && origin == Origin::Owner {
@@ -895,7 +1089,11 @@ impl AcpRuntime {
         }
         // A tab replaying its host's log (or reconnecting to it) takes input like one
         // starting: it goes out once live.
-        let state = if tab.quiet || tab.reattaching { AcpTabState::Starting } else { tab.state() };
+        let state = if tab.quiet || tab.reattaching {
+            AcpTabState::Starting
+        } else {
+            tab.state()
+        };
         match state {
             AcpTabState::Starting if tab.queued.is_none() => {
                 // Loading a stored session: the prompt goes out once it's ready.
@@ -903,17 +1101,36 @@ impl AcpRuntime {
                 tab.queued_origin = origin;
                 return Ok(());
             }
-            AcpTabState::Running | AcpTabState::Permission { .. } | AcpTabState::Question { .. } if origin == Origin::Owner && Self::can_queue_ahead(tab) => {
+            AcpTabState::Running
+            | AcpTabState::Permission { .. }
+            | AcpTabState::Question { .. }
+                if origin == Origin::Owner && Self::can_queue_ahead(tab) =>
+            {
                 // As in Claude Code: it waits in Claude Code's own queue, and Claude takes
                 // it in at its next step without stopping what it's doing.
                 tab.next_queued_id += 1;
-                let q = AcpQueued { id: tab.next_queued_id, text: text.to_string(), files: files.to_vec(), origin, sent: false };
+                let q = AcpQueued {
+                    id: tab.next_queued_id,
+                    text: text.to_string(),
+                    files: files.to_vec(),
+                    origin,
+                    sent: false,
+                };
                 self.send_ahead(agent_id, tab, q);
                 return Ok(());
             }
-            AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. } | AcpTabState::Question { .. } => {
+            AcpTabState::Starting
+            | AcpTabState::Running
+            | AcpTabState::Permission { .. }
+            | AcpTabState::Question { .. } => {
                 tab.next_queued_id += 1;
-                tab.queue.push_back(AcpQueued { id: tab.next_queued_id, text: text.to_string(), files: files.to_vec(), origin, sent: false });
+                tab.queue.push_back(AcpQueued {
+                    id: tab.next_queued_id,
+                    text: text.to_string(),
+                    files: files.to_vec(),
+                    origin,
+                    sent: false,
+                });
                 self.announce_queue(agent_id, tab);
                 return Ok(());
             }
@@ -935,7 +1152,10 @@ impl AcpRuntime {
 
     /// Messages waiting for the turn to end, oldest first.
     pub fn queue(&self, agent_id: &str) -> Vec<AcpQueued> {
-        self.tabs().get(agent_id).map(Self::queue_view).unwrap_or_default()
+        self.tabs()
+            .get(agent_id)
+            .map(Self::queue_view)
+            .unwrap_or_default()
     }
 
     /// Take a message out of the queue (to edit or drop it).
@@ -954,7 +1174,11 @@ impl AcpRuntime {
         let busy = {
             let mut tabs = self.tabs();
             let tab = tabs.get_mut(agent_id).ok_or(AcpError::NotQueued)?;
-            let at = tab.queue.iter().position(|q| q.id == id).ok_or(AcpError::NotQueued)?;
+            let at = tab
+                .queue
+                .iter()
+                .position(|q| q.id == id)
+                .ok_or(AcpError::NotQueued)?;
             let q = tab.queue.remove(at).expect("found above");
             tab.hold_queue = false;
             if q.origin == Origin::Owner && Self::can_steer(tab) {
@@ -966,8 +1190,14 @@ impl AcpRuntime {
             }
             tab.queue.push_front(q);
             self.announce_queue(agent_id, tab);
-            match if tab.quiet || tab.reattaching { AcpTabState::Starting } else { tab.state() } {
-                AcpTabState::Running | AcpTabState::Permission { .. } | AcpTabState::Question { .. } => true,
+            match if tab.quiet || tab.reattaching {
+                AcpTabState::Starting
+            } else {
+                tab.state()
+            } {
+                AcpTabState::Running
+                | AcpTabState::Permission { .. }
+                | AcpTabState::Question { .. } => true,
                 AcpTabState::Starting => return Ok(()),
                 AcpTabState::Ready if tab.conn.is_some() => {
                     self.send_next(agent_id, tab);
@@ -983,14 +1213,20 @@ impl AcpRuntime {
             return Ok(());
         }
         // Not running (stopped, crashed): start it; the queue goes once it's ready.
-        let Some(q) = self.unqueue(agent_id, id) else { return Ok(()) };
+        let Some(q) = self.unqueue(agent_id, id) else {
+            return Ok(());
+        };
         self.prompt_with_files(agent_id, &q.text, &q.files)
     }
 
     /// A turn is running that a message can join: the adapter takes steering,
     /// the turn's prompt is in flight and the user hasn't stopped it.
     fn can_steer(tab: &Tab) -> bool {
-        !tab.hold_queue && tab.conn.as_ref().is_some_and(|c| c.steering && c.pending.values().any(|k| *k == Pending::Prompt))
+        !tab.hold_queue
+            && tab
+                .conn
+                .as_ref()
+                .is_some_and(|c| c.steering && c.pending.values().any(|k| *k == Pending::Prompt))
     }
 
     /// A turn is running that Claude Code's own queue can take a message for: it
@@ -999,7 +1235,9 @@ impl AcpRuntime {
     fn can_queue_ahead(tab: &Tab) -> bool {
         !tab.hold_queue
             && tab.parent.is_none()
-            && tab.conn.as_ref().is_some_and(|c| c.prompt_queueing && c.pending.values().any(|k| *k == Pending::Prompt))
+            && tab.conn.as_ref().is_some_and(|c| {
+                c.prompt_queueing && c.pending.values().any(|k| *k == Pending::Prompt)
+            })
     }
 
     /// Send a message mid-turn into Claude Code's queue. It stays in hmux's queue
@@ -1027,7 +1265,8 @@ impl AcpRuntime {
         if !Self::can_queue_ahead(tab) || !tab.queue.iter().any(|q| q.origin == Origin::Owner) {
             return;
         }
-        let (owner, rest): (Vec<_>, Vec<_>) = tab.queue.drain(..).partition(|q| q.origin == Origin::Owner);
+        let (owner, rest): (Vec<_>, Vec<_>) =
+            tab.queue.drain(..).partition(|q| q.origin == Origin::Owner);
         tab.queue.extend(rest);
         for q in owner {
             self.send_ahead(agent_id, tab, q);
@@ -1037,7 +1276,9 @@ impl AcpRuntime {
     /// The running turn handed off to the oldest waiting prompt: Claude took it in.
     /// It shows in the transcript, and the turn goes on under it.
     fn take_in_next(&self, agent_id: &str, tab: &mut Tab) {
-        let Some((id, q)) = tab.waiting.pop_front() else { return };
+        let Some((id, q)) = tab.waiting.pop_front() else {
+            return;
+        };
         if let Some(conn) = tab.conn.as_mut() {
             conn.pending.insert(id, Pending::Prompt);
         }
@@ -1050,10 +1291,17 @@ impl AcpRuntime {
     /// A waiting prompt answered before Claude took it in (the turn was stopped, or
     /// the adapter refused it): back in hmux's queue, to go when a turn ends.
     fn queued_answered(&self, agent_id: &str, tab: &mut Tab, id: u64, msg: &Value) {
-        let Some(at) = tab.waiting.iter().position(|(i, _)| *i == id) else { return };
+        let Some(at) = tab.waiting.iter().position(|(i, _)| *i == id) else {
+            return;
+        };
         let (_, mut q) = tab.waiting.remove(at).expect("found above");
         if let Some(err) = msg.get("error") {
-            eventlog::log(format!("acp {agent_id} queued prompt error: {}", err.get("message").and_then(Value::as_str).unwrap_or("error")));
+            eventlog::log(format!(
+                "acp {agent_id} queued prompt error: {}",
+                err.get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("error")
+            ));
         }
         q.sent = false;
         tab.queue.push_back(q);
@@ -1062,7 +1310,11 @@ impl AcpRuntime {
 
     /// What the queue shows: the prompts Claude Code holds, then hmux's own.
     fn queue_view(tab: &Tab) -> Vec<AcpQueued> {
-        tab.waiting.iter().map(|(_, q)| q.clone()).chain(tab.queue.iter().cloned()).collect()
+        tab.waiting
+            .iter()
+            .map(|(_, q)| q.clone())
+            .chain(tab.queue.iter().cloned())
+            .collect()
     }
 
     fn announce_queue(&self, agent_id: &str, tab: &Tab) {
@@ -1093,9 +1345,16 @@ impl AcpRuntime {
     /// The adapter answered a steer: shown in the transcript when it joined the
     /// turn; otherwise sent as a prompt (the turn has ended) or queued.
     fn steer_answered(&self, agent_id: &str, tab: &mut Tab, id: u64, msg: &Value) {
-        let Some((q, shown)) = tab.steers.remove(&id) else { return };
+        let Some((q, shown)) = tab.steers.remove(&id) else {
+            return;
+        };
         if let Some(err) = msg.get("error") {
-            eventlog::log(format!("acp {agent_id} steer error: {}", err.get("message").and_then(Value::as_str).unwrap_or("error")));
+            eventlog::log(format!(
+                "acp {agent_id} steer error: {}",
+                err.get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("error")
+            ));
             return self.requeue(agent_id, tab, q);
         }
         if msg.pointer("/result/outcome").and_then(Value::as_str) == Some("promptRequired") {
@@ -1109,7 +1368,11 @@ impl AcpRuntime {
     /// A message that couldn't join the turn: sent now if the tab is ready,
     /// else it waits in the queue like any other.
     fn requeue(&self, agent_id: &str, tab: &mut Tab, q: AcpQueued) {
-        if tab.state() == AcpTabState::Ready && tab.conn.is_some() && tab.queue.is_empty() && !tab.hold_queue {
+        if tab.state() == AcpTabState::Ready
+            && tab.conn.is_some()
+            && tab.queue.is_empty()
+            && !tab.hold_queue
+        {
             tab.next_origin = Some(q.origin);
             return self.send_prompt(agent_id, tab, q.text, q.files);
         }
@@ -1119,7 +1382,9 @@ impl AcpRuntime {
 
     /// Send the next queued message (the tab is ready).
     fn send_next(&self, agent_id: &str, tab: &mut Tab) -> bool {
-        let Some(q) = tab.queue.pop_front() else { return false };
+        let Some(q) = tab.queue.pop_front() else {
+            return false;
+        };
         self.announce_queue(agent_id, tab);
         tab.next_origin = Some(q.origin);
         self.send_prompt(agent_id, tab, q.text, q.files);
@@ -1130,8 +1395,12 @@ impl AcpRuntime {
     /// app relaunch), without sending anything to the model. False when there
     /// is nothing to resume or the adapter already runs.
     pub fn resume(&self, agent_id: &str) -> bool {
-        let Some(_) = self.session_id(agent_id) else { return false };
-        let Some(cwd) = self.agent_cwd(agent_id) else { return false };
+        let Some(_) = self.session_id(agent_id) else {
+            return false;
+        };
+        let Some(cwd) = self.agent_cwd(agent_id) else {
+            return false;
+        };
         let mut tabs = self.tabs();
         let tab = tabs.entry(agent_id.to_string()).or_default();
         self.adopt_parent(agent_id, tab);
@@ -1142,7 +1411,9 @@ impl AcpRuntime {
         drop(tabs);
         self.launch(agent_id, gen, &cwd);
         // A tab the owner stopped runs again once opened: it no longer shows Stopped.
-        let stopped = lock(&self.0.core.store).agent(&AgentId(agent_id.to_string())).is_some_and(|a| a.status == Status::Stopped);
+        let stopped = lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .is_some_and(|a| a.status == Status::Stopped);
         if stopped {
             self.set_status(agent_id, Status::Idle, "resumed", true);
         }
@@ -1189,7 +1460,9 @@ impl AcpRuntime {
             if let Ok(mut sp) = launched {
                 (sp.kill)();
             }
-            eventlog::log(format!("acp {agent_id} launch gen {gen} dropped (stopped meanwhile)"));
+            eventlog::log(format!(
+                "acp {agent_id} launch gen {gen} dropped (stopped meanwhile)"
+            ));
             return;
         };
         tab.launching = None;
@@ -1208,11 +1481,16 @@ impl AcpRuntime {
                     persistent: sp.persistent,
                     host_pid: sp.host_pid,
                 };
-                Self::request(&mut conn, "initialize", Pending::Initialize, json!({
-                    "protocolVersion": 1,
-                    "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false, "elicitation": {"form": {}}},
-                    "clientInfo": {"name": "hmux", "version": env!("CARGO_PKG_VERSION")},
-                }));
+                Self::request(
+                    &mut conn,
+                    "initialize",
+                    Pending::Initialize,
+                    json!({
+                        "protocolVersion": 1,
+                        "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false, "elicitation": {"form": {}}},
+                        "clientInfo": {"name": "hmux", "version": env!("CARGO_PKG_VERSION")},
+                    }),
+                );
                 tab.conn = Some(conn);
                 eventlog::log(format!("acp {agent_id} start gen {gen}"));
                 self.spawn_readers(agent_id, gen, sp.stdout, sp.stderr, Resume::Fresh);
@@ -1222,7 +1500,9 @@ impl AcpRuntime {
                 tab.queued = None;
                 let state = match e {
                     LaunchError::ClaudeNotInstalled => AcpTabState::ClaudeNotInstalled,
-                    LaunchError::AdapterMissing(_) => AcpTabState::Crashed { stderr_tail: e.to_string() },
+                    LaunchError::AdapterMissing(_) => AcpTabState::Crashed {
+                        stderr_tail: e.to_string(),
+                    },
                 };
                 self.set_state(agent_id, tab, state);
             }
@@ -1241,7 +1521,9 @@ impl AcpRuntime {
         // turns end with it (background ones keep running).
         self.cancel_foreground_subs(agent_id);
         let mut tabs = self.tabs();
-        let Some(tab) = tabs.get_mut(agent_id) else { return };
+        let Some(tab) = tabs.get_mut(agent_id) else {
+            return;
+        };
         tab.hold_queue = hold_queue;
         if tab.state() == AcpTabState::Starting && tab.queued.is_some() {
             // Cancelled before its task went out: the task must not go out after all.
@@ -1249,13 +1531,21 @@ impl AcpRuntime {
             tab.turn_origin = None;
         }
         let sid = self.session_id(agent_id);
-        let Some(conn) = tab.conn.as_mut() else { return };
+        let Some(conn) = tab.conn.as_mut() else {
+            return;
+        };
         let had_cards = !tab.permissions.is_empty();
         for (rpc, card) in tab.permissions.drain(..) {
-            Self::write(conn, &json!({"jsonrpc": "2.0", "id": rpc, "result": cancelled_result(&card)}));
+            Self::write(
+                conn,
+                &json!({"jsonrpc": "2.0", "id": rpc, "result": cancelled_result(&card)}),
+            );
         }
         if let Some(sid) = sid {
-            Self::write(conn, &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}));
+            Self::write(
+                conn,
+                &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}),
+            );
         }
         if had_cards {
             // Leave Needs you now, not when the cancelled turn finally ends.
@@ -1266,7 +1556,12 @@ impl AcpRuntime {
     }
 
     /// Answer the open permission request with one of its options.
-    pub fn answer_permission(&self, agent_id: &str, request_id: &str, option_id: &str) -> Result<(), AcpError> {
+    pub fn answer_permission(
+        &self,
+        agent_id: &str,
+        request_id: &str,
+        option_id: &str,
+    ) -> Result<(), AcpError> {
         let mut tabs = self.tabs();
         let tab = tabs.get_mut(agent_id).ok_or(AcpError::NoSuchPermission)?;
         let open = matches!(&tab.state, Some(AcpTabState::Permission { request_id: r, options, .. })
@@ -1281,44 +1576,68 @@ impl AcpRuntime {
             // The answer would be lost on the dropped connection; the card stays.
             return Err(AcpError::Busy);
         }
-        let (rpc, _) = tab.permissions.pop_front().ok_or(AcpError::NoSuchPermission)?;
+        let (rpc, _) = tab
+            .permissions
+            .pop_front()
+            .ok_or(AcpError::NoSuchPermission)?;
         let next = tab.permissions.front().map(|(_, card)| card.clone());
         if next.is_none() {
             // Status first: the reply that follows the answer must land after it.
             self.hook(agent_id, HookEvent::ToolFinished);
         }
         let conn = tab.conn.as_mut().expect("checked above");
-        Self::write(conn, &json!({"jsonrpc": "2.0", "id": rpc, "result": {"outcome": {"outcome": "selected", "optionId": option_id}}}));
+        Self::write(
+            conn,
+            &json!({"jsonrpc": "2.0", "id": rpc, "result": {"outcome": {"outcome": "selected", "optionId": option_id}}}),
+        );
         self.set_state(agent_id, tab, next.unwrap_or(AcpTabState::Running));
         Ok(())
     }
 
     /// Answer the open question card (the oldest open card, like a permission).
-    pub fn answer_question(&self, agent_id: &str, request_id: &str, answer: QuestionAnswer) -> Result<(), AcpError> {
+    pub fn answer_question(
+        &self,
+        agent_id: &str,
+        request_id: &str,
+        answer: QuestionAnswer,
+    ) -> Result<(), AcpError> {
         let mut tabs = self.tabs();
         let tab = tabs.get_mut(agent_id).ok_or(AcpError::NoSuchPermission)?;
-        let Some(AcpTabState::Question { request_id: r, fields, .. }) = &tab.state else {
+        let Some(AcpTabState::Question {
+            request_id: r,
+            fields,
+            ..
+        }) = &tab.state
+        else {
             return Err(AcpError::NoSuchPermission);
         };
         if r != request_id || tab.conn.is_none() {
             return Err(AcpError::NoSuchPermission);
         }
         let result = match answer {
-            QuestionAnswer::Accept(content) => json!({"action": "accept", "content": elicit::answer_content(fields, &content).map_err(AcpError::BadAnswer)?}),
+            QuestionAnswer::Accept(content) => {
+                json!({"action": "accept", "content": elicit::answer_content(fields, &content).map_err(AcpError::BadAnswer)?})
+            }
             QuestionAnswer::Decline => json!({"action": "decline"}),
         };
         if tab.reattaching {
             // The answer would be lost on the dropped connection; the card stays.
             return Err(AcpError::Busy);
         }
-        let (rpc, _) = tab.permissions.pop_front().ok_or(AcpError::NoSuchPermission)?;
+        let (rpc, _) = tab
+            .permissions
+            .pop_front()
+            .ok_or(AcpError::NoSuchPermission)?;
         let next = tab.permissions.front().map(|(_, card)| card.clone());
         if next.is_none() {
             // Status first: the reply that follows the answer must land after it.
             self.hook(agent_id, HookEvent::ToolFinished);
         }
         let conn = tab.conn.as_mut().expect("checked above");
-        Self::write(conn, &json!({"jsonrpc": "2.0", "id": rpc, "result": result}));
+        Self::write(
+            conn,
+            &json!({"jsonrpc": "2.0", "id": rpc, "result": result}),
+        );
         self.set_state(agent_id, tab, next.unwrap_or(AcpTabState::Running));
         Ok(())
     }
@@ -1369,7 +1688,10 @@ impl AcpRuntime {
 
     /// Don't auto-compact after the next turn ends (a handoff brief is being written).
     pub fn hold_auto_compact(&self, agent_id: &str) {
-        self.tabs().entry(agent_id.to_string()).or_default().skip_auto_compact = true;
+        self.tabs()
+            .entry(agent_id.to_string())
+            .or_default()
+            .skip_auto_compact = true;
     }
 
     /// What the assistant wrote in the tab's latest turn (top-level text), if anything.
@@ -1385,7 +1707,10 @@ impl AcpRuntime {
     pub fn rollover(&self, agent_id: &str, brief: &str) -> Result<(), AcpError> {
         {
             let store = lock(&self.0.core.store);
-            store.agent(&AgentId(agent_id.to_string())).filter(|a| a.acp.is_some()).ok_or(AcpError::UnknownAgent)?;
+            store
+                .agent(&AgentId(agent_id.to_string()))
+                .filter(|a| a.acp.is_some())
+                .ok_or(AcpError::UnknownAgent)?;
         }
         if brief.trim().is_empty() {
             return Err(AcpError::Empty);
@@ -1409,7 +1734,9 @@ impl AcpRuntime {
             tab.next_kind = Some(TurnKind::Rollover);
         }
         // What the lead hasn't been told yet travels in the brief.
-        let pending = self.with_info(agent_id, |i| std::mem::take(&mut i.pending_notes)).unwrap_or_default();
+        let pending = self
+            .with_info(agent_id, |i| std::mem::take(&mut i.pending_notes))
+            .unwrap_or_default();
         let brief = notes::rollover_brief(brief, &pending);
         self.0.sink.blocks_changed(agent_id, 0);
         self.prompt(agent_id, &seed_prompt(&brief))
@@ -1429,7 +1756,12 @@ impl AcpRuntime {
                 self.release_foreground(agent_id);
                 return;
             };
-            if only_if_idle && !matches!(tab.state(), AcpTabState::Ready | AcpTabState::NotStarted | AcpTabState::NotLoggedIn) {
+            if only_if_idle
+                && !matches!(
+                    tab.state(),
+                    AcpTabState::Ready | AcpTabState::NotStarted | AcpTabState::NotLoggedIn
+                )
+            {
                 return;
             }
             self.release_foreground(agent_id);
@@ -1455,7 +1787,13 @@ impl AcpRuntime {
         {
             let mut tabs = self.tabs();
             for (id, tab) in tabs.iter_mut() {
-                let busy = matches!(tab.state(), AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. } | AcpTabState::Question { .. });
+                let busy = matches!(
+                    tab.state(),
+                    AcpTabState::Starting
+                        | AcpTabState::Running
+                        | AcpTabState::Permission { .. }
+                        | AcpTabState::Question { .. }
+                );
                 if (tab.conn.is_some() || tab.launching.is_some()) && busy {
                     tab.reload_after_turn = true;
                 } else if tab.conn.is_some() || tab.state() == AcpTabState::NotLoggedIn {
@@ -1498,7 +1836,9 @@ impl AcpRuntime {
 
     /// Reconnect every Claude tab whose adapter is still running; the number reconnected.
     pub fn reconnect_all(&self) -> usize {
-        let Some(attacher) = lock(&self.0.attacher).clone() else { return 0 };
+        let Some(attacher) = lock(&self.0.attacher).clone() else {
+            return 0;
+        };
         // Until every tab is reached, a subagent not reconnected yet may be running:
         // no lead's run counts as over (see `chips_to_remove`).
         use std::sync::atomic::Ordering::SeqCst;
@@ -1512,7 +1852,13 @@ impl AcpRuntime {
         let _done = Done(&self.0.subs.reconnecting);
         let ids: Vec<String> = {
             let store = lock(&self.0.core.store);
-            store.workspaces.iter().flat_map(|w| w.agents.iter()).filter(|a| a.acp.is_some()).map(|a| a.id.0.clone()).collect()
+            store
+                .workspaces
+                .iter()
+                .flat_map(|w| w.agents.iter())
+                .filter(|a| a.acp.is_some())
+                .map(|a| a.id.0.clone())
+                .collect()
         };
         let mut n = 0;
         for id in ids {
@@ -1567,7 +1913,9 @@ impl AcpRuntime {
                 .workspaces
                 .iter()
                 .flat_map(|w| w.agents.iter())
-                .filter(|a| a.acp.is_some() && matches!(a.status, Status::Running | Status::NeedsYou))
+                .filter(|a| {
+                    a.acp.is_some() && matches!(a.status, Status::Running | Status::NeedsYou)
+                })
                 .map(|a| a.id.0.clone())
                 .collect()
         };
@@ -1581,7 +1929,13 @@ impl AcpRuntime {
         // A lead (or teammate) not reconnected: what was in flight to its gone adapter is owed again.
         let flying: Vec<String> = {
             let store = lock(&self.0.core.store);
-            store.workspaces.iter().flat_map(|w| w.agents.iter()).filter(|a| a.acp.as_ref().is_some_and(|i| !i.in_flight.is_empty())).map(|a| a.id.0.clone()).collect()
+            store
+                .workspaces
+                .iter()
+                .flat_map(|w| w.agents.iter())
+                .filter(|a| a.acp.as_ref().is_some_and(|i| !i.in_flight.is_empty()))
+                .map(|a| a.id.0.clone())
+                .collect()
         };
         for id in flying {
             if !self.tabs().get(&id).is_some_and(|t| t.conn.is_some()) {
@@ -1599,7 +1953,10 @@ impl AcpRuntime {
             for tab in tabs.values_mut().filter(|t| t.parent.is_none()) {
                 tab.owner_stopped = true;
             }
-            for (id, tab) in tabs.iter_mut().filter(|(_, t)| t.conn.as_ref().is_some_and(|c| c.persistent)) {
+            for (id, tab) in tabs
+                .iter_mut()
+                .filter(|(_, t)| t.conn.as_ref().is_some_and(|c| c.persistent))
+            {
                 if let Some(mut conn) = tab.conn.take() {
                     conn.stopping = true;
                     eventlog::log(format!("acp {id} detach gen {}", conn.gen));
@@ -1614,7 +1971,10 @@ impl AcpRuntime {
                 tab.state = Some(AcpTabState::NotStarted);
                 self.0.sink.state_changed(id, &AcpTabState::NotStarted);
             }
-            tabs.iter().filter(|(_, t)| t.conn.is_some()).map(|(id, _)| id.clone()).collect()
+            tabs.iter()
+                .filter(|(_, t)| t.conn.is_some())
+                .map(|(id, _)| id.clone())
+                .collect()
         };
         // Plain adapters end as at any exit. Hosts hmux has no connection to (never
         // reconnected, launching) are left alone: quitting never ends a host.
@@ -1626,8 +1986,16 @@ impl AcpRuntime {
     /// The agent is gone: end the adapter and forget the tab.
     pub fn forget(&self, agent_id: &str) {
         let mut tabs = self.tabs();
-        let subs: Vec<String> = tabs.iter().filter(|(_, t)| t.parent.as_deref() == Some(agent_id)).map(|(id, _)| id.clone()).collect();
-        for id in subs.iter().map(String::as_str).chain(std::iter::once(agent_id)) {
+        let subs: Vec<String> = tabs
+            .iter()
+            .filter(|(_, t)| t.parent.as_deref() == Some(agent_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in subs
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(agent_id))
+        {
             match tabs.remove(id) {
                 Some(mut tab) => self.end_host(id, &mut tab),
                 None => self.kill_unconnected(id),
@@ -1672,7 +2040,11 @@ impl AcpRuntime {
 
     /// Write one message to the adapter; false when it could not be written.
     fn write(conn: &mut Conn, v: &Value) -> bool {
-        match conn.stdin.write_all(line(v).as_bytes()).and_then(|_| conn.stdin.flush()) {
+        match conn
+            .stdin
+            .write_all(line(v).as_bytes())
+            .and_then(|_| conn.stdin.flush())
+        {
             Ok(()) => true,
             Err(e) => {
                 eventlog::log(format!("acp write failed: {e}"));
@@ -1685,7 +2057,10 @@ impl AcpRuntime {
         conn.next_id += 1;
         let id = conn.next_id;
         conn.pending.insert(id, kind);
-        Self::write(conn, &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+        Self::write(
+            conn,
+            &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+        )
     }
 
     fn set_state(&self, agent_id: &str, tab: &mut Tab, state: AcpTabState) {
@@ -1696,7 +2071,11 @@ impl AcpRuntime {
             // A replayed card is not news (`on_live` reports one still open).
             if was_card != is_card && tab.parent.is_none() && !tab.quiet {
                 let id = agent_id.to_string();
-                self.effect(Effect::Ticket(if is_card { TicketNote::PermissionOpened(id) } else { TicketNote::PermissionClosed(id) }));
+                self.effect(Effect::Ticket(if is_card {
+                    TicketNote::PermissionOpened(id)
+                } else {
+                    TicketNote::PermissionClosed(id)
+                }));
             }
             self.0.sink.state_changed(agent_id, &state);
             self.note_state(agent_id, tab, &state);
@@ -1711,12 +2090,21 @@ impl AcpRuntime {
     /// the refresh waits for the main thread: the event runs once this thread holds no
     /// runtime lock, in order with every other status change (see [`Held`], [`Effect`]).
     fn hook(&self, agent_id: &str, event: HookEvent) {
-        let msg = HookMessage { agent_id: agent_id.to_string(), event, ts_ms: now_ms(), pane: None, sub: None, origin: None };
+        let msg = HookMessage {
+            agent_id: agent_id.to_string(),
+            event,
+            ts_ms: now_ms(),
+            pane: None,
+            sub: None,
+            origin: None,
+        };
         self.effect(Effect::Hook(msg));
     }
 
     fn send_prompt(&self, agent_id: &str, tab: &mut Tab, text: String, files: Vec<String>) {
-        let Some(sid) = self.session_id(agent_id) else { return };
+        let Some(sid) = self.session_id(agent_id) else {
+            return;
+        };
         if tab.conn.is_none() {
             return;
         }
@@ -1739,7 +2127,12 @@ impl AcpRuntime {
         self.hook(agent_id, HookEvent::PromptSubmitted);
         let conn = tab.conn.as_mut().expect("checked above");
         let content = prompt_content(&text, &files);
-        let written = Self::request(conn, "session/prompt", Pending::Prompt, json!({"sessionId": sid, "prompt": content}));
+        let written = Self::request(
+            conn,
+            "session/prompt",
+            Pending::Prompt,
+            json!({"sessionId": sid, "prompt": content}),
+        );
         if carries {
             // Only now are the reports and notes it carries delivered (a prompt that never
             // got written leaves them owed; a crash before this leaves them in flight).
@@ -1761,7 +2154,14 @@ impl AcpRuntime {
     /// Read the connection's stderr and stdout. For a reconnect after a dropped
     /// connection (`resume`), the host's replay starts with what this tab already
     /// handled, which is skipped (see [`Resume`]).
-    fn spawn_readers(&self, agent_id: &str, gen: u64, stdout: Box<dyn Read + Send>, stderr: Box<dyn Read + Send>, resume: Resume) {
+    fn spawn_readers(
+        &self,
+        agent_id: &str,
+        gen: u64,
+        stdout: Box<dyn Read + Send>,
+        stderr: Box<dyn Read + Send>,
+        resume: Resume,
+    ) {
         let rt = self.clone();
         let id = agent_id.to_string();
         std::thread::spawn(move || {
@@ -1827,10 +2227,14 @@ impl AcpRuntime {
                         };
                         handled || json(&l[1..]).is_none_or(|m| rt.on_sent(&id, gen, &m))
                     }
-                    Some(b'!') => serde_json::from_str::<String>(&l[1..]).map_or(true, |e| rt.on_stderr(&id, gen, e.as_bytes())),
+                    Some(b'!') => serde_json::from_str::<String>(&l[1..])
+                        .map_or(true, |e| rt.on_stderr(&id, gen, e.as_bytes())),
                     _ => match json(&l) {
                         None => true,
-                        Some(m) if m.get("jsonrpc").is_none() && m.get("live") == Some(&Value::Bool(true)) => {
+                        Some(m)
+                            if m.get("jsonrpc").is_none()
+                                && m.get("live") == Some(&Value::Bool(true)) =>
+                        {
                             replaying = false;
                             match resume {
                                 Resume::Live { .. } => rt.on_reattached(&id, gen),
@@ -1849,7 +2253,10 @@ impl AcpRuntime {
                     return;
                 }
             }
-            let seen = Seen { out: seen.out.max(before.out), log: seen.log.max(before.log) };
+            let seen = Seen {
+                out: seen.out.max(before.out),
+                log: seen.log.max(before.log),
+            };
             rt.on_exit(&id, gen, exited, seen);
         });
     }
@@ -1858,7 +2265,12 @@ impl AcpRuntime {
     /// this connection is no longer the tab's.
     fn on_stderr(&self, agent_id: &str, gen: u64, bytes: &[u8]) -> bool {
         let mut tabs = self.tabs();
-        let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else { return false };
+        let Some(tab) = tabs
+            .get_mut(agent_id)
+            .filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen))
+        else {
+            return false;
+        };
         tab.stderr.extend(bytes);
         while tab.stderr.len() > STDERR_TAIL {
             tab.stderr.pop_front();
@@ -1870,19 +2282,35 @@ impl AcpRuntime {
     /// host's log): rebuild what it means for the tab. Nothing is sent again.
     fn on_sent(&self, agent_id: &str, gen: u64, msg: &Value) -> bool {
         let mut tabs = self.tabs();
-        let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
+        let Some(tab) = tabs
+            .get_mut(agent_id)
+            .filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen))
+        else {
             return false;
         };
         let id = msg.get("id");
-        let prompting = tab.conn.as_ref().is_some_and(|c| c.pending.values().any(|k| *k == Pending::Prompt));
-        if let (Some("session/prompt"), Some(n), true) = (msg.get("method").and_then(Value::as_str), id.and_then(Value::as_u64), prompting) {
+        let prompting = tab
+            .conn
+            .as_ref()
+            .is_some_and(|c| c.pending.values().any(|k| *k == Pending::Prompt));
+        if let (Some("session/prompt"), Some(n), true) = (
+            msg.get("method").and_then(Value::as_str),
+            id.and_then(Value::as_u64),
+            prompting,
+        ) {
             // Sent mid-turn into Claude Code's queue: waiting until the turn hands off to it.
             let text = shown_content(&msg["params"]["prompt"]);
             let conn = tab.conn.as_mut().expect("checked above");
             conn.pending.insert(n, Pending::Queued(n));
             conn.next_id = conn.next_id.max(n);
             tab.next_queued_id += 1;
-            let q = AcpQueued { id: tab.next_queued_id, text, files: Vec::new(), origin: Origin::Owner, sent: true };
+            let q = AcpQueued {
+                id: tab.next_queued_id,
+                text,
+                files: Vec::new(),
+                origin: Origin::Owner,
+                sent: true,
+            };
             tab.waiting.push_back((n, q));
             self.announce_queue(agent_id, tab);
             return true;
@@ -1896,13 +2324,26 @@ impl AcpRuntime {
                     "session/set_mode" => Pending::SetMode,
                     // A pick made mid-turn was the user's: answered live, it must not run the
                     // start-up chain (`apply_next` / `start_ready`) under the running turn.
-                    "session/set_config_option" if tab.conn.as_ref().is_some_and(|c| c.pending.values().any(|k| *k == Pending::Prompt)) => Pending::SetConfig,
+                    "session/set_config_option"
+                        if tab
+                            .conn
+                            .as_ref()
+                            .is_some_and(|c| c.pending.values().any(|k| *k == Pending::Prompt)) =>
+                    {
+                        Pending::SetConfig
+                    }
                     "session/set_config_option" => Pending::ApplyConfig,
                     "session/prompt" => Pending::Prompt,
                     "_session/steering" => match id.and_then(Value::as_u64) {
                         Some(n) => {
                             let shown = shown_content(&msg["params"]["prompt"]);
-                            let q = AcpQueued { id: 0, text: shown.clone(), files: Vec::new(), origin: Origin::Owner, sent: false };
+                            let q = AcpQueued {
+                                id: 0,
+                                text: shown.clone(),
+                                files: Vec::new(),
+                                origin: Origin::Owner,
+                                sent: false,
+                            };
                             tab.steers.insert(n, (q, shown));
                             Pending::Steer(n)
                         }
@@ -1915,7 +2356,9 @@ impl AcpRuntime {
                     // The MCP server this session got still runs: its token works again.
                     self.recover_token(agent_id, &msg["params"]);
                 }
-                let Some(n) = id.and_then(Value::as_u64) else { return true };
+                let Some(n) = id.and_then(Value::as_u64) else {
+                    return true;
+                };
                 let conn = tab.conn.as_mut().expect("checked above");
                 conn.pending.insert(n, kind);
                 conn.next_id = conn.next_id.max(n);
@@ -1944,7 +2387,9 @@ impl AcpRuntime {
                         // replayed; this prompt is hmux sending it from there (the queue goes
                         // in order), so it is not owed again.
                         let shown = shown_content(&msg["params"]["prompt"]);
-                        let it_is = |q: &AcpQueued| q.text == text || shown_prompt(&q.text, &q.files) == shown;
+                        let it_is = |q: &AcpQueued| {
+                            q.text == text || shown_prompt(&q.text, &q.files) == shown
+                        };
                         if tab.queue.front().is_some_and(it_is) {
                             tab.queue.pop_front();
                             self.announce_queue(agent_id, tab);
@@ -1968,7 +2413,11 @@ impl AcpRuntime {
                 let before = tab.permissions.len();
                 tab.permissions.retain(|(r, _)| r != rpc);
                 if tab.permissions.len() != before {
-                    let next = tab.permissions.front().map(|(_, card)| card.clone()).unwrap_or(AcpTabState::Running);
+                    let next = tab
+                        .permissions
+                        .front()
+                        .map(|(_, card)| card.clone())
+                        .unwrap_or(AcpTabState::Running);
                     self.set_state(agent_id, tab, next);
                 }
             }
@@ -1981,7 +2430,10 @@ impl AcpRuntime {
     fn on_live(&self, agent_id: &str, gen: u64) -> bool {
         let status = {
             let mut tabs = self.tabs();
-            let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
+            let Some(tab) = tabs
+                .get_mut(agent_id)
+                .filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen))
+            else {
                 return false;
             };
             if !tab.quiet {
@@ -1995,7 +2447,11 @@ impl AcpRuntime {
                 // the log, or never got there): nothing is left to wait for.
                 self.save_turn(agent_id, None);
             }
-            let pending: Vec<Pending> = tab.conn.as_ref().map(|c| c.pending.values().copied().collect()).unwrap_or_default();
+            let pending: Vec<Pending> = tab
+                .conn
+                .as_ref()
+                .map(|c| c.pending.values().copied().collect())
+                .unwrap_or_default();
             let prompt = pending.contains(&Pending::Prompt);
             let (state, status) = if let Some((_, card)) = tab.permissions.front() {
                 (card.clone(), Status::NeedsYou)
@@ -2014,7 +2470,9 @@ impl AcpRuntime {
             self.set_state(agent_id, tab, state);
             if card_open && tab.parent.is_none() {
                 // The replay stayed quiet about it: it is still open, and news now.
-                self.effect(Effect::Ticket(TicketNote::PermissionOpened(agent_id.to_string())));
+                self.effect(Effect::Ticket(TicketNote::PermissionOpened(
+                    agent_id.to_string(),
+                )));
             }
             // What a prompt that is not in the log carried never reached the adapter: owed
             // again. Under the tabs lock, so no prompt can go out (and carry it) in between.
@@ -2055,7 +2513,13 @@ impl AcpRuntime {
             if let Some((text, files)) = tab.queued.take() {
                 tab.next_queued_id += 1;
                 let origin = std::mem::take(&mut tab.queued_origin);
-                tab.queue.push_front(AcpQueued { id: tab.next_queued_id, text, files, origin, sent: false });
+                tab.queue.push_front(AcpQueued {
+                    id: tab.next_queued_id,
+                    text,
+                    files,
+                    origin,
+                    sent: false,
+                });
                 self.announce_queue(agent_id, tab);
             }
         }
@@ -2069,7 +2533,10 @@ impl AcpRuntime {
     fn on_reattached(&self, agent_id: &str, gen: u64) -> bool {
         {
             let mut tabs = self.tabs();
-            let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
+            let Some(tab) = tabs
+                .get_mut(agent_id)
+                .filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen))
+            else {
                 return false;
             };
             tab.reattaching = false;
@@ -2090,7 +2557,10 @@ impl AcpRuntime {
         let quiet;
         {
             let mut tabs = self.tabs();
-            let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
+            let Some(tab) = tabs
+                .get_mut(agent_id)
+                .filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen))
+            else {
                 return false;
             };
             quiet = tab.quiet;
@@ -2100,16 +2570,23 @@ impl AcpRuntime {
                 (Some("session/update"), None) => {
                     if let Some(u) = msg.pointer("/params/update") {
                         if u["sessionUpdate"] == "available_commands_update" {
-                            tab.commands = u["availableCommands"].as_array().map(|a| a.iter().filter_map(AcpCommand::parse).collect()).unwrap_or_default();
+                            tab.commands = u["availableCommands"]
+                                .as_array()
+                                .map(|a| a.iter().filter_map(AcpCommand::parse).collect())
+                                .unwrap_or_default();
                             self.0.sink.commands_changed(agent_id, &tab.commands);
                         } else if u["sessionUpdate"] == "config_option_update" {
                             self.apply_config(agent_id, tab, &u["configOptions"]);
                         } else if u["sessionUpdate"] == "usage_update" {
                             let pct = match (u["used"].as_f64(), u["size"].as_f64()) {
-                                (Some(used), Some(size)) if size > 0.0 && used.is_finite() => Some(used / size * 100.0),
+                                (Some(used), Some(size)) if size > 0.0 && used.is_finite() => {
+                                    Some(used / size * 100.0)
+                                }
                                 _ => None,
                             };
-                            if let Some(ev) = pct.and_then(|p| crate::agent_model::apply_context(&self.0.core, agent_id, p)) {
+                            if let Some(ev) = pct.and_then(|p| {
+                                crate::agent_model::apply_context(&self.0.core, agent_id, p)
+                            }) {
                                 self.0.sink.context_changed(ev);
                             }
                         } else if let Some(&first) = tab.conv.apply(u).iter().min() {
@@ -2118,7 +2595,9 @@ impl AcpRuntime {
                     }
                 }
                 (Some(m), None) if m.ends_with("auth/status_update") => {
-                    if msg.pointer("/params/state").and_then(Value::as_str) == Some("unauthenticated") {
+                    if msg.pointer("/params/state").and_then(Value::as_str)
+                        == Some("unauthenticated")
+                    {
                         self.set_state(agent_id, tab, AcpTabState::NotLoggedIn);
                     }
                 }
@@ -2134,14 +2613,24 @@ impl AcpRuntime {
                             kind: o["kind"].as_str().unwrap_or_default().to_string(),
                         })
                         .collect();
-                    let title = p.pointer("/toolCall/title").and_then(Value::as_str).unwrap_or("Use a tool").to_string();
+                    let title = p
+                        .pointer("/toolCall/title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Use a tool")
+                        .to_string();
                     let tool = tab
                         .conv
                         .blocks_from(0)
                         .iter()
                         .rev()
                         .find_map(|b| match &b.block {
-                            Block::ToolUse { id, name, .. } if Some(id.as_str()) == p.pointer("/toolCall/toolCallId").and_then(Value::as_str) => Some(name.clone()),
+                            Block::ToolUse { id, name, .. }
+                                if Some(id.as_str())
+                                    == p.pointer("/toolCall/toolCallId")
+                                        .and_then(Value::as_str) =>
+                            {
+                                Some(name.clone())
+                            }
                             _ => None,
                         })
                         // Never the title: for Bash it is the command, and the
@@ -2151,7 +2640,11 @@ impl AcpRuntime {
                         Value::String(s) => s.clone(),
                         other => other.to_string(),
                     };
-                    let card = AcpTabState::Permission { request_id, title, options };
+                    let card = AcpTabState::Permission {
+                        request_id,
+                        title,
+                        options,
+                    };
                     let first = tab.permissions.is_empty();
                     tab.permissions.push_back((rpc.clone(), card.clone()));
                     if first {
@@ -2159,42 +2652,61 @@ impl AcpRuntime {
                         hooks.push(HookEvent::PermissionRequested { tool_name: tool });
                     }
                 }
-                (Some("elicitation/create"), Some(rpc)) => match elicit::parse_form(&msg["params"]) {
+                (Some("elicitation/create"), Some(rpc)) => match elicit::parse_form(&msg["params"])
+                {
                     Some((message, fields)) => {
                         let request_id = match rpc {
                             Value::String(s) => s.clone(),
                             other => other.to_string(),
                         };
-                        let card = AcpTabState::Question { request_id, message, fields };
+                        let card = AcpTabState::Question {
+                            request_id,
+                            message,
+                            fields,
+                        };
                         let first = tab.permissions.is_empty();
                         tab.permissions.push_back((rpc.clone(), card.clone()));
                         if first {
                             self.set_state(agent_id, tab, card);
                             // The terminal's signal for a question: Needs you, "Has a question for you".
-                            hooks.push(HookEvent::ToolStarting { tool_name: "AskUserQuestion".into() });
+                            hooks.push(HookEvent::ToolStarting {
+                                tool_name: "AskUserQuestion".into(),
+                            });
                         }
                     }
                     None => {
                         // A form hmux can't show whole (url mode, an unknown field): declined.
                         // Replayed, it was declined back then and the owner was told.
                         if let Some(conn) = tab.conn.as_mut().filter(|_| !tab.quiet) {
-                            Self::write(conn, &json!({"jsonrpc": "2.0", "id": rpc, "result": {"action": "decline"}}));
-                            self.0.sink.notice(agent_id, "Claude asked for input hmux can't show yet");
+                            Self::write(
+                                conn,
+                                &json!({"jsonrpc": "2.0", "id": rpc, "result": {"action": "decline"}}),
+                            );
+                            self.0
+                                .sink
+                                .notice(agent_id, "Claude asked for input hmux can't show yet");
                         }
                     }
                 },
                 (Some(_), Some(rpc)) => {
                     // A client method we don't offer (a replayed one was answered back then).
                     if let Some(conn) = tab.conn.as_mut().filter(|_| !tab.quiet) {
-                        Self::write(conn, &json!({"jsonrpc": "2.0", "id": rpc, "error": {"code": -32601, "message": "not supported by hmux"}}));
+                        Self::write(
+                            conn,
+                            &json!({"jsonrpc": "2.0", "id": rpc, "error": {"code": -32601, "message": "not supported by hmux"}}),
+                        );
                     }
                 }
                 (None, Some(rpc)) => {
-                    let kind = rpc.as_u64().and_then(|n| tab.conn.as_mut().and_then(|c| c.pending.remove(&n)));
+                    let kind = rpc
+                        .as_u64()
+                        .and_then(|n| tab.conn.as_mut().and_then(|c| c.pending.remove(&n)));
                     if let Some(kind) = kind {
                         self.on_response(agent_id, tab, kind, msg, &mut hooks);
                         // A reload asked for mid-turn runs once the tab is idle again.
-                        if tab.reload_after_turn && (tab.conn.is_none() || tab.state() == AcpTabState::Ready) {
+                        if tab.reload_after_turn
+                            && (tab.conn.is_none() || tab.state() == AcpTabState::Ready)
+                        {
                             // The flag stays set until the reload really runs.
                             reload = tab.conn.is_some();
                             tab.reload_after_turn = reload;
@@ -2219,7 +2731,14 @@ impl AcpRuntime {
         true
     }
 
-    fn on_response(&self, agent_id: &str, tab: &mut Tab, kind: Pending, msg: &Value, hooks: &mut Vec<HookEvent>) {
+    fn on_response(
+        &self,
+        agent_id: &str,
+        tab: &mut Tab,
+        kind: Pending,
+        msg: &Value,
+        hooks: &mut Vec<HookEvent>,
+    ) {
         if tab.quiet {
             return self.on_replayed_response(agent_id, tab, kind, msg);
         }
@@ -2236,13 +2755,21 @@ impl AcpRuntime {
         if let Some(err) = msg.get("error") {
             if kind == Pending::ApplyConfig {
                 // A remembered pick the adapter refused: not the user's doing, nothing to announce.
-                eventlog::log(format!("acp {agent_id} ApplyConfig error: {}", err.get("message").and_then(Value::as_str).unwrap_or("error")));
+                eventlog::log(format!(
+                    "acp {agent_id} ApplyConfig error: {}",
+                    err.get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("error")
+                ));
                 self.apply_next(agent_id, tab);
                 return;
             }
             if kind == Pending::SetConfig {
                 // A refused pick (e.g. an unavailable model) is not a crash.
-                let text = err.get("message").and_then(Value::as_str).unwrap_or("error");
+                let text = err
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("error");
                 eventlog::log(format!("acp {agent_id} SetConfig error: {text}"));
                 tab.picks.pop_front();
                 self.0.sink.config_error(agent_id, text);
@@ -2250,7 +2777,10 @@ impl AcpRuntime {
             }
             if kind == Pending::SetMode {
                 // E.g. bypass is turned off by policy: stay in the adapter's mode.
-                let text = err.get("message").and_then(Value::as_str).unwrap_or("error");
+                let text = err
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("error");
                 eventlog::log(format!("acp {agent_id} SetMode error: {text}"));
                 self.mode_set(agent_id, tab);
                 return;
@@ -2267,19 +2797,30 @@ impl AcpRuntime {
                 tab.queued = None;
                 self.set_state(agent_id, tab, AcpTabState::NotLoggedIn);
                 if kind == Pending::Prompt {
-                    hooks.push(HookEvent::SessionEnded { reason: "auth".into() });
+                    hooks.push(HookEvent::SessionEnded {
+                        reason: "auth".into(),
+                    });
                 }
                 return;
             }
-            let text = err.get("message").and_then(Value::as_str).unwrap_or("error").to_string();
+            let text = err
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("error")
+                .to_string();
             if kind == Pending::Prompt {
                 tab.conv.apply(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("Error: {text}")}}));
-                self.0.sink.blocks_changed(agent_id, tab.conv.len().saturating_sub(1));
+                self.0
+                    .sink
+                    .blocks_changed(agent_id, tab.conv.len().saturating_sub(1));
                 self.finish_turn(agent_id, tab, subagents::TurnEnd::Failed);
                 self.set_state(agent_id, tab, AcpTabState::Ready);
                 self.flush_held_picks(agent_id, tab);
                 if tab.parent.is_none() {
-                    self.effect(Effect::Ticket(TicketNote::TurnEnded { agent_id: agent_id.to_string(), cancelled: false }));
+                    self.effect(Effect::Ticket(TicketNote::TurnEnded {
+                        agent_id: agent_id.to_string(),
+                        cancelled: false,
+                    }));
                 }
                 hooks.push(HookEvent::Stopped { last_message: None });
             } else {
@@ -2291,9 +2832,18 @@ impl AcpRuntime {
         let result = &msg["result"];
         match kind {
             Pending::Initialize => {
-                let load = result.pointer("/agentCapabilities/loadSession").and_then(Value::as_bool).unwrap_or(false);
-                let steering = result.pointer("/_meta/steering/supported").and_then(Value::as_bool).unwrap_or(false);
-                let queueing = result.pointer("/agentCapabilities/_meta/claudeCode/promptQueueing").and_then(Value::as_bool).unwrap_or(false);
+                let load = result
+                    .pointer("/agentCapabilities/loadSession")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let steering = result
+                    .pointer("/_meta/steering/supported")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let queueing = result
+                    .pointer("/agentCapabilities/_meta/claudeCode/promptQueueing")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 if let Some(c) = tab.conn.as_mut() {
                     c.load_supported = load;
                     c.steering = steering;
@@ -2305,9 +2855,14 @@ impl AcpRuntime {
                         tab.conv = Conversation::default();
                         let cwd = self.cwd(agent_id);
                         if let Some(conn) = tab.conn.as_mut() {
-                            Self::request(conn, "session/load", Pending::Load, json!({
-                                "sessionId": sid, "cwd": cwd, "mcpServers": self.mcp_servers(agent_id), "_meta": self.session_meta(agent_id),
-                            }));
+                            Self::request(
+                                conn,
+                                "session/load",
+                                Pending::Load,
+                                json!({
+                                    "sessionId": sid, "cwd": cwd, "mcpServers": self.mcp_servers(agent_id), "_meta": self.session_meta(agent_id),
+                                }),
+                            );
                         }
                     }
                     None => self.new_session(agent_id, tab),
@@ -2346,7 +2901,11 @@ impl AcpRuntime {
                 tab.permissions.clear();
                 // Record the turn (and queue any wake for the lead) before the tab turns Ready,
                 // so the lead's roll-up sees the wake and doesn't announce Finished early.
-                let end = if result["stopReason"] == "cancelled" { subagents::TurnEnd::Cancelled } else { subagents::TurnEnd::Done };
+                let end = if result["stopReason"] == "cancelled" {
+                    subagents::TurnEnd::Cancelled
+                } else {
+                    subagents::TurnEnd::Done
+                };
                 self.finish_turn(agent_id, tab, end);
                 self.set_state(agent_id, tab, AcpTabState::Ready);
                 self.flush_held_picks(agent_id, tab);
@@ -2362,19 +2921,32 @@ impl AcpRuntime {
                 if !hold && !tab.reload_after_turn && self.send_next(agent_id, tab) {
                     return;
                 }
-                if !hold && !tab.reload_after_turn && !skip_compact && !tab.auto_compact_blocked && self.auto_compact_due(agent_id) {
+                if !hold
+                    && !tab.reload_after_turn
+                    && !skip_compact
+                    && !tab.auto_compact_blocked
+                    && self.auto_compact_due(agent_id)
+                {
                     tab.auto_compact_blocked = true;
                     self.send_prompt(agent_id, tab, "/compact".to_string(), Vec::new());
                     return;
                 }
-                let last = tab.conv.blocks_from(0).iter().rev().find_map(|b| match &b.block {
-                    Block::Text { text } => Some(text.clone()),
-                    _ => None,
-                });
+                let last = tab
+                    .conv
+                    .blocks_from(0)
+                    .iter()
+                    .rev()
+                    .find_map(|b| match &b.block {
+                        Block::Text { text } => Some(text.clone()),
+                        _ => None,
+                    });
                 // The turn ends here (nothing queued or owed continues it): tell the board.
                 let turn_over = |rt: &Self| {
                     if tab.parent.is_none() {
-                        rt.effect(Effect::Ticket(TicketNote::TurnEnded { agent_id: agent_id.to_string(), cancelled: end == subagents::TurnEnd::Cancelled }));
+                        rt.effect(Effect::Ticket(TicketNote::TurnEnded {
+                            agent_id: agent_id.to_string(),
+                            cancelled: end == subagents::TurnEnd::Cancelled,
+                        }));
                     }
                 };
                 if tab.parent.is_none() && self.defer_stop(agent_id, last.clone()) {
@@ -2396,7 +2968,9 @@ impl AcpRuntime {
     /// A turn's prompt answered while a prompt sent after it waits: Claude Code
     /// ended that turn to take the next one in (a stopped turn ends them all).
     fn handed_off(tab: &Tab, msg: &Value) -> bool {
-        !tab.waiting.is_empty() && msg.get("error").is_none() && msg.pointer("/result/stopReason").and_then(Value::as_str) != Some("cancelled")
+        !tab.waiting.is_empty()
+            && msg.get("error").is_none()
+            && msg.pointer("/result/stopReason").and_then(Value::as_str) != Some("cancelled")
     }
 
     /// A response replayed from a reconnected adapter's log: take in what the
@@ -2426,9 +3000,14 @@ impl AcpRuntime {
             } else if kind == Pending::Load {
                 tab.conv = Conversation::default();
             } else if kind == Pending::Prompt {
-                let text = err.get("message").and_then(Value::as_str).unwrap_or("error");
+                let text = err
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("error");
                 tab.conv.apply(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("Error: {text}")}}));
-                self.0.sink.blocks_changed(agent_id, tab.conv.len().saturating_sub(1));
+                self.0
+                    .sink
+                    .blocks_changed(agent_id, tab.conv.len().saturating_sub(1));
                 self.finish_turn(agent_id, tab, subagents::TurnEnd::Failed);
                 self.set_state(agent_id, tab, AcpTabState::Ready);
             }
@@ -2437,9 +3016,18 @@ impl AcpRuntime {
         let result = &msg["result"];
         match kind {
             Pending::Initialize => {
-                let load = result.pointer("/agentCapabilities/loadSession").and_then(Value::as_bool).unwrap_or(false);
-                let steering = result.pointer("/_meta/steering/supported").and_then(Value::as_bool).unwrap_or(false);
-                let queueing = result.pointer("/agentCapabilities/_meta/claudeCode/promptQueueing").and_then(Value::as_bool).unwrap_or(false);
+                let load = result
+                    .pointer("/agentCapabilities/loadSession")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let steering = result
+                    .pointer("/_meta/steering/supported")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let queueing = result
+                    .pointer("/agentCapabilities/_meta/claudeCode/promptQueueing")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 if let Some(c) = tab.conn.as_mut() {
                     c.load_supported = load;
                     c.steering = steering;
@@ -2456,11 +3044,17 @@ impl AcpRuntime {
                     self.0.sink.blocks_changed(agent_id, 0);
                 }
             }
-            Pending::ApplyConfig | Pending::SetConfig => self.apply_config(agent_id, tab, &result["configOptions"]),
+            Pending::ApplyConfig | Pending::SetConfig => {
+                self.apply_config(agent_id, tab, &result["configOptions"])
+            }
             Pending::SetMode | Pending::Steer(_) | Pending::Queued(_) => {}
             Pending::Prompt => {
                 tab.permissions.clear();
-                let end = if result["stopReason"] == "cancelled" { subagents::TurnEnd::Cancelled } else { subagents::TurnEnd::Done };
+                let end = if result["stopReason"] == "cancelled" {
+                    subagents::TurnEnd::Cancelled
+                } else {
+                    subagents::TurnEnd::Done
+                };
                 self.finish_turn(agent_id, tab, end);
                 self.set_state(agent_id, tab, AcpTabState::Ready);
             }
@@ -2468,7 +3062,11 @@ impl AcpRuntime {
     }
 
     fn store_session_id(&self, agent_id: &str, result: &Value) {
-        let sid = result.get("sessionId").and_then(Value::as_str).unwrap_or_default().to_string();
+        let sid = result
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
         let mut store = lock(&self.0.core.store);
         if store.set_acp_session_id(&AgentId(agent_id.to_string()), Some(&sid)) {
             if let Err(e) = store.save() {
@@ -2478,17 +3076,30 @@ impl AcpRuntime {
     }
 
     fn cwd(&self, agent_id: &str) -> String {
-        self.agent_cwd(agent_id).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+        self.agent_cwd(agent_id)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default()
     }
 
     /// Where the agent works: its own worktree when it has one that still
     /// exists, else its project folder. `None` for an unknown ACP agent.
     fn agent_cwd(&self, agent_id: &str) -> Option<PathBuf> {
         let store = lock(&self.0.core.store);
-        let a = store.agent(&AgentId(agent_id.to_string())).filter(|a| a.acp.is_some())?;
-        if let Some(wt) = a.acp.as_ref().and_then(|i| i.worktree.as_ref()).filter(|w| w.path.is_dir()) {
+        let a = store
+            .agent(&AgentId(agent_id.to_string()))
+            .filter(|a| a.acp.is_some())?;
+        if let Some(wt) = a
+            .acp
+            .as_ref()
+            .and_then(|i| i.worktree.as_ref())
+            .filter(|w| w.path.is_dir())
+        {
             let inner = wt.path.join(&wt.subdir);
-            return Some(if inner.is_dir() { inner } else { wt.path.clone() });
+            return Some(if inner.is_dir() {
+                inner
+            } else {
+                wt.path.clone()
+            });
         }
         store.workspace(&a.workspace_id).map(|w| w.path.clone())
     }
@@ -2496,22 +3107,36 @@ impl AcpRuntime {
     fn new_session(&self, agent_id: &str, tab: &mut Tab) {
         let cwd = self.cwd(agent_id);
         if let Some(conn) = tab.conn.as_mut() {
-            Self::request(conn, "session/new", Pending::New, json!({"cwd": cwd, "mcpServers": self.mcp_servers(agent_id), "_meta": self.session_meta(agent_id)}));
+            Self::request(
+                conn,
+                "session/new",
+                Pending::New,
+                json!({"cwd": cwd, "mcpServers": self.mcp_servers(agent_id), "_meta": self.session_meta(agent_id)}),
+            );
         }
     }
 
     /// Start the session in the saved Claude tab mode (Manual unless picked).
     fn set_mode(&self, agent_id: &str, tab: &mut Tab) {
-        let Some(sid) = self.session_id(agent_id) else { return };
+        let Some(sid) = self.session_id(agent_id) else {
+            return;
+        };
         let picked = tab.start_picks.as_ref().and_then(|p| p.mode.clone());
         let mode = match picked {
             Some(m) => m,
             // Claude Code's own default mode stands: nothing to send.
-            None if self.0.core.settings().use_default_settings => return self.mode_set(agent_id, tab),
+            None if self.0.core.settings().use_default_settings => {
+                return self.mode_set(agent_id, tab)
+            }
             None => self.0.core.settings().claude_mode,
         };
         if let Some(conn) = tab.conn.as_mut() {
-            Self::request(conn, "session/set_mode", Pending::SetMode, json!({"sessionId": sid, "modeId": mode}));
+            Self::request(
+                conn,
+                "session/set_mode",
+                Pending::SetMode,
+                json!({"sessionId": sid, "modeId": mode}),
+            );
         }
     }
 
@@ -2525,9 +3150,16 @@ impl AcpRuntime {
     /// Set the next remembered pick (model, then effort) or, when none is left,
     /// finish starting. One at a time: the effort list depends on the model.
     fn apply_next(&self, agent_id: &str, tab: &mut Tab) {
-        if let (Some(sid), Some((id, value))) = (self.session_id(agent_id), self.next_saved_set(tab)) {
+        if let (Some(sid), Some((id, value))) =
+            (self.session_id(agent_id), self.next_saved_set(tab))
+        {
             if let Some(conn) = tab.conn.as_mut() {
-                Self::request(conn, "session/set_config_option", Pending::ApplyConfig, json!({"sessionId": sid, "configId": id, "value": value}));
+                Self::request(
+                    conn,
+                    "session/set_config_option",
+                    Pending::ApplyConfig,
+                    json!({"sessionId": sid, "configId": id, "value": value}),
+                );
                 return;
             }
         }
@@ -2573,7 +3205,10 @@ impl AcpRuntime {
     /// The tab's context is known and below the auto-compact threshold again.
     fn below_compact_threshold(&self, agent_id: &str) -> bool {
         let t = self.0.core.settings().auto_compact_threshold;
-        lock(&self.0.core.store).agent(&AgentId(agent_id.to_string())).and_then(|a| a.context_pct).is_some_and(|p| p < t)
+        lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .and_then(|a| a.context_pct)
+            .is_some_and(|p| p < t)
     }
 
     /// The auto-compact setting is on and the tab's context has reached its threshold.
@@ -2582,7 +3217,9 @@ impl AcpRuntime {
         if !s.auto_compact {
             return false;
         }
-        let pct = lock(&self.0.core.store).agent(&AgentId(agent_id.to_string())).and_then(|a| a.context_pct);
+        let pct = lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .and_then(|a| a.context_pct);
         pct.is_some_and(|p| p >= s.auto_compact_threshold)
     }
 
@@ -2591,26 +3228,44 @@ impl AcpRuntime {
     fn next_saved_set(&self, tab: &mut Tab) -> Option<(String, String)> {
         let s = self.0.core.settings();
         // With the owner's Claude Code setup in use, its own effort stands.
-        let remembered_effort = if s.use_default_settings { None } else { s.claude_effort };
+        let remembered_effort = if s.use_default_settings {
+            None
+        } else {
+            s.claude_effort
+        };
         let (saved_model, saved_effort) = match &tab.start_picks {
-            Some(p) => (p.model.clone().or(s.default_model), p.effort.clone().or(remembered_effort)),
+            Some(p) => (
+                p.model.clone().or(s.default_model),
+                p.effort.clone().or(remembered_effort),
+            ),
             None => (s.default_model, remembered_effort),
         };
-        let pick = |tried: &mut bool, category: &str, saved: Option<String>| -> Option<(String, String)> {
-            if std::mem::replace(tried, true) {
-                return None;
-            }
-            let want = saved?;
-            let o = tab.config.iter().find(|o| o.category.as_deref() == Some(category))?;
-            let offered = |v: &str| o.options.iter().any(|c| c.value == v);
-            // The default model is a terminal-style id or alias; the adapter lists its own
-            // values, so fall back from the exact id to its family alias (`claude-sonnet-5-5` -> `sonnet`).
-            let want = if offered(&want) { want } else { hmux_core::models::alias_for(&want).filter(|a| offered(a)).map(String::from)? };
-            (o.current != want).then(|| (o.id.clone(), want))
-        };
+        let pick =
+            |tried: &mut bool, category: &str, saved: Option<String>| -> Option<(String, String)> {
+                if std::mem::replace(tried, true) {
+                    return None;
+                }
+                let want = saved?;
+                let o = tab
+                    .config
+                    .iter()
+                    .find(|o| o.category.as_deref() == Some(category))?;
+                let offered = |v: &str| o.options.iter().any(|c| c.value == v);
+                // The default model is a terminal-style id or alias; the adapter lists its own
+                // values, so fall back from the exact id to its family alias (`claude-sonnet-5-5` -> `sonnet`).
+                let want = if offered(&want) {
+                    want
+                } else {
+                    hmux_core::models::alias_for(&want)
+                        .filter(|a| offered(a))
+                        .map(String::from)?
+                };
+                (o.current != want).then(|| (o.id.clone(), want))
+            };
         let mut model_tried = tab.apply_model_tried;
         let mut effort_tried = tab.apply_effort_tried;
-        let found = pick(&mut model_tried, "model", saved_model).or_else(|| pick(&mut effort_tried, "thought_level", saved_effort));
+        let found = pick(&mut model_tried, "model", saved_model)
+            .or_else(|| pick(&mut effort_tried, "thought_level", saved_effort));
         tab.apply_model_tried = model_tried;
         tab.apply_effort_tried = effort_tried;
         found
@@ -2623,7 +3278,10 @@ impl AcpRuntime {
             return false;
         }
         let now = std::time::Instant::now();
-        if tab.last_reattach.is_none_or(|t| now.duration_since(t) > REATTACH_WINDOW) {
+        if tab
+            .last_reattach
+            .is_none_or(|t| now.duration_since(t) > REATTACH_WINDOW)
+        {
             tab.reattaches = 0;
         }
         if tab.reattaches >= MAX_REATTACHES {
@@ -2639,13 +3297,20 @@ impl AcpRuntime {
     /// only what the host's log holds beyond what was already `seen`.
     /// False when there is no host to reconnect to (the caller reports the crash).
     fn reattach(&self, agent_id: &str, gen: u64, host_pid: u32, seen: Seen) -> bool {
-        let Some(attacher) = lock(&self.0.attacher).clone() else { return false };
+        let Some(attacher) = lock(&self.0.attacher).clone() else {
+            return false;
+        };
         let one = self.launch_lock(agent_id);
         let _one_at_a_time = self.held(&one);
         // Socket I/O: no tabs lock held. `None` when the session (or its relay) is gone.
-        let Some(sp) = attacher(agent_id) else { return false };
+        let Some(sp) = attacher(agent_id) else {
+            return false;
+        };
         let mut tabs = self.tabs();
-        let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
+        let Some(tab) = tabs
+            .get_mut(agent_id)
+            .filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen))
+        else {
             // Stopped or started again meanwhile: that already ended this host,
             // so the new connection is just let go (never killed: the session
             // name may already be a new launch's).
@@ -2656,7 +3321,11 @@ impl AcpRuntime {
             return false;
         }
         // A tab still rebuilding from the log goes on rebuilding; a live one goes on live.
-        let resume = if tab.quiet { Resume::Replay { seen } } else { Resume::Live { out: seen.out } };
+        let resume = if tab.quiet {
+            Resume::Replay { seen }
+        } else {
+            Resume::Live { out: seen.out }
+        };
         let new_gen = self.next_gen();
         let conn = tab.conn.as_mut().expect("matched above");
         conn.gen = new_gen;
@@ -2672,7 +3341,10 @@ impl AcpRuntime {
     fn on_exit(&self, agent_id: &str, gen: u64, exited: bool, seen: Seen) {
         let (crashed, last_words, top_level) = {
             let mut tabs = self.tabs();
-            let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
+            let Some(tab) = tabs
+                .get_mut(agent_id)
+                .filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen))
+            else {
                 return;
             };
             if tab.conn.as_ref().is_some_and(|c| c.stopping) {
@@ -2680,7 +3352,11 @@ impl AcpRuntime {
             }
             // A host connection lost without `exited` is no crash while the
             // session lives: reconnect (a crash only when the host is gone).
-            let host_pid = tab.conn.as_ref().filter(|c| c.persistent && !exited).map(|c| c.host_pid);
+            let host_pid = tab
+                .conn
+                .as_ref()
+                .filter(|c| c.persistent && !exited)
+                .map(|c| c.host_pid);
             if let Some(host_pid) = host_pid.filter(|_| self.may_reattach(tab)) {
                 tab.reattaching = true;
                 drop(tabs);
@@ -2693,7 +3369,10 @@ impl AcpRuntime {
             // Give the stderr reader a moment to collect the last words.
             std::thread::sleep(std::time::Duration::from_millis(50));
             let mut tabs = self.tabs();
-            let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen)) else {
+            let Some(tab) = tabs
+                .get_mut(agent_id)
+                .filter(|t| t.conn.as_ref().is_some_and(|c| c.gen == gen))
+            else {
                 return;
             };
             // Reap the exited child (kill on an exited process is harmless, and waits);
@@ -2707,9 +3386,18 @@ impl AcpRuntime {
             tab.reload_after_turn = false;
             tab.quiet = false;
             self.report_crash(agent_id, tab);
-            let tail = String::from_utf8_lossy(&tab.stderr.iter().copied().collect::<Vec<_>>()).into_owned();
-            let last_words = tail.lines().rev().map(str::trim).find(|l| !l.is_empty()).map(String::from);
-            let crashed = if matches!(tab.state(), AcpTabState::NotLoggedIn | AcpTabState::ClaudeNotInstalled) {
+            let tail = String::from_utf8_lossy(&tab.stderr.iter().copied().collect::<Vec<_>>())
+                .into_owned();
+            let last_words = tail
+                .lines()
+                .rev()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .map(String::from);
+            let crashed = if matches!(
+                tab.state(),
+                AcpTabState::NotLoggedIn | AcpTabState::ClaudeNotInstalled
+            ) {
                 false
             } else {
                 self.set_state(agent_id, tab, AcpTabState::Crashed { stderr_tail: tail });
@@ -2717,14 +3405,19 @@ impl AcpRuntime {
             };
             (crashed, last_words, tab.parent.is_none())
         };
-        eventlog::log(format!("acp {agent_id} adapter exited gen {gen} crashed {crashed}"));
+        eventlog::log(format!(
+            "acp {agent_id} adapter exited gen {gen} crashed {crashed}"
+        ));
         self.notify_waiters();
         self.deliver_due();
         if crashed {
             self.set_status(agent_id, Status::Stopped, "adapter exited", false);
         }
         if top_level {
-            self.effect(Effect::Ticket(TicketNote::TabExited { agent_id: agent_id.to_string(), error: last_words }));
+            self.effect(Effect::Ticket(TicketNote::TabExited {
+                agent_id: agent_id.to_string(),
+                error: last_words,
+            }));
         }
     }
 }
@@ -2738,7 +3431,9 @@ fn prompt_content(text: &str, files: &[String]) -> Vec<Value> {
         content.push(json!({"type": "text", "text": text}));
     }
     content.extend(files.iter().map(|f| {
-        inline_image(f).unwrap_or_else(|| json!({"type": "resource_link", "uri": file_uri(f), "name": file_name(f)}))
+        inline_image(f).unwrap_or_else(
+            || json!({"type": "resource_link", "uri": file_uri(f), "name": file_name(f)}),
+        )
     }));
     content
 }
@@ -2773,12 +3468,18 @@ fn shown_prompt(text: &str, files: &[String]) -> String {
 /// [`shown_prompt`] rebuilt from sent ACP content (a host log's replay).
 fn shown_content(content: &Value) -> String {
     let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default();
-    let text: Vec<&str> = blocks.iter().filter(|c| c["type"] == "text").filter_map(|c| c["text"].as_str()).collect();
+    let text: Vec<&str> = blocks
+        .iter()
+        .filter(|c| c["type"] == "text")
+        .filter_map(|c| c["text"].as_str())
+        .collect();
     let names: Vec<String> = blocks
         .iter()
         .filter_map(|c| match c["type"].as_str() {
             Some("resource_link") => c["name"].as_str().map(str::to_string),
-            Some("image") => c["uri"].as_str().map(|u| percent_decode(u.rsplit('/').next().unwrap_or(u))),
+            Some("image") => c["uri"]
+                .as_str()
+                .map(|u| percent_decode(u.rsplit('/').next().unwrap_or(u))),
             _ => None,
         })
         .collect();
@@ -2800,7 +3501,11 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        match (b[i], b.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok())) {
+        match (
+            b[i],
+            b.get(i + 1..i + 3)
+                .and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()),
+        ) {
             (b'%', Some(v)) => {
                 out.push(v);
                 i += 3;
@@ -2815,7 +3520,10 @@ fn percent_decode(s: &str) -> String {
 }
 
 fn file_name(path: &str) -> String {
-    Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
+    Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string())
 }
 
 /// `file://` URI of an absolute path, percent-encoding all but unreserved
@@ -2835,7 +3543,11 @@ fn file_uri(path: &str) -> String {
 /// `_meta` for `session/new` and `session/load`: with `setup` the owner's
 /// Claude Code settings, CLAUDE.md, skills and plugins load; without, none do.
 fn session_options_meta(setup: bool) -> Value {
-    let sources = if setup { json!(["user", "project", "local"]) } else { json!([]) };
+    let sources = if setup {
+        json!(["user", "project", "local"])
+    } else {
+        json!([])
+    };
     json!({"claudeCode": {"options": {"settingSources": sources}}})
 }
 

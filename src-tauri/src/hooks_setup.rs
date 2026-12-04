@@ -5,9 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
+use anyhow::anyhow;
 use hmux_core::flavor::Flavor;
 use hmux_core::installer::{hooks_installed, install_hooks};
-use anyhow::anyhow;
 use serde::Serialize;
 
 use crate::app_state::{settings_path, sidecar_path};
@@ -195,7 +195,10 @@ mod tests {
             dev_build: false,
         })
         .unwrap();
-        assert_eq!(v, serde_json::json!({"installed": true, "settingsPath": null, "devBuild": false}));
+        assert_eq!(
+            v,
+            serde_json::json!({"installed": true, "settingsPath": null, "devBuild": false})
+        );
     }
 
     #[test]

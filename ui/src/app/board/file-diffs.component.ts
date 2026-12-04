@@ -17,7 +17,7 @@ const ROW_CAP = 80;
       <button type="button" class="file mono" [class.on]="!closed().has(f.path)" [attr.aria-expanded]="!closed().has(f.path)" (click)="toggle(f.path)">
         <svg class="chev" width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M2.5 1.5L5.5 4 2.5 6.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
         <span class="st">{{ f.status }}</span>
-        <span class="path" [title]="f.path">{{ f.path }}</span>
+        <span class="path" [title]="f.path"><bdi>{{ f.path }}</bdi></span>
         <span class="fstat">+{{ f.stat[0] }} −{{ f.stat[1] }}</span>
       </button>
       @if (!closed().has(f.path)) {

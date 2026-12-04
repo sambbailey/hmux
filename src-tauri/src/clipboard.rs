@@ -12,7 +12,10 @@ pub const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
 /// `Err` when `text` is over [`MAX_CLIPBOARD_BYTES`]; empty text is a no-op.
 pub fn check_size(text: &str) -> Result<(), String> {
     if text.len() > MAX_CLIPBOARD_BYTES {
-        return Err(format!("clipboard text too large ({} bytes, max {MAX_CLIPBOARD_BYTES})", text.len()));
+        return Err(format!(
+            "clipboard text too large ({} bytes, max {MAX_CLIPBOARD_BYTES})",
+            text.len()
+        ));
     }
     Ok(())
 }

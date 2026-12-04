@@ -3221,13 +3221,26 @@ describe('AppComponent', () => {
         gitStatus: vi.fn(async () => status),
         gitLog: vi.fn(async () => ({ commits: [], total: 0 })),
         gitFileDiff: vi.fn(async () => ({ oldText: null, newText: null, binary: false, tooLarge: false })),
+        gitGraph: vi.fn(async () =>
+          status
+            ? {
+                defaultBranch: 'master',
+                more: false,
+                commits: [{ hash: 'a'.repeat(40), short: 'aaaaaaa', parents: [], subject: 'first', author: 'Sam Bailey', timeSecs: 1, refs: ['master'], tags: [], head: true }],
+                branches: [{ name: 'master', hash: 'a'.repeat(40), remote: false, current: true, upstream: null, ahead: 0, behind: 0, timeSecs: 1 }],
+                tags: [],
+              }
+            : null,
+        ),
+        gitCommitFiles: vi.fn(async () => []),
+        boardState: vi.fn(async () => ({ isGit: true, columns: [], tickets: [], running: 0, maxConcurrent: 1 })),
       });
       const flush = async (f: Parameters<typeof settle>[0]) => {
         await new Promise((r) => setTimeout(r, 0));
         await settle(f);
       };
 
-      it('pill_opens_the_overlay_and_escape_closes_it', async () => {
+      it('pill_opens_the_git_view_and_escape_closes_it', async () => {
         setup(multi, gitApi(repoStatus));
         const f = await render();
         await flush(f);
@@ -3235,26 +3248,90 @@ describe('AppComponent', () => {
         expect(pill.textContent).toContain('master ↑18');
         pill.click();
         await flush(f);
-        expect(el(f).querySelector('hmx-git-panel')).toBeNull(); // the card comes first
-        el(f).querySelector<HTMLButtonElement>('hmx-git-pill .act')!.click();
+        expect(el(f).querySelector('hmx-git-view')).toBeNull(); // the card comes first
+        [...el(f).querySelectorAll<HTMLButtonElement>('hmx-git-pill .act')].find((b) => b.textContent!.trim() === 'History')!.click();
         await flush(f);
-        expect(el(f).querySelector('hmx-git-panel')).toBeTruthy();
+        expect(el(f).querySelector('hmx-git-view')).toBeTruthy();
+        expect(el(f).querySelector('hmx-git-view .crow')).toBeTruthy();
+        expect(el(f).querySelector('hmx-git-pill .pill')!.classList).toContain('active');
         expect(el(f).querySelector('[data-under]')?.getAttribute('inert')).toBe('');
-        el(f).querySelector('hmx-git-panel')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         await flush(f);
-        expect(el(f).querySelector('hmx-git-panel')).toBeNull();
+        expect(el(f).querySelector('hmx-git-view')).toBeNull();
         expect(el(f).querySelector('[data-under]')?.getAttribute('inert')).toBeNull();
       });
 
-      it('palette_git_changes_opens_it', async () => {
+      it('pill_changes_opens_the_changes_tab_with_the_commit_panel', async () => {
         setup(multi, gitApi(repoStatus));
         const f = await render();
         await flush(f);
-        const item = f.componentInstance.paletteItems().find((i) => i.id === 'git')!;
+        f.componentInstance.openGit('changes');
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-view hmx-git-panel.embedded')).toBeTruthy();
+        expect(el(f).querySelector('hmx-git-view hmx-git-panel .tabs')).toBeNull();
+      });
+
+      it('cmd_g_toggles_the_git_view_and_board_closes_it', async () => {
+        setup(multi, gitApi(repoStatus));
+        const f = await render();
+        await flush(f);
+        const cmdG = () => document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG', key: 'g', metaKey: true, bubbles: true }));
+        cmdG();
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-view')).toBeTruthy();
+        cmdG();
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-view')).toBeNull();
+        cmdG();
+        await flush(f);
+        f.componentInstance.showBoard();
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-view')).toBeNull();
+      });
+
+      it('palette_has_git_history_and_changes', async () => {
+        setup(multi, gitApi(repoStatus));
+        const f = await render();
+        await flush(f);
+        const items = f.componentInstance.paletteItems();
+        expect(items.find((i) => i.id === 'git-history')!.hint).toBe('⌘G');
+        const item = items.find((i) => i.id === 'git')!;
         expect(item.label).toBe('Git: Changes');
         item.run();
         await flush(f);
-        expect(el(f).querySelector('hmx-git-panel')).toBeTruthy();
+        expect(el(f).querySelector('hmx-git-view hmx-git-panel')).toBeTruthy();
+      });
+
+      it('switching_to_home_closes_the_git_view_and_cmd_g_does_nothing_there', async () => {
+        setup({ ...multi, workspaces: [{ id: 'h', name: 'Home', path: '/Users/me', agents: [], isHome: true }, ...multi.workspaces] } as StateDto, gitApi(repoStatus));
+        const f = await render();
+        await flush(f);
+        f.componentInstance.openGit('history');
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-view')).toBeTruthy();
+        f.componentInstance.switchWorkspace('h');
+        await flush(f);
+        expect(f.componentInstance.gitOpen()).toBe(false);
+        expect(el(f).querySelector('hmx-git-view')).toBeNull();
+        document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG', key: 'g', metaKey: true, bubbles: true }));
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-view')).toBeNull();
+        expect(f.componentInstance.paletteItems().some((i) => i.id.startsWith('git'))).toBe(false);
+      });
+
+      it('git_button_beside_board_toggles_the_view', async () => {
+        setup(multi, gitApi(repoStatus));
+        const f = await render();
+        await flush(f);
+        const b = () => el(f).querySelector<HTMLButtonElement>('.git-btn')!;
+        expect(b().nextElementSibling?.classList).toContain('board-btn');
+        b().click();
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-view')).toBeTruthy();
+        expect(b().getAttribute('aria-pressed')).toBe('true');
+        b().click();
+        await flush(f);
+        expect(el(f).querySelector('hmx-git-view')).toBeNull();
       });
 
       it('entry_points_absent_when_not_a_repo', async () => {
@@ -3262,6 +3339,7 @@ describe('AppComponent', () => {
         const f = await render();
         await flush(f);
         expect(el(f).querySelector('hmx-git-pill button')).toBeNull();
+        expect(el(f).querySelector('.git-btn')).toBeNull();
         expect(f.componentInstance.paletteItems().some((i) => i.id === 'git')).toBe(false);
       });
     });

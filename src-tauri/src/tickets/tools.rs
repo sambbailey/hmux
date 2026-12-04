@@ -451,7 +451,13 @@ impl TicketTools for TicketEngine {
         }
     }
 
-    fn board_call(&self, agent_id: &str, project: &str, tool: &str, args: &Value) -> Result<String, String> {
+    fn board_call(
+        &self,
+        agent_id: &str,
+        project: &str,
+        tool: &str,
+        args: &Value,
+    ) -> Result<String, String> {
         TicketEngine::board_call(self, agent_id, project, tool, args)
     }
 }

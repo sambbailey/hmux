@@ -7,7 +7,11 @@ use std::path::PathBuf;
 /// (`scripts/fetch-acp-adapter.sh` for the ACP adapter).
 fn ensure_sidecar_placeholder() {
     let triple = std::env::var("TARGET").expect("TARGET set by cargo");
-    let ext = if triple.contains("windows") { ".exe" } else { "" };
+    let ext = if triple.contains("windows") {
+        ".exe"
+    } else {
+        ""
+    };
     let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("binaries");
     for name in ["hmux-hook", "hmux-cli", "claude-agent-acp"] {
         let file = dir.join(format!("{name}-{triple}{ext}"));
@@ -38,8 +42,12 @@ fn git_sha() {
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
     };
     if let Some(sha) = run(&["rev-parse", "--short", "HEAD"]) {
-        let dirty = run(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
-        println!("cargo:rustc-env=HMUX_GIT_SHA={sha}{}", if dirty { "+" } else { "" });
+        let dirty =
+            run(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
+        println!(
+            "cargo:rustc-env=HMUX_GIT_SHA={sha}{}",
+            if dirty { "+" } else { "" }
+        );
     }
 }
 

@@ -95,10 +95,14 @@ pub fn banner_info(b: &Banner) -> Vec<(&'static str, String)> {
 /// or unreadable ticket key drops just the ticket.
 pub fn click_from_info(get: impl Fn(&str) -> Option<String>) -> Option<BannerClick> {
     let agent_id = get("agentId").filter(|s| !s.is_empty())?;
-    let ticket = match (get("workspaceId"), get("ticketId").and_then(|s| s.parse::<u32>().ok())) {
-        (Some(workspace_id), Some(ticket_id)) if !workspace_id.is_empty() => {
-            Some(TicketRef { workspace_id, ticket_id })
-        }
+    let ticket = match (
+        get("workspaceId"),
+        get("ticketId").and_then(|s| s.parse::<u32>().ok()),
+    ) {
+        (Some(workspace_id), Some(ticket_id)) if !workspace_id.is_empty() => Some(TicketRef {
+            workspace_id,
+            ticket_id,
+        }),
         _ => None,
     };
     Some(BannerClick { agent_id, ticket })
@@ -167,19 +171,37 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn info_map(b: &Banner) -> std::collections::HashMap<String, String> {
-        banner_info(b).into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+        banner_info(b)
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect()
     }
 
     fn banner(ticket: Option<TicketRef>) -> Banner {
-        Banner { agent_id: "a1".into(), title: "T-4 needs you".into(), body: "Fix".into(), sound: false, ticket }
+        Banner {
+            agent_id: "a1".into(),
+            title: "T-4 needs you".into(),
+            body: "Fix".into(),
+            sound: false,
+            ticket,
+        }
     }
 
     #[test]
     fn banner_info_round_trips_a_ticket() {
-        let t = TicketRef { workspace_id: "w2".into(), ticket_id: 4 };
+        let t = TicketRef {
+            workspace_id: "w2".into(),
+            ticket_id: 4,
+        };
         let m = info_map(&banner(Some(t.clone())));
         let click = click_from_info(|k| m.get(k).cloned()).unwrap();
-        assert_eq!(click, BannerClick { agent_id: "a1".into(), ticket: Some(t) });
+        assert_eq!(
+            click,
+            BannerClick {
+                agent_id: "a1".into(),
+                ticket: Some(t)
+            }
+        );
     }
 
     #[test]
@@ -187,7 +209,13 @@ mod tests {
         let m = info_map(&banner(None));
         assert_eq!(m.len(), 1, "{m:?}");
         let click = click_from_info(|k| m.get(k).cloned()).unwrap();
-        assert_eq!(click, BannerClick { agent_id: "a1".into(), ticket: None });
+        assert_eq!(
+            click,
+            BannerClick {
+                agent_id: "a1".into(),
+                ticket: None
+            }
+        );
         assert_eq!(click_from_info(|_| None), None, "no agent id: no click");
     }
 
@@ -199,7 +227,13 @@ mod tests {
             "ticketId" => Some("x".to_string()),
             _ => None,
         };
-        assert_eq!(click_from_info(get), Some(BannerClick { agent_id: "a1".into(), ticket: None }));
+        assert_eq!(
+            click_from_info(get),
+            Some(BannerClick {
+                agent_id: "a1".into(),
+                ticket: None
+            })
+        );
     }
 
     #[test]
@@ -210,7 +244,10 @@ mod tests {
         assert!(!g.allow(t0 + Duration::from_millis(500)));
         assert!(!g.allow(t0 + Duration::from_millis(1999)));
         assert!(g.allow(t0 + SOUND_GAP));
-        assert!(!g.allow(t0 + SOUND_GAP + Duration::from_millis(100)), "the window starts again at the sound that played");
+        assert!(
+            !g.allow(t0 + SOUND_GAP + Duration::from_millis(100)),
+            "the window starts again at the sound that played"
+        );
     }
 
     #[test]

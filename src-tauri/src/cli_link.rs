@@ -62,7 +62,10 @@ mod tests {
         ensure(&data, &old).unwrap();
         ensure(&data, &new).unwrap();
         ensure(&data, &new).unwrap();
-        assert_eq!(std::fs::read_link(bin_dir(&data).join("hmux")).unwrap(), new.join("hmux-cli"));
+        assert_eq!(
+            std::fs::read_link(bin_dir(&data).join("hmux")).unwrap(),
+            new.join("hmux-cli")
+        );
     }
 
     #[test]
@@ -81,6 +84,9 @@ mod tests {
         std::fs::create_dir_all(bin_dir(&data)).unwrap();
         std::fs::write(bin_dir(&data).join("hmux"), "junk").unwrap();
         ensure(&data, &exe).unwrap();
-        assert!(std::fs::symlink_metadata(bin_dir(&data).join("hmux")).unwrap().file_type().is_symlink());
+        assert!(std::fs::symlink_metadata(bin_dir(&data).join("hmux"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
     }
 }

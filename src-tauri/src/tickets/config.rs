@@ -230,7 +230,10 @@ pub fn validate(c: &BoardConfig) -> Result<(), Vec<(String, String)>> {
     if c.blocked_after_secs < 1 {
         bad("blocked_after_secs", "must be at least 1");
     }
-    for (k, m) in [("advisor_model", &c.advisor_model), ("advisor_base_model", &c.advisor_base_model)] {
+    for (k, m) in [
+        ("advisor_model", &c.advisor_model),
+        ("advisor_base_model", &c.advisor_base_model),
+    ] {
         if !hmux_core::models::valid_model(m) {
             bad(k, "must be opus, sonnet, haiku or a claude-… model id");
         }
@@ -368,10 +371,18 @@ mod tests {
         c.model = Some("claude-opus-5-5".into());
         assert_eq!(c.escalation_target(), None, "already on the advisor model");
         c.model = Some("haiku".into());
-        assert_eq!(c.agent_model().as_deref(), Some("haiku"), "explicit model wins");
+        assert_eq!(
+            c.agent_model().as_deref(),
+            Some("haiku"),
+            "explicit model wins"
+        );
         c.model = None;
         c.advisor_base_model = "haiku".into();
-        assert_eq!(c.agent_model().as_deref(), Some("haiku"), "base model is configurable");
+        assert_eq!(
+            c.agent_model().as_deref(),
+            Some("haiku"),
+            "base model is configurable"
+        );
         c.advisor_base_model = "claude-sonnet-5-5".into();
         c.advisor_model = "gpt".into();
         assert!(validate(&c).is_err());
@@ -383,11 +394,19 @@ mod tests {
     fn advisor_switch_persists_and_resets() {
         let mut db = Db::open_in_memory().unwrap();
         assert!(!load(&db, "A").unwrap().advisor_enabled);
-        save_override(&mut db, None, &json!({"advisor_enabled": true, "advisor_model": "opus"})).unwrap();
+        save_override(
+            &mut db,
+            None,
+            &json!({"advisor_enabled": true, "advisor_model": "opus"}),
+        )
+        .unwrap();
         let c = load(&db, "A").unwrap();
         assert!(c.advisor_enabled && c.advisor_model == "opus");
         save_override(&mut db, Some("A"), &json!({"advisor_enabled": false})).unwrap();
-        assert!(!load(&db, "A").unwrap().advisor_enabled, "project overrides global");
+        assert!(
+            !load(&db, "A").unwrap().advisor_enabled,
+            "project overrides global"
+        );
         assert!(save_override(&mut db, None, &json!({"advisor_base_model": "gpt"})).is_err());
     }
 
@@ -432,7 +451,8 @@ mod tests {
     #[test]
     fn confirm_timeout_has_a_minimum() {
         let mut db = Db::open_in_memory().unwrap();
-        let err = save_override(&mut db, Some("A"), &json!({"confirm_timeout_secs": 5})).unwrap_err();
+        let err =
+            save_override(&mut db, Some("A"), &json!({"confirm_timeout_secs": 5})).unwrap_err();
         assert!(err.to_string().contains("confirm_timeout_secs"), "{err}");
         save_override(&mut db, Some("A"), &json!({"confirm_timeout_secs": 10})).unwrap();
         assert_eq!(load(&db, "A").unwrap().confirm_timeout_secs, 10);

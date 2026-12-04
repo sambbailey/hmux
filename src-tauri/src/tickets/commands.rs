@@ -680,7 +680,8 @@ pub fn ticket_commit_changes(
     };
     let dir = run_dir(eng, project, &run)?;
     // On the branch but not already in the base: one of the ticket's own commits.
-    let full = git::rev(&dir, hash).map_err(|_| anyhow!("commit is not on this ticket's branch"))?;
+    let full =
+        git::rev(&dir, hash).map_err(|_| anyhow!("commit is not on this ticket's branch"))?;
     if !git::contains(&dir, &run.branch, &full) || git::contains(&dir, &run.base_sha, &full) {
         return Err(anyhow!("commit is not on this ticket's branch"));
     }

@@ -75,7 +75,11 @@ impl UsageHistory {
     /// Offer a reading taken at `t_ms`; stored when the recorder accepts it.
     /// Never blocks on the db and never fails the caller.
     pub fn record(&self, u: &Usage, t_ms: u64) {
-        let sample = self.recorder.lock().unwrap_or_else(|e| e.into_inner()).consider(u, t_ms);
+        let sample = self
+            .recorder
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .consider(u, t_ms);
         if let Some(s) = sample {
             let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner());
             if tx.send(Msg::Insert(s)).is_err() {
@@ -87,7 +91,12 @@ impl UsageHistory {
     /// Block until everything queued so far is written.
     pub fn flush(&self) {
         let (done_tx, done_rx) = channel();
-        let sent = self.tx.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Flush(done_tx)).is_ok();
+        let sent = self
+            .tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(Msg::Flush(done_tx))
+            .is_ok();
         if sent {
             let _ = done_rx.recv();
         }
@@ -112,7 +121,10 @@ mod tests {
     fn usage(t: u64, pct: f64) -> Usage {
         Usage {
             five_hour: None,
-            seven_day: Some(UsageWindow { pct, resets_at: Some(4_000_000_000) }),
+            seven_day: Some(UsageWindow {
+                pct,
+                resets_at: Some(4_000_000_000),
+            }),
             observed_ms: t,
             source: UsageSource::Statusline,
         }

@@ -51,7 +51,11 @@ impl AgentModelEvent {
 /// Record the user's model choice for `agent_id` (`None`/`"default"` =
 /// Claude Code's default), persist it when it changed, and return the
 /// event to emit. Errors for an unknown agent or an invalid model.
-pub fn set_choice(state: &CoreState, agent_id: &str, choice: Option<&str>) -> anyhow::Result<AgentModelEvent> {
+pub fn set_choice(
+    state: &CoreState,
+    agent_id: &str,
+    choice: Option<&str>,
+) -> anyhow::Result<AgentModelEvent> {
     let id = AgentId(agent_id.to_string());
     let mut store = lock(&state.store);
     if store.set_model_choice(&id, choice)? {
@@ -159,25 +163,50 @@ mod tests {
         let a = store.add_agent(&ws, None, AgentKind::Claude).unwrap();
         let state = CoreState::new(store, paths.clone(), Box::new(NoBanners));
 
-        let ev = apply_model(&state, &line(&a.0, Some("claude-opus-5-5"), Some("Opus 5.5"))).unwrap();
+        let ev = apply_model(
+            &state,
+            &line(&a.0, Some("claude-opus-5-5"), Some("Opus 5.5")),
+        )
+        .unwrap();
         assert_eq!(
             serde_json::to_value(&ev).unwrap(),
             serde_json::json!({"agentId": a.0, "model": "Opus 5.5", "modelId": "claude-opus-5-5", "modelChoice": null, "effort": null, "contextPct": null})
         );
         assert_eq!(
-            apply_model(&state, &line(&a.0, Some("claude-opus-5-5"), Some("Opus 5.5"))),
+            apply_model(
+                &state,
+                &line(&a.0, Some("claude-opus-5-5"), Some("Opus 5.5"))
+            ),
             None,
             "repeat: no event"
         );
         let reloaded = Store::load(&paths.store).unwrap();
-        assert_eq!(reloaded.agent(&a).unwrap().model.as_deref(), Some("Opus 5.5"));
-        assert_eq!(reloaded.agent(&a).unwrap().model_id.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(
+            reloaded.agent(&a).unwrap().model.as_deref(),
+            Some("Opus 5.5")
+        );
+        assert_eq!(
+            reloaded.agent(&a).unwrap().model_id.as_deref(),
+            Some("claude-opus-5-5")
+        );
 
-        let ev = apply_model(&state, &line(&a.0, Some("claude-haiku-4-5"), Some("Haiku 4.5"))).unwrap();
+        let ev = apply_model(
+            &state,
+            &line(&a.0, Some("claude-haiku-4-5"), Some("Haiku 4.5")),
+        )
+        .unwrap();
         assert_eq!(ev.model.as_deref(), Some("Haiku 4.5"));
 
-        assert_eq!(apply_model(&state, &line("nope", Some("x"), None)), None, "unknown agent");
-        assert_eq!(apply_model(&state, &UsageMessage::default()), None, "usage-only line");
+        assert_eq!(
+            apply_model(&state, &line("nope", Some("x"), None)),
+            None,
+            "unknown agent"
+        );
+        assert_eq!(
+            apply_model(&state, &UsageMessage::default()),
+            None,
+            "usage-only line"
+        );
     }
 
     #[test]
@@ -192,23 +221,47 @@ mod tests {
         let ev = set_choice(&state, &a.0, Some("claude-haiku-4-5")).unwrap();
         assert_eq!(ev.model_choice.as_deref(), Some("claude-haiku-4-5"));
         assert_eq!(
-            Store::load(&paths.store).unwrap().agent(&a).unwrap().model_choice.as_deref(),
+            Store::load(&paths.store)
+                .unwrap()
+                .agent(&a)
+                .unwrap()
+                .model_choice
+                .as_deref(),
             Some("claude-haiku-4-5")
         );
-        let ev = apply_model(&state, &line(&a.0, Some("claude-haiku-4-5"), Some("Haiku 4.5"))).unwrap();
-        assert_eq!(ev.model_choice.as_deref(), Some("claude-haiku-4-5"), "statusline keeps the choice");
+        let ev = apply_model(
+            &state,
+            &line(&a.0, Some("claude-haiku-4-5"), Some("Haiku 4.5")),
+        )
+        .unwrap();
+        assert_eq!(
+            ev.model_choice.as_deref(),
+            Some("claude-haiku-4-5"),
+            "statusline keeps the choice"
+        );
 
         let ev = set_choice(&state, &a.0, Some("default")).unwrap();
         assert_eq!(ev.model_choice, None);
         assert_eq!(ev.model.as_deref(), Some("Haiku 4.5"));
-        assert_eq!(Store::load(&paths.store).unwrap().agent(&a).unwrap().model_choice, None);
+        assert_eq!(
+            Store::load(&paths.store)
+                .unwrap()
+                .agent(&a)
+                .unwrap()
+                .model_choice,
+            None
+        );
 
         assert!(set_choice(&state, &a.0, Some("bad model")).is_err());
         assert!(set_choice(&state, "nope", None).is_err());
     }
 
     fn effort_line(agent: &str, level: &str) -> UsageMessage {
-        UsageMessage { agent_id: Some(agent.into()), effort: Some(level.into()), ..Default::default() }
+        UsageMessage {
+            agent_id: Some(agent.into()),
+            effort: Some(level.into()),
+            ..Default::default()
+        }
     }
 
     fn state_with_agent() -> (tempfile::TempDir, CoreState, String, Paths) {
@@ -227,9 +280,20 @@ mod tests {
         let ev = apply_model(&state, &effort_line(&a, "high")).unwrap();
         assert_eq!(ev.effort.as_deref(), Some("high"));
         assert_eq!(serde_json::to_value(&ev).unwrap()["effort"], "high");
-        assert_eq!(apply_model(&state, &effort_line(&a, "high")), None, "repeat: no event");
+        assert_eq!(
+            apply_model(&state, &effort_line(&a, "high")),
+            None,
+            "repeat: no event"
+        );
         let reloaded = Store::load(&paths.store).unwrap();
-        assert_eq!(reloaded.agent(&AgentId(a.clone())).unwrap().effort.as_deref(), Some("high"));
+        assert_eq!(
+            reloaded
+                .agent(&AgentId(a.clone()))
+                .unwrap()
+                .effort
+                .as_deref(),
+            Some("high")
+        );
     }
 
     #[test]
@@ -240,16 +304,27 @@ mod tests {
         both.effort = Some("low".into());
         let ev = apply_model(&state, &both).unwrap();
         assert_eq!(ev.model.as_deref(), Some("Opus 5.5"));
-        assert_eq!(ev.effort.as_deref(), Some("low"), "model event carries the stored effort");
+        assert_eq!(
+            ev.effort.as_deref(),
+            Some("low"),
+            "model event carries the stored effort"
+        );
         let ev = apply_model(&state, &effort_line(&a, "max")).unwrap();
-        assert_eq!((ev.effort.as_deref(), ev.model.as_deref()), (Some("max"), Some("Opus 5.5")));
+        assert_eq!(
+            (ev.effort.as_deref(), ev.model.as_deref()),
+            (Some("max"), Some("Opus 5.5"))
+        );
     }
 
     #[test]
     fn unknown_effort_not_stored() {
         let (_d, state, a, _p) = state_with_agent();
         assert_eq!(apply_model(&state, &effort_line(&a, "ultracode")), None);
-        assert_eq!(apply_model(&state, &effort_line("nope", "high")), None, "unknown agent");
+        assert_eq!(
+            apply_model(&state, &effort_line("nope", "high")),
+            None,
+            "unknown agent"
+        );
         assert_eq!(lock(&state.store).agent(&AgentId(a)).unwrap().effort, None);
     }
 
@@ -258,17 +333,38 @@ mod tests {
         let (_d, state, a, _p) = state_with_agent();
         apply_model(&state, &effort_line(&a, "high")).unwrap();
         // Model switched to one without effort: its line carries a model and no effort.
-        let ev = apply_model(&state, &line(&a, Some("claude-haiku-4-5"), Some("Haiku 4.5"))).unwrap();
+        let ev = apply_model(
+            &state,
+            &line(&a, Some("claude-haiku-4-5"), Some("Haiku 4.5")),
+        )
+        .unwrap();
         assert_eq!(ev.effort, None, "the pill must go");
-        assert_eq!(serde_json::to_value(&ev).unwrap()["effort"], serde_json::Value::Null);
-        assert_eq!(apply_model(&state, &line(&a, Some("claude-haiku-4-5"), Some("Haiku 4.5"))), None, "repeat: no event");
+        assert_eq!(
+            serde_json::to_value(&ev).unwrap()["effort"],
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            apply_model(
+                &state,
+                &line(&a, Some("claude-haiku-4-5"), Some("Haiku 4.5"))
+            ),
+            None,
+            "repeat: no event"
+        );
         let store = lock(&state.store);
-        assert_eq!(store.agent(&AgentId(a.clone())).unwrap().effort.as_deref(), Some("high"), "kept for restart");
+        assert_eq!(
+            store.agent(&AgentId(a.clone())).unwrap().effort.as_deref(),
+            Some("high"),
+            "kept for restart"
+        );
         drop(store);
         // A model with effort again: shown again.
         let mut both = line(&a, Some("claude-opus-5-5"), Some("Opus 5.5"));
         both.effort = Some("high".into());
-        assert_eq!(apply_model(&state, &both).unwrap().effort.as_deref(), Some("high"));
+        assert_eq!(
+            apply_model(&state, &both).unwrap().effort.as_deref(),
+            Some("high")
+        );
     }
 
     #[test]
@@ -276,7 +372,10 @@ mod tests {
         let (_d, state, a, _p) = state_with_agent();
         apply_model(&state, &effort_line(&a, "high")).unwrap();
         assert_eq!(apply_model(&state, &UsageMessage::default()), None);
-        assert_eq!(lock(&state.store).agent(&AgentId(a)).unwrap().live_effort(), Some("high"));
+        assert_eq!(
+            lock(&state.store).agent(&AgentId(a)).unwrap().live_effort(),
+            Some("high")
+        );
     }
 
     fn ctx_line(agent: &str, display: Option<&str>, pct: Option<f64>) -> UsageMessage {
@@ -294,11 +393,28 @@ mod tests {
         let ev = apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), Some(6.4))).unwrap();
         assert_eq!(ev.context_pct, Some(6));
         assert_eq!(serde_json::to_value(&ev).unwrap()["contextPct"], 6);
-        assert_eq!(apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), Some(6.4))), None, "repeat: no event");
-        assert_eq!(apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), Some(6.2))), None, "same whole percent: no event");
-        assert_eq!(apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), Some(7.0))).unwrap().context_pct, Some(7));
+        assert_eq!(
+            apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), Some(6.4))),
+            None,
+            "repeat: no event"
+        );
+        assert_eq!(
+            apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), Some(6.2))),
+            None,
+            "same whole percent: no event"
+        );
+        assert_eq!(
+            apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), Some(7.0)))
+                .unwrap()
+                .context_pct,
+            Some(7)
+        );
         let reloaded = Store::load(&paths.store).unwrap();
-        assert_eq!(reloaded.agent(&AgentId(a)).unwrap().context_pct, None, "not persisted");
+        assert_eq!(
+            reloaded.agent(&AgentId(a)).unwrap().context_pct,
+            None,
+            "not persisted"
+        );
     }
 
     #[test]
@@ -306,9 +422,19 @@ mod tests {
         let (_d, state, a, _p) = state_with_agent();
         apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), Some(50.0))).unwrap();
         let ev = apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), None)).unwrap();
-        assert_eq!(ev.context_pct, None, "after /clear the statusline sends null");
-        assert_eq!(serde_json::to_value(&ev).unwrap()["contextPct"], serde_json::Value::Null);
-        assert_eq!(apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), None)), None, "already clear");
+        assert_eq!(
+            ev.context_pct, None,
+            "after /clear the statusline sends null"
+        );
+        assert_eq!(
+            serde_json::to_value(&ev).unwrap()["contextPct"],
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), None)),
+            None,
+            "already clear"
+        );
     }
 
     #[test]
@@ -316,13 +442,19 @@ mod tests {
         let (_d, state, a, _p) = state_with_agent();
         apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), Some(33.0))).unwrap();
         assert_eq!(apply_model(&state, &UsageMessage::default()), None);
-        assert_eq!(lock(&state.store).agent(&AgentId(a)).unwrap().context_pct, Some(33));
+        assert_eq!(
+            lock(&state.store).agent(&AgentId(a)).unwrap().context_pct,
+            Some(33)
+        );
     }
 
     #[test]
     fn unknown_agent_context_ignored() {
         let (_d, state, _a, _p) = state_with_agent();
-        assert_eq!(apply_model(&state, &ctx_line("nope", Some("Opus"), Some(5.0))), None);
+        assert_eq!(
+            apply_model(&state, &ctx_line("nope", Some("Opus"), Some(5.0))),
+            None
+        );
     }
 
     #[test]
@@ -330,6 +462,9 @@ mod tests {
         let (_d, state, a, _p) = state_with_agent();
         apply_model(&state, &ctx_line(&a, Some("Opus 5.5"), Some(10.0))).unwrap();
         let ev = apply_model(&state, &effort_line(&a, "high")).unwrap();
-        assert_eq!((ev.effort.as_deref(), ev.context_pct), (Some("high"), Some(10)));
+        assert_eq!(
+            (ev.effort.as_deref(), ev.context_pct),
+            (Some("high"), Some(10))
+        );
     }
 }

@@ -3,20 +3,20 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use hmux_core::claude_sessions;
 use hmux_core::ids::{AgentId, WorkspaceId};
 use hmux_core::status::Status;
-use hmux_core::claude_sessions;
-use hmux_core::tmux::restart_command_with;
 use hmux_core::store::{Agent, AgentKind, Store, Workspace};
+use hmux_core::tmux::restart_command_with;
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::app_state::{default_shell, lock, now_ms, AppState};
-use crate::usage_poller::{Poller, UsageStatusDto};
 use crate::eventlog;
 use crate::hooks_runtime::{AgentIdEvent, AppSink};
 use crate::hooks_setup::{self, HooksStatus};
+use crate::usage_poller::{Poller, UsageStatusDto};
 use hmux_core::settings::Settings;
 
 type CmdResult<T> = Result<T, String>;
@@ -152,7 +152,14 @@ pub struct TeamTaskDto {
 
 impl From<hmux_core::team_tasks::TeamTask> for TeamTaskDto {
     fn from(t: hmux_core::team_tasks::TeamTask) -> Self {
-        TeamTaskDto { id: t.id, title: t.title, detail: t.detail, status: t.status, owner: t.owner, note: t.note }
+        TeamTaskDto {
+            id: t.id,
+            title: t.title,
+            detail: t.detail,
+            status: t.status,
+            owner: t.owner,
+            note: t.note,
+        }
     }
 }
 
@@ -196,7 +203,11 @@ impl WorkspaceDto {
 
 pub fn state_dto(store: &Store) -> StateDto {
     StateDto {
-        workspaces: store.workspaces.iter().map(|w| WorkspaceDto::of(store, w)).collect(),
+        workspaces: store
+            .workspaces
+            .iter()
+            .map(|w| WorkspaceDto::of(store, w))
+            .collect(),
         selected_workspace_id: store.resolve_selection().0.map(|w| w.0),
     }
 }
@@ -217,11 +228,22 @@ pub fn focus_teammate(
     agent_id: String,
     pane_id: Option<String>,
 ) -> CmdResult<()> {
-    let session = state.tmux_session_of(&agent_id).map_err(|e| format!("{e:#}"))?;
-    let lead_pane = lock(&state.store).agent(&AgentId(agent_id.clone())).and_then(|a| a.lead_pane.clone());
-    let known = lock(&state.teammates).get(&agent_id).cloned().unwrap_or_default();
-    let (pane, zoom) = crate::teams_runtime::resolve_focus(&known, lead_pane.as_deref(), pane_id.as_deref())?;
-    state.tmux.focus_pane(&session, &pane, zoom).map_err(|e| format!("{e:#}"))
+    let session = state
+        .tmux_session_of(&agent_id)
+        .map_err(|e| format!("{e:#}"))?;
+    let lead_pane = lock(&state.store)
+        .agent(&AgentId(agent_id.clone()))
+        .and_then(|a| a.lead_pane.clone());
+    let known = lock(&state.teammates)
+        .get(&agent_id)
+        .cloned()
+        .unwrap_or_default();
+    let (pane, zoom) =
+        crate::teams_runtime::resolve_focus(&known, lead_pane.as_deref(), pane_id.as_deref())?;
+    state
+        .tmux
+        .focus_pane(&session, &pane, zoom)
+        .map_err(|e| format!("{e:#}"))
 }
 
 /// Plain single-line text (no control characters, so no Enter or escapes), short.
@@ -237,8 +259,12 @@ pub fn validate_prefill(text: &str) -> Result<(), String> {
 #[tauri::command]
 pub fn prefill_lead(state: State<'_, AppState>, agent_id: String, text: String) -> CmdResult<()> {
     validate_prefill(&text)?;
-    let session = state.tmux_session_of(&agent_id).map_err(|e| format!("{e:#}"))?;
-    let lead_pane = lock(&state.store).agent(&AgentId(agent_id.clone())).and_then(|a| a.lead_pane.clone());
+    let session = state
+        .tmux_session_of(&agent_id)
+        .map_err(|e| format!("{e:#}"))?;
+    let lead_pane = lock(&state.store)
+        .agent(&AgentId(agent_id.clone()))
+        .and_then(|a| a.lead_pane.clone());
     match lead_pane {
         Some(p) => state.tmux.send_literal_pane(&p, &text),
         None => state.tmux.send_literal(&session, &text),
@@ -258,8 +284,13 @@ pub fn subagent_transcript(
         .map(|d| d.join("projects"))
         .ok_or_else(|| "no Claude config directory".to_string())?;
     let path = crate::subagent_transcript::resolve(&state, &projects, &agent_id, &sub_id)?;
-    let (blocks, stats, offset) = crate::subagent_transcript::read_blocks(&path, from_offset.unwrap_or(0), 500);
-    Ok(crate::subagent_transcript::Chunk { blocks, stats, offset })
+    let (blocks, stats, offset) =
+        crate::subagent_transcript::read_blocks(&path, from_offset.unwrap_or(0), 500);
+    Ok(crate::subagent_transcript::Chunk {
+        blocks,
+        stats,
+        offset,
+    })
 }
 
 /// Attach each lead's visible background subagents to its agent row.
@@ -342,7 +373,174 @@ pub async fn git_log(
 ) -> CmdResult<GitLogDto> {
     let dir = workspace_dir(&state, &workspace_id)?;
     git_blocking(move || {
-        crate::git_panel::log_ahead(&dir, limit).map(|(commits, total)| GitLogDto { commits, total })
+        crate::git_panel::log_ahead(&dir, limit)
+            .map(|(commits, total)| GitLogDto { commits, total })
+    })
+    .await
+}
+
+/// All branches and tags plus the newest `limit` commits, for the Git view.
+#[tauri::command]
+pub async fn git_graph(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    limit: u32,
+) -> CmdResult<Option<crate::git_panel::GraphDto>> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || crate::git_panel::graph(&dir, limit.clamp(1, 5000))).await
+}
+
+/// Files one commit changed, with both sides' text.
+#[tauri::command]
+pub async fn git_commit_files(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    hash: String,
+) -> CmdResult<Vec<crate::tickets::commands::FileChangeDto>> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || crate::git_panel::commit_files(&dir, &hash)).await
+}
+
+/// The checked-out branch's newest commit (for Undo); `None` when not a repo or empty.
+#[tauri::command]
+pub async fn git_last_commit(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> CmdResult<Option<crate::git_panel::LastCommitDto>> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || crate::git_panel::last_commit(&dir)).await
+}
+
+/// Undo the last commit (it must still be `hash` and not pushed).
+#[tauri::command]
+pub async fn git_undo_commit(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    hash: String,
+) -> CmdResult<crate::git_panel::UndoDto> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || {
+            crate::git_panel::undo_commit(&dir, &hash)
+        })
+    })
+    .await
+}
+
+/// Put an undone commit back while HEAD is still its parent.
+#[tauri::command]
+pub async fn git_redo_commit(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    hash: String,
+) -> CmdResult<()> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || {
+            crate::git_panel::redo_commit(&dir, &hash)
+        })
+    })
+    .await
+}
+
+/// Fold the given paths and message into the last (unpushed) commit.
+#[tauri::command]
+pub async fn git_amend(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    paths: Vec<String>,
+    message: String,
+) -> CmdResult<()> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || {
+            crate::git_panel::amend(&dir, &paths, &message)
+        })
+    })
+    .await
+}
+
+/// Fetch from every remote (prune); files are never touched.
+#[tauri::command]
+pub async fn git_fetch(state: State<'_, AppState>, workspace_id: String) -> CmdResult<()> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || crate::git_panel::fetch(&dir)).await
+}
+
+/// Fast-forward to the upstream; returns how many commits came in.
+#[tauri::command]
+pub async fn git_pull(state: State<'_, AppState>, workspace_id: String) -> CmdResult<u32> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || crate::git_panel::pull(&dir))
+    })
+    .await
+}
+
+/// Delete local branch `name`; returns its tip for Undo.
+#[tauri::command]
+pub async fn git_delete_branch(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    name: String,
+) -> CmdResult<String> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || {
+            crate::git_panel::delete_branch(&dir, &name)
+        })
+    })
+    .await
+}
+
+/// Recreate a deleted branch at `hash`.
+#[tauri::command]
+pub async fn git_restore_branch(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    name: String,
+    hash: String,
+) -> CmdResult<()> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || {
+            crate::git_panel::restore_branch(&dir, &name, &hash)
+        })
+    })
+    .await
+}
+
+/// Switch the main checkout to `name` (creating it from HEAD when `create`).
+#[tauri::command]
+pub async fn git_switch_branch(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    name: String,
+    create: bool,
+) -> CmdResult<()> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    git_blocking(move || {
+        crate::git_panel::with_write_lock(&workspace_id, || {
+            crate::git_panel::switch_branch(&dir, &name, create)
+        })
+    })
+    .await
+}
+
+/// Claude writes a commit message for the checked `paths` (`context`: the ticket, if any).
+#[tauri::command]
+pub async fn git_suggest_message(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    paths: Vec<String>,
+    context: Option<String>,
+) -> CmdResult<String> {
+    let dir = workspace_dir(&state, &workspace_id)?;
+    let claude = claude_binary()?;
+    let path_env = hmux_core::paths::login_path();
+    git_blocking(move || {
+        let input = crate::git_panel::message_input(&dir, &paths, context.as_deref())?;
+        crate::git_panel::ask_claude(&claude, &dir, &input, &path_env)
     })
     .await
 }
@@ -470,7 +668,10 @@ pub fn reveal_workspace(
         .workspace(&WorkspaceId(workspace_id.clone()))
         .map(|w| w.path.clone())
         .ok_or_else(|| format!("unknown workspace {workspace_id}"))?;
-    eventlog::log(format!("reveal workspace {workspace_id} {}", path.display()));
+    eventlog::log(format!(
+        "reveal workspace {workspace_id} {}",
+        path.display()
+    ));
     app.opener().reveal_item_in_dir(&path).map_err(err)
 }
 
@@ -487,11 +688,21 @@ pub fn open_url(app: AppHandle, url: String) -> CmdResult<()> {
 /// Save an image pasted into a Claude tab's message box (base64), so it can be
 /// attached like a dropped file. Returns its path.
 #[tauri::command]
-pub fn save_pasted_image(state: State<'_, AppState>, data: String, mime: String) -> CmdResult<String> {
-    save_pasted(&state.paths.data_dir, &data, &mime).map(|p| p.to_string_lossy().into_owned()).map_err(err)
+pub fn save_pasted_image(
+    state: State<'_, AppState>,
+    data: String,
+    mime: String,
+) -> CmdResult<String> {
+    save_pasted(&state.paths.data_dir, &data, &mime)
+        .map(|p| p.to_string_lossy().into_owned())
+        .map_err(err)
 }
 
-fn save_pasted(data_dir: &std::path::Path, data: &str, mime: &str) -> anyhow::Result<std::path::PathBuf> {
+fn save_pasted(
+    data_dir: &std::path::Path,
+    data: &str,
+    mime: &str,
+) -> anyhow::Result<std::path::PathBuf> {
     use base64::Engine;
     let ext = match mime {
         "image/png" => "png",
@@ -504,7 +715,9 @@ fn save_pasted(data_dir: &std::path::Path, data: &str, mime: &str) -> anyhow::Re
     anyhow::ensure!(bytes.len() <= 30_000_000, "pasted image too large");
     let dir = data_dir.join("pasted");
     std::fs::create_dir_all(&dir)?;
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis();
     let mut path = dir.join(format!("pasted-{stamp}.{ext}"));
     let mut n = 1;
     while path.exists() {
@@ -524,7 +737,11 @@ pub fn image_preview(path: String) -> CmdResult<String> {
 
 fn preview_data_url(path: &std::path::Path) -> anyhow::Result<String> {
     use base64::Engine;
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let mime = match ext.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -532,14 +749,19 @@ fn preview_data_url(path: &std::path::Path) -> anyhow::Result<String> {
         "webp" => "image/webp",
         _ => anyhow::bail!("no preview for {}", path.display()),
     };
-    anyhow::ensure!(std::fs::metadata(path)?.len() <= 10_000_000, "image too large to preview");
+    anyhow::ensure!(
+        std::fs::metadata(path)?.len() <= 10_000_000,
+        "image too large to preview"
+    );
     let b64 = base64::engine::general_purpose::STANDARD.encode(std::fs::read(path)?);
     Ok(format!("data:{mime};base64,{b64}"))
 }
 
 fn is_openable_url(url: &str) -> bool {
     let lower = url.trim_start().to_ascii_lowercase();
-    ["http://", "https://", "mailto:"].iter().any(|p| lower.starts_with(p))
+    ["http://", "https://", "mailto:"]
+        .iter()
+        .any(|p| lower.starts_with(p))
 }
 
 #[tauri::command]
@@ -574,7 +796,9 @@ pub fn attach_pane(
     rows: u16,
     on_data: Channel<InvokeResponseBody>,
 ) -> CmdResult<u64> {
-    let session = state.tmux_session_of(&agent_id).map_err(|e| format!("{e:#}"))?;
+    let session = state
+        .tmux_session_of(&agent_id)
+        .map_err(|e| format!("{e:#}"))?;
     let argv = state.tmux.attach_argv(&session);
     let exit_id = agent_id.clone();
     let gen = state
@@ -648,8 +872,12 @@ pub fn set_overlay_open(state: State<'_, AppState>, open: bool) {
 
 #[tauri::command(async)]
 pub fn stop_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
-    let engine = app.try_state::<crate::tickets::engine::TicketEngine>().map(|e| e.inner().clone());
-    let r = state.stop_agent(&agent_id, &mut AppSink(app)).map_err(|e| format!("{e:#}"));
+    let engine = app
+        .try_state::<crate::tickets::engine::TicketEngine>()
+        .map(|e| e.inner().clone());
+    let r = state
+        .stop_agent(&agent_id, &mut AppSink(app))
+        .map_err(|e| format!("{e:#}"));
     if r.is_ok() {
         // A ticket's tab the owner stopped is no longer in progress.
         if let Some(e) = engine {
@@ -664,14 +892,20 @@ pub fn stop_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) 
 /// Kill the agent's session and delete it; emits `agent-removed`.
 #[tauri::command(async)]
 pub fn remove_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
-    let engine = app.try_state::<crate::tickets::engine::TicketEngine>().map(|e| e.inner().clone());
-    let r = state.remove_agent(&agent_id, &mut AppSink(app)).map_err(|e| format!("{e:#}"));
+    let engine = app
+        .try_state::<crate::tickets::engine::TicketEngine>()
+        .map(|e| e.inner().clone());
+    let r = state
+        .remove_agent(&agent_id, &mut AppSink(app))
+        .map_err(|e| format!("{e:#}"));
     if r.is_ok() {
         // Closing a ticket's tab leaves it with no agent: block it (a no-op for other tabs).
         if let Some(e) = engine {
             // A closed terminal tab's board confirms end with it.
             e.cancel_confirms(&agent_id);
-            let ev = crate::tickets::engine::AgentEvent::Exited { error: Some("tab closed".into()) };
+            let ev = crate::tickets::engine::AgentEvent::Exited {
+                error: Some("tab closed".into()),
+            };
             e.on_agent_event(&agent_id, ev);
         }
     }
@@ -706,7 +940,8 @@ pub fn set_model_choice(
     agent_id: String,
     choice: Option<String>,
 ) -> CmdResult<()> {
-    let ev = crate::agent_model::set_choice(&state, &agent_id, choice.as_deref()).map_err(|e| format!("{e:#}"))?;
+    let ev = crate::agent_model::set_choice(&state, &agent_id, choice.as_deref())
+        .map_err(|e| format!("{e:#}"))?;
     app.emit("agent-model", ev).map_err(err)
 }
 
@@ -715,7 +950,11 @@ pub fn set_model_choice(
 /// plus `--model` for the agent's chosen model, else the default model);
 /// shell agents get a login shell. Emits `agent-status` idle.
 #[tauri::command(async)]
-pub fn restart_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
+pub fn restart_agent(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> CmdResult<()> {
     // The old Claude (and its board tools server) is going: so are its confirms.
     if let Some(e) = app.try_state::<crate::tickets::engine::TicketEngine>() {
         e.cancel_confirms(&agent_id);
@@ -737,7 +976,9 @@ pub fn restart_agent_for(
             // `--resume` would fail ("No conversation found"): start fresh.
             let resume = claude_sessions::resumable(resume);
             if resume.is_none() {
-                eventlog::log(format!("restart {agent_id}: no transcript to resume, starting fresh"));
+                eventlog::log(format!(
+                    "restart {agent_id}: no transcript to resume, starting fresh"
+                ));
             }
             // A terminal Claude tab gets hmux's board tools again, with a fresh token.
             let args = match kind {
@@ -826,7 +1067,10 @@ pub fn get_usage(state: State<'_, AppState>) -> Option<UsageDto> {
 /// Usage history for the History view: this/last week, burn per local day
 /// (`day_bounds_ms` = local midnights computed by the UI) and the verdict.
 #[tauri::command]
-pub fn get_usage_history(state: State<'_, AppState>, day_bounds_ms: Vec<i64>) -> crate::usage_history::analysis::UsageHistoryDto {
+pub fn get_usage_history(
+    state: State<'_, AppState>,
+    day_bounds_ms: Vec<i64>,
+) -> crate::usage_history::analysis::UsageHistoryDto {
     state.usage_history_view(&day_bounds_ms, now_ms())
 }
 
@@ -920,13 +1164,22 @@ pub fn reinstall_hooks() -> CmdResult<HooksStatus> {
 
 /// The ACP runtime (set at app setup).
 fn acp(state: &AppState) -> CmdResult<&crate::acp_runtime::AcpRuntime> {
-    state.acp.get().ok_or_else(|| "Claude tabs are not ready".to_string())
+    state
+        .acp
+        .get()
+        .ok_or_else(|| "Claude tabs are not ready".to_string())
 }
 
 /// Send a prompt (and attached files) to a Claude (ACP) tab, starting its
 /// adapter if needed.
 #[tauri::command(async)]
-pub fn acp_prompt(app: AppHandle, state: State<'_, AppState>, agent_id: String, text: String, files: Option<Vec<String>>) -> CmdResult<()> {
+pub fn acp_prompt(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    agent_id: String,
+    text: String,
+    files: Option<Vec<String>>,
+) -> CmdResult<()> {
     let files = files.unwrap_or_default();
     if text.trim().is_empty() && files.is_empty() {
         return Err("empty prompt".into());
@@ -939,7 +1192,9 @@ pub fn acp_prompt(app: AppHandle, state: State<'_, AppState>, agent_id: String, 
     if let Some(engine) = app.try_state::<crate::tickets::engine::TicketEngine>() {
         engine.on_owner_message(&agent_id, text.trim());
     }
-    acp(&state)?.prompt_with_files(&agent_id, text.trim(), &files).map_err(err)
+    acp(&state)?
+        .prompt_with_files(&agent_id, text.trim(), &files)
+        .map_err(err)
 }
 
 /// The text of a Claude tab's newest assistant message.
@@ -970,13 +1225,20 @@ pub fn acp_cancel(state: State<'_, AppState>, agent_id: String) -> CmdResult<()>
 
 /// Messages typed while a Claude tab was busy, waiting for the turn to end.
 #[tauri::command(async)]
-pub fn acp_queue(state: State<'_, AppState>, agent_id: String) -> CmdResult<Vec<crate::acp_runtime::AcpQueued>> {
+pub fn acp_queue(
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> CmdResult<Vec<crate::acp_runtime::AcpQueued>> {
     Ok(acp(&state)?.queue(&agent_id))
 }
 
 /// Take a queued message out (to edit or drop it); `null` if it already went.
 #[tauri::command(async)]
-pub fn acp_unqueue(state: State<'_, AppState>, agent_id: String, id: u64) -> CmdResult<Option<crate::acp_runtime::AcpQueued>> {
+pub fn acp_unqueue(
+    state: State<'_, AppState>,
+    agent_id: String,
+    id: u64,
+) -> CmdResult<Option<crate::acp_runtime::AcpQueued>> {
     Ok(acp(&state)?.unqueue(&agent_id, id))
 }
 
@@ -988,22 +1250,42 @@ pub fn acp_send_now(state: State<'_, AppState>, agent_id: String, id: u64) -> Cm
 
 /// Answer a Claude tab's open permission request.
 #[tauri::command(async)]
-pub fn acp_permission(state: State<'_, AppState>, agent_id: String, request_id: String, option_id: String) -> CmdResult<()> {
-    acp(&state)?.answer_permission(&agent_id, &request_id, &option_id).map_err(err)
+pub fn acp_permission(
+    state: State<'_, AppState>,
+    agent_id: String,
+    request_id: String,
+    option_id: String,
+) -> CmdResult<()> {
+    acp(&state)?
+        .answer_permission(&agent_id, &request_id, &option_id)
+        .map_err(err)
 }
 
 /// Answer a Claude tab's open question card: `accept` with the filled
 /// fields, or `decline` (skipped).
 #[tauri::command(async)]
-pub fn acp_answer_question(state: State<'_, AppState>, agent_id: String, request_id: String, action: String, content: Option<serde_json::Value>) -> CmdResult<()> {
+pub fn acp_answer_question(
+    state: State<'_, AppState>,
+    agent_id: String,
+    request_id: String,
+    action: String,
+    content: Option<serde_json::Value>,
+) -> CmdResult<()> {
     let answer = question_answer(&action, content).map_err(err)?;
-    acp(&state)?.answer_question(&agent_id, &request_id, answer).map_err(err)
+    acp(&state)?
+        .answer_question(&agent_id, &request_id, answer)
+        .map_err(err)
 }
 
-fn question_answer(action: &str, content: Option<serde_json::Value>) -> Result<crate::acp_runtime::QuestionAnswer, String> {
+fn question_answer(
+    action: &str,
+    content: Option<serde_json::Value>,
+) -> Result<crate::acp_runtime::QuestionAnswer, String> {
     use crate::acp_runtime::QuestionAnswer;
     match action {
-        "accept" => Ok(QuestionAnswer::Accept(content.unwrap_or(serde_json::Value::Null))),
+        "accept" => Ok(QuestionAnswer::Accept(
+            content.unwrap_or(serde_json::Value::Null),
+        )),
         "decline" => Ok(QuestionAnswer::Decline),
         other => Err(format!("unknown answer action {other:?}")),
     }
@@ -1017,7 +1299,11 @@ pub struct AcpBlocksDto {
 
 /// A Claude tab's conversation from block `from`.
 #[tauri::command(async)]
-pub fn acp_blocks(state: State<'_, AppState>, agent_id: String, from: usize) -> CmdResult<AcpBlocksDto> {
+pub fn acp_blocks(
+    state: State<'_, AppState>,
+    agent_id: String,
+    from: usize,
+) -> CmdResult<AcpBlocksDto> {
     let (blocks, next) = acp(&state)?.blocks_page(&agent_id, from);
     Ok(AcpBlocksDto { blocks, next })
 }
@@ -1031,27 +1317,49 @@ pub fn acp_resume(state: State<'_, AppState>, agent_id: String) -> CmdResult<boo
 
 /// The subagents of a Claude tab, oldest first.
 #[tauri::command(async)]
-pub fn acp_subagents(state: State<'_, AppState>, agent_id: String) -> CmdResult<Vec<AcpSubagentDto>> {
+pub fn acp_subagents(
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> CmdResult<Vec<AcpSubagentDto>> {
     let infos = acp(&state)?.subagents(&agent_id);
     let store = lock(&state.store);
-    Ok(infos.iter().filter_map(|i| store.agent(&AgentId(i.id.clone())).map(|a| AcpSubagentDto::of(i, a))).collect())
+    Ok(infos
+        .iter()
+        .filter_map(|i| {
+            store
+                .agent(&AgentId(i.id.clone()))
+                .map(|a| AcpSubagentDto::of(i, a))
+        })
+        .collect())
 }
 
 /// Delete one of a Claude tab's subagents (by id or name); the lead is told.
 #[tauri::command(async)]
-pub fn acp_remove_subagent(state: State<'_, AppState>, lead_id: String, who: String) -> CmdResult<()> {
+pub fn acp_remove_subagent(
+    state: State<'_, AppState>,
+    lead_id: String,
+    who: String,
+) -> CmdResult<()> {
     acp(&state)?.remove_by_owner(&lead_id, &who).map_err(err)
 }
 
 /// The shared task list of the team a Claude tab leads (or belongs to).
 #[tauri::command(async)]
 pub fn acp_team_tasks(state: State<'_, AppState>, agent_id: String) -> CmdResult<Vec<TeamTaskDto>> {
-    Ok(acp(&state)?.team_tasks(&agent_id).map_err(err)?.into_iter().map(TeamTaskDto::from).collect())
+    Ok(acp(&state)?
+        .team_tasks(&agent_id)
+        .map_err(err)?
+        .into_iter()
+        .map(TeamTaskDto::from)
+        .collect())
 }
 
 /// A Claude tab's state.
 #[tauri::command(async)]
-pub fn acp_state(state: State<'_, AppState>, agent_id: String) -> CmdResult<crate::acp_runtime::AcpTabState> {
+pub fn acp_state(
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> CmdResult<crate::acp_runtime::AcpTabState> {
     Ok(acp(&state)?.state(&agent_id))
 }
 
@@ -1064,29 +1372,47 @@ pub fn acp_reload(state: State<'_, AppState>, agent_id: String) -> CmdResult<()>
 
 /// The slash commands a Claude tab's adapter advertised.
 #[tauri::command(async)]
-pub fn acp_commands(state: State<'_, AppState>, agent_id: String) -> CmdResult<Vec<crate::acp_runtime::AcpCommand>> {
+pub fn acp_commands(
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> CmdResult<Vec<crate::acp_runtime::AcpCommand>> {
     Ok(acp(&state)?.commands(&agent_id))
 }
 
 /// The session config options (model, effort, ...) a Claude tab's adapter reported.
 #[tauri::command(async)]
-pub fn acp_config(state: State<'_, AppState>, agent_id: String) -> CmdResult<Vec<crate::acp_runtime::AcpConfigOption>> {
+pub fn acp_config(
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> CmdResult<Vec<crate::acp_runtime::AcpConfigOption>> {
     Ok(acp(&state)?.config(&agent_id))
 }
 
 /// Set a Claude tab's config option (model, effort); only while the tab is idle.
 #[tauri::command(async)]
-pub fn acp_set_config(state: State<'_, AppState>, agent_id: String, config_id: String, value: String) -> CmdResult<()> {
-    acp(&state)?.set_config(&agent_id, &config_id, &value).map_err(|e| e.to_string())
+pub fn acp_set_config(
+    state: State<'_, AppState>,
+    agent_id: String,
+    config_id: String,
+    value: String,
+) -> CmdResult<()> {
+    acp(&state)?
+        .set_config(&agent_id, &config_id, &value)
+        .map_err(|e| e.to_string())
 }
 
 /// Open a Terminal tab running the user's Claude Code so they can log in.
 #[tauri::command(async)]
 pub fn acp_login(state: State<'_, AppState>, workspace_id: String) -> CmdResult<AgentDto> {
     let path = hmux_core::paths::login_path();
-    let claude = crate::acp_runtime::launch::find_claude(Some(std::ffi::OsStr::new(&path)), dirs::home_dir().as_deref())
-        .ok_or_else(|| "Claude Code isn't installed".to_string())?;
-    let id = state.open_claude_login(&WorkspaceId(workspace_id), &claude).map_err(|e| format!("{e:#}"))?;
+    let claude = crate::acp_runtime::launch::find_claude(
+        Some(std::ffi::OsStr::new(&path)),
+        dirs::home_dir().as_deref(),
+    )
+    .ok_or_else(|| "Claude Code isn't installed".to_string())?;
+    let id = state
+        .open_claude_login(&WorkspaceId(workspace_id), &claude)
+        .map_err(|e| format!("{e:#}"))?;
     let store = lock(&state.store);
     Ok(AgentDto::from(store.agent(&id).expect("just added")))
 }
@@ -1094,21 +1420,33 @@ pub fn acp_login(state: State<'_, AppState>, workspace_id: String) -> CmdResult<
 /// The installed Claude Code, found with the login `PATH`.
 fn claude_binary() -> CmdResult<std::path::PathBuf> {
     let path = hmux_core::paths::login_path();
-    crate::acp_runtime::launch::find_claude(Some(std::ffi::OsStr::new(&path)), dirs::home_dir().as_deref())
-        .ok_or_else(|| "Claude Code isn't installed".to_string())
+    crate::acp_runtime::launch::find_claude(
+        Some(std::ffi::OsStr::new(&path)),
+        dirs::home_dir().as_deref(),
+    )
+    .ok_or_else(|| "Claude Code isn't installed".to_string())
 }
 
 /// Run `claude <args>` off the async runtime's threads.
-async fn run_claude_auth(args: &'static [&'static str], timeout: std::time::Duration) -> CmdResult<std::process::Output> {
+async fn run_claude_auth(
+    args: &'static [&'static str],
+    timeout: std::time::Duration,
+) -> CmdResult<std::process::Output> {
     let claude = claude_binary()?;
-    tauri::async_runtime::spawn_blocking(move || crate::acp_runtime::auth::run_auth(&claude, args, timeout))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::acp_runtime::auth::run_auth(&claude, args, timeout)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Run `claude auth status --json`.
 async fn fetch_auth_status() -> CmdResult<crate::acp_runtime::auth::AuthStatus> {
-    let out = run_claude_auth(&["auth", "status", "--json"], std::time::Duration::from_secs(10)).await?;
+    let out = run_claude_auth(
+        &["auth", "status", "--json"],
+        std::time::Duration::from_secs(10),
+    )
+    .await?;
     crate::acp_runtime::auth::parse_status(&String::from_utf8_lossy(&out.stdout))
 }
 
@@ -1127,7 +1465,9 @@ async fn remember_account() {
 /// Who Claude Code is logged in as. Reloads every Claude tab if that changed
 /// since the last look.
 #[tauri::command]
-pub async fn acp_auth_status(state: State<'_, AppState>) -> CmdResult<crate::acp_runtime::auth::AuthStatus> {
+pub async fn acp_auth_status(
+    state: State<'_, AppState>,
+) -> CmdResult<crate::acp_runtime::auth::AuthStatus> {
     let s = fetch_auth_status().await?;
     let changed = {
         let mut last = lock(&LAST_ACCOUNT);
@@ -1146,7 +1486,9 @@ static AUTH_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 
 /// Run `claude auth login`; on success every Claude tab reloads with the new account.
 #[tauri::command]
-pub async fn acp_auth_login(state: State<'_, AppState>) -> CmdResult<crate::acp_runtime::auth::LoginOutcome> {
+pub async fn acp_auth_login(
+    state: State<'_, AppState>,
+) -> CmdResult<crate::acp_runtime::auth::LoginOutcome> {
     let _busy = crate::acp_runtime::auth::BusyGuard::acquire(&AUTH_BUSY)?;
     let out = run_claude_auth(&["auth", "login"], std::time::Duration::from_secs(300)).await?;
     let outcome = crate::acp_runtime::auth::login_outcome(&out)?;
@@ -1164,7 +1506,11 @@ pub async fn acp_auth_logout(state: State<'_, AppState>) -> CmdResult<()> {
     let out = run_claude_auth(&["auth", "logout"], std::time::Duration::from_secs(10)).await?;
     if !out.status.success() {
         let e = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if e.is_empty() { "logout failed".into() } else { e });
+        return Err(if e.is_empty() {
+            "logout failed".into()
+        } else {
+            e
+        });
     }
     acp(&state)?.reload_all();
     remember_account().await;
@@ -1176,9 +1522,20 @@ mod tests {
     #[test]
     fn acp_answer_question_rejects_unknown_action() {
         use crate::acp_runtime::QuestionAnswer;
-        assert_eq!(super::question_answer("accept", Some(serde_json::json!({"question_0": "Blue"}))), Ok(QuestionAnswer::Accept(serde_json::json!({"question_0": "Blue"}))));
-        assert_eq!(super::question_answer("decline", None), Ok(QuestionAnswer::Decline));
-        assert_eq!(super::question_answer("cancel", None), Err("unknown answer action \"cancel\"".to_string()));
+        assert_eq!(
+            super::question_answer("accept", Some(serde_json::json!({"question_0": "Blue"}))),
+            Ok(QuestionAnswer::Accept(
+                serde_json::json!({"question_0": "Blue"})
+            ))
+        );
+        assert_eq!(
+            super::question_answer("decline", None),
+            Ok(QuestionAnswer::Decline)
+        );
+        assert_eq!(
+            super::question_answer("cancel", None),
+            Err("unknown answer action \"cancel\"".to_string())
+        );
     }
 
     /// A sync Tauri command runs on the main thread. The Claude runtime takes its
@@ -1192,10 +1549,22 @@ mod tests {
         for (i, l) in lines.iter().enumerate() {
             let t = l.trim_start();
             // Also the commands that reach the runtime's stop/forget (they take its tabs lock).
-            let reaches_runtime = ["pub fn stop_agent", "pub fn remove_agent", "pub fn restart_agent", "pub fn remove_workspace"].iter().any(|n| t.starts_with(n));
+            let reaches_runtime = [
+                "pub fn stop_agent",
+                "pub fn remove_agent",
+                "pub fn restart_agent",
+                "pub fn remove_workspace",
+            ]
+            .iter()
+            .any(|n| t.starts_with(n));
             let is_sync_acp = t.starts_with("pub fn acp_") || reaches_runtime;
             if is_sync_acp {
-                let attr = lines[..i].iter().rev().find(|x| x.trim_start().starts_with("#[tauri::command")).copied().unwrap_or("");
+                let attr = lines[..i]
+                    .iter()
+                    .rev()
+                    .find(|x| x.trim_start().starts_with("#[tauri::command"))
+                    .copied()
+                    .unwrap_or("");
                 if !attr.contains("async") {
                     bad.push(t.split('(').next().unwrap_or(t).to_string());
                 }
@@ -1213,12 +1582,26 @@ mod tests {
         let ws = store.add_workspace("p", d.path()).unwrap().0;
         let lead = store.add_acp_agent(&ws, None, "claude").unwrap();
         let sub = store.add_acp_subagent(&ws, &lead, "tests").unwrap();
-        let info = |state| SubagentInfo { id: sub.0.clone(), name: "tests".into(), state, origin_running: None, owner_touched: false, teammate: false, ended: false, tidied: false, worktree_branch: None };
+        let info = |state| SubagentInfo {
+            id: sub.0.clone(),
+            name: "tests".into(),
+            state,
+            origin_running: None,
+            owner_touched: false,
+            teammate: false,
+            ended: false,
+            tidied: false,
+            worktree_branch: None,
+        };
         let a = store.agent(&sub).unwrap();
         let running = AcpSubagentDto::of(&info(AcpTabState::Running), a);
         assert!(running.running && !running.needs_you);
         assert_eq!(running.agent.parent_id.as_deref(), Some(lead.0.as_str()));
-        let card = AcpTabState::Permission { request_id: "1".into(), title: "t".into(), options: vec![] };
+        let card = AcpTabState::Permission {
+            request_id: "1".into(),
+            title: "t".into(),
+            options: vec![],
+        };
         let asking = AcpSubagentDto::of(&info(card), a);
         assert!(!asking.running && asking.needs_you);
         assert!(!AcpSubagentDto::of(&info(AcpTabState::Ready), a).running);
@@ -1228,9 +1611,21 @@ mod tests {
         assert_eq!(v["teammate"], false);
         assert_eq!(v["ended"], false);
         assert!(v["worktreeBranch"].is_null());
-        let mate = SubagentInfo { teammate: true, ended: true, worktree_branch: Some("hmux/x".into()), ..info(AcpTabState::Ready) };
+        let mate = SubagentInfo {
+            teammate: true,
+            ended: true,
+            worktree_branch: Some("hmux/x".into()),
+            ..info(AcpTabState::Ready)
+        };
         let v = serde_json::to_value(AcpSubagentDto::of(&mate, a)).unwrap();
-        assert_eq!((v["teammate"].as_bool(), v["ended"].as_bool(), v["worktreeBranch"].as_str()), (Some(true), Some(true), Some("hmux/x")));
+        assert_eq!(
+            (
+                v["teammate"].as_bool(),
+                v["ended"].as_bool(),
+                v["worktreeBranch"].as_str()
+            ),
+            (Some(true), Some(true), Some("hmux/x"))
+        );
     }
 
     use super::*;
@@ -1253,7 +1648,10 @@ mod tests {
     fn an_image_preview_is_a_data_url() {
         let dir = tempfile::tempdir().unwrap();
         let png = save_pasted(dir.path(), "iVBORw==", "image/png").unwrap();
-        assert_eq!(preview_data_url(&png).unwrap(), "data:image/png;base64,iVBORw==");
+        assert_eq!(
+            preview_data_url(&png).unwrap(),
+            "data:image/png;base64,iVBORw=="
+        );
         let txt = dir.path().join("notes.txt");
         std::fs::write(&txt, "hi").unwrap();
         assert!(preview_data_url(&txt).is_err());
@@ -1292,18 +1690,35 @@ mod tests {
             lead_pane: None,
             acp: None,
         };
-        assert_eq!(serde_json::to_value(AgentDto::from(&a)).unwrap()["contextPct"], 72);
+        assert_eq!(
+            serde_json::to_value(AgentDto::from(&a)).unwrap()["contextPct"],
+            72
+        );
         a.context_pct = Some(0);
-        assert_eq!(serde_json::to_value(AgentDto::from(&a)).unwrap()["contextPct"], 0, "0% is shown");
+        assert_eq!(
+            serde_json::to_value(AgentDto::from(&a)).unwrap()["contextPct"],
+            0,
+            "0% is shown"
+        );
         a.context_pct = None;
-        assert!(serde_json::to_value(AgentDto::from(&a)).unwrap().get("contextPct").is_none());
+        assert!(serde_json::to_value(AgentDto::from(&a))
+            .unwrap()
+            .get("contextPct")
+            .is_none());
     }
 
     #[test]
     fn prefill_text_must_be_plain_single_line_text() {
         assert!(validate_prefill("Tell the \"Review\" agent: ").is_ok());
         assert!(validate_prefill("").is_err());
-        for bad in ["a\nb", "a\rb", "a\x1bb", "a\x7fb", "a\u{85}b", &"x".repeat(300)] {
+        for bad in [
+            "a\nb",
+            "a\rb",
+            "a\x1bb",
+            "a\x7fb",
+            "a\u{85}b",
+            &"x".repeat(300),
+        ] {
             assert!(validate_prefill(bad).is_err(), "{bad:?}");
         }
     }
@@ -1330,7 +1745,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::load(&dir.path().join("store.json")).unwrap();
         let ws = store.add_workspace("W", dir.path()).unwrap().0;
-        let lead = store.add_agent(&ws, Some("lead"), AgentKind::Claude).unwrap();
+        let lead = store
+            .add_agent(&ws, Some("lead"), AgentKind::Claude)
+            .unwrap();
         let mut dto = state_dto(&store);
         let s = Subagent {
             id: "a1".into(),
@@ -1347,12 +1764,23 @@ mod tests {
             stale_done: false,
         };
         let mut map = std::collections::HashMap::new();
-        map.insert(lead.0.clone(), LeadSubs { session: "s".into(), all: vec![s.clone()], shown: vec![s], ..Default::default() });
+        map.insert(
+            lead.0.clone(),
+            LeadSubs {
+                session: "s".into(),
+                all: vec![s.clone()],
+                shown: vec![s],
+                ..Default::default()
+            },
+        );
         fill_subagents(&mut dto, &map);
         let v = serde_json::to_value(&dto.workspaces[0].agents[0]).unwrap();
         assert_eq!(v["subagents"][0]["label"], "Review");
         assert_eq!(v["subagents"][0]["lastTool"], "Bash");
-        assert!(v["subagents"][0].get("background").is_none(), "internal fields stay out of the DTO");
+        assert!(
+            v["subagents"][0].get("background").is_none(),
+            "internal fields stay out of the DTO"
+        );
     }
 
     #[test]
@@ -1361,8 +1789,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::load(&dir.path().join("store.json")).unwrap();
         let ws = store.add_workspace("W", dir.path()).unwrap().0;
-        let lead = store.add_agent(&ws, Some("lead"), AgentKind::Claude).unwrap();
-        let other = store.add_agent(&ws, Some("other"), AgentKind::Claude).unwrap();
+        let lead = store
+            .add_agent(&ws, Some("lead"), AgentKind::Claude)
+            .unwrap();
+        let other = store
+            .add_agent(&ws, Some("other"), AgentKind::Claude)
+            .unwrap();
         let mut dto = state_dto(&store);
         let mut map = std::collections::HashMap::new();
         map.insert(
@@ -1408,10 +1840,16 @@ mod tests {
             lead_pane: None,
             acp: None,
         };
-        assert_eq!(serde_json::to_value(AgentDto::from(&a)).unwrap()["effort"], "xhigh");
+        assert_eq!(
+            serde_json::to_value(AgentDto::from(&a)).unwrap()["effort"],
+            "xhigh"
+        );
         a.effort_live = false;
         assert!(
-            serde_json::to_value(AgentDto::from(&a)).unwrap().get("effort").is_none(),
+            serde_json::to_value(AgentDto::from(&a))
+                .unwrap()
+                .get("effort")
+                .is_none(),
             "remembered but not reported now: hidden"
         );
     }
@@ -1442,7 +1880,10 @@ mod tests {
         assert_eq!(v["createdBy"], "agent 1");
         a.created_by = None;
         let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
-        assert!(v.get("createdBy").is_none(), "absent when not created by an agent");
+        assert!(
+            v.get("createdBy").is_none(),
+            "absent when not created by an agent"
+        );
     }
 
     #[test]
@@ -1483,13 +1924,21 @@ mod tests {
             claude_active: false,
         })
         .unwrap();
-        assert_eq!(v, serde_json::json!({"agentId": "a1", "status": "idle", "claudeActive": false}));
+        assert_eq!(
+            v,
+            serde_json::json!({"agentId": "a1", "status": "idle", "claudeActive": false})
+        );
     }
 
     #[test]
     fn usage_dto_carries_the_source() {
         use hmux_core::usage::{Usage, UsageSource};
-        let mk = |source| Usage { five_hour: None, seven_day: None, observed_ms: 5, source };
+        let mk = |source| Usage {
+            five_hour: None,
+            seven_day: None,
+            observed_ms: 5,
+            source,
+        };
         let v = serde_json::to_value(UsageDto::from(&mk(UsageSource::ClaudeCode))).unwrap();
         assert_eq!(v["source"], "claude_code");
         assert_eq!(v["observedMs"], 5);
@@ -1533,7 +1982,10 @@ mod tests {
 
     #[test]
     fn version_string_with_and_without_sha() {
-        assert_eq!(super::version_string("0.1.0", Some("abc1234")), "0.1.0 · abc1234");
+        assert_eq!(
+            super::version_string("0.1.0", Some("abc1234")),
+            "0.1.0 · abc1234"
+        );
         assert_eq!(super::version_string("0.1.0", None), "0.1.0");
         assert_eq!(super::version_string("0.1.0", Some("")), "0.1.0");
     }
@@ -1543,7 +1995,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut store = Store::load(&d.path().join("store.json")).unwrap();
         let ws = store.add_workspace("p", d.path()).unwrap().0;
-        assert_eq!(workspace_path(&store, &ws.0).unwrap(), d.path().canonicalize().unwrap());
+        assert_eq!(
+            workspace_path(&store, &ws.0).unwrap(),
+            d.path().canonicalize().unwrap()
+        );
         let e = workspace_path(&store, "w-nope").unwrap_err();
         assert!(e.contains("unknown workspace"), "{e}");
     }

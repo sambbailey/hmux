@@ -28,7 +28,7 @@ const LEAVE_MS = 160;
   },
   template: `
     @if (status(); as s) {
-      <button type="button" class="hmx-pill pill" [class.open]="card()" aria-haspopup="dialog" [attr.aria-expanded]="card()" [attr.aria-label]="aria()" [title]="aria()" (click)="toggleCard()">
+      <button type="button" class="hmx-pill pill" [class.open]="card()" [class.active]="active()" aria-haspopup="dialog" [attr.aria-expanded]="card()" [attr.aria-label]="aria()" [title]="aria()" (click)="toggleCard()">
         <span class="mark" aria-hidden="true">⎇</span>
         <span class="label">{{ label() }}</span>
         @if (s.files.length) {
@@ -57,7 +57,8 @@ const LEAVE_MS = 160;
             }
           }
           <div class="actions">
-            <button type="button" class="act" (click)="go('changes')">Open changes…</button>
+            <button type="button" class="act" (click)="go('history')">History</button>
+            <button type="button" class="act" (click)="go('changes')">Changes</button>
             @if (push().enabled) {
               <button type="button" class="act primary" (click)="go('push')">{{ push().text }}…</button>
             }
@@ -71,6 +72,7 @@ const LEAVE_MS = 160;
     :host(.hidden) { display: none; }
     .pill { gap: 6px; color: var(--text-2); max-width: 220px; }
     .mark { color: var(--text-3); }
+    .pill.active { background: var(--selected); border-color: var(--field-border); }
     .label { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .card { position: absolute; top: calc(100% - 6px); right: 0; width: 300px; box-sizing: border-box; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
     .row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
@@ -83,7 +85,10 @@ const LEAVE_MS = 160;
     .commits { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
     .commits li { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
     .subj { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-    .actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 8px; border-top: 1px solid var(--hairline); }
+    /* History and Changes share a row; Push takes its own full-width row below, so nothing overflows the card. */
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 10px; border-top: 1px solid var(--hairline); }
+    .actions .act { flex: 1 1 0; min-width: 0; }
+    .actions .act.primary { flex-basis: 100%; }
     .act { min-height: 26px; padding: 0 10px; border: 1px solid var(--field-border); border-radius: 6px; background: transparent; color: var(--text-2); font: inherit; cursor: default; }
     .act:hover { background: var(--hover); color: var(--text); }
     .act.primary { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); font-weight: 500; }
@@ -95,8 +100,10 @@ export class GitPillComponent implements OnDestroy {
   readonly workspaceId = input.required<string>();
   /** Bump to force a refresh (after a commit or push). */
   readonly refresh = input(0);
-  /** Open the full overlay; `push` also starts the push confirm. */
-  readonly open = output<'changes' | 'push'>();
+  /** The Git view is showing (the pill stays lit). */
+  readonly active = input(false);
+  /** Open the Git view on a tab; `push` opens Changes with the push confirm. */
+  readonly open = output<'history' | 'changes' | 'push'>();
   /** Whether the workspace is a git repo (drives the palette entry). */
   readonly repo = output<boolean>();
 
@@ -179,7 +186,7 @@ export class GitPillComponent implements OnDestroy {
     this.card.set(false);
   }
 
-  protected go(what: 'changes' | 'push'): void {
+  protected go(what: 'history' | 'changes' | 'push'): void {
     this.closeCard();
     this.open.emit(what);
   }

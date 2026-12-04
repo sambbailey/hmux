@@ -104,7 +104,7 @@ describe('GitPillComponent', () => {
     expect(el.querySelector('.row-head .upstream')?.getAttribute('title')).toBe('origin/' + long);
   });
 
-  it('card buttons emit open changes / push', async () => {
+  it('card buttons emit open history / changes / push', async () => {
     const { fixture, el } = setup(status());
     const got: string[] = [];
     fixture.componentInstance.open.subscribe((w) => got.push(w));
@@ -114,10 +114,12 @@ describe('GitPillComponent', () => {
       await settle(fixture);
     };
     await openCard();
-    [...el.querySelectorAll<HTMLButtonElement>('.act')].find((b) => b.textContent!.includes('Open changes'))!.click();
+    [...el.querySelectorAll<HTMLButtonElement>('.act')].find((b) => b.textContent!.trim() === 'History')!.click();
+    await openCard();
+    [...el.querySelectorAll<HTMLButtonElement>('.act')].find((b) => b.textContent!.trim() === 'Changes')!.click();
     await openCard();
     [...el.querySelectorAll<HTMLButtonElement>('.act')].find((b) => b.textContent!.includes('Push ↑18'))!.click();
-    expect(got).toEqual(['changes', 'push']);
+    expect(got).toEqual(['history', 'changes', 'push']);
   });
 
   it('hover opens the card and leaving closes it after a grace; click pins it', async () => {

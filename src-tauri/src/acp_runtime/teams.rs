@@ -38,7 +38,11 @@ fn state_word(tab: Option<&Tab>, ended: bool) -> String {
 
 fn pair_key(lead: &str, a: &str, b: &str) -> (String, String, String) {
     let (a, b) = (a.to_lowercase(), b.to_lowercase());
-    if a <= b { (lead.to_string(), a, b) } else { (lead.to_string(), b, a) }
+    if a <= b {
+        (lead.to_string(), a, b)
+    } else {
+        (lead.to_string(), b, a)
+    }
 }
 
 impl AcpRuntime {
@@ -63,16 +67,29 @@ impl AcpRuntime {
     /// The lead itself ("lead" or its name), else one of its teammates (same rules as a subagent).
     fn resolve_member(&self, lead: &str, who: &str) -> Result<String, AcpError> {
         let store = lock(&self.0.core.store);
-        let lead_agent = store.agent(&AgentId(lead.to_string())).filter(|a| a.acp.is_some()).ok_or(AcpError::UnknownAgent)?;
+        let lead_agent = store
+            .agent(&AgentId(lead.to_string()))
+            .filter(|a| a.acp.is_some())
+            .ok_or(AcpError::UnknownAgent)?;
         if who.eq_ignore_ascii_case("lead") || lead_agent.name == who {
             return Ok(lead.to_string());
         }
         let subs = store.subagents_of(&AgentId(lead.to_string()));
-        let mates: Vec<_> = subs.iter().filter(|a| a.acp.as_ref().is_some_and(|i| i.teammate)).collect();
-        if let Some(a) = mates.iter().find(|a| a.id.0 == who).or_else(|| mates.iter().find(|a| a.name == who)) {
+        let mates: Vec<_> = subs
+            .iter()
+            .filter(|a| a.acp.as_ref().is_some_and(|i| i.teammate))
+            .collect();
+        if let Some(a) = mates
+            .iter()
+            .find(|a| a.id.0 == who)
+            .or_else(|| mates.iter().find(|a| a.name == who))
+        {
             return Ok(a.id.0.clone());
         }
-        let loose: Vec<_> = mates.iter().filter(|a| a.name.eq_ignore_ascii_case(who)).collect();
+        let loose: Vec<_> = mates
+            .iter()
+            .filter(|a| a.name.eq_ignore_ascii_case(who))
+            .collect();
         match loose.len() {
             0 => Err(AcpError::UnknownAgent),
             1 => Ok(loose[0].id.0.clone()),
@@ -81,7 +98,10 @@ impl AcpRuntime {
     }
 
     fn name_of(&self, id: &str) -> String {
-        lock(&self.0.core.store).agent(&AgentId(id.to_string())).map(|a| a.name.clone()).unwrap_or_default()
+        lock(&self.0.core.store)
+            .agent(&AgentId(id.to_string()))
+            .map(|a| a.name.clone())
+            .unwrap_or_default()
     }
 
     /// `from` (a team member) tells `to` (the lead or a teammate) `text`.
@@ -95,7 +115,10 @@ impl AcpRuntime {
             // The lead speaking is a lead-started turn, like `message_agent`.
             return self.message_subagent(&lead, &target, text);
         }
-        let ended = lock(&self.0.core.store).agent(&AgentId(target.clone())).and_then(|a| a.acp.as_ref()).is_some_and(|i| i.ended);
+        let ended = lock(&self.0.core.store)
+            .agent(&AgentId(target.clone()))
+            .and_then(|a| a.acp.as_ref())
+            .is_some_and(|i| i.ended);
         let (from_name, to_name) = (self.name_of(from), self.name_of(&target));
         if ended {
             return Err(AcpError::MemberStopped(to_name));
@@ -111,7 +134,10 @@ impl AcpRuntime {
                 true
             }
         };
-        let note = NoteKind::PeerMessage { from: from_name.clone(), text: text.to_string() };
+        let note = NoteKind::PeerMessage {
+            from: from_name.clone(),
+            text: text.to_string(),
+        };
         // A lead or teammate the owner stopped stays stopped: the message waits for its next start.
         let target_owner_stopped = self.tabs().get(&target).is_some_and(|t| t.owner_stopped);
         let deferred = paused || target_owner_stopped;
@@ -121,10 +147,16 @@ impl AcpRuntime {
         }
         if paused && lock(&self.0.subs.paused_pairs).insert(key) {
             let (a, b) = (from_name.clone(), to_name.clone());
-            self.with_info(&lead, |i| i.pending_notes.push(NoteKind::LoopPaused { a, b }));
+            self.with_info(&lead, |i| {
+                i.pending_notes.push(NoteKind::LoopPaused { a, b })
+            });
         }
         if from != lead && target != lead {
-            let copy = NoteKind::PeerCopy { from: from_name, to: to_name, text: text.to_string() };
+            let copy = NoteKind::PeerCopy {
+                from: from_name,
+                to: to_name,
+                text: text.to_string(),
+            };
             self.with_info(&lead, |i| i.pending_notes.push(copy));
         }
         if !deferred {
@@ -137,37 +169,76 @@ impl AcpRuntime {
     pub fn team_roster(&self, member: &str) -> Result<Vec<RosterEntry>, AcpError> {
         let lead = self.team_lead_of(member).ok_or(AcpError::UnknownAgent)?;
         let lead_name = self.name_of(&lead);
-        let mates: Vec<_> = self.subagents(&lead).into_iter().filter(|m| m.teammate).collect();
+        let mates: Vec<_> = self
+            .subagents(&lead)
+            .into_iter()
+            .filter(|m| m.teammate)
+            .collect();
         let tabs = self.tabs();
-        let mut out = vec![RosterEntry { name: lead_name, role: "lead", state: state_word(tabs.get(&lead), false) }];
-        out.extend(mates.into_iter().map(|m| RosterEntry { state: state_word(tabs.get(&m.id), m.ended), name: m.name, role: "teammate" }));
+        let mut out = vec![RosterEntry {
+            name: lead_name,
+            role: "lead",
+            state: state_word(tabs.get(&lead), false),
+        }];
+        out.extend(mates.into_iter().map(|m| RosterEntry {
+            state: state_word(tabs.get(&m.id), m.ended),
+            name: m.name,
+            role: "teammate",
+        }));
         Ok(out)
     }
 
     pub fn team_tasks(&self, member: &str) -> Result<Vec<TeamTask>, AcpError> {
         let lead = self.team_lead_of(member).ok_or(AcpError::UnknownAgent)?;
         let store = lock(&self.0.core.store);
-        Ok(store.agent(&AgentId(lead)).and_then(|a| a.acp.as_ref()).map(|i| i.team_tasks.clone()).unwrap_or_default())
+        Ok(store
+            .agent(&AgentId(lead))
+            .and_then(|a| a.acp.as_ref())
+            .map(|i| i.team_tasks.clone())
+            .unwrap_or_default())
     }
 
     /// Change the team's task list on behalf of `member`.
-    fn task_edit(&self, member: &str, f: impl FnOnce(&mut AcpAgentInfo, &str) -> Result<TeamTask, TaskError>) -> Result<TeamTask, AcpError> {
+    fn task_edit(
+        &self,
+        member: &str,
+        f: impl FnOnce(&mut AcpAgentInfo, &str) -> Result<TeamTask, TaskError>,
+    ) -> Result<TeamTask, AcpError> {
         let lead = self.team_lead_of(member).ok_or(AcpError::UnknownAgent)?;
         let who = self.name_of(member);
-        let task = self.with_info(&lead, |i| f(i, &who)).ok_or(AcpError::UnknownAgent)?.map_err(|e| AcpError::Task(e.to_string()))?;
+        let task = self
+            .with_info(&lead, |i| f(i, &who))
+            .ok_or(AcpError::UnknownAgent)?
+            .map_err(|e| AcpError::Task(e.to_string()))?;
         self.0.sink.subagents_changed(&lead);
         Ok(task)
     }
 
-    pub fn task_add(&self, member: &str, title: &str, detail: Option<&str>) -> Result<TeamTask, AcpError> {
-        self.task_edit(member, |i, _| team_tasks::add(&mut i.team_tasks, title, detail))
+    pub fn task_add(
+        &self,
+        member: &str,
+        title: &str,
+        detail: Option<&str>,
+    ) -> Result<TeamTask, AcpError> {
+        self.task_edit(member, |i, _| {
+            team_tasks::add(&mut i.team_tasks, title, detail)
+        })
     }
 
     pub fn task_claim(&self, member: &str, id: u32) -> Result<TeamTask, AcpError> {
-        self.task_edit(member, |i, who| team_tasks::claim(&mut i.team_tasks, id, who))
+        self.task_edit(member, |i, who| {
+            team_tasks::claim(&mut i.team_tasks, id, who)
+        })
     }
 
-    pub fn task_done(&self, member: &str, id: u32, note: Option<&str>) -> Result<TeamTask, AcpError> {
-        self.task_edit(member, |i, who| team_tasks::done(&mut i.team_tasks, id, who, note))
+    pub fn task_done(
+        &self,
+        member: &str,
+        id: u32,
+        note: Option<&str>,
+    ) -> Result<TeamTask, AcpError> {
+        self.task_edit(member, |i, who| {
+            team_tasks::done(&mut i.team_tasks, id, who, note)
+        })
     }
 }

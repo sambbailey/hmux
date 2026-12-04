@@ -31,7 +31,12 @@ pub fn wait_timeout(args: &Value) -> Duration {
 
 /// The tool result when a wait ends without the subagent's answer.
 fn wait_over(rt: &AcpRuntime, lead: &str, who: &str, e: AcpError) -> Response {
-    let name = rt.subagents(lead).into_iter().find(|s| s.id == who || s.name == who).map(|s| s.name).unwrap_or_else(|| who.to_string());
+    let name = rt
+        .subagents(lead)
+        .into_iter()
+        .find(|s| s.id == who || s.name == who)
+        .map(|s| s.name)
+        .unwrap_or_else(|| who.to_string());
     match e {
         AcpError::WaitTimedOut => text(rt, lead, format!("Subagent \"{name}\" is still working. You'll be told when it finishes, so don't wait again; carry on with the user.")),
         AcpError::Released => text(rt, lead, format!("The user sent you a message. Subagent \"{name}\" keeps working in the background and you'll be told when it finishes. Answer the user now; don't wait again.")),
@@ -42,7 +47,11 @@ fn wait_over(rt: &AcpRuntime, lead: &str, who: &str, e: AcpError) -> Response {
 fn text(rt: &AcpRuntime, lead: &str, body: String) -> Response {
     // Whatever the owner told a subagent rides along, so a busy lead learns it now.
     let notes = rt.take_pending_notes(lead);
-    let out = if notes.is_empty() { body } else { format!("{body}\n\n{notes}") };
+    let out = if notes.is_empty() {
+        body
+    } else {
+        format!("{body}\n\n{notes}")
+    };
     Response::ok(0, json!({"text": out}))
 }
 
@@ -113,16 +122,38 @@ fn opt<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// The six team tools, for a lead or a teammate (`me` is the caller's id).
-fn team_op(rt: &AcpRuntime, me: &str, tool: &str, args: &Value) -> Option<Result<String, AcpError>> {
-    let id = || args.get("id").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+fn team_op(
+    rt: &AcpRuntime,
+    me: &str,
+    tool: &str,
+    args: &Value,
+) -> Option<Result<String, AcpError>> {
+    let id = || {
+        args.get("id")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+    };
     let need_id = || id().ok_or_else(|| AcpError::Task("this needs a task id".into()));
     Some(match tool {
-        "team_message" => rt.team_message(me, arg(args, "to"), arg(args, "text")).map(|()| "Sent.".to_string()),
-        "team_roster" => rt.team_roster(me).map(|r| r.iter().map(|e| format!("- {} ({}): {}", e.name, e.role, e.state)).collect::<Vec<_>>().join("\n")),
+        "team_message" => rt
+            .team_message(me, arg(args, "to"), arg(args, "text"))
+            .map(|()| "Sent.".to_string()),
+        "team_roster" => rt.team_roster(me).map(|r| {
+            r.iter()
+                .map(|e| format!("- {} ({}): {}", e.name, e.role, e.state))
+                .collect::<Vec<_>>()
+                .join("\n")
+        }),
         "team_tasks" => rt.team_tasks(me).map(|t| tasks_text(&t)),
-        "task_add" => rt.task_add(me, arg(args, "title"), opt(args, "detail")).map(|t| format!("Added {}", task_line(&t))),
-        "task_claim" => need_id().and_then(|id| rt.task_claim(me, id)).map(|t| format!("Claimed {}", task_line(&t))),
-        "task_done" => need_id().and_then(|id| rt.task_done(me, id, opt(args, "note"))).map(|t| format!("Done: {}", task_line(&t))),
+        "task_add" => rt
+            .task_add(me, arg(args, "title"), opt(args, "detail"))
+            .map(|t| format!("Added {}", task_line(&t))),
+        "task_claim" => need_id()
+            .and_then(|id| rt.task_claim(me, id))
+            .map(|t| format!("Claimed {}", task_line(&t))),
+        "task_done" => need_id()
+            .and_then(|id| rt.task_done(me, id, opt(args, "note")))
+            .map(|t| format!("Done: {}", task_line(&t))),
         _ => return None,
     })
 }
@@ -146,15 +177,20 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
     let args = &req.args;
     // Authorised by what the store says the caller is, never by the bridge's env.
     let Some(role) = rt.caller_role(lead) else {
-        return Some(with_id(Response::err(0, "unauthorized", "not this Claude tab's subagent tools"), req.id));
+        return Some(with_id(
+            Response::err(0, "unauthorized", "not this Claude tab's subagent tools"),
+            req.id,
+        ));
     };
     if tool.starts_with("board_") {
         // A top-level chat tab that never worked a ticket, on its own project only.
         let r = match (role, rt.ticket_tools(), rt.workspace_of(lead)) {
-            (CallerRole::Lead, Some(tools), Some(project)) if !tools.has_ticket_history(lead) => match tools.board_call(lead, &project, tool, args) {
-                Ok(body) => text(rt, lead, body),
-                Err(e) => Response::err(0, "board", e),
-            },
+            (CallerRole::Lead, Some(tools), Some(project)) if !tools.has_ticket_history(lead) => {
+                match tools.board_call(lead, &project, tool, args) {
+                    Ok(body) => text(rt, lead, body),
+                    Err(e) => Response::err(0, "board", e),
+                }
+            }
             _ => Response::err(0, "unsupported", "board tools are not available here"),
         };
         return Some(with_id(r, req.id));
@@ -177,7 +213,10 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
         return Some(with_id(r, req.id));
     }
     if role == CallerRole::Teammate {
-        return Some(with_id(Response::err(0, "unsupported", "not available to teammates"), req.id));
+        return Some(with_id(
+            Response::err(0, "unsupported", "not available to teammates"),
+            req.id,
+        ));
     }
     let r = match tool {
         "spawn_agent" => {
@@ -187,7 +226,10 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
             } else {
                 let name = Some(arg(args, "name")).filter(|n| !n.is_empty());
                 let model = Some(arg(args, "model")).filter(|m| !m.is_empty());
-                let teammate = args.get("teammate").and_then(Value::as_bool).unwrap_or(false);
+                let teammate = args
+                    .get("teammate")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let worktree = args.get("worktree").and_then(Value::as_bool);
                 match rt.spawn_member(lead, prompt, SpawnOpts { name, model, teammate, worktree }) {
                     Err(e) => fail(e),
@@ -222,7 +264,12 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
         "list_agents" => text(rt, lead, list_text(&rt.subagents(lead))),
         "stop_agent" => {
             let who = arg(args, "agent");
-            let shown = rt.subagents(lead).into_iter().find(|s| s.id == who || s.name == who).map(|s| s.name).unwrap_or_else(|| who.to_string());
+            let shown = rt
+                .subagents(lead)
+                .into_iter()
+                .find(|s| s.id == who || s.name == who)
+                .map(|s| s.name)
+                .unwrap_or_else(|| who.to_string());
             match rt.stop_member(lead, who) {
                 Ok(()) => text(rt, lead, format!("Stopped \"{shown}\". Its tab stays as a chip; message_agent starts it again.")),
                 Err(e) => fail(e),
@@ -230,9 +277,18 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
         }
         "close_agent" => {
             let who = arg(args, "agent");
-            let shown = rt.subagents(lead).into_iter().find(|s| s.id == who || s.name == who).map(|s| s.name).unwrap_or_else(|| who.to_string());
+            let shown = rt
+                .subagents(lead)
+                .into_iter()
+                .find(|s| s.id == who || s.name == who)
+                .map(|s| s.name)
+                .unwrap_or_else(|| who.to_string());
             match rt.remove_subagent(lead, who) {
-                Ok(()) => text(rt, lead, format!("Closed subagent \"{shown}\"; its tab is gone.")),
+                Ok(()) => text(
+                    rt,
+                    lead,
+                    format!("Closed subagent \"{shown}\"; its tab is gone."),
+                ),
                 Err(e) => fail(e),
             }
         }

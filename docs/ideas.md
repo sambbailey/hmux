@@ -19,3 +19,14 @@ Stops worktrees feeling broken:
 - **Files to copy** into each new worktree, for gitignored files like `.env.local`.
 - A **unique port per worktree** exposed as an env var (Conductor's `CONDUCTOR_PORT`), so several agents can run dev servers at once.
 - A **Run** button with saved commands per project.
+
+## Git view follow-ups (after T-40 lands)
+*Size: small each. Same files (git-view.component.ts, git_panel.rs, commands.rs, api.service.ts), so build one at a time, in this order.*
+
+- **Merged / unmerged badges** on local branch rows (`ahead === 0` vs default); tooltip with count; feeds T-40's "Select merged".
+- **Stash list and actions**: list, view diff, apply / pop / drop (drop confirmed in the shared modal).
+- **Merge branch into current**: confirm modal, conflict file list, Abort.
+- Commit actions on the graph: branch from commit, cherry-pick, revert, reset, copy hash, tag create/delete.
+- Discard changes and per-hunk staging on the Changes tab.
+- Commit search; per-file history / blame; compare two branches.
+- Worktree list; PR / CI status (see Checks idea above).

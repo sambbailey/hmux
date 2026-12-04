@@ -37,10 +37,28 @@ pub fn parse_iso_ms(s: &str) -> Option<u64> {
     }
     let num = |a: usize, z: usize| -> Option<u64> {
         let t = &s[a..z];
-        if t.is_empty() || !t.bytes().all(|c| c.is_ascii_digit()) { None } else { t.parse().ok() }
+        if t.is_empty() || !t.bytes().all(|c| c.is_ascii_digit()) {
+            None
+        } else {
+            t.parse().ok()
+        }
     };
-    let (y, mo, d, h, mi, sec) = (num(0, 4)?, num(5, 7)?, num(8, 10)?, num(11, 13)?, num(14, 16)?, num(17, 19)?);
-    if y < 1970 || !(1..=12).contains(&mo) || d < 1 || d > days_in_month(y, mo) || h > 23 || mi > 59 || sec > 59 {
+    let (y, mo, d, h, mi, sec) = (
+        num(0, 4)?,
+        num(5, 7)?,
+        num(8, 10)?,
+        num(11, 13)?,
+        num(14, 16)?,
+        num(17, 19)?,
+    );
+    if y < 1970
+        || !(1..=12).contains(&mo)
+        || d < 1
+        || d > days_in_month(y, mo)
+        || h > 23
+        || mi > 59
+        || sec > 59
+    {
         return None;
     }
     let frac = &s[19..s.len() - 1];
@@ -51,7 +69,9 @@ pub fn parse_iso_ms(s: &str) -> Option<u64> {
         if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
             return None;
         }
-        format!("{:0<3}", &digits[..digits.len().min(3)]).parse().ok()?
+        format!("{:0<3}", &digits[..digits.len().min(3)])
+            .parse()
+            .ok()?
     };
     Some((((days_from_civil(y, mo, d) * 24 + h) * 60 + mi) * 60 + sec) * 1000 + ms)
 }
@@ -62,7 +82,10 @@ mod tests {
 
     #[test]
     fn parses_utc_timestamps_with_and_without_a_fraction() {
-        assert_eq!(parse_iso_ms("2026-11-30T14:52:08.685Z"), Some(1796050328685));
+        assert_eq!(
+            parse_iso_ms("2026-11-30T14:52:08.685Z"),
+            Some(1796050328685)
+        );
         assert_eq!(parse_iso_ms("2026-11-30T14:52:08Z"), Some(1796050328000));
         assert_eq!(parse_iso_ms("1970-01-01T00:00:01Z"), Some(1000));
         assert_eq!(parse_iso_ms("2026-11-30T14:52:08.6Z"), Some(1796050328600));
@@ -71,12 +94,25 @@ mod tests {
     #[test]
     fn handles_leap_days() {
         assert_eq!(parse_iso_ms("2024-02-29T00:00:00Z"), Some(1709164800000));
-        assert_eq!(parse_iso_ms("2024-03-01T00:00:00Z"), Some(1709164800000 + 86_400_000));
+        assert_eq!(
+            parse_iso_ms("2024-03-01T00:00:00Z"),
+            Some(1709164800000 + 86_400_000)
+        );
     }
 
     #[test]
     fn anything_else_is_none() {
-        for s in ["garbage", "", "2026-11-30T14:52:08+01:00", "2026-11-30 14:52:08Z", "2026-13-01T00:00:00Z", "2026-11-31T00:00:00Z", "2026-11-30T24:00:00Z", "2026-11-30T14:52:08.Z", "1969-12-31T23:59:59Z"] {
+        for s in [
+            "garbage",
+            "",
+            "2026-11-30T14:52:08+01:00",
+            "2026-11-30 14:52:08Z",
+            "2026-13-01T00:00:00Z",
+            "2026-11-31T00:00:00Z",
+            "2026-11-30T24:00:00Z",
+            "2026-11-30T14:52:08.Z",
+            "1969-12-31T23:59:59Z",
+        ] {
             assert_eq!(parse_iso_ms(s), None, "{s:?}");
         }
     }

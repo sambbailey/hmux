@@ -560,7 +560,11 @@ impl Db {
     pub fn any_run_by_agent(&self, agent_id: &str) -> Result<bool> {
         Ok(self
             .conn
-            .query_row("SELECT 1 FROM ticket_runs WHERE agent_id = ?1 LIMIT 1", [agent_id], |_| Ok(()))
+            .query_row(
+                "SELECT 1 FROM ticket_runs WHERE agent_id = ?1 LIMIT 1",
+                [agent_id],
+                |_| Ok(()),
+            )
             .optional()?
             .is_some())
     }
@@ -771,7 +775,10 @@ mod tests {
         assert_eq!(ev.last().unwrap().run_id, Some(run.id));
         let got = db.run_by_agent("agent-1").unwrap();
         assert!(got.is_none(), "ended run is no longer active");
-        assert!(db.any_run_by_agent("agent-1").unwrap(), "but it is still history");
+        assert!(
+            db.any_run_by_agent("agent-1").unwrap(),
+            "but it is still history"
+        );
         assert!(!db.any_run_by_agent("agent-9").unwrap());
     }
 

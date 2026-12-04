@@ -3,9 +3,9 @@
 //! relay over `<dir>/host.sock` (see `crates/hmux-hook/src/acp_host.rs`).
 //! Session names start `hmc-`, which no terminal-session prefix matches.
 
+use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -101,18 +101,31 @@ impl Host {
         let m = std::fs::metadata(dir)?;
         // SAFETY: plain syscall.
         if m.uid() != unsafe { libc::getuid() } {
-            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "directory owned by another user"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "directory owned by another user",
+            ));
         }
         std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
     }
 
     /// Start a fresh host for `agent_id` (replacing any old one).
-    pub fn launch(&self, agent_id: &str, spec: &LaunchSpec, cwd: &Path) -> Result<Spawned, LaunchError> {
+    pub fn launch(
+        &self,
+        agent_id: &str,
+        spec: &LaunchSpec,
+        cwd: &Path,
+    ) -> Result<Spawned, LaunchError> {
         self.launch_inner(agent_id, spec, cwd).map(|(s, _)| s)
     }
 
     /// [`Host::launch`], also returning the adapter's pid from the hello.
-    fn launch_inner(&self, agent_id: &str, spec: &LaunchSpec, cwd: &Path) -> Result<(Spawned, u32), LaunchError> {
+    fn launch_inner(
+        &self,
+        agent_id: &str,
+        spec: &LaunchSpec,
+        cwd: &Path,
+    ) -> Result<(Spawned, u32), LaunchError> {
         let missing = |what: String| LaunchError::AdapterMissing(PathBuf::from(what));
         let name = session_name(agent_id);
         let dir = self.dir(agent_id);
@@ -155,13 +168,25 @@ impl Host {
         ];
         // The relay deletes the env file once it starts; on any failure
         // before that, do it here.
-        if let Err(e) = self.tmux.new_session(&SessionSpec { name: name.clone(), cwd: cwd.to_path_buf(), env: Vec::new(), command }) {
+        if let Err(e) = self.tmux.new_session(&SessionSpec {
+            name: name.clone(),
+            cwd: cwd.to_path_buf(),
+            env: Vec::new(),
+            command,
+        }) {
             let _ = std::fs::remove_file(&env_file);
             return Err(missing(format!("tmux: {e}")));
         }
         // hmux's tmux.conf keeps exited panes (`remain-on-exit on`) for terminal
         // tabs; a host's session must end with its relay instead.
-        if let Err(e) = self.tmux.raw(&["set-option", "-w", "-t", &format!("={name}:"), "remain-on-exit", "off"]) {
+        if let Err(e) = self.tmux.raw(&[
+            "set-option",
+            "-w",
+            "-t",
+            &format!("={name}:"),
+            "remain-on-exit",
+            "off",
+        ]) {
             crate::eventlog::log(format!("acp {agent_id} remain-on-exit off failed: {e:#}"));
         }
         let deadline = Instant::now() + SOCKET_WAIT;
@@ -224,8 +249,14 @@ fn kill_host(tmux: &Tmux, dir: &Path, agent_id: &str) {
 }
 
 fn pane_alive(tmux: &Tmux, agent_id: &str) -> bool {
-    tmux.raw(&["list-panes", "-t", &format!("={}:", session_name(agent_id)), "-F", "#{pane_dead}"])
-        .is_ok_and(|out| out.lines().any(|l| l.trim() == "0"))
+    tmux.raw(&[
+        "list-panes",
+        "-t",
+        &format!("={}:", session_name(agent_id)),
+        "-F",
+        "#{pane_dead}",
+    ])
+    .is_ok_and(|out| out.lines().any(|l| l.trim() == "0"))
 }
 
 /// One line, byte by byte so nothing past the newline is consumed.
@@ -247,7 +278,10 @@ pub fn host_launcher(host: Arc<Host>, flavor: Flavor) -> Launcher {
 }
 
 /// A launcher running whatever `spec` builds for the folder in a tmux host.
-pub fn host_launcher_with(host: Arc<Host>, spec: impl Fn(&Path) -> Result<LaunchSpec, LaunchError> + Send + Sync + 'static) -> Launcher {
+pub fn host_launcher_with(
+    host: Arc<Host>,
+    spec: impl Fn(&Path) -> Result<LaunchSpec, LaunchError> + Send + Sync + 'static,
+) -> Launcher {
     Arc::new(move |agent_id: &str, cwd: &Path| host.launch(agent_id, &spec(cwd)?, cwd))
 }
 
@@ -261,17 +295,21 @@ pub(crate) fn test_hook_bin() -> Option<PathBuf> {
     BIN.get_or_init(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let target = root.join("target/acp-host-test");
-        let ok = std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-            .args(["build", "-q", "-p", "hmux-hook", "--target-dir"])
-            .arg(&target)
-            .current_dir(&root)
-            .status()
-            .is_ok_and(|s| s.success());
+        let ok =
+            std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+                .args(["build", "-q", "-p", "hmux-hook", "--target-dir"])
+                .arg(&target)
+                .current_dir(&root)
+                .status()
+                .is_ok_and(|s| s.success());
         let bin = target.join("debug/hmux-hook");
         if ok && bin.is_file() {
             Some(bin)
         } else {
-            assert!(std::env::var_os("CI").is_none(), "could not build hmux-hook");
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "could not build hmux-hook"
+            );
             eprintln!("skipping: could not build hmux-hook");
             None
         }
@@ -302,7 +340,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = hmux_core::paths::Paths::at(dir.path());
         paths.ensure().unwrap();
-        let socket = format!("hmux-test-acphost-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst));
+        let socket = format!(
+            "hmux-test-acphost-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        );
         let tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
         let host = Host::new(tmux.clone(), dir.path().join("acp"), hook);
         Some(Fx { host, tmux, dir })
@@ -312,9 +354,17 @@ mod tests {
     fn echo_spec(dir: &Path) -> LaunchSpec {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join("echo-adapter.sh");
-        std::fs::write(&p, "#!/bin/sh\nwhile IFS= read -r l; do printf '%s\\n' \"$l\"; done\n").unwrap();
+        std::fs::write(
+            &p,
+            "#!/bin/sh\nwhile IFS= read -r l; do printf '%s\\n' \"$l\"; done\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        LaunchSpec { program: p, cwd: dir.to_path_buf(), env: vec![("PATH".into(), "/usr/bin:/bin".into())] }
+        LaunchSpec {
+            program: p,
+            cwd: dir.to_path_buf(),
+            env: vec![("PATH".into(), "/usr/bin:/bin".into())],
+        }
     }
 
     fn lines(sp: &mut Spawned, n: usize) -> Vec<String> {
@@ -349,7 +399,10 @@ mod tests {
         assert_eq!(lines(&mut sp, 2)[1], r#">{"x":1}"#);
         drop(sp);
         let mut again = f.host.attach("a1").expect("host still running");
-        assert_eq!(lines(&mut again, 3), vec![r#"<{"x":1}"#, r#">{"x":1}"#, r#"{"live":true}"#]);
+        assert_eq!(
+            lines(&mut again, 3),
+            vec![r#"<{"x":1}"#, r#">{"x":1}"#, r#"{"live":true}"#]
+        );
         f.host.kill("a1");
     }
 
@@ -370,7 +423,10 @@ mod tests {
         assert!(f.host.attach("a1").is_none());
         let t = Instant::now();
         while alive(pid) {
-            assert!(t.elapsed() < Duration::from_secs(3), "adapter {pid} survived kill");
+            assert!(
+                t.elapsed() < Duration::from_secs(3),
+                "adapter {pid} survived kill"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
         drop(sp);
@@ -392,7 +448,10 @@ mod tests {
         let first = f.host.launch("a1", &spec, f.dir.path()).unwrap();
         let second = f.host.launch("a1", &spec, f.dir.path()).unwrap();
         std::thread::sleep(Duration::from_millis(500));
-        assert!(f.host.attach("a1").is_some(), "old relay unlinked the new socket");
+        assert!(
+            f.host.attach("a1").is_some(),
+            "old relay unlinked the new socket"
+        );
         drop((first, second));
         f.host.kill("a1");
     }
@@ -407,7 +466,10 @@ mod tests {
         let spec = LaunchSpec {
             program: p,
             cwd: f.dir.path().to_path_buf(),
-            env: vec![("PATH".into(), "/usr/bin:/bin".into()), ("HMUX_TEST_VAR".into(), "yes".into())],
+            env: vec![
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("HMUX_TEST_VAR".into(), "yes".into()),
+            ],
         };
         let mut sp = f.host.launch("a1", &spec, f.dir.path()).unwrap();
         assert!(!f.host.dir("a1").join("env").exists());
@@ -417,7 +479,10 @@ mod tests {
         let mut r = BufReader::new(&mut sp.stdout);
         loop {
             let mut l = String::new();
-            assert!(r.read_line(&mut l).unwrap() > 0, "stream ended before END: {got:?}");
+            assert!(
+                r.read_line(&mut l).unwrap() > 0,
+                "stream ended before END: {got:?}"
+            );
             let l = l.trim_end().to_string();
             if l == ">END" {
                 break;
@@ -426,14 +491,25 @@ mod tests {
                 got.push(l);
             }
         }
-        assert_eq!(got, vec![">VAR=yes", ">TMUX=unset", ">TERM_PROGRAM=unset", ">PANE=unset"]);
+        assert_eq!(
+            got,
+            vec![
+                ">VAR=yes",
+                ">TMUX=unset",
+                ">TERM_PROGRAM=unset",
+                ">PANE=unset"
+            ]
+        );
         f.host.kill("a1");
     }
 
     fn wait_until(what: &str, f: impl Fn() -> bool) {
         let t = Instant::now();
         while !f() {
-            assert!(t.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+            assert!(
+                t.elapsed() < Duration::from_secs(5),
+                "timed out waiting for {what}"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -444,23 +520,34 @@ mod tests {
         let p = dir.join("one-line-adapter.sh");
         std::fs::write(&p, "#!/bin/sh\nread l\nexit 0\n").unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        LaunchSpec { program: p, cwd: dir.to_path_buf(), env: vec![("PATH".into(), "/usr/bin:/bin".into())] }
+        LaunchSpec {
+            program: p,
+            cwd: dir.to_path_buf(),
+            env: vec![("PATH".into(), "/usr/bin:/bin".into())],
+        }
     }
 
     #[test]
     fn the_session_ends_with_its_relay_despite_remain_on_exit() {
         let Some(f) = fx() else { return };
-        let mut sp = f.host.launch("a1", &one_line_spec(f.dir.path()), f.dir.path()).unwrap();
+        let mut sp = f
+            .host
+            .launch("a1", &one_line_spec(f.dir.path()), f.dir.path())
+            .unwrap();
         sp.stdin.write_all(b"{}\n").unwrap();
         // Its server exits with its only session; a query racing that shutdown errors.
-        wait_until("session gone", || !matches!(f.tmux.has_session("hmc-a1"), Ok(true)));
+        wait_until("session gone", || {
+            !matches!(f.tmux.has_session("hmc-a1"), Ok(true))
+        });
     }
 
     #[test]
     fn a_dead_pane_is_not_live() {
         let Some(f) = fx() else { return };
         // A session as an older build left it: the relay gone, the pane kept.
-        f.tmux.raw(&["new-session", "-d", "-s", "hmc-a1", "true"]).unwrap();
+        f.tmux
+            .raw(&["new-session", "-d", "-s", "hmc-a1", "true"])
+            .unwrap();
         wait_until("pane dead", || f.tmux.live_sessions().unwrap().is_empty());
         assert!(f.tmux.has_session("hmc-a1").unwrap());
         assert!(!f.host.is_live("a1"));
@@ -470,7 +557,10 @@ mod tests {
     #[test]
     fn kill_removes_the_tab_dir() {
         let Some(f) = fx() else { return };
-        let mut sp = f.host.launch("a1", &echo_spec(f.dir.path()), f.dir.path()).unwrap();
+        let mut sp = f
+            .host
+            .launch("a1", &echo_spec(f.dir.path()), f.dir.path())
+            .unwrap();
         sp.stdin.write_all(b"{\"secret\":1}\n").unwrap();
         assert_eq!(lines(&mut sp, 2)[1], r#">{"secret":1}"#);
         assert!(f.host.dir("a1").join("log.jsonl").exists());
@@ -482,7 +572,10 @@ mod tests {
     #[test]
     fn the_connection_kill_removes_the_tab_dir_too() {
         let Some(f) = fx() else { return };
-        let mut sp = f.host.launch("a1", &echo_spec(f.dir.path()), f.dir.path()).unwrap();
+        let mut sp = f
+            .host
+            .launch("a1", &echo_spec(f.dir.path()), f.dir.path())
+            .unwrap();
         (sp.kill)();
         assert!(!f.tmux.has_session("hmc-a1").unwrap());
         assert!(!f.host.dir("a1").exists());
@@ -494,20 +587,30 @@ mod tests {
         let spec = echo_spec(f.dir.path());
         let kept = f.host.launch("keep", &spec, f.dir.path()).unwrap();
         let unwanted = f.host.launch("gone", &spec, f.dir.path()).unwrap();
-        f.tmux.raw(&["new-session", "-d", "-s", "hmc-dead", "true"]).unwrap();
+        f.tmux
+            .raw(&["new-session", "-d", "-s", "hmc-dead", "true"])
+            .unwrap();
         wait_until("pane dead", || !f.host.is_live("dead"));
         std::fs::create_dir_all(f.dir.path().join("acp/stray")).unwrap();
-        let other = f.tmux.raw(&["new-session", "-d", "-s", "hmux-other", "sleep 30"]);
+        let other = f
+            .tmux
+            .raw(&["new-session", "-d", "-s", "hmux-other", "sleep 30"]);
         assert_eq!(f.host.sweep(&|id| id == "keep"), 2);
         assert!(f.host.is_live("keep"));
         assert!(f.host.dir("keep").exists());
         for gone in ["gone", "dead"] {
-            assert!(!f.tmux.has_session(&session_name(gone)).unwrap(), "{gone} survived");
+            assert!(
+                !f.tmux.has_session(&session_name(gone)).unwrap(),
+                "{gone} survived"
+            );
         }
         assert!(!f.host.dir("gone").exists());
         assert!(!f.dir.path().join("acp/stray").exists());
         if other.is_ok() {
-            assert!(f.tmux.has_session("hmux-other").unwrap(), "only hmc- sessions are swept");
+            assert!(
+                f.tmux.has_session("hmux-other").unwrap(),
+                "only hmc- sessions are swept"
+            );
         }
         drop((kept, unwanted));
     }

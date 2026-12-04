@@ -279,7 +279,13 @@ impl TicketEngine {
 
 /// `git::conflicts_with`, logging (and treating as clean) a failure: the
 /// approve-time catch-up looks again before anything is merged.
-fn conflicts_logged(repo: &Path, base_tip: &str, branch: &str, project: &str, id: u32) -> Vec<String> {
+fn conflicts_logged(
+    repo: &Path,
+    base_tip: &str,
+    branch: &str,
+    project: &str,
+    id: u32,
+) -> Vec<String> {
     git::conflicts_with(repo, base_tip, branch).unwrap_or_else(|e| {
         eventlog::log(format!("merge-tree {project}/T-{id}: {e:#}"));
         Vec::new()

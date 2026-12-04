@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { HmuxApi, type GitFileDiffDto, type GitFileDto, type GitLogDto, type GitStatusDto } from './api.service';
+import { HmuxApi, type GitFileDiffDto, type GitFileDto, type GitLogDto, type GitStatusDto, type LastCommitDto } from './api.service';
 import { GitPanelComponent } from './git-panel.component';
 
 const file = (path: string, over: Partial<GitFileDto> = {}): GitFileDto => {
@@ -31,6 +31,18 @@ const commits = (n: number): GitLogDto => ({
   total: n,
   commits: Array.from({ length: n }, (_, i) => ({ hash: `h${i}`, short: `s${i}`, subject: `subject ${i}`, author: 'Sam', timeSecs: 1 })),
 });
+let lastCommit: LastCommitDto | null = null;
+const last = (over: Partial<LastCommitDto> = {}): LastCommitDto => ({
+  hash: 'abc123full',
+  short: 'abc123',
+  subject: 'feat: last one',
+  message: 'feat: last one',
+  timeSecs: Math.floor(Date.now() / 1000) - 120,
+  pushed: false,
+  merge: false,
+  undoable: true,
+  ...over,
+});
 const diffOf = (over: Partial<GitFileDiffDto> = {}): GitFileDiffDto => ({ oldText: 'one\ntwo\n', newText: 'one\nTWO\n', binary: false, tooLarge: false, ...over });
 
 function setup(st: GitStatusDto | null = status(), log: GitLogDto = commits(18)) {
@@ -40,6 +52,26 @@ function setup(st: GitStatusDto | null = status(), log: GitLogDto = commits(18))
     gitFileDiff: vi.fn(async (_w: string, _p: string) => diffOf()),
     gitCommit: vi.fn(async (_w: string, _p: string[], _m: string) => undefined as void),
     gitPush: vi.fn(async (_w: string) => ({ pushed: 18, upstream: 'origin/master' })),
+    gitLastCommit: vi.fn(async (_w: string): Promise<LastCommitDto | null> => structuredClone(lastCommit)),
+    gitUndoCommit: vi.fn(async (_w: string, _h: string) => ({ message: 'feat: last one', paths: ['src/a.ts'] })),
+    gitRedoCommit: vi.fn(async (_w: string, _h: string) => undefined as void),
+    gitAmend: vi.fn(async (_w: string, _p: string[], _m: string) => undefined as void),
+    gitFetch: vi.fn(async (_w: string) => undefined as void),
+    gitPull: vi.fn(async (_w: string) => 2),
+    gitSwitchBranch: vi.fn(async (_w: string, _n: string, _c: boolean) => undefined as void),
+    gitSuggestMessage: vi.fn(async (_w: string, _p: string[], _c: string | null) => 'feat: drafted by claude'),
+    gitGraph: vi.fn(async (_w: string, _n: number) => ({
+      defaultBranch: 'master',
+      commits: [],
+      more: false,
+      tags: [],
+      branches: [
+        { name: 'master', hash: 'a', remote: false, current: true, upstream: 'origin/master', ahead: 0, behind: 0, timeSecs: 3 },
+        { name: 'feature/x', hash: 'b', remote: false, current: false, upstream: null, ahead: 1, behind: 0, timeSecs: 2 },
+        { name: 'hmux/t-7-thing', hash: 'c', remote: false, current: false, upstream: null, ahead: 1, behind: 0, timeSecs: 1 },
+      ],
+    })),
+    boardState: vi.fn(async (_w: string) => ({ tickets: [{ id: 7, title: 'Thing', branch: 'hmux/t-7-thing', state: 'review' }] })),
   };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
   const fixture = TestBed.createComponent(GitPanelComponent);
@@ -69,6 +101,9 @@ function setup(st: GitStatusDto | null = status(), log: GitLogDto = commits(18))
 }
 
 describe('GitPanelComponent', () => {
+  beforeEach(() => {
+    lastCommit = null;
+  });
   it('Changes tab groups Tracked and Untracked with counts', async () => {
     const { settle, q, qa, el } = setup();
     await settle();
@@ -289,5 +324,152 @@ describe('GitPanelComponent', () => {
     expect(qa('.file-btn').every((b) => b.tagName === 'BUTTON')).toBe(true);
     expect(qa<HTMLInputElement>('.file-box').every((b) => b.type === 'checkbox' && !!b.getAttribute('aria-label'))).toBe(true);
     expect(qa('[role="tab"]')).toHaveLength(2);
+  });
+
+  describe('Zed-like actions', () => {
+    it('shows the last commit with Undo, and Undo then Redo round-trips', async () => {
+      lastCommit = last();
+      const { settle, q, api, buttonByText, click } = setup();
+      await settle();
+      expect(q('.last')!.textContent).toContain('feat: last one');
+      expect(q('.last')!.textContent).toContain('abc123');
+      await click(buttonByText('Undo'));
+      expect(api.gitUndoCommit).toHaveBeenCalledWith('w1', 'abc123full');
+      expect(q('.last.toast')!.textContent).toContain('Undid abc123. 1 file back in Changes.');
+      expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('feat: last one');
+      await click(buttonByText('Redo'));
+      expect(api.gitRedoCommit).toHaveBeenCalledWith('w1', 'abc123full');
+      expect(q('.last.toast')).toBeNull();
+      expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('');
+    });
+
+    it('pushed commits show "pushed" and no Undo; Amend is disabled', async () => {
+      lastCommit = last({ pushed: true, undoable: false });
+      const { settle, q, qa, click, type } = setup();
+      await settle();
+      expect(q('.last')!.textContent).toContain('pushed');
+      expect(qa('.last button').length).toBe(0);
+      await type('fix: x');
+      await click('.split .more');
+      const amend = qa<HTMLButtonElement>('.cmenu .mi').find((b) => b.textContent!.includes('Amend'))!;
+      expect(amend.disabled).toBe(true);
+    });
+
+    it('Write with Claude drafts a message from the checked files', async () => {
+      const { settle, q, api, buttonByText, click } = setup();
+      await settle();
+      await click(buttonByText('Write with Claude'));
+      expect(api.gitSuggestMessage).toHaveBeenCalledWith('w1', expect.arrayContaining(['src/a.ts', 'b.ts']), null);
+      expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('feat: drafted by claude');
+      expect(buttonByText('Rewrite with Claude')).toBeTruthy();
+    });
+
+    it('Escape stops writing and discards the draft', async () => {
+      const { settle, q, api, buttonByText, el, fixture } = setup();
+      let resolve!: (v: string) => void;
+      api.gitSuggestMessage.mockImplementationOnce(() => new Promise<string>((r) => (resolve = r)));
+      await settle();
+      buttonByText('Write with Claude').click();
+      fixture.detectChanges();
+      expect(q('.shim')).toBeTruthy();
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await settle();
+      expect(q('.shim')).toBeNull();
+      resolve('late');
+      await settle();
+      expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('');
+    });
+
+    it('Commit and push commits then pushes without asking', async () => {
+      const { settle, api, click, qa, type } = setup();
+      await settle();
+      await type('fix: things');
+      await click('.split .more');
+      await click(qa<HTMLButtonElement>('.cmenu .mi').find((b) => b.textContent!.includes('Commit and push'))!);
+      expect(api.gitCommit).toHaveBeenCalled();
+      expect(api.gitPush).toHaveBeenCalledWith('w1');
+    });
+
+    it('Amend last commit prefills the message and calls gitAmend', async () => {
+      lastCommit = last();
+      const { settle, api, click, qa, q, buttonByText } = setup();
+      await settle();
+      await click('.split .more');
+      await click(qa<HTMLButtonElement>('.cmenu .mi').find((b) => b.textContent!.includes('Amend last commit'))!);
+      expect(q<HTMLTextAreaElement>('.msg')!.value).toBe('feat: last one');
+      expect(q('.split .main')!.textContent).toContain('Amend with');
+      await click('.split .main');
+      expect(api.gitAmend).toHaveBeenCalledWith('w1', expect.any(Array), 'feat: last one');
+      expect(api.gitCommit).not.toHaveBeenCalled();
+      expect(buttonByText('Cancel amend')).toBeFalsy();
+    });
+
+    it('Pull shows only when behind an upstream', async () => {
+      const a = setup(status({ behind: 0 }));
+      await a.settle();
+      expect(a.buttonByText('Pull')).toBeFalsy();
+      TestBed.resetTestingModule();
+      const b = setup(status({ behind: 2, ahead: 0 }));
+      await b.settle();
+      await b.click(b.buttonByText('Pull ↓2'));
+      expect(b.api.gitPull).toHaveBeenCalledWith('w1');
+      expect(b.q('.notice, [role=status]')?.textContent ?? b.el.textContent).toContain('Pulled 2 commits.');
+    });
+
+    it('Fetch fetches and shows when', async () => {
+      const { settle, api, click, buttonByText, el } = setup();
+      await settle();
+      await click(buttonByText('Fetch'));
+      expect(api.gitFetch).toHaveBeenCalledWith('w1');
+      expect(el.textContent).toContain('fetched just now');
+    });
+
+    it('branch menu lists branches and tickets, switches and creates', async () => {
+      const { settle, api, click, qa, q, fixture, el } = setup();
+      await settle();
+      await click('.bsw');
+      const items = qa('.bmenu .mi').map((b) => b.textContent!.replace(/\s+/g, ' ').trim());
+      expect(items[0]).toContain('master');
+      expect(items.some((t) => t.includes('feature/x'))).toBe(true);
+      expect(items.some((t) => t.includes('T-7') && t.includes('Thing'))).toBe(true);
+      expect(items.some((t) => t.startsWith('hmux/t-7'))).toBe(false);
+      await click(qa<HTMLButtonElement>('.bmenu .mi').find((b) => b.textContent!.includes('feature/x'))!);
+      expect(api.gitSwitchBranch).toHaveBeenCalledWith('w1', 'feature/x', false);
+      await click('.bsw');
+      const input = q<HTMLInputElement>('.bsearch')!;
+      input.value = 'new-thing';
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      await settle();
+      expect(api.gitSwitchBranch).toHaveBeenCalledWith('w1', 'new-thing', true);
+      void el;
+    });
+
+    it('picking a ticket in the branch menu emits openTicket', async () => {
+      const { settle, click, qa, fixture } = setup();
+      const got: number[] = [];
+      fixture.componentInstance.openTicket.subscribe((n) => got.push(n));
+      await settle();
+      await click('.bsw');
+      await click(qa<HTMLButtonElement>('.bmenu .mi').find((b) => b.textContent!.includes('T-7'))!);
+      expect(got).toEqual([7]);
+    });
+
+    it('the commit menu is disabled when nothing in it can be done', async () => {
+      lastCommit = last({ merge: true, undoable: false });
+      const { settle, q, type } = setup(status({ files: [] }));
+      await settle();
+      expect(q<HTMLButtonElement>('.split .more')!.disabled).toBe(true);
+      await type('msg');
+      expect(q<HTMLButtonElement>('.split .more')!.disabled).toBe(true);
+    });
+
+    it('the commit menu opens when amend is possible even with nothing checked', async () => {
+      lastCommit = last();
+      const { settle, q } = setup(status({ files: [] }));
+      await settle();
+      expect(q<HTMLButtonElement>('.split .more')!.disabled).toBe(false);
+    });
   });
 });

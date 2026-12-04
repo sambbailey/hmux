@@ -27,7 +27,9 @@ pub fn chrome_for(theme: &str, system_dark: bool) -> (Option<Theme>, (u8, u8, u8
 /// Apply `theme` to the main window. Errors are ignored (logged by the caller's
 /// settings log); a missing window is fine early in startup.
 pub fn apply(app: &AppHandle, theme: &str) {
-    let Some(win) = app.get_webview_window("main") else { return };
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
     // `system` clears the override first so `theme()` reports the OS appearance.
     if theme == "system" {
         let _ = win.set_theme(None);
@@ -56,9 +58,18 @@ mod tests {
 
     #[test]
     fn chrome_matches_pane_bg() {
-        assert_eq!(chrome_for("dark", true), (Some(Theme::Dark), (0x0a, 0x0a, 0x0b)));
-        assert_eq!(chrome_for("light", true), (Some(Theme::Light), (0xff, 0xff, 0xff)));
-        assert_eq!(chrome_for("nord", false), (Some(Theme::Dark), (0x2e, 0x34, 0x40)));
+        assert_eq!(
+            chrome_for("dark", true),
+            (Some(Theme::Dark), (0x0a, 0x0a, 0x0b))
+        );
+        assert_eq!(
+            chrome_for("light", true),
+            (Some(Theme::Light), (0xff, 0xff, 0xff))
+        );
+        assert_eq!(
+            chrome_for("nord", false),
+            (Some(Theme::Dark), (0x2e, 0x34, 0x40))
+        );
     }
 
     #[test]

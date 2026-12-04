@@ -139,12 +139,28 @@ impl TicketEngine {
     /// Failure logs `advisor_escalation_failed` and changes nothing else: the
     /// agent stays on its model, the ticket is not blocked, and the next trigger
     /// (another failed check, another ask) tries again.
-    fn switch_model(&self, project: &str, id: u32, agent: &str, from: Option<String>, to: &str, reason: &str) {
+    fn switch_model(
+        &self,
+        project: &str,
+        id: u32,
+        agent: &str,
+        from: Option<String>,
+        to: &str,
+        reason: &str,
+    ) {
         let (kind, payload) = match self.host().set_model(agent, to) {
-            Ok(()) => ("advisor_escalated", json!({"from": from, "to": to, "reason": reason})),
+            Ok(()) => (
+                "advisor_escalated",
+                json!({"from": from, "to": to, "reason": reason}),
+            ),
             Err(e) => {
-                eventlog::log(format!("ticket {project}/T-{id} advisor switch to {to} failed: {e:#}"));
-                ("advisor_escalation_failed", json!({"from": from, "to": to, "reason": reason, "error": format!("{e:#}")}))
+                eventlog::log(format!(
+                    "ticket {project}/T-{id} advisor switch to {to} failed: {e:#}"
+                ));
+                (
+                    "advisor_escalation_failed",
+                    json!({"from": from, "to": to, "reason": reason, "error": format!("{e:#}")}),
+                )
             }
         };
         let ok = kind == "advisor_escalated";
@@ -159,12 +175,21 @@ impl TicketEngine {
                 }
                 r
             });
-            db.transition_with_run(project, id, |_| Ok(vec![(kind.to_string(), payload)]), run.as_ref())
+            db.transition_with_run(
+                project,
+                id,
+                |_| Ok(vec![(kind.to_string(), payload)]),
+                run.as_ref(),
+            )
         });
         if let Err(e) = res {
-            eventlog::log(format!("ticket {project}/T-{id} recording {kind} failed: {e:#}"));
+            eventlog::log(format!(
+                "ticket {project}/T-{id} recording {kind} failed: {e:#}"
+            ));
         }
-        eventlog::log(format!("ticket {project}/T-{id} {kind}: {agent} -> {to} ({reason})"));
+        eventlog::log(format!(
+            "ticket {project}/T-{id} {kind}: {agent} -> {to} ({reason})"
+        ));
     }
 
     /// Render the template `key` from the run's config snapshot.

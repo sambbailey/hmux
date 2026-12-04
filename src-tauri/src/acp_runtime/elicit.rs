@@ -44,9 +44,16 @@ pub fn parse_form(params: &Value) -> Option<(String, Vec<QuestionField>)> {
     if params.get("mode").and_then(Value::as_str).unwrap_or("form") != "form" {
         return None;
     }
-    let message = params.get("message").and_then(Value::as_str).unwrap_or_default().to_string();
+    let message = params
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     let props = params.pointer("/requestedSchema/properties")?.as_object()?;
-    let fields = props.iter().map(|(key, p)| parse_field(key, p)).collect::<Option<Vec<_>>>()?;
+    let fields = props
+        .iter()
+        .map(|(key, p)| parse_field(key, p))
+        .collect::<Option<Vec<_>>>()?;
     Some((message, fields))
 }
 
@@ -60,10 +67,17 @@ fn parse_field(key: &str, p: &Value) -> Option<QuestionField> {
             Some(options) => FieldKind::Single { options: options? },
             None => FieldKind::Text,
         },
-        "array" => FieldKind::Multi { options: options(p.get("items")?)?? },
+        "array" => FieldKind::Multi {
+            options: options(p.get("items")?)??,
+        },
         _ => return None,
     };
-    Some(QuestionField { key: key.to_string(), title: text(p, "title"), description: text(p, "description"), kind })
+    Some(QuestionField {
+        key: key.to_string(),
+        title: text(p, "title"),
+        description: text(p, "description"),
+        kind,
+    })
 }
 
 /// `None`: the schema lists no options. `Some(None)`: it lists them in a shape hmux can't read.
@@ -76,7 +90,13 @@ fn options(p: &Value) -> Option<Option<Vec<QuestionOption>>> {
                     Some(QuestionOption {
                         title: text(o, "title").unwrap_or_else(|| value.clone()),
                         description: text(o, "description"),
-                        preview: o.pointer(&format!("/_meta/{}/preview", PREVIEW_META_KEY.replace('/', "~1"))).and_then(Value::as_str).map(str::to_string),
+                        preview: o
+                            .pointer(&format!(
+                                "/_meta/{}/preview",
+                                PREVIEW_META_KEY.replace('/', "~1")
+                            ))
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
                         value,
                     })
                 })
@@ -87,7 +107,14 @@ fn options(p: &Value) -> Option<Option<Vec<QuestionOption>>> {
     let list = p.get("enum")?;
     Some(list.as_array().and_then(|a| {
         a.iter()
-            .map(|v| v.as_str().map(|s| QuestionOption { value: s.to_string(), title: s.to_string(), description: None, preview: None }))
+            .map(|v| {
+                v.as_str().map(|s| QuestionOption {
+                    value: s.to_string(),
+                    title: s.to_string(),
+                    description: None,
+                    preview: None,
+                })
+            })
             .collect()
     }))
 }
@@ -102,12 +129,17 @@ pub fn answer_content(fields: &[QuestionField], content: &Value) -> Result<Value
     };
     let mut out = Map::new();
     for (key, v) in given {
-        let field = fields.iter().find(|f| &f.key == key).ok_or_else(|| key.clone())?;
+        let field = fields
+            .iter()
+            .find(|f| &f.key == key)
+            .ok_or_else(|| key.clone())?;
         let is_option = |s: &str, options: &[QuestionOption]| options.iter().any(|o| o.value == s);
         let ok = match (&field.kind, v) {
             (FieldKind::Text, Value::String(_)) => true,
             (FieldKind::Single { options }, Value::String(s)) => is_option(s, options),
-            (FieldKind::Multi { options }, Value::Array(a)) => a.iter().all(|x| x.as_str().is_some_and(|s| is_option(s, options))),
+            (FieldKind::Multi { options }, Value::Array(a)) => a
+                .iter()
+                .all(|x| x.as_str().is_some_and(|s| is_option(s, options))),
             _ => false,
         };
         if !ok {
@@ -141,10 +173,25 @@ mod tests {
 
     /// The `elicitation/create` params and the client's answer in a recorded fixture.
     fn recorded(name: &str) -> (Value, Value) {
-        let path = format!("{}/tests/fixtures/acp/{name}.jsonl", env!("CARGO_MANIFEST_DIR"));
-        let lines: Vec<Value> = std::fs::read_to_string(path).unwrap().lines().map(|l| serde_json::from_str(&l[3..]).unwrap()).collect();
-        let ask = lines.iter().find(|m| m["method"] == "elicitation/create").expect("an elicitation");
-        let answer = lines.iter().find(|m| m.get("method").is_none() && m["id"] == ask["id"] && m.get("result").is_some()).expect("its answer");
+        let path = format!(
+            "{}/tests/fixtures/acp/{name}.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let lines: Vec<Value> = std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(&l[3..]).unwrap())
+            .collect();
+        let ask = lines
+            .iter()
+            .find(|m| m["method"] == "elicitation/create")
+            .expect("an elicitation");
+        let answer = lines
+            .iter()
+            .find(|m| {
+                m.get("method").is_none() && m["id"] == ask["id"] && m.get("result").is_some()
+            })
+            .expect("its answer");
         (ask["params"].clone(), answer["result"]["content"].clone())
     }
 
@@ -160,7 +207,15 @@ mod tests {
         let (params, content) = recorded("elicitation_multi");
         let (message, fields) = parse_form(&params).unwrap();
         assert_eq!(message, "Please answer the following questions.");
-        assert_eq!(fields.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(), ["question_0", "question_0_custom", "question_1", "question_1_custom"]);
+        assert_eq!(
+            fields.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(),
+            [
+                "question_0",
+                "question_0_custom",
+                "question_1",
+                "question_1_custom"
+            ]
+        );
         assert!(matches!(&fields[2].kind, FieldKind::Multi { options } if options.len() == 2));
         assert_eq!(answer_content(&fields, &content), Ok(content));
     }
@@ -173,8 +228,18 @@ mod tests {
         assert_eq!(fields[0].key, "question_0");
         assert_eq!(fields[0].title.as_deref(), Some("Colour"));
         assert_eq!(fields[0].description, None);
-        let FieldKind::Single { options } = &fields[0].kind else { panic!("{:?}", fields[0].kind) };
-        assert_eq!(options[1], QuestionOption { value: "Blue".into(), title: "Blue".into(), description: Some("calm".into()), preview: None });
+        let FieldKind::Single { options } = &fields[0].kind else {
+            panic!("{:?}", fields[0].kind)
+        };
+        assert_eq!(
+            options[1],
+            QuestionOption {
+                value: "Blue".into(),
+                title: "Blue".into(),
+                description: Some("calm".into()),
+                preview: None
+            }
+        );
         assert_eq!(fields[1].key, "question_0_custom");
         assert_eq!(fields[1].title.as_deref(), Some("Other"));
         assert_eq!(fields[1].kind, FieldKind::Text);
@@ -187,7 +252,9 @@ mod tests {
                 {"const": "A", "title": "A", "_meta": {"_claude/askUserQuestionOption": {"preview": "fn a() {}"}}}, opt("B")]}},
         }}});
         let (_, fields) = parse_form(&p).unwrap();
-        let FieldKind::Multi { options } = &fields[0].kind else { panic!("{:?}", fields[0].kind) };
+        let FieldKind::Multi { options } = &fields[0].kind else {
+            panic!("{:?}", fields[0].kind)
+        };
         assert_eq!(options[0].preview.as_deref(), Some("fn a() {}"));
         assert_eq!(options[1].preview, None);
     }
@@ -202,13 +269,26 @@ mod tests {
         }}});
         let (message, fields) = parse_form(&p).unwrap();
         assert_eq!(message, "Please answer the following questions.");
-        assert_eq!(fields.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(), ["question_0", "question_0_custom", "question_1", "question_1_custom"]);
+        assert_eq!(
+            fields.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(),
+            [
+                "question_0",
+                "question_0_custom",
+                "question_1",
+                "question_1_custom"
+            ]
+        );
         assert_eq!(fields[2].description.as_deref(), Some("Second?"));
     }
 
     #[test]
     fn url_mode_is_unsupported() {
-        assert_eq!(parse_form(&json!({"mode": "url", "message": "Log in", "url": "https://x", "elicitationId": "e"})), None);
+        assert_eq!(
+            parse_form(
+                &json!({"mode": "url", "message": "Log in", "url": "https://x", "elicitationId": "e"})
+            ),
+            None
+        );
     }
 
     #[test]
@@ -235,8 +315,17 @@ mod tests {
     #[test]
     fn answer_rejects_unknown_key_and_non_option() {
         let (_, fields) = parse_form(&single()).unwrap();
-        assert_eq!(answer_content(&fields, &json!({"question_9": "x"})), Err("question_9".into()));
-        assert_eq!(answer_content(&fields, &json!({"question_0": "Green secret"})), Err("question_0".into()));
-        assert_eq!(answer_content(&fields, &json!({"question_0": ["Blue"]})), Err("question_0".into()));
+        assert_eq!(
+            answer_content(&fields, &json!({"question_9": "x"})),
+            Err("question_9".into())
+        );
+        assert_eq!(
+            answer_content(&fields, &json!({"question_0": "Green secret"})),
+            Err("question_0".into())
+        );
+        assert_eq!(
+            answer_content(&fields, &json!({"question_0": ["Blue"]})),
+            Err("question_0".into())
+        );
     }
 }

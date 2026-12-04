@@ -29,7 +29,10 @@ pub fn config_dir(data_dir: &Path) -> PathBuf {
 
 /// True for an agent id safe to use as a file name.
 fn safe_id(agent_id: &str) -> bool {
-    !agent_id.is_empty() && agent_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    !agent_id.is_empty()
+        && agent_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 fn config_path(dir: &Path, agent_id: &str) -> Option<PathBuf> {
@@ -55,15 +58,29 @@ pub fn config_json(hook: &Path, socket: &Path, agent_id: &str, token: &str) -> V
 
 /// Write `agent_id`'s config with a fresh token (the previous one stops
 /// working) and return its path. The directory is 0700 and the file 0600.
-pub fn write_config(dir: &Path, hook: &Path, socket: &Path, agent_id: &str) -> std::io::Result<PathBuf> {
+pub fn write_config(
+    dir: &Path,
+    hook: &Path,
+    socket: &Path,
+    agent_id: &str,
+) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     let path = config_path(dir, agent_id).ok_or_else(|| std::io::Error::other("bad agent id"))?;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
     let token = crate::acp_runtime::random_token();
-    let body = serde_json::to_vec_pretty(&config_json(hook, socket, agent_id, &token)).map_err(std::io::Error::other)?;
+    let body = serde_json::to_vec_pretty(&config_json(hook, socket, agent_id, &token))
+        .map_err(std::io::Error::other)?;
     // Written beside and renamed over, so a reader never sees half a file.
     let tmp = dir.join(format!(".{agent_id}.json.tmp"));
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)?;
     f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     f.write_all(&body)?;
     f.sync_all()?;
@@ -75,7 +92,9 @@ pub fn write_config(dir: &Path, hook: &Path, socket: &Path, agent_id: &str) -> s
 fn stored_token(dir: &Path, agent_id: &str) -> Option<String> {
     let path = config_path(dir, agent_id)?;
     let v: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    v["mcpServers"]["hmux"]["env"]["HMUX_MCP_TOKEN"].as_str().map(str::to_string)
+    v["mcpServers"]["hmux"]["env"]["HMUX_MCP_TOKEN"]
+        .as_str()
+        .map(str::to_string)
 }
 
 pub fn token_ok(dir: &Path, agent_id: &str, token: &str) -> bool {
@@ -95,13 +114,21 @@ pub fn remove_config(dir: &Path, agent_id: &str) {
 
 /// `--mcp-config '<path>'`: the `claude` flag, as one shell word for the path.
 pub fn launch_flag(path: &Path) -> String {
-    format!("--mcp-config '{}'", path.to_string_lossy().replace('\'', "'\\''"))
+    format!(
+        "--mcp-config '{}'",
+        path.to_string_lossy().replace('\'', "'\\''")
+    )
 }
 
 /// `flag` before the user's own `claude` flags (so a trailing argument of
 /// theirs can never swallow it).
 pub fn with_flag(flag: &str, args: &str) -> String {
-    [flag.trim(), args.trim()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ")
+    [flag.trim(), args.trim()]
+        .iter()
+        .filter(|s| !s.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn with_id(mut r: Response, id: u64) -> Response {
@@ -120,13 +147,26 @@ pub fn handle(
 ) -> Option<Response> {
     let tool = req.op.strip_prefix("tab.")?;
     let agent = req.agent_id.as_str();
-    let token = req.args.get("token").and_then(Value::as_str).unwrap_or_default();
+    let token = req
+        .args
+        .get("token")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     if !token_ok(dir, agent, token) {
-        return Some(with_id(Response::err(0, "unauthorized", "not this tab's board tools; restart the tab to use them"), req.id));
+        return Some(with_id(
+            Response::err(
+                0,
+                "unauthorized",
+                "not this tab's board tools; restart the tab to use them",
+            ),
+            req.id,
+        ));
     }
     let r = match (tool.starts_with("board_"), caller(agent), tools) {
         // A terminal Claude tab that never worked a ticket, on its own project only.
-        (true, Some((AgentKind::Claude, project)), Some(tools)) if !tools.has_ticket_history(agent) => {
+        (true, Some((AgentKind::Claude, project)), Some(tools))
+            if !tools.has_ticket_history(agent) =>
+        {
             match tools.board_call(agent, &project, tool, &req.args) {
                 Ok(body) => Response::ok(0, json!({"text": body})),
                 Err(e) => Response::err(0, "board", e),

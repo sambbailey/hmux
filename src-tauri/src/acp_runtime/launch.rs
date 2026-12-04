@@ -30,7 +30,9 @@ pub enum LaunchError {
 impl std::fmt::Display for LaunchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LaunchError::AdapterMissing(p) => write!(f, "the Claude adapter is missing: {}", p.display()),
+            LaunchError::AdapterMissing(p) => {
+                write!(f, "the Claude adapter is missing: {}", p.display())
+            }
             LaunchError::ClaudeNotInstalled => write!(f, "Claude Code isn't installed"),
         }
     }
@@ -65,7 +67,9 @@ pub struct LaunchSpec {
 impl LaunchSpec {
     pub fn command(&self) -> std::process::Command {
         let mut c = std::process::Command::new(&self.program);
-        c.current_dir(&self.cwd).env_clear().envs(self.env.iter().map(|(k, v)| (k, v)));
+        c.current_dir(&self.cwd)
+            .env_clear()
+            .envs(self.env.iter().map(|(k, v)| (k, v)));
         c
     }
 }
@@ -73,11 +77,15 @@ impl LaunchSpec {
 /// `env` without anything that would tie the adapter to hmux, tmux or a
 /// parent Claude session: keys starting `CLAUDE`, `ANTHROPIC`, `HMUX_`,
 /// `TMUX`.
-pub fn scrub_env(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
+pub fn scrub_env(
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, OsString)> {
     vars.into_iter()
         .filter(|(k, _)| {
             let k = k.to_string_lossy();
-            !["CLAUDE", "ANTHROPIC", "HMUX_", "TMUX"].iter().any(|p| k.starts_with(p))
+            !["CLAUDE", "ANTHROPIC", "HMUX_", "TMUX"]
+                .iter()
+                .any(|p| k.starts_with(p))
         })
         .collect()
 }
@@ -90,7 +98,10 @@ fn is_executable(p: &Path) -> bool {
 /// The user's installed Claude Code: the first `claude` on `path_env`, then
 /// `~/.local/bin/claude`, then `~/.claude/local/claude`.
 pub fn find_claude(path_env: Option<&OsStr>, home: Option<&Path>) -> Option<PathBuf> {
-    let on_path = path_env.into_iter().flat_map(std::env::split_paths).map(|d| d.join("claude"));
+    let on_path = path_env
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .map(|d| d.join("claude"));
     let in_home = home
         .into_iter()
         .flat_map(|h| [h.join(".local/bin/claude"), h.join(".claude/local/claude")]);
@@ -125,7 +136,11 @@ pub fn adapter_spec(i: &LaunchInputs<'_>) -> Result<LaunchSpec, LaunchError> {
         env.push(("PATH".into(), p.to_os_string()));
     }
     env.push(("CLAUDE_CODE_EXECUTABLE".into(), claude.into_os_string()));
-    Ok(LaunchSpec { program, cwd: i.cwd.to_path_buf(), env })
+    Ok(LaunchSpec {
+        program,
+        cwd: i.cwd.to_path_buf(),
+        env,
+    })
 }
 
 #[cfg(test)]
@@ -133,11 +148,16 @@ mod tests {
     use super::*;
 
     fn env(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
-        pairs.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+            .collect()
     }
 
     fn keys(v: &[(OsString, OsString)]) -> Vec<String> {
-        v.iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect()
+        v.iter()
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect()
     }
 
     fn exe(dir: &Path, name: &str) -> PathBuf {
@@ -173,7 +193,10 @@ mod tests {
         let local = exe(&home, ".local/bin/claude");
         let path = OsString::from(format!("/nonexistent:{}", d.path().join("p").display()));
         assert_eq!(find_claude(Some(&path), Some(&home)), Some(on_path));
-        assert_eq!(find_claude(Some(OsStr::new("/nonexistent")), Some(&home)), Some(local.clone()));
+        assert_eq!(
+            find_claude(Some(OsStr::new("/nonexistent")), Some(&home)),
+            Some(local.clone())
+        );
         std::fs::remove_file(&local).unwrap();
         let old = exe(&home, ".claude/local/claude");
         assert_eq!(find_claude(None, Some(&home)), Some(old));
@@ -214,9 +237,22 @@ mod tests {
         assert_eq!(spec.program, adapter);
         assert_eq!(spec.cwd, proj);
         assert!(!keys(&spec.env).contains(&"HMUX_AGENT_ID".to_string()));
-        let get = |k: &str| spec.env.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone());
-        assert_eq!(get("CLAUDE_CODE_EXECUTABLE"), Some(claude.into_os_string()), "adapter_env_sets_claude_code_executable");
-        assert_eq!(get("PATH"), Some(path), "the login PATH the claude was found on");
+        let get = |k: &str| {
+            spec.env
+                .iter()
+                .find(|(kk, _)| kk == k)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(
+            get("CLAUDE_CODE_EXECUTABLE"),
+            Some(claude.into_os_string()),
+            "adapter_env_sets_claude_code_executable"
+        );
+        assert_eq!(
+            get("PATH"),
+            Some(path),
+            "the login PATH the claude was found on"
+        );
     }
 
     #[test]
@@ -233,16 +269,29 @@ mod tests {
             home: None,
         })
         .unwrap_err();
-        assert_eq!(e, LaunchError::AdapterMissing(d.path().join("MacOS").join(ADAPTER_NAME)));
-        assert!(e.to_string().contains(&d.path().join("MacOS").display().to_string()), "{e}");
+        assert_eq!(
+            e,
+            LaunchError::AdapterMissing(d.path().join("MacOS").join(ADAPTER_NAME))
+        );
+        assert!(
+            e.to_string()
+                .contains(&d.path().join("MacOS").display().to_string()),
+            "{e}"
+        );
     }
 
     #[test]
     fn dev_override_ignored_in_prod_flavor() {
         let v = Some(OsString::from("/x/claude-agent-acp"));
         assert_eq!(dev_override_for(Flavor::Prod, v.clone()), None);
-        assert_eq!(dev_override_for(Flavor::Dev, v.clone()), Some(PathBuf::from("/x/claude-agent-acp")));
-        assert_eq!(dev_override_for(Flavor::Qa, v), Some(PathBuf::from("/x/claude-agent-acp")));
+        assert_eq!(
+            dev_override_for(Flavor::Dev, v.clone()),
+            Some(PathBuf::from("/x/claude-agent-acp"))
+        );
+        assert_eq!(
+            dev_override_for(Flavor::Qa, v),
+            Some(PathBuf::from("/x/claude-agent-acp"))
+        );
         assert_eq!(dev_override_for(Flavor::Dev, Some(OsString::new())), None);
     }
 

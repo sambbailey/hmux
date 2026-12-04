@@ -9,20 +9,29 @@ use std::time::Duration;
 
 use hmux_core::ids::AgentId;
 use hmux_core::store::{AgentWorktree, PersistedTurn, Status};
-use std::path::PathBuf;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::path::PathBuf;
 
 use super::notes::{clip, flush_into, render_note, Delivery, NoteKind, Origin, TurnKind};
 use hmux_core::hook_event::HookEvent;
 
-use super::{worktree, session_options_meta, reply_since_last_prompt, AcpError, AcpRuntime, AcpTabState, Tab};
+use super::{
+    reply_since_last_prompt, session_options_meta, worktree, AcpError, AcpRuntime, AcpTabState, Tab,
+};
 use crate::app_state::{lock, now_ms};
 use crate::eventlog;
 
 /// Tools a subagent (and a lead with hmux's subagent tools) must not have: Claude's
 /// own subagent, workflow and team tools (no nesting, and hmux owns subagents).
-pub const DISALLOWED_TOOLS: [&str; 6] = ["Agent", "Task", "Workflow", "SendMessage", "TeamCreate", "TeamDelete"];
+pub const DISALLOWED_TOOLS: [&str; 6] = [
+    "Agent",
+    "Task",
+    "Workflow",
+    "SendMessage",
+    "TeamCreate",
+    "TeamDelete",
+];
 
 /// Mode, model and effort copied from the lead when a subagent is spawned.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -204,11 +213,18 @@ pub const ALLOWED_TOOLS: [&str; 1] = ["mcp__hmux__*"];
 pub(crate) fn random_token() -> String {
     use std::io::Read;
     let mut b = [0u8; 16];
-    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_err() {
+    if std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b))
+        .is_err()
+    {
         // No /dev/urandom: fall back to a hash of the clock and the process.
         use std::hash::{BuildHasher, Hasher};
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
         b[..8].copy_from_slice(&h.finish().to_le_bytes());
     }
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -223,7 +239,11 @@ fn subagent_meta(setup: bool) -> Value {
 
 /// The first thing a teammate is told.
 pub fn teammate_preamble(name: &str, lead: &str, roster: &[String]) -> String {
-    let mates = if roster.is_empty() { "none yet".to_string() } else { roster.join(", ") };
+    let mates = if roster.is_empty() {
+        "none yet".to_string()
+    } else {
+        roster.join(", ")
+    };
     format!(
         "You are teammate \"{name}\" in a team led by \"{lead}\". Teammates: {mates}. Your final reply reaches the lead automatically, so use `team_message` for other teammates, or to ask the lead something mid-task. Use `team_tasks`, `task_add`, `task_claim` and `task_done` for the shared task list; keep the list current. Never ask the user about closing anyone. Your job:"
     )
@@ -277,7 +297,12 @@ impl AcpRuntime {
             let store = lock(&self.0.core.store);
             let mut ids: Vec<AgentId> = agent_ids.iter().map(|i| AgentId(i.clone())).collect();
             for id in agent_ids {
-                ids.extend(store.subagents_of(&AgentId(id.clone())).iter().map(|a| a.id.clone()));
+                ids.extend(
+                    store
+                        .subagents_of(&AgentId(id.clone()))
+                        .iter()
+                        .map(|a| a.id.clone()),
+                );
             }
             let mut seen = HashSet::new();
             ids.iter()
@@ -289,7 +314,10 @@ impl AcpRuntime {
                 })
                 .collect()
         };
-        found.into_iter().filter_map(|(ws, wt)| Some((worktree::repo_root(&ws)?, wt))).collect()
+        found
+            .into_iter()
+            .filter_map(|(ws, wt)| Some((worktree::repo_root(&ws)?, wt)))
+            .collect()
     }
 
     /// Remove clean worktrees, keep changed ones. No locks held.
@@ -311,7 +339,8 @@ impl AcpRuntime {
     /// The lead was reconnected after an hmux restart and its token could not be
     /// recovered from the host's log: its tools work again only once it restarts.
     pub(super) fn was_reconnected(&self, agent_id: &str) -> bool {
-        self.tabs().get(agent_id).is_some_and(|t| t.reconnected) && !lock(&self.0.subs.tokens).contains_key(agent_id)
+        self.tabs().get(agent_id).is_some_and(|t| t.reconnected)
+            && !lock(&self.0.subs.tokens).contains_key(agent_id)
     }
 
     /// A replayed `session/new` / `session/load` hmux sent before it restarted: the
@@ -319,7 +348,12 @@ impl AcpRuntime {
     /// presents, so it is the agent's current token again. Kept in memory only.
     pub(super) fn recover_token(&self, agent_id: &str, params: &Value) {
         let env = |server: &Value, name: &str| {
-            server["env"].as_array()?.iter().find(|e| e["name"] == name).and_then(|e| e["value"].as_str()).map(str::to_string)
+            server["env"]
+                .as_array()?
+                .iter()
+                .find(|e| e["name"] == name)
+                .and_then(|e| e["value"].as_str())
+                .map(str::to_string)
         };
         let servers = params["mcpServers"].as_array().into_iter().flatten();
         let token = servers
@@ -329,16 +363,26 @@ impl AcpRuntime {
             .filter(|t| !t.is_empty());
         if let Some(t) = token {
             lock(&self.0.subs.tokens).insert(agent_id.to_string(), t);
-            eventlog::log(format!("acp {agent_id} mcp token recovered from the host log"));
+            eventlog::log(format!(
+                "acp {agent_id} mcp token recovered from the host log"
+            ));
         }
     }
 
     /// Save (or, with `None`, forget) the subagent turn hmux has to handle the end
     /// of, so it survives an hmux restart (see `PersistedTurn`).
     pub(super) fn save_turn(&self, agent_id: &str, turn: Option<(Origin, u64)>) {
-        let turn = turn.map(|(o, prompt_id)| PersistedTurn { origin: o.as_str().to_string(), prompt_id });
+        let turn = turn.map(|(o, prompt_id)| PersistedTurn {
+            origin: o.as_str().to_string(),
+            prompt_id,
+        });
         let mut store = lock(&self.0.core.store);
-        let Some(info) = store.agent_mut(&AgentId(agent_id.to_string())).and_then(|a| a.acp.as_mut()) else { return };
+        let Some(info) = store
+            .agent_mut(&AgentId(agent_id.to_string()))
+            .and_then(|a| a.acp.as_mut())
+        else {
+            return;
+        };
         if info.turn != turn {
             info.turn = turn;
             if let Err(e) = store.save() {
@@ -351,18 +395,30 @@ impl AcpRuntime {
     /// hmux saved and never handled the end of.
     pub(super) fn saved_turn_origin(&self, agent_id: &str, prompt_id: u64) -> Option<Origin> {
         let store = lock(&self.0.core.store);
-        let turn = store.agent(&AgentId(agent_id.to_string()))?.acp.as_ref()?.turn.as_ref()?;
-        (turn.prompt_id == prompt_id).then(|| Origin::parse(&turn.origin)).flatten()
+        let turn = store
+            .agent(&AgentId(agent_id.to_string()))?
+            .acp
+            .as_ref()?
+            .turn
+            .as_ref()?;
+        (turn.prompt_id == prompt_id)
+            .then(|| Origin::parse(&turn.origin))
+            .flatten()
     }
 
     pub(super) fn token_ok(&self, lead: &str, token: &str) -> bool {
-        !token.is_empty() && lock(&self.0.subs.tokens).get(lead).is_some_and(|t| t == token)
+        !token.is_empty()
+            && lock(&self.0.subs.tokens)
+                .get(lead)
+                .is_some_and(|t| t == token)
     }
 
     /// `mcpServers` for the agent's `session/new` / `session/load`: hmux's
     /// server for a lead when enabled, nothing otherwise (and for subagents).
     pub(super) fn mcp_servers(&self, agent_id: &str) -> Value {
-        let Some((socket, hook)) = lock(&self.0.subs.mcp).clone() else { return json!([]) };
+        let Some((socket, hook)) = lock(&self.0.subs.mcp).clone() else {
+            return json!([]);
+        };
         let (role, features) = if self.parent_of(agent_id).is_none() {
             let st = self.0.core.settings();
             let mut f = Vec::new();
@@ -404,7 +460,9 @@ impl AcpRuntime {
     /// a teammate has `teammate` set; a plain subagent has neither.
     /// The workspace (project) a tab belongs to, from the store.
     pub(super) fn workspace_of(&self, agent_id: &str) -> Option<String> {
-        lock(&self.0.core.store).agent(&AgentId(agent_id.to_string())).map(|a| a.workspace_id.0.clone())
+        lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .map(|a| a.workspace_id.0.clone())
     }
 
     pub(super) fn caller_role(&self, agent_id: &str) -> Option<CallerRole> {
@@ -418,11 +476,17 @@ impl AcpRuntime {
     }
 
     fn is_teammate(&self, agent_id: &str) -> bool {
-        lock(&self.0.core.store).agent(&AgentId(agent_id.to_string())).and_then(|a| a.acp.as_ref()).is_some_and(|i| i.teammate)
+        lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .and_then(|a| a.acp.as_ref())
+            .is_some_and(|i| i.teammate)
     }
 
     fn parent_of(&self, agent_id: &str) -> Option<String> {
-        lock(&self.0.core.store).agent(&AgentId(agent_id.to_string())).and_then(|a| a.acp.as_ref()).and_then(|i| i.parent_id.clone())
+        lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .and_then(|a| a.acp.as_ref())
+            .and_then(|i| i.parent_id.clone())
     }
 
     /// Learn from the store that this tab is a subagent (restored tabs).
@@ -430,7 +494,9 @@ impl AcpRuntime {
         if tab.parent.is_none() {
             tab.parent = self.parent_of(agent_id);
             let store = lock(&self.0.core.store);
-            let info = store.agent(&AgentId(agent_id.to_string())).and_then(|a| a.acp.as_ref());
+            let info = store
+                .agent(&AgentId(agent_id.to_string()))
+                .and_then(|a| a.acp.as_ref());
             tab.teammate = info.is_some_and(|i| i.teammate);
             // Typed to by the owner before an hmux restart: still never auto-closed.
             tab.owner_touched |= info.is_some_and(|i| i.owner_touched);
@@ -450,12 +516,16 @@ impl AcpRuntime {
     /// the final message to the lead (a subagent only).
     pub(super) fn finish_turn(&self, agent_id: &str, tab: &mut Tab, end: TurnEnd) {
         let origin = tab.turn_origin.take();
-        let Some(lead) = tab.parent.clone() else { return };
+        let Some(lead) = tab.parent.clone() else {
+            return;
+        };
         // In a replay, a turn with an origin is the one the previous hmux saved and never
         // handled: it is handled now, as it would have been live (but without alerts,
         // which the replay suppresses). Without one, it was handled back then.
         let handle = !tab.quiet || origin.is_some();
-        let msg = reply_since_last_prompt(tab.conv.blocks_from(0)).map(|t| clip(&t)).unwrap_or_default();
+        let msg = reply_since_last_prompt(tab.conv.blocks_from(0))
+            .map(|t| clip(&t))
+            .unwrap_or_default();
         {
             let mut turns = lock(&self.0.subs.turns);
             let e = turns.entry(agent_id.to_string()).or_default();
@@ -467,7 +537,11 @@ impl AcpRuntime {
             // A turn whose end was handled before hmux restarted: recorded, but nobody is told or tidied.
             return;
         }
-        if end == TurnEnd::Done && origin == Some(Origin::Lead) && !tab.owner_touched && !tab.teammate {
+        if end == TurnEnd::Done
+            && origin == Some(Origin::Lead)
+            && !tab.owner_touched
+            && !tab.teammate
+        {
             self.schedule_tidy(agent_id);
         }
         if end == TurnEnd::Cancelled {
@@ -475,7 +549,13 @@ impl AcpRuntime {
             // tab): the lead was promised a report, so it hears that there won't be one.
             let quiet = lock(&self.0.subs.quiet_cancel).remove(agent_id);
             if origin == Some(Origin::Lead) && !quiet {
-                self.route_to_lead(agent_id, &lead, Origin::Lead, "it was stopped before it finished".to_string(), true);
+                self.route_to_lead(
+                    agent_id,
+                    &lead,
+                    Origin::Lead,
+                    "it was stopped before it finished".to_string(),
+                    true,
+                );
             } else {
                 self.save_turn(agent_id, None);
             }
@@ -485,24 +565,44 @@ impl AcpRuntime {
             self.save_turn(agent_id, None);
             return;
         }
-        self.route_to_lead(agent_id, &lead, origin.unwrap_or_default(), msg, end == TurnEnd::Failed);
+        self.route_to_lead(
+            agent_id,
+            &lead,
+            origin.unwrap_or_default(),
+            msg,
+            end == TurnEnd::Failed,
+        );
     }
 
     /// Tell the lead what a subagent turn ended with, by who started it. The subagent's
     /// saved turn is forgotten in the same store save that keeps the report: a crash
     /// leaves either the turn to handle again or the report owed, never neither (nor both).
     fn route_to_lead(&self, sub: &str, lead: &str, origin: Origin, msg: String, failed: bool) {
-        let blocked = lock(&self.0.subs.foreground).get(lead).is_some_and(|l| l.iter().any(|s| s == sub));
-        let note = |sub: String, text: String| if failed { NoteKind::SubFailed { sub, text } } else { NoteKind::SubReplied { sub, text } };
+        let blocked = lock(&self.0.subs.foreground)
+            .get(lead)
+            .is_some_and(|l| l.iter().any(|s| s == sub));
+        let note = |sub: String, text: String| {
+            if failed {
+                NoteKind::SubFailed { sub, text }
+            } else {
+                NoteKind::SubReplied { sub, text }
+            }
+        };
         let delivery = super::notes::route_finish(origin, blocked);
         {
             let mut store = lock(&self.0.core.store);
             let sub_id = AgentId(sub.to_string());
-            let name = store.agent(&sub_id).map(|a| a.name.clone()).unwrap_or_default();
+            let name = store
+                .agent(&sub_id)
+                .map(|a| a.name.clone())
+                .unwrap_or_default();
             if let Some(i) = store.agent_mut(&sub_id).and_then(|a| a.acp.as_mut()) {
                 i.turn = None;
             }
-            if let Some(i) = store.agent_mut(&AgentId(lead.to_string())).and_then(|a| a.acp.as_mut()) {
+            if let Some(i) = store
+                .agent_mut(&AgentId(lead.to_string()))
+                .and_then(|a| a.acp.as_mut())
+            {
                 match delivery {
                     // The waiting tool call returns the message (or the error) itself.
                     Delivery::ToolResult => {}
@@ -522,10 +622,18 @@ impl AcpRuntime {
     /// The adapter died: a subagent turn it was running is over, and the lead
     /// hears of it unless it is waiting on the call (that returns the error).
     pub(super) fn report_crash(&self, agent_id: &str, tab: &mut Tab) {
-        let Some(origin) = tab.turn_origin.take() else { return };
+        let Some(origin) = tab.turn_origin.take() else {
+            return;
+        };
         self.0.subs.cv.notify_all();
         match tab.parent.clone() {
-            Some(lead) => self.route_to_lead(agent_id, &lead, origin, "its adapter stopped".to_string(), true),
+            Some(lead) => self.route_to_lead(
+                agent_id,
+                &lead,
+                origin,
+                "its adapter stopped".to_string(),
+                true,
+            ),
             None => self.save_turn(agent_id, None),
         }
     }
@@ -552,7 +660,11 @@ impl AcpRuntime {
                 .collect()
         };
         for (sub, lead, origin) in lost {
-            if self.tabs().get(&sub).is_some_and(|t| t.conn.is_some() || t.launching.is_some()) {
+            if self
+                .tabs()
+                .get(&sub)
+                .is_some_and(|t| t.conn.is_some() || t.launching.is_some())
+            {
                 continue;
             }
             eventlog::log(format!("acp {sub} saved turn lost with its host"));
@@ -563,13 +675,23 @@ impl AcpRuntime {
     /// The tab's adapter is being ended mid-turn (Stop, restart): a lead
     /// waiting on it gets [`AcpError::SubagentStopped`], and the tab is idle.
     pub(super) fn end_turn_stopped(&self, agent_id: &str, tab: &mut Tab) {
-        let (Some(origin), Some(lead)) = (tab.turn_origin.take(), tab.parent.clone()) else { return };
+        let (Some(origin), Some(lead)) = (tab.turn_origin.take(), tab.parent.clone()) else {
+            return;
+        };
         lock(&self.0.subs.stopped).insert(agent_id.to_string());
         self.0.subs.cv.notify_all();
         // A background turn the lead started: nobody is waiting on it, so the lead is told.
-        let waited = lock(&self.0.subs.foreground).get(&lead).is_some_and(|l| l.iter().any(|s| s == agent_id));
+        let waited = lock(&self.0.subs.foreground)
+            .get(&lead)
+            .is_some_and(|l| l.iter().any(|s| s == agent_id));
         if origin == Origin::Lead && !waited && !lock(&self.0.subs.quiet_cancel).remove(agent_id) {
-            self.route_to_lead(agent_id, &lead, Origin::Lead, "it was stopped before it finished".to_string(), true);
+            self.route_to_lead(
+                agent_id,
+                &lead,
+                Origin::Lead,
+                "it was stopped before it finished".to_string(),
+                true,
+            );
         } else {
             self.save_turn(agent_id, None);
         }
@@ -594,7 +716,9 @@ impl AcpRuntime {
     /// The owner typed to the lead while it is blocked in a wait: end those waits (the
     /// subagents keep working and now finish as ordinary background work).
     pub(super) fn release_waits(&self, lead: &str) {
-        let subs = lock(&self.0.subs.foreground).remove(lead).unwrap_or_default();
+        let subs = lock(&self.0.subs.foreground)
+            .remove(lead)
+            .unwrap_or_default();
         if !subs.is_empty() {
             lock(&self.0.subs.released).extend(subs);
             self.0.subs.cv.notify_all();
@@ -609,9 +733,16 @@ impl AcpRuntime {
 
     /// Change the agent's ACP info under the store lock and save; `None` for
     /// an unknown agent.
-    pub(super) fn with_info<R>(&self, agent_id: &str, f: impl FnOnce(&mut hmux_core::store::AcpAgentInfo) -> R) -> Option<R> {
+    pub(super) fn with_info<R>(
+        &self,
+        agent_id: &str,
+        f: impl FnOnce(&mut hmux_core::store::AcpAgentInfo) -> R,
+    ) -> Option<R> {
         let mut store = lock(&self.0.core.store);
-        let r = f(store.agent_mut(&AgentId(agent_id.to_string()))?.acp.as_mut()?);
+        let r = f(store
+            .agent_mut(&AgentId(agent_id.to_string()))?
+            .acp
+            .as_mut()?);
         if let Err(e) = store.save() {
             eventlog::log(format!("store save failed: {e:#}"));
         }
@@ -624,27 +755,52 @@ impl AcpRuntime {
         if text.trim_start().starts_with('/') {
             return;
         }
-        let name = lock(&self.0.core.store).agent(&AgentId(sub_id.to_string())).map(|a| a.name.clone()).unwrap_or_default();
-        self.with_info(lead, |i| i.pending_notes.push(NoteKind::OwnerToSub { sub: name, text: text.to_string() }));
+        let name = lock(&self.0.core.store)
+            .agent(&AgentId(sub_id.to_string()))
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
+        self.with_info(lead, |i| {
+            i.pending_notes.push(NoteKind::OwnerToSub {
+                sub: name,
+                text: text.to_string(),
+            })
+        });
     }
 
     /// The text of a lead (or teammate) turn about to be sent as `session/prompt`
     /// `prompt_id`: the pending notes prepended when the turn can carry them. The notes
     /// it carries, and the owed wakes its text holds, move from owed to in flight under
     /// that id, in one store save (see [`AcpRuntime::prompt_written`]).
-    pub(super) fn take_for_prompt(&self, lead: &str, kind: TurnKind, text: String, prompt_id: u64) -> String {
+    pub(super) fn take_for_prompt(
+        &self,
+        lead: &str,
+        kind: TurnKind,
+        text: String,
+        prompt_id: u64,
+    ) -> String {
         let mut store = lock(&self.0.core.store);
-        let Some(info) = store.agent_mut(&AgentId(lead.to_string())).and_then(|a| a.acp.as_mut()) else { return text };
+        let Some(info) = store
+            .agent_mut(&AgentId(lead.to_string()))
+            .and_then(|a| a.acp.as_mut())
+        else {
+            return text;
+        };
         let mut carried_notes = info.pending_notes.clone();
         let out = flush_into(kind, &text, &mut carried_notes);
         // `flush_into` drains all of them or none.
-        let notes = if carried_notes.is_empty() { std::mem::take(&mut info.pending_notes) } else { Vec::new() };
+        let notes = if carried_notes.is_empty() {
+            std::mem::take(&mut info.pending_notes)
+        } else {
+            Vec::new()
+        };
         // A wake goes out in the prompt `deliver_to` built from it: as many owed copies of a
         // text as the prompt holds (two reports can read the same).
         let mut left: HashMap<String, usize> = HashMap::new();
         let mut wakes = Vec::new();
         info.pending_wakes.retain(|w| {
-            let n = left.entry(w.clone()).or_insert_with(|| text.matches(w.as_str()).count());
+            let n = left
+                .entry(w.clone())
+                .or_insert_with(|| text.matches(w.as_str()).count());
             if *n > 0 {
                 *n -= 1;
                 wakes.push(w.clone());
@@ -656,7 +812,11 @@ impl AcpRuntime {
         if wakes.is_empty() && notes.is_empty() {
             return out;
         }
-        info.in_flight.push(hmux_core::store::InFlight { prompt_id, wakes, notes });
+        info.in_flight.push(hmux_core::store::InFlight {
+            prompt_id,
+            wakes,
+            notes,
+        });
         if let Err(e) = store.save() {
             eventlog::log(format!("store save failed: {e:#}"));
         }
@@ -667,8 +827,15 @@ impl AcpRuntime {
     /// delivered, or owed again.
     pub(super) fn prompt_written(&self, lead: &str, prompt_id: u64, written: bool) {
         let mut store = lock(&self.0.core.store);
-        let Some(info) = store.agent_mut(&AgentId(lead.to_string())).and_then(|a| a.acp.as_mut()) else { return };
-        let Some(at) = info.in_flight.iter().position(|f| f.prompt_id == prompt_id) else { return };
+        let Some(info) = store
+            .agent_mut(&AgentId(lead.to_string()))
+            .and_then(|a| a.acp.as_mut())
+        else {
+            return;
+        };
+        let Some(at) = info.in_flight.iter().position(|f| f.prompt_id == prompt_id) else {
+            return;
+        };
         let f = info.in_flight.remove(at);
         if !written {
             let mut wakes = f.wakes;
@@ -687,9 +854,16 @@ impl AcpRuntime {
     /// log, or the adapter is gone) are owed again.
     pub(super) fn restore_in_flight(&self, lead: &str) {
         let mut store = lock(&self.0.core.store);
-        let Some(info) = store.agent_mut(&AgentId(lead.to_string())).and_then(|a| a.acp.as_mut()) else { return };
+        let Some(info) = store
+            .agent_mut(&AgentId(lead.to_string()))
+            .and_then(|a| a.acp.as_mut())
+        else {
+            return;
+        };
         if info.restore_in_flight() {
-            eventlog::log(format!("acp {lead} owed again: a prompt never reached the adapter"));
+            eventlog::log(format!(
+                "acp {lead} owed again: a prompt never reached the adapter"
+            ));
             if let Err(e) = store.save() {
                 eventlog::log(format!("store save failed: {e:#}"));
             }
@@ -699,7 +873,9 @@ impl AcpRuntime {
     /// The notes the lead has not been told, rendered for a tool result;
     /// empty when none. Drains them.
     pub fn take_pending_notes(&self, lead: &str) -> String {
-        let notes = self.with_info(lead, |i| std::mem::take(&mut i.pending_notes)).unwrap_or_default();
+        let notes = self
+            .with_info(lead, |i| std::mem::take(&mut i.pending_notes))
+            .unwrap_or_default();
         notes.iter().map(render_note).collect::<Vec<_>>().join("\n")
     }
 
@@ -712,7 +888,11 @@ impl AcpRuntime {
                 .workspaces
                 .iter()
                 .flat_map(|w| w.agents.iter())
-                .filter(|a| a.acp.as_ref().is_some_and(|i| i.parent_id.is_none() && !i.pending_wakes.is_empty()))
+                .filter(|a| {
+                    a.acp
+                        .as_ref()
+                        .is_some_and(|i| i.parent_id.is_none() && !i.pending_wakes.is_empty())
+                })
                 .map(|a| a.id.0.clone())
                 .collect()
         };
@@ -746,20 +926,33 @@ impl AcpRuntime {
 
     fn deliver_to(&self, due: Vec<String>) {
         for lead in due {
-            let idle = matches!(self.state(&lead), AcpTabState::Ready | AcpTabState::NotStarted);
+            let idle = matches!(
+                self.state(&lead),
+                AcpTabState::Ready | AcpTabState::NotStarted
+            );
             // A lead the owner stopped stays stopped; its wake-ups wait for the next start.
             // A lead still replaying (or reconnecting) may look Ready but isn't live: its
             // own `on_live` delivers them, once, in one wake.
-            let held = self.tabs().get(&lead).is_some_and(|t| t.owner_stopped || t.quiet || t.reattaching);
+            let held = self
+                .tabs()
+                .get(&lead)
+                .is_some_and(|t| t.owner_stopped || t.quiet || t.reattaching);
             if !idle || held {
                 continue;
             }
             // Not drained here: they leave the store with the prompt that carries them (take_for_prompt).
-            let wakes = lock(&self.0.core.store).agent(&AgentId(lead.clone())).and_then(|a| a.acp.as_ref()).map(|i| i.pending_wakes.clone()).unwrap_or_default();
+            let wakes = lock(&self.0.core.store)
+                .agent(&AgentId(lead.clone()))
+                .and_then(|a| a.acp.as_ref())
+                .map(|i| i.pending_wakes.clone())
+                .unwrap_or_default();
             if wakes.is_empty() {
                 continue;
             }
-            eventlog::log(format!("acp {lead} wake for {} finished subagent turn(s)", wakes.len()));
+            eventlog::log(format!(
+                "acp {lead} wake for {} finished subagent turn(s)",
+                wakes.len()
+            ));
             let _ = self.prompt_from(&lead, &wakes.join("\n"), &[], Origin::Owner);
         }
     }
@@ -783,7 +976,12 @@ impl AcpRuntime {
     /// goes after the leave grace. Ones the owner typed to, and teammates, are left alone.
     /// Runs after every adapter message and on a timer.
     pub(super) fn tidy_due(&self) {
-        if self.0.subs.no_tidy.load(std::sync::atomic::Ordering::Relaxed) {
+        if self
+            .0
+            .subs
+            .no_tidy
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
             return;
         }
         let now = now_ms();
@@ -799,8 +997,12 @@ impl AcpRuntime {
                 // set by a turn that ended in the log is kept.
                 continue;
             }
-            let tidyable = t.parent.is_some() && !t.teammate && !t.owner_touched && t.conn.is_some();
-            let idle = t.turn_origin.is_none() && t.queued.is_none() && t.queue.is_empty() && t.state() == AcpTabState::Ready;
+            let tidyable =
+                t.parent.is_some() && !t.teammate && !t.owner_touched && t.conn.is_some();
+            let idle = t.turn_origin.is_none()
+                && t.queued.is_none()
+                && t.queue.is_empty()
+                && t.state() == AcpTabState::Ready;
             if !tidyable || !idle || focused.as_deref() == Some(id.as_str()) {
                 due.remove(id);
                 continue;
@@ -822,7 +1024,12 @@ impl AcpRuntime {
             }
         }
         drop(due);
-        if self.0.subs.keep_chips.load(std::sync::atomic::Ordering::Relaxed) {
+        if self
+            .0
+            .subs
+            .keep_chips
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
             return;
         }
         let gone = self.chips_to_remove(&tabs, focused.as_deref());
@@ -838,11 +1045,25 @@ impl AcpRuntime {
     /// starting, or owes the lead a turn. Nothing is judged while tabs are still being
     /// reconnected (one not reached yet may be running). Teammates, ones the owner typed
     /// to, and the one on screen stay.
-    fn chips_to_remove(&self, tabs: &HashMap<String, Tab>, focused: Option<&str>) -> Vec<(String, String)> {
-        if self.0.subs.reconnecting.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+    fn chips_to_remove(
+        &self,
+        tabs: &HashMap<String, Tab>,
+        focused: Option<&str>,
+    ) -> Vec<(String, String)> {
+        if self
+            .0
+            .subs
+            .reconnecting
+            .load(std::sync::atomic::Ordering::SeqCst)
+            > 0
+        {
             return Vec::new();
         }
-        let up = |id: &str| tabs.get(id).is_some_and(|t| t.conn.is_some() || t.launching.is_some() || t.state() != AcpTabState::NotStarted);
+        let up = |id: &str| {
+            tabs.get(id).is_some_and(|t| {
+                t.conn.is_some() || t.launching.is_some() || t.state() != AcpTabState::NotStarted
+            })
+        };
         let busy = |id: &str| {
             tabs.get(id).is_some_and(|t| {
                 t.quiet
@@ -863,19 +1084,28 @@ impl AcpRuntime {
         }
         let mut out = Vec::new();
         for (lead, subs) in by_lead {
-            let wake_owed = store.agent(&AgentId(lead.to_string())).and_then(|a| a.acp.as_ref()).is_some_and(|i| !i.pending_wakes.is_empty());
+            let wake_owed = store
+                .agent(&AgentId(lead.to_string()))
+                .and_then(|a| a.acp.as_ref())
+                .is_some_and(|i| !i.pending_wakes.is_empty());
             // A saved turn is one whose end hmux has not handled yet: its report is still to
             // come, while the subagent has an adapter to end it. Without one it never ends
             // (and `report_lost_turns` told the lead), so it doesn't hold the run open.
-            let has_adapter = |id: &str| tabs.get(id).is_some_and(|t| t.conn.is_some() || t.launching.is_some());
-            let turn_owed = |s: &hmux_core::store::Agent| s.acp.as_ref().is_some_and(|i| i.turn.is_some()) && has_adapter(&s.id.0);
+            let has_adapter = |id: &str| {
+                tabs.get(id)
+                    .is_some_and(|t| t.conn.is_some() || t.launching.is_some())
+            };
+            let turn_owed = |s: &hmux_core::store::Agent| {
+                s.acp.as_ref().is_some_and(|i| i.turn.is_some()) && has_adapter(&s.id.0)
+            };
             if wake_owed || busy(lead) || subs.iter().any(|s| busy(&s.id.0) || turn_owed(s)) {
                 continue;
             }
             for s in subs {
                 let id = s.id.0.as_str();
                 let teammate = s.acp.as_ref().is_some_and(|i| i.teammate);
-                let touched = tabs.get(id).is_some_and(|t| t.owner_touched) || s.acp.as_ref().is_some_and(|i| i.owner_touched);
+                let touched = tabs.get(id).is_some_and(|t| t.owner_touched)
+                    || s.acp.as_ref().is_some_and(|i| i.owner_touched);
                 if !teammate && !touched && !up(id) && focused != Some(id) {
                     out.push((lead.to_string(), id.to_string()));
                 }
@@ -887,12 +1117,18 @@ impl AcpRuntime {
     /// Tests: keep stopped subagents as chips instead of removing them when the run ends.
     #[cfg(test)]
     pub(super) fn set_keep_chips(&self, keep: bool) {
-        self.0.subs.keep_chips.store(keep, std::sync::atomic::Ordering::Relaxed);
+        self.0
+            .subs
+            .keep_chips
+            .store(keep, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Switch the automatic tidy-up of finished subagents on or off (on by default).
     pub fn set_auto_tidy(&self, on: bool) {
-        self.0.subs.no_tidy.store(!on, std::sync::atomic::Ordering::Relaxed);
+        self.0
+            .subs
+            .no_tidy
+            .store(!on, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Tests: shorter tidy delays (finished, left) in ms.
@@ -910,11 +1146,19 @@ impl AcpRuntime {
     pub(super) fn note_state(&self, agent_id: &str, tab: &Tab, state: &AcpTabState) {
         match tab.parent.as_deref() {
             Some(lead) => {
-                let (lead_busy, lead_perm) = lock(&self.0.subs.lead_state).get(lead).copied().unwrap_or_default();
+                let (lead_busy, lead_perm) = lock(&self.0.subs.lead_state)
+                    .get(lead)
+                    .copied()
+                    .unwrap_or_default();
                 let mut roll = self.held(&self.0.subs.roll);
-                let r = roll.entry(lead.to_string()).or_insert_with(|| Roll { lead_busy, lead_perm, ..Roll::default() });
+                let r = roll.entry(lead.to_string()).or_insert_with(|| Roll {
+                    lead_busy,
+                    lead_perm,
+                    ..Roll::default()
+                });
                 // Ready with a prompt about to go out (start-up, queue) is not idle.
-                let about_to_run = matches!(state, AcpTabState::Ready) && (tab.queued.is_some() || (!tab.queue.is_empty() && !tab.hold_queue));
+                let about_to_run = matches!(state, AcpTabState::Ready)
+                    && (tab.queued.is_some() || (!tab.queue.is_empty() && !tab.hold_queue));
                 match phase_of(state).or(about_to_run.then_some(Phase::Busy)) {
                     Some(p) => {
                         r.subs.insert(agent_id.to_string(), p);
@@ -926,8 +1170,17 @@ impl AcpRuntime {
                 self.roll_eval(lead, r);
             }
             None => {
-                let busy = matches!(state, AcpTabState::Starting | AcpTabState::Running | AcpTabState::Permission { .. } | AcpTabState::Question { .. });
-                let perm = matches!(state, AcpTabState::Permission { .. } | AcpTabState::Question { .. });
+                let busy = matches!(
+                    state,
+                    AcpTabState::Starting
+                        | AcpTabState::Running
+                        | AcpTabState::Permission { .. }
+                        | AcpTabState::Question { .. }
+                );
+                let perm = matches!(
+                    state,
+                    AcpTabState::Permission { .. } | AcpTabState::Question { .. }
+                );
                 lock(&self.0.subs.lead_state).insert(agent_id.to_string(), (busy, perm));
                 let mut roll = self.held(&self.0.subs.roll);
                 if let Some(r) = roll.get_mut(agent_id) {
@@ -964,9 +1217,13 @@ impl AcpRuntime {
                     let wake_owed = self.wake_owed(lead);
                     match r.deferred.take() {
                         // The wake turn about to start ends with the one Finished.
-                        Some(_) if wake_owed => self.set_status(lead, Status::Idle, "subagents done, wake owed", false),
+                        Some(_) if wake_owed => {
+                            self.set_status(lead, Status::Idle, "subagents done, wake owed", false)
+                        }
                         Some(last_message) => self.hook(lead, HookEvent::Stopped { last_message }),
-                        None if !r.lead_busy => self.set_status(lead, Status::Idle, "subagents done", false),
+                        None if !r.lead_busy => {
+                            self.set_status(lead, Status::Idle, "subagents done", false)
+                        }
                         None => {}
                     }
                 }
@@ -976,14 +1233,19 @@ impl AcpRuntime {
 
     /// The lead has subagent reports waiting for a wake turn.
     pub(super) fn wake_owed(&self, lead: &str) -> bool {
-        lock(&self.0.core.store).agent(&AgentId(lead.to_string())).and_then(|a| a.acp.as_ref()).is_some_and(|i| !i.pending_wakes.is_empty())
+        lock(&self.0.core.store)
+            .agent(&AgentId(lead.to_string()))
+            .and_then(|a| a.acp.as_ref())
+            .is_some_and(|i| !i.pending_wakes.is_empty())
     }
 
     /// The lead's turn ended: true when its Stopped event must wait for the
     /// subagents that are still busy (it is replayed when the last one ends).
     pub(super) fn defer_stop(&self, lead: &str, last_message: Option<String>) -> bool {
         let mut roll = self.held(&self.0.subs.roll);
-        let Some(r) = roll.get_mut(lead) else { return false };
+        let Some(r) = roll.get_mut(lead) else {
+            return false;
+        };
         if r.subs.is_empty() {
             return false;
         }
@@ -999,7 +1261,9 @@ impl AcpRuntime {
     /// The subagents `lead` is blocked on, now cancelled: their waits end
     /// with [`AcpError::Cancelled`].
     pub(super) fn take_foreground(&self, lead: &str) -> Vec<String> {
-        let subs = lock(&self.0.subs.foreground).remove(lead).unwrap_or_default();
+        let subs = lock(&self.0.subs.foreground)
+            .remove(lead)
+            .unwrap_or_default();
         if !subs.is_empty() {
             lock(&self.0.subs.cancelled).extend(subs.iter().cloned());
             self.0.subs.cv.notify_all();
@@ -1016,12 +1280,22 @@ impl AcpRuntime {
     /// else one case-insensitive name.
     fn resolve_sub(&self, lead: &str, who: &str) -> Result<String, AcpError> {
         let store = lock(&self.0.core.store);
-        store.agent(&AgentId(lead.to_string())).filter(|a| a.acp.is_some()).ok_or(AcpError::UnknownAgent)?;
+        store
+            .agent(&AgentId(lead.to_string()))
+            .filter(|a| a.acp.is_some())
+            .ok_or(AcpError::UnknownAgent)?;
         let subs = store.subagents_of(&AgentId(lead.to_string()));
-        if let Some(a) = subs.iter().find(|a| a.id.0 == who).or_else(|| subs.iter().find(|a| a.name == who)) {
+        if let Some(a) = subs
+            .iter()
+            .find(|a| a.id.0 == who)
+            .or_else(|| subs.iter().find(|a| a.name == who))
+        {
             return Ok(a.id.0.clone());
         }
-        let loose: Vec<_> = subs.iter().filter(|a| a.name.eq_ignore_ascii_case(who)).collect();
+        let loose: Vec<_> = subs
+            .iter()
+            .filter(|a| a.name.eq_ignore_ascii_case(who))
+            .collect();
         match loose.len() {
             0 => Err(AcpError::UnknownAgent),
             1 => Ok(loose[0].id.0.clone()),
@@ -1032,12 +1306,32 @@ impl AcpRuntime {
     /// Create a subagent of the Claude tab `lead` and start it on `prompt`
     /// (a lead-started turn). Mode, model and effort are copied from the
     /// lead's tab (`model` overrides the model).
-    pub fn spawn_subagent(&self, lead: &str, name: Option<&str>, prompt: &str, model: Option<&str>) -> Result<SpawnedSub, AcpError> {
-        self.spawn_member(lead, prompt, SpawnOpts { name, model, teammate: false, worktree: None })
+    pub fn spawn_subagent(
+        &self,
+        lead: &str,
+        name: Option<&str>,
+        prompt: &str,
+        model: Option<&str>,
+    ) -> Result<SpawnedSub, AcpError> {
+        self.spawn_member(
+            lead,
+            prompt,
+            SpawnOpts {
+                name,
+                model,
+                teammate: false,
+                worktree: None,
+            },
+        )
     }
 
     /// [`AcpRuntime::spawn_subagent`] with options (own worktree per `agent_folders`).
-    pub fn spawn_member(&self, lead: &str, prompt: &str, opts: SpawnOpts) -> Result<SpawnedSub, AcpError> {
+    pub fn spawn_member(
+        &self,
+        lead: &str,
+        prompt: &str,
+        opts: SpawnOpts,
+    ) -> Result<SpawnedSub, AcpError> {
         let (name, model) = (opts.name, opts.model);
         if opts.teammate && !self.0.core.settings().agent_teams {
             return Err(AcpError::TeamsOff);
@@ -1045,7 +1339,12 @@ impl AcpRuntime {
         let lead_id = AgentId(lead.to_string());
         let (ws, ws_path) = {
             let store = lock(&self.0.core.store);
-            let ws = store.agent(&lead_id).filter(|a| a.acp.is_some()).ok_or(AcpError::UnknownAgent)?.workspace_id.clone();
+            let ws = store
+                .agent(&lead_id)
+                .filter(|a| a.acp.is_some())
+                .ok_or(AcpError::UnknownAgent)?
+                .workspace_id
+                .clone();
             let path = store.workspace(&ws).map(|w| w.path.clone());
             (ws, path)
         };
@@ -1057,14 +1356,19 @@ impl AcpRuntime {
         let base_name = name.filter(|n| !n.trim().is_empty()).unwrap_or("subagent");
         // Git runs here with no lock held.
         let wt = (|| {
-            let root = lock(&self.0.subs.worktree_root).clone().filter(|_| want_wt)?;
+            let root = lock(&self.0.subs.worktree_root)
+                .clone()
+                .filter(|_| want_wt)?;
             let Some(repo) = ws_path.as_ref().and_then(|p| worktree::repo_root(p)) else {
                 eventlog::log(format!("acp {lead} worktree skipped: not a git repo"));
                 return None;
             };
             match worktree::create(&repo, &root.join(&ws.0), base_name) {
                 Ok(mut wt) => {
-                    wt.subdir = ws_path.as_deref().map(|p| worktree::subdir_of(&repo, p)).unwrap_or_default();
+                    wt.subdir = ws_path
+                        .as_deref()
+                        .map(|p| worktree::subdir_of(&repo, p))
+                        .unwrap_or_default();
                     Some(wt)
                 }
                 Err(e) => {
@@ -1075,7 +1379,9 @@ impl AcpRuntime {
         })();
         let (id, name) = {
             let mut store = lock(&self.0.core.store);
-            let added = store.add_acp_subagent(&ws, &lead_id, base_name).map_err(|e| AcpError::Io(e.to_string()));
+            let added = store
+                .add_acp_subagent(&ws, &lead_id, base_name)
+                .map_err(|e| AcpError::Io(e.to_string()));
             let id = match added {
                 Ok(id) => id,
                 Err(e) => {
@@ -1101,8 +1407,17 @@ impl AcpRuntime {
         {
             let mut tabs = self.tabs();
             let picks = tabs.get(lead).map(|t| {
-                let cur = |cat: &str| t.config.iter().find(|o| o.category.as_deref() == Some(cat)).map(|o| o.current.clone());
-                StartPicks { mode: cur("mode"), model: cur("model"), effort: cur("thought_level") }
+                let cur = |cat: &str| {
+                    t.config
+                        .iter()
+                        .find(|o| o.category.as_deref() == Some(cat))
+                        .map(|o| o.current.clone())
+                };
+                StartPicks {
+                    mode: cur("mode"),
+                    model: cur("model"),
+                    effort: cur("thought_level"),
+                }
             });
             let mut picks = picks.unwrap_or_default();
             if let Some(m) = model.filter(|m| !m.trim().is_empty()) {
@@ -1116,14 +1431,29 @@ impl AcpRuntime {
         self.0.sink.subagents_changed(lead);
         eventlog::log(format!("acp {lead} spawn subagent {id}"));
         let first = if opts.teammate {
-            let roster: Vec<String> = self.subagents(lead).into_iter().filter(|m| m.teammate && m.id != id).map(|m| m.name).collect();
-            let lead_name = lock(&self.0.core.store).agent(&lead_id).map(|a| a.name.clone()).unwrap_or_default();
-            format!("{}\n\n{prompt}", teammate_preamble(&name, &lead_name, &roster))
+            let roster: Vec<String> = self
+                .subagents(lead)
+                .into_iter()
+                .filter(|m| m.teammate && m.id != id)
+                .map(|m| m.name)
+                .collect();
+            let lead_name = lock(&self.0.core.store)
+                .agent(&lead_id)
+                .map(|a| a.name.clone())
+                .unwrap_or_default();
+            format!(
+                "{}\n\n{prompt}",
+                teammate_preamble(&name, &lead_name, &roster)
+            )
         } else {
             format!("{SUBAGENT_PREAMBLE}\n\n{prompt}")
         };
         self.prompt_from(&id, &first, &[], Origin::Lead)?;
-        Ok(SpawnedSub { id, name, worktree_branch: wt.map(|w| w.branch) })
+        Ok(SpawnedSub {
+            id,
+            name,
+            worktree_branch: wt.map(|w| w.branch),
+        })
     }
 
     /// Send `text` to one of the lead's subagents as a lead-started turn
@@ -1144,7 +1474,12 @@ impl AcpRuntime {
     /// [`AcpRuntime::wait_subagent`] that gives up after `timeout` with
     /// [`AcpError::WaitTimedOut`] (the lead is then no longer counted as waiting, so
     /// the subagent's later finish reaches it as a wake-up).
-    pub fn wait_subagent_for(&self, lead: &str, who: &str, timeout: Option<Duration>) -> Result<String, AcpError> {
+    pub fn wait_subagent_for(
+        &self,
+        lead: &str,
+        who: &str,
+        timeout: Option<Duration>,
+    ) -> Result<String, AcpError> {
         let sub = self.resolve_sub(lead, who)?;
         let deadline = timeout.map(|t| std::time::Instant::now() + t);
         let seq0 = lock(&self.0.subs.turns).get(&sub).map_or(0, |t| t.seq);
@@ -1152,7 +1487,10 @@ impl AcpRuntime {
         // registration must not be erased.
         lock(&self.0.subs.stopped).remove(&sub);
         lock(&self.0.subs.released).remove(&sub);
-        lock(&self.0.subs.foreground).entry(lead.to_string()).or_default().push(sub.clone());
+        lock(&self.0.subs.foreground)
+            .entry(lead.to_string())
+            .or_default()
+            .push(sub.clone());
         let result = self.wait_loop(lead, &sub, seq0, deadline);
         if let Some(list) = lock(&self.0.subs.foreground).get_mut(lead) {
             list.retain(|s| s != &sub);
@@ -1161,7 +1499,13 @@ impl AcpRuntime {
         result
     }
 
-    fn wait_loop(&self, lead: &str, sub: &str, seq0: u64, deadline: Option<std::time::Instant>) -> Result<String, AcpError> {
+    fn wait_loop(
+        &self,
+        lead: &str,
+        sub: &str,
+        seq0: u64,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<String, AcpError> {
         loop {
             if lock(&self.0.subs.released).remove(sub) {
                 return Err(AcpError::Released);
@@ -1169,7 +1513,10 @@ impl AcpRuntime {
             if lock(&self.0.subs.cancelled).contains(sub) {
                 return Err(AcpError::Cancelled);
             }
-            if lock(&self.0.core.store).agent(&AgentId(sub.to_string())).is_none() {
+            if lock(&self.0.core.store)
+                .agent(&AgentId(sub.to_string()))
+                .is_none()
+            {
                 return Err(AcpError::UnknownAgent);
             }
             if lock(&self.0.subs.stopped).remove(sub) {
@@ -1180,8 +1527,15 @@ impl AcpRuntime {
                 match tabs.get(sub) {
                     None => (true, false),
                     Some(t) => (
-                        t.turn_origin.is_none() && t.queued.is_none() && matches!(t.state(), AcpTabState::Ready | AcpTabState::NotStarted),
-                        matches!(t.state(), AcpTabState::Crashed { .. } | AcpTabState::NotLoggedIn | AcpTabState::ClaudeNotInstalled),
+                        t.turn_origin.is_none()
+                            && t.queued.is_none()
+                            && matches!(t.state(), AcpTabState::Ready | AcpTabState::NotStarted),
+                        matches!(
+                            t.state(),
+                            AcpTabState::Crashed { .. }
+                                | AcpTabState::NotLoggedIn
+                                | AcpTabState::ClaudeNotInstalled
+                        ),
                     ),
                 }
             };
@@ -1225,25 +1579,36 @@ impl AcpRuntime {
             .map(|a| {
                 let i = a.acp.as_ref();
                 let touched = i.is_some_and(|i| i.owner_touched);
-                (a.id.0.clone(), a.name.clone(), i.is_some_and(|i| i.teammate), i.is_some_and(|i| i.ended), i.is_some_and(|i| i.tidied), i.and_then(|i| i.worktree.as_ref()).map(|w| w.branch.clone()), touched)
+                (
+                    a.id.0.clone(),
+                    a.name.clone(),
+                    i.is_some_and(|i| i.teammate),
+                    i.is_some_and(|i| i.ended),
+                    i.is_some_and(|i| i.tidied),
+                    i.and_then(|i| i.worktree.as_ref())
+                        .map(|w| w.branch.clone()),
+                    touched,
+                )
             })
             .collect();
         let tabs = self.tabs();
         subs.into_iter()
-            .map(|(id, name, teammate, ended, tidied, worktree_branch, touched)| {
-                let t = tabs.get(&id);
-                SubagentInfo {
-                    state: t.map(Tab::state).unwrap_or(AcpTabState::NotStarted),
-                    origin_running: t.and_then(|t| t.turn_origin),
-                    owner_touched: touched || t.is_some_and(|t| t.owner_touched),
-                    id,
-                    name,
-                    teammate,
-                    ended,
-                    tidied,
-                    worktree_branch,
-                }
-            })
+            .map(
+                |(id, name, teammate, ended, tidied, worktree_branch, touched)| {
+                    let t = tabs.get(&id);
+                    SubagentInfo {
+                        state: t.map(Tab::state).unwrap_or(AcpTabState::NotStarted),
+                        origin_running: t.and_then(|t| t.turn_origin),
+                        owner_touched: touched || t.is_some_and(|t| t.owner_touched),
+                        id,
+                        name,
+                        teammate,
+                        ended,
+                        tidied,
+                        worktree_branch,
+                    }
+                },
+            )
             .collect()
     }
 
@@ -1252,7 +1617,11 @@ impl AcpRuntime {
     pub(super) fn drop_roll(&self, agent_id: &str) {
         let mut roll = self.held(&self.0.subs.roll);
         roll.remove(agent_id);
-        let leads: Vec<String> = roll.iter().filter(|(_, r)| r.subs.contains_key(agent_id)).map(|(l, _)| l.clone()).collect();
+        let leads: Vec<String> = roll
+            .iter()
+            .filter(|(_, r)| r.subs.contains_key(agent_id))
+            .map(|(l, _)| l.clone())
+            .collect();
         for lead in leads {
             if let Some(r) = roll.get_mut(&lead) {
                 r.subs.remove(agent_id);
@@ -1284,16 +1653,24 @@ impl AcpRuntime {
     /// The owner removed a subagent: [`AcpRuntime::remove_subagent`], and the lead is told.
     pub fn remove_by_owner(&self, lead: &str, who: &str) -> Result<(), AcpError> {
         let sub = self.resolve_sub(lead, who)?;
-        let name = lock(&self.0.core.store).agent(&AgentId(sub)).map(|a| a.name.clone()).unwrap_or_default();
+        let name = lock(&self.0.core.store)
+            .agent(&AgentId(sub))
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
         self.remove_subagent(lead, who)?;
-        self.with_info(lead, |i| i.pending_notes.push(NoteKind::OwnerRemoved { sub: name }));
+        self.with_info(lead, |i| {
+            i.pending_notes.push(NoteKind::OwnerRemoved { sub: name })
+        });
         Ok(())
     }
 
     /// Delete a subagent: end its adapter, drop its tab and its agent.
     pub fn remove_subagent(&self, lead: &str, who: &str) -> Result<(), AcpError> {
         let sub = self.resolve_sub(lead, who)?;
-        let name = lock(&self.0.core.store).agent(&AgentId(sub.clone())).map(|a| a.name.clone()).unwrap_or_default();
+        let name = lock(&self.0.core.store)
+            .agent(&AgentId(sub.clone()))
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
         let owned = self.worktrees_for(std::slice::from_ref(&sub));
         self.forget(&sub);
         lock(&self.0.subs.turns).remove(&sub);
@@ -1306,7 +1683,11 @@ impl AcpRuntime {
         }
         for (repo, wt) in owned {
             if worktree::release(&repo, &wt) {
-                let note = NoteKind::KeptWorktree { sub: name.clone(), branch: wt.branch.clone(), path: wt.path.to_string_lossy().into_owned() };
+                let note = NoteKind::KeptWorktree {
+                    sub: name.clone(),
+                    branch: wt.branch.clone(),
+                    path: wt.path.to_string_lossy().into_owned(),
+                };
                 self.with_info(lead, |i| i.pending_notes.push(note));
             }
         }

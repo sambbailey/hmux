@@ -35,8 +35,14 @@ struct RawStatus {
 
 /// Parse the output of `claude auth status --json`.
 pub fn parse_status(json: &str) -> Result<AuthStatus, String> {
-    let r: RawStatus = serde_json::from_str(json).map_err(|e| format!("couldn't read the login status: {e}"))?;
-    Ok(AuthStatus { logged_in: r.logged_in, email: r.email, org_name: r.org_name, plan: r.subscription_type })
+    let r: RawStatus =
+        serde_json::from_str(json).map_err(|e| format!("couldn't read the login status: {e}"))?;
+    Ok(AuthStatus {
+        logged_in: r.logged_in,
+        email: r.email,
+        org_name: r.org_name,
+        plan: r.subscription_type,
+    })
 }
 
 /// The account identity hmux last saw: logged in, and as whom.
@@ -72,11 +78,16 @@ pub fn login_outcome(out: &Output) -> Result<LoginOutcome, String> {
     }
     let stderr = String::from_utf8_lossy(&out.stderr);
     let lower = stderr.to_lowercase();
-    if ["tty", "raw mode", "interactive"].iter().any(|k| lower.contains(k)) {
+    if ["tty", "raw mode", "interactive"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
         return Ok(LoginOutcome::NeedsTerminal);
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let text = [stderr.trim(), stdout.trim()].into_iter().find(|t| !t.is_empty());
+    let text = [stderr.trim(), stdout.trim()]
+        .into_iter()
+        .find(|t| !t.is_empty());
     let Some(text) = text else {
         return Err(match out.status.code() {
             Some(c) => format!("login failed (exit {c})"),
@@ -84,7 +95,9 @@ pub fn login_outcome(out: &Output) -> Result<LoginOutcome, String> {
         });
     };
     let chars: Vec<char> = text.chars().collect();
-    Err(chars[chars.len().saturating_sub(STDERR_TAIL)..].iter().collect())
+    Err(chars[chars.len().saturating_sub(STDERR_TAIL)..]
+        .iter()
+        .collect())
 }
 
 /// Holds a "login or logout is running" flag until dropped.
@@ -165,7 +178,11 @@ pub fn run_auth(claude: &Path, args: &[&str], timeout: Duration) -> Result<Outpu
         kill_group(&mut child);
         return Err("timed out".into());
     }
-    Ok(Output { status, stdout: stdout.unwrap_or_default(), stderr: stderr.unwrap_or_default() })
+    Ok(Output {
+        status,
+        stdout: stdout.unwrap_or_default(),
+        stderr: stderr.unwrap_or_default(),
+    })
 }
 
 #[cfg(test)]
@@ -175,7 +192,12 @@ mod tests {
     use std::path::PathBuf;
 
     fn st(logged_in: bool, email: Option<&str>) -> AuthStatus {
-        AuthStatus { logged_in, email: email.map(String::from), org_name: None, plan: None }
+        AuthStatus {
+            logged_in,
+            email: email.map(String::from),
+            org_name: None,
+            plan: None,
+        }
     }
 
     #[test]
@@ -183,10 +205,20 @@ mod tests {
         let a = Some((true, Some("a@x.com".to_string())));
         assert!(!account_changed(&None, &st(true, Some("a@x.com"))));
         assert!(!account_changed(&a, &st(true, Some("a@x.com"))));
-        assert!(!account_changed(&a, &AuthStatus { org_name: Some("o".into()), plan: Some("max".into()), ..st(true, Some("a@x.com")) }));
+        assert!(!account_changed(
+            &a,
+            &AuthStatus {
+                org_name: Some("o".into()),
+                plan: Some("max".into()),
+                ..st(true, Some("a@x.com"))
+            }
+        ));
         assert!(account_changed(&a, &st(true, Some("b@x.com"))));
         assert!(account_changed(&a, &st(false, None)));
-        assert!(account_changed(&Some((false, None)), &st(true, Some("a@x.com"))));
+        assert!(account_changed(
+            &Some((false, None)),
+            &st(true, Some("a@x.com"))
+        ));
     }
 
     fn fake_output(code: i32, stdout: &str, stderr: &str) -> Output {
@@ -208,11 +240,27 @@ mod tests {
     #[test]
     fn parse_status_reads_account() {
         let s = parse_status(r#"{"loggedIn":true,"email":"a@b.c","orgName":"Acme","subscriptionType":"team","authMethod":"claude.ai"}"#).unwrap();
-        assert_eq!(s, AuthStatus { logged_in: true, email: Some("a@b.c".into()), org_name: Some("Acme".into()), plan: Some("team".into()) });
+        assert_eq!(
+            s,
+            AuthStatus {
+                logged_in: true,
+                email: Some("a@b.c".into()),
+                org_name: Some("Acme".into()),
+                plan: Some("team".into())
+            }
+        );
     }
     #[test]
     fn parse_status_logged_out_has_no_account() {
-        assert_eq!(parse_status(r#"{"loggedIn":false}"#).unwrap(), AuthStatus { logged_in: false, email: None, org_name: None, plan: None });
+        assert_eq!(
+            parse_status(r#"{"loggedIn":false}"#).unwrap(),
+            AuthStatus {
+                logged_in: false,
+                email: None,
+                org_name: None,
+                plan: None
+            }
+        );
     }
     #[test]
     fn parse_status_rejects_garbage() {
@@ -221,29 +269,47 @@ mod tests {
 
     #[test]
     fn login_falls_back_when_no_tty() {
-        let out = fake_output(1, "", "Error: Raw mode is not supported on the current process.stdin");
+        let out = fake_output(
+            1,
+            "",
+            "Error: Raw mode is not supported on the current process.stdin",
+        );
         assert_eq!(login_outcome(&out).unwrap(), LoginOutcome::NeedsTerminal);
     }
     #[test]
     fn login_success_is_done() {
-        assert_eq!(login_outcome(&fake_output(0, "Logged in", "")).unwrap(), LoginOutcome::Done);
+        assert_eq!(
+            login_outcome(&fake_output(0, "Logged in", "")).unwrap(),
+            LoginOutcome::Done
+        );
     }
     #[test]
     fn login_failure_with_empty_stderr_uses_stdout_then_exit_code() {
-        assert_eq!(login_outcome(&fake_output(1, "bad things\n", "  \n")).unwrap_err(), "bad things");
-        assert_eq!(login_outcome(&fake_output(3, "", "")).unwrap_err(), "login failed (exit 3)");
+        assert_eq!(
+            login_outcome(&fake_output(1, "bad things\n", "  \n")).unwrap_err(),
+            "bad things"
+        );
+        assert_eq!(
+            login_outcome(&fake_output(3, "", "")).unwrap_err(),
+            "login failed (exit 3)"
+        );
     }
     #[test]
     fn busy_guard_allows_one_holder_and_releases_on_drop() {
         let flag = std::sync::atomic::AtomicBool::new(false);
         let g = BusyGuard::acquire(&flag).unwrap();
-        assert_eq!(BusyGuard::acquire(&flag).err().unwrap(), "A login is already in progress");
+        assert_eq!(
+            BusyGuard::acquire(&flag).err().unwrap(),
+            "A login is already in progress"
+        );
         drop(g);
         assert!(BusyGuard::acquire(&flag).is_ok());
     }
     #[test]
     fn login_other_failure_is_error() {
-        assert!(login_outcome(&fake_output(1, "", "network down")).unwrap_err().contains("network down"));
+        assert!(login_outcome(&fake_output(1, "", "network down"))
+            .unwrap_err()
+            .contains("network down"));
     }
 
     #[test]
@@ -272,17 +338,38 @@ mod tests {
         let out = run_auth(&c, &[], Duration::from_secs(10)).unwrap();
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello");
-        assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
+        assert!(
+            t.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            t.elapsed()
+        );
     }
     #[test]
     fn auth_run_timeout_kills_grandchildren() {
         let d = tempfile::tempdir().unwrap();
         let pidfile = d.path().join("pid");
-        let c = script(d.path(), &format!("#!/bin/sh\nsleep 30 &\necho $! > {}\nsleep 30\n", pidfile.display()));
-        assert_eq!(run_auth(&c, &[], Duration::from_millis(500)).unwrap_err(), "timed out");
-        let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        let c = script(
+            d.path(),
+            &format!(
+                "#!/bin/sh\nsleep 30 &\necho $! > {}\nsleep 30\n",
+                pidfile.display()
+            ),
+        );
+        assert_eq!(
+            run_auth(&c, &[], Duration::from_millis(500)).unwrap_err(),
+            "timed out"
+        );
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
         std::thread::sleep(Duration::from_millis(200));
         // SAFETY: signal 0 only checks the process exists.
-        assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "sleeper {pid} still alive");
+        assert_ne!(
+            unsafe { libc::kill(pid, 0) },
+            0,
+            "sleeper {pid} still alive"
+        );
     }
 }

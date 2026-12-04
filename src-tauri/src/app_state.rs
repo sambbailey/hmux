@@ -13,15 +13,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use anyhow::{anyhow, Context};
 use hmux_core::ids::{AgentId, WorkspaceId};
 use hmux_core::paths::{login_path, Paths};
 use hmux_core::pty::{self, PtySession};
+use hmux_core::settings::Settings;
 use hmux_core::status::{on_viewed, Status};
 use hmux_core::store::{validate_workspace_name, AgentKind, Store, MAX_AGENT_NAME};
-use hmux_core::settings::Settings;
 use hmux_core::tmux::{agent_command, agent_command_with, shell_command, SessionSpec, Tmux};
 use hmux_core::usage::{self, Usage};
-use anyhow::{anyhow, Context};
 
 use crate::eventlog;
 use crate::hooks_runtime::EventSink;
@@ -128,7 +128,9 @@ impl CoreState {
     /// server, with a fresh token. Just `args` when the sidecar is unknown
     /// or the config cannot be written.
     pub fn with_board_mcp(&self, id: &AgentId, args: &str) -> String {
-        let Some(hook) = lock(&self.board_hook).clone() else { return args.to_string() };
+        let Some(hook) = lock(&self.board_hook).clone() else {
+            return args.to_string();
+        };
         let dir = crate::tab_mcp::config_dir(&self.paths.data_dir);
         match crate::tab_mcp::write_config(&dir, &hook, &self.paths.socket, &id.0) {
             Ok(path) => crate::tab_mcp::with_flag(&crate::tab_mcp::launch_flag(&path), args),
@@ -191,7 +193,11 @@ impl CoreState {
     /// The usage history view model: this and last week, burn per local day
     /// (`day_bounds_ms`: ascending local midnights from the UI) and the verdict.
     /// Empty and `recording: false` when history is off or unreadable.
-    pub fn usage_history_view(&self, day_bounds_ms: &[i64], now_ms: u64) -> crate::usage_history::analysis::UsageHistoryDto {
+    pub fn usage_history_view(
+        &self,
+        day_bounds_ms: &[i64],
+        now_ms: u64,
+    ) -> crate::usage_history::analysis::UsageHistoryDto {
         use crate::usage_history::analysis::{build, UsageHistoryDto};
         let Some(h) = self.history.get().filter(|_| self.settings().usage_meter) else {
             return UsageHistoryDto::empty(now_ms, false);
@@ -270,8 +276,16 @@ impl CoreState {
     /// default model; see [`hmux_core::models::launch_args`].
     pub fn launch_args(&self, last_model_id: Option<&str>) -> String {
         let s = lock(&self.settings);
-        let args = hmux_core::models::launch_args(&s.claude_args, s.default_model.as_deref(), last_model_id);
-        let args = if s.agent_teams { hmux_core::models::with_teammate_mode(&args) } else { args };
+        let args = hmux_core::models::launch_args(
+            &s.claude_args,
+            s.default_model.as_deref(),
+            last_model_id,
+        );
+        let args = if s.agent_teams {
+            hmux_core::models::with_teammate_mode(&args)
+        } else {
+            args
+        };
         // Claude Code draws its own colours: tell it which theme (this process only).
         let dark = match s.theme.as_str() {
             "light" => false,
@@ -283,14 +297,18 @@ impl CoreState {
 
     /// Record the OS appearance reported by the UI (for `system` theme launches).
     pub fn set_system_dark(&self, dark: bool) {
-        self.system_dark.store(dark, std::sync::atomic::Ordering::Relaxed);
+        self.system_dark
+            .store(dark, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Extra environment for a new Claude process: agent teams on (Settings →
     /// Agents). Terminal tabs get none.
     pub fn team_env(&self, kind: AgentKind) -> Vec<(String, String)> {
         if kind == AgentKind::Claude && lock(&self.settings).agent_teams {
-            vec![("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS".to_string(), "1".to_string())]
+            vec![(
+                "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS".to_string(),
+                "1".to_string(),
+            )]
         } else {
             vec![]
         }
@@ -332,7 +350,9 @@ impl CoreState {
             v.focused_agent = agent_id.clone();
             v.app_active
         };
-        eventlog::log(format!("view focused_agent={agent_id:?} app_active={active}"));
+        eventlog::log(format!(
+            "view focused_agent={agent_id:?} app_active={active}"
+        ));
         if let (true, Some(id)) = (active, agent_id) {
             self.mark_viewed(&id, sink);
         }
@@ -353,7 +373,9 @@ impl CoreState {
             v.app_active = active;
             v.focused_agent.clone()
         };
-        eventlog::log(format!("view app_active={active} focused_agent={focused:?}"));
+        eventlog::log(format!(
+            "view app_active={active} focused_agent={focused:?}"
+        ));
         if let (true, Some(id)) = (active, focused) {
             self.mark_viewed(&id, sink);
         }
@@ -368,7 +390,11 @@ impl CoreState {
         {
             let mut store = lock(&self.store);
             let now = now_ms();
-            for a in store.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
+            for a in store
+                .workspaces
+                .iter_mut()
+                .flat_map(|w| w.agents.iter_mut())
+            {
                 if !a.has_tmux() || a.status_changed_ms > as_of_ms {
                     continue;
                 }
@@ -379,8 +405,17 @@ impl CoreState {
                     (Status::Stopped, false) | (_, true) => continue,
                     (_, false) => Status::Stopped,
                 };
-                let why = if to == Status::Stopped { "session gone" } else { "session live" };
-                eventlog::log(format!("transition {} {} → {} ({why})", a.id, status_name(a.status), status_name(to)));
+                let why = if to == Status::Stopped {
+                    "session gone"
+                } else {
+                    "session live"
+                };
+                eventlog::log(format!(
+                    "transition {} {} → {} ({why})",
+                    a.id,
+                    status_name(a.status),
+                    status_name(to)
+                ));
                 a.status = to;
                 a.status_changed_ms = now;
                 a.claude_active = false;
@@ -399,10 +434,20 @@ impl CoreState {
 
     /// Mark an agent `to`, persist and emit, without tmux (ACP agents, which
     /// have no tmux session).
-    pub fn set_status_direct(&self, agent_id: &str, to: Status, why: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
+    pub fn set_status_direct(
+        &self,
+        agent_id: &str,
+        to: Status,
+        why: &str,
+        sink: &mut impl EventSink,
+    ) -> anyhow::Result<()> {
         let mut store = lock(&self.store);
         if let Some(a) = store.agent_mut(&AgentId(agent_id.to_string())) {
-            eventlog::log(format!("transition {agent_id} {} → {} ({why})", status_name(a.status), status_name(to)));
+            eventlog::log(format!(
+                "transition {agent_id} {} → {} ({why})",
+                status_name(a.status),
+                status_name(to)
+            ));
             a.status = to;
             a.status_changed_ms = now_ms();
             a.claude_active = false;
@@ -451,7 +496,11 @@ impl CoreState {
     /// [`CoreState::set_focused_agent`] (so a Done agent is marked viewed
     /// when the app is active; none clears the focus), then emit
     /// `workspaces-changed`.
-    pub fn select_workspace(&self, workspace_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
+    pub fn select_workspace(
+        &self,
+        workspace_id: &str,
+        sink: &mut impl EventSink,
+    ) -> anyhow::Result<()> {
         let agent = {
             let mut store = lock(&self.store);
             store.select_workspace(&WorkspaceId(workspace_id.to_string()))?;
@@ -492,7 +541,10 @@ impl CoreState {
             r
         };
         if created {
-            eventlog::log(format!("workspace created {id} {name:?} {}", path.display()));
+            eventlog::log(format!(
+                "workspace created {id} {name:?} {}",
+                path.display()
+            ));
         } else {
             eventlog::log(format!("workspace exists {id} for {}", path.display()));
         }
@@ -512,14 +564,21 @@ impl CoreState {
             store.rename_workspace(&WorkspaceId(workspace_id.to_string()), name)?;
             store.save()?;
         }
-        eventlog::log(format!("workspace renamed {workspace_id} {:?}", name.trim()));
+        eventlog::log(format!(
+            "workspace renamed {workspace_id} {:?}",
+            name.trim()
+        ));
         sink.workspaces_changed();
         Ok(())
     }
 
     /// Reorder to `ids` (a permutation of all workspace ids), persist and
     /// emit `workspaces-changed`.
-    pub fn reorder_workspaces(&self, ids: &[String], sink: &mut impl EventSink) -> anyhow::Result<()> {
+    pub fn reorder_workspaces(
+        &self,
+        ids: &[String],
+        sink: &mut impl EventSink,
+    ) -> anyhow::Result<()> {
         let ids: Vec<WorkspaceId> = ids.iter().cloned().map(WorkspaceId).collect();
         {
             let mut store = lock(&self.store);
@@ -644,10 +703,7 @@ impl AppState {
             drop(stale);
             on_exited();
         })?;
-        let old = lock(&self.ptys).insert(
-            agent_id.to_string(),
-            PaneEntry { pty, closed, gen },
-        );
+        let old = lock(&self.ptys).insert(agent_id.to_string(), PaneEntry { pty, closed, gen });
         if let Some(old) = old {
             old.close();
         }
@@ -738,7 +794,10 @@ impl AppState {
     /// End an ACP agent's adapter and forget its conversation (removed).
     /// Never call with the store locked: the runtime locks tabs → store.
     pub fn acp_forget(&self, agent_id: &str) {
-        debug_assert!(self.store.try_lock().is_ok(), "acp_forget with the store locked {agent_id}");
+        debug_assert!(
+            self.store.try_lock().is_ok(),
+            "acp_forget with the store locked {agent_id}"
+        );
         if let Some(rt) = self.acp.get() {
             rt.forget(agent_id);
         }
@@ -747,7 +806,10 @@ impl AppState {
     /// Worktrees of these ACP agents (and their subagents), read before they are removed.
     /// Never call with the store locked (it runs git).
     fn acp_worktrees_for(&self, ids: &[String]) -> Vec<(PathBuf, hmux_core::store::AgentWorktree)> {
-        self.acp.get().map(|rt| rt.worktrees_for(ids)).unwrap_or_default()
+        self.acp
+            .get()
+            .map(|rt| rt.worktrees_for(ids))
+            .unwrap_or_default()
     }
 
     /// The agent's tmux session name, read under a short store lock.
@@ -827,9 +889,16 @@ impl AppState {
     /// on disk are never touched. Events go out after the lock is released
     /// (Rust-side listeners such as the tray count lock the store):
     /// `agent-removed` per agent, `workspace-removed`, `workspaces-changed`.
-    pub fn remove_workspace(&self, workspace_id: &str, sink: &mut impl EventSink) -> anyhow::Result<()> {
+    pub fn remove_workspace(
+        &self,
+        workspace_id: &str,
+        sink: &mut impl EventSink,
+    ) -> anyhow::Result<()> {
         let ws = WorkspaceId(workspace_id.to_string());
-        let ids: Vec<String> = lock(&self.store).workspace(&ws).map(|w| w.agents.iter().map(|a| a.id.0.clone()).collect()).unwrap_or_default();
+        let ids: Vec<String> = lock(&self.store)
+            .workspace(&ws)
+            .map(|w| w.agents.iter().map(|a| a.id.0.clone()).collect())
+            .unwrap_or_default();
         let worktrees = self.acp_worktrees_for(&ids);
         let agents: Vec<(String, String, bool)> = {
             let mut store = lock(&self.store);
@@ -874,7 +943,10 @@ impl AppState {
                 v.focused_agent = None;
             }
         }
-        eventlog::log(format!("workspace removed {workspace_id} ({} agents)", agents.len()));
+        eventlog::log(format!(
+            "workspace removed {workspace_id} ({} agents)",
+            agents.len()
+        ));
         for id in &agents {
             sink.agent_removed(id);
         }
@@ -923,7 +995,8 @@ impl AppState {
         self.tmux.kill_session_if_exists(&spec.name)?;
         let pane = self.tmux.new_session(&spec);
         if let Ok(p) = &pane {
-            store.agent_mut(&id).expect("checked above").lead_pane = Some(p.clone()).filter(|p| !p.is_empty());
+            store.agent_mut(&id).expect("checked above").lead_pane =
+                Some(p.clone()).filter(|p| !p.is_empty());
         }
         if let Err(e) = pane {
             let a = store.agent_mut(&id).expect("checked above");
@@ -966,7 +1039,14 @@ impl AppState {
     /// the login itself.
     pub fn open_claude_login(&self, ws: &WorkspaceId, claude: &Path) -> anyhow::Result<AgentId> {
         let command = claude_login_command(&default_shell(), claude);
-        self.spawn_agent_full(ws, Some("Claude login"), AgentKind::Shell, Some(command), None, None)
+        self.spawn_agent_full(
+            ws,
+            Some("Claude login"),
+            AgentKind::Shell,
+            Some(command),
+            None,
+            None,
+        )
     }
 
     /// Add an agent to the store and start its tmux session running
@@ -1038,7 +1118,10 @@ impl AppState {
         let session = store.agent(&id).expect("just added").session.clone();
         // A Claude tab on the default command gets hmux's board tools.
         let command = command.unwrap_or_else(|| match kind {
-            AgentKind::Claude => agent_command_with(&default_shell(), &self.with_board_mcp(&id, &self.launch_args(None))),
+            AgentKind::Claude => agent_command_with(
+                &default_shell(),
+                &self.with_board_mcp(&id, &self.launch_args(None)),
+            ),
             AgentKind::Shell => shell_command(&default_shell()),
             AgentKind::Acp => Vec::new(), // returned above
         });
@@ -1050,7 +1133,8 @@ impl AppState {
         };
         match self.tmux.new_session(&spec) {
             Ok(pane) => {
-                store.agent_mut(&id).expect("just added").lead_pane = Some(pane).filter(|p| !p.is_empty());
+                store.agent_mut(&id).expect("just added").lead_pane =
+                    Some(pane).filter(|p| !p.is_empty());
             }
             Err(e) => {
                 store.remove_agent(&id);
@@ -1096,7 +1180,11 @@ pub fn session_path(login: &str, bin_dir: Option<&Path>) -> String {
     if login.split(':').next() == Some(dir.as_str()) {
         return login.to_string();
     }
-    if login.is_empty() { dir } else { format!("{dir}:{login}") }
+    if login.is_empty() {
+        dir
+    } else {
+        format!("{dir}:{login}")
+    }
 }
 
 /// Env injected into every agent session.
@@ -1115,7 +1203,10 @@ pub fn agent_env(paths: &Paths, id: &AgentId) -> Vec<(String, String)> {
         ("HMUX_APP_ID".into(), crate::FLAVOR.app_id().into()),
         (
             "PATH".into(),
-            session_path(&login_path(), Some(&crate::cli_link::bin_dir(&paths.data_dir))),
+            session_path(
+                &login_path(),
+                Some(&crate::cli_link::bin_dir(&paths.data_dir)),
+            ),
         ),
     ]
 }
@@ -1147,7 +1238,11 @@ fn sh_quote(s: &str) -> String {
 /// A Terminal tab that runs the user's Claude Code (so they can `/login`),
 /// then stays open as a login shell.
 pub fn claude_login_command(shell: &str, claude: &Path) -> Vec<String> {
-    let line = format!("{}; exec {} -l", sh_quote(&claude.to_string_lossy()), sh_quote(shell));
+    let line = format!(
+        "{}; exec {} -l",
+        sh_quote(&claude.to_string_lossy()),
+        sh_quote(shell)
+    );
     vec![shell.into(), "-l".into(), "-c".into(), line]
 }
 
@@ -1164,17 +1259,26 @@ pub fn autotest_command(cmd: Option<String>) -> Vec<String> {
 mod tests {
     #[test]
     fn overlay_open_means_no_pane_is_focused() {
-        let mut v = super::ViewState { focused_agent: Some("a1".into()), ..Default::default() };
+        let mut v = super::ViewState {
+            focused_agent: Some("a1".into()),
+            ..Default::default()
+        };
         assert!(v.pane_focused("a1"));
         assert!(!v.pane_focused("a2"));
         v.overlay_open = true;
-        assert!(!v.pane_focused("a1"), "a pane under the board or settings is not focused");
+        assert!(
+            !v.pane_focused("a1"),
+            "a pane under the board or settings is not focused"
+        );
         assert!(!v.pane_focused("a2"));
     }
 
     #[test]
     fn session_path_prepends_bin_dir() {
-        assert_eq!(session_path("/usr/bin:/bin", Some(Path::new("/d/bin"))), "/d/bin:/usr/bin:/bin");
+        assert_eq!(
+            session_path("/usr/bin:/bin", Some(Path::new("/d/bin"))),
+            "/d/bin:/usr/bin:/bin"
+        );
         assert_eq!(session_path("", Some(Path::new("/d/bin"))), "/d/bin");
     }
 
@@ -1189,7 +1293,10 @@ mod tests {
 
     #[test]
     fn session_path_no_duplicate() {
-        assert_eq!(session_path("/d/bin:/usr/bin", Some(Path::new("/d/bin"))), "/d/bin:/usr/bin");
+        assert_eq!(
+            session_path("/d/bin:/usr/bin", Some(Path::new("/d/bin"))),
+            "/d/bin:/usr/bin"
+        );
     }
 
     #[test]
@@ -1294,7 +1401,10 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (core, _, _) = core(&dir);
             let mut calls = vec![];
-            let on = Settings { hmux_statusline: true, ..Settings::default() };
+            let on = Settings {
+                hmux_statusline: true,
+                ..Settings::default()
+            };
             core.update_settings_with(on.clone(), |e| {
                 calls.push(e);
                 Ok(())
@@ -1321,7 +1431,11 @@ mod tests {
         fn statusline_failure_saves_nothing() {
             let dir = tempfile::tempdir().unwrap();
             let (core, _, _) = core(&dir);
-            let on = Settings { hmux_statusline: true, sound: false, ..Settings::default() };
+            let on = Settings {
+                hmux_statusline: true,
+                sound: false,
+                ..Settings::default()
+            };
             let err = core
                 .update_settings_with(on, |_| Err(anyhow::anyhow!("Dev build: nope")))
                 .unwrap_err();
@@ -1335,11 +1449,26 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (core, _, _) = core(&dir);
             for bad in [
-                Settings { font_size: 9, ..Settings::default() },
-                Settings { font_size: 21, ..Settings::default() },
-                Settings { claude_args: "a\nb".into(), ..Settings::default() },
-                Settings { claude_args: "x".repeat(501), ..Settings::default() },
-                Settings { theme: "solarized".into(), ..Settings::default() },
+                Settings {
+                    font_size: 9,
+                    ..Settings::default()
+                },
+                Settings {
+                    font_size: 21,
+                    ..Settings::default()
+                },
+                Settings {
+                    claude_args: "a\nb".into(),
+                    ..Settings::default()
+                },
+                Settings {
+                    claude_args: "x".repeat(501),
+                    ..Settings::default()
+                },
+                Settings {
+                    theme: "solarized".into(),
+                    ..Settings::default()
+                },
             ] {
                 assert!(core.update_settings(bad).is_err());
             }
@@ -1355,15 +1484,27 @@ mod tests {
             assert_eq!(core.with_board_mcp(&a, "--model opus"), "--model opus");
             *lock(&core.board_hook) = Some(PathBuf::from("/app/hmux-hook"));
             let args = core.with_board_mcp(&a, "--model opus");
-            let file = crate::tab_mcp::config_dir(&core.paths.data_dir).join(format!("{}.json", a.0));
-            assert_eq!(args, format!("--mcp-config '{}' --model opus", file.display()));
-            let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            let file =
+                crate::tab_mcp::config_dir(&core.paths.data_dir).join(format!("{}.json", a.0));
+            assert_eq!(
+                args,
+                format!("--mcp-config '{}' --model opus", file.display())
+            );
+            let v: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
             let env = &v["mcpServers"]["hmux"]["env"];
             assert_eq!(v["mcpServers"]["hmux"]["command"], "/app/hmux-hook");
             assert_eq!(env["HMUX_AGENT_ID"], a.0.as_str());
-            assert_eq!(env["HMUX_SOCKET"], core.paths.socket.to_string_lossy().as_ref());
+            assert_eq!(
+                env["HMUX_SOCKET"],
+                core.paths.socket.to_string_lossy().as_ref()
+            );
             let token = env["HMUX_MCP_TOKEN"].as_str().unwrap().to_string();
-            assert!(crate::tab_mcp::token_ok(&crate::tab_mcp::config_dir(&core.paths.data_dir), &a.0, &token));
+            assert!(crate::tab_mcp::token_ok(
+                &crate::tab_mcp::config_dir(&core.paths.data_dir),
+                &a.0,
+                &token
+            ));
             // The flag sits in the shell line as one word, path spaces and all.
             assert_eq!(
                 agent_command_with("/bin/zsh", &args).last().unwrap(),
@@ -1377,21 +1518,40 @@ mod tests {
             let (core, _, _) = core(&dir);
             assert_eq!(core.launch_args(None), DARK);
             assert!(core.team_env(AgentKind::Claude).is_empty());
-            let core = core.with_settings(Settings { agent_teams: true, claude_args: "--verbose".into(), ..Settings::default() });
-            assert_eq!(core.launch_args(None), format!("--verbose --teammate-mode tmux {DARK}"));
-            assert_eq!(core.restart_args("gone"), format!("--verbose --teammate-mode tmux {DARK}"));
+            let core = core.with_settings(Settings {
+                agent_teams: true,
+                claude_args: "--verbose".into(),
+                ..Settings::default()
+            });
+            assert_eq!(
+                core.launch_args(None),
+                format!("--verbose --teammate-mode tmux {DARK}")
+            );
+            assert_eq!(
+                core.restart_args("gone"),
+                format!("--verbose --teammate-mode tmux {DARK}")
+            );
             assert_eq!(
                 core.team_env(AgentKind::Claude),
-                vec![("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS".to_string(), "1".to_string())]
+                vec![(
+                    "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS".to_string(),
+                    "1".to_string()
+                )]
             );
-            assert!(core.team_env(AgentKind::Shell).is_empty(), "Terminal tabs are not Claude launches");
+            assert!(
+                core.team_env(AgentKind::Shell).is_empty(),
+                "Terminal tabs are not Claude launches"
+            );
         }
 
         #[test]
         fn default_agent_command_without_args_is_plain_claude() {
             let dir = tempfile::tempdir().unwrap();
             let (core, _, _) = core(&dir);
-            assert_eq!(core.default_agent_command(), agent_command_with(&default_shell(), DARK));
+            assert_eq!(
+                core.default_agent_command(),
+                agent_command_with(&default_shell(), DARK)
+            );
             let core = core.with_settings(Settings {
                 claude_args: "--model opus".into(),
                 ..Settings::default()
@@ -1420,7 +1580,10 @@ mod tests {
                 default_model: Some("sonnet".into()),
                 ..Settings::default()
             });
-            assert_eq!(core.default_agent_command().last().unwrap(), "exec claude --model=haiku --settings '{\"theme\":\"dark\"}'");
+            assert_eq!(
+                core.default_agent_command().last().unwrap(),
+                "exec claude --model=haiku --settings '{\"theme\":\"dark\"}'"
+            );
         }
 
         #[test]
@@ -1434,14 +1597,28 @@ mod tests {
             // On Default: the reported model is not pinned; Settings' default applies.
             lock(&core.store).set_agent_model(&a, Some("claude-haiku-4-5"), Some("Haiku 4.5"));
             assert_eq!(core.restart_args(&a.0), format!("--model opus {DARK}"));
-            assert_eq!(core.restart_args(&b.0), format!("--model opus {DARK}"), "no choice: default");
+            assert_eq!(
+                core.restart_args(&b.0),
+                format!("--model opus {DARK}"),
+                "no choice: default"
+            );
             assert_eq!(core.restart_args("gone"), format!("--model opus {DARK}"));
             let core = core.with_settings(Settings::default());
             assert_eq!(core.restart_args(&b.0), DARK);
-            lock(&core.store).set_model_choice(&b, Some("claude-sonnet-5")).unwrap();
-            assert_eq!(core.restart_args(&b.0), format!("--model claude-sonnet-5 {DARK}"), "explicit choice wins");
+            lock(&core.store)
+                .set_model_choice(&b, Some("claude-sonnet-5"))
+                .unwrap();
+            assert_eq!(
+                core.restart_args(&b.0),
+                format!("--model claude-sonnet-5 {DARK}"),
+                "explicit choice wins"
+            );
             lock(&core.store).set_agent_model(&a, Some("claude-opus-5-5"), Some("Opus 5.5"));
-            assert_eq!(core.restart_args(&a.0), DARK, "Default + no Settings default: no --model at all");
+            assert_eq!(
+                core.restart_args(&a.0),
+                DARK,
+                "Default + no Settings default: no --model at all"
+            );
         }
 
         #[test]
@@ -1455,7 +1632,10 @@ mod tests {
                 default_model: Some("opus".into()),
                 ..Settings::default()
             });
-            assert_eq!(core.restart_args(&a.0), format!("--model opus {DARK} --effort high"));
+            assert_eq!(
+                core.restart_args(&a.0),
+                format!("--model opus {DARK} --effort high")
+            );
         }
 
         #[test]
@@ -1474,7 +1654,10 @@ mod tests {
         fn claude_code_theme_follows_the_resolved_hmux_theme() {
             let dir = tempfile::tempdir().unwrap();
             let (core, _, _) = core(&dir);
-            let with = |theme: &str| Settings { theme: theme.into(), ..Settings::default() };
+            let with = |theme: &str| Settings {
+                theme: theme.into(),
+                ..Settings::default()
+            };
             let core = core.with_settings(with("light"));
             assert_eq!(core.launch_args(None), LIGHT);
             let core = core.with_settings(with("nord"));
@@ -1484,8 +1667,16 @@ mod tests {
             assert_eq!(core.launch_args(None), LIGHT, "system follows the OS");
             core.set_system_dark(true);
             assert_eq!(core.launch_args(None), DARK);
-            let core = core.with_settings(Settings { theme: "light".into(), claude_args: "--settings mine.json".into(), ..Settings::default() });
-            assert_eq!(core.launch_args(None), "--settings mine.json", "the user's own --settings wins");
+            let core = core.with_settings(Settings {
+                theme: "light".into(),
+                claude_args: "--settings mine.json".into(),
+                ..Settings::default()
+            });
+            assert_eq!(
+                core.launch_args(None),
+                "--settings mine.json",
+                "the user's own --settings wins"
+            );
         }
 
         #[test]
@@ -1503,7 +1694,11 @@ mod tests {
                 default_model: Some("claude-opus-5-5".into()),
                 ..Settings::default()
             });
-            assert_eq!(core.new_agent_choice().as_deref(), Some("haiku"), "the user's flag wins");
+            assert_eq!(
+                core.new_agent_choice().as_deref(),
+                Some("haiku"),
+                "the user's flag wins"
+            );
         }
 
         #[test]
@@ -1534,7 +1729,14 @@ mod tests {
             let mut sink = RecSink::default();
             core.reconcile_live(&live, now_ms() + 1, &mut sink);
             assert!(sink.0.contains(&(a.0.clone(), Status::Idle)));
-            assert_eq!(Store::load(&core.paths.store).unwrap().agent(&a).unwrap().status, Status::Idle);
+            assert_eq!(
+                Store::load(&core.paths.store)
+                    .unwrap()
+                    .agent(&a)
+                    .unwrap()
+                    .status,
+                Status::Idle
+            );
         }
 
         #[test]
@@ -1639,11 +1841,18 @@ mod tests {
             let mut store = Store::load(&paths.store).unwrap();
             let ws = store.add_workspace("p", dir.path()).unwrap().0;
             let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
-            Fx { state: AppState::new(core, tmux), ws, _dir: dir }
+            Fx {
+                state: AppState::new(core, tmux),
+                ws,
+                _dir: dir,
+            }
         }
 
         fn spawn(f: &Fx) -> (AgentId, String) {
-            let id = f.state.spawn_agent(&f.ws, None, Some(sleep_cmd(None))).unwrap();
+            let id = f
+                .state
+                .spawn_agent(&f.ws, None, Some(sleep_cmd(None)))
+                .unwrap();
             let session = lock(&f.state.store).agent(&id).unwrap().session.clone();
             (id, session)
         }
@@ -1662,7 +1871,10 @@ mod tests {
             f.state.remove_agent(&a.0, &mut sink).unwrap();
             assert_eq!(sink.0, vec![Ev::Removed(a.0.clone())]);
             assert!(!f.state.tmux.has_session(&sa).unwrap());
-            assert!(f.state.tmux.has_session(&sb).unwrap(), "other agents untouched");
+            assert!(
+                f.state.tmux.has_session(&sb).unwrap(),
+                "other agents untouched"
+            );
             assert!(reload(&f).agent(&a).is_none());
             assert!(reload(&f).agent(&b).is_some());
             assert_eq!(lock(&f.state.view).focused_agent, None);
@@ -1697,7 +1909,10 @@ mod tests {
             assert_eq!(sink.0, vec![Ev::Renamed(a.0.clone(), "builder".into())]);
             assert_eq!(reload(&f).agent(&a).unwrap().name, "builder");
             assert!(f.state.rename_agent(&a.0, " ", &mut sink).is_err());
-            assert!(f.state.rename_agent(&a.0, &"x".repeat(41), &mut sink).is_err());
+            assert!(f
+                .state
+                .rename_agent(&a.0, &"x".repeat(41), &mut sink)
+                .is_err());
             assert_eq!(sink.0.len(), 1, "invalid names emit nothing");
             assert_eq!(reload(&f).agent(&a).unwrap().name, "builder");
         }
@@ -1766,7 +1981,10 @@ mod tests {
             let mut sink = RecSink::default();
             f.state.stop_agent(&a.0, &mut sink).unwrap();
             let out = f._dir.path().join("probe");
-            let probe = format!("pwd > {0}; echo $HMUX_AGENT_ID >> {0}; sleep 30", out.display());
+            let probe = format!(
+                "pwd > {0}; echo $HMUX_AGENT_ID >> {0}; sleep 30",
+                out.display()
+            );
             let mut seen = Some("unset".to_string());
             f.state
                 .restart_agent(
@@ -1780,7 +1998,13 @@ mod tests {
                 .unwrap();
             assert_eq!(seen, None, "no Claude session id known yet");
             assert!(f.state.tmux.live_sessions().unwrap().contains(&sa));
-            wait_for(|| std::fs::read_to_string(&out).unwrap_or_default().lines().count() >= 2);
+            wait_for(|| {
+                std::fs::read_to_string(&out)
+                    .unwrap_or_default()
+                    .lines()
+                    .count()
+                    >= 2
+            });
             let text = std::fs::read_to_string(&out).unwrap();
             let cwd = std::fs::canonicalize(f._dir.path()).unwrap();
             let lines: Vec<&str> = text.lines().collect();
@@ -1799,7 +2023,14 @@ mod tests {
             let e = exited.clone();
             let gen = f
                 .state
-                .attach_pane_with(&id.0, &argv, 80, 24, |_| {}, move || e.store(true, Ordering::SeqCst))
+                .attach_pane_with(
+                    &id.0,
+                    &argv,
+                    80,
+                    24,
+                    |_| {},
+                    move || e.store(true, Ordering::SeqCst),
+                )
                 .unwrap();
             (gen, exited)
         }
@@ -1819,7 +2050,10 @@ mod tests {
             assert!(!f.state.detach_gen(&a.0, g1));
             assert_eq!(f.state.pane_gen(&a.0), Some(g2));
             settle();
-            assert!(!ex1.load(Ordering::SeqCst), "deliberately replaced: no pane-exited");
+            assert!(
+                !ex1.load(Ordering::SeqCst),
+                "deliberately replaced: no pane-exited"
+            );
             assert!(!ex2.load(Ordering::SeqCst));
             assert!(f.state.detach_gen(&a.0, g2));
             assert_eq!(f.state.pane_gen(&a.0), None);
@@ -1903,7 +2137,10 @@ mod tests {
             // Documented behaviour: the second stop re-emits Stopped.
             assert_eq!(
                 sink.0,
-                vec![Ev::Status(a.0.clone(), Status::Stopped), Ev::Status(a.0.clone(), Status::Stopped)]
+                vec![
+                    Ev::Status(a.0.clone(), Status::Stopped),
+                    Ev::Status(a.0.clone(), Status::Stopped)
+                ]
             );
         }
 
@@ -1920,7 +2157,9 @@ mod tests {
         }
 
         fn spawn_acp(f: &Fx) -> AgentId {
-            f.state.spawn_agent_kind(&f.ws, None, AgentKind::Acp, None).unwrap()
+            f.state
+                .spawn_agent_kind(&f.ws, None, AgentKind::Acp, None)
+                .unwrap()
         }
 
         #[test]
@@ -1967,7 +2206,9 @@ mod tests {
                 let a = spawn_acp(f);
                 lock(&f.state.store).agent_mut(&a).unwrap().status = Status::Stopped;
                 let mut sink = RecSink::default();
-                f.state.restart_agent(&a.0, |_, _| vec!["never".into()], &mut sink).unwrap();
+                f.state
+                    .restart_agent(&a.0, |_, _| vec!["never".into()], &mut sink)
+                    .unwrap();
                 assert_eq!(sink.0, vec![Ev::Status(a.0.clone(), Status::Idle)]);
             });
         }
@@ -1985,10 +2226,16 @@ mod tests {
         #[test]
         fn open_claude_login_makes_a_terminal_tab() {
             let f = fx();
-            let id = f.state.open_claude_login(&f.ws, std::path::Path::new("/bin/true")).unwrap();
+            let id = f
+                .state
+                .open_claude_login(&f.ws, std::path::Path::new("/bin/true"))
+                .unwrap();
             let st = lock(&f.state.store);
             let a = st.agent(&id).unwrap();
-            assert_eq!((a.kind, a.name.as_str()), (AgentKind::Shell, "Claude login"));
+            assert_eq!(
+                (a.kind, a.name.as_str()),
+                (AgentKind::Shell, "Claude login")
+            );
         }
 
         struct NoAcpSink;
@@ -2010,9 +2257,14 @@ mod tests {
         #[test]
         fn removing_a_workspace_forgets_claude_tabs_without_the_store_locked() {
             let f = fx();
-            let l: crate::acp_runtime::Launcher =
-                Arc::new(|_: &str, _: &Path| Err(crate::acp_runtime::LaunchError::ClaudeNotInstalled));
-            let _ = f.state.acp.set(crate::acp_runtime::AcpRuntime::new(f.state.core.clone(), Arc::new(NoAcpSink), l));
+            let l: crate::acp_runtime::Launcher = Arc::new(|_: &str, _: &Path| {
+                Err(crate::acp_runtime::LaunchError::ClaudeNotInstalled)
+            });
+            let _ = f.state.acp.set(crate::acp_runtime::AcpRuntime::new(
+                f.state.core.clone(),
+                Arc::new(NoAcpSink),
+                l,
+            ));
             spawn_acp(&f);
             let mut sink = RecSink::default();
             f.state.remove_workspace(&f.ws.0, &mut sink).unwrap();
@@ -2042,7 +2294,10 @@ mod tests {
                 let mut sink = RecSink::default();
                 assert!(f.state.stop_agent(&a.0, &mut sink).is_err());
                 assert!(sink.0.is_empty());
-                assert_eq!(lock(&f.state.store).agent(&a).unwrap().status, Status::Running);
+                assert_eq!(
+                    lock(&f.state.store).agent(&a).unwrap().status,
+                    Status::Running
+                );
             });
         }
 
@@ -2060,7 +2315,10 @@ mod tests {
                 .restart_agent(&a.0, |_, r| sleep_cmd(r), &mut sink)
                 .unwrap_err();
             assert!(format!("{e:#}").contains("does not exist"), "{e:#}");
-            assert!(!f.state.tmux.has_session(&sa).unwrap(), "old session was killed");
+            assert!(
+                !f.state.tmux.has_session(&sa).unwrap(),
+                "old session was killed"
+            );
             // No stale NeedsYou until the next reconcile: Stopped now.
             assert_eq!(sink.0, vec![Ev::Status(a.0.clone(), Status::Stopped)]);
             assert_eq!(reload(&f).agent(&a).unwrap().status, Status::Stopped);
@@ -2072,7 +2330,8 @@ mod tests {
             let (a, _) = spawn(&f);
             *lock(&f.state.board_hook) = Some(PathBuf::from("/app/hmux-hook"));
             f.state.with_board_mcp(&a, "");
-            let file = crate::tab_mcp::config_dir(&f.state.paths.data_dir).join(format!("{}.json", a.0));
+            let file =
+                crate::tab_mcp::config_dir(&f.state.paths.data_dir).join(format!("{}.json", a.0));
             assert!(file.exists());
             f.state.remove_agent(&a.0, &mut RecSink::default()).unwrap();
             assert!(!file.exists());
@@ -2121,7 +2380,10 @@ mod tests {
             let (a1, s1) = spawn(&f);
             let (a2, s2) = spawn(&f);
             let other = add_ws(&f, "other");
-            let keep = f.state.spawn_agent(&other, None, Some(sleep_cmd(None))).unwrap();
+            let keep = f
+                .state
+                .spawn_agent(&other, None, Some(sleep_cmd(None)))
+                .unwrap();
             let keep_s = lock(&f.state.store).agent(&keep).unwrap().session.clone();
             let (_, exited) = attach(&f, &a1);
             let mut sink = RecSink::default();
@@ -2137,10 +2399,16 @@ mod tests {
             );
             assert!(!f.state.tmux.has_session(&s1).unwrap());
             assert!(!f.state.tmux.has_session(&s2).unwrap());
-            assert!(f.state.tmux.has_session(&keep_s).unwrap(), "other workspace untouched");
+            assert!(
+                f.state.tmux.has_session(&keep_s).unwrap(),
+                "other workspace untouched"
+            );
             assert!(lock(&f.state.ptys).is_empty(), "pane detached");
             settle();
-            assert!(!exited.load(Ordering::SeqCst), "deliberate detach: no pane-exited");
+            assert!(
+                !exited.load(Ordering::SeqCst),
+                "deliberate detach: no pane-exited"
+            );
             let r = reload(&f);
             assert!(r.workspace(&f.ws).is_none());
             assert!(r.agent(&a1).is_none() && r.agent(&a2).is_none());
@@ -2155,15 +2423,30 @@ mod tests {
             let w3 = add_ws(&f, "three");
             let a = spawn(&f).0;
             lock(&f.state.view).app_active = true;
-            f.state.select_workspace(&f.ws.0, &mut RecSink::default()).unwrap();
-            assert_eq!(lock(&f.state.view).focused_agent.as_deref(), Some(a.0.as_str()));
-            f.state.remove_workspace(&f.ws.0, &mut RecSink::default()).unwrap();
+            f.state
+                .select_workspace(&f.ws.0, &mut RecSink::default())
+                .unwrap();
+            assert_eq!(
+                lock(&f.state.view).focused_agent.as_deref(),
+                Some(a.0.as_str())
+            );
+            f.state
+                .remove_workspace(&f.ws.0, &mut RecSink::default())
+                .unwrap();
             assert_eq!(reload(&f).selected_workspace_id, Some(w2.clone()));
-            assert_eq!(lock(&f.state.view).focused_agent, None, "removed agent unfocused");
+            assert_eq!(
+                lock(&f.state.view).focused_agent,
+                None,
+                "removed agent unfocused"
+            );
             let dto = crate::commands::state_dto(&lock(&f.state.store));
             assert_eq!(dto.selected_workspace_id.as_deref(), Some(w2.0.as_str()));
-            f.state.remove_workspace(&w3.0, &mut RecSink::default()).unwrap();
-            f.state.remove_workspace(&w2.0, &mut RecSink::default()).unwrap();
+            f.state
+                .remove_workspace(&w3.0, &mut RecSink::default())
+                .unwrap();
+            f.state
+                .remove_workspace(&w2.0, &mut RecSink::default())
+                .unwrap();
             assert_eq!(reload(&f).selected_workspace_id, None);
             let dto = crate::commands::state_dto(&lock(&f.state.store));
             assert_eq!(dto.selected_workspace_id, None);
@@ -2226,13 +2509,23 @@ mod tests {
             f.state.select_workspace(&w2.0, &mut sink).unwrap();
             assert_eq!(
                 sink.0,
-                vec![Ev::Status(last.0.clone(), Status::Idle), Ev::WorkspacesChanged]
+                vec![
+                    Ev::Status(last.0.clone(), Status::Idle),
+                    Ev::WorkspacesChanged
+                ]
             );
-            assert_eq!(lock(&f.state.view).focused_agent.as_deref(), Some(last.0.as_str()));
+            assert_eq!(
+                lock(&f.state.view).focused_agent.as_deref(),
+                Some(last.0.as_str())
+            );
             let r = reload(&f);
             assert_eq!(r.selected_workspace_id, Some(w2.clone()));
             assert_eq!(r.agent(&last).unwrap().status, Status::Idle);
-            assert_eq!(r.agent(&first).unwrap().status, Status::Done, "only last agent viewed");
+            assert_eq!(
+                r.agent(&first).unwrap().status,
+                Status::Done,
+                "only last agent viewed"
+            );
 
             // A workspace without agents clears the focus.
             let mut sink = RecSink::default();
@@ -2240,7 +2533,10 @@ mod tests {
             assert_eq!(sink.0, vec![Ev::WorkspacesChanged]);
             assert_eq!(lock(&f.state.view).focused_agent, None);
 
-            assert!(f.state.select_workspace("wnope00", &mut RecSink::default()).is_err());
+            assert!(f
+                .state
+                .select_workspace("wnope00", &mut RecSink::default())
+                .is_err());
             assert_eq!(reload(&f).selected_workspace_id, Some(f.ws.clone()));
         }
 
@@ -2252,10 +2548,19 @@ mod tests {
             let b = add_agent_with(&f, &w2, Status::Idle);
             let mut sink = RecSink::default();
             f.state.set_focused_agent(Some(b.0.clone()), &mut sink);
-            assert!(sink.0.is_empty(), "no workspaces-changed churn on agent clicks");
-            assert_eq!(reload(&f).workspace(&w2).unwrap().last_agent_id, Some(b.clone()));
+            assert!(
+                sink.0.is_empty(),
+                "no workspaces-changed churn on agent clicks"
+            );
+            assert_eq!(
+                reload(&f).workspace(&w2).unwrap().last_agent_id,
+                Some(b.clone())
+            );
             f.state.set_focused_agent(Some(a.0.clone()), &mut sink);
-            assert_eq!(reload(&f).workspace(&w2).unwrap().last_agent_id, Some(a.clone()));
+            assert_eq!(
+                reload(&f).workspace(&w2).unwrap().last_agent_id,
+                Some(a.clone())
+            );
             // Clearing focus keeps the remembered agent.
             f.state.set_focused_agent(None, &mut sink);
             assert_eq!(reload(&f).workspace(&w2).unwrap().last_agent_id, Some(a));
@@ -2271,10 +2576,20 @@ mod tests {
             let id = f.state.create_workspace("", &dir, &mut sink).unwrap();
             assert_eq!(sink.0, vec![Ev::WorkspacesChanged]);
             let r = reload(&f);
-            assert_eq!(r.workspace(&id).unwrap().name, "Scran", "empty name -> base name");
-            assert_eq!(r.selected_workspace_id, Some(id.clone()), "new workspace selected");
+            assert_eq!(
+                r.workspace(&id).unwrap().name,
+                "Scran",
+                "empty name -> base name"
+            );
+            assert_eq!(
+                r.selected_workspace_id,
+                Some(id.clone()),
+                "new workspace selected"
+            );
 
-            f.state.select_workspace(&f.ws.0, &mut RecSink::default()).unwrap();
+            f.state
+                .select_workspace(&f.ws.0, &mut RecSink::default())
+                .unwrap();
             let mut slash = dir.as_os_str().to_owned();
             slash.push("/");
             let mut sink = RecSink::default();
@@ -2286,16 +2601,26 @@ mod tests {
             assert_eq!(sink.0, vec![Ev::WorkspacesChanged]);
             let r = reload(&f);
             assert_eq!(r.workspaces.len(), 2, "no duplicate");
-            assert_eq!(r.workspace(&id).unwrap().name, "Scran", "existing name kept");
+            assert_eq!(
+                r.workspace(&id).unwrap().name,
+                "Scran",
+                "existing name kept"
+            );
             assert_eq!(r.selected_workspace_id, Some(id), "existing one selected");
 
             let named = f._dir.path().join("x");
             std::fs::create_dir(&named).unwrap();
-            let n = f.state.create_workspace("  Mine ", &named, &mut sink).unwrap();
+            let n = f
+                .state
+                .create_workspace("  Mine ", &named, &mut sink)
+                .unwrap();
             assert_eq!(reload(&f).workspace(&n).unwrap().name, "Mine");
             let long = f._dir.path().join("y");
             std::fs::create_dir(&long).unwrap();
-            assert!(f.state.create_workspace(&"x".repeat(41), &long, &mut sink).is_err());
+            assert!(f
+                .state
+                .create_workspace(&"x".repeat(41), &long, &mut sink)
+                .is_err());
             assert!(f
                 .state
                 .create_workspace("", &f._dir.path().join("missing"), &mut sink)
@@ -2307,14 +2632,19 @@ mod tests {
             let f = fx();
             let w2 = add_ws(&f, "two");
             let mut sink = RecSink::default();
-            f.state.rename_workspace(&w2.0, "  Deux ", &mut sink).unwrap();
+            f.state
+                .rename_workspace(&w2.0, "  Deux ", &mut sink)
+                .unwrap();
             assert_eq!(reload(&f).workspace(&w2).unwrap().name, "Deux");
             assert!(f.state.rename_workspace(&w2.0, " ", &mut sink).is_err());
             f.state
                 .reorder_workspaces(&[w2.0.clone(), f.ws.0.clone()], &mut sink)
                 .unwrap();
             assert_eq!(reload(&f).workspaces[0].id, w2);
-            assert!(f.state.reorder_workspaces(std::slice::from_ref(&w2.0), &mut sink).is_err());
+            assert!(f
+                .state
+                .reorder_workspaces(std::slice::from_ref(&w2.0), &mut sink)
+                .is_err());
             assert_eq!(sink.0, vec![Ev::WorkspacesChanged, Ev::WorkspacesChanged]);
         }
 
@@ -2332,7 +2662,10 @@ mod tests {
             let dto = crate::commands::state_dto(&lock(&f.state.store));
             assert_eq!(dto.selected_workspace_id.as_deref(), Some(f.ws.0.as_str()));
             assert_eq!(dto.workspaces[0].last_agent_id, None, "no agents");
-            assert_eq!(dto.workspaces[1].last_agent_id.as_deref(), Some(a.0.as_str()));
+            assert_eq!(
+                dto.workspaces[1].last_agent_id.as_deref(),
+                Some(a.0.as_str())
+            );
             let v = serde_json::to_value(&dto).unwrap();
             assert!(v.get("selectedWorkspaceId").is_some());
             assert!(v["workspaces"][1].get("lastAgentId").is_some());
@@ -2374,7 +2707,10 @@ mod tests {
         fn reading(t: u64, pct: f64) -> Usage {
             Usage {
                 five_hour: None,
-                seven_day: Some(UsageWindow { pct, resets_at: Some(T / 1000 + 86_400) }),
+                seven_day: Some(UsageWindow {
+                    pct,
+                    resets_at: Some(T / 1000 + 86_400),
+                }),
                 observed_ms: t,
                 source: UsageSource::Statusline,
             }
@@ -2418,7 +2754,14 @@ mod tests {
             core.start_usage_history();
             assert!(core.history.get().is_none());
             assert!(core.apply_usage(reading(T, 12.0)));
-            assert_eq!(usage::load(&core.paths.usage).unwrap().seven_day.unwrap().pct, 12.0);
+            assert_eq!(
+                usage::load(&core.paths.usage)
+                    .unwrap()
+                    .seven_day
+                    .unwrap()
+                    .pct,
+                12.0
+            );
         }
 
         #[test]

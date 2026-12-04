@@ -51,7 +51,14 @@ pub trait TicketHost: Send + Sync {
     /// Alert the owner about `agent_id`'s tab: a banner or a toast as
     /// Settings and the view allow, always recorded in the notification
     /// center. `ticket` makes a click open that ticket instead of the tab.
-    fn alert(&self, agent_id: &str, title: String, body: String, kind: &str, ticket: Option<TicketRef>);
+    fn alert(
+        &self,
+        agent_id: &str,
+        title: String,
+        body: String,
+        kind: &str,
+        ticket: Option<TicketRef>,
+    );
     /// The pending chat confirms changed; `pending` is the full list.
     fn confirms_changed(&self, pending: &[ConfirmRequest]);
     fn board_changed(&self, project: &str);
@@ -163,7 +170,9 @@ impl TicketHost for AppTicketHost {
     }
 
     fn set_model(&self, agent_id: &str, model: &str) -> anyhow::Result<()> {
-        self.rt()?.set_model(agent_id, model).map_err(|e| anyhow!("{e}"))
+        self.rt()?
+            .set_model(agent_id, model)
+            .map_err(|e| anyhow!("{e}"))
     }
 
     fn stop_agent(&self, agent_id: &str) {
@@ -212,7 +221,14 @@ impl TicketHost for AppTicketHost {
         self.alert(agent_id, title, ticket.title.clone(), kind, Some(tref));
     }
 
-    fn alert(&self, agent_id: &str, title: String, body: String, kind: &str, ticket: Option<TicketRef>) {
+    fn alert(
+        &self,
+        agent_id: &str,
+        title: String,
+        body: String,
+        kind: &str,
+        ticket: Option<TicketRef>,
+    ) {
         let app_state = self.state();
         let (banners, sound) = {
             let s = lock(&app_state.settings);
@@ -259,7 +275,10 @@ impl TicketHost for AppTicketHost {
 
     fn confirms_changed(&self, pending: &[ConfirmRequest]) {
         let confirms: Vec<_> = pending.iter().map(super::commands::confirm_dto).collect();
-        if let Err(e) = self.app.emit("board-confirms", json!({ "confirms": confirms })) {
+        if let Err(e) = self
+            .app
+            .emit("board-confirms", json!({ "confirms": confirms }))
+        {
             eventlog::log(format!("emit board-confirms failed: {e}"));
         }
     }
@@ -276,7 +295,9 @@ impl TicketHost for AppTicketHost {
     fn set_needs_you(&self, agent_id: &str, on: bool) {
         let state = self.state();
         // A terminal Claude tab asks from inside a tool call: its turn goes on.
-        let terminal = lock(&state.store).agent(&AgentId(agent_id.to_string())).is_some_and(|a| a.kind == AgentKind::Claude);
+        let terminal = lock(&state.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .is_some_and(|a| a.kind == AgentKind::Claude);
         let status = match (on, terminal, self.rt().map(|rt| rt.state(agent_id))) {
             (true, _, _) => Status::NeedsYou,
             (false, true, _) | (false, _, Ok(AcpTabState::Running)) => Status::Running,
@@ -299,13 +320,20 @@ impl TicketHost for AppTicketHost {
 
 /// The title and kind of the owner's alert when `ticket` reaches `state`, and
 /// the ref a click opens. None: that state does not alert.
-pub(super) fn ticket_alert(project: &str, ticket: &Ticket, state: TicketState) -> Option<(String, &'static str, TicketRef)> {
+pub(super) fn ticket_alert(
+    project: &str,
+    ticket: &Ticket,
+    state: TicketState,
+) -> Option<(String, &'static str, TicketRef)> {
     let (title, kind) = match state {
         TicketState::Blocked => (format!("T-{} needs you", ticket.id), "needs-you"),
         TicketState::Review => (format!("T-{} is ready for review", ticket.id), "done"),
         _ => return None,
     };
-    let tref = TicketRef { workspace_id: project.to_string(), ticket_id: ticket.id };
+    let tref = TicketRef {
+        workspace_id: project.to_string(),
+        ticket_id: ticket.id,
+    };
     Some((title, kind, tref))
 }
 
@@ -340,7 +368,10 @@ mod tests {
 
     #[test]
     fn ticket_alert_titles() {
-        let r = TicketRef { workspace_id: "w1".into(), ticket_id: 4 };
+        let r = TicketRef {
+            workspace_id: "w1".into(),
+            ticket_id: 4,
+        };
         assert_eq!(
             ticket_alert("w1", &ticket(4), TicketState::Blocked),
             Some(("T-4 needs you".to_string(), "needs-you", r.clone()))
@@ -349,6 +380,9 @@ mod tests {
             ticket_alert("w1", &ticket(4), TicketState::Review),
             Some(("T-4 is ready for review".to_string(), "done", r))
         );
-        assert_eq!(ticket_alert("w1", &ticket(4), TicketState::InProgress), None);
+        assert_eq!(
+            ticket_alert("w1", &ticket(4), TicketState::InProgress),
+            None
+        );
     }
 }

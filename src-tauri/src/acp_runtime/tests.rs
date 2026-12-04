@@ -131,7 +131,13 @@ fn update(sid: &str, u: Value) -> Value {
 }
 
 /// Runs one scripted adapter on the given pipe ends until its stdin closes.
-fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeReader, mut out: std::io::PipeWriter, mut err: std::io::PipeWriter) {
+fn fake_adapter(
+    script: Script,
+    seen: Arc<Mutex<Seen>>,
+    input: std::io::PipeReader,
+    mut out: std::io::PipeWriter,
+    mut err: std::io::PipeWriter,
+) {
     std::thread::spawn(move || {
         let sid = "sess-1";
         let mut prompt_id: Option<Value> = None;
@@ -152,7 +158,12 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                 s.methods.push(meth.clone());
                 if meth == "session/prompt" {
                     s.last_prompt = Some(m["params"]["prompt"].clone());
-                    s.prompt_texts.push(m["params"]["prompt"][0]["text"].as_str().unwrap_or_default().to_string());
+                    s.prompt_texts.push(
+                        m["params"]["prompt"][0]["text"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
+                    );
                 }
             }
             let id = m.get("id").cloned();
@@ -166,7 +177,10 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                 (Some("_session/steering"), Some(id)) => {
                     lock(&seen).steers.push(m["params"].clone());
                     if let Some(msg) = &script.steer_error {
-                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": msg}}));
+                        send(
+                            &mut out,
+                            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": msg}}),
+                        );
                         continue;
                     }
                     let outcome = match &script.steer_outcome {
@@ -178,7 +192,10 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                     if outcome == "promptRequired" {
                         result["reason"] = json!("noRunningTurn");
                     }
-                    send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": result}));
+                    send(
+                        &mut out,
+                        json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                    );
                 }
                 (Some("session/new"), Some(id)) | (Some("session/load"), Some(id)) => {
                     if script.init_delay_ms > 0 {
@@ -187,16 +204,43 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                     lock(&seen).session_params = Some(m["params"].clone());
                     lock(&seen).all_session_params.push(m["params"].clone());
                     if script.logged_out {
-                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "Authentication required"}}));
+                        send(
+                            &mut out,
+                            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "Authentication required"}}),
+                        );
                     } else if method.as_deref() == Some("session/load") {
-                        send(&mut out, update(sid, json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "old question"}})));
-                        send(&mut out, update(sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "old answer"}})));
-                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {"configOptions": cfg}}));
+                        send(
+                            &mut out,
+                            update(
+                                sid,
+                                json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "old question"}}),
+                            ),
+                        );
+                        send(
+                            &mut out,
+                            update(
+                                sid,
+                                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "old answer"}}),
+                            ),
+                        );
+                        send(
+                            &mut out,
+                            json!({"jsonrpc": "2.0", "id": id, "result": {"configOptions": cfg}}),
+                        );
                     } else {
-                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {"sessionId": sid, "configOptions": cfg}}));
+                        send(
+                            &mut out,
+                            json!({"jsonrpc": "2.0", "id": id, "result": {"sessionId": sid, "configOptions": cfg}}),
+                        );
                     }
                     if !script.commands.is_empty() {
-                        send(&mut out, update(sid, json!({"sessionUpdate": "available_commands_update", "availableCommands": script.commands})));
+                        send(
+                            &mut out,
+                            update(
+                                sid,
+                                json!({"sessionUpdate": "available_commands_update", "availableCommands": script.commands}),
+                            ),
+                        );
                     }
                     for u in &script.usage {
                         let mut u = u.clone();
@@ -208,11 +252,17 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                     lock(&seen).set_config = Some(m["params"].clone());
                     lock(&seen).set_configs.push(m["params"].clone());
                     if let Some(msg) = &script.config_error {
-                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": msg}}));
+                        send(
+                            &mut out,
+                            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": msg}}),
+                        );
                         continue;
                     }
                     if script.config_noop {
-                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {"configOptions": cfg}}));
+                        send(
+                            &mut out,
+                            json!({"jsonrpc": "2.0", "id": id, "result": {"configOptions": cfg}}),
+                        );
                         continue;
                     }
                     if script.config_delay_ms > 0 {
@@ -226,13 +276,25 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                             o["currentValue"] = m["params"]["value"].clone();
                         }
                     }
-                    send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {"configOptions": cfg}}));
-                    send(&mut out, update(sid, json!({"sessionUpdate": "config_option_update", "configOptions": cfg})));
+                    send(
+                        &mut out,
+                        json!({"jsonrpc": "2.0", "id": id, "result": {"configOptions": cfg}}),
+                    );
+                    send(
+                        &mut out,
+                        update(
+                            sid,
+                            json!({"sessionUpdate": "config_option_update", "configOptions": cfg}),
+                        ),
+                    );
                 }
                 (Some("session/set_mode"), Some(id)) => {
                     lock(&seen).set_mode = Some(m["params"].clone());
                     if script.mode_error {
-                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "mode not allowed"}}));
+                        send(
+                            &mut out,
+                            json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "mode not allowed"}}),
+                        );
                     } else {
                         send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {}}));
                     }
@@ -245,7 +307,10 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                             let mut w = out.try_clone().unwrap();
                             std::thread::spawn(move || {
                                 std::thread::sleep(Duration::from_millis(ms));
-                                send(&mut w, json!({"jsonrpc": "2.0", "id": first, "result": {"stopReason": "end_turn"}}));
+                                send(
+                                    &mut w,
+                                    json!({"jsonrpc": "2.0", "id": first, "result": {"stopReason": "end_turn"}}),
+                                );
                             });
                         }
                         None => queued_ids.push(id),
@@ -261,43 +326,79 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                     if script.two_permissions {
                         perm_sent = true;
                         for (rid, tool) in [(900, "Bash"), (901, "Write")] {
-                            send(&mut out, json!({"jsonrpc": "2.0", "id": rid, "method": "session/request_permission", "params": {
+                            send(
+                                &mut out,
+                                json!({"jsonrpc": "2.0", "id": rid, "method": "session/request_permission", "params": {
                                 "sessionId": sid, "toolCall": {"toolCallId": format!("t{rid}"), "title": format!("{tool} secret-command --token abc")},
-                                "options": [{"optionId": "allow-once", "name": "Yes", "kind": "allow_once"}]}}));
+                                "options": [{"optionId": "allow-once", "name": "Yes", "kind": "allow_once"}]}}),
+                            );
                         }
                     } else if let Some(q) = &script.question {
-                        send(&mut out, json!({"jsonrpc": "2.0", "id": 950, "method": "elicitation/create", "params": q}));
+                        send(
+                            &mut out,
+                            json!({"jsonrpc": "2.0", "id": 950, "method": "elicitation/create", "params": q}),
+                        );
                     } else if script.permission {
                         perm_sent = true;
-                        send(&mut out, update(sid, json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Write a.txt",
-                            "_meta": {"claudeCode": {"toolName": "Write"}}, "status": "pending"})));
-                        send(&mut out, json!({"jsonrpc": "2.0", "id": 900, "method": "session/request_permission", "params": {
+                        send(
+                            &mut out,
+                            update(
+                                sid,
+                                json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Write a.txt",
+                            "_meta": {"claudeCode": {"toolName": "Write"}}, "status": "pending"}),
+                            ),
+                        );
+                        send(
+                            &mut out,
+                            json!({"jsonrpc": "2.0", "id": 900, "method": "session/request_permission", "params": {
                             "sessionId": sid, "toolCall": {"toolCallId": "t1", "title": "Write a.txt"},
                             "options": [{"optionId": "allow-once", "name": "Yes", "kind": "allow_once"},
-                                        {"optionId": "reject", "name": "No", "kind": "reject_once"}]}}));
+                                        {"optionId": "reject", "name": "No", "kind": "reject_once"}]}}),
+                        );
                     } else if !script.hang {
                         if script.reply_delay_ms > 0 {
                             std::thread::sleep(Duration::from_millis(script.reply_delay_ms));
                         }
-                        send(&mut out, update(sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": script.reply.clone().unwrap_or_else(|| "hello".into())}})));
-                        send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}}));
+                        send(
+                            &mut out,
+                            update(
+                                sid,
+                                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": script.reply.clone().unwrap_or_else(|| "hello".into())}}),
+                            ),
+                        );
+                        send(
+                            &mut out,
+                            json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}}),
+                        );
                         prompt_id = None;
                     }
                 }
                 (Some("session/cancel"), None) => {
                     if let Some(pid) = prompt_id.take() {
-                        send(&mut out, json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "cancelled"}}));
+                        send(
+                            &mut out,
+                            json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "cancelled"}}),
+                        );
                     }
                     for q in queued_ids.drain(..) {
-                        send(&mut out, json!({"jsonrpc": "2.0", "id": q, "result": {"stopReason": "cancelled"}}));
+                        send(
+                            &mut out,
+                            json!({"jsonrpc": "2.0", "id": q, "result": {"stopReason": "cancelled"}}),
+                        );
                     }
                 }
-                (None, Some(id)) if script.two_permissions && (id == json!(900) || id == json!(901)) => {
+                (None, Some(id))
+                    if script.two_permissions && (id == json!(900) || id == json!(901)) =>
+                {
                     let mut seen = lock(&seen);
-                    seen.permission_answers.push(json!({"id": id, "result": m["result"].clone()}));
+                    seen.permission_answers
+                        .push(json!({"id": id, "result": m["result"].clone()}));
                     if seen.permission_answers.len() == 2 {
                         if let Some(pid) = prompt_id.take() {
-                            send(&mut out, json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}}));
+                            send(
+                                &mut out,
+                                json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}}),
+                            );
                         }
                     }
                 }
@@ -305,8 +406,17 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                     lock(&seen).question_answers.push(m["result"].clone());
                     if m["result"]["action"] != "cancel" {
                         if let Some(pid) = prompt_id.take() {
-                            send(&mut out, update(sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "answered"}})));
-                            send(&mut out, json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}}));
+                            send(
+                                &mut out,
+                                update(
+                                    sid,
+                                    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "answered"}}),
+                                ),
+                            );
+                            send(
+                                &mut out,
+                                json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}}),
+                            );
                         }
                     }
                 }
@@ -315,12 +425,30 @@ fn fake_adapter(script: Script, seen: Arc<Mutex<Seen>>, input: std::io::PipeRead
                     perm_sent = false;
                     if let Some(pid) = prompt_id.take() {
                         if m["result"]["outcome"]["outcome"] == "selected" {
-                            send(&mut out, update(sid, json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed",
-                                "content": [{"type": "content", "content": {"type": "text", "text": "ok"}}]})));
-                            send(&mut out, update(sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "written"}})));
-                            send(&mut out, json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}}));
+                            send(
+                                &mut out,
+                                update(
+                                    sid,
+                                    json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed",
+                                "content": [{"type": "content", "content": {"type": "text", "text": "ok"}}]}),
+                                ),
+                            );
+                            send(
+                                &mut out,
+                                update(
+                                    sid,
+                                    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "written"}}),
+                                ),
+                            );
+                            send(
+                                &mut out,
+                                json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}}),
+                            );
                         } else {
-                            send(&mut out, json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "cancelled"}}));
+                            send(
+                                &mut out,
+                                json!({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "cancelled"}}),
+                            );
                         }
                     }
                 }
@@ -334,10 +462,16 @@ fn launcher(script: Script) -> (Launcher, Fake) {
     let seen = Arc::new(Mutex::new(Seen::default()));
     let launches = Arc::new(AtomicUsize::new(0));
     let killed = Arc::new(AtomicBool::new(false));
-    let fake = Fake { seen: seen.clone(), launches: launches.clone(), killed: killed.clone() };
+    let fake = Fake {
+        seen: seen.clone(),
+        launches: launches.clone(),
+        killed: killed.clone(),
+    };
     let l: Launcher = Arc::new(move |agent: &str, cwd: &Path| {
         launches.fetch_add(1, Ordering::SeqCst);
-        lock(&seen).cwds.push((agent.to_string(), cwd.to_path_buf()));
+        lock(&seen)
+            .cwds
+            .push((agent.to_string(), cwd.to_path_buf()));
         let mut script = script.clone();
         if script.sub_hang && agent != script.lead_id {
             script.hang = true;
@@ -479,30 +613,55 @@ fn fx(script: Script) -> Fx {
     let ws: WorkspaceId = store.add_workspace("p", dir.path()).unwrap().0;
     let id = store.add_acp_agent(&ws, None, "claude").unwrap();
     let banners = Arc::new(Banners::default());
-    let core = Arc::new(CoreState::new(store, paths, Box::new(RecNotify(banners.clone()))));
+    let core = Arc::new(CoreState::new(
+        store,
+        paths,
+        Box::new(RecNotify(banners.clone())),
+    ));
     // Most tests cover hmux's own isolation and remembered picks; the setup-on tests switch it back on.
-    core.update_settings(hmux_core::settings::Settings { use_default_settings: false, ..core.settings() }).unwrap();
+    core.update_settings(hmux_core::settings::Settings {
+        use_default_settings: false,
+        ..core.settings()
+    })
+    .unwrap();
     let sink = Arc::new(RecSink::default());
-    let (l, fake) = launcher(Script { lead_id: id.0.clone(), ..script });
+    let (l, fake) = launcher(Script {
+        lead_id: id.0.clone(),
+        ..script
+    });
     let rt = AcpRuntime::new(core.clone(), sink.clone(), l);
     // The older tests keep their subagents up after they finish; the tidy tests switch it back on.
     rt.set_auto_tidy(false);
     // The tidy tests stop a subagent as soon as it is idle unless they say otherwise.
     rt.set_tidy_delays(0, 0);
     rt.set_keep_chips(true);
-    Fx { rt, core, sink, banners, fake, id: id.0, _dir: dir }
+    Fx {
+        rt,
+        core,
+        sink,
+        banners,
+        fake,
+        id: id.0,
+        _dir: dir,
+    }
 }
 
 fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
     let start = Instant::now();
     while !f() {
-        assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "timed out waiting for {what}"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
 
 fn status(f: &Fx) -> Status {
-    lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().status
+    lock(&f.core.store)
+        .agent(&AgentId(f.id.clone()))
+        .unwrap()
+        .status
 }
 
 fn texts(f: &Fx) -> Vec<String> {
@@ -523,35 +682,77 @@ fn prompt_streams_reply_and_ends_done() {
     wait_for("reply", || texts(&f) == ["hi", "hello"]);
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
     wait_for("done", || status(&f) == Status::Done);
-    assert!(lock(&f.sink.statuses).iter().any(|(_, s)| *s == Status::Running));
+    assert!(lock(&f.sink.statuses)
+        .iter()
+        .any(|(_, s)| *s == Status::Running));
     // The status turns Done just before the Finished banner is posted: wait for it.
     // (One lock per assertion: re-locking for the message deadlocks on failure.)
     wait_for("Finished banner", || !lock(&f.banners.0).is_empty());
     let banners = lock(&f.banners.0).clone();
     assert_eq!(banners.len(), 1, "one Finished banner: {banners:?}");
     let seen = lock(&f.fake.seen);
-    assert_eq!(seen.methods, ["initialize", "session/new", "session/set_mode", "session/prompt"]);
+    assert_eq!(
+        seen.methods,
+        [
+            "initialize",
+            "session/new",
+            "session/set_mode",
+            "session/prompt"
+        ]
+    );
     let p = seen.session_params.as_ref().unwrap();
-    assert_eq!(p["_meta"]["claudeCode"]["options"]["settingSources"], json!([]));
-    let stored = lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.clone().unwrap();
+    assert_eq!(
+        p["_meta"]["claudeCode"]["options"]["settingSources"],
+        json!([])
+    );
+    let stored = lock(&f.core.store)
+        .agent(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .clone()
+        .unwrap();
     assert_eq!(stored.session_id.as_deref(), Some("sess-1"));
     assert!(f.sink.blocks.load(Ordering::SeqCst) >= 2);
 }
 
 #[test]
 fn permission_request_sets_needs_you_and_answer_resumes() {
-    let f = fx(Script { permission: true, ..Script::default() });
+    let f = fx(Script {
+        permission: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "write it").unwrap();
-    wait_for("permission card", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
-    let AcpTabState::Permission { request_id, title, options } = f.rt.state(&f.id) else { unreachable!() };
+    wait_for("permission card", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Permission { .. })
+    });
+    let AcpTabState::Permission {
+        request_id,
+        title,
+        options,
+    } = f.rt.state(&f.id)
+    else {
+        unreachable!()
+    };
     assert_eq!(title, "Write a.txt");
-    assert_eq!(options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["allow-once", "reject"]);
+    assert_eq!(
+        options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+        ["allow-once", "reject"]
+    );
     wait_for("needs you", || status(&f) == Status::NeedsYou);
-    assert!(matches!(f.rt.answer_permission(&f.id, "nope", "allow-once"), Err(AcpError::NoSuchPermission)));
-    f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
-    wait_for("written", || texts(&f).last().map(String::as_str) == Some("written"));
+    assert!(matches!(
+        f.rt.answer_permission(&f.id, "nope", "allow-once"),
+        Err(AcpError::NoSuchPermission)
+    ));
+    f.rt.answer_permission(&f.id, &request_id, "allow-once")
+        .unwrap();
+    wait_for("written", || {
+        texts(&f).last().map(String::as_str) == Some("written")
+    });
     wait_for("done", || status(&f) == Status::Done);
-    assert_eq!(lock(&f.fake.seen).permission_answers, [json!({"outcome": {"outcome": "selected", "optionId": "allow-once"}})]);
+    assert_eq!(
+        lock(&f.fake.seen).permission_answers,
+        [json!({"outcome": {"outcome": "selected", "optionId": "allow-once"}})]
+    );
 }
 
 fn ticket_events(f: &Fx) -> Vec<String> {
@@ -560,15 +761,32 @@ fn ticket_events(f: &Fx) -> Vec<String> {
 
 #[test]
 fn sink_sees_turn_end_and_permission() {
-    let f = fx(Script { permission: true, ..Script::default() });
+    let f = fx(Script {
+        permission: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "write it").unwrap();
-    wait_for("permission card", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
-    wait_for("opened", || ticket_events(&f) == [format!("permission_opened {}", f.id)]);
-    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
-    f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
+    wait_for("permission card", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Permission { .. })
+    });
+    wait_for("opened", || {
+        ticket_events(&f) == [format!("permission_opened {}", f.id)]
+    });
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else {
+        unreachable!()
+    };
+    f.rt.answer_permission(&f.id, &request_id, "allow-once")
+        .unwrap();
     wait_for("turn end", || ticket_events(&f).len() == 3);
     let id = &f.id;
-    assert_eq!(ticket_events(&f), [format!("permission_opened {id}"), format!("permission_closed {id}"), format!("turn_ended {id} false")]);
+    assert_eq!(
+        ticket_events(&f),
+        [
+            format!("permission_opened {id}"),
+            format!("permission_closed {id}"),
+            format!("turn_ended {id} false")
+        ]
+    );
     // Settled: nothing more arrives for that one turn.
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(ticket_events(&f).len(), 3);
@@ -576,108 +794,220 @@ fn sink_sees_turn_end_and_permission() {
 
 #[test]
 fn turn_ended_not_fired_when_queue_continues() {
-    let f = fx(Script { permission: true, ..Script::default() });
+    let f = fx(Script {
+        permission: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "first").unwrap();
-    wait_for("permission", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    wait_for("permission", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Permission { .. })
+    });
     f.rt.prompt(&f.id, "second").unwrap();
-    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
-    f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else {
+        unreachable!()
+    };
+    f.rt.answer_permission(&f.id, &request_id, "allow-once")
+        .unwrap();
     // The queued message goes out and asks for its own permission.
     wait_for("second sent", || prompt_texts(&f) == ["first", "second"]);
-    wait_for("second card", || ticket_events(&f).iter().filter(|e| e.starts_with("permission_opened")).count() == 2);
-    assert!(!ticket_events(&f).iter().any(|e| e.starts_with("turn_ended")), "first turn handed straight on: {:?}", ticket_events(&f));
+    wait_for("second card", || {
+        ticket_events(&f)
+            .iter()
+            .filter(|e| e.starts_with("permission_opened"))
+            .count()
+            == 2
+    });
+    assert!(
+        !ticket_events(&f)
+            .iter()
+            .any(|e| e.starts_with("turn_ended")),
+        "first turn handed straight on: {:?}",
+        ticket_events(&f)
+    );
     if let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) {
-        f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
+        f.rt.answer_permission(&f.id, &request_id, "allow-once")
+            .unwrap();
     }
-    wait_for("turn end", || ticket_events(&f).iter().any(|e| e.starts_with("turn_ended")));
+    wait_for("turn end", || {
+        ticket_events(&f)
+            .iter()
+            .any(|e| e.starts_with("turn_ended"))
+    });
     std::thread::sleep(Duration::from_millis(100));
-    let n = ticket_events(&f).iter().filter(|e| e.starts_with("turn_ended")).count();
+    let n = ticket_events(&f)
+        .iter()
+        .filter(|e| e.starts_with("turn_ended"))
+        .count();
     assert_eq!(n, 1, "{:?}", ticket_events(&f));
 }
 
 #[test]
 fn sink_sees_cancelled_permission_close_once() {
-    let f = fx(Script { permission: true, ..Script::default() });
+    let f = fx(Script {
+        permission: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "write it").unwrap();
-    wait_for("permission card", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    wait_for("permission card", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Permission { .. })
+    });
     f.rt.cancel(&f.id);
-    wait_for("turn end", || ticket_events(&f).iter().any(|e| e.starts_with("turn_ended")));
+    wait_for("turn end", || {
+        ticket_events(&f)
+            .iter()
+            .any(|e| e.starts_with("turn_ended"))
+    });
     std::thread::sleep(Duration::from_millis(100));
     let ev = ticket_events(&f);
-    assert_eq!(ev.iter().filter(|e| e.starts_with("permission_closed")).count(), 1, "{ev:?}");
-    assert_eq!(ev.iter().filter(|e| e.starts_with("turn_ended")).count(), 1, "{ev:?}");
+    assert_eq!(
+        ev.iter()
+            .filter(|e| e.starts_with("permission_closed"))
+            .count(),
+        1,
+        "{ev:?}"
+    );
+    assert_eq!(
+        ev.iter().filter(|e| e.starts_with("turn_ended")).count(),
+        1,
+        "{ev:?}"
+    );
 }
 
 #[test]
 fn sink_sees_adapter_exit_but_not_a_requested_stop() {
-    let f = fx(Script { crash_with: Some("boom: adapter died".into()), ..Script::default() });
+    let f = fx(Script {
+        crash_with: Some("boom: adapter died".into()),
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
-    wait_for("exit event", || ticket_events(&f).iter().any(|e| e.starts_with("tab_exited")));
+    wait_for("exit event", || {
+        ticket_events(&f)
+            .iter()
+            .any(|e| e.starts_with("tab_exited"))
+    });
     let ev = ticket_events(&f);
-    assert!(ev.iter().any(|e| e.starts_with(&format!("tab_exited {} ", f.id)) && e.contains("boom: adapter died")), "{ev:?}");
+    assert!(
+        ev.iter()
+            .any(|e| e.starts_with(&format!("tab_exited {} ", f.id))
+                && e.contains("boom: adapter died")),
+        "{ev:?}"
+    );
     let g = fx(Script::default());
     g.rt.prompt(&g.id, "hi").unwrap();
     wait_for("ready", || g.rt.state(&g.id) == AcpTabState::Ready);
     g.rt.stop(&g.id);
     std::thread::sleep(Duration::from_millis(100));
-    assert!(!ticket_events(&g).iter().any(|e| e.starts_with("tab_exited")), "{:?}", ticket_events(&g));
+    assert!(
+        !ticket_events(&g)
+            .iter()
+            .any(|e| e.starts_with("tab_exited")),
+        "{:?}",
+        ticket_events(&g)
+    );
 }
 
 #[test]
 fn cancel_answers_open_permission_as_cancelled() {
-    let f = fx(Script { permission: true, ..Script::default() });
+    let f = fx(Script {
+        permission: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "write it").unwrap();
-    wait_for("permission card", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    wait_for("permission card", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Permission { .. })
+    });
     f.rt.cancel(&f.id);
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
-    assert_eq!(lock(&f.fake.seen).permission_answers, [json!({"outcome": {"outcome": "cancelled"}})]);
+    assert_eq!(
+        lock(&f.fake.seen).permission_answers,
+        [json!({"outcome": {"outcome": "cancelled"}})]
+    );
     assert_ne!(status(&f), Status::NeedsYou);
 }
 
 #[test]
 fn stop_keeps_queued_prompts_waiting_instead_of_sending_them() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "one").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.prompt(&f.id, "two").unwrap();
     f.rt.cancel(&f.id);
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
     std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(lock(&f.fake.seen).methods.iter().filter(|m| *m == "session/prompt").count(), 1);
+    assert_eq!(
+        lock(&f.fake.seen)
+            .methods
+            .iter()
+            .filter(|m| *m == "session/prompt")
+            .count(),
+        1
+    );
     assert_eq!(queued_texts(&f), ["two"]);
 }
 
 #[test]
 fn adapter_exit_mid_turn_stops_with_stderr_tail() {
-    let f = fx(Script { crash_with: Some("boom: adapter died".into()), ..Script::default() });
+    let f = fx(Script {
+        crash_with: Some("boom: adapter died".into()),
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
-    wait_for("crashed", || matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
-    let AcpTabState::Crashed { stderr_tail } = f.rt.state(&f.id) else { unreachable!() };
+    wait_for("crashed", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. })
+    });
+    let AcpTabState::Crashed { stderr_tail } = f.rt.state(&f.id) else {
+        unreachable!()
+    };
     assert!(stderr_tail.contains("boom: adapter died"), "{stderr_tail}");
     wait_for("stopped", || status(&f) == Status::Stopped);
     f.rt.prompt(&f.id, "again").unwrap();
-    assert_eq!(f.fake.launches.load(Ordering::SeqCst), 2, "a prompt after a crash starts a new adapter");
+    assert_eq!(
+        f.fake.launches.load(Ordering::SeqCst),
+        2,
+        "a prompt after a crash starts a new adapter"
+    );
 }
 
 #[test]
 fn opening_a_stopped_tab_restarts_it_and_it_is_no_longer_stopped() {
-    let f = fx(Script { load: true, ..Script::default() });
+    let f = fx(Script {
+        load: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
-    wait_for("reply", || f.rt.state(&f.id) == AcpTabState::Ready && texts(&f).len() == 2);
+    wait_for("reply", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && texts(&f).len() == 2
+    });
     // The Stop button: the adapter ends and the tab is marked Stopped (by the app layer).
     f.rt.stop(&f.id);
-    lock(&f.core.store).agent_mut(&AgentId(f.id.clone())).unwrap().status = Status::Stopped;
-    wait_for("adapter ended", || f.rt.state(&f.id) == AcpTabState::NotStarted);
-    assert!(f.rt.resume(&f.id), "opening it loads its conversation with a fresh adapter");
+    lock(&f.core.store)
+        .agent_mut(&AgentId(f.id.clone()))
+        .unwrap()
+        .status = Status::Stopped;
+    wait_for("adapter ended", || {
+        f.rt.state(&f.id) == AcpTabState::NotStarted
+    });
+    assert!(
+        f.rt.resume(&f.id),
+        "opening it loads its conversation with a fresh adapter"
+    );
     wait_for("running again", || f.rt.state(&f.id) == AcpTabState::Ready);
     wait_for("not stopped", || status(&f) == Status::Idle);
 }
 
 #[test]
 fn auth_required_sets_not_logged_in_without_alert() {
-    let f = fx(Script { logged_out: true, ..Script::default() });
+    let f = fx(Script {
+        logged_out: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
-    wait_for("not logged in", || f.rt.state(&f.id) == AcpTabState::NotLoggedIn);
+    wait_for("not logged in", || {
+        f.rt.state(&f.id) == AcpTabState::NotLoggedIn
+    });
     wait_for("idle", || status(&f) == Status::Idle);
     let banners = lock(&f.banners.0).clone();
     assert!(banners.is_empty(), "{banners:?}");
@@ -691,7 +1021,11 @@ fn claude_not_installed_is_its_own_state() {
     let mut store = Store::load(&paths.store).unwrap();
     let ws = store.add_workspace("p", dir.path()).unwrap().0;
     let id = store.add_acp_agent(&ws, None, "claude").unwrap().0;
-    let core = Arc::new(CoreState::new(store, paths, Box::new(RecNotify(Arc::new(Banners::default())))));
+    let core = Arc::new(CoreState::new(
+        store,
+        paths,
+        Box::new(RecNotify(Arc::new(Banners::default()))),
+    ));
     let l: Launcher = Arc::new(|_: &str, _: &Path| Err(LaunchError::ClaudeNotInstalled));
     let rt = AcpRuntime::new(core, Arc::new(RecSink::default()), l);
     rt.prompt(&id, "hi").unwrap();
@@ -700,7 +1034,10 @@ fn claude_not_installed_is_its_own_state() {
 
 #[test]
 fn remove_kills_adapter_and_drops_events() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.forget(&f.id);
@@ -711,17 +1048,32 @@ fn remove_kills_adapter_and_drops_events() {
 
 #[test]
 fn restart_loads_stored_session_when_supported() {
-    let f = fx(Script { load: true, ..Script::default() });
+    let f = fx(Script {
+        load: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "first").unwrap();
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
     f.rt.stop(&f.id);
     f.rt.prompt(&f.id, "second").unwrap();
-    wait_for("second reply", || texts(&f).last().map(String::as_str) == Some("hello") && texts(&f).contains(&"second".to_string()));
+    wait_for("second reply", || {
+        texts(&f).last().map(String::as_str) == Some("hello")
+            && texts(&f).contains(&"second".to_string())
+    });
     let seen = lock(&f.fake.seen);
-    assert_eq!(seen.methods.iter().filter(|m| *m == "session/load").count(), 1, "{:?}", seen.methods);
+    assert_eq!(
+        seen.methods.iter().filter(|m| *m == "session/load").count(),
+        1,
+        "{:?}",
+        seen.methods
+    );
     assert_eq!(seen.session_params.as_ref().unwrap()["sessionId"], "sess-1");
     drop(seen);
-    assert_eq!(texts(&f), ["old question", "old answer", "second", "hello"], "history replaced by the replay, then the new turn");
+    assert_eq!(
+        texts(&f),
+        ["old question", "old answer", "second", "hello"],
+        "history replaced by the replay, then the new turn"
+    );
 }
 
 #[test]
@@ -731,16 +1083,24 @@ fn restart_starts_new_session_when_load_unsupported() {
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
     f.rt.stop(&f.id);
     f.rt.prompt(&f.id, "second").unwrap();
-    wait_for("ready again", || f.rt.state(&f.id) == AcpTabState::Ready && texts(&f).contains(&"second".to_string()));
+    wait_for("ready again", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && texts(&f).contains(&"second".to_string())
+    });
     let seen = lock(&f.fake.seen);
-    assert_eq!(seen.methods.iter().filter(|m| *m == "session/new").count(), 2);
+    assert_eq!(
+        seen.methods.iter().filter(|m| *m == "session/new").count(),
+        2
+    );
     assert!(!seen.methods.contains(&"session/load".to_string()));
 }
 
 #[test]
 fn unknown_agent_is_an_error() {
     let f = fx(Script::default());
-    assert!(matches!(f.rt.prompt("nope", "hi"), Err(AcpError::UnknownAgent)));
+    assert!(matches!(
+        f.rt.prompt("nope", "hi"),
+        Err(AcpError::UnknownAgent)
+    ));
 }
 
 #[test]
@@ -758,16 +1118,28 @@ fn blocks_page_returns_from_offset_and_next() {
 
 #[test]
 fn resume_loads_history_without_a_prompt() {
-    let f = fx(Script { load: true, ..Script::default() });
+    let f = fx(Script {
+        load: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "first").unwrap();
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
     // A relaunch: a fresh runtime over the same store.
-    let (l, fake) = launcher(Script { load: true, ..Script::default() });
+    let (l, fake) = launcher(Script {
+        load: true,
+        ..Script::default()
+    });
     let rt = AcpRuntime::new(f.core.clone(), f.sink.clone(), l);
     assert!(rt.resume(&f.id));
-    wait_for("history", || rt.state(&f.id) == AcpTabState::Ready && rt.blocks(&f.id, 0).len() == 2);
+    wait_for("history", || {
+        rt.state(&f.id) == AcpTabState::Ready && rt.blocks(&f.id, 0).len() == 2
+    });
     let seen = lock(&fake.seen);
-    assert_eq!(seen.methods, ["initialize", "session/load", "session/set_mode"], "no prompt sent");
+    assert_eq!(
+        seen.methods,
+        ["initialize", "session/load", "session/set_mode"],
+        "no prompt sent"
+    );
     drop(seen);
     assert!(!rt.resume(&f.id), "already running: nothing to do");
 }
@@ -793,7 +1165,11 @@ fn real_adapter_answers_a_prompt() {
     let mut store = Store::load(&paths.store).unwrap();
     let ws = store.add_workspace("p", dir.path()).unwrap().0;
     let id = store.add_acp_agent(&ws, None, "claude").unwrap().0;
-    let core = Arc::new(CoreState::new(store, paths, Box::new(RecNotify(Arc::new(Banners::default())))));
+    let core = Arc::new(CoreState::new(
+        store,
+        paths,
+        Box::new(RecNotify(Arc::new(Banners::default()))),
+    ));
     let sink = Arc::new(RecSink::default());
     let adapter = std::path::PathBuf::from(adapter);
     let launcher: Launcher = Arc::new(move |_: &str, cwd: &Path| {
@@ -811,12 +1187,26 @@ fn real_adapter_answers_a_prompt() {
     rt.prompt(&id, "Reply with exactly the word: pong").unwrap();
     let start = Instant::now();
     while !(rt.state(&id) == AcpTabState::Ready && rt.blocks(&id, 0).len() >= 2) {
-        assert!(start.elapsed() < Duration::from_secs(90), "state {:?}", rt.state(&id));
+        assert!(
+            start.elapsed() < Duration::from_secs(90),
+            "state {:?}",
+            rt.state(&id)
+        );
         std::thread::sleep(Duration::from_millis(100));
     }
-    let reply: String = rt.blocks(&id, 0).iter().filter_map(|b| match &b.block { Block::Text { text } => Some(text.clone()), _ => None }).collect();
+    let reply: String = rt
+        .blocks(&id, 0)
+        .iter()
+        .filter_map(|b| match &b.block {
+            Block::Text { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
     assert!(reply.to_lowercase().contains("pong"), "{reply}");
-    let st = lock(&core.store).agent(&AgentId(id.clone())).unwrap().status;
+    let st = lock(&core.store)
+        .agent(&AgentId(id.clone()))
+        .unwrap()
+        .status;
     assert!(matches!(st, Status::Done | Status::Idle), "{st:?}");
     println!("REAL OK: reply={reply:?} status={st:?}");
     rt.forget(&id);
@@ -824,32 +1214,58 @@ fn real_adapter_answers_a_prompt() {
 
 #[test]
 fn starting_again_kills_a_still_open_connection() {
-    let f = fx(Script { logged_out: true, ..Script::default() });
+    let f = fx(Script {
+        logged_out: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
-    wait_for("not logged in", || f.rt.state(&f.id) == AcpTabState::NotLoggedIn);
+    wait_for("not logged in", || {
+        f.rt.state(&f.id) == AcpTabState::NotLoggedIn
+    });
     assert!(!f.fake.killed.load(Ordering::SeqCst));
     f.rt.prompt(&f.id, "again").unwrap();
     assert_eq!(f.fake.launches.load(Ordering::SeqCst), 2);
-    assert!(f.fake.killed.load(Ordering::SeqCst), "the old adapter is ended, not orphaned");
+    assert!(
+        f.fake.killed.load(Ordering::SeqCst),
+        "the old adapter is ended, not orphaned"
+    );
 }
 
 #[test]
 fn an_adapter_that_exits_by_itself_is_reaped() {
-    let f = fx(Script { crash_with: Some("bye".into()), ..Script::default() });
+    let f = fx(Script {
+        crash_with: Some("bye".into()),
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
-    wait_for("crashed", || matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
-    assert!(f.fake.killed.load(Ordering::SeqCst), "kill (which waits) runs so the child is reaped");
+    wait_for("crashed", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. })
+    });
+    assert!(
+        f.fake.killed.load(Ordering::SeqCst),
+        "kill (which waits) runs so the child is reaped"
+    );
 }
 
 #[test]
 fn concurrent_permission_requests_queue_and_cancel_answers_all() {
-    let f = fx(Script { two_permissions: true, ..Script::default() });
+    let f = fx(Script {
+        two_permissions: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "go").unwrap();
-    wait_for("first card", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
-    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
+    wait_for("first card", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Permission { .. })
+    });
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else {
+        unreachable!()
+    };
     assert_eq!(request_id, "900");
     f.rt.answer_permission(&f.id, "900", "allow-once").unwrap();
-    wait_for("second card", || matches!(&f.rt.state(&f.id), AcpTabState::Permission { request_id, .. } if request_id == "901"));
+    wait_for(
+        "second card",
+        || matches!(&f.rt.state(&f.id), AcpTabState::Permission { request_id, .. } if request_id == "901"),
+    );
     f.rt.cancel(&f.id);
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
     let answers = lock(&f.fake.seen).permission_answers.clone();
@@ -859,7 +1275,10 @@ fn concurrent_permission_requests_queue_and_cancel_answers_all() {
 
 #[test]
 fn active_unfocused_sdk_alert_toasts_instead_of_banner() {
-    let f = fx(Script { two_permissions: true, ..Script::default() });
+    let f = fx(Script {
+        two_permissions: true,
+        ..Script::default()
+    });
     {
         let mut v = lock(&f.core.view);
         v.app_active = true;
@@ -877,7 +1296,10 @@ fn active_unfocused_sdk_alert_toasts_instead_of_banner() {
 
 #[test]
 fn stale_inactive_view_is_refreshed_so_sdk_alert_toasts() {
-    let f = fx(Script { two_permissions: true, ..Script::default() });
+    let f = fx(Script {
+        two_permissions: true,
+        ..Script::default()
+    });
     {
         let mut v = lock(&f.core.view);
         v.app_active = false; // stale: the window really is active
@@ -892,7 +1314,10 @@ fn stale_inactive_view_is_refreshed_so_sdk_alert_toasts() {
 
 #[test]
 fn stale_active_view_is_refreshed_so_sdk_alert_banners() {
-    let f = fx(Script { two_permissions: true, ..Script::default() });
+    let f = fx(Script {
+        two_permissions: true,
+        ..Script::default()
+    });
     {
         let mut v = lock(&f.core.view);
         v.app_active = true; // stale: the window really is in the background
@@ -933,15 +1358,30 @@ fn main_thread_probe(f: &Fx) -> (Arc<AtomicUsize>, Arc<AtomicUsize>) {
 
 #[test]
 fn the_view_is_never_refreshed_with_the_tabs_lock_held() {
-    let f = fx(Script { permission: true, ..Script::default() });
+    let f = fx(Script {
+        permission: true,
+        ..Script::default()
+    });
     let (refreshes, stuck) = main_thread_probe(&f);
     f.rt.prompt(&f.id, "write").unwrap();
-    wait_for("card", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
-    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
-    f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
+    wait_for("card", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Permission { .. })
+    });
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else {
+        unreachable!()
+    };
+    f.rt.answer_permission(&f.id, &request_id, "allow-once")
+        .unwrap();
     wait_for("done", || status(&f) == Status::Done);
-    assert!(refreshes.load(Ordering::SeqCst) >= 3, "every hook refreshes the view");
-    assert_eq!(stuck.load(Ordering::SeqCst), 0, "a refresh waited on a lock the main thread needs (deadlock)");
+    assert!(
+        refreshes.load(Ordering::SeqCst) >= 3,
+        "every hook refreshes the view"
+    );
+    assert_eq!(
+        stuck.load(Ordering::SeqCst),
+        0,
+        "a refresh waited on a lock the main thread needs (deadlock)"
+    );
 }
 
 #[test]
@@ -950,14 +1390,25 @@ fn a_wake_sent_while_the_main_thread_waits_for_the_tabs_lock_does_not_deadlock()
     let (refreshes, stuck) = main_thread_probe(&f);
     // The B-8 path: a subagent's report wakes its idle lead (deliver_due -> send_prompt -> hook).
     let _s = spawn(&f, "helper", "go");
-    wait_for("lead woken", || prompt_count(&f) == 2 && f.rt.state(&f.id) == AcpTabState::Ready && status(&f) == Status::Done);
+    wait_for("lead woken", || {
+        prompt_count(&f) == 2
+            && f.rt.state(&f.id) == AcpTabState::Ready
+            && status(&f) == Status::Done
+    });
     assert!(refreshes.load(Ordering::SeqCst) > 0);
-    assert_eq!(stuck.load(Ordering::SeqCst), 0, "a refresh waited on a lock the main thread needs (deadlock)");
+    assert_eq!(
+        stuck.load(Ordering::SeqCst),
+        0,
+        "a refresh waited on a lock the main thread needs (deadlock)"
+    );
 }
 
 #[test]
 fn permission_banner_names_the_tool_never_its_command_text() {
-    let f = fx(Script { two_permissions: true, ..Script::default() });
+    let f = fx(Script {
+        two_permissions: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "go").unwrap();
     wait_for("needs you", || status(&f) == Status::NeedsYou);
     let banners = lock(&f.banners.0).join("\n");
@@ -969,7 +1420,10 @@ fn permission_banner_names_the_tool_never_its_command_text() {
 
 #[test]
 fn stop_all_ends_every_adapter() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.stop_all();
@@ -984,12 +1438,23 @@ fn attached_images_go_inline_so_claude_sees_them() {
     std::fs::write(&png, [137, 80, 78, 71]).unwrap();
     let big = dir.path().join("big.jpg");
     std::fs::write(&big, vec![0u8; 4_000_000]).unwrap();
-    let (png, big) = (png.to_string_lossy().into_owned(), big.to_string_lossy().into_owned());
-    f.rt.prompt_with_files(&f.id, "what is this", &[png.clone(), big.clone()]).unwrap();
+    let (png, big) = (
+        png.to_string_lossy().into_owned(),
+        big.to_string_lossy().into_owned(),
+    );
+    f.rt.prompt_with_files(&f.id, "what is this", &[png.clone(), big.clone()])
+        .unwrap();
     wait_for("reply", || texts(&f).len() == 2);
     let sent = lock(&f.fake.seen).last_prompt.clone().unwrap();
-    assert_eq!(sent[1], json!({"type": "image", "data": "iVBORw==", "mimeType": "image/png", "uri": file_uri(&png)}));
-    assert_eq!(sent[2]["type"], json!("resource_link"), "too big to send inline: a link Claude can read");
+    assert_eq!(
+        sent[1],
+        json!({"type": "image", "data": "iVBORw==", "mimeType": "image/png", "uri": file_uri(&png)})
+    );
+    assert_eq!(
+        sent[2]["type"],
+        json!("resource_link"),
+        "too big to send inline: a link Claude can read"
+    );
     assert_eq!(texts(&f)[0], "what is this\n\n@shot one.png @big.jpg");
 }
 
@@ -1002,116 +1467,236 @@ fn a_replayed_inline_image_shows_by_its_file_name() {
 #[test]
 fn attached_files_go_as_resource_links_and_show_in_the_prompt() {
     let f = fx(Script::default());
-    f.rt.prompt_with_files(&f.id, "look at these", &["/p/My File.txt".into(), "/p/a.png".into()]).unwrap();
+    f.rt.prompt_with_files(
+        &f.id,
+        "look at these",
+        &["/p/My File.txt".into(), "/p/a.png".into()],
+    )
+    .unwrap();
     wait_for("reply", || texts(&f).len() == 2);
     let sent = lock(&f.fake.seen).last_prompt.clone().unwrap();
-    assert_eq!(sent, json!([
-        {"type": "text", "text": "look at these"},
-        {"type": "resource_link", "uri": "file:///p/My%20File.txt", "name": "My File.txt"},
-        {"type": "resource_link", "uri": "file:///p/a.png", "name": "a.png"},
-    ]));
+    assert_eq!(
+        sent,
+        json!([
+            {"type": "text", "text": "look at these"},
+            {"type": "resource_link", "uri": "file:///p/My%20File.txt", "name": "My File.txt"},
+            {"type": "resource_link", "uri": "file:///p/a.png", "name": "a.png"},
+        ])
+    );
     assert_eq!(texts(&f)[0], "look at these\n\n@My File.txt @a.png");
 }
 
 #[test]
 fn available_commands_are_stored_and_announced() {
-    let f = fx(Script { commands: vec![
-        json!({"name": "review", "description": "Review the diff", "input": {"hint": "target"}}),
-        json!({"name": "compact", "description": "Compact the conversation", "input": null}),
-    ], ..Script::default() });
+    let f = fx(Script {
+        commands: vec![
+            json!({"name": "review", "description": "Review the diff", "input": {"hint": "target"}}),
+            json!({"name": "compact", "description": "Compact the conversation", "input": null}),
+        ],
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("commands", || f.rt.commands(&f.id).len() == 2);
-    assert_eq!(f.rt.commands(&f.id)[0], AcpCommand { name: "review".into(), description: "Review the diff".into(), hint: Some("target".into()) });
+    assert_eq!(
+        f.rt.commands(&f.id)[0],
+        AcpCommand {
+            name: "review".into(),
+            description: "Review the diff".into(),
+            hint: Some("target".into())
+        }
+    );
     assert_eq!(f.rt.commands(&f.id)[1].hint, None);
     assert_eq!(lock(&f.sink.commands).last().unwrap().1.len(), 2);
-    assert!(f.rt.blocks(&f.id, 0).iter().all(|b| !format!("{b:?}").contains("review")), "not a chat block");
+    assert!(
+        f.rt.blocks(&f.id, 0)
+            .iter()
+            .all(|b| !format!("{b:?}").contains("review")),
+        "not a chat block"
+    );
 }
 
 #[test]
 fn usage_update_sets_context_pct_and_announces_it() {
-    let f = fx(Script { usage: vec![json!({"used": 56000, "size": 200000})], ..Script::default() });
+    let f = fx(Script {
+        usage: vec![json!({"used": 56000, "size": 200000})],
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("context", || !lock(&f.sink.contexts).is_empty());
-    assert_eq!(lock(&f.sink.contexts).last().unwrap(), &(f.id.clone(), Some(28)));
-    assert_eq!(lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().context_pct, Some(28));
+    assert_eq!(
+        lock(&f.sink.contexts).last().unwrap(),
+        &(f.id.clone(), Some(28))
+    );
+    assert_eq!(
+        lock(&f.core.store)
+            .agent(&AgentId(f.id.clone()))
+            .unwrap()
+            .context_pct,
+        Some(28)
+    );
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
-    assert!(f.rt.blocks(&f.id, 0).iter().all(|b| !format!("{b:?}").contains("56000")), "not a chat block");
+    assert!(
+        f.rt.blocks(&f.id, 0)
+            .iter()
+            .all(|b| !format!("{b:?}").contains("56000")),
+        "not a chat block"
+    );
 }
 
 #[test]
 fn usage_update_without_a_window_size_is_ignored() {
-    let f = fx(Script { usage: vec![json!({"used": 5, "size": 0}), json!({"used": 5}), json!({"size": 100}), json!({"used": 500, "size": 100})], ..Script::default() });
+    let f = fx(Script {
+        usage: vec![
+            json!({"used": 5, "size": 0}),
+            json!({"used": 5}),
+            json!({"size": 100}),
+            json!({"used": 500, "size": 100}),
+        ],
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("last update", || !lock(&f.sink.contexts).is_empty());
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
-    assert_eq!(*lock(&f.sink.contexts), vec![(f.id.clone(), Some(100))], "only the valid one, clamped");
+    assert_eq!(
+        *lock(&f.sink.contexts),
+        vec![(f.id.clone(), Some(100))],
+        "only the valid one, clamped"
+    );
 }
 
 #[test]
 fn reload_replays_history_once() {
-    let f = fx(Script { load: true, commands: vec![json!({"name": "compact", "description": "Compact"})], ..Script::default() });
+    let f = fx(Script {
+        load: true,
+        commands: vec![json!({"name": "compact", "description": "Compact"})],
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "first").unwrap();
-    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready && f.rt.blocks(&f.id, 0).len() == 2);
+    wait_for("ready", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && f.rt.blocks(&f.id, 0).len() == 2
+    });
     wait_for("commands", || !f.rt.commands(&f.id).is_empty());
     f.rt.reload(&f.id);
-    assert!(!f.rt.commands(&f.id).is_empty(), "commands survive the reload");
-    wait_for("reloaded", || f.rt.state(&f.id) == AcpTabState::Ready && f.fake.launches.load(Ordering::SeqCst) == 2);
+    assert!(
+        !f.rt.commands(&f.id).is_empty(),
+        "commands survive the reload"
+    );
+    wait_for("reloaded", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && f.fake.launches.load(Ordering::SeqCst) == 2
+    });
     assert_eq!(f.rt.blocks(&f.id, 0).len(), 2, "history once, not twice");
-    assert_eq!(lock(&f.fake.seen).methods.iter().filter(|m| *m == "session/prompt").count(), 1, "no prompt resent");
+    assert_eq!(
+        lock(&f.fake.seen)
+            .methods
+            .iter()
+            .filter(|m| *m == "session/prompt")
+            .count(),
+        1,
+        "no prompt resent"
+    );
     assert!(!f.rt.commands(&f.id).is_empty());
 }
 
 #[test]
 fn reload_all_defers_busy_tab_until_turn_ends() {
-    let f = fx(Script { load: true, permission: true, ..Script::default() });
+    let f = fx(Script {
+        load: true,
+        permission: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "go").unwrap();
-    wait_for("permission", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    wait_for("permission", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Permission { .. })
+    });
     f.rt.reload_all();
-    assert_eq!(f.fake.launches.load(Ordering::SeqCst), 1, "busy tab not killed");
-    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
-    f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
-    wait_for("reloaded after turn", || f.fake.launches.load(Ordering::SeqCst) == 2 && f.rt.state(&f.id) == AcpTabState::Ready);
-    assert!(lock(&f.sink.statuses).iter().any(|(_, s)| *s == Status::Done), "turn end emitted before the reload");
+    assert_eq!(
+        f.fake.launches.load(Ordering::SeqCst),
+        1,
+        "busy tab not killed"
+    );
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else {
+        unreachable!()
+    };
+    f.rt.answer_permission(&f.id, &request_id, "allow-once")
+        .unwrap();
+    wait_for("reloaded after turn", || {
+        f.fake.launches.load(Ordering::SeqCst) == 2 && f.rt.state(&f.id) == AcpTabState::Ready
+    });
+    assert!(
+        lock(&f.sink.statuses)
+            .iter()
+            .any(|(_, s)| *s == Status::Done),
+        "turn end emitted before the reload"
+    );
 }
 
 #[test]
 fn reload_all_clears_not_logged_in() {
-    let f = fx(Script { logged_out: true, ..Script::default() });
+    let f = fx(Script {
+        logged_out: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
-    wait_for("not logged in", || f.rt.state(&f.id) == AcpTabState::NotLoggedIn);
+    wait_for("not logged in", || {
+        f.rt.state(&f.id) == AcpTabState::NotLoggedIn
+    });
     f.rt.reload_all();
     wait_for("cleared", || f.rt.state(&f.id) != AcpTabState::NotLoggedIn);
 }
 
 #[test]
 fn reload_flag_does_not_survive_a_crash() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "go").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.reload_all();
-    let gen = lock(&f.rt.0.tabs).get(&f.id).unwrap().conn.as_ref().unwrap().gen;
+    let gen = lock(&f.rt.0.tabs)
+        .get(&f.id)
+        .unwrap()
+        .conn
+        .as_ref()
+        .unwrap()
+        .gen;
     assert!(lock(&f.rt.0.tabs).get(&f.id).unwrap().reload_after_turn);
     f.rt.on_exit(&f.id, gen, false, super::Seen::default());
     assert!(matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
-    assert!(!lock(&f.rt.0.tabs).get(&f.id).unwrap().reload_after_turn, "stale flag would reload a later turn");
+    assert!(
+        !lock(&f.rt.0.tabs).get(&f.id).unwrap().reload_after_turn,
+        "stale flag would reload a later turn"
+    );
 }
 
 #[test]
 fn reload_if_idle_leaves_a_busy_tab_alone() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "go").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.reload_if_idle(&f.id);
-    assert_eq!(f.fake.launches.load(Ordering::SeqCst), 1, "busy tab not killed");
+    assert_eq!(
+        f.fake.launches.load(Ordering::SeqCst),
+        1,
+        "busy tab not killed"
+    );
     assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
 }
 
 #[test]
 fn reload_all_during_start_reloads_once_ready() {
-    let f = fx(Script { load: true, ..Script::default() });
+    let f = fx(Script {
+        load: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
     f.rt.reload_all();
-    wait_for("reloaded", || f.fake.launches.load(Ordering::SeqCst) == 2 && f.rt.state(&f.id) == AcpTabState::Ready);
+    wait_for("reloaded", || {
+        f.fake.launches.load(Ordering::SeqCst) == 2 && f.rt.state(&f.id) == AcpTabState::Ready
+    });
 }
 
 fn cfg_script() -> Script {
@@ -1128,7 +1713,11 @@ fn cfg_script() -> Script {
 
 fn ready(f: &Fx) {
     f.rt.prompt(&f.id, "hi").unwrap();
-    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready && !f.rt.blocks(&f.id, 0).is_empty() && status(f) == Status::Done);
+    wait_for("ready", || {
+        f.rt.state(&f.id) == AcpTabState::Ready
+            && !f.rt.blocks(&f.id, 0).is_empty()
+            && status(f) == Status::Done
+    });
 }
 
 #[test]
@@ -1137,10 +1726,25 @@ fn config_options_are_stored_and_announced_from_session_new() {
     ready(&f);
     let c = f.rt.config(&f.id);
     assert_eq!(c.len(), 2);
-    assert_eq!(c[0], AcpConfigOption {
-        id: "model".into(), name: "Model".into(), category: Some("model".into()), current: "default".into(),
-        options: vec![AcpConfigChoice { value: "default".into(), name: "Default".into() }, AcpConfigChoice { value: "opus".into(), name: "Opus".into() }],
-    });
+    assert_eq!(
+        c[0],
+        AcpConfigOption {
+            id: "model".into(),
+            name: "Model".into(),
+            category: Some("model".into()),
+            current: "default".into(),
+            options: vec![
+                AcpConfigChoice {
+                    value: "default".into(),
+                    name: "Default".into()
+                },
+                AcpConfigChoice {
+                    value: "opus".into(),
+                    name: "Opus".into()
+                }
+            ],
+        }
+    );
     assert_eq!(c[1].category.as_deref(), Some("thought_level"));
     assert_eq!(lock(&f.sink.configs).last().unwrap().1.len(), 2);
 }
@@ -1152,7 +1756,10 @@ fn set_config_sends_the_request_and_updates_current() {
     f.rt.set_config(&f.id, "model", "opus").unwrap();
     wait_for("model opus", || f.rt.config(&f.id)[0].current == "opus");
     let seen = lock(&f.fake.seen);
-    assert_eq!(seen.set_config, Some(json!({"sessionId": "sess-1", "configId": "model", "value": "opus"})));
+    assert_eq!(
+        seen.set_config,
+        Some(json!({"sessionId": "sess-1", "configId": "model", "value": "opus"}))
+    );
     drop(seen);
     assert_eq!(lock(&f.sink.configs).last().unwrap().1[0].current, "opus");
 }
@@ -1164,7 +1771,10 @@ fn set_model_resolves_an_alias_and_remembers_the_start_pick() {
     f.rt.set_model(&f.id, "claude-opus-5-5").unwrap();
     wait_for("model opus", || f.rt.config(&f.id)[0].current == "opus");
     let tabs = lock(&f.rt.0.tabs);
-    assert_eq!(tabs[&f.id].start_picks.as_ref().unwrap().model.as_deref(), Some("claude-opus-5-5"));
+    assert_eq!(
+        tabs[&f.id].start_picks.as_ref().unwrap().model.as_deref(),
+        Some("claude-opus-5-5")
+    );
 }
 
 #[test]
@@ -1173,29 +1783,50 @@ fn set_model_the_adapter_does_not_offer_is_refused_and_not_remembered() {
     ready(&f);
     let before = lock(&f.rt.0.tabs)[&f.id].start_picks.clone();
     let err = f.rt.set_model(&f.id, "claude-fable-9").unwrap_err();
-    assert!(matches!(err, AcpError::ModelUnavailable(ref m) if m == "claude-fable-9"), "{err}");
-    assert_eq!(lock(&f.rt.0.tabs)[&f.id].start_picks, before, "a refused model must not become the restart pick");
+    assert!(
+        matches!(err, AcpError::ModelUnavailable(ref m) if m == "claude-fable-9"),
+        "{err}"
+    );
+    assert_eq!(
+        lock(&f.rt.0.tabs)[&f.id].start_picks,
+        before,
+        "a refused model must not become the restart pick"
+    );
     assert!(lock(&f.fake.seen).set_config.is_none(), "nothing was sent");
 }
 
 #[test]
 fn set_config_while_running_is_held_until_the_turn_ends() {
-    let f = fx(Script { hang: true, ..cfg_script() });
+    let f = fx(Script {
+        hang: true,
+        ..cfg_script()
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.set_config(&f.id, "model", "opus").unwrap();
     f.rt.set_config(&f.id, "model", "sonnet").unwrap();
     std::thread::sleep(Duration::from_millis(100));
-    assert!(lock(&f.fake.seen).set_configs.is_empty(), "nothing goes out mid-turn");
+    assert!(
+        lock(&f.fake.seen).set_configs.is_empty(),
+        "nothing goes out mid-turn"
+    );
     f.rt.cancel(&f.id);
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
-    wait_for("the latest pick sent", || lock(&f.fake.seen).set_configs.len() == 1);
-    assert_eq!(lock(&f.fake.seen).set_configs[0], json!({"sessionId": "sess-1", "configId": "model", "value": "sonnet"}));
+    wait_for("the latest pick sent", || {
+        lock(&f.fake.seen).set_configs.len() == 1
+    });
+    assert_eq!(
+        lock(&f.fake.seen).set_configs[0],
+        json!({"sessionId": "sess-1", "configId": "model", "value": "sonnet"})
+    );
 }
 
 #[test]
 fn stop_drops_held_picks() {
-    let f = fx(Script { hang: true, ..cfg_script() });
+    let f = fx(Script {
+        hang: true,
+        ..cfg_script()
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.set_config(&f.id, "model", "opus").unwrap();
@@ -1207,12 +1838,18 @@ fn stop_drops_held_picks() {
 #[test]
 fn set_config_without_a_session_is_unknown_agent() {
     let f = fx(cfg_script());
-    assert!(matches!(f.rt.set_config(&f.id, "model", "opus"), Err(AcpError::UnknownAgent)));
+    assert!(matches!(
+        f.rt.set_config(&f.id, "model", "opus"),
+        Err(AcpError::UnknownAgent)
+    ));
 }
 
 #[test]
 fn config_option_update_replaces_the_list_and_survives_a_reload() {
-    let f = fx(Script { load: true, ..cfg_script() });
+    let f = fx(Script {
+        load: true,
+        ..cfg_script()
+    });
     ready(&f);
     // The adapter pushes a new effort ladder (e.g. after a model switch).
     let gen = lock(&f.rt.0.tabs)[&f.id].conn.as_ref().unwrap().gen;
@@ -1228,12 +1865,21 @@ fn config_option_update_replaces_the_list_and_survives_a_reload() {
 
 #[test]
 fn set_config_adapter_error_is_not_fatal_and_is_announced() {
-    let f = fx(Script { config_error: Some("Invalid value for config option model".into()), ..cfg_script() });
+    let f = fx(Script {
+        config_error: Some("Invalid value for config option model".into()),
+        ..cfg_script()
+    });
     ready(&f);
     let launches = f.fake.launches.load(Ordering::SeqCst);
     f.rt.set_config(&f.id, "model", "nope").unwrap();
     wait_for("config error", || !lock(&f.sink.config_errors).is_empty());
-    assert_eq!(lock(&f.sink.config_errors)[0], (f.id.clone(), "Invalid value for config option model".to_string()));
+    assert_eq!(
+        lock(&f.sink.config_errors)[0],
+        (
+            f.id.clone(),
+            "Invalid value for config option model".to_string()
+        )
+    );
     assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
     assert_eq!(f.fake.launches.load(Ordering::SeqCst), launches);
     assert_eq!(f.rt.config(&f.id)[0].current, "default");
@@ -1243,7 +1889,10 @@ fn set_config_adapter_error_is_not_fatal_and_is_announced() {
 
 #[test]
 fn set_config_accepted_with_an_unchanged_list_still_announces() {
-    let f = fx(Script { config_noop: true, ..cfg_script() });
+    let f = fx(Script {
+        config_noop: true,
+        ..cfg_script()
+    });
     ready(&f);
     let before = lock(&f.sink.configs).len();
     f.rt.set_config(&f.id, "model", "opus").unwrap();
@@ -1252,8 +1901,10 @@ fn set_config_accepted_with_an_unchanged_list_still_announces() {
 
 fn mode_script() -> Script {
     Script {
-        config: vec![json!({"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
-            "options": [{"value": "default", "name": "Manual"}, {"value": "bypassPermissions", "name": "Bypass permissions"}]})],
+        config: vec![
+            json!({"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
+            "options": [{"value": "default", "name": "Manual"}, {"value": "bypassPermissions", "name": "Bypass permissions"}]}),
+        ],
         ..Script::default()
     }
 }
@@ -1262,15 +1913,26 @@ fn mode_script() -> Script {
 fn session_starts_in_manual_mode_by_default() {
     let f = fx(Script::default());
     ready(&f);
-    assert_eq!(lock(&f.fake.seen).set_mode, Some(json!({"sessionId": "sess-1", "modeId": "default"})));
+    assert_eq!(
+        lock(&f.fake.seen).set_mode,
+        Some(json!({"sessionId": "sess-1", "modeId": "default"}))
+    );
 }
 
 #[test]
 fn session_starts_in_the_saved_claude_mode() {
     let f = fx(Script::default());
-    f.core.update_settings(hmux_core::settings::Settings { claude_mode: "bypassPermissions".into(), ..f.core.settings() }).unwrap();
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            claude_mode: "bypassPermissions".into(),
+            ..f.core.settings()
+        })
+        .unwrap();
     ready(&f);
-    assert_eq!(lock(&f.fake.seen).set_mode, Some(json!({"sessionId": "sess-1", "modeId": "bypassPermissions"})));
+    assert_eq!(
+        lock(&f.fake.seen).set_mode,
+        Some(json!({"sessionId": "sess-1", "modeId": "bypassPermissions"}))
+    );
 }
 
 #[test]
@@ -1278,9 +1940,17 @@ fn picking_a_mode_saves_it_for_the_next_session_and_announces_settings() {
     let f = fx(mode_script());
     ready(&f);
     f.rt.set_config(&f.id, "mode", "bypassPermissions").unwrap();
-    wait_for("saved", || f.core.settings().claude_mode == "bypassPermissions");
-    assert_eq!(lock(&f.sink.settings).last().unwrap().claude_mode, "bypassPermissions");
-    assert_eq!(hmux_core::settings::Settings::load(&f.core.paths.settings).claude_mode, "bypassPermissions");
+    wait_for("saved", || {
+        f.core.settings().claude_mode == "bypassPermissions"
+    });
+    assert_eq!(
+        lock(&f.sink.settings).last().unwrap().claude_mode,
+        "bypassPermissions"
+    );
+    assert_eq!(
+        hmux_core::settings::Settings::load(&f.core.paths.settings).claude_mode,
+        "bypassPermissions"
+    );
 }
 
 #[test]
@@ -1294,7 +1964,10 @@ fn picking_a_model_does_not_touch_the_saved_mode() {
 
 #[test]
 fn a_refused_mode_is_not_fatal_and_the_prompt_still_goes() {
-    let f = fx(Script { mode_error: true, ..Script::default() });
+    let f = fx(Script {
+        mode_error: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("reply", || texts(&f) == ["hi", "hello"]);
     assert_eq!(f.fake.launches.load(Ordering::SeqCst), 1);
@@ -1315,19 +1988,33 @@ fn queued_texts(f: &Fx) -> Vec<String> {
 
 #[test]
 fn a_prompt_sent_mid_turn_is_queued_and_goes_out_when_the_turn_ends() {
-    let f = fx(Script { permission: true, ..Script::default() });
+    let f = fx(Script {
+        permission: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "first").unwrap();
-    wait_for("permission", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
-    f.rt.prompt_with_files(&f.id, "second", &["/a/b.txt".to_string()]).unwrap();
+    wait_for("permission", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Permission { .. })
+    });
+    f.rt.prompt_with_files(&f.id, "second", &["/a/b.txt".to_string()])
+        .unwrap();
     assert_eq!(queued_texts(&f), ["second"]);
     assert_eq!(f.rt.queue(&f.id)[0].files, ["/a/b.txt"]);
     assert_eq!(lock(&f.sink.queues).last().unwrap().1.len(), 1, "announced");
     assert_eq!(prompt_texts(&f), ["first"], "not sent yet");
-    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
-    f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
-    wait_for("second sent", || prompt_texts(&f) == ["first", "second\n\n@b.txt"]);
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else {
+        unreachable!()
+    };
+    f.rt.answer_permission(&f.id, &request_id, "allow-once")
+        .unwrap();
+    wait_for("second sent", || {
+        prompt_texts(&f) == ["first", "second\n\n@b.txt"]
+    });
     assert!(f.rt.queue(&f.id).is_empty());
-    assert!(lock(&f.sink.queues).last().unwrap().1.is_empty(), "announced empty");
+    assert!(
+        lock(&f.sink.queues).last().unwrap().1.is_empty(),
+        "announced empty"
+    );
 }
 
 /// What the adapter got as `session/prompt`, in order.
@@ -1336,24 +2023,51 @@ fn sent_prompts(f: &Fx) -> Vec<String> {
 }
 
 fn steer_texts(f: &Fx) -> Vec<String> {
-    lock(&f.fake.seen).steers.iter().map(|p| p["prompt"][0]["text"].as_str().unwrap_or_default().to_string()).collect()
+    lock(&f.fake.seen)
+        .steers
+        .iter()
+        .map(|p| {
+            p["prompt"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
 }
 
 fn queue_sent(f: &Fx) -> Vec<(String, bool)> {
-    f.rt.queue(&f.id).into_iter().map(|q| (q.text, q.sent)).collect()
+    f.rt.queue(&f.id)
+        .into_iter()
+        .map(|q| (q.text, q.sent))
+        .collect()
 }
 
 #[test]
 fn a_prompt_sent_mid_turn_waits_in_claude_codes_queue_until_claude_takes_it_in() {
-    let f = fx(Script { hang: true, queueing: true, fold_after_ms: Some(400), ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        queueing: true,
+        fold_after_ms: Some(400),
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "first").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
-    f.rt.prompt_with_files(&f.id, "second", &["/a/b.txt".to_string()]).unwrap();
+    f.rt.prompt_with_files(&f.id, "second", &["/a/b.txt".to_string()])
+        .unwrap();
     wait_for("sent at once", || sent_prompts(&f) == ["first", "second"]);
-    assert_eq!(queue_sent(&f), [("second".to_string(), true)], "shown as waiting for Claude");
+    assert_eq!(
+        queue_sent(&f),
+        [("second".to_string(), true)],
+        "shown as waiting for Claude"
+    );
     assert_eq!(prompt_texts(&f), ["first"], "not in the transcript yet");
-    assert!(f.rt.unqueue(&f.id, f.rt.queue(&f.id)[0].id).is_none(), "can't be taken back");
-    wait_for("taken in", || prompt_texts(&f) == ["first", "second\n\n@b.txt"]);
+    assert!(
+        f.rt.unqueue(&f.id, f.rt.queue(&f.id)[0].id).is_none(),
+        "can't be taken back"
+    );
+    wait_for("taken in", || {
+        prompt_texts(&f) == ["first", "second\n\n@b.txt"]
+    });
     assert!(f.rt.queue(&f.id).is_empty());
     settle();
     assert_eq!(f.rt.state(&f.id), AcpTabState::Running, "the turn goes on");
@@ -1363,31 +2077,58 @@ fn a_prompt_sent_mid_turn_waits_in_claude_codes_queue_until_claude_takes_it_in()
 
 #[test]
 fn stopping_returns_messages_claude_had_not_taken_in_to_the_queue() {
-    let f = fx(Script { hang: true, queueing: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        queueing: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "first").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.prompt(&f.id, "second").unwrap();
     wait_for("sent", || sent_prompts(&f) == ["first", "second"]);
     f.rt.cancel(&f.id);
-    wait_for("back in the queue", || queue_sent(&f) == [("second".to_string(), false)]);
+    wait_for("back in the queue", || {
+        queue_sent(&f) == [("second".to_string(), false)]
+    });
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
     settle();
-    assert_eq!(sent_prompts(&f), ["first", "second"], "not sent again by itself");
+    assert_eq!(
+        sent_prompts(&f),
+        ["first", "second"],
+        "not sent again by itself"
+    );
     assert_eq!(prompt_texts(&f), ["first"]);
 }
 
 #[test]
 fn send_now_steers_a_queued_message_into_the_turn() {
-    let f = fx(Script { hang: true, steering: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        steering: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "first").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.prompt(&f.id, "second").unwrap();
-    assert_eq!(queued_texts(&f), ["second"], "no promptQueueing: hmux's queue");
+    assert_eq!(
+        queued_texts(&f),
+        ["second"],
+        "no promptQueueing: hmux's queue"
+    );
     f.rt.send_now(&f.id, f.rt.queue(&f.id)[0].id).unwrap();
     wait_for("steered", || steer_texts(&f) == ["second"]);
     let p = lock(&f.fake.seen).steers[0].clone();
-    assert_eq!(p["_meta"]["steering"]["idleBehavior"], json!("promptRequired"));
-    assert!(!lock(&f.fake.seen).methods.iter().any(|m| m == "session/cancel"), "not stopped");
+    assert_eq!(
+        p["_meta"]["steering"]["idleBehavior"],
+        json!("promptRequired")
+    );
+    assert!(
+        !lock(&f.fake.seen)
+            .methods
+            .iter()
+            .any(|m| m == "session/cancel"),
+        "not stopped"
+    );
     wait_for("shown", || prompt_texts(&f) == ["first", "second"]);
     assert!(f.rt.queue(&f.id).is_empty());
     assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
@@ -1395,13 +2136,27 @@ fn send_now_steers_a_queued_message_into_the_turn() {
 
 #[test]
 fn a_steer_the_adapter_says_came_too_late_is_sent_as_a_prompt() {
-    let f = fx(Script { steering: true, steer_outcome: Some("promptRequired".into()), ..Script::default() });
+    let f = fx(Script {
+        steering: true,
+        steer_outcome: Some("promptRequired".into()),
+        ..Script::default()
+    });
     ready(&f);
     // Sent while the turn ran; the turn ended before the adapter answered it.
     {
         let mut tabs = lock(&f.rt.0.tabs);
         let tab = tabs.get_mut(&f.id).unwrap();
-        f.rt.steer(&f.id, tab, AcpQueued { id: 9, text: "late".into(), files: vec![], origin: Origin::Owner, sent: false });
+        f.rt.steer(
+            &f.id,
+            tab,
+            AcpQueued {
+                id: 9,
+                text: "late".into(),
+                files: vec![],
+                origin: Origin::Owner,
+                sent: false,
+            },
+        );
     }
     wait_for("sent", || sent_prompts(&f) == ["hi", "late"]);
     assert_eq!(prompt_texts(&f), ["hi", "late"]);
@@ -1409,7 +2164,12 @@ fn a_steer_the_adapter_says_came_too_late_is_sent_as_a_prompt() {
 
 #[test]
 fn a_failed_steer_falls_back_to_the_queue() {
-    let f = fx(Script { hang: true, steering: true, steer_error: Some("nope".into()), ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        steering: true,
+        steer_error: Some("nope".into()),
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "first").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.prompt(&f.id, "second").unwrap();
@@ -1422,7 +2182,11 @@ fn a_failed_steer_falls_back_to_the_queue() {
 
 #[test]
 fn without_prompt_queueing_a_mid_turn_prompt_waits_in_hmuxs_queue() {
-    let f = fx(Script { hang: true, steering: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        steering: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "first").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.prompt(&f.id, "second").unwrap();
@@ -1434,7 +2198,10 @@ fn without_prompt_queueing_a_mid_turn_prompt_waits_in_hmuxs_queue() {
 
 #[test]
 fn a_prompt_while_loading_a_session_waits_for_it() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "first").unwrap();
     // Starting with a prompt already waiting: the next one queues behind it.
     f.rt.prompt(&f.id, "second").unwrap();
@@ -1444,7 +2211,10 @@ fn a_prompt_while_loading_a_session_waits_for_it() {
 
 #[test]
 fn send_now_stops_the_turn_and_sends_that_message_next() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "first").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.prompt(&f.id, "a").unwrap();
@@ -1453,7 +2223,10 @@ fn send_now_stops_the_turn_and_sends_that_message_next() {
     f.rt.send_now(&f.id, b).unwrap();
     wait_for("b sent", || prompt_texts(&f) == ["first", "b"]);
     assert_eq!(queued_texts(&f), ["a"]);
-    assert!(lock(&f.fake.seen).methods.iter().any(|m| m == "session/cancel"));
+    assert!(lock(&f.fake.seen)
+        .methods
+        .iter()
+        .any(|m| m == "session/cancel"));
 }
 
 #[test]
@@ -1461,7 +2234,17 @@ fn send_now_while_idle_sends_at_once() {
     let f = fx(Script::default());
     ready(&f);
     // Queued while busy, then the tab went idle with it still waiting (e.g. after a crash and restart).
-    lock(&f.rt.0.tabs).get_mut(&f.id).unwrap().queue.push_back(AcpQueued { id: 7, text: "later".into(), files: vec![], origin: Origin::Owner, sent: false });
+    lock(&f.rt.0.tabs)
+        .get_mut(&f.id)
+        .unwrap()
+        .queue
+        .push_back(AcpQueued {
+            id: 7,
+            text: "later".into(),
+            files: vec![],
+            origin: Origin::Owner,
+            sent: false,
+        });
     f.rt.send_now(&f.id, 7).unwrap();
     wait_for("sent", || prompt_texts(&f) == ["hi", "later"]);
     assert!(f.rt.queue(&f.id).is_empty());
@@ -1469,7 +2252,10 @@ fn send_now_while_idle_sends_at_once() {
 
 #[test]
 fn unqueue_removes_and_returns_the_message() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "first").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.prompt(&f.id, "oops").unwrap();
@@ -1497,31 +2283,61 @@ fn last_reply_none_for_unknown_tab_and_before_any_reply() {
 
 #[test]
 fn rollover_starts_a_fresh_session_seeded_with_the_brief() {
-    let f = fx(Script { load: true, ..Script::default() });
+    let f = fx(Script {
+        load: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "first").unwrap();
-    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready && f.rt.blocks(&f.id, 0).len() == 2);
+    wait_for("ready", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && f.rt.blocks(&f.id, 0).len() == 2
+    });
     f.rt.rollover(&f.id, "B").unwrap();
     wait_for("seed sent", || prompt_texts(&f) == [seed_prompt("B")]);
     wait_for("ready again", || f.rt.state(&f.id) == AcpTabState::Ready);
-    assert!(!texts(&f).contains(&"first".to_string()), "old conversation gone: {:?}", texts(&f));
+    assert!(
+        !texts(&f).contains(&"first".to_string()),
+        "old conversation gone: {:?}",
+        texts(&f)
+    );
     let seen = lock(&f.fake.seen);
-    assert_eq!(seen.methods.iter().filter(|m| *m == "session/new").count(), 2);
-    assert!(!seen.methods.contains(&"session/load".to_string()), "a new session, not the stored one");
+    assert_eq!(
+        seen.methods.iter().filter(|m| *m == "session/new").count(),
+        2
+    );
+    assert!(
+        !seen.methods.contains(&"session/load".to_string()),
+        "a new session, not the stored one"
+    );
 }
 
 #[test]
 fn rollover_refused_while_running() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "first").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     assert_eq!(f.rt.rollover(&f.id, "B"), Err(AcpError::Busy));
-    let stored = lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.clone().unwrap();
-    assert_eq!(stored.session_id.as_deref(), Some("sess-1"), "session untouched");
+    let stored = lock(&f.core.store)
+        .agent(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .clone()
+        .unwrap();
+    assert_eq!(
+        stored.session_id.as_deref(),
+        Some("sess-1"),
+        "session untouched"
+    );
 }
 
 #[test]
 fn rollover_refused_with_a_queued_message() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "first").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
     f.rt.prompt(&f.id, "second").unwrap();
@@ -1547,17 +2363,35 @@ fn rollover_of_a_non_claude_agent_is_unknown() {
 
 #[test]
 fn rollover_keeps_the_stored_session_until_a_new_one_replaces_it() {
-    let f = fx(Script { logged_out: true, ..Script::default() });
+    let f = fx(Script {
+        logged_out: true,
+        ..Script::default()
+    });
     lock(&f.core.store).set_acp_session_id(&AgentId(f.id.clone()), Some("old"));
     f.rt.rollover(&f.id, "B").unwrap();
-    wait_for("not logged in", || f.rt.state(&f.id) == AcpTabState::NotLoggedIn);
-    let stored = lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.clone().unwrap();
-    assert_eq!(stored.session_id.as_deref(), Some("old"), "a failed start must not lose the link to the old session");
+    wait_for("not logged in", || {
+        f.rt.state(&f.id) == AcpTabState::NotLoggedIn
+    });
+    let stored = lock(&f.core.store)
+        .agent(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .clone()
+        .unwrap();
+    assert_eq!(
+        stored.session_id.as_deref(),
+        Some("old"),
+        "a failed start must not lose the link to the old session"
+    );
 }
 
 fn saved(f: &Fx, model: Option<&str>, effort: Option<&str>) {
     f.core
-        .update_settings(hmux_core::settings::Settings { default_model: model.map(String::from), claude_effort: effort.map(String::from), ..f.core.settings() })
+        .update_settings(hmux_core::settings::Settings {
+            default_model: model.map(String::from),
+            claude_effort: effort.map(String::from),
+            ..f.core.settings()
+        })
         .unwrap();
 }
 
@@ -1575,20 +2409,32 @@ fn picking_a_model_does_not_change_the_default_model() {
 fn a_full_default_model_id_maps_to_the_adapters_family_alias() {
     let model = json!({"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "default",
                        "options": [{"value": "default", "name": "Default"}, {"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]});
-    let f = fx(Script { config: vec![model], ..Script::default() });
+    let f = fx(Script {
+        config: vec![model],
+        ..Script::default()
+    });
     saved(&f, Some("claude-sonnet-5-5"), None);
     ready(&f);
-    assert_eq!(lock(&f.fake.seen).set_configs, [json!({"sessionId": "sess-1", "configId": "model", "value": "sonnet"})]);
+    assert_eq!(
+        lock(&f.fake.seen).set_configs,
+        [json!({"sessionId": "sess-1", "configId": "model", "value": "sonnet"})]
+    );
 }
 
 #[test]
 fn an_exact_adapter_value_wins_over_the_alias() {
     let model = json!({"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "default",
                        "options": [{"value": "default", "name": "Default"}, {"value": "sonnet", "name": "Sonnet"}, {"value": "claude-sonnet-5", "name": "Sonnet 5"}]});
-    let f = fx(Script { config: vec![model], ..Script::default() });
+    let f = fx(Script {
+        config: vec![model],
+        ..Script::default()
+    });
     saved(&f, Some("claude-sonnet-5"), None);
     ready(&f);
-    assert_eq!(lock(&f.fake.seen).set_configs, [json!({"sessionId": "sess-1", "configId": "model", "value": "claude-sonnet-5"})]);
+    assert_eq!(
+        lock(&f.fake.seen).set_configs,
+        [json!({"sessionId": "sess-1", "configId": "model", "value": "claude-sonnet-5"})]
+    );
 }
 
 #[test]
@@ -1596,7 +2442,9 @@ fn picking_effort_saves_claude_effort_and_leaves_the_default_model() {
     let f = fx(cfg_script());
     ready(&f);
     f.rt.set_config(&f.id, "effort", "low").unwrap();
-    wait_for("saved", || f.core.settings().claude_effort.as_deref() == Some("low"));
+    wait_for("saved", || {
+        f.core.settings().claude_effort.as_deref() == Some("low")
+    });
     assert_eq!(f.core.settings().default_model, None);
 }
 
@@ -1608,10 +2456,17 @@ fn a_new_session_applies_the_saved_model_and_effort_before_the_prompt() {
     let seen = lock(&f.fake.seen);
     assert_eq!(
         seen.set_configs,
-        [json!({"sessionId": "sess-1", "configId": "model", "value": "opus"}), json!({"sessionId": "sess-1", "configId": "effort", "value": "low"})]
+        [
+            json!({"sessionId": "sess-1", "configId": "model", "value": "opus"}),
+            json!({"sessionId": "sess-1", "configId": "effort", "value": "low"})
+        ]
     );
     let at = |m: &str| seen.methods.iter().position(|x| x == m).unwrap();
-    assert!(at("session/set_config_option") < at("session/prompt"), "{:?}", seen.methods);
+    assert!(
+        at("session/set_config_option") < at("session/prompt"),
+        "{:?}",
+        seen.methods
+    );
 }
 
 #[test]
@@ -1619,7 +2474,10 @@ fn a_saved_value_the_adapter_does_not_offer_is_skipped() {
     let f = fx(cfg_script());
     saved(&f, Some("claude-gone-9"), Some("medium"));
     ready(&f);
-    assert!(lock(&f.fake.seen).set_configs.is_empty(), "unknown model skipped, effort already current");
+    assert!(
+        lock(&f.fake.seen).set_configs.is_empty(),
+        "unknown model skipped, effort already current"
+    );
 }
 
 #[test]
@@ -1634,10 +2492,17 @@ fn settle() {
     std::thread::sleep(Duration::from_millis(300));
 }
 fn high(pct: u64) -> Script {
-    Script { usage: vec![json!({"used": pct * 2000, "size": 200000})], ..Script::default() }
+    Script {
+        usage: vec![json!({"used": pct * 2000, "size": 200000})],
+        ..Script::default()
+    }
 }
 fn prompts_sent(f: &Fx) -> usize {
-    lock(&f.fake.seen).methods.iter().filter(|m| *m == "session/prompt").count()
+    lock(&f.fake.seen)
+        .methods
+        .iter()
+        .filter(|m| *m == "session/prompt")
+        .count()
 }
 
 #[test]
@@ -1658,7 +2523,12 @@ fn no_auto_compact_one_below_threshold() {
 #[test]
 fn no_auto_compact_when_disabled() {
     let f = fx(high(95));
-    f.core.update_settings(hmux_core::settings::Settings { auto_compact: false, ..f.core.settings() }).unwrap();
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            auto_compact: false,
+            ..f.core.settings()
+        })
+        .unwrap();
     ready(&f);
     settle();
     assert_eq!(prompts_sent(&f), 1);
@@ -1679,7 +2549,11 @@ fn auto_compact_never_runs_twice_in_a_row() {
     wait_for("compact sent", || prompt_texts(&f) == ["hi", "/compact"]);
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
     settle();
-    assert_eq!(prompts_sent(&f), 2, "context still high after the compact: no third turn");
+    assert_eq!(
+        prompts_sent(&f),
+        2,
+        "context still high after the compact: no third turn"
+    );
 }
 
 #[test]
@@ -1693,13 +2567,24 @@ fn a_held_turn_is_not_auto_compacted() {
 
 #[test]
 fn a_queued_message_goes_before_auto_compact() {
-    let f = fx(Script { permission: true, usage: vec![json!({"used": 190000, "size": 200000})], ..Script::default() });
+    let f = fx(Script {
+        permission: true,
+        usage: vec![json!({"used": 190000, "size": 200000})],
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "first").unwrap();
-    wait_for("permission", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    wait_for("permission", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Permission { .. })
+    });
     f.rt.prompt(&f.id, "second").unwrap();
-    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
-    f.rt.answer_permission(&f.id, &request_id, "allow-once").unwrap();
-    wait_for("second sent", || prompt_texts(&f).starts_with(&["first".to_string(), "second".to_string()]));
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else {
+        unreachable!()
+    };
+    f.rt.answer_permission(&f.id, &request_id, "allow-once")
+        .unwrap();
+    wait_for("second sent", || {
+        prompt_texts(&f).starts_with(&["first".to_string(), "second".to_string()])
+    });
 }
 
 #[test]
@@ -1710,31 +2595,63 @@ fn saved_effort_is_checked_against_the_options_after_the_model_switch() {
     };
     let model = json!({"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "default",
                        "options": [{"value": "default", "name": "Default"}, {"value": "opus", "name": "Opus"}]});
-    let f = fx(Script { config: vec![model.clone(), effort(&["low", "medium"])], after_model: vec![model, effort(&["low", "medium", "xhigh"])], ..Script::default() });
+    let f = fx(Script {
+        config: vec![model.clone(), effort(&["low", "medium"])],
+        after_model: vec![model, effort(&["low", "medium", "xhigh"])],
+        ..Script::default()
+    });
     saved(&f, Some("opus"), Some("xhigh"));
     ready(&f);
-    let values: Vec<_> = lock(&f.fake.seen).set_configs.iter().map(|c| c["value"].clone()).collect();
-    assert_eq!(values, [json!("opus"), json!("xhigh")], "effort offered only by the new model is still applied");
+    let values: Vec<_> = lock(&f.fake.seen)
+        .set_configs
+        .iter()
+        .map(|c| c["value"].clone())
+        .collect();
+    assert_eq!(
+        values,
+        [json!("opus"), json!("xhigh")],
+        "effort offered only by the new model is still applied"
+    );
 }
 
 #[test]
 fn the_first_prompt_waits_for_the_saved_config_to_be_applied() {
-    let f = fx(Script { config_delay_ms: 400, ..cfg_script() });
+    let f = fx(Script {
+        config_delay_ms: 400,
+        ..cfg_script()
+    });
     saved(&f, Some("opus"), None);
     f.rt.prompt(&f.id, "hi").unwrap();
-    wait_for("model request sent", || !lock(&f.fake.seen).set_configs.is_empty());
-    assert_eq!(f.rt.state(&f.id), AcpTabState::Starting, "not ready while the model is being set");
-    assert!(prompt_texts(&f).is_empty(), "prompt held back: {:?}", prompt_texts(&f));
+    wait_for("model request sent", || {
+        !lock(&f.fake.seen).set_configs.is_empty()
+    });
+    assert_eq!(
+        f.rt.state(&f.id),
+        AcpTabState::Starting,
+        "not ready while the model is being set"
+    );
+    assert!(
+        prompt_texts(&f).is_empty(),
+        "prompt held back: {:?}",
+        prompt_texts(&f)
+    );
     wait_for("prompt sent after", || prompt_texts(&f) == ["hi"]);
 }
 
 #[test]
 fn a_refused_saved_value_does_not_stop_the_tab_or_show_a_picker_error() {
-    let f = fx(Script { config_error: Some("nope".into()), ..cfg_script() });
+    let f = fx(Script {
+        config_error: Some("nope".into()),
+        ..cfg_script()
+    });
     saved(&f, Some("opus"), None);
     ready(&f);
     assert!(lock(&f.sink.config_errors).is_empty());
-    assert_eq!(f.core.settings().default_model.as_deref(), Some("opus"), "left as saved");
+    assert_eq!(
+        f.core.settings().default_model.as_deref(),
+        Some("opus"),
+        "left as saved"
+    );
 }
 
 #[test]
@@ -1744,10 +2661,17 @@ fn auto_compact_does_not_repeat_every_other_turn_while_context_stays_high() {
     wait_for("compact sent", || prompt_texts(&f) == ["hi", "/compact"]);
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
     f.rt.prompt(&f.id, "again").unwrap();
-    wait_for("again sent", || prompt_texts(&f).contains(&"again".to_string()));
+    wait_for("again sent", || {
+        prompt_texts(&f).contains(&"again".to_string())
+    });
     wait_for("ready 2", || f.rt.state(&f.id) == AcpTabState::Ready);
     settle();
-    assert_eq!(prompts_sent(&f), 3, "still above the threshold, but it already tried: {:?}", prompt_texts(&f));
+    assert_eq!(
+        prompts_sent(&f),
+        3,
+        "still above the threshold, but it already tried: {:?}",
+        prompt_texts(&f)
+    );
 }
 
 // ---- subagents ----
@@ -1770,23 +2694,36 @@ fn sub_script() -> Script {
 }
 
 fn spawn(f: &Fx, name: &str, prompt: &str) -> SpawnedSub {
-    f.rt.spawn_subagent(&f.id, Some(name), prompt, None).unwrap()
+    f.rt.spawn_subagent(&f.id, Some(name), prompt, None)
+        .unwrap()
 }
 
 fn sub_ready(f: &Fx, s: &SpawnedSub) {
-    wait_for("subagent ready", || f.rt.state(&s.id) == AcpTabState::Ready && !f.rt.blocks(&s.id, 0).is_empty());
+    wait_for("subagent ready", || {
+        f.rt.state(&s.id) == AcpTabState::Ready && !f.rt.blocks(&s.id, 0).is_empty()
+    });
 }
 
 #[test]
 fn spawn_subagent_starts_a_session_and_runs_the_prompt_as_lead_origin() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     let s = spawn(&f, "tests", "go");
     assert_eq!(s.name, "tests");
     wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
     assert_eq!(f.rt.subagents(&f.id)[0].origin_running, Some(Origin::Lead));
     {
         let store = lock(&f.core.store);
-        let parent = store.agent(&AgentId(s.id.clone())).unwrap().acp.as_ref().unwrap().parent_id.clone();
+        let parent = store
+            .agent(&AgentId(s.id.clone()))
+            .unwrap()
+            .acp
+            .as_ref()
+            .unwrap()
+            .parent_id
+            .clone();
         assert_eq!(parent.as_deref(), Some(f.id.as_str()));
     }
     let seen = lock(&f.fake.seen);
@@ -1794,8 +2731,21 @@ fn spawn_subagent_starts_a_session_and_runs_the_prompt_as_lead_origin() {
     assert_eq!(p["mcpServers"], json!([]));
     let opts = &p["_meta"]["claudeCode"]["options"];
     assert_eq!(opts["settingSources"], json!([]));
-    for t in ["Agent", "Task", "Workflow", "SendMessage", "TeamCreate", "TeamDelete"] {
-        assert!(opts["disallowedTools"].as_array().unwrap().contains(&json!(t)), "{t} not disabled: {opts}");
+    for t in [
+        "Agent",
+        "Task",
+        "Workflow",
+        "SendMessage",
+        "TeamCreate",
+        "TeamDelete",
+    ] {
+        assert!(
+            opts["disallowedTools"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(t)),
+            "{t} not disabled: {opts}"
+        );
     }
 }
 
@@ -1807,16 +2757,35 @@ fn subagent_copies_leads_current_mode_model_and_effort() {
     f.rt.set_config(&f.id, "mode", "bypassPermissions").unwrap();
     wait_for("lead picks", || {
         let c = f.rt.config(&f.id);
-        c.iter().any(|o| o.id == "model" && o.current == "opus") && c.iter().any(|o| o.id == "mode" && o.current == "bypassPermissions")
+        c.iter().any(|o| o.id == "model" && o.current == "opus")
+            && c.iter()
+                .any(|o| o.id == "mode" && o.current == "bypassPermissions")
     });
     // The saved defaults say otherwise: the copy comes from the lead tab.
-    f.core.update_settings(hmux_core::settings::Settings { claude_mode: "default".into(), default_model: None, ..f.core.settings() }).unwrap();
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            claude_mode: "default".into(),
+            default_model: None,
+            ..f.core.settings()
+        })
+        .unwrap();
     let s = spawn(&f, "tests", "go");
     sub_ready(&f, &s);
     let seen = lock(&f.fake.seen);
-    assert_eq!(seen.set_mode, Some(json!({"sessionId": "sess-1", "modeId": "bypassPermissions"})));
-    let model_sets = seen.set_configs.iter().filter(|c| c["configId"] == "model" && c["value"] == "opus").count();
-    assert_eq!(model_sets, 2, "once for the lead's own pick, once for the subagent: {:?}", seen.set_configs);
+    assert_eq!(
+        seen.set_mode,
+        Some(json!({"sessionId": "sess-1", "modeId": "bypassPermissions"}))
+    );
+    let model_sets = seen
+        .set_configs
+        .iter()
+        .filter(|c| c["configId"] == "model" && c["value"] == "opus")
+        .count();
+    assert_eq!(
+        model_sets, 2,
+        "once for the lead's own pick, once for the subagent: {:?}",
+        seen.set_configs
+    );
 }
 
 #[test]
@@ -1826,16 +2795,27 @@ fn a_pick_in_a_subagent_tab_does_not_change_the_saved_defaults() {
     sub_ready(&f, &s);
     let before = f.core.settings();
     f.rt.set_config(&s.id, "effort", "low").unwrap();
-    wait_for("effort low", || f.rt.config(&s.id).iter().any(|o| o.id == "effort" && o.current == "low"));
+    wait_for("effort low", || {
+        f.rt.config(&s.id)
+            .iter()
+            .any(|o| o.id == "effort" && o.current == "low")
+    });
     f.rt.set_config(&s.id, "mode", "bypassPermissions").unwrap();
-    wait_for("mode bypass", || f.rt.config(&s.id).iter().any(|o| o.id == "mode" && o.current == "bypassPermissions"));
+    wait_for("mode bypass", || {
+        f.rt.config(&s.id)
+            .iter()
+            .any(|o| o.id == "mode" && o.current == "bypassPermissions")
+    });
     assert_eq!(f.core.settings(), before);
     assert!(lock(&f.sink.settings).is_empty());
 }
 
 #[test]
 fn wait_subagent_returns_final_message_clipped() {
-    let f = fx(Script { reply: Some("x".repeat(6000)), ..Script::default() });
+    let f = fx(Script {
+        reply: Some("x".repeat(6000)),
+        ..Script::default()
+    });
     let s = spawn(&f, "tests", "go");
     let r = f.rt.wait_subagent(&f.id, "tests").unwrap();
     assert!(r.chars().count() <= CLIP + 16, "{}", r.chars().count());
@@ -1847,51 +2827,92 @@ fn wait_subagent_returns_final_message_clipped() {
 
 #[test]
 fn wait_subagent_errors_when_adapter_crashes() {
-    let f = fx(Script { crash_with: Some("boom".into()), ..Script::default() });
+    let f = fx(Script {
+        crash_with: Some("boom".into()),
+        ..Script::default()
+    });
     spawn(&f, "tests", "go");
-    assert_eq!(f.rt.wait_subagent(&f.id, "tests"), Err(AcpError::SubagentCrashed));
+    assert_eq!(
+        f.rt.wait_subagent(&f.id, "tests"),
+        Err(AcpError::SubagentCrashed)
+    );
 }
 
 #[test]
 fn message_subagent_unknown_removed_and_ambiguous_errors() {
     let f = fx(Script::default());
-    assert_eq!(f.rt.message_subagent(&f.id, "nope", "x"), Err(AcpError::UnknownAgent));
-    assert_eq!(f.rt.wait_subagent(&f.id, "nope"), Err(AcpError::UnknownAgent));
+    assert_eq!(
+        f.rt.message_subagent(&f.id, "nope", "x"),
+        Err(AcpError::UnknownAgent)
+    );
+    assert_eq!(
+        f.rt.wait_subagent(&f.id, "nope"),
+        Err(AcpError::UnknownAgent)
+    );
     let a = spawn(&f, "tests", "go");
     spawn(&f, "Tests", "go");
-    assert_eq!(f.rt.message_subagent(&f.id, "TESTS", "x"), Err(AcpError::AmbiguousSubagent));
-    assert!(f.rt.message_subagent(&f.id, "tests", "x").is_ok(), "an exact name wins");
+    assert_eq!(
+        f.rt.message_subagent(&f.id, "TESTS", "x"),
+        Err(AcpError::AmbiguousSubagent)
+    );
+    assert!(
+        f.rt.message_subagent(&f.id, "tests", "x").is_ok(),
+        "an exact name wins"
+    );
     f.rt.remove_subagent(&f.id, &a.id).unwrap();
-    assert_eq!(f.rt.message_subagent(&f.id, &a.id, "x"), Err(AcpError::UnknownAgent));
+    assert_eq!(
+        f.rt.message_subagent(&f.id, &a.id, "x"),
+        Err(AcpError::UnknownAgent)
+    );
 }
 
 #[test]
 fn owner_prompt_in_subagent_tab_sets_owner_origin() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     let s = spawn(&f, "tests", "go");
     wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
     f.rt.cancel(&s.id);
     wait_for("ready", || f.rt.state(&s.id) == AcpTabState::Ready);
     f.rt.prompt(&s.id, "hey").unwrap();
-    wait_for("running again", || f.rt.state(&s.id) == AcpTabState::Running);
+    wait_for("running again", || {
+        f.rt.state(&s.id) == AcpTabState::Running
+    });
     assert_eq!(f.rt.subagents(&f.id)[0].origin_running, Some(Origin::Owner));
 }
 
 #[test]
 fn cancel_lead_cancels_foreground_wait_but_not_background_subagent() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     let a = spawn(&f, "fg", "go");
     let b = spawn(&f, "bg", "go");
-    wait_for("both running", || f.rt.state(&a.id) == AcpTabState::Running && f.rt.state(&b.id) == AcpTabState::Running);
+    wait_for("both running", || {
+        f.rt.state(&a.id) == AcpTabState::Running && f.rt.state(&b.id) == AcpTabState::Running
+    });
     let rt = f.rt.clone();
     let lead = f.id.clone();
     let waiter = std::thread::spawn(move || rt.wait_subagent(&lead, "fg"));
-    wait_for("foreground registered", || f.rt.foreground_waits(&f.id) == 1);
+    wait_for("foreground registered", || {
+        f.rt.foreground_waits(&f.id) == 1
+    });
     f.rt.cancel(&f.id);
     assert_eq!(waiter.join().unwrap(), Err(AcpError::Cancelled));
     wait_for("fg cancelled", || f.rt.state(&a.id) == AcpTabState::Ready);
-    assert_eq!(f.rt.state(&b.id), AcpTabState::Running, "background subagent keeps running");
-    let cancels = lock(&f.fake.seen).methods.iter().filter(|m| *m == "session/cancel").count();
+    assert_eq!(
+        f.rt.state(&b.id),
+        AcpTabState::Running,
+        "background subagent keeps running"
+    );
+    let cancels = lock(&f.fake.seen)
+        .methods
+        .iter()
+        .filter(|m| *m == "session/cancel")
+        .count();
     assert_eq!(cancels, 1);
 }
 
@@ -1905,7 +2926,10 @@ fn stop_keeps_session_remove_deletes_agent() {
     {
         let store = lock(&f.core.store);
         let a = store.agent(&AgentId(s.id.clone())).expect("kept");
-        assert_eq!(a.acp.as_ref().unwrap().session_id.as_deref(), Some("sess-1"));
+        assert_eq!(
+            a.acp.as_ref().unwrap().session_id.as_deref(),
+            Some("sess-1")
+        );
     }
     f.rt.remove_subagent(&f.id, "tests").unwrap();
     assert!(lock(&f.core.store).agent(&AgentId(s.id.clone())).is_none());
@@ -1914,7 +2938,10 @@ fn stop_keeps_session_remove_deletes_agent() {
 
 #[test]
 fn removing_the_lead_tab_ends_its_subagents() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     let s = spawn(&f, "tests", "go");
     wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
     f.rt.forget(&f.id);
@@ -1930,14 +2957,24 @@ use super::subagents::{rollup, Phase};
 fn rollup_table() {
     assert_eq!(rollup(false, false, &[]), None);
     assert_eq!(rollup(false, false, &[Phase::Busy]), Some(Status::Running));
-    assert_eq!(rollup(false, false, &[Phase::Busy, Phase::Permission]), Some(Status::NeedsYou));
+    assert_eq!(
+        rollup(false, false, &[Phase::Busy, Phase::Permission]),
+        Some(Status::NeedsYou)
+    );
     assert_eq!(rollup(true, false, &[Phase::Busy]), Some(Status::Running));
-    assert_eq!(rollup(true, true, &[Phase::Permission]), None, "the lead's own card wins");
+    assert_eq!(
+        rollup(true, true, &[Phase::Permission]),
+        None,
+        "the lead's own card wins"
+    );
 }
 
 #[test]
 fn lead_status_is_running_while_a_sub_runs() {
-    let f = fx(Script { sub_hang: true, ..Script::default() });
+    let f = fx(Script {
+        sub_hang: true,
+        ..Script::default()
+    });
     assert_eq!(status(&f), Status::Idle);
     let s = spawn(&f, "tests", "go");
     wait_for("lead running", || status(&f) == Status::Running);
@@ -1949,13 +2986,23 @@ fn lead_status_is_running_while_a_sub_runs() {
 
 #[test]
 fn sub_permission_shows_needs_you_on_lead_and_names_the_sub() {
-    let f = fx(Script { sub_permission: true, ..Script::default() });
+    let f = fx(Script {
+        sub_permission: true,
+        ..Script::default()
+    });
     let s = spawn(&f, "tests", "go");
-    wait_for("sub card", || matches!(f.rt.state(&s.id), AcpTabState::Permission { .. }));
+    wait_for("sub card", || {
+        matches!(f.rt.state(&s.id), AcpTabState::Permission { .. })
+    });
     wait_for("lead needs you", || status(&f) == Status::NeedsYou);
-    wait_for("sub banner", || lock(&f.banners.0).iter().any(|b| b.contains("tests")));
-    let AcpTabState::Permission { request_id, .. } = f.rt.state(&s.id) else { panic!() };
-    f.rt.answer_permission(&s.id, &request_id, "allow-once").unwrap();
+    wait_for("sub banner", || {
+        lock(&f.banners.0).iter().any(|b| b.contains("tests"))
+    });
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&s.id) else {
+        panic!()
+    };
+    f.rt.answer_permission(&s.id, &request_id, "allow-once")
+        .unwrap();
     wait_for("sub done", || f.rt.state(&s.id) == AcpTabState::Ready);
     // The subagent's finished turn wakes the lead; once that turn ends it is done.
     wait_for("lead settled", || status(&f) == Status::Done);
@@ -1963,17 +3010,33 @@ fn sub_permission_shows_needs_you_on_lead_and_names_the_sub() {
 
 #[test]
 fn finished_banner_waits_for_last_subagent() {
-    let f = fx(Script { sub_hang: true, ..Script::default() });
+    let f = fx(Script {
+        sub_hang: true,
+        ..Script::default()
+    });
     let s = spawn(&f, "tests", "go");
     wait_for("sub running", || f.rt.state(&s.id) == AcpTabState::Running);
     f.rt.prompt(&f.id, "hi").unwrap();
-    wait_for("lead replied", || f.rt.last_reply(&f.id).as_deref() == Some("hello") && f.rt.state(&f.id) == AcpTabState::Ready);
+    wait_for("lead replied", || {
+        f.rt.last_reply(&f.id).as_deref() == Some("hello")
+            && f.rt.state(&f.id) == AcpTabState::Ready
+    });
     std::thread::sleep(Duration::from_millis(150));
-    assert_eq!(status(&f), Status::Running, "the lead is not done while its subagent runs");
-    assert!(lock(&f.banners.0).iter().all(|b| !b.contains("Claude")), "no Finished banner for the lead yet: {:?}", lock(&f.banners.0));
+    assert_eq!(
+        status(&f),
+        Status::Running,
+        "the lead is not done while its subagent runs"
+    );
+    assert!(
+        lock(&f.banners.0).iter().all(|b| !b.contains("Claude")),
+        "no Finished banner for the lead yet: {:?}",
+        lock(&f.banners.0)
+    );
     f.rt.cancel(&s.id);
     wait_for("lead done", || status(&f) == Status::Done);
-    wait_for("lead banner", || lock(&f.banners.0).iter().any(|b| b.contains("Claude")));
+    wait_for("lead banner", || {
+        lock(&f.banners.0).iter().any(|b| b.contains("Claude"))
+    });
 }
 
 #[test]
@@ -1990,20 +3053,40 @@ fn plain_claude_tab_status_unchanged() {
 use hmux_core::notes_model::NoteKind;
 
 fn last_prompt_text(f: &Fx) -> String {
-    lock(&f.fake.seen).last_prompt.as_ref().and_then(|p| p[0]["text"].as_str().map(str::to_string)).unwrap_or_default()
+    lock(&f.fake.seen)
+        .last_prompt
+        .as_ref()
+        .and_then(|p| p[0]["text"].as_str().map(str::to_string))
+        .unwrap_or_default()
 }
 
 fn prompt_count(f: &Fx) -> usize {
-    lock(&f.fake.seen).methods.iter().filter(|m| *m == "session/prompt").count()
+    lock(&f.fake.seen)
+        .methods
+        .iter()
+        .filter(|m| *m == "session/prompt")
+        .count()
 }
 
 fn pending_notes(f: &Fx) -> Vec<NoteKind> {
-    lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.as_ref().unwrap().pending_notes.clone()
+    lock(&f.core.store)
+        .agent(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .as_ref()
+        .unwrap()
+        .pending_notes
+        .clone()
 }
 
 fn set_pending(f: &Fx, notes: Vec<NoteKind>, wakes: Vec<String>) {
     let mut store = lock(&f.core.store);
-    let info = store.agent_mut(&AgentId(f.id.clone())).unwrap().acp.as_mut().unwrap();
+    let info = store
+        .agent_mut(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .as_mut()
+        .unwrap();
     info.pending_notes = notes;
     info.pending_wakes = wakes;
     store.save().unwrap();
@@ -2014,19 +3097,39 @@ fn owner_message_to_sub_reaches_leads_next_ordinary_prompt() {
     let f = fx(Script::default());
     let s = spawn(&f, "tests", "go");
     sub_ready(&f, &s);
-    wait_for("lead woken by the lead-origin finish", || prompt_count(&f) >= 2);
+    wait_for("lead woken by the lead-origin finish", || {
+        prompt_count(&f) >= 2
+    });
     wait_for("lead idle", || f.rt.state(&f.id) == AcpTabState::Ready);
     f.rt.prompt(&s.id, "skip the integration suite").unwrap();
-    wait_for("owner turn done", || f.rt.subagents(&f.id)[0].origin_running.is_none() && f.rt.blocks(&s.id, 0).len() >= 4);
-    assert_eq!(pending_notes(&f).len(), 2, "the owner's message and the subagent's reply");
+    wait_for("owner turn done", || {
+        f.rt.subagents(&f.id)[0].origin_running.is_none() && f.rt.blocks(&s.id, 0).len() >= 4
+    });
+    assert_eq!(
+        pending_notes(&f).len(),
+        2,
+        "the owner's message and the subagent's reply"
+    );
     f.rt.prompt(&f.id, "continue").unwrap();
-    wait_for("note delivered", || last_prompt_text(&f).contains("continue"));
+    wait_for("note delivered", || {
+        last_prompt_text(&f).contains("continue")
+    });
     let sent = last_prompt_text(&f);
-    assert!(sent.contains(r#"[The user told subagent "tests": skip the integration suite]"#), "{sent}");
-    assert!(sent.contains(r#"[Subagent "tests" replied: hello]"#), "{sent}");
+    assert!(
+        sent.contains(r#"[The user told subagent "tests": skip the integration suite]"#),
+        "{sent}"
+    );
+    assert!(
+        sent.contains(r#"[Subagent "tests" replied: hello]"#),
+        "{sent}"
+    );
     assert!(pending_notes(&f).is_empty());
     // The lead's own chat shows the notes as note blocks, not as the owner's words.
-    let kinds: Vec<_> = f.rt.blocks(&f.id, 0).iter().map(|b| matches!(b.block, Block::Note { .. })).collect();
+    let kinds: Vec<_> =
+        f.rt.blocks(&f.id, 0)
+            .iter()
+            .map(|b| matches!(b.block, Block::Note { .. }))
+            .collect();
     assert!(kinds.iter().filter(|n| **n).count() >= 2, "{kinds:?}");
 }
 
@@ -2034,25 +3137,53 @@ fn owner_message_to_sub_reaches_leads_next_ordinary_prompt() {
 fn note_is_not_prepended_to_compact_or_handoff_turns() {
     let f = fx(Script::default());
     ready(&f);
-    set_pending(&f, vec![NoteKind::OwnerToSub { sub: "a".into(), text: "b".into() }], vec![]);
+    set_pending(
+        &f,
+        vec![NoteKind::OwnerToSub {
+            sub: "a".into(),
+            text: "b".into(),
+        }],
+        vec![],
+    );
     f.rt.prompt(&f.id, "/compact").unwrap();
-    wait_for("compact sent", || prompt_count(&f) == 2 && f.rt.state(&f.id) == AcpTabState::Ready);
+    wait_for("compact sent", || {
+        prompt_count(&f) == 2 && f.rt.state(&f.id) == AcpTabState::Ready
+    });
     assert_eq!(last_prompt_text(&f), "/compact");
     f.rt.hold_auto_compact(&f.id);
     f.rt.prompt(&f.id, "write the handoff brief").unwrap();
-    wait_for("brief sent", || prompt_count(&f) == 3 && f.rt.state(&f.id) == AcpTabState::Ready);
+    wait_for("brief sent", || {
+        prompt_count(&f) == 3 && f.rt.state(&f.id) == AcpTabState::Ready
+    });
     assert_eq!(last_prompt_text(&f), "write the handoff brief");
-    assert_eq!(pending_notes(&f).len(), 1, "still waiting for an ordinary turn");
+    assert_eq!(
+        pending_notes(&f).len(),
+        1,
+        "still waiting for an ordinary turn"
+    );
 }
 
 #[test]
 fn tool_result_carries_pending_notes_for_a_busy_lead() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "work").unwrap();
     wait_for("lead busy", || f.rt.state(&f.id) == AcpTabState::Running);
-    set_pending(&f, vec![NoteKind::OwnerToSub { sub: "tests".into(), text: "skip it".into() }], vec![]);
+    set_pending(
+        &f,
+        vec![NoteKind::OwnerToSub {
+            sub: "tests".into(),
+            text: "skip it".into(),
+        }],
+        vec![],
+    );
     let out = f.rt.take_pending_notes(&f.id);
-    assert!(out.contains(r#"[The user told subagent "tests": skip it]"#), "{out}");
+    assert!(
+        out.contains(r#"[The user told subagent "tests": skip it]"#),
+        "{out}"
+    );
     assert_eq!(f.rt.take_pending_notes(&f.id), "");
     assert!(pending_notes(&f).is_empty());
 }
@@ -2060,18 +3191,44 @@ fn tool_result_carries_pending_notes_for_a_busy_lead() {
 #[test]
 fn notes_and_wakes_survive_a_restart_and_deliver_once() {
     let f = fx(Script::default());
-    set_pending(&f, vec![NoteKind::OwnerToSub { sub: "tests".into(), text: "skip it".into() }], vec![r#"<hmux-note>[Subagent "tests" replied: all green]</hmux-note>"#.into()]);
+    set_pending(
+        &f,
+        vec![NoteKind::OwnerToSub {
+            sub: "tests".into(),
+            text: "skip it".into(),
+        }],
+        vec![r#"<hmux-note>[Subagent "tests" replied: all green]</hmux-note>"#.into()],
+    );
     let disk = Store::load(&f.core.paths.store).unwrap();
-    let info = disk.agent(&AgentId(f.id.clone())).unwrap().acp.clone().unwrap();
-    assert_eq!((info.pending_notes.len(), info.pending_wakes.len()), (1, 1), "persisted");
+    let info = disk
+        .agent(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .clone()
+        .unwrap();
+    assert_eq!(
+        (info.pending_notes.len(), info.pending_wakes.len()),
+        (1, 1),
+        "persisted"
+    );
     f.rt.deliver_pending_all();
-    wait_for("wake prompt sent", || prompt_count(&f) == 1 && f.rt.state(&f.id) == AcpTabState::Ready);
+    wait_for("wake prompt sent", || {
+        prompt_count(&f) == 1 && f.rt.state(&f.id) == AcpTabState::Ready
+    });
     let sent = last_prompt_text(&f);
-    assert!(sent.contains("all green") && sent.contains("skip it"), "{sent}");
+    assert!(
+        sent.contains("all green") && sent.contains("skip it"),
+        "{sent}"
+    );
     f.rt.deliver_pending_all();
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(prompt_count(&f), 1, "delivered once");
-    let info = lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.clone().unwrap();
+    let info = lock(&f.core.store)
+        .agent(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .clone()
+        .unwrap();
     assert!(info.pending_wakes.is_empty() && info.pending_notes.is_empty());
 }
 
@@ -2079,12 +3236,24 @@ fn notes_and_wakes_survive_a_restart_and_deliver_once() {
 fn lead_origin_finish_wakes_idle_lead_owner_origin_does_not() {
     let f = fx(Script::default());
     let s = spawn(&f, "tests", "go");
-    wait_for("lead woken", || prompt_count(&f) == 2 && f.rt.state(&f.id) == AcpTabState::Ready);
-    assert!(last_prompt_text(&f).contains(r#"[Subagent "tests" replied: hello]"#), "{}", last_prompt_text(&f));
+    wait_for("lead woken", || {
+        prompt_count(&f) == 2 && f.rt.state(&f.id) == AcpTabState::Ready
+    });
+    assert!(
+        last_prompt_text(&f).contains(r#"[Subagent "tests" replied: hello]"#),
+        "{}",
+        last_prompt_text(&f)
+    );
     f.rt.prompt(&s.id, "more").unwrap();
-    wait_for("owner turn done", || prompt_count(&f) == 3 && f.rt.state(&s.id) == AcpTabState::Ready);
+    wait_for("owner turn done", || {
+        prompt_count(&f) == 3 && f.rt.state(&s.id) == AcpTabState::Ready
+    });
     std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(prompt_count(&f), 3, "an owner-started turn does not wake the lead");
+    assert_eq!(
+        prompt_count(&f),
+        3,
+        "an owner-started turn does not wake the lead"
+    );
     assert_eq!(pending_notes(&f).len(), 2);
 }
 
@@ -2095,18 +3264,32 @@ fn a_lead_blocked_in_wait_is_not_woken() {
     assert_eq!(f.rt.wait_subagent(&f.id, "tests").unwrap(), "hello");
     sub_ready(&f, &s);
     std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(prompt_count(&f), 1, "only the subagent's own prompt: the result came back through the tool");
+    assert_eq!(
+        prompt_count(&f),
+        1,
+        "only the subagent's own prompt: the result came back through the tool"
+    );
 }
 
 #[test]
 fn rollover_carries_pending_notes_into_the_seed_brief() {
     let f = fx(Script::default());
     ready(&f);
-    set_pending(&f, vec![NoteKind::OwnerToSub { sub: "tests".into(), text: "skip it".into() }], vec![]);
+    set_pending(
+        &f,
+        vec![NoteKind::OwnerToSub {
+            sub: "tests".into(),
+            text: "skip it".into(),
+        }],
+        vec![],
+    );
     f.rt.rollover(&f.id, "the brief").unwrap();
     wait_for("seed sent", || prompt_count(&f) == 2);
     let sent = last_prompt_text(&f);
-    assert!(sent.contains("the brief") && sent.contains("skip it") && !sent.contains("<hmux-note>"), "{sent}");
+    assert!(
+        sent.contains("the brief") && sent.contains("skip it") && !sent.contains("<hmux-note>"),
+        "{sent}"
+    );
     assert!(pending_notes(&f).is_empty());
 }
 
@@ -2117,25 +3300,56 @@ use hmux_core::ipc::{Request, Response, PROTOCOL_VERSION};
 fn mcp_req(lead: &str, op: &str, token: &str, args: Value) -> Request {
     let mut args = args;
     args["token"] = json!(token);
-    Request { v: PROTOCOL_VERSION, id: 1, agent_id: lead.into(), op: format!("acp.{op}"), args, pane: None, session_id: None }
+    Request {
+        v: PROTOCOL_VERSION,
+        id: 1,
+        agent_id: lead.into(),
+        op: format!("acp.{op}"),
+        args,
+        pane: None,
+        session_id: None,
+    }
 }
 
 fn mcp_text(r: &Response) -> String {
     assert!(r.ok, "{:?}", r.error);
-    r.data.as_ref().unwrap()["text"].as_str().unwrap().to_string()
+    r.data.as_ref().unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_string()
 }
 
 #[test]
 fn wrong_token_is_rejected() {
     let f = fx(Script::default());
     let tok = f.rt.issue_token(&f.id);
-    let bad = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", "nope", json!({"prompt": "go"}))).unwrap();
+    let bad = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&f.id, "spawn_agent", "nope", json!({"prompt": "go"})),
+    )
+    .unwrap();
     assert!(!bad.ok);
     assert_eq!(bad.error.unwrap().code, "unauthorized");
     assert!(f.rt.subagents(&f.id).is_empty(), "nothing was spawned");
-    let none = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", "", json!({"prompt": "go"}))).unwrap();
+    let none = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&f.id, "spawn_agent", "", json!({"prompt": "go"})),
+    )
+    .unwrap();
     assert_eq!(none.error.unwrap().code, "unauthorized");
-    assert!(super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "background": true}))).unwrap().ok);
+    assert!(
+        super::mcp::handle(
+            &f.rt,
+            &mcp_req(
+                &f.id,
+                "spawn_agent",
+                &tok,
+                json!({"prompt": "go", "background": true})
+            )
+        )
+        .unwrap()
+        .ok
+    );
 }
 
 #[test]
@@ -2143,10 +3357,17 @@ fn reconnected_lead_without_a_recoverable_token_gets_the_restart_message() {
     let f = fx(Script::default());
     let _h = attach(&f, vec![(f.id.clone(), vec![LIVE.into()])]);
     assert_eq!(f.rt.reconnect_all(), 1);
-    let bad = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", "stale-token", json!({"prompt": "go"}))).unwrap();
+    let bad = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&f.id, "spawn_agent", "stale-token", json!({"prompt": "go"})),
+    )
+    .unwrap();
     let e = bad.error.unwrap();
     assert_eq!(e.code, "unauthorized");
-    assert_eq!(e.message, "hmux restarted; restart this tab to use subagents again");
+    assert_eq!(
+        e.message,
+        "hmux restarted; restart this tab to use subagents again"
+    );
 }
 
 #[test]
@@ -2155,10 +3376,29 @@ fn restart_clears_it() {
     let _h = attach(&f, vec![(f.id.clone(), vec![LIVE.into()])]);
     assert_eq!(f.rt.reconnect_all(), 1);
     f.rt.reload(&f.id);
-    let bad = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", "stale-token", json!({"prompt": "go"}))).unwrap();
-    assert_eq!(bad.error.unwrap().message, "not this Claude tab's subagent tools");
+    let bad = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&f.id, "spawn_agent", "stale-token", json!({"prompt": "go"})),
+    )
+    .unwrap();
+    assert_eq!(
+        bad.error.unwrap().message,
+        "not this Claude tab's subagent tools"
+    );
     let tok = f.rt.issue_token(&f.id);
-    assert!(super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "background": true}))).unwrap().ok);
+    assert!(
+        super::mcp::handle(
+            &f.rt,
+            &mcp_req(
+                &f.id,
+                "spawn_agent",
+                &tok,
+                json!({"prompt": "go", "background": true})
+            )
+        )
+        .unwrap()
+        .ok
+    );
 }
 
 #[test]
@@ -2177,7 +3417,10 @@ fn unreconnected_busy_tabs_are_idled_after_reconnect() {
 #[test]
 fn reconnected_tab_keeps_its_status_when_idling_the_rest() {
     let f = fx(Script::default());
-    let _h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(3, "work")), LIVE.into()])]);
+    let _h = attach(
+        &f,
+        vec![(f.id.clone(), vec![sent(prompt_req(3, "work")), LIVE.into()])],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("running", || status(&f) == Status::Running);
     f.rt.idle_unreconnected();
@@ -2187,7 +3430,15 @@ fn reconnected_tab_keeps_its_status_when_idling_the_rest() {
 #[test]
 fn other_ops_are_not_ours() {
     let f = fx(Script::default());
-    let r = Request { v: PROTOCOL_VERSION, id: 1, agent_id: f.id.clone(), op: "term.ls".into(), args: json!({}), pane: None, session_id: None };
+    let r = Request {
+        v: PROTOCOL_VERSION,
+        id: 1,
+        agent_id: f.id.clone(),
+        op: "term.ls".into(),
+        args: json!({}),
+        pane: None,
+        session_id: None,
+    };
     assert!(super::mcp::handle(&f.rt, &r).is_none());
 }
 
@@ -2196,16 +3447,29 @@ fn token_only_reaches_its_own_leads_subagents() {
     let f = fx(Script::default());
     let lead2 = {
         let mut store = lock(&f.core.store);
-        let ws = store.agent(&AgentId(f.id.clone())).unwrap().workspace_id.clone();
+        let ws = store
+            .agent(&AgentId(f.id.clone()))
+            .unwrap()
+            .workspace_id
+            .clone();
         store.add_acp_agent(&ws, Some("Other"), "claude").unwrap().0
     };
     let tok1 = f.rt.issue_token(&f.id);
     let _tok2 = f.rt.issue_token(&lead2);
-    f.rt.spawn_subagent(&lead2, Some("theirs"), "go", None).unwrap();
+    f.rt.spawn_subagent(&lead2, Some("theirs"), "go", None)
+        .unwrap();
     // Lead 1's token cannot speak as lead 2, nor name lead 2's subagent.
-    let r = super::mcp::handle(&f.rt, &mcp_req(&lead2, "wait_agent", &tok1, json!({"agent": "theirs"}))).unwrap();
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&lead2, "wait_agent", &tok1, json!({"agent": "theirs"})),
+    )
+    .unwrap();
     assert_eq!(r.error.unwrap().code, "unauthorized");
-    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "wait_agent", &tok1, json!({"agent": "theirs"}))).unwrap();
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&f.id, "wait_agent", &tok1, json!({"agent": "theirs"})),
+    )
+    .unwrap();
     assert_eq!(r.error.unwrap().code, "unknown_agent");
 }
 
@@ -2213,42 +3477,110 @@ fn token_only_reaches_its_own_leads_subagents() {
 fn foreground_spawn_returns_final_message() {
     let f = fx(Script::default());
     let tok = f.rt.issue_token(&f.id);
-    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "name": "tests", "background": false}))).unwrap();
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(
+            &f.id,
+            "spawn_agent",
+            &tok,
+            json!({"prompt": "go", "name": "tests", "background": false}),
+        ),
+    )
+    .unwrap();
     assert_eq!(mcp_text(&r), "hello");
     assert_eq!(f.rt.subagents(&f.id)[0].name, "tests");
 }
 
 #[test]
 fn spawn_defaults_to_background_so_the_lead_stays_free() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     let tok = f.rt.issue_token(&f.id);
     let t = Instant::now();
-    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "name": "tests"}))).unwrap();
-    assert!(t.elapsed() < Duration::from_secs(2), "it must not wait for the subagent");
-    assert!(mcp_text(&r).starts_with("Started subagent"), "{}", mcp_text(&r));
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(
+            &f.id,
+            "spawn_agent",
+            &tok,
+            json!({"prompt": "go", "name": "tests"}),
+        ),
+    )
+    .unwrap();
+    assert!(
+        t.elapsed() < Duration::from_secs(2),
+        "it must not wait for the subagent"
+    );
+    assert!(
+        mcp_text(&r).starts_with("Started subagent"),
+        "{}",
+        mcp_text(&r)
+    );
 }
 
 #[test]
 fn background_spawn_returns_immediately() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     let tok = f.rt.issue_token(&f.id);
     let t = Instant::now();
-    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "name": "tests", "background": true}))).unwrap();
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(
+            &f.id,
+            "spawn_agent",
+            &tok,
+            json!({"prompt": "go", "name": "tests", "background": true}),
+        ),
+    )
+    .unwrap();
     assert!(t.elapsed() < Duration::from_secs(2));
     assert!(mcp_text(&r).contains("tests"), "{}", mcp_text(&r));
-    wait_for("running", || f.rt.subagents(&f.id)[0].state == AcpTabState::Running);
+    wait_for("running", || {
+        f.rt.subagents(&f.id)[0].state == AcpTabState::Running
+    });
 }
 
 #[test]
 fn message_and_wait_round_trip() {
     let f = fx(Script::default());
     let tok = f.rt.issue_token(&f.id);
-    super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "name": "tests"}))).unwrap();
-    let m = super::mcp::handle(&f.rt, &mcp_req(&f.id, "message_agent", &tok, json!({"agent": "tests", "text": "again"}))).unwrap();
+    super::mcp::handle(
+        &f.rt,
+        &mcp_req(
+            &f.id,
+            "spawn_agent",
+            &tok,
+            json!({"prompt": "go", "name": "tests"}),
+        ),
+    )
+    .unwrap();
+    let m = super::mcp::handle(
+        &f.rt,
+        &mcp_req(
+            &f.id,
+            "message_agent",
+            &tok,
+            json!({"agent": "tests", "text": "again"}),
+        ),
+    )
+    .unwrap();
     assert!(m.ok);
-    let w = super::mcp::handle(&f.rt, &mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "tests"}))).unwrap();
+    let w = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "tests"})),
+    )
+    .unwrap();
     assert_eq!(mcp_text(&w), "hello");
-    let missing = super::mcp::handle(&f.rt, &mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "nobody"}))).unwrap();
+    let missing = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "nobody"})),
+    )
+    .unwrap();
     assert_eq!(missing.error.unwrap().code, "unknown_agent");
 }
 
@@ -2256,17 +3588,43 @@ fn message_and_wait_round_trip() {
 fn tool_result_includes_pending_notes() {
     let f = fx(Script::default());
     let tok = f.rt.issue_token(&f.id);
-    super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "name": "tests"}))).unwrap();
-    set_pending(&f, vec![NoteKind::OwnerToSub { sub: "tests".into(), text: "skip it".into() }], vec![]);
-    let w = super::mcp::handle(&f.rt, &mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "tests"}))).unwrap();
+    super::mcp::handle(
+        &f.rt,
+        &mcp_req(
+            &f.id,
+            "spawn_agent",
+            &tok,
+            json!({"prompt": "go", "name": "tests"}),
+        ),
+    )
+    .unwrap();
+    set_pending(
+        &f,
+        vec![NoteKind::OwnerToSub {
+            sub: "tests".into(),
+            text: "skip it".into(),
+        }],
+        vec![],
+    );
+    let w = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "tests"})),
+    )
+    .unwrap();
     let text = mcp_text(&w);
-    assert!(text.starts_with("hello") && text.contains(r#"[The user told subagent "tests": skip it]"#), "{text}");
+    assert!(
+        text.starts_with("hello") && text.contains(r#"[The user told subagent "tests": skip it]"#),
+        "{text}"
+    );
     assert!(pending_notes(&f).is_empty());
 }
 
 #[test]
 fn lead_session_new_and_load_pass_the_hmux_mcp_server() {
-    let f = fx(Script { load: true, ..Script::default() });
+    let f = fx(Script {
+        load: true,
+        ..Script::default()
+    });
     f.rt.enable_mcp("/tmp/h.sock".into(), "/opt/hmux-hook".into());
     ready(&f);
     let first = lock(&f.fake.seen).session_params.clone().unwrap();
@@ -2274,8 +3632,17 @@ fn lead_session_new_and_load_pass_the_hmux_mcp_server() {
     assert_eq!(srv["name"], "hmux");
     assert_eq!(srv["command"], "/opt/hmux-hook");
     assert_eq!(srv["args"], json!(["mcp"]));
-    let env: std::collections::HashMap<String, String> =
-        srv["env"].as_array().unwrap().iter().map(|e| (e["name"].as_str().unwrap().into(), e["value"].as_str().unwrap().into())).collect();
+    let env: std::collections::HashMap<String, String> = srv["env"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["name"].as_str().unwrap().into(),
+                e["value"].as_str().unwrap().into(),
+            )
+        })
+        .collect();
     assert_eq!(env["HMUX_SOCKET"], "/tmp/h.sock");
     assert_eq!(env["HMUX_AGENT_ID"], f.id);
     assert!(!env["HMUX_MCP_TOKEN"].is_empty());
@@ -2283,16 +3650,38 @@ fn lead_session_new_and_load_pass_the_hmux_mcp_server() {
     assert_eq!(opts["allowedTools"], json!(["mcp__hmux__*"]));
     // A lead uses hmux's subagent tabs: Claude's own agent and workflow tools are off.
     for t in ["Agent", "Workflow"] {
-        assert!(opts["disallowedTools"].as_array().unwrap().contains(&json!(t)), "{t} not disabled: {opts}");
+        assert!(
+            opts["disallowedTools"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(t)),
+            "{t} not disabled: {opts}"
+        );
     }
     // After a restart the stored session is loaded with a fresh server entry.
     f.rt.reload(&f.id);
-    wait_for("reloaded", || lock(&f.fake.seen).all_session_params.len() == 2 && f.rt.state(&f.id) == AcpTabState::Ready);
+    wait_for("reloaded", || {
+        lock(&f.fake.seen).all_session_params.len() == 2 && f.rt.state(&f.id) == AcpTabState::Ready
+    });
     let second = lock(&f.fake.seen).all_session_params[1].clone();
     assert_eq!(second["mcpServers"][0]["name"], "hmux");
-    let tok2: String = second["mcpServers"][0]["env"].as_array().unwrap().iter().find(|e| e["name"] == "HMUX_MCP_TOKEN").unwrap()["value"].as_str().unwrap().into();
-    assert_ne!(tok2, env["HMUX_MCP_TOKEN"], "a new session gets a new token");
-    assert_eq!(second["_meta"]["claudeCode"]["options"]["allowedTools"], json!(["mcp__hmux__*"]));
+    let tok2: String = second["mcpServers"][0]["env"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "HMUX_MCP_TOKEN")
+        .unwrap()["value"]
+        .as_str()
+        .unwrap()
+        .into();
+    assert_ne!(
+        tok2, env["HMUX_MCP_TOKEN"],
+        "a new session gets a new token"
+    );
+    assert_eq!(
+        second["_meta"]["claudeCode"]["options"]["allowedTools"],
+        json!(["mcp__hmux__*"])
+    );
 }
 
 #[test]
@@ -2301,12 +3690,17 @@ fn without_mcp_a_lead_session_is_what_it_was() {
     ready(&f);
     let p = lock(&f.fake.seen).session_params.clone().unwrap();
     assert_eq!(p["mcpServers"], json!([]));
-    assert!(p["_meta"]["claudeCode"]["options"].get("disallowedTools").is_none());
+    assert!(p["_meta"]["claudeCode"]["options"]
+        .get("disallowedTools")
+        .is_none());
 }
 
 #[test]
 fn forgetting_a_busy_subagent_lets_the_lead_settle() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     let s = spawn(&f, "tests", "go");
     wait_for("lead running", || status(&f) == Status::Running);
     wait_for("sub running", || f.rt.state(&s.id) == AcpTabState::Running);
@@ -2316,7 +3710,9 @@ fn forgetting_a_busy_subagent_lets_the_lead_settle() {
 
 // ---- review fixes ----
 
-fn in_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> std::sync::mpsc::Receiver<T> {
+fn in_thread<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> std::sync::mpsc::Receiver<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(f());
@@ -2326,32 +3722,56 @@ fn in_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> std::
 
 #[test]
 fn lead_stays_running_when_its_subagent_finishes_mid_turn() {
-    let f = fx(Script { lead_hang: true, ..Script::default() });
+    let f = fx(Script {
+        lead_hang: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "work").unwrap();
     wait_for("lead running", || f.rt.state(&f.id) == AcpTabState::Running);
     let s = spawn(&f, "tests", "go");
     sub_ready(&f, &s);
     std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(status(&f), Status::Running, "the lead's own turn is still going");
+    assert_eq!(
+        status(&f),
+        Status::Running,
+        "the lead's own turn is still going"
+    );
 }
 
 #[test]
 fn one_finished_banner_when_a_background_subagent_ends_after_the_leads_turn() {
-    let f = fx(Script { sub_delay_ms: 300, ..Script::default() });
+    let f = fx(Script {
+        sub_delay_ms: 300,
+        ..Script::default()
+    });
     let s = spawn(&f, "tests", "go");
     f.rt.prompt(&f.id, "hi").unwrap();
-    wait_for("lead turn done", || f.rt.last_reply(&f.id).as_deref() == Some("hello") && f.rt.state(&f.id) == AcpTabState::Ready);
+    wait_for("lead turn done", || {
+        f.rt.last_reply(&f.id).as_deref() == Some("hello")
+            && f.rt.state(&f.id) == AcpTabState::Ready
+    });
     sub_ready(&f, &s);
-    wait_for("wake turn", || prompt_count(&f) == 3 && f.rt.state(&f.id) == AcpTabState::Ready && status(&f) == Status::Done);
+    wait_for("wake turn", || {
+        prompt_count(&f) == 3
+            && f.rt.state(&f.id) == AcpTabState::Ready
+            && status(&f) == Status::Done
+    });
     std::thread::sleep(Duration::from_millis(250));
-    let lead_banners = lock(&f.banners.0).iter().filter(|b| b.contains("Claude")).count();
+    let lead_banners = lock(&f.banners.0)
+        .iter()
+        .filter(|b| b.contains("Claude"))
+        .count();
     assert_eq!(lead_banners, 1, "{:?}", lock(&f.banners.0));
 }
 
 #[test]
 fn no_finished_for_the_lead_while_a_wake_is_still_owed() {
     // The lead's turns take a while; its subagents answer at once.
-    let f = fx(Script { reply_delay_ms: 600, sub_delay_ms: 10, ..Script::default() });
+    let f = fx(Script {
+        reply_delay_ms: 600,
+        sub_delay_ms: 10,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "plan").unwrap();
     wait_for("lead running", || f.rt.state(&f.id) == AcpTabState::Running);
     let a = spawn(&f, "one", "go");
@@ -2360,79 +3780,146 @@ fn no_finished_for_the_lead_while_a_wake_is_still_owed() {
     sub_ready(&f, &b);
     // Both reported while the lead was busy: the reports wait for its turn to end.
     assert_eq!(lead_info(&f).pending_wakes.len(), 2);
-    wait_for("wake turn done", || prompt_count(&f) == 4 && f.rt.state(&f.id) == AcpTabState::Ready && status(&f) == Status::Done);
+    wait_for("wake turn done", || {
+        prompt_count(&f) == 4
+            && f.rt.state(&f.id) == AcpTabState::Ready
+            && status(&f) == Status::Done
+    });
     settle();
-    let lead_banners = lock(&f.banners.0).iter().filter(|b| b.contains("Claude")).count();
-    assert_eq!(lead_banners, 1, "one Finished, after the wake turn: {:?}", lock(&f.banners.0));
-    let dones = lock(&f.sink.statuses).iter().filter(|(a, s)| *a == f.id && *s == Status::Done).count();
+    let lead_banners = lock(&f.banners.0)
+        .iter()
+        .filter(|b| b.contains("Claude"))
+        .count();
+    assert_eq!(
+        lead_banners,
+        1,
+        "one Finished, after the wake turn: {:?}",
+        lock(&f.banners.0)
+    );
+    let dones = lock(&f.sink.statuses)
+        .iter()
+        .filter(|(a, s)| *a == f.id && *s == Status::Done)
+        .count();
     assert_eq!(dones, 1, "the lead was not Done while a wake was owed");
 }
 
 #[test]
 fn stopping_a_subagent_the_lead_waits_on_errors_the_wait() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     let s = spawn(&f, "tests", "go");
     wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
     let (rt, lead) = (f.rt.clone(), f.id.clone());
     let rx = in_thread(move || rt.wait_subagent(&lead, "tests"));
-    wait_for("foreground registered", || f.rt.foreground_waits(&f.id) == 1);
+    wait_for("foreground registered", || {
+        f.rt.foreground_waits(&f.id) == 1
+    });
     f.rt.stop(&s.id);
-    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Err(AcpError::SubagentStopped));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+        Err(AcpError::SubagentStopped)
+    );
 }
 
 #[test]
 fn a_stopped_subagent_is_idle_for_a_later_wait() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     let s = spawn(&f, "tests", "go");
     wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
     f.rt.stop(&s.id);
     let (rt, lead) = (f.rt.clone(), f.id.clone());
     let rx = in_thread(move || rt.wait_subagent(&lead, "tests"));
-    assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap().is_ok(), "a stopped subagent is idle, not mid-turn");
+    assert!(
+        rx.recv_timeout(Duration::from_secs(3)).unwrap().is_ok(),
+        "a stopped subagent is idle, not mid-turn"
+    );
 }
 
 #[test]
 fn stopping_the_lead_cancels_its_foreground_subagent_only() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     let a = spawn(&f, "fg", "go");
     let b = spawn(&f, "bg", "go");
-    wait_for("both running", || f.rt.state(&a.id) == AcpTabState::Running && f.rt.state(&b.id) == AcpTabState::Running);
+    wait_for("both running", || {
+        f.rt.state(&a.id) == AcpTabState::Running && f.rt.state(&b.id) == AcpTabState::Running
+    });
     let (rt, lead) = (f.rt.clone(), f.id.clone());
     let rx = in_thread(move || rt.wait_subagent(&lead, "fg"));
-    wait_for("foreground registered", || f.rt.foreground_waits(&f.id) == 1);
+    wait_for("foreground registered", || {
+        f.rt.foreground_waits(&f.id) == 1
+    });
     f.rt.stop(&f.id);
-    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Err(AcpError::Cancelled));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+        Err(AcpError::Cancelled)
+    );
     wait_for("fg cancelled", || f.rt.state(&a.id) == AcpTabState::Ready);
     assert_eq!(f.rt.state(&b.id), AcpTabState::Running);
 }
 
 #[test]
 fn restarting_the_lead_does_not_swallow_a_foreground_result() {
-    let f = fx(Script { sub_delay_ms: 300, ..Script::default() });
+    let f = fx(Script {
+        sub_delay_ms: 300,
+        ..Script::default()
+    });
     let s = spawn(&f, "tests", "go");
     let (rt, lead) = (f.rt.clone(), f.id.clone());
     let rx = in_thread(move || rt.wait_subagent(&lead, "tests"));
-    wait_for("foreground registered", || f.rt.foreground_waits(&f.id) == 1);
+    wait_for("foreground registered", || {
+        f.rt.foreground_waits(&f.id) == 1
+    });
     f.rt.reload(&f.id);
     sub_ready(&f, &s);
     assert!(rx.recv_timeout(Duration::from_secs(3)).is_ok());
     wait_for("lead told", || prompt_count(&f) == 2);
-    assert!(last_prompt_text(&f).contains(r#"[Subagent "tests" replied: hello]"#), "{}", last_prompt_text(&f));
+    assert!(
+        last_prompt_text(&f).contains(r#"[Subagent "tests" replied: hello]"#),
+        "{}",
+        last_prompt_text(&f)
+    );
 }
 
 #[test]
 fn a_wake_survives_a_failed_login() {
-    let f = fx(Script { logged_out: true, ..Script::default() });
-    set_pending(&f, vec![], vec![r#"<hmux-note>[Subagent "tests" replied: ok]</hmux-note>"#.into()]);
+    let f = fx(Script {
+        logged_out: true,
+        ..Script::default()
+    });
+    set_pending(
+        &f,
+        vec![],
+        vec![r#"<hmux-note>[Subagent "tests" replied: ok]</hmux-note>"#.into()],
+    );
     f.rt.deliver_pending_all();
-    wait_for("not logged in", || f.rt.state(&f.id) == AcpTabState::NotLoggedIn);
-    let wakes = lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.as_ref().unwrap().pending_wakes.clone();
+    wait_for("not logged in", || {
+        f.rt.state(&f.id) == AcpTabState::NotLoggedIn
+    });
+    let wakes = lock(&f.core.store)
+        .agent(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .as_ref()
+        .unwrap()
+        .pending_wakes
+        .clone();
     assert_eq!(wakes.len(), 1, "still owed to the lead");
 }
 
 #[test]
 fn a_background_subagent_that_crashes_is_reported_to_the_lead() {
-    let f = fx(Script { crash_with: Some("boom".into()), ..Script::default() });
+    let f = fx(Script {
+        crash_with: Some("boom".into()),
+        ..Script::default()
+    });
     spawn(&f, "tests", "go");
     wait_for("lead told", || prompt_count(&f) == 2);
     let sent = last_prompt_text(&f);
@@ -2441,27 +3928,45 @@ fn a_background_subagent_that_crashes_is_reported_to_the_lead() {
 
 #[test]
 fn removing_a_subagent_errors_a_wait_on_it() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     let s = spawn(&f, "tests", "go");
     wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
     let (rt, lead) = (f.rt.clone(), f.id.clone());
     let rx = in_thread(move || rt.wait_subagent(&lead, "tests"));
-    wait_for("foreground registered", || f.rt.foreground_waits(&f.id) == 1);
+    wait_for("foreground registered", || {
+        f.rt.foreground_waits(&f.id) == 1
+    });
     f.rt.remove_subagent(&f.id, &s.id).unwrap();
-    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Err(AcpError::UnknownAgent));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+        Err(AcpError::UnknownAgent)
+    );
 }
 
 #[test]
 fn list_agents_shows_each_subagent_with_its_state() {
-    let f = fx(Script { sub_hang: true, ..Script::default() });
+    let f = fx(Script {
+        sub_hang: true,
+        ..Script::default()
+    });
     let tok = f.rt.issue_token(&f.id);
     let none = super::mcp::handle(&f.rt, &mcp_req(&f.id, "list_agents", &tok, json!({}))).unwrap();
-    assert!(mcp_text(&none).contains("no subagents"), "{}", mcp_text(&none));
+    assert!(
+        mcp_text(&none).contains("no subagents"),
+        "{}",
+        mcp_text(&none)
+    );
     let s = spawn(&f, "tests", "go");
     wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
     let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "list_agents", &tok, json!({}))).unwrap();
     let text = mcp_text(&r);
-    assert!(text.contains("tests") && text.contains(&s.id) && text.contains("working"), "{text}");
+    assert!(
+        text.contains("tests") && text.contains(&s.id) && text.contains("working"),
+        "{text}"
+    );
     f.rt.cancel(&s.id);
     wait_for("ready", || f.rt.state(&s.id) == AcpTabState::Ready);
     let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "list_agents", &tok, json!({}))).unwrap();
@@ -2470,16 +3975,27 @@ fn list_agents_shows_each_subagent_with_its_state() {
 
 #[test]
 fn close_agent_removes_the_subagent_and_its_tab() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     let tok = f.rt.issue_token(&f.id);
     let s = spawn(&f, "tests", "go");
     wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
-    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "close_agent", &tok, json!({"agent": "tests"}))).unwrap();
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&f.id, "close_agent", &tok, json!({"agent": "tests"})),
+    )
+    .unwrap();
     assert!(mcp_text(&r).contains("Closed"), "{}", mcp_text(&r));
     assert!(f.rt.subagents(&f.id).is_empty());
     assert!(lock(&f.core.store).agent(&AgentId(s.id.clone())).is_none());
     assert!(f.fake.killed.load(Ordering::SeqCst), "its adapter is ended");
-    let again = super::mcp::handle(&f.rt, &mcp_req(&f.id, "close_agent", &tok, json!({"agent": "tests"}))).unwrap();
+    let again = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&f.id, "close_agent", &tok, json!({"agent": "tests"})),
+    )
+    .unwrap();
     assert_eq!(again.error.unwrap().code, "unknown_agent");
 }
 
@@ -2494,20 +4010,41 @@ fn a_spawned_subagent_is_told_its_lead_can_see_its_chat() {
     assert!(sent.contains("can see this conversation"), "{sent}");
     // Only the first turn carries it.
     f.rt.message_subagent(&f.id, "tests", "again").unwrap();
-    wait_for("second prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "again"));
+    wait_for("second prompt", || {
+        lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "again")
+    });
 }
 
 #[test]
 fn wait_agent_gives_up_after_its_timeout_so_the_lead_is_not_stuck() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     let tok = f.rt.issue_token(&f.id);
     spawn(&f, "tests", "go");
     let t = Instant::now();
-    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "tests", "timeout_seconds": 0.3}))).unwrap();
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(
+            &f.id,
+            "wait_agent",
+            &tok,
+            json!({"agent": "tests", "timeout_seconds": 0.3}),
+        ),
+    )
+    .unwrap();
     assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
     let text = mcp_text(&r);
-    assert!(text.contains("still working") && text.contains("told when"), "{text}");
-    assert_eq!(f.rt.foreground_waits(&f.id), 0, "no longer counted as waited on");
+    assert!(
+        text.contains("still working") && text.contains("told when"),
+        "{text}"
+    );
+    assert_eq!(
+        f.rt.foreground_waits(&f.id),
+        0,
+        "no longer counted as waited on"
+    );
 }
 
 #[test]
@@ -2518,25 +4055,49 @@ fn wait_agent_without_a_timeout_uses_a_bounded_default() {
 
 #[test]
 fn a_result_arriving_after_a_wait_timed_out_still_reaches_the_lead() {
-    let f = fx(Script { sub_delay_ms: 600, ..Script::default() });
+    let f = fx(Script {
+        sub_delay_ms: 600,
+        ..Script::default()
+    });
     let tok = f.rt.issue_token(&f.id);
     let s = spawn(&f, "tests", "go");
-    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "tests", "timeout_seconds": 0.2}))).unwrap();
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(
+            &f.id,
+            "wait_agent",
+            &tok,
+            json!({"agent": "tests", "timeout_seconds": 0.2}),
+        ),
+    )
+    .unwrap();
     assert!(mcp_text(&r).contains("still working"));
     sub_ready(&f, &s);
     // The fake records the method before the prompt's text: wait for the text itself.
-    wait_for("lead told by a wake", || prompt_count(&f) == 2 && last_prompt_text(&f).contains(r#"[Subagent "tests" replied: hello]"#));
+    wait_for("lead told by a wake", || {
+        prompt_count(&f) == 2
+            && last_prompt_text(&f).contains(r#"[Subagent "tests" replied: hello]"#)
+    });
 }
 
-fn blocked_lead() -> (Fx, SpawnedSub, std::sync::mpsc::Receiver<Result<String, AcpError>>) {
-    let f = fx(Script { hang: true, ..Script::default() });
+fn blocked_lead() -> (
+    Fx,
+    SpawnedSub,
+    std::sync::mpsc::Receiver<Result<String, AcpError>>,
+) {
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "work").unwrap();
     wait_for("lead running", || f.rt.state(&f.id) == AcpTabState::Running);
     let s = spawn(&f, "tests", "go");
     wait_for("sub running", || f.rt.state(&s.id) == AcpTabState::Running);
     let (rt, lead) = (f.rt.clone(), f.id.clone());
     let rx = in_thread(move || rt.wait_subagent(&lead, "tests"));
-    wait_for("foreground registered", || f.rt.foreground_waits(&f.id) == 1);
+    wait_for("foreground registered", || {
+        f.rt.foreground_waits(&f.id) == 1
+    });
     (f, s, rx)
 }
 
@@ -2544,10 +4105,28 @@ fn blocked_lead() -> (Fx, SpawnedSub, std::sync::mpsc::Receiver<Result<String, A
 fn typing_to_a_blocked_lead_releases_the_wait_without_cancelling_the_subagent() {
     let (f, s, rx) = blocked_lead();
     f.rt.prompt(&f.id, "how is it going").unwrap();
-    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Err(AcpError::Released));
-    assert_eq!(f.rt.state(&s.id), AcpTabState::Running, "the subagent keeps working");
-    assert_eq!(lock(&f.fake.seen).methods.iter().filter(|m| *m == "session/cancel").count(), 0);
-    assert_eq!(f.rt.queue(&f.id).len(), 1, "the owner's message waits for the lead's now-short turn");
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+        Err(AcpError::Released)
+    );
+    assert_eq!(
+        f.rt.state(&s.id),
+        AcpTabState::Running,
+        "the subagent keeps working"
+    );
+    assert_eq!(
+        lock(&f.fake.seen)
+            .methods
+            .iter()
+            .filter(|m| *m == "session/cancel")
+            .count(),
+        0
+    );
+    assert_eq!(
+        f.rt.queue(&f.id).len(),
+        1,
+        "the owner's message waits for the lead's now-short turn"
+    );
     assert_eq!(f.rt.foreground_waits(&f.id), 0);
 }
 
@@ -2565,34 +4144,72 @@ fn send_now_on_a_blocked_lead_releases_instead_of_cancelling_the_subagent() {
     f.rt.prompt(&f.id, "now please").unwrap();
     let id = f.rt.queue(&f.id)[0].id;
     f.rt.send_now(&f.id, id).unwrap();
-    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Err(AcpError::Released));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+        Err(AcpError::Released)
+    );
     assert_eq!(f.rt.state(&s.id), AcpTabState::Running, "not cancelled");
 }
 
 #[test]
 fn a_subagent_finishing_after_a_release_wakes_the_lead_once() {
-    let f = fx(Script { lead_hang: true, sub_delay_ms: 500, ..Script::default() });
+    let f = fx(Script {
+        lead_hang: true,
+        sub_delay_ms: 500,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "work").unwrap();
     wait_for("lead running", || f.rt.state(&f.id) == AcpTabState::Running);
     let s = spawn(&f, "tests", "go");
     let (rt, lead) = (f.rt.clone(), f.id.clone());
     let rx = in_thread(move || rt.wait_subagent(&lead, "tests"));
-    wait_for("foreground registered", || f.rt.foreground_waits(&f.id) == 1);
+    wait_for("foreground registered", || {
+        f.rt.foreground_waits(&f.id) == 1
+    });
     f.rt.prompt(&f.id, "hello?").unwrap();
-    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Err(AcpError::Released));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+        Err(AcpError::Released)
+    );
     sub_ready(&f, &s);
-    let wakes = lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.as_ref().unwrap().pending_wakes.clone();
-    assert_eq!(wakes.len(), 1, "owed to the lead (it is busy), not lost to the dead tool call: {wakes:?}");
+    let wakes = lock(&f.core.store)
+        .agent(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .as_ref()
+        .unwrap()
+        .pending_wakes
+        .clone();
+    assert_eq!(
+        wakes.len(),
+        1,
+        "owed to the lead (it is busy), not lost to the dead tool call: {wakes:?}"
+    );
 }
 
 #[test]
 fn the_release_and_timeout_texts_tell_the_lead_to_stop_waiting() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     let tok = f.rt.issue_token(&f.id);
     spawn(&f, "tests", "go");
-    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "wait_agent", &tok, json!({"agent": "tests", "timeout_seconds": 0.1}))).unwrap();
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(
+            &f.id,
+            "wait_agent",
+            &tok,
+            json!({"agent": "tests", "timeout_seconds": 0.1}),
+        ),
+    )
+    .unwrap();
     let t = mcp_text(&r);
-    assert!(t.contains("tests") && t.contains("told when") && t.contains("don't wait"), "{t}");
+    assert!(
+        t.contains("tests") && t.contains("told when") && t.contains("don't wait"),
+        "{t}"
+    );
 }
 
 // ---- hmux tidies finished subagents by itself ----
@@ -2602,34 +4219,72 @@ fn a_finished_subagent_nobody_touched_is_stopped_by_hmux() {
     let f = fx(Script::default());
     f.rt.set_auto_tidy(true);
     let s = spawn(&f, "tests", "go");
-    wait_for("finished and tidied", || f.rt.state(&s.id) == AcpTabState::NotStarted && !f.rt.blocks(&s.id, 0).is_empty());
+    wait_for("finished and tidied", || {
+        f.rt.state(&s.id) == AcpTabState::NotStarted && !f.rt.blocks(&s.id, 0).is_empty()
+    });
     assert!(f.fake.killed.load(Ordering::SeqCst), "its process is gone");
     assert!(!f.rt.subagents(&f.id)[0].owner_touched);
     let store = lock(&f.core.store);
-    let a = store.agent(&AgentId(s.id.clone())).expect("the agent and its session are kept");
-    assert_eq!(a.acp.as_ref().unwrap().session_id.as_deref(), Some("sess-1"));
+    let a = store
+        .agent(&AgentId(s.id.clone()))
+        .expect("the agent and its session are kept");
+    assert_eq!(
+        a.acp.as_ref().unwrap().session_id.as_deref(),
+        Some("sess-1")
+    );
 }
 
 #[test]
 fn a_subagent_the_owner_typed_to_stays_open() {
-    let f = fx(Script { sub_delay_ms: 300, ..Script::default() });
+    let f = fx(Script {
+        sub_delay_ms: 300,
+        ..Script::default()
+    });
     f.rt.set_auto_tidy(true);
     let control = spawn(&f, "control", "go");
-    wait_for("tidy is active: the untouched one is stopped", || f.rt.state(&control.id) == AcpTabState::NotStarted && !f.rt.blocks(&control.id, 0).is_empty());
+    wait_for("tidy is active: the untouched one is stopped", || {
+        f.rt.state(&control.id) == AcpTabState::NotStarted
+            && !f.rt.blocks(&control.id, 0).is_empty()
+    });
     let s = spawn(&f, "tests", "go");
     f.rt.prompt(&s.id, "hey").unwrap();
-    wait_for("both turns done", || lock(&f.fake.seen).prompt_texts.iter().filter(|t| *t == "hey").count() == 1 && f.rt.state(&s.id) == AcpTabState::Ready && f.rt.blocks(&s.id, 0).len() >= 4);
+    wait_for("both turns done", || {
+        lock(&f.fake.seen)
+            .prompt_texts
+            .iter()
+            .filter(|t| *t == "hey")
+            .count()
+            == 1
+            && f.rt.state(&s.id) == AcpTabState::Ready
+            && f.rt.blocks(&s.id, 0).len() >= 4
+    });
     std::thread::sleep(Duration::from_millis(400));
-    assert_eq!(f.rt.state(&s.id), AcpTabState::Ready, "you talked to it: it stays");
-    assert!(f.rt.subagents(&f.id).iter().find(|x| x.id == s.id).unwrap().owner_touched);
+    assert_eq!(
+        f.rt.state(&s.id),
+        AcpTabState::Ready,
+        "you talked to it: it stays"
+    );
+    assert!(
+        f.rt.subagents(&f.id)
+            .iter()
+            .find(|x| x.id == s.id)
+            .unwrap()
+            .owner_touched
+    );
 }
 
 #[test]
 fn a_subagent_you_are_looking_at_is_not_stopped() {
-    let f = fx(Script { sub_delay_ms: 300, ..Script::default() });
+    let f = fx(Script {
+        sub_delay_ms: 300,
+        ..Script::default()
+    });
     f.rt.set_auto_tidy(true);
     let control = spawn(&f, "control", "go");
-    wait_for("tidy is active: the other one is stopped", || f.rt.state(&control.id) == AcpTabState::NotStarted && !f.rt.blocks(&control.id, 0).is_empty());
+    wait_for("tidy is active: the other one is stopped", || {
+        f.rt.state(&control.id) == AcpTabState::NotStarted
+            && !f.rt.blocks(&control.id, 0).is_empty()
+    });
     let s = spawn(&f, "tests", "go");
     lock(&f.core.view).focused_agent = Some(s.id.clone());
     sub_ready(&f, &s);
@@ -2640,47 +4295,80 @@ fn a_subagent_you_are_looking_at_is_not_stopped() {
 // ---- second review ----
 
 fn quiet_prompts(f: &Fx) -> usize {
-    lock(&f.fake.seen).methods.iter().filter(|m| *m == "session/prompt").count()
+    lock(&f.fake.seen)
+        .methods
+        .iter()
+        .filter(|m| *m == "session/prompt")
+        .count()
 }
 
 #[test]
 fn a_stopped_background_subagent_is_reported_to_the_lead() {
-    let f = fx(Script { sub_hang: true, ..Script::default() });
+    let f = fx(Script {
+        sub_hang: true,
+        ..Script::default()
+    });
     let s = spawn(&f, "tests", "go");
     wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
     f.rt.stop(&s.id);
     wait_for("lead told", || quiet_prompts(&f) == 2);
-    assert!(last_prompt_text(&f).contains(r#"[Subagent "tests" failed: "#), "{}", last_prompt_text(&f));
+    assert!(
+        last_prompt_text(&f).contains(r#"[Subagent "tests" failed: "#),
+        "{}",
+        last_prompt_text(&f)
+    );
 }
 
 #[test]
 fn esc_in_a_background_subagents_tab_is_reported_to_the_lead() {
-    let f = fx(Script { sub_hang: true, ..Script::default() });
+    let f = fx(Script {
+        sub_hang: true,
+        ..Script::default()
+    });
     let s = spawn(&f, "tests", "go");
     wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
     f.rt.cancel(&s.id);
     wait_for("lead told", || quiet_prompts(&f) == 2);
-    assert!(last_prompt_text(&f).contains("stopped"), "{}", last_prompt_text(&f));
+    assert!(
+        last_prompt_text(&f).contains("stopped"),
+        "{}",
+        last_prompt_text(&f)
+    );
 }
 
 #[test]
 fn the_lead_cancelling_its_own_wait_does_not_wake_the_lead() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     let a = spawn(&f, "fg", "go");
     wait_for("running", || f.rt.state(&a.id) == AcpTabState::Running);
     let (rt, lead) = (f.rt.clone(), f.id.clone());
     let rx = in_thread(move || rt.wait_subagent(&lead, "fg"));
-    wait_for("foreground registered", || f.rt.foreground_waits(&f.id) == 1);
+    wait_for("foreground registered", || {
+        f.rt.foreground_waits(&f.id) == 1
+    });
     f.rt.cancel(&f.id);
-    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Err(AcpError::Cancelled));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+        Err(AcpError::Cancelled)
+    );
     wait_for("fg cancelled", || f.rt.state(&a.id) == AcpTabState::Ready);
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(quiet_prompts(&f), 1, "only the subagent's own prompt: the owner stopped the lead, nothing restarts it");
+    assert_eq!(
+        quiet_prompts(&f),
+        1,
+        "only the subagent's own prompt: the owner stopped the lead, nothing restarts it"
+    );
 }
 
 #[test]
 fn cancelling_a_subagent_that_is_still_starting_does_not_send_its_task() {
-    let f = fx(Script { init_delay_ms: 400, ..Script::default() });
+    let f = fx(Script {
+        init_delay_ms: 400,
+        ..Script::default()
+    });
     let s = spawn(&f, "tests", "do the thing");
     f.rt.cancel(&s.id);
     wait_for("settled", || f.rt.state(&s.id) == AcpTabState::Ready);
@@ -2690,32 +4378,62 @@ fn cancelling_a_subagent_that_is_still_starting_does_not_send_its_task() {
 
 #[test]
 fn stopping_a_lead_keeps_it_stopped_when_a_subagent_finishes() {
-    let f = fx(Script { sub_delay_ms: 500, ..Script::default() });
+    let f = fx(Script {
+        sub_delay_ms: 500,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
-    wait_for("lead ready", || f.rt.state(&f.id) == AcpTabState::Ready && !f.rt.blocks(&f.id, 0).is_empty());
+    wait_for("lead ready", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && !f.rt.blocks(&f.id, 0).is_empty()
+    });
     let s = spawn(&f, "tests", "go");
     f.rt.stop(&f.id);
     sub_ready(&f, &s);
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted, "the owner stopped it: a wake must not restart it");
-    let wakes = lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.as_ref().unwrap().pending_wakes.clone();
+    assert_eq!(
+        f.rt.state(&f.id),
+        AcpTabState::NotStarted,
+        "the owner stopped it: a wake must not restart it"
+    );
+    let wakes = lock(&f.core.store)
+        .agent(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .as_ref()
+        .unwrap()
+        .pending_wakes
+        .clone();
     assert_eq!(wakes.len(), 1, "still owed");
     // The next time the owner starts it, the wake arrives after its turn.
     f.rt.prompt(&f.id, "back").unwrap();
     wait_for("wake delivered", || {
-        lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.as_ref().unwrap().pending_wakes.is_empty()
+        lock(&f.core.store)
+            .agent(&AgentId(f.id.clone()))
+            .unwrap()
+            .acp
+            .as_ref()
+            .unwrap()
+            .pending_wakes
+            .is_empty()
     });
 }
 
 #[test]
 fn tidy_leaves_a_subagent_that_is_working_again() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     f.rt.set_auto_tidy(true);
     let s = spawn(&f, "tests", "go");
     wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
     lock(&f.rt.0.subs.tidy).insert(s.id.clone(), 0);
     f.rt.tidy_due();
-    assert_eq!(f.rt.state(&s.id), AcpTabState::Running, "checked and stopped under one lock");
+    assert_eq!(
+        f.rt.state(&s.id),
+        AcpTabState::Running,
+        "checked and stopped under one lock"
+    );
 }
 
 #[test]
@@ -2724,13 +4442,23 @@ fn a_finished_subagent_stays_up_for_the_finish_grace_then_stops() {
     f.rt.set_tidy_delays(600, 0);
     f.rt.set_auto_tidy(true);
     let s = spawn(&f, "tests", "go");
-    wait_for("finished", || f.rt.state(&s.id) == AcpTabState::Ready && !f.rt.blocks(&s.id, 0).is_empty());
+    wait_for("finished", || {
+        f.rt.state(&s.id) == AcpTabState::Ready && !f.rt.blocks(&s.id, 0).is_empty()
+    });
     std::thread::sleep(Duration::from_millis(200));
     f.rt.tidy_due();
-    assert_eq!(f.rt.state(&s.id), AcpTabState::Ready, "time to click in and read it");
+    assert_eq!(
+        f.rt.state(&s.id),
+        AcpTabState::Ready,
+        "time to click in and read it"
+    );
     std::thread::sleep(Duration::from_millis(500));
     f.rt.tidy_due();
-    assert_eq!(f.rt.state(&s.id), AcpTabState::NotStarted, "grace over, nobody looked: stopped");
+    assert_eq!(
+        f.rt.state(&s.id),
+        AcpTabState::NotStarted,
+        "grace over, nobody looked: stopped"
+    );
 }
 
 #[test]
@@ -2743,12 +4471,20 @@ fn a_subagent_you_looked_at_stops_after_the_leave_grace_once_you_look_away() {
     sub_ready(&f, &s);
     std::thread::sleep(Duration::from_millis(100));
     f.rt.tidy_due();
-    assert_eq!(f.rt.state(&s.id), AcpTabState::Ready, "you are looking at it: it stays");
+    assert_eq!(
+        f.rt.state(&s.id),
+        AcpTabState::Ready,
+        "you are looking at it: it stays"
+    );
     lock(&f.core.view).focused_agent = Some(f.id.clone());
     f.rt.tidy_due();
     std::thread::sleep(Duration::from_millis(200));
     f.rt.tidy_due();
-    assert_eq!(f.rt.state(&s.id), AcpTabState::Ready, "just looked away: still in its grace");
+    assert_eq!(
+        f.rt.state(&s.id),
+        AcpTabState::Ready,
+        "just looked away: still in its grace"
+    );
     // Looking again resets it.
     lock(&f.core.view).focused_agent = Some(s.id.clone());
     f.rt.tidy_due();
@@ -2756,24 +4492,41 @@ fn a_subagent_you_looked_at_stops_after_the_leave_grace_once_you_look_away() {
     f.rt.tidy_due();
     std::thread::sleep(Duration::from_millis(450));
     f.rt.tidy_due();
-    assert_eq!(f.rt.state(&s.id), AcpTabState::Ready, "the grace restarted when you looked again");
-    wait_for("stopped on the timer once the grace is over", || f.rt.state(&s.id) == AcpTabState::NotStarted);
+    assert_eq!(
+        f.rt.state(&s.id),
+        AcpTabState::Ready,
+        "the grace restarted when you looked again"
+    );
+    wait_for("stopped on the timer once the grace is over", || {
+        f.rt.state(&s.id) == AcpTabState::NotStarted
+    });
 }
 
 #[test]
 fn a_tidied_subagent_you_reopen_stops_again_after_you_look_away() {
-    let f = fx(Script { load: true, ..Script::default() });
+    let f = fx(Script {
+        load: true,
+        ..Script::default()
+    });
     f.rt.set_auto_tidy(true);
     let s = spawn(&f, "tests", "go");
-    wait_for("tidied", || f.rt.state(&s.id) == AcpTabState::NotStarted && !f.rt.blocks(&s.id, 0).is_empty());
+    wait_for("tidied", || {
+        f.rt.state(&s.id) == AcpTabState::NotStarted && !f.rt.blocks(&s.id, 0).is_empty()
+    });
     lock(&f.core.view).focused_agent = Some(s.id.clone());
     assert!(f.rt.resume(&s.id), "opening it loads its conversation");
     wait_for("loaded", || f.rt.state(&s.id) == AcpTabState::Ready);
     std::thread::sleep(Duration::from_millis(100));
     f.rt.tidy_due();
-    assert_eq!(f.rt.state(&s.id), AcpTabState::Ready, "open while you read it");
+    assert_eq!(
+        f.rt.state(&s.id),
+        AcpTabState::Ready,
+        "open while you read it"
+    );
     lock(&f.core.view).focused_agent = Some(f.id.clone());
-    wait_for("stopped again once you looked away", || f.rt.state(&s.id) == AcpTabState::NotStarted);
+    wait_for("stopped again once you looked away", || {
+        f.rt.state(&s.id) == AcpTabState::NotStarted
+    });
 }
 
 #[test]
@@ -2781,81 +4534,167 @@ fn when_the_leads_run_is_over_its_stopped_subagents_are_removed() {
     let f = fx(Script::default());
     f.rt.set_auto_tidy(true);
     let done = spawn(&f, "done", "go");
-    wait_for("tidied", || f.rt.state(&done.id) == AcpTabState::NotStarted && !f.rt.blocks(&done.id, 0).is_empty());
+    wait_for("tidied", || {
+        f.rt.state(&done.id) == AcpTabState::NotStarted && !f.rt.blocks(&done.id, 0).is_empty()
+    });
     let typed = spawn(&f, "typed", "go");
     f.rt.prompt(&typed.id, "hey").unwrap();
-    wait_for("typed-to one idle", || f.rt.state(&typed.id) == AcpTabState::Ready && lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "hey"));
+    wait_for("typed-to one idle", || {
+        f.rt.state(&typed.id) == AcpTabState::Ready
+            && lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "hey")
+    });
     f.rt.set_keep_chips(false);
-    lock(&f.core.store).agent_mut(&AgentId(f.id.clone())).unwrap().acp.as_mut().unwrap().pending_wakes.clear();
+    lock(&f.core.store)
+        .agent_mut(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .as_mut()
+        .unwrap()
+        .pending_wakes
+        .clear();
     f.rt.tidy_due();
     let left: Vec<String> = f.rt.subagents(&f.id).into_iter().map(|s| s.name).collect();
-    assert_eq!(left, vec!["typed".to_string()], "the chip is gone; the one you typed to stays");
+    assert_eq!(
+        left,
+        vec!["typed".to_string()],
+        "the chip is gone; the one you typed to stays"
+    );
 }
 
 #[test]
 fn chips_stay_while_the_lead_still_has_a_subagent_up() {
-    let f = fx(Script { hang: true, ..Script::default() });
+    let f = fx(Script {
+        hang: true,
+        ..Script::default()
+    });
     f.rt.set_auto_tidy(true);
     f.rt.set_keep_chips(false);
     let busy = spawn(&f, "busy", "go");
     wait_for("running", || f.rt.state(&busy.id) == AcpTabState::Running);
     let chip = {
         let mut store = lock(&f.core.store);
-        let ws = store.agent(&AgentId(f.id.clone())).unwrap().workspace_id.clone();
-        store.add_acp_subagent(&ws, &AgentId(f.id.clone()), "old").unwrap()
+        let ws = store
+            .agent(&AgentId(f.id.clone()))
+            .unwrap()
+            .workspace_id
+            .clone();
+        store
+            .add_acp_subagent(&ws, &AgentId(f.id.clone()), "old")
+            .unwrap()
     };
     f.rt.tidy_due();
-    assert!(f.rt.subagents(&f.id).iter().any(|s| s.id == chip.0), "the run is not over yet");
+    assert!(
+        f.rt.subagents(&f.id).iter().any(|s| s.id == chip.0),
+        "the run is not over yet"
+    );
 }
 
 #[test]
 fn a_tidied_subagent_restarts_lazily_when_the_lead_messages_it() {
-    let f = fx(Script { load: true, ..Script::default() });
+    let f = fx(Script {
+        load: true,
+        ..Script::default()
+    });
     f.rt.set_auto_tidy(true);
     let s = spawn(&f, "tests", "go");
-    wait_for("tidied", || f.rt.state(&s.id) == AcpTabState::NotStarted && !f.rt.blocks(&s.id, 0).is_empty());
+    wait_for("tidied", || {
+        f.rt.state(&s.id) == AcpTabState::NotStarted && !f.rt.blocks(&s.id, 0).is_empty()
+    });
     f.rt.message_subagent(&f.id, "tests", "again").unwrap();
-    wait_for("answered again", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "again"));
+    wait_for("answered again", || {
+        lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "again")
+    });
     let params = lock(&f.fake.seen).all_session_params.clone();
-    let load = params.iter().rev().find(|p| p.get("sessionId").is_some()).expect("loaded the stored session");
-    assert!(load["_meta"]["claudeCode"]["options"]["disallowedTools"].as_array().unwrap().contains(&json!("Agent")));
+    let load = params
+        .iter()
+        .rev()
+        .find(|p| p.get("sessionId").is_some())
+        .expect("loaded the stored session");
+    assert!(load["_meta"]["claudeCode"]["options"]["disallowedTools"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("Agent")));
     assert_eq!(load["mcpServers"], json!([]));
 }
 
 #[test]
 fn a_tidied_subagent_leaves_the_tray_until_the_lead_talks_to_it_again() {
-    let f = fx(Script { load: true, ..Script::default() });
+    let f = fx(Script {
+        load: true,
+        ..Script::default()
+    });
     f.rt.set_auto_tidy(true);
     let s = spawn(&f, "tests", "go");
-    wait_for("tidied", || f.rt.state(&s.id) == AcpTabState::NotStarted && !f.rt.blocks(&s.id, 0).is_empty());
+    wait_for("tidied", || {
+        f.rt.state(&s.id) == AcpTabState::NotStarted && !f.rt.blocks(&s.id, 0).is_empty()
+    });
     let sub = &f.rt.subagents(&f.id)[0];
     assert!(sub.tidied, "hidden from the tray mid-run");
-    assert!(lock(&f.core.store).agent(&AgentId(s.id.clone())).unwrap().acp.as_ref().unwrap().tidied, "kept across a restart");
+    assert!(
+        lock(&f.core.store)
+            .agent(&AgentId(s.id.clone()))
+            .unwrap()
+            .acp
+            .as_ref()
+            .unwrap()
+            .tidied,
+        "kept across a restart"
+    );
     f.rt.message_subagent(&f.id, "tests", "again").unwrap();
-    assert!(!f.rt.subagents(&f.id)[0].tidied, "the lead resumed it: back in the tray");
+    assert!(
+        !f.rt.subagents(&f.id)[0].tidied,
+        "the lead resumed it: back in the tray"
+    );
 }
 
 #[test]
 fn wait_timeout_comes_from_the_argument_with_a_bounded_default() {
     use super::mcp::wait_timeout;
-    assert_eq!(wait_timeout(&json!({})), Duration::from_secs(super::mcp::DEFAULT_WAIT_SECS));
-    assert_eq!(wait_timeout(&json!({"timeout_seconds": 0.5})), Duration::from_millis(500));
-    assert_eq!(wait_timeout(&json!({"timeout_seconds": 100000})), Duration::from_secs(120));
-    assert_eq!(wait_timeout(&json!({"timeout_seconds": -3})), Duration::from_secs(super::mcp::DEFAULT_WAIT_SECS));
-    assert_eq!(wait_timeout(&json!({"timeout_seconds": "soon"})), Duration::from_secs(super::mcp::DEFAULT_WAIT_SECS));
+    assert_eq!(
+        wait_timeout(&json!({})),
+        Duration::from_secs(super::mcp::DEFAULT_WAIT_SECS)
+    );
+    assert_eq!(
+        wait_timeout(&json!({"timeout_seconds": 0.5})),
+        Duration::from_millis(500)
+    );
+    assert_eq!(
+        wait_timeout(&json!({"timeout_seconds": 100000})),
+        Duration::from_secs(120)
+    );
+    assert_eq!(
+        wait_timeout(&json!({"timeout_seconds": -3})),
+        Duration::from_secs(super::mcp::DEFAULT_WAIT_SECS)
+    );
+    assert_eq!(
+        wait_timeout(&json!({"timeout_seconds": "soon"})),
+        Duration::from_secs(super::mcp::DEFAULT_WAIT_SECS)
+    );
 }
 
 // ---- per-agent git worktrees ----
 
 fn have_git() -> bool {
-    std::process::Command::new("git").arg("--version").output().is_ok()
+    std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok()
 }
 
 fn git_in(dir: &Path, args: &[&str]) {
     let st = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@t"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+        ])
         .args(args)
         .status()
         .unwrap();
@@ -2884,15 +4723,27 @@ fn set_folders(f: &Fx, mode: &str) {
 }
 
 fn launch_cwd(f: &Fx, agent: &str) -> Option<std::path::PathBuf> {
-    lock(&f.fake.seen).cwds.iter().find(|(a, _)| a == agent).map(|(_, c)| c.clone())
+    lock(&f.fake.seen)
+        .cwds
+        .iter()
+        .find(|(a, _)| a == agent)
+        .map(|(_, c)| c.clone())
 }
 
 fn sub_worktree(f: &Fx, sub: &str) -> Option<hmux_core::store::AgentWorktree> {
-    lock(&f.core.store).agent(&AgentId(sub.to_string())).and_then(|a| a.acp.as_ref()).and_then(|i| i.worktree.clone())
+    lock(&f.core.store)
+        .agent(&AgentId(sub.to_string()))
+        .and_then(|a| a.acp.as_ref())
+        .and_then(|i| i.worktree.clone())
 }
 
 fn opts(worktree: Option<bool>) -> SpawnOpts<'static> {
-    SpawnOpts { name: Some("builder"), model: None, teammate: false, worktree }
+    SpawnOpts {
+        name: Some("builder"),
+        model: None,
+        teammate: false,
+        worktree,
+    }
 }
 
 fn wt_root() -> tempfile::TempDir {
@@ -2930,7 +4781,12 @@ fn always_setting_starts_in_own_worktree() {
     assert_eq!(sub.worktree_branch.as_deref(), Some("hmux/builder"));
     let wt = sub_worktree(&f, &sub.id).unwrap();
     assert_eq!(wt.path, cwd);
-    let out = std::process::Command::new("git").arg("-C").arg(&ws).args(["rev-parse", "--verify", "refs/heads/hmux/builder"]).output().unwrap();
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&ws)
+        .args(["rev-parse", "--verify", "refs/heads/hmux/builder"])
+        .output()
+        .unwrap();
     assert!(out.status.success());
 }
 
@@ -2947,7 +4803,9 @@ fn lead_setting_uses_spawn_option() {
     set_folders(&f, "lead");
     let a = f.rt.spawn_member(&f.id, "go", opts(None)).unwrap();
     let b = f.rt.spawn_member(&f.id, "go", opts(Some(true))).unwrap();
-    wait_for("launches", || launch_cwd(&f, &a.id).is_some() && launch_cwd(&f, &b.id).is_some());
+    wait_for("launches", || {
+        launch_cwd(&f, &a.id).is_some() && launch_cwd(&f, &b.id).is_some()
+    });
     assert_eq!(launch_cwd(&f, &a.id).unwrap(), ws);
     assert!(launch_cwd(&f, &b.id).unwrap().starts_with(root.path()));
     assert!(b.worktree_branch.is_some());
@@ -3002,7 +4860,11 @@ fn deleting_changed_sub_keeps_branch_and_tells_lead() {
     assert!(wt.path.is_dir());
     assert_eq!(
         pending_notes(&f),
-        vec![NoteKind::KeptWorktree { sub: sub.name.clone(), branch: wt.branch.clone(), path: wt.path.to_string_lossy().into_owned() }]
+        vec![NoteKind::KeptWorktree {
+            sub: sub.name.clone(),
+            branch: wt.branch.clone(),
+            path: wt.path.to_string_lossy().into_owned()
+        }]
     );
 }
 
@@ -3017,8 +4879,26 @@ fn removing_lead_keeps_changed_member_worktree() {
     let root = wt_root();
     f.rt.set_worktree_root(root.path().to_path_buf());
     set_folders(&f, "always");
-    let keep = f.rt.spawn_member(&f.id, "go", SpawnOpts { name: Some("keep"), ..opts(None) }).unwrap();
-    let clean = f.rt.spawn_member(&f.id, "go", SpawnOpts { name: Some("clean"), ..opts(None) }).unwrap();
+    let keep =
+        f.rt.spawn_member(
+            &f.id,
+            "go",
+            SpawnOpts {
+                name: Some("keep"),
+                ..opts(None)
+            },
+        )
+        .unwrap();
+    let clean =
+        f.rt.spawn_member(
+            &f.id,
+            "go",
+            SpawnOpts {
+                name: Some("clean"),
+                ..opts(None)
+            },
+        )
+        .unwrap();
     let kwt = sub_worktree(&f, &keep.id).unwrap();
     let cwt = sub_worktree(&f, &clean.id).unwrap();
     std::fs::write(kwt.path.join("new.txt"), "x").unwrap();
@@ -3047,7 +4927,11 @@ fn worktree_agent_starts_in_the_project_subfolder() {
     git_in(&repo, &["commit", "-q", "-m", "pkg"]);
     {
         let mut store = lock(&f.core.store);
-        let ws = store.agent(&AgentId(f.id.clone())).unwrap().workspace_id.clone();
+        let ws = store
+            .agent(&AgentId(f.id.clone()))
+            .unwrap()
+            .workspace_id
+            .clone();
         store.workspace_mut(&ws).unwrap().path = sub_dir.clone();
     }
     let root = wt_root();
@@ -3077,8 +4961,20 @@ fn restarted_sub_resumes_in_its_worktree() {
     f.rt.stop(&sub.id);
     wait_for("stopped", || f.rt.state(&sub.id) != AcpTabState::Running);
     f.rt.prompt(&sub.id, "again").unwrap();
-    wait_for("second launch", || lock(&f.fake.seen).cwds.iter().filter(|(a, _)| a == &sub.id).count() >= 2);
-    let cwds: Vec<_> = lock(&f.fake.seen).cwds.iter().filter(|(a, _)| a == &sub.id).map(|(_, c)| c.clone()).collect();
+    wait_for("second launch", || {
+        lock(&f.fake.seen)
+            .cwds
+            .iter()
+            .filter(|(a, _)| a == &sub.id)
+            .count()
+            >= 2
+    });
+    let cwds: Vec<_> = lock(&f.fake.seen)
+        .cwds
+        .iter()
+        .filter(|(a, _)| a == &sub.id)
+        .map(|(_, c)| c.clone())
+        .collect();
     assert_eq!(cwds[0], cwds[1]);
     assert!(cwds[1].starts_with(root.path()));
 }
@@ -3092,7 +4988,12 @@ fn teams_on(f: &Fx) {
 }
 
 fn tm_opts(name: &'static str) -> SpawnOpts<'static> {
-    SpawnOpts { name: Some(name), model: None, teammate: true, worktree: None }
+    SpawnOpts {
+        name: Some(name),
+        model: None,
+        teammate: true,
+        worktree: None,
+    }
 }
 
 fn spawn_tm(f: &Fx, name: &'static str) -> SpawnedSub {
@@ -3100,20 +5001,40 @@ fn spawn_tm(f: &Fx, name: &'static str) -> SpawnedSub {
 }
 
 fn sub_info(f: &Fx, id: &str) -> hmux_core::store::AcpAgentInfo {
-    lock(&f.core.store).agent(&AgentId(id.to_string())).unwrap().acp.clone().unwrap()
+    lock(&f.core.store)
+        .agent(&AgentId(id.to_string()))
+        .unwrap()
+        .acp
+        .clone()
+        .unwrap()
 }
 
 fn env_of(server: &Value, name: &str) -> Option<String> {
-    server[0]["env"].as_array()?.iter().find(|e| e["name"] == name).and_then(|e| e["value"].as_str()).map(String::from)
+    server[0]["env"]
+        .as_array()?
+        .iter()
+        .find(|e| e["name"] == name)
+        .and_then(|e| e["value"].as_str())
+        .map(String::from)
 }
 
 #[test]
 fn teammate_spawn_refused_when_teams_off() {
     let f = fx(Script::default());
-    assert_eq!(f.rt.spawn_member(&f.id, "go", tm_opts("alpha")).unwrap_err(), AcpError::TeamsOff);
+    assert_eq!(
+        f.rt.spawn_member(&f.id, "go", tm_opts("alpha"))
+            .unwrap_err(),
+        AcpError::TeamsOff
+    );
     assert!(f.rt.subagents(&f.id).is_empty());
-    assert_eq!(AcpError::TeamsOff.to_string(), "Agent teams are off in Settings");
-    assert_eq!(AcpError::MemberStopped("alpha".into()).to_string(), "\"alpha\" is stopped; ask the lead");
+    assert_eq!(
+        AcpError::TeamsOff.to_string(),
+        "Agent teams are off in Settings"
+    );
+    assert_eq!(
+        AcpError::MemberStopped("alpha".into()).to_string(),
+        "\"alpha\" is stopped; ask the lead"
+    );
 }
 
 #[test]
@@ -3126,8 +5047,14 @@ fn teammate_first_prompt_has_preamble() {
     let p = lock(&f.fake.seen).prompt_texts[0].clone();
     assert!(p.starts_with("You are teammate \"alpha\""), "{p}");
     assert!(p.ends_with("\n\ngo"), "{p}");
-    assert!(p.contains("team_message") && p.contains("task_claim"), "{p}");
-    assert!(p.contains("final reply reaches the lead automatically"), "{p}");
+    assert!(
+        p.contains("team_message") && p.contains("task_claim"),
+        "{p}"
+    );
+    assert!(
+        p.contains("final reply reaches the lead automatically"),
+        "{p}"
+    );
     assert!(!p.contains("End each turn with a short summary"), "{p}");
 }
 
@@ -3138,10 +5065,18 @@ fn teammate_is_not_tidied() {
     f.rt.set_auto_tidy(true);
     let plain = spawn(&f, "plain", "go");
     let tm = spawn_tm(&f, "alpha");
-    wait_for("plain tidied", || f.rt.state(&plain.id) == AcpTabState::NotStarted && !f.rt.blocks(&plain.id, 0).is_empty());
-    wait_for("teammate done", || f.rt.blocks(&tm.id, 0).len() >= 2 && f.rt.state(&tm.id) == AcpTabState::Ready);
+    wait_for("plain tidied", || {
+        f.rt.state(&plain.id) == AcpTabState::NotStarted && !f.rt.blocks(&plain.id, 0).is_empty()
+    });
+    wait_for("teammate done", || {
+        f.rt.blocks(&tm.id, 0).len() >= 2 && f.rt.state(&tm.id) == AcpTabState::Ready
+    });
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(f.rt.state(&tm.id), AcpTabState::Ready, "a teammate stays up");
+    assert_eq!(
+        f.rt.state(&tm.id),
+        AcpTabState::Ready,
+        "a teammate stays up"
+    );
 }
 
 #[test]
@@ -3156,12 +5091,18 @@ fn teammate_gets_tools_server_with_role() {
     let srv = f.rt.mcp_servers(&tm.id);
     assert_eq!(env_of(&srv, "HMUX_MCP_ROLE").as_deref(), Some("teammate"));
     assert_eq!(env_of(&srv, "HMUX_MCP_FEATURES").as_deref(), Some("teams"));
-    assert_eq!(env_of(&srv, "HMUX_AGENT_ID").as_deref(), Some(tm.id.as_str()));
+    assert_eq!(
+        env_of(&srv, "HMUX_AGENT_ID").as_deref(),
+        Some(tm.id.as_str())
+    );
     let tok = env_of(&srv, "HMUX_MCP_TOKEN").unwrap();
     assert!(f.rt.token_ok(&tm.id, &tok));
     assert_eq!(f.rt.mcp_servers(&plain.id), json!([]));
     let m = f.rt.session_meta(&tm.id);
-    assert_eq!(m["claudeCode"]["options"]["allowedTools"], json!(["mcp__hmux__*"]));
+    assert_eq!(
+        m["claudeCode"]["options"]["allowedTools"],
+        json!(["mcp__hmux__*"])
+    );
     assert!(m["claudeCode"]["options"]["disallowedTools"].is_array());
 }
 
@@ -3174,7 +5115,10 @@ fn lead_features_follow_settings() {
     assert_eq!(env_of(&srv, "HMUX_MCP_FEATURES").as_deref(), Some(""));
     teams_on(&f);
     set_folders(&f, "lead");
-    assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some("teams,worktree"));
+    assert_eq!(
+        env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
+        Some("teams,worktree")
+    );
 }
 
 #[test]
@@ -3188,13 +5132,18 @@ fn stop_member_ends_and_message_restarts() {
     assert_eq!(f.rt.state(&s.id), AcpTabState::NotStarted);
     assert!(f.rt.subagents(&f.id)[0].ended);
     f.rt.message_subagent(&f.id, "alpha", "again").unwrap();
-    wait_for("second prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "again"));
+    wait_for("second prompt", || {
+        lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "again")
+    });
     assert!(!sub_info(&f, &s.id).ended);
 }
 
 #[test]
 fn stop_member_mid_turn_ends_a_lead_wait() {
-    let f = fx(Script { sub_hang: true, ..Script::default() });
+    let f = fx(Script {
+        sub_hang: true,
+        ..Script::default()
+    });
     teams_on(&f);
     let s = spawn_tm(&f, "alpha");
     wait_for("running", || f.rt.state(&s.id) == AcpTabState::Running);
@@ -3203,7 +5152,10 @@ fn stop_member_mid_turn_ends_a_lead_wait() {
     std::thread::spawn(move || tx.send(rt.wait_subagent(&id, "alpha")).unwrap());
     wait_for("waiting", || f.rt.foreground_waits(&f.id) == 1);
     f.rt.stop_member(&f.id, "alpha").unwrap();
-    assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap().is_err(), "the wait ended");
+    assert!(
+        rx.recv_timeout(Duration::from_secs(3)).unwrap().is_err(),
+        "the wait ended"
+    );
     assert!(sub_info(&f, &s.id).ended);
 }
 
@@ -3213,12 +5165,21 @@ fn owner_remove_tells_the_lead() {
     let a = spawn(&f, "alpha", "go");
     sub_ready(&f, &a);
     f.rt.remove_by_owner(&f.id, "alpha").unwrap();
-    assert_eq!(pending_notes(&f), vec![NoteKind::OwnerRemoved { sub: "alpha".into() }]);
+    assert_eq!(
+        pending_notes(&f),
+        vec![NoteKind::OwnerRemoved {
+            sub: "alpha".into()
+        }]
+    );
     let b = spawn(&f, "beta", "go");
     sub_ready(&f, &b);
     let before = pending_notes(&f).len();
     f.rt.remove_subagent(&f.id, "beta").unwrap();
-    assert_eq!(pending_notes(&f).len(), before, "the lead's own close leaves no note");
+    assert_eq!(
+        pending_notes(&f).len(),
+        before,
+        "the lead's own close leaves no note"
+    );
 }
 
 #[test]
@@ -3231,7 +5192,9 @@ fn owner_typing_restarts_ended_teammate() {
     assert!(sub_info(&f, &s.id).ended);
     f.rt.prompt(&s.id, "hello").unwrap();
     assert!(!sub_info(&f, &s.id).ended);
-    wait_for("prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "hello"));
+    wait_for("prompt", || {
+        lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "hello")
+    });
 }
 
 #[test]
@@ -3242,12 +5205,33 @@ fn teammate_turn_carries_its_pending_notes() {
     sub_ready(&f, &s);
     {
         let mut store = lock(&f.core.store);
-        store.agent_mut(&AgentId(s.id.clone())).unwrap().acp.as_mut().unwrap().pending_notes.push(NoteKind::PeerMessage { from: "beta".into(), text: "psst".into() });
+        store
+            .agent_mut(&AgentId(s.id.clone()))
+            .unwrap()
+            .acp
+            .as_mut()
+            .unwrap()
+            .pending_notes
+            .push(NoteKind::PeerMessage {
+                from: "beta".into(),
+                text: "psst".into(),
+            });
     }
     f.rt.prompt(&s.id, "hey").unwrap();
-    wait_for("prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "hey" || t.ends_with("hey")));
+    wait_for("prompt", || {
+        lock(&f.fake.seen)
+            .prompt_texts
+            .iter()
+            .any(|t| t == "hey" || t.ends_with("hey"))
+    });
     // The teammate's own turn, not a wake-up its lead may get once it answers.
-    let t = lock(&f.fake.seen).prompt_texts.iter().rev().find(|t| t.as_str() == "hey" || t.ends_with("hey")).cloned().unwrap();
+    let t = lock(&f.fake.seen)
+        .prompt_texts
+        .iter()
+        .rev()
+        .find(|t| t.as_str() == "hey" || t.ends_with("hey"))
+        .cloned()
+        .unwrap();
     assert!(t.contains("<hmux-note>[Teammate"), "{t}");
 }
 
@@ -3260,7 +5244,12 @@ fn stop_then_immediate_message_leaves_the_teammate_running_not_ended() {
     f.rt.stop_member(&f.id, "alpha").unwrap();
     f.rt.message_subagent(&f.id, "alpha", "right away").unwrap();
     assert!(!sub_info(&f, &s.id).ended);
-    wait_for("prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "right away"));
+    wait_for("prompt", || {
+        lock(&f.fake.seen)
+            .prompt_texts
+            .iter()
+            .any(|t| t == "right away")
+    });
     assert!(!sub_info(&f, &s.id).ended);
 }
 
@@ -3275,14 +5264,21 @@ fn two_mates(f: &Fx) -> (SpawnedSub, SpawnedSub) {
     // The lead's wakes for their first replies are prompts that reset the storm guard:
     // let them land before a test counts peer messages.
     wait_for("lead told of both", || {
-        lead_prompts_with(f, r#"[Subagent "alpha" replied"#) == 1 && lead_prompts_with(f, r#"[Subagent "beta" replied"#) == 1
+        lead_prompts_with(f, r#"[Subagent "alpha" replied"#) == 1
+            && lead_prompts_with(f, r#"[Subagent "beta" replied"#) == 1
     });
-    wait_for("lead idle", || f.rt.state(&f.id) == AcpTabState::Ready && lead_info(f).pending_wakes.is_empty());
+    wait_for("lead idle", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && lead_info(f).pending_wakes.is_empty()
+    });
     (a, b)
 }
 
 fn peer_texts(f: &Fx) -> usize {
-    lock(&f.fake.seen).prompt_texts.iter().filter(|t| t.contains("says: ")).count()
+    lock(&f.fake.seen)
+        .prompt_texts
+        .iter()
+        .filter(|t| t.contains("says: "))
+        .count()
 }
 
 #[test]
@@ -3290,15 +5286,33 @@ fn peer_message_to_idle_teammate_starts_a_turn() {
     let f = fx(Script::default());
     let (a, b) = two_mates(&f);
     f.rt.team_message(&a.id, "beta", "hi").unwrap();
-    wait_for("beta prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t.contains("[Teammate \"alpha\" says: hi]")));
-    let copies: Vec<_> = pending_notes(&f).into_iter().filter(|n| matches!(n, NoteKind::PeerCopy { .. })).collect();
-    assert_eq!(copies, vec![NoteKind::PeerCopy { from: "alpha".into(), to: "beta".into(), text: "hi".into() }]);
+    wait_for("beta prompt", || {
+        lock(&f.fake.seen)
+            .prompt_texts
+            .iter()
+            .any(|t| t.contains("[Teammate \"alpha\" says: hi]"))
+    });
+    let copies: Vec<_> = pending_notes(&f)
+        .into_iter()
+        .filter(|n| matches!(n, NoteKind::PeerCopy { .. }))
+        .collect();
+    assert_eq!(
+        copies,
+        vec![NoteKind::PeerCopy {
+            from: "alpha".into(),
+            to: "beta".into(),
+            text: "hi".into()
+        }]
+    );
     assert_eq!(f.rt.team_lead_of(&b.id).as_deref(), Some(f.id.as_str()));
 }
 
 #[test]
 fn peer_message_to_busy_teammate_is_queued_then_sent() {
-    let f = fx(Script { sub_hang: true, ..Script::default() });
+    let f = fx(Script {
+        sub_hang: true,
+        ..Script::default()
+    });
     teams_on(&f);
     let a = spawn_tm(&f, "alpha");
     let b = spawn_tm(&f, "beta");
@@ -3307,7 +5321,12 @@ fn peer_message_to_busy_teammate_is_queued_then_sent() {
     assert_eq!(f.rt.queue(&b.id).len(), 1);
     assert_eq!(f.rt.queue(&b.id)[0].origin, Origin::Peer);
     f.rt.send_now(&b.id, f.rt.queue(&b.id)[0].id).unwrap();
-    wait_for("sent", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t.contains("[Teammate \"alpha\" says: hi]")));
+    wait_for("sent", || {
+        lock(&f.fake.seen)
+            .prompt_texts
+            .iter()
+            .any(|t| t.contains("[Teammate \"alpha\" says: hi]"))
+    });
 }
 
 #[test]
@@ -3316,10 +5335,26 @@ fn peer_message_to_not_started_teammate_starts_it() {
     let (a, b) = two_mates(&f);
     f.rt.stop(&b.id);
     assert_eq!(f.rt.state(&b.id), AcpTabState::NotStarted);
-    let launches = lock(&f.fake.seen).cwds.iter().filter(|(x, _)| x == &b.id).count();
+    let launches = lock(&f.fake.seen)
+        .cwds
+        .iter()
+        .filter(|(x, _)| x == &b.id)
+        .count();
     f.rt.team_message(&a.id, "beta", "wake up").unwrap();
-    wait_for("relaunch", || lock(&f.fake.seen).cwds.iter().filter(|(x, _)| x == &b.id).count() > launches);
-    wait_for("prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t.contains("[Teammate \"alpha\" says: wake up]")));
+    wait_for("relaunch", || {
+        lock(&f.fake.seen)
+            .cwds
+            .iter()
+            .filter(|(x, _)| x == &b.id)
+            .count()
+            > launches
+    });
+    wait_for("prompt", || {
+        lock(&f.fake.seen)
+            .prompt_texts
+            .iter()
+            .any(|t| t.contains("[Teammate \"alpha\" says: wake up]"))
+    });
 }
 
 #[test]
@@ -3327,24 +5362,44 @@ fn teammate_to_lead_message_has_no_copy() {
     let f = fx(Script::default());
     let (a, _b) = two_mates(&f);
     f.rt.team_message(&a.id, "Lead", "status?").unwrap();
-    wait_for("lead prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t.contains("[Teammate \"alpha\" says: status?]")));
-    assert!(!pending_notes(&f).iter().any(|n| matches!(n, NoteKind::PeerCopy { .. })));
+    wait_for("lead prompt", || {
+        lock(&f.fake.seen)
+            .prompt_texts
+            .iter()
+            .any(|t| t.contains("[Teammate \"alpha\" says: status?]"))
+    });
+    assert!(!pending_notes(&f)
+        .iter()
+        .any(|n| matches!(n, NoteKind::PeerCopy { .. })));
 }
 
 #[test]
 fn teammate_message_does_not_restart_an_owner_stopped_lead() {
     let f = fx(Script::default());
     f.rt.prompt(&f.id, "hi").unwrap();
-    wait_for("lead ready", || f.rt.state(&f.id) == AcpTabState::Ready && !f.rt.blocks(&f.id, 0).is_empty());
+    wait_for("lead ready", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && !f.rt.blocks(&f.id, 0).is_empty()
+    });
     let (a, _b) = two_mates(&f);
     f.rt.stop(&f.id);
-    wait_for("lead stopped", || f.rt.state(&f.id) == AcpTabState::NotStarted);
+    wait_for("lead stopped", || {
+        f.rt.state(&f.id) == AcpTabState::NotStarted
+    });
     let launches = f.fake.launches.load(Ordering::SeqCst);
     f.rt.team_message(&a.id, "Lead", "status?").unwrap();
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted, "the owner stopped it: a teammate must not relaunch it");
+    assert_eq!(
+        f.rt.state(&f.id),
+        AcpTabState::NotStarted,
+        "the owner stopped it: a teammate must not relaunch it"
+    );
     assert_eq!(f.fake.launches.load(Ordering::SeqCst), launches);
-    assert!(pending_notes(&f).iter().any(|n| matches!(n, NoteKind::PeerMessage { from, .. } if from == "alpha")), "queued for its next start");
+    assert!(
+        pending_notes(&f)
+            .iter()
+            .any(|n| matches!(n, NoteKind::PeerMessage { from, .. } if from == "alpha")),
+        "queued for its next start"
+    );
 }
 
 #[test]
@@ -3352,8 +5407,19 @@ fn peer_finish_goes_to_lead_as_note_not_wake() {
     let f = fx(Script::default());
     let (a, b) = two_mates(&f);
     f.rt.team_message(&a.id, "beta", "hi").unwrap();
-    wait_for("reply note", || pending_notes(&f).iter().any(|n| matches!(n, NoteKind::SubReplied { sub, .. } if sub == "beta")));
-    assert!(lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.as_ref().unwrap().pending_wakes.is_empty());
+    wait_for("reply note", || {
+        pending_notes(&f)
+            .iter()
+            .any(|n| matches!(n, NoteKind::SubReplied { sub, .. } if sub == "beta"))
+    });
+    assert!(lock(&f.core.store)
+        .agent(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .as_ref()
+        .unwrap()
+        .pending_wakes
+        .is_empty());
     let _ = b;
 }
 
@@ -3362,7 +5428,11 @@ fn storm_guard_pauses_after_six() {
     let f = fx(Script::default());
     let (a, b) = two_mates(&f);
     for i in 0..7 {
-        let (from, to) = if i % 2 == 0 { (&a.id, "beta") } else { (&b.id, "alpha") };
+        let (from, to) = if i % 2 == 0 {
+            (&a.id, "beta")
+        } else {
+            (&b.id, "alpha")
+        };
         f.rt.team_message(from, to, &format!("m{i}")).unwrap();
         if i < 6 {
             wait_for("turn started", || peer_texts(&f) > i);
@@ -3371,13 +5441,26 @@ fn storm_guard_pauses_after_six() {
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(peer_texts(&f), 6);
     let notes = pending_notes(&f);
-    assert_eq!(notes.iter().filter(|n| matches!(n, NoteKind::LoopPaused { .. })).count(), 1);
+    assert_eq!(
+        notes
+            .iter()
+            .filter(|n| matches!(n, NoteKind::LoopPaused { .. }))
+            .count(),
+        1
+    );
     // The 7th sits in beta pending notes (a -> b).
     let held = sub_info(&f, &b.id).pending_notes;
-    assert!(held.iter().any(|n| matches!(n, NoteKind::PeerMessage { text, .. } if text == "m6")), "{held:?}");
+    assert!(
+        held.iter()
+            .any(|n| matches!(n, NoteKind::PeerMessage { text, .. } if text == "m6")),
+        "{held:?}"
+    );
     // An eighth does not repeat the pause note.
     f.rt.team_message(&a.id, "beta", "m7").unwrap();
-    let n = pending_notes(&f).iter().filter(|n| matches!(n, NoteKind::LoopPaused { .. })).count();
+    let n = pending_notes(&f)
+        .iter()
+        .filter(|n| matches!(n, NoteKind::LoopPaused { .. }))
+        .count();
     assert_eq!(n, 1);
 }
 
@@ -3386,15 +5469,26 @@ fn owner_prompt_resets_storm_guard() {
     let f = fx(Script::default());
     let (a, b) = two_mates(&f);
     for i in 0..7 {
-        let (from, to) = if i % 2 == 0 { (&a.id, "beta") } else { (&b.id, "alpha") };
+        let (from, to) = if i % 2 == 0 {
+            (&a.id, "beta")
+        } else {
+            (&b.id, "alpha")
+        };
         f.rt.team_message(from, to, &format!("m{i}")).unwrap();
         if i < 6 {
             wait_for("turn started", || peer_texts(&f) > i);
         }
     }
     f.rt.prompt(&a.id, "carry on").unwrap();
-    wait_for("owner prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t.ends_with("carry on")));
-    wait_for("idle", || f.rt.state(&a.id) == AcpTabState::Ready && f.rt.state(&b.id) == AcpTabState::Ready);
+    wait_for("owner prompt", || {
+        lock(&f.fake.seen)
+            .prompt_texts
+            .iter()
+            .any(|t| t.ends_with("carry on"))
+    });
+    wait_for("idle", || {
+        f.rt.state(&a.id) == AcpTabState::Ready && f.rt.state(&b.id) == AcpTabState::Ready
+    });
     let before = peer_texts(&f);
     f.rt.team_message(&b.id, "alpha", "again").unwrap();
     wait_for("woken", || peer_texts(&f) > before);
@@ -3405,8 +5499,14 @@ fn peer_message_to_ended_teammate_fails() {
     let f = fx(Script::default());
     let (a, _b) = two_mates(&f);
     f.rt.stop_member(&f.id, "beta").unwrap();
-    assert_eq!(f.rt.team_message(&a.id, "beta", "hi").unwrap_err(), AcpError::MemberStopped("beta".into()));
-    assert_eq!(f.rt.team_message(&a.id, "alpha", "hi").unwrap_err(), AcpError::Io("can't message yourself".into()));
+    assert_eq!(
+        f.rt.team_message(&a.id, "beta", "hi").unwrap_err(),
+        AcpError::MemberStopped("beta".into())
+    );
+    assert_eq!(
+        f.rt.team_message(&a.id, "alpha", "hi").unwrap_err(),
+        AcpError::Io("can't message yourself".into())
+    );
 }
 
 #[test]
@@ -3416,18 +5516,26 @@ fn plain_subagent_is_not_a_team_member() {
     let p = spawn(&f, "plain", "go");
     assert_eq!(f.rt.team_lead_of(&p.id), None);
     assert_eq!(f.rt.team_lead_of(&f.id).as_deref(), Some(f.id.as_str()));
-    assert_eq!(f.rt.team_message(&a.id, "plain", "hi").unwrap_err(), AcpError::UnknownAgent);
+    assert_eq!(
+        f.rt.team_message(&a.id, "plain", "hi").unwrap_err(),
+        AcpError::UnknownAgent
+    );
 }
 
 #[test]
 fn tasks_flow_through_the_lead() {
     let f = fx(Script::default());
     let (a, b) = two_mates(&f);
-    let t = f.rt.task_add(&a.id, "write docs", Some("all of them")).unwrap();
+    let t =
+        f.rt.task_add(&a.id, "write docs", Some("all of them"))
+            .unwrap();
     assert_eq!(sub_info(&f, &f.id).team_tasks.len(), 1);
     f.rt.task_claim(&b.id, t.id).unwrap();
     let err = f.rt.task_claim(&a.id, t.id).unwrap_err();
-    assert!(matches!(&err, AcpError::Task(m) if m.contains("beta")), "{err:?}");
+    assert!(
+        matches!(&err, AcpError::Task(m) if m.contains("beta")),
+        "{err:?}"
+    );
     let d = f.rt.task_done(&b.id, t.id, Some("ok")).unwrap();
     assert_eq!(d.status, hmux_core::team_tasks::TaskStatus::Done);
     assert_eq!(f.rt.team_tasks(&a.id).unwrap().len(), 1);
@@ -3439,10 +5547,19 @@ fn roster_lists_lead_first_with_states() {
     let (_a, _b) = two_mates(&f);
     f.rt.stop_member(&f.id, "beta").unwrap();
     let r = f.rt.team_roster(&f.id).unwrap();
-    let got: Vec<_> = r.iter().map(|e| (e.name.as_str(), e.role, e.state.as_str())).collect();
+    let got: Vec<_> = r
+        .iter()
+        .map(|e| (e.name.as_str(), e.role, e.state.as_str()))
+        .collect();
     assert_eq!(got.len(), 3);
     assert_eq!(got[0].1, "lead");
-    assert_eq!(&got[1..], &[("alpha", "teammate", "idle"), ("beta", "teammate", "stopped")]);
+    assert_eq!(
+        &got[1..],
+        &[
+            ("alpha", "teammate", "idle"),
+            ("beta", "teammate", "stopped")
+        ]
+    );
 }
 
 #[test]
@@ -3452,11 +5569,21 @@ fn lead_team_message_is_lead_origin() {
     f.rt.stop_member(&f.id, "beta").unwrap();
     assert!(sub_info(&f, &b.id).ended);
     f.rt.team_message(&f.id, "beta", "back to work").unwrap();
-    assert!(!sub_info(&f, &b.id).ended, "a lead message starts a stopped teammate");
-    wait_for("prompt", || lock(&f.fake.seen).prompt_texts.iter().any(|t| t == "back to work"));
+    assert!(
+        !sub_info(&f, &b.id).ended,
+        "a lead message starts a stopped teammate"
+    );
+    wait_for("prompt", || {
+        lock(&f.fake.seen)
+            .prompt_texts
+            .iter()
+            .any(|t| t == "back to work")
+    });
     // Not a peer message: no peer wake counted, no copy to the lead.
     assert!(lock(&f.rt.0.subs.peer_wakes).is_empty());
-    assert!(!pending_notes(&f).iter().any(|n| matches!(n, NoteKind::PeerCopy { .. })));
+    assert!(!pending_notes(&f)
+        .iter()
+        .any(|n| matches!(n, NoteKind::PeerCopy { .. })));
 }
 
 // ---- role-aware MCP tools ----
@@ -3476,10 +5603,18 @@ fn teammate_cannot_spawn() {
     teams_on(&f);
     let a = spawn_tm(&f, "alpha");
     let tok = tm_token(&f, &a.id);
-    let r = super::mcp::handle(&f.rt, &mcp_req(&a.id, "spawn_agent", &tok, json!({"prompt": "go"}))).unwrap();
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&a.id, "spawn_agent", &tok, json!({"prompt": "go"})),
+    )
+    .unwrap();
     assert_eq!(mcp_err_code(&r), "unsupported");
     assert_eq!(r.error.unwrap().message, "not available to teammates");
-    let r = super::mcp::handle(&f.rt, &mcp_req(&a.id, "stop_agent", &tok, json!({"agent": "alpha"}))).unwrap();
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&a.id, "stop_agent", &tok, json!({"agent": "alpha"})),
+    )
+    .unwrap();
     assert_eq!(mcp_err_code(&r), "unsupported");
     let ok = super::mcp::handle(&f.rt, &mcp_req(&a.id, "team_roster", &tok, json!({}))).unwrap();
     assert!(mcp_text(&ok).contains("- alpha (teammate)"), "{ok:?}");
@@ -3500,7 +5635,16 @@ fn plain_subagent_token_never_works() {
 fn spawn_teammate_when_teams_off_is_teams_off() {
     let f = fx(Script::default());
     let tok = f.rt.issue_token(&f.id);
-    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "teammate": true}))).unwrap();
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(
+            &f.id,
+            "spawn_agent",
+            &tok,
+            json!({"prompt": "go", "teammate": true}),
+        ),
+    )
+    .unwrap();
     assert_eq!(mcp_err_code(&r), "teams_off");
     assert!(f.rt.subagents(&f.id).is_empty());
 }
@@ -3510,10 +5654,22 @@ fn spawn_teammate_via_mcp_says_so() {
     let f = fx(Script::default());
     teams_on(&f);
     let tok = f.rt.issue_token(&f.id);
-    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", &tok, json!({"prompt": "go", "teammate": true, "name": "alpha"}))).unwrap();
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(
+            &f.id,
+            "spawn_agent",
+            &tok,
+            json!({"prompt": "go", "teammate": true, "name": "alpha"}),
+        ),
+    )
+    .unwrap();
     let t = mcp_text(&r);
     assert!(t.starts_with("Started teammate \"alpha\" (id "), "{t}");
-    assert!(t.contains("shut it down with stop_agent when the team's work is done."), "{t}");
+    assert!(
+        t.contains("shut it down with stop_agent when the team's work is done."),
+        "{t}"
+    );
     assert!(f.rt.subagents(&f.id)[0].teammate);
 }
 
@@ -3526,12 +5682,31 @@ fn existing_teammate_works_after_teams_switched_off() {
     let mut s = f.core.settings();
     s.agent_teams = false;
     f.core.update_settings(s).unwrap();
-    f.rt.prompt_from(&a.id, "owner says hi", &[], Origin::Owner).unwrap();
+    f.rt.prompt_from(&a.id, "owner says hi", &[], Origin::Owner)
+        .unwrap();
     let tok = f.rt.issue_token(&f.id);
-    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "team_message", &tok, json!({"to": "alpha", "text": "carry on"}))).unwrap();
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(
+            &f.id,
+            "team_message",
+            &tok,
+            json!({"to": "alpha", "text": "carry on"}),
+        ),
+    )
+    .unwrap();
     assert!(r.ok, "{r:?}");
     let atok = f.rt.issue_token(&a.id);
-    let r = super::mcp::handle(&f.rt, &mcp_req(&a.id, "team_message", &atok, json!({"to": "lead", "text": "ok"}))).unwrap();
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(
+            &a.id,
+            "team_message",
+            &atok,
+            json!({"to": "lead", "text": "ok"}),
+        ),
+    )
+    .unwrap();
     assert!(r.ok, "{r:?}");
 }
 
@@ -3542,8 +5717,15 @@ fn stop_agent_keeps_the_agent() {
     let a = spawn_tm(&f, "alpha");
     sub_ready(&f, &a);
     let tok = f.rt.issue_token(&f.id);
-    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "stop_agent", &tok, json!({"agent": "alpha"}))).unwrap();
-    assert_eq!(mcp_text(&r), "Stopped \"alpha\". Its tab stays as a chip; message_agent starts it again.");
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&f.id, "stop_agent", &tok, json!({"agent": "alpha"})),
+    )
+    .unwrap();
+    assert_eq!(
+        mcp_text(&r),
+        "Stopped \"alpha\". Its tab stays as a chip; message_agent starts it again."
+    );
     assert!(sub_info(&f, &a.id).ended);
     assert_eq!(f.rt.subagents(&f.id).len(), 1);
 }
@@ -3557,10 +5739,21 @@ fn list_agents_marks_teammates() {
     spawn(&f, "plain", "go");
     f.rt.stop_member(&f.id, "alpha").unwrap();
     let tok = f.rt.issue_token(&f.id);
-    let t = mcp_text(&super::mcp::handle(&f.rt, &mcp_req(&f.id, "list_agents", &tok, json!({}))).unwrap());
+    let t = mcp_text(
+        &super::mcp::handle(&f.rt, &mcp_req(&f.id, "list_agents", &tok, json!({}))).unwrap(),
+    );
     let line = t.lines().find(|l| l.contains("alpha")).unwrap();
-    assert!(line.contains("[teammate]") && line.contains("stopped"), "{t}");
-    assert!(!t.lines().find(|l| l.contains("plain")).unwrap().contains("[teammate]"), "{t}");
+    assert!(
+        line.contains("[teammate]") && line.contains("stopped"),
+        "{t}"
+    );
+    assert!(
+        !t.lines()
+            .find(|l| l.contains("plain"))
+            .unwrap()
+            .contains("[teammate]"),
+        "{t}"
+    );
 }
 
 #[test]
@@ -3570,13 +5763,22 @@ fn task_tools_render_plain_lines() {
     let a = spawn_tm(&f, "alpha");
     sub_ready(&f, &a);
     let tok = f.rt.issue_token(&f.id);
-    let call = |op: &str, args: Value| super::mcp::handle(&f.rt, &mcp_req(&f.id, op, &tok, args)).unwrap();
+    let call =
+        |op: &str, args: Value| super::mcp::handle(&f.rt, &mcp_req(&f.id, op, &tok, args)).unwrap();
     assert_eq!(mcp_text(&call("team_tasks", json!({}))), "No tasks yet.");
     mcp_text(&call("task_add", json!({"title": "docs"})));
     let atok = f.rt.issue_token(&a.id);
-    let r = super::mcp::handle(&f.rt, &mcp_req(&a.id, "task_claim", &atok, json!({"id": 1}))).unwrap();
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&a.id, "task_claim", &atok, json!({"id": 1})),
+    )
+    .unwrap();
     assert!(mcp_text(&r).contains("#1 [claimed by alpha] docs"), "{r:?}");
-    let r = super::mcp::handle(&f.rt, &mcp_req(&a.id, "task_claim", &atok, json!({"id": 9}))).unwrap();
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&a.id, "task_claim", &atok, json!({"id": 9})),
+    )
+    .unwrap();
     assert_eq!(mcp_err_code(&r), "task");
     assert!(mcp_text(&call("team_tasks", json!({}))).starts_with("#1 [claimed by alpha] docs"));
 }
@@ -3586,14 +5788,21 @@ fn teammate_tool_result_carries_its_queued_notes() {
     let f = fx(Script::default());
     let (a, b) = two_mates(&f);
     for i in 0..7 {
-        let (from, to) = if i % 2 == 0 { (&a.id, "beta") } else { (&b.id, "alpha") };
+        let (from, to) = if i % 2 == 0 {
+            (&a.id, "beta")
+        } else {
+            (&b.id, "alpha")
+        };
         f.rt.team_message(from, to, &format!("m{i}")).unwrap();
         if i < 6 {
             wait_for("turn started", || peer_texts(&f) > i);
         }
     }
     std::thread::sleep(Duration::from_millis(200));
-    assert!(sub_info(&f, &b.id).pending_notes.iter().any(|n| matches!(n, NoteKind::PeerMessage { text, .. } if text == "m6")));
+    assert!(sub_info(&f, &b.id)
+        .pending_notes
+        .iter()
+        .any(|n| matches!(n, NoteKind::PeerMessage { text, .. } if text == "m6")));
     let tok = f.rt.issue_token(&b.id);
     let r = super::mcp::handle(&f.rt, &mcp_req(&b.id, "team_tasks", &tok, json!({}))).unwrap();
     let t = mcp_text(&r);
@@ -3602,7 +5811,12 @@ fn teammate_tool_result_carries_its_queued_notes() {
 }
 
 fn use_setup(f: &Fx, on: bool) {
-    f.core.update_settings(hmux_core::settings::Settings { use_default_settings: on, ..f.core.settings() }).unwrap();
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            use_default_settings: on,
+            ..f.core.settings()
+        })
+        .unwrap();
 }
 
 #[test]
@@ -3611,7 +5825,10 @@ fn setup_off_keeps_isolation() {
     use_setup(&f, false);
     ready(&f);
     let p = lock(&f.fake.seen).session_params.clone().unwrap();
-    assert_eq!(p["_meta"]["claudeCode"]["options"]["settingSources"], json!([]));
+    assert_eq!(
+        p["_meta"]["claudeCode"]["options"]["settingSources"],
+        json!([])
+    );
 }
 
 #[test]
@@ -3620,13 +5837,22 @@ fn setup_on_loads_user_project_local() {
     use_setup(&f, true);
     ready(&f);
     let lead = lock(&f.fake.seen).session_params.clone().unwrap();
-    assert_eq!(lead["_meta"]["claudeCode"]["options"]["settingSources"], json!(["user", "project", "local"]));
+    assert_eq!(
+        lead["_meta"]["claudeCode"]["options"]["settingSources"],
+        json!(["user", "project", "local"])
+    );
     let s = spawn(&f, "tests", "go");
     sub_ready(&f, &s);
     let seen = lock(&f.fake.seen);
     let opts = &seen.session_params.as_ref().unwrap()["_meta"]["claudeCode"]["options"];
     assert_eq!(opts["settingSources"], json!(["user", "project", "local"]));
-    assert!(opts["disallowedTools"].as_array().unwrap().contains(&json!("Agent")), "{opts}");
+    assert!(
+        opts["disallowedTools"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Agent")),
+        "{opts}"
+    );
 }
 
 #[test]
@@ -3634,11 +5860,19 @@ fn setup_on_sends_no_remembered_mode_or_effort() {
     let f = fx(sub_script());
     use_setup(&f, true);
     f.core
-        .update_settings(hmux_core::settings::Settings { claude_mode: "acceptEdits".into(), claude_effort: Some("low".into()), ..f.core.settings() })
+        .update_settings(hmux_core::settings::Settings {
+            claude_mode: "acceptEdits".into(),
+            claude_effort: Some("low".into()),
+            ..f.core.settings()
+        })
         .unwrap();
     ready(&f);
     let seen = lock(&f.fake.seen);
-    assert!(!seen.methods.iter().any(|m| m == "session/set_mode"), "{:?}", seen.methods);
+    assert!(
+        !seen.methods.iter().any(|m| m == "session/set_mode"),
+        "{:?}",
+        seen.methods
+    );
     assert!(seen.set_mode.is_none());
     assert!(seen.set_configs.is_empty(), "{:?}", seen.set_configs);
 }
@@ -3649,7 +5883,10 @@ fn setup_on_still_applies_explicit_default_model() {
     use_setup(&f, true);
     saved(&f, Some("opus"), Some("low"));
     ready(&f);
-    assert_eq!(lock(&f.fake.seen).set_configs, [json!({"sessionId": "sess-1", "configId": "model", "value": "opus"})]);
+    assert_eq!(
+        lock(&f.fake.seen).set_configs,
+        [json!({"sessionId": "sess-1", "configId": "model", "value": "opus"})]
+    );
 }
 
 #[test]
@@ -3661,7 +5898,9 @@ fn setup_on_footer_pick_is_not_saved() {
     f.rt.set_config(&f.id, "mode", "bypassPermissions").unwrap();
     wait_for("picks applied", || {
         let c = f.rt.config(&f.id);
-        c.iter().any(|o| o.id == "effort" && o.current == "low") && c.iter().any(|o| o.id == "mode" && o.current == "bypassPermissions")
+        c.iter().any(|o| o.id == "effort" && o.current == "low")
+            && c.iter()
+                .any(|o| o.id == "mode" && o.current == "bypassPermissions")
     });
     assert_eq!(f.core.settings().claude_effort, None);
     assert_eq!(f.core.settings().claude_mode, "default");
@@ -3673,10 +5912,17 @@ fn setup_on_subagent_still_gets_the_leads_mode() {
     use_setup(&f, true);
     ready(&f);
     f.rt.set_config(&f.id, "mode", "bypassPermissions").unwrap();
-    wait_for("lead mode", || f.rt.config(&f.id).iter().any(|o| o.id == "mode" && o.current == "bypassPermissions"));
+    wait_for("lead mode", || {
+        f.rt.config(&f.id)
+            .iter()
+            .any(|o| o.id == "mode" && o.current == "bypassPermissions")
+    });
     let s = spawn(&f, "tests", "go");
     sub_ready(&f, &s);
-    assert_eq!(lock(&f.fake.seen).set_mode, Some(json!({"sessionId": "sess-1", "modeId": "bypassPermissions"})));
+    assert_eq!(
+        lock(&f.fake.seen).set_mode,
+        Some(json!({"sessionId": "sess-1", "modeId": "bypassPermissions"}))
+    );
 }
 
 // ---- Reconnecting to tmux-hosted adapters (relay lines, quiet replay) ----
@@ -3719,7 +5965,12 @@ fn attach(f: &Fx, streams: Vec<(String, Vec<String>)>) -> HashMap<String, Attach
 }
 
 /// [`attach`] where connecting to `slow` takes `ms` (socket I/O, as a busy host's relay).
-fn attach_slow(f: &Fx, streams: Vec<(String, Vec<String>)>, slow: &str, ms: u64) -> HashMap<String, Attached> {
+fn attach_slow(
+    f: &Fx,
+    streams: Vec<(String, Vec<String>)>,
+    slow: &str,
+    ms: u64,
+) -> HashMap<String, Attached> {
     let mut handles = HashMap::new();
     let mut conns: HashMap<String, Spawned> = HashMap::new();
     for (agent, lines) in streams {
@@ -3731,15 +5982,25 @@ fn attach_slow(f: &Fx, streams: Vec<(String, Vec<String>)>, slow: &str, ms: u64)
         let written = Arc::new(Mutex::new(Vec::new()));
         let killed = Arc::new(AtomicBool::new(false));
         let k = killed.clone();
-        conns.insert(agent.clone(), Spawned {
-            stdin: Box::new(RecWrite(written.clone())),
-            stdout: Box::new(r),
-            stderr: Box::new(std::io::empty()),
-            kill: Box::new(move || k.store(true, Ordering::SeqCst)),
-            persistent: true,
-            host_pid: 1,
-        });
-        handles.insert(agent, Attached { live: Some(w), written, killed });
+        conns.insert(
+            agent.clone(),
+            Spawned {
+                stdin: Box::new(RecWrite(written.clone())),
+                stdout: Box::new(r),
+                stderr: Box::new(std::io::empty()),
+                kill: Box::new(move || k.store(true, Ordering::SeqCst)),
+                persistent: true,
+                host_pid: 1,
+            },
+        );
+        handles.insert(
+            agent,
+            Attached {
+                live: Some(w),
+                written,
+                killed,
+            },
+        );
     }
     let conns = Mutex::new(conns);
     let slow = slow.to_string();
@@ -3769,28 +6030,51 @@ fn perm_req(id: u64) -> Value {
         "options": [{"optionId": "allow-once", "name": "Yes", "kind": "allow_once"}]}})
 }
 fn chunk(text: &str) -> Value {
-    update("sess-1", json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}))
+    update(
+        "sess-1",
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
+    )
 }
 fn end_turn(id: u64) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}})
 }
 fn prompt_blocks(f: &Fx, id: &str) -> usize {
-    f.rt.blocks(id, 0).iter().filter(|b| matches!(b.block, Block::Prompt { .. })).count()
+    f.rt.blocks(id, 0)
+        .iter()
+        .filter(|b| matches!(b.block, Block::Prompt { .. }))
+        .count()
 }
 
 #[test]
 fn reconnect_rebuilds_the_conversation_quietly() {
     let f = fx(Script::default());
-    let h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(7, "hello")), out(chunk("hi")), out(end_turn(7)), LIVE.into()])]);
+    let h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![
+                sent(prompt_req(7, "hello")),
+                out(chunk("hi")),
+                out(end_turn(7)),
+                LIVE.into(),
+            ],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("idle", || lock(&f.sink.statuses).iter().any(|(_, s)| *s == Status::Idle));
+    wait_for("idle", || {
+        lock(&f.sink.statuses)
+            .iter()
+            .any(|(_, s)| *s == Status::Idle)
+    });
     assert_eq!(texts(&f), ["hello", "hi"]);
     assert_eq!(prompt_blocks(&f, &f.id), 1);
     assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
     assert_eq!(status(&f), Status::Idle);
     settle();
     assert!(lock(&f.banners.0).is_empty(), "no banners");
-    assert!(!lock(&f.sink.statuses).iter().any(|(_, s)| matches!(s, Status::Done | Status::NeedsYou)));
+    assert!(!lock(&f.sink.statuses)
+        .iter()
+        .any(|(_, s)| matches!(s, Status::Done | Status::NeedsYou)));
     assert_eq!(h[&f.id].written(), "", "nothing is re-sent to the adapter");
     assert_eq!(f.fake.launches.load(Ordering::SeqCst), 0);
 }
@@ -3806,7 +6090,10 @@ fn reconnect_skips_agents_without_a_running_adapter() {
 #[test]
 fn reconnect_mid_turn_then_the_turn_finishes_live() {
     let f = fx(Script::default());
-    let mut h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(3, "work")), LIVE.into()])]);
+    let mut h = attach(
+        &f,
+        vec![(f.id.clone(), vec![sent(prompt_req(3, "work")), LIVE.into()])],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("running", || status(&f) == Status::Running);
     assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
@@ -3823,12 +6110,23 @@ fn reconnect_mid_turn_then_the_turn_finishes_live() {
 #[test]
 fn reconnect_with_an_open_permission_card() {
     let f = fx(Script::default());
-    let h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(2, "write")), out(perm_req(40)), LIVE.into()])]);
+    let h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![sent(prompt_req(2, "write")), out(perm_req(40)), LIVE.into()],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("needs you", || status(&f) == Status::NeedsYou);
-    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else { panic!("no card: {:?}", f.rt.state(&f.id)) };
+    let AcpTabState::Permission { request_id, .. } = f.rt.state(&f.id) else {
+        panic!("no card: {:?}", f.rt.state(&f.id))
+    };
     assert_eq!(request_id, "40");
-    assert!(lock(&f.banners.0).is_empty(), "no banner for a card opened while closed");
+    assert!(
+        lock(&f.banners.0).is_empty(),
+        "no banner for a card opened while closed"
+    );
     f.rt.answer_permission(&f.id, "40", "allow-once").unwrap();
     let w: Value = serde_json::from_str(h[&f.id].written().trim()).unwrap();
     assert_eq!(w["id"], json!(40));
@@ -3840,7 +6138,18 @@ fn reconnect_with_an_open_permission_card() {
 fn answered_card_in_the_log_stays_answered() {
     let f = fx(Script::default());
     let answer = json!({"jsonrpc": "2.0", "id": 40, "result": {"outcome": {"outcome": "selected", "optionId": "allow-once"}}});
-    let _h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(2, "write")), out(perm_req(40)), sent(answer), LIVE.into()])]);
+    let _h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![
+                sent(prompt_req(2, "write")),
+                out(perm_req(40)),
+                sent(answer),
+                LIVE.into(),
+            ],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("running", || status(&f) == Status::Running);
     assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
@@ -3849,33 +6158,55 @@ fn answered_card_in_the_log_stays_answered() {
 #[test]
 fn eof_without_exited_after_reconnect_is_crashed() {
     let f = fx(Script::default());
-    let mut h = attach(&f, vec![(f.id.clone(), vec![out(chunk("x")), r#"!"boom\n""#.into(), LIVE.into()])]);
+    let mut h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![out(chunk("x")), r#"!"boom\n""#.into(), LIVE.into()],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("idle", || status(&f) == Status::Idle);
     h.get_mut(&f.id).unwrap().live = None;
-    wait_for("crashed", || matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
-    let AcpTabState::Crashed { stderr_tail } = f.rt.state(&f.id) else { unreachable!() };
+    wait_for("crashed", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. })
+    });
+    let AcpTabState::Crashed { stderr_tail } = f.rt.state(&f.id) else {
+        unreachable!()
+    };
     assert!(stderr_tail.contains("boom"), "{stderr_tail}");
 }
 
 #[test]
 fn exited_line_after_reconnect_ends_the_tab_like_eof() {
     let f = fx(Script::default());
-    let _h = attach(&f, vec![(f.id.clone(), vec![LIVE.into(), r#"{"exited":1}"#.into()])]);
+    let _h = attach(
+        &f,
+        vec![(f.id.clone(), vec![LIVE.into(), r#"{"exited":1}"#.into()])],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("crashed", || matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
+    wait_for("crashed", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. })
+    });
 }
 
 #[test]
 fn detach_all_leaves_persistent_adapters_running() {
-    let f = fx(Script { persistent: true, ..Script::default() });
+    let f = fx(Script {
+        persistent: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
-    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready && texts(&f).len() == 2);
+    wait_for("ready", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && texts(&f).len() == 2
+    });
     f.rt.detach_all();
     assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted);
     settle();
     assert!(!f.fake.killed.load(Ordering::SeqCst), "kill not called");
-    assert!(!lock(&f.sink.states).iter().any(|(_, s)| matches!(s, AcpTabState::Crashed { .. })));
+    assert!(!lock(&f.sink.states)
+        .iter()
+        .any(|(_, s)| matches!(s, AcpTabState::Crashed { .. })));
     assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted);
 }
 
@@ -3894,21 +6225,56 @@ fn a_subagent_turn_that_finished_while_closed_does_not_wake_the_lead() {
     f.rt.set_auto_tidy(true);
     let sub = {
         let mut store = lock(&f.core.store);
-        let ws = store.agent(&AgentId(f.id.clone())).unwrap().workspace_id.clone();
-        store.add_acp_subagent(&ws, &AgentId(f.id.clone()), "helper").unwrap().0
+        let ws = store
+            .agent(&AgentId(f.id.clone()))
+            .unwrap()
+            .workspace_id
+            .clone();
+        store
+            .add_acp_subagent(&ws, &AgentId(f.id.clone()), "helper")
+            .unwrap()
+            .0
     };
-    let h = attach(&f, vec![(sub.clone(), vec![sent(prompt_req(4, "do it")), out(chunk("done it")), out(end_turn(4)), LIVE.into()])]);
+    let h = attach(
+        &f,
+        vec![(
+            sub.clone(),
+            vec![
+                sent(prompt_req(4, "do it")),
+                out(chunk("done it")),
+                out(end_turn(4)),
+                LIVE.into(),
+            ],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("sub idle", || lock(&f.sink.statuses).iter().any(|(a, s)| *a == sub && *s == Status::Idle));
+    wait_for("sub idle", || {
+        lock(&f.sink.statuses)
+            .iter()
+            .any(|(a, s)| *a == sub && *s == Status::Idle)
+    });
     // An idle, untouched subagent nobody is looking at goes after the leave grace (0 here),
     // reconnected or not.
     wait_for("sub tidied", || h[&sub].killed.load(Ordering::SeqCst));
     settle();
-    let info = lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.clone().unwrap();
-    assert!(info.pending_wakes.is_empty(), "no wake: {:?}", info.pending_wakes);
+    let info = lock(&f.core.store)
+        .agent(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .clone()
+        .unwrap();
+    assert!(
+        info.pending_wakes.is_empty(),
+        "no wake: {:?}",
+        info.pending_wakes
+    );
     assert!(info.pending_notes.is_empty(), "no note");
     assert_eq!(f.rt.state(&sub), AcpTabState::NotStarted);
-    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted, "the lead is not started");
+    assert_eq!(
+        f.rt.state(&f.id),
+        AcpTabState::NotStarted,
+        "the lead is not started"
+    );
 }
 
 fn lead_session_new(token: &str) -> Value {
@@ -3919,7 +6285,10 @@ fn lead_session_new(token: &str) -> Value {
 /// [`lead_session_new`] as hmux sends it for `agent`.
 fn lead_session_new_for(agent: &str, token: &str) -> Value {
     let mut v = lead_session_new(token);
-    v["params"]["mcpServers"][0]["env"].as_array_mut().unwrap().push(json!({"name": "HMUX_AGENT_ID", "value": agent}));
+    v["params"]["mcpServers"][0]["env"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "HMUX_AGENT_ID", "value": agent}));
     v
 }
 
@@ -3927,15 +6296,45 @@ fn lead_session_new_for(agent: &str, token: &str) -> Value {
 fn a_reconnected_lead_keeps_its_subagent_tools() {
     let f = fx(Script::default());
     f.rt.enable_mcp("/s".into(), "hmux-hook".into());
-    let _h = attach(&f, vec![(f.id.clone(), vec![sent(lead_session_new_for(&f.id, "tok-old")), out(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "sess-1"}})), LIVE.into()])]);
+    let _h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![
+                sent(lead_session_new_for(&f.id, "tok-old")),
+                out(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "sess-1"}})),
+                LIVE.into(),
+            ],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
-    assert!(f.rt.token_ok(&f.id, "tok-old"), "the still-running MCP server's token works");
+    assert!(
+        f.rt.token_ok(&f.id, "tok-old"),
+        "the still-running MCP server's token works"
+    );
     assert!(!f.rt.token_ok(&f.id, "tok-other"));
     assert!(!f.rt.token_ok(&f.id, ""));
-    let bad = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", "tok-other", json!({"prompt": "go"}))).unwrap();
-    assert_eq!(bad.error.unwrap().message, "not this Claude tab's subagent tools", "a token was recovered: no restart message");
-    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", "tok-old", json!({"prompt": "go", "name": "tests", "background": true}))).unwrap();
+    let bad = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&f.id, "spawn_agent", "tok-other", json!({"prompt": "go"})),
+    )
+    .unwrap();
+    assert_eq!(
+        bad.error.unwrap().message,
+        "not this Claude tab's subagent tools",
+        "a token was recovered: no restart message"
+    );
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(
+            &f.id,
+            "spawn_agent",
+            "tok-old",
+            json!({"prompt": "go", "name": "tests", "background": true}),
+        ),
+    )
+    .unwrap();
     assert!(mcp_text(&r).contains("tests"), "{}", mcp_text(&r));
     assert_eq!(f.rt.subagents(&f.id)[0].name, "tests");
 }
@@ -3943,27 +6342,59 @@ fn a_reconnected_lead_keeps_its_subagent_tools() {
 /// A subagent of the fixture's lead, in the store only (as after a relaunch).
 fn stored_sub(f: &Fx, name: &str) -> String {
     let mut store = lock(&f.core.store);
-    let ws = store.agent(&AgentId(f.id.clone())).unwrap().workspace_id.clone();
-    store.add_acp_subagent(&ws, &AgentId(f.id.clone()), name).unwrap().0
+    let ws = store
+        .agent(&AgentId(f.id.clone()))
+        .unwrap()
+        .workspace_id
+        .clone();
+    store
+        .add_acp_subagent(&ws, &AgentId(f.id.clone()), name)
+        .unwrap()
+        .0
 }
 
 fn set_turn(f: &Fx, sub: &str, origin: &str, prompt_id: u64) {
     let mut store = lock(&f.core.store);
-    store.agent_mut(&AgentId(sub.to_string())).unwrap().acp.as_mut().unwrap().turn = Some(hmux_core::store::PersistedTurn { origin: origin.into(), prompt_id });
+    store
+        .agent_mut(&AgentId(sub.to_string()))
+        .unwrap()
+        .acp
+        .as_mut()
+        .unwrap()
+        .turn = Some(hmux_core::store::PersistedTurn {
+        origin: origin.into(),
+        prompt_id,
+    });
     store.save().unwrap();
 }
 
 fn stored_turn(f: &Fx, sub: &str) -> Option<hmux_core::store::PersistedTurn> {
-    lock(&f.core.store).agent(&AgentId(sub.to_string())).unwrap().acp.as_ref().unwrap().turn.clone()
+    lock(&f.core.store)
+        .agent(&AgentId(sub.to_string()))
+        .unwrap()
+        .acp
+        .as_ref()
+        .unwrap()
+        .turn
+        .clone()
 }
 
 fn lead_info(f: &Fx) -> hmux_core::store::AcpAgentInfo {
-    lock(&f.core.store).agent(&AgentId(f.id.clone())).unwrap().acp.clone().unwrap()
+    lock(&f.core.store)
+        .agent(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .clone()
+        .unwrap()
 }
 
 /// Prompts the lead was sent that carry `text`.
 fn lead_prompts_with(f: &Fx, text: &str) -> usize {
-    lock(&f.fake.seen).prompt_texts.iter().filter(|t| t.contains(text)).count()
+    lock(&f.fake.seen)
+        .prompt_texts
+        .iter()
+        .filter(|t| t.contains(text))
+        .count()
 }
 
 const REPORT: &str = r#"[Subagent "helper" replied: done it]"#;
@@ -3974,14 +6405,23 @@ fn a_subagent_mid_turn_at_reconnect_wakes_its_lead_when_it_finishes() {
     f.rt.set_auto_tidy(true);
     let sub = stored_sub(&f, "helper");
     set_turn(&f, &sub, "lead", 4);
-    let mut h = attach(&f, vec![(sub.clone(), vec![sent(prompt_req(4, "do it")), LIVE.into()])]);
+    let mut h = attach(
+        &f,
+        vec![(sub.clone(), vec![sent(prompt_req(4, "do it")), LIVE.into()])],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("sub running", || f.rt.state(&sub) == AcpTabState::Running);
-    assert_eq!(f.rt.subagents(&f.id)[0].origin_running, Some(Origin::Lead), "the turn's origin is restored");
+    assert_eq!(
+        f.rt.subagents(&f.id)[0].origin_running,
+        Some(Origin::Lead),
+        "the turn's origin is restored"
+    );
     let live = h.get_mut(&sub).unwrap();
     live.send(&out(chunk("done it")));
     live.send(&out(end_turn(4)));
-    wait_for("lead woken with the report", || lead_prompts_with(&f, REPORT) == 1);
+    wait_for("lead woken with the report", || {
+        lead_prompts_with(&f, REPORT) == 1
+    });
     wait_for("sub tidied", || h[&sub].killed.load(Ordering::SeqCst));
     assert_eq!(f.rt.state(&sub), AcpTabState::NotStarted);
     assert_eq!(stored_turn(&f, &sub), None, "handled: no longer stored");
@@ -3996,13 +6436,25 @@ fn a_subagent_turn_that_finished_while_closed_is_reported_once() {
     f.rt.set_auto_tidy(false);
     let sub = stored_sub(&f, "helper");
     set_turn(&f, &sub, "lead", 4);
-    let replay = vec![sent(prompt_req(4, "do it")), out(chunk("done it")), out(end_turn(4)), LIVE.into()];
+    let replay = vec![
+        sent(prompt_req(4, "do it")),
+        out(chunk("done it")),
+        out(end_turn(4)),
+        LIVE.into(),
+    ];
     let _h = attach(&f, vec![(sub.clone(), replay.clone())]);
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("lead woken with the report", || lead_prompts_with(&f, REPORT) == 1);
+    wait_for("lead woken with the report", || {
+        lead_prompts_with(&f, REPORT) == 1
+    });
     assert_eq!(stored_turn(&f, &sub), None);
     settle();
-    assert!(lock(&f.banners.0).iter().all(|b| !format!("{b:?}").contains("helper")), "no banner for the subagent's past turn");
+    assert!(
+        lock(&f.banners.0)
+            .iter()
+            .all(|b| !format!("{b:?}").contains("helper")),
+        "no banner for the subagent's past turn"
+    );
     // hmux quits and comes back again with the same log: the report is not sent twice.
     wait_for("lead idle", || f.rt.state(&f.id) == AcpTabState::Ready);
     f.rt.detach_all();
@@ -4011,7 +6463,12 @@ fn a_subagent_turn_that_finished_while_closed_is_reported_once() {
     wait_for("sub replayed", || f.rt.state(&sub) == AcpTabState::Ready);
     settle();
     let info = lead_info(&f);
-    assert!(info.pending_wakes.is_empty() && info.pending_notes.is_empty(), "{:?} {:?}", info.pending_wakes, info.pending_notes);
+    assert!(
+        info.pending_wakes.is_empty() && info.pending_notes.is_empty(),
+        "{:?} {:?}",
+        info.pending_wakes,
+        info.pending_notes
+    );
     assert_eq!(lead_prompts_with(&f, REPORT), 1, "reported once");
 }
 
@@ -4023,16 +6480,33 @@ fn reports_of_several_subagents_reconnecting_at_once_reach_the_lead_once_each() 
     for n in names {
         let sub = stored_sub(&f, n);
         set_turn(&f, &sub, "lead", 4);
-        streams.push((sub, vec![sent(prompt_req(4, "do it")), out(chunk(&format!("{n} done"))), out(end_turn(4)), LIVE.into()]));
+        streams.push((
+            sub,
+            vec![
+                sent(prompt_req(4, "do it")),
+                out(chunk(&format!("{n} done"))),
+                out(end_turn(4)),
+                LIVE.into(),
+            ],
+        ));
     }
     let _h = attach(&f, streams);
     assert_eq!(f.rt.reconnect_all(), 4);
     let told = |n: &str| lead_prompts_with(&f, &format!(r#"[Subagent "{n}" replied: {n} done]"#));
-    wait_for("lead told of all four", || names.iter().all(|n| told(n) >= 1));
-    wait_for("lead idle", || f.rt.state(&f.id) == AcpTabState::Ready && lead_info(&f).pending_wakes.is_empty());
+    wait_for("lead told of all four", || {
+        names.iter().all(|n| told(n) >= 1)
+    });
+    wait_for("lead idle", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && lead_info(&f).pending_wakes.is_empty()
+    });
     settle();
     for n in names {
-        assert_eq!(told(n), 1, "{n} reported once: {:?}", lock(&f.fake.seen).prompt_texts);
+        assert_eq!(
+            told(n),
+            1,
+            "{n} reported once: {:?}",
+            lock(&f.fake.seen).prompt_texts
+        );
     }
 }
 
@@ -4040,11 +6514,26 @@ fn reports_of_several_subagents_reconnecting_at_once_reach_the_lead_once_each() 
 fn a_reconnecting_lead_gets_its_subagents_reports_once_after_its_own_replay() {
     let f = fx(Script::default());
     store_sid(&f);
-    let mut streams = vec![(f.id.clone(), vec![sent(prompt_req(3, "plan")), out(chunk("planned")), out(end_turn(3))])];
+    let mut streams = vec![(
+        f.id.clone(),
+        vec![
+            sent(prompt_req(3, "plan")),
+            out(chunk("planned")),
+            out(end_turn(3)),
+        ],
+    )];
     for n in ["s0", "s1"] {
         let sub = stored_sub(&f, n);
         set_turn(&f, &sub, "lead", 4);
-        streams.push((sub, vec![sent(prompt_req(4, "do it")), out(chunk(&format!("{n} done"))), out(end_turn(4)), LIVE.into()]));
+        streams.push((
+            sub,
+            vec![
+                sent(prompt_req(4, "do it")),
+                out(chunk(&format!("{n} done"))),
+                out(end_turn(4)),
+                LIVE.into(),
+            ],
+        ));
     }
     let mut h = attach(&f, streams);
     assert_eq!(f.rt.reconnect_all(), 3);
@@ -4052,7 +6541,11 @@ fn a_reconnecting_lead_gets_its_subagents_reports_once_after_its_own_replay() {
     wait_for("reports queued", || lead_info(&f).pending_wakes.len() == 2);
     wait_for("lead replayed", || f.rt.state(&f.id) == AcpTabState::Ready);
     settle();
-    assert_eq!(h[&f.id].written(), "", "nothing sent to a lead still replaying");
+    assert_eq!(
+        h[&f.id].written(),
+        "",
+        "nothing sent to a lead still replaying"
+    );
     h.get_mut(&f.id).unwrap().send(LIVE);
     wait_for("wake sent", || h[&f.id].written().contains("s1 done"));
     settle();
@@ -4060,9 +6553,17 @@ fn a_reconnecting_lead_gets_its_subagents_reports_once_after_its_own_replay() {
     let prompts: Vec<&str> = w.lines().filter(|l| l.contains("session/prompt")).collect();
     assert_eq!(prompts.len(), 1, "one wake: {prompts:?}");
     for n in ["s0", "s1"] {
-        assert_eq!(w.matches(&format!(r#"[Subagent \"{n}\" replied: {n} done]"#)).count(), 1, "{n} once: {w}");
+        assert_eq!(
+            w.matches(&format!(r#"[Subagent \"{n}\" replied: {n} done]"#))
+                .count(),
+            1,
+            "{n} once: {w}"
+        );
     }
-    assert!(f.rt.queue(&f.id).is_empty(), "nothing left in the lead's queue");
+    assert!(
+        f.rt.queue(&f.id).is_empty(),
+        "nothing left in the lead's queue"
+    );
 }
 
 /// A writer whose adapter is gone: every write fails.
@@ -4085,28 +6586,63 @@ fn an_owed_report_stays_saved_until_the_prompt_carrying_it_is_written() {
     // The lead is live, but the prompt never reaches its adapter (hmux hangs or dies first).
     let (r, mut w) = std::io::pipe().unwrap();
     writeln!(w, "{LIVE}").unwrap();
-    let conn = Mutex::new(Some(Spawned { stdin: Box::new(DeadPipe), stdout: Box::new(r), stderr: Box::new(std::io::empty()), kill: Box::new(|| {}), persistent: true, host_pid: 1 }));
+    let conn = Mutex::new(Some(Spawned {
+        stdin: Box::new(DeadPipe),
+        stdout: Box::new(r),
+        stderr: Box::new(std::io::empty()),
+        kill: Box::new(|| {}),
+        persistent: true,
+        host_pid: 1,
+    }));
     f.rt.set_attacher(Arc::new(move |_: &str| lock(&conn).take()));
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("lead live", || f.rt.state(&f.id) == AcpTabState::Ready && !lock(&f.rt.0.tabs)[&f.id].quiet);
-    set_pending(&f, vec![NoteKind::OwnerToSub { sub: "helper".into(), text: "skip it".into() }], vec![WAKE.into()]);
+    wait_for("lead live", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && !lock(&f.rt.0.tabs)[&f.id].quiet
+    });
+    set_pending(
+        &f,
+        vec![NoteKind::OwnerToSub {
+            sub: "helper".into(),
+            text: "skip it".into(),
+        }],
+        vec![WAKE.into()],
+    );
     f.rt.deliver_pending_all();
-    wait_for("wake attempted", || f.rt.state(&f.id) == AcpTabState::Running);
+    wait_for("wake attempted", || {
+        f.rt.state(&f.id) == AcpTabState::Running
+    });
     settle();
     let disk = Store::load(&f.core.paths.store).unwrap();
-    let info = disk.agent(&AgentId(f.id.clone())).unwrap().acp.clone().unwrap();
-    assert_eq!(info.pending_wakes, vec![WAKE.to_string()], "the report is still owed after a crash");
+    let info = disk
+        .agent(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .clone()
+        .unwrap();
+    assert_eq!(
+        info.pending_wakes,
+        vec![WAKE.to_string()],
+        "the report is still owed after a crash"
+    );
     assert_eq!(info.pending_notes.len(), 1, "so is the note");
     drop(w);
 }
 
 fn set_in_flight(f: &Fx, prompt_id: u64) {
     let mut store = lock(&f.core.store);
-    let info = store.agent_mut(&AgentId(f.id.clone())).unwrap().acp.as_mut().unwrap();
+    let info = store
+        .agent_mut(&AgentId(f.id.clone()))
+        .unwrap()
+        .acp
+        .as_mut()
+        .unwrap();
     info.in_flight = vec![hmux_core::store::InFlight {
         prompt_id,
         wakes: vec![WAKE.into()],
-        notes: vec![NoteKind::OwnerToSub { sub: "helper".into(), text: "skip it".into() }],
+        notes: vec![NoteKind::OwnerToSub {
+            sub: "helper".into(),
+            text: "skip it".into(),
+        }],
     }];
     store.save().unwrap();
 }
@@ -4117,15 +6653,39 @@ fn a_report_whose_prompt_was_written_before_a_crash_is_not_sent_again() {
     store_sid(&f);
     // hmux wrote prompt 3 carrying the wake (it is in the host's log) and died before it saved that.
     set_in_flight(&f, 3);
-    let carried = format!("{}\n\n{WAKE}", super::notes::render_note(&NoteKind::OwnerToSub { sub: "helper".into(), text: "skip it".into() }));
-    let h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(3, &carried)), out(chunk("ok")), out(end_turn(3)), LIVE.into()])]);
+    let carried = format!(
+        "{}\n\n{WAKE}",
+        super::notes::render_note(&NoteKind::OwnerToSub {
+            sub: "helper".into(),
+            text: "skip it".into()
+        })
+    );
+    let h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![
+                sent(prompt_req(3, &carried)),
+                out(chunk("ok")),
+                out(end_turn(3)),
+                LIVE.into(),
+            ],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("lead live", || !lock(&f.rt.0.tabs)[&f.id].quiet);
     f.rt.deliver_pending_all();
     settle();
     let info = lead_info(&f);
-    assert!(info.pending_wakes.is_empty() && info.pending_notes.is_empty() && info.in_flight.is_empty(), "{info:?}");
-    assert_eq!(h[&f.id].written(), "", "delivered once, by the hmux that wrote it");
+    assert!(
+        info.pending_wakes.is_empty() && info.pending_notes.is_empty() && info.in_flight.is_empty(),
+        "{info:?}"
+    );
+    assert_eq!(
+        h[&f.id].written(),
+        "",
+        "delivered once, by the hmux that wrote it"
+    );
 }
 
 #[test]
@@ -4134,7 +6694,17 @@ fn a_report_in_flight_whose_prompt_never_reached_the_adapter_is_delivered_once()
     store_sid(&f);
     // hmux took the wake for prompt 3 and died before writing it: the log ends at prompt 2.
     set_in_flight(&f, 3);
-    let mut h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(2, "earlier")), out(end_turn(2)), LIVE.into()])]);
+    let mut h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![
+                sent(prompt_req(2, "earlier")),
+                out(end_turn(2)),
+                LIVE.into(),
+            ],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("wake sent", || h[&f.id].written().contains("done it"));
     h.get_mut(&f.id).unwrap().send(&out(end_turn(3)));
@@ -4142,10 +6712,17 @@ fn a_report_in_flight_whose_prompt_never_reached_the_adapter_is_delivered_once()
     f.rt.deliver_pending_all();
     settle();
     let w = h[&f.id].written();
-    assert_eq!(w.lines().filter(|l| l.contains("session/prompt")).count(), 1, "{w}");
+    assert_eq!(
+        w.lines().filter(|l| l.contains("session/prompt")).count(),
+        1,
+        "{w}"
+    );
     assert!(w.contains("skip it"), "the note went with it: {w}");
     let info = lead_info(&f);
-    assert!(info.pending_wakes.is_empty() && info.pending_notes.is_empty() && info.in_flight.is_empty(), "{info:?}");
+    assert!(
+        info.pending_wakes.is_empty() && info.pending_notes.is_empty() && info.in_flight.is_empty(),
+        "{info:?}"
+    );
 }
 
 #[test]
@@ -4159,20 +6736,48 @@ fn reconnecting_never_removes_a_subagent_that_is_still_running() {
     let long = stored_sub(&f, "long2");
     set_turn(&f, &long, "lead", 4);
     // The lead's own turn ended while hmux was closed; reconnecting to `long2` comes later.
-    let mut h = attach_slow(&f, vec![
-        (f.id.clone(), vec![sent(prompt_req(3, "plan")), out(chunk("planned")), out(end_turn(3)), LIVE.into()]),
-        (long.clone(), vec![sent(prompt_req(4, "count")), LIVE.into()]),
-    ], &long, 400);
+    let mut h = attach_slow(
+        &f,
+        vec![
+            (
+                f.id.clone(),
+                vec![
+                    sent(prompt_req(3, "plan")),
+                    out(chunk("planned")),
+                    out(end_turn(3)),
+                    LIVE.into(),
+                ],
+            ),
+            (
+                long.clone(),
+                vec![sent(prompt_req(4, "count")), LIVE.into()],
+            ),
+        ],
+        &long,
+        400,
+    );
     assert_eq!(f.rt.reconnect_all(), 2);
-    wait_for("long2 running", || f.rt.state(&long) == AcpTabState::Running);
+    wait_for("long2 running", || {
+        f.rt.state(&long) == AcpTabState::Running
+    });
     let ids: Vec<String> = f.rt.subagents(&f.id).into_iter().map(|s| s.id).collect();
-    assert!(ids.contains(&long), "the running subagent was removed during the reconnect: {ids:?}");
+    assert!(
+        ids.contains(&long),
+        "the running subagent was removed during the reconnect: {ids:?}"
+    );
     assert!(!h[&long].killed.load(Ordering::SeqCst), "and stopped");
-    assert!(ids.contains(&chip), "the run is not over while a subagent works");
+    assert!(
+        ids.contains(&chip),
+        "the run is not over while a subagent works"
+    );
     let live = h.get_mut(&long).unwrap();
     live.send(&out(chunk("done it")));
     live.send(&out(end_turn(4)));
-    wait_for("lead woken with the report", || h[&f.id].written().contains(r#"[Subagent \"long2\" replied: done it]"#));
+    wait_for("lead woken with the report", || {
+        h[&f.id]
+            .written()
+            .contains(r#"[Subagent \"long2\" replied: done it]"#)
+    });
 }
 
 #[test]
@@ -4189,7 +6794,11 @@ fn the_run_is_not_over_while_a_subagent_is_replaying_its_owed_turn() {
     wait_for("replaying", || f.rt.state(&owed) == AcpTabState::Running);
     f.rt.tidy_due();
     let ids: Vec<String> = f.rt.subagents(&f.id).into_iter().map(|s| s.id).collect();
-    assert_eq!(ids, vec![chip.clone(), owed.clone()], "a subagent with a turn still to report keeps the run open");
+    assert_eq!(
+        ids,
+        vec![chip.clone(), owed.clone()],
+        "a subagent with a turn still to report keeps the run open"
+    );
 }
 
 #[test]
@@ -4202,7 +6811,11 @@ fn a_saved_turn_with_no_adapter_does_not_keep_the_chips_forever() {
     // A saved turn that can never end: no host, no adapter, not running.
     set_turn(&f, &owed, "lead", 4);
     f.rt.tidy_due();
-    assert!(f.rt.subagents(&f.id).is_empty(), "the run is over: {:?}", f.rt.subagents(&f.id));
+    assert!(
+        f.rt.subagents(&f.id).is_empty(),
+        "the run is over: {:?}",
+        f.rt.subagents(&f.id)
+    );
 }
 
 #[test]
@@ -4212,12 +6825,30 @@ fn a_stale_saved_turn_is_forgotten_when_its_subagent_comes_up_idle() {
     f.rt.set_keep_chips(false);
     let chip = stored_sub(&f, "chip");
     let sub = stored_sub(&f, "helper");
-    lock(&f.core.store).agent_mut(&AgentId(sub.clone())).unwrap().acp.as_mut().unwrap().owner_touched = true;
+    lock(&f.core.store)
+        .agent_mut(&AgentId(sub.clone()))
+        .unwrap()
+        .acp
+        .as_mut()
+        .unwrap()
+        .owner_touched = true;
     // Saved as prompt 4, which never made it into the log (hmux died between the two).
     set_turn(&f, &sub, "lead", 4);
-    let _h = attach(&f, vec![(sub.clone(), vec![sent(prompt_req(3, "earlier")), out(end_turn(3)), LIVE.into()])]);
+    let _h = attach(
+        &f,
+        vec![(
+            sub.clone(),
+            vec![
+                sent(prompt_req(3, "earlier")),
+                out(end_turn(3)),
+                LIVE.into(),
+            ],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("sub live", || f.rt.state(&sub) == AcpTabState::Ready && !lock(&f.rt.0.tabs)[&sub].quiet);
+    wait_for("sub live", || {
+        f.rt.state(&sub) == AcpTabState::Ready && !lock(&f.rt.0.tabs)[&sub].quiet
+    });
     assert_eq!(stored_turn(&f, &sub), None, "nothing to wait for");
     f.rt.tidy_due();
     let ids: Vec<String> = f.rt.subagents(&f.id).into_iter().map(|s| s.id).collect();
@@ -4243,9 +6874,16 @@ fn a_subagent_turn_lost_with_its_host_while_closed_is_reported_and_settles() {
     let _h = attach(&f, vec![]);
     assert_eq!(f.rt.reconnect_all(), 0);
     f.rt.idle_unreconnected();
-    assert_eq!(stored_turn(&f, &sub), None, "nothing is left owed by a host that is gone");
+    assert_eq!(
+        stored_turn(&f, &sub),
+        None,
+        "nothing is left owed by a host that is gone"
+    );
     let wakes = lead_info(&f).pending_wakes;
-    assert!(wakes.len() == 1 && wakes[0].contains("helper") && wakes[0].contains("its adapter stopped"), "{wakes:?}");
+    assert!(
+        wakes.len() == 1 && wakes[0].contains("helper") && wakes[0].contains("its adapter stopped"),
+        "{wakes:?}"
+    );
 }
 
 #[test]
@@ -4255,15 +6893,32 @@ fn a_new_report_with_the_same_text_as_a_delivered_one_is_delivered_once() {
     // The lead's host log holds an earlier wake with this very text, delivered back then;
     // a new report with the same text is owed now.
     set_pending(&f, vec![], vec![WAKE.into()]);
-    let mut h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(3, WAKE)), out(chunk("ok")), out(end_turn(3)), LIVE.into()])]);
+    let mut h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![
+                sent(prompt_req(3, WAKE)),
+                out(chunk("ok")),
+                out(end_turn(3)),
+                LIVE.into(),
+            ],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("wake sent", || h[&f.id].written().contains("session/prompt"));
+    wait_for("wake sent", || {
+        h[&f.id].written().contains("session/prompt")
+    });
     h.get_mut(&f.id).unwrap().send(&out(end_turn(4)));
     wait_for("lead idle", || f.rt.state(&f.id) == AcpTabState::Ready);
     f.rt.deliver_pending_all();
     settle();
     let w = h[&f.id].written();
-    assert_eq!(w.lines().filter(|l| l.contains("session/prompt")).count(), 1, "delivered exactly once: {w}");
+    assert_eq!(
+        w.lines().filter(|l| l.contains("session/prompt")).count(),
+        1,
+        "delivered exactly once: {w}"
+    );
     assert!(lead_info(&f).pending_wakes.is_empty());
 }
 
@@ -4274,14 +6929,34 @@ fn only_the_leads_own_token_is_recovered_from_a_replayed_session() {
     // Another agent's server, and one that names no agent: neither is this lead's.
     let mut new = lead_session_new_for("someone-else", "tok-theirs");
     let anon = lead_session_new("tok-anon")["params"]["mcpServers"][0].clone();
-    new["params"]["mcpServers"].as_array_mut().unwrap().push(anon);
-    let _h = attach(&f, vec![(f.id.clone(), vec![sent(new), out(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "sess-1"}})), LIVE.into()])]);
+    new["params"]["mcpServers"]
+        .as_array_mut()
+        .unwrap()
+        .push(anon);
+    let _h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![
+                sent(new),
+                out(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "sess-1"}})),
+                LIVE.into(),
+            ],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
     assert!(!f.rt.token_ok(&f.id, "tok-theirs"));
     assert!(!f.rt.token_ok(&f.id, "tok-anon"));
-    let bad = super::mcp::handle(&f.rt, &mcp_req(&f.id, "spawn_agent", "tok-theirs", json!({"prompt": "go"}))).unwrap();
-    assert_eq!(bad.error.unwrap().message, "hmux restarted; restart this tab to use subagents again");
+    let bad = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&f.id, "spawn_agent", "tok-theirs", json!({"prompt": "go"})),
+    )
+    .unwrap();
+    assert_eq!(
+        bad.error.unwrap().message,
+        "hmux restarted; restart this tab to use subagents again"
+    );
 }
 
 #[test]
@@ -4291,16 +6966,35 @@ fn a_turn_the_previous_hmux_already_reported_is_not_reported_again() {
     let sub = stored_sub(&f, "helper");
     // Turn 4 was reported (and cleared); a stale turn id from an earlier turn does not match either.
     set_turn(&f, &sub, "lead", 2);
-    let h = attach(&f, vec![(sub.clone(), vec![sent(prompt_req(4, "do it")), out(chunk("done it")), out(end_turn(4)), LIVE.into()])]);
+    let h = attach(
+        &f,
+        vec![(
+            sub.clone(),
+            vec![
+                sent(prompt_req(4, "do it")),
+                out(chunk("done it")),
+                out(end_turn(4)),
+                LIVE.into(),
+            ],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("sub idle", || lock(&f.sink.statuses).iter().any(|(a, s)| *a == sub && *s == Status::Idle));
+    wait_for("sub idle", || {
+        lock(&f.sink.statuses)
+            .iter()
+            .any(|(a, s)| *a == sub && *s == Status::Idle)
+    });
     // Idle and untouched: closed after the leave grace (0 here) like any other.
     wait_for("sub tidied", || h[&sub].killed.load(Ordering::SeqCst));
     settle();
     let info = lead_info(&f);
     assert!(info.pending_wakes.is_empty() && info.pending_notes.is_empty());
     assert_eq!(lead_prompts_with(&f, REPORT), 0);
-    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted, "the lead is not started");
+    assert_eq!(
+        f.rt.state(&f.id),
+        AcpTabState::NotStarted,
+        "the lead is not started"
+    );
 }
 
 #[test]
@@ -4312,10 +7006,24 @@ fn owner_typed_turn_at_reconnect_does_not_wake_the_lead() {
     set_turn(&f, &done, "owner", 4);
     let running = stored_sub(&f, "other");
     set_turn(&f, &running, "owner", 6);
-    let mut h = attach(&f, vec![
-        (done.clone(), vec![sent(prompt_req(4, "do it")), out(chunk("done it")), out(end_turn(4)), LIVE.into()]),
-        (running.clone(), vec![sent(prompt_req(6, "go on")), LIVE.into()]),
-    ]);
+    let mut h = attach(
+        &f,
+        vec![
+            (
+                done.clone(),
+                vec![
+                    sent(prompt_req(4, "do it")),
+                    out(chunk("done it")),
+                    out(end_turn(4)),
+                    LIVE.into(),
+                ],
+            ),
+            (
+                running.clone(),
+                vec![sent(prompt_req(6, "go on")), LIVE.into()],
+            ),
+        ],
+    );
     assert_eq!(f.rt.reconnect_all(), 2);
     wait_for("running", || f.rt.state(&running) == AcpTabState::Running);
     let live = h.get_mut(&running).unwrap();
@@ -4324,18 +7032,42 @@ fn owner_typed_turn_at_reconnect_does_not_wake_the_lead() {
     wait_for("both noted", || lead_info(&f).pending_notes.len() == 2);
     settle();
     let info = lead_info(&f);
-    assert!(info.pending_wakes.is_empty(), "no wake: {:?}", info.pending_wakes);
-    let notes: Vec<String> = info.pending_notes.iter().map(super::notes::render_note).collect();
-    assert!(notes.iter().any(|n| n.contains("done it")) && notes.iter().any(|n| n.contains("went on")), "{notes:?}");
-    assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted, "the lead is not started");
-    assert!(!h[&done].killed.load(Ordering::SeqCst) && !h[&running].killed.load(Ordering::SeqCst), "owner turns are not tidied");
-    assert_eq!((stored_turn(&f, &done), stored_turn(&f, &running)), (None, None));
+    assert!(
+        info.pending_wakes.is_empty(),
+        "no wake: {:?}",
+        info.pending_wakes
+    );
+    let notes: Vec<String> = info
+        .pending_notes
+        .iter()
+        .map(super::notes::render_note)
+        .collect();
+    assert!(
+        notes.iter().any(|n| n.contains("done it")) && notes.iter().any(|n| n.contains("went on")),
+        "{notes:?}"
+    );
+    assert_eq!(
+        f.rt.state(&f.id),
+        AcpTabState::NotStarted,
+        "the lead is not started"
+    );
+    assert!(
+        !h[&done].killed.load(Ordering::SeqCst) && !h[&running].killed.load(Ordering::SeqCst),
+        "owner turns are not tidied"
+    );
+    assert_eq!(
+        (stored_turn(&f, &done), stored_turn(&f, &running)),
+        (None, None)
+    );
 }
 
 /// hmux restarts: a fresh runtime over the same store (tabs, tokens and timers are gone),
 /// set up as `fx` sets one up.
 fn restarted(f: Fx) -> Fx {
-    let (l, fake) = launcher(Script { lead_id: f.id.clone(), ..Script::default() });
+    let (l, fake) = launcher(Script {
+        lead_id: f.id.clone(),
+        ..Script::default()
+    });
     let rt = AcpRuntime::new(f.core.clone(), f.sink.clone(), l);
     rt.set_auto_tidy(false);
     rt.set_tidy_delays(0, 0);
@@ -4344,7 +7076,13 @@ fn restarted(f: Fx) -> Fx {
 }
 
 fn stored_owner_touched(f: &Fx, sub: &str) -> bool {
-    lock(&f.core.store).agent(&AgentId(sub.to_string())).unwrap().acp.as_ref().unwrap().owner_touched
+    lock(&f.core.store)
+        .agent(&AgentId(sub.to_string()))
+        .unwrap()
+        .acp
+        .as_ref()
+        .unwrap()
+        .owner_touched
 }
 
 #[test]
@@ -4352,15 +7090,31 @@ fn a_subagent_the_owner_typed_to_is_never_auto_closed_after_a_reconnect() {
     let f = fx(Script::default());
     let s = spawn(&f, "helper", "go");
     sub_ready(&f, &s);
-    assert!(!stored_owner_touched(&f, &s.id), "the lead's turn alone does not count");
+    assert!(
+        !stored_owner_touched(&f, &s.id),
+        "the lead's turn alone does not count"
+    );
     f.rt.prompt(&s.id, "and this too").unwrap();
-    wait_for("owner turn done", || f.rt.state(&s.id) == AcpTabState::Ready && prompt_blocks(&f, &s.id) == 2);
+    wait_for("owner turn done", || {
+        f.rt.state(&s.id) == AcpTabState::Ready && prompt_blocks(&f, &s.id) == 2
+    });
     assert!(stored_owner_touched(&f, &s.id), "kept in the store");
     let f = restarted(f);
     f.rt.set_auto_tidy(true);
     f.rt.set_keep_chips(false);
     // Its host kept running; the log has no turn hmux still owes anyone.
-    let h = attach(&f, vec![(s.id.clone(), vec![sent(prompt_req(4, "and this too")), out(chunk("ok")), out(end_turn(4)), LIVE.into()])]);
+    let h = attach(
+        &f,
+        vec![(
+            s.id.clone(),
+            vec![
+                sent(prompt_req(4, "and this too")),
+                out(chunk("ok")),
+                out(end_turn(4)),
+                LIVE.into(),
+            ],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("sub ready", || f.rt.state(&s.id) == AcpTabState::Ready);
     for _ in 0..3 {
@@ -4377,14 +7131,23 @@ fn a_stopped_subagent_the_owner_typed_to_keeps_its_chip_after_a_restart() {
     let f = fx(Script::default());
     let typed = stored_sub(&f, "typed");
     let plain = stored_sub(&f, "plain");
-    lock(&f.core.store).agent_mut(&AgentId(typed.clone())).unwrap().acp.as_mut().unwrap().owner_touched = true;
+    lock(&f.core.store)
+        .agent_mut(&AgentId(typed.clone()))
+        .unwrap()
+        .acp
+        .as_mut()
+        .unwrap()
+        .owner_touched = true;
     f.rt.set_auto_tidy(true);
     f.rt.set_keep_chips(false);
     // The lead's run is over (idle, nothing owed, no subagent up): chips go, except the typed-to one.
     f.rt.tidy_due();
     let left: Vec<String> = f.rt.subagents(&f.id).into_iter().map(|s| s.id).collect();
     assert_eq!(left, vec![typed.clone()], "{plain} removed, {typed} kept");
-    assert!(f.rt.subagents(&f.id)[0].owner_touched, "the lead's view says so before its tab exists");
+    assert!(
+        f.rt.subagents(&f.id)[0].owner_touched,
+        "the lead's view says so before its tab exists"
+    );
 }
 
 #[test]
@@ -4394,7 +7157,10 @@ fn a_reconnected_subagent_finishing_a_lead_turn_gets_the_finish_grace_and_report
     f.rt.set_auto_tidy(true);
     let sub = stored_sub(&f, "helper");
     set_turn(&f, &sub, "lead", 4);
-    let mut h = attach(&f, vec![(sub.clone(), vec![sent(prompt_req(4, "do it")), LIVE.into()])]);
+    let mut h = attach(
+        &f,
+        vec![(sub.clone(), vec![sent(prompt_req(4, "do it")), LIVE.into()])],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("sub running", || f.rt.state(&sub) == AcpTabState::Running);
     let live = h.get_mut(&sub).unwrap();
@@ -4402,11 +7168,22 @@ fn a_reconnected_subagent_finishing_a_lead_turn_gets_the_finish_grace_and_report
     live.send(&out(end_turn(4)));
     wait_for("sub finished", || f.rt.state(&sub) == AcpTabState::Ready);
     let finished = Instant::now();
-    wait_for("lead woken with the report", || lead_prompts_with(&f, REPORT) == 1);
+    wait_for("lead woken with the report", || {
+        lead_prompts_with(&f, REPORT) == 1
+    });
     std::thread::sleep(Duration::from_millis(300).saturating_sub(finished.elapsed()));
-    assert!(!h[&sub].killed.load(Ordering::SeqCst), "up for the finish grace, not the leave grace");
-    wait_for("sub tidied after the finish grace", || h[&sub].killed.load(Ordering::SeqCst));
-    assert!(finished.elapsed() >= Duration::from_millis(700), "closed after {:?}", finished.elapsed());
+    assert!(
+        !h[&sub].killed.load(Ordering::SeqCst),
+        "up for the finish grace, not the leave grace"
+    );
+    wait_for("sub tidied after the finish grace", || {
+        h[&sub].killed.load(Ordering::SeqCst)
+    });
+    assert!(
+        finished.elapsed() >= Duration::from_millis(700),
+        "closed after {:?}",
+        finished.elapsed()
+    );
     assert_eq!(stored_turn(&f, &sub), None);
     settle();
     assert_eq!(lead_prompts_with(&f, REPORT), 1, "reported once");
@@ -4419,14 +7196,36 @@ fn a_lead_turn_that_finished_while_closed_gets_the_finish_grace_from_the_reconne
     f.rt.set_auto_tidy(true);
     let sub = stored_sub(&f, "helper");
     set_turn(&f, &sub, "lead", 4);
-    let h = attach(&f, vec![(sub.clone(), vec![sent(prompt_req(4, "do it")), out(chunk("done it")), out(end_turn(4)), LIVE.into()])]);
+    let h = attach(
+        &f,
+        vec![(
+            sub.clone(),
+            vec![
+                sent(prompt_req(4, "do it")),
+                out(chunk("done it")),
+                out(end_turn(4)),
+                LIVE.into(),
+            ],
+        )],
+    );
     let start = Instant::now();
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("lead woken with the report", || lead_prompts_with(&f, REPORT) == 1);
+    wait_for("lead woken with the report", || {
+        lead_prompts_with(&f, REPORT) == 1
+    });
     std::thread::sleep(Duration::from_millis(300).saturating_sub(start.elapsed()));
-    assert!(!h[&sub].killed.load(Ordering::SeqCst), "up for the finish grace");
-    wait_for("sub tidied after the finish grace", || h[&sub].killed.load(Ordering::SeqCst));
-    assert!(start.elapsed() >= Duration::from_millis(700), "closed after {:?}", start.elapsed());
+    assert!(
+        !h[&sub].killed.load(Ordering::SeqCst),
+        "up for the finish grace"
+    );
+    wait_for("sub tidied after the finish grace", || {
+        h[&sub].killed.load(Ordering::SeqCst)
+    });
+    assert!(
+        start.elapsed() >= Duration::from_millis(700),
+        "closed after {:?}",
+        start.elapsed()
+    );
     settle();
     assert_eq!(lead_prompts_with(&f, REPORT), 1, "reported once");
 }
@@ -4434,7 +7233,13 @@ fn a_lead_turn_that_finished_while_closed_gets_the_finish_grace_from_the_reconne
 #[test]
 fn a_reconnected_tab_answers_its_next_request_with_a_fresh_id() {
     let f = fx(Script::default());
-    let h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(9, "a")), out(end_turn(9)), LIVE.into()])]);
+    let h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![sent(prompt_req(9, "a")), out(end_turn(9)), LIVE.into()],
+        )],
+    );
     {
         let mut store = lock(&f.core.store);
         store.set_acp_session_id(&AgentId(f.id.clone()), Some("sess-1"));
@@ -4454,7 +7259,9 @@ fn a_replay_cut_short_does_not_leave_the_tab_quiet() {
     // No live marker: the connection ends mid-replay.
     h.get_mut(&f.id).unwrap().live = None;
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("crashed", || matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
+    wait_for("crashed", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. })
+    });
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("done", || status(&f) == Status::Done);
     wait_for("Finished banner", || !lock(&f.banners.0).is_empty());
@@ -4468,9 +7275,17 @@ fn store_sid(f: &Fx) {
 fn a_prompt_typed_during_replay_is_sent_once_after_live() {
     let f = fx(Script::default());
     store_sid(&f);
-    let mut h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(7, "old")), out(end_turn(7))])]);
+    let mut h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![sent(prompt_req(7, "old")), out(end_turn(7))],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("replayed", || f.rt.state(&f.id) == AcpTabState::Ready && texts(&f) == ["old"]);
+    wait_for("replayed", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && texts(&f) == ["old"]
+    });
     // Still replaying: nothing may be written yet, whatever the state says.
     f.rt.prompt(&f.id, "next").unwrap();
     settle();
@@ -4498,7 +7313,11 @@ fn a_prompt_typed_while_replay_is_starting_is_sent_after_live() {
     h.get_mut(&f.id).unwrap().send(LIVE);
     wait_for("first sent", || h[&f.id].written().contains("first"));
     settle();
-    assert_eq!(h[&f.id].written().lines().count(), 1, "the second waits for the turn");
+    assert_eq!(
+        h[&f.id].written().lines().count(),
+        1,
+        "the second waits for the turn"
+    );
     assert_eq!(f.rt.queue(&f.id).len(), 1);
 }
 
@@ -4507,15 +7326,25 @@ fn a_user_pick_pending_mid_turn_answered_live_keeps_the_turn_running() {
     let f = fx(Script::default());
     store_sid(&f);
     let pick = json!({"jsonrpc": "2.0", "id": 4, "method": "session/set_config_option", "params": {"sessionId": "sess-1", "configId": "model", "value": "opus"}});
-    let mut h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(3, "work")), sent(pick), LIVE.into()])]);
+    let mut h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![sent(prompt_req(3, "work")), sent(pick), LIVE.into()],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("running", || status(&f) == Status::Running);
     f.rt.prompt(&f.id, "queued").unwrap();
     assert_eq!(f.rt.queue(&f.id).len(), 1);
     let opts = json!([{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "opus",
         "options": [{"value": "default", "name": "Default"}, {"value": "opus", "name": "Opus"}]}]);
-    h.get_mut(&f.id).unwrap().send(&json!({"jsonrpc": "2.0", "id": 4, "result": {"configOptions": opts}}).to_string());
-    wait_for("config", || f.rt.config(&f.id).iter().any(|o| o.current == "opus"));
+    h.get_mut(&f.id)
+        .unwrap()
+        .send(&json!({"jsonrpc": "2.0", "id": 4, "result": {"configOptions": opts}}).to_string());
+    wait_for("config", || {
+        f.rt.config(&f.id).iter().any(|o| o.current == "opus")
+    });
     settle();
     assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
     assert_eq!(h[&f.id].written(), "", "nothing extra sent");
@@ -4537,21 +7366,37 @@ fn an_unknown_adapter_request_replayed_is_not_answered_again() {
 fn a_replayed_steer_shows_once_when_it_joined_the_turn() {
     let f = fx(Script::default());
     store_sid(&f);
-    let steer = |id: u64, text: &str| json!({"jsonrpc": "2.0", "id": id, "method": "_session/steering",
-        "params": {"sessionId": "sess-1", "prompt": [{"type": "text", "text": text}, {"type": "resource_link", "uri": "file:///a/b.txt", "name": "b.txt"}]}});
-    let mut h = attach(&f, vec![(f.id.clone(), vec![
-        sent(prompt_req(3, "work")),
-        sent(steer(4, "also")),
-        out(json!({"jsonrpc": "2.0", "id": 4, "result": {"outcome": "injected"}})),
-        sent(steer(5, "late")),
-        out(json!({"jsonrpc": "2.0", "id": 5, "result": {"outcome": "promptRequired", "reason": "noRunningTurn"}})),
-    ])]);
+    let steer = |id: u64, text: &str| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "_session/steering",
+        "params": {"sessionId": "sess-1", "prompt": [{"type": "text", "text": text}, {"type": "resource_link", "uri": "file:///a/b.txt", "name": "b.txt"}]}})
+    };
+    let mut h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![
+                sent(prompt_req(3, "work")),
+                sent(steer(4, "also")),
+                out(json!({"jsonrpc": "2.0", "id": 4, "result": {"outcome": "injected"}})),
+                sent(steer(5, "late")),
+                out(
+                    json!({"jsonrpc": "2.0", "id": 5, "result": {"outcome": "promptRequired", "reason": "noRunningTurn"}}),
+                ),
+            ],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("replayed", || prompt_texts(&f) == ["work", "also\n\n@b.txt"]);
+    wait_for("replayed", || {
+        prompt_texts(&f) == ["work", "also\n\n@b.txt"]
+    });
     h.get_mut(&f.id).unwrap().send(LIVE);
     wait_for("running", || status(&f) == Status::Running);
     settle();
-    assert_eq!(prompt_texts(&f), ["work", "also\n\n@b.txt"], "the refused one is not shown");
+    assert_eq!(
+        prompt_texts(&f),
+        ["work", "also\n\n@b.txt"],
+        "the refused one is not shown"
+    );
     assert_eq!(h[&f.id].written(), "", "nothing sent again");
     assert!(f.rt.queue(&f.id).is_empty());
 }
@@ -4563,7 +7408,13 @@ fn a_queued_message_goes_to_claude_codes_queue_when_a_reconnect_finds_a_turn_run
     let init_reply = json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1,
         "agentCapabilities": {"loadSession": true, "_meta": {"claudeCode": {"promptQueueing": true}}}}});
     let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}});
-    let mut h = attach(&f, vec![(f.id.clone(), vec![sent(init), out(init_reply), sent(prompt_req(3, "work"))])]);
+    let mut h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![sent(init), out(init_reply), sent(prompt_req(3, "work"))],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("replayed", || prompt_texts(&f) == ["work"]);
     // Typed while replaying (or left queued by the previous hmux).
@@ -4571,13 +7422,22 @@ fn a_queued_message_goes_to_claude_codes_queue_when_a_reconnect_finds_a_turn_run
     h.get_mut(&f.id).unwrap().send(LIVE);
     wait_for("sent", || prompt_lines(&h[&f.id].written(), "later") == 1);
     assert_eq!(queue_sent(&f), [("later".to_string(), true)]);
-    let v: Value = serde_json::from_str(h[&f.id].written().lines().find(|l| l.contains("later")).unwrap()).unwrap();
+    let v: Value = serde_json::from_str(
+        h[&f.id]
+            .written()
+            .lines()
+            .find(|l| l.contains("later"))
+            .unwrap(),
+    )
+    .unwrap();
     // The turn hands off to it.
     h.get_mut(&f.id).unwrap().send(&end_turn(3).to_string());
     wait_for("taken in", || prompt_texts(&f) == ["work", "later"]);
     assert!(f.rt.queue(&f.id).is_empty());
     assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
-    h.get_mut(&f.id).unwrap().send(&end_turn(v["id"].as_u64().unwrap()).to_string());
+    h.get_mut(&f.id)
+        .unwrap()
+        .send(&end_turn(v["id"].as_u64().unwrap()).to_string());
     wait_for("done", || f.rt.state(&f.id) == AcpTabState::Ready);
 }
 
@@ -4585,18 +7445,32 @@ fn a_queued_message_goes_to_claude_codes_queue_when_a_reconnect_finds_a_turn_run
 fn a_replayed_prompt_sent_mid_turn_shows_once_claude_took_it_in() {
     let f = fx(Script::default());
     store_sid(&f);
-    let h = attach(&f, vec![(f.id.clone(), vec![
-        sent(prompt_req(3, "work")),
-        sent(prompt_req(4, "also")),
-        out(end_turn(3)),
-        sent(prompt_req(5, "more")),
-        LIVE.into(),
-    ])]);
+    let h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![
+                sent(prompt_req(3, "work")),
+                sent(prompt_req(4, "also")),
+                out(end_turn(3)),
+                sent(prompt_req(5, "more")),
+                LIVE.into(),
+            ],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("running", || status(&f) == Status::Running);
     settle();
-    assert_eq!(prompt_texts(&f), ["work", "also"], "taken in once, in order");
-    assert_eq!(queue_sent(&f), [("more".to_string(), true)], "still waiting for Claude");
+    assert_eq!(
+        prompt_texts(&f),
+        ["work", "also"],
+        "taken in once, in order"
+    );
+    assert_eq!(
+        queue_sent(&f),
+        [("more".to_string(), true)],
+        "still waiting for Claude"
+    );
     assert_eq!(h[&f.id].written(), "", "nothing sent again");
 }
 
@@ -4606,23 +7480,35 @@ fn a_replayed_prompt_sent_mid_turn_shows_once_claude_took_it_in() {
 fn a_cancelled_queued_prompt_already_re_sent_is_not_sent_again_on_reconnect() {
     let f = fx(Script::default());
     store_sid(&f);
-    let cancel = json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "sess-1"}});
-    let cancelled = |id: u64| json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "cancelled"}});
-    let h = attach(&f, vec![(f.id.clone(), vec![
-        sent(prompt_req(3, "work")),
-        sent(prompt_req(4, "later")), // typed mid-turn: into Claude Code's queue
-        sent(cancel),
-        out(cancelled(4)),
-        out(cancelled(3)),
-        sent(prompt_req(5, "later")), // hmux's own re-send of it, once the turn had ended
-        out(end_turn(5)),
-        LIVE.into(),
-    ])]);
+    let cancel =
+        json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "sess-1"}});
+    let cancelled =
+        |id: u64| json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "cancelled"}});
+    let h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![
+                sent(prompt_req(3, "work")),
+                sent(prompt_req(4, "later")), // typed mid-turn: into Claude Code's queue
+                sent(cancel),
+                out(cancelled(4)),
+                out(cancelled(3)),
+                sent(prompt_req(5, "later")), // hmux's own re-send of it, once the turn had ended
+                out(end_turn(5)),
+                LIVE.into(),
+            ],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("live", || f.rt.state(&f.id) != AcpTabState::Starting);
     settle();
     assert_eq!(h[&f.id].written(), "", "nothing sent again");
-    assert!(f.rt.queue(&f.id).is_empty(), "nothing left waiting: {:?}", f.rt.queue(&f.id));
+    assert!(
+        f.rt.queue(&f.id).is_empty(),
+        "nothing left waiting: {:?}",
+        f.rt.queue(&f.id)
+    );
     assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
 }
 
@@ -4632,25 +7518,39 @@ fn a_cancelled_queued_prompt_already_re_sent_is_not_sent_again_on_reconnect() {
 fn a_cancelled_queued_prompt_not_yet_re_sent_goes_out_once_on_reconnect() {
     let f = fx(Script::default());
     store_sid(&f);
-    let cancel = json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "sess-1"}});
-    let cancelled = |id: u64| json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "cancelled"}});
-    let h = attach(&f, vec![(f.id.clone(), vec![
-        sent(prompt_req(3, "work")),
-        sent(prompt_req(4, "later")),
-        sent(cancel),
-        out(cancelled(4)),
-        out(cancelled(3)),
-        LIVE.into(),
-    ])]);
+    let cancel =
+        json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "sess-1"}});
+    let cancelled =
+        |id: u64| json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "cancelled"}});
+    let h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![
+                sent(prompt_req(3, "work")),
+                sent(prompt_req(4, "later")),
+                sent(cancel),
+                out(cancelled(4)),
+                out(cancelled(3)),
+                LIVE.into(),
+            ],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("sent", || prompt_lines(&h[&f.id].written(), "later") == 1);
     settle();
-    assert_eq!(prompt_lines(&h[&f.id].written(), "later"), 1, "sent exactly once");
+    assert_eq!(
+        prompt_lines(&h[&f.id].written(), "later"),
+        1,
+        "sent exactly once"
+    );
     assert!(f.rt.queue(&f.id).is_empty());
 }
 
 fn prompt_lines(w: &str, text: &str) -> usize {
-    w.lines().filter(|l| l.contains("session/prompt") && l.contains(text)).count()
+    w.lines()
+        .filter(|l| l.contains("session/prompt") && l.contains(text))
+        .count()
 }
 
 #[test]
@@ -4663,12 +7563,18 @@ fn a_prompt_typed_during_replay_waits_in_the_queue_when_live_comes_up_running() 
     f.rt.prompt(&f.id, "later").unwrap();
     h.get_mut(&f.id).unwrap().send(LIVE);
     wait_for("running", || status(&f) == Status::Running);
-    wait_for("queued", || f.rt.queue(&f.id).first().map(|q| q.text.as_str()) == Some("later"));
+    wait_for("queued", || {
+        f.rt.queue(&f.id).first().map(|q| q.text.as_str()) == Some("later")
+    });
     assert_eq!(h[&f.id].written(), "");
     h.get_mut(&f.id).unwrap().send(&end_turn(3).to_string());
     wait_for("sent", || prompt_lines(&h[&f.id].written(), "later") == 1);
     settle();
-    assert_eq!(prompt_lines(&h[&f.id].written(), "later"), 1, "sent exactly once");
+    assert_eq!(
+        prompt_lines(&h[&f.id].written(), "later"),
+        1,
+        "sent exactly once"
+    );
     assert!(f.rt.queue(&f.id).is_empty());
 }
 
@@ -4676,64 +7582,109 @@ fn a_prompt_typed_during_replay_waits_in_the_queue_when_live_comes_up_running() 
 fn a_prompt_typed_during_replay_waits_in_the_queue_when_live_comes_up_with_a_card() {
     let f = fx(Script::default());
     store_sid(&f);
-    let mut h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(2, "write")), out(perm_req(40))])]);
+    let mut h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![sent(prompt_req(2, "write")), out(perm_req(40))],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("card replayed", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    wait_for("card replayed", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Permission { .. })
+    });
     f.rt.prompt(&f.id, "later").unwrap();
     h.get_mut(&f.id).unwrap().send(LIVE);
     wait_for("needs you", || status(&f) == Status::NeedsYou);
-    wait_for("queued", || f.rt.queue(&f.id).first().map(|q| q.text.as_str()) == Some("later"));
+    wait_for("queued", || {
+        f.rt.queue(&f.id).first().map(|q| q.text.as_str()) == Some("later")
+    });
     f.rt.answer_permission(&f.id, "40", "allow-once").unwrap();
     assert_eq!(prompt_lines(&h[&f.id].written(), "later"), 0);
     h.get_mut(&f.id).unwrap().send(&end_turn(2).to_string());
     wait_for("sent", || prompt_lines(&h[&f.id].written(), "later") == 1);
     settle();
-    assert_eq!(prompt_lines(&h[&f.id].written(), "later"), 1, "sent exactly once");
+    assert_eq!(
+        prompt_lines(&h[&f.id].written(), "later"),
+        1,
+        "sent exactly once"
+    );
 }
 
 // ---- Launching outside the tabs lock ----
 
 #[test]
 fn a_slow_launch_does_not_block_other_calls() {
-    let f = fx(Script { launch_delay_ms: 800, ..Script::default() });
+    let f = fx(Script {
+        launch_delay_ms: 800,
+        ..Script::default()
+    });
     let rt = f.rt.clone();
     let id = f.id.clone();
     let t = std::thread::spawn(move || rt.prompt(&id, "hi").unwrap());
     // The launcher is running (counted as it begins); ask the runtime meanwhile.
-    wait_for("launch begun", || f.fake.launches.load(Ordering::SeqCst) == 1);
+    wait_for("launch begun", || {
+        f.fake.launches.load(Ordering::SeqCst) == 1
+    });
     let at = Instant::now();
     assert_eq!(f.rt.state(&f.id), AcpTabState::Starting);
     let _ = f.rt.blocks(&f.id, 0);
-    assert!(at.elapsed() < Duration::from_millis(300), "waited {:?} on the launch", at.elapsed());
+    assert!(
+        at.elapsed() < Duration::from_millis(300),
+        "waited {:?} on the launch",
+        at.elapsed()
+    );
     t.join().unwrap();
-    wait_for("reply", || f.rt.state(&f.id) == AcpTabState::Ready && texts(&f) == ["hi", "hello"]);
+    wait_for("reply", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && texts(&f) == ["hi", "hello"]
+    });
 }
 
 #[test]
 fn stopping_during_a_launch_ends_the_new_adapter() {
-    let f = fx(Script { launch_delay_ms: 400, ..Script::default() });
+    let f = fx(Script {
+        launch_delay_ms: 400,
+        ..Script::default()
+    });
     let rt = f.rt.clone();
     let id = f.id.clone();
     let t = std::thread::spawn(move || rt.prompt(&id, "hi").unwrap());
-    wait_for("launch begun", || f.fake.launches.load(Ordering::SeqCst) == 1);
+    wait_for("launch begun", || {
+        f.fake.launches.load(Ordering::SeqCst) == 1
+    });
     let at = Instant::now();
     f.rt.stop(&f.id);
-    assert!(at.elapsed() < Duration::from_millis(300), "stop waited {:?} on the launch", at.elapsed());
+    assert!(
+        at.elapsed() < Duration::from_millis(300),
+        "stop waited {:?} on the launch",
+        at.elapsed()
+    );
     t.join().unwrap();
-    assert!(f.fake.killed.load(Ordering::SeqCst), "the late adapter is ended");
+    assert!(
+        f.fake.killed.load(Ordering::SeqCst),
+        "the late adapter is ended"
+    );
     assert!(!f.rt.connected(&f.id));
     assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted);
     settle();
-    assert!(lock(&f.fake.seen).prompt_texts.is_empty(), "nothing was sent to it");
+    assert!(
+        lock(&f.fake.seen).prompt_texts.is_empty(),
+        "nothing was sent to it"
+    );
 }
 
 #[test]
 fn removing_during_a_launch_ends_the_new_adapter() {
-    let f = fx(Script { launch_delay_ms: 400, ..Script::default() });
+    let f = fx(Script {
+        launch_delay_ms: 400,
+        ..Script::default()
+    });
     let rt = f.rt.clone();
     let id = f.id.clone();
     let t = std::thread::spawn(move || rt.prompt(&id, "hi").unwrap());
-    wait_for("launch begun", || f.fake.launches.load(Ordering::SeqCst) == 1);
+    wait_for("launch begun", || {
+        f.fake.launches.load(Ordering::SeqCst) == 1
+    });
     f.rt.forget(&f.id);
     t.join().unwrap();
     assert!(f.fake.killed.load(Ordering::SeqCst));
@@ -4742,18 +7693,28 @@ fn removing_during_a_launch_ends_the_new_adapter() {
 
 #[test]
 fn a_restart_during_a_launch_ends_the_first_and_runs_the_second() {
-    let f = fx(Script { launch_delay_ms: 300, ..Script::default() });
+    let f = fx(Script {
+        launch_delay_ms: 300,
+        ..Script::default()
+    });
     let (rt, id) = (f.rt.clone(), f.id.clone());
     let first = std::thread::spawn(move || rt.prompt(&id, "one").unwrap());
-    wait_for("launch begun", || f.fake.launches.load(Ordering::SeqCst) == 1);
+    wait_for("launch begun", || {
+        f.fake.launches.load(Ordering::SeqCst) == 1
+    });
     f.rt.stop(&f.id);
     let (rt, id) = (f.rt.clone(), f.id.clone());
     let second = std::thread::spawn(move || rt.prompt(&id, "two").unwrap());
     first.join().unwrap();
     second.join().unwrap();
-    wait_for("reply", || f.rt.state(&f.id) == AcpTabState::Ready && texts(&f) == ["two", "hello"]);
+    wait_for("reply", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && texts(&f) == ["two", "hello"]
+    });
     assert_eq!(f.fake.launches.load(Ordering::SeqCst), 2);
-    assert!(f.fake.killed.load(Ordering::SeqCst), "the first launch was ended");
+    assert!(
+        f.fake.killed.load(Ordering::SeqCst),
+        "the first launch was ended"
+    );
     assert_eq!(lock(&f.fake.seen).prompt_texts, ["two"]);
 }
 
@@ -4761,7 +7722,11 @@ fn a_restart_during_a_launch_ends_the_first_and_runs_the_second() {
 
 /// An attacher handing out `conns` in order for `agent` (each a replay, and
 /// whether the host then drops the connection at once); None once they run out.
-fn attach_seq(f: &Fx, agent: &str, conns: Vec<(Vec<String>, bool)>) -> (Vec<Attached>, Arc<AtomicUsize>) {
+fn attach_seq(
+    f: &Fx,
+    agent: &str,
+    conns: Vec<(Vec<String>, bool)>,
+) -> (Vec<Attached>, Arc<AtomicUsize>) {
     let mut handles = Vec::new();
     let mut queue = std::collections::VecDeque::new();
     for (lines, drop_now) in conns {
@@ -4781,7 +7746,11 @@ fn attach_seq(f: &Fx, agent: &str, conns: Vec<(Vec<String>, bool)>) -> (Vec<Atta
             persistent: true,
             host_pid: 1,
         });
-        handles.push(Attached { live: (!drop_now).then_some(w), written, killed });
+        handles.push(Attached {
+            live: (!drop_now).then_some(w),
+            written,
+            killed,
+        });
     }
     let calls = Arc::new(AtomicUsize::new(0));
     let (n, agent, queue) = (calls.clone(), agent.to_string(), Mutex::new(queue));
@@ -4800,7 +7769,12 @@ fn a_dropped_host_connection_reconnects_instead_of_crashing() {
     let f = fx(Script::default());
     let first = vec![sent(prompt_req(3, "work")), out(chunk("a")), LIVE.into()];
     // The host's log holds a line the dropped connection never delivered.
-    let second = vec![sent(prompt_req(3, "work")), out(chunk("a")), out(chunk("b")), LIVE.into()];
+    let second = vec![
+        sent(prompt_req(3, "work")),
+        out(chunk("a")),
+        out(chunk("b")),
+        LIVE.into(),
+    ];
     let (mut h, calls) = attach_seq(&f, &f.id, vec![(first, false), (second, false)]);
     lock(&f.core.store).set_acp_session_id(&AgentId(f.id.clone()), Some("sess-1"));
     assert_eq!(f.rt.reconnect_all(), 1);
@@ -4813,8 +7787,13 @@ fn a_dropped_host_connection_reconnects_instead_of_crashing() {
     f.rt.prompt(&f.id, "more").unwrap();
     h[1].send(&out(end_turn(3)));
     wait_for("next prompt sent", || h[1].written().contains("more"));
-    assert!(!h[0].killed.load(Ordering::SeqCst), "the host was not killed");
-    assert!(!lock(&f.sink.states).iter().any(|(_, s)| matches!(s, AcpTabState::Crashed { .. })));
+    assert!(
+        !h[0].killed.load(Ordering::SeqCst),
+        "the host was not killed"
+    );
+    assert!(!lock(&f.sink.states)
+        .iter()
+        .any(|(_, s)| matches!(s, AcpTabState::Crashed { .. })));
     assert_eq!(prompt_blocks(&f, &f.id), 2);
 }
 
@@ -4824,18 +7803,32 @@ fn a_host_that_keeps_dropping_the_connection_is_given_up() {
     let conns = (0..5).map(|_| (vec![LIVE.to_string()], true)).collect();
     let (h, calls) = attach_seq(&f, &f.id, conns);
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("crashed", || matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
+    wait_for("crashed", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. })
+    });
     assert_eq!(calls.load(Ordering::SeqCst), 1 + MAX_REATTACHES as usize);
-    assert!(h[MAX_REATTACHES as usize].killed.load(Ordering::SeqCst), "the last host was ended");
+    assert!(
+        h[MAX_REATTACHES as usize].killed.load(Ordering::SeqCst),
+        "the last host was ended"
+    );
     wait_for("stopped", || status(&f) == Status::Stopped);
 }
 
 #[test]
 fn an_exited_host_is_not_reconnected() {
     let f = fx(Script::default());
-    let (_h, calls) = attach_seq(&f, &f.id, vec![(vec![LIVE.into(), r#"{"exited":0}"#.into()], false), (vec![LIVE.into()], false)]);
+    let (_h, calls) = attach_seq(
+        &f,
+        &f.id,
+        vec![
+            (vec![LIVE.into(), r#"{"exited":0}"#.into()], false),
+            (vec![LIVE.into()], false),
+        ],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("crashed", || matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. }));
+    wait_for("crashed", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Crashed { .. })
+    });
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
@@ -4860,10 +7853,15 @@ fn stop_and_remove_end_a_host_hmux_has_no_connection_to() {
 
 #[test]
 fn quitting_never_ends_a_host() {
-    let f = fx(Script { persistent: true, ..Script::default() });
+    let f = fx(Script {
+        persistent: true,
+        ..Script::default()
+    });
     let killed = record_kills(&f);
     f.rt.prompt(&f.id, "hi").unwrap();
-    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready && texts(&f).len() == 2);
+    wait_for("ready", || {
+        f.rt.state(&f.id) == AcpTabState::Ready && texts(&f).len() == 2
+    });
     f.rt.detach_all();
     assert!(lock(&killed).is_empty(), "{:?}", lock(&killed));
     assert!(!f.fake.killed.load(Ordering::SeqCst));
@@ -4874,7 +7872,9 @@ fn quitting_never_ends_a_host() {
 #[test]
 fn a_hosted_tab_runs_detaches_reconnects_and_stops_through_a_real_relay() {
     use hmux_core::tmux::Tmux;
-    let Some(hook) = host::test_hook_bin() else { return };
+    let Some(hook) = host::test_hook_bin() else {
+        return;
+    };
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::at(dir.path());
     paths.ensure().unwrap();
@@ -4882,7 +7882,11 @@ fn a_hosted_tab_runs_detaches_reconnects_and_stops_through_a_real_relay() {
     let ws = store.add_workspace("p", dir.path()).unwrap().0;
     let id = store.add_acp_agent(&ws, None, "claude").unwrap().0;
     let banners = Arc::new(Banners::default());
-    let tmux = Tmux::new(&format!("hmux-test-acprt-{}", std::process::id()), paths.tmux_conf.clone()).unwrap();
+    let tmux = Tmux::new(
+        &format!("hmux-test-acprt-{}", std::process::id()),
+        paths.tmux_conf.clone(),
+    )
+    .unwrap();
     struct EndServer(Tmux);
     impl Drop for EndServer {
         fn drop(&mut self) {
@@ -4890,8 +7894,16 @@ fn a_hosted_tab_runs_detaches_reconnects_and_stops_through_a_real_relay() {
         }
     }
     let _server = EndServer(tmux.clone());
-    let core = Arc::new(CoreState::new(store, paths, Box::new(RecNotify(banners.clone()))));
-    core.update_settings(hmux_core::settings::Settings { use_default_settings: false, ..core.settings() }).unwrap();
+    let core = Arc::new(CoreState::new(
+        store,
+        paths,
+        Box::new(RecNotify(banners.clone())),
+    ));
+    core.update_settings(hmux_core::settings::Settings {
+        use_default_settings: false,
+        ..core.settings()
+    })
+    .unwrap();
 
     // Just enough ACP: initialize, session/new, any other request, and a one-line reply to a prompt.
     let pidfile = dir.path().join("adapter.pid");
@@ -4915,7 +7927,11 @@ done
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let spec = launch::LaunchSpec { program: script, cwd: dir.path().to_path_buf(), env: vec![("PATH".into(), "/usr/bin:/bin".into())] };
+    let spec = launch::LaunchSpec {
+        program: script,
+        cwd: dir.path().to_path_buf(),
+        env: vec![("PATH".into(), "/usr/bin:/bin".into())],
+    };
     let root = dir.path().join("acp");
     let host = Arc::new(host::Host::new(tmux.clone(), root.clone(), hook));
     let launcher = host::host_launcher_with(host.clone(), move |_| Ok(spec.clone()));
@@ -4939,8 +7955,14 @@ done
 
     let rt = runtime(Arc::new(RecSink::default()));
     rt.prompt(&id, "ping").unwrap();
-    wait_for("reply", || rt.state(&id) == AcpTabState::Ready && texts_of(&rt) == ["ping", "pong"]);
-    let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+    wait_for("reply", || {
+        rt.state(&id) == AcpTabState::Ready && texts_of(&rt) == ["ping", "pong"]
+    });
+    let pid: i32 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     // The finished turn's own banner is delivered asynchronously: let it land
     // before counting, or a slow runner counts it as an alert for the past.
     wait_for("first banner", || !lock(&banners.0).is_empty());
@@ -4956,14 +7978,24 @@ done
     let sink = Arc::new(RecSink::default());
     let rt = runtime(sink.clone());
     assert_eq!(rt.reconnect_all(), 1);
-    wait_for("rebuilt", || rt.state(&id) == AcpTabState::Ready && texts_of(&rt) == ["ping", "pong"]);
+    wait_for("rebuilt", || {
+        rt.state(&id) == AcpTabState::Ready && texts_of(&rt) == ["ping", "pong"]
+    });
     settle();
-    assert_eq!(lock(&banners.0).len(), banners_before, "no alerts for the past");
-    assert!(!lock(&sink.statuses).iter().any(|(_, s)| matches!(s, Status::Done | Status::NeedsYou)));
+    assert_eq!(
+        lock(&banners.0).len(),
+        banners_before,
+        "no alerts for the past"
+    );
+    assert!(!lock(&sink.statuses)
+        .iter()
+        .any(|(_, s)| matches!(s, Status::Done | Status::NeedsYou)));
 
     // Live again.
     rt.prompt(&id, "again").unwrap();
-    wait_for("second reply", || rt.state(&id) == AcpTabState::Ready && texts_of(&rt) == ["ping", "pong", "again", "pong"]);
+    wait_for("second reply", || {
+        rt.state(&id) == AcpTabState::Ready && texts_of(&rt) == ["ping", "pong", "again", "pong"]
+    });
 
     // Stop: session, adapter and tab dir all go.
     rt.stop(&id);
@@ -4999,13 +8031,21 @@ fn a_drop_during_the_quiet_replay_goes_on_rebuilding_then_goes_live() {
     h[1].send(LIVE);
     wait_for("sent", || h[1].written().contains("three"));
     settle();
-    assert_eq!(h[1].written().lines().count(), 1, "sent once: {}", h[1].written());
+    assert_eq!(
+        h[1].written().lines().count(),
+        1,
+        "sent once: {}",
+        h[1].written()
+    );
     assert_eq!(texts(&f), ["one", "a", "two", "b", "three"]);
     assert_eq!(prompt_blocks(&f, &f.id), 3);
     assert!(!lock(&f.rt.0.tabs)[&f.id].quiet, "the tab is live");
     assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
     assert_eq!(status(&f), Status::Running);
-    assert!(lock(&f.banners.0).is_empty(), "no alerts for the replayed turns");
+    assert!(
+        lock(&f.banners.0).is_empty(),
+        "no alerts for the replayed turns"
+    );
     // Live handling is back: the turn's end announces itself.
     h[1].send(&out(end_turn(5)));
     wait_for("done", || status(&f) == Status::Done);
@@ -5017,8 +8057,18 @@ fn a_second_drop_before_the_replay_catches_up_handles_nothing_twice() {
     let first = vec![sent(prompt_req(3, "work")), out(chunk("a")), LIVE.into()];
     // Drops again before its replay reaches what the first connection handled.
     let second = vec![sent(prompt_req(3, "work")), out(chunk("a"))];
-    let third = vec![sent(prompt_req(3, "work")), out(chunk("a")), out(chunk("b")), out(chunk("c")), LIVE.into()];
-    let (mut h, calls) = attach_seq(&f, &f.id, vec![(first, false), (second, true), (third, false)]);
+    let third = vec![
+        sent(prompt_req(3, "work")),
+        out(chunk("a")),
+        out(chunk("b")),
+        out(chunk("c")),
+        LIVE.into(),
+    ];
+    let (mut h, calls) = attach_seq(
+        &f,
+        &f.id,
+        vec![(first, false), (second, true), (third, false)],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("running", || status(&f) == Status::Running);
     h[0].send(&out(chunk("b")));
@@ -5032,15 +8082,29 @@ fn a_second_drop_before_the_replay_catches_up_handles_nothing_twice() {
 
 #[test]
 fn a_fresh_hosted_launch_does_not_reset_the_status() {
-    let f = fx(Script { persistent: true, live_marker: true, ..Script::default() });
+    let f = fx(Script {
+        persistent: true,
+        live_marker: true,
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "one").unwrap();
     wait_for("done", || status(&f) == Status::Done);
     f.rt.stop(&f.id);
     f.rt.prompt(&f.id, "two").unwrap();
-    wait_for("second turn", || f.rt.state(&f.id) == AcpTabState::Ready && texts(&f).ends_with(&["two".to_string(), "hello".to_string()]));
+    wait_for("second turn", || {
+        f.rt.state(&f.id) == AcpTabState::Ready
+            && texts(&f).ends_with(&["two".to_string(), "hello".to_string()])
+    });
     wait_for("done again", || status(&f) == Status::Done);
-    let statuses: Vec<Status> = lock(&f.sink.statuses).iter().filter(|(a, _)| *a == f.id).map(|(_, s)| *s).collect();
-    assert!(!statuses.contains(&Status::Idle), "a fresh launch set Idle: {statuses:?}");
+    let statuses: Vec<Status> = lock(&f.sink.statuses)
+        .iter()
+        .filter(|(a, _)| *a == f.id)
+        .map(|(_, s)| *s)
+        .collect();
+    assert!(
+        !statuses.contains(&Status::Idle),
+        "a fresh launch set Idle: {statuses:?}"
+    );
 }
 
 #[test]
@@ -5064,7 +8128,9 @@ fn a_sent_line_cut_by_a_drop_is_rebuilt_from_the_next_replay() {
     }])));
     // The cut stream first, then the attacher above with the full log.
     let rest = lock(&f.rt.0.attacher).clone().unwrap();
-    f.rt.set_attacher(Arc::new(move |a: &str| lock(&conns).pop_front().or_else(|| rest(a))));
+    f.rt.set_attacher(Arc::new(move |a: &str| {
+        lock(&conns).pop_front().or_else(|| rest(a))
+    }));
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("reconnected", || calls.load(Ordering::SeqCst) == 1);
     wait_for("rebuilt", || texts(&f) == ["one", "a"]);
@@ -5074,8 +8140,18 @@ fn a_sent_line_cut_by_a_drop_is_rebuilt_from_the_next_replay() {
     settle();
     assert_eq!(prompt_blocks(&f, &f.id), 1);
     assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
-    assert!(lock(&f.rt.0.tabs)[&f.id].conn.as_ref().unwrap().pending.values().any(|k| *k == Pending::Prompt));
-    assert_eq!(h[0].written(), "", "held input not sent into the running turn");
+    assert!(lock(&f.rt.0.tabs)[&f.id]
+        .conn
+        .as_ref()
+        .unwrap()
+        .pending
+        .values()
+        .any(|k| *k == Pending::Prompt));
+    assert_eq!(
+        h[0].written(),
+        "",
+        "held input not sent into the running turn"
+    );
     assert_eq!(queued_texts(&f), ["held"]);
 }
 
@@ -5093,8 +8169,12 @@ fn elicit_req(id: u64) -> Value {
 }
 
 fn question_card(f: &Fx) -> String {
-    wait_for("question card", || matches!(f.rt.state(&f.id), AcpTabState::Question { .. }));
-    let AcpTabState::Question { request_id, .. } = f.rt.state(&f.id) else { unreachable!() };
+    wait_for("question card", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Question { .. })
+    });
+    let AcpTabState::Question { request_id, .. } = f.rt.state(&f.id) else {
+        unreachable!()
+    };
     request_id
 }
 
@@ -5104,51 +8184,91 @@ fn initialize_advertises_form_elicitation() {
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("initialized", || lock(&f.fake.seen).initialize.is_some());
     let init = lock(&f.fake.seen).initialize.clone().unwrap();
-    assert_eq!(init["clientCapabilities"]["elicitation"], json!({"form": {}}));
+    assert_eq!(
+        init["clientCapabilities"]["elicitation"],
+        json!({"form": {}})
+    );
     assert_eq!(init["clientCapabilities"]["terminal"], json!(false));
 }
 
 #[test]
 fn question_request_shows_card_and_needs_you() {
-    let f = fx(Script { question: Some(colour_q()), ..Script::default() });
+    let f = fx(Script {
+        question: Some(colour_q()),
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "ask me").unwrap();
     question_card(&f);
-    let AcpTabState::Question { message, fields, .. } = f.rt.state(&f.id) else { unreachable!() };
+    let AcpTabState::Question {
+        message, fields, ..
+    } = f.rt.state(&f.id)
+    else {
+        unreachable!()
+    };
     assert_eq!(message, "Which colour?");
-    assert_eq!(fields.iter().map(|q| q.key.as_str()).collect::<Vec<_>>(), ["question_0", "question_0_custom"]);
+    assert_eq!(
+        fields.iter().map(|q| q.key.as_str()).collect::<Vec<_>>(),
+        ["question_0", "question_0_custom"]
+    );
     wait_for("needs you", || status(&f) == Status::NeedsYou);
 }
 
 #[test]
 fn answer_question_accept_writes_content_and_resumes() {
-    let f = fx(Script { question: Some(colour_q()), ..Script::default() });
+    let f = fx(Script {
+        question: Some(colour_q()),
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "ask me").unwrap();
     let rid = question_card(&f);
     wait_for("needs you", || status(&f) == Status::NeedsYou);
-    f.rt.answer_question(&f.id, &rid, QuestionAnswer::Accept(json!({"question_0": "Blue"}))).unwrap();
-    wait_for("answered", || texts(&f).last().map(String::as_str) == Some("answered"));
+    f.rt.answer_question(
+        &f.id,
+        &rid,
+        QuestionAnswer::Accept(json!({"question_0": "Blue"})),
+    )
+    .unwrap();
+    wait_for("answered", || {
+        texts(&f).last().map(String::as_str) == Some("answered")
+    });
     wait_for("done", || status(&f) == Status::Done);
-    assert_eq!(lock(&f.fake.seen).question_answers, [json!({"action": "accept", "content": {"question_0": "Blue"}})]);
+    assert_eq!(
+        lock(&f.fake.seen).question_answers,
+        [json!({"action": "accept", "content": {"question_0": "Blue"}})]
+    );
 }
 
 #[test]
 fn answer_question_decline_writes_decline() {
-    let f = fx(Script { question: Some(colour_q()), ..Script::default() });
+    let f = fx(Script {
+        question: Some(colour_q()),
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "ask me").unwrap();
     let rid = question_card(&f);
-    f.rt.answer_question(&f.id, &rid, QuestionAnswer::Decline).unwrap();
+    f.rt.answer_question(&f.id, &rid, QuestionAnswer::Decline)
+        .unwrap();
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
-    assert_eq!(lock(&f.fake.seen).question_answers, [json!({"action": "decline"})]);
+    assert_eq!(
+        lock(&f.fake.seen).question_answers,
+        [json!({"action": "decline"})]
+    );
 }
 
 #[test]
 fn cancel_answers_open_question_as_cancelled() {
-    let f = fx(Script { question: Some(colour_q()), ..Script::default() });
+    let f = fx(Script {
+        question: Some(colour_q()),
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "ask me").unwrap();
     question_card(&f);
     f.rt.cancel(&f.id);
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
-    assert_eq!(lock(&f.fake.seen).question_answers, [json!({"action": "cancel"})]);
+    assert_eq!(
+        lock(&f.fake.seen).question_answers,
+        [json!({"action": "cancel"})]
+    );
     assert_ne!(status(&f), Status::NeedsYou);
 }
 
@@ -5157,25 +8277,50 @@ fn unsupported_form_is_declined_with_notice_and_no_card() {
     let url = json!({"mode": "url", "sessionId": "sess-1", "message": "Log in", "url": "https://example.com", "elicitationId": "e1"});
     let boolean = json!({"mode": "form", "sessionId": "sess-1", "message": "OK?", "requestedSchema": {"type": "object", "properties": {"ok": {"type": "boolean"}}}});
     for q in [url, boolean] {
-        let f = fx(Script { question: Some(q), ..Script::default() });
+        let f = fx(Script {
+            question: Some(q),
+            ..Script::default()
+        });
         f.rt.prompt(&f.id, "ask me").unwrap();
-        wait_for("declined", || !lock(&f.fake.seen).question_answers.is_empty());
-        assert_eq!(lock(&f.fake.seen).question_answers, [json!({"action": "decline"})]);
+        wait_for("declined", || {
+            !lock(&f.fake.seen).question_answers.is_empty()
+        });
+        assert_eq!(
+            lock(&f.fake.seen).question_answers,
+            [json!({"action": "decline"})]
+        );
         wait_for("notice", || !lock(&f.sink.notices).is_empty());
-        assert_eq!(lock(&f.sink.notices).clone(), [(f.id.clone(), "Claude asked for input hmux can't show yet".to_string())]);
-        assert!(lock(&f.sink.config_errors).is_empty(), "not a refused config pick");
+        assert_eq!(
+            lock(&f.sink.notices).clone(),
+            [(
+                f.id.clone(),
+                "Claude asked for input hmux can't show yet".to_string()
+            )]
+        );
+        assert!(
+            lock(&f.sink.config_errors).is_empty(),
+            "not a refused config pick"
+        );
         assert!(!matches!(f.rt.state(&f.id), AcpTabState::Question { .. }));
     }
 }
 
 #[test]
 fn bad_answer_is_refused_and_card_stays() {
-    let f = fx(Script { question: Some(colour_q()), ..Script::default() });
+    let f = fx(Script {
+        question: Some(colour_q()),
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "ask me").unwrap();
     let rid = question_card(&f);
-    let r = f.rt.answer_question(&f.id, &rid, QuestionAnswer::Accept(json!({"question_0": "Green"})));
+    let r = f.rt.answer_question(
+        &f.id,
+        &rid,
+        QuestionAnswer::Accept(json!({"question_0": "Green"})),
+    );
     assert_eq!(r, Err(AcpError::BadAnswer("question_0".into())));
-    let r = f.rt.answer_question(&f.id, &rid, QuestionAnswer::Accept(json!({"nope": "x"})));
+    let r =
+        f.rt.answer_question(&f.id, &rid, QuestionAnswer::Accept(json!({"nope": "x"})));
     assert_eq!(r, Err(AcpError::BadAnswer("nope".into())));
     assert!(matches!(f.rt.state(&f.id), AcpTabState::Question { .. }));
     settle();
@@ -5184,47 +8329,104 @@ fn bad_answer_is_refused_and_card_stays() {
 
 #[test]
 fn stale_answer_is_refused_and_nothing_written() {
-    let f = fx(Script { question: Some(colour_q()), ..Script::default() });
+    let f = fx(Script {
+        question: Some(colour_q()),
+        ..Script::default()
+    });
     f.rt.prompt(&f.id, "ask me").unwrap();
     let rid = question_card(&f);
     f.rt.cancel(&f.id);
     wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
-    assert_eq!(f.rt.answer_question(&f.id, &rid, QuestionAnswer::Decline), Err(AcpError::NoSuchPermission));
-    assert_eq!(f.rt.answer_question(&f.id, "nope", QuestionAnswer::Decline), Err(AcpError::NoSuchPermission));
+    assert_eq!(
+        f.rt.answer_question(&f.id, &rid, QuestionAnswer::Decline),
+        Err(AcpError::NoSuchPermission)
+    );
+    assert_eq!(
+        f.rt.answer_question(&f.id, "nope", QuestionAnswer::Decline),
+        Err(AcpError::NoSuchPermission)
+    );
     settle();
-    assert_eq!(lock(&f.fake.seen).question_answers, [json!({"action": "cancel"})]);
+    assert_eq!(
+        lock(&f.fake.seen).question_answers,
+        [json!({"action": "cancel"})]
+    );
 }
 
 #[test]
 fn question_after_permission_waits_its_turn() {
     let f = fx(Script::default());
-    let h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(2, "go")), out(perm_req(40)), out(elicit_req(41)), LIVE.into()])]);
+    let h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![
+                sent(prompt_req(2, "go")),
+                out(perm_req(40)),
+                out(elicit_req(41)),
+                LIVE.into(),
+            ],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
-    wait_for("permission first", || matches!(f.rt.state(&f.id), AcpTabState::Permission { .. }));
+    wait_for("permission first", || {
+        matches!(f.rt.state(&f.id), AcpTabState::Permission { .. })
+    });
     f.rt.answer_permission(&f.id, "40", "allow-once").unwrap();
     assert_eq!(question_card(&f), "41");
     assert_eq!(status(&f), Status::NeedsYou);
-    f.rt.answer_question(&f.id, "41", QuestionAnswer::Accept(json!({"question_0": "Red"}))).unwrap();
+    f.rt.answer_question(
+        &f.id,
+        "41",
+        QuestionAnswer::Accept(json!({"question_0": "Red"})),
+    )
+    .unwrap();
     assert_eq!(f.rt.state(&f.id), AcpTabState::Running);
-    let w: Vec<Value> = h[&f.id].written().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let w: Vec<Value> = h[&f.id]
+        .written()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
     assert_eq!(w.len(), 2, "{w:?}");
     assert_eq!(w[0]["id"], json!(40));
-    assert_eq!(w[1], json!({"jsonrpc": "2.0", "id": 41, "result": {"action": "accept", "content": {"question_0": "Red"}}}));
+    assert_eq!(
+        w[1],
+        json!({"jsonrpc": "2.0", "id": 41, "result": {"action": "accept", "content": {"question_0": "Red"}}})
+    );
     wait_for("running", || status(&f) == Status::Running);
 }
 
 #[test]
 fn replayed_question_rebuilds_card_and_answered_one_does_not() {
     let f = fx(Script::default());
-    let _h = attach(&f, vec![(f.id.clone(), vec![sent(prompt_req(2, "go")), out(elicit_req(41)), LIVE.into()])]);
+    let _h = attach(
+        &f,
+        vec![(
+            f.id.clone(),
+            vec![sent(prompt_req(2, "go")), out(elicit_req(41)), LIVE.into()],
+        )],
+    );
     assert_eq!(f.rt.reconnect_all(), 1);
     wait_for("needs you", || status(&f) == Status::NeedsYou);
     assert_eq!(question_card(&f), "41");
-    assert!(lock(&f.banners.0).is_empty(), "no banner for a question asked while closed");
+    assert!(
+        lock(&f.banners.0).is_empty(),
+        "no banner for a question asked while closed"
+    );
 
     let g = fx(Script::default());
     let answer = json!({"jsonrpc": "2.0", "id": 41, "result": {"action": "decline"}});
-    let _h = attach(&g, vec![(g.id.clone(), vec![sent(prompt_req(2, "go")), out(elicit_req(41)), sent(answer), LIVE.into()])]);
+    let _h = attach(
+        &g,
+        vec![(
+            g.id.clone(),
+            vec![
+                sent(prompt_req(2, "go")),
+                out(elicit_req(41)),
+                sent(answer),
+                LIVE.into(),
+            ],
+        )],
+    );
     assert_eq!(g.rt.reconnect_all(), 1);
     wait_for("running", || status(&g) == Status::Running);
     assert_eq!(g.rt.state(&g.id), AcpTabState::Running);
@@ -5253,7 +8455,13 @@ impl super::TicketTools for FakeTicketTools {
     fn has_ticket_history(&self, agent_id: &str) -> bool {
         self.is_ticket_agent(agent_id) || lock(&self.history).iter().any(|a| a == agent_id)
     }
-    fn board_call(&self, agent_id: &str, project: &str, tool: &str, _args: &Value) -> Result<String, String> {
+    fn board_call(
+        &self,
+        agent_id: &str,
+        project: &str,
+        tool: &str,
+        _args: &Value,
+    ) -> Result<String, String> {
         lock(&self.board).push((agent_id.into(), project.into(), tool.into()));
         match lock(&self.board_err).clone() {
             Some(e) => Err(e),
@@ -5291,7 +8499,11 @@ fn ticket_tools_refused_for_subagent() {
     let ttok = f.rt.issue_token(&tm.id);
     let r = super::mcp::handle(&f.rt, &mcp_req(&tm.id, "ticket_get", &ttok, json!({}))).unwrap();
     assert_eq!(r.error.unwrap().code, "unsupported");
-    assert_eq!(lock(&tools.calls).len(), 1, "only the lead's call reached the engine");
+    assert_eq!(
+        lock(&tools.calls).len(),
+        1,
+        "only the lead's call reached the engine"
+    );
 }
 
 #[test]
@@ -5300,34 +8512,67 @@ fn ticket_feature_only_for_ticket_leads() {
     f.rt.enable_mcp("/sock".into(), "/hook".into());
     let lead2 = {
         let mut store = lock(&f.core.store);
-        let ws = store.agent(&AgentId(f.id.clone())).unwrap().workspace_id.clone();
+        let ws = store
+            .agent(&AgentId(f.id.clone()))
+            .unwrap()
+            .workspace_id
+            .clone();
         store.add_acp_agent(&ws, Some("Other"), "claude").unwrap().0
     };
-    assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some(""), "no engine wired yet");
+    assert_eq!(
+        env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
+        Some(""),
+        "no engine wired yet"
+    );
     ticket_tools_for(&f, &[&f.id]);
-    assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some("tickets"));
-    assert_eq!(env_of(&f.rt.mcp_servers(&lead2), "HMUX_MCP_FEATURES").as_deref(), Some("board"), "a chat tab gets the board instead");
+    assert_eq!(
+        env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
+        Some("tickets")
+    );
+    assert_eq!(
+        env_of(&f.rt.mcp_servers(&lead2), "HMUX_MCP_FEATURES").as_deref(),
+        Some("board"),
+        "a chat tab gets the board instead"
+    );
     teams_on(&f);
-    assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some("teams,tickets"));
+    assert_eq!(
+        env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
+        Some("teams,tickets")
+    );
 }
 
 // ---- board tools ----
 
 fn ws_of(f: &Fx, id: &str) -> String {
-    lock(&f.core.store).agent(&AgentId(id.to_string())).unwrap().workspace_id.0.clone()
+    lock(&f.core.store)
+        .agent(&AgentId(id.to_string()))
+        .unwrap()
+        .workspace_id
+        .0
+        .clone()
 }
 
 #[test]
 fn lead_chat_tab_lists_board_feature_ticket_tab_does_not() {
     let f = fx(Script::default());
     f.rt.enable_mcp("/sock".into(), "/hook".into());
-    assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some(""), "no engine, no board");
+    assert_eq!(
+        env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
+        Some(""),
+        "no engine, no board"
+    );
     ticket_tools_for(&f, &[]);
-    assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some("board"));
+    assert_eq!(
+        env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
+        Some("board")
+    );
     let g = fx(Script::default());
     g.rt.enable_mcp("/sock".into(), "/hook".into());
     ticket_tools_for(&g, &[&g.id]);
-    assert_eq!(env_of(&g.rt.mcp_servers(&g.id), "HMUX_MCP_FEATURES").as_deref(), Some("tickets"));
+    assert_eq!(
+        env_of(&g.rt.mcp_servers(&g.id), "HMUX_MCP_FEATURES").as_deref(),
+        Some("tickets")
+    );
 }
 
 #[test]
@@ -5336,7 +8581,10 @@ fn ended_ticket_tab_gets_no_board_tools() {
     f.rt.enable_mcp("/sock".into(), "/hook".into());
     let tools = ticket_tools_for(&f, &[]);
     lock(&tools.history).push(f.id.clone());
-    assert_eq!(env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(), Some(""));
+    assert_eq!(
+        env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
+        Some("")
+    );
     let tok = f.rt.issue_token(&f.id);
     let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "board_list", &tok, json!({}))).unwrap();
     assert_eq!(r.error.unwrap().code, "unsupported");
@@ -5348,9 +8596,16 @@ fn board_call_routes_with_callers_workspace() {
     let f = fx(Script::default());
     let tools = ticket_tools_for(&f, &[]);
     let tok = f.rt.issue_token(&f.id);
-    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "board_create", &tok, json!({"title": "x"}))).unwrap();
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&f.id, "board_create", &tok, json!({"title": "x"})),
+    )
+    .unwrap();
     assert_eq!(mcp_text(&r), "board did board_create");
-    assert_eq!(lock(&tools.board).clone(), [(f.id.clone(), ws_of(&f, &f.id), "board_create".to_string())]);
+    assert_eq!(
+        lock(&tools.board).clone(),
+        [(f.id.clone(), ws_of(&f, &f.id), "board_create".to_string())]
+    );
 }
 
 #[test]
@@ -5360,7 +8615,11 @@ fn board_tools_refused_for_subagent_teammate_and_ticket_tab() {
     let tools = ticket_tools_for(&f, &[]);
     let plain = spawn(&f, "plain", "go");
     let ptok = f.rt.issue_token(&plain.id);
-    assert!(!super::mcp::handle(&f.rt, &mcp_req(&plain.id, "board_list", &ptok, json!({}))).unwrap().ok);
+    assert!(
+        !super::mcp::handle(&f.rt, &mcp_req(&plain.id, "board_list", &ptok, json!({})))
+            .unwrap()
+            .ok
+    );
     let tm = spawn_tm(&f, "alpha");
     let ttok = f.rt.issue_token(&tm.id);
     let r = super::mcp::handle(&f.rt, &mcp_req(&tm.id, "board_list", &ttok, json!({}))).unwrap();
@@ -5369,7 +8628,11 @@ fn board_tools_refused_for_subagent_teammate_and_ticket_tab() {
     let gt = ticket_tools_for(&g, &[&g.id]);
     let gtok = g.rt.issue_token(&g.id);
     let r = super::mcp::handle(&g.rt, &mcp_req(&g.id, "board_list", &gtok, json!({}))).unwrap();
-    assert_eq!(r.error.unwrap().code, "unsupported", "a working ticket agent never gets the board");
+    assert_eq!(
+        r.error.unwrap().code,
+        "unsupported",
+        "a working ticket agent never gets the board"
+    );
     assert!(lock(&tools.board).is_empty() && lock(&gt.board).is_empty());
 }
 
@@ -5387,7 +8650,11 @@ fn board_tool_error_is_a_tool_error() {
     let tools = ticket_tools_for(&f, &[]);
     *lock(&tools.board_err) = Some("x".into());
     let tok = f.rt.issue_token(&f.id);
-    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "board_delete", &tok, json!({"id": 1}))).unwrap();
+    let r = super::mcp::handle(
+        &f.rt,
+        &mcp_req(&f.id, "board_delete", &tok, json!({"id": 1})),
+    )
+    .unwrap();
     assert!(!r.ok);
     let e = r.error.unwrap();
     assert_eq!((e.code.as_str(), e.message.as_str()), ("board", "x"));

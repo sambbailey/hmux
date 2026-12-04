@@ -67,8 +67,15 @@ define_class!(
             if !action.isEqualToString(dismiss) {
                 match click_of(response) {
                     Some(click) => {
-                        let ticket = click.ticket.as_ref().map(|t| format!(" ticket T-{}", t.ticket_id));
-                        (ivars.log)(format!("banner clicked {}{}", click.agent_id, ticket.unwrap_or_default()));
+                        let ticket = click
+                            .ticket
+                            .as_ref()
+                            .map(|t| format!(" ticket T-{}", t.ticket_id));
+                        (ivars.log)(format!(
+                            "banner clicked {}{}",
+                            click.agent_id,
+                            ticket.unwrap_or_default()
+                        ));
                         (ivars.on_click)(click);
                     }
                     None => (ivars.log)("banner clicked without agentId".into()),
@@ -204,8 +211,10 @@ impl Notifier for MacNotifier {
             content.setSound(Some(&UNNotificationSound::defaultSound()));
         }
         let pairs = banner_info(&b);
-        let keys: Vec<Retained<NSString>> = pairs.iter().map(|(k, _)| NSString::from_str(k)).collect();
-        let values: Vec<Retained<NSString>> = pairs.iter().map(|(_, v)| NSString::from_str(v)).collect();
+        let keys: Vec<Retained<NSString>> =
+            pairs.iter().map(|(k, _)| NSString::from_str(k)).collect();
+        let values: Vec<Retained<NSString>> =
+            pairs.iter().map(|(_, v)| NSString::from_str(v)).collect();
         let key_refs: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
         let value_refs: Vec<&NSString> = values.iter().map(|v| &**v).collect();
         let info: Retained<NSDictionary<NSString, NSString>> =

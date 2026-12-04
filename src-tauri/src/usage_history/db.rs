@@ -32,7 +32,8 @@ fn source_from(s: &str) -> UsageSource {
     }
 }
 
-const COLS: &str = "t_ms, five_hour_pct, seven_day_pct, five_hour_resets_at, seven_day_resets_at, source";
+const COLS: &str =
+    "t_ms, five_hour_pct, seven_day_pct, five_hour_resets_at, seven_day_resets_at, source";
 
 fn row_sample(r: &Row) -> rusqlite::Result<Sample> {
     Ok(Sample {
@@ -97,7 +98,9 @@ impl HistoryDb {
     pub fn first_t_ms(&self) -> Result<Option<u64>> {
         Ok(self
             .conn
-            .query_row("SELECT MIN(t_ms) FROM usage_samples", [], |r| r.get::<_, Option<u64>>(0))?)
+            .query_row("SELECT MIN(t_ms) FROM usage_samples", [], |r| {
+                r.get::<_, Option<u64>>(0)
+            })?)
     }
 
     /// Rows with `from_ms <= t_ms <= to_ms`, oldest first.
@@ -111,7 +114,10 @@ impl HistoryDb {
 
     /// Delete rows older than `before_ms`; returns how many.
     pub fn prune(&self, before_ms: u64) -> Result<usize> {
-        Ok(self.conn.execute("DELETE FROM usage_samples WHERE t_ms < ?1", params![before_ms])?)
+        Ok(self.conn.execute(
+            "DELETE FROM usage_samples WHERE t_ms < ?1",
+            params![before_ms],
+        )?)
     }
 }
 

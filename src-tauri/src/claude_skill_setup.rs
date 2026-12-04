@@ -59,7 +59,11 @@ pub fn apply_at(flavor: Flavor, claude_dir: Option<&Path>, enabled: bool) -> any
     let Some(dir) = claude_dir else {
         return Err(anyhow!("no home directory to find Claude Code config"));
     };
-    let res = if enabled { install(dir) } else { uninstall(dir) };
+    let res = if enabled {
+        install(dir)
+    } else {
+        uninstall(dir)
+    };
     match &res {
         Ok(()) => eventlog::log(format!(
             "terminal skill {} {}",
@@ -96,7 +100,10 @@ mod tests {
         uninstall(d.path()).unwrap();
         assert!(!skill_dir(d.path()).exists());
         assert!(!is_installed(d.path()));
-        assert_eq!(std::fs::read_to_string(other.join("SKILL.md")).unwrap(), "keep");
+        assert_eq!(
+            std::fs::read_to_string(other.join("SKILL.md")).unwrap(),
+            "keep"
+        );
         uninstall(d.path()).unwrap(); // already gone: fine
     }
 

@@ -391,6 +391,60 @@ export interface GitStatusDto {
   behind: number;
   files: GitFileDto[];
 }
+/** A commit in the Git view's all-branches graph (`git_graph`). */
+export interface GraphCommitDto {
+  hash: string;
+  short: string;
+  parents: string[];
+  subject: string;
+  author: string;
+  timeSecs: number;
+  /** Branch names (`master`, `origin/master`) pointing here. */
+  refs: string[];
+  tags: string[];
+  /** HEAD points here. */
+  head: boolean;
+}
+export interface BranchDto {
+  name: string;
+  hash: string;
+  remote: boolean;
+  current: boolean;
+  upstream: string | null;
+  /** Local: against the default branch (the default branch: against its upstream). */
+  ahead: number;
+  behind: number;
+  timeSecs: number;
+}
+export interface TagDto {
+  name: string;
+  hash: string;
+  timeSecs: number;
+}
+export interface GraphDto {
+  defaultBranch: string | null;
+  /** Newest first, children before parents. */
+  commits: GraphCommitDto[];
+  /** More history exists past the limit. */
+  more: boolean;
+  branches: BranchDto[];
+  tags: TagDto[];
+}
+/** The branch's newest commit (`git_last_commit`), for Undo. */
+export interface LastCommitDto {
+  hash: string;
+  short: string;
+  subject: string;
+  message: string;
+  timeSecs: number;
+  pushed: boolean;
+  merge: boolean;
+  undoable: boolean;
+}
+export interface UndoDto {
+  message: string;
+  paths: string[];
+}
 export interface GitCommitDto {
   hash: string;
   short: string;
@@ -862,6 +916,49 @@ export class HmuxApi {
   /** Unpushed commits, newest first (at most `limit`) and the total. */
   gitLog(workspaceId: string, limit: number): Promise<GitLogDto> {
     return invoke<GitLogDto>('git_log', { workspaceId, limit });
+  }
+  /** All branches, tags and the newest `limit` commits; null when not a repo. */
+  gitGraph(workspaceId: string, limit: number): Promise<GraphDto | null> {
+    return invoke<GraphDto | null>('git_graph', { workspaceId, limit });
+  }
+  /** Files one commit changed (against its first parent). */
+  gitCommitFiles(workspaceId: string, hash: string): Promise<FileChangeDto[]> {
+    return invoke<FileChangeDto[]>('git_commit_files', { workspaceId, hash });
+  }
+  gitLastCommit(workspaceId: string): Promise<LastCommitDto | null> {
+    return invoke<LastCommitDto | null>('git_last_commit', { workspaceId });
+  }
+  /** Undo the last commit (still `hash`, unpushed); its changes stay in the files. */
+  gitUndoCommit(workspaceId: string, hash: string): Promise<UndoDto> {
+    return invoke<UndoDto>('git_undo_commit', { workspaceId, hash });
+  }
+  gitRedoCommit(workspaceId: string, hash: string): Promise<void> {
+    return invoke<void>('git_redo_commit', { workspaceId, hash });
+  }
+  /** Fold `paths` (may be none) and `message` into the last, unpushed commit. */
+  gitAmend(workspaceId: string, paths: string[], message: string): Promise<void> {
+    return invoke<void>('git_amend', { workspaceId, paths, message });
+  }
+  gitFetch(workspaceId: string): Promise<void> {
+    return invoke<void>('git_fetch', { workspaceId });
+  }
+  /** Fast-forward only; resolves to how many commits came in. */
+  gitPull(workspaceId: string): Promise<number> {
+    return invoke<number>('git_pull', { workspaceId });
+  }
+  /** Delete a local branch; resolves to its tip, for Undo. */
+  gitDeleteBranch(workspaceId: string, name: string): Promise<string> {
+    return invoke('git_delete_branch', { workspaceId, name });
+  }
+  gitRestoreBranch(workspaceId: string, name: string, hash: string): Promise<void> {
+    return invoke('git_restore_branch', { workspaceId, name, hash });
+  }
+  gitSwitchBranch(workspaceId: string, name: string, create: boolean): Promise<void> {
+    return invoke<void>('git_switch_branch', { workspaceId, name, create });
+  }
+  /** Claude writes a commit message for `paths`; `context` names the ticket. */
+  gitSuggestMessage(workspaceId: string, paths: string[], context: string | null): Promise<string> {
+    return invoke<string>('git_suggest_message', { workspaceId, paths, context });
   }
   gitFileDiff(workspaceId: string, path: string): Promise<GitFileDiffDto> {
     return invoke<GitFileDiffDto>('git_file_diff', { workspaceId, path });

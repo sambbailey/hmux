@@ -19,9 +19,12 @@ use super::{CreatedBy, NewTicket, Ticket, TicketState};
 use crate::eventlog;
 
 const ID_HELP: &str = "give the ticket number, e.g. 4 or T-4";
-const APPROVE_TEXT: &str = "Only the user can approve and merge; ask them to press Approve in Review.";
-const REVIEW_TEXT: &str = "A ticket reaches Review when its agent submits; it cannot be moved there.";
-const CANCEL_TEXT: &str = "The request was cancelled (the turn was stopped or the tab closed); nothing was changed.";
+const APPROVE_TEXT: &str =
+    "Only the user can approve and merge; ask them to press Approve in Review.";
+const REVIEW_TEXT: &str =
+    "A ticket reaches Review when its agent submits; it cannot be moved there.";
+const CANCEL_TEXT: &str =
+    "The request was cancelled (the turn was stopped or the tab closed); nothing was changed.";
 /// Done tickets `board_list` shows, newest first; the rest are counted.
 const DONE_SHOWN: usize = 10;
 /// Lines of a check's output `board_get` shows.
@@ -33,7 +36,10 @@ pub(crate) fn parse_id(v: Option<&Value>) -> Result<u32, String> {
         Some(Value::Number(n)) => n.as_u64(),
         Some(Value::String(s)) => {
             let s = s.trim();
-            let s = s.strip_prefix("T-").or_else(|| s.strip_prefix("t-")).unwrap_or(s);
+            let s = s
+                .strip_prefix("T-")
+                .or_else(|| s.strip_prefix("t-"))
+                .unwrap_or(s);
             s.parse::<u64>().ok()
         }
         _ => None,
@@ -125,23 +131,48 @@ fn column_name(columns: &[String], to: TicketState) -> String {
 impl TicketEngine {
     /// Run one `board_*` tool for chat tab `agent_id` on its project `project`.
     /// May block on the owner's Allow for the asking tools.
-    pub fn board_call(&self, agent_id: &str, project: &str, tool: &str, args: &Value) -> Result<String, String> {
+    pub fn board_call(
+        &self,
+        agent_id: &str,
+        project: &str,
+        tool: &str,
+        args: &Value,
+    ) -> Result<String, String> {
         let id = || parse_id(args.get("id"));
         let res = match tool {
             "board_list" => self.board_list(project),
             "board_get" => id().and_then(|id| self.board_get(project, id)),
-            "board_changes" => id().and_then(|id| self.board_changes(project, id, args.get("since_review").and_then(Value::as_bool).unwrap_or(false))),
+            "board_changes" => id().and_then(|id| {
+                self.board_changes(
+                    project,
+                    id,
+                    args.get("since_review")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                )
+            }),
             "board_create" => self.board_create(project, args),
             "board_update" => id().and_then(|id| {
-                commands::ticket_update(self, project, id, opt(args, "title"), opt(args, "description"), opt(args, "acceptance"))
-                    .map(|()| format!("Updated T-{id}."))
-                    .map_err(err)
+                commands::ticket_update(
+                    self,
+                    project,
+                    id,
+                    opt(args, "title"),
+                    opt(args, "description"),
+                    opt(args, "acceptance"),
+                )
+                .map(|()| format!("Updated T-{id}."))
+                .map_err(err)
             }),
             "board_reorder" => self.board_reorder(project, args),
             "board_answer" => id().and_then(|id| self.board_answer(project, id, arg(args, "text"))),
-            "board_start" => id().and_then(|id| self.board_ask(agent_id, project, id, ConfirmAction::Start)),
+            "board_start" => {
+                id().and_then(|id| self.board_ask(agent_id, project, id, ConfirmAction::Start))
+            }
             "board_resume" => id().and_then(|id| {
-                let note = opt(args, "note").map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+                let note = opt(args, "note")
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty());
                 self.board_ask(agent_id, project, id, ConfirmAction::Resume { note })
             }),
             "board_move" => id().and_then(|id| {
@@ -154,11 +185,18 @@ impl TicketEngine {
                 };
                 let t = self.ticket_exists(project, id)?;
                 let ok = match to {
-                    TicketState::Backlog => matches!(t.state, TicketState::InProgress | TicketState::Blocked | TicketState::Review),
+                    TicketState::Backlog => matches!(
+                        t.state,
+                        TicketState::InProgress | TicketState::Blocked | TicketState::Review
+                    ),
                     _ => matches!(t.state, TicketState::Backlog | TicketState::Blocked),
                 };
                 if !ok {
-                    return Err(format!("T-{id} is {}; it cannot move to {}.", t.state.as_str(), to.as_str()));
+                    return Err(format!(
+                        "T-{id} is {}; it cannot move to {}.",
+                        t.state.as_str(),
+                        to.as_str()
+                    ));
                 }
                 self.board_ask(agent_id, project, id, ConfirmAction::Move { to })
             }),
@@ -167,14 +205,28 @@ impl TicketEngine {
                 if notes.is_empty() {
                     return Err("say what needs changing".into());
                 }
-                self.board_ask(agent_id, project, id, ConfirmAction::SendBack { notes: notes.to_string() })
+                self.board_ask(
+                    agent_id,
+                    project,
+                    id,
+                    ConfirmAction::SendBack {
+                        notes: notes.to_string(),
+                    },
+                )
             }),
-            "board_reset" => id().and_then(|id| self.board_ask(agent_id, project, id, ConfirmAction::Reset)),
-            "board_delete" => id().and_then(|id| self.board_ask(agent_id, project, id, ConfirmAction::Delete)),
+            "board_reset" => {
+                id().and_then(|id| self.board_ask(agent_id, project, id, ConfirmAction::Reset))
+            }
+            "board_delete" => {
+                id().and_then(|id| self.board_ask(agent_id, project, id, ConfirmAction::Delete))
+            }
             other => Err(format!("unknown tool {other}")),
         };
         if let Err(e) = &res {
-            eventlog::log(format!("board tool {tool} by {agent_id} on {project} failed ({} bytes)", e.len()));
+            eventlog::log(format!(
+                "board tool {tool} by {agent_id} on {project} failed ({} bytes)",
+                e.len()
+            ));
         }
         res
     }
@@ -188,7 +240,11 @@ impl TicketEngine {
             if b.is_git { "yes" } else { "no" }
         );
         for (i, name) in b.columns.iter().enumerate() {
-            let mut col: Vec<&TicketDto> = b.tickets.iter().filter(|t| column_of(&t.state) == i).collect();
+            let mut col: Vec<&TicketDto> = b
+                .tickets
+                .iter()
+                .filter(|t| column_of(&t.state) == i)
+                .collect();
             out.push_str(&format!("\n{name} ({})\n", col.len()));
             let mut hidden = 0;
             if i == 3 {
@@ -236,7 +292,10 @@ impl TicketEngine {
             out.push_str(&format!("\nDescription:\n{}\n", t.description.trim()));
         }
         if !t.acceptance.trim().is_empty() {
-            out.push_str(&format!("\nAcceptance criteria:\n{}\n", t.acceptance.trim()));
+            out.push_str(&format!(
+                "\nAcceptance criteria:\n{}\n",
+                t.acceptance.trim()
+            ));
         }
         if let Some(c) = d.checks.last() {
             let result = match (c.timed_out, c.exit_code) {
@@ -291,12 +350,28 @@ impl TicketEngine {
         if title.is_empty() {
             return Err("a ticket needs a title".into());
         }
-        let t = self.chat_create(project, title, arg(args, "description").trim(), arg(args, "acceptance").trim()).map_err(err)?;
-        let backlog = self.with_db(|db| config::load(db, project)).map(|c| column_name(&c.columns, TicketState::Backlog)).unwrap_or_else(|_| "Backlog".into());
+        let t = self
+            .chat_create(
+                project,
+                title,
+                arg(args, "description").trim(),
+                arg(args, "acceptance").trim(),
+            )
+            .map_err(err)?;
+        let backlog = self
+            .with_db(|db| config::load(db, project))
+            .map(|c| column_name(&c.columns, TicketState::Backlog))
+            .unwrap_or_else(|_| "Backlog".into());
         Ok(format!("Created T-{} in {backlog}. It is parked (proposed) until the user starts it or you call board_start.", t.id))
     }
 
-    pub(super) fn chat_create(&self, project: &str, title: &str, description: &str, acceptance: &str) -> Result<Ticket> {
+    pub(super) fn chat_create(
+        &self,
+        project: &str,
+        title: &str,
+        description: &str,
+        acceptance: &str,
+    ) -> Result<Ticket> {
         self.create(
             project,
             NewTicket {
@@ -312,8 +387,14 @@ impl TicketEngine {
     }
 
     fn board_reorder(&self, project: &str, args: &Value) -> Result<String, String> {
-        let ids = args.get("ids").and_then(Value::as_array).ok_or_else(|| "ids must be a list of ticket numbers".to_string())?;
-        let ids = ids.iter().map(|v| parse_id(Some(v))).collect::<Result<Vec<u32>, String>>()?;
+        let ids = args
+            .get("ids")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "ids must be a list of ticket numbers".to_string())?;
+        let ids = ids
+            .iter()
+            .map(|v| parse_id(Some(v)))
+            .collect::<Result<Vec<u32>, String>>()?;
         commands::ticket_reorder(self, project, &ids).map_err(err)?;
         let order: Vec<String> = self
             .tickets(project)
@@ -322,7 +403,14 @@ impl TicketEngine {
             .filter(|t| t.state == TicketState::Backlog)
             .map(|t| format!("T-{}", t.id))
             .collect();
-        Ok(format!("Backlog order: {}", if order.is_empty() { "(empty)".to_string() } else { order.join(", ") }))
+        Ok(format!(
+            "Backlog order: {}",
+            if order.is_empty() {
+                "(empty)".to_string()
+            } else {
+                order.join(", ")
+            }
+        ))
     }
 
     fn board_answer(&self, project: &str, id: u32, text: &str) -> Result<String, String> {
@@ -331,7 +419,8 @@ impl TicketEngine {
             return Err("board_answer needs the answer text".into());
         }
         let t = self.ticket_exists(project, id)?;
-        let asking = t.state == TicketState::Blocked && t.blocked_reason.as_deref().map(block_kind) == Some(BLOCK_ASK);
+        let asking = t.state == TicketState::Blocked
+            && t.blocked_reason.as_deref().map(block_kind) == Some(BLOCK_ASK);
         if !asking {
             return Err(format!("T-{id} is not waiting on a question."));
         }
@@ -340,11 +429,19 @@ impl TicketEngine {
     }
 
     fn ticket_exists(&self, project: &str, id: u32) -> Result<Ticket, String> {
-        self.with_db(|db| db.ticket(project, id)).map_err(err)?.ok_or_else(|| format!("There is no T-{id} on this board."))
+        self.with_db(|db| db.ticket(project, id))
+            .map_err(err)?
+            .ok_or_else(|| format!("There is no T-{id} on this board."))
     }
 
     /// Ask the owner, then (on Allow) do `action` on T-`id`.
-    fn board_ask(&self, agent_id: &str, project: &str, id: u32, action: ConfirmAction) -> Result<String, String> {
+    fn board_ask(
+        &self,
+        agent_id: &str,
+        project: &str,
+        id: u32,
+        action: ConfirmAction,
+    ) -> Result<String, String> {
         let ticket = self.ticket_exists(project, id)?;
         let cfg = self.with_db(|db| config::load(db, project)).map_err(err)?;
         let secs = cfg.confirm_timeout_secs;
@@ -357,7 +454,9 @@ impl TicketEngine {
         let body = match &action {
             ConfirmAction::Start => format!("Start T-{id}?"),
             ConfirmAction::Resume { .. } => format!("Resume T-{id}?"),
-            ConfirmAction::Move { to } => format!("Move T-{id} to {}?", column_name(&cfg.columns, *to)),
+            ConfirmAction::Move { to } => {
+                format!("Move T-{id} to {}?", column_name(&cfg.columns, *to))
+            }
             ConfirmAction::SendBack { .. } => format!("Send T-{id} back?"),
             ConfirmAction::Reset => format!("Reset T-{id}?"),
             ConfirmAction::Delete => format!("Delete T-{id}?"),
@@ -376,10 +475,18 @@ impl TicketEngine {
         });
         let decision = {
             let _shown = ConfirmShown::new(self, agent_id);
-            self.host().alert(agent_id, "Claude needs you".into(), body.clone(), "needs-you", None);
+            self.host().alert(
+                agent_id,
+                "Claude needs you".into(),
+                body.clone(),
+                "needs-you",
+                None,
+            );
             confirms.wait(cid, wait)
         };
-        eventlog::log(format!("board confirm {cid} {agent_id} T-{id} {kind} -> {decision:?}"));
+        eventlog::log(format!(
+            "board confirm {cid} {agent_id} T-{id} {kind} -> {decision:?}"
+        ));
         match decision {
             Decision::Allow => self.board_do(project, id, action).map_err(err),
             Decision::Deny => Err(format!("The user denied {verb} T-{id}. Do not retry; ask them in chat if you need to.")),
@@ -404,13 +511,23 @@ impl TicketEngine {
             ConfirmAction::Move { to } => {
                 // Backlog is a reset; In Progress starts a Backlog ticket or
                 // resumes a blocked one (the state may have moved meanwhile).
-                let state = self.with_db(|db| db.ticket(project, id))?.ok_or_else(|| anyhow!("no ticket T-{id}"))?.state;
+                let state = self
+                    .with_db(|db| db.ticket(project, id))?
+                    .ok_or_else(|| anyhow!("no ticket T-{id}"))?
+                    .state;
                 match (to, state) {
-                    (TicketState::InProgress, TicketState::Backlog) => commands::ticket_start(self, project, id)?,
-                    (TicketState::InProgress, _) => commands::ticket_resume(self, project, id, None)?,
+                    (TicketState::InProgress, TicketState::Backlog) => {
+                        commands::ticket_start(self, project, id)?
+                    }
+                    (TicketState::InProgress, _) => {
+                        commands::ticket_resume(self, project, id, None)?
+                    }
                     _ => commands::ticket_move(self, project, id, to.as_str())?,
                 }
-                let cols = self.with_db(|db| config::load(db, project)).map(|c| c.columns).unwrap_or_default();
+                let cols = self
+                    .with_db(|db| config::load(db, project))
+                    .map(|c| c.columns)
+                    .unwrap_or_default();
                 format!("Moved T-{id} to {}.", column_name(&cols, to))
             }
             ConfirmAction::SendBack { notes } => {
@@ -489,8 +606,16 @@ fn line_delta(old: Option<&str>, new: Option<&str>) -> (usize, usize) {
     for l in new.unwrap_or_default().lines() {
         *counts.entry(l).or_default() += 1;
     }
-    let add = counts.values().filter(|v| **v > 0).map(|v| *v as usize).sum();
-    let del = counts.values().filter(|v| **v < 0).map(|v| (-*v) as usize).sum();
+    let add = counts
+        .values()
+        .filter(|v| **v > 0)
+        .map(|v| *v as usize)
+        .sum();
+    let del = counts
+        .values()
+        .filter(|v| **v < 0)
+        .map(|v| (-*v) as usize)
+        .sum();
     (add, del)
 }
 

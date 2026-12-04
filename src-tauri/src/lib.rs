@@ -13,21 +13,21 @@ pub mod git_panel;
 pub mod hooks_runtime;
 pub mod hooks_setup;
 pub mod lifecycle;
+pub mod notify;
+#[cfg(feature = "qa")]
+pub mod qa_driver;
 pub mod statusline_setup;
 pub mod subagent_transcript;
 pub mod subagents_runtime;
-pub mod teams_runtime;
 pub mod tab_mcp;
-pub mod tickets;
+pub mod teams_runtime;
 pub mod term_ops;
+pub mod tickets;
 pub mod updater;
 pub mod usage_history;
 pub mod usage_poller;
 pub mod window_theme;
 mod writing_tools;
-pub mod notify;
-#[cfg(feature = "qa")]
-pub mod qa_driver;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -85,14 +85,20 @@ fn on_banner_click(app: &AppHandle, click: BannerClick) {
     eventlog::log(format!("open-ticket {} T-{}", t.workspace_id, t.ticket_id));
     let _ = app.emit(
         "open-ticket",
-        hooks_runtime::OpenTicketEvent { workspace_id: t.workspace_id, ticket_id: t.ticket_id },
+        hooks_runtime::OpenTicketEvent {
+            workspace_id: t.workspace_id,
+            ticket_id: t.ticket_id,
+        },
     );
 }
 
 fn startup(app: &mut App) -> anyhow::Result<()> {
     // Mavvy (or Agmen) -> hmux data dir, before anything creates the new one. Skipped
     // when the data dir is overridden (tests, e2e), and always in dev.
-    let data_migration = match (std::env::var_os("HMUX_DATA_DIR").filter(|d| !d.is_empty()), dirs::data_dir()) {
+    let data_migration = match (
+        std::env::var_os("HMUX_DATA_DIR").filter(|d| !d.is_empty()),
+        dirs::data_dir(),
+    ) {
         (None, Some(base)) if FLAVOR.runs_legacy_migration() => migrate::migrate_data_dir(&base),
         _ => vec![],
     };
@@ -101,7 +107,10 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     eventlog::init(paths.event_log.clone());
     updater::note_launch(app.handle(), &paths.data_dir);
     // `hmux` for agents: link it next to the data, never fatal.
-    match std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+    match std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.to_path_buf()))
+    {
         Some(dir) => {
             if let Err(e) = cli_link::ensure(&paths.data_dir, &dir) {
                 eventlog::log(format!("hmux cli link skipped: {e}"));
@@ -109,7 +118,11 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         }
         None => eventlog::log("hmux cli link skipped: no executable dir"),
     }
-    eventlog::log(format!("startup data_dir {} flavor {}", paths.data_dir.display(), FLAVOR.as_str()));
+    eventlog::log(format!(
+        "startup data_dir {} flavor {}",
+        paths.data_dir.display(),
+        FLAVOR.as_str()
+    ));
     for line in data_migration {
         eventlog::log(line);
     }
@@ -117,7 +130,9 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     let socket_override = std::env::var_os("HMUX_TMUX_SOCKET");
     let mut socket = hmux_core::paths::tmux_socket_name_for(socket_override.clone(), FLAVOR);
     let mut tmux = Tmux::new(&socket, paths.tmux_conf.clone())?;
-    if FLAVOR.runs_legacy_migration() && socket_override.is_none_or(|s| s.to_string_lossy().trim().is_empty()) {
+    if FLAVOR.runs_legacy_migration()
+        && socket_override.is_none_or(|s| s.to_string_lossy().trim().is_empty())
+    {
         // Carry a live Mavvy (or Agmen) tmux server over to the `hmux` socket name.
         let dir = migrate::tmux_socket_dir(std::env::var_os("TMUX_TMPDIR"));
         let m = migrate::migrate_tmux_socket(&dir, |p| migrate::tmux_answers(tmux.bin(), p));
@@ -172,7 +187,8 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     eventlog::log(format!("settings loaded {settings:?}"));
     // Setting on but our statusLine missing or at an old path (app moved
     // or updated): put it back. Dev never touches Claude Code's settings.
-    let _ = statusline_setup::repair_for(FLAVOR, &paths.statusline_backup, settings.hmux_statusline);
+    let _ =
+        statusline_setup::repair_for(FLAVOR, &paths.statusline_backup, settings.hmux_statusline);
     // Skill opted in: keep it in place (prod only; failures are not fatal).
     if settings.hmux_skill {
         let _ = claude_skill_setup::apply_for(FLAVOR, true);
@@ -182,10 +198,19 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     let core = Arc::new(CoreState::new(store, paths, notifier).with_settings(settings));
     core.set_system_dark(window_theme::system_is_dark(app.handle()));
     // Claude tabs live in tmux on the same socket as terminal tabs, so they outlive hmux.
-    let hook = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("hmux-hook"))).filter(|p| p.is_file());
+    let hook = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("hmux-hook")))
+        .filter(|p| p.is_file());
     // Terminal Claude tabs run the same sidecar as their board tools server.
     *core.board_hook.lock().unwrap_or_else(|e| e.into_inner()) = hook.clone();
-    let host = hook.as_ref().map(|h| Arc::new(acp_runtime::host::Host::new(tmux.clone(), core.paths.data_dir.join("acp"), h.clone())));
+    let host = hook.as_ref().map(|h| {
+        Arc::new(acp_runtime::host::Host::new(
+            tmux.clone(),
+            core.paths.data_dir.join("acp"),
+            h.clone(),
+        ))
+    });
     let launcher = match &host {
         Some(h) => acp_runtime::host::host_launcher(h.clone(), FLAVOR),
         None => {
@@ -195,15 +220,24 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     };
     core.start_usage_history();
     app.manage(AppState::new(core.clone(), tmux));
-    let _ = app.state::<AppState>().acp.set(acp_runtime::AcpRuntime::new(
-        core,
-        Arc::new(acp_runtime::app::AppAcpSink(app.handle().clone())),
-        launcher,
-    ));
+    let _ = app
+        .state::<AppState>()
+        .acp
+        .set(acp_runtime::AcpRuntime::new(
+            core,
+            Arc::new(acp_runtime::app::AppAcpSink(app.handle().clone())),
+            launcher,
+        ));
     if let Some(rt) = app.state::<AppState>().acp.get() {
         // Subagent tools for Claude tabs need the hmux-hook sidecar next to the executable.
         if let Some(hook) = hook {
-            let socket = app.state::<AppState>().core.paths.socket.to_string_lossy().into_owned();
+            let socket = app
+                .state::<AppState>()
+                .core
+                .paths
+                .socket
+                .to_string_lossy()
+                .into_owned();
             rt.enable_mcp(socket, hook.to_string_lossy().into_owned());
         }
         if let Some(h) = host {
@@ -220,7 +254,13 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         start_ticket_board(app, rt);
         // A Claude tab saved busy whose host died while hmux was closed isn't running anything.
         rt.idle_unreconnected();
-        rt.set_worktree_root(app.state::<AppState>().core.paths.data_dir.join("worktrees"));
+        rt.set_worktree_root(
+            app.state::<AppState>()
+                .core
+                .paths
+                .data_dir
+                .join("worktrees"),
+        );
         // A subagent finished before the last quit and its lead was never told.
         rt.deliver_pending_all();
     }
@@ -405,7 +445,9 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
 pub fn run() {
     tauri::Builder::default()
         // Must be the first plugin registered.
-        .plugin(tauri_plugin_single_instance::init(lifecycle::on_second_instance))
+        .plugin(tauri_plugin_single_instance::init(
+            lifecycle::on_second_instance,
+        ))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -492,6 +534,18 @@ pub fn run() {
             commands::get_usage_history,
             commands::git_status,
             commands::git_log,
+            commands::git_graph,
+            commands::git_commit_files,
+            commands::git_last_commit,
+            commands::git_undo_commit,
+            commands::git_redo_commit,
+            commands::git_amend,
+            commands::git_fetch,
+            commands::git_pull,
+            commands::git_switch_branch,
+            commands::git_delete_branch,
+            commands::git_restore_branch,
+            commands::git_suggest_message,
             commands::git_file_diff,
             commands::git_commit,
             commands::git_push,
@@ -555,7 +609,10 @@ mod flavor_tests {
     fn flavor_follows_the_dev_feature() {
         assert_eq!(FLAVOR == Flavor::Dev, cfg!(feature = "dev"));
         assert_eq!(FLAVOR == Flavor::Qa, cfg!(feature = "qa"));
-        assert_eq!(FLAVOR == Flavor::Prod, !cfg!(feature = "dev") && !cfg!(feature = "qa"));
+        assert_eq!(
+            FLAVOR == Flavor::Prod,
+            !cfg!(feature = "dev") && !cfg!(feature = "qa")
+        );
     }
 
     /// The hook relaunches whatever `HMUX_APP_ID` names, so each flavour
@@ -610,9 +667,15 @@ mod home_step_tests {
         std::fs::create_dir_all(&home).unwrap();
         let path = d.path().join("store.json");
         let mut store = Store::load(&path).unwrap();
-        assert_eq!(ensure_home_step(&mut store, Some(&home)), "home workspace ensured");
+        assert_eq!(
+            ensure_home_step(&mut store, Some(&home)),
+            "home workspace ensured"
+        );
         assert!(path.exists());
         assert_eq!(ensure_home_step(&mut store, Some(&home)), "");
-        assert_eq!(ensure_home_step(&mut store, None), "home workspace skipped: no home dir");
+        assert_eq!(
+            ensure_home_step(&mut store, None),
+            "home workspace skipped: no home dir"
+        );
     }
 }

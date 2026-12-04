@@ -9,9 +9,9 @@ use hmux_core::hook_event::{HookEvent, HookMessage, Origin};
 use hmux_core::ids::AgentId;
 use hmux_core::ipc::HookServer;
 use hmux_core::spool;
+use hmux_core::status::{alert_surface, transition, Alert, AlertSurface, Status, ViewCtx};
 use hmux_core::store::AgentKind;
 use hmux_core::usage::Usage;
-use hmux_core::status::{alert_surface, transition, Alert, AlertSurface, Status, ViewCtx};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -40,9 +40,19 @@ pub trait EventSink {
     /// Usage poll state (next check, backoff) changed.
     fn usage_status(&mut self, _status: &crate::usage_poller::UsageStatusDto) {}
     /// The lead agent's teammates changed (the whole current list).
-    fn teammates_changed(&mut self, _agent_id: &str, _teammates: &[crate::teams_runtime::Teammate]) {}
+    fn teammates_changed(
+        &mut self,
+        _agent_id: &str,
+        _teammates: &[crate::teams_runtime::Teammate],
+    ) {
+    }
     /// The lead agent's visible background subagents changed (the whole list).
-    fn subagents_changed(&mut self, _agent_id: &str, _subagents: &[crate::subagents_runtime::Subagent]) {}
+    fn subagents_changed(
+        &mut self,
+        _agent_id: &str,
+        _subagents: &[crate::subagents_runtime::Subagent],
+    ) {
+    }
     /// An alert should show as an in-app toast (hmux is the active app).
     fn agent_toast(&mut self, _event: AgentToastEvent) {}
 }
@@ -178,17 +188,27 @@ impl EventSink for AppSink {
         self.emit("usage-status", status.clone());
     }
 
-    fn subagents_changed(&mut self, agent_id: &str, subagents: &[crate::subagents_runtime::Subagent]) {
+    fn subagents_changed(
+        &mut self,
+        agent_id: &str,
+        subagents: &[crate::subagents_runtime::Subagent],
+    ) {
         self.emit(
             "subagents-changed",
-            SubagentsEvent { agent_id: agent_id.to_string(), subagents: subagents.to_vec() },
+            SubagentsEvent {
+                agent_id: agent_id.to_string(),
+                subagents: subagents.to_vec(),
+            },
         );
     }
 
     fn teammates_changed(&mut self, agent_id: &str, teammates: &[crate::teams_runtime::Teammate]) {
         self.emit(
             "teammates-changed",
-            TeammatesEvent { agent_id: agent_id.to_string(), teammates: teammates.to_vec() },
+            TeammatesEvent {
+                agent_id: agent_id.to_string(),
+                teammates: teammates.to_vec(),
+            },
         );
     }
 
@@ -206,9 +226,15 @@ impl EventSink for AppSink {
 pub fn event_for_log(ev: &HookEvent) -> String {
     match ev {
         HookEvent::Stopped { last_message } => {
-            format!("Stopped {{ last_message: {} chars }}", last_message.as_deref().map_or(0, |m| m.chars().count()))
+            format!(
+                "Stopped {{ last_message: {} chars }}",
+                last_message.as_deref().map_or(0, |m| m.chars().count())
+            )
         }
-        HookEvent::SubagentStopped { last_message, transcript_path } => format!(
+        HookEvent::SubagentStopped {
+            last_message,
+            transcript_path,
+        } => format!(
             "SubagentStopped {{ last_message: {} chars, transcript_path: {:?} }}",
             last_message.as_deref().map_or(0, |m| m.chars().count()),
             transcript_path
@@ -220,12 +246,25 @@ pub fn event_for_log(ev: &HookEvent) -> String {
 /// A hook from a teammate's pane updates that teammate (not the lead):
 /// activity → running, Stop → idle + done, SessionEnd → gone. Unknown panes
 /// and other events change nothing.
-fn route_teammate(state: &CoreState, agent_id: &str, pane: &str, event: &HookEvent, sink: &mut impl EventSink) {
+fn route_teammate(
+    state: &CoreState,
+    agent_id: &str,
+    pane: &str,
+    event: &HookEvent,
+    sink: &mut impl EventSink,
+) {
     let mut map = lock(&state.teammates);
-    let Some(list) = map.get_mut(agent_id) else { return };
-    let Some(i) = list.iter().position(|t| t.pane_id == pane) else { return };
+    let Some(list) = map.get_mut(agent_id) else {
+        return;
+    };
+    let Some(i) = list.iter().position(|t| t.pane_id == pane) else {
+        return;
+    };
     match event {
-        HookEvent::PromptSubmitted | HookEvent::TaskNotification | HookEvent::ToolStarting { .. } | HookEvent::ToolFinished => {
+        HookEvent::PromptSubmitted
+        | HookEvent::TaskNotification
+        | HookEvent::ToolStarting { .. }
+        | HookEvent::ToolFinished => {
             list[i].status = Status::Running;
             list[i].done = false;
         }
@@ -253,7 +292,11 @@ fn route_teammate(state: &CoreState, agent_id: &str, pane: &str, event: &HookEve
 /// Claude process has the known lead among its ancestors is not the lead's.
 /// Any other new process becomes the lead: the agent was restarted, a
 /// Terminal agent ran another `claude`, or a nested one was seen first.
-fn claim_lead(leads: &mut std::collections::HashMap<String, u32>, agent_id: &str, origin: &Origin) -> bool {
+fn claim_lead(
+    leads: &mut std::collections::HashMap<String, u32>,
+    agent_id: &str,
+    origin: &Origin,
+) -> bool {
     match leads.get(agent_id) {
         Some(&lead) if lead == origin.claude_pid => true,
         Some(lead) if origin.ancestors.contains(lead) => false,
@@ -282,7 +325,11 @@ pub fn handle_msg_with(
     sink: &mut impl EventSink,
     session_live: &dyn Fn(&str) -> bool,
 ) {
-    eventlog::log(format!("hook {} {}", msg.agent_id, event_for_log(&msg.event)));
+    eventlog::log(format!(
+        "hook {} {}",
+        msg.agent_id,
+        event_for_log(&msg.event)
+    ));
     let id = AgentId(msg.agent_id.clone());
     let view = {
         let v = lock(&state.view);
@@ -323,11 +370,15 @@ pub fn handle_msg_with(
             eventlog::log(format!("hook for stopped agent {} ignored", msg.agent_id));
             return;
         }
-        eventlog::log(format!("revive {} (stopped but session live)", msg.agent_id));
+        eventlog::log(format!(
+            "revive {} (stopped but session live)",
+            msg.agent_id
+        ));
     }
     // A `claude` nested in the lead's tab: none of its hooks are the lead's
     // (teammate panes are routed below, by pane).
-    let teammate_pane = matches!((agent.lead_pane.as_deref(), msg.pane.as_deref()), (Some(l), Some(p)) if l != p);
+    let teammate_pane =
+        matches!((agent.lead_pane.as_deref(), msg.pane.as_deref()), (Some(l), Some(p)) if l != p);
     if let (false, Some(origin)) = (teammate_pane, &msg.origin) {
         if !claim_lead(&mut lock(&state.lead_claude), &msg.agent_id, origin) {
             eventlog::log(format!(
@@ -344,16 +395,24 @@ pub fn handle_msg_with(
         let needs_owner = matches!(
             msg.event,
             HookEvent::PermissionRequested { .. }
-                | HookEvent::Notification { kind: hmux_core::hook_event::NotificationKind::PermissionPrompt, .. }
+                | HookEvent::Notification {
+                    kind: hmux_core::hook_event::NotificationKind::PermissionPrompt,
+                    ..
+                }
         );
         if needs_owner {
-            lock(&state.subagents).entry(msg.agent_id.clone()).or_default().prompting = Some(s.id.clone());
+            lock(&state.subagents)
+                .entry(msg.agent_id.clone())
+                .or_default()
+                .prompting = Some(s.id.clone());
         } else {
             // The subagent that raised a permission prompt moving on means the
             // owner answered: the lead is no longer waiting on them.
             let answered = lock(&state.subagents)
                 .get_mut(&msg.agent_id)
-                .is_some_and(|l| l.prompting.as_deref() == Some(s.id.as_str()) && l.prompting.take().is_some());
+                .is_some_and(|l| {
+                    l.prompting.as_deref() == Some(s.id.as_str()) && l.prompting.take().is_some()
+                });
             // A teammate's own subagents ran in a teammate pane: not this lead's.
             let foreign = matches!((agent.lead_pane.as_deref(), msg.pane.as_deref()), (Some(l), Some(p)) if l != p);
             let recovered = answered && agent.status == Status::NeedsYou;
@@ -367,13 +426,23 @@ pub fn handle_msg_with(
                     eventlog::log(format!("store save failed: {e:#}"));
                 }
             }
-            eventlog::log(format!("hook for {} from subagent {} ({}) not the lead's", msg.agent_id, s.id, s.agent_type));
+            eventlog::log(format!(
+                "hook for {} from subagent {} ({}) not the lead's",
+                msg.agent_id, s.id, s.agent_type
+            ));
             drop(store);
             if recovered {
                 sink.agent_status(&msg.agent_id, Status::Running, claude_active);
             }
             if !foreign {
-                crate::subagents_runtime::apply_event(state, &msg.agent_id, s, &msg.event, now_ms(), sink);
+                crate::subagents_runtime::apply_event(
+                    state,
+                    &msg.agent_id,
+                    s,
+                    &msg.event,
+                    now_ms(),
+                    sink,
+                );
             }
             return;
         }
@@ -395,7 +464,11 @@ pub fn handle_msg_with(
         agent.claude_session_id = Some(claude_session_id.clone());
     }
     let old = agent.status;
-    let base = if old == Status::Stopped { Status::Idle } else { old };
+    let base = if old == Status::Stopped {
+        Status::Idle
+    } else {
+        old
+    };
     let was_active = agent.claude_active;
     if agent.kind == AgentKind::Shell {
         agent.claude_active = !matches!(msg.event, HookEvent::SessionEnded { .. });
@@ -410,14 +483,22 @@ pub fn handle_msg_with(
         && (crate::subagents_runtime::has_running(state, &msg.agent_id, now_ms())
             || crate::teams_runtime::has_running(state, &msg.agent_id))
     {
-        eventlog::log(format!("stop for {} with subagents/teammates running: idle, no banner", msg.agent_id));
+        eventlog::log(format!(
+            "stop for {} with subagents/teammates running: idle, no banner",
+            msg.agent_id
+        ));
         new = Status::Idle;
         alert = None;
     }
     // An idle prompt ends a turn the user interrupted, but a lead waiting on
     // background subagents/teammates is idle at its prompt while work runs.
-    if matches!(&msg.event, HookEvent::Notification { kind: hmux_core::hook_event::NotificationKind::IdlePrompt, .. })
-        && old == Status::Running
+    if matches!(
+        &msg.event,
+        HookEvent::Notification {
+            kind: hmux_core::hook_event::NotificationKind::IdlePrompt,
+            ..
+        }
+    ) && old == Status::Running
         && new == Status::Idle
         && (crate::subagents_runtime::has_running(state, &msg.agent_id, now_ms())
             || crate::teams_runtime::has_running(state, &msg.agent_id))
@@ -426,8 +507,13 @@ pub fn handle_msg_with(
     }
     // A spawned subagent finishing tells its lead, not the owner: the lead
     // reports when the work is done. "Needs you" alerts still show.
-    if matches!(alert, Some(Alert::Done { .. })) && agent.acp.as_ref().is_some_and(|i| i.parent_id.is_some()) {
-        eventlog::log(format!("done banner suppressed {} (subagent)", msg.agent_id));
+    if matches!(alert, Some(Alert::Done { .. }))
+        && agent.acp.as_ref().is_some_and(|i| i.parent_id.is_some())
+    {
+        eventlog::log(format!(
+            "done banner suppressed {} (subagent)",
+            msg.agent_id
+        ));
         alert = None;
     }
     // A ticket's tab already notified when the ticket went to review: its own
@@ -435,13 +521,19 @@ pub fn handle_msg_with(
     if matches!(alert, Some(Alert::Done { .. })) {
         let is_ticket = lock(&state.is_ticket_tab).clone();
         if is_ticket.is_some_and(|f| f(&msg.agent_id)) {
-            eventlog::log(format!("done banner suppressed {} (ticket tab)", msg.agent_id));
+            eventlog::log(format!(
+                "done banner suppressed {} (ticket tab)",
+                msg.agent_id
+            ));
             alert = None;
         }
     }
     let claude_active = agent.claude_active;
     if claude_active != was_active {
-        eventlog::log(format!("claude_active {} {was_active} → {claude_active}", msg.agent_id));
+        eventlog::log(format!(
+            "claude_active {} {was_active} → {claude_active}",
+            msg.agent_id
+        ));
     }
     if new != old {
         agent.status = new;
@@ -494,7 +586,9 @@ pub fn handle_msg_with(
         } else {
             let surface = alert_surface(view);
             // A burst of alerts makes one sound (every banner and toast still shows).
-            let sound = sound && surface != AlertSurface::None && state.sound_gate.allow(std::time::Instant::now());
+            let sound = sound
+                && surface != AlertSurface::None
+                && state.sound_gate.allow(std::time::Instant::now());
             match surface {
                 AlertSurface::Banner => {
                     eventlog::log(format!(
@@ -568,7 +662,10 @@ pub(crate) fn refresh_app_active(app: &AppHandle, core: &CoreState) {
     let active = w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false);
     let mut v = lock(&core.view);
     if v.app_active != active {
-        eventlog::log(format!("view app_active corrected {} → {active}", v.app_active));
+        eventlog::log(format!(
+            "view app_active corrected {} → {active}",
+            v.app_active
+        ));
         v.app_active = active;
     }
 }
@@ -588,12 +685,22 @@ fn tmux_session_live(app: &AppHandle, name: &str) -> bool {
 /// started a new prompt or session: whatever tool call was waiting on a board
 /// confirm was interrupted, so its card must not be answerable any more.
 pub fn ends_board_confirms(state: &CoreState, msg: &HookMessage) -> bool {
-    if msg.sub.is_some() || !matches!(msg.event, HookEvent::PromptSubmitted | HookEvent::SessionStart { .. } | HookEvent::SessionEnded { .. }) {
+    if msg.sub.is_some()
+        || !matches!(
+            msg.event,
+            HookEvent::PromptSubmitted
+                | HookEvent::SessionStart { .. }
+                | HookEvent::SessionEnded { .. }
+        )
+    {
         return false;
     }
     let store = lock(&state.store);
-    let Some(agent) = store.agent(&AgentId(msg.agent_id.clone())) else { return false };
-    agent.kind == AgentKind::Claude && !matches!((agent.lead_pane.as_deref(), msg.pane.as_deref()), (Some(l), Some(p)) if l != p)
+    let Some(agent) = store.agent(&AgentId(msg.agent_id.clone())) else {
+        return false;
+    };
+    agent.kind == AgentKind::Claude
+        && !matches!((agent.lead_pane.as_deref(), msg.pane.as_deref()), (Some(l), Some(p)) if l != p)
 }
 
 pub fn start(app: AppHandle) -> anyhow::Result<()> {
@@ -628,21 +735,40 @@ pub fn start(app: AppHandle) -> anyhow::Result<()> {
             {
                 let results = request_app.state::<Arc<crate::qa_driver::QaResults>>();
                 let ui = crate::qa_driver::AppUi(request_app.clone());
-                if let Some(resp) =
-                    crate::qa_driver::handle(&ui, &state, &results, req.clone(), &mut AppSink(request_app.clone()))
-                {
+                if let Some(resp) = crate::qa_driver::handle(
+                    &ui,
+                    &state,
+                    &results,
+                    req.clone(),
+                    &mut AppSink(request_app.clone()),
+                ) {
                     return resp;
                 }
             }
             // A terminal Claude Code tab's board tools (`hmux-hook mcp`, role `tab`).
-            let caller = |id: &str| lock(&state.store).agent(&AgentId(id.to_string())).map(|a| (a.kind, a.workspace_id.0.clone()));
+            let caller = |id: &str| {
+                lock(&state.store)
+                    .agent(&AgentId(id.to_string()))
+                    .map(|a| (a.kind, a.workspace_id.0.clone()))
+            };
             let engine = request_app.try_state::<crate::tickets::engine::TicketEngine>();
-            let tools = engine.as_ref().map(|e| e.inner() as &dyn crate::acp_runtime::TicketTools);
-            if let Some(resp) = crate::tab_mcp::handle(&crate::tab_mcp::config_dir(&state.paths.data_dir), &caller, tools, &req) {
+            let tools = engine
+                .as_ref()
+                .map(|e| e.inner() as &dyn crate::acp_runtime::TicketTools);
+            if let Some(resp) = crate::tab_mcp::handle(
+                &crate::tab_mcp::config_dir(&state.paths.data_dir),
+                &caller,
+                tools,
+                &req,
+            ) {
                 return resp;
             }
             // A Claude tab's subagent tools (`hmux-hook mcp`).
-            if let Some(resp) = state.acp.get().and_then(|rt| crate::acp_runtime::mcp::handle(rt, &req)) {
+            if let Some(resp) = state
+                .acp
+                .get()
+                .and_then(|rt| crate::acp_runtime::mcp::handle(rt, &req))
+            {
                 return resp;
             }
             crate::term_ops::handle(&state, req, &mut AppSink(request_app.clone()))
@@ -669,17 +795,38 @@ mod tests {
         let ends = |m: HookMessage| ends_board_confirms(&f.state, &m);
         assert!(ends(msg_pane(&f.agent, HookEvent::PromptSubmitted, "%0")));
         assert!(ends(msg(&f.agent, HookEvent::PromptSubmitted)));
-        assert!(ends(msg(&f.agent, HookEvent::SessionEnded { reason: "exit".into() })));
-        assert!(ends(msg(&f.agent, HookEvent::SessionStart { claude_session_id: "s".into() })));
+        assert!(ends(msg(
+            &f.agent,
+            HookEvent::SessionEnded {
+                reason: "exit".into()
+            }
+        )));
+        assert!(ends(msg(
+            &f.agent,
+            HookEvent::SessionStart {
+                claude_session_id: "s".into()
+            }
+        )));
         // A teammate's pane, a subagent, or any other event: the lead's call still waits.
         assert!(!ends(msg_pane(&f.agent, HookEvent::PromptSubmitted, "%1")));
         assert!(!ends(msg_sub(&f.agent, HookEvent::PromptSubmitted)));
-        assert!(!ends(msg(&f.agent, HookEvent::ToolStarting { tool_name: "mcp__hmux__board_delete".into() })));
-        assert!(!ends(msg(&f.agent, HookEvent::Stopped { last_message: None })));
+        assert!(!ends(msg(
+            &f.agent,
+            HookEvent::ToolStarting {
+                tool_name: "mcp__hmux__board_delete".into()
+            }
+        )));
+        assert!(!ends(msg(
+            &f.agent,
+            HookEvent::Stopped { last_message: None }
+        )));
         assert!(!ends(msg("gone", HookEvent::PromptSubmitted)));
         // A shell tab running claude by hand has no board tools.
         let sh = fixture_of(AgentKind::Shell);
-        assert!(!ends_board_confirms(&sh.state, &msg(&sh.agent, HookEvent::PromptSubmitted)));
+        assert!(!ends_board_confirms(
+            &sh.state,
+            &msg(&sh.agent, HookEvent::PromptSubmitted)
+        ));
     }
 
     #[test]
@@ -718,7 +865,10 @@ mod tests {
             ticket_id: 4,
         })))
         .unwrap();
-        assert_eq!(with["ticket"], serde_json::json!({"workspaceId": "w1", "ticketId": 4}));
+        assert_eq!(
+            with["ticket"],
+            serde_json::json!({"workspaceId": "w1", "ticketId": 4})
+        );
     }
     use crate::notify::Notifier;
 
@@ -765,9 +915,7 @@ mod tests {
         let paths = Paths::at(dir.path());
         let mut store = Store::load(&paths.store).unwrap();
         let ws = store.add_workspace("Scran", dir.path()).unwrap().0;
-        let a = store
-            .add_agent(&ws, Some("agent 2"), kind)
-            .unwrap();
+        let a = store.add_agent(&ws, Some("agent 2"), kind).unwrap();
         let fake = FakeNotifier::default();
         let banners = fake.0.clone();
         let state = CoreState::new(store, paths, Box::new(fake));
@@ -791,19 +939,28 @@ mod tests {
     }
 
     fn msg_pane(agent: &str, event: HookEvent, pane: &str) -> HookMessage {
-        HookMessage { pane: Some(pane.into()), ..msg(agent, event) }
+        HookMessage {
+            pane: Some(pane.into()),
+            ..msg(agent, event)
+        }
     }
 
     fn msg_sub(agent: &str, event: HookEvent) -> HookMessage {
         HookMessage {
-            sub: Some(hmux_core::hook_event::SubRef { id: "s1".into(), agent_type: "Explore".into() }),
+            sub: Some(hmux_core::hook_event::SubRef {
+                id: "s1".into(),
+                agent_type: "Explore".into(),
+            }),
             ..msg(agent, event)
         }
     }
 
     fn set_lead_pane(f: &Fixture, pane: Option<&str>) {
         let mut store = f.state.store.lock().unwrap();
-        store.agent_mut(&AgentId(f.agent.clone())).unwrap().lead_pane = pane.map(String::from);
+        store
+            .agent_mut(&AgentId(f.agent.clone()))
+            .unwrap()
+            .lead_pane = pane.map(String::from);
     }
 
     fn perm() -> HookEvent {
@@ -841,10 +998,22 @@ mod tests {
         let mut sink = RecSink::default();
         handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
         // Back to Running so the next permission alerts again.
-        f.state.store.lock().unwrap().agent_mut(&AgentId(f.agent.clone())).unwrap().status = Status::Running;
-        *f.state.settings.lock().unwrap() = hmux_core::settings::Settings { sound: false, ..Default::default() };
+        f.state
+            .store
+            .lock()
+            .unwrap()
+            .agent_mut(&AgentId(f.agent.clone()))
+            .unwrap()
+            .status = Status::Running;
+        *f.state.settings.lock().unwrap() = hmux_core::settings::Settings {
+            sound: false,
+            ..Default::default()
+        };
         handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
-        assert_eq!(sink.2.iter().map(|t| t.sound).collect::<Vec<_>>(), vec![true, false]);
+        assert_eq!(
+            sink.2.iter().map(|t| t.sound).collect::<Vec<_>>(),
+            vec![true, false]
+        );
     }
 
     #[test]
@@ -854,10 +1023,19 @@ mod tests {
         let mut sink = RecSink::default();
         for _ in 0..3 {
             // Back to Running so the next permission alerts again.
-            f.state.store.lock().unwrap().agent_mut(&AgentId(f.agent.clone())).unwrap().status = Status::Running;
+            f.state
+                .store
+                .lock()
+                .unwrap()
+                .agent_mut(&AgentId(f.agent.clone()))
+                .unwrap()
+                .status = Status::Running;
             handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
         }
-        assert_eq!(sink.2.iter().map(|t| t.sound).collect::<Vec<_>>(), vec![true, false, false]);
+        assert_eq!(
+            sink.2.iter().map(|t| t.sound).collect::<Vec<_>>(),
+            vec![true, false, false]
+        );
     }
 
     #[test]
@@ -866,7 +1044,13 @@ mod tests {
         set_view(&f, false, true);
         let mut sink = RecSink::default();
         handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
-        f.state.store.lock().unwrap().agent_mut(&AgentId(f.agent.clone())).unwrap().status = Status::Running;
+        f.state
+            .store
+            .lock()
+            .unwrap()
+            .agent_mut(&AgentId(f.agent.clone()))
+            .unwrap()
+            .status = Status::Running;
         set_view(&f, false, false);
         handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
         assert!(sink.2[0].sound);
@@ -923,7 +1107,12 @@ mod tests {
         let mut sink = RecSink::default();
         handle_msg(
             &f.state,
-            msg(&f.agent, HookEvent::Stopped { last_message: Some("All tests pass\nmore".into()) }),
+            msg(
+                &f.agent,
+                HookEvent::Stopped {
+                    last_message: Some("All tests pass\nmore".into()),
+                },
+            ),
             &mut sink,
         );
         assert!(f.banners.lock().unwrap().is_empty());
@@ -936,10 +1125,27 @@ mod tests {
     #[test]
     fn subagent_done_raises_no_alert_but_needs_you_still_does() {
         let f = fixture();
-        f.state.store.lock().unwrap().agent_mut(&AgentId(f.agent.clone())).unwrap().acp =
-            Some(hmux_core::store::AcpAgentInfo { parent_id: Some("lead".into()), ..Default::default() });
+        f.state
+            .store
+            .lock()
+            .unwrap()
+            .agent_mut(&AgentId(f.agent.clone()))
+            .unwrap()
+            .acp = Some(hmux_core::store::AcpAgentInfo {
+            parent_id: Some("lead".into()),
+            ..Default::default()
+        });
         let mut sink = RecSink::default();
-        handle_msg(&f.state, msg(&f.agent, HookEvent::Stopped { last_message: Some("done".into()) }), &mut sink);
+        handle_msg(
+            &f.state,
+            msg(
+                &f.agent,
+                HookEvent::Stopped {
+                    last_message: Some("done".into()),
+                },
+            ),
+            &mut sink,
+        );
         assert!(f.banners.lock().unwrap().is_empty());
         assert!(sink.2.is_empty());
         handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
@@ -952,7 +1158,16 @@ mod tests {
         let agent = f.agent.clone();
         *f.state.is_ticket_tab.lock().unwrap() = Some(Arc::new(move |id: &str| id == agent));
         let mut sink = RecSink::default();
-        handle_msg(&f.state, msg(&f.agent, HookEvent::Stopped { last_message: Some("done".into()) }), &mut sink);
+        handle_msg(
+            &f.state,
+            msg(
+                &f.agent,
+                HookEvent::Stopped {
+                    last_message: Some("done".into()),
+                },
+            ),
+            &mut sink,
+        );
         assert!(f.banners.lock().unwrap().is_empty());
         assert!(sink.2.is_empty());
         assert_eq!(sink.0.last().map(|s| s.1), Some(Status::Done));
@@ -966,7 +1181,16 @@ mod tests {
         *f.state.is_ticket_tab.lock().unwrap() = Some(Arc::new(|_: &str| false));
         set_view(&f, false, true);
         let mut sink = RecSink::default();
-        handle_msg(&f.state, msg(&f.agent, HookEvent::Stopped { last_message: Some("done".into()) }), &mut sink);
+        handle_msg(
+            &f.state,
+            msg(
+                &f.agent,
+                HookEvent::Stopped {
+                    last_message: Some("done".into()),
+                },
+            ),
+            &mut sink,
+        );
         assert_eq!(sink.2.len(), 1);
     }
 
@@ -1081,8 +1305,21 @@ mod tests {
             .unwrap()
             .status = Status::Stopped;
         let mut sink = RecSink::default();
-        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
-        handle_msg(&f.state, msg(&f.agent, HookEvent::Stopped { last_message: Some("m1".into()) }), &mut sink);
+        handle_msg(
+            &f.state,
+            msg(&f.agent, HookEvent::PromptSubmitted),
+            &mut sink,
+        );
+        handle_msg(
+            &f.state,
+            msg(
+                &f.agent,
+                HookEvent::Stopped {
+                    last_message: Some("m1".into()),
+                },
+            ),
+            &mut sink,
+        );
         handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
         assert!(f.banners.lock().unwrap().is_empty());
         assert!(sink.0.is_empty());
@@ -1098,18 +1335,32 @@ mod tests {
         let f = fixture();
         set_lead_pane(&f, Some("%0"));
         let mut sink = RecSink::default();
-        handle_msg(&f.state, msg_pane(&f.agent, HookEvent::PromptSubmitted, "%0"), &mut sink);
+        handle_msg(
+            &f.state,
+            msg_pane(&f.agent, HookEvent::PromptSubmitted, "%0"),
+            &mut sink,
+        );
         let before = sink.0.len();
         // A teammate's tool call, stop and session start/end: all from %1.
         for e in [
-            HookEvent::ToolStarting { tool_name: "Write".into() },
+            HookEvent::ToolStarting {
+                tool_name: "Write".into(),
+            },
             HookEvent::Stopped { last_message: None },
-            HookEvent::SessionStart { claude_session_id: "teammate-sess".into() },
-            HookEvent::SessionEnded { reason: "other".into() },
+            HookEvent::SessionStart {
+                claude_session_id: "teammate-sess".into(),
+            },
+            HookEvent::SessionEnded {
+                reason: "other".into(),
+            },
         ] {
             handle_msg(&f.state, msg_pane(&f.agent, e, "%1"), &mut sink);
         }
-        assert_eq!(sink.0.len(), before, "teammate events must not emit lead status");
+        assert_eq!(
+            sink.0.len(),
+            before,
+            "teammate events must not emit lead status"
+        );
         let store = f.state.store.lock().unwrap();
         let a = store.agent(&AgentId(f.agent.clone())).unwrap();
         assert_eq!(a.status, Status::Running);
@@ -1118,7 +1369,11 @@ mod tests {
 
     fn with_teammates(f: &Fixture, list: Vec<crate::teams_runtime::Teammate>) {
         set_lead_pane(f, Some("%0"));
-        f.state.teammates.lock().unwrap().insert(f.agent.clone(), list);
+        f.state
+            .teammates
+            .lock()
+            .unwrap()
+            .insert(f.agent.clone(), list);
     }
 
     fn tm(pane: &str, name: &str, status: Status) -> crate::teams_runtime::Teammate {
@@ -1137,27 +1392,55 @@ mod tests {
     impl EventSink for TmSink {
         fn agent_status(&mut self, _: &str, _: Status, _: bool) {}
         fn teammates_changed(&mut self, _: &str, t: &[crate::teams_runtime::Teammate]) {
-            self.0.push(t.iter().map(|m| (m.name.clone(), m.status, m.done)).collect());
+            self.0.push(
+                t.iter()
+                    .map(|m| (m.name.clone(), m.status, m.done))
+                    .collect(),
+            );
         }
     }
 
     fn lead_status(f: &Fixture) -> Status {
-        f.state.store.lock().unwrap().agent(&AgentId(f.agent.clone())).unwrap().status
+        f.state
+            .store
+            .lock()
+            .unwrap()
+            .agent(&AgentId(f.agent.clone()))
+            .unwrap()
+            .status
     }
 
     #[test]
     fn teammate_hook_sets_teammate_running_not_lead() {
         let f = fixture();
-        with_teammates(&f, vec![tm("%1", "alpha", Status::Idle), tm("%2", "beta", Status::Idle)]);
+        with_teammates(
+            &f,
+            vec![
+                tm("%1", "alpha", Status::Idle),
+                tm("%2", "beta", Status::Idle),
+            ],
+        );
         let mut sink = TmSink::default();
         let before = lead_status(&f);
         handle_msg(
             &f.state,
-            msg_pane(&f.agent, HookEvent::ToolStarting { tool_name: "Write".into() }, "%2"),
+            msg_pane(
+                &f.agent,
+                HookEvent::ToolStarting {
+                    tool_name: "Write".into(),
+                },
+                "%2",
+            ),
             &mut sink,
         );
         assert_eq!(lead_status(&f), before);
-        assert_eq!(sink.0.last().unwrap(), &vec![("alpha".to_string(), Status::Idle, false), ("beta".to_string(), Status::Running, false)]);
+        assert_eq!(
+            sink.0.last().unwrap(),
+            &vec![
+                ("alpha".to_string(), Status::Idle, false),
+                ("beta".to_string(), Status::Running, false)
+            ]
+        );
     }
 
     #[test]
@@ -1165,15 +1448,34 @@ mod tests {
         let f = fixture();
         with_teammates(&f, vec![tm("%1", "alpha", Status::Running)]);
         let mut sink = TmSink::default();
-        handle_msg(&f.state, msg_pane(&f.agent, HookEvent::Stopped { last_message: None }, "%1"), &mut sink);
-        assert_eq!(sink.0.last().unwrap(), &vec![("alpha".to_string(), Status::Idle, true)]);
         handle_msg(
             &f.state,
-            msg_pane(&f.agent, HookEvent::SessionEnded { reason: "other".into() }, "%1"),
+            msg_pane(&f.agent, HookEvent::Stopped { last_message: None }, "%1"),
+            &mut sink,
+        );
+        assert_eq!(
+            sink.0.last().unwrap(),
+            &vec![("alpha".to_string(), Status::Idle, true)]
+        );
+        handle_msg(
+            &f.state,
+            msg_pane(
+                &f.agent,
+                HookEvent::SessionEnded {
+                    reason: "other".into(),
+                },
+                "%1",
+            ),
             &mut sink,
         );
         assert!(sink.0.last().unwrap().is_empty());
-        assert!(f.state.teammates.lock().unwrap().get(&f.agent).is_none_or(|v| v.is_empty()));
+        assert!(f
+            .state
+            .teammates
+            .lock()
+            .unwrap()
+            .get(&f.agent)
+            .is_none_or(|v| v.is_empty()));
     }
 
     #[test]
@@ -1182,7 +1484,11 @@ mod tests {
         with_teammates(&f, vec![tm("%1", "alpha", Status::Idle)]);
         let mut sink = TmSink::default();
         let before = lead_status(&f);
-        handle_msg(&f.state, msg_pane(&f.agent, HookEvent::PromptSubmitted, "%9"), &mut sink);
+        handle_msg(
+            &f.state,
+            msg_pane(&f.agent, HookEvent::PromptSubmitted, "%9"),
+            &mut sink,
+        );
         assert!(sink.0.is_empty());
         assert_eq!(lead_status(&f), before);
     }
@@ -1191,19 +1497,34 @@ mod tests {
     fn subagent_events_never_change_the_leads_status_or_session_id() {
         let f = fixture();
         let mut sink = RecSink::default();
-        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        handle_msg(
+            &f.state,
+            msg(&f.agent, HookEvent::PromptSubmitted),
+            &mut sink,
+        );
         let before = sink.0.len();
         for e in [
-            HookEvent::ToolStarting { tool_name: "Bash".into() },
+            HookEvent::ToolStarting {
+                tool_name: "Bash".into(),
+            },
             HookEvent::ToolFinished,
-            HookEvent::SessionStart { claude_session_id: "sub-sess".into() },
+            HookEvent::SessionStart {
+                claude_session_id: "sub-sess".into(),
+            },
             HookEvent::Stopped { last_message: None },
             HookEvent::SubagentStarted,
-            HookEvent::SubagentStopped { last_message: None, transcript_path: None },
+            HookEvent::SubagentStopped {
+                last_message: None,
+                transcript_path: None,
+            },
         ] {
             handle_msg(&f.state, msg_sub(&f.agent, e), &mut sink);
         }
-        assert_eq!(sink.0.len(), before, "no lead status events from a subagent");
+        assert_eq!(
+            sink.0.len(),
+            before,
+            "no lead status events from a subagent"
+        );
         let store = f.state.store.lock().unwrap();
         let a = store.agent(&AgentId(f.agent.clone())).unwrap();
         assert_eq!(a.status, Status::Running);
@@ -1211,33 +1532,64 @@ mod tests {
     }
 
     fn stop() -> HookEvent {
-        HookEvent::Stopped { last_message: Some("Both launched. Waiting.".into()) }
+        HookEvent::Stopped {
+            last_message: Some("Both launched. Waiting.".into()),
+        }
     }
 
     fn start_sub(f: &Fixture, sink: &mut RecSink) {
-        handle_msg(&f.state, msg_sub(&f.agent, HookEvent::SubagentStarted), sink);
+        handle_msg(
+            &f.state,
+            msg_sub(&f.agent, HookEvent::SubagentStarted),
+            sink,
+        );
     }
 
     #[test]
     fn lead_stop_with_running_subagent_goes_idle_without_banner() {
         let f = fixture();
         let mut sink = RecSink::default();
-        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        handle_msg(
+            &f.state,
+            msg(&f.agent, HookEvent::PromptSubmitted),
+            &mut sink,
+        );
         start_sub(&f, &mut sink);
         handle_msg(&f.state, msg(&f.agent, stop()), &mut sink);
         assert_eq!(lead_status(&f), Status::Idle);
-        assert!(f.banners.lock().unwrap().is_empty(), "no Finished banner while a subagent runs");
+        assert!(
+            f.banners.lock().unwrap().is_empty(),
+            "no Finished banner while a subagent runs"
+        );
     }
 
     #[test]
     fn one_finished_banner_when_the_last_subagent_is_done() {
         let f = fixture();
         let mut sink = RecSink::default();
-        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        handle_msg(
+            &f.state,
+            msg(&f.agent, HookEvent::PromptSubmitted),
+            &mut sink,
+        );
         start_sub(&f, &mut sink);
         handle_msg(&f.state, msg(&f.agent, stop()), &mut sink);
-        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
-        handle_msg(&f.state, msg_sub(&f.agent, HookEvent::SubagentStopped { last_message: None, transcript_path: None }), &mut sink);
+        handle_msg(
+            &f.state,
+            msg(&f.agent, HookEvent::PromptSubmitted),
+            &mut sink,
+        );
+        handle_msg(
+            &f.state,
+            msg_sub(
+                &f.agent,
+                HookEvent::SubagentStopped {
+                    last_message: None,
+                    transcript_path: None,
+                },
+            ),
+            &mut sink,
+        );
         handle_msg(&f.state, msg(&f.agent, stop()), &mut sink);
         assert_eq!(lead_status(&f), Status::Done);
         assert_eq!(f.banners.lock().unwrap().len(), 1);
@@ -1248,7 +1600,14 @@ mod tests {
         let f = fixture();
         let mut sink = RecSink::default();
         start_sub(&f, &mut sink);
-        f.state.subagents.lock().unwrap().get_mut(&f.agent).unwrap().all[0].last_activity_ms = 0;
+        f.state
+            .subagents
+            .lock()
+            .unwrap()
+            .get_mut(&f.agent)
+            .unwrap()
+            .all[0]
+            .last_activity_ms = 0;
         handle_msg(&f.state, msg(&f.agent, stop()), &mut sink);
         assert_eq!(lead_status(&f), Status::Done);
         assert_eq!(f.banners.lock().unwrap().len(), 1);
@@ -1283,31 +1642,64 @@ mod tests {
         let f = fixture();
         set_lead_pane(&f, Some("%0"));
         let mut sink = RecSink::default();
-        let m = HookMessage { pane: Some("%3".into()), ..msg_sub(&f.agent, HookEvent::SubagentStarted) };
+        let m = HookMessage {
+            pane: Some("%3".into()),
+            ..msg_sub(&f.agent, HookEvent::SubagentStarted)
+        };
         handle_msg(&f.state, m, &mut sink);
-        assert!(f.state.subagents.lock().unwrap().get(&f.agent).is_none_or(|l| l.all.is_empty()));
+        assert!(f
+            .state
+            .subagents
+            .lock()
+            .unwrap()
+            .get(&f.agent)
+            .is_none_or(|l| l.all.is_empty()));
         // The same event from the lead's own pane is tracked.
-        let m = HookMessage { pane: Some("%0".into()), ..msg_sub(&f.agent, HookEvent::SubagentStarted) };
+        let m = HookMessage {
+            pane: Some("%0".into()),
+            ..msg_sub(&f.agent, HookEvent::SubagentStarted)
+        };
         handle_msg(&f.state, m, &mut sink);
-        assert_eq!(f.state.subagents.lock().unwrap().get(&f.agent).unwrap().all.len(), 1);
+        assert_eq!(
+            f.state
+                .subagents
+                .lock()
+                .unwrap()
+                .get(&f.agent)
+                .unwrap()
+                .all
+                .len(),
+            1
+        );
     }
 
     #[test]
     fn the_lead_recovers_from_a_subagents_permission_prompt_on_that_subagents_next_event() {
         let f = fixture();
         let mut sink = RecSink::default();
-        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        handle_msg(
+            &f.state,
+            msg(&f.agent, HookEvent::PromptSubmitted),
+            &mut sink,
+        );
         handle_msg(&f.state, msg_sub(&f.agent, perm()), &mut sink);
         assert_eq!(lead_status(&f), Status::NeedsYou);
         // An unrelated subagent's event does not clear it.
         let other = HookMessage {
-            sub: Some(hmux_core::hook_event::SubRef { id: "other".into(), agent_type: "x".into() }),
+            sub: Some(hmux_core::hook_event::SubRef {
+                id: "other".into(),
+                agent_type: "x".into(),
+            }),
             ..msg(&f.agent, HookEvent::ToolFinished)
         };
         handle_msg(&f.state, other, &mut sink);
         assert_eq!(lead_status(&f), Status::NeedsYou);
         // The subagent that asked moves on: the owner answered.
-        handle_msg(&f.state, msg_sub(&f.agent, HookEvent::ToolFinished), &mut sink);
+        handle_msg(
+            &f.state,
+            msg_sub(&f.agent, HookEvent::ToolFinished),
+            &mut sink,
+        );
         assert_eq!(lead_status(&f), Status::Running);
         assert_eq!(sink.0.last().unwrap().1, Status::Running);
     }
@@ -1317,19 +1709,31 @@ mod tests {
         let f = fixture();
         let mut sink = RecSink::default();
         handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
-        handle_msg(&f.state, msg_sub(&f.agent, HookEvent::ToolFinished), &mut sink);
+        handle_msg(
+            &f.state,
+            msg_sub(&f.agent, HookEvent::ToolFinished),
+            &mut sink,
+        );
         assert_eq!(lead_status(&f), Status::NeedsYou);
     }
 
     #[test]
     fn event_log_text_never_carries_a_message_body() {
-        let ev = HookEvent::SubagentStopped { last_message: Some("SECRET body".into()), transcript_path: Some("/p/x.jsonl".into()) };
+        let ev = HookEvent::SubagentStopped {
+            last_message: Some("SECRET body".into()),
+            transcript_path: Some("/p/x.jsonl".into()),
+        };
         let s = event_for_log(&ev);
         assert!(!s.contains("SECRET"), "{s}");
         assert!(s.contains("SubagentStopped"));
-        let ev = HookEvent::Stopped { last_message: Some("SECRET body".into()) };
+        let ev = HookEvent::Stopped {
+            last_message: Some("SECRET body".into()),
+        };
         assert!(!event_for_log(&ev).contains("SECRET"));
-        assert!(event_for_log(&HookEvent::ToolStarting { tool_name: "Bash".into() }).contains("Bash"));
+        assert!(event_for_log(&HookEvent::ToolStarting {
+            tool_name: "Bash".into()
+        })
+        .contains("Bash"));
     }
 
     #[test]
@@ -1347,10 +1751,20 @@ mod tests {
         let mut sink = RecSink::default();
         handle_msg(
             &f.state,
-            msg_pane(&f.agent, HookEvent::SessionStart { claude_session_id: "lead".into() }, "%0"),
+            msg_pane(
+                &f.agent,
+                HookEvent::SessionStart {
+                    claude_session_id: "lead".into(),
+                },
+                "%0",
+            ),
             &mut sink,
         );
-        handle_msg(&f.state, msg_pane(&f.agent, HookEvent::PromptSubmitted, "%0"), &mut sink);
+        handle_msg(
+            &f.state,
+            msg_pane(&f.agent, HookEvent::PromptSubmitted, "%0"),
+            &mut sink,
+        );
         let store = f.state.store.lock().unwrap();
         let a = store.agent(&AgentId(f.agent.clone())).unwrap();
         assert_eq!(a.status, Status::Running);
@@ -1362,12 +1776,38 @@ mod tests {
         let f = fixture();
         let mut sink = RecSink::default();
         // No lead pane known (agent from before this feature): pane ignored.
-        handle_msg(&f.state, msg_pane(&f.agent, HookEvent::PromptSubmitted, "%7"), &mut sink);
-        assert_eq!(f.state.store.lock().unwrap().agent(&AgentId(f.agent.clone())).unwrap().status, Status::Running);
+        handle_msg(
+            &f.state,
+            msg_pane(&f.agent, HookEvent::PromptSubmitted, "%7"),
+            &mut sink,
+        );
+        assert_eq!(
+            f.state
+                .store
+                .lock()
+                .unwrap()
+                .agent(&AgentId(f.agent.clone()))
+                .unwrap()
+                .status,
+            Status::Running
+        );
         // Lead pane known but an old hook binary sent no pane.
         set_lead_pane(&f, Some("%0"));
-        handle_msg(&f.state, msg(&f.agent, HookEvent::Stopped { last_message: None }), &mut sink);
-        assert_ne!(f.state.store.lock().unwrap().agent(&AgentId(f.agent.clone())).unwrap().status, Status::Running);
+        handle_msg(
+            &f.state,
+            msg(&f.agent, HookEvent::Stopped { last_message: None }),
+            &mut sink,
+        );
+        assert_ne!(
+            f.state
+                .store
+                .lock()
+                .unwrap()
+                .agent(&AgentId(f.agent.clone()))
+                .unwrap()
+                .status,
+            Status::Running
+        );
     }
 
     #[test]
@@ -1433,7 +1873,11 @@ mod tests {
         let mut sink = RecSink::default();
         handle_msg(&f.state, msg(&f.agent, session_start("s-1")), &mut sink);
         assert!(stored(&f).claude_active);
-        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        handle_msg(
+            &f.state,
+            msg(&f.agent, HookEvent::PromptSubmitted),
+            &mut sink,
+        );
         handle_msg(&f.state, msg(&f.agent, perm()), &mut sink);
         assert_eq!(stored(&f).status, Status::NeedsYou);
         assert_eq!(
@@ -1447,7 +1891,12 @@ mod tests {
         assert_eq!(sink.1, vec![true, true, true]);
         assert_eq!(f.banners.lock().unwrap().len(), 1);
         let reloaded = Store::load(&f.state.paths.store).unwrap();
-        assert!(reloaded.agent(&AgentId(f.agent.clone())).unwrap().claude_active);
+        assert!(
+            reloaded
+                .agent(&AgentId(f.agent.clone()))
+                .unwrap()
+                .claude_active
+        );
     }
 
     #[test]
@@ -1455,7 +1904,11 @@ mod tests {
         let f = fixture_of(AgentKind::Shell);
         let mut sink = RecSink::default();
         handle_msg(&f.state, msg(&f.agent, session_start("s-1")), &mut sink);
-        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        handle_msg(
+            &f.state,
+            msg(&f.agent, HookEvent::PromptSubmitted),
+            &mut sink,
+        );
         handle_msg(&f.state, msg(&f.agent, ended()), &mut sink);
         let a = stored(&f);
         assert_eq!(a.status, Status::Idle, "zsh is still alive");
@@ -1464,10 +1917,19 @@ mod tests {
         assert_eq!(sink.1.last(), Some(&false));
         assert!(f.banners.lock().unwrap().is_empty());
         let reloaded = Store::load(&f.state.paths.store).unwrap();
-        assert!(!reloaded.agent(&AgentId(f.agent.clone())).unwrap().claude_active);
+        assert!(
+            !reloaded
+                .agent(&AgentId(f.agent.clone()))
+                .unwrap()
+                .claude_active
+        );
         // Running claude again in the same terminal is tracked.
         handle_msg(&f.state, msg(&f.agent, session_start("s-2")), &mut sink);
-        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        handle_msg(
+            &f.state,
+            msg(&f.agent, HookEvent::PromptSubmitted),
+            &mut sink,
+        );
         let a = stored(&f);
         assert!(a.claude_active);
         assert_eq!(a.status, Status::Running);
@@ -1480,18 +1942,35 @@ mod tests {
         let f = fixture();
         let mut sink = RecSink::default();
         handle_msg(&f.state, msg(&f.agent, session_start("s-1")), &mut sink);
-        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
         handle_msg(
             &f.state,
-            msg(&f.agent, HookEvent::SessionEnded { reason: "clear".into() }),
+            msg(&f.agent, HookEvent::PromptSubmitted),
+            &mut sink,
+        );
+        handle_msg(
+            &f.state,
+            msg(
+                &f.agent,
+                HookEvent::SessionEnded {
+                    reason: "clear".into(),
+                },
+            ),
             &mut sink,
         );
         let a = stored(&f);
         assert_eq!(a.status, Status::Idle, "Claude is still alive in the pane");
         assert!(!a.claude_active, "claude-kind agents never set the flag");
-        assert_eq!(a.claude_session_id.as_deref(), Some("s-1"), "kept until the next start");
+        assert_eq!(
+            a.claude_session_id.as_deref(),
+            Some("s-1"),
+            "kept until the next start"
+        );
         handle_msg(&f.state, msg(&f.agent, session_start("s-2")), &mut sink);
-        handle_msg(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink);
+        handle_msg(
+            &f.state,
+            msg(&f.agent, HookEvent::PromptSubmitted),
+            &mut sink,
+        );
         let a = stored(&f);
         assert_eq!(a.status, Status::Running);
         assert_eq!(a.claude_session_id.as_deref(), Some("s-2"));
@@ -1515,17 +1994,33 @@ mod tests {
         let session = stored(&f).session;
         let live = |s: &str| s == session;
         let mut sink = RecSink::default();
-        handle_msg_with(&f.state, msg(&f.agent, session_start("s-9")), &mut sink, &live);
+        handle_msg_with(
+            &f.state,
+            msg(&f.agent, session_start("s-9")),
+            &mut sink,
+            &live,
+        );
         assert_eq!(stored(&f).status, Status::Idle);
         assert_eq!(stored(&f).claude_session_id.as_deref(), Some("s-9"));
-        handle_msg_with(&f.state, msg(&f.agent, HookEvent::PromptSubmitted), &mut sink, &live);
+        handle_msg_with(
+            &f.state,
+            msg(&f.agent, HookEvent::PromptSubmitted),
+            &mut sink,
+            &live,
+        );
         assert_eq!(stored(&f).status, Status::Running);
         assert_eq!(
             sink.0,
-            vec![(f.agent.clone(), Status::Idle), (f.agent.clone(), Status::Running)]
+            vec![
+                (f.agent.clone(), Status::Idle),
+                (f.agent.clone(), Status::Running)
+            ]
         );
         let reloaded = Store::load(&f.state.paths.store).unwrap();
-        assert_eq!(reloaded.agent(&AgentId(f.agent.clone())).unwrap().status, Status::Running);
+        assert_eq!(
+            reloaded.agent(&AgentId(f.agent.clone())).unwrap().status,
+            Status::Running
+        );
     }
 
     #[test]
@@ -1555,7 +2050,13 @@ mod tests {
     #[test]
     fn idle_prompt_ends_a_running_turn_without_alert() {
         let f = fixture();
-        f.state.store.lock().unwrap().agent_mut(&AgentId(f.agent.clone())).unwrap().status = Status::Running;
+        f.state
+            .store
+            .lock()
+            .unwrap()
+            .agent_mut(&AgentId(f.agent.clone()))
+            .unwrap()
+            .status = Status::Running;
         let mut sink = RecSink::default();
         let idle = || HookEvent::Notification {
             kind: hmux_core::hook_event::NotificationKind::IdlePrompt,
@@ -1571,7 +2072,12 @@ mod tests {
         let f = fixture();
         set_stopped(&f);
         let mut sink = RecSink::default();
-        handle_msg_with(&f.state, msg(&f.agent, session_start("s-9")), &mut sink, &|_: &str| false);
+        handle_msg_with(
+            &f.state,
+            msg(&f.agent, session_start("s-9")),
+            &mut sink,
+            &|_: &str| false,
+        );
         handle_msg_with(&f.state, msg(&f.agent, perm()), &mut sink, &|_: &str| false);
         assert_eq!(stored(&f).status, Status::Stopped);
         assert!(sink.0.is_empty());
@@ -1649,7 +2155,10 @@ mod tests {
 
     fn usage(ms: u64, pct: f64) -> Usage {
         Usage {
-            five_hour: Some(hmux_core::usage::UsageWindow { pct, resets_at: Some(1_764_445_800) }),
+            five_hour: Some(hmux_core::usage::UsageWindow {
+                pct,
+                resets_at: Some(1_764_445_800),
+            }),
             seven_day: None,
             observed_ms: ms,
             source: hmux_core::usage::UsageSource::default(),
@@ -1660,12 +2169,39 @@ mod tests {
     fn emitted_usage_keeps_a_window_the_update_omits() {
         let f = fixture();
         let mut sink = UsageSink::default();
-        let w = |p| Some(hmux_core::usage::UsageWindow { pct: p, resets_at: Some(4_000_000_000) });
-        handle_usage(&f.state, Usage { five_hour: w(8.0), seven_day: w(75.0), observed_ms: 1, source: hmux_core::usage::UsageSource::default() }, &mut sink);
+        let w = |p| {
+            Some(hmux_core::usage::UsageWindow {
+                pct: p,
+                resets_at: Some(4_000_000_000),
+            })
+        };
+        handle_usage(
+            &f.state,
+            Usage {
+                five_hour: w(8.0),
+                seven_day: w(75.0),
+                observed_ms: 1,
+                source: hmux_core::usage::UsageSource::default(),
+            },
+            &mut sink,
+        );
         // e.g. right after /model: the statusline line has no five_hour.
-        handle_usage(&f.state, Usage { five_hour: None, seven_day: w(76.0), observed_ms: 2, source: hmux_core::usage::UsageSource::default() }, &mut sink);
+        handle_usage(
+            &f.state,
+            Usage {
+                five_hour: None,
+                seven_day: w(76.0),
+                observed_ms: 2,
+                source: hmux_core::usage::UsageSource::default(),
+            },
+            &mut sink,
+        );
         let last = sink.0.last().unwrap();
-        assert_eq!(last.five_hour.as_ref().map(|x| x.pct), Some(8.0), "{last:?}");
+        assert_eq!(
+            last.five_hour.as_ref().map(|x| x.pct),
+            Some(8.0),
+            "{last:?}"
+        );
         assert_eq!(last.seven_day.as_ref().map(|x| x.pct), Some(76.0));
     }
 
@@ -1676,7 +2212,10 @@ mod tests {
         let mut sink = UsageSink::default();
         handle_usage(&f.state, usage(100, 26.0), &mut sink);
         assert_eq!(f.state.usage(), Some(usage(100, 26.0)));
-        assert_eq!(hmux_core::usage::load(&f.state.paths.usage), Some(usage(100, 26.0)));
+        assert_eq!(
+            hmux_core::usage::load(&f.state.paths.usage),
+            Some(usage(100, 26.0))
+        );
         assert_eq!(sink.0.len(), 1);
         let json = serde_json::to_value(&sink.0[0]).unwrap();
         assert_eq!(
@@ -1695,7 +2234,10 @@ mod tests {
         assert_eq!(f.state.usage(), Some(usage(100, 26.0)));
         handle_usage(&f.state, usage(200, 30.0), &mut sink);
         assert_eq!(sink.0.len(), 2);
-        assert_eq!(hmux_core::usage::load(&f.state.paths.usage), Some(usage(200, 30.0)));
+        assert_eq!(
+            hmux_core::usage::load(&f.state.paths.usage),
+            Some(usage(200, 30.0))
+        );
     }
 
     #[test]
@@ -1715,7 +2257,10 @@ mod tests {
 
     fn from_pid(m: HookMessage, pid: u32, ancestors: &[u32]) -> HookMessage {
         HookMessage {
-            origin: Some(hmux_core::hook_event::Origin { claude_pid: pid, ancestors: ancestors.to_vec() }),
+            origin: Some(hmux_core::hook_event::Origin {
+                claude_pid: pid,
+                ancestors: ancestors.to_vec(),
+            }),
             ..m
         }
     }
@@ -1730,7 +2275,14 @@ mod tests {
     }
 
     fn session_id(f: &Fixture) -> Option<String> {
-        f.state.store.lock().unwrap().agent(&AgentId(f.agent.clone())).unwrap().claude_session_id.clone()
+        f.state
+            .store
+            .lock()
+            .unwrap()
+            .agent(&AgentId(f.agent.clone()))
+            .unwrap()
+            .claude_session_id
+            .clone()
     }
 
     #[test]
@@ -1738,10 +2290,22 @@ mod tests {
         let f = fixture();
         set_lead_pane(&f, Some("%0"));
         let mut sink = RecSink::default();
-        handle_msg(&f.state, from_lead(msg_pane(&f.agent, session_start("s-lead"), "%0")), &mut sink);
-        handle_msg(&f.state, from_lead(msg_pane(&f.agent, HookEvent::PromptSubmitted, "%0")), &mut sink);
+        handle_msg(
+            &f.state,
+            from_lead(msg_pane(&f.agent, session_start("s-lead"), "%0")),
+            &mut sink,
+        );
+        handle_msg(
+            &f.state,
+            from_lead(msg_pane(&f.agent, HookEvent::PromptSubmitted, "%0")),
+            &mut sink,
+        );
         let events = sink.0.len();
-        handle_msg(&f.state, from_nested(msg_pane(&f.agent, session_start("s-foreign"), "%0")), &mut sink);
+        handle_msg(
+            &f.state,
+            from_nested(msg_pane(&f.agent, session_start("s-foreign"), "%0")),
+            &mut sink,
+        );
         assert_eq!(session_id(&f).as_deref(), Some("s-lead"));
         assert_eq!(lead_status(&f), Status::Running);
         assert_eq!(sink.0.len(), events, "no status event from a nested claude");
@@ -1752,27 +2316,60 @@ mod tests {
         let f = fixture();
         set_lead_pane(&f, Some("%0"));
         let mut sink = RecSink::default();
-        handle_msg(&f.state, from_lead(msg_pane(&f.agent, session_start("s-lead"), "%0")), &mut sink);
-        handle_msg(&f.state, from_lead(msg_pane(&f.agent, HookEvent::PromptSubmitted, "%0")), &mut sink);
+        handle_msg(
+            &f.state,
+            from_lead(msg_pane(&f.agent, session_start("s-lead"), "%0")),
+            &mut sink,
+        );
+        handle_msg(
+            &f.state,
+            from_lead(msg_pane(&f.agent, HookEvent::PromptSubmitted, "%0")),
+            &mut sink,
+        );
         let events = sink.0.len();
         for e in [
             HookEvent::PromptSubmitted,
-            HookEvent::ToolStarting { tool_name: "Bash".into() },
+            HookEvent::ToolStarting {
+                tool_name: "Bash".into(),
+            },
             perm(),
             HookEvent::Stopped { last_message: None },
-            HookEvent::SessionEnded { reason: "other".into() },
+            HookEvent::SessionEnded {
+                reason: "other".into(),
+            },
         ] {
-            handle_msg(&f.state, from_nested(msg_pane(&f.agent, e, "%0")), &mut sink);
+            handle_msg(
+                &f.state,
+                from_nested(msg_pane(&f.agent, e, "%0")),
+                &mut sink,
+            );
         }
         // Its own subagents are not the lead's either.
-        let sub = HookMessage { pane: Some("%0".into()), ..msg_sub(&f.agent, HookEvent::SubagentStarted) };
+        let sub = HookMessage {
+            pane: Some("%0".into()),
+            ..msg_sub(&f.agent, HookEvent::SubagentStarted)
+        };
         handle_msg(&f.state, from_nested(sub), &mut sink);
         assert_eq!(lead_status(&f), Status::Running);
         assert_eq!(sink.0.len(), events);
         assert!(f.banners.lock().unwrap().is_empty());
-        assert!(f.state.subagents.lock().unwrap().get(&f.agent).is_none_or(|l| l.all.is_empty()));
+        assert!(f
+            .state
+            .subagents
+            .lock()
+            .unwrap()
+            .get(&f.agent)
+            .is_none_or(|l| l.all.is_empty()));
         // The lead's own events still apply.
-        handle_msg(&f.state, from_lead(msg_pane(&f.agent, HookEvent::Stopped { last_message: None }, "%0")), &mut sink);
+        handle_msg(
+            &f.state,
+            from_lead(msg_pane(
+                &f.agent,
+                HookEvent::Stopped { last_message: None },
+                "%0",
+            )),
+            &mut sink,
+        );
         assert_eq!(lead_status(&f), Status::Done);
     }
 
@@ -1780,8 +2377,16 @@ mod tests {
     fn the_leads_own_new_session_after_clear_is_recorded() {
         let f = fixture();
         let mut sink = RecSink::default();
-        handle_msg(&f.state, from_lead(msg(&f.agent, session_start("s-1"))), &mut sink);
-        handle_msg(&f.state, from_lead(msg(&f.agent, session_start("s-2"))), &mut sink);
+        handle_msg(
+            &f.state,
+            from_lead(msg(&f.agent, session_start("s-1"))),
+            &mut sink,
+        );
+        handle_msg(
+            &f.state,
+            from_lead(msg(&f.agent, session_start("s-2"))),
+            &mut sink,
+        );
         assert_eq!(session_id(&f).as_deref(), Some("s-2"));
     }
 
@@ -1789,9 +2394,17 @@ mod tests {
     fn hooks_without_an_origin_are_still_the_leads() {
         let f = fixture();
         let mut sink = RecSink::default();
-        handle_msg(&f.state, from_lead(msg(&f.agent, session_start("s-1"))), &mut sink);
+        handle_msg(
+            &f.state,
+            from_lead(msg(&f.agent, session_start("s-1"))),
+            &mut sink,
+        );
         // An older hook binary (or spool file) sends no origin.
-        handle_msg(&f.state, msg(&f.agent, session_start("s-legacy")), &mut sink);
+        handle_msg(
+            &f.state,
+            msg(&f.agent, session_start("s-legacy")),
+            &mut sink,
+        );
         assert_eq!(session_id(&f).as_deref(), Some("s-legacy"));
     }
 
@@ -1801,11 +2414,27 @@ mod tests {
         // and the user ran another one.
         let f = fixture_of(AgentKind::Shell);
         let mut sink = RecSink::default();
-        handle_msg(&f.state, from_pid(msg(&f.agent, session_start("s-1")), 300, &[250, 50, 1]), &mut sink);
-        handle_msg(&f.state, from_pid(msg(&f.agent, session_start("s-2")), 400, &[250, 50, 1]), &mut sink);
+        handle_msg(
+            &f.state,
+            from_pid(msg(&f.agent, session_start("s-1")), 300, &[250, 50, 1]),
+            &mut sink,
+        );
+        handle_msg(
+            &f.state,
+            from_pid(msg(&f.agent, session_start("s-2")), 400, &[250, 50, 1]),
+            &mut sink,
+        );
         assert_eq!(session_id(&f).as_deref(), Some("s-2"));
         // And a claude nested in that one is not.
-        handle_msg(&f.state, from_pid(msg(&f.agent, session_start("s-3")), 500, &[450, 400, 250, 50, 1]), &mut sink);
+        handle_msg(
+            &f.state,
+            from_pid(
+                msg(&f.agent, session_start("s-3")),
+                500,
+                &[450, 400, 250, 50, 1],
+            ),
+            &mut sink,
+        );
         assert_eq!(session_id(&f).as_deref(), Some("s-2"));
     }
 
@@ -1814,9 +2443,21 @@ mod tests {
         // After an app restart the nested claude's hook may arrive first.
         let f = fixture();
         let mut sink = RecSink::default();
-        handle_msg(&f.state, from_nested(msg(&f.agent, session_start("s-foreign"))), &mut sink);
-        handle_msg(&f.state, from_lead(msg(&f.agent, session_start("s-lead"))), &mut sink);
-        handle_msg(&f.state, from_nested(msg(&f.agent, session_start("s-foreign"))), &mut sink);
+        handle_msg(
+            &f.state,
+            from_nested(msg(&f.agent, session_start("s-foreign"))),
+            &mut sink,
+        );
+        handle_msg(
+            &f.state,
+            from_lead(msg(&f.agent, session_start("s-lead"))),
+            &mut sink,
+        );
+        handle_msg(
+            &f.state,
+            from_nested(msg(&f.agent, session_start("s-foreign"))),
+            &mut sink,
+        );
         assert_eq!(session_id(&f).as_deref(), Some("s-lead"));
     }
 }

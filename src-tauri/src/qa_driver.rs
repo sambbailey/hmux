@@ -50,7 +50,10 @@ impl Default for QaResults {
 
 impl QaResults {
     pub fn new() -> QaResults {
-        QaResults { next: AtomicU64::new(1), waiting: Mutex::new(HashMap::new()) }
+        QaResults {
+            next: AtomicU64::new(1),
+            waiting: Mutex::new(HashMap::new()),
+        }
     }
 
     /// A fresh request id.
@@ -62,7 +65,11 @@ impl QaResults {
     pub fn begin(&self, id: u64) -> Pending<'_> {
         let (tx, rx) = channel();
         lock(&self.waiting).insert(id, tx);
-        Pending { results: self, id, rx }
+        Pending {
+            results: self,
+            id,
+            rx,
+        }
     }
 
     /// Hand a result from the page to its waiter; false when nobody waits
@@ -85,7 +92,9 @@ impl Pending<'_> {
     pub fn wait(self, timeout: Duration) -> Result<Value, EvalError> {
         match self.rx.recv_timeout(timeout) {
             Ok((true, v)) => Ok(v),
-            Ok((false, v)) => Err(EvalError::Js(v.as_str().map_or_else(|| v.to_string(), str::to_string))),
+            Ok((false, v)) => Err(EvalError::Js(
+                v.as_str().map_or_else(|| v.to_string(), str::to_string),
+            )),
             Err(_) => Err(EvalError::Timeout),
         }
     }
@@ -129,13 +138,21 @@ pub struct AppUi(pub tauri::AppHandle);
 impl Ui for AppUi {
     fn eval(&self, script: String) -> Result<(), String> {
         use tauri::Manager;
-        let w = self.0.get_webview_window("main").ok_or_else(|| "no main window".to_string())?;
+        let w = self
+            .0
+            .get_webview_window("main")
+            .ok_or_else(|| "no main window".to_string())?;
         w.eval(script).map_err(|e| e.to_string())
     }
 
     fn focus_agent(&self, agent_id: &str) {
         use tauri::Emitter;
-        let _ = self.0.emit("focus-agent", crate::hooks_runtime::AgentIdEvent { agent_id: agent_id.to_string() });
+        let _ = self.0.emit(
+            "focus-agent",
+            crate::hooks_runtime::AgentIdEvent {
+                agent_id: agent_id.to_string(),
+            },
+        );
     }
 
     fn quit_soon(&self) {
@@ -217,7 +234,8 @@ fn run_js(ui: &dyn Ui, results: &QaResults, js: String, timeout: Duration) -> Re
     let id = results.next_id();
     // Registered before the script runs, so a fast answer cannot be missed.
     let pending = results.begin(id);
-    ui.eval(eval_script(id, &js)).map_err(|e| ("unsupported", e))?;
+    ui.eval(eval_script(id, &js))
+        .map_err(|e| ("unsupported", e))?;
     pending.wait(timeout).map_err(|e| match e {
         EvalError::Js(m) => ("js_error", m),
         EvalError::Timeout => ("timeout", "no result from the page in time".to_string()),
@@ -225,7 +243,12 @@ fn run_js(ui: &dyn Ui, results: &QaResults, js: String, timeout: Duration) -> Re
 }
 
 /// A driver-helper call; its `{error}` results become error codes.
-fn run_helper(ui: &dyn Ui, results: &QaResults, call: String, timeout: Duration) -> Result<Value, Fail> {
+fn run_helper(
+    ui: &dyn Ui,
+    results: &QaResults,
+    call: String,
+    timeout: Duration,
+) -> Result<Value, Fail> {
     let v = run_js(ui, results, call, timeout)?;
     match v.get("error").and_then(Value::as_str) {
         Some("not_found") => fail("not_found", "nothing matched"),
@@ -243,14 +266,24 @@ fn click(ui: &dyn Ui, results: &QaResults, args: &Value, timeout: Duration) -> R
         return fail("bad_args", "selector is required");
     };
     let index = args.get("index").and_then(Value::as_u64).unwrap_or(0);
-    run_helper(ui, results, format!("window.__hmuxQa.click({}, {index})", json_str(sel)), timeout)
+    run_helper(
+        ui,
+        results,
+        format!("window.__hmuxQa.click({}, {index})", json_str(sel)),
+        timeout,
+    )
 }
 
 fn text(ui: &dyn Ui, results: &QaResults, args: &Value, timeout: Duration) -> Result<Value, Fail> {
     let Some(sel) = str_arg(args, "selector") else {
         return fail("bad_args", "selector is required");
     };
-    run_helper(ui, results, format!("window.__hmuxQa.text({})", json_str(sel)), timeout)
+    run_helper(
+        ui,
+        results,
+        format!("window.__hmuxQa.text({})", json_str(sel)),
+        timeout,
+    )
 }
 
 fn key(ui: &dyn Ui, results: &QaResults, args: &Value, timeout: Duration) -> Result<Value, Fail> {
@@ -267,7 +300,12 @@ fn key(ui: &dyn Ui, results: &QaResults, args: &Value, timeout: Duration) -> Res
     if let Some(sel) = str_arg(args, "selector") {
         opts.insert("selector".into(), json!(sel));
     }
-    run_helper(ui, results, format!("window.__hmuxQa.key({})", Value::Object(opts)), timeout)
+    run_helper(
+        ui,
+        results,
+        format!("window.__hmuxQa.key({})", Value::Object(opts)),
+        timeout,
+    )
 }
 
 fn add_project(state: &AppState, args: &Value, sink: &mut impl EventSink) -> Result<Value, Fail> {
@@ -281,7 +319,9 @@ fn add_project(state: &AppState, args: &Value, sink: &mut impl EventSink) -> Res
         .create_workspace(str_arg(args, "name").unwrap_or(""), Path::new(path), sink)
         .map_err(|e| ("bad_args", format!("{e:#}")))?;
     let store = lock(&state.store);
-    let w = store.workspace(&id).ok_or(("not_found", "project vanished".to_string()))?;
+    let w = store
+        .workspace(&id)
+        .ok_or(("not_found", "project vanished".to_string()))?;
     serde_json::to_value(WorkspaceDto::of(&store, w)).map_err(|e| ("error", e.to_string()))
 }
 
@@ -297,7 +337,12 @@ fn new_agent(state: &AppState, args: &Value, sink: &mut impl EventSink) -> Resul
         "claude" => AgentKind::Claude,
         "shell" => AgentKind::Shell,
         "acp" => AgentKind::Acp,
-        other => return fail("bad_args", format!("kind must be claude, shell or acp, not {other}")),
+        other => {
+            return fail(
+                "bad_args",
+                format!("kind must be claude, shell or acp, not {other}"),
+            )
+        }
     };
     let name = match str_arg(args, "name") {
         Some(n) => Some(validate_agent_name(n).map_err(|e| ("bad_args", format!("{e:#}")))?),
@@ -308,7 +353,9 @@ fn new_agent(state: &AppState, args: &Value, sink: &mut impl EventSink) -> Resul
         .map_err(|e| ("tmux", format!("{e:#}")))?;
     sink.workspaces_changed();
     let store = lock(&state.store);
-    let a = store.agent(&id).ok_or(("not_found", "agent vanished".to_string()))?;
+    let a = store
+        .agent(&id)
+        .ok_or(("not_found", "agent vanished".to_string()))?;
     serde_json::to_value(AgentDto::from(a)).map_err(|e| ("error", e.to_string()))
 }
 
@@ -325,7 +372,8 @@ fn existing_agent(state: &AppState, args: &Value) -> Result<AgentId, Fail> {
 
 fn restart_agent(state: &AppState, args: &Value, sink: &mut impl EventSink) -> Result<Value, Fail> {
     let id = existing_agent(state, args)?;
-    crate::commands::restart_agent_for(state, &id.0, sink).map_err(|e| ("tmux", format!("{e:#}")))?;
+    crate::commands::restart_agent_for(state, &id.0, sink)
+        .map_err(|e| ("tmux", format!("{e:#}")))?;
     Ok(json!({}))
 }
 
@@ -365,7 +413,10 @@ mod tests {
         let start = Instant::now();
         assert_eq!(p.wait(Duration::from_millis(100)), Err(EvalError::Timeout));
         assert!(start.elapsed() < Duration::from_secs(1));
-        assert!(!r.deliver(1, true, json!(1)), "late result after the timeout is dropped");
+        assert!(
+            !r.deliver(1, true, json!(1)),
+            "late result after the timeout is dropped"
+        );
     }
 
     #[test]
@@ -380,7 +431,10 @@ mod tests {
         let r = QaResults::new();
         let p = r.begin(2);
         r.deliver(2, false, json!("ReferenceError: x is not defined"));
-        assert_eq!(p.wait(Duration::from_secs(1)), Err(EvalError::Js("ReferenceError: x is not defined".into())));
+        assert_eq!(
+            p.wait(Duration::from_secs(1)),
+            Err(EvalError::Js("ReferenceError: x is not defined".into()))
+        );
     }
 
     #[test]
@@ -415,7 +469,10 @@ mod tests {
         let js = "'\"\\\n</script>`${x}";
         let s = eval_script(1, js);
         let lit = serde_json::to_string(js).unwrap();
-        assert!(s.contains(&lit), "code is embedded only as a JSON string literal");
+        assert!(
+            s.contains(&lit),
+            "code is embedded only as a JSON string literal"
+        );
     }
 
     #[test]
@@ -440,17 +497,47 @@ mod tests {
             let f = dir.path().join("t.js");
             std::fs::write(&f, harness(js)).unwrap();
             let out = std::process::Command::new("node").arg(&f).output().unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         };
-        assert_eq!(run("1 + 1"), r#"["qa_result",{"id":4,"ok":true,"value":2}]"#);
-        assert_eq!(run("Promise.resolve({a: [1, 'x']})"), r#"["qa_result",{"id":4,"ok":true,"value":{"a":[1,"x"]}}]"#);
-        assert_eq!(run("undefined"), r#"["qa_result",{"id":4,"ok":true,"value":null}]"#);
-        assert_eq!(run("(() => {})"), r#"["qa_result",{"id":4,"ok":true,"value":null}]"#, "functions are not JSON");
-        assert_eq!(run("const o = {}; o.o = o; o"), r#"["qa_result",{"id":4,"ok":true,"value":null}]"#, "circular");
-        assert_eq!(run("throw new Error('boom')"), r#"["qa_result",{"id":4,"ok":false,"value":"boom"}]"#);
-        assert_eq!(run("nope_not_defined"), r#"["qa_result",{"id":4,"ok":false,"value":"nope_not_defined is not defined"}]"#);
-        assert_eq!(run("Promise.reject(new Error('late'))"), r#"["qa_result",{"id":4,"ok":false,"value":"late"}]"#);
+        assert_eq!(
+            run("1 + 1"),
+            r#"["qa_result",{"id":4,"ok":true,"value":2}]"#
+        );
+        assert_eq!(
+            run("Promise.resolve({a: [1, 'x']})"),
+            r#"["qa_result",{"id":4,"ok":true,"value":{"a":[1,"x"]}}]"#
+        );
+        assert_eq!(
+            run("undefined"),
+            r#"["qa_result",{"id":4,"ok":true,"value":null}]"#
+        );
+        assert_eq!(
+            run("(() => {})"),
+            r#"["qa_result",{"id":4,"ok":true,"value":null}]"#,
+            "functions are not JSON"
+        );
+        assert_eq!(
+            run("const o = {}; o.o = o; o"),
+            r#"["qa_result",{"id":4,"ok":true,"value":null}]"#,
+            "circular"
+        );
+        assert_eq!(
+            run("throw new Error('boom')"),
+            r#"["qa_result",{"id":4,"ok":false,"value":"boom"}]"#
+        );
+        assert_eq!(
+            run("nope_not_defined"),
+            r#"["qa_result",{"id":4,"ok":false,"value":"nope_not_defined is not defined"}]"#
+        );
+        assert_eq!(
+            run("Promise.reject(new Error('late'))"),
+            r#"["qa_result",{"id":4,"ok":false,"value":"late"}]"#
+        );
     }
 
     // ---- op handlers ----
@@ -564,7 +651,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::at(dir.path());
         paths.ensure().unwrap();
-        let socket = format!("hmux-test-qa-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst));
+        let socket = format!(
+            "hmux-test-qa-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        );
         let tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
         let mut store = Store::load(&paths.store).unwrap();
         let ws = store.add_workspace("p", dir.path()).unwrap().0;
@@ -574,14 +665,26 @@ mod tests {
             .spawn_agent(&ws, Some("boss"), Some(vec!["sleep".into(), "60".into()]))
             .unwrap()
             .0;
-        Fx { state, results: Arc::new(QaResults::new()), ws, agent, dir }
+        Fx {
+            state,
+            results: Arc::new(QaResults::new()),
+            ws,
+            agent,
+            dir,
+        }
     }
 
     fn call(f: &Fx, ui: &FakeUi, op: &str, args: Value) -> (Option<Response>, Sink) {
         call_t(f, ui, op, args, Duration::from_secs(2))
     }
 
-    fn call_t(f: &Fx, ui: &FakeUi, op: &str, args: Value, timeout: Duration) -> (Option<Response>, Sink) {
+    fn call_t(
+        f: &Fx,
+        ui: &FakeUi,
+        op: &str,
+        args: Value,
+        timeout: Duration,
+    ) -> (Option<Response>, Sink) {
         let mut sink = Sink::default();
         let req = Request {
             v: PROTOCOL_VERSION,
@@ -592,7 +695,10 @@ mod tests {
             pane: None,
             session_id: None,
         };
-        (handle_with_timeout(ui, &f.state, &f.results, req, &mut sink, timeout), sink)
+        (
+            handle_with_timeout(ui, &f.state, &f.results, req, &mut sink, timeout),
+            sink,
+        )
     }
 
     fn ok(r: Option<Response>) -> Value {
@@ -618,7 +724,10 @@ mod tests {
     fn eval_returns_the_delivered_value() {
         let f = fx();
         let ui = FakeUi::new(f.results.clone(), Some((true, json!({"n": 2}))));
-        assert_eq!(ok(call(&f, &ui, "qa.eval", json!({"js": "1+1"})).0), json!({"n": 2}));
+        assert_eq!(
+            ok(call(&f, &ui, "qa.eval", json!({"js": "1+1"})).0),
+            json!({"n": 2})
+        );
         assert_eq!(ui.last_call(), "1+1");
     }
 
@@ -627,14 +736,19 @@ mod tests {
         let f = fx();
         let ui = FakeUi::new(f.results.clone(), None);
         assert_eq!(code(call(&f, &ui, "qa.eval", json!({})).0), "bad_args");
-        assert_eq!(code(call(&f, &ui, "qa.eval", json!({"js": 3})).0), "bad_args");
+        assert_eq!(
+            code(call(&f, &ui, "qa.eval", json!({"js": 3})).0),
+            "bad_args"
+        );
     }
 
     #[test]
     fn eval_js_error_code() {
         let f = fx();
         let ui = FakeUi::new(f.results.clone(), Some((false, json!("boom"))));
-        let r = call(&f, &ui, "qa.eval", json!({"js": "throw 1"})).0.unwrap();
+        let r = call(&f, &ui, "qa.eval", json!({"js": "throw 1"}))
+            .0
+            .unwrap();
         assert_eq!(r.error.as_ref().unwrap().code, "js_error");
         assert_eq!(r.error.unwrap().message, "boom");
     }
@@ -644,7 +758,13 @@ mod tests {
         let f = fx();
         let ui = FakeUi::new(f.results.clone(), None);
         let start = Instant::now();
-        let (r, _) = call_t(&f, &ui, "qa.eval", json!({"js": "new Promise(()=>{})"}), Duration::from_millis(150));
+        let (r, _) = call_t(
+            &f,
+            &ui,
+            "qa.eval",
+            json!({"js": "new Promise(()=>{})"}),
+            Duration::from_millis(150),
+        );
         assert_eq!(code(r), "timeout");
         assert!(start.elapsed() < Duration::from_secs(1));
     }
@@ -654,35 +774,65 @@ mod tests {
         let f = fx();
         let ui = FakeUi::new(f.results.clone(), None);
         ui.eval_error.store(true, Ordering::SeqCst);
-        assert_eq!(code(call(&f, &ui, "qa.eval", json!({"js": "1"})).0), "unsupported");
-        assert_eq!(code(call(&f, &ui, "qa.click", json!({"selector": "a"})).0), "unsupported");
+        assert_eq!(
+            code(call(&f, &ui, "qa.eval", json!({"js": "1"})).0),
+            "unsupported"
+        );
+        assert_eq!(
+            code(call(&f, &ui, "qa.click", json!({"selector": "a"})).0),
+            "unsupported"
+        );
     }
 
     #[test]
     fn click_builds_a_helper_call_with_json_args() {
         let f = fx();
         let ui = FakeUi::new(f.results.clone(), Some((true, json!({"clicked": true}))));
-        let d = ok(call(&f, &ui, "qa.click", json!({"selector": "button[title=\"a'b\"]", "index": 2})).0);
+        let d = ok(call(
+            &f,
+            &ui,
+            "qa.click",
+            json!({"selector": "button[title=\"a'b\"]", "index": 2}),
+        )
+        .0);
         assert_eq!(d, json!({"clicked": true}));
         let s = ui.last_call();
         assert!(s.contains("window.__hmuxQa.click("), "{s}");
-        assert!(s.contains(&serde_json::to_string("button[title=\"a'b\"]").unwrap()), "selector as a JSON string");
+        assert!(
+            s.contains(&serde_json::to_string("button[title=\"a'b\"]").unwrap()),
+            "selector as a JSON string"
+        );
         assert!(s.contains(", 2)"), "{s}");
     }
 
     #[test]
     fn click_helper_not_found_maps_to_not_found() {
         let f = fx();
-        let ui = FakeUi::new(f.results.clone(), Some((true, json!({"error": "not_found"}))));
-        assert_eq!(code(call(&f, &ui, "qa.click", json!({"selector": ".x"})).0), "not_found");
+        let ui = FakeUi::new(
+            f.results.clone(),
+            Some((true, json!({"error": "not_found"}))),
+        );
+        assert_eq!(
+            code(call(&f, &ui, "qa.click", json!({"selector": ".x"})).0),
+            "not_found"
+        );
     }
 
     #[test]
     fn click_bad_selector_maps_to_bad_args() {
         let f = fx();
-        let ui = FakeUi::new(f.results.clone(), Some((true, json!({"error": "bad_selector"}))));
-        assert_eq!(code(call(&f, &ui, "qa.click", json!({"selector": "##"})).0), "bad_args");
-        assert_eq!(code(call(&f, &ui, "qa.text", json!({"selector": "##"})).0), "bad_args");
+        let ui = FakeUi::new(
+            f.results.clone(),
+            Some((true, json!({"error": "bad_selector"}))),
+        );
+        assert_eq!(
+            code(call(&f, &ui, "qa.click", json!({"selector": "##"})).0),
+            "bad_args"
+        );
+        assert_eq!(
+            code(call(&f, &ui, "qa.text", json!({"selector": "##"})).0),
+            "bad_args"
+        );
     }
 
     #[test]
@@ -692,7 +842,10 @@ mod tests {
         assert_eq!(code(call(&f, &ui, "qa.click", json!({})).0), "bad_args");
         assert_eq!(code(call(&f, &ui, "qa.text", json!({})).0), "bad_args");
         assert_eq!(code(call(&f, &ui, "qa.key", json!({})).0), "bad_args");
-        assert!(ui.scripts.lock().unwrap().is_empty(), "nothing reached the page");
+        assert!(
+            ui.scripts.lock().unwrap().is_empty(),
+            "nothing reached the page"
+        );
     }
 
     #[test]
@@ -701,7 +854,10 @@ mod tests {
         let rows = json!([{"text": "High", "title": null, "ariaLabel": "Effort: High", "ariaSelected": null,
             "ariaExpanded": "false", "className": "hmx-pill", "disabled": false}]);
         let ui = FakeUi::new(f.results.clone(), Some((true, rows.clone())));
-        assert_eq!(ok(call(&f, &ui, "qa.text", json!({"selector": ".effort-btn"})).0), rows);
+        assert_eq!(
+            ok(call(&f, &ui, "qa.text", json!({"selector": ".effort-btn"})).0),
+            rows
+        );
         assert!(ui.last_call().contains("window.__hmuxQa.text("));
     }
 
@@ -709,11 +865,22 @@ mod tests {
     fn key_passes_modifiers() {
         let f = fx();
         let ui = FakeUi::new(f.results.clone(), Some((true, json!({"dispatched": true}))));
-        let d = ok(call(&f, &ui, "qa.key", json!({"key": "t", "meta": true, "shift": true, "selector": "body"})).0);
+        let d = ok(call(
+            &f,
+            &ui,
+            "qa.key",
+            json!({"key": "t", "meta": true, "shift": true, "selector": "body"}),
+        )
+        .0);
         assert_eq!(d, json!({"dispatched": true}));
         let s = ui.last_call();
         assert!(s.contains("window.__hmuxQa.key("), "{s}");
-        for needle in ["\"key\":\"t\"", "\"meta\":true", "\"shift\":true", "\"selector\":\"body\""] {
+        for needle in [
+            "\"key\":\"t\"",
+            "\"meta\":true",
+            "\"shift\":true",
+            "\"selector\":\"body\"",
+        ] {
             assert!(s.contains(needle), "{needle} in {s}");
         }
     }
@@ -732,13 +899,21 @@ mod tests {
         let f = fx();
         let ui = FakeUi::new(f.results.clone(), None);
         let other = tempfile::tempdir().unwrap();
-        let (r, sink) = call(&f, &ui, "qa.add_project", json!({"path": other.path(), "name": "second"}));
+        let (r, sink) = call(
+            &f,
+            &ui,
+            "qa.add_project",
+            json!({"path": other.path(), "name": "second"}),
+        );
         let d = ok(r);
         assert_eq!(d["name"], "second");
         assert!(sink.changed >= 1, "UI told to refetch");
         let st = ok(call(&f, &ui, "qa.state", json!({})).0);
         assert_eq!(st["workspaces"].as_array().unwrap().len(), 2);
-        assert_eq!(st["selectedWorkspaceId"], d["id"], "the new project is selected");
+        assert_eq!(
+            st["selectedWorkspaceId"], d["id"],
+            "the new project is selected"
+        );
     }
 
     #[test]
@@ -746,47 +921,130 @@ mod tests {
         let f = fx();
         let ui = FakeUi::new(f.results.clone(), None);
         let gone = f.dir.path().join("nope");
-        assert_eq!(code(call(&f, &ui, "qa.add_project", json!({"path": gone})).0), "bad_args");
-        assert_eq!(code(call(&f, &ui, "qa.add_project", json!({"path": gone, "name": "x"})).0), "bad_args");
-        assert_eq!(code(call(&f, &ui, "qa.add_project", json!({})).0), "bad_args");
+        assert_eq!(
+            code(call(&f, &ui, "qa.add_project", json!({"path": gone})).0),
+            "bad_args"
+        );
+        assert_eq!(
+            code(
+                call(
+                    &f,
+                    &ui,
+                    "qa.add_project",
+                    json!({"path": gone, "name": "x"})
+                )
+                .0
+            ),
+            "bad_args"
+        );
+        assert_eq!(
+            code(call(&f, &ui, "qa.add_project", json!({})).0),
+            "bad_args"
+        );
     }
 
     #[test]
     fn new_agent_shell_creates_a_tab() {
         let f = fx();
         let ui = FakeUi::new(f.results.clone(), None);
-        let d = ok(call(&f, &ui, "qa.new_agent", json!({"workspace_id": f.ws.0, "kind": "shell", "name": "qa-tab"})).0);
-        assert_eq!((d["name"].as_str(), d["kind"].as_str()), (Some("qa-tab"), Some("shell")));
-        assert!(lock(&f.state.store).agent(&hmux_core::ids::AgentId(d["id"].as_str().unwrap().into())).is_some());
+        let d = ok(call(
+            &f,
+            &ui,
+            "qa.new_agent",
+            json!({"workspace_id": f.ws.0, "kind": "shell", "name": "qa-tab"}),
+        )
+        .0);
+        assert_eq!(
+            (d["name"].as_str(), d["kind"].as_str()),
+            (Some("qa-tab"), Some("shell"))
+        );
+        assert!(lock(&f.state.store)
+            .agent(&hmux_core::ids::AgentId(d["id"].as_str().unwrap().into()))
+            .is_some());
     }
 
     #[test]
     fn new_agent_rejects_bad_input() {
         let f = fx();
         let ui = FakeUi::new(f.results.clone(), None);
-        assert_eq!(code(call(&f, &ui, "qa.new_agent", json!({"workspace_id": "nope", "kind": "shell"})).0), "not_found");
-        assert_eq!(code(call(&f, &ui, "qa.new_agent", json!({"workspace_id": f.ws.0, "kind": "weird"})).0), "bad_args");
-        assert_eq!(code(call(&f, &ui, "qa.new_agent", json!({"workspace_id": f.ws.0, "kind": "shell", "name": "a\nb"})).0), "bad_args");
-        assert_eq!(code(call(&f, &ui, "qa.new_agent", json!({"kind": "shell"})).0), "bad_args");
+        assert_eq!(
+            code(
+                call(
+                    &f,
+                    &ui,
+                    "qa.new_agent",
+                    json!({"workspace_id": "nope", "kind": "shell"})
+                )
+                .0
+            ),
+            "not_found"
+        );
+        assert_eq!(
+            code(
+                call(
+                    &f,
+                    &ui,
+                    "qa.new_agent",
+                    json!({"workspace_id": f.ws.0, "kind": "weird"})
+                )
+                .0
+            ),
+            "bad_args"
+        );
+        assert_eq!(
+            code(
+                call(
+                    &f,
+                    &ui,
+                    "qa.new_agent",
+                    json!({"workspace_id": f.ws.0, "kind": "shell", "name": "a\nb"})
+                )
+                .0
+            ),
+            "bad_args"
+        );
+        assert_eq!(
+            code(call(&f, &ui, "qa.new_agent", json!({"kind": "shell"})).0),
+            "bad_args"
+        );
     }
 
     #[test]
     fn restart_agent_unknown_is_not_found() {
         let f = fx();
         let ui = FakeUi::new(f.results.clone(), None);
-        assert_eq!(code(call(&f, &ui, "qa.restart_agent", json!({"agent_id": "nope"})).0), "not_found");
-        assert_eq!(code(call(&f, &ui, "qa.restart_agent", json!({})).0), "bad_args");
+        assert_eq!(
+            code(call(&f, &ui, "qa.restart_agent", json!({"agent_id": "nope"})).0),
+            "not_found"
+        );
+        assert_eq!(
+            code(call(&f, &ui, "qa.restart_agent", json!({})).0),
+            "bad_args"
+        );
     }
 
     #[test]
     fn restart_agent_restarts_a_shell_tab() {
         let f = fx();
         let ui = FakeUi::new(f.results.clone(), None);
-        let d = ok(call(&f, &ui, "qa.new_agent", json!({"workspace_id": f.ws.0, "kind": "shell", "name": "r"})).0);
+        let d = ok(call(
+            &f,
+            &ui,
+            "qa.new_agent",
+            json!({"workspace_id": f.ws.0, "kind": "shell", "name": "r"}),
+        )
+        .0);
         let id = d["id"].as_str().unwrap();
         ok(call(&f, &ui, "qa.restart_agent", json!({"agent_id": id})).0);
-        let session = lock(&f.state.store).agent(&hmux_core::ids::AgentId(id.into())).unwrap().session.clone();
-        assert!(f.state.tmux.has_session(&session).unwrap(), "the tab is running again");
+        let session = lock(&f.state.store)
+            .agent(&hmux_core::ids::AgentId(id.into()))
+            .unwrap()
+            .session
+            .clone();
+        assert!(
+            f.state.tmux.has_session(&session).unwrap(),
+            "the tab is running again"
+        );
     }
 
     #[test]
@@ -795,7 +1053,10 @@ mod tests {
         let ui = FakeUi::new(f.results.clone(), None);
         ok(call(&f, &ui, "qa.select_agent", json!({"agent_id": f.agent})).0);
         assert_eq!(*ui.focused.lock().unwrap(), vec![f.agent.clone()]);
-        assert_eq!(code(call(&f, &ui, "qa.select_agent", json!({"agent_id": "nope"})).0), "not_found");
+        assert_eq!(
+            code(call(&f, &ui, "qa.select_agent", json!({"agent_id": "nope"})).0),
+            "not_found"
+        );
     }
 
     #[test]

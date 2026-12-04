@@ -228,12 +228,20 @@ fn commits_list_and_commit_changes() {
     assert_eq!(c.commits[0].hash, second);
     assert_eq!(c.commits[0].subject, "second");
     assert_eq!(
-        (c.commits[0].files, c.commits[0].additions, c.commits[0].deletions),
+        (
+            c.commits[0].files,
+            c.commits[0].additions,
+            c.commits[0].deletions
+        ),
         (2, 2, 0)
     );
     assert_eq!(c.commits[1].hash, first);
     assert_eq!(
-        (c.commits[1].files, c.commits[1].additions, c.commits[1].deletions),
+        (
+            c.commits[1].files,
+            c.commits[1].additions,
+            c.commits[1].deletions
+        ),
         (1, 2, 0)
     );
     assert!(c.commits[0].time_secs > 0);
@@ -316,7 +324,12 @@ fn dto_maps_blocked_kind_and_creator() {
     t.created_by = CreatedBy::User;
     assert_eq!(ticket_dto(&t, None, false, None).created_by_label, None);
     t.created_by = CreatedBy::Chat;
-    assert_eq!(ticket_dto(&t, None, false, None).created_by_label.as_deref(), Some("chat"));
+    assert_eq!(
+        ticket_dto(&t, None, false, None)
+            .created_by_label
+            .as_deref(),
+        Some("chat")
+    );
     let v = serde_json::to_value(&d).unwrap();
     assert_eq!(v["createdByLabel"], "T-2");
     assert_eq!(v["blockedKind"], "ask");
@@ -507,12 +520,19 @@ fn confirm_dto_fields() {
         project: "w1".into(),
         ticket_id: 4,
         ticket_title: "Fix it".into(),
-        action: ConfirmAction::SendBack { notes: "more tests".into() },
+        action: ConfirmAction::SendBack {
+            notes: "more tests".into(),
+        },
         expires_ms: 99,
     };
     let d = confirm_dto(&r);
-    assert_eq!((d.action.as_str(), d.notes.as_deref(), d.to.as_deref()), ("send_back", Some("more tests"), None));
-    r.action = ConfirmAction::Move { to: TicketState::Review };
+    assert_eq!(
+        (d.action.as_str(), d.notes.as_deref(), d.to.as_deref()),
+        ("send_back", Some("more tests"), None)
+    );
+    r.action = ConfirmAction::Move {
+        to: TicketState::Review,
+    };
     let v = serde_json::to_value(confirm_dto(&r)).unwrap();
     assert_eq!(v["action"], "move");
     assert_eq!(v["to"], "review");
@@ -568,7 +588,10 @@ fn active_ms_excludes_blocked_and_review() {
 fn active_ms_none_without_working_time() {
     assert_eq!(active_ms(&[]), None);
     assert_eq!(active_ms(&[state_ev(5, "done")]), None);
-    let other = EventRow { kind: "approve".into(), ..state_ev(9, "in_progress") };
+    let other = EventRow {
+        kind: "approve".into(),
+        ..state_ev(9, "in_progress")
+    };
     assert_eq!(active_ms(&[other]), None);
 }
 

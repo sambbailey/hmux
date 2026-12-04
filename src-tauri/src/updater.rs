@@ -130,7 +130,10 @@ pub fn note_launch(app: &AppHandle, data_dir: &Path) {
         return;
     };
     eventlog::log(format!("updated to {v}"));
-    *app.state::<Pending>().just_updated.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
+    *app.state::<Pending>()
+        .just_updated
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(v);
 }
 
 fn check_once(app: &AppHandle) {
@@ -173,7 +176,11 @@ pub fn update_available(state: State<'_, Pending>) -> Option<UpdateDto> {
 /// The version this launch was updated to, once: the UI shows a toast for it.
 #[tauri::command]
 pub fn updated_to_version(state: State<'_, Pending>) -> Option<String> {
-    state.just_updated.lock().unwrap_or_else(|e| e.into_inner()).take()
+    state
+        .just_updated
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
 }
 
 /// Download and install the newest update, then relaunch. Only returns on
@@ -200,13 +207,19 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
     }
     // The cached update may be hours old: ask again, so a release made since
     // the last check is the one installed.
-    let cached = state.update.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let cached = state
+        .update
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let fresh = match app.updater() {
         Ok(u) => u.check().await.map_err(|e| e.to_string()),
         Err(e) => Err(e.to_string()),
     };
     if let Err(e) = &fresh {
-        eventlog::log(format!("update re-check failed ({e}): using the cached update"));
+        eventlog::log(format!(
+            "update re-check failed ({e}): using the cached update"
+        ));
     }
     let update = match pick_update(cached, fresh) {
         Ok(u) => u,
@@ -219,9 +232,13 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
     eventlog::log(format!("installing update {}", update.version));
     let result = async {
         // `download` checks the signature against plugins.updater.pubkey.
-        let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+        let bytes = update
+            .download(|_, _| {}, || {})
+            .await
+            .map_err(|e| e.to_string())?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let bundle = bundle_of(&exe).ok_or_else(|| format!("{} is not inside an .app", exe.display()))?;
+        let bundle =
+            bundle_of(&exe).ok_or_else(|| format!("{} is not inside an .app", exe.display()))?;
         tauri::async_runtime::spawn_blocking(move || install_in_place(&bytes, &bundle))
             .await
             .map_err(|e| e.to_string())?
@@ -297,7 +314,10 @@ fn install_in_place(tarball: &[u8], bundle: &Path) -> std::io::Result<()> {
         if out.status.success() {
             return Ok(());
         }
-        Err(Error::other(format!("{c:?} failed: {}", String::from_utf8_lossy(&out.stderr).trim())))
+        Err(Error::other(format!(
+            "{c:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
     }
     // Unique per call (not just per process): two installs must never share it.
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -310,7 +330,11 @@ fn install_in_place(tarball: &[u8], bundle: &Path) -> std::io::Result<()> {
         std::fs::write(&tgz, tarball)?;
         let unpacked = work.join("new");
         std::fs::create_dir(&unpacked)?;
-        run(Command::new("/usr/bin/tar").arg("-xzf").arg(&tgz).arg("-C").arg(&unpacked))?;
+        run(Command::new("/usr/bin/tar")
+            .arg("-xzf")
+            .arg(&tgz)
+            .arg("-C")
+            .arg(&unpacked))?;
         let new_app = std::fs::read_dir(&unpacked)?
             .filter_map(Result::ok)
             .map(|e| e.path())
@@ -322,7 +346,10 @@ fn install_in_place(tarball: &[u8], bundle: &Path) -> std::io::Result<()> {
         from.push("/");
         let mut to = bundle.as_os_str().to_owned();
         to.push("/");
-        run(Command::new("/usr/bin/rsync").args(["-a", "--delete", "--checksum"]).arg(from).arg(to))
+        run(Command::new("/usr/bin/rsync")
+            .args(["-a", "--delete", "--checksum"])
+            .arg(from)
+            .arg(to))
     })();
     let _ = std::fs::remove_dir_all(&work);
     result
@@ -377,9 +404,21 @@ mod tests {
         std::fs::create_dir_all(src.join("hmux.app/Contents/MacOS")).unwrap();
         std::fs::write(src.join("hmux.app/Contents/Info.plist"), "v2").unwrap();
         std::fs::write(src.join("hmux.app/Contents/MacOS/hmux"), "bin2").unwrap();
-        std::fs::set_permissions(src.join("hmux.app/Contents/MacOS/hmux"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(
+            src.join("hmux.app/Contents/MacOS/hmux"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
         let tgz = dir.path().join("u.tar.gz");
-        assert!(std::process::Command::new("/usr/bin/tar").arg("-czf").arg(&tgz).arg("-C").arg(&src).arg("hmux.app").status().unwrap().success());
+        assert!(std::process::Command::new("/usr/bin/tar")
+            .arg("-czf")
+            .arg(&tgz)
+            .arg("-C")
+            .arg(&src)
+            .arg("hmux.app")
+            .status()
+            .unwrap()
+            .success());
         // The installed version, with a file the new one no longer has.
         let app = dir.path().join("Applications/hmux.app");
         std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
@@ -391,10 +430,27 @@ mod tests {
         install_in_place(&std::fs::read(&tgz).unwrap(), &app).unwrap();
 
         assert_eq!(std::fs::metadata(&app).unwrap().ino(), ino, "same folder");
-        assert_eq!(std::fs::read_to_string(app.join("Contents/Info.plist")).unwrap(), "v2");
-        assert_eq!(std::fs::read_to_string(app.join("Contents/MacOS/hmux")).unwrap(), "bin2");
-        assert!(std::fs::metadata(app.join("Contents/MacOS/hmux")).unwrap().permissions().mode() & 0o111 != 0, "still executable");
-        assert!(!app.join("Contents/old.txt").exists(), "stale files removed");
+        assert_eq!(
+            std::fs::read_to_string(app.join("Contents/Info.plist")).unwrap(),
+            "v2"
+        );
+        assert_eq!(
+            std::fs::read_to_string(app.join("Contents/MacOS/hmux")).unwrap(),
+            "bin2"
+        );
+        assert!(
+            std::fs::metadata(app.join("Contents/MacOS/hmux"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o111
+                != 0,
+            "still executable"
+        );
+        assert!(
+            !app.join("Contents/old.txt").exists(),
+            "stale files removed"
+        );
     }
 
     #[test]
@@ -413,14 +469,20 @@ mod tests {
     fn relaunch_waits_for_the_old_process_to_exit() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("launched");
-        let mut old = std::process::Command::new("/bin/sleep").arg("1").spawn().unwrap();
+        let mut old = std::process::Command::new("/bin/sleep")
+            .arg("1")
+            .spawn()
+            .unwrap();
         relaunch_after_exit(old.id(), Path::new("/usr/bin/touch"), &marker).unwrap();
         std::thread::sleep(Duration::from_millis(400));
         assert!(!marker.exists(), "launched while the old process still ran");
         old.wait().unwrap();
         let start = std::time::Instant::now();
         while !marker.exists() {
-            assert!(start.elapsed() < Duration::from_secs(5), "never launched after exit");
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "never launched after exit"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -435,7 +497,10 @@ mod tests {
 
     #[test]
     fn install_falls_back_to_the_cached_update_when_the_check_fails() {
-        assert_eq!(pick_update(Some("0.3.7"), Err("offline".into())), Ok("0.3.7"));
+        assert_eq!(
+            pick_update(Some("0.3.7"), Err("offline".into())),
+            Ok("0.3.7")
+        );
         assert!(pick_update::<&str>(None, Err("offline".into())).is_err());
     }
 
@@ -447,11 +512,23 @@ mod tests {
 
     #[test]
     fn updated_to_reports_only_a_newer_version_than_last_run() {
-        assert_eq!(updated_to(None, "0.3.8"), None, "first run: nothing to compare");
+        assert_eq!(
+            updated_to(None, "0.3.8"),
+            None,
+            "first run: nothing to compare"
+        );
         assert_eq!(updated_to(Some("0.3.8"), "0.3.8"), None);
         assert_eq!(updated_to(Some("0.3.7"), "0.3.8").as_deref(), Some("0.3.8"));
-        assert_eq!(updated_to(Some("0.3.9"), "0.3.10").as_deref(), Some("0.3.10"), "numeric, not text");
-        assert_eq!(updated_to(Some("0.3.8"), "0.3.7"), None, "a downgrade is not an update");
+        assert_eq!(
+            updated_to(Some("0.3.9"), "0.3.10").as_deref(),
+            Some("0.3.10"),
+            "numeric, not text"
+        );
+        assert_eq!(
+            updated_to(Some("0.3.8"), "0.3.7"),
+            None,
+            "a downgrade is not an update"
+        );
         assert_eq!(updated_to(Some("junk"), "0.3.8"), None);
     }
 

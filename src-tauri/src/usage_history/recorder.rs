@@ -106,7 +106,12 @@ mod tests {
     }
 
     fn usage(five: Option<(f64, Option<u64>)>, seven: Option<(f64, Option<u64>)>) -> Usage {
-        Usage { five_hour: win(five), seven_day: win(seven), observed_ms: T0, source: UsageSource::Statusline }
+        Usage {
+            five_hour: win(five),
+            seven_day: win(seven),
+            observed_ms: T0,
+            source: UsageSource::Statusline,
+        }
     }
 
     fn simple(pct: f64) -> Usage {
@@ -147,16 +152,26 @@ mod tests {
     #[test]
     fn reset_time_change_beyond_tolerance_is_recorded() {
         let mut r = Recorder::new(None);
-        r.consider(&usage(None, Some((50.0, Some(FAR)))), T0).unwrap();
-        assert!(r.consider(&usage(None, Some((50.0, Some(FAR + 59)))), T0 + 1000).is_none());
-        assert!(r.consider(&usage(None, Some((50.0, Some(FAR + 61)))), T0 + 2000).is_some());
+        r.consider(&usage(None, Some((50.0, Some(FAR)))), T0)
+            .unwrap();
+        assert!(r
+            .consider(&usage(None, Some((50.0, Some(FAR + 59)))), T0 + 1000)
+            .is_none());
+        assert!(r
+            .consider(&usage(None, Some((50.0, Some(FAR + 61)))), T0 + 2000)
+            .is_some());
     }
 
     #[test]
     fn expired_window_is_stored_without_pct() {
         let past = T0 / 1000 - 10;
         let mut r = Recorder::new(None);
-        let s = r.consider(&usage(Some((40.0, Some(past))), Some((80.0, Some(past)))), T0).unwrap();
+        let s = r
+            .consider(
+                &usage(Some((40.0, Some(past))), Some((80.0, Some(past)))),
+                T0,
+            )
+            .unwrap();
         assert_eq!(s.seven_day_pct, None);
         assert_eq!(s.seven_day_resets_at, None);
         assert_eq!(s.five_hour_pct, Some(0.0));
@@ -167,11 +182,16 @@ mod tests {
     fn lagging_old_window_is_not_recorded() {
         let week = 7 * 86_400;
         let mut r = Recorder::new(None);
-        r.consider(&usage(None, Some((5.0, Some(FAR)))), T0).unwrap();
+        r.consider(&usage(None, Some((5.0, Some(FAR)))), T0)
+            .unwrap();
         // The old week's statusline arrives late: high pct, old reset.
-        assert!(r.consider(&usage(None, Some((95.0, Some(FAR - week)))), T0 + 1000).is_none());
+        assert!(r
+            .consider(&usage(None, Some((95.0, Some(FAR - week)))), T0 + 1000)
+            .is_none());
         // The real week still records normally.
-        let s = r.consider(&usage(None, Some((6.0, Some(FAR)))), T0 + 2000).unwrap();
+        let s = r
+            .consider(&usage(None, Some((6.0, Some(FAR)))), T0 + 2000)
+            .unwrap();
         assert_eq!(s.seven_day_pct, Some(6.0));
     }
 

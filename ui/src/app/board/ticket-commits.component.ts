@@ -3,6 +3,7 @@ import { HmuxApi, TicketCommitsDto } from '../api.service';
 import { ago } from '../notifications.service';
 import { FileDiffsComponent } from './file-diffs.component';
 import { FileView, fileRows } from './file-rows';
+import { GitViewService } from '../git/git-view.service';
 
 /** Commits opened on load (each is a git call); older ones start closed. */
 const AUTO_OPEN = 10;
@@ -83,7 +84,7 @@ function errText(e: unknown): string {
           }
         </ol>
         @if (d.baseShort) {
-          <div class="base"><span class="base-node" aria-hidden="true"></span>Branched at <span class="mono">{{ d.baseShort }}</span></div>
+          <div class="base"><span class="base-node" aria-hidden="true"></span>Branched at <span class="mono">{{ d.baseShort }}</span>@if (branch() && !compact()) {<button type="button" class="open-git" (click)="openInGit()">Open in Git ›</button>}</div>
         }
       }
     } @else if (!error()) {
@@ -124,11 +125,15 @@ function errText(e: unknown): string {
     div.files { padding: 6px 8px; border-radius: 8px; background: var(--hover); }
     .base { display: flex; align-items: center; gap: 10px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
     .base .mono { font-size: calc(11px * var(--text-scale, 1)); }
+    .open-git { margin-left: auto; padding: 0; border: 0; background: none; color: var(--text-2); font: inherit; cursor: default; }
+    .open-git:hover { color: var(--text); }
+    .open-git:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .base-node { width: 7px; height: 7px; margin: 0 3.5px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid var(--border); }
   `,
 })
 export class TicketCommitsComponent {
   private readonly api = inject(HmuxApi);
+  private readonly gitView = inject(GitViewService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly workspaceId = input.required<string>();
@@ -196,5 +201,10 @@ export class TicketCommitsComponent {
     } catch (e) {
       if (this.alive && this.open()[hash]) this.open.update((o) => ({ ...o, [hash]: { files: [], error: errText(e) } }));
     }
+  }
+
+  /** Show the Git view with this ticket's branch picked out. */
+  protected openInGit(): void {
+    this.gitView.show({ tab: 'history', branch: this.branch() });
   }
 }

@@ -5,6 +5,7 @@ export type Shortcut =
   | { kind: 'settings' }
   | { kind: 'palette' }
   | { kind: 'board' }
+  | { kind: 'git' }
   | { kind: 'restart' }
   | { kind: 'close' }
   | { kind: 'teammate'; dir: 1 | -1 }
@@ -14,7 +15,7 @@ type KeyLike = Pick<KeyboardEvent, 'code' | 'metaKey' | 'altKey' | 'ctrlKey' | '
 
 /**
  * ⌘1-9 -> agent (tab) N-1 in the current workspace; ⌥⌘1-9 -> workspace N-1; ⌘, -> settings;
- * ⌘K -> command palette; ⌘B -> ticket board; ⌘R -> restart the selected agent; ⌥⌘←/→ -> previous/next teammate; ⌘T -> new Claude Code agent; ⌥⌘T -> new Claude tab; ⌘W -> close (remove) the selected agent; ⇧⌘T -> new Terminal; anything else null.
+ * ⌘K -> command palette; ⌘B -> ticket board; ⌘G -> Git view; ⌘R -> restart the selected agent; ⌥⌘←/→ -> previous/next teammate; ⌘T -> new Claude Code agent; ⌥⌘T -> new Claude tab; ⌘W -> close (remove) the selected agent; ⇧⌘T -> new Terminal; anything else null.
  */
 export function matchShortcut(e: KeyLike): Shortcut | null {
   if (!e.metaKey || e.ctrlKey) return null;
@@ -29,6 +30,7 @@ export function matchShortcut(e: KeyLike): Shortcut | null {
   if (e.code === 'Comma') return e.altKey ? null : { kind: 'settings' };
   if (e.code === 'KeyK') return e.altKey ? null : { kind: 'palette' };
   if (e.code === 'KeyB') return e.altKey ? null : { kind: 'board' };
+  if (e.code === 'KeyG') return e.altKey ? null : { kind: 'git' };
   const m = /^Digit([1-9])$/.exec(e.code);
   if (!m) return null;
   const index = Number(m[1]) - 1;

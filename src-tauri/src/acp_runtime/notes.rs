@@ -80,7 +80,10 @@ pub fn clip(s: &str) -> String {
 /// Escape the marker strings (and nothing else: the owner's code keeps its
 /// angle brackets) and clip to [`CLIP`].
 fn clean(s: &str) -> String {
-    clip(&s.replace(OPEN, "‹hmux-note>").replace(CLOSE, "‹/hmux-note>"))
+    clip(
+        &s.replace(OPEN, "‹hmux-note>")
+            .replace(CLOSE, "‹/hmux-note>"),
+    )
 }
 
 /// `s` cut to [`PEER_COPY_CLIP`] chars, with `…` only when it was cut.
@@ -96,20 +99,46 @@ fn peer_clip(s: &str) -> String {
 
 fn plain_note(n: &NoteKind) -> String {
     match n {
-        NoteKind::OwnerToSub { sub, text } => format!("[The user told subagent \"{}\": {}]", clean(sub), clean(text)),
-        NoteKind::SubReplied { sub, text } => format!("[Subagent \"{}\" replied: {}]", clean(sub), clean(text)),
-        NoteKind::SubFailed { sub, text } => format!("[Subagent \"{}\" failed: {}]", clean(sub), clean(text)),
-        NoteKind::PeerMessage { from, text } => format!("[Teammate \"{}\" says: {}]", clean(from), clean(text)),
+        NoteKind::OwnerToSub { sub, text } => format!(
+            "[The user told subagent \"{}\": {}]",
+            clean(sub),
+            clean(text)
+        ),
+        NoteKind::SubReplied { sub, text } => {
+            format!("[Subagent \"{}\" replied: {}]", clean(sub), clean(text))
+        }
+        NoteKind::SubFailed { sub, text } => {
+            format!("[Subagent \"{}\" failed: {}]", clean(sub), clean(text))
+        }
+        NoteKind::PeerMessage { from, text } => {
+            format!("[Teammate \"{}\" says: {}]", clean(from), clean(text))
+        }
         NoteKind::PeerCopy { from, to, text } => {
-            format!("[Teammate \"{}\" told \"{}\": {}]", clean(from), clean(to), peer_clip(&clean(text)))
+            format!(
+                "[Teammate \"{}\" told \"{}\": {}]",
+                clean(from),
+                clean(to),
+                peer_clip(&clean(text))
+            )
         }
         NoteKind::LoopPaused { a, b } => {
-            format!("[Teammates \"{}\" and \"{}\" are messaging in a loop; paused waking them.]", clean(a), clean(b))
+            format!(
+                "[Teammates \"{}\" and \"{}\" are messaging in a loop; paused waking them.]",
+                clean(a),
+                clean(b)
+            )
         }
         NoteKind::KeptWorktree { sub, branch, path } => {
-            format!("[Subagent \"{}\" left changes on branch {} ({})]", clean(sub), clean(branch), clean(path))
+            format!(
+                "[Subagent \"{}\" left changes on branch {} ({})]",
+                clean(sub),
+                clean(branch),
+                clean(path)
+            )
         }
-        NoteKind::OwnerRemoved { sub } => format!("[The user removed subagent \"{}\".]", clean(sub)),
+        NoteKind::OwnerRemoved { sub } => {
+            format!("[The user removed subagent \"{}\".]", clean(sub))
+        }
     }
 }
 
@@ -169,7 +198,10 @@ mod tests {
     use super::*;
 
     fn owner(sub: &str, text: &str) -> NoteKind {
-        NoteKind::OwnerToSub { sub: sub.into(), text: text.into() }
+        NoteKind::OwnerToSub {
+            sub: sub.into(),
+            text: text.into(),
+        }
     }
 
     #[test]
@@ -177,7 +209,10 @@ mod tests {
         let n = owner("tests", "skip the integration suite");
         let (clean, bodies) = split_notes(&format!("{}hi", render_note(&n)));
         assert_eq!(clean, "hi");
-        assert_eq!(bodies, vec![r#"[The user told subagent "tests": skip the integration suite]"#.to_string()]);
+        assert_eq!(
+            bodies,
+            vec![r#"[The user told subagent "tests": skip the integration suite]"#.to_string()]
+        );
     }
 
     #[test]
@@ -193,14 +228,24 @@ mod tests {
     fn code_in_a_note_keeps_its_angle_brackets() {
         let r = render_note(&owner("a<b>", "use Vec<String> when x < 5"));
         let (_, bodies) = split_notes(&r);
-        assert!(bodies[0].contains("Vec<String> when x < 5"), "{}", bodies[0]);
+        assert!(
+            bodies[0].contains("Vec<String> when x < 5"),
+            "{}",
+            bodies[0]
+        );
         assert!(bodies[0].contains("a<b>"));
     }
 
     #[test]
     fn a_failed_subagent_note_says_failed() {
-        let r = render_note(&NoteKind::SubFailed { sub: "tests".into(), text: "adapter stopped".into() });
-        assert_eq!(split_notes(&r).1, vec![r#"[Subagent "tests" failed: adapter stopped]"#.to_string()]);
+        let r = render_note(&NoteKind::SubFailed {
+            sub: "tests".into(),
+            text: "adapter stopped".into(),
+        });
+        assert_eq!(
+            split_notes(&r).1,
+            vec![r#"[Subagent "tests" failed: adapter stopped]"#.to_string()]
+        );
     }
 
     #[test]
@@ -228,7 +273,13 @@ mod tests {
 
     #[test]
     fn ordinary_turn_flushes_and_drains() {
-        let mut p = vec![owner("a", "b"), NoteKind::SubReplied { sub: "a".into(), text: "done".into() }];
+        let mut p = vec![
+            owner("a", "b"),
+            NoteKind::SubReplied {
+                sub: "a".into(),
+                text: "done".into(),
+            },
+        ];
         let out = flush_into(TurnKind::Ordinary, "go", &mut p);
         assert!(out.starts_with("<hmux-note>"), "{out}");
         assert!(out.ends_with("go"));
@@ -256,31 +307,57 @@ mod tests {
 
     #[test]
     fn peer_message_renders() {
-        let r = render_note(&NoteKind::PeerMessage { from: "alpha".into(), text: "hi".into() });
-        assert_eq!(split_notes(&r).1, vec![r#"[Teammate "alpha" says: hi]"#.to_string()]);
+        let r = render_note(&NoteKind::PeerMessage {
+            from: "alpha".into(),
+            text: "hi".into(),
+        });
+        assert_eq!(
+            split_notes(&r).1,
+            vec![r#"[Teammate "alpha" says: hi]"#.to_string()]
+        );
     }
 
     #[test]
     fn peer_copy_is_clipped_to_200() {
-        let r = render_note(&NoteKind::PeerCopy { from: "alpha".into(), to: "beta".into(), text: "x".repeat(500) });
+        let r = render_note(&NoteKind::PeerCopy {
+            from: "alpha".into(),
+            to: "beta".into(),
+            text: "x".repeat(500),
+        });
         let body = split_notes(&r).1.remove(0);
-        assert!(body.starts_with(r#"[Teammate "alpha" told "beta": "#), "{body}");
+        assert!(
+            body.starts_with(r#"[Teammate "alpha" told "beta": "#),
+            "{body}"
+        );
         assert!(body.contains(&format!("{}…]", "x".repeat(200))), "{body}");
         assert!(!body.contains(&"x".repeat(201)), "{body}");
     }
 
     #[test]
     fn peer_copy_short_text_is_not_marked_cut() {
-        let r = render_note(&NoteKind::PeerCopy { from: "alpha".into(), to: "beta".into(), text: "short".into() });
-        assert_eq!(split_notes(&r).1, vec![r#"[Teammate "alpha" told "beta": short]"#.to_string()]);
+        let r = render_note(&NoteKind::PeerCopy {
+            from: "alpha".into(),
+            to: "beta".into(),
+            text: "short".into(),
+        });
+        assert_eq!(
+            split_notes(&r).1,
+            vec![r#"[Teammate "alpha" told "beta": short]"#.to_string()]
+        );
     }
 
     #[test]
     fn loop_paused_renders() {
-        let r = render_note(&NoteKind::LoopPaused { a: "alpha".into(), b: "beta".into() });
+        let r = render_note(&NoteKind::LoopPaused {
+            a: "alpha".into(),
+            b: "beta".into(),
+        });
         assert_eq!(
             split_notes(&r).1,
-            vec![r#"[Teammates "alpha" and "beta" are messaging in a loop; paused waking them.]"#.to_string()]
+            vec![
+                r#"[Teammates "alpha" and "beta" are messaging in a loop; paused waking them.]"#
+                    .to_string()
+            ]
         );
     }
 
@@ -299,8 +376,13 @@ mod tests {
 
     #[test]
     fn owner_removed_renders() {
-        let r = render_note(&NoteKind::OwnerRemoved { sub: "tests".into() });
-        assert_eq!(split_notes(&r).1, vec![r#"[The user removed subagent "tests".]"#.to_string()]);
+        let r = render_note(&NoteKind::OwnerRemoved {
+            sub: "tests".into(),
+        });
+        assert_eq!(
+            split_notes(&r).1,
+            vec![r#"[The user removed subagent "tests".]"#.to_string()]
+        );
     }
 
     #[test]

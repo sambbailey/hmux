@@ -130,7 +130,14 @@ impl Confirms {
 
     /// The owner's answer. False when `id` is unknown or already decided.
     pub fn respond(&self, id: u64, allow: bool) -> bool {
-        self.decide(id, if allow { Decision::Allow } else { Decision::Deny })
+        self.decide(
+            id,
+            if allow {
+                Decision::Allow
+            } else {
+                Decision::Deny
+            },
+        )
     }
 
     /// Cancel every undecided request of `agent_id`; returns how many.
@@ -249,7 +256,10 @@ mod tests {
         let c = Arc::new(Confirms::default());
         let first = c.open(req("a1"));
         let second = c.open(req("a1"));
-        assert_eq!(c.pending().iter().map(|r| r.id).collect::<Vec<_>>(), [first, second]);
+        assert_eq!(
+            c.pending().iter().map(|r| r.id).collect::<Vec<_>>(),
+            [first, second]
+        );
         let c2 = c.clone();
         let w1 = thread::spawn(move || c2.wait(first, Duration::from_millis(400)));
         let c3 = c.clone();
@@ -257,7 +267,10 @@ mod tests {
         thread::sleep(Duration::from_millis(50));
         assert!(c.respond(second, true));
         assert_eq!(w2.join().unwrap(), Decision::Allow);
-        assert_eq!(c.pending().iter().map(|r| r.id).collect::<Vec<_>>(), [first]);
+        assert_eq!(
+            c.pending().iter().map(|r| r.id).collect::<Vec<_>>(),
+            [first]
+        );
         assert_eq!(w1.join().unwrap(), Decision::TimedOut);
     }
 }

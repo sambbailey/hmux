@@ -705,7 +705,10 @@ fn conflicting_review_ticket_flagged_then_rebase_prompt_once_on_approve() {
         .filter(|p| p.starts_with("REBASE T-2"))
         .collect();
     assert_eq!(rebases.len(), 1, "{rebases:?}");
-    assert!(rebases[0].contains("conflicts with main in a.txt"), "{rebases:?}");
+    assert!(
+        rebases[0].contains("conflicts with main in a.txt"),
+        "{rebases:?}"
+    );
     // The branch was not touched by the board.
     let run = e.eng.detail(P, 2).unwrap().run.unwrap();
     assert!(!git::contains(&e.repo_path, &run.branch, &after_first));
@@ -746,7 +749,11 @@ fn clean_catch_up_merges_without_an_agent_turn() {
     assert_eq!(d.ticket.state, TicketState::Done);
     assert_eq!(agent_prompts(&e, "agent-2").len(), 1, "no agent turn");
     assert!(e.repo_path.join("x.txt").exists() && e.repo_path.join("y.txt").exists());
-    assert_eq!(std::fs::read_to_string(&hit).unwrap(), "hit\n", "checks ran on combined code");
+    assert_eq!(
+        std::fs::read_to_string(&hit).unwrap(),
+        "hit\n",
+        "checks ran on combined code"
+    );
     let log = log_subjects(&e, "main");
     assert!(log.contains("Merge branch 'main' into"), "{log}");
     assert!(log.contains("T-2: two"), "{log}");
@@ -814,7 +821,11 @@ fn catch_up_never_touches_a_dirty_worktree() {
     e.eng.approve(P, 2).unwrap();
     e.eng.idle();
     assert_eq!(base_sha(&e), after_first);
-    assert_eq!(git::rev(&e.repo_path, &run.branch).unwrap(), tip, "branch untouched");
+    assert_eq!(
+        git::rev(&e.repo_path, &run.branch).unwrap(),
+        tip,
+        "branch untouched"
+    );
     assert_eq!(
         std::fs::read_to_string(run.worktree_path.join("y.txt")).unwrap(),
         "unsaved\n"
@@ -1605,7 +1616,11 @@ fn child_starts_when_parent_is_merged() {
     };
     parent_and_child(&e);
     to_review(&e, 1, "b.txt", "b\n");
-    assert_eq!(state(&e, 2).state, TicketState::Backlog, "review still waits");
+    assert_eq!(
+        state(&e, 2).state,
+        TicketState::Backlog,
+        "review still waits"
+    );
     e.eng.approve(P, 1).unwrap();
     e.eng.idle();
     assert_eq!(state(&e, 1).state, TicketState::Done);
@@ -1634,7 +1649,11 @@ fn child_keeps_waiting_while_parent_is_blocked_review_or_reset() {
     assert_eq!(state(&e, 2).state, TicketState::Backlog, "blocked parent");
     e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
     e.eng.idle();
-    assert_eq!(state(&e, 1).state, TicketState::InProgress, "parent restarted");
+    assert_eq!(
+        state(&e, 1).state,
+        TicketState::InProgress,
+        "parent restarted"
+    );
     assert_eq!(state(&e, 2).state, TicketState::Backlog, "reset parent");
     to_review(&e, 1, "b.txt", "b\n");
     e.eng.schedule(P);

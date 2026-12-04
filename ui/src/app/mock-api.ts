@@ -48,6 +48,10 @@ import type {
   GitLogDto,
   GitPushResult,
   GitStatusDto,
+  GraphCommitDto,
+  LastCommitDto,
+  UndoDto,
+  GraphDto,
   UsageDto,
   UsageHistoryDto,
   UsageWeekDto,
@@ -443,6 +447,58 @@ export class MockHmuxApi implements Api {
 
   private git: GitStatusDto | null;
 
+  async gitGraph(_workspaceId: string, _limit: number): Promise<GraphDto | null> {
+    if (!this.git) return null;
+    const now = Math.floor(Date.now() / 1000);
+    const h = (n: number) => n.toString(16).padStart(7, '0') + '0'.repeat(33);
+    const c = (n: number, parents: number[], subject: string, refs: string[] = [], extra: Partial<GraphCommitDto> = {}): GraphCommitDto => ({
+      hash: h(n), short: h(n).slice(0, 7), parents: parents.map(h), subject, author: 'Sam Bailey', timeSecs: now - n * 600, refs, tags: [], head: false, ...extra,
+    });
+    return {
+      defaultBranch: 'master',
+      more: false,
+      commits: [
+        c(1, [3], 'Refresh cached log on branch change', ['hmux/t-35']),
+        c(2, [4], 'T-39: notification opens the ticket', ['master', 'origin/master'], { head: true }),
+        c(3, [5, 4], "Merge branch 'master' into hmux/t-35"),
+        c(4, [6], 'T-38: Board hidden for home', [], { tags: ['v0.4.5'] }),
+        c(5, [6], 'Extract log fetch into GitService'),
+        c(6, [], 'Initial commit'),
+      ],
+      branches: [
+        { name: 'master', hash: h(2), remote: false, current: true, upstream: 'origin/master', ahead: 0, behind: 0, timeSecs: now },
+        { name: 'hmux/t-35', hash: h(1), remote: false, current: false, upstream: null, ahead: 3, behind: 1, timeSecs: now },
+        { name: 'origin/master', hash: h(2), remote: true, current: false, upstream: null, ahead: 0, behind: 0, timeSecs: now },
+      ],
+      tags: [{ name: 'v0.4.5', hash: h(4), timeSecs: now - 2400 }],
+    };
+  }
+  async gitCommitFiles(_workspaceId: string, _hash: string): Promise<FileChangeDto[]> {
+    return [{ path: 'ui/src/app/git-pill.component.ts', status: 'M', old: 'a\nb\n', new: 'a\nc\n' }];
+  }
+  async gitLastCommit(_w: string): Promise<LastCommitDto | null> {
+    if (!this.git) return null;
+    return { hash: 'abc1230'.padEnd(40, '0'), short: 'abc1230', subject: 'Refresh cached log on branch change', message: 'Refresh cached log on branch change', timeSecs: Math.floor(Date.now() / 1000) - 180, pushed: false, merge: false, undoable: true };
+  }
+  async gitUndoCommit(_w: string, _hash: string): Promise<UndoDto> {
+    return { message: 'Refresh cached log on branch change', paths: [] };
+  }
+  async gitRedoCommit(_w: string, _hash: string): Promise<void> {}
+  async gitAmend(_w: string, _paths: string[], _message: string): Promise<void> {}
+  async gitFetch(_w: string): Promise<void> {}
+  async gitPull(_w: string): Promise<number> {
+    return 0;
+  }
+  async gitDeleteBranch(_w: string, _name: string): Promise<string> {
+    return '0000000000000000000000000000000000000000';
+  }
+  async gitRestoreBranch(_w: string, _name: string, _hash: string): Promise<void> {}
+  async gitSwitchBranch(_w: string, name: string, _create: boolean): Promise<void> {
+    if (this.git) this.git.branch = name;
+  }
+  async gitSuggestMessage(_w: string, _paths: string[], _context: string | null): Promise<string> {
+    return 'Refresh cached log when the branch changes';
+  }
   async gitStatus(_workspaceId: string): Promise<GitStatusDto | null> {
     return this.git ? structuredClone(this.git) : null;
   }

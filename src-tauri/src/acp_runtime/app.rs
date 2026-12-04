@@ -84,32 +84,68 @@ impl AppAcpSink {
 
 impl AcpSink for AppAcpSink {
     fn blocks_changed(&self, agent_id: &str, from: usize) {
-        if let Err(e) = self.0.emit("acp-blocks", AcpBlocksEvent { agent_id: agent_id.into(), from }) {
+        if let Err(e) = self.0.emit(
+            "acp-blocks",
+            AcpBlocksEvent {
+                agent_id: agent_id.into(),
+                from,
+            },
+        ) {
             eventlog::log(format!("emit acp-blocks failed: {e}"));
         }
     }
     fn state_changed(&self, agent_id: &str, state: &AcpTabState) {
-        if let Err(e) = self.0.emit("acp-state", AcpStateEvent { agent_id: agent_id.into(), state: state.clone() }) {
+        if let Err(e) = self.0.emit(
+            "acp-state",
+            AcpStateEvent {
+                agent_id: agent_id.into(),
+                state: state.clone(),
+            },
+        ) {
             eventlog::log(format!("emit acp-state failed: {e}"));
         }
     }
     fn commands_changed(&self, agent_id: &str, commands: &[AcpCommand]) {
-        if let Err(e) = self.0.emit("acp-commands", AcpCommandsEvent { agent_id: agent_id.into(), commands: commands.to_vec() }) {
+        if let Err(e) = self.0.emit(
+            "acp-commands",
+            AcpCommandsEvent {
+                agent_id: agent_id.into(),
+                commands: commands.to_vec(),
+            },
+        ) {
             eventlog::log(format!("emit acp-commands failed: {e}"));
         }
     }
     fn config_changed(&self, agent_id: &str, options: &[AcpConfigOption]) {
-        if let Err(e) = self.0.emit("acp-config", AcpConfigEvent { agent_id: agent_id.into(), options: options.to_vec() }) {
+        if let Err(e) = self.0.emit(
+            "acp-config",
+            AcpConfigEvent {
+                agent_id: agent_id.into(),
+                options: options.to_vec(),
+            },
+        ) {
             eventlog::log(format!("emit acp-config failed: {e}"));
         }
     }
     fn config_error(&self, agent_id: &str, message: &str) {
-        if let Err(e) = self.0.emit("acp-config-error", AcpConfigErrorEvent { agent_id: agent_id.into(), message: message.into() }) {
+        if let Err(e) = self.0.emit(
+            "acp-config-error",
+            AcpConfigErrorEvent {
+                agent_id: agent_id.into(),
+                message: message.into(),
+            },
+        ) {
             eventlog::log(format!("emit acp-config-error failed: {e}"));
         }
     }
     fn notice(&self, agent_id: &str, message: &str) {
-        if let Err(e) = self.0.emit("acp-notice", AcpConfigErrorEvent { agent_id: agent_id.into(), message: message.into() }) {
+        if let Err(e) = self.0.emit(
+            "acp-notice",
+            AcpConfigErrorEvent {
+                agent_id: agent_id.into(),
+                message: message.into(),
+            },
+        ) {
             eventlog::log(format!("emit acp-notice failed: {e}"));
         }
     }
@@ -122,7 +158,13 @@ impl AcpSink for AppAcpSink {
         AppSink(self.0.clone()).agent_status(agent_id, status, false);
     }
     fn queue_changed(&self, agent_id: &str, queue: &[AcpQueued]) {
-        if let Err(e) = self.0.emit("acp-queue", AcpQueueEvent { agent_id: agent_id.into(), queue: queue.to_vec() }) {
+        if let Err(e) = self.0.emit(
+            "acp-queue",
+            AcpQueueEvent {
+                agent_id: agent_id.into(),
+                queue: queue.to_vec(),
+            },
+        ) {
             eventlog::log(format!("emit acp-queue failed: {e}"));
         }
     }
@@ -148,10 +190,20 @@ impl AcpSink for AppAcpSink {
     }
     fn tab_exited(&self, agent_id: &str, error: Option<&str>) {
         self.cancel_confirms(agent_id);
-        self.ticket_event(agent_id, AgentEvent::Exited { error: error.map(String::from) });
+        self.ticket_event(
+            agent_id,
+            AgentEvent::Exited {
+                error: error.map(String::from),
+            },
+        );
     }
     fn subagents_changed(&self, lead_id: &str) {
-        if let Err(e) = self.0.emit("acp-subagents", AcpSubagentsEvent { agent_id: lead_id.into() }) {
+        if let Err(e) = self.0.emit(
+            "acp-subagents",
+            AcpSubagentsEvent {
+                agent_id: lead_id.into(),
+            },
+        ) {
             eventlog::log(format!("emit acp-subagents failed: {e}"));
         }
     }
@@ -167,7 +219,10 @@ impl AcpSink for AppAcpSink {
 /// the group, a short grace, then SIGKILL; then reap.
 pub fn spawn_adapter(mut cmd: Command) -> std::io::Result<Spawned> {
     use std::os::unix::process::CommandExt;
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
     let mut child = cmd.spawn()?;
     let pgid = child.id() as i32;
     let stdin = child.stdin.take().expect("piped");
@@ -196,8 +251,12 @@ pub fn spawn_adapter(mut cmd: Command) -> std::io::Result<Spawned> {
 }
 
 /// How to start the bundled adapter (or the Dev/QA override) in `cwd`.
-pub fn build_spec(flavor: Flavor, cwd: &Path) -> Result<super::launch::LaunchSpec, super::LaunchError> {
-    let exe = std::env::current_exe().map_err(|_| super::LaunchError::AdapterMissing("hmux executable".into()))?;
+pub fn build_spec(
+    flavor: Flavor,
+    cwd: &Path,
+) -> Result<super::launch::LaunchSpec, super::LaunchError> {
+    let exe = std::env::current_exe()
+        .map_err(|_| super::LaunchError::AdapterMissing("hmux executable".into()))?;
     let exe_dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let dev = dev_override_for(flavor, std::env::var_os(ADAPTER_OVERRIDE_ENV));
     let path = hmux_core::paths::login_path();
@@ -216,7 +275,9 @@ pub fn build_spec(flavor: Flavor, cwd: &Path) -> Result<super::launch::LaunchSpe
 pub fn real_launcher(flavor: Flavor) -> Launcher {
     Arc::new(move |_agent_id: &str, cwd: &Path| {
         let spec = build_spec(flavor, cwd)?;
-        spawn_adapter(spec.command()).map_err(|e| super::LaunchError::AdapterMissing(format!("{}: {e}", spec.program.display()).into()))
+        spawn_adapter(spec.command()).map_err(|e| {
+            super::LaunchError::AdapterMissing(format!("{}: {e}", spec.program.display()).into())
+        })
     })
 }
 
@@ -225,7 +286,10 @@ mod tests {
     use super::*;
 
     fn alive(pid: i32) -> bool {
-        std::process::Command::new("kill").args(["-0", &pid.to_string()]).status().is_ok_and(|s| s.success())
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .is_ok_and(|s| s.success())
     }
 
     /// Stop must end what the adapter started too (claude, its tools), not
@@ -235,11 +299,15 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let pidfile = d.path().join("grandchild.pid");
         let mut cmd = Command::new("/bin/sh");
-        cmd.arg("-c").arg(format!("sleep 300 & echo $! > {}; wait", pidfile.display()));
+        cmd.arg("-c")
+            .arg(format!("sleep 300 & echo $! > {}; wait", pidfile.display()));
         let mut sp = spawn_adapter(cmd).unwrap();
         let start = std::time::Instant::now();
         let pid = loop {
-            if let Some(p) = std::fs::read_to_string(&pidfile).ok().and_then(|s| s.trim().parse::<i32>().ok()) {
+            if let Some(p) = std::fs::read_to_string(&pidfile)
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+            {
                 break p;
             }
             assert!(start.elapsed().as_secs() < 5, "no grandchild pid");
@@ -249,7 +317,10 @@ mod tests {
         (sp.kill)();
         let start = std::time::Instant::now();
         while alive(pid) {
-            assert!(start.elapsed().as_secs() < 5, "grandchild {pid} survived the kill");
+            assert!(
+                start.elapsed().as_secs() < 5,
+                "grandchild {pid} survived the kill"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }

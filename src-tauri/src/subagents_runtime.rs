@@ -77,7 +77,11 @@ pub struct Meta {
 pub fn read_meta(path: &Path) -> Option<Meta> {
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
     Some(Meta {
-        description: v.get("description").and_then(|d| d.as_str()).filter(|d| !d.is_empty()).map(String::from),
+        description: v
+            .get("description")
+            .and_then(|d| d.as_str())
+            .filter(|d| !d.is_empty())
+            .map(String::from),
         background: v.get("requestShape").and_then(|d| d.as_str()) == Some("background"),
         finished: v.get("finished").and_then(|d| d.as_bool()).unwrap_or(false),
     })
@@ -106,9 +110,11 @@ fn cap(s: &str) -> String {
 
 /// Whether this lead has a subagent still working (not finished, not stale).
 pub fn has_running(core: &CoreState, agent_id: &str, now: u64) -> bool {
-    lock(&core.subagents)
-        .get(agent_id)
-        .is_some_and(|l| l.all.iter().any(|s| s.running && now.saturating_sub(s.last_activity_ms) <= STALE_MS))
+    lock(&core.subagents).get(agent_id).is_some_and(|l| {
+        l.all
+            .iter()
+            .any(|s| s.running && now.saturating_sub(s.last_activity_ms) <= STALE_MS)
+    })
 }
 
 /// Recompute what the UI shows; emit when it changed.
@@ -116,10 +122,21 @@ fn publish(l: &mut LeadSubs, agent_id: &str, now: u64, sink: &mut impl EventSink
     let mut shown: Vec<Subagent> = l
         .all
         .iter()
-        .filter(|s| s.background && (!s.running || now.saturating_sub(s.started_ms) >= SHOW_AFTER_MS))
+        .filter(|s| {
+            s.background && (!s.running || now.saturating_sub(s.started_ms) >= SHOW_AFTER_MS)
+        })
         .cloned()
         .collect();
-    shown.sort_by_key(|s| (!s.running, if s.running { s.started_ms } else { u64::MAX - s.finished_ms.unwrap_or(0) }));
+    shown.sort_by_key(|s| {
+        (
+            !s.running,
+            if s.running {
+                s.started_ms
+            } else {
+                u64::MAX - s.finished_ms.unwrap_or(0)
+            },
+        )
+    });
     if shown != l.shown {
         l.shown = shown;
         sink.subagents_changed(agent_id, &l.shown);
@@ -157,7 +174,10 @@ pub fn apply_event(
     match event {
         HookEvent::SubagentStarted if s.finished_ms.is_none() => s.running = true,
         HookEvent::ToolStarting { tool_name } => s.last_tool = Some(tool_name.clone()),
-        HookEvent::SubagentStopped { last_message, transcript_path } => {
+        HookEvent::SubagentStopped {
+            last_message,
+            transcript_path,
+        } => {
             s.running = false;
             s.finished_ms = Some(now);
             s.last_message = last_message.as_deref().map(cap);
@@ -171,10 +191,19 @@ pub fn apply_event(
 /// The lead did something of its own: a new prompt, a tool start, or the end
 /// of a turn after the subagent finished. Finished chips go away; running
 /// ones stay.
-pub fn lead_activity(core: &CoreState, agent_id: &str, event: &HookEvent, now: u64, sink: &mut impl EventSink) {
+pub fn lead_activity(
+    core: &CoreState,
+    agent_id: &str,
+    event: &HookEvent,
+    now: u64,
+    sink: &mut impl EventSink,
+) {
     if !matches!(
         event,
-        HookEvent::PromptSubmitted | HookEvent::TaskNotification | HookEvent::ToolStarting { .. } | HookEvent::Stopped { .. }
+        HookEvent::PromptSubmitted
+            | HookEvent::TaskNotification
+            | HookEvent::ToolStarting { .. }
+            | HookEvent::Stopped { .. }
     ) {
         return;
     }
@@ -183,7 +212,9 @@ pub fn lead_activity(core: &CoreState, agent_id: &str, event: &HookEvent, now: u
         map.entry(agent_id.to_string()).or_default().synthetic_turn = true;
         return;
     }
-    let Some(l) = map.get_mut(agent_id) else { return };
+    let Some(l) = map.get_mut(agent_id) else {
+        return;
+    };
     if matches!(event, HookEvent::PromptSubmitted) {
         l.synthetic_turn = false;
     } else if l.synthetic_turn {
@@ -192,8 +223,17 @@ pub fn lead_activity(core: &CoreState, agent_id: &str, event: &HookEvent, now: u
     }
     let before = l.all.len();
     // A chip that finished only just now belongs to the turn already ending.
-    let moved_past = |s: &Subagent| !s.running && s.finished_ms.is_none_or(|f| now.saturating_sub(f) >= SEEN_AFTER_MS);
-    let dismissed: Vec<String> = l.all.iter().filter(|s| moved_past(s)).map(|s| s.id.clone()).collect();
+    let moved_past = |s: &Subagent| {
+        !s.running
+            && s.finished_ms
+                .is_none_or(|f| now.saturating_sub(f) >= SEEN_AFTER_MS)
+    };
+    let dismissed: Vec<String> = l
+        .all
+        .iter()
+        .filter(|s| moved_past(s))
+        .map(|s| s.id.clone())
+        .collect();
     l.dismissed.extend(dismissed);
     l.all.retain(|s| !moved_past(s));
     if l.all.len() != before {
@@ -208,7 +248,11 @@ fn mtime_ms(p: &Path) -> Option<u64> {
 
 /// `<projects>/*/<session>/subagents`, if it exists.
 fn subagents_dir(projects: &Path, session: &str) -> Option<PathBuf> {
-    std::fs::read_dir(projects).ok()?.flatten().map(|p| p.path().join(session).join("subagents")).find(|d| d.is_dir())
+    std::fs::read_dir(projects)
+        .ok()?
+        .flatten()
+        .map(|p| p.path().join(session).join("subagents"))
+        .find(|d| d.is_dir())
 }
 
 /// One poll (every 2 s): labels and `finished` from `meta.json`, running
@@ -223,7 +267,11 @@ pub fn tick(core: &CoreState, projects: &Path, now: u64, sink: &mut impl EventSi
         .filter_map(|a| Some((a.id.0.clone(), a.claude_session_id.clone()?)))
         .collect();
     let mut map = lock(&core.subagents);
-    let gone: Vec<String> = map.keys().filter(|k| !leads.iter().any(|(id, _)| id == *k)).cloned().collect();
+    let gone: Vec<String> = map
+        .keys()
+        .filter(|k| !leads.iter().any(|(id, _)| id == *k))
+        .cloned()
+        .collect();
     for k in gone {
         if let Some(mut l) = map.remove(&k) {
             l.all.clear();
@@ -258,16 +306,28 @@ pub fn tick(core: &CoreState, projects: &Path, now: u64, sink: &mut impl EventSi
             // Running background agents started before hmux saw them.
             for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
-                let Some(agent) = name.strip_prefix("agent-").and_then(|n| n.strip_suffix(".meta.json")) else {
+                let Some(agent) = name
+                    .strip_prefix("agent-")
+                    .and_then(|n| n.strip_suffix(".meta.json"))
+                else {
                     continue;
                 };
                 if l.all.iter().any(|s| s.id == agent) || l.dismissed.contains(agent) {
                     continue;
                 }
-                let Some(m) = read_meta(&e.path()) else { continue };
-                let fresh = mtime_ms(&dir.join(format!("agent-{agent}.jsonl"))).is_some_and(|t| now.saturating_sub(t) < STALE_MS);
+                let Some(m) = read_meta(&e.path()) else {
+                    continue;
+                };
+                let fresh = mtime_ms(&dir.join(format!("agent-{agent}.jsonl")))
+                    .is_some_and(|t| now.saturating_sub(t) < STALE_MS);
                 if m.background && !m.finished && fresh {
-                    let mut s = blank(&SubRef { id: agent.to_string(), agent_type: String::new() }, now);
+                    let mut s = blank(
+                        &SubRef {
+                            id: agent.to_string(),
+                            agent_type: String::new(),
+                        },
+                        now,
+                    );
                     s.label = m.description;
                     s.background = true;
                     l.all.push(s);
@@ -290,7 +350,8 @@ pub fn start(app: AppHandle) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(2));
         let state = app.state::<AppState>();
-        let Some(dir) = crate::claude_skill_setup::real_claude_dir().map(|d| d.join("projects")) else {
+        let Some(dir) = crate::claude_skill_setup::real_claude_dir().map(|d| d.join("projects"))
+        else {
             continue;
         };
         tick(&state.core, &dir, now_ms(), &mut AppSink(app.clone()));
@@ -339,11 +400,18 @@ mod tests {
         let paths = Paths::at(dir.path());
         let mut store = Store::load(&paths.store).unwrap();
         let ws = store.add_workspace("W", dir.path()).unwrap().0;
-        let id = store.add_agent(&ws, Some("lead"), AgentKind::Claude).unwrap();
+        let id = store
+            .add_agent(&ws, Some("lead"), AgentKind::Claude)
+            .unwrap();
         store.agent_mut(&id).unwrap().claude_session_id = Some("sess".into());
         let core = CoreState::new(store, paths, Box::new(NoNotifier));
         let projects = dir.path().join("projects");
-        World { dir, projects, core, agent: id.0 }
+        World {
+            dir,
+            projects,
+            core,
+            agent: id.0,
+        }
     }
 
     fn subs_dir(w: &World) -> PathBuf {
@@ -359,16 +427,29 @@ mod tests {
     }
 
     const BG: &str = r#"{"agentType":"general-purpose","description":"Review the branch","requestShape":"background"}"#;
-    const FG: &str = r#"{"agentType":"Explore","description":"Look around","requestShape":"foreground"}"#;
+    const FG: &str =
+        r#"{"agentType":"Explore","description":"Look around","requestShape":"foreground"}"#;
 
     fn real_now() -> u64 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
     }
     fn sref(id: &str) -> SubRef {
-        SubRef { id: id.into(), agent_type: "general-purpose".into() }
+        SubRef {
+            id: id.into(),
+            agent_type: "general-purpose".into(),
+        }
     }
     fn shown(w: &World) -> Vec<Subagent> {
-        w.core.subagents.lock().unwrap().get(&w.agent).map(|l| l.shown.clone()).unwrap_or_default()
+        w.core
+            .subagents
+            .lock()
+            .unwrap()
+            .get(&w.agent)
+            .map(|l| l.shown.clone())
+            .unwrap_or_default()
     }
 
     #[test]
@@ -378,10 +459,21 @@ mod tests {
         std::fs::write(&p, BG).unwrap();
         assert_eq!(
             read_meta(&p),
-            Some(Meta { description: Some("Review the branch".into()), background: true, finished: false })
+            Some(Meta {
+                description: Some("Review the branch".into()),
+                background: true,
+                finished: false
+            })
         );
         std::fs::write(&p, r#"{"finished":true,"requestShape":5,"description":7}"#).unwrap();
-        assert_eq!(read_meta(&p), Some(Meta { description: None, background: false, finished: true }));
+        assert_eq!(
+            read_meta(&p),
+            Some(Meta {
+                description: None,
+                background: false,
+                finished: true
+            })
+        );
         std::fs::write(&p, "not json").unwrap();
         assert_eq!(read_meta(&p), None);
         assert_eq!(read_meta(&dir.path().join("missing.json")), None);
@@ -393,7 +485,14 @@ mod tests {
         write_meta(&w, "a1", BG);
         let t0 = real_now();
         let mut rec = Rec::default();
-        apply_event(&w.core, &w.agent, &sref("a1"), &HookEvent::SubagentStarted, t0, &mut rec);
+        apply_event(
+            &w.core,
+            &w.agent,
+            &sref("a1"),
+            &HookEvent::SubagentStarted,
+            t0,
+            &mut rec,
+        );
         tick(&w.core, &w.projects, t0 + 1_000, &mut rec);
         assert!(shown(&w).is_empty(), "hidden for the first 2 s");
         tick(&w.core, &w.projects, t0 + 2_500, &mut rec);
@@ -410,7 +509,14 @@ mod tests {
         write_meta(&w, "f1", FG);
         let t0 = real_now();
         let mut rec = Rec::default();
-        apply_event(&w.core, &w.agent, &sref("f1"), &HookEvent::SubagentStarted, t0, &mut rec);
+        apply_event(
+            &w.core,
+            &w.agent,
+            &sref("f1"),
+            &HookEvent::SubagentStarted,
+            t0,
+            &mut rec,
+        );
         tick(&w.core, &w.projects, t0 + 5_000, &mut rec);
         assert!(shown(&w).is_empty());
     }
@@ -419,13 +525,21 @@ mod tests {
     fn running_background_agents_on_disk_are_found_without_hooks() {
         let w = world();
         write_meta(&w, "d1", BG);
-        write_meta(&w, "d2", r#"{"description":"done one","requestShape":"background","finished":true}"#);
+        write_meta(
+            &w,
+            "d2",
+            r#"{"description":"done one","requestShape":"background","finished":true}"#,
+        );
         let t0 = real_now();
         let mut rec = Rec::default();
         tick(&w.core, &w.projects, t0, &mut rec);
         tick(&w.core, &w.projects, t0 + 3_000, &mut rec);
         let s = shown(&w);
-        assert_eq!(s.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["d1"], "finished-on-disk agents are not resurrected");
+        assert_eq!(
+            s.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(),
+            ["d1"],
+            "finished-on-disk agents are not resurrected"
+        );
     }
 
     #[test]
@@ -434,13 +548,23 @@ mod tests {
         write_meta(&w, "a1", BG);
         let t0 = real_now();
         let mut rec = Rec::default();
-        apply_event(&w.core, &w.agent, &sref("a1"), &HookEvent::SubagentStarted, t0, &mut rec);
+        apply_event(
+            &w.core,
+            &w.agent,
+            &sref("a1"),
+            &HookEvent::SubagentStarted,
+            t0,
+            &mut rec,
+        );
         let long = "x".repeat(2000);
         apply_event(
             &w.core,
             &w.agent,
             &sref("a1"),
-            &HookEvent::SubagentStopped { last_message: Some(long), transcript_path: Some("/p/a.jsonl".into()) },
+            &HookEvent::SubagentStopped {
+                last_message: Some(long),
+                transcript_path: Some("/p/a.jsonl".into()),
+            },
             t0 + 3_000,
             &mut rec,
         );
@@ -457,9 +581,15 @@ mod tests {
         let t0 = real_now();
         let mut rec = Rec::default();
         apply_event(
-            &w.core, &w.agent, &sref("a1"),
-            &HookEvent::SubagentStopped { last_message: None, transcript_path: None },
-            t0, &mut rec,
+            &w.core,
+            &w.agent,
+            &sref("a1"),
+            &HookEvent::SubagentStopped {
+                last_message: None,
+                transcript_path: None,
+            },
+            t0,
+            &mut rec,
         );
         tick(&w.core, &w.projects, t0 + 3_000, &mut rec);
         assert!(!shown(&w)[0].running);
@@ -471,7 +601,16 @@ mod tests {
         write_meta(&w, "a1", BG);
         let t0 = real_now();
         let mut rec = Rec::default();
-        apply_event(&w.core, &w.agent, &sref("a1"), &HookEvent::ToolStarting { tool_name: "Bash".into() }, t0, &mut rec);
+        apply_event(
+            &w.core,
+            &w.agent,
+            &sref("a1"),
+            &HookEvent::ToolStarting {
+                tool_name: "Bash".into(),
+            },
+            t0,
+            &mut rec,
+        );
         tick(&w.core, &w.projects, t0 + 3_000, &mut rec);
         assert_eq!(shown(&w)[0].last_tool.as_deref(), Some("Bash"));
     }
@@ -482,7 +621,14 @@ mod tests {
         write_meta(&w, "a1", BG);
         let t0 = real_now();
         let mut rec = Rec::default();
-        apply_event(&w.core, &w.agent, &sref("a1"), &HookEvent::SubagentStarted, t0, &mut rec);
+        apply_event(
+            &w.core,
+            &w.agent,
+            &sref("a1"),
+            &HookEvent::SubagentStarted,
+            t0,
+            &mut rec,
+        );
         tick(&w.core, &w.projects, t0 + 3_000, &mut rec);
         assert!(shown(&w)[0].running);
         tick(&w.core, &w.projects, t0 + 130_000, &mut rec);
@@ -497,21 +643,48 @@ mod tests {
         let t0 = real_now();
         let mut rec = Rec::default();
         for id in ["run", "fin"] {
-            apply_event(&w.core, &w.agent, &sref(id), &HookEvent::SubagentStarted, t0, &mut rec);
+            apply_event(
+                &w.core,
+                &w.agent,
+                &sref(id),
+                &HookEvent::SubagentStarted,
+                t0,
+                &mut rec,
+            );
         }
         apply_event(
-            &w.core, &w.agent, &sref("fin"),
-            &HookEvent::SubagentStopped { last_message: None, transcript_path: None },
-            t0 + 3_000, &mut rec,
+            &w.core,
+            &w.agent,
+            &sref("fin"),
+            &HookEvent::SubagentStopped {
+                last_message: None,
+                transcript_path: None,
+            },
+            t0 + 3_000,
+            &mut rec,
         );
         tick(&w.core, &w.projects, t0 + 3_500, &mut rec);
         assert_eq!(shown(&w).len(), 2);
         // The subagents' own tool events are not "the lead did something".
-        lead_activity(&w.core, &w.agent, &HookEvent::ToolStarting { tool_name: "Bash".into() }, t0 + 4_000, &mut rec);
+        lead_activity(
+            &w.core,
+            &w.agent,
+            &HookEvent::ToolStarting {
+                tool_name: "Bash".into(),
+            },
+            t0 + 4_000,
+            &mut rec,
+        );
         assert_eq!(shown(&w).len(), 1);
         assert_eq!(shown(&w)[0].id, "run");
         // Lead events that are not a prompt or tool start do not clear.
-        lead_activity(&w.core, &w.agent, &HookEvent::Stopped { last_message: None }, t0 + 5_000, &mut rec);
+        lead_activity(
+            &w.core,
+            &w.agent,
+            &HookEvent::Stopped { last_message: None },
+            t0 + 5_000,
+            &mut rec,
+        );
         assert_eq!(shown(&w).len(), 1);
     }
 
@@ -523,21 +696,56 @@ mod tests {
         let t0 = real_now();
         let mut rec = Rec::default();
         for id in ["slow", "stopped"] {
-            apply_event(&w.core, &w.agent, &sref(id), &HookEvent::SubagentStarted, t0, &mut rec);
+            apply_event(
+                &w.core,
+                &w.agent,
+                &sref(id),
+                &HookEvent::SubagentStarted,
+                t0,
+                &mut rec,
+            );
         }
         apply_event(
-            &w.core, &w.agent, &sref("stopped"),
-            &HookEvent::SubagentStopped { last_message: None, transcript_path: None },
-            t0 + 1_000, &mut rec,
+            &w.core,
+            &w.agent,
+            &sref("stopped"),
+            &HookEvent::SubagentStopped {
+                last_message: None,
+                transcript_path: None,
+            },
+            t0 + 1_000,
+            &mut rec,
         );
         tick(&w.core, &w.projects, t0 + 130_000, &mut rec);
         let running = |id: &str| shown(&w).iter().find(|s| s.id == id).map(|s| s.running);
-        assert_eq!(running("slow"), Some(false), "no activity for 120 s: done (a long tool call)");
-        apply_event(&w.core, &w.agent, &sref("slow"), &HookEvent::ToolFinished, t0 + 131_000, &mut rec);
-        apply_event(&w.core, &w.agent, &sref("stopped"), &HookEvent::ToolFinished, t0 + 131_000, &mut rec);
+        assert_eq!(
+            running("slow"),
+            Some(false),
+            "no activity for 120 s: done (a long tool call)"
+        );
+        apply_event(
+            &w.core,
+            &w.agent,
+            &sref("slow"),
+            &HookEvent::ToolFinished,
+            t0 + 131_000,
+            &mut rec,
+        );
+        apply_event(
+            &w.core,
+            &w.agent,
+            &sref("stopped"),
+            &HookEvent::ToolFinished,
+            t0 + 131_000,
+            &mut rec,
+        );
         tick(&w.core, &w.projects, t0 + 132_000, &mut rec);
         assert_eq!(running("slow"), Some(true), "it was only slow");
-        assert_eq!(running("stopped"), Some(false), "a late event after SubagentStop must not revive it");
+        assert_eq!(
+            running("stopped"),
+            Some(false),
+            "a late event after SubagentStop must not revive it"
+        );
     }
 
     #[test]
@@ -546,18 +754,40 @@ mod tests {
         write_meta(&w, "a1", BG); // meta has no `finished` yet
         let t0 = real_now();
         let mut rec = Rec::default();
-        apply_event(&w.core, &w.agent, &sref("a1"), &HookEvent::SubagentStarted, t0, &mut rec);
         apply_event(
-            &w.core, &w.agent, &sref("a1"),
-            &HookEvent::SubagentStopped { last_message: None, transcript_path: None },
-            t0 + 3_000, &mut rec,
+            &w.core,
+            &w.agent,
+            &sref("a1"),
+            &HookEvent::SubagentStarted,
+            t0,
+            &mut rec,
+        );
+        apply_event(
+            &w.core,
+            &w.agent,
+            &sref("a1"),
+            &HookEvent::SubagentStopped {
+                last_message: None,
+                transcript_path: None,
+            },
+            t0 + 3_000,
+            &mut rec,
         );
         tick(&w.core, &w.projects, t0 + 3_500, &mut rec);
-        lead_activity(&w.core, &w.agent, &HookEvent::PromptSubmitted, t0 + 4_000, &mut rec);
+        lead_activity(
+            &w.core,
+            &w.agent,
+            &HookEvent::PromptSubmitted,
+            t0 + 4_000,
+            &mut rec,
+        );
         assert!(shown(&w).is_empty());
         tick(&w.core, &w.projects, t0 + 6_000, &mut rec);
         tick(&w.core, &w.projects, t0 + 9_000, &mut rec);
-        assert!(shown(&w).is_empty(), "the finished agent must not reappear as running");
+        assert!(
+            shown(&w).is_empty(),
+            "the finished agent must not reappear as running"
+        );
     }
 
     #[test]
@@ -566,41 +796,110 @@ mod tests {
         write_meta(&w, "fin", BG);
         let t0 = real_now();
         let mut rec = Rec::default();
-        apply_event(&w.core, &w.agent, &sref("fin"), &HookEvent::SubagentStarted, t0, &mut rec);
         apply_event(
-            &w.core, &w.agent, &sref("fin"),
-            &HookEvent::SubagentStopped { last_message: None, transcript_path: None },
-            t0 + 3_000, &mut rec,
+            &w.core,
+            &w.agent,
+            &sref("fin"),
+            &HookEvent::SubagentStarted,
+            t0,
+            &mut rec,
+        );
+        apply_event(
+            &w.core,
+            &w.agent,
+            &sref("fin"),
+            &HookEvent::SubagentStopped {
+                last_message: None,
+                transcript_path: None,
+            },
+            t0 + 3_000,
+            &mut rec,
         );
         tick(&w.core, &w.projects, t0 + 3_500, &mut rec);
         assert_eq!(shown(&w).len(), 1);
-        lead_activity(&w.core, &w.agent, &HookEvent::TaskNotification, t0 + 10_000, &mut rec);
-        lead_activity(&w.core, &w.agent, &HookEvent::ToolStarting { tool_name: "Read".into() }, t0 + 11_000, &mut rec);
-        lead_activity(&w.core, &w.agent, &HookEvent::Stopped { last_message: None }, t0 + 12_000, &mut rec);
-        assert_eq!(shown(&w).len(), 1, "synthetic wake-up turn keeps the done chip");
-        lead_activity(&w.core, &w.agent, &HookEvent::PromptSubmitted, t0 + 20_000, &mut rec);
+        lead_activity(
+            &w.core,
+            &w.agent,
+            &HookEvent::TaskNotification,
+            t0 + 10_000,
+            &mut rec,
+        );
+        lead_activity(
+            &w.core,
+            &w.agent,
+            &HookEvent::ToolStarting {
+                tool_name: "Read".into(),
+            },
+            t0 + 11_000,
+            &mut rec,
+        );
+        lead_activity(
+            &w.core,
+            &w.agent,
+            &HookEvent::Stopped { last_message: None },
+            t0 + 12_000,
+            &mut rec,
+        );
+        assert_eq!(
+            shown(&w).len(),
+            1,
+            "synthetic wake-up turn keeps the done chip"
+        );
+        lead_activity(
+            &w.core,
+            &w.agent,
+            &HookEvent::PromptSubmitted,
+            t0 + 20_000,
+            &mut rec,
+        );
         assert!(shown(&w).is_empty());
     }
 
     #[test]
-    fn a_finished_chip_clears_when_the_lead_finishes_a_turn_after_it_but_not_one_that_ended_just_before() {
+    fn a_finished_chip_clears_when_the_lead_finishes_a_turn_after_it_but_not_one_that_ended_just_before(
+    ) {
         let w = world();
         write_meta(&w, "fin", BG);
         let t0 = real_now();
         let mut rec = Rec::default();
-        apply_event(&w.core, &w.agent, &sref("fin"), &HookEvent::SubagentStarted, t0, &mut rec);
         apply_event(
-            &w.core, &w.agent, &sref("fin"),
-            &HookEvent::SubagentStopped { last_message: None, transcript_path: None },
-            t0 + 3_000, &mut rec,
+            &w.core,
+            &w.agent,
+            &sref("fin"),
+            &HookEvent::SubagentStarted,
+            t0,
+            &mut rec,
+        );
+        apply_event(
+            &w.core,
+            &w.agent,
+            &sref("fin"),
+            &HookEvent::SubagentStopped {
+                last_message: None,
+                transcript_path: None,
+            },
+            t0 + 3_000,
+            &mut rec,
         );
         tick(&w.core, &w.projects, t0 + 3_100, &mut rec);
         assert_eq!(shown(&w).len(), 1);
         // The lead's Stop right at the finish is the turn that was already ending.
-        lead_activity(&w.core, &w.agent, &HookEvent::Stopped { last_message: None }, t0 + 3_200, &mut rec);
+        lead_activity(
+            &w.core,
+            &w.agent,
+            &HookEvent::Stopped { last_message: None },
+            t0 + 3_200,
+            &mut rec,
+        );
         assert_eq!(shown(&w).len(), 1);
         // The lead answered the result and stopped: nothing left to show.
-        lead_activity(&w.core, &w.agent, &HookEvent::Stopped { last_message: None }, t0 + 9_000, &mut rec);
+        lead_activity(
+            &w.core,
+            &w.agent,
+            &HookEvent::Stopped { last_message: None },
+            t0 + 9_000,
+            &mut rec,
+        );
         assert!(shown(&w).is_empty());
     }
 
@@ -610,10 +909,23 @@ mod tests {
         write_meta(&w, "a1", BG);
         let t0 = real_now();
         let mut rec = Rec::default();
-        apply_event(&w.core, &w.agent, &sref("a1"), &HookEvent::SubagentStarted, t0, &mut rec);
+        apply_event(
+            &w.core,
+            &w.agent,
+            &sref("a1"),
+            &HookEvent::SubagentStarted,
+            t0,
+            &mut rec,
+        );
         tick(&w.core, &w.projects, t0 + 3_000, &mut rec);
         assert_eq!(shown(&w).len(), 1);
-        w.core.store.lock().unwrap().agent_mut(&AgentId(w.agent.clone())).unwrap().claude_session_id = Some("new".into());
+        w.core
+            .store
+            .lock()
+            .unwrap()
+            .agent_mut(&AgentId(w.agent.clone()))
+            .unwrap()
+            .claude_session_id = Some("new".into());
         tick(&w.core, &w.projects, t0 + 4_000, &mut rec);
         assert!(shown(&w).is_empty());
         assert!(rec.0.last().unwrap().is_empty());

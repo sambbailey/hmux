@@ -10,8 +10,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::app_state::now_ms;
-pub use crate::subagent_transcript::{Block, MAX_TEXT};
 use crate::subagent_transcript::{arg_summary, result_summary};
+pub use crate::subagent_transcript::{Block, MAX_TEXT};
 
 /// Bytes kept of each side of a file diff (the view shows a slice anyway).
 pub const MAX_DIFF_TEXT: usize = 64 * 1024;
@@ -39,7 +39,11 @@ pub struct ChatBlock {
 
 /// The first `diff` item of a tool call's `content`, capped.
 fn diff_of(u: &Value) -> Option<FileDiff> {
-    let d = u.get("content")?.as_array()?.iter().find(|c| c.get("type").and_then(Value::as_str) == Some("diff"))?;
+    let d = u
+        .get("content")?
+        .as_array()?
+        .iter()
+        .find(|c| c.get("type").and_then(Value::as_str) == Some("diff"))?;
     let cap = |s: &str| {
         let mut end = s.len().min(MAX_DIFF_TEXT);
         while !s.is_char_boundary(end) {
@@ -48,7 +52,11 @@ fn diff_of(u: &Value) -> Option<FileDiff> {
         s[..end].to_string()
     };
     Some(FileDiff {
-        path: d.get("path").and_then(Value::as_str).unwrap_or_default().to_string(),
+        path: d
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
         old_text: d.get("oldText").and_then(Value::as_str).map(cap),
         new_text: cap(d.get("newText").and_then(Value::as_str).unwrap_or_default()),
     })
@@ -75,11 +83,24 @@ fn clip(s: &str) -> String {
 /// Text of an ACP content block, or of a tool call's `content` list.
 fn content_text(v: &Value) -> String {
     match v {
-        Value::Array(items) => items.iter().map(content_text).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n"),
+        Value::Array(items) => items
+            .iter()
+            .map(content_text)
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
         Value::Object(o) => match o.get("type").and_then(Value::as_str) {
-            Some("text") => o.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
+            Some("text") => o
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
             Some("content") => o.get("content").map(content_text).unwrap_or_default(),
-            Some("diff") => o.get("path").and_then(Value::as_str).map(|p| format!("Edited {p}")).unwrap_or_default(),
+            Some("diff") => o
+                .get("path")
+                .and_then(Value::as_str)
+                .map(|p| format!("Edited {p}"))
+                .unwrap_or_default(),
             _ => String::new(),
         },
         _ => String::new(),
@@ -91,7 +112,11 @@ fn unfence(s: &str) -> &str {
     let t = s.trim();
     t.strip_prefix("```")
         .and_then(|r| r.strip_suffix("```"))
-        .map(|r| r.split_once('\n').map_or(r, |(_, body)| body).trim_end_matches('\n'))
+        .map(|r| {
+            r.split_once('\n')
+                .map_or(r, |(_, body)| body)
+                .trim_end_matches('\n')
+        })
         .unwrap_or(s)
 }
 
@@ -110,7 +135,13 @@ impl Conversation {
 
     /// The user's own prompt (sent by hmux, so not echoed back live).
     pub fn push_prompt(&mut self, text: &str) {
-        self.blocks.push(ChatBlock { block: Block::Prompt { text: text.to_string() }, parent: None, diff: None });
+        self.blocks.push(ChatBlock {
+            block: Block::Prompt {
+                text: text.to_string(),
+            },
+            parent: None,
+            diff: None,
+        });
     }
 
     /// Apply one `session/update` `update` object; the indices of blocks it
@@ -140,7 +171,9 @@ impl Conversation {
     /// prompt text. Returns the first index it changed, if it split anything.
     pub(super) fn split_notes_in_last_prompt(&mut self) -> Option<usize> {
         let at = self.blocks.len().checked_sub(1)?;
-        let Block::Prompt { text } = &self.blocks[at].block else { return None };
+        let Block::Prompt { text } = &self.blocks[at].block else {
+            return None;
+        };
         let (clean, bodies) = super::notes::split_notes(text);
         if bodies.is_empty() {
             return None;
@@ -148,32 +181,53 @@ impl Conversation {
         let parent = self.blocks[at].parent.clone();
         self.blocks.pop();
         for body in bodies {
-            self.blocks.push(ChatBlock { block: Block::Note { text: body }, parent: parent.clone(), diff: None });
+            self.blocks.push(ChatBlock {
+                block: Block::Note { text: body },
+                parent: parent.clone(),
+                diff: None,
+            });
         }
         if !clean.is_empty() {
-            self.blocks.push(ChatBlock { block: Block::Prompt { text: clean }, parent, diff: None });
+            self.blocks.push(ChatBlock {
+                block: Block::Prompt { text: clean },
+                parent,
+                diff: None,
+            });
         }
         Some(at)
     }
 
     /// Append to the last block when it is the same kind for the same
     /// parent, else start a new one.
-    fn chunk(&mut self, u: &Value, parent: Option<String>, make: fn(String) -> Block) -> Vec<usize> {
+    fn chunk(
+        &mut self,
+        u: &Value,
+        parent: Option<String>,
+        make: fn(String) -> Block,
+    ) -> Vec<usize> {
         let text = u.get("content").map(content_text).unwrap_or_default();
         if text.is_empty() {
             return Vec::new();
         }
         let fresh = make(String::new());
         if let Some(last) = self.blocks.last_mut() {
-            if last.parent == parent && std::mem::discriminant(&last.block) == std::mem::discriminant(&fresh) {
+            if last.parent == parent
+                && std::mem::discriminant(&last.block) == std::mem::discriminant(&fresh)
+            {
                 match &mut last.block {
-                    Block::Text { text: t } | Block::Thinking { text: t } | Block::Prompt { text: t } => t.push_str(&text),
+                    Block::Text { text: t }
+                    | Block::Thinking { text: t }
+                    | Block::Prompt { text: t } => t.push_str(&text),
                     _ => unreachable!("same discriminant as a text-like block"),
                 }
                 return vec![self.blocks.len() - 1];
             }
         }
-        self.blocks.push(ChatBlock { block: make(text), parent, diff: None });
+        self.blocks.push(ChatBlock {
+            block: make(text),
+            parent,
+            diff: None,
+        });
         vec![self.blocks.len() - 1]
     }
 
@@ -186,9 +240,15 @@ impl Conversation {
             .or_else(|| u.get("name"))
             .and_then(Value::as_str)
             .map(str::to_string);
-        let title = u.get("title").and_then(Value::as_str).filter(|t| !t.is_empty());
+        let title = u
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty());
         let arg_of = |name: &str| {
-            let from_input = u.get("rawInput").map(|i| arg_summary(name, i)).unwrap_or_default();
+            let from_input = u
+                .get("rawInput")
+                .map(|i| arg_summary(name, i))
+                .unwrap_or_default();
             if !from_input.is_empty() {
                 Some(from_input)
             } else {
@@ -201,15 +261,29 @@ impl Conversation {
                 if u.get("sessionUpdate").and_then(Value::as_str) != Some("tool_call") {
                     return Vec::new();
                 }
-                let name = named.or_else(|| title.map(str::to_string)).unwrap_or_else(|| "Tool".into());
+                let name = named
+                    .or_else(|| title.map(str::to_string))
+                    .unwrap_or_else(|| "Tool".into());
                 let arg = arg_of(&name).unwrap_or_default();
                 self.blocks.push(ChatBlock {
-                    block: Block::ToolUse { id: id.to_string(), name: name.clone(), arg, ts_ms: Some(now_ms()) },
+                    block: Block::ToolUse {
+                        id: id.to_string(),
+                        name: name.clone(),
+                        arg,
+                        ts_ms: Some(now_ms()),
+                    },
                     parent,
                     diff: diff_of(u),
                 });
                 let at = self.blocks.len() - 1;
-                self.calls.insert(id.to_string(), Call { name, use_at: at, result_at: None });
+                self.calls.insert(
+                    id.to_string(),
+                    Call {
+                        name,
+                        use_at: at,
+                        result_at: None,
+                    },
+                );
                 changed.push(at);
             }
             Some(call) => {
@@ -235,13 +309,22 @@ impl Conversation {
             let is_error = status == Some("failed");
             let raw = u.get("content").map(content_text).unwrap_or_default();
             let raw = if raw.is_empty() {
-                u.get("rawOutput").and_then(Value::as_str).unwrap_or_default().to_string()
+                u.get("rawOutput")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
             } else {
                 raw
             };
             let text = clip(unfence(&raw));
             let summary = result_summary(&call.name, &Value::Null, &text, is_error, None);
-            let block = Block::ToolResult { tool_use_id: id.to_string(), is_error, summary, text, ts_ms: Some(now_ms()) };
+            let block = Block::ToolResult {
+                tool_use_id: id.to_string(),
+                is_error,
+                summary,
+                text,
+                ts_ms: Some(now_ms()),
+            };
             let parent = self.blocks[call.use_at].parent.clone();
             match call.result_at {
                 Some(at) => {
@@ -249,7 +332,11 @@ impl Conversation {
                     changed.push(at);
                 }
                 None => {
-                    self.blocks.push(ChatBlock { block, parent, diff: None });
+                    self.blocks.push(ChatBlock {
+                        block,
+                        parent,
+                        diff: None,
+                    });
                     let at = self.blocks.len() - 1;
                     self.calls.get_mut(id).expect("registered").result_at = Some(at);
                     changed.push(at);
@@ -268,7 +355,10 @@ mod tests {
 
     /// The `update` objects of every `session/update` the agent sent.
     fn updates(fixture: &str) -> Vec<Value> {
-        let path = format!("{}/tests/fixtures/acp/{fixture}.jsonl", env!("CARGO_MANIFEST_DIR"));
+        let path = format!(
+            "{}/tests/fixtures/acp/{fixture}.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
         std::fs::read_to_string(path)
             .unwrap()
             .lines()
@@ -309,19 +399,37 @@ mod tests {
     fn plain_reply_becomes_one_text_block() {
         let c = run("reply");
         assert_eq!(kinds(&c), ["text"]);
-        assert_eq!(c.blocks_from(0)[0].block, Block::Text { text: "Hello".into() });
+        assert_eq!(
+            c.blocks_from(0)[0].block,
+            Block::Text {
+                text: "Hello".into()
+            }
+        );
     }
 
     #[test]
     fn streamed_chunks_merge_into_one_block() {
         let c = run("permission");
-        let texts: Vec<_> = c.blocks_from(0).iter().filter(|b| matches!(b.block, Block::Text { .. })).collect();
-        assert_eq!(kinds(&c), ["tool_use", "tool_result", "text"], "22 streamed chunks after the call are one block");
+        let texts: Vec<_> = c
+            .blocks_from(0)
+            .iter()
+            .filter(|b| matches!(b.block, Block::Text { .. }))
+            .collect();
+        assert_eq!(
+            kinds(&c),
+            ["tool_use", "tool_result", "text"],
+            "22 streamed chunks after the call are one block"
+        );
         assert_eq!(texts.len(), 1);
         let mut c = Conversation::default();
         assert_eq!(c.apply(&chunk("agent_message_chunk", "Hel")), vec![0]);
         assert_eq!(c.apply(&chunk("agent_message_chunk", "lo")), vec![0]);
-        assert_eq!(c.blocks_from(0)[0].block, Block::Text { text: "Hello".into() });
+        assert_eq!(
+            c.blocks_from(0)[0].block,
+            Block::Text {
+                text: "Hello".into()
+            }
+        );
     }
 
     #[test]
@@ -331,7 +439,10 @@ mod tests {
         c.apply(&chunk("agent_thought_chunk", "m"));
         c.apply(&chunk("agent_message_chunk", "ok"));
         assert_eq!(kinds(&c), ["thinking", "text"]);
-        assert_eq!(c.blocks_from(0)[0].block, Block::Thinking { text: "hmm".into() });
+        assert_eq!(
+            c.blocks_from(0)[0].block,
+            Block::Thinking { text: "hmm".into() }
+        );
     }
 
     #[test]
@@ -340,16 +451,29 @@ mod tests {
         c.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "_meta": {"claudeCode": {"toolName": "Bash"}},
             "title": "Terminal", "rawInput": {}, "status": "pending"}));
         c.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "rawInput": {"command": "ls"}, "title": "ls"}));
-        c.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed",
-            "content": [{"type": "content", "content": {"type": "text", "text": "a.txt\nb.txt"}}]}));
+        c.apply(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "a.txt\nb.txt"}}]}),
+        );
         assert_eq!(kinds(&c), ["tool_use", "tool_result"]);
         match &c.blocks_from(0)[0].block {
-            Block::ToolUse { id, name, arg, .. } => assert_eq!((id.as_str(), name.as_str(), arg.as_str()), ("t1", "Bash", "ls")),
+            Block::ToolUse { id, name, arg, .. } => assert_eq!(
+                (id.as_str(), name.as_str(), arg.as_str()),
+                ("t1", "Bash", "ls")
+            ),
             b => panic!("{b:?}"),
         }
         match &c.blocks_from(0)[1].block {
-            Block::ToolResult { tool_use_id, is_error, text, .. } => {
-                assert_eq!((tool_use_id.as_str(), *is_error, text.as_str()), ("t1", false, "a.txt\nb.txt"))
+            Block::ToolResult {
+                tool_use_id,
+                is_error,
+                text,
+                ..
+            } => {
+                assert_eq!(
+                    (tool_use_id.as_str(), *is_error, text.as_str()),
+                    ("t1", false, "a.txt\nb.txt")
+                )
             }
             b => panic!("{b:?}"),
         }
@@ -365,8 +489,15 @@ mod tests {
         let (is_error, text) = r.expect("a result for the refused Write");
         assert!(is_error);
         assert!(text.contains("User refused permission"), "{text}");
-        let uses = c.blocks_from(0).iter().filter(|b| matches!(b.block, Block::ToolUse { .. })).count();
-        assert_eq!(uses, 1, "repeated tool_call for one id updates, not duplicates");
+        let uses = c
+            .blocks_from(0)
+            .iter()
+            .filter(|b| matches!(b.block, Block::ToolUse { .. }))
+            .count();
+        assert_eq!(
+            uses, 1,
+            "repeated tool_call for one id updates, not duplicates"
+        );
     }
 
     #[test]
@@ -374,10 +505,14 @@ mod tests {
         let mut c = Conversation::default();
         c.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "t", "title": "Read"}));
         let big = "x".repeat(3_000_000);
-        c.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed",
-            "content": [{"type": "content", "content": {"type": "text", "text": big}}]}));
+        c.apply(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": big}}]}),
+        );
         match &c.blocks_from(0)[1].block {
-            Block::ToolResult { text, .. } => assert!(text.chars().count() <= MAX_TEXT, "{}", text.len()),
+            Block::ToolResult { text, .. } => {
+                assert!(text.chars().count() <= MAX_TEXT, "{}", text.len())
+            }
             b => panic!("{b:?}"),
         }
     }
@@ -385,7 +520,12 @@ mod tests {
     #[test]
     fn unknown_update_kind_is_ignored() {
         let mut c = Conversation::default();
-        for u in [json!({"sessionUpdate": "usage_update", "used": 5}), json!({"sessionUpdate": "brand_new"}), json!(null), json!({})] {
+        for u in [
+            json!({"sessionUpdate": "usage_update", "used": 5}),
+            json!({"sessionUpdate": "brand_new"}),
+            json!(null),
+            json!({}),
+        ] {
             assert!(c.apply(&u).is_empty());
         }
         c.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "never-started", "status": "completed"}));
@@ -405,10 +545,11 @@ mod tests {
     #[test]
     fn replayed_prompt_with_marker_becomes_note_block() {
         let mut c = Conversation::default();
-        let note = crate::acp_runtime::notes::render_note(&hmux_core::notes_model::NoteKind::OwnerToSub {
-            sub: "tests".into(),
-            text: "skip it".into(),
-        });
+        let note =
+            crate::acp_runtime::notes::render_note(&hmux_core::notes_model::NoteKind::OwnerToSub {
+                sub: "tests".into(),
+                text: "skip it".into(),
+            });
         c.apply(&chunk("user_message_chunk", &format!("{note}\n\ngo on")));
         assert_eq!(kinds(&c), ["note", "prompt"]);
         match (&c.blocks_from(0)[0].block, &c.blocks_from(0)[1].block) {
@@ -423,19 +564,40 @@ mod tests {
     #[test]
     fn a_marker_split_across_replayed_chunks_still_becomes_a_note() {
         let mut c = Conversation::default();
-        c.apply(&chunk("user_message_chunk", "<hmux-note>[The user told sub"));
-        c.apply(&chunk("user_message_chunk", "agent \"a\": hi]</hmux-note>\n\nnext"));
+        c.apply(&chunk(
+            "user_message_chunk",
+            "<hmux-note>[The user told sub",
+        ));
+        c.apply(&chunk(
+            "user_message_chunk",
+            "agent \"a\": hi]</hmux-note>\n\nnext",
+        ));
         assert_eq!(kinds(&c), ["note", "prompt"]);
     }
 
     #[test]
     fn reply_since_last_prompt_ignores_notes() {
         let blocks = vec![
-            ChatBlock { block: Block::Prompt { text: "p".into() }, parent: None, diff: None },
-            ChatBlock { block: Block::Text { text: "r".into() }, parent: None, diff: None },
-            ChatBlock { block: Block::Note { text: "n".into() }, parent: None, diff: None },
+            ChatBlock {
+                block: Block::Prompt { text: "p".into() },
+                parent: None,
+                diff: None,
+            },
+            ChatBlock {
+                block: Block::Text { text: "r".into() },
+                parent: None,
+                diff: None,
+            },
+            ChatBlock {
+                block: Block::Note { text: "n".into() },
+                parent: None,
+                diff: None,
+            },
         ];
-        assert_eq!(crate::acp_runtime::reply_since_last_prompt(&blocks).as_deref(), Some("r"));
+        assert_eq!(
+            crate::acp_runtime::reply_since_last_prompt(&blocks).as_deref(),
+            Some("r")
+        );
     }
 
     #[test]
@@ -453,20 +615,40 @@ mod tests {
             "title": "Write a.txt", "content": []}));
         c.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "w",
             "content": [{"type": "diff", "path": "/p/a.txt", "oldText": null, "newText": "one\ntwo"}]}));
-        assert_eq!(c.blocks_from(0)[0].diff, Some(FileDiff { path: "/p/a.txt".into(), old_text: None, new_text: "one\ntwo".into() }));
+        assert_eq!(
+            c.blocks_from(0)[0].diff,
+            Some(FileDiff {
+                path: "/p/a.txt".into(),
+                old_text: None,
+                new_text: "one\ntwo".into()
+            })
+        );
         c.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "e", "_meta": {"claudeCode": {"toolName": "Edit"}},
             "content": [{"type": "diff", "path": "/p/a.txt", "oldText": "one", "newText": "uno"}]}));
-        assert_eq!(c.blocks_from(0)[1].diff.as_ref().unwrap().old_text.as_deref(), Some("one"));
+        assert_eq!(
+            c.blocks_from(0)[1]
+                .diff
+                .as_ref()
+                .unwrap()
+                .old_text
+                .as_deref(),
+            Some("one")
+        );
         let fixture = run("permission");
-        assert!(fixture.blocks_from(0)[0].diff.is_some(), "the recorded Write carries its diff");
+        assert!(
+            fixture.blocks_from(0)[0].diff.is_some(),
+            "the recorded Write carries its diff"
+        );
     }
 
     #[test]
     fn a_huge_diff_is_capped() {
         let mut c = Conversation::default();
         let big = "x\n".repeat(50_000);
-        c.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "w", "title": "Write",
-            "content": [{"type": "diff", "path": "/p/big", "oldText": big, "newText": big}]}));
+        c.apply(
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "w", "title": "Write",
+            "content": [{"type": "diff", "path": "/p/big", "oldText": big, "newText": big}]}),
+        );
         let d = c.blocks_from(0)[0].diff.clone().unwrap();
         assert!(d.new_text.len() <= MAX_DIFF_TEXT && d.old_text.unwrap().len() <= MAX_DIFF_TEXT);
     }

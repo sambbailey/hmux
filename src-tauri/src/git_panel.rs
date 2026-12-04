@@ -248,7 +248,13 @@ fn letter_status(c: char) -> FileStatus {
 }
 
 /// Parse `git status --porcelain=v2 --branch -z`.
-type Parsed = (String, bool, Option<String>, Option<(u32, u32)>, Vec<FileEntryDto>);
+type Parsed = (
+    String,
+    bool,
+    Option<String>,
+    Option<(u32, u32)>,
+    Vec<FileEntryDto>,
+);
 
 fn parse_status(text: &str) -> Parsed {
     let mut head = String::new();
@@ -270,8 +276,12 @@ fn parse_status(text: &str) -> Parsed {
                 upstream = Some(v.to_string());
             } else if let Some(v) = h.strip_prefix("branch.ab ") {
                 let mut it = v.split(' ');
-                let a = it.next().and_then(|s| s.trim_start_matches('+').parse().ok());
-                let b = it.next().and_then(|s| s.trim_start_matches('-').parse().ok());
+                let a = it
+                    .next()
+                    .and_then(|s| s.trim_start_matches('+').parse().ok());
+                let b = it
+                    .next()
+                    .and_then(|s| s.trim_start_matches('-').parse().ok());
                 if let (Some(a), Some(b)) = (a, b) {
                     ab = Some((a, b));
                 }
@@ -353,7 +363,13 @@ pub fn status(dir: &Path) -> Result<Option<GitStatusDto>, String> {
     let dir = dir.as_path();
     let raw = ok(
         dir,
-        &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"],
+        &[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=all",
+        ],
     )?;
     let (branch, detached, upstream, ab, mut files) = parse_status(&raw);
     let commits = has_commits(dir);
@@ -410,7 +426,12 @@ pub fn log_ahead(dir: &Path, limit: u32) -> Result<(Vec<CommitDto>, u32), String
     let n = format!("-n{limit}");
     let raw = ok(
         dir,
-        &["log", &n, "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ct%x1e", &range],
+        &[
+            "log",
+            &n,
+            "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ct%x1e",
+            &range,
+        ],
     )?;
     let commits = raw
         .split('\x1e')
@@ -426,6 +447,721 @@ pub fn log_ahead(dir: &Path, limit: u32) -> Result<(Vec<CommitDto>, u32), String
         })
         .collect();
     Ok((commits, total))
+}
+
+/// A commit in the all-branches graph: parents for the lanes, and the
+/// branches and tags that point at it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphCommitDto {
+    pub hash: String,
+    pub short: String,
+    pub parents: Vec<String>,
+    pub subject: String,
+    pub author: String,
+    pub time_secs: i64,
+    /// Branch names (`master`, `origin/master`) at this commit.
+    pub refs: Vec<String>,
+    pub tags: Vec<String>,
+    /// HEAD points here.
+    pub head: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchDto {
+    /// Short name: `master`, `hmux/t-35-x`, `origin/master`.
+    pub name: String,
+    pub hash: String,
+    pub remote: bool,
+    pub current: bool,
+    pub upstream: Option<String>,
+    /// Local branches: against the default branch (the default branch
+    /// itself: against its upstream). Remote branches: 0.
+    pub ahead: u32,
+    pub behind: u32,
+    pub time_secs: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TagDto {
+    pub name: String,
+    /// The tagged commit (annotated tags peeled).
+    pub hash: String,
+    pub time_secs: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphDto {
+    /// The local default branch (`main`/`master`), if any.
+    pub default_branch: Option<String>,
+    /// Newest first (date order, children before parents).
+    pub commits: Vec<GraphCommitDto>,
+    /// More commits exist past `limit`.
+    pub more: bool,
+    pub branches: Vec<BranchDto>,
+    pub tags: Vec<TagDto>,
+}
+
+/// Local default branch: origin's HEAD when a local branch of that name
+/// exists, else `main` or `master`.
+fn default_branch(dir: &Path) -> Option<String> {
+    if let Ok(o) = run(
+        dir,
+        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        TIMEOUT,
+    ) {
+        let s = o.text().trim().to_string();
+        let short = s.strip_prefix("origin/").unwrap_or(&s).to_string();
+        if o.ok && !short.is_empty() && ref_exists(dir, &format!("refs/heads/{short}")) {
+            return Some(short);
+        }
+    }
+    ["main", "master"]
+        .into_iter()
+        .find(|b| ref_exists(dir, &format!("refs/heads/{b}")))
+        .map(String::from)
+}
+
+/// `ahead 2, behind 1` (from `%(upstream:track,nobracket)`) → (2, 1).
+fn parse_track(s: &str) -> (u32, u32) {
+    let (mut a, mut b) = (0, 0);
+    for part in s.split(',') {
+        let mut it = part.split_whitespace();
+        match (it.next(), it.next().and_then(|n| n.parse().ok())) {
+            (Some("ahead"), Some(n)) => a = n,
+            (Some("behind"), Some(n)) => b = n,
+            _ => {}
+        }
+    }
+    (a, b)
+}
+
+/// Split `%D` decorations into (branches, tags, head).
+fn parse_decorations(d: &str) -> (Vec<String>, Vec<String>, bool) {
+    let (mut refs, mut tags, mut head) = (Vec::new(), Vec::new(), false);
+    for item in d.split(", ").map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(t) = item.strip_prefix("tag: ") {
+            tags.push(t.to_string());
+        } else if let Some(b) = item.strip_prefix("HEAD -> ") {
+            head = true;
+            refs.push(b.to_string());
+        } else if item == "HEAD" {
+            head = true;
+        } else if !item.ends_with("/HEAD") {
+            refs.push(item.to_string());
+        }
+    }
+    (refs, tags, head)
+}
+
+/// Every branch (local and remote) and tag, and the newest `limit` commits
+/// reachable from any of them, for the Git view's graph. `None` when not a
+/// repo.
+pub fn graph(dir: &Path, limit: u32) -> Result<Option<GraphDto>, String> {
+    let Some(dir) = root(dir) else {
+        return Ok(None);
+    };
+    let dir = dir.as_path();
+    let default = default_branch(dir);
+    if !has_commits(dir) {
+        return Ok(Some(GraphDto {
+            default_branch: default,
+            commits: Vec::new(),
+            more: false,
+            branches: Vec::new(),
+            tags: Vec::new(),
+        }));
+    }
+    let n = format!("-n{}", limit.saturating_add(1));
+    let raw = ok(
+        dir,
+        &[
+            "log",
+            "--date-order",
+            &n,
+            "--decorate=short",
+            "--decorate-refs=refs/heads",
+            "--decorate-refs=refs/remotes",
+            "--decorate-refs=refs/tags",
+            "--decorate-refs=HEAD",
+            "--format=%H%x1f%h%x1f%P%x1f%s%x1f%an%x1f%ct%x1f%D%x1e",
+            "--branches",
+            "--remotes",
+            "--tags",
+            "HEAD",
+        ],
+    )?;
+    let mut commits: Vec<GraphCommitDto> = raw
+        .split('\x1e')
+        .filter_map(|rec| {
+            let f: Vec<&str> = rec.trim_start_matches('\n').split('\x1f').collect();
+            (f.len() == 7).then(|| {
+                let (refs, tags, head) = parse_decorations(f[6]);
+                GraphCommitDto {
+                    hash: f[0].to_string(),
+                    short: f[1].to_string(),
+                    parents: f[2].split_whitespace().map(String::from).collect(),
+                    subject: f[3].to_string(),
+                    author: f[4].to_string(),
+                    time_secs: f[5].trim().parse().unwrap_or(0),
+                    refs,
+                    tags,
+                    head,
+                }
+            })
+        })
+        .collect();
+    let more = commits.len() > limit as usize;
+    commits.truncate(limit as usize);
+
+    let refs_raw = ok(
+        dir,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%1f%(objectname)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(HEAD)%1f%(committerdate:unix)",
+            "refs/heads", "refs/remotes",
+        ],
+    )?;
+    let mut branches = Vec::new();
+    for line in refs_raw.lines() {
+        let f: Vec<&str> = line.split('\x1f').collect();
+        if f.len() != 6 || f[0].ends_with("/HEAD") {
+            continue;
+        }
+        let (name, remote) = match (
+            f[0].strip_prefix("refs/heads/"),
+            f[0].strip_prefix("refs/remotes/"),
+        ) {
+            (Some(n), _) => (n.to_string(), false),
+            (_, Some(n)) => (n.to_string(), true),
+            _ => continue,
+        };
+        let upstream = (!f[2].is_empty()).then(|| f[2].to_string());
+        let (mut ahead, mut behind) = (0, 0);
+        if !remote {
+            match &default {
+                Some(d) if *d != name => {
+                    let range = format!("refs/heads/{d}...refs/heads/{name}");
+                    if let Ok(s) = ok(dir, &["rev-list", "--left-right", "--count", &range]) {
+                        let mut it = s.split_whitespace();
+                        behind = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                        ahead = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                    }
+                }
+                _ => (ahead, behind) = parse_track(f[3]),
+            }
+        }
+        branches.push(BranchDto {
+            name,
+            hash: f[1].to_string(),
+            remote,
+            current: f[4] == "*",
+            upstream,
+            ahead,
+            behind,
+            time_secs: f[5].trim().parse().unwrap_or(0),
+        });
+    }
+
+    let tags_raw = ok(
+        dir,
+        &[
+            "for-each-ref",
+            "--sort=-creatordate",
+            "--count=50",
+            "--format=%(refname:short)%1f%(objectname)%1f%(*objectname)%1f%(creatordate:unix)",
+            "refs/tags",
+        ],
+    )?;
+    let tags = tags_raw
+        .lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split('\x1f').collect();
+            (f.len() == 4).then(|| TagDto {
+                name: f[0].to_string(),
+                hash: if f[2].is_empty() { f[1] } else { f[2] }.to_string(),
+                time_secs: f[3].trim().parse().unwrap_or(0),
+            })
+        })
+        .collect();
+
+    Ok(Some(GraphDto {
+        default_branch: default,
+        commits,
+        more,
+        branches,
+        tags,
+    }))
+}
+
+/// The checked-out branch's newest commit, for the Changes tab's "Last"
+/// row and its Undo.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LastCommitDto {
+    pub hash: String,
+    pub short: String,
+    pub subject: String,
+    /// The whole message (subject and body).
+    pub message: String,
+    pub time_secs: i64,
+    /// Some remote branch already has it.
+    pub pushed: bool,
+    pub merge: bool,
+    /// Not pushed, not a merge, not the first commit.
+    pub undoable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoDto {
+    /// The undone commit's message, to put back in the box.
+    pub message: String,
+    /// Files it changed, to check again.
+    pub paths: Vec<String>,
+}
+
+/// Last commit on HEAD; `None` when not a repo or no commits yet.
+pub fn last_commit(dir: &Path) -> Result<Option<LastCommitDto>, String> {
+    let Some(dir) = root(dir) else {
+        return Ok(None);
+    };
+    let dir = dir.as_path();
+    if !has_commits(dir) {
+        return Ok(None);
+    }
+    let raw = ok(
+        dir,
+        &[
+            "log",
+            "-1",
+            "--format=%H%x1f%h%x1f%s%x1f%ct%x1f%P%x1f%B",
+            "HEAD",
+        ],
+    )?;
+    let f: Vec<&str> = raw.splitn(6, '\x1f').collect();
+    if f.len() != 6 {
+        return Err("could not read the last commit".into());
+    }
+    let parents = f[4].split_whitespace().count();
+    let pushed = ok(dir, &["branch", "-r", "--contains", "HEAD"])
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    Ok(Some(LastCommitDto {
+        hash: f[0].to_string(),
+        short: f[1].to_string(),
+        subject: f[2].to_string(),
+        message: f[5].trim().to_string(),
+        time_secs: f[3].trim().parse().unwrap_or(0),
+        pushed,
+        merge: parents > 1,
+        undoable: !pushed && parents == 1,
+    }))
+}
+
+/// Take back the last commit (`hash`, which must still be HEAD): HEAD moves
+/// to its parent and its changes stay in the files, unstaged. Refused once
+/// pushed, for merges and for the first commit.
+pub fn undo_commit(dir: &Path, hash: &str) -> Result<UndoDto, String> {
+    let last = last_commit(dir)?.ok_or("there is no commit to undo")?;
+    if hash.len() < 7 || !last.hash.starts_with(hash) {
+        return Err("the last commit has changed; refresh and try again".into());
+    }
+    if !last.undoable {
+        return Err(if last.pushed {
+            "the last commit is already pushed".into()
+        } else {
+            "the last commit can't be undone (a merge or the first commit)".into()
+        });
+    }
+    let dir = root(dir).ok_or("not a git repository")?;
+    let dir = dir.as_path();
+    let names = ok(
+        dir,
+        &[
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            "-z",
+            "-M",
+            "HEAD",
+        ],
+    )?;
+    let paths = names
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(String::from)
+        .collect();
+    ok(dir, &["reset", "--quiet", "--mixed", "HEAD~1"])?;
+    Ok(UndoDto {
+        message: last.message,
+        paths,
+    })
+}
+
+/// Put an undone commit back: only while HEAD is still its parent. The files
+/// keep any edits made since.
+pub fn redo_commit(dir: &Path, hash: &str) -> Result<(), String> {
+    if !(7..=40).contains(&hash.len()) || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("invalid commit hash".into());
+    }
+    let dir = root(dir).ok_or("not a git repository")?;
+    let dir = dir.as_path();
+    let full = ok(
+        dir,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{hash}^{{commit}}"),
+        ],
+    )
+    .map_err(|_| format!("no commit {hash}"))?
+    .trim()
+    .to_string();
+    let parent = ok(
+        dir,
+        &["rev-parse", "--verify", "--quiet", &format!("{full}^")],
+    )
+    .map_err(|_| "that commit has no parent".to_string())?;
+    let head = ok(dir, &["rev-parse", "HEAD"])?;
+    if parent.trim() != head.trim() {
+        return Err("new commits since the undo; it can't be redone".into());
+    }
+    ok(dir, &["reset", "--quiet", "--mixed", &full]).map(|_| ())
+}
+
+/// `git fetch --prune` from every remote; a repo with none is a no-op.
+pub fn fetch(dir: &Path) -> Result<(), String> {
+    let dir = root(dir).ok_or("not a git repository")?;
+    let dir = dir.as_path();
+    if ok(dir, &["remote"])?.trim().is_empty() {
+        return Ok(());
+    }
+    let o = run(dir, &["fetch", "--all", "--prune", "--quiet"], PUSH_TIMEOUT)?;
+    if o.ok {
+        Ok(())
+    } else {
+        Err(o.message())
+    }
+}
+
+/// Fast-forward the branch to its upstream (never a merge commit); returns
+/// how many commits came in.
+pub fn pull(dir: &Path) -> Result<u32, String> {
+    let st = status(dir)?.ok_or("not a git repository")?;
+    if st.upstream.is_none() {
+        return Err("this branch has no upstream to pull from".into());
+    }
+    if st.behind == 0 {
+        return Ok(0);
+    }
+    if st.ahead > 0 {
+        return Err(format!(
+            "{} has {} local commit(s) that {} doesn't; pull would need a merge",
+            st.branch,
+            st.ahead,
+            st.upstream.unwrap_or_default()
+        ));
+    }
+    let dir = root(dir).ok_or("not a git repository")?;
+    let o = run(&dir, &["merge", "--ff-only", "--quiet", "@{u}"], TIMEOUT)?;
+    if o.ok {
+        Ok(st.behind)
+    } else {
+        Err(o.message())
+    }
+}
+
+/// Switch the checkout to branch `name`, or create it here first. Git refuses
+/// (and we pass its message on) when local changes would be overwritten.
+pub fn switch_branch(dir: &Path, name: &str, create: bool) -> Result<(), String> {
+    let name = name.trim();
+    let dir = root(dir).ok_or("not a git repository")?;
+    let dir = dir.as_path();
+    if name.is_empty()
+        || name.starts_with('-')
+        || ok(dir, &["check-ref-format", "--branch", name]).is_err()
+    {
+        return Err(format!("'{name}' is not a valid branch name"));
+    }
+    let args: Vec<&str> = if create {
+        vec!["switch", "--quiet", "-c", name]
+    } else {
+        vec!["switch", "--quiet", name]
+    };
+    let o = run(dir, &args, TIMEOUT)?;
+    if o.ok {
+        Ok(())
+    } else {
+        Err(o.message())
+    }
+}
+
+/// Delete local branch `name` (even if unmerged; the UI confirms and offers
+/// Undo). Returns the tip it pointed at so `restore_branch` can bring it
+/// back. Refuses the checked-out and default branches; git itself refuses a
+/// branch checked out in another worktree.
+pub fn delete_branch(dir: &Path, name: &str) -> Result<String, String> {
+    let name = name.trim();
+    let dir = root(dir).ok_or("not a git repository")?;
+    let dir = dir.as_path();
+    if name.is_empty() || name.starts_with('-') || !ref_exists(dir, &format!("refs/heads/{name}")) {
+        return Err(format!("No branch named '{name}'."));
+    }
+    let current = ok(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap_or_default();
+    if current.trim() == name {
+        return Err(format!(
+            "'{name}' is checked out. Switch to another branch first."
+        ));
+    }
+    if default_branch(dir).as_deref() == Some(name) {
+        return Err(format!("'{name}' is the default branch."));
+    }
+    let hash = ok(
+        dir,
+        &["rev-parse", "--verify", &format!("refs/heads/{name}")],
+    )?
+    .trim()
+    .to_string();
+    let o = run(dir, &["branch", "-D", "--", name], TIMEOUT)?;
+    if o.ok {
+        Ok(hash)
+    } else {
+        Err(o.message())
+    }
+}
+
+/// Undo of `delete_branch`: recreate `name` at `hash`.
+pub fn restore_branch(dir: &Path, name: &str, hash: &str) -> Result<(), String> {
+    let name = name.trim();
+    let dir = root(dir).ok_or("not a git repository")?;
+    let dir = dir.as_path();
+    if name.is_empty()
+        || name.starts_with('-')
+        || ok(dir, &["check-ref-format", "--branch", name]).is_err()
+    {
+        return Err(format!("'{name}' is not a valid branch name"));
+    }
+    if hash.is_empty() || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("bad commit".into());
+    }
+    if ref_exists(dir, &format!("refs/heads/{name}")) {
+        return Err(format!("A branch named '{name}' already exists."));
+    }
+    let o = run(dir, &["branch", "--", name, hash], TIMEOUT)?;
+    if o.ok {
+        Ok(())
+    } else {
+        Err(o.message())
+    }
+}
+
+/// Largest diff sent to Claude for a commit message.
+const MESSAGE_DIFF_MAX: usize = 60_000;
+
+/// What Claude reads to write a commit message for `paths`: recent subjects
+/// (for style), optional context (the ticket), and the diff, capped.
+pub fn message_input(
+    dir: &Path,
+    paths: &[String],
+    context: Option<&str>,
+) -> Result<String, String> {
+    if paths.is_empty() {
+        return Err("no files selected".into());
+    }
+    let st = status(dir)?.ok_or("not a git repository")?;
+    let dir = root(dir).ok_or("not a git repository")?;
+    let dir = dir.as_path();
+    let mut out = String::new();
+    if let Ok(subjects) = ok(dir, &["log", "-n", "10", "--no-merges", "--format=%s"]) {
+        if !subjects.trim().is_empty() {
+            out.push_str("Recent commit subjects in this repo (match their style):\n");
+            out.push_str(subjects.trim_end());
+            out.push_str("\n\n");
+        }
+    }
+    if let Some(c) = context.map(str::trim).filter(|c| !c.is_empty()) {
+        out.push_str(c);
+        out.push_str("\n\n");
+    }
+    out.push_str("Changes to commit:\n");
+    let tracked: Vec<&str> = paths
+        .iter()
+        .filter(|p| st.files.iter().any(|f| &f.path == *p && f.tracked))
+        .map(String::as_str)
+        .collect();
+    if !tracked.is_empty() && has_commits(dir) {
+        let mut args = vec![
+            "--literal-pathspecs",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "-M",
+            "HEAD",
+            "--",
+        ];
+        args.extend(&tracked);
+        out.push_str(&ok(dir, &args)?);
+    }
+    for p in paths.iter().filter(|p| !tracked.contains(&p.as_str())) {
+        out.push_str(&format!("\nNew file: {p}\n"));
+        if let Ok(text) = std::fs::read_to_string(dir.join(p)) {
+            for line in text.lines().take(80) {
+                out.push('+');
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    if out.len() > MESSAGE_DIFF_MAX {
+        let mut cut = MESSAGE_DIFF_MAX;
+        while !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        out.truncate(cut);
+        out.push_str("\n[diff truncated]\n");
+    }
+    Ok(out)
+}
+
+pub const MESSAGE_SYSTEM_PROMPT: &str = "You write git commit messages. The user message holds recent subjects from the repo, maybe the ticket the work is for, and the diff. Reply with only the commit message: a subject line under 72 characters, imperative mood, in the style of the recent subjects (keep a ticket prefix like `T-35:` if they use one); then, only when the change needs explaining, a blank line and a short body wrapped at 72 columns saying why. No code fences, quotes, labels or preamble.";
+
+/// How long Claude gets to write a commit message.
+const MESSAGE_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Ask the installed Claude Code (`claude -p`, no tools, no MCP, no
+/// settings or hooks, nothing saved) for a commit message for `input`.
+pub fn ask_claude(
+    claude: &Path,
+    dir: &Path,
+    input: &str,
+    path_env: &str,
+) -> Result<String, String> {
+    use std::io::Write;
+    let mut child = Command::new(claude)
+        .current_dir(dir)
+        .args([
+            "-p",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--no-session-persistence",
+            "--model",
+            "haiku",
+            "--system-prompt",
+            MESSAGE_SYSTEM_PROMPT,
+        ])
+        .env("PATH", path_env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not run Claude Code: {e}"))?;
+    let mut stdin = child.stdin.take();
+    let text = input.to_string();
+    let writer = std::thread::spawn(move || {
+        if let Some(s) = stdin.as_mut() {
+            let _ = s.write_all(text.as_bytes());
+        }
+    });
+    let so = drain(child.stdout.take());
+    let se = drain(child.stderr.take());
+    let deadline = Instant::now() + MESSAGE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Claude took too long to write a message".into());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => return Err(format!("Claude Code failed: {e}")),
+        }
+    };
+    let _ = writer.join();
+    let out = String::from_utf8_lossy(&so.join().unwrap_or_default()).into_owned();
+    if !status.success() {
+        let err = String::from_utf8_lossy(&se.join().unwrap_or_default())
+            .trim()
+            .to_string();
+        let msg = if err.is_empty() {
+            out.trim().to_string()
+        } else {
+            err
+        };
+        return Err(if msg.is_empty() {
+            "Claude Code couldn't write a message".into()
+        } else {
+            msg
+        });
+    }
+    let msg = clean_message(&out);
+    if msg.is_empty() {
+        return Err("Claude returned an empty message".into());
+    }
+    Ok(msg)
+}
+
+/// Clean Claude's reply into a commit message: strip fences and quotes.
+pub fn clean_message(raw: &str) -> String {
+    let mut t = raw.trim();
+    if let Some(rest) = t.strip_prefix("```") {
+        t = rest.split_once('\n').map(|(_, b)| b).unwrap_or("");
+        t = t.trim_end().strip_suffix("```").unwrap_or(t);
+    }
+    let t = t.trim().trim_matches('"').trim();
+    t.lines().map(str::trim_end).collect::<Vec<_>>().join("\n")
+}
+
+/// Git's empty tree, the "parent" of a root commit.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// Files one commit changed (against its first parent), with both sides'
+/// text. `hash` is 7–40 hex digits naming a commit in the repo.
+pub fn commit_files(
+    dir: &Path,
+    hash: &str,
+) -> Result<Vec<crate::tickets::commands::FileChangeDto>, String> {
+    if !(7..=40).contains(&hash.len()) || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("invalid commit hash".into());
+    }
+    let dir = root(dir).ok_or("not a git repository")?;
+    let full = ok(
+        &dir,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{hash}^{{commit}}"),
+        ],
+    )
+    .map_err(|_| format!("no commit {hash}"))?
+    .trim()
+    .to_string();
+    let parent = ok(
+        &dir,
+        &["rev-parse", "--verify", "--quiet", &format!("{full}^")],
+    )
+    .map(|s| s.trim().to_string())
+    .unwrap_or_else(|_| EMPTY_TREE.to_string());
+    let changes = crate::tickets::git::changes(&dir, &parent, &full).map_err(|e| e.to_string())?;
+    Ok(changes
+        .into_iter()
+        .map(|c| crate::tickets::commands::FileChangeDto {
+            path: c.path,
+            status: c.status.to_string(),
+            old: c.old,
+            new: c.new,
+        })
+        .collect())
 }
 
 enum Side {
@@ -450,7 +1186,12 @@ fn head_side(dir: &Path, path: &str) -> Side {
     let Ok(size) = ok(dir, &["cat-file", "-s", &spec]) else {
         return Side::Absent;
     };
-    if size.trim().parse::<usize>().map(|n| n > MAX_BLOB).unwrap_or(true) {
+    if size
+        .trim()
+        .parse::<usize>()
+        .map(|n| n > MAX_BLOB)
+        .unwrap_or(true)
+    {
         return Side::Large;
     }
     match run(dir, &["show", &spec], TIMEOUT) {
@@ -507,11 +1248,30 @@ pub fn file_diff(dir: &Path, path: &str) -> Result<FileDiffDto, String> {
 
 /// Stage and commit exactly `paths` (each must be in the current status).
 pub fn commit(dir: &Path, paths: &[String], message: &str) -> Result<(), String> {
+    commit_with(dir, paths, message, false)
+}
+
+/// Fold the checked files and a new message into the last commit. With no
+/// files, only the message changes. Refused once that commit is pushed.
+pub fn amend(dir: &Path, paths: &[String], message: &str) -> Result<(), String> {
+    let last = last_commit(dir)?.ok_or("there is no commit to amend")?;
+    if last.pushed {
+        return Err(
+            "the last commit is already pushed; amending it would rewrite shared history".into(),
+        );
+    }
+    if last.merge {
+        return Err("the last commit is a merge".into());
+    }
+    commit_with(dir, paths, message, true)
+}
+
+fn commit_with(dir: &Path, paths: &[String], message: &str, amend: bool) -> Result<(), String> {
     let message = message.trim();
     if message.is_empty() {
         return Err("commit message is empty".into());
     }
-    if paths.is_empty() {
+    if paths.is_empty() && !amend {
         return Err("no files selected".into());
     }
     let st = status(dir)?.ok_or("not a git repository")?;
@@ -532,10 +1292,17 @@ pub fn commit(dir: &Path, paths: &[String], message: &str) -> Result<(), String>
     }
     let dir = root(dir).ok_or("not a git repository")?;
     let dir = dir.as_path();
-    let mut add = vec!["--literal-pathspecs", "add", "-A", "--"];
-    add.extend(&specs);
-    ok(dir, &add)?;
-    let mut com = vec!["--literal-pathspecs", "commit", "-m", message, "--"];
+    if !specs.is_empty() {
+        let mut add = vec!["--literal-pathspecs", "add", "-A", "--"];
+        add.extend(&specs);
+        ok(dir, &add)?;
+    }
+    let mut com = vec!["--literal-pathspecs", "commit", "-m", message];
+    if amend {
+        // `--only` with no paths changes just the message, not what is staged.
+        com.extend(["--amend", "--only"]);
+    }
+    com.push("--");
     com.extend(&specs);
     com.extend(&olds);
     let o = run(dir, &com, TIMEOUT)?;
@@ -640,7 +1407,10 @@ mod tests {
         let t = repo()?;
         let o = tempfile::tempdir().unwrap();
         g(o.path(), &["init", "--bare", "-b", "master"]);
-        g(t.path(), &["remote", "add", "origin", o.path().to_str().unwrap()]);
+        g(
+            t.path(),
+            &["remote", "add", "origin", o.path().to_str().unwrap()],
+        );
         g(t.path(), &["push", "-u", "origin", "master"]);
         Some((t, o))
     }
@@ -745,7 +1515,13 @@ mod tests {
         g(d, &["mv", "old.txt", "new name.txt"]);
         write(d, "dir/héllo.txt", "v\n");
         let s = st(d);
-        let by = |p: &str| s.files.iter().find(|f| f.path == p).unwrap_or_else(|| panic!("{p} in {:?}", s.files)).clone();
+        let by = |p: &str| {
+            s.files
+                .iter()
+                .find(|f| f.path == p)
+                .unwrap_or_else(|| panic!("{p} in {:?}", s.files))
+                .clone()
+        };
         assert_eq!(by("a b.txt").status, FileStatus::Modified);
         assert_eq!(by("gone.txt").status, FileStatus::Deleted);
         let r = by("new name.txt");
@@ -838,7 +1614,10 @@ mod tests {
         fs::remove_file(t.path().join("a.txt")).unwrap();
         commit(t.path(), &["a.txt".into()], "rm a").unwrap();
         assert!(st(t.path()).files.is_empty());
-        assert_eq!(g(t.path(), &["show", "--name-status", "--format=", "HEAD"]), "D\ta.txt");
+        assert_eq!(
+            g(t.path(), &["show", "--name-status", "--format=", "HEAD"]),
+            "D\ta.txt"
+        );
     }
 
     #[test]
@@ -923,10 +1702,16 @@ mod tests {
         let Some(t) = repo() else { return };
         let o = tempfile::tempdir().unwrap();
         g(o.path(), &["init", "--bare", "-b", "master"]);
-        g(t.path(), &["remote", "add", "origin", o.path().to_str().unwrap()]);
+        g(
+            t.path(),
+            &["remote", "add", "origin", o.path().to_str().unwrap()],
+        );
         let r = push(t.path()).unwrap();
         assert_eq!(r.upstream, "origin/master");
-        assert_eq!(g(o.path(), &["rev-parse", "master"]), g(t.path(), &["rev-parse", "HEAD"]));
+        assert_eq!(
+            g(o.path(), &["rev-parse", "master"]),
+            g(t.path(), &["rev-parse", "HEAD"])
+        );
         assert_eq!(st(t.path()).upstream.as_deref(), Some("origin/master"));
     }
 
@@ -937,7 +1722,10 @@ mod tests {
         commit_file(t.path(), "p2.txt", "2");
         let r = push(t.path()).unwrap();
         assert_eq!(r.pushed, 2);
-        assert_eq!(g(o.path(), &["rev-parse", "master"]), g(t.path(), &["rev-parse", "HEAD"]));
+        assert_eq!(
+            g(o.path(), &["rev-parse", "master"]),
+            g(t.path(), &["rev-parse", "HEAD"])
+        );
         assert_eq!(st(t.path()).ahead, 0);
     }
 
@@ -949,9 +1737,15 @@ mod tests {
         g(c.path(), &["push"]);
         commit_file(t.path(), "mine.txt", "m");
         let e = push(t.path()).unwrap_err();
-        assert!(e.contains("rejected") || e.contains("non-fast-forward"), "{e}");
+        assert!(
+            e.contains("rejected") || e.contains("non-fast-forward"),
+            "{e}"
+        );
         // origin untouched by a force
-        assert_eq!(g(o.path(), &["rev-parse", "master"]), g(c.path(), &["rev-parse", "HEAD"]));
+        assert_eq!(
+            g(o.path(), &["rev-parse", "master"]),
+            g(c.path(), &["rev-parse", "HEAD"])
+        );
     }
 
     #[test]
@@ -984,5 +1778,270 @@ mod tests {
         let Some(t) = repo() else { return };
         let e = push(t.path()).unwrap_err();
         assert!(!e.is_empty());
+    }
+
+    #[test]
+    fn graph_lists_all_branches_with_parents_refs_and_tags() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        g(d, &["checkout", "-b", "hmux/t-1"]);
+        commit_file(d, "b.txt", "b\n");
+        g(d, &["checkout", "master"]);
+        commit_file(d, "c.txt", "c\n");
+        g(d, &["tag", "-a", "v1", "-m", "v1"]);
+        g(d, &["merge", "--no-ff", "-m", "merge t-1", "hmux/t-1"]);
+        let gr = graph(d, 50).unwrap().unwrap();
+        assert_eq!(gr.default_branch.as_deref(), Some("master"));
+        assert!(!gr.more);
+        assert_eq!(gr.commits.len(), 4);
+        let top = &gr.commits[0];
+        assert_eq!(top.subject, "merge t-1");
+        assert_eq!(top.parents.len(), 2);
+        assert!(top.head);
+        assert_eq!(top.refs, vec!["master".to_string()]);
+        let tagged = gr
+            .commits
+            .iter()
+            .find(|c| c.subject == "edit c.txt")
+            .unwrap();
+        assert_eq!(tagged.tags, vec!["v1".to_string()]);
+        let tag = gr.tags.iter().find(|x| x.name == "v1").unwrap();
+        assert_eq!(tag.hash, tagged.hash, "annotated tag peeled to its commit");
+        let br = gr.branches.iter().find(|b| b.name == "hmux/t-1").unwrap();
+        assert!(!br.remote && !br.current);
+        assert_eq!((br.ahead, br.behind), (0, 2));
+        assert!(
+            gr.branches
+                .iter()
+                .find(|b| b.name == "master")
+                .unwrap()
+                .current
+        );
+        // Every parent of a listed commit is listed too (small history).
+        for c in &gr.commits {
+            for p in &c.parents {
+                assert!(gr.commits.iter().any(|x| &x.hash == p));
+            }
+        }
+    }
+
+    #[test]
+    fn graph_caps_and_flags_more() {
+        let Some(t) = repo() else { return };
+        commit_file(t.path(), "b.txt", "b\n");
+        commit_file(t.path(), "c.txt", "c\n");
+        let gr = graph(t.path(), 2).unwrap().unwrap();
+        assert_eq!(gr.commits.len(), 2);
+        assert!(gr.more);
+    }
+
+    #[test]
+    fn graph_includes_remote_branches_and_track_counts() {
+        let Some((t, _o)) = with_origin() else { return };
+        commit_file(t.path(), "b.txt", "b\n");
+        let gr = graph(t.path(), 50).unwrap().unwrap();
+        let m = gr.branches.iter().find(|b| b.name == "master").unwrap();
+        assert_eq!(m.upstream.as_deref(), Some("origin/master"));
+        assert_eq!((m.ahead, m.behind), (1, 0));
+        assert!(gr
+            .branches
+            .iter()
+            .any(|b| b.name == "origin/master" && b.remote));
+        assert!(gr.commits[1].refs.contains(&"origin/master".to_string()));
+    }
+
+    #[test]
+    fn graph_not_a_repo_is_none_and_empty_repo_is_empty() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(graph(d.path(), 10).unwrap().is_none());
+        if !have_git() {
+            return;
+        }
+        g(d.path(), &["init", "-b", "master"]);
+        let gr = graph(d.path(), 10).unwrap().unwrap();
+        assert!(gr.commits.is_empty());
+    }
+
+    #[test]
+    fn commit_files_for_root_normal_and_bad_hash() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        let root_hash = g(d, &["rev-parse", "HEAD"]);
+        commit_file(d, "a.txt", "one\nthree\n");
+        let head = g(d, &["rev-parse", "--short", "HEAD"]);
+        let f = commit_files(d, &head).unwrap();
+        assert_eq!(f.len(), 1);
+        assert_eq!((f[0].path.as_str(), f[0].status.as_str()), ("a.txt", "M"));
+        assert_eq!(f[0].old.as_deref(), Some("one\ntwo\n"));
+        assert_eq!(f[0].new.as_deref(), Some("one\nthree\n"));
+        let r = commit_files(d, &root_hash).unwrap();
+        assert_eq!((r[0].status.as_str(), r[0].old.as_deref()), ("A", None));
+        assert!(commit_files(d, "zzzzzzz").is_err());
+        assert!(commit_files(d, "HEAD~1").is_err());
+        assert!(commit_files(d, "1234567").is_err());
+    }
+
+    #[test]
+    fn parses_track_and_decorations() {
+        assert_eq!(parse_track("ahead 2, behind 1"), (2, 1));
+        assert_eq!(parse_track("behind 3"), (0, 3));
+        assert_eq!(parse_track(""), (0, 0));
+        let (r, t, h) = parse_decorations("HEAD -> master, origin/master, origin/HEAD, tag: v1");
+        assert_eq!(r, vec!["master", "origin/master"]);
+        assert_eq!(t, vec!["v1"]);
+        assert!(h);
+    }
+
+    #[test]
+    fn last_commit_undo_and_redo() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        commit_file(d, "b.txt", "b\n");
+        let last = last_commit(d).unwrap().unwrap();
+        assert_eq!(last.subject, "edit b.txt");
+        assert!(!last.pushed && last.undoable);
+        let u = undo_commit(d, &last.short).unwrap();
+        assert_eq!(u.message, "edit b.txt");
+        assert_eq!(u.paths, vec!["b.txt".to_string()]);
+        assert_eq!(last_commit(d).unwrap().unwrap().subject, "edit a.txt");
+        assert!(
+            st(d).files.iter().any(|f| f.path == "b.txt"),
+            "changes are back in the files"
+        );
+        redo_commit(d, &last.short).unwrap();
+        assert_eq!(last_commit(d).unwrap().unwrap().hash, last.hash);
+        assert!(st(d).files.is_empty());
+        // Stale hash, first commit.
+        assert!(undo_commit(d, "0000000").is_err());
+        undo_commit(d, &last.short).unwrap();
+        let first = last_commit(d).unwrap().unwrap();
+        assert!(!first.undoable);
+        assert!(undo_commit(d, &first.short).is_err());
+    }
+
+    #[test]
+    fn pushed_commits_cannot_be_undone_or_amended() {
+        let Some((t, _o)) = with_origin() else { return };
+        let last = last_commit(t.path()).unwrap().unwrap();
+        assert!(last.pushed && !last.undoable);
+        assert!(undo_commit(t.path(), &last.short)
+            .unwrap_err()
+            .contains("pushed"));
+        assert!(amend(t.path(), &[], "new").unwrap_err().contains("pushed"));
+    }
+
+    #[test]
+    fn amend_folds_files_and_message_into_last_commit() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        commit_file(d, "b.txt", "b\n");
+        write(d, "c.txt", "c\n");
+        amend(d, &["c.txt".to_string()], "add b and c").unwrap();
+        assert_eq!(g(d, &["log", "--format=%s"]), "add b and c\nedit a.txt");
+        assert_eq!(
+            g(d, &["show", "--name-only", "--format=", "HEAD"]),
+            "b.txt\nc.txt"
+        );
+        // Message only.
+        write(d, "e.txt", "e\n");
+        amend(d, &[], "renamed").unwrap();
+        assert_eq!(g(d, &["log", "-1", "--format=%s"]), "renamed");
+        assert!(
+            st(d).files.iter().any(|f| f.path == "e.txt"),
+            "unchecked file not folded in"
+        );
+    }
+
+    #[test]
+    fn fetch_and_fast_forward_pull() {
+        let Some((t, o)) = with_origin() else { return };
+        let other = clone_of(o.path());
+        commit_file(other.path(), "x.txt", "x\n");
+        g(other.path(), &["push"]);
+        fetch(t.path()).unwrap();
+        assert_eq!(st(t.path()).behind, 1);
+        assert_eq!(pull(t.path()).unwrap(), 1);
+        assert_eq!(st(t.path()).behind, 0);
+        assert_eq!(pull(t.path()).unwrap(), 0);
+        // Diverged: refuse rather than merge.
+        commit_file(other.path(), "y.txt", "y\n");
+        g(other.path(), &["push"]);
+        commit_file(t.path(), "z.txt", "z\n");
+        fetch(t.path()).unwrap();
+        assert!(pull(t.path()).unwrap_err().contains("merge"));
+    }
+
+    #[test]
+    fn fetch_without_remote_is_a_no_op() {
+        let Some(t) = repo() else { return };
+        fetch(t.path()).unwrap();
+        assert!(pull(t.path()).is_err());
+    }
+
+    #[test]
+    fn switch_and_create_branches() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        switch_branch(d, "feature/x", true).unwrap();
+        assert_eq!(st(d).branch, "feature/x");
+        switch_branch(d, "master", false).unwrap();
+        assert_eq!(st(d).branch, "master");
+        assert!(switch_branch(d, "bad name", true).is_err());
+        assert!(switch_branch(d, "-x", true).is_err());
+        assert!(switch_branch(d, "nope", false).is_err());
+    }
+
+    #[test]
+    fn delete_and_restore_branch() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        switch_branch(d, "feature/x", true).unwrap();
+        commit_file(d, "x.txt", "x\n");
+        assert!(delete_branch(d, "feature/x")
+            .unwrap_err()
+            .contains("checked out"));
+        switch_branch(d, "master", false).unwrap();
+        assert!(delete_branch(d, "master").is_err());
+        assert!(delete_branch(d, "nope").is_err());
+        assert!(delete_branch(d, "-D").is_err());
+        let hash = delete_branch(d, "feature/x").unwrap();
+        assert!(!ref_exists(d, "refs/heads/feature/x"));
+        restore_branch(d, "feature/x", &hash).unwrap();
+        assert_eq!(
+            ok(d, &["rev-parse", "refs/heads/feature/x"])
+                .unwrap()
+                .trim(),
+            hash
+        );
+        assert!(restore_branch(d, "feature/x", &hash).is_err());
+        assert!(restore_branch(d, "y", "not-hex").is_err());
+    }
+
+    #[test]
+    fn message_input_has_subjects_context_diff_and_new_files() {
+        let Some(t) = repo() else { return };
+        let d = t.path();
+        write(d, "a.txt", "one\nthree\n");
+        write(d, "n.txt", "hello\n");
+        let s = message_input(
+            d,
+            &["a.txt".into(), "n.txt".into()],
+            Some("Ticket T-1: Fix"),
+        )
+        .unwrap();
+        assert!(s.contains("edit a.txt"));
+        assert!(s.contains("Ticket T-1: Fix"));
+        assert!(s.contains("+three"));
+        assert!(s.contains("New file: n.txt\n+hello"));
+        assert!(message_input(d, &[], None).is_err());
+    }
+
+    #[test]
+    fn cleans_claude_replies() {
+        assert_eq!(
+            clean_message("```\nFix it\n\nBody  \n```"),
+            "Fix it\n\nBody"
+        );
+        assert_eq!(clean_message("  \"Add thing\"  "), "Add thing");
     }
 }

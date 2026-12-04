@@ -935,38 +935,61 @@ mod tests {
     }
 
     fn escalated(s: &Step) -> bool {
-        s.effects.iter().any(|e| matches!(e, Effect::SetModel { .. }))
+        s.effects
+            .iter()
+            .any(|e| matches!(e, Effect::SetModel { .. }))
     }
 
     fn fail_with(c: &BoardConfig, prior: u32) -> Step {
         let t = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
         let r = run(0, prior);
-        step(&t, Some(&r), c, Input::ChecksFailed { output_tail: "x".into() }).unwrap()
+        step(
+            &t,
+            Some(&r),
+            c,
+            Input::ChecksFailed {
+                output_tail: "x".into(),
+            },
+        )
+        .unwrap()
     }
 
     #[test]
     fn advisor_escalates_on_second_check_failure() {
         let c = advisor_cfg();
-        assert!(!escalated(&fail_with(&c, 0)), "first failure stays on the base model");
+        assert!(
+            !escalated(&fail_with(&c, 0)),
+            "first failure stays on the base model"
+        );
         let s = fail_with(&c, 1);
         assert!(s.effects.contains(&Effect::SetModel {
             from: Some("claude-sonnet-5-5".into()),
             to: "claude-opus-5-5".into(),
             reason: "checks failed 2 times".into(),
         }));
-        assert!(!has_event(&s, "advisor_escalated"), "recorded by the executor once the switch worked");
+        assert!(
+            !has_event(&s, "advisor_escalated"),
+            "recorded by the executor once the switch worked"
+        );
         // The model switch goes out before the retry prompt.
         let at = |f: fn(&Effect) -> bool| s.effects.iter().position(f).unwrap();
-        assert!(at(|e| matches!(e, Effect::SetModel { .. })) < at(|e| matches!(e, Effect::Prompt(..))));
+        assert!(
+            at(|e| matches!(e, Effect::SetModel { .. })) < at(|e| matches!(e, Effect::Prompt(..)))
+        );
     }
 
     #[test]
     fn advisor_escalates_when_agent_asks() {
         let t = ticket(TicketState::InProgress);
-        let ask = || Input::Ask { question: "which db?".into() };
+        let ask = || Input::Ask {
+            question: "which db?".into(),
+        };
         let s = step(&t, None, &advisor_cfg(), ask()).unwrap();
         assert!(escalated(&s));
-        let off = BoardConfig { advisor_escalate_on_ask: false, ..advisor_cfg() };
+        let off = BoardConfig {
+            advisor_escalate_on_ask: false,
+            ..advisor_cfg()
+        };
         assert!(!escalated(&step(&t, None, &off, ask()).unwrap()));
     }
 
@@ -974,26 +997,49 @@ mod tests {
     fn sonnet_only_run_never_escalates() {
         let t = ticket(TicketState::InProgress);
         // Advisor off: nothing escalates, however often checks fail or the agent asks.
-        let off = BoardConfig { max_check_retries: 9, ..cfg_checks() };
+        let off = BoardConfig {
+            max_check_retries: 9,
+            ..cfg_checks()
+        };
         for prior in 0..5 {
             assert!(!escalated(&fail_with(&off, prior)));
         }
-        assert!(!escalated(&step(&t, None, &off, Input::Ask { question: "q".into() }).unwrap()));
+        assert!(!escalated(
+            &step(
+                &t,
+                None,
+                &off,
+                Input::Ask {
+                    question: "q".into()
+                }
+            )
+            .unwrap()
+        ));
         // Advisor on but no trigger fired: a clean submit and a pass never switch models.
         let on = advisor_cfg();
         assert!(!escalated(&fail_with(&on, 0)));
-        assert!(!escalated(&step(&t, None, &on, submit(true, false)).unwrap()));
+        assert!(!escalated(
+            &step(&t, None, &on, submit(true, false)).unwrap()
+        ));
         let r = sub(TicketState::InProgress, SUB_RUNNING_CHECKS);
-        assert!(!escalated(&step(&r, None, &on, Input::ChecksPassed).unwrap()));
+        assert!(!escalated(
+            &step(&r, None, &on, Input::ChecksPassed).unwrap()
+        ));
         // Threshold 0 disables the check-failure trigger.
-        let never = BoardConfig { advisor_escalate_after_check_failures: 0, ..on };
+        let never = BoardConfig {
+            advisor_escalate_after_check_failures: 0,
+            ..on
+        };
         assert!(!escalated(&fail_with(&never, 3)));
     }
 
     #[test]
     fn advisor_escalates_once() {
         // The snapshot after an escalation has model = advisor model.
-        let done = BoardConfig { model: Some("claude-opus-5-5".into()), ..advisor_cfg() };
+        let done = BoardConfig {
+            model: Some("claude-opus-5-5".into()),
+            ..advisor_cfg()
+        };
         assert!(!escalated(&fail_with(&done, 2)));
     }
 
@@ -1221,7 +1267,15 @@ mod tests {
     fn caught_up_clears_flags_while_merging_only() {
         let mut t = sub(TicketState::Review, SUB_MERGING);
         t.behind_base = true;
-        let s = step(&t, None, &cfg(), Input::CaughtUp { base: "main".into() }).unwrap();
+        let s = step(
+            &t,
+            None,
+            &cfg(),
+            Input::CaughtUp {
+                base: "main".into(),
+            },
+        )
+        .unwrap();
         assert_eq!(s.to, TicketState::Review);
         assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGING));
         assert!(!s.behind_base);
@@ -1230,7 +1284,15 @@ mod tests {
         let r = ticket(TicketState::Review);
         assert_noop(
             &r,
-            &step(&r, None, &cfg(), Input::CaughtUp { base: "main".into() }).unwrap(),
+            &step(
+                &r,
+                None,
+                &cfg(),
+                Input::CaughtUp {
+                    base: "main".into(),
+                },
+            )
+            .unwrap(),
         );
     }
 

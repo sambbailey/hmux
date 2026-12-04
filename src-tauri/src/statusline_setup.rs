@@ -39,7 +39,9 @@ pub fn apply_at(
     let res = if enabled {
         let Some(bin) = bin else {
             let exe = std::env::current_exe().ok();
-            eventlog::log(format!("statusline not installed: hmux-hook missing next to {exe:?}"));
+            eventlog::log(format!(
+                "statusline not installed: hmux-hook missing next to {exe:?}"
+            ));
             return Err(anyhow!("hmux-hook sidecar missing next to {exe:?}"));
         };
         install_statusline(settings, bin, backup)
@@ -108,7 +110,12 @@ mod tests {
             serde_json::to_string_pretty(&json!({"statusLine": {"type": "command", "command": "~/.claude/statusline-command.sh"}, "model": "opus"})).unwrap(),
         )
         .unwrap();
-        Fx { _d: d, settings, bin, backup }
+        Fx {
+            _d: d,
+            settings,
+            bin,
+            backup,
+        }
     }
 
     fn read(p: &Path) -> Value {
@@ -119,11 +126,28 @@ mod tests {
     fn prod_toggle_installs_then_restores() {
         let f = fx();
         let before = read(&f.settings);
-        assert!(apply_at(Flavor::Prod, Some(&f.settings), Some(&f.bin), &f.backup, true).unwrap());
-        let cmd = read(&f.settings)["statusLine"]["command"].as_str().unwrap().to_string();
+        assert!(apply_at(
+            Flavor::Prod,
+            Some(&f.settings),
+            Some(&f.bin),
+            &f.backup,
+            true
+        )
+        .unwrap());
+        let cmd = read(&f.settings)["statusLine"]["command"]
+            .as_str()
+            .unwrap()
+            .to_string();
         assert_eq!(cmd, format!("'{}' statusline", f.bin.display()));
         assert!(f.backup.exists());
-        assert!(apply_at(Flavor::Prod, Some(&f.settings), Some(&f.bin), &f.backup, false).unwrap());
+        assert!(apply_at(
+            Flavor::Prod,
+            Some(&f.settings),
+            Some(&f.bin),
+            &f.backup,
+            false
+        )
+        .unwrap());
         assert_eq!(read(&f.settings), before);
         assert!(!f.backup.exists());
     }
@@ -133,9 +157,23 @@ mod tests {
         let f = fx();
         let before = std::fs::read(&f.settings).unwrap();
         for enabled in [true, false] {
-            let e = apply_at(Flavor::Dev, Some(&f.settings), Some(&f.bin), &f.backup, enabled).unwrap_err();
+            let e = apply_at(
+                Flavor::Dev,
+                Some(&f.settings),
+                Some(&f.bin),
+                &f.backup,
+                enabled,
+            )
+            .unwrap_err();
             assert!(format!("{e}").contains("Dev build"), "{e}");
-            assert!(!repair_at(Flavor::Dev, Some(&f.settings), Some(&f.bin), &f.backup, enabled).unwrap());
+            assert!(!repair_at(
+                Flavor::Dev,
+                Some(&f.settings),
+                Some(&f.bin),
+                &f.backup,
+                enabled
+            )
+            .unwrap());
         }
         assert_eq!(std::fs::read(&f.settings).unwrap(), before);
         assert!(!f.backup.exists());
@@ -152,15 +190,43 @@ mod tests {
         install_statusline(&f.settings, &old_bin, &f.backup).unwrap();
         let backup_before = std::fs::read(&f.backup).unwrap();
         // Off: left alone.
-        assert!(!repair_at(Flavor::Prod, Some(&f.settings), Some(&f.bin), &f.backup, false).unwrap());
-        assert!(read(&f.settings)["statusLine"]["command"].as_str().unwrap().contains("/old/"));
+        assert!(!repair_at(
+            Flavor::Prod,
+            Some(&f.settings),
+            Some(&f.bin),
+            &f.backup,
+            false
+        )
+        .unwrap());
+        assert!(read(&f.settings)["statusLine"]["command"]
+            .as_str()
+            .unwrap()
+            .contains("/old/"));
         // On: path fixed, user's backup kept.
-        assert!(repair_at(Flavor::Prod, Some(&f.settings), Some(&f.bin), &f.backup, true).unwrap());
-        assert!(statusline_status(&f.settings, &f.bin, &f.backup).unwrap().installed);
+        assert!(repair_at(
+            Flavor::Prod,
+            Some(&f.settings),
+            Some(&f.bin),
+            &f.backup,
+            true
+        )
+        .unwrap());
+        assert!(
+            statusline_status(&f.settings, &f.bin, &f.backup)
+                .unwrap()
+                .installed
+        );
         assert_eq!(std::fs::read(&f.backup).unwrap(), backup_before);
         // Already right: untouched.
         let text = std::fs::read(&f.settings).unwrap();
-        assert!(!repair_at(Flavor::Prod, Some(&f.settings), Some(&f.bin), &f.backup, true).unwrap());
+        assert!(!repair_at(
+            Flavor::Prod,
+            Some(&f.settings),
+            Some(&f.bin),
+            &f.backup,
+            true
+        )
+        .unwrap());
         assert_eq!(std::fs::read(&f.settings).unwrap(), text);
     }
 

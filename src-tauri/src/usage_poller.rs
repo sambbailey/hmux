@@ -54,7 +54,11 @@ pub type ProbeFn<'a> = &'a dyn Fn(u64) -> anyhow::Result<ProbeOutcome>;
 
 impl Poller {
     pub fn new(core: Arc<CoreState>) -> Poller {
-        Poller { core, st: Mutex::new(PollerState::default()), desktop_path: None }
+        Poller {
+            core,
+            st: Mutex::new(PollerState::default()),
+            desktop_path: None,
+        }
     }
 
     /// Use Claude Desktop's usage file as a fallback when the probe fails.
@@ -265,7 +269,10 @@ mod tests {
 
     fn usage(observed_ms: u64, pct: f64, source: UsageSource, resets_at: u64) -> Usage {
         Usage {
-            five_hour: Some(UsageWindow { pct, resets_at: Some(resets_at) }),
+            five_hour: Some(UsageWindow {
+                pct,
+                resets_at: Some(resets_at),
+            }),
             seven_day: None,
             observed_ms,
             source,
@@ -277,7 +284,14 @@ mod tests {
     }
 
     fn ok(pct: f64) -> impl Fn(u64) -> anyhow::Result<ProbeOutcome> {
-        move |t| Ok(ProbeOutcome::Usage(usage(t, pct, UsageSource::ClaudeCode, far())))
+        move |t| {
+            Ok(ProbeOutcome::Usage(usage(
+                t,
+                pct,
+                UsageSource::ClaudeCode,
+                far(),
+            )))
+        }
     }
 
     #[test]
@@ -300,11 +314,19 @@ mod tests {
         let probe = |t: u64| {
             // A statusLine push lands while the probe is running.
             core.apply_usage(usage(t + 500, 50.0, UsageSource::Statusline, far()));
-            Ok(ProbeOutcome::Usage(usage(t, 10.0, UsageSource::ClaudeCode, far())))
+            Ok(ProbeOutcome::Usage(usage(
+                t,
+                10.0,
+                UsageSource::ClaudeCode,
+                far(),
+            )))
         };
         p.tick(T0, &probe, &mut sink);
         let cur = core.usage().unwrap();
-        assert_eq!((cur.source, cur.five_hour.unwrap().pct), (UsageSource::Statusline, 50.0));
+        assert_eq!(
+            (cur.source, cur.five_hour.unwrap().pct),
+            (UsageSource::Statusline, 50.0)
+        );
     }
 
     #[test]
@@ -327,21 +349,36 @@ mod tests {
         // Second failure doubles it.
         p.tick(T0 + 2 * MIN, &bad, &mut sink);
         assert_eq!(calls.get(), 2);
-        assert_eq!(p.status(T0 + 2 * MIN).next_check_ms, Some(T0 + 2 * MIN + 4 * MIN));
+        assert_eq!(
+            p.status(T0 + 2 * MIN).next_check_ms,
+            Some(T0 + 2 * MIN + 4 * MIN)
+        );
         // Errors back off too; rate limit honours retry-after.
         let err = |_t: u64| Err(anyhow::anyhow!("boom"));
         p.tick(T0 + 6 * MIN, &err, &mut sink);
-        assert_eq!(p.status(T0 + 6 * MIN).next_check_ms, Some(T0 + 6 * MIN + 8 * MIN));
-        let rl = |_t: u64| Ok(ProbeOutcome::RateLimited { retry_after_secs: Some(3600) });
+        assert_eq!(
+            p.status(T0 + 6 * MIN).next_check_ms,
+            Some(T0 + 6 * MIN + 8 * MIN)
+        );
+        let rl = |_t: u64| {
+            Ok(ProbeOutcome::RateLimited {
+                retry_after_secs: Some(3600),
+            })
+        };
         p.tick(T0 + 14 * MIN, &rl, &mut sink);
-        assert_eq!(p.status(T0 + 14 * MIN).next_check_ms, Some(T0 + 14 * MIN + 60 * MIN));
+        assert_eq!(
+            p.status(T0 + 14 * MIN).next_check_ms,
+            Some(T0 + 14 * MIN + 60 * MIN)
+        );
     }
 
     fn desktop_file(dir: &tempfile::TempDir, t: u64, org: &str, fh: u32) -> std::path::PathBuf {
         let p = dir.path().join("plan-usage-history.json");
         std::fs::write(
             &p,
-            format!(r#"{{"version":2,"samples":[{{"t":{t},"org":"{org}","u":{{"fh":{fh},"sd":44}}}}]}}"#),
+            format!(
+                r#"{{"version":2,"samples":[{{"t":{t},"org":"{org}","u":{{"fh":{fh},"sd":44}}}}]}}"#
+            ),
         )
         .unwrap();
         p
@@ -354,9 +391,15 @@ mod tests {
         let mut sink = Rec::default();
         p.tick(T0, &|_| Ok(ProbeOutcome::Unavailable), &mut sink);
         let cur = core.usage().unwrap();
-        assert_eq!((cur.source, cur.five_hour.unwrap().pct), (UsageSource::Desktop, 21.0));
+        assert_eq!(
+            (cur.source, cur.five_hour.unwrap().pct),
+            (UsageSource::Desktop, 21.0)
+        );
         assert_eq!(sink.usage.len(), 1);
-        assert!(sink.status.last().unwrap().backing_off, "the failed probe still backs off");
+        assert!(
+            sink.status.last().unwrap().backing_off,
+            "the failed probe still backs off"
+        );
     }
 
     #[test]
@@ -421,13 +464,21 @@ mod tests {
         let (_d, _core, p) = setup(true);
         let mut sink = Rec::default();
         p.tick(T0, &ok(1.0), &mut sink);
-        assert_eq!(p.request_refresh(T0 + 10_000), Err("next check in 20s".to_string()));
+        assert_eq!(
+            p.request_refresh(T0 + 10_000),
+            Err("next check in 20s".to_string())
+        );
         assert_eq!(p.request_refresh(T0 + 30_000), Ok(()));
         // The forced poll runs on the next tick, before the 60 s interval.
         let calls = Cell::new(0);
         let probe = |t: u64| {
             calls.set(calls.get() + 1);
-            Ok(ProbeOutcome::Usage(usage(t, 2.0, UsageSource::ClaudeCode, far())))
+            Ok(ProbeOutcome::Usage(usage(
+                t,
+                2.0,
+                UsageSource::ClaudeCode,
+                far(),
+            )))
         };
         p.tick(T0 + 31_000, &probe, &mut sink);
         assert_eq!(calls.get(), 1);
@@ -440,7 +491,10 @@ mod tests {
         let (_d, _core, p) = setup(true);
         let mut sink = Rec::default();
         p.tick(T0, &|_| Ok(ProbeOutcome::Unavailable), &mut sink);
-        assert_eq!(p.request_refresh(T0 + 45_000), Err("next check in 75s".to_string()));
+        assert_eq!(
+            p.request_refresh(T0 + 45_000),
+            Err("next check in 75s".to_string())
+        );
     }
 
     #[test]
@@ -450,7 +504,12 @@ mod tests {
         let calls = Cell::new(0);
         let probe = |t: u64| {
             calls.set(calls.get() + 1);
-            Ok(ProbeOutcome::Usage(usage(t, 2.0, UsageSource::ClaudeCode, far())))
+            Ok(ProbeOutcome::Usage(usage(
+                t,
+                2.0,
+                UsageSource::ClaudeCode,
+                far(),
+            )))
         };
         // Background, setting on: every 5 min.
         p.tick(T0, &probe, &mut sink);
@@ -477,12 +536,22 @@ mod tests {
         p.tick(T0 - 20_000, &ok(10.0), &mut sink);
         // A window reset 10 s ago; a push landed 5 s ago. Poll (20 s ago) and
         // push are both inside the 60 s interval: only the reset makes it due.
-        core.apply_usage(usage(T0 - 5_000, 80.0, UsageSource::Statusline, (T0 - 10_000) / 1000));
+        core.apply_usage(usage(
+            T0 - 5_000,
+            80.0,
+            UsageSource::Statusline,
+            (T0 - 10_000) / 1000,
+        ));
         let calls = Cell::new(0);
         let probe = |t: u64| {
             calls.set(calls.get() + 1);
             // Still reports the old window: the reset is not visible yet.
-            Ok(ProbeOutcome::Usage(usage(t, 80.0, UsageSource::ClaudeCode, (T0 - 10_000) / 1000)))
+            Ok(ProbeOutcome::Usage(usage(
+                t,
+                80.0,
+                UsageSource::ClaudeCode,
+                (T0 - 10_000) / 1000,
+            )))
         };
         p.tick(T0, &probe, &mut sink);
         assert_eq!(calls.get(), 1, "reset → poll now");
