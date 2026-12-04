@@ -116,7 +116,7 @@ export class TicketCardComponent {
     out[0] = out[0][0].toUpperCase() + out[0].slice(1);
     return out.join(' · ');
   });
-  /** Quiet provenance: who made it, whether it is only proposed. */
+  /** Quiet provenance: who made it, whether it is still a draft. */
   protected readonly tags = computed(() => {
     const t = this.ticket();
     const out: string[] = [];
@@ -124,7 +124,7 @@ export class TicketCardComponent {
     if (t.state === 'review' && t.reviewVerdict === 'gave_up') out.push('Reviewer gave up');
     if (t.state === 'review' && t.reviewVerdict === 'failed') out.push('Reviewer failed');
     if (t.createdByLabel) out.push(`From ${t.createdByLabel}`);
-    if (t.proposed) out.push(out.length ? 'proposed' : 'Proposed');
+    if (t.proposed) out.push(out.length ? 'draft' : 'Draft');
     return out.join(' · ');
   });
 }

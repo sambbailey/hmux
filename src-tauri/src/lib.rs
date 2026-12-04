@@ -459,6 +459,7 @@ pub fn run() {
             tickets::commands::cmds::board_state,
             tickets::commands::cmds::ticket_create,
             tickets::commands::cmds::ticket_update,
+            tickets::commands::cmds::ticket_ready,
             tickets::commands::cmds::ticket_reorder,
             tickets::commands::cmds::ticket_start,
             tickets::commands::cmds::ticket_move,
