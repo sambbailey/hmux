@@ -164,7 +164,7 @@ describe('GitViewComponent', () => {
   });
   const row = (el: HTMLElement, name: string) => [...el.querySelectorAll('.brw')].find((r) => r.querySelector('.bn')!.textContent === name) as HTMLElement;
   const tick = (el: HTMLElement, name: string, mods: { shiftKey?: boolean; ctrlKey?: boolean } = {}) => row(el, name).querySelector('.br')!.dispatchEvent(new MouseEvent('click', { bubbles: true, ...mods }));
-  const rclick = (el: HTMLElement, name: string) => row(el, name).querySelector('.br')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+  const rclick = (el: HTMLElement, name: string) => row(el, name).querySelector('.br')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10, button: 2 }));
 
   it('current and default branches cannot be selected or deleted', async () => {
     const { el } = await setup({ graph: withFeature() });
@@ -233,6 +233,37 @@ describe('GitViewComponent', () => {
     (el.querySelector('.btoast .bbtn') as HTMLButtonElement).click();
     await flush(f);
     expect(api.gitRestoreBranch).toHaveBeenCalledTimes(2);
+  });
+
+  it('mac Ctrl+click (contextmenu, button 0) toggles the selection and opens no menu', async () => {
+    const { f, el } = await setup({ graph: many() });
+    const ctrlClick = (n: string, shiftKey = false) =>
+      row(el, n).querySelector('.br')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, ctrlKey: true, shiftKey, button: 0 }));
+    ctrlClick('feature/x');
+    ctrlClick('done/a');
+    f.detectChanges();
+    expect(el.querySelectorAll('.br.picked').length).toBe(2);
+    expect(el.querySelector('.bmenu')).toBeNull();
+    ctrlClick('done/a');
+    f.detectChanges();
+    expect(el.querySelectorAll('.br.picked').length).toBe(1);
+    ctrlClick('done/b', true);
+    f.detectChanges();
+    expect(el.querySelectorAll('.br.picked').length).toBe(3);
+    expect(el.querySelector('.bmenu')).toBeNull();
+  });
+
+  it('cancelling the confirm keeps the selection', async () => {
+    const { f, el } = await setup({ graph: many() });
+    tick(el, 'feature/x', { ctrlKey: true });
+    tick(el, 'done/a', { ctrlKey: true });
+    rclick(el, 'done/a');
+    f.detectChanges();
+    (el.querySelector('.bmenu button') as HTMLButtonElement).click();
+    f.detectChanges();
+    ([...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent === 'Cancel'))!.click();
+    f.detectChanges();
+    expect(el.querySelectorAll('.br.picked').length).toBe(2);
   });
 
   it('shift-click selects a range', async () => {

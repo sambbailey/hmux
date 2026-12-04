@@ -789,6 +789,11 @@ export class GitViewComponent implements OnDestroy {
       this.pickBranch(b);
       return;
     }
+    this.toggleSelect(b, e);
+  }
+
+  /** Ctrl/Cmd toggles a branch in the selection; Shift selects a range from the anchor. */
+  private toggleSelect(b: BranchDto, e: MouseEvent): void {
     const order = [...this.shownLocal(), ...this.shownTickets().map((x) => x.b)].filter((x) => this.selectable(x)).map((x) => x.name);
     const next = new Set(this.picked());
     if (e.shiftKey && this.anchor && order.includes(this.anchor)) {
@@ -805,6 +810,13 @@ export class GitViewComponent implements OnDestroy {
 
   /** Right-click: act on the whole selection if the row is in it, else on just this row. */
   protected onBranchContext(b: BranchDto, e: MouseEvent): void {
+    // macOS reports Ctrl+click as `contextmenu` (button 0) with no `click`: treat it as a toggle.
+    if (e.ctrlKey && e.button === 0) {
+      e.preventDefault();
+      this.menu.set(null);
+      if (this.selectable(b)) this.toggleSelect(b, e);
+      return;
+    }
     if (!this.selectable(b)) return;
     e.preventDefault();
     if (!this.picked().has(b.name)) {
@@ -817,8 +829,7 @@ export class GitViewComponent implements OnDestroy {
   protected deletePicked(): void {
     const names = [...this.picked()];
     this.menu.set(null);
-    this.picked.set(this.emptySet);
-    this.requestDelete(names, names.some((n) => !!this.ticketNote(n)));
+    this.requestDelete(names, names.some((n) => this.ticketByBranch().has(n)));
   }
 
   protected confirmTitle(): string {
