@@ -238,11 +238,18 @@ impl TicketEngine {
                 self.host().set_needs_you(&r.agent_id, is);
             }
         }
-        if let Err(e) = self.exec(project, &new, run.as_ref(), step.effects) {
-            self.fail(project, id, &e);
+        // The ticket this input produced, not a re-read: another thread (the
+        // owner answering or resuming) may already have moved it on, and the
+        // caller must still see its own transition. Only an effect failure,
+        // which blocks the ticket here, changes what it gets back.
+        match self.exec(project, &new, run.as_ref(), step.effects) {
+            Ok(()) => Ok(new),
+            Err(e) => {
+                self.fail(project, id, &e);
+                self.with_db(|db| db.ticket(project, id))?
+                    .ok_or_else(|| anyhow!("no ticket T-{id}"))
+            }
         }
-        self.with_db(|db| db.ticket(project, id))?
-            .ok_or_else(|| anyhow!("no ticket T-{id}"))
     }
 
     /// Put a ticket in Blocked because an effect failed. This is the ONLY

@@ -53,6 +53,7 @@ pub enum HostCall {
 }
 
 pub type PromptHook = Box<dyn Fn(&str) + Send>;
+pub type NeedsYouHook = Box<dyn FnOnce(&str, bool) + Send>;
 
 pub struct FakeHost {
     pub project_dir: Mutex<Option<PathBuf>>,
@@ -66,6 +67,10 @@ pub struct FakeHost {
     pub panic_on_create_tab: AtomicBool,
     /// Runs on every prompt, before it is recorded (agent id).
     pub on_prompt: Mutex<Option<PromptHook>>,
+    /// Runs once, on the next "needs you" change (agent id, on): it lands
+    /// between a transition and the engine's return, where a racing owner
+    /// action would.
+    pub on_needs_you: Mutex<Option<NeedsYouHook>>,
 }
 
 impl FakeHost {
@@ -81,6 +86,7 @@ impl FakeHost {
             fail_set_model: AtomicBool::new(false),
             panic_on_create_tab: AtomicBool::new(false),
             on_prompt: Mutex::new(None),
+            on_needs_you: Mutex::new(None),
         }
     }
 
@@ -214,6 +220,10 @@ impl TicketHost for FakeHost {
     }
 
     fn set_needs_you(&self, agent_id: &str, on: bool) {
+        let hook = self.on_needs_you.lock().unwrap().take();
+        if let Some(f) = hook {
+            f(agent_id, on);
+        }
         self.rec(HostCall::NeedsYou {
             agent: agent_id.to_string(),
             on,
