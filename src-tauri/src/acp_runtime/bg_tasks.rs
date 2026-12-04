@@ -95,7 +95,8 @@ pub fn parse_started(text: &str) -> Option<(String, String)> {
 }
 
 fn tool_name(u: &Value) -> Option<&str> {
-    u.pointer("/_meta/claudeCode/toolName").and_then(Value::as_str)
+    u.pointer("/_meta/claudeCode/toolName")
+        .and_then(Value::as_str)
 }
 
 impl BgTasks {
@@ -104,7 +105,11 @@ impl BgTasks {
     }
 
     pub fn shown(&self) -> Vec<BgTask> {
-        self.tasks.iter().filter(|t| !t.unconfirmed).cloned().collect()
+        self.tasks
+            .iter()
+            .filter(|t| !t.unconfirmed)
+            .cloned()
+            .collect()
     }
 
     pub fn running(&self) -> usize {
@@ -152,7 +157,9 @@ impl BgTasks {
         }
         let text = [
             u.get("content").map(super::blocks::content_text),
-            u.get("rawOutput").and_then(Value::as_str).map(str::to_string),
+            u.get("rawOutput")
+                .and_then(Value::as_str)
+                .map(str::to_string),
         ]
         .into_iter()
         .flatten()
@@ -267,7 +274,10 @@ impl BgTasks {
 /// output: `[exited with code N]`.
 pub fn exit_code_in(tail: &str) -> Option<i32> {
     let last = tail.trim_end().rsplit('\n').next()?.trim();
-    last.strip_prefix("[exited with code ")?.strip_suffix(']')?.parse().ok()
+    last.strip_prefix("[exited with code ")?
+        .strip_suffix(']')?
+        .parse()
+        .ok()
 }
 
 /// [`exit_code_in`] of the end of the file at `path`.
@@ -386,7 +396,11 @@ pub fn read_output(path: &Path, from: u64) -> std::io::Result<(String, u64, bool
         _ => keep.len(),
     };
     let read_to = start + (buf.len() - keep.len()) as u64 + end as u64;
-    Ok((String::from_utf8_lossy(&keep[..end]).into_owned(), read_to, skipped))
+    Ok((
+        String::from_utf8_lossy(&keep[..end]).into_owned(),
+        read_to,
+        skipped,
+    ))
 }
 
 #[cfg(test)]
@@ -415,12 +429,17 @@ mod tests {
     fn parses_the_task_id_and_output_path() {
         assert_eq!(
             parse_started(RESULT),
-            Some(("bwgy4jwyb".into(), "/private/tmp/claude-501/x/tasks/bwgy4jwyb.output".into()))
+            Some((
+                "bwgy4jwyb".into(),
+                "/private/tmp/claude-501/x/tasks/bwgy4jwyb.output".into()
+            ))
         );
         assert_eq!(parse_started("ran fine"), None);
         // The path must be the task's own output file.
         assert_eq!(
-            parse_started("running in background with ID: ab. Output is being written to: /etc/passwd"),
+            parse_started(
+                "running in background with ID: ab. Output is being written to: /etc/passwd"
+            ),
             None
         );
     }
@@ -475,7 +494,13 @@ mod tests {
         assert!(b.begin_stop("bwgy4jwyb").is_some());
         assert!(b.begin_stop("nope").is_none());
         let checked: HashSet<String> = ["bwgy4jwyb".to_string()].into();
-        b.settle(&checked, &HashSet::new(), &[("bwgy4jwyb".to_string(), 144)].into(), 3, 9);
+        b.settle(
+            &checked,
+            &HashSet::new(),
+            &[("bwgy4jwyb".to_string(), 144)].into(),
+            3,
+            9,
+        );
         assert_eq!(b.shown()[0].state, BgState::Stopped);
         assert!(b.begin_stop("bwgy4jwyb").is_none());
     }
@@ -510,10 +535,17 @@ mod tests {
         assert_eq!(exit_code_in("[exited with code 0]"), Some(0));
         assert_eq!(exit_code_in("done\n"), None);
         let checked: HashSet<String> = ["bwgy4jwyb".to_string()].into();
-        for (code, state) in [(Some(2), BgState::Failed), (Some(0), BgState::Done), (None, BgState::Done)] {
+        for (code, state) in [
+            (Some(2), BgState::Failed),
+            (Some(0), BgState::Done),
+            (None, BgState::Done),
+        ] {
             let mut b = BgTasks::default();
             start(&mut b, false);
-            let exits: HashMap<String, i32> = code.map(|c| ("bwgy4jwyb".to_string(), c)).into_iter().collect();
+            let exits: HashMap<String, i32> = code
+                .map(|c| ("bwgy4jwyb".to_string(), c))
+                .into_iter()
+                .collect();
             b.settle(&checked, &HashSet::new(), &exits, 1, 2);
             assert_eq!(b.shown()[0].state, state);
             assert_eq!(b.shown()[0].exit_code, code);
@@ -536,7 +568,10 @@ mod tests {
     #[test]
     fn stops_only_groups_led_by_a_holder() {
         // The shell (leader) and its child hold the file: their group goes.
-        assert_eq!(groups_to_stop(&[(66540, 66540), (66545, 66540)], 1000), vec![66540]);
+        assert_eq!(
+            groups_to_stop(&[(66540, 66540), (66545, 66540)], 1000),
+            vec![66540]
+        );
         // Claude reading the file: its group leader does not hold it.
         assert!(groups_to_stop(&[(500, 400)], 1000).is_empty());
         // Never hmux's own group, never 0/1.
@@ -559,7 +594,9 @@ mod tests {
             .unwrap();
         std::thread::sleep(Duration::from_millis(200));
         let held = holders(std::slice::from_ref(&path));
-        assert!(held.get(&path).is_some_and(|p| p.contains(&(child.id() as i32))));
+        assert!(held
+            .get(&path)
+            .is_some_and(|p| p.contains(&(child.id() as i32))));
         assert_eq!(stop_writer(&path), 1);
         let _ = child.wait();
         assert!(!holders(std::slice::from_ref(&path)).contains_key(&path));

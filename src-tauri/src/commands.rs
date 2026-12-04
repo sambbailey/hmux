@@ -1503,12 +1503,20 @@ pub fn acp_bg_task_output(
     from_offset: u64,
 ) -> CmdResult<BgOutputDto> {
     let (text, offset, skipped) = acp(&state)?.bg_task_output(&agent_id, &task_id, from_offset)?;
-    Ok(BgOutputDto { text, offset, skipped })
+    Ok(BgOutputDto {
+        text,
+        offset,
+        skipped,
+    })
 }
 
 /// Stop a running background task.
 #[tauri::command(async)]
-pub fn acp_bg_task_stop(state: State<'_, AppState>, agent_id: String, task_id: String) -> CmdResult<()> {
+pub fn acp_bg_task_stop(
+    state: State<'_, AppState>,
+    agent_id: String,
+    task_id: String,
+) -> CmdResult<()> {
     acp(&state)?.stop_bg_task(&agent_id, &task_id)
 }
 

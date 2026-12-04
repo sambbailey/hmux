@@ -8788,7 +8788,11 @@ fn a_background_bash_task_shows_until_stopped() {
     assert_eq!(*lock(&f.sink.bg_events), vec![f.id.clone()]);
     std::thread::sleep(Duration::from_millis(150));
     f.rt.bg_poll();
-    assert_eq!(f.rt.bg_running(&f.id), 1, "still running while its shell holds the output");
+    assert_eq!(
+        f.rt.bg_running(&f.id),
+        1,
+        "still running while its shell holds the output"
+    );
     let (text, _, _) = f.rt.bg_task_output(&f.id, "tk1", 0).unwrap();
     assert_eq!(text, "up\n");
     f.rt.stop_bg_task(&f.id, "tk1").unwrap();

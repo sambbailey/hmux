@@ -1061,7 +1061,8 @@ impl AcpRuntime {
             .get(agent_id)
             .and_then(|t| t.bg.output_path(task_id))
             .ok_or_else(|| "No such background task.".to_string())?;
-        bg_tasks::read_output(&path, from).map_err(|_| "Could not read the task's output.".to_string())
+        bg_tasks::read_output(&path, from)
+            .map_err(|_| "Could not read the task's output.".to_string())
     }
 
     /// Stop a running background task: end the shell writing its output.
@@ -1079,7 +1080,9 @@ impl AcpRuntime {
         eventlog::log(format!("acp {agent_id} stop background task"));
         if bg_tasks::stop_writer(&path) == 0 {
             // Nothing to signal: it ended meanwhile; the next check settles it.
-            eventlog::log(format!("acp {agent_id} background task had no shell to stop"));
+            eventlog::log(format!(
+                "acp {agent_id} background task had no shell to stop"
+            ));
         }
         Ok(())
     }
@@ -1089,7 +1092,11 @@ impl AcpRuntime {
         let watched: Vec<(String, String, std::path::PathBuf)> = self
             .tabs()
             .iter()
-            .flat_map(|(a, t)| t.bg.watched().into_iter().map(move |(id, p)| (a.clone(), id, p)))
+            .flat_map(|(a, t)| {
+                t.bg.watched()
+                    .into_iter()
+                    .map(move |(id, p)| (a.clone(), id, p))
+            })
             .collect();
         if watched.is_empty() {
             return;
@@ -1109,7 +1116,9 @@ impl AcpRuntime {
             .values()
             .flat_map(|(ids, alive)| ids.difference(alive))
             .filter_map(|id| {
-                let path = paths.iter().find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(id))?;
+                let path = paths
+                    .iter()
+                    .find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(id))?;
                 bg_tasks::exit_code_of(path).map(|c| (id.clone(), c))
             })
             .collect();
