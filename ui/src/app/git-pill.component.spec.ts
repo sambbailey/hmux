@@ -85,6 +85,15 @@ describe('GitPillComponent', () => {
     expect(el.querySelector('.card')).toBeNull();
   });
 
+  it('prefetches commits so the card shows them on the first frame of hover', async () => {
+    const { fixture, el, gitLog } = setup(status());
+    await settle(fixture);
+    expect(gitLog).toHaveBeenCalledWith('w1', 5);
+    el.dispatchEvent(new Event('pointerenter'));
+    fixture.detectChanges();
+    expect(el.querySelector('.card .commits')?.textContent).toContain('first subject');
+  });
+
   it('card header truncates long branch/upstream and exposes full text via title', async () => {
     const long = 'fix/YGP-328-resend-rates-with-a-very-long-suffix';
     const { fixture, el } = setup(status({ branch: long, upstream: 'origin/' + long }));
