@@ -66,6 +66,7 @@ fn user_ticket(e: &Env, title: &str) -> Ticket {
                 created_by: CreatedBy::User,
                 proposed: false,
                 screenshots: Vec::new(),
+                starts_after: None,
             },
         )
         .unwrap();

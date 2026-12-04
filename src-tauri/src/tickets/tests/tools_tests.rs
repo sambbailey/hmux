@@ -65,6 +65,7 @@ fn env(cfg: Value) -> Option<Env> {
             created_by: CreatedBy::User,
             proposed: false,
             screenshots: Vec::new(),
+            starts_after: None,
         },
     )
     .unwrap();

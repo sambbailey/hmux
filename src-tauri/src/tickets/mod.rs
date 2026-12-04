@@ -117,6 +117,10 @@ pub struct Ticket {
     /// `git merge-tree`). Empty when the branch is up to date or merges cleanly.
     #[serde(default)]
     pub base_conflicts: Vec<String>,
+    /// Id of a ticket in the same project that must be Done (merged) before
+    /// the scheduler auto-starts this one. Cleared by a manual start.
+    #[serde(default)]
+    pub starts_after: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -169,6 +173,9 @@ pub struct NewTicket {
     /// Stored screenshot paths (already copied by `screenshots::store`).
     #[serde(default)]
     pub screenshots: Vec<String>,
+    /// See [`Ticket::starts_after`].
+    #[serde(default)]
+    pub starts_after: Option<u32>,
 }
 
 #[cfg(test)]

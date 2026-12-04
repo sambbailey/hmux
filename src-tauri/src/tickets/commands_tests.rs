@@ -47,6 +47,7 @@ fn new_ticket(title: &str) -> NewTicket {
         created_by: CreatedBy::User,
         proposed: false,
         screenshots: Vec::new(),
+        starts_after: None,
     }
 }
 
@@ -215,6 +216,7 @@ fn dto_maps_blocked_kind_and_creator() {
         created_ms: 1,
         updated_ms: 2,
         screenshots: Vec::new(),
+        starts_after: None,
         base_conflicts: Vec::new(),
     };
     let d = ticket_dto(&t, None, false, Some((2, 10, 3)));
@@ -241,6 +243,7 @@ fn start_clears_proposed_and_move_rejects_unknown_state() {
             NewTicket {
                 proposed: true,
                 screenshots: Vec::new(),
+                starts_after: None,
                 ..new_ticket("p")
             },
         )
@@ -265,6 +268,7 @@ fn failed_start_keeps_proposed() {
             NewTicket {
                 proposed: true,
                 screenshots: Vec::new(),
+                starts_after: None,
                 ..new_ticket("p")
             },
         )

@@ -97,6 +97,7 @@ fn nt(title: &str, proposed: bool) -> NewTicket {
         created_by: CreatedBy::User,
         proposed,
         screenshots: Vec::new(),
+        starts_after: None,
     }
 }
 

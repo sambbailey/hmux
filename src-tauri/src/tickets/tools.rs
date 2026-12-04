@@ -181,6 +181,7 @@ impl TicketEngine {
                     created_by: CreatedBy::Ticket(id),
                     proposed,
                     screenshots: Vec::new(),
+                    starts_after: None,
                 },
                 now,
             )?;

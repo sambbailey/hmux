@@ -376,6 +376,7 @@ pub fn ticket_create(
                 created_by: CreatedBy::User,
                 proposed: false,
                 screenshots: stored.clone(),
+                starts_after: None,
             },
         )
         .inspect_err(|_| screenshots::remove(&root, &stored))?;
