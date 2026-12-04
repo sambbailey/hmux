@@ -2037,7 +2037,8 @@ export class AppComponent implements OnInit, OnDestroy {
         return {
           ...a,
           status: s.status,
-          statusChangedMs: s.statusChangedMs ?? a.statusChangedMs,
+          // An event that beat the first load has no clock yet: keep the saved one while the status holds.
+          statusChangedMs: s.statusChangedMs ?? (a.status === s.status ? a.statusChangedMs : Date.now()),
           claudeActive: s.claudeActive ?? a.claudeActive,
         };
       });
@@ -2136,7 +2137,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   private setStatus(agentId: string, status: string, claudeActive?: boolean): void {
     const prev = this.workspaceOf(agentId)?.agents.find((a) => a.id === agentId);
-    const statusChangedMs = prev && prev.status === status ? prev.statusChangedMs : Date.now();
+    const statusChangedMs = prev ? (prev.status === status ? prev.statusChangedMs : Date.now()) : undefined;
     this.liveStatus.set(agentId, { status, statusChangedMs, claudeActive, seq: this.stateSeq });
     this.patchAgent(agentId, claudeActive === undefined ? { status, statusChangedMs } : { status, statusChangedMs, claudeActive });
   }
