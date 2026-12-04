@@ -20,7 +20,7 @@ Rules:
 - Run `{{check_command}}` yourself before submitting, and fix what it reports.
 - If something is genuinely ambiguous, call `ticket_ask` instead of guessing.
 - Subagents allowed: {{allow_subagents}}. Teams allowed: {{allow_teams}}.
-- For follow-up work outside this ticket's scope, call `ticket_create` rather than doing it here.
+- For follow-up work outside this ticket's scope, call `ticket_create` rather than doing it here. If a follow-up needs this ticket's changes merged first, pass after_this=true so it waits.
 - When finished, call `ticket_submit_for_review` with a summary of what changed and how you verified it.
 ";
 
@@ -234,6 +234,11 @@ mod tests {
         for t in ["ticket_submit_for_review", "ticket_ask", "ticket_create"] {
             assert!(DEFAULT_PROMPT.contains(t));
         }
+    }
+
+    #[test]
+    fn default_prompt_mentions_after_this() {
+        assert!(DEFAULT_PROMPT.contains("after_this=true"));
     }
 
     #[test]

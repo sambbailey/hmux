@@ -164,6 +164,10 @@ impl TicketEngine {
         let (project, id) = (run.project_id.as_str(), run.ticket_id);
         let proposed = cfg.agent_ticket_mode == AgentTicketMode::Hold;
         let now = self.host().now_ms();
+        let after_this = args
+            .get("after_this")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         // Count and create under one lock so parallel calls cannot overshoot.
         let created = self.with_db(|db| {
             let mut r = db
@@ -181,7 +185,7 @@ impl TicketEngine {
                     created_by: CreatedBy::Ticket(id),
                     proposed,
                     screenshots: Vec::new(),
-                    starts_after: None,
+                    starts_after: after_this.then_some(id),
                 },
                 now,
             )?;
@@ -196,14 +200,18 @@ impl TicketEngine {
             ));
         };
         self.after(project);
-        Ok(if proposed {
+        let mut msg = if proposed {
             format!(
                 "Created T-{}. It is held in the backlog until the user approves it.",
                 t.id
             )
         } else {
             format!("Created T-{}.", t.id)
-        })
+        };
+        if after_this {
+            msg.push_str(&format!(" It will start after T-{id} is done."));
+        }
+        Ok(msg)
     }
 
     fn tool_ask(&self, run: &Run, question: &str) -> Result<String, String> {
