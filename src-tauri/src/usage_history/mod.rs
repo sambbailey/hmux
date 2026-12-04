@@ -1,5 +1,6 @@
 //! Plan usage over time: what to store, the SQLite table, and the weekly analysis.
 
+pub mod analysis;
 pub mod db;
 pub mod recorder;
 
