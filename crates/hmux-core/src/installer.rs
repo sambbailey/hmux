@@ -158,7 +158,10 @@ fn is_our_command(cmd: &str) -> bool {
     let Some((bin2, rest)) = parse_sq(rest) else {
         return false;
     };
-    let Some(event) = rest.strip_prefix(' ').and_then(|r| r.strip_suffix("; exit 0")) else {
+    let Some(event) = rest
+        .strip_prefix(' ')
+        .and_then(|r| r.strip_suffix("; exit 0"))
+    else {
         return false;
     };
     bin == bin2
@@ -240,12 +243,14 @@ fn write_backup(settings: &Path, target: &Path, ms: u128) -> anyhow::Result<std:
             name.push(format!(".hmux-bak-{ms}-{n}"));
         }
         let backup = settings.with_file_name(name);
-        let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(&backup) {
+        let mut f = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup)
+        {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(e).with_context(|| format!("backing up to {}", backup.display()))
-            }
+            Err(e) => return Err(e).with_context(|| format!("backing up to {}", backup.display())),
         };
         if let Ok(meta) = std::fs::metadata(target) {
             let _ = f.set_permissions(meta.permissions());
@@ -288,8 +293,7 @@ fn store(settings: &Path, old: Option<&Value>, new: &Value) -> anyhow::Result<bo
     if let Ok(meta) = std::fs::metadata(&target) {
         let _ = std::fs::set_permissions(&tmp, meta.permissions());
     }
-    std::fs::rename(&tmp, &target)
-        .with_context(|| format!("replacing {}", target.display()))?;
+    std::fs::rename(&tmp, &target).with_context(|| format!("replacing {}", target.display()))?;
     Ok(true)
 }
 
@@ -331,7 +335,9 @@ pub fn is_our_statusline(v: &Value) -> bool {
         return false;
     };
     let head = head.trim_end().trim_end_matches(['\'', '"']);
-    HOOK_BIN_NAMES.iter().any(|b| head.ends_with(&format!("/{b}")) || head == *b)
+    HOOK_BIN_NAMES
+        .iter()
+        .any(|b| head.ends_with(&format!("/{b}")) || head == *b)
 }
 
 /// The statusLine state, for the Settings UI and startup repair.
@@ -550,7 +556,10 @@ mod tests {
         let bin = Path::new("/Users/o'brien/hmux.app/Contents/MacOS/hmux-hook");
         assert!(is_our_command(&hook_command(bin, "Stop")));
         assert!(!is_our_command("/x/hmux-hook Stop"));
-        assert!(!is_our_command(&hook_command(Path::new("/x/other"), "Stop")));
+        assert!(!is_our_command(&hook_command(
+            Path::new("/x/other"),
+            "Stop"
+        )));
     }
 
     #[test]
@@ -676,19 +685,34 @@ mod tests {
         let s = dir.path().join("settings.json");
         let (fixture, old) = agmen_fixture();
         write_json(&s, &fixture);
-        assert_eq!(ours_per_event(&read(&s)).iter().map(|(_, n)| n).sum::<usize>(), HOOK_EVENTS.len());
+        assert_eq!(
+            ours_per_event(&read(&s))
+                .iter()
+                .map(|(_, n)| n)
+                .sum::<usize>(),
+            HOOK_EVENTS.len()
+        );
         assert!(!hooks_installed(&s, Path::new(BIN)).unwrap());
 
         assert!(install_hooks(&s, Path::new(BIN)).unwrap());
         let v = read(&s);
         let text = serde_json::to_string(&v).unwrap();
-        assert!(!text.contains("agmen-hook"), "legacy entry left behind: {text}");
+        assert!(
+            !text.contains("agmen-hook"),
+            "legacy entry left behind: {text}"
+        );
         assert!(!text.contains(old), "{text}");
         assert!(ours_per_event(&v).iter().all(|(_, n)| *n == 1), "{v}");
         assert!(hooks_installed(&s, Path::new(BIN)).unwrap());
         // The owner's hooks and other keys survive, in place.
-        assert_eq!(v["hooks"]["SessionStart"][0], owner_fixture()["hooks"]["SessionStart"][0]);
-        assert_eq!(v["hooks"]["UserPromptSubmit"][0], owner_fixture()["hooks"]["UserPromptSubmit"][0]);
+        assert_eq!(
+            v["hooks"]["SessionStart"][0],
+            owner_fixture()["hooks"]["SessionStart"][0]
+        );
+        assert_eq!(
+            v["hooks"]["UserPromptSubmit"][0],
+            owner_fixture()["hooks"]["UserPromptSubmit"][0]
+        );
         assert_eq!(v["model"], "opus");
         assert_eq!(v["statusLine"], owner_fixture()["statusLine"]);
         // Idempotent afterwards.
@@ -714,7 +738,10 @@ mod tests {
             let s = dir.path().join("settings.json");
             write_json(&s, &legacy_fixture(bins));
             assert_eq!(
-                ours_per_event(&read(&s)).iter().map(|(_, n)| n).sum::<usize>(),
+                ours_per_event(&read(&s))
+                    .iter()
+                    .map(|(_, n)| n)
+                    .sum::<usize>(),
                 HOOK_EVENTS.len() * bins.len()
             );
             assert!(!hooks_installed(&s, Path::new(BIN)).unwrap());
@@ -729,8 +756,14 @@ mod tests {
             assert_eq!(per.len(), HOOK_EVENTS.len(), "{v}");
             assert!(per.iter().all(|(_, n)| *n == 1), "{v}");
             assert!(hooks_installed(&s, Path::new(BIN)).unwrap());
-            assert_eq!(v["hooks"]["SessionStart"][0], owner_fixture()["hooks"]["SessionStart"][0]);
-            assert_eq!(v["hooks"]["UserPromptSubmit"][0], owner_fixture()["hooks"]["UserPromptSubmit"][0]);
+            assert_eq!(
+                v["hooks"]["SessionStart"][0],
+                owner_fixture()["hooks"]["SessionStart"][0]
+            );
+            assert_eq!(
+                v["hooks"]["UserPromptSubmit"][0],
+                owner_fixture()["hooks"]["UserPromptSubmit"][0]
+            );
             assert_eq!(v["model"], "opus");
             assert!(!install_hooks(&s, Path::new(BIN)).unwrap());
         }
@@ -748,7 +781,9 @@ mod tests {
     #[test]
     fn foreign_mavvy_named_tool_is_not_ours() {
         assert!(!is_our_command("mavvy-hook Stop"));
-        assert!(!is_our_command("test -x '/x/mavvy-hooks' && '/x/mavvy-hooks' Stop; exit 0"));
+        assert!(!is_our_command(
+            "test -x '/x/mavvy-hooks' && '/x/mavvy-hooks' Stop; exit 0"
+        ));
         assert!(is_our_command(&expected_cmd("/x/mavvy-hook", "Stop")));
     }
 
@@ -756,7 +791,9 @@ mod tests {
     fn foreign_agmen_named_tool_is_not_ours() {
         // Only the exact command shape counts, whatever the binary name.
         assert!(!is_our_command("agmen-hook Stop"));
-        assert!(!is_our_command("test -x '/x/agmen-hooks' && '/x/agmen-hooks' Stop; exit 0"));
+        assert!(!is_our_command(
+            "test -x '/x/agmen-hooks' && '/x/agmen-hooks' Stop; exit 0"
+        ));
         assert!(is_our_command(&expected_cmd("/x/agmen-hook", "Stop")));
     }
 
@@ -857,7 +894,10 @@ mod tests {
         let s = dir.path().join("settings.json");
         std::os::unix::fs::symlink(&real, &s).unwrap();
         install_hooks(&s, Path::new(BIN)).unwrap();
-        assert!(std::fs::symlink_metadata(&s).unwrap().file_type().is_symlink());
+        assert!(std::fs::symlink_metadata(&s)
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert!(hooks_installed(&real, Path::new(BIN)).unwrap());
     }
 
@@ -880,24 +920,45 @@ mod tests {
         let before = owner_fixture(); // statusLine: echo hi, after hooks
         write_json(&s, &before);
         let status = statusline_status(&s, Path::new(BIN), &b).unwrap();
-        assert_eq!(status, StatuslineStatus { installed: false, ours: false, has_backup: false });
+        assert_eq!(
+            status,
+            StatuslineStatus {
+                installed: false,
+                ours: false,
+                has_backup: false
+            }
+        );
 
         assert!(install_statusline(&s, Path::new(BIN), &b).unwrap());
         let v = read(&s);
         assert_eq!(v["statusLine"], ours_sl(BIN));
         let keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
-        assert_eq!(keys, vec!["model", "env", "hooks", "statusLine"], "key order kept");
+        assert_eq!(
+            keys,
+            vec!["model", "env", "hooks", "statusLine"],
+            "key order kept"
+        );
         assert_eq!(v["hooks"], before["hooks"]);
         assert_eq!(read(&b), json!({"statusLine": before["statusLine"]}));
         let status = statusline_status(&s, Path::new(BIN), &b).unwrap();
-        assert_eq!(status, StatuslineStatus { installed: true, ours: true, has_backup: true });
+        assert_eq!(
+            status,
+            StatuslineStatus {
+                installed: true,
+                ours: true,
+                has_backup: true
+            }
+        );
 
         assert!(uninstall_statusline(&s, &b).unwrap());
         assert_eq!(read(&s), before);
         let keys: Vec<_> = read(&s).as_object().unwrap().keys().cloned().collect();
         assert_eq!(keys, vec!["model", "env", "hooks", "statusLine"]);
         assert!(!b.exists(), "backup consumed");
-        assert!(!uninstall_statusline(&s, &b).unwrap(), "second uninstall is a no-op");
+        assert!(
+            !uninstall_statusline(&s, &b).unwrap(),
+            "second uninstall is a no-op"
+        );
         assert_eq!(read(&s), before);
     }
 
@@ -918,7 +979,10 @@ mod tests {
         write_json(&s, &json!({"model": "opus"}));
         assert!(install_statusline(&s, Path::new(BIN), &b).unwrap());
         assert!(!b.exists(), "nothing to back up");
-        assert_eq!(read(&s), json!({"model": "opus", "statusLine": ours_sl(BIN)}));
+        assert_eq!(
+            read(&s),
+            json!({"model": "opus", "statusLine": ours_sl(BIN)})
+        );
         assert!(uninstall_statusline(&s, &b).unwrap());
         assert_eq!(read(&s), json!({"model": "opus"}));
 
@@ -940,7 +1004,11 @@ mod tests {
         let backup_text = std::fs::read_to_string(&b).unwrap();
         assert!(!install_statusline(&s, Path::new(BIN), &b).unwrap());
         assert_eq!(std::fs::read_to_string(&s).unwrap(), text);
-        assert_eq!(backups(d.path()).len(), nb, "no settings backup when unchanged");
+        assert_eq!(
+            backups(d.path()).len(),
+            nb,
+            "no settings backup when unchanged"
+        );
         // Moved app: path updated, backup untouched (still the user's original).
         assert!(install_statusline(&s, Path::new("/new/place/hmux-hook"), &b).unwrap());
         assert_eq!(read(&s)["statusLine"], ours_sl("/new/place/hmux-hook"));
@@ -961,7 +1029,10 @@ mod tests {
             "hmux-hook statusline",
             "'/Users/o'\\''brien/hmux-hook' statusline",
         ] {
-            assert!(is_our_statusline(&json!({"type": "command", "command": cmd})), "{cmd}");
+            assert!(
+                is_our_statusline(&json!({"type": "command", "command": cmd})),
+                "{cmd}"
+            );
         }
         for cmd in [
             "~/.claude/statusline-command.sh",
@@ -970,7 +1041,10 @@ mod tests {
             "cat hmux-hook-notes statusline",
             "'/x/hmux-hook' statusline-extra",
         ] {
-            assert!(!is_our_statusline(&json!({"type": "command", "command": cmd})), "{cmd}");
+            assert!(
+                !is_our_statusline(&json!({"type": "command", "command": cmd})),
+                "{cmd}"
+            );
         }
         assert!(!is_our_statusline(&json!("hmux-hook statusline")));
     }
@@ -989,7 +1063,10 @@ mod tests {
     #[test]
     fn statusline_uninstall_leaves_a_users_replacement_alone() {
         let (_d, s, b) = sl_paths();
-        write_json(&s, &json!({"statusLine": {"type": "command", "command": "old.sh"}}));
+        write_json(
+            &s,
+            &json!({"statusLine": {"type": "command", "command": "old.sh"}}),
+        );
         install_statusline(&s, Path::new(BIN), &b).unwrap();
         // The user swaps in another statusline by hand.
         let mine = json!({"statusLine": {"type": "command", "command": "new.sh"}});
@@ -1022,7 +1099,11 @@ mod tests {
         write_json(&s, &owner_fixture());
         install_statusline(&s, Path::new(BIN), &b).unwrap();
         install_hooks(&s, Path::new(BIN)).unwrap();
-        assert_eq!(read(&s)["statusLine"], ours_sl(BIN), "hook install keeps our statusline");
+        assert_eq!(
+            read(&s)["statusLine"],
+            ours_sl(BIN),
+            "hook install keeps our statusline"
+        );
         uninstall_hooks(&s).unwrap();
         uninstall_statusline(&s, &b).unwrap();
         assert_eq!(read(&s), owner_fixture());

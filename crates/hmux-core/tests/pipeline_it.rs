@@ -172,7 +172,10 @@ const EVENTS: [(&str, &str); 8] = [
     ("PreToolUse", r#"{"tool_name":"Read"}"#),
     ("PostToolUse", "{}"),
     ("PermissionRequest", r#"{"tool_name":"Bash"}"#),
-    ("Notification", r#"{"notification_type":"permission_prompt","message":"m"}"#),
+    (
+        "Notification",
+        r#"{"notification_type":"permission_prompt","message":"m"}"#,
+    ),
     ("Stop", r#"{"last_assistant_message":"done"}"#),
     ("SessionEnd", r#"{"reason":"exit"}"#),
 ];
@@ -203,7 +206,10 @@ fn noop_without_agent_id() {
     // With no env at all, too.
     let out = run_hook("Stop", "{}", &[]);
     assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty());
-    assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "socket traffic");
+    assert!(
+        rx.recv_timeout(Duration::from_millis(300)).is_err(),
+        "socket traffic"
+    );
     assert!(!spool_path.exists());
     assert!(!marker.exists());
 }
@@ -216,14 +222,31 @@ fn hook_forwards_the_subagent_identity_but_not_for_the_lead() {
     let env = [
         ("HMUX_AGENT_ID", AGENT.to_string()),
         ("HMUX_SOCKET", sock.display().to_string()),
-        ("HMUX_SPOOL", dir.path().join("spool.jsonl").display().to_string()),
+        (
+            "HMUX_SPOOL",
+            dir.path().join("spool.jsonl").display().to_string(),
+        ),
         ("HMUX_RELAUNCH_CMD", "true".to_string()),
     ];
-    run_hook("PreToolUse", r#"{"tool_name":"Bash","agent_id":"a77","agent_type":"Explore"}"#, &env);
+    run_hook(
+        "PreToolUse",
+        r#"{"tool_name":"Bash","agent_id":"a77","agent_type":"Explore"}"#,
+        &env,
+    );
     run_hook("PreToolUse", r#"{"tool_name":"Bash"}"#, &env);
-    run_hook("SubagentStart", r#"{"agent_id":"a78","agent_type":"general-purpose"}"#, &env);
+    run_hook(
+        "SubagentStart",
+        r#"{"agent_id":"a78","agent_type":"general-purpose"}"#,
+        &env,
+    );
     let got = recv_n(&rx, 3, Duration::from_secs(5));
-    assert_eq!(got[0].sub.as_ref().map(|s| (s.id.as_str(), s.agent_type.as_str())), Some(("a77", "Explore")));
+    assert_eq!(
+        got[0]
+            .sub
+            .as_ref()
+            .map(|s| (s.id.as_str(), s.agent_type.as_str())),
+        Some(("a77", "Explore"))
+    );
     assert_eq!(got[1].sub, None);
     assert_eq!(got[2].event, HookEvent::SubagentStarted);
     assert_eq!(got[2].sub.as_ref().map(|s| s.id.as_str()), Some("a78"));
@@ -238,7 +261,10 @@ fn hook_forwards_its_tmux_pane() {
         [
             ("HMUX_AGENT_ID", AGENT.to_string()),
             ("HMUX_SOCKET", sock.display().to_string()),
-            ("HMUX_SPOOL", dir.path().join("spool.jsonl").display().to_string()),
+            (
+                "HMUX_SPOOL",
+                dir.path().join("spool.jsonl").display().to_string(),
+            ),
             ("HMUX_RELAUNCH_CMD", "true".to_string()),
             ("TMUX_PANE", pane.to_string()),
         ]
@@ -292,12 +318,18 @@ fn legacy_agmen_env_still_works() {
         ("AGMEN_AGENT_ID", AGENT.to_string()),
         ("AGMEN_SOCKET", sock.display().to_string()),
         ("AGMEN_SPOOL", spool_path.display().to_string()),
-        ("AGMEN_RELAUNCH_CMD", format!("touch '{}'", marker.display())),
+        (
+            "AGMEN_RELAUNCH_CMD",
+            format!("touch '{}'", marker.display()),
+        ),
     ];
     // App down: spooled + relaunched via the legacy names.
     let out = run_hook("PermissionRequest", r#"{"tool_name":"Bash"}"#, &env);
     assert!(out.status.success() && out.stdout.is_empty());
-    assert!(wait_for(|| marker.exists(), Duration::from_secs(2)), "relaunch marker");
+    assert!(
+        wait_for(|| marker.exists(), Duration::from_secs(2)),
+        "relaunch marker"
+    );
     let spooled = spool::drain(&spool_path).unwrap();
     assert_eq!(spooled.len(), 1);
     assert_eq!(spooled[0].agent_id, AGENT);
@@ -321,7 +353,10 @@ fn legacy_agmen_env_still_works() {
     let got = recv_n(&rx2, 1, Duration::from_secs(2));
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].agent_id, "a000002");
-    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err(), "legacy socket unused");
+    assert!(
+        rx.recv_timeout(Duration::from_millis(200)).is_err(),
+        "legacy socket unused"
+    );
 }
 
 /// Sessions started by Mavvy carry only `MAVVY_*`; the hook delivers and
@@ -336,12 +371,18 @@ fn legacy_mavvy_env_still_works() {
         ("MAVVY_AGENT_ID", AGENT.to_string()),
         ("MAVVY_SOCKET", sock.display().to_string()),
         ("MAVVY_SPOOL", spool_path.display().to_string()),
-        ("MAVVY_RELAUNCH_CMD", format!("touch '{}'", marker.display())),
+        (
+            "MAVVY_RELAUNCH_CMD",
+            format!("touch '{}'", marker.display()),
+        ),
     ];
     // App down: spooled + relaunched via the Mavvy names.
     let out = run_hook("PermissionRequest", r#"{"tool_name":"Bash"}"#, &env);
     assert!(out.status.success() && out.stdout.is_empty());
-    assert!(wait_for(|| marker.exists(), Duration::from_secs(2)), "relaunch marker");
+    assert!(
+        wait_for(|| marker.exists(), Duration::from_secs(2)),
+        "relaunch marker"
+    );
     let spooled = spool::drain(&spool_path).unwrap();
     assert_eq!(spooled.len(), 1);
     assert_eq!(spooled[0].agent_id, AGENT);
@@ -359,7 +400,10 @@ fn legacy_mavvy_env_still_works() {
     let got = recv_n(&rx, 1, Duration::from_secs(2));
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].agent_id, AGENT);
-    assert!(rx_agmen.recv_timeout(Duration::from_millis(200)).is_err(), "agmen socket unused");
+    assert!(
+        rx_agmen.recv_timeout(Duration::from_millis(200)).is_err(),
+        "agmen socket unused"
+    );
 
     // HMUX_* wins over MAVVY_*.
     let other = dir.path().join("hmux.sock");
@@ -372,7 +416,10 @@ fn legacy_mavvy_env_still_works() {
     let got = recv_n(&rx2, 1, Duration::from_secs(2));
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].agent_id, "a000002");
-    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err(), "mavvy socket unused");
+    assert!(
+        rx.recv_timeout(Duration::from_millis(200)).is_err(),
+        "mavvy socket unused"
+    );
 }
 
 struct TmuxGuard(Tmux);
@@ -467,17 +514,30 @@ fn relaunch_retries_until_app_answers() {
     let env = [
         ("HMUX_AGENT_ID", AGENT.to_string()),
         ("HMUX_SOCKET", sock.display().to_string()),
-        ("HMUX_SPOOL", dir.path().join("spool.jsonl").display().to_string()),
-        ("HMUX_RELAUNCH_CMD", format!("echo x >> '{}'", counter.display())),
+        (
+            "HMUX_SPOOL",
+            dir.path().join("spool.jsonl").display().to_string(),
+        ),
+        (
+            "HMUX_RELAUNCH_CMD",
+            format!("echo x >> '{}'", counter.display()),
+        ),
         ("HMUX_RELAUNCH_ATTEMPTS", "3".to_string()),
     ];
     hook_bin(); // build + warm-up outside the timed section
     let start = Instant::now();
     let out = run_hook("PermissionRequest", r#"{"tool_name":"Bash"}"#, &env);
     assert!(out.status.success() && out.stdout.is_empty());
-    assert!(start.elapsed() < Duration::from_secs(1), "hook must not wait for the worker");
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "hook must not wait for the worker"
+    );
     let count = || std::fs::read_to_string(&counter).map_or(0, |s| s.lines().count());
-    assert!(wait_for(|| count() == 3, Duration::from_secs(10)), "3 attempts, got {}", count());
+    assert!(
+        wait_for(|| count() == 3, Duration::from_secs(10)),
+        "3 attempts, got {}",
+        count()
+    );
     std::thread::sleep(Duration::from_millis(2500));
     assert_eq!(count(), 3, "worker stops after HMUX_RELAUNCH_ATTEMPTS");
 }
@@ -497,7 +557,10 @@ fn spools_and_relaunches_when_app_down() {
 
     let out = run_hook("PermissionRequest", r#"{"tool_name":"Bash"}"#, &env);
     assert!(out.status.success() && out.stdout.is_empty());
-    assert!(wait_for(|| marker.exists(), Duration::from_secs(2)), "relaunch marker");
+    assert!(
+        wait_for(|| marker.exists(), Duration::from_secs(2)),
+        "relaunch marker"
+    );
     let lines = |p: &Path| std::fs::read_to_string(p).unwrap().lines().count();
     assert_eq!(lines(&spool_path), 1);
 
@@ -524,8 +587,14 @@ fn hook_is_fast() {
     let dir = tempfile::tempdir().unwrap();
     let env = [
         ("HMUX_AGENT_ID", AGENT.to_string()),
-        ("HMUX_SOCKET", dir.path().join("hmux.sock").display().to_string()),
-        ("HMUX_SPOOL", dir.path().join("spool.jsonl").display().to_string()),
+        (
+            "HMUX_SOCKET",
+            dir.path().join("hmux.sock").display().to_string(),
+        ),
+        (
+            "HMUX_SPOOL",
+            dir.path().join("spool.jsonl").display().to_string(),
+        ),
         ("HMUX_RELAUNCH_CMD", "sleep 5".to_string()),
     ];
     hook_bin(); // build + warm-up outside the timed region
@@ -581,7 +650,10 @@ fn large_payload_still_delivered() {
     let env = [
         ("HMUX_AGENT_ID", AGENT.to_string()),
         ("HMUX_SOCKET", sock.display().to_string()),
-        ("HMUX_SPOOL", dir.path().join("spool.jsonl").display().to_string()),
+        (
+            "HMUX_SPOOL",
+            dir.path().join("spool.jsonl").display().to_string(),
+        ),
         ("HMUX_RELAUNCH_CMD", "true".to_string()),
     ];
     let big = format!(
@@ -591,17 +663,37 @@ fn large_payload_still_delivered() {
     let out = run_hook("PermissionRequest", &big, &env);
     assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
     let got = recv_n(&rx, 1, Duration::from_secs(2));
-    assert_eq!(got.len(), 1, "stderr: {}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(got[0].event, HookEvent::PermissionRequested { tool_name: "Write".into() });
+    assert_eq!(
+        got.len(),
+        1,
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        got[0].event,
+        HookEvent::PermissionRequested {
+            tool_name: "Write".into()
+        }
+    );
 
     // A huge last_assistant_message is delivered, trimmed.
-    let stop = format!(r#"{{"last_assistant_message":"{}"}}"#, "b".repeat(1_500_000));
+    let stop = format!(
+        r#"{{"last_assistant_message":"{}"}}"#,
+        "b".repeat(1_500_000)
+    );
     let out = run_hook("Stop", &stop, &env);
     assert!(out.status.success());
     let got = recv_n(&rx, 1, Duration::from_secs(2));
-    assert_eq!(got.len(), 1, "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        got.len(),
+        1,
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     match &got[0].event {
-        HookEvent::Stopped { last_message: Some(m) } => assert!(m.len() <= 8192 && m.starts_with("bbb")),
+        HookEvent::Stopped {
+            last_message: Some(m),
+        } => assert!(m.len() <= 8192 && m.starts_with("bbb")),
         e => panic!("unexpected {e:?}"),
     }
 }
@@ -641,8 +733,18 @@ fn slowly_streamed_payload_still_delivered() {
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
     let got = recv_n(&rx, 1, Duration::from_secs(2));
-    assert_eq!(got.len(), 1, "stderr: {}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(got[0].event, HookEvent::PermissionRequested { tool_name: "Write".into() });
+    assert_eq!(
+        got.len(),
+        1,
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        got[0].event,
+        HookEvent::PermissionRequested {
+            tool_name: "Write".into()
+        }
+    );
 }
 
 /// Claude closes stdin after writing the payload; if it (or a leaked copy of
@@ -676,7 +778,12 @@ fn complete_payload_delivered_without_eof() {
     // stdin is held open from here on: no EOF until the end of the test.
     let got = recv_n(&rx, 1, Duration::from_secs(2));
     assert_eq!(got.len(), 1, "not delivered without EOF");
-    assert_eq!(got[0].event, HookEvent::PermissionRequested { tool_name: "Bash".into() });
+    assert_eq!(
+        got[0].event,
+        HookEvent::PermissionRequested {
+            tool_name: "Bash".into()
+        }
+    );
     let child = Mutex::new(child);
     assert!(wait_for(
         || child.lock().unwrap().try_wait().unwrap().is_some(),
@@ -703,8 +810,16 @@ fn truncated_json_falls_back_to_lenient_scan() {
         &env,
     );
     assert!(out.status.success() && out.stdout.is_empty());
-    assert!(wait_for(|| marker.exists(), Duration::from_secs(2)), "relaunch marker");
+    assert!(
+        wait_for(|| marker.exists(), Duration::from_secs(2)),
+        "relaunch marker"
+    );
     let spooled = spool::drain(&spool_path).unwrap();
     assert_eq!(spooled.len(), 1);
-    assert_eq!(spooled[0].event, HookEvent::PermissionRequested { tool_name: "Edit".into() });
+    assert_eq!(
+        spooled[0].event,
+        HookEvent::PermissionRequested {
+            tool_name: "Edit".into()
+        }
+    );
 }

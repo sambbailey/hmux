@@ -48,8 +48,7 @@ fn attempts() -> u32 {
 }
 
 fn app_up() -> bool {
-    hmux_core::env::var("SOCKET")
-        .is_some_and(|s| UnixStream::connect(PathBuf::from(s)).is_ok())
+    hmux_core::env::var("SOCKET").is_some_and(|s| UnixStream::connect(PathBuf::from(s)).is_ok())
 }
 
 /// Body of `hmux-hook --relaunch-worker`: launch, wait for the socket,
@@ -60,7 +59,9 @@ pub fn worker() {
             return;
         }
         let mut cmd = launch_cmd();
-        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         match cmd.status() {
             Ok(_) => {}
             Err(e) => eprintln!("hmux-hook: relaunch failed: {e}"),
@@ -118,7 +119,8 @@ pub fn app_id(env: Option<String>) -> String {
         .filter(|v| {
             !v.is_empty()
                 && !v.starts_with('-')
-                && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+                && v.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
         })
         .unwrap_or_else(|| hmux_core::flavor::PROD_APP_ID.to_string())
 }
@@ -134,8 +136,7 @@ pub fn open_args(app_id: &str) -> Vec<String> {
 
 #[cfg(not(target_os = "macos"))]
 fn platform_cmd() -> Command {
-    let bin = hmux_core::env::var("APP_BIN")
-        .unwrap_or_else(|| "hmux".into());
+    let bin = hmux_core::env::var("APP_BIN").unwrap_or_else(|| "hmux".into());
     let mut c = Command::new(bin);
     c.arg("--background");
     c
@@ -155,8 +156,14 @@ mod tests {
 
     #[test]
     fn relaunch_target_follows_hmux_app_id() {
-        assert_eq!(app_id(Some(Flavor::Dev.app_id().into())), "com.hmux.app.dev");
-        assert_eq!(app_id(Some(" com.hmux.app.dev\n".into())), "com.hmux.app.dev");
+        assert_eq!(
+            app_id(Some(Flavor::Dev.app_id().into())),
+            "com.hmux.app.dev"
+        );
+        assert_eq!(
+            app_id(Some(" com.hmux.app.dev\n".into())),
+            "com.hmux.app.dev"
+        );
         assert_eq!(app_id(Some(Flavor::Prod.app_id().into())), "com.hmux.app");
     }
 

@@ -473,7 +473,13 @@ export class TicketDrawerComponent {
 
   /** Move to In Progress; the backend also clears "proposed". */
   protected async start(): Promise<void> {
-    if (await this.act(() => this.api.ticketStart(this.workspaceId(), this.ticket().id))) this.released.set(true);
+    let queued: string | null = null;
+    const ok = await this.act(async () => {
+      queued = await this.api.ticketStart(this.workspaceId(), this.ticket().id);
+    });
+    if (ok) this.released.set(true);
+    // The board is full: say so instead of looking like nothing happened.
+    if (ok && queued) this.actionError.set(queued);
   }
 
   protected reset(): Promise<boolean> {

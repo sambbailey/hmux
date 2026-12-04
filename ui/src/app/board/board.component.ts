@@ -498,7 +498,10 @@ export class BoardComponent implements OnInit {
    */
   private dropAction(d: TicketDto, to: TicketState): (() => Promise<void>) | null {
     if (this.sameColumn(d, to)) return null;
-    if (to === 'in_progress' && d.state === 'backlog') return () => this.svc.start(d.id);
+    if (to === 'in_progress' && d.state === 'backlog') return async () => {
+        const queued = await this.svc.start(d.id);
+        if (queued) this.notify.emit(`T-${d.id}: ${queued}`);
+      };
     if (to === 'done' && d.state === 'review') {
       return () => this.confirmThen(`Approve T-${d.id} and merge it into the base branch?`, 'Merge', () => this.svc.move(d.id, 'done'));
     }

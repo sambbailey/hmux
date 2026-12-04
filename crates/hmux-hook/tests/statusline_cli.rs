@@ -5,7 +5,11 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-fn run(data_dir: &std::path::Path, home: &std::path::Path, stdin: &[u8]) -> (std::process::Output, Duration) {
+fn run(
+    data_dir: &std::path::Path,
+    home: &std::path::Path,
+    stdin: &[u8],
+) -> (std::process::Output, Duration) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hmux-hook"));
     cmd.arg("statusline")
         .env("HMUX_DATA_DIR", data_dir)

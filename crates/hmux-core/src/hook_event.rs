@@ -59,8 +59,14 @@ pub struct SubRef {
 
 /// The subagent identity in a hook payload; `None` for the lead's own hooks.
 pub fn sub_ref(payload: &serde_json::Value) -> Option<SubRef> {
-    let id = payload.get("agent_id")?.as_str().filter(|s| !s.is_empty())?;
-    Some(SubRef { id: id.to_string(), agent_type: str_field(payload, "agent_type") })
+    let id = payload
+        .get("agent_id")?
+        .as_str()
+        .filter(|s| !s.is_empty())?;
+    Some(SubRef {
+        id: id.to_string(),
+        agent_type: str_field(payload, "agent_type"),
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,7 +149,11 @@ pub fn parse_hook(event_name: &str, payload: &serde_json::Value) -> Option<HookE
         },
         "UserPromptSubmit" => {
             // Shape unconfirmed from fixtures: detect defensively.
-            if payload.get("prompt").and_then(|v| v.as_str()).is_some_and(|p| p.trim_start().starts_with("<task-notification>")) {
+            if payload
+                .get("prompt")
+                .and_then(|v| v.as_str())
+                .is_some_and(|p| p.trim_start().starts_with("<task-notification>"))
+            {
                 HookEvent::TaskNotification
             } else {
                 HookEvent::PromptSubmitted
@@ -255,11 +265,17 @@ mod tests {
     #[test]
     fn task_notification_prompt_is_distinguished() {
         assert_eq!(
-            parse_hook("UserPromptSubmit", &json!({"prompt": "  \n<task-notification>\n<task-id>x</task-id></task-notification>"})),
+            parse_hook(
+                "UserPromptSubmit",
+                &json!({"prompt": "  \n<task-notification>\n<task-id>x</task-id></task-notification>"})
+            ),
             Some(HookEvent::TaskNotification)
         );
         assert_eq!(
-            parse_hook("UserPromptSubmit", &json!({"prompt": "explain <task-notification> tags"})),
+            parse_hook(
+                "UserPromptSubmit",
+                &json!({"prompt": "explain <task-notification> tags"})
+            ),
             Some(HookEvent::PromptSubmitted)
         );
     }
@@ -291,7 +307,10 @@ mod tests {
     #[test]
     fn parse_subagent_events() {
         assert_eq!(
-            parse_hook("SubagentStart", &json!({"agent_id": "a1", "agent_type": "Explore"})),
+            parse_hook(
+                "SubagentStart",
+                &json!({"agent_id": "a1", "agent_type": "Explore"})
+            ),
             Some(HookEvent::SubagentStarted)
         );
         assert_eq!(
@@ -306,7 +325,10 @@ mod tests {
         );
         assert_eq!(
             parse_hook("SubagentStop", &json!({})),
-            Some(HookEvent::SubagentStopped { last_message: None, transcript_path: None })
+            Some(HookEvent::SubagentStopped {
+                last_message: None,
+                transcript_path: None
+            })
         );
     }
 
@@ -314,9 +336,18 @@ mod tests {
     fn sub_ref_needs_an_agent_id_and_tolerates_a_missing_type() {
         assert_eq!(
             sub_ref(&json!({"agent_id": "a9", "agent_type": "general-purpose"})),
-            Some(SubRef { id: "a9".into(), agent_type: "general-purpose".into() })
+            Some(SubRef {
+                id: "a9".into(),
+                agent_type: "general-purpose".into()
+            })
         );
-        assert_eq!(sub_ref(&json!({"agent_id": "a9"})), Some(SubRef { id: "a9".into(), agent_type: String::new() }));
+        assert_eq!(
+            sub_ref(&json!({"agent_id": "a9"})),
+            Some(SubRef {
+                id: "a9".into(),
+                agent_type: String::new()
+            })
+        );
         assert_eq!(sub_ref(&json!({"agent_type": "x"})), None);
         assert_eq!(sub_ref(&json!({"agent_id": ""})), None);
         assert_eq!(sub_ref(&json!({"agent_id": 5})), None);
@@ -329,7 +360,10 @@ mod tests {
             event: HookEvent::ToolFinished,
             ts_ms: 1,
             pane: None,
-            sub: Some(SubRef { id: "s1".into(), agent_type: "Explore".into() }),
+            sub: Some(SubRef {
+                id: "s1".into(),
+                agent_type: "Explore".into(),
+            }),
             origin: None,
         };
         let s = serde_json::to_string(&m).unwrap();

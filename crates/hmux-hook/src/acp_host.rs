@@ -133,7 +133,10 @@ fn parse_args(args: &[String]) -> Option<(PathBuf, Command)> {
         cmd.env_clear();
         for kv in data.split(|b| *b == 0).filter(|kv| !kv.is_empty()) {
             let eq = kv.iter().position(|b| *b == b'=')?;
-            cmd.env(std::ffi::OsStr::from_bytes(&kv[..eq]), std::ffi::OsStr::from_bytes(&kv[eq + 1..]));
+            cmd.env(
+                std::ffi::OsStr::from_bytes(&kv[..eq]),
+                std::ffi::OsStr::from_bytes(&kv[eq + 1..]),
+            );
         }
     }
     Some((dir, cmd))
@@ -141,7 +144,9 @@ fn parse_args(args: &[String]) -> Option<(PathBuf, Command)> {
 
 fn ident(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|m| (m.dev(), m.ino()))
 }
 
 /// Unlink `path` only if it is still the socket this process bound.
@@ -179,7 +184,10 @@ fn install_signals(dir: PathBuf) {
         }
         unlink_if_mine(
             &dir.join("host.sock"),
-            (SOCK_DEV.load(Ordering::SeqCst), SOCK_INO.load(Ordering::SeqCst)),
+            (
+                SOCK_DEV.load(Ordering::SeqCst),
+                SOCK_INO.load(Ordering::SeqCst),
+            ),
         );
         std::process::exit(0);
     });
@@ -194,11 +202,18 @@ pub fn serve(dir: &Path, cmd: Command) -> std::io::Result<i32> {
 /// [`serve`], dropping a client whose writes block longer than `write_timeout`.
 fn serve_with(dir: &Path, mut cmd: Command, write_timeout: Duration) -> std::io::Result<i32> {
     std::fs::create_dir_all(dir)?;
-    let log = OpenOptions::new().create(true).write(true).truncate(true).open(dir.join("log.jsonl"))?;
+    let log = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(dir.join("log.jsonl"))?;
     let sock_path = dir.join("host.sock");
     let _ = std::fs::remove_file(&sock_path);
 
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
     let mut child = cmd.spawn()?;
     let pid = child.id();
     CHILD_PGID.store(pid as i32, Ordering::SeqCst);
@@ -244,7 +259,12 @@ fn serve_with(dir: &Path, mut cmd: Command, write_timeout: Duration) -> std::io:
         let path = dir.join("stderr.log");
         let done = done_tx;
         std::thread::spawn(move || {
-            let mut file = OpenOptions::new().create(true).write(true).truncate(true).open(&path).ok();
+            let mut file = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&path)
+                .ok();
             let mut size = 0usize;
             let mut stderr = stderr;
             let mut buf = [0u8; 8192];
@@ -279,7 +299,9 @@ fn serve_with(dir: &Path, mut cmd: Command, write_timeout: Duration) -> std::io:
             for conn in listener.incoming() {
                 let Ok(stream) = conn else { continue };
                 let (shared, stdin, log_path) = (shared.clone(), stdin.clone(), log_path.clone());
-                std::thread::spawn(move || handle_client(stream, shared, stdin, pid, &log_path, write_timeout));
+                std::thread::spawn(move || {
+                    handle_client(stream, shared, stdin, pid, &log_path, write_timeout)
+                });
             }
         });
     }
@@ -304,15 +326,28 @@ fn serve_with(dir: &Path, mut cmd: Command, write_timeout: Duration) -> std::io:
 
 /// Rewrite `stderr.log` to its last [`STDERR_KEEP`] bytes; returns new size.
 fn trim_tail(path: &Path, file: &mut Option<File>) -> usize {
-    let Ok(data) = std::fs::read(path) else { return 0 };
+    let Ok(data) = std::fs::read(path) else {
+        return 0;
+    };
     let tail = &data[data.len().saturating_sub(STDERR_KEEP)..];
-    *file = File::create(path).ok().and_then(|mut f| f.write_all(tail).ok().map(|_| f));
+    *file = File::create(path)
+        .ok()
+        .and_then(|mut f| f.write_all(tail).ok().map(|_| f));
     tail.len()
 }
 
-fn handle_client(stream: UnixStream, shared: SharedRef, stdin: Arc<Mutex<ChildStdin>>, pid: u32, log_path: &Path, write_timeout: Duration) {
+fn handle_client(
+    stream: UnixStream,
+    shared: SharedRef,
+    stdin: Arc<Mutex<ChildStdin>>,
+    pid: u32,
+    log_path: &Path,
+    write_timeout: Duration,
+) {
     let _ = stream.set_read_timeout(Some(HELLO_TIMEOUT));
-    let Ok(read_half) = stream.try_clone() else { return };
+    let Ok(read_half) = stream.try_clone() else {
+        return;
+    };
     let mut reader = BufReader::new(read_half);
     let mut hello = String::new();
     if reader.read_line(&mut hello).is_err() {
@@ -336,7 +371,9 @@ fn handle_client(stream: UnixStream, shared: SharedRef, stdin: Arc<Mutex<ChildSt
     let id = NEXT_CLIENT.fetch_add(1, Ordering::SeqCst);
     {
         let mut s = lock(&shared);
-        let Ok(mut w) = stream.try_clone() else { return };
+        let Ok(mut w) = stream.try_clone() else {
+            return;
+        };
         let log = std::fs::read(log_path).unwrap_or_default();
         let sent = w
             .write_all(format!("{{\"hello\":{WIRE_VERSION},\"pid\":{pid}}}\n").as_bytes())
@@ -400,7 +437,10 @@ mod tests {
         let t = Instant::now();
         // The probe sends no hello, so the relay drops it without a reply.
         while UnixStream::connect(&sock).is_err() {
-            assert!(t.elapsed() < Duration::from_secs(5), "host.sock never accepted a connection");
+            assert!(
+                t.elapsed() < Duration::from_secs(5),
+                "host.sock never accepted a connection"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
         h
@@ -416,7 +456,11 @@ mod tests {
         fn connect(dir: &Path) -> TestClient {
             let w = UnixStream::connect(dir.join("host.sock")).unwrap();
             w.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            let mut c = TestClient { r: BufReader::new(w.try_clone().unwrap()), w, pid: 0 };
+            let mut c = TestClient {
+                r: BufReader::new(w.try_clone().unwrap()),
+                w,
+                pid: 0,
+            };
             c.send(r#"{"hello":1}"#);
             let hello: serde_json::Value = serde_json::from_str(&c.line()).unwrap();
             assert_eq!(hello["hello"], 1);
@@ -443,9 +487,16 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("env");
         std::fs::write(&f, b"FOO=bar\0PATH=/usr/bin:/bin\0").unwrap();
-        let args: Vec<String> = ["--dir", d.path().to_str().unwrap(), "--env-file", f.to_str().unwrap(), "--", "/usr/bin/env"]
-            .map(String::from)
-            .to_vec();
+        let args: Vec<String> = [
+            "--dir",
+            d.path().to_str().unwrap(),
+            "--env-file",
+            f.to_str().unwrap(),
+            "--",
+            "/usr/bin/env",
+        ]
+        .map(String::from)
+        .to_vec();
         let (_, mut cmd) = parse_args(&args).unwrap();
         assert!(!f.exists());
         let out = String::from_utf8(cmd.output().unwrap().stdout).unwrap();
@@ -477,7 +528,10 @@ mod tests {
         assert_eq!(c.line(), r#"{"live":true}"#);
         c.send(r#"{"a":1}"#);
         assert_eq!(c.line(), r#">{"a":1}"#);
-        assert_eq!(std::fs::read_to_string(d.path().join("log.jsonl")).unwrap(), "<{\"a\":1}\n>{\"a\":1}\n");
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("log.jsonl")).unwrap(),
+            "<{\"a\":1}\n>{\"a\":1}\n"
+        );
         kill_and_join(c.pid, h);
     }
 
@@ -508,7 +562,11 @@ mod tests {
         let pid = c.pid;
         drop(c);
         std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "adapter died with the client");
+        assert_eq!(
+            unsafe { libc::kill(pid, 0) },
+            0,
+            "adapter died with the client"
+        );
         kill_and_join(pid, h);
     }
 
@@ -538,7 +596,10 @@ mod tests {
     #[test]
     fn boundary_line_arrives_once() {
         let d = tempfile::tempdir().unwrap();
-        let h = start(d.path(), sh("i=1; while :; do echo $i; i=$((i+1)); sleep 0.002; done"));
+        let h = start(
+            d.path(),
+            sh("i=1; while :; do echo $i; i=$((i+1)); sleep 0.002; done"),
+        );
         // Let lines accumulate so some are replayed and more arrive live.
         std::thread::sleep(Duration::from_millis(100));
         let mut c = TestClient::connect(d.path());
@@ -562,7 +623,11 @@ mod tests {
     #[test]
     fn a_stalled_client_is_closed_after_the_write_timeout() {
         let d = tempfile::tempdir().unwrap();
-        let h = start_with(d.path(), sh("yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"), Duration::from_millis(300));
+        let h = start_with(
+            d.path(),
+            sh("yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
+            Duration::from_millis(300),
+        );
         let mut c = TestClient::connect(d.path());
         // Stop reading until the buffers fill and the timeout trips, then
         // drain: the stream must end in EOF rather than hang open.

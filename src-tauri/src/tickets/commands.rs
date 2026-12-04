@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::config::{self, SaveError};
 use super::confirm::{ConfirmAction, ConfirmRequest};
-use super::engine::{snapshot, TicketEngine};
+use super::engine::{snapshot, StartOutcome, TicketEngine};
 use super::git::{self, FileChange};
 use super::machine::{block_kind, Input};
 use super::screenshots;
@@ -317,7 +317,6 @@ pub(crate) fn active_ms(events: &[EventRow]) -> Option<u64> {
     (total > 0).then_some(total)
 }
 
-/// Repo root of the project's folder, `None` when it is not a git repo.
 /// The ticket's own base: merge-base of its branch and the *current* base
 /// branch, so a base that moved (or was merged into the branch) never counts
 /// as ticket work. Falls back to the run's recorded `base_sha` when the base
@@ -337,6 +336,7 @@ fn effective_base(repo: &Path, run: &Run) -> String {
     }
 }
 
+/// Repo root of the project's folder, `None` when it is not a git repo.
 fn project_repo(eng: &TicketEngine, project: &str) -> Option<PathBuf> {
     eng.host()
         .project_dir(project)
@@ -493,8 +493,12 @@ pub fn ticket_reorder(eng: &TicketEngine, project: &str, ids: &[u32]) -> Result<
 /// Manual start: also accepts a `proposed` ticket (the owner vouches for it).
 /// The flag is cleared only once Start succeeds, so a failed start leaves the
 /// ticket as proposed as before.
-pub fn ticket_start(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
-    eng.input(project, id, Input::Start)?;
+///
+/// A full board leaves the ticket in Backlog (queued) and returns the message
+/// to show; the scheduler starts it when a slot frees. Proposed/wait flags are
+/// cleared either way so the scheduler will pick it up.
+pub fn ticket_start(eng: &TicketEngine, project: &str, id: u32) -> Result<StartOutcome> {
+    let outcome = eng.start_if_free(project, id)?;
     let now = eng.host().now_ms();
     eng.with_db(|db| {
         db.transition(project, id, |t| {
@@ -514,7 +518,7 @@ pub fn ticket_start(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
         })
     })?;
     eng.after(project);
-    Ok(())
+    Ok(outcome)
 }
 
 pub fn ticket_move(eng: &TicketEngine, project: &str, id: u32, to: &str) -> Result<()> {
@@ -617,14 +621,15 @@ pub fn ticket_changes(
     let Some(run) = eng.with_db(|db| db.active_run(project, id))? else {
         return Ok(Vec::new());
     };
-    let dir = run_dir(eng, project, &run)?;
-    let from = if since_review {
+    let (dir, from) = if since_review {
         match &run.reviewed_sha {
-            Some(sha) => sha.clone(),
+            Some(sha) => (run_dir(eng, project, &run)?, sha.clone()),
             None => return Ok(Vec::new()),
         }
     } else {
-        effective_base(&dir, &run)
+        let dir = run_dir(eng, project, &run)?;
+        let base = effective_base(&dir, &run);
+        (dir, base)
     };
     Ok(git::changes(&dir, &from, &run.branch)?
         .into_iter()
@@ -876,8 +881,17 @@ pub mod cmds {
     }
 
     #[tauri::command(async)]
-    pub fn ticket_start(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
-        cmd(super::ticket_start(&engine(&app)?, &workspace_id, id))
+    pub fn ticket_start(
+        app: AppHandle,
+        workspace_id: String,
+        id: u32,
+    ) -> Result<Option<String>, String> {
+        cmd(
+            super::ticket_start(&engine(&app)?, &workspace_id, id).map(|o| match o {
+                StartOutcome::Started => None,
+                StartOutcome::Queued(m) => Some(m),
+            }),
+        )
     }
 
     #[tauri::command(async)]

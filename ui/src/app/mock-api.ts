@@ -1051,12 +1051,13 @@ export class MockHmuxApi implements Api {
     b.sort((x, y) => x.position - y.position);
     this.boardChanged(workspaceId);
   }
-  async ticketStart(workspaceId: string, id: number): Promise<void> {
+  async ticketStart(workspaceId: string, id: number): Promise<string | null> {
     const t = this.ticketOf(workspaceId, id);
     t.state = 'in_progress';
     t.startsAfter = null;
     t.waiting = false;
     this.boardChanged(workspaceId);
+    return null;
   }
   async ticketMove(workspaceId: string, id: number, to: TicketState): Promise<void> {
     const t = this.ticketOf(workspaceId, id);

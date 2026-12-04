@@ -45,7 +45,11 @@ impl fmt::Display for TaskError {
 impl std::error::Error for TaskError {}
 
 /// Add an open task; ids count up from 1.
-pub fn add(tasks: &mut Vec<TeamTask>, title: &str, detail: Option<&str>) -> Result<TeamTask, TaskError> {
+pub fn add(
+    tasks: &mut Vec<TeamTask>,
+    title: &str,
+    detail: Option<&str>,
+) -> Result<TeamTask, TaskError> {
     let title = title.trim();
     if title.is_empty() {
         return Err(TaskError::EmptyTitle);
@@ -54,7 +58,10 @@ pub fn add(tasks: &mut Vec<TeamTask>, title: &str, detail: Option<&str>) -> Resu
     let task = TeamTask {
         id,
         title: title.to_string(),
-        detail: detail.map(str::trim).filter(|d| !d.is_empty()).map(String::from),
+        detail: detail
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(String::from),
         status: TaskStatus::Open,
         owner: None,
         note: None,
@@ -64,7 +71,10 @@ pub fn add(tasks: &mut Vec<TeamTask>, title: &str, detail: Option<&str>) -> Resu
 }
 
 fn find(tasks: &mut [TeamTask], id: u32) -> Result<&mut TeamTask, TaskError> {
-    tasks.iter_mut().find(|t| t.id == id).ok_or(TaskError::Unknown(id))
+    tasks
+        .iter_mut()
+        .find(|t| t.id == id)
+        .ok_or(TaskError::Unknown(id))
 }
 
 /// `who` takes an open task; taking one they already hold is fine.
@@ -76,19 +86,32 @@ pub fn claim(tasks: &mut [TeamTask], id: u32, who: &str) -> Result<TeamTask, Tas
             t.owner = Some(who.to_string());
         }
         (TaskStatus::Claimed, Some(o)) if o == who => {}
-        (_, owner) => return Err(TaskError::Taken { id, owner: owner.unwrap_or_default().to_string() }),
+        (_, owner) => {
+            return Err(TaskError::Taken {
+                id,
+                owner: owner.unwrap_or_default().to_string(),
+            })
+        }
     }
     Ok(t.clone())
 }
 
 /// Finish a task in any state; it gets `who` as owner when it had none.
-pub fn done(tasks: &mut [TeamTask], id: u32, who: &str, note: Option<&str>) -> Result<TeamTask, TaskError> {
+pub fn done(
+    tasks: &mut [TeamTask],
+    id: u32,
+    who: &str,
+    note: Option<&str>,
+) -> Result<TeamTask, TaskError> {
     let t = find(tasks, id)?;
     t.status = TaskStatus::Done;
     if t.owner.is_none() {
         t.owner = Some(who.to_string());
     }
-    t.note = note.map(str::trim).filter(|n| !n.is_empty()).map(String::from);
+    t.note = note
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(String::from);
     Ok(t.clone())
 }
 
@@ -109,7 +132,13 @@ mod tests {
         let mut v = Vec::new();
         add(&mut v, "a", None).unwrap();
         claim(&mut v, 1, "alpha").unwrap();
-        assert_eq!(claim(&mut v, 1, "beta"), Err(TaskError::Taken { id: 1, owner: "alpha".into() }));
+        assert_eq!(
+            claim(&mut v, 1, "beta"),
+            Err(TaskError::Taken {
+                id: 1,
+                owner: "alpha".into()
+            })
+        );
         assert!(claim(&mut v, 1, "alpha").is_ok());
     }
 

@@ -283,7 +283,12 @@ pub fn tools_for(role: &str, features: &str) -> Value {
 /// runs a tool (`Ok(text)`, or `Err(message)` for a tool error). Tool calls
 /// run on their own threads, so a blocking `spawn_agent` never holds up the
 /// calls the model made beside it.
-pub fn serve(input: impl BufRead, out: &mut (impl Write + Send), tools: &Value, call: &(dyn Fn(&str, &Value) -> Result<String, String> + Sync)) {
+pub fn serve(
+    input: impl BufRead,
+    out: &mut (impl Write + Send),
+    tools: &Value,
+    call: &(dyn Fn(&str, &Value) -> Result<String, String> + Sync),
+) {
     let out = std::sync::Mutex::new(out);
     let reply = |v: Value| -> bool {
         let mut w = out.lock().unwrap_or_else(|e| e.into_inner());
@@ -292,8 +297,12 @@ pub fn serve(input: impl BufRead, out: &mut (impl Write + Send), tools: &Value, 
     std::thread::scope(|scope| {
         for line in input.lines() {
             let Ok(line) = line else { break };
-            let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
-            let Some(id) = msg.get("id").cloned() else { continue };
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let Some(id) = msg.get("id").cloned() else {
+                continue;
+            };
             let ok = match msg["method"].as_str().unwrap_or_default() {
                 "initialize" => reply(json!({"jsonrpc": "2.0", "id": id, "result": {
                     "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),
@@ -301,7 +310,9 @@ pub fn serve(input: impl BufRead, out: &mut (impl Write + Send), tools: &Value, 
                     "serverInfo": {"name": "hmux", "version": env!("CARGO_PKG_VERSION")},
                 }})),
                 "ping" => reply(json!({"jsonrpc": "2.0", "id": id, "result": {}})),
-                "tools/list" => reply(json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}})),
+                "tools/list" => {
+                    reply(json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}}))
+                }
                 "tools/call" => {
                     let reply = &reply;
                     scope.spawn(move || {
@@ -315,7 +326,9 @@ pub fn serve(input: impl BufRead, out: &mut (impl Write + Send), tools: &Value, 
                     });
                     true
                 }
-                _ => reply(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "method not found"}})),
+                _ => reply(
+                    json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "method not found"}}),
+                ),
             };
             if !ok {
                 break;
@@ -343,17 +356,41 @@ fn request_for(prefix: &str, agent_id: &str, token: &str, name: &str, args: &Val
     if let Some(o) = args.as_object_mut() {
         o.insert("token".into(), json!(token));
     }
-    Request { v: PROTOCOL_VERSION, id: 1, agent_id: agent_id.to_string(), op: format!("{prefix}.{name}"), args, pane: None, session_id: None }
+    Request {
+        v: PROTOCOL_VERSION,
+        id: 1,
+        agent_id: agent_id.to_string(),
+        op: format!("{prefix}.{name}"),
+        args,
+        pane: None,
+        session_id: None,
+    }
 }
 
 /// Forward one tool call to hmux and return its text.
-fn forward(socket: &Path, prefix: &str, agent_id: &str, token: &str, name: &str, args: &Value) -> Result<String, String> {
+fn forward(
+    socket: &Path,
+    prefix: &str,
+    agent_id: &str,
+    token: &str,
+    name: &str,
+    args: &Value,
+) -> Result<String, String> {
     let req = request_for(prefix, agent_id, token, name, args);
-    let resp = ipc::request(socket, &req, CALL_TIMEOUT).map_err(|_| "hmux is closed; try again when it is open".to_string())?;
+    let resp = ipc::request(socket, &req, CALL_TIMEOUT)
+        .map_err(|_| "hmux is closed; try again when it is open".to_string())?;
     if resp.ok {
-        Ok(resp.data.as_ref().and_then(|d| d["text"].as_str()).unwrap_or_default().to_string())
+        Ok(resp
+            .data
+            .as_ref()
+            .and_then(|d| d["text"].as_str())
+            .unwrap_or_default()
+            .to_string())
     } else {
-        Err(resp.error.map(|e| e.message).unwrap_or_else(|| "failed".into()))
+        Err(resp
+            .error
+            .map(|e| e.message)
+            .unwrap_or_else(|| "failed".into()))
     }
 }
 
@@ -365,7 +402,21 @@ pub fn run() {
     let mut stdout = std::io::stdout();
     let role = hmux_core::env::var("MCP_ROLE").unwrap_or_default();
     let features = hmux_core::env::var("MCP_FEATURES").unwrap_or_default();
-    serve(stdin.lock(), &mut stdout, &tools_for(&role, &features), &|name, args| forward(Path::new(&socket), op_prefix(&role), &agent_id, &token, name, args));
+    serve(
+        stdin.lock(),
+        &mut stdout,
+        &tools_for(&role, &features),
+        &|name, args| {
+            forward(
+                Path::new(&socket),
+                op_prefix(&role),
+                &agent_id,
+                &token,
+                name,
+                args,
+            )
+        },
+    );
 }
 
 #[cfg(test)]
@@ -373,18 +424,34 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
 
-    fn run_lines(lines: &[Value], call: &(dyn Fn(&str, &Value) -> Result<String, String> + Sync)) -> Vec<Value> {
+    fn run_lines(
+        lines: &[Value],
+        call: &(dyn Fn(&str, &Value) -> Result<String, String> + Sync),
+    ) -> Vec<Value> {
         let input = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
         let mut out = Vec::new();
         serve(input.as_bytes(), &mut out, &tools_for("lead", ""), call);
-        String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
     }
 
     fn listed(role: &str, features: &str) -> Vec<Value> {
         let mut out = Vec::new();
-        let input = format!("{}\n", json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
-        serve(input.as_bytes(), &mut out, &tools_for(role, features), &|_, _| Ok(String::new()));
-        let v: Value = serde_json::from_str(String::from_utf8(out).unwrap().lines().next().unwrap()).unwrap();
+        let input = format!(
+            "{}\n",
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})
+        );
+        serve(
+            input.as_bytes(),
+            &mut out,
+            &tools_for(role, features),
+            &|_, _| Ok(String::new()),
+        );
+        let v: Value =
+            serde_json::from_str(String::from_utf8(out).unwrap().lines().next().unwrap()).unwrap();
         v["result"]["tools"].as_array().unwrap().clone()
     }
 
@@ -395,14 +462,26 @@ mod tests {
     #[test]
     fn teammate_role_lists_only_team_tools() {
         let t = listed("teammate", "teams");
-        assert_eq!(names(&t), ["team_message", "team_roster", "team_tasks", "task_add", "task_claim", "task_done"]);
+        assert_eq!(
+            names(&t),
+            [
+                "team_message",
+                "team_roster",
+                "team_tasks",
+                "task_add",
+                "task_claim",
+                "task_done"
+            ]
+        );
     }
 
     #[test]
     fn terminal_tab_role_lists_only_board_tools() {
         let tools = listed("tab", "board");
         let n = names(&tools);
-        assert!(n.contains(&"board_list") && n.contains(&"board_create") && n.contains(&"board_update"));
+        assert!(
+            n.contains(&"board_list") && n.contains(&"board_create") && n.contains(&"board_update")
+        );
         assert!(n.iter().all(|n| n.starts_with("board_")), "{n:?}");
         // Without the feature (or with others only) a terminal tab gets nothing.
         assert!(listed("tab", "").is_empty());
@@ -414,7 +493,10 @@ mod tests {
         assert_eq!(op_prefix("tab"), "tab");
         assert_eq!(op_prefix("lead"), "acp");
         assert_eq!(op_prefix("teammate"), "acp");
-        assert_eq!(request_for(op_prefix("tab"), "a1", "tok", "board_list", &json!({})).op, "tab.board_list");
+        assert_eq!(
+            request_for(op_prefix("tab"), "a1", "tok", "board_list", &json!({})).op,
+            "tab.board_list"
+        );
     }
 
     #[test]
@@ -423,7 +505,10 @@ mod tests {
         let create = tools.iter().find(|t| t["name"] == "ticket_create").unwrap();
         let prop = &create["inputSchema"]["properties"]["after_this"];
         assert_eq!(prop["type"], "boolean");
-        assert!(prop["description"].as_str().unwrap().contains("merged first"));
+        assert!(prop["description"]
+            .as_str()
+            .unwrap()
+            .contains("merged first"));
         let required = create["inputSchema"]["required"].as_array().unwrap();
         assert!(!required.iter().any(|r| r == "after_this"));
     }
@@ -432,26 +517,56 @@ mod tests {
     fn ticket_tools_only_with_feature() {
         let with = listed("lead", "tickets");
         assert!(names(&with).contains(&"ticket_submit_for_review"));
-        for n in ["ticket_get", "ticket_progress", "ticket_ask", "ticket_create"] {
+        for n in [
+            "ticket_get",
+            "ticket_progress",
+            "ticket_ask",
+            "ticket_create",
+        ] {
             assert!(names(&with).contains(&n), "{n}");
         }
         assert!(!names(&listed("lead", "")).contains(&"ticket_submit_for_review"));
         assert!(!names(&listed("lead", "teams")).contains(&"ticket_get"));
-        assert!(!names(&listed("teammate", "teams,tickets")).iter().any(|n| n.starts_with("ticket_")));
+        assert!(!names(&listed("teammate", "teams,tickets"))
+            .iter()
+            .any(|n| n.starts_with("ticket_")));
     }
 
     const BOARD: [&str; 13] = [
-        "board_list", "board_get", "board_changes", "board_create", "board_update", "board_reorder", "board_answer",
-        "board_start", "board_resume", "board_move", "board_send_back", "board_reset", "board_delete",
+        "board_list",
+        "board_get",
+        "board_changes",
+        "board_create",
+        "board_update",
+        "board_reorder",
+        "board_answer",
+        "board_start",
+        "board_resume",
+        "board_move",
+        "board_send_back",
+        "board_reset",
+        "board_delete",
     ];
 
     #[test]
     fn board_tools_only_with_feature() {
         let with = listed("lead", "board");
-        let board: Vec<&str> = names(&with).into_iter().filter(|n| n.starts_with("board_")).collect();
+        let board: Vec<&str> = names(&with)
+            .into_iter()
+            .filter(|n| n.starts_with("board_"))
+            .collect();
         assert_eq!(board, BOARD);
-        for (role, f) in [("lead", ""), ("lead", "tickets"), ("teammate", "teams,board")] {
-            assert!(!names(&listed(role, f)).iter().any(|n| n.starts_with("board_")), "{role} {f}");
+        for (role, f) in [
+            ("lead", ""),
+            ("lead", "tickets"),
+            ("teammate", "teams,board"),
+        ] {
+            assert!(
+                !names(&listed(role, f))
+                    .iter()
+                    .any(|n| n.starts_with("board_")),
+                "{role} {f}"
+            );
         }
     }
 
@@ -460,20 +575,49 @@ mod tests {
         let t = listed("lead", "board");
         assert!(!names(&t).contains(&"board_approve"));
         let mv = t.iter().find(|t| t["name"] == "board_move").unwrap();
-        let to: Vec<&str> = mv["inputSchema"]["properties"]["to"]["enum"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        let to: Vec<&str> = mv["inputSchema"]["properties"]["to"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
         assert_eq!(to, ["backlog", "in_progress"]);
     }
 
     #[test]
     fn asking_tools_say_they_wait_for_the_user() {
         let t = listed("lead", "board");
-        let desc = |n: &str| t.iter().find(|t| t["name"] == n).unwrap()["description"].as_str().unwrap().to_string();
-        for n in ["board_start", "board_resume", "board_move", "board_send_back", "board_reset", "board_delete"] {
+        let desc = |n: &str| {
+            t.iter().find(|t| t["name"] == n).unwrap()["description"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        for n in [
+            "board_start",
+            "board_resume",
+            "board_move",
+            "board_send_back",
+            "board_reset",
+            "board_delete",
+        ] {
             let d = desc(n);
-            assert!(d.contains("wait for the user to Allow") || d.contains("waits for the user to Allow"), "{n}: {d}");
+            assert!(
+                d.contains("wait for the user to Allow")
+                    || d.contains("waits for the user to Allow"),
+                "{n}: {d}"
+            );
             assert!(d.contains("do not retry"), "{n}: {d}");
         }
-        for n in ["board_list", "board_get", "board_create", "board_update", "board_reorder", "board_answer", "board_changes"] {
+        for n in [
+            "board_list",
+            "board_get",
+            "board_create",
+            "board_update",
+            "board_reorder",
+            "board_answer",
+            "board_changes",
+        ] {
             assert!(!desc(n).contains("Allow"), "{n}");
         }
         assert!(desc("board_create").contains("parked"));
@@ -497,30 +641,57 @@ mod tests {
         assert!(spawn["inputSchema"]["properties"]["teammate"].is_object());
         assert!(spawn["inputSchema"]["properties"]["worktree"].is_object());
         let n = names(&t);
-        for want in ["team_message", "team_roster", "team_tasks", "task_add", "task_claim", "task_done", "stop_agent"] {
+        for want in [
+            "team_message",
+            "team_roster",
+            "team_tasks",
+            "task_add",
+            "task_claim",
+            "task_done",
+            "stop_agent",
+        ] {
             assert!(n.contains(&want), "{want} in {n:?}");
         }
         let only_teams = listed("lead", "teams");
-        let spawn = only_teams.iter().find(|t| t["name"] == "spawn_agent").unwrap();
+        let spawn = only_teams
+            .iter()
+            .find(|t| t["name"] == "spawn_agent")
+            .unwrap();
         assert!(spawn["inputSchema"]["properties"].get("worktree").is_none());
     }
 
     #[test]
     fn no_description_suggests_asking_the_user_about_closing() {
-        for t in listed("lead", "teams,worktree,board").iter().chain(listed("teammate", "teams").iter()) {
+        for t in listed("lead", "teams,worktree,board")
+            .iter()
+            .chain(listed("teammate", "teams").iter())
+        {
             let d = t["description"].as_str().unwrap().to_lowercase();
-            assert!(d.matches("ask the user").count() == d.matches("not ask the user").count() + d.matches("never ask the user").count(), "{d}");
+            assert!(
+                d.matches("ask the user").count()
+                    == d.matches("not ask the user").count()
+                        + d.matches("never ask the user").count(),
+                "{d}"
+            );
         }
     }
 
     #[test]
     fn team_tool_call_forwards_op() {
         let seen = std::sync::Mutex::new(Vec::new());
-        run_lines(&[json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"task_claim","arguments":{"id":2}}})], &|name, args| {
-            seen.lock().unwrap().push((name.to_string(), args.clone()));
-            Ok("ok".into())
-        });
-        assert_eq!(seen.lock().unwrap()[0], ("task_claim".to_string(), json!({"id": 2})));
+        run_lines(
+            &[
+                json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"task_claim","arguments":{"id":2}}}),
+            ],
+            &|name, args| {
+                seen.lock().unwrap().push((name.to_string(), args.clone()));
+                Ok("ok".into())
+            },
+        );
+        assert_eq!(
+            seen.lock().unwrap()[0],
+            ("task_claim".to_string(), json!({"id": 2}))
+        );
         let req = request_for("acp", "a1", "tok", "task_claim", &json!({"id": 2}));
         assert_eq!(req.op, "acp.task_claim");
         assert_eq!(req.args["id"], 2);
@@ -529,7 +700,12 @@ mod tests {
 
     #[test]
     fn initialize_echoes_the_clients_protocol_version_and_offers_tools() {
-        let r = run_lines(&[json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}})], &|_, _| Ok(String::new()));
+        let r = run_lines(
+            &[
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),
+            ],
+            &|_, _| Ok(String::new()),
+        );
         assert_eq!(r[0]["id"], 1);
         assert_eq!(r[0]["result"]["protocolVersion"], "2025-03-26");
         assert!(r[0]["result"]["capabilities"]["tools"].is_object());
@@ -538,18 +714,31 @@ mod tests {
 
     #[test]
     fn the_descriptions_do_not_ask_the_lead_to_tidy_up_finished_subagents() {
-        let r = run_lines(&[json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})], &|_, _| Ok(String::new()));
+        let r = run_lines(
+            &[json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})],
+            &|_, _| Ok(String::new()),
+        );
         let tools = r[0]["result"]["tools"].as_array().unwrap();
-        let spawn = tools.iter().find(|t| t["name"] == "spawn_agent").unwrap()["description"].as_str().unwrap();
+        let spawn = tools.iter().find(|t| t["name"] == "spawn_agent").unwrap()["description"]
+            .as_str()
+            .unwrap();
         assert!(spawn.contains("tidied away automatically"), "{spawn}");
         assert!(!spawn.contains("close it yourself"), "{spawn}");
-        let close = tools.iter().find(|t| t["name"] == "close_agent").unwrap()["description"].as_str().unwrap();
-        assert!(close.contains("only"), "close_agent is for deleting, not routine tidying: {close}");
+        let close = tools.iter().find(|t| t["name"] == "close_agent").unwrap()["description"]
+            .as_str()
+            .unwrap();
+        assert!(
+            close.contains("only"),
+            "close_agent is for deleting, not routine tidying: {close}"
+        );
     }
 
     #[test]
     fn wait_agent_says_not_to_wait_for_background_subagents() {
-        let r = run_lines(&[json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})], &|_, _| Ok(String::new()));
+        let r = run_lines(
+            &[json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})],
+            &|_, _| Ok(String::new()),
+        );
         let tools = r[0]["result"]["tools"].as_array().unwrap();
         let wait = tools.iter().find(|t| t["name"] == "wait_agent").unwrap();
         let d = wait["description"].as_str().unwrap();
@@ -559,9 +748,27 @@ mod tests {
 
     #[test]
     fn mcp_lists_the_subagent_tools() {
-        let r = run_lines(&[json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})], &|_, _| Ok(String::new()));
-        let names: Vec<&str> = r[0]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["spawn_agent", "message_agent", "wait_agent", "list_agents", "stop_agent", "close_agent"]);
+        let r = run_lines(
+            &[json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})],
+            &|_, _| Ok(String::new()),
+        );
+        let names: Vec<&str> = r[0]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "spawn_agent",
+                "message_agent",
+                "wait_agent",
+                "list_agents",
+                "stop_agent",
+                "close_agent"
+            ]
+        );
         for t in r[0]["result"]["tools"].as_array().unwrap() {
             assert_eq!(t["inputSchema"]["type"], "object");
         }
@@ -571,21 +778,34 @@ mod tests {
     fn mcp_call_forwards_the_name_and_arguments_and_returns_the_reply() {
         let seen = std::sync::Mutex::new(Vec::new());
         let r = run_lines(
-            &[json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"wait_agent","arguments":{"agent":"tests"}}})],
+            &[
+                json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"wait_agent","arguments":{"agent":"tests"}}}),
+            ],
             &|name, args| {
                 seen.lock().unwrap().push((name.to_string(), args.clone()));
                 Ok("all green".to_string())
             },
         );
-        assert_eq!(seen.lock().unwrap()[0], ("wait_agent".to_string(), json!({"agent":"tests"})));
+        assert_eq!(
+            seen.lock().unwrap()[0],
+            ("wait_agent".to_string(), json!({"agent":"tests"}))
+        );
         assert_eq!(r[0]["id"], 3);
-        assert_eq!(r[0]["result"]["content"][0], json!({"type":"text","text":"all green"}));
+        assert_eq!(
+            r[0]["result"]["content"][0],
+            json!({"type":"text","text":"all green"})
+        );
         assert_eq!(r[0]["result"]["isError"], false);
     }
 
     #[test]
     fn a_failed_call_is_a_tool_error_not_a_protocol_error() {
-        let r = run_lines(&[json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"wait_agent","arguments":{}}})], &|_, _| Err("no such subagent".into()));
+        let r = run_lines(
+            &[
+                json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"wait_agent","arguments":{}}}),
+            ],
+            &|_, _| Err("no such subagent".into()),
+        );
         assert!(r[0].get("error").is_none());
         assert_eq!(r[0]["result"]["isError"], true);
         assert_eq!(r[0]["result"]["content"][0]["text"], "no such subagent");
@@ -604,7 +824,11 @@ mod tests {
                 Ok("done".into())
             },
         );
-        assert!(t.elapsed() < std::time::Duration::from_millis(550), "serial: {:?}", t.elapsed());
+        assert!(
+            t.elapsed() < std::time::Duration::from_millis(550),
+            "serial: {:?}",
+            t.elapsed()
+        );
         let mut ids: Vec<i64> = r.iter().map(|m| m["id"].as_i64().unwrap()).collect();
         ids.sort();
         assert_eq!(ids, [1, 2]);
@@ -613,14 +837,28 @@ mod tests {
     #[test]
     fn forward_to_a_missing_socket_says_hmux_is_closed() {
         let d = std::env::temp_dir().join(format!("hmux-no-such-{}", std::process::id()));
-        let r = forward(&d.join("nope.sock"), "acp", "a", "t", "team_roster", &json!({}));
-        assert_eq!(r, Err("hmux is closed; try again when it is open".to_string()));
+        let r = forward(
+            &d.join("nope.sock"),
+            "acp",
+            "a",
+            "t",
+            "team_roster",
+            &json!({}),
+        );
+        assert_eq!(
+            r,
+            Err("hmux is closed; try again when it is open".to_string())
+        );
     }
 
     #[test]
     fn notifications_get_no_reply_and_unknown_methods_error() {
         let r = run_lines(
-            &[json!({"jsonrpc":"2.0","method":"notifications/initialized"}), json!({"jsonrpc":"2.0","id":5,"method":"nope"}), json!({"jsonrpc":"2.0","id":6,"method":"ping"})],
+            &[
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+                json!({"jsonrpc":"2.0","id":5,"method":"nope"}),
+                json!({"jsonrpc":"2.0","id":6,"method":"ping"}),
+            ],
             &|_, _| Ok(String::new()),
         );
         assert_eq!(r.len(), 2);
