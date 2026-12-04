@@ -241,9 +241,7 @@ fn ticket_dto(
         screenshots: t.screenshots.clone(),
         active_ms: None,
         review_round: run.map_or(0, |r| r.review_rounds),
-        review_max_rounds: run
-            .and_then(snapshot)
-            .map_or(0, |c| c.reviewer_max_rounds),
+        review_max_rounds: run.and_then(snapshot).map_or(0, |c| c.reviewer_max_rounds),
         review_verdict: None,
     }
 }

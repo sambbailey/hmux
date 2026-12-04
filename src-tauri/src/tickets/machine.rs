@@ -643,7 +643,8 @@ fn apply(
                         reset: true,
                         idle: true,
                     });
-                } else if in_progress && (changed || t.rebase_status.as_deref() != Some(REBASE_SENT))
+                } else if in_progress
+                    && (changed || t.rebase_status.as_deref() != Some(REBASE_SENT))
                 {
                     s.effects.push(Effect::DeliverRebase {
                         reset: changed,
@@ -1462,7 +1463,11 @@ mod tests {
         t.rebase_status = Some(REBASE_QUEUED.into());
         let s = step(&t, None, &cfg(), Input::PermissionClosed).unwrap();
         assert_eq!(s.to, TicketState::InProgress);
-        assert!(s.effects.contains(&deliver(false, false)), "{:?}", s.effects);
+        assert!(
+            s.effects.contains(&deliver(false, false)),
+            "{:?}",
+            s.effects
+        );
     }
 
     #[test]
@@ -1980,7 +1985,10 @@ mod tests {
         assert_eq!(s.sub_status, None);
         assert_eq!(
             s.effects,
-            vec![Effect::StopReviewer, prompt("send_back_prompt", Some("fix x"))]
+            vec![
+                Effect::StopReviewer,
+                prompt("send_back_prompt", Some("fix x"))
+            ]
         );
         assert_eq!(s.run_delta.review_rounds, Some(2));
         assert_eq!(s.run_delta.nudges, Some(0));

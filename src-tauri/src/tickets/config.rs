@@ -418,8 +418,11 @@ mod tests {
         assert_eq!(c.max_concurrent, 4);
         assert!(!c.reviewer_enabled);
         assert_eq!(c.reviewer_max_rounds, 3);
-        let c = effective(Some(&json!({"reviewer_enabled": true, "reviewer_model": "opus"})), None)
-            .unwrap();
+        let c = effective(
+            Some(&json!({"reviewer_enabled": true, "reviewer_model": "opus"})),
+            None,
+        )
+        .unwrap();
         assert!(c.reviewer_enabled && c.reviewer_model.as_deref() == Some("opus"));
     }
 

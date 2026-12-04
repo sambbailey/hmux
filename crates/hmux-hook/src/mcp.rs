@@ -570,14 +570,27 @@ mod tests {
     #[test]
     fn review_feature_lists_only_review_tools() {
         let t = listed("lead", "review");
-        assert_eq!(names(&t), ["review_pass", "review_send_back", "review_raise_ticket"]);
+        assert_eq!(
+            names(&t),
+            ["review_pass", "review_send_back", "review_raise_ticket"]
+        );
         // Even combined with other features: a reviewer never gets more.
         let t = listed("lead", "review,tickets,board,teams");
-        assert_eq!(names(&t), ["review_pass", "review_send_back", "review_raise_ticket"]);
+        assert_eq!(
+            names(&t),
+            ["review_pass", "review_send_back", "review_raise_ticket"]
+        );
         for f in ["", "tickets", "board", "teams,worktree"] {
-            assert!(!names(&listed("lead", f)).iter().any(|n| n.starts_with("review_")), "{f}");
+            assert!(
+                !names(&listed("lead", f))
+                    .iter()
+                    .any(|n| n.starts_with("review_")),
+                "{f}"
+            );
         }
-        assert!(!names(&listed("teammate", "review")).iter().any(|n| n.starts_with("review_")));
+        assert!(!names(&listed("teammate", "review"))
+            .iter()
+            .any(|n| n.starts_with("review_")));
         assert!(listed("tab", "review").is_empty());
         let pass = t.iter().find(|t| t["name"] == "review_pass").unwrap();
         assert_eq!(pass["inputSchema"]["required"], json!(["summary"]));

@@ -262,13 +262,13 @@ impl TicketEngine {
         };
         let waited_ms = now.saturating_sub(since);
         let steer_ms = cfg.rebase_steer_after_secs.saturating_mul(1000);
-        let due = idle
-            || timed_out
-            || !self.host().agent_busy(&run.agent_id)
-            || waited_ms >= steer_ms;
+        let due =
+            idle || timed_out || !self.host().agent_busy(&run.agent_id) || waited_ms >= steer_ms;
         if !due {
             if status.as_deref() != Some(super::REBASE_QUEUED) || reset {
-                self.with_db(|db| db.set_rebase(project, id, Some(super::REBASE_QUEUED), Some(since)))?;
+                self.with_db(|db| {
+                    db.set_rebase(project, id, Some(super::REBASE_QUEUED), Some(since))
+                })?;
                 let paths = t.base_conflicts.clone();
                 self.with_db(|db| {
                     db.add_event(project, id, "rebase_queued", &json!({"paths": paths}), now)

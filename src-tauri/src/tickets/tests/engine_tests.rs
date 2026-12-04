@@ -863,7 +863,10 @@ fn idle_agent_gets_the_rebase_message_at_once_and_once() {
     assert_eq!(t2.state, TicketState::InProgress);
     assert_eq!(t2.base_conflicts, vec!["a.txt"]);
     assert_eq!(t2.rebase_status.as_deref(), Some("sent"));
-    assert_eq!(rebase_prompts(&e, &a2), vec!["REBASE Conflicting files: a.txt"]);
+    assert_eq!(
+        rebase_prompts(&e, &a2),
+        vec!["REBASE Conflicting files: a.txt"]
+    );
     // Base moves again with the same conflict set: nothing more is sent.
     to_review(&e, 3, "z.txt", "z\n");
     e.eng.approve(P, 3).unwrap();
@@ -883,7 +886,13 @@ fn busy_agent_message_waits_then_goes_when_the_turn_ends() {
     let t2 = state(&e, 2);
     assert_eq!(t2.rebase_status.as_deref(), Some("queued"));
     assert!(rebase_prompts(&e, &a2).is_empty());
-    assert!(e.eng.detail(P, 2).unwrap().events.iter().any(|ev| ev.kind == "rebase_queued"));
+    assert!(e
+        .eng
+        .detail(P, 2)
+        .unwrap()
+        .events
+        .iter()
+        .any(|ev| ev.kind == "rebase_queued"));
     // The turn ends: the rebase message replaces the generic nudge.
     e.host.set_busy(&a2, false);
     e.eng.on_agent_event(&a2, AgentEvent::TurnEnded);
@@ -991,7 +1000,11 @@ fn queued_rebase_message_survives_blocked_and_goes_on_resume() {
     e.eng.input(P, 2, Input::PermissionStale).unwrap();
     let t2 = state(&e, 2);
     assert_eq!(t2.state, TicketState::Blocked);
-    assert_eq!(t2.rebase_status.as_deref(), Some("queued"), "kept while blocked");
+    assert_eq!(
+        t2.rebase_status.as_deref(),
+        Some("queued"),
+        "kept while blocked"
+    );
     e.host.set_busy(&a2, false);
     e.eng.input(P, 2, Input::PermissionClosed).unwrap();
     e.eng.idle();
@@ -2140,11 +2153,13 @@ fn reviewer_tab_starts_in_worktree_after_checks_pass() {
     assert!(texts[0].contains("done"), "agent summary rides along");
     assert!(texts[0].contains("review_pass"));
     // No review notification yet: the owner hears about the verdict.
-    assert!(!e
-        .host
-        .calls()
-        .iter()
-        .any(|c| matches!(c, HostCall::Notify { state: TicketState::Review, .. })));
+    assert!(!e.host.calls().iter().any(|c| matches!(
+        c,
+        HostCall::Notify {
+            state: TicketState::Review,
+            ..
+        }
+    )));
 }
 
 #[test]
@@ -2168,7 +2183,13 @@ fn reviewer_respects_max_concurrent() {
     assert_eq!(reviewer_of(&e, 2), None);
     assert_eq!(state(&e, 2).sub_status.as_deref(), Some("reviewing"));
     e.eng
-        .input(P, 1, Input::ReviewPass { summary: "ok".into() })
+        .input(
+            P,
+            1,
+            Input::ReviewPass {
+                summary: "ok".into(),
+            },
+        )
         .unwrap();
     e.eng.idle();
     assert_eq!(reviewer_tabs(&e), 2, "slot handed on");
@@ -2181,7 +2202,13 @@ fn verdict_archives_reviewer_tab() {
         return;
     };
     e.eng
-        .input(P, 1, Input::ReviewPass { summary: "ok".into() })
+        .input(
+            P,
+            1,
+            Input::ReviewPass {
+                summary: "ok".into(),
+            },
+        )
         .unwrap();
     e.eng.idle();
     let t = state(&e, 1);
@@ -2294,7 +2321,13 @@ fn full_loop_send_back_then_pass_auto_merges() {
         return;
     };
     e.eng
-        .input(P, 1, Input::ReviewSendBack { notes: "add a test".into() })
+        .input(
+            P,
+            1,
+            Input::ReviewSendBack {
+                notes: "add a test".into(),
+            },
+        )
         .unwrap();
     e.eng.idle();
     assert_eq!(state(&e, 1).state, TicketState::InProgress);
@@ -2302,7 +2335,9 @@ fn full_loop_send_back_then_pass_auto_merges() {
     assert!(e.host.calls().contains(&HostCall::Archive(first.clone())));
     let worker = agent_of(&e, 1);
     assert!(
-        agent_prompts(&e, &worker).iter().any(|p| p.contains("add a test")),
+        agent_prompts(&e, &worker)
+            .iter()
+            .any(|p| p.contains("add a test")),
         "the agent got the reviewer's notes"
     );
     assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().review_rounds, 1);
@@ -2315,7 +2350,13 @@ fn full_loop_send_back_then_pass_auto_merges() {
     assert_ne!(first, second);
     assert_eq!(reviewer_tabs(&e), 2);
     e.eng
-        .input(P, 1, Input::ReviewPass { summary: "good now".into() })
+        .input(
+            P,
+            1,
+            Input::ReviewPass {
+                summary: "good now".into(),
+            },
+        )
         .unwrap();
     e.eng.idle();
     assert_eq!(state(&e, 1).state, TicketState::Done);
@@ -2342,7 +2383,13 @@ fn loop_stops_at_round_cap_and_leaves_ticket_for_owner() {
         return;
     };
     e.eng
-        .input(P, 1, Input::ReviewSendBack { notes: "first".into() })
+        .input(
+            P,
+            1,
+            Input::ReviewSendBack {
+                notes: "first".into(),
+            },
+        )
         .unwrap();
     e.eng.idle();
     work(&e, 1, "c.txt", "c\n");
@@ -2350,7 +2397,13 @@ fn loop_stops_at_round_cap_and_leaves_ticket_for_owner() {
     e.eng.idle();
     assert_eq!(state(&e, 1).sub_status.as_deref(), Some("reviewing"));
     e.eng
-        .input(P, 1, Input::ReviewSendBack { notes: "second".into() })
+        .input(
+            P,
+            1,
+            Input::ReviewSendBack {
+                notes: "second".into(),
+            },
+        )
         .unwrap();
     e.eng.idle();
     let t = state(&e, 1);

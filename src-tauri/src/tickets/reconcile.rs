@@ -9,7 +9,9 @@ use serde_json::json;
 use super::config::{self, BoardConfig, OnRestart};
 use super::engine::{lock, snapshot, TicketEngine};
 use super::git;
-use super::machine::{Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_MERGING, SUB_REVIEWING, SUB_RUNNING_CHECKS};
+use super::machine::{
+    Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_MERGING, SUB_REVIEWING, SUB_RUNNING_CHECKS,
+};
 use super::{Run, Ticket, TicketState};
 use crate::acp_runtime::worktree;
 use crate::eventlog;

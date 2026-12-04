@@ -714,7 +714,10 @@ fn reviewer_agent_is_recognised_and_ticket_agent_is_not() {
     assert!(!e.eng.is_reviewer_agent(AGENT));
     assert!(!e.eng.is_reviewer_agent("stranger"));
     assert!(e.eng.is_ticket_agent(AGENT));
-    assert!(!e.eng.is_ticket_agent(&rv), "reviewer is not a ticket agent");
+    assert!(
+        !e.eng.is_ticket_agent(&rv),
+        "reviewer is not a ticket agent"
+    );
 }
 
 #[test]
@@ -799,7 +802,10 @@ fn review_tools_refused_for_ticket_agent_and_strangers() {
         for (tool, args) in [
             ("review_pass", json!({"summary": "s"})),
             ("review_send_back", json!({"notes": "n"})),
-            ("review_raise_ticket", json!({"title": "t", "description": "d"})),
+            (
+                "review_raise_ticket",
+                json!({"title": "t", "description": "d"}),
+            ),
         ] {
             assert!(rcall(&e, who, tool, args).is_err(), "{who} {tool}");
         }
@@ -863,9 +869,20 @@ fn raise_over_cap_is_skipped() {
     let Some((e, rv)) = under_review(json!({"reviewer_max_raised": 1})) else {
         return;
     };
-    rcall(&e, &rv, "review_raise_ticket", json!({"title": "one", "description": "d"})).unwrap();
-    let out = rcall(&e, &rv, "review_raise_ticket", json!({"title": "two", "description": "d"}))
-        .unwrap();
+    rcall(
+        &e,
+        &rv,
+        "review_raise_ticket",
+        json!({"title": "one", "description": "d"}),
+    )
+    .unwrap();
+    let out = rcall(
+        &e,
+        &rv,
+        "review_raise_ticket",
+        json!({"title": "two", "description": "d"}),
+    )
+    .unwrap();
     assert!(out.contains("Skipped") && out.contains("limit"), "{out}");
     assert!(!titles(&e).contains(&"two".to_string()));
     assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().review_raised, 1);
@@ -884,9 +901,20 @@ fn raise_duplicate_open_title_is_skipped() {
     )
     .unwrap();
     assert!(out.contains("Skipped") && out.contains("T-1"), "{out}");
-    rcall(&e, &rv, "review_raise_ticket", json!({"title": "dup", "description": "d"})).unwrap();
-    let again = rcall(&e, &rv, "review_raise_ticket", json!({"title": "DUP", "description": "d"}))
-        .unwrap();
+    rcall(
+        &e,
+        &rv,
+        "review_raise_ticket",
+        json!({"title": "dup", "description": "d"}),
+    )
+    .unwrap();
+    let again = rcall(
+        &e,
+        &rv,
+        "review_raise_ticket",
+        json!({"title": "DUP", "description": "d"}),
+    )
+    .unwrap();
     assert!(again.contains("Skipped"), "{again}");
     assert_eq!(e.eng.tickets(P).unwrap().len(), 2, "only one was created");
     assert_eq!(e.eng.detail(P, 1).unwrap().run.unwrap().review_raised, 1);
@@ -901,6 +929,8 @@ fn reviewer_may_read_and_run_the_check_command_but_edits_are_not_listed() {
     assert!(allowed.contains(&"Read".to_string()));
     assert!(allowed.contains(&"Bash(git diff:*)".to_string()));
     assert!(allowed.contains(&"Bash(true:*)".to_string()), "{allowed:?}");
-    assert!(!allowed.iter().any(|t| t.starts_with("Edit") || t.starts_with("Write")));
+    assert!(!allowed
+        .iter()
+        .any(|t| t.starts_with("Edit") || t.starts_with("Write")));
     assert!(e.eng.reviewer_allowed_tools(AGENT).is_empty());
 }

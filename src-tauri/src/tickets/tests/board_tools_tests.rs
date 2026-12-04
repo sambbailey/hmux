@@ -550,9 +550,7 @@ fn resume_allowed_with_note() {
     h.join().unwrap();
     assert_eq!(ticket(&e, 1).unwrap().state, TicketState::InProgress);
     let told = e.host.calls().into_iter().any(|c| match c {
-        HostCall::Prompt { text, .. } => {
-            text.contains("use the first")
-        }
+        HostCall::Prompt { text, .. } => text.contains("use the first"),
         _ => false,
     });
     assert!(told);

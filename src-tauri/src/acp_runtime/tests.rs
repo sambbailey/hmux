@@ -8574,8 +8574,18 @@ fn reviewer_gets_only_the_review_feature_and_read_only_session() {
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    for t in ["Edit", "Write", "MultiEdit", "NotebookEdit", "Agent", "Task"] {
-        assert!(disallowed.contains(&t), "{t} must be denied: {disallowed:?}");
+    for t in [
+        "Edit",
+        "Write",
+        "MultiEdit",
+        "NotebookEdit",
+        "Agent",
+        "Task",
+    ] {
+        assert!(
+            disallowed.contains(&t),
+            "{t} must be denied: {disallowed:?}"
+        );
     }
     let allowed: Vec<&str> = opts["allowedTools"]
         .as_array()
@@ -8602,13 +8612,18 @@ fn review_tools_route_only_for_a_reviewer_tab() {
     let plain = spawn(&f, "plain", "go");
     lock(&tools.reviewers).push(plain.id.clone());
     let ptok = f.rt.issue_token(&plain.id);
-    let r = super::mcp::handle(&f.rt, &mcp_req(&plain.id, "review_pass", &ptok, json!({}))).unwrap();
+    let r =
+        super::mcp::handle(&f.rt, &mcp_req(&plain.id, "review_pass", &ptok, json!({}))).unwrap();
     assert!(!r.ok);
     let tm = spawn_tm(&f, "alpha");
     let ttok = f.rt.issue_token(&tm.id);
     let r = super::mcp::handle(&f.rt, &mcp_req(&tm.id, "review_pass", &ttok, json!({}))).unwrap();
     assert_eq!(r.error.unwrap().code, "unsupported");
-    assert_eq!(lock(&tools.calls).len(), 1, "only the reviewer's call got through");
+    assert_eq!(
+        lock(&tools.calls).len(),
+        1,
+        "only the reviewer's call got through"
+    );
 }
 
 #[test]
@@ -8616,7 +8631,8 @@ fn ticket_agent_is_not_given_review_tools() {
     let f = fx(Script::default());
     let tools = ticket_tools_for(&f, &[&f.id]);
     let tok = f.rt.issue_token(&f.id);
-    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "review_send_back", &tok, json!({}))).unwrap();
+    let r =
+        super::mcp::handle(&f.rt, &mcp_req(&f.id, "review_send_back", &tok, json!({}))).unwrap();
     assert_eq!(r.error.unwrap().code, "unsupported");
     assert!(lock(&tools.calls).is_empty());
 }

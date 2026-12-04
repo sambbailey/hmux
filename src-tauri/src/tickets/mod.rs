@@ -89,7 +89,10 @@ impl CreatedBy {
             "chat" => CreatedBy::Chat,
             _ => match s.split_once(':') {
                 Some(("ticket", n)) => n.parse().map(CreatedBy::Ticket).unwrap_or(CreatedBy::User),
-                Some(("review", n)) => n.parse().map(CreatedBy::Reviewer).unwrap_or(CreatedBy::User),
+                Some(("review", n)) => n
+                    .parse()
+                    .map(CreatedBy::Reviewer)
+                    .unwrap_or(CreatedBy::User),
                 _ => CreatedBy::User,
             },
         }
