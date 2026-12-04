@@ -139,7 +139,7 @@ describe('dayLabels', () => {
 
 describe('summaryText', () => {
   it('reads the verdict and per-day burn', () => {
-    const t = summaryText(dto(), START);
+    const t = summaryText(dto({ thisWeek: week(START, END, [4, null, 1]) }), START);
     expect(t).toContain('Weekly usage 62% used');
     expect(t).toContain('On pace for 91% at reset (Fri 09:00)');
     expect(t).toContain('Fri from 09:00 4 points');
