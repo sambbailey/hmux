@@ -68,6 +68,12 @@ impl TicketEngine {
         let cfg = snapshot(&run)
             .or_else(|| self.with_db(|db| config::load(db, project)).ok())
             .unwrap_or_default();
+        if t.rebase_status.as_deref() == Some(super::REBASE_QUEUED) {
+            // Queued before a restart: the timer died with the process.
+            if let Err(e) = self.deliver_rebase(project, id, false, false, false) {
+                eventlog::log(format!("reconcile rebase {project}/T-{id} failed: {e:#}"));
+            }
+        }
         let interrupted = t.sub_status.clone();
         let merging = t.state == TicketState::Review && interrupted.as_deref() == Some(SUB_MERGING);
         if merging && self.already_landed(project, &run, &cfg) {

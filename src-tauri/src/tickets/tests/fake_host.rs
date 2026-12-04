@@ -21,10 +21,6 @@ pub enum HostCall {
         text: String,
         files: Vec<String>,
     },
-    QueuePrompt {
-        agent: String,
-        text: String,
-    },
     Stop(String),
     SetModel {
         agent: String,
@@ -62,6 +58,7 @@ pub struct FakeHost {
     next_agent: AtomicU64,
     clock: AtomicU64,
     dead: Mutex<HashSet<String>>,
+    busy: Mutex<HashSet<String>>,
     pub fail_prompts: AtomicBool,
     pub fail_set_model: AtomicBool,
     pub panic_on_create_tab: AtomicBool,
@@ -82,6 +79,7 @@ impl FakeHost {
             next_agent: AtomicU64::new(1),
             clock: AtomicU64::new(1_000),
             dead: Mutex::new(HashSet::new()),
+            busy: Mutex::new(HashSet::new()),
             fail_prompts: AtomicBool::new(false),
             fail_set_model: AtomicBool::new(false),
             panic_on_create_tab: AtomicBool::new(false),
@@ -96,6 +94,16 @@ impl FakeHost {
 
     pub fn mark_dead(&self, agent: &str) {
         self.dead.lock().unwrap().insert(agent.to_string());
+    }
+
+    /// Mark the agent mid-turn (or idle again).
+    pub fn set_busy(&self, agent: &str, busy: bool) {
+        let mut b = self.busy.lock().unwrap();
+        if busy {
+            b.insert(agent.to_string());
+        } else {
+            b.remove(agent);
+        }
     }
 
     fn rec(&self, c: HostCall) {
@@ -151,12 +159,8 @@ impl TicketHost for FakeHost {
         Ok(())
     }
 
-    fn queue_prompt(&self, agent_id: &str, text: &str) -> anyhow::Result<()> {
-        self.rec(HostCall::QueuePrompt {
-            agent: agent_id.to_string(),
-            text: text.to_string(),
-        });
-        Ok(())
+    fn agent_busy(&self, agent_id: &str) -> bool {
+        self.busy.lock().unwrap().contains(agent_id)
     }
 
     fn stop_agent(&self, agent_id: &str) {

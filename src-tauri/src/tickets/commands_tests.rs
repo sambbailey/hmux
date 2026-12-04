@@ -314,6 +314,8 @@ fn dto_maps_blocked_kind_and_creator() {
         screenshots: Vec::new(),
         starts_after: None,
         base_conflicts: Vec::new(),
+        rebase_status: None,
+        rebase_at: None,
     };
     let d = ticket_dto(&t, None, false, Some((2, 10, 3)));
     assert_eq!(d.state, "blocked");

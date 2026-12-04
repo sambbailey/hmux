@@ -121,7 +121,18 @@ pub struct Ticket {
     /// the scheduler auto-starts this one. Cleared by a manual start.
     #[serde(default)]
     pub starts_after: Option<u32>,
+    /// Delivery of the "base moved, rebase" message to the agent: `queued`
+    /// (waiting for the agent to be idle or for the steer timeout) or `sent`.
+    /// None when there is nothing to deliver (no conflict, or not in progress).
+    #[serde(default)]
+    pub rebase_status: Option<String>,
+    /// When `rebase_status` last changed (ms).
+    #[serde(default)]
+    pub rebase_at: Option<u64>,
 }
+
+pub const REBASE_QUEUED: &str = "queued";
+pub const REBASE_SENT: &str = "sent";
 
 /// True while `t` waits for its parent: `starts_after` names a ticket that
 /// still exists on the board (archived Done tickets are not listed) and is not

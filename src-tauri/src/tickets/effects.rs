@@ -86,9 +86,8 @@ impl TicketEngine {
                     let (r, text) = self.render_for(ticket, run, &key, extra.as_deref())?;
                     self.host().prompt(&r.agent_id, &text, &[])?;
                 }
-                Effect::QueuePrompt(key, extra) => {
-                    let (r, text) = self.render_for(ticket, run, &key, extra.as_deref())?;
-                    self.host().queue_prompt(&r.agent_id, &text)?;
+                Effect::DeliverRebase { reset, idle } => {
+                    self.deliver_rebase(project, ticket.id, reset, idle, false)?;
                 }
                 Effect::SetModel { from, to, reason } => {
                     if let Some(r) = run {
@@ -213,6 +212,110 @@ impl TicketEngine {
             &vars(ticket, run, &cfg, notes, output),
         );
         Ok((r, text))
+    }
+
+    /// Get the "base moved, rebase" message to the agent of a ticket whose
+    /// branch conflicts with the base. Idle agent (or `idle`: its turn just
+    /// ended): send now. Busy: mark it queued and arm a timer, so a long turn
+    /// cannot hold it back past `rebase_steer_after_secs`, when it is steered
+    /// into the running turn. The status lives on the ticket, so a restart or a
+    /// stop in Blocked does not lose it, and a second base move re-evaluates the
+    /// same pending message instead of adding another. `reset`: the conflict set
+    /// changed, so a message already sent no longer describes it.
+    pub(super) fn deliver_rebase(
+        &self,
+        project: &str,
+        id: u32,
+        reset: bool,
+        idle: bool,
+        timed_out: bool,
+    ) -> Result<()> {
+        let (t, run) = self.with_db(|db| {
+            let t = db.ticket(project, id)?;
+            let run = db.active_run(project, id)?;
+            Ok::<_, anyhow::Error>((t, run))
+        })?;
+        let (Some(t), Some(run)) = (t, run) else {
+            return Ok(());
+        };
+        if t.state != TicketState::InProgress || t.base_conflicts.is_empty() {
+            return Ok(());
+        }
+        let cfg = snapshot(&run).unwrap_or_default();
+        let now = self.host().now_ms();
+        let mut status = t.rebase_status.clone();
+        let mut at = t.rebase_at;
+        if reset {
+            status = None;
+            at = None;
+        }
+        if status.as_deref() == Some(super::REBASE_SENT) {
+            return Ok(());
+        }
+        let since = if status.as_deref() == Some(super::REBASE_QUEUED) {
+            at.unwrap_or(now)
+        } else {
+            now
+        };
+        let waited_ms = now.saturating_sub(since);
+        let steer_ms = cfg.rebase_steer_after_secs.saturating_mul(1000);
+        let due = idle
+            || timed_out
+            || !self.host().agent_busy(&run.agent_id)
+            || waited_ms >= steer_ms;
+        if !due {
+            if status.as_deref() != Some(super::REBASE_QUEUED) || reset {
+                self.with_db(|db| db.set_rebase(project, id, Some(super::REBASE_QUEUED), Some(since)))?;
+                let paths = t.base_conflicts.clone();
+                self.with_db(|db| {
+                    db.add_event(project, id, "rebase_queued", &json!({"paths": paths}), now)
+                })?;
+                self.host().board_changed(project);
+                self.arm_rebase_timer(project, id, steer_ms - waited_ms);
+            }
+            return Ok(());
+        }
+        if reset {
+            self.with_db(|db| db.set_rebase(project, id, None, None))?;
+        }
+        if !self.with_db(|db| db.claim_rebase_send(project, id, now))? {
+            return Ok(());
+        }
+        let note = format!("Conflicting files: {}", t.base_conflicts.join(", "));
+        let steered = !idle && self.host().agent_busy(&run.agent_id);
+        let sent = self
+            .render_for(&t, Some(&run), "rebase_prompt", Some(&note))
+            .and_then(|(r, text)| self.host().prompt(&r.agent_id, &text, &[]));
+        if let Err(e) = sent {
+            // Keep it pending; the next trigger tries again.
+            self.with_db(|db| db.set_rebase(project, id, Some(super::REBASE_QUEUED), Some(since)))?;
+            return Err(e);
+        }
+        let paths = t.base_conflicts.clone();
+        self.with_db(|db| {
+            db.add_event(
+                project,
+                id,
+                "rebase_sent",
+                &json!({"paths": paths, "steered": steered}),
+                now,
+            )
+        })?;
+        self.host().board_changed(project);
+        Ok(())
+    }
+
+    /// After `delay_ms`, deliver a still-queued rebase message (steering it in
+    /// if the agent is still mid-turn).
+    fn arm_rebase_timer(&self, project: &str, id: u32, delay_ms: u64) {
+        let eng = self.clone();
+        let project = project.to_string();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            if let Err(e) = eng.deliver_rebase(&project, id, false, false, true) {
+                eventlog::log(format!("rebase timer on {project}/T-{id} failed: {e:#}"));
+            }
+        });
     }
 
     fn remove_worktree(&self, project: &str, run: &Run, delete_branch: bool) {

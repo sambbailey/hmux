@@ -657,7 +657,6 @@ fn agent_prompts(e: &Env, agent: &str) -> Vec<String> {
         .into_iter()
         .filter_map(|c| match c {
             HostCall::Prompt { agent: a, text, .. } if a == agent => Some(text),
-            HostCall::QueuePrompt { agent: a, text } if a == agent => Some(text),
             _ => None,
         })
         .collect()
@@ -674,7 +673,7 @@ fn log_subjects(e: &Env, rev: &str) -> String {
 }
 
 #[test]
-fn conflicting_review_ticket_flagged_then_rebase_prompt_once_on_approve() {
+fn conflicting_review_ticket_is_sent_back_once_and_the_branch_left_alone() {
     let Some(e) = env(json!({"rebase_prompt": "REBASE T-{{id}} {{notes}}"})) else {
         return;
     };
@@ -691,26 +690,15 @@ fn conflicting_review_ticket_flagged_then_rebase_prompt_once_on_approve() {
     let t2 = state(&e, 2);
     assert!(t2.behind_base);
     assert_eq!(t2.base_conflicts, vec!["a.txt"], "conflict paths recorded");
-    assert_eq!(t2.state, TicketState::Review, "no agent turn on the move");
-    assert_eq!(agent_prompts(&e, &a2).len(), 1, "only the first prompt");
-    // Approving finds the conflict: base untouched, the agent rebases.
-    e.eng.approve(P, 2).unwrap();
-    e.eng.idle();
-    assert_eq!(base_sha(&e), after_first);
-    let t2 = state(&e, 2);
-    assert_eq!(t2.state, TicketState::InProgress);
-    assert_eq!(t2.base_conflicts, vec!["a.txt"]);
+    assert_eq!(t2.state, TicketState::InProgress, "sent back to rebase");
     let rebases: Vec<_> = agent_prompts(&e, &a2)
         .into_iter()
         .filter(|p| p.starts_with("REBASE T-2"))
         .collect();
-    assert_eq!(rebases.len(), 1, "{rebases:?}");
-    assert!(
-        rebases[0].contains("conflicts with main in a.txt"),
-        "{rebases:?}"
-    );
+    assert_eq!(rebases, vec!["REBASE T-2 Conflicting files: a.txt"]);
     // The branch was not touched by the board.
     let run = e.eng.detail(P, 2).unwrap().run.unwrap();
+    assert_eq!(base_sha(&e), after_first);
     assert!(!git::contains(&e.repo_path, &run.branch, &after_first));
     assert!(!git::is_dirty(&run.worktree_path));
 }
@@ -838,37 +826,195 @@ fn catch_up_never_touches_a_dirty_worktree() {
     );
 }
 
-#[test]
-fn in_progress_conflict_queues_one_rebase_prompt() {
-    let Some(e) = env(json!({"max_concurrent": 3, "rebase_prompt": "REBASE {{notes}}"})) else {
-        return;
-    };
+fn rebase_prompts(e: &Env, agent: &str) -> Vec<String> {
+    agent_prompts(e, agent)
+        .into_iter()
+        .filter(|t| t.starts_with("REBASE"))
+        .collect()
+}
+
+/// Three tickets; T-2 is in progress with work that conflicts with T-1 (a.txt)
+/// and T-3 (b.txt). Returns the env and T-2's agent.
+fn conflict_env(cfg: Value) -> Option<(Env, String)> {
+    let mut c = json!({"max_concurrent": 3, "rebase_prompt": "REBASE {{notes}}"});
+    c.as_object_mut()
+        .unwrap()
+        .extend(cfg.as_object().unwrap().clone());
+    let e = env(c)?;
     for n in ["one", "two", "three"] {
         e.eng.create(P, nt(n, false)).unwrap();
     }
     e.eng.idle();
     let a2 = agent_of(&e, 2);
-    work(&e, 2, "a.txt", "two\n"); // in progress, will conflict
+    work(&e, 2, "a.txt", "two\n");
+    work(&e, 2, "b.txt", "two\n");
+    Some((e, a2))
+}
+
+#[test]
+fn idle_agent_gets_the_rebase_message_at_once_and_once() {
+    let Some((e, a2)) = conflict_env(json!({})) else {
+        return;
+    };
     to_review(&e, 1, "a.txt", "one\n");
     e.eng.approve(P, 1).unwrap();
     e.eng.idle();
     let t2 = state(&e, 2);
     assert_eq!(t2.state, TicketState::InProgress);
     assert_eq!(t2.base_conflicts, vec!["a.txt"]);
-    let queued = |e: &Env| {
-        e.host
-            .calls()
-            .into_iter()
-            .filter(|c| matches!(c, HostCall::QueuePrompt { agent, .. } if *agent == a2))
-            .count()
-    };
-    assert_eq!(queued(&e), 1);
-    // The base moves again (clean for T-3, still conflicting for T-2): no second prompt.
+    assert_eq!(t2.rebase_status.as_deref(), Some("sent"));
+    assert_eq!(rebase_prompts(&e, &a2), vec!["REBASE Conflicting files: a.txt"]);
+    // Base moves again with the same conflict set: nothing more is sent.
     to_review(&e, 3, "z.txt", "z\n");
     e.eng.approve(P, 3).unwrap();
     e.eng.idle();
-    assert_eq!(state(&e, 3).state, TicketState::Done);
-    assert_eq!(queued(&e), 1);
+    assert_eq!(rebase_prompts(&e, &a2).len(), 1);
+}
+
+#[test]
+fn busy_agent_message_waits_then_goes_when_the_turn_ends() {
+    let Some((e, a2)) = conflict_env(json!({"rebase_steer_after_secs": 3600})) else {
+        return;
+    };
+    e.host.set_busy(&a2, true);
+    to_review(&e, 1, "a.txt", "one\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    let t2 = state(&e, 2);
+    assert_eq!(t2.rebase_status.as_deref(), Some("queued"));
+    assert!(rebase_prompts(&e, &a2).is_empty());
+    assert!(e.eng.detail(P, 2).unwrap().events.iter().any(|ev| ev.kind == "rebase_queued"));
+    // The turn ends: the rebase message replaces the generic nudge.
+    e.host.set_busy(&a2, false);
+    e.eng.on_agent_event(&a2, AgentEvent::TurnEnded);
+    e.eng.idle();
+    assert_eq!(state(&e, 2).rebase_status.as_deref(), Some("sent"));
+    let sent = agent_prompts(&e, &a2);
+    assert_eq!(rebase_prompts(&e, &a2).len(), 1, "{sent:?}");
+    assert_eq!(sent.len(), 2, "first prompt + rebase, no nudge: {sent:?}");
+}
+
+#[test]
+fn busy_agent_is_steered_after_the_timeout_during_a_long_turn() {
+    let Some((e, a2)) = conflict_env(json!({"rebase_steer_after_secs": 1})) else {
+        return;
+    };
+    e.host.set_busy(&a2, true); // never goes idle
+    to_review(&e, 1, "a.txt", "one\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).rebase_status.as_deref(), Some("queued"));
+    wait_until("steered rebase message", || {
+        !rebase_prompts(&e, &a2).is_empty()
+    });
+    assert_eq!(state(&e, 2).rebase_status.as_deref(), Some("sent"));
+    let ev = e.eng.detail(P, 2).unwrap().events;
+    let sent = ev.iter().find(|x| x.kind == "rebase_sent").unwrap();
+    assert_eq!(sent.payload["steered"], true);
+    assert_eq!(rebase_prompts(&e, &a2).len(), 1);
+}
+
+#[test]
+fn second_base_move_updates_the_pending_message_instead_of_duplicating() {
+    let Some((e, a2)) = conflict_env(json!({"rebase_steer_after_secs": 3600})) else {
+        return;
+    };
+    e.host.set_busy(&a2, true);
+    to_review(&e, 1, "a.txt", "one\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).base_conflicts, vec!["a.txt"]);
+    to_review(&e, 3, "b.txt", "three\n");
+    e.eng.approve(P, 3).unwrap();
+    e.eng.idle();
+    let t2 = state(&e, 2);
+    assert_eq!(t2.base_conflicts, vec!["a.txt", "b.txt"]);
+    assert_eq!(t2.rebase_status.as_deref(), Some("queued"));
+    assert!(rebase_prompts(&e, &a2).is_empty());
+    e.host.set_busy(&a2, false);
+    e.eng.on_agent_event(&a2, AgentEvent::TurnEnded);
+    e.eng.idle();
+    assert_eq!(
+        rebase_prompts(&e, &a2),
+        vec!["REBASE Conflicting files: a.txt, b.txt"],
+        "one message with the latest list"
+    );
+}
+
+#[test]
+fn a_changed_conflict_set_resends_after_the_first_was_sent() {
+    let Some((e, a2)) = conflict_env(json!({})) else {
+        return;
+    };
+    to_review(&e, 1, "a.txt", "one\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    to_review(&e, 3, "b.txt", "three\n");
+    e.eng.approve(P, 3).unwrap();
+    e.eng.idle();
+    assert_eq!(
+        rebase_prompts(&e, &a2),
+        vec![
+            "REBASE Conflicting files: a.txt",
+            "REBASE Conflicting files: a.txt, b.txt"
+        ]
+    );
+}
+
+#[test]
+fn queued_rebase_message_survives_a_restart() {
+    let Some((e, a2)) = conflict_env(json!({"rebase_steer_after_secs": 3600})) else {
+        return;
+    };
+    e.host.set_busy(&a2, true);
+    to_review(&e, 1, "a.txt", "one\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).rebase_status.as_deref(), Some("queued"));
+    // hmux restarts: the agent is idle again and the timer thread is gone.
+    e.host.set_busy(&a2, false);
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).rebase_status.as_deref(), Some("sent"));
+    assert_eq!(rebase_prompts(&e, &a2).len(), 1);
+}
+
+#[test]
+fn queued_rebase_message_survives_blocked_and_goes_on_resume() {
+    let Some((e, a2)) = conflict_env(json!({"rebase_steer_after_secs": 3600})) else {
+        return;
+    };
+    e.host.set_busy(&a2, true);
+    to_review(&e, 1, "a.txt", "one\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    e.eng.input(P, 2, Input::PermissionStale).unwrap();
+    let t2 = state(&e, 2);
+    assert_eq!(t2.state, TicketState::Blocked);
+    assert_eq!(t2.rebase_status.as_deref(), Some("queued"), "kept while blocked");
+    e.host.set_busy(&a2, false);
+    e.eng.input(P, 2, Input::PermissionClosed).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+    assert_eq!(rebase_prompts(&e, &a2).len(), 1);
+}
+
+#[test]
+fn review_ticket_that_falls_behind_with_conflicts_is_sent_back_with_the_message() {
+    let Some((e, _)) = conflict_env(json!({})) else {
+        return;
+    };
+    let a2 = agent_of(&e, 2);
+    e.eng.input(P, 2, submit()).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::Review);
+    to_review(&e, 1, "a.txt", "one\n");
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    let t2 = state(&e, 2);
+    assert_eq!(t2.state, TicketState::InProgress, "sent back to the agent");
+    assert_eq!(t2.rebase_status.as_deref(), Some("sent"));
+    assert_eq!(rebase_prompts(&e, &a2).len(), 1);
 }
 
 #[test]

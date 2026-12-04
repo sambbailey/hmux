@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 
 use super::config::BoardConfig;
-use super::{Run, Ticket, TicketState};
+use super::{Run, Ticket, TicketState, REBASE_QUEUED, REBASE_SENT};
 
 pub const BLOCK_ASK: &str = "ask";
 pub const BLOCK_PERMISSION: &str = "permission";
@@ -126,8 +126,15 @@ pub enum Effect {
     StopAgent,
     Notify(TicketState),
     FlagBehindBaseOthers,
-    /// Like `Prompt`, but delivered at the agent's next idle point.
-    QueuePrompt(String, Option<String>),
+    /// Tell the agent its branch conflicts with the moved base. The engine
+    /// delivers it when the agent is idle, or steers it in after
+    /// `rebase_steer_after_secs`, and tracks the status on the ticket.
+    /// `reset`: the conflict set changed, so an already-sent message is stale.
+    /// `idle`: the agent just ended its turn.
+    DeliverRebase {
+        reset: bool,
+        idle: bool,
+    },
     /// Advisor escalation: switch the agent to `to`. The executor records the
     /// `advisor_escalated` event and the run's new model only once it worked.
     SetModel {
@@ -288,6 +295,20 @@ pub fn step(
         if cfg.notify_on.contains(&s.to) {
             s.effects.push(Effect::Notify(s.to));
         }
+        // Back to work with a rebase message still waiting: deliver it now.
+        let delivers = s
+            .effects
+            .iter()
+            .any(|e| matches!(e, Effect::DeliverRebase { .. }));
+        if s.to == TicketState::InProgress
+            && t.rebase_status.as_deref() == Some(REBASE_QUEUED)
+            && !delivers
+        {
+            s.effects.push(Effect::DeliverRebase {
+                reset: false,
+                idle: false,
+            });
+        }
     }
     Ok(s)
 }
@@ -318,7 +339,16 @@ fn apply(
             }
             let nudges = run.map_or(0, |r| r.nudges);
             if nudges < cfg.max_nudges {
-                s.prompt("nudge_prompt", None);
+                if t.rebase_status.as_deref() == Some(REBASE_QUEUED) {
+                    // The turn ended with the rebase message still waiting:
+                    // that is the instruction, not a generic nudge.
+                    s.effects.push(Effect::DeliverRebase {
+                        reset: false,
+                        idle: true,
+                    });
+                } else {
+                    s.prompt("nudge_prompt", None);
+                }
                 s.run_delta.nudges = Some(nudges + 1);
                 s.event("nudge", json!({"nudges": nudges + 1}));
                 Ok("")
@@ -509,10 +539,24 @@ fn apply(
             let newly = !conflicts.is_empty() && t.base_conflicts.is_empty();
             if newly {
                 s.event("base_conflict", json!({"paths": conflicts}));
-                if in_progress && cfg.auto_rebase_on_behind {
-                    let note = format!("Conflicting files: {}", conflicts.join(", "));
-                    s.effects
-                        .push(Effect::QueuePrompt("rebase_prompt".into(), Some(note)));
+            }
+            let changed = *conflicts != t.base_conflicts;
+            if !conflicts.is_empty() && cfg.auto_rebase_on_behind && !busy(t) {
+                if in_review {
+                    // The agent is idle with the ticket parked in Review: take it
+                    // back, so it rebases without the owner doing anything.
+                    s.resume_agent();
+                    s.event("base_conflict_sent_back", json!({"paths": conflicts}));
+                    s.effects.push(Effect::DeliverRebase {
+                        reset: true,
+                        idle: true,
+                    });
+                } else if in_progress && (changed || t.rebase_status.as_deref() != Some(REBASE_SENT))
+                {
+                    s.effects.push(Effect::DeliverRebase {
+                        reset: changed,
+                        idle: false,
+                    });
                 }
             }
             Ok("")
@@ -611,6 +655,8 @@ mod tests {
             screenshots: Vec::new(),
             starts_after: None,
             base_conflicts: Vec::new(),
+            rebase_status: None,
+            rebase_at: None,
         }
     }
 
@@ -1261,31 +1307,39 @@ mod tests {
         }
     }
 
+    fn deliver(reset: bool, idle: bool) -> Effect {
+        Effect::DeliverRebase { reset, idle }
+    }
+
     #[test]
-    fn conflicting_base_move_queues_rebase_for_in_progress_once() {
+    fn conflicting_base_move_delivers_rebase_for_in_progress() {
         let t = ticket(TicketState::InProgress);
         let s = step(&t, None, &cfg(), moved(&["a.rs", "b.rs"])).unwrap();
         assert_eq!(s.to, TicketState::InProgress);
         assert_eq!(s.base_conflicts, vec!["a.rs", "b.rs"]);
-        assert_eq!(
-            s.effects,
-            vec![Effect::QueuePrompt(
-                "rebase_prompt".into(),
-                Some("Conflicting files: a.rs, b.rs".into())
-            )]
-        );
+        assert_eq!(s.effects, vec![deliver(true, false)]);
         assert!(has_event(&s, "base_conflict"));
-        // Already flagged as conflicting: the next move does not prompt again.
-        let mut again = t.clone();
-        again.behind_base = true;
-        again.base_conflicts = vec!["a.rs".into()];
-        let s = step(&again, None, &cfg(), moved(&["a.rs", "c.rs"])).unwrap();
+        // Same conflict set, message already sent: nothing more.
+        let mut sent = t.clone();
+        sent.behind_base = true;
+        sent.base_conflicts = vec!["a.rs".into(), "b.rs".into()];
+        sent.rebase_status = Some(REBASE_SENT.into());
+        let s = step(&sent, None, &cfg(), moved(&["a.rs", "b.rs"])).unwrap();
         assert!(s.effects.is_empty(), "{:?}", s.effects);
+        // Same set, still queued: re-evaluate (no reset, so no duplicate).
+        let mut queued = sent.clone();
+        queued.rebase_status = Some(REBASE_QUEUED.into());
+        let s = step(&queued, None, &cfg(), moved(&["a.rs", "b.rs"])).unwrap();
+        assert_eq!(s.effects, vec![deliver(false, false)]);
+        // The conflict set changed: the sent message is stale, deliver again.
+        let s = step(&sent, None, &cfg(), moved(&["a.rs", "c.rs"])).unwrap();
+        assert_eq!(s.effects, vec![deliver(true, false)]);
         assert_eq!(s.base_conflicts, vec!["a.rs", "c.rs"]);
         // A later clean move clears the conflict.
-        let s = step(&again, None, &cfg(), moved(&[])).unwrap();
+        let s = step(&sent, None, &cfg(), moved(&[])).unwrap();
         assert!(s.base_conflicts.is_empty() && s.behind_base);
-        // auto_rebase off: flagged, no prompt.
+        assert!(s.effects.is_empty());
+        // auto_rebase off: flagged, no message.
         let c = BoardConfig {
             auto_rebase_on_behind: false,
             ..cfg()
@@ -1296,13 +1350,46 @@ mod tests {
     }
 
     #[test]
-    fn conflicting_base_move_in_review_waits_for_approve() {
+    fn turn_end_with_queued_rebase_delivers_it_instead_of_nudging() {
+        let mut t = ticket(TicketState::InProgress);
+        t.rebase_status = Some(REBASE_QUEUED.into());
+        let s = step(&t, Some(&run(0, 0)), &cfg(), Input::TurnEnded).unwrap();
+        assert_eq!(s.effects, vec![deliver(false, true)]);
+        assert_eq!(s.run_delta.nudges, Some(1));
+        t.rebase_status = Some(REBASE_SENT.into());
+        let s = step(&t, Some(&run(0, 0)), &cfg(), Input::TurnEnded).unwrap();
+        assert_eq!(s.effects, vec![prompt("nudge_prompt", None)]);
+    }
+
+    #[test]
+    fn resume_with_queued_rebase_delivers_it() {
+        let mut t = blocked(BLOCK_PERMISSION);
+        t.rebase_status = Some(REBASE_QUEUED.into());
+        let s = step(&t, None, &cfg(), Input::PermissionClosed).unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert!(s.effects.contains(&deliver(false, false)), "{:?}", s.effects);
+    }
+
+    #[test]
+    fn conflicting_base_move_in_review_sends_the_ticket_back() {
         let t = ticket(TicketState::Review);
         let s = step(&t, None, &cfg(), moved(&["a.rs"])).unwrap();
-        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.to, TicketState::InProgress);
         assert_eq!(s.base_conflicts, vec!["a.rs"]);
-        assert!(s.effects.is_empty(), "{:?}", s.effects);
-        assert!(has_event(&s, "base_conflict"));
+        assert_eq!(s.effects, vec![deliver(true, true)]);
+        assert!(has_event(&s, "base_conflict_sent_back"));
+        // auto_rebase off, or a merge in flight: stays in Review.
+        let c = BoardConfig {
+            auto_rebase_on_behind: false,
+            ..cfg()
+        };
+        let s = step(&t, None, &c, moved(&["a.rs"])).unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert!(s.effects.is_empty());
+        let m = sub(TicketState::Review, SUB_MERGING);
+        let s = step(&m, None, &cfg(), moved(&["a.rs"])).unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert!(s.effects.is_empty());
     }
 
     #[test]
