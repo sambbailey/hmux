@@ -235,6 +235,10 @@ impl TicketEngine {
         // Git facts for entering Review, read before the db lock is taken.
         let is_submit = matches!(input, Input::Submit { .. });
         let is_send_back = matches!(input, Input::SendBack { .. });
+        let is_activity = matches!(
+            input,
+            Input::TurnEnded | Input::Submit { .. } | Input::Ask { .. }
+        );
         let facts = (is_submit || is_send_back || matches!(input, Input::ChecksPassed))
             .then(|| self.branch_facts(project, id))
             .flatten();
@@ -306,6 +310,11 @@ impl TicketEngine {
             )?;
             (prev, new, run, step)
         };
+        // The agent acting proves any open permission prompt is stale (a
+        // prompt that never reported a close): disarm its pending timer.
+        if let (Some(r), true) = (&run, is_activity) {
+            lock(&self.inner.perms).1.remove(&r.agent_id);
+        }
         if let Some(r) = &run {
             let was = prev.state == TicketState::Blocked;
             let is = new.state == TicketState::Blocked;

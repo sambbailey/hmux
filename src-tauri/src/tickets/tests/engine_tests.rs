@@ -316,6 +316,93 @@ fn closed_permission_does_not_fire_stale() {
 }
 
 #[test]
+fn activity_disarms_pending_permission_timer() {
+    for activity in ["turn_ended", "ask"] {
+        let Some(e) = env(json!({"permission_mode": "default", "blocked_after_secs": 1})) else {
+            return;
+        };
+        e.eng.create(P, nt("x", false)).unwrap();
+        e.eng.idle();
+        e.eng
+            .on_agent_event("agent-1", AgentEvent::PermissionOpened);
+        if activity == "turn_ended" {
+            e.eng.on_agent_event("agent-1", AgentEvent::TurnEnded);
+            std::thread::sleep(Duration::from_millis(1500));
+            assert_eq!(state(&e, 1).state, TicketState::InProgress);
+        } else {
+            let t = e
+                .eng
+                .input(
+                    P,
+                    1,
+                    Input::Ask {
+                        question: "q".into(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(t.state, TicketState::Blocked);
+            std::thread::sleep(Duration::from_millis(1500));
+            let reason = state(&e, 1).blocked_reason.unwrap();
+            assert!(reason.starts_with("ask"), "{reason}");
+        }
+    }
+}
+
+#[test]
+fn submit_disarms_pending_permission_timer() {
+    let Some(e) = env(json!({"permission_mode": "default", "blocked_after_secs": 1})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    e.eng
+        .on_agent_event("agent-1", AgentEvent::PermissionOpened);
+    // Dirty submit keeps the ticket in progress; the timer must not fire.
+    let t = e
+        .eng
+        .input(
+            P,
+            1,
+            Input::Submit {
+                summary: "done".into(),
+                has_commits: true,
+                dirty: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(t.state, TicketState::InProgress);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn ask_from_stale_permission_block_proceeds_without_repeat_alert() {
+    let Some(e) = env(json!({"permission_mode": "default", "blocked_after_secs": 1})) else {
+        return;
+    };
+    e.eng.create(P, nt("x", false)).unwrap();
+    e.eng.idle();
+    e.eng
+        .on_agent_event("agent-1", AgentEvent::PermissionOpened);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(state(&e, 1)
+        .blocked_reason
+        .unwrap()
+        .starts_with("permission"));
+    let t = e
+        .eng
+        .input(
+            P,
+            1,
+            Input::Ask {
+                question: "q".into(),
+            },
+        )
+        .unwrap();
+    assert!(t.blocked_reason.unwrap().starts_with("ask"));
+}
+
+#[test]
 fn checks_run_in_worktree_and_record() {
     let Some(e) = env(json!({"check_command": "test -f done.txt"})) else {
         return;
