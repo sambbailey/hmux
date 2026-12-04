@@ -163,13 +163,16 @@ describe('GitViewComponent', () => {
     ],
   });
   const row = (el: HTMLElement, name: string) => [...el.querySelectorAll('.brw')].find((r) => r.querySelector('.bn')!.textContent === name) as HTMLElement;
-  const tick = (el: HTMLElement, name: string, shiftKey = false) => row(el, name).querySelector('.bsel')!.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey }));
+  const tick = (el: HTMLElement, name: string, mods: { shiftKey?: boolean; ctrlKey?: boolean } = {}) => row(el, name).querySelector('.br')!.dispatchEvent(new MouseEvent('click', { bubbles: true, ...mods }));
+  const rclick = (el: HTMLElement, name: string) => row(el, name).querySelector('.br')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
 
   it('current and default branches cannot be selected or deleted', async () => {
     const { el } = await setup({ graph: withFeature() });
-    expect(row(el, 'master').querySelector('.bsel')).toBeNull();
     expect(row(el, 'master').querySelector('.bdel')).toBeNull();
-    expect(row(el, 'feature/x').querySelector('.bsel')).toBeTruthy();
+    tick(el, 'master', { ctrlKey: true });
+    rclick(el, 'master');
+    expect(el.querySelector('.bmenu')).toBeNull();
+    expect(el.querySelector('.bsel')).toBeNull();
   });
 
   it('a single unmerged branch asks in a modal, lists the commit count, and Undo restores it', async () => {
@@ -209,32 +212,48 @@ describe('GitViewComponent', () => {
     expect(api.gitDeleteBranches).toHaveBeenCalledWith('w1', ['done/a']);
   });
 
-  it('shift-click selects a range; Delete N confirms a batch; one Undo restores all', async () => {
+  it('ctrl-click multi-selects, right-click Delete N confirms a batch; one Undo restores all', async () => {
     const { f, el, api } = await setup({ graph: many() });
-    tick(el, 'feature/x');
-    tick(el, 'done/b', true);
+    tick(el, 'feature/x', { ctrlKey: true });
+    tick(el, 'done/b', { ctrlKey: true });
     f.detectChanges();
-    expect(el.querySelector('.bbar')!.textContent).toContain('Delete 3');
-    (el.querySelector('.bbar .bbtn.danger') as HTMLButtonElement).click();
+    expect(row(el, 'feature/x').querySelector('.br')!.classList).toContain('picked');
+    expect(row(el, 'done/a').querySelector('.br')!.classList).not.toContain('picked');
+    rclick(el, 'done/b');
+    f.detectChanges();
+    expect(el.querySelector('.bmenu')!.textContent).toContain('Delete 2 branches');
+    (el.querySelector('.bmenu button') as HTMLButtonElement).click();
     f.detectChanges();
     const dlg = el.querySelector('hmx-confirm-dialog')!;
-    expect(dlg.textContent).toContain('Delete 3 branches?');
-    expect(dlg.textContent).toContain('2 commits not on master');
+    expect(dlg.textContent).toContain('Delete 2 branches?');
     ([...dlg.querySelectorAll('button')].find((b) => b.textContent === 'Delete') as HTMLButtonElement).click();
     await flush(f);
-    expect(api.gitDeleteBranches).toHaveBeenCalledWith('w1', ['feature/x', 'done/a', 'done/b']);
-    expect(el.querySelector('.btoast')!.textContent).toContain('Deleted 3 branches.');
+    expect(api.gitDeleteBranches).toHaveBeenCalledWith('w1', ['feature/x', 'done/b']);
+    expect(el.querySelector('.btoast')!.textContent).toContain('Deleted 2 branches.');
     (el.querySelector('.btoast .bbtn') as HTMLButtonElement).click();
     await flush(f);
-    expect(api.gitRestoreBranch).toHaveBeenCalledTimes(3);
+    expect(api.gitRestoreBranch).toHaveBeenCalledTimes(2);
   });
 
-  it('Select merged ticks only branches with nothing unmerged', async () => {
+  it('shift-click selects a range', async () => {
     const { f, el } = await setup({ graph: many() });
-    (el.querySelector('.bmerged') as HTMLButtonElement).click();
+    tick(el, 'feature/x', { ctrlKey: true });
+    tick(el, 'done/b', { shiftKey: true });
     f.detectChanges();
-    expect(el.querySelector('.bbar')!.textContent).toContain('Delete 2');
-    expect((row(el, 'feature/x').querySelector('.bsel') as HTMLInputElement).checked).toBe(false);
+    expect(el.querySelectorAll('.br.picked').length).toBe(3);
+  });
+
+  it('right-click on an unselected row targets just that row; plain click clears the selection', async () => {
+    const { f, el } = await setup({ graph: many() });
+    tick(el, 'feature/x', { ctrlKey: true });
+    rclick(el, 'done/a');
+    f.detectChanges();
+    expect(el.querySelector('.bmenu')!.textContent).toContain('Delete branch');
+    expect(el.querySelectorAll('.br.picked').length).toBe(1);
+    tick(el, 'done/b');
+    f.detectChanges();
+    expect(el.querySelector('.br.picked')).toBeNull();
+    expect(el.querySelector('.bmenu')).toBeNull();
   });
 
   it('a branch that fails to delete is reported and the rest are still undoable', async () => {
@@ -243,9 +262,11 @@ describe('GitViewComponent', () => {
       { name: 'done/a', hash: H(5), error: null },
       { name: 'done/b', hash: null, error: "'done/b' is checked out in another worktree" },
     ]);
-    (el.querySelector('.bmerged') as HTMLButtonElement).click();
+    tick(el, 'done/a', { ctrlKey: true });
+    tick(el, 'done/b', { ctrlKey: true });
+    rclick(el, 'done/b');
     f.detectChanges();
-    (el.querySelector('.bbar .bbtn.danger') as HTMLButtonElement).click();
+    (el.querySelector('.bmenu button') as HTMLButtonElement).click();
     f.detectChanges();
     ([...el.querySelectorAll<HTMLButtonElement>('hmx-confirm-dialog button')].find((b) => b.textContent === 'Delete'))!.click();
     await flush(f);
