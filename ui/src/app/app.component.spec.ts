@@ -1083,6 +1083,48 @@ describe('AppComponent', () => {
       });
     });
 
+    describe('home workspace', () => {
+      const homeState: StateDto = { ...twoAgents, workspaces: twoAgents.workspaces.map((w) => ({ ...w, isHome: true })) };
+
+      it('hides_the_board_button_and_palette_entry_on_home', async () => {
+        setup(homeState);
+        const f = await render();
+        expect(btn(f)).toBeNull();
+        expect(f.componentInstance.paletteItems().some((i) => i.id === 'board')).toBe(false);
+      });
+
+      it('cmd_b_does_nothing_on_home', async () => {
+        setup(homeState);
+        const f = await render();
+        const ev = press({ code: 'KeyB', key: 'b', metaKey: true });
+        await settle(f);
+        expect(f.componentInstance.boardOpen()).toBe(false);
+        expect(board(f)).toBeNull();
+        expect(ev).toBeTruthy();
+      });
+
+      it('shows_the_board_button_on_a_normal_project', async () => {
+        setup(twoAgents);
+        const f = await render();
+        expect(btn(f)).toBeTruthy();
+        expect(f.componentInstance.paletteItems().some((i) => i.id === 'board')).toBe(true);
+      });
+
+      it('switching_to_home_closes_an_open_board', async () => {
+        setup({ ...twoAgents, workspaces: [{ ...twoAgents.workspaces[0], isHome: true, id: 'h', agents: [] }, ...twoAgents.workspaces] });
+        const f = await render();
+        f.componentInstance.switchWorkspace(twoAgents.workspaces[0].id);
+        await settle(f);
+        btn(f).click();
+        await settle(f);
+        expect(f.componentInstance.boardOpen()).toBe(true);
+        f.componentInstance.switchWorkspace('h');
+        await settle(f);
+        expect(f.componentInstance.boardOpen()).toBe(false);
+        expect(btn(f)).toBeNull();
+      });
+    });
+
     it('board open keeps panes mounted', async () => {
       setup(twoAgents);
       const f = await render();

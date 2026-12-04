@@ -43,6 +43,11 @@ pub fn transition(current: Status, ev: &HookEvent, view: ViewCtx) -> (Status, Op
         HookEvent::Notification { kind, .. } => match kind {
             NotificationKind::PermissionPrompt => needs("Needs permission".to_string()),
             NotificationKind::NeedsInput => needs("Waiting for your input".to_string()),
+            // Claude Code fires no Stop hook when the user interrupts a turn
+            // (Esc), so Running would tick forever. It does fire idle_prompt
+            // once it has sat at an empty prompt, so that ends the turn
+            // quietly (no alert: the user caused it).
+            NotificationKind::IdlePrompt if current == Status::Running => (Status::Idle, None),
             NotificationKind::IdlePrompt | NotificationKind::Other(_) => (current, None),
         },
         HookEvent::Stopped { last_message } => {
@@ -179,8 +184,11 @@ mod tests {
     }
     #[test]
     fn notification_idle_and_other_unchanged() {
-        assert_eq!(t(Status::Running, notif(NotificationKind::IdlePrompt)), (Status::Running, None));
         assert_eq!(t(Status::Idle, notif(NotificationKind::Other("x".into()))), (Status::Idle, None));
+    }
+    #[test]
+    fn idle_prompt_ends_a_running_turn_after_an_interrupt() {
+        assert_eq!(t(Status::Running, notif(NotificationKind::IdlePrompt)), (Status::Idle, None));
     }
     #[test]
     fn stopped_focused_goes_idle() {
