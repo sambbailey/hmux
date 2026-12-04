@@ -76,7 +76,7 @@ function errText(e: unknown): string {
                         [acceptance]="draft().acceptance" (acceptanceChange)="patch({ acceptance: $event })"
                         [screenshots]="draft().screenshots" (screenshotsChange)="patch({ screenshots: $event })"
                         [expanded]="draft().expanded" (expandedChange)="patch({ expanded: $event })"
-                        [creating]="creating()" [error]="createError()" (create)="create()" (cancel)="resetForm()"
+                        [creating]="creating()" [error]="createError()" (create)="create()" (saveDraft)="create(true)" (cancel)="resetForm()"
                       />
                     }
                     @for (t of visible(i); track t.id) {
@@ -315,13 +315,13 @@ export class BoardComponent implements OnInit {
     this.svc.clearDraft(this.workspaceId());
   }
 
-  protected async create(): Promise<void> {
+  protected async create(draft = false): Promise<void> {
     const d = this.draft();
     if (!d.title.trim() || this.creating()) return;
     this.creating.set(true);
     this.createError.set('');
     try {
-      await this.svc.create(d.title, d.description, d.acceptance, d.screenshots);
+      await this.svc.create(d.title, d.description, d.acceptance, d.screenshots, draft);
       this.resetForm();
     } catch (e) {
       this.createError.set(errText(e));

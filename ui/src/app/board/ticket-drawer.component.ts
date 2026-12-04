@@ -277,6 +277,9 @@ export function stateLabel(state: string): string {
       <span class="spacer"></span>
       @if (isBacklog() && !editing()) {
         <button type="button" class="btn" [disabled]="busy()" (click)="startEdit()">Edit</button>
+        @if (ticket().proposed) {
+          <button type="button" class="btn" title="Queue it: it can start without you pressing Start" [disabled]="busy()" (click)="ready()">Mark ready</button>
+        }
         <button type="button" class="btn primary" [disabled]="busy()" (click)="start()">Start</button>
       }
       @if (ticket().state !== 'backlog' && ticket().state !== 'done') {
@@ -493,6 +496,11 @@ export class TicketDrawerComponent {
     if (ok) this.released.set(true);
     // The board is full: say so instead of looking like nothing happened.
     if (ok && queued) this.actionError.set(queued);
+  }
+
+  /** A draft joins the queue; the backend clears "proposed". */
+  protected ready(): Promise<boolean> {
+    return this.act(() => this.api.ticketReady(this.workspaceId(), this.ticket().id));
   }
 
   protected reset(): Promise<boolean> {

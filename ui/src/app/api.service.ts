@@ -1140,9 +1140,13 @@ export class HmuxApi {
   boardGitInit(workspaceId: string): Promise<void> {
     return invoke<void>('board_git_init', { workspaceId });
   }
-  /** `screenshots`: image paths (at most 5); the backend keeps its own copies. */
-  ticketCreate(workspaceId: string, title: string, description: string, acceptance: string, screenshots: string[] = []): Promise<TicketDto> {
-    return invoke<TicketDto>('ticket_create', { workspaceId, title, description, acceptance, screenshots });
+  /** `screenshots`: image paths (at most 5); the backend keeps its own copies. `draft`: park it until marked ready. */
+  ticketCreate(workspaceId: string, title: string, description: string, acceptance: string, screenshots: string[] = [], draft = false): Promise<TicketDto> {
+    return invoke<TicketDto>('ticket_create', { workspaceId, title, description, acceptance, screenshots, draft });
+  }
+  /** Mark a draft ready: it joins the queue without being started. */
+  ticketReady(workspaceId: string, id: number): Promise<void> {
+    return invoke<void>('ticket_ready', { workspaceId, id });
   }
   ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string }): Promise<void> {
     return invoke<void>('ticket_update', { workspaceId, id, ...fields });
