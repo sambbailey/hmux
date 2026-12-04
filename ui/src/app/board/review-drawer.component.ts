@@ -43,7 +43,7 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
       @if (ticket().subStatus === 'reviewing') {
         <section>
           <h3 class="sec-title">Reviewer</h3>
-          <div class="muted reviewing">Reviewing… round {{ (ticket().reviewRound ?? 0) + 1 }}/{{ (ticket().reviewMaxRounds ?? 0) + 1 }}. Approve and send back unlock when it finishes.</div>
+          <div class="muted reviewing">Reviewing…{{ (ticket().reviewRound ?? 0) > 0 ? ' round ' + ((ticket().reviewRound ?? 0) + 1) + '/' + ((ticket().reviewMaxRounds ?? 0) + 1) : '' }}. Approve and send back unlock when it finishes.</div>
         </section>
       }
       @if (verdicts(); as vs) {
