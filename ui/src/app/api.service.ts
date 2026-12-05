@@ -43,9 +43,9 @@ export interface AgentDto {
   teammates?: TeammateDto[];
   /** Background subagents of this agent (running first); absent when none. */
   subagents?: SubagentDto[];
-  /** The Claude tab this agent is an hmux-owned subagent of. */
   /** Which ACP agent a chat tab runs; absent for terminal tabs. */
   acpAgent?: 'claude' | 'cursor';
+  /** The Claude tab this agent is an hmux-owned subagent of. */
   parentId?: string;
   /** The ticket agent's tab this ticket reviewer is attached to (not a subagent). */
   reviewOf?: string;

@@ -3394,7 +3394,8 @@ impl AcpRuntime {
     /// The auto-compact setting is on and the tab's context has reached its threshold.
     fn auto_compact_due(&self, agent_id: &str) -> bool {
         let s = self.0.core.settings();
-        if !s.auto_compact {
+        // `/compact` is a Claude command: never sent to Cursor.
+        if !s.auto_compact || !self.is_claude(agent_id) {
             return false;
         }
         let pct = lock(&self.0.core.store)

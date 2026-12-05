@@ -1072,16 +1072,28 @@ fn missing_cursor_agent_sets_cursor_not_installed_state() {
         paths,
         Box::new(RecNotify(Arc::new(Banners::default()))),
     ));
-    let l: Launcher = Arc::new(|_: &str, _: &Path, a: &str| {
+    // Not installed at first; installed before the second message.
+    let (fake_l, fake) = launcher(Script {
+        lead_id: id.clone(),
+        ..Script::default()
+    });
+    let installed = Arc::new(AtomicBool::new(false));
+    let inst = installed.clone();
+    let l: Launcher = Arc::new(move |agent: &str, cwd: &Path, a: &str| {
         assert_eq!(a, "cursor");
-        Err(LaunchError::CursorNotInstalled)
+        if !inst.load(Ordering::SeqCst) {
+            return Err(LaunchError::CursorNotInstalled);
+        }
+        fake_l(agent, cwd, a)
     });
     let rt = AcpRuntime::new(core, Arc::new(RecSink::default()), l);
     rt.prompt(&id, "hi").unwrap();
     assert_eq!(rt.state(&id), AcpTabState::CursorNotInstalled);
-    // Installing it later recovers on the next message, no restart.
+    // Installing it later recovers on the next message, no restart of hmux.
+    installed.store(true, Ordering::SeqCst);
     rt.prompt(&id, "again").unwrap();
-    assert_eq!(rt.state(&id), AcpTabState::CursorNotInstalled);
+    wait_for("recovered", || rt.state(&id) == AcpTabState::Ready);
+    assert_eq!(lock(&fake.seen).prompt_texts, ["again"]);
 }
 
 #[test]
@@ -2633,6 +2645,21 @@ fn auto_compact_sends_compact_when_context_reaches_the_threshold() {
     let f = fx(high(90));
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("compact sent", || prompt_texts(&f) == ["hi", "/compact"]);
+}
+
+#[test]
+fn cursor_tab_is_never_auto_compacted() {
+    let f = fx_cursor(high(95));
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    wait_for("context seen", || {
+        lock(&f.core.store)
+            .agent(&AgentId(f.id.clone()))
+            .and_then(|a| a.context_pct)
+            .is_some_and(|p| p >= 90)
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(prompt_texts(&f), ["hi"]);
 }
 
 #[test]

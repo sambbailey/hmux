@@ -932,7 +932,7 @@ export class AppComponent implements OnInit, OnDestroy {
     }));
     const actions: PaletteEntry[] = [
       { id: 'new:acp', group: 'Actions', label: 'New Claude tab', icon: 'claude', hint: '⌥⌘T', run: () => void this.newAgent('acp') },
-      { id: 'new:cursor', group: 'Actions', label: 'New Cursor tab', icon: 'terminal', run: () => void this.newAgent('cursor') },
+      { id: 'new:cursor', group: 'Actions', label: 'New Cursor tab', icon: 'plus', run: () => void this.newAgent('cursor') },
       { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌘T', run: () => void this.newAgent('claude') },
       { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => void this.newAgent('shell') },
       { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => void this.addWorkspace() },
