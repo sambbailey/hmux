@@ -20,6 +20,7 @@ Rules:
 - Run `{{check_command}}` yourself before submitting, and fix what it reports.
 - Run `cargo fmt --all` before committing Rust changes; do not hand-reformat files you are not changing.
 - If something is genuinely ambiguous, call `ticket_ask` instead of guessing.
+- Never open, launch, quit or relaunch any app (no `open`, no build scripts with `--open`, no running the app to look at it): that interrupts the owner. Building is fine. For checks that need the running app, write them in the notes or QA doc as \"not run\" with the exact steps, and submit.
 - Subagents allowed: {{allow_subagents}}. Teams allowed: {{allow_teams}}.
 - For follow-up work outside this ticket's scope, call `ticket_create` rather than doing it here. If a follow-up needs this ticket's changes merged first, pass after_this=true so it waits.
 - When finished, call `ticket_submit_for_review` with a non-empty summary (required; an empty one is rejected) of what changed and how you verified it.
@@ -196,6 +197,17 @@ mod tests {
             allow_teams: false,
             screenshots: Vec::new(),
         }
+    }
+
+    #[test]
+    fn default_prompt_forbids_launching_apps() {
+        let out = render(DEFAULT_PROMPT, &vars());
+        assert!(
+            out.contains("Never open, launch, quit or relaunch any app"),
+            "{out}"
+        );
+        assert!(out.contains("--open"), "{out}");
+        assert!(out.contains("not run"), "{out}");
     }
 
     #[test]

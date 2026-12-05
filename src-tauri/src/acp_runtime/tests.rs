@@ -883,7 +883,9 @@ fn turn_end_with_a_background_task_running_is_not_sent_to_the_board() {
     };
     let before = ended(&f); // `ready` ran one turn already
     f.rt.prompt(&f.id, "wait for the tests").unwrap();
-    wait_for("turn sent", || prompt_texts(&f) == ["hi", "wait for the tests"]);
+    wait_for("turn sent", || {
+        prompt_texts(&f) == ["hi", "wait for the tests"]
+    });
     wait_for("turn settled", || f.rt.state(&f.id) == AcpTabState::Ready);
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(
@@ -1347,8 +1349,10 @@ fn resume_without_a_stored_session_does_nothing() {
 #[test]
 fn fresh_cursor_tab_starts_on_open_and_reports_its_models_without_a_prompt() {
     let f = fx_cursor(Script {
-        config: vec![json!({"id": "model", "name": "Model", "category": "model", "type": "select",
-            "currentValue": "composer-2.5", "options": [{"value": "composer-2.5", "name": "Composer 2.5"}]})],
+        config: vec![
+            json!({"id": "model", "name": "Model", "category": "model", "type": "select",
+            "currentValue": "composer-2.5", "options": [{"value": "composer-2.5", "name": "Composer 2.5"}]}),
+        ],
         ..Script::default()
     });
     assert!(f.rt.resume(&f.id), "a new Cursor tab warms up on open");
