@@ -172,7 +172,10 @@ export class ChatDrafts {
                   <span class="q-dot" aria-hidden="true"></span>
                   <span class="q-text" [title]="queuedText(m)">{{ queuedText(m) }}</span>
                   @if (m.sent) {
-                    <span class="q-actions"><span class="q-count" title="Claude reads it at its next step">waiting for Claude</span></span>
+                    <span class="q-actions">
+                      <span class="q-count" title="Claude reads it at its next step">waiting for Claude</span>
+                      <button type="button" class="q-now" title="Interrupt Claude and send this now" (click)="sendNow(m)">Send now</button>
+                    </span>
                   } @else {
                   <span class="q-actions">
                     <button type="button" class="q-icon q-remove" aria-label="Remove queued message" title="Remove" (click)="removeQueued(m)">
