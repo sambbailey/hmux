@@ -796,6 +796,12 @@ export class GitViewComponent implements OnDestroy {
   private toggleSelect(b: BranchDto, e: MouseEvent): void {
     const order = [...this.shownLocal(), ...this.shownTickets().map((x) => x.b)].filter((x) => this.selectable(x)).map((x) => x.name);
     const next = new Set(this.picked());
+    // The branch opened by a plain click is the implicit start of a new selection.
+    const open = this.selectedBranch();
+    if (!next.size && open && open !== b.name && order.includes(open)) {
+      next.add(open);
+      this.anchor ??= open;
+    }
     if (e.shiftKey && this.anchor && order.includes(this.anchor)) {
       const [i, j] = [order.indexOf(this.anchor), order.indexOf(b.name)];
       if (!e.ctrlKey && !e.metaKey) next.clear();
