@@ -70,7 +70,7 @@ import type { ResolvedTheme } from './theme';
     } @else {
       <div class="pane-body" [class.footed]="hasModel()">
         @for (k of [paneKey()]; track k) {
-          <hmx-terminal-pane #pane [agentId]="agent().id" [fontSize]="fontSize()" [theme]="theme()" />
+          <hmx-terminal-pane #pane [agentId]="agent().id" [fontSize]="fontSize()" [theme]="theme()" [active]="active()" />
         }
       </div>
     }
@@ -113,6 +113,8 @@ export class AgentCellComponent {
 
   readonly agent = input.required<AgentDto>();
   readonly focused = input(false);
+  /** Whether its terminal may take keyboard focus (only the focused cell of a group). */
+  readonly active = input(true);
   readonly paneKey = input('');
   readonly leadName = input<string | null>(null);
   readonly hasTeammates = input(false);

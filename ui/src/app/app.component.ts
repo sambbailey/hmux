@@ -14,13 +14,15 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { AcpSubagentDto, AgentDto, AgentKind, BgTaskDto, AgentToastEvent, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentKind, AgentToastEvent, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
 import { GitViewComponent } from './git/git-view.component';
 import { GitViewService, type GitTab } from './git/git-view.service';
 import { ModelChoice, ModelSwitcher } from './model';
 import { AgentCellComponent } from './agent-cell.component';
+import { GroupViewComponent } from './group-view.component';
+import { groupOf, leaves, neighbour, removeFromGroups, setRatio } from './group-layout';
 import { claudeLike, statusLabel } from './status';
 import { FileDropEvent, shellPaths } from './drop';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
@@ -75,7 +77,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
 
 @Component({
   selector: 'app-root',
-  imports: [AgentCellComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, NotificationsComponent],
+  imports: [AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, NotificationsComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   template: `
     @if (mac || workspace()) {
@@ -447,7 +449,28 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
           <div class="error">{{ e }}</div>
         }
         <div data-under style="display: contents" [attr.inert]="boardOpen() || settingsOpen() || usageHistoryOpen() || gitOpen() ? '' : null">
-          @if (selectedAgent(); as a) {
+          @if (activeGroup(); as g) {
+            <hmx-group-view
+              [group]="g"
+              [focusedId]="selectedId()!"
+              [agents]="workspace()!.agents"
+              [paneKey]="paneKeyFn"
+              [leadName]="leadNameFn"
+              [hasTeammates]="hasTeammatesFn"
+              [elapsed]="elapsedFn"
+              [waitingOnBg]="waitingOnBgFn"
+              [openSub]="openSubFn"
+              [fontSize]="settings().fontSize"
+              [theme]="resolvedTheme()"
+              [pathText]="tilde(workspace()!.path)"
+              [pathTitle]="workspace()!.path"
+              (focusCell)="onFocusCell($event)"
+              (ratioChange)="onRatioChange(g, $event)"
+              (login)="agentLogin($event)"
+              (closeSub)="closeSub()"
+              (messageLead)="messageViaLead($event.agent, $event.sub)"
+            />
+          } @else if (selectedAgent(); as a) {
             <hmx-agent-cell
               #cell
               [agent]="a"
@@ -760,6 +783,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly stripRef = viewChild<ElementRef<HTMLElement>>('strip');
   /** The mounted terminal pane: focus goes back to it when settings closes. */
   private readonly paneRef = viewChild<AgentCellComponent>('cell');
+  private readonly groupRef = viewChild(GroupViewComponent);
   private readonly injector = inject(Injector);
   private stripObserver: ResizeObserver | null = null;
   /** Title-bar menus for narrow windows: every tab, and the ⋯ overflow. */
@@ -857,6 +881,19 @@ export class AppComponent implements OnInit, OnDestroy {
       if (since != null) out[a.id] = since;
     }
     return out;
+  });
+  /**
+   * The split group the selected tab belongs to (its focused cell), if two or
+   * more of its members still exist. A non-member shows full-screen and leaves
+   * every group untouched.
+   */
+  readonly activeGroup = computed(() => {
+    const ws = this.workspace();
+    const id = this.selectedId();
+    const g = ws && id ? groupOf(ws.groups ?? [], id) : null;
+    if (!g || !ws) return null;
+    const live = new Set(ws.agents.map((a) => a.id));
+    return leaves(g.tree).filter((l) => live.has(l)).length >= 2 ? g : null;
   });
   readonly selectedAgent = computed(() => {
     const id = this.selectedId();
@@ -1016,7 +1053,7 @@ export class AppComponent implements OnInit, OnDestroy {
     let wasOpen = false;
     afterRenderEffect(() => {
       const open = this.settingsOpen() || this.paletteOpen() || this.boardOpen() || this.gitOpen();
-      if (wasOpen && !open) this.paneRef()?.focus();
+      if (wasOpen && !open) this.focusMain();
       wasOpen = open;
     });
     // Keep the selected tab in view when the strip overflows (⌘N, banners).
@@ -1530,12 +1567,6 @@ export class AppComponent implements OnInit, OnDestroy {
     for (const w of this.workspaces()) for (const a of w.agents) if (a.kind === 'acp' && a.acpAgent !== 'cursor') void this.bg.refresh(a.id);
   }
 
-  /** The background task whose panel is open in tab `a`, live from its list. */
-  protected bgOpenFor(a: AgentDto): BgTaskDto | null {
-    const o = this.bg.open();
-    return o && o.agentId === a.id ? this.bg.task(a.id, o.taskId) : null;
-  }
-
   /** The subagent whose transcript panel is open (agent id + subagent id). */
   private readonly openSub = signal<{ agentId: string; subId: string } | null>(null);
 
@@ -1644,7 +1675,7 @@ export class AppComponent implements OnInit, OnDestroy {
       () => {
         const pill = document.querySelector<HTMLElement>('hmx-usage-meter .pill');
         if (pill) pill.focus();
-        else this.paneRef()?.focus();
+        else this.focusMain();
       },
       { injector: this.injector },
     );
@@ -1803,6 +1834,33 @@ export class AppComponent implements OnInit, OnDestroy {
     return `${id}:${this.paneGen()[id] ?? 0}`;
   }
 
+  /** Hand the keyboard back to the focused cell's terminal. */
+  private focusMain(): void {
+    (this.groupRef() ?? this.paneRef())?.focus();
+  }
+
+  // Per-cell lookups handed to the group view (stable references).
+  protected readonly paneKeyFn = (id: string) => this.paneKey(id);
+  protected readonly leadNameFn = (a: AgentDto) => this.leadNameOf(a);
+  protected readonly hasTeammatesFn = (a: AgentDto) => this.hasTeammates(a);
+  protected readonly elapsedFn = (a: AgentDto) => this.elapsed(a);
+  protected readonly waitingOnBgFn = (a: AgentDto) => this.waitingOnBg(a);
+  protected readonly openSubFn = (a: AgentDto) => this.openSubFor(a);
+
+  /** The cell under the pointer or keyboard became the focused one. Idempotent: a click fires both pointerdown and focusin. */
+  protected onFocusCell(id: string): void {
+    if (this.selectedId() !== id) this.select(id);
+  }
+
+  /** A divider drag ended: apply the ratio locally, then save the groups. */
+  protected onRatioChange(g: GroupDto, e: { path: ('a' | 'b')[]; ratio: number }): void {
+    const ws = this.workspace();
+    if (!ws) return;
+    const groups = ws.groups.map((x) => (x.id === g.id ? { ...x, tree: setRatio(x.tree, e.path, e.ratio) } : x));
+    this.workspaces.update((l) => l.map((w) => (w.id === ws.id ? { ...w, groups } : w)));
+    this.api.setGroups(ws.id, groups).catch((err: unknown) => this.error.set(`Could not save layout: ${errText(err)}`));
+  }
+
   openMenu(ev: MouseEvent, agent: AgentDto): void {
     ev.preventDefault();
     this.menu
@@ -1818,7 +1876,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Hand the keyboard back to the terminal (after the model picker). */
   focusPane(): void {
-    this.paneRef()?.focus();
+    this.focusMain();
   }
 
   /** Tab menu → Model ▸: show that agent (its pane must be attached), then type `/model`. */
@@ -2103,10 +2161,19 @@ export class AppComponent implements OnInit, OnDestroy {
     const next = ws.agents[i + 1] ?? ws.agents[i - 1] ?? null;
     if (this.lastAgent[ws.id] === agentId) delete this.lastAgent[ws.id];
     if (this.editingId() === agentId) this.editingId.set(null);
+    // A grouped leaf hands focus to its neighbour in the group, chosen from
+    // the tree before the group is pruned below.
+    const tree = groupOf(ws.groups ?? [], agentId)?.tree;
+    const mate = tree ? neighbour(tree, agentId) : null;
+    const focusNext = mate && ws.agents.some((a) => a.id === mate) ? mate : (next?.id ?? null);
     this.workspaces.update((l) =>
-      l.map((w) => (w.id === ws.id ? { ...w, agents: w.agents.filter((a) => a.id !== agentId && a.parentId !== agentId) } : w)),
+      l.map((w) =>
+        w.id === ws.id
+          ? { ...w, agents: w.agents.filter((a) => a.id !== agentId && a.parentId !== agentId), groups: removeFromGroups(w.groups ?? [], agentId) }
+          : w,
+      ),
     );
-    if (this.selectedId() === agentId) this.select(ws.id === this.removingWs ? null : (next?.id ?? null));
+    if (this.selectedId() === agentId) this.select(ws.id === this.removingWs ? null : focusNext);
   }
 
   private patchAgent(agentId: string, patch: Partial<AgentDto>): void {

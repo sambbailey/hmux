@@ -11,6 +11,7 @@ class StubPane {
   agentId = input.required<string>();
   fontSize = input(13);
   theme = input('dark');
+  active = input(true);
   focus = vi.fn();
 }
 

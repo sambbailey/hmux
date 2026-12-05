@@ -19,6 +19,7 @@ beforeEach(() => localStorage.removeItem(NOTIFICATIONS_KEY));
 @Component({ selector: 'hmx-terminal-pane', template: '' })
 class StubPane {
   agentId = input.required<string>();
+  active = input(true);
   fontSize = input(13);
   theme = input('dark');
   focus = vi.fn();
@@ -78,6 +79,7 @@ function setup(
     revealWorkspace: vi.fn(async () => {}),
     pickFolder: vi.fn(async (): Promise<string | null> => null),
     setFocusedAgent: vi.fn(async () => {}),
+    setGroups: vi.fn(async () => {}),
     setOverlayOpen: vi.fn(async () => {}),
     removeAgent: vi.fn(async () => {}),
     renameAgent: vi.fn(async (id: string, name: string) => ({ id, name: name.trim(), status: 'running' })),
@@ -4004,5 +4006,129 @@ describe('background tasks of a Claude tab', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('split groups', () => {
+  const leaf = (agentId: string) => ({ type: 'leaf' as const, agentId });
+  const grouped = (tree?: unknown): StateDto => ({
+    workspaces: [
+      {
+        id: 'w1',
+        name: 'Scran',
+        path: '/x',
+        agents: [
+          { id: 'a1', name: 'agent 1', status: 'running' },
+          { id: 'a2', name: 'agent 2', status: 'idle' },
+          { id: 'a3', name: 'agent 3', status: 'idle' },
+        ],
+        groups: [{ id: 'g1', tree: (tree ?? { type: 'split', dir: 'row', ratio: 0.5, a: leaf('a1'), b: leaf('a2') }) as any }],
+      },
+    ],
+    selectedWorkspaceId: 'w1',
+  });
+  const stubs = (f: any) => f.debugElement.queryAll((d: any) => d.name === 'hmx-terminal-pane').map((d: any) => d.componentInstance as StubPane);
+  const cellEls = (f: any) => Array.from((f.nativeElement as HTMLElement).querySelectorAll('hmx-agent-cell')) as HTMLElement[];
+
+  it('selecting a member shows the group, selecting a non-member shows one cell and leaves groups unchanged', async () => {
+    const h = setup(grouped());
+    const f = await render();
+    const el = f.nativeElement as HTMLElement;
+    f.componentInstance.pickAgent('a1');
+    await settle(f);
+    expect(el.querySelector('hmx-group-view')).toBeTruthy();
+    expect(cellEls(f).length).toBe(2);
+    f.componentInstance.pickAgent('a3');
+    await settle(f);
+    expect(el.querySelector('hmx-group-view')).toBeNull();
+    expect(cellEls(f).length).toBe(1);
+    expect(h.api.setGroups).not.toHaveBeenCalled();
+    f.componentInstance.pickAgent('a2');
+    await settle(f);
+    expect(el.querySelector('hmx-group-view')).toBeTruthy();
+    f.destroy();
+  });
+
+  it('only the focused cell is an active pane', async () => {
+    setup(grouped());
+    const f = await render();
+    f.componentInstance.pickAgent('a2');
+    await settle(f);
+    expect(stubs(f).map((s: StubPane) => [s.agentId(), s.active()])).toEqual([['a1', false], ['a2', true]]);
+    f.destroy();
+  });
+
+  it('pointerdown on another cell focuses it, and repeated focus events are idempotent', async () => {
+    const h = setup(grouped());
+    const f = await render();
+    f.componentInstance.pickAgent('a1');
+    await settle(f);
+    const second = cellEls(f)[1];
+    second.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    second.dispatchEvent(new Event('focusin', { bubbles: true }));
+    second.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('a2');
+    expect(stubs(f).map((s: StubPane) => s.active())).toEqual([false, true]);
+    // the app itself never reports focus; only the focused terminal pane does
+    expect(h.api.setFocusedAgent).not.toHaveBeenCalled();
+    f.destroy();
+  });
+
+  it('restarting one member remounts only that member', async () => {
+    setup(grouped());
+    const f = await render();
+    f.componentInstance.pickAgent('a1');
+    await settle(f);
+    const [p1, p2] = stubs(f);
+    await f.componentInstance.onMenuAction('restart', { id: 'a2', name: 'agent 2', status: 'idle' });
+    await settle(f);
+    const [q1, q2] = stubs(f);
+    expect(q1).toBe(p1);
+    expect(q2).not.toBe(p2);
+    f.destroy();
+  });
+
+  it('removing the focused leaf focuses its neighbour before the group is pruned', async () => {
+    const tree = { type: 'split', dir: 'row', ratio: 0.5, a: leaf('a1'), b: { type: 'split', dir: 'col', ratio: 0.5, a: leaf('a2'), b: leaf('a3') } };
+    const h = setup(grouped(tree));
+    const f = await render();
+    f.componentInstance.pickAgent('a1');
+    await settle(f);
+    h['removed']({ agentId: 'a1' });
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('a2');
+    expect((f.nativeElement as HTMLElement).querySelector('hmx-group-view')).toBeTruthy();
+    expect(cellEls(f).length).toBe(2);
+    // removing one of the last two dissolves the group: neighbour still takes focus
+    h['removed']({ agentId: 'a2' });
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('a3');
+    expect((f.nativeElement as HTMLElement).querySelector('hmx-group-view')).toBeNull();
+    expect(cellEls(f).length).toBe(1);
+    f.destroy();
+  });
+
+  it('a stale group member that no longer exists does not crash and shows no group', async () => {
+    setup(grouped({ type: 'split', dir: 'row', ratio: 0.5, a: leaf('a1'), b: leaf('ghost') }));
+    const f = await render();
+    f.componentInstance.pickAgent('a1');
+    await settle(f);
+    expect(cellEls(f).length).toBe(1);
+    f.destroy();
+  });
+
+  it('a ratio change is applied locally and saved with setGroups', async () => {
+    const h = setup(grouped());
+    const f = await render();
+    f.componentInstance.pickAgent('a1');
+    await settle(f);
+    f.debugElement.query((d: any) => d.name === 'hmx-group-view').componentInstance.ratioChange.emit({ path: [], ratio: 0.3 });
+    await settle(f);
+    expect(h.api.setGroups).toHaveBeenCalledTimes(1);
+    const [ws, groups] = h.api.setGroups.mock.calls[0] as unknown as [string, any[]];
+    expect(ws).toBe('w1');
+    expect(groups[0].tree.ratio).toBe(0.3);
+    f.destroy();
   });
 });
