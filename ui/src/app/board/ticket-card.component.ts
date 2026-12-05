@@ -41,6 +41,8 @@ export function ticketDot(t: Pick<TicketDto, 'state'>): string {
     <div class="title">{{ ticket().title }}</div>
     @if (ticket().state === 'blocked') {
       <div class="line needs">Needs you{{ ticket().blockedDetail ? ' — ' + ticket().blockedDetail : '' }}</div>
+    } @else if (ticket().state === 'review' && ticket().reviewQueuePosition; as q) {
+      <div class="line reviewing queued">In review queue · #{{ q }}</div>
     } @else if (reviewing()) {
       <div class="line reviewing">Reviewing…{{ round() > 1 ? ' round ' + round() + '/' + rounds() : '' }}</div>
     } @else if (ticket().state === 'review' && ticket().lastError; as e) {
