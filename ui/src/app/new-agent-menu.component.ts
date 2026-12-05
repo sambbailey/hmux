@@ -18,7 +18,7 @@ interface Entry {
 
 /** The + menu's entries (the shortcuts are handled by the app's keydown). */
 const ENTRIES: Entry[] = [
-  { kind: 'acp', label: 'Claude', hint: '' },
+  { kind: 'acp', label: 'Claude', hint: '⌥⌘T' },
   { kind: 'claude', label: 'Claude Code', hint: '⌘T' },
   { kind: 'shell', label: 'Terminal', hint: '⇧⌘T' },
 ];

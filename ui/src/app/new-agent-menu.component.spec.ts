@@ -43,7 +43,7 @@ describe('NewAgentMenuComponent', () => {
     await open();
     expect(panel()!.querySelector('.head')!.textContent).toBe('Agents');
     expect(rows().map((r) => r.querySelector('.label')!.textContent)).toEqual(['Claude', 'Claude Code', 'Terminal']);
-    expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['', '⌘T', '⇧⌘T']);
+    expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌥⌘T', '⌘T', '⇧⌘T']);
     expect(rows()[0].querySelector('svg.ic-claude')).not.toBeNull();
     expect(rows()[0].querySelector('.ic-term')).toBeNull();
     expect(rows()[0].querySelector('.hmx-tag')).toBeNull();
