@@ -848,6 +848,61 @@ fn turn_ended_not_fired_when_queue_continues() {
     assert_eq!(n, 1, "{:?}", ticket_events(&f));
 }
 
+// A turn that ends while the agent's own background command (a test run) is
+// still going is the agent waiting, not stopping: the board must not hear it,
+// or it nudges and then blocks the ticket "stopped without finishing" (T-75).
+// Needs macOS's /usr/sbin/lsof; CI's Linux runner has none there.
+#[cfg(target_os = "macos")]
+#[test]
+fn turn_end_with_a_background_task_running_is_not_sent_to_the_board() {
+    use std::os::unix::process::CommandExt;
+    let f = fx(cfg_script());
+    ready(&f);
+    let dir = std::env::temp_dir().join(format!("hmux-bgturn-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tk1.output");
+    let mut child = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg("echo up; sleep 30")
+        .stdout(std::fs::File::create(&path).unwrap())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let gen = lock(&f.rt.0.tabs)[&f.id].conn.as_ref().unwrap().gen;
+    f.rt.on_message(&f.id, gen, &update("sess-1", json!({"sessionUpdate": "tool_call", "toolCallId": "b1",
+        "_meta": {"claudeCode": {"toolName": "Bash"}}, "rawInput": {"command": "npm test", "run_in_background": true}})));
+    f.rt.on_message(&f.id, gen, &update("sess-1", json!({"sessionUpdate": "tool_call_update", "toolCallId": "b1", "status": "completed",
+        "rawOutput": format!("Command running in background with ID: tk1. Output is being written to: {}", path.display())})));
+    assert_eq!(f.rt.bg_running(&f.id), 1);
+
+    let ended = |f: &Fx| {
+        ticket_events(f)
+            .iter()
+            .filter(|e| e.starts_with("turn_ended"))
+            .count()
+    };
+    let before = ended(&f); // `ready` ran one turn already
+    f.rt.prompt(&f.id, "wait for the tests").unwrap();
+    wait_for("turn sent", || prompt_texts(&f) == ["hi", "wait for the tests"]);
+    wait_for("turn settled", || f.rt.state(&f.id) == AcpTabState::Ready);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        ended(&f),
+        before,
+        "waiting on a running background task is not a stop: {:?}",
+        ticket_events(&f)
+    );
+
+    // Once nothing runs any more, a finished turn is told to the board as before.
+    f.rt.stop_bg_task(&f.id, "tk1").unwrap();
+    let _ = child.wait();
+    f.rt.bg_poll();
+    assert_eq!(f.rt.bg_running(&f.id), 0);
+    f.rt.prompt(&f.id, "and now?").unwrap();
+    wait_for("turn end", || ended(&f) == before + 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn sink_sees_cancelled_permission_close_once() {
     let f = fx(Script {

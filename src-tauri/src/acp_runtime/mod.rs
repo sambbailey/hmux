@@ -882,7 +882,15 @@ impl AcpRuntime {
                 TicketNote::TurnEnded {
                     agent_id,
                     cancelled,
-                } => self.0.sink.turn_ended(&agent_id, cancelled),
+                } => {
+                    // A turn that ends while the agent's own background command
+                    // (a test run) still goes is the agent waiting, not stopping:
+                    // the board would nudge it and then block its ticket. Claude
+                    // Code starts a new turn when the command finishes.
+                    if cancelled || self.bg_running(&agent_id) == 0 {
+                        self.0.sink.turn_ended(&agent_id, cancelled)
+                    }
+                }
                 TicketNote::PermissionOpened(id) => self.0.sink.permission_opened(&id),
                 TicketNote::PermissionClosed(id) => self.0.sink.permission_closed(&id),
                 TicketNote::TabExited { agent_id, error } => {
