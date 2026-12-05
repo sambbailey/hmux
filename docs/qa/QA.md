@@ -94,6 +94,23 @@ Checked by hand against the real `cursor-agent acp` (2026.11.x, script, no app):
 6. Start hmux Dev with `cursor-agent` off `PATH` (and no `~/.local/bin/cursor-agent`): Cursor page shows the not-installed message and keeps the saved model selectable.
 7. `cursor-agent logout`: Cursor page shows the login hint.
 
+## Split groups (T-77), 2026-12-05
+Automated: group model and `set_groups` validation (cargo), layout logic, group view, drag into groups, focused-cell routing (UI specs). Not run in the app (ticket agents must not launch apps). Checks to run in hmux Dev:
+1. Build a 1+2 layout (drag a tab onto a cell's edge, then another onto the other cell's edge) and a 2×2 layout. Each cell shows its own terminal or chat, status line and footer; the focused cell has the accent outline.
+2. Strip cluster: group members sit together in a labelled cluster, visibly distinct from solo tabs in dark, light and Nord. ⌘1-9 and the tab list follow the displayed (clustered) order.
+3. Drag a member out onto the strip: it becomes a solo tab; a pair dissolves back to two solo tabs.
+4. Drop refusals: a 5th tab onto a full 2×2 group, and a subagent tab onto any cell or tab, change nothing (no group saved).
+5. Restart one member (⌘R / menu): only that cell remounts; the others keep their scrollback.
+6. Close the focused member (⌘W): that agent closes, focus moves to its neighbour, the group shrinks; closing one of a pair leaves two solo tabs.
+7. A Claude tab's subagent opened inside a cell shows its panel in that cell only; the other cells are unaffected.
+8. Drag a divider, quit and relaunch: ratios are kept. After a drag, every terminal's size is correct (type `stty size` or resize a full-screen app in each cell).
+9. Finder file drop with a group on screen: the escaped paths are typed into the focused cell's agent, not the others.
+10. Notifications and "Needs you" banners are suppressed only for the focused cell's agent; a needs-you in an unfocused cell still notifies.
+11. Model / effort pickers in an unfocused cell: after picking, that cell becomes focused and its terminal has the keyboard.
+12. ⌘K, the Board's open-tab and notification clicks on a grouped agent show its group focused on that agent. Opening Board / Git / Settings or switching project and back restores the group with the same focused cell.
+13. Escape during a tab drag cancels only the drag (an open palette stays open).
+14. **Background-task panel is global:** `bg.open` is one value, so only one background-task panel is open at a time across all cells (opening one in another cell closes the first). Expected, not a bug.
+
 ## Fixed (re-verify on the next run)
 | ID | Fix |
 |---|---|

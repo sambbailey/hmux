@@ -335,7 +335,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
               </button>
               @if (tabListOpen()) {
                 <div class="hmx-pop tb-menu tlist" role="menu" aria-label="All tabs">
-                  @for (a of top(w.agents); track a.id; let i = $index) {
+                  @for (a of shownTabs(w.agents); track a.id; let i = $index) {
                     <button type="button" role="menuitem" class="tb-mi" [class.on]="a.id === selectedId()" (click)="tabListOpen.set(false); pickLead(a)">
                       <hmx-agent-icon [agent]="a" [connecting]="false" />
                       <span class="tb-mn">{{ a.name }}</span>
@@ -1894,24 +1894,34 @@ export class AppComponent implements OnInit, OnDestroy {
     const groups = this.workspace()?.groups ?? [];
     const out: { key: string; grouped: boolean; members: { a: AgentDto; i: number }[] }[] = [];
     const seen = new Set<string>();
-    tops.forEach((a, i) => {
+    // `i` is the displayed position (what ⌘N and the tab list number), not the list index.
+    let shown = 0;
+    tops.forEach((a) => {
       if (seen.has(a.id)) return;
       const g = groupOf(groups, a.id);
       const members = g
         ? leaves(g.tree).flatMap((id) => {
-            const j = tops.findIndex((t) => t.id === id);
-            return j >= 0 ? [{ a: tops[j], i: j }] : [];
+            const t = tops.find((x) => x.id === id);
+            return t ? [{ a: t, i: -1 }] : [];
           })
         : [];
       if (g && members.length >= 2) {
-        members.forEach((m) => seen.add(m.a.id));
+        members.forEach((m) => {
+          seen.add(m.a.id);
+          m.i = shown++;
+        });
         out.push({ key: g.id, grouped: true, members });
       } else {
         seen.add(a.id);
-        out.push({ key: a.id, grouped: false, members: [{ a, i }] });
+        out.push({ key: a.id, grouped: false, members: [{ a, i: shown++ }] });
       }
     });
     return out;
+  }
+
+  /** Top-level tabs in the order the strip shows them (group members together). */
+  protected shownTabs(agents: AgentDto[]): AgentDto[] {
+    return this.stripItems(agents).flatMap((it) => it.members.map((m) => m.a));
   }
 
   protected dragName(id: string): string {
@@ -2134,7 +2144,7 @@ export class AppComponent implements OnInit, OnDestroy {
       const ws = this.workspaces()[s.index];
       if (ws) this.pickWorkspace(ws.id);
     } else {
-      const agent = topLevel(this.workspace()?.agents ?? [])[s.index];
+      const agent = this.shownTabs(this.workspace()?.agents ?? [])[s.index];
       if (agent) this.pickAgent(agent.id);
     }
   };

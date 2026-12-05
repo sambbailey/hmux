@@ -81,9 +81,9 @@ import type { ResolvedTheme } from './theme';
           @if (hasCtx()) {
             <hmx-ctx-meter [agent]="agent()" />
           }
-          <hmx-model-picker [agent]="agent()" (picked)="focus()" />
+          <hmx-model-picker [agent]="agent()" (picked)="pickerDone()" />
           @if (hasEffort()) {
-            <hmx-effort-picker [agent]="agent()" (picked)="focus()" />
+            <hmx-effort-picker [agent]="agent()" (picked)="pickerDone()" />
           }
         </div>
       </div>
@@ -148,5 +148,11 @@ export class AgentCellComponent {
   /** Hand the keyboard back to the terminal (after a picker). A no-op for a chat cell: it has no pane handle, and the composer keeps its own DOM focus. */
   focus(): void {
     this.pane()?.focus();
+  }
+
+  /** A model/effort picker closed: make this the focused cell, then give it the keyboard (the terminal only takes focus once active). */
+  pickerDone(): void {
+    this.focusCell.emit();
+    setTimeout(() => this.focus());
   }
 }

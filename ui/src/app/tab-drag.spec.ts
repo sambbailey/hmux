@@ -93,6 +93,20 @@ describe('TabDrag', () => {
     expect(drops).toEqual([]);
   });
 
+  it('Escape during a drag does not reach other keydown handlers; with no drag it does', () => {
+    const seen = vi.fn();
+    document.body.addEventListener('keydown', seen);
+    drag.start('a', down(0, 0));
+    move(20, 0);
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(seen).not.toHaveBeenCalled();
+    expect(drag.state()).toBeNull();
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(seen).toHaveBeenCalledTimes(1);
+    document.body.removeEventListener('keydown', seen);
+    up(20, 0);
+  });
+
   it('swallows the click that follows a drag', () => {
     const btn = document.createElement('button');
     document.body.appendChild(btn);

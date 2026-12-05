@@ -4226,4 +4226,129 @@ describe('split groups', () => {
       f.destroy();
     });
   });
+  describe('per-pane actions', () => {
+    const press = (init: KeyboardEventInit) => {
+      const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+      document.body.dispatchEvent(ev);
+      return ev;
+    };
+    // strip order differs from list order: a3 is pulled between... group of a1+a3 sits at a1
+    const spread = (): StateDto => {
+      const s = grouped({ type: 'split', dir: 'row', ratio: 0.5, a: leaf('a1'), b: leaf('a3') });
+      return s;
+    };
+
+    it('a file drop writes to the focused cell\'s agent', async () => {
+      const h = setup(grouped());
+      const f = await render();
+      f.componentInstance.pickAgent('a1');
+      await settle(f);
+      f.debugElement.query((d: any) => d.name === 'hmx-group-view').componentInstance.focusCell.emit('a2');
+      await settle(f);
+      h['drop']({ type: 'drop', paths: ['/x/a b.png'] });
+      await settle(f);
+      expect(h.api.writePane).toHaveBeenCalledTimes(1);
+      expect(h.api.writePane).toHaveBeenCalledWith('a2', '/x/a\\ b.png ');
+      f.destroy();
+    });
+
+    it('a picker in an unfocused cell focuses that cell first', async () => {
+      const st = grouped();
+      st.workspaces[0].agents[0] = { id: 'a1', name: 'agent 1', status: 'running', kind: 'claude' } as any;
+      st.workspaces[0].agents[1] = { id: 'a2', name: 'agent 2', status: 'idle', kind: 'claude' } as any;
+      setup(st);
+      const f = await render();
+      f.componentInstance.pickAgent('a1');
+      await settle(f);
+      const cells = f.debugElement.queryAll((d: any) => d.name === 'hmx-agent-cell');
+      const second = cells.find((c: any) => c.componentInstance.agent().id === 'a2')!;
+      const spy = vi.spyOn(second.componentInstance, 'focus');
+      second.componentInstance.pickerDone();
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      expect(spy).toHaveBeenCalled();
+      f.destroy();
+    });
+
+    it('⌘N follows the displayed strip order (group members pulled together)', async () => {
+      // list order a1 a2 a3, group {a1,a3}: strip shows a1 a3 a2
+      setup(spread());
+      const f = await render();
+      press({ code: 'Digit2', metaKey: true });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a3');
+      press({ code: 'Digit3', metaKey: true });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      f.destroy();
+    });
+
+    it('⌘1 on a grouped tab shows its group focused on that tab', async () => {
+      setup(grouped());
+      const f = await render();
+      f.componentInstance.pickAgent('a3');
+      await settle(f);
+      press({ code: 'Digit2', metaKey: true });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      expect((f.nativeElement as HTMLElement).querySelector('hmx-group-view')).toBeTruthy();
+      expect(f.debugElement.query((d: any) => d.name === 'hmx-group-view').componentInstance.focusedId()).toBe('a2');
+      f.destroy();
+    });
+
+    it('focusAgent (Board openTab) on a grouped tab shows its group focused on it', async () => {
+      setup(grouped());
+      const f = await render();
+      f.componentInstance.pickAgent('a3');
+      await settle(f);
+      f.componentInstance.focusAgent('a2');
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      expect(f.debugElement.query((d: any) => d.name === 'hmx-group-view').componentInstance.focusedId()).toBe('a2');
+      f.destroy();
+    });
+
+    it('⌘W closes the focused cell\'s agent and the pair dissolves onto its neighbour', async () => {
+      const h = setup(grouped());
+      const f = await render();
+      f.componentInstance.pickAgent('a1');
+      await settle(f);
+      f.debugElement.query((d: any) => d.name === 'hmx-group-view').componentInstance.focusCell.emit('a2');
+      await settle(f);
+      const spy = vi.spyOn(f.componentInstance, 'closeTab');
+      press({ code: 'KeyW', metaKey: true });
+      await settle(f);
+      expect(spy).toHaveBeenCalledWith(expect.objectContaining({ id: 'a2' }));
+      h['removed']({ agentId: 'a2' });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a1');
+      expect((f.nativeElement as HTMLElement).querySelector('hmx-group-view')).toBeNull();
+      f.destroy();
+    });
+
+    it('opening Board then switching project and back restores the group with the same focus', async () => {
+      const st = grouped();
+      st.workspaces.push({ id: 'w2', name: 'Other', path: '/y', agents: [{ id: 'b1', name: 'b', status: 'idle' }], groups: [] } as any);
+      setup(st);
+      const f = await render();
+      f.componentInstance.pickAgent('a1');
+      await settle(f);
+      f.debugElement.query((d: any) => d.name === 'hmx-group-view').componentInstance.focusCell.emit('a2');
+      await settle(f);
+      f.componentInstance.toggleBoard();
+      await settle(f);
+      f.componentInstance.toggleBoard();
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      f.componentInstance.pickWorkspace('w2');
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('b1');
+      f.componentInstance.pickWorkspace('w1');
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      const gv = f.debugElement.query((d: any) => d.name === 'hmx-group-view');
+      expect(gv.componentInstance.focusedId()).toBe('a2');
+      f.destroy();
+    });
+  });
 });

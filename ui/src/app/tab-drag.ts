@@ -59,7 +59,11 @@ export class TabDrag {
     const up = (e: MouseEvent) => finish(active ? this.hit(e.clientX, e.clientY) : null);
     const abort = () => finish(null);
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') abort();
+      if (e.key !== 'Escape') return;
+      // Only the drag takes this Escape: palettes and overlays stay open.
+      e.preventDefault();
+      e.stopPropagation();
+      abort();
     };
     const cleanup = () => {
       window.removeEventListener('pointermove', move);
