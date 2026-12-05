@@ -371,6 +371,10 @@ export interface SettingsDto {
   agentFolders: 'same' | 'lead' | 'always';
   /** Permission mode Claude tabs start in (the last one picked in a tab's footer); `default` = Manual. */
   claudeMode?: string;
+  /** Model new Cursor tabs start on (a cursor-agent model id); absent or null = Auto. */
+  cursorModel?: string | null;
+  /** Mode new Cursor tabs start in: `agent`, `plan` or `ask`. */
+  cursorMode?: string;
   /** The effort last picked in a Claude tab. */
   claudeEffort?: string;
   /** Compact a Claude tab's conversation by itself when its context reaches the threshold. */

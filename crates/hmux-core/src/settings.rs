@@ -26,6 +26,9 @@ pub const CLAUDE_MODES: [&str; 5] = [
 ];
 /// Manual: ask before every tool use.
 pub const DEFAULT_CLAUDE_MODE: &str = "default";
+/// Cursor tab modes (the cursor-agent ACP `session/set_mode` ids).
+pub const CURSOR_MODES: [&str; 3] = ["agent", "plan", "ask"];
+pub const DEFAULT_CURSOR_MODE: &str = "agent";
 /// Where a Claude tab's subagents work: `same` folder as the lead, its own
 /// worktree for `lead` only, or `always` a worktree per agent.
 pub const AGENT_FOLDERS: [&str; 3] = ["same", "lead", "always"];
@@ -76,6 +79,12 @@ pub struct Settings {
     /// Permission mode Claude (ACP) tabs start in, one of [`CLAUDE_MODES`].
     /// The last mode picked in a Claude tab's footer.
     pub claude_mode: String,
+    /// Model new Cursor tabs start on (an opaque cursor-agent model id);
+    /// `None` = Auto. Never applies to Claude tabs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor_model: Option<String>,
+    /// Mode new Cursor tabs start in, one of [`CURSOR_MODES`].
+    pub cursor_mode: String,
     /// Which folder Claude tab subagents work in, one of [`AGENT_FOLDERS`].
     pub agent_folders: String,
     /// The effort last picked, remembered like `claude_mode`.
@@ -109,6 +118,8 @@ impl Default for Settings {
             usage_poll_mins: DEFAULT_USAGE_POLL_MINS,
             agent_teams: false,
             claude_mode: DEFAULT_CLAUDE_MODE.into(),
+            cursor_model: None,
+            cursor_mode: DEFAULT_CURSOR_MODE.into(),
             agent_folders: DEFAULT_AGENT_FOLDERS.into(),
             claude_effort: None,
             auto_compact: true,
@@ -152,6 +163,25 @@ fn check_claude_mode(m: &str) -> anyhow::Result<()> {
         return Err(anyhow!("unknown Claude permission mode {m}"));
     }
     Ok(())
+}
+
+fn check_cursor_mode(m: &str) -> anyhow::Result<()> {
+    if !CURSOR_MODES.contains(&m) {
+        return Err(anyhow!("unknown Cursor mode {m}"));
+    }
+    Ok(())
+}
+
+fn check_cursor_model(m: Option<&str>) -> anyhow::Result<()> {
+    match m {
+        Some(v) if v.is_empty() || v.chars().any(char::is_whitespace) => {
+            Err(anyhow!("Cursor model must not contain whitespace"))
+        }
+        Some(v) if v.chars().count() > MAX_PICK_LEN => Err(anyhow!(
+            "Cursor model must be at most {MAX_PICK_LEN} characters"
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn check_theme(t: &str) -> anyhow::Result<()> {
@@ -200,6 +230,8 @@ impl Settings {
         check_default_model(self.default_model.as_deref())?;
         check_usage_poll_mins(self.usage_poll_mins)?;
         check_claude_mode(&self.claude_mode)?;
+        check_cursor_mode(&self.cursor_mode)?;
+        check_cursor_model(self.cursor_model.as_deref())?;
         check_agent_folders(&self.agent_folders)?;
         check_theme(&self.theme)?;
         check_pick(self.claude_effort.as_deref())?;
@@ -213,6 +245,10 @@ impl Settings {
         self.default_model = self.default_model.filter(|m| !m.trim().is_empty());
         self.claude_effort = self
             .claude_effort
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
+        self.cursor_model = self
+            .cursor_model
             .map(|m| m.trim().to_string())
             .filter(|m| !m.is_empty());
         self.validate()?;
@@ -242,6 +278,16 @@ impl Settings {
         }
         if check_claude_mode(&s.claude_mode).is_err() {
             s.claude_mode = d.claude_mode;
+        }
+        s.cursor_model = s
+            .cursor_model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
+        if check_cursor_model(s.cursor_model.as_deref()).is_err() {
+            s.cursor_model = None;
+        }
+        if check_cursor_mode(&s.cursor_mode).is_err() {
+            s.cursor_mode = d.cursor_mode;
         }
         if check_agent_folders(&s.agent_folders).is_err() {
             s.agent_folders = d.agent_folders;
@@ -323,6 +369,86 @@ mod tests {
     }
 
     #[test]
+    fn cursor_defaults_are_auto_and_agent() {
+        let s = Settings::default();
+        assert_eq!(s.cursor_model, None);
+        assert_eq!(s.cursor_mode, "agent");
+        assert!(!serde_json::to_string(&s).unwrap().contains("cursorModel"));
+    }
+
+    #[test]
+    fn old_settings_file_without_cursor_fields_loads_with_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, r#"{"sound":false}"#).unwrap();
+        let s = Settings::load(&p);
+        assert!(!s.sound);
+        assert_eq!(s.cursor_model, None);
+        assert_eq!(s.cursor_mode, "agent");
+    }
+
+    #[test]
+    fn cursor_mode_rejects_unknown_modes_and_bad_one_falls_back_alone() {
+        for m in CURSOR_MODES {
+            let s = Settings {
+                cursor_mode: m.into(),
+                ..Settings::default()
+            };
+            assert!(s.validate().is_ok(), "{m}");
+        }
+        assert!(Settings {
+            cursor_mode: "yolo".into(),
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(
+            &p,
+            r#"{"cursorMode":"yolo","cursorModel":"gpt-5","sound":false}"#,
+        )
+        .unwrap();
+        let s = Settings::load(&p);
+        assert_eq!(s.cursor_mode, "agent");
+        assert_eq!(s.cursor_model.as_deref(), Some("gpt-5"));
+        assert!(!s.sound);
+        std::fs::write(&p, r#"{"cursorMode":"plan"}"#).unwrap();
+        assert_eq!(Settings::load(&p).cursor_mode, "plan");
+    }
+
+    #[test]
+    fn cursor_model_rejects_whitespace_and_newlines() {
+        for bad in ["a b", "a\nb", "a\tb"] {
+            let s = Settings {
+                cursor_model: Some(bad.into()),
+                ..Settings::default()
+            };
+            assert!(s.validate().is_err(), "{bad:?}");
+        }
+        let long = Settings {
+            cursor_model: Some("x".repeat(MAX_PICK_LEN + 1)),
+            ..Settings::default()
+        };
+        assert!(long.validate().is_err());
+        let ok = Settings {
+            cursor_model: Some("gpt-5[reasoning=high]".into()),
+            ..Settings::default()
+        };
+        assert!(ok.validate().is_ok());
+        // Blank is Auto.
+        let blank = Settings {
+            cursor_model: Some("  ".into()),
+            ..Settings::default()
+        };
+        assert_eq!(blank.normalized().unwrap().cursor_model, None);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, r#"{"cursorModel":"a b"}"#).unwrap();
+        assert_eq!(Settings::load(&p).cursor_model, None);
+    }
+
+    #[test]
     fn agent_folders_defaults_and_normalises() {
         assert_eq!(Settings::default().agent_folders, "same");
         let dir = tempfile::tempdir().unwrap();
@@ -399,7 +525,7 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark"})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark"})
         );
     }
 
@@ -522,6 +648,8 @@ mod tests {
             usage_poll_mins: 5,
             agent_teams: true,
             claude_mode: "acceptEdits".into(),
+            cursor_model: Some("gpt-5".into()),
+            cursor_mode: "plan".into(),
             agent_folders: "always".into(),
             claude_effort: Some("high".into()),
             auto_compact: false,
