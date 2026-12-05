@@ -113,6 +113,8 @@ struct Seen {
     cwds: Vec<(String, std::path::PathBuf)>,
     /// Params of every `_session/steering`, in order.
     steers: Vec<Value>,
+    /// The ACP agent each launch asked for, in order.
+    launch_agents: Vec<String>,
 }
 
 struct Fake {
@@ -467,8 +469,9 @@ fn launcher(script: Script) -> (Launcher, Fake) {
         launches: launches.clone(),
         killed: killed.clone(),
     };
-    let l: Launcher = Arc::new(move |agent: &str, cwd: &Path| {
+    let l: Launcher = Arc::new(move |agent: &str, cwd: &Path, acp: &str| {
         launches.fetch_add(1, Ordering::SeqCst);
+        lock(&seen).launch_agents.push(acp.to_string());
         lock(&seen)
             .cwds
             .push((agent.to_string(), cwd.to_path_buf()));
@@ -1017,6 +1020,122 @@ fn auth_required_sets_not_logged_in_without_alert() {
     assert!(banners.is_empty(), "{banners:?}");
 }
 
+/// A fixture whose only tab is a Cursor tab.
+fn fx_cursor(script: Script) -> Fx {
+    let f = fx(script);
+    {
+        let mut store = lock(&f.core.store);
+        let a = store.agent_mut(&AgentId(f.id.clone())).unwrap();
+        a.acp.as_mut().unwrap().agent = "cursor".into();
+    }
+    f
+}
+
+#[test]
+fn cursor_tab_launches_cursor_spec_not_claude_adapter() {
+    let f = fx_cursor(Script::default());
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    let seen = lock(&f.fake.seen);
+    assert_eq!(seen.launch_agents, ["cursor"]);
+    // No Claude `_meta`, no hmux MCP server, no Claude mode id.
+    let p = seen.session_params.as_ref().unwrap();
+    assert_eq!(p["_meta"], json!({}));
+    assert_eq!(p["mcpServers"], json!([]));
+    assert!(!seen.methods.iter().any(|m| m == "session/set_mode"));
+}
+
+#[test]
+fn claude_tab_dispatch_unchanged() {
+    let f = fx(Script::default());
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    let seen = lock(&f.fake.seen);
+    assert_eq!(seen.launch_agents, ["claude"]);
+    assert!(seen.methods.iter().any(|m| m == "session/set_mode"));
+    assert_eq!(
+        seen.session_params.as_ref().unwrap()["_meta"]["claudeCode"]["options"]["settingSources"],
+        json!([])
+    );
+}
+
+#[test]
+fn missing_cursor_agent_sets_cursor_not_installed_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::at(dir.path());
+    paths.ensure().unwrap();
+    let mut store = Store::load(&paths.store).unwrap();
+    let ws = store.add_workspace("p", dir.path()).unwrap().0;
+    let id = store.add_acp_agent(&ws, None, "cursor").unwrap().0;
+    let core = Arc::new(CoreState::new(
+        store,
+        paths,
+        Box::new(RecNotify(Arc::new(Banners::default()))),
+    ));
+    let l: Launcher = Arc::new(|_: &str, _: &Path, a: &str| {
+        assert_eq!(a, "cursor");
+        Err(LaunchError::CursorNotInstalled)
+    });
+    let rt = AcpRuntime::new(core, Arc::new(RecSink::default()), l);
+    rt.prompt(&id, "hi").unwrap();
+    assert_eq!(rt.state(&id), AcpTabState::CursorNotInstalled);
+    // Installing it later recovers on the next message, no restart.
+    rt.prompt(&id, "again").unwrap();
+    assert_eq!(rt.state(&id), AcpTabState::CursorNotInstalled);
+}
+
+#[test]
+fn cursor_logged_out_is_not_logged_in_state() {
+    let f = fx_cursor(Script {
+        logged_out: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("not logged in", || {
+        f.rt.state(&f.id) == AcpTabState::NotLoggedIn
+    });
+}
+
+#[test]
+fn cursor_lead_rejects_subagent_spawn() {
+    let f = fx_cursor(Script::default());
+    assert_eq!(
+        f.rt.spawn_subagent(&f.id, Some("x"), "go", None)
+            .unwrap_err(),
+        AcpError::NotSupported
+    );
+    assert_eq!(
+        f.rt.spawn_member(&f.id, "go", tm_opts("alpha"))
+            .unwrap_err(),
+        AcpError::NotSupported
+    );
+    assert!(f.rt.subagents(&f.id).is_empty());
+}
+
+#[test]
+fn cursor_tab_without_steering_capability_queues_midturn_message() {
+    let f = fx_cursor(Script {
+        hang: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.prompt(&f.id, "second").unwrap();
+    assert_eq!(queued_texts(&f), ["second"]);
+    assert!(lock(&f.fake.seen).steers.is_empty());
+}
+
+#[test]
+fn claude_account_change_leaves_cursor_tabs_alone() {
+    let f = fx_cursor(Script::default());
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    let n = lock(&f.fake.seen).launch_agents.len();
+    f.rt.reload_all();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(lock(&f.fake.seen).launch_agents.len(), n, "not reloaded");
+}
+
 #[test]
 fn claude_not_installed_is_its_own_state() {
     let dir = tempfile::tempdir().unwrap();
@@ -1030,7 +1149,7 @@ fn claude_not_installed_is_its_own_state() {
         paths,
         Box::new(RecNotify(Arc::new(Banners::default()))),
     ));
-    let l: Launcher = Arc::new(|_: &str, _: &Path| Err(LaunchError::ClaudeNotInstalled));
+    let l: Launcher = Arc::new(|_: &str, _: &Path, _: &str| Err(LaunchError::ClaudeNotInstalled));
     let rt = AcpRuntime::new(core, Arc::new(RecSink::default()), l);
     rt.prompt(&id, "hi").unwrap();
     assert_eq!(rt.state(&id), AcpTabState::ClaudeNotInstalled);
@@ -1176,7 +1295,7 @@ fn real_adapter_answers_a_prompt() {
     ));
     let sink = Arc::new(RecSink::default());
     let adapter = std::path::PathBuf::from(adapter);
-    let launcher: Launcher = Arc::new(move |_: &str, cwd: &Path| {
+    let launcher: Launcher = Arc::new(move |_: &str, cwd: &Path, _: &str| {
         let spec = launch::adapter_spec(&launch::LaunchInputs {
             exe_dir: Path::new("/nonexistent"),
             dev_override: Some(&adapter),
@@ -7939,7 +8058,7 @@ done
     };
     let root = dir.path().join("acp");
     let host = Arc::new(host::Host::new(tmux.clone(), root.clone(), hook));
-    let launcher = host::host_launcher_with(host.clone(), move |_| Ok(spec.clone()));
+    let launcher = host::host_launcher_with(host.clone(), move |_, _| Ok(spec.clone()));
     let runtime = |sink: Arc<RecSink>| {
         let rt = AcpRuntime::new(core.clone(), sink, launcher.clone());
         rt.set_auto_tidy(false);

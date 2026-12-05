@@ -62,6 +62,7 @@ fn fail(e: AcpError) -> Response {
         AcpError::SubagentCrashed => "crashed",
         AcpError::Cancelled => "cancelled",
         AcpError::TeamsOff => "teams_off",
+        AcpError::NotSupported => "not_supported",
         AcpError::MemberStopped(_) => "stopped",
         AcpError::Task(_) => "task",
         _ => "failed",

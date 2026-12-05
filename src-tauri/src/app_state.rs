@@ -2321,7 +2321,7 @@ mod tests {
         #[test]
         fn removing_a_workspace_forgets_claude_tabs_without_the_store_locked() {
             let f = fx();
-            let l: crate::acp_runtime::Launcher = Arc::new(|_: &str, _: &Path| {
+            let l: crate::acp_runtime::Launcher = Arc::new(|_: &str, _: &Path, _: &str| {
                 Err(crate::acp_runtime::LaunchError::ClaudeNotInstalled)
             });
             let _ = f.state.acp.set(crate::acp_runtime::AcpRuntime::new(

@@ -1609,6 +1609,21 @@ pub fn acp_login(state: State<'_, AppState>, workspace_id: String) -> CmdResult<
     Ok(AgentDto::from(store.agent(&id).expect("just added")))
 }
 
+/// Whether `cursor-agent` is logged in. `Err` when it isn't installed.
+#[tauri::command]
+pub async fn cursor_auth_status() -> CmdResult<bool> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let path = hmux_core::paths::login_path();
+        crate::acp_runtime::cursor_auth::status(
+            Some(std::ffi::OsStr::new(&path)),
+            dirs::home_dir().as_deref(),
+        )
+        .map(|s| s == crate::acp_runtime::cursor_auth::AuthStatus::LoggedIn)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// The installed Claude Code, found with the login `PATH`.
 fn claude_binary() -> CmdResult<std::path::PathBuf> {
     let path = hmux_core::paths::login_path();

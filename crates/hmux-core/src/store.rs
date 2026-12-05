@@ -87,6 +87,12 @@ pub struct InFlight {
 }
 
 impl AcpAgentInfo {
+    /// A Claude chat tab (the default); Cursor tabs lack subagents, teams,
+    /// background-task tracking and Claude's `_meta` options.
+    pub fn is_claude(&self) -> bool {
+        self.agent != "cursor"
+    }
+
     /// Put the in-flight wakes and notes back in front of the owed ones (their prompt
     /// never reached the adapter). True when anything moved.
     pub fn restore_in_flight(&mut self) -> bool {
