@@ -20,9 +20,11 @@ import { GitPillComponent } from './git-pill.component';
 import { GitViewComponent } from './git/git-view.component';
 import { GitViewService, type GitTab } from './git/git-view.service';
 import { ModelChoice, ModelSwitcher } from './model';
+import { NgTemplateOutlet } from '@angular/common';
 import { AgentCellComponent } from './agent-cell.component';
 import { GroupViewComponent } from './group-view.component';
-import { groupOf, leaves, neighbour, removeFromGroups, setRatio } from './group-layout';
+import { applyDrop, groupOf, leaves, neighbour, removeFromGroups, setRatio } from './group-layout';
+import { DragTarget, TabDrag } from './tab-drag';
 import { claudeLike, statusLabel } from './status';
 import { FileDropEvent, shellPaths } from './drop';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
@@ -77,7 +79,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
 
 @Component({
   selector: 'app-root',
-  imports: [AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, NotificationsComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, NotificationsComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   template: `
     @if (mac || workspace()) {
@@ -112,6 +114,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
             <div
               #strip
               class="tabs"
+              data-strip
               role="tablist"
               aria-label="Agents"
               data-tauri-drag-region
@@ -120,11 +123,15 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
               (scroll)="measureStrip()"
               (wheel)="onStripWheel($event)"
             >
-              @for (a of top(w.agents); track a.id; let i = $index) {
+              <ng-template #tabTpl let-a let-i="i">
                 <div class="grp" [class.tray]="a.teammates?.length || a.subagents?.length || hasSubTabs(w.agents, a)">
                 <div
                   class="tab"
                   role="presentation"
+                  [attr.data-tab]="a.id"
+                  [class.dragging]="drag.state()?.agentId === a.id"
+                  [class.drop-over]="drag.state() && dropTabId() === a.id"
+                  (pointerdown)="onTabDown($event, a)"
                   [class.selected]="!boardOpen() && !gitOpen() && a.id === selectedId() && !focusedPane()[a.id] && !openSubFor(a)"
                   [class.editing]="editingId() === a.id"
                   [attr.data-status]="a.status"
@@ -292,6 +299,18 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
                     }
                   }
                 </div>
+              </ng-template>
+              @for (item of stripItems(w.agents); track item.key) {
+                @if (item.grouped) {
+                  <div class="cluster" role="group" [attr.data-group]="item.key" aria-label="Split group">
+                    <span class="cluster-label" aria-hidden="true">group</span>
+                    @for (m of item.members; track m.a.id) {
+                      <ng-container *ngTemplateOutlet="tabTpl; context: { $implicit: m.a, i: m.i }" />
+                    }
+                  </div>
+                } @else {
+                  <ng-container *ngTemplateOutlet="tabTpl; context: { $implicit: item.members[0].a, i: item.members[0].i }" />
+                }
               }
             </div>
             @if (stripScroll(); as sc) {
@@ -445,6 +464,12 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
       }
     } @else {
       <main>
+        @if (drag.state(); as d) {
+          <div class="drag-ghost" [style.left.px]="d.x + 12" [style.top.px]="d.y + 12">{{ dragName(d.agentId) }}</div>
+          @if (dropHighlight(); as r) {
+            <div class="drop-hl" [style.left.px]="r.left" [style.top.px]="r.top" [style.width.px]="r.width" [style.height.px]="r.height"></div>
+          }
+        }
         @if (error(); as e) {
           <div class="error">{{ e }}</div>
         }
@@ -475,6 +500,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
           } @else if (selectedAgent(); as a) {
             <hmx-agent-cell
               #cell
+              [attr.data-cell]="a.id"
               [agent]="a"
               [focused]="true"
               [paneKey]="paneKey(a.id)"
@@ -996,6 +1022,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   constructor() {
+    this.drag.onDrop = (id, target) => this.dropTab(id, target);
     // Appearance > Font size scales all UI text (CSS calc against --text-scale; see uiTextScale).
     effect(() => {
       document.documentElement.style.setProperty('--text-scale', String(uiTextScale(this.settings().fontSize)));
@@ -1240,6 +1267,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.drag.cancel();
     clearTimeout(this.toastTimer);
     this.agentToastTimers.forEach(clearTimeout);
     this.agentToastTimers.clear();
@@ -1852,6 +1880,95 @@ export class AppComponent implements OnInit, OnDestroy {
   /** The cell under the pointer or keyboard became the focused one. Idempotent: a click fires both pointerdown and focusin. */
   protected onFocusCell(id: string): void {
     if (this.selectedId() !== id) this.select(id);
+  }
+
+  protected readonly drag = inject(TabDrag);
+
+  /**
+   * Strip order: a group's members sit together (in layout order) where its
+   * first member is; solo tabs stay put. A group with under two live top-level
+   * members shows as plain tabs.
+   */
+  protected stripItems(agents: AgentDto[]): { key: string; grouped: boolean; members: { a: AgentDto; i: number }[] }[] {
+    const tops = this.top(agents);
+    const groups = this.workspace()?.groups ?? [];
+    const out: { key: string; grouped: boolean; members: { a: AgentDto; i: number }[] }[] = [];
+    const seen = new Set<string>();
+    tops.forEach((a, i) => {
+      if (seen.has(a.id)) return;
+      const g = groupOf(groups, a.id);
+      const members = g
+        ? leaves(g.tree).flatMap((id) => {
+            const j = tops.findIndex((t) => t.id === id);
+            return j >= 0 ? [{ a: tops[j], i: j }] : [];
+          })
+        : [];
+      if (g && members.length >= 2) {
+        members.forEach((m) => seen.add(m.a.id));
+        out.push({ key: g.id, grouped: true, members });
+      } else {
+        seen.add(a.id);
+        out.push({ key: a.id, grouped: false, members: [{ a, i }] });
+      }
+    });
+    return out;
+  }
+
+  protected dragName(id: string): string {
+    return this.workspace()?.agents.find((a) => a.id === id)?.name ?? '';
+  }
+
+  /** The tab under the pointer while dragging, for its drop highlight. */
+  protected dropTabId(): string | null {
+    const o = this.drag.over();
+    return o.kind === 'tab' ? o.agentId : null;
+  }
+
+  /** Where the dragged tab would land: the hovered cell's rect, narrowed to the zone's edge (all of it for center). */
+  protected dropHighlight(): { left: number; top: number; width: number; height: number } | null {
+    const o = this.drag.over();
+    if (o.kind !== 'cell') return null;
+    const el = document.querySelector<HTMLElement>(`[data-cell="${CSS.escape(o.agentId)}"]`);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    const half = (n: number) => n / 2;
+    switch (o.zone) {
+      case 'left': return { left: r.left, top: r.top, width: half(r.width), height: r.height };
+      case 'right': return { left: r.left + half(r.width), top: r.top, width: half(r.width), height: r.height };
+      case 'top': return { left: r.left, top: r.top, width: r.width, height: half(r.height) };
+      case 'bottom': return { left: r.left, top: r.top + half(r.height), width: r.width, height: half(r.height) };
+      default: return { left: r.left, top: r.top, width: r.width, height: r.height };
+    }
+  }
+
+  /** Press on a top-level tab: a click selects as ever; moving 6px starts a drag. */
+  protected onTabDown(ev: PointerEvent, a: AgentDto): void {
+    if (ev.button !== 0 || this.editingId() === a.id) return;
+    const t = ev.target as HTMLElement | null;
+    if (t?.closest('.close, input')) return;
+    this.drag.start(a.id, ev);
+  }
+
+  /** A tab was released over `target`: regroup, apply locally, save. Anything refused changes nothing. */
+  private dropTab(dragId: string, target: DragTarget): void {
+    const ws = this.workspace();
+    if (!ws) return;
+    const tops = this.top(ws.agents);
+    const topLevelFn = (id: string) => tops.some((t) => t.id === id);
+    if (!topLevelFn(dragId)) return;
+    const cur = ws.groups ?? [];
+    let next: GroupDto[] | null = null;
+    if (target.kind === 'cell') {
+      next = applyDrop(cur, dragId, { agentId: target.agentId, zone: target.zone }, topLevelFn);
+    } else if (target.kind === 'tab') {
+      // A solo tab pairs with the dragged one; a grouped tab takes it in beside it.
+      next = applyDrop(cur, dragId, { agentId: target.agentId, zone: groupOf(cur, target.agentId) ? 'right' : 'center' }, topLevelFn);
+    } else if (target.kind === 'strip' && groupOf(cur, dragId)) {
+      next = removeFromGroups(cur, dragId);
+    }
+    if (!next) return;
+    this.workspaces.update((l) => l.map((w) => (w.id === ws.id ? { ...w, groups: next! } : w)));
+    this.api.setGroups(ws.id, next).catch((err: unknown) => this.error.set(`Could not save layout: ${errText(err)}`));
   }
 
   /** A divider drag ended: apply the ratio locally, then save the groups. */

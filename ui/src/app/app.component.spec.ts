@@ -8,6 +8,7 @@ import { AgentCellComponent } from './agent-cell.component';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.service';
 import { vi } from 'vitest';
+import { TabDrag } from './tab-drag';
 import { MODELS, ModelChoice } from './model';
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
@@ -4150,5 +4151,79 @@ describe('split groups', () => {
     expect(ws).toBe('w1');
     expect(groups[0].tree.ratio).toBe(0.3);
     f.destroy();
+  });
+
+  describe('drag into groups', () => {
+    const solo = (): StateDto => {
+      const s = grouped();
+      s.workspaces[0].groups = [];
+      s.workspaces[0].agents.push({ id: 'sub1', name: 'sub', status: 'idle', parentId: 'a1' } as any);
+      return s;
+    };
+    const dropper = () => TestBed.inject(TabDrag);
+
+    it('renders no cluster for solo tabs', async () => {
+      setup(solo());
+      const f = await render();
+      expect((f.nativeElement as HTMLElement).querySelectorAll('.cluster').length).toBe(0);
+      expect((f.nativeElement as HTMLElement).querySelectorAll('[data-tab]').length).toBe(3);
+      f.destroy();
+    });
+
+    it('renders one cluster around a group\'s members', async () => {
+      setup(grouped());
+      const f = await render();
+      const el = f.nativeElement as HTMLElement;
+      expect(el.querySelectorAll('.cluster').length).toBe(1);
+      expect(el.querySelectorAll('.cluster [data-tab]').length).toBe(2);
+      expect(el.querySelectorAll('[data-strip]').length).toBe(1);
+      f.destroy();
+    });
+
+    it('dropping a tab on a solo tab saves a two-leaf group', async () => {
+      const h = setup(solo());
+      const f = await render();
+      dropper().onDrop('a2', { kind: 'tab', agentId: 'a1' });
+      await settle(f);
+      expect(h.api.setGroups).toHaveBeenCalledTimes(1);
+      const [ws, groups] = h.api.setGroups.mock.calls[0] as unknown as [string, any[]];
+      expect(ws).toBe('w1');
+      expect(groups.length).toBe(1);
+      expect(groups[0].tree.type).toBe('split');
+      f.destroy();
+    });
+
+    it('dropping on strip space removes the tab from its group', async () => {
+      const h = setup(grouped({ type: 'split', dir: 'row', ratio: 0.5, a: leaf('a1'), b: { type: 'split', dir: 'col', ratio: 0.5, a: leaf('a2'), b: leaf('a3') } }));
+      const f = await render();
+      dropper().onDrop('a3', { kind: 'strip' });
+      await settle(f);
+      const groups = (h.api.setGroups.mock.calls[0] as unknown as [string, any[]])[1];
+      expect(JSON.stringify(groups)).not.toContain('a3');
+      f.destroy();
+    });
+
+    it('refused drops make no call: subagent tab, own cell, none, solo tab on strip', async () => {
+      const h = setup(solo());
+      const f = await render();
+      dropper().onDrop('sub1', { kind: 'tab', agentId: 'a2' });
+      dropper().onDrop('a2', { kind: 'cell', agentId: 'a2', zone: 'left' });
+      dropper().onDrop('a2', { kind: 'none' });
+      dropper().onDrop('a2', { kind: 'strip' });
+      dropper().onDrop('nope', { kind: 'tab', agentId: 'a2' });
+      await settle(f);
+      expect(h.api.setGroups).not.toHaveBeenCalled();
+      f.destroy();
+    });
+
+    it('dropping on a cell edge splits that side', async () => {
+      const h = setup(solo());
+      const f = await render();
+      dropper().onDrop('a2', { kind: 'cell', agentId: 'a1', zone: 'bottom' });
+      await settle(f);
+      const groups = (h.api.setGroups.mock.calls[0] as unknown as [string, any[]])[1];
+      expect(groups[0].tree.dir).toBe('col');
+      f.destroy();
+    });
   });
 });
