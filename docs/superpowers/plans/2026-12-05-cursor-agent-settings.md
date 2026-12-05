@@ -93,5 +93,5 @@
 **Files:** `docs/qa/QA.md` (add a Cursor-settings section)
 
 - [ ] **Step 1:** `npm test` (full cargo + UI) passes.
-- [ ] **Step 2:** `./scripts/build-dev.sh` (no `--open`); ask the owner before opening `hmux Dev`. In it: Settings shows Claude and Cursor; pick a model and Plan; open a new Cursor tab and see both applied; reopen the app and resume the tab (unchanged); with `cursor-agent` off `PATH` the Cursor page shows the not-installed message. Record results in `docs/qa/QA.md`.
+- [ ] **Step 2:** `./scripts/build-dev.sh` (no `--open`). Do NOT open or launch any app: ticket agents never do. Write these checks in `docs/qa/QA.md` as "not run (owner to check in hmux Dev)" with the exact steps: Settings shows Claude and Cursor; pick a model and Plan; a new Cursor tab starts with both applied; reopen the app and the resumed tab is unchanged; with `cursor-agent` off `PATH` the Cursor page shows the not-installed message.
 - [ ] **Step 3:** Fix divergences, each with a failing test first. **Commit** `docs(qa): cursor settings checks`.
