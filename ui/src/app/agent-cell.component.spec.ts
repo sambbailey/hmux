@@ -20,6 +20,7 @@ class StubChat {
   agent = input.required<{ id: string }>();
   leadName = input<string | null>(null);
   hasTeammates = input(false);
+  active = input(true);
   login = output<void>();
 }
 
@@ -73,5 +74,22 @@ describe('AgentCellComponent', () => {
     const pane = f.debugElement.query((d) => d.name === 'hmx-terminal-pane').componentInstance as StubPane;
     f.componentInstance.focus();
     expect(pane.focus).toHaveBeenCalled();
+  });
+
+  it('passes active through to a chat pane, so only the focused cell reports focus', () => {
+    const f = render({ kind: 'acp' });
+    const chat = () => (f.debugElement.query((d) => d.name === 'hmx-chat-pane').componentInstance as StubChat).active();
+    const cells: boolean[] = [];
+    for (const active of [false, true]) {
+      f.componentRef.setInput('active', active);
+      f.detectChanges();
+      cells.push(chat());
+    }
+    expect(cells).toEqual([false, true]);
+  });
+
+  it('focus() on a chat cell is a harmless no-op', () => {
+    const f = render({ kind: 'acp' });
+    expect(() => f.componentInstance.focus()).not.toThrow();
   });
 });

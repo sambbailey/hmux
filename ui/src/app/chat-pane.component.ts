@@ -453,6 +453,8 @@ export class ChatPaneComponent implements OnInit {
   readonly leadName = input<string | null>(null);
   /** The lead has at least one teammate: show the team's task list. */
   readonly hasTeammates = input(false);
+  /** Whether this pane is the one being viewed (only the focused cell of a split group). */
+  readonly active = input(true);
   /** The tab isn't logged in and the user asked to log in. */
   readonly login = output<void>();
 
@@ -604,7 +606,17 @@ export class ChatPaneComponent implements OnInit {
   private pendingFrom: number | null = null;
   private fetching = false;
 
+  private initialised = false;
+
   constructor() {
+    // An inactive -> active flip (focus moved into this cell) reports focus again.
+    let wasActive = this.active();
+    effect(() => {
+      const now = this.active();
+      const gained = now && !wasActive;
+      wasActive = now;
+      if (gained && this.initialised) this.api.setFocusedAgent(untracked(() => this.agent().id)).catch(() => {});
+    });
     // A Cursor tab that isn't logged in: notice when the login happens elsewhere.
     effect(() => {
       this.state();
@@ -667,7 +679,9 @@ export class ChatPaneComponent implements OnInit {
     const id = this.agent().id;
     // Like a terminal pane taking focus: the backend remembers this tab as its
     // workspace's last one (reopened on relaunch) and marks a Done tab viewed.
-    this.api.setFocusedAgent(id).catch(() => {});
+    // Only when active: an unfocused cell of a split group isn't being viewed.
+    if (this.active()) this.api.setFocusedAgent(id).catch(() => {});
+    this.initialised = true;
     this.draft.set(this.drafts.get(id));
     this.files.set(this.drafts.files(id));
     this.loadPreviews(this.files());

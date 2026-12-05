@@ -450,26 +450,28 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
         }
         <div data-under style="display: contents" [attr.inert]="boardOpen() || settingsOpen() || usageHistoryOpen() || gitOpen() ? '' : null">
           @if (activeGroup(); as g) {
-            <hmx-group-view
-              [group]="g"
-              [focusedId]="selectedId()!"
-              [agents]="workspace()!.agents"
-              [paneKey]="paneKeyFn"
-              [leadName]="leadNameFn"
-              [hasTeammates]="hasTeammatesFn"
-              [elapsed]="elapsedFn"
-              [waitingOnBg]="waitingOnBgFn"
-              [openSub]="openSubFn"
-              [fontSize]="settings().fontSize"
-              [theme]="resolvedTheme()"
-              [pathText]="tilde(workspace()!.path)"
-              [pathTitle]="workspace()!.path"
-              (focusCell)="onFocusCell($event)"
-              (ratioChange)="onRatioChange(g, $event)"
-              (login)="agentLogin($event)"
-              (closeSub)="closeSub()"
-              (messageLead)="messageViaLead($event.agent, $event.sub)"
-            />
+            @for (gk of [g.id]; track gk) {
+              <hmx-group-view
+                [group]="g"
+                [focusedId]="selectedId()!"
+                [agents]="workspace()!.agents"
+                [paneKey]="paneKeyFn"
+                [leadName]="leadNameFn"
+                [hasTeammates]="hasTeammatesFn"
+                [elapsed]="elapsedFn"
+                [waitingOnBg]="waitingOnBgFn"
+                [openSub]="openSubFn"
+                [fontSize]="settings().fontSize"
+                [theme]="resolvedTheme()"
+                [pathText]="tilde(workspace()!.path)"
+                [pathTitle]="workspace()!.path"
+                (focusCell)="onFocusCell($event)"
+                (ratioChange)="onRatioChange(g, $event)"
+                (login)="agentLogin($event)"
+                (closeSub)="closeSub()"
+                (messageLead)="messageViaLead($event.agent, $event.sub)"
+              />
+            }
           } @else if (selectedAgent(); as a) {
             <hmx-agent-cell
               #cell

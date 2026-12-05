@@ -64,7 +64,7 @@ import type { ResolvedTheme } from './theme';
     } @else if (agent().kind === 'acp') {
       <div class="pane-body sub-body">
         @for (k of [agent().id]; track k) {
-          <hmx-chat-pane [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" (login)="login.emit()" />
+          <hmx-chat-pane [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" (login)="login.emit()" />
         }
       </div>
     } @else {
@@ -145,7 +145,7 @@ export class AgentCellComponent {
     return o && o.agentId === this.agent().id ? this.bg.task(o.agentId, o.taskId) : null;
   });
 
-  /** Hand the keyboard back to the terminal (after a picker). */
+  /** Hand the keyboard back to the terminal (after a picker). A no-op for a chat cell: it has no pane handle, and the composer keeps its own DOM focus. */
   focus(): void {
     this.pane()?.focus();
   }

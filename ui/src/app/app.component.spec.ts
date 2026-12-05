@@ -3628,6 +3628,7 @@ class StubChat {
   agent = input.required<{ id: string }>();
   leadName = input<string | null>(null);
   hasTeammates = input(false);
+  active = input(true);
   login = output<void>();
 }
 
@@ -4046,6 +4047,25 @@ describe('split groups', () => {
     f.componentInstance.pickAgent('a2');
     await settle(f);
     expect(el.querySelector('hmx-group-view')).toBeTruthy();
+    f.destroy();
+  });
+
+  it('switching straight between two groups remounts the group view', async () => {
+    const st = grouped();
+    st.workspaces[0].agents.push({ id: 'a4', name: 'agent 4', status: 'idle' } as any);
+    st.workspaces[0].groups!.push({ id: 'g2', tree: { type: 'split', dir: 'row', ratio: 0.5, a: leaf('a3'), b: leaf('a4') } as any });
+    setup(st);
+    const f = await render();
+    const el = f.nativeElement as HTMLElement;
+    f.componentInstance.pickAgent('a1');
+    await settle(f);
+    const first = el.querySelector('hmx-group-view');
+    expect(first).toBeTruthy();
+    f.componentInstance.pickAgent('a3');
+    await settle(f);
+    const second = el.querySelector('hmx-group-view');
+    expect(second).toBeTruthy();
+    expect(second).not.toBe(first);
     f.destroy();
   });
 
