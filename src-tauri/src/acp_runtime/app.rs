@@ -281,10 +281,30 @@ pub fn build_spec(
     })
 }
 
+/// How to start the tab's agent in `cwd`: the bundled Claude adapter, or the
+/// user's own `cursor-agent acp`.
+pub fn spec_for(
+    flavor: Flavor,
+    cwd: &Path,
+    acp_agent: &str,
+) -> Result<super::launch::LaunchSpec, super::LaunchError> {
+    if acp_agent == "cursor" {
+        let path = hmux_core::paths::login_path();
+        let home = dirs::home_dir();
+        return super::launch::cursor_spec(
+            cwd,
+            std::env::vars_os().collect(),
+            Some(std::ffi::OsStr::new(&path)),
+            home.as_deref(),
+        );
+    }
+    build_spec(flavor, cwd)
+}
+
 /// Starts the bundled adapter (or the Dev/QA override) as a child process.
 pub fn real_launcher(flavor: Flavor) -> Launcher {
-    Arc::new(move |_agent_id: &str, cwd: &Path| {
-        let spec = build_spec(flavor, cwd)?;
+    Arc::new(move |_agent_id: &str, cwd: &Path, acp_agent: &str| {
+        let spec = spec_for(flavor, cwd, acp_agent)?;
         spawn_adapter(spec.command()).map_err(|e| {
             super::LaunchError::AdapterMissing(format!("{}: {e}", spec.program.display()).into())
         })

@@ -1825,8 +1825,8 @@ describe('AppComponent', () => {
       const f = await render();
       (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
       await settle(f);
-      // Rows: Claude, Claude Code, Terminal.
-      (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[2].click();
+      // Rows: Claude, Cursor, Claude Code, Terminal.
+      (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[3].click();
       await settle(f);
       expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'shell');
       expect(rows(f).length).toBe(4);
@@ -2045,14 +2045,25 @@ describe('AppComponent', () => {
     }
   });
 
+  it('plus_menu_cursor_row_starts_a_cursor_tab', async () => {
+    const createAgent = vi.fn(async () => ({ id: 'a9', name: 'Cursor', status: 'idle', kind: 'shell' as const }));
+    setup(twoAgents, { createAgent });
+    const f = await render();
+    (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
+    await settle(f);
+    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[1].click();
+    await settle(f);
+    expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'cursor');
+  });
+
   it('plus_button_starts_a_new_agent_tab', async () => {
     const createAgent = vi.fn(async () => ({ id: 'a9', name: 'agent 9', status: 'idle' }));
     setup(twoAgents, { createAgent });
     const f = await render();
     (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.chrome button.new')!.click();
     await settle(f);
-    // Rows: Claude, Claude Code, Terminal.
-    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[1].click();
+    // Rows: Claude, Cursor, Claude Code, Terminal.
+    (f.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.chrome .panel .row')[2].click();
     await settle(f);
     expect(createAgent).toHaveBeenCalledWith('w1', undefined, 'claude');
     expect(rows(f).length).toBe(3);
@@ -3232,7 +3243,7 @@ describe('AppComponent', () => {
       const ids = f.componentInstance.paletteItems().map((i) => i.id);
       expect(ids).toEqual([
         'agent:a1', 'agent:a2', 'agent:b1', 'agent:b2', 'ws:w1', 'ws:w2',
-        'new:acp', 'new:claude', 'new:shell', 'add', 'board', 'usage-history', 'settings',
+        'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'board', 'usage-history', 'settings',
       ]);
       expect(el(f).querySelector('hmx-command-palette input')).toBe(document.activeElement);
       press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);

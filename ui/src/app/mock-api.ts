@@ -35,6 +35,7 @@ import type {
   AgentDto,
   AgentIdEvent,
   AgentKind,
+  NewAgentKind,
   AgentModelEvent,
   TeammatesEvent,
   SubagentsEvent,
@@ -641,10 +642,12 @@ export class MockHmuxApi implements Api {
     return `/Users/you/Development/project-${this.nextWs}`;
   }
   /** Like the backend: a shell is named after itself (zsh). */
-  async createAgent(workspaceId: string, name?: string, kind: AgentKind = 'claude'): Promise<AgentDto> {
+  async createAgent(workspaceId: string, name?: string, newKind: NewAgentKind = 'claude'): Promise<AgentDto> {
     const n = this.nextId++;
-    const fallback = kind === 'shell' ? 'zsh' : kind === 'acp' ? 'Claude' : `agent ${n}`;
+    const kind: AgentKind = newKind === 'cursor' ? 'acp' : newKind;
+    const fallback = newKind === 'shell' ? 'zsh' : newKind === 'cursor' ? 'Cursor' : kind === 'acp' ? 'Claude' : `agent ${n}`;
     const agent: AgentDto = { id: `a${n}`, name: name ?? fallback, status: 'idle', kind, statusChangedMs: Date.now() };
+    if (kind === 'acp') agent.acpAgent = newKind === 'cursor' ? 'cursor' : 'claude';
     if (kind === 'claude') Object.assign(agent, mockModelFor(this.settings.defaultModel));
     this.state.workspaces.find((w) => w.id === workspaceId)?.agents.push(agent);
     return { ...agent };
@@ -913,8 +916,11 @@ export class MockHmuxApi implements Api {
   async acpState(agentId: string): Promise<AcpTabState> {
     return this.acpTab(agentId).state;
   }
-  async acpLogin(workspaceId: string): Promise<AgentDto> {
-    return this.createAgent(workspaceId, 'Claude login', 'shell');
+  async acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor'): Promise<AgentDto> {
+    return this.createAgent(workspaceId, acpAgent === 'cursor' ? 'Cursor login' : 'Claude login', 'shell');
+  }
+  async cursorAuthStatus(): Promise<boolean> {
+    return true;
   }
   async acpCommands(_agentId: string): Promise<AcpCommand[]> {
     return [

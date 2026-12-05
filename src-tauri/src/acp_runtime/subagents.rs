@@ -274,6 +274,9 @@ impl AcpRuntime {
     /// `_meta` for the agent's `session/new` / `session/load`: isolation, plus
     /// the disabled subagent tools for a subagent.
     pub(super) fn session_meta(&self, agent_id: &str) -> Value {
+        if !self.is_claude(agent_id) {
+            return json!({});
+        }
         let setup = self.0.core.settings().use_default_settings;
         if let Some(t) = self
             .ticket_tools()
@@ -443,6 +446,9 @@ impl AcpRuntime {
     /// `mcpServers` for the agent's `session/new` / `session/load`: hmux's
     /// server for a lead when enabled, nothing otherwise (and for subagents).
     pub(super) fn mcp_servers(&self, agent_id: &str) -> Value {
+        if !self.is_claude(agent_id) {
+            return json!([]);
+        }
         let Some((socket, hook)) = lock(&self.0.subs.mcp).clone() else {
             return json!([]);
         };
@@ -1363,6 +1369,9 @@ impl AcpRuntime {
         opts: SpawnOpts,
     ) -> Result<SpawnedSub, AcpError> {
         let (name, model) = (opts.name, opts.model);
+        if !self.is_claude(lead) {
+            return Err(AcpError::NotSupported);
+        }
         if opts.teammate && !self.0.core.settings().agent_teams {
             return Err(AcpError::TeamsOff);
         }
@@ -1565,6 +1574,7 @@ impl AcpRuntime {
                             AcpTabState::Crashed { .. }
                                 | AcpTabState::NotLoggedIn
                                 | AcpTabState::ClaudeNotInstalled
+                                | AcpTabState::CursorNotInstalled
                         ),
                     ),
                 }

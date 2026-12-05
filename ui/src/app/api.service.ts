@@ -11,6 +11,8 @@ import { ask, open } from '@tauri-apps/plugin-dialog';
  * (Terminal); `acp` is hmux's own "Claude" tab (chat view, no terminal).
  */
 export type AgentKind = 'claude' | 'shell' | 'acp';
+/** What the + menu can create: `cursor` is an `acp` tab running cursor-agent. */
+export type NewAgentKind = AgentKind | 'cursor';
 
 export interface AgentDto {
   id: string;
@@ -41,6 +43,8 @@ export interface AgentDto {
   teammates?: TeammateDto[];
   /** Background subagents of this agent (running first); absent when none. */
   subagents?: SubagentDto[];
+  /** Which ACP agent a chat tab runs; absent for terminal tabs. */
+  acpAgent?: 'claude' | 'cursor';
   /** The Claude tab this agent is an hmux-owned subagent of. */
   parentId?: string;
   /** The ticket agent's tab this ticket reviewer is attached to (not a subagent). */
@@ -107,6 +111,7 @@ export type AcpTabState =
   | { type: 'question'; request_id: string; message: string; fields: QuestionField[] }
   | { type: 'not_logged_in' }
   | { type: 'claude_not_installed' }
+  | { type: 'cursor_not_installed' }
   | { type: 'crashed'; stderr_tail: string };
 export interface AcpBlocksPage {
   blocks: ChatBlock[];
@@ -776,8 +781,10 @@ export class HmuxApi {
     const picked = await open({ directory: true, multiple: false });
     return typeof picked === 'string' ? picked : null;
   }
-  createAgent(workspaceId: string, name?: string, kind: AgentKind = 'claude'): Promise<AgentDto> {
-    return invoke<AgentDto>('create_agent', { workspaceId, name, kind });
+  createAgent(workspaceId: string, name?: string, kind: NewAgentKind = 'claude'): Promise<AgentDto> {
+    return kind === 'cursor'
+      ? invoke<AgentDto>('create_agent', { workspaceId, name, kind: 'acp', acpAgent: 'cursor' })
+      : invoke<AgentDto>('create_agent', { workspaceId, name, kind });
   }
   async attachPane(
     agentId: string,
@@ -892,8 +899,12 @@ export class HmuxApi {
     return invoke<AcpTabState>('acp_state', { agentId });
   }
   /** Open a Terminal tab running the user's Claude Code, to log in. */
-  acpLogin(workspaceId: string): Promise<AgentDto> {
-    return invoke<AgentDto>('acp_login', { workspaceId });
+  acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor'): Promise<AgentDto> {
+    return invoke<AgentDto>('acp_login', { workspaceId, acpAgent });
+  }
+  /** Whether `cursor-agent` is logged in (rejects when it isn't installed). */
+  cursorAuthStatus(): Promise<boolean> {
+    return invoke<boolean>('cursor_auth_status');
   }
   /** Commands Claude Code advertises for this tab (empty until its adapter starts). */
   acpCommands(agentId: string): Promise<AcpCommand[]> {

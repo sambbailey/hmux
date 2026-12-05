@@ -69,6 +69,10 @@ pub struct AgentDto {
     /// The ticket agent's tab this ticket reviewer is attached to (display only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review_of: Option<String>,
+    /// Which ACP agent a chat tab runs (`"claude"` or `"cursor"`); absent for
+    /// terminal tabs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acp_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -113,6 +117,7 @@ impl From<&Agent> for AgentDto {
             subagents: Vec::new(),
             parent_id: a.acp.as_ref().and_then(|i| i.parent_id.clone()),
             review_of: a.acp.as_ref().and_then(|i| i.review_of.clone()),
+            acp_agent: a.acp.as_ref().map(|i| i.agent.clone()),
         }
     }
 }
@@ -913,16 +918,16 @@ pub fn create_agent(
     workspace_id: String,
     name: Option<String>,
     kind: Option<AgentKind>,
+    acp_agent: Option<String>,
 ) -> CmdResult<AgentDto> {
     let name = name.filter(|n| !n.trim().is_empty());
-    let id = state
-        .spawn_agent_kind(
-            &WorkspaceId(workspace_id),
-            name.as_deref(),
-            kind.unwrap_or(AgentKind::Claude),
-            None,
-        )
-        .map_err(|e| format!("{e:#}"))?;
+    let ws = WorkspaceId(workspace_id);
+    let kind = kind.unwrap_or(AgentKind::Claude);
+    let id = match (kind, acp_agent.as_deref()) {
+        (AgentKind::Acp, Some(agent)) => state.spawn_acp_agent(&ws, name.as_deref(), agent),
+        _ => state.spawn_agent_kind(&ws, name.as_deref(), kind, None),
+    }
+    .map_err(|e| format!("{e:#}"))?;
     let store = lock(&state.store);
     Ok(AgentDto::from(store.agent(&id).expect("just added")))
 }
@@ -1588,10 +1593,26 @@ pub fn acp_set_config(
         .map_err(|e| e.to_string())
 }
 
-/// Open a Terminal tab running the user's Claude Code so they can log in.
+/// Open a Terminal tab running the user's Claude Code (or `cursor-agent login`) so they can log in.
 #[tauri::command(async)]
-pub fn acp_login(state: State<'_, AppState>, workspace_id: String) -> CmdResult<AgentDto> {
+pub fn acp_login(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    acp_agent: Option<String>,
+) -> CmdResult<AgentDto> {
     let path = hmux_core::paths::login_path();
+    if acp_agent.as_deref() == Some("cursor") {
+        let bin = crate::acp_runtime::launch::find_cursor_agent(
+            Some(std::ffi::OsStr::new(&path)),
+            dirs::home_dir().as_deref(),
+        )
+        .ok_or_else(|| "cursor-agent isn't installed".to_string())?;
+        let id = state
+            .open_cursor_login(&WorkspaceId(workspace_id), &bin)
+            .map_err(|e| format!("{e:#}"))?;
+        let store = lock(&state.store);
+        return Ok(AgentDto::from(store.agent(&id).expect("just added")));
+    }
     let claude = crate::acp_runtime::launch::find_claude(
         Some(std::ffi::OsStr::new(&path)),
         dirs::home_dir().as_deref(),
@@ -1602,6 +1623,21 @@ pub fn acp_login(state: State<'_, AppState>, workspace_id: String) -> CmdResult<
         .map_err(|e| format!("{e:#}"))?;
     let store = lock(&state.store);
     Ok(AgentDto::from(store.agent(&id).expect("just added")))
+}
+
+/// Whether `cursor-agent` is logged in. `Err` when it isn't installed.
+#[tauri::command]
+pub async fn cursor_auth_status() -> CmdResult<bool> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let path = hmux_core::paths::login_path();
+        crate::acp_runtime::cursor_auth::status(
+            Some(std::ffi::OsStr::new(&path)),
+            dirs::home_dir().as_deref(),
+        )
+        .map(|s| s == crate::acp_runtime::cursor_auth::AuthStatus::LoggedIn)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// The installed Claude Code, found with the login `PATH`.

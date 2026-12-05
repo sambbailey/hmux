@@ -1053,6 +1053,24 @@ impl AppState {
         )
     }
 
+    /// Open a Terminal tab named "Cursor login" running `cursor-agent login`,
+    /// for a Cursor tab that isn't logged in. hmux never sees the login.
+    pub fn open_cursor_login(
+        &self,
+        ws: &WorkspaceId,
+        cursor_agent: &Path,
+    ) -> anyhow::Result<AgentId> {
+        let command = cursor_login_command(&default_shell(), cursor_agent);
+        self.spawn_agent_full(
+            ws,
+            Some("Cursor login"),
+            AgentKind::Shell,
+            Some(command),
+            None,
+            None,
+        )
+    }
+
     /// Add an agent to the store and start its tmux session running
     /// `command` (default: [`CoreState::default_agent_command`]). On tmux failure the
     /// agent is removed again.
@@ -1078,6 +1096,25 @@ impl AppState {
         self.spawn_agent_full(ws, name, kind, command, None, None)
     }
 
+    /// Add an ACP chat tab running `acp_agent` (`"claude"` or `"cursor"`).
+    /// No tmux session: the adapter starts lazily (AcpRuntime).
+    pub fn spawn_acp_agent(
+        &self,
+        ws: &WorkspaceId,
+        name: Option<&str>,
+        acp_agent: &str,
+    ) -> anyhow::Result<AgentId> {
+        anyhow::ensure!(
+            matches!(acp_agent, "claude" | "cursor"),
+            "unknown ACP agent {acp_agent}"
+        );
+        let mut store = lock(&self.store);
+        let id = store.add_acp_agent(ws, name, acp_agent)?;
+        store.save()?;
+        eventlog::log(format!("agent created {id} (acp {acp_agent})"));
+        Ok(id)
+    }
+
     /// [`AppState::spawn_agent_kind`] with an optional start directory
     /// (default: the workspace folder) and the name of the agent that
     /// created the tab (`hmux term new`).
@@ -1091,12 +1128,7 @@ impl AppState {
         created_by: Option<String>,
     ) -> anyhow::Result<AgentId> {
         if kind == AgentKind::Acp {
-            // No tmux session: the adapter starts lazily (AcpRuntime).
-            let mut store = lock(&self.store);
-            let id = store.add_acp_agent(ws, name, "claude")?;
-            store.save()?;
-            eventlog::log(format!("agent created {id} (acp claude)"));
-            return Ok(id);
+            return self.spawn_acp_agent(ws, name, "claude");
         }
         let shell_name = shell_display_name(&default_shell());
         let name = match (kind, name) {
@@ -1250,6 +1282,17 @@ pub fn claude_login_command(shell: &str, claude: &Path) -> Vec<String> {
     vec![shell.into(), "-l".into(), "-c".into(), line]
 }
 
+/// A Terminal tab that runs `cursor-agent login`, then stays open as a login
+/// shell.
+pub fn cursor_login_command(shell: &str, cursor_agent: &Path) -> Vec<String> {
+    let line = format!(
+        "{} login; exec {} -l",
+        sh_quote(&cursor_agent.to_string_lossy()),
+        sh_quote(shell)
+    );
+    vec![shell.into(), "-l".into(), "-c".into(), line]
+}
+
 /// Command for the autotest agent: `HMUX_AUTOTEST_AGENT_CMD` run through
 /// the login shell, else the default (real claude).
 pub fn autotest_command(cmd: Option<String>) -> Vec<String> {
@@ -1284,6 +1327,19 @@ mod tests {
             "/d/bin:/usr/bin:/bin"
         );
         assert_eq!(session_path("", Some(Path::new("/d/bin"))), "/d/bin");
+    }
+
+    #[test]
+    fn cursor_login_command_runs_cursor_agent_login_then_a_shell() {
+        let c = cursor_login_command(
+            "/bin/zsh",
+            std::path::Path::new("/Users/x/.local/bin/cursor-agent"),
+        );
+        assert_eq!(c[..3], ["/bin/zsh", "-l", "-c"]);
+        assert_eq!(
+            c[3],
+            "'/Users/x/.local/bin/cursor-agent' login; exec '/bin/zsh' -l"
+        );
     }
 
     #[test]
@@ -2182,6 +2238,37 @@ mod tests {
         }
 
         #[test]
+        fn create_agent_cursor_kind_makes_acp_cursor() {
+            let f = fx();
+            let id = f.state.spawn_acp_agent(&f.ws, None, "cursor").unwrap();
+            {
+                let st = lock(&f.state.store);
+                let ag = st.agent(&id).unwrap();
+                assert_eq!(ag.kind, AgentKind::Acp);
+                assert_eq!(ag.acp.as_ref().unwrap().agent, "cursor");
+                assert_eq!(ag.name, "Cursor");
+                assert!(ag.session.is_empty(), "no tmux session");
+            }
+            let back = reload(&f);
+            assert_eq!(
+                back.agent(&id).unwrap().acp.as_ref().unwrap().agent,
+                "cursor"
+            );
+            assert!(f.state.spawn_acp_agent(&f.ws, None, "grok").is_err());
+            let c = spawn_acp(&f);
+            assert_eq!(
+                lock(&f.state.store)
+                    .agent(&c)
+                    .unwrap()
+                    .acp
+                    .as_ref()
+                    .unwrap()
+                    .agent,
+                "claude"
+            );
+        }
+
+        #[test]
         fn spawning_acp_creates_no_tmux_session() {
             let mut f = fx();
             with_failing_tmux(&mut f, |f| {
@@ -2276,7 +2363,7 @@ mod tests {
         #[test]
         fn removing_a_workspace_forgets_claude_tabs_without_the_store_locked() {
             let f = fx();
-            let l: crate::acp_runtime::Launcher = Arc::new(|_: &str, _: &Path| {
+            let l: crate::acp_runtime::Launcher = Arc::new(|_: &str, _: &Path, _: &str| {
                 Err(crate::acp_runtime::LaunchError::ClaudeNotInstalled)
             });
             let _ = f.state.acp.set(crate::acp_runtime::AcpRuntime::new(

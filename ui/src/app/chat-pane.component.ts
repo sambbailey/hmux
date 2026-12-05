@@ -67,8 +67,10 @@ export class ChatDrafts {
 @Component({
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { '(window:focus)': 'checkCursorLogin()' },
   imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, BoardConfirmCardComponent],
   template: `
+    @if (!cursor()) {
     <button
       #moreBtn
       type="button"
@@ -81,6 +83,7 @@ export class ChatDrafts {
     >
       <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="2.5" cy="7" r="1.15" fill="currentColor"/><circle cx="7" cy="7" r="1.15" fill="currentColor"/><circle cx="11.5" cy="7" r="1.15" fill="currentColor"/></svg>
     </button>
+    }
     @if (hasTeammates()) {
       <hmx-tasks-toggle [agentId]="agent().id" />
     }
@@ -99,8 +102,8 @@ export class ChatDrafts {
         } @else if (loaded()) {
           <div class="welcome">
             <svg class="logo" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="logo" fill="currentColor"/></svg>
-            <h2>Claude</h2>
-            <p>Ask Claude to work in this project. It asks before it runs a tool or changes a file.</p>
+            <h2>{{ who() }}</h2>
+            <p>Ask {{ who() }} to work in this project. It asks before it runs a tool or changes a file.</p>
           </div>
         }
       } @else {
@@ -113,7 +116,7 @@ export class ChatDrafts {
         <div class="permission" role="group" aria-label="Permission request">
           <div class="p-head">
             <span class="p-dot" aria-hidden="true"></span>
-            <span class="p-text">Allow Claude to <b>{{ p.title }}</b>?</span>
+            <span class="p-text">Allow {{ who() }} to <b>{{ p.title }}</b>?</span>
           </div>
           <div class="p-actions">
             @for (o of p.options; track o.id; let i = $index) {
@@ -229,8 +232,8 @@ export class ChatDrafts {
           #field
           data-app-shortcuts
           rows="1"
-          aria-label="Message Claude"
-          placeholder="Message Claude…"
+          [attr.aria-label]="'Message ' + who()"
+          [attr.placeholder]="'Message ' + who() + '…'"
           spellcheck="false"
           autocorrect="off"
           autocapitalize="off"
@@ -512,7 +515,10 @@ export class ChatPaneComponent implements OnInit {
     return d.slice(1, caret);
   });
   protected readonly menuShown = computed(() => this.slashQuery() !== null && !this.slashDismissed() && this.slashSections().length > 0);
-  protected readonly slashSections = computed(() => lockAccountRows(slashMenu(this.slashQuery() ?? '', this.auth(), this.adapterCommands()), this.acting() !== null));
+  /** A Cursor tab: no Claude account actions, slash commands or subagent controls. */
+  protected readonly cursor = computed(() => this.agent().acpAgent === 'cursor');
+  protected readonly who = computed(() => (this.cursor() ? 'Cursor' : 'Claude'));
+  protected readonly slashSections = computed(() => (this.cursor() ? [] : lockAccountRows(slashMenu(this.slashQuery() ?? '', this.auth(), this.adapterCommands()), this.acting() !== null)));
   protected readonly menu = viewChild<CommandMenuComponent>('menu');
   protected readonly actionsOpen = signal(false);
   protected readonly actionSections = computed(() => lockAccountRows(actionsMenu(this.auth()), this.acting() !== null));
@@ -526,15 +532,26 @@ export class ChatPaneComponent implements OnInit {
     const fallback = note ? { kind: 'action' as const, title: '', text: note } : null;
     switch (s.type) {
       case 'not_logged_in':
+        if (this.cursor()) {
+          return {
+            kind: 'login',
+            title: "Cursor isn't logged in.",
+            text: this.cursorLoggedIn()
+              ? "You're logged in now. Send your message again."
+              : 'Run `cursor-agent login` (the button opens it in a Terminal tab), then send your message again.',
+          };
+        }
         return {
           kind: 'login',
           title: "Claude isn't logged in.",
           text: this.acting() === 'login' ? 'Finish logging in in your browser…' : 'Log in with Claude Code, then send your message again.',
         };
+      case 'cursor_not_installed':
+        return { kind: 'install', title: "cursor-agent isn't installed.", text: 'The Cursor tab runs on your own cursor-agent install and login. Install cursor-agent (cursor.com/cli), then send your message again.' };
       case 'claude_not_installed':
         return { kind: 'install', title: "Claude Code isn't installed.", text: 'The Claude tab runs on your Claude Code install and login. Install Claude Code, then try again.' };
       case 'crashed':
-        return { kind: 'crashed', title: 'Claude stopped.', text: 'Restart to continue this conversation.', detail: s.stderr_tail.trim() || undefined };
+        return { kind: 'crashed', title: `${this.who()} stopped.`, text: 'Restart to continue this conversation.', detail: s.stderr_tail.trim() || undefined };
       default:
         return fallback;
     }
@@ -543,7 +560,7 @@ export class ChatPaneComponent implements OnInit {
     const s = this.state();
     switch (s.type) {
       case 'starting':
-        return 'Starting Claude…';
+        return `Starting ${this.who()}…`;
       case 'running': {
         const since = this.agent().statusChangedMs;
         const verb = VERBS[Math.floor(this.now() / VERB_MS) % VERBS.length];
@@ -581,6 +598,14 @@ export class ChatPaneComponent implements OnInit {
   private fetching = false;
 
   constructor() {
+    // A Cursor tab that isn't logged in: notice when the login happens elsewhere.
+    effect(() => {
+      this.state();
+      untracked(() => {
+        this.cursorLoggedIn.set(false);
+        this.checkCursorLogin();
+      });
+    });
     afterRenderEffect(() => {
       this.items();
       this.permission();
@@ -1119,6 +1144,17 @@ export class ChatPaneComponent implements OnInit {
 
   protected isReject(o: PermissionOption): boolean {
     return o.kind.startsWith('reject');
+  }
+
+  /** A Cursor tab's login check says `cursor-agent` is logged in now (after a login elsewhere). */
+  protected readonly cursorLoggedIn = signal(false);
+
+  protected checkCursorLogin(): void {
+    if (!this.cursor() || this.state().type !== 'not_logged_in') return;
+    void this.api
+      .cursorAuthStatus()
+      .then((ok) => this.cursorLoggedIn.set(ok))
+      .catch(() => {});
   }
 
   protected restart(): void {

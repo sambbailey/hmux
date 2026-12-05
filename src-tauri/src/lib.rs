@@ -506,6 +506,7 @@ pub fn run() {
             commands::acp_rollover,
             commands::acp_hold_auto_compact,
             commands::acp_login,
+            commands::cursor_auth_status,
             commands::acp_auth_status,
             commands::acp_auth_login,
             commands::acp_auth_logout,

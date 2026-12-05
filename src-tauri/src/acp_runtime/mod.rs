@@ -13,6 +13,7 @@ pub mod app;
 pub mod auth;
 pub mod bg_tasks;
 pub mod blocks;
+pub mod cursor_auth;
 mod elicit;
 pub mod host;
 pub mod launch;
@@ -102,6 +103,7 @@ pub enum AcpTabState {
     },
     NotLoggedIn,
     ClaudeNotInstalled,
+    CursorNotInstalled,
     Crashed {
         stderr_tail: String,
     },
@@ -133,6 +135,8 @@ pub enum AcpError {
     Released,
     /// A teammate was asked for while Agent teams are off in Settings.
     TeamsOff,
+    /// The tab's agent (Cursor) has no subagents or teams.
+    NotSupported,
     /// The teammate is stopped: only the lead (or the owner) starts it again.
     MemberStopped(String),
     /// A shared-task change was refused.
@@ -162,6 +166,7 @@ impl std::fmt::Display for AcpError {
             AcpError::WaitTimedOut => write!(f, "the subagent is still working"),
             AcpError::Released => write!(f, "the user sent a message, so the wait ended"),
             AcpError::TeamsOff => write!(f, "Agent teams are off in Settings"),
+            AcpError::NotSupported => write!(f, "this agent doesn't support subagents or teams"),
             AcpError::MemberStopped(n) => write!(f, "\"{n}\" is stopped; ask the lead"),
             AcpError::Task(e) => write!(f, "{e}"),
             AcpError::ModelUnavailable(m) => {
@@ -435,7 +440,8 @@ pub struct Spawned {
 }
 
 /// Starts the adapter for an agent in a folder.
-pub type Launcher = Arc<dyn Fn(&str, &Path) -> Result<Spawned, LaunchError> + Send + Sync>;
+/// The third argument is the tab's ACP agent (`"claude"` or `"cursor"`).
+pub type Launcher = Arc<dyn Fn(&str, &Path, &str) -> Result<Spawned, LaunchError> + Send + Sync>;
 
 /// Reconnects to an agent's still-running adapter (a tmux host); `None` when
 /// there is none. The connection's stdout replays the host's log first.
@@ -1604,7 +1610,11 @@ impl AcpRuntime {
     fn launch(&self, agent_id: &str, gen: u64, cwd: &Path) {
         let one = self.launch_lock(agent_id);
         let _one_at_a_time = self.held(&one);
-        let launched = (self.0.launcher)(agent_id, cwd);
+        let acp_agent = lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .and_then(|a| a.acp.as_ref().map(|i| i.agent.clone()))
+            .unwrap_or_else(|| "claude".to_string());
+        let launched = (self.0.launcher)(agent_id, cwd, &acp_agent);
         let mut tabs = self.tabs();
         let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.launching == Some(gen)) else {
             // Nobody wants this adapter any more. The lock above keeps any newer
@@ -1652,6 +1662,7 @@ impl AcpRuntime {
                 tab.queued = None;
                 let state = match e {
                     LaunchError::ClaudeNotInstalled => AcpTabState::ClaudeNotInstalled,
+                    LaunchError::CursorNotInstalled => AcpTabState::CursorNotInstalled,
                     LaunchError::AdapterMissing(_) => AcpTabState::Crashed {
                         stderr_tail: e.to_string(),
                     },
@@ -1953,6 +1964,8 @@ impl AcpRuntime {
                 }
             }
         }
+        // Cursor tabs have their own login: a Claude account change leaves them be.
+        now.retain(|id| self.is_claude(id));
         for id in now {
             self.reload(&id);
         }
@@ -2751,7 +2764,7 @@ impl AcpRuntime {
                                 || tab.conn.as_ref().is_some_and(|c| {
                                     c.pending.values().any(|k| *k == Pending::Load)
                                 });
-                            if tab.bg.observe(u, replay, now_ms()) {
+                            if self.is_claude(agent_id) && tab.bg.observe(u, replay, now_ms()) {
                                 self.0.sink.bg_tasks_changed(agent_id);
                             }
                         }
@@ -3224,6 +3237,14 @@ impl AcpRuntime {
         }
     }
 
+    /// A Claude tab (not Cursor); unknown agents count as Claude.
+    pub(super) fn is_claude(&self, agent_id: &str) -> bool {
+        lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .and_then(|a| a.acp.as_ref().map(|i| i.is_claude()))
+            .unwrap_or(true)
+    }
+
     fn store_session_id(&self, agent_id: &str, result: &Value) {
         let sid = result
             .get("sessionId")
@@ -3281,6 +3302,10 @@ impl AcpRuntime {
 
     /// Start the session in the saved Claude tab mode (Manual unless picked).
     fn set_mode(&self, agent_id: &str, tab: &mut Tab) {
+        // Claude's mode ids mean nothing to Cursor (agent/plan/ask): its own stands.
+        if !self.is_claude(agent_id) {
+            return self.mode_set(agent_id, tab);
+        }
         let Some(sid) = self.session_id(agent_id) else {
             return;
         };
@@ -3377,7 +3402,8 @@ impl AcpRuntime {
     /// The auto-compact setting is on and the tab's context has reached its threshold.
     fn auto_compact_due(&self, agent_id: &str) -> bool {
         let s = self.0.core.settings();
-        if !s.auto_compact {
+        // `/compact` is a Claude command: never sent to Cursor.
+        if !s.auto_compact || !self.is_claude(agent_id) {
             return false;
         }
         let pct = lock(&self.0.core.store)
@@ -3559,7 +3585,9 @@ impl AcpRuntime {
                 .map(String::from);
             let crashed = if matches!(
                 tab.state(),
-                AcpTabState::NotLoggedIn | AcpTabState::ClaudeNotInstalled
+                AcpTabState::NotLoggedIn
+                    | AcpTabState::ClaudeNotInstalled
+                    | AcpTabState::CursorNotInstalled
             ) {
                 false
             } else {

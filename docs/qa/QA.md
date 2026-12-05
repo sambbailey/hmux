@@ -68,6 +68,18 @@ Legend: PASS · FAIL(bug) · PARTIAL · UNTESTED (reason). Detail per case in th
 
 - O-29 `hmux qa new-agent --kind acp` rejected by the CLI though the app accepts it. O-30 A subagent in its finish grace when a new lead run starts lingers as a chip through that run (sets off B-10). O-31 Each subagent finish gets a toast + Glass sound; a 4-subagent burst gave 6 overlapping sounds in 3 s. O-32 Settings "Play sound: With each banner" also covers toasts now. O-33 Lead ran "4 agents in parallel" serially (model choice). O-34 Relay logs `exit 0` for a signalled adapter (tab still marked crashed). O-35 Context meter 10% → 4% across a mid-turn reconnect (single). O-30 still present at ff4baed (stale chips id1/id2 lingered through the next run) but no longer sets off B-10. O-31/O-32 fixed in 3df3633 (verified). O-36 (single) after `stop_agent`, viewing an old Claude tab restarted its adapter (`start gen 4`) while state stayed `stopped`; a live `hmc-` session was left at quit. O-37 (unconfirmed) right after `hmux qa add-project`, `button.new` created the tab in the previously shown project. Test note: Claude Code refuses `sleep N` in Bash; use long text output for long turns. System Events scoped to `com.hmux.app.qa` can answer the native Remove sheet.
 
+## Cursor tab (T-75), 2026-12-05
+Protocol checked by hand against the real `cursor-agent acp` (2026.11.22): `docs/acp-cursor-spike.md`. Automated: fake-adapter runtime tests (launch dispatch, not installed, logged out, no subagents for Cursor leads, queue instead of steering, Claude account reload skips Cursor tabs) and UI specs (+ menu row, palette entry, notices, hidden Claude-only controls). Full `npm test` green.
+
+**Not yet run in hmux Dev** (needs the owner's go-ahead to open it). Checks to run:
+1. + menu > Cursor opens a "Cursor" tab; a prompt gets a reply.
+2. A command not on Cursor's allowlist shows a permission card; Allow runs it.
+3. Quit and reopen hmux Dev: the tab resumes through `session/load` (an unknown id should fall back to a fresh session).
+4. Start hmux Dev with `PATH` lacking `cursor-agent` and no `~/.local/bin/cursor-agent`: "cursor-agent isn't installed" notice, no spinner.
+5. Logged out (`cursor-agent logout`): "Cursor isn't logged in"; Log in opens a "Cursor login" Terminal tab; after login, sending again works without restarting hmux.
+
+Known gap: `session/cancel` makes cursor-agent end the turn with `stopReason: "end_turn"`, so a stopped Cursor turn is recorded as done, not cancelled.
+
 ## Fixed (re-verify on the next run)
 | ID | Fix |
 |---|---|

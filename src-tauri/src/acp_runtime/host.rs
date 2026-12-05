@@ -165,7 +165,10 @@ impl Host {
             env_file.to_string_lossy().into_owned(),
             "--".into(),
             spec.program.to_string_lossy().into_owned(),
-        ];
+        ]
+        .into_iter()
+        .chain(spec.args.iter().map(|a| a.to_string_lossy().into_owned()))
+        .collect();
         // The relay deletes the env file once it starts; on any failure
         // before that, do it here.
         if let Err(e) = self.tmux.new_session(&SessionSpec {
@@ -274,15 +277,19 @@ fn read_line(r: &mut impl Read) -> Option<String> {
 
 /// Starts the bundled adapter (or the Dev/QA override) in a tmux host.
 pub fn host_launcher(host: Arc<Host>, flavor: Flavor) -> Launcher {
-    host_launcher_with(host, move |cwd| super::app::build_spec(flavor, cwd))
+    host_launcher_with(host, move |cwd, acp_agent| {
+        super::app::spec_for(flavor, cwd, acp_agent)
+    })
 }
 
 /// A launcher running whatever `spec` builds for the folder in a tmux host.
 pub fn host_launcher_with(
     host: Arc<Host>,
-    spec: impl Fn(&Path) -> Result<LaunchSpec, LaunchError> + Send + Sync + 'static,
+    spec: impl Fn(&Path, &str) -> Result<LaunchSpec, LaunchError> + Send + Sync + 'static,
 ) -> Launcher {
-    Arc::new(move |agent_id: &str, cwd: &Path| host.launch(agent_id, &spec(cwd)?, cwd))
+    Arc::new(move |agent_id: &str, cwd: &Path, acp_agent: &str| {
+        host.launch(agent_id, &spec(cwd, acp_agent)?, cwd)
+    })
 }
 
 /// The real `hmux-hook`, for tests that run real relays. `target/debug/hmux-hook`
@@ -362,6 +369,7 @@ mod tests {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         LaunchSpec {
             program: p,
+            args: vec![],
             cwd: dir.to_path_buf(),
             env: vec![("PATH".into(), "/usr/bin:/bin".into())],
         }
@@ -465,6 +473,7 @@ mod tests {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         let spec = LaunchSpec {
             program: p,
+            args: vec![],
             cwd: f.dir.path().to_path_buf(),
             env: vec![
                 ("PATH".into(), "/usr/bin:/bin".into()),
@@ -522,6 +531,7 @@ mod tests {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         LaunchSpec {
             program: p,
+            args: vec![],
             cwd: dir.to_path_buf(),
             env: vec![("PATH".into(), "/usr/bin:/bin".into())],
         }

@@ -62,6 +62,7 @@ fn fail(e: AcpError) -> Response {
         AcpError::SubagentCrashed => "crashed",
         AcpError::Cancelled => "cancelled",
         AcpError::TeamsOff => "teams_off",
+        AcpError::NotSupported => "not_supported",
         AcpError::MemberStopped(_) => "stopped",
         AcpError::Task(_) => "task",
         _ => "failed",
@@ -86,6 +87,7 @@ fn list_text(subs: &[super::subagents::SubagentInfo]) -> String {
                 S::Crashed { .. } => "stopped (its adapter crashed)",
                 S::NotLoggedIn => "not logged in",
                 S::ClaudeNotInstalled => "Claude Code is not installed",
+                S::CursorNotInstalled => "cursor-agent is not installed",
             };
             let mark = if s.teammate { " [teammate]" } else { "" };
             format!("- {} (id {}){mark}: {what}", s.name, s.id)
