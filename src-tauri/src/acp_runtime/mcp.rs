@@ -86,6 +86,7 @@ fn list_text(subs: &[super::subagents::SubagentInfo]) -> String {
                 S::Crashed { .. } => "stopped (its adapter crashed)",
                 S::NotLoggedIn => "not logged in",
                 S::ClaudeNotInstalled => "Claude Code is not installed",
+                S::CursorNotInstalled => "cursor-agent is not installed",
             };
             let mark = if s.teammate { " [teammate]" } else { "" };
             format!("- {} (id {}){mark}: {what}", s.name, s.id)

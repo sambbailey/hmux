@@ -362,6 +362,7 @@ mod tests {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         LaunchSpec {
             program: p,
+            args: vec![],
             cwd: dir.to_path_buf(),
             env: vec![("PATH".into(), "/usr/bin:/bin".into())],
         }
@@ -465,6 +466,7 @@ mod tests {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         let spec = LaunchSpec {
             program: p,
+            args: vec![],
             cwd: f.dir.path().to_path_buf(),
             env: vec![
                 ("PATH".into(), "/usr/bin:/bin".into()),
@@ -522,6 +524,7 @@ mod tests {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         LaunchSpec {
             program: p,
+            args: vec![],
             cwd: dir.to_path_buf(),
             env: vec![("PATH".into(), "/usr/bin:/bin".into())],
         }

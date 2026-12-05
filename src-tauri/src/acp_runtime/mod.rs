@@ -102,6 +102,7 @@ pub enum AcpTabState {
     },
     NotLoggedIn,
     ClaudeNotInstalled,
+    CursorNotInstalled,
     Crashed {
         stderr_tail: String,
     },
@@ -1644,6 +1645,7 @@ impl AcpRuntime {
                 tab.queued = None;
                 let state = match e {
                     LaunchError::ClaudeNotInstalled => AcpTabState::ClaudeNotInstalled,
+                    LaunchError::CursorNotInstalled => AcpTabState::CursorNotInstalled,
                     LaunchError::AdapterMissing(_) => AcpTabState::Crashed {
                         stderr_tail: e.to_string(),
                     },
@@ -3551,7 +3553,9 @@ impl AcpRuntime {
                 .map(String::from);
             let crashed = if matches!(
                 tab.state(),
-                AcpTabState::NotLoggedIn | AcpTabState::ClaudeNotInstalled
+                AcpTabState::NotLoggedIn
+                    | AcpTabState::ClaudeNotInstalled
+                    | AcpTabState::CursorNotInstalled
             ) {
                 false
             } else {

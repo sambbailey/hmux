@@ -7933,6 +7933,7 @@ done
     }
     let spec = launch::LaunchSpec {
         program: script,
+        args: vec![],
         cwd: dir.path().to_path_buf(),
         env: vec![("PATH".into(), "/usr/bin:/bin".into())],
     };

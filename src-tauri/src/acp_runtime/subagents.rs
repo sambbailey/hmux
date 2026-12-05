@@ -1565,6 +1565,7 @@ impl AcpRuntime {
                             AcpTabState::Crashed { .. }
                                 | AcpTabState::NotLoggedIn
                                 | AcpTabState::ClaudeNotInstalled
+                                | AcpTabState::CursorNotInstalled
                         ),
                     ),
                 }
