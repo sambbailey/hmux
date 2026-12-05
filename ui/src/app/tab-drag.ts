@@ -49,21 +49,23 @@ export class TabDrag {
       this.state.set({ agentId, x: e.clientX, y: e.clientY });
       this.over.set(this.hit(e.clientX, e.clientY));
     };
-    const finish = (drop: DragTarget | null) => {
+    const finish = (drop: DragTarget | null, held = false) => {
       cleanup();
-      if (active) swallowNextClick();
+      if (active) swallowNextClick(held);
       this.state.set(null);
       this.over.set({ kind: 'none' });
       if (active && drop) this.onDrop(agentId, drop);
     };
     const up = (e: MouseEvent) => finish(active ? this.hit(e.clientX, e.clientY) : null);
+    // pointercancel: the pointer is gone, no click follows.
     const abort = () => finish(null);
     const key = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       // Only the drag takes this Escape: palettes and overlays stay open.
       e.preventDefault();
       e.stopPropagation();
-      abort();
+      // The button is still down: its release will click whatever is under it.
+      finish(null, true);
     };
     const cleanup = () => {
       window.removeEventListener('pointermove', move);
@@ -105,12 +107,32 @@ export class TabDrag {
   }
 }
 
-/** The release of a drag still fires a click on the tab; drop it. */
-function swallowNextClick(): void {
+let disposeClickEater: (() => void) | undefined;
+
+/**
+ * The release of a drag still fires a click on the tab; drop it. When the
+ * button is still held (Escape), the eater waits for the next pointerup and
+ * is removed after that click.
+ */
+function swallowNextClick(held: boolean): void {
+  disposeClickEater?.();
   const eat = (e: Event) => {
     e.stopPropagation();
     e.preventDefault();
   };
-  window.addEventListener('click', eat, { capture: true, once: true });
-  setTimeout(() => window.removeEventListener('click', eat, { capture: true }), 0);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const dispose = () => {
+    window.removeEventListener('click', eat, { capture: true });
+    window.removeEventListener('pointerup', released, { capture: true });
+    if (timer !== undefined) clearTimeout(timer);
+    if (disposeClickEater === dispose) disposeClickEater = undefined;
+  };
+  const released = () => {
+    window.removeEventListener('pointerup', released, { capture: true });
+    timer = setTimeout(dispose, 0);
+  };
+  window.addEventListener('click', eat, { capture: true });
+  if (held) window.addEventListener('pointerup', released, { capture: true });
+  else timer = setTimeout(dispose, 0);
+  disposeClickEater = dispose;
 }

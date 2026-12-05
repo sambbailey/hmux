@@ -110,6 +110,8 @@ Automated: group model and `set_groups` validation (cargo), layout logic, group 
 12. ⌘K, the Board's open-tab and notification clicks on a grouped agent show its group focused on that agent. Opening Board / Git / Settings or switching project and back restores the group with the same focused cell.
 13. Escape during a tab drag cancels only the drag (an open palette stays open).
 14. **Background-task panel is global:** `bg.open` is one value, so only one background-task panel is open at a time across all cells (opening one in another cell closes the first). Expected, not a bug.
+15. Open a subagent, teammate or ticket-reviewer tab of a grouped Claude tab (strip, Board, notification or ⌘K): the group stays on screen with the same number of cells and the child shows inside its lead's cell. Click the lead's tab to go back; clicking inside the cell keeps the child.
+16. Press Escape mid-drag, then release the mouse over the same tab: the tab is not selected by the release click.
 
 ## Fixed (re-verify on the next run)
 | ID | Fix |

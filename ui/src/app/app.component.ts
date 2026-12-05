@@ -478,7 +478,8 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
             @for (gk of [g.id]; track gk) {
               <hmx-group-view
                 [group]="g"
-                [focusedId]="selectedId()!"
+                [focusedId]="cellIdOf(selectedId())!"
+                [shownChild]="shownChild()"
                 [agents]="workspace()!.agents"
                 [paneKey]="paneKeyFn"
                 [leadName]="leadNameFn"
@@ -917,11 +918,28 @@ export class AppComponent implements OnInit, OnDestroy {
    */
   readonly activeGroup = computed(() => {
     const ws = this.workspace();
-    const id = this.selectedId();
+    const id = this.cellIdOf(this.selectedId());
     const g = ws && id ? groupOf(ws.groups ?? [], id) : null;
     if (!g || !ws) return null;
     const live = new Set(ws.agents.map((a) => a.id));
     return leaves(g.tree).filter((l) => live.has(l)).length >= 2 ? g : null;
+  });
+  /**
+   * The cell a tab lives in: a subagent or reviewer tab shows inside its
+   * lead's cell (so a group never changes shape), anything else is its own.
+   */
+  protected cellIdOf(id: string | null): string | null {
+    if (!id) return null;
+    const agents = this.workspace()?.agents ?? [];
+    const a = agents.find((x) => x.id === id);
+    const lead = a?.parentId ?? a?.reviewOf;
+    return lead && agents.some((x) => x.id === lead) ? lead : id;
+  }
+  /** The selected subagent/reviewer tab and the lead cell it fills, if any. */
+  protected readonly shownChild = computed(() => {
+    const a = this.selectedAgent();
+    const lead = a ? this.cellIdOf(a.id) : null;
+    return a && lead && lead !== a.id ? { leadId: lead, agent: a } : null;
   });
   readonly selectedAgent = computed(() => {
     const id = this.selectedId();
@@ -1879,7 +1897,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** The cell under the pointer or keyboard became the focused one. Idempotent: a click fires both pointerdown and focusin. */
   protected onFocusCell(id: string): void {
-    if (this.selectedId() !== id) this.select(id);
+    if (this.cellIdOf(this.selectedId()) !== id) this.select(id);
   }
 
   protected readonly drag = inject(TabDrag);
@@ -1964,7 +1982,8 @@ export class AppComponent implements OnInit, OnDestroy {
     const ws = this.workspace();
     if (!ws) return;
     const tops = this.top(ws.agents);
-    const topLevelFn = (id: string) => tops.some((t) => t.id === id);
+    // Same rule as the backend: an agent with a parent or reviewee is never a group member.
+    const topLevelFn = (id: string) => tops.some((t) => t.id === id && !t.parentId && !t.reviewOf);
     if (!topLevelFn(dragId)) return;
     const cur = ws.groups ?? [];
     let next: GroupDto[] | null = null;
@@ -1978,7 +1997,26 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     if (!next) return;
     this.workspaces.update((l) => l.map((w) => (w.id === ws.id ? { ...w, groups: next! } : w)));
-    this.api.setGroups(ws.id, next).catch((err: unknown) => this.error.set(`Could not save layout: ${errText(err)}`));
+    this.saveGroups(ws.id, next);
+  }
+
+  /** Groups being saved, per workspace: a refetch landing meanwhile must not undo them. */
+  private readonly pendingGroups = new Map<string, { groups: GroupDto[]; saves: number }>();
+
+  /** Save groups already applied locally. A failure resyncs from the backend. */
+  private saveGroups(wsId: string, groups: GroupDto[]): void {
+    this.pendingGroups.set(wsId, { groups, saves: (this.pendingGroups.get(wsId)?.saves ?? 0) + 1 });
+    const settle = () => {
+      const p = this.pendingGroups.get(wsId);
+      if (!p) return;
+      if (p.saves <= 1) this.pendingGroups.delete(wsId);
+      else this.pendingGroups.set(wsId, { ...p, saves: p.saves - 1 });
+    };
+    this.api.setGroups(wsId, groups).then(settle, (err: unknown) => {
+      settle();
+      this.error.set(`Could not save layout: ${errText(err)}`);
+      void this.refetch();
+    });
   }
 
   /** A divider drag ended: apply the ratio locally, then save the groups. */
@@ -1987,7 +2025,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (!ws) return;
     const groups = ws.groups.map((x) => (x.id === g.id ? { ...x, tree: setRatio(x.tree, e.path, e.ratio) } : x));
     this.workspaces.update((l) => l.map((w) => (w.id === ws.id ? { ...w, groups } : w)));
-    this.api.setGroups(ws.id, groups).catch((err: unknown) => this.error.set(`Could not save layout: ${errText(err)}`));
+    this.saveGroups(ws.id, groups);
   }
 
   openMenu(ev: MouseEvent, agent: AgentDto): void {
@@ -2197,7 +2235,10 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private applyState(state: StateDto, appliedSeq: number): void {
-    const list = state.workspaces.map((w) => ({ ...w, agents: w.agents ?? [] }));
+    const list = state.workspaces.map((w) => {
+      const saving = this.pendingGroups.get(w.id);
+      return { ...w, agents: w.agents ?? [], ...(saving ? { groups: saving.groups } : {}) };
+    });
     // agent-status events that arrived while this getState was in flight are
     // newer than its snapshot (events and invoke replies use separate channels).
     for (const w of list) {

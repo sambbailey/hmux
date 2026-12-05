@@ -4153,6 +4153,125 @@ describe('split groups', () => {
     f.destroy();
   });
 
+  describe('child tabs of a grouped lead', () => {
+    const withKid = (): StateDto => {
+      const s = grouped();
+      s.workspaces[0].agents.push({ id: 'kid', name: 'kid', status: 'idle', parentId: 'a1' } as any);
+      s.workspaces[0].agents.push({ id: 'rev', name: 'rev', status: 'idle', reviewOf: 'a2' } as any);
+      return s;
+    };
+
+    it('selecting a subagent keeps the group, same cell count, child shown in its lead\'s cell', async () => {
+      setup(withKid());
+      const f = await render();
+      const el = f.nativeElement as HTMLElement;
+      f.componentInstance.pickAgent('a1');
+      await settle(f);
+      const before = cellEls(f).length;
+      f.componentInstance.pickAgent('kid');
+      await settle(f);
+      expect(el.querySelector('hmx-group-view')).toBeTruthy();
+      expect(cellEls(f).length).toBe(before);
+      expect(f.debugElement.query((d: any) => d.name === 'hmx-group-view').componentInstance.focusedId()).toBe('a1');
+      expect(cellEls(f)[0].getAttribute('data-cell')).toBe('a1');
+      const cells = f.debugElement.queryAll((d: any) => d.name === 'hmx-agent-cell').map((c: any) => c.componentInstance.agent().id);
+      expect(cells).toEqual(['kid', 'a2']);
+      // the lead's tab is the way back
+      f.componentInstance.pickAgent('a1');
+      await settle(f);
+      expect(f.debugElement.queryAll((d: any) => d.name === 'hmx-agent-cell').map((c: any) => c.componentInstance.agent().id)).toEqual(['a1', 'a2']);
+      f.destroy();
+    });
+
+    it('a reviewer tab of a grouped lead shows in that lead\'s cell; focusing its cell keeps the child', async () => {
+      setup(withKid());
+      const f = await render();
+      f.componentInstance.focusAgent('rev');
+      await settle(f);
+      expect(f.debugElement.queryAll((d: any) => d.name === 'hmx-agent-cell').map((c: any) => c.componentInstance.agent().id)).toEqual(['a1', 'rev']);
+      cellEls(f)[1].dispatchEvent(new Event('focusin', { bubbles: true }));
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('rev');
+      f.destroy();
+    });
+  });
+
+  describe('saving groups', () => {
+    const emitRatio = (f: any, ratio = 0.3) =>
+      f.debugElement.query((d: any) => d.name === 'hmx-group-view').componentInstance.ratioChange.emit({ path: [], ratio });
+
+    it('a failed ratio save refetches state so the UI matches the backend', async () => {
+      const h = setup(grouped());
+      const f = await render();
+      f.componentInstance.pickAgent('a1');
+      await settle(f);
+      h.api.setGroups.mockRejectedValueOnce(new Error('nope'));
+      const getState = vi.fn(async () => grouped());
+      (h.api as any).getState = getState;
+      emitRatio(f);
+      await settle(f);
+      expect(getState).toHaveBeenCalled();
+      expect((f.componentInstance.workspace()!.groups[0].tree as any).ratio).toBe(0.5);
+      expect((f.nativeElement as HTMLElement).textContent).toContain('Could not save layout');
+      f.destroy();
+    });
+
+    it('a failed drop save refetches state', async () => {
+      const h = setup(grouped());
+      const f = await render();
+      h.api.setGroups.mockRejectedValueOnce(new Error('nope'));
+      const getState = vi.fn(async () => grouped());
+      (h.api as any).getState = getState;
+      TestBed.inject(TabDrag).onDrop('a3', { kind: 'tab', agentId: 'a1' });
+      await settle(f);
+      expect(getState).toHaveBeenCalled();
+      f.destroy();
+    });
+
+    it('a refetch landing before the save resolves keeps the local groups', async () => {
+      const h = setup(grouped());
+      const f = await render();
+      f.componentInstance.pickAgent('a1');
+      await settle(f);
+      let done!: () => void;
+      h.api.setGroups.mockImplementationOnce(() => new Promise<void>((r) => (done = r)));
+      emitRatio(f);
+      await settle(f);
+      await (f.componentInstance as any).refetch();
+      await settle(f);
+      expect((f.componentInstance.workspace()!.groups[0].tree as any).ratio).toBe(0.3);
+      done();
+      await settle(f);
+      f.destroy();
+    });
+
+    it('a ratio or focus change within the same group keeps the same group view element', async () => {
+      setup(grouped());
+      const f = await render();
+      f.componentInstance.pickAgent('a1');
+      await settle(f);
+      const el = f.nativeElement as HTMLElement;
+      const first = el.querySelector('hmx-group-view');
+      emitRatio(f);
+      await settle(f);
+      f.componentInstance.pickAgent('a2');
+      await settle(f);
+      expect(el.querySelector('hmx-group-view')).toBe(first);
+      f.destroy();
+    });
+
+    it('an orphan subagent (lead gone) is not draggable into a group', async () => {
+      const s = grouped();
+      s.workspaces[0].agents.push({ id: 'orph', name: 'orph', status: 'idle', parentId: 'gone' } as any);
+      const h = setup(s);
+      const f = await render();
+      TestBed.inject(TabDrag).onDrop('orph', { kind: 'tab', agentId: 'a3' });
+      await settle(f);
+      expect(h.api.setGroups).not.toHaveBeenCalled();
+      f.destroy();
+    });
+  });
+
   describe('drag into groups', () => {
     const solo = (): StateDto => {
       const s = grouped();
@@ -4232,11 +4351,8 @@ describe('split groups', () => {
       document.body.dispatchEvent(ev);
       return ev;
     };
-    // strip order differs from list order: a3 is pulled between... group of a1+a3 sits at a1
-    const spread = (): StateDto => {
-      const s = grouped({ type: 'split', dir: 'row', ratio: 0.5, a: leaf('a1'), b: leaf('a3') });
-      return s;
-    };
+    // List order is a1 a2 a3 but group {a1,a3} sits together: the strip shows a1 a3 a2.
+    const spread = (): StateDto => grouped({ type: 'split', dir: 'row', ratio: 0.5, a: leaf('a1'), b: leaf('a3') });
 
     it('a file drop writes to the focused cell\'s agent', async () => {
       const h = setup(grouped());
@@ -4283,7 +4399,7 @@ describe('split groups', () => {
       f.destroy();
     });
 
-    it('⌘1 on a grouped tab shows its group focused on that tab', async () => {
+    it('⌘2 on a grouped tab shows its group focused on that tab', async () => {
       setup(grouped());
       const f = await render();
       f.componentInstance.pickAgent('a3');

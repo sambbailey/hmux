@@ -31,12 +31,12 @@ interface Drag {
     <ng-template #nodeTpl let-node let-key="key" let-grow="grow" let-dir="dir">
       <div class="slot" [class.in-row]="dir === 'row'" [class.in-col]="dir === 'col'" [style.flex]="grow + ' 1 0'">
         @if (node.type === 'leaf') {
-          @if (agentOf(node.agentId); as a) {
+          @if (cellAgent(node.agentId); as a) {
             <hmx-agent-cell
-              [attr.data-cell]="a.id"
+              [attr.data-cell]="node.agentId"
               [agent]="a"
-              [focused]="a.id === focusedId()"
-              [active]="a.id === focusedId()"
+              [focused]="node.agentId === focusedId()"
+              [active]="node.agentId === focusedId()"
               [paneKey]="paneKey()(a.id)"
               [leadName]="leadName()(a)"
               [hasTeammates]="hasTeammates()(a)"
@@ -45,12 +45,12 @@ interface Drag {
               [elapsed]="elapsed()(a)"
               [waitingOnBg]="waitingOnBg()(a)"
               [openSub]="openSub()(a)"
-              (focusCell)="focusCell.emit(a.id)"
+              (focusCell)="focusCell.emit(node.agentId)"
               (login)="login.emit(a)"
               (closeSub)="closeSub.emit()"
               (messageLead)="messageLead.emit({ agent: a, sub: $event })"
             >
-              @if (a.id === focusedId() && pathText()) {
+              @if (node.agentId === focusedId() && pathText()) {
                 <span class="ws-path mono" [title]="pathTitle()">{{ pathText() }}</span>
               }
             </hmx-agent-cell>
@@ -107,7 +107,10 @@ interface Drag {
 })
 export class GroupViewComponent implements OnDestroy {
   readonly group = input.required<GroupDto>();
+  /** The focused cell: a leaf's agent id (a subagent shown in a cell focuses its lead's cell). */
   readonly focusedId = input.required<string>();
+  /** A subagent or reviewer tab shown inside its lead's cell instead of the lead. */
+  readonly shownChild = input<{ leadId: string; agent: AgentDto } | null>(null);
   readonly agents = input.required<AgentDto[]>();
   readonly paneKey = input.required<(id: string) => string>();
 
@@ -136,11 +139,18 @@ export class GroupViewComponent implements OnDestroy {
 
   /** Hand the keyboard to the focused cell's terminal (after a modal closes). */
   focus(): void {
-    this.cells().find((c) => c.agent().id === this.focusedId())?.focus?.();
+    this.cells().find((c) => c.agent().id === this.focusedId() || c.agent().id === this.shownChild()?.agent.id)?.focus?.();
   }
 
   protected agentOf(id: string): AgentDto | null {
     return this.byId().get(id) ?? null;
+  }
+
+  /** What a cell shows: its leaf's agent, or the selected child tab of that agent. */
+  protected cellAgent(leafId: string): AgentDto | null {
+    const lead = this.agentOf(leafId);
+    const c = this.shownChild();
+    return lead && c && c.leadId === leafId ? c.agent : lead;
   }
 
   protected alive(node: LayoutNode): boolean {

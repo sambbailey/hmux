@@ -107,6 +107,44 @@ describe('TabDrag', () => {
     up(20, 0);
   });
 
+  it('after Escape cancels, releasing on a tab does not click-select, and nothing leaks', async () => {
+    const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+    {
+      const live = new Set<string>();
+      const key = (t: string, l: unknown) => `${t}:${String(l)}`;
+      const ids = new Map<unknown, number>();
+      const id = (l: unknown) => (ids.has(l) ? ids.get(l)! : (ids.set(l, ids.size), ids.size - 1));
+      const origAdd = window.addEventListener.bind(window);
+      const origRemove = window.removeEventListener.bind(window);
+      const add = vi.spyOn(window, 'addEventListener').mockImplementation((t: any, l: any, o?: any) => {
+        live.add(key(t, id(l)));
+        origAdd(t, l, o);
+      });
+      const remove = vi.spyOn(window, 'removeEventListener').mockImplementation((t: any, l: any, o?: any) => {
+        live.delete(key(t, id(l)));
+        origRemove(t, l, o);
+      });
+      const btn = document.createElement('button');
+      document.body.appendChild(btn);
+      const onClick = vi.fn();
+      btn.addEventListener('click', onClick);
+      drag.start('a', down(0, 0));
+      move(20, 0);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      // the button is still held; a late timer must not drop the eater
+      await sleep(30);
+      up(20, 0);
+      btn.click();
+      expect(onClick).not.toHaveBeenCalled();
+      await sleep(30);
+      btn.click();
+      expect(onClick).toHaveBeenCalledTimes(1);
+      expect([...live]).toEqual([]);
+      add.mockRestore();
+      remove.mockRestore();
+    }
+  });
+
   it('swallows the click that follows a drag', () => {
     const btn = document.createElement('button');
     document.body.appendChild(btn);
