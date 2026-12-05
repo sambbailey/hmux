@@ -62,6 +62,12 @@ describe('TicketCardComponent', () => {
     expect(render({ state: 'review', subStatus: null }).querySelector('.reviewing')).toBeNull();
   });
 
+  it('shows the review queue position while waiting for a reviewer', () => {
+    const el = render({ state: 'review', subStatus: 'reviewing', reviewQueuePosition: 2 });
+    expect(el.querySelector('.queued')?.textContent?.trim()).toBe('In review queue · #2');
+    expect(render({ state: 'review', subStatus: 'reviewing', reviewQueuePosition: null }).querySelector('.queued')).toBeNull();
+  });
+
   it('badges how the reviewer ended in Review, and where a ticket came from', () => {
     expect(render({ state: 'review', reviewVerdict: 'pass' }).querySelector('.tags')?.textContent).toBe('Reviewer passed');
     expect(render({ state: 'review', reviewVerdict: 'gave_up' }).querySelector('.tags')?.textContent).toBe('Reviewer gave up');

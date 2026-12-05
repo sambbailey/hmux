@@ -621,6 +621,8 @@ export interface TicketDto {
   reviewMaxRounds?: number;
   /** Review only: how the reviewer ended its last review. Absent while reviewing or when none ran. */
   reviewVerdict?: 'pass' | 'gave_up' | 'failed' | null;
+  /** Review only: 1-based place in the reviewer queue while waiting for a free reviewer. */
+  reviewQueuePosition?: number | null;
 }
 export interface BoardDto {
   isGit: boolean;
