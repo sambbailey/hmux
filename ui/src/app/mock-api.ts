@@ -5,6 +5,7 @@
  */
 import type {
   AcpBlocksEvent,
+  GroupDto,
   BoardChangedEvent,
   BoardConfirmDto,
   BoardConfirmsEvent,
@@ -233,6 +234,7 @@ const MOCK_HOME = (): WorkspaceDto => ({
   agents: [],
   lastAgentId: null,
   isHome: true,
+  groups: [],
 });
 
 function initialState(scenario: MockScenario): StateDto {
@@ -242,7 +244,7 @@ function initialState(scenario: MockScenario): StateDto {
       selectedWorkspaceId: 'w1',
       workspaces: [
         MOCK_HOME(),
-        { id: 'w1', name: 'Remux', path: '/Users/you/Development/remux', agents: [], lastAgentId: null },
+        { id: 'w1', name: 'Remux', path: '/Users/you/Development/remux', agents: [], lastAgentId: null, groups: [] },
       ],
     };
   }
@@ -250,7 +252,7 @@ function initialState(scenario: MockScenario): StateDto {
     selectedWorkspaceId: 'w1',
     workspaces: [
       MOCK_HOME(),
-      {
+      { groups: [],
         id: 'w1',
         name: 'Remux',
         path: '/Users/you/Development/remux',
@@ -270,7 +272,7 @@ function initialState(scenario: MockScenario): StateDto {
           { id: 'a13', name: 'Claude', status: 'done', kind: 'acp' },
         ],
       },
-      {
+      { groups: [],
         id: 'w2',
         name: 'Scran',
         path: '/Users/you/Development/scran',
@@ -280,7 +282,7 @@ function initialState(scenario: MockScenario): StateDto {
           { id: 'a11', name: 'pantry import', status: 'needs_you', ...mockModelFor('claude-opus-5-5') },
         ],
       },
-      {
+      { groups: [],
         id: 'w3',
         name: 'Census',
         path: '/Users/you/Development/census',
@@ -582,7 +584,7 @@ export class MockHmuxApi implements Api {
     let ws = this.state.workspaces.find((w) => w.path === clean);
     if (!ws) {
       const base = clean.split('/').filter(Boolean).pop() ?? clean;
-      ws = { id: `w${this.nextWs++}`, name: (name.trim() || base).slice(0, 40), path: clean, agents: [], lastAgentId: null };
+      ws = { id: `w${this.nextWs++}`, name: (name.trim() || base).slice(0, 40), path: clean, agents: [], lastAgentId: null, groups: [] };
       this.state.workspaces.push(ws);
     }
     this.state.selectedWorkspaceId = ws.id;
@@ -610,6 +612,10 @@ export class MockHmuxApi implements Api {
     }
     const ordered = ids.map((id) => byId.get(id)!);
     this.state.workspaces = [...ordered.filter((w) => w.isHome), ...ordered.filter((w) => !w.isHome)];
+    this.emit('workspaces-changed', {});
+  }
+  async setGroups(workspaceId: string, groups: GroupDto[]): Promise<void> {
+    this.workspace(workspaceId).groups = structuredClone(groups);
     this.emit('workspaces-changed', {});
   }
   async removeWorkspace(workspaceId: string): Promise<void> {

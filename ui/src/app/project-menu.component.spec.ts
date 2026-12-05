@@ -3,7 +3,7 @@ import { Component, signal } from '@angular/core';
 import { ProjectMenuComponent } from './project-menu.component';
 import { WorkspaceDto } from './api.service';
 
-const ws = (id: string, name: string, statuses: string[]): WorkspaceDto => ({
+const ws = (id: string, name: string, statuses: string[]): WorkspaceDto => ({ groups: [],
   id,
   name,
   path: `/Users/me/dev/${id}`,

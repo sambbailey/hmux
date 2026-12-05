@@ -32,6 +32,7 @@ const ws = (statuses: string[]) => ({
   id: 'w1',
   name: 'Remux',
   path: '/p',
+  groups: [],
   agents: statuses.map((s, i) => ({ id: `a${i}`, name: `a${i}`, status: s })),
 });
 

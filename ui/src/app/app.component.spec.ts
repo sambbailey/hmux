@@ -142,7 +142,7 @@ function setup(
 
 const twoAgents: StateDto = {
   workspaces: [
-    {
+    { groups: [],
       id: 'w1',
       name: 'Scran',
       path: '/x',
@@ -158,7 +158,7 @@ const twoAgents: StateDto = {
 const twoProjects: StateDto = {
   workspaces: [
     ...twoAgents.workspaces,
-    { id: 'w2', name: 'Other', path: '/y', agents: [{ id: 'b1', name: 'agent b', status: 'running' }] },
+    { groups: [], id: 'w2', name: 'Other', path: '/y', agents: [{ id: 'b1', name: 'agent b', status: 'running' }] },
   ],
   selectedWorkspaceId: 'w1',
 };
@@ -225,7 +225,7 @@ describe('AppComponent', () => {
   it('tab_title_mentions_creator', async () => {
     setup({
       workspaces: [
-        {
+        { groups: [],
           id: 'w1',
           name: 'Scran',
           path: '/x',
@@ -1252,7 +1252,7 @@ describe('AppComponent', () => {
 
     it('the board gets each agent status-change time so ticket timers match the tabs', async () => {
       setup({
-        workspaces: [{
+        workspaces: [{ groups: [],
           id: 'w1', name: 'Scran', path: '/x',
           agents: [
             { id: 'a1', name: 'agent 1', status: 'running', statusChangedMs: 1_000 },
@@ -1706,7 +1706,7 @@ describe('AppComponent', () => {
   describe('agent kinds', () => {
     const mixed: StateDto = {
       workspaces: [
-        {
+        { groups: [],
           id: 'w1',
           name: 'Remux',
           path: '/Users/me/Developer/Remux',
@@ -1747,7 +1747,7 @@ describe('AppComponent', () => {
       try {
         const h = setup({
           workspaces: [
-            {
+            { groups: [],
               id: 'w1',
               name: 'Remux',
               path: '/Users/me/Developer/Remux',
@@ -1911,7 +1911,7 @@ describe('AppComponent', () => {
 
     it('empty_state_offers_a_terminal_too', async () => {
       const createAgent = vi.fn(async (_w: string, _n?: string, kind: AgentKind = 'claude') => created(kind));
-      setup({ workspaces: [{ id: 'w1', name: 'Scran', path: '/x', agents: [] }] }, { createAgent });
+      setup({ workspaces: [{ groups: [], id: 'w1', name: 'Scran', path: '/x', agents: [] }] }, { createAgent });
       const f = await render();
       (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('main .empty button.secondary')!.click();
       await settle(f);
@@ -2263,7 +2263,7 @@ describe('AppComponent', () => {
     ];
     const teamState: StateDto = {
       workspaces: [
-        {
+        { groups: [],
           id: 'w1',
           name: 'Scran',
           path: '/x',
@@ -2352,7 +2352,7 @@ describe('AppComponent', () => {
         }));
       const withSubs = (n: number, running = n, extra: Record<string, unknown> = {}): StateDto => ({
         workspaces: [
-          {
+          { groups: [],
             id: 'w1',
             name: 'Scran',
             path: '/x',
@@ -2656,7 +2656,7 @@ describe('AppComponent', () => {
 
   it('empty_workspace_offers_new_agent', async () => {
     const createAgent = vi.fn(async () => ({ id: 'a9', name: 'agent 9', status: 'idle' }));
-    setup({ workspaces: [{ id: 'w1', name: 'Scran', path: '/x', agents: [] }] }, { createAgent });
+    setup({ workspaces: [{ groups: [], id: 'w1', name: 'Scran', path: '/x', agents: [] }] }, { createAgent });
     const f = await render();
     const el = f.nativeElement as HTMLElement;
     const empty = el.querySelector('main .empty');
@@ -2695,7 +2695,7 @@ describe('AppComponent', () => {
     const three: StateDto = {
       selectedWorkspaceId: 'w2',
       workspaces: [
-        {
+        { groups: [],
           id: 'w1',
           name: 'Remux',
           path: '/r',
@@ -2705,7 +2705,7 @@ describe('AppComponent', () => {
             { id: 'a2', name: 'r two', status: 'needs_you' },
           ],
         },
-        {
+        { groups: [],
           id: 'w2',
           name: 'Scran',
           path: '/s',
@@ -2716,7 +2716,7 @@ describe('AppComponent', () => {
             { id: 'b3', name: 's three', status: 'idle' },
           ],
         },
-        { id: 'w3', name: 'Census', path: '/c', lastAgentId: null, agents: [] },
+        { groups: [], id: 'w3', name: 'Census', path: '/c', lastAgentId: null, agents: [] },
       ],
     };
 
@@ -3166,7 +3166,7 @@ describe('AppComponent', () => {
         selectedWorkspaceId: 'w1',
         workspaces: [
           ...three.workspaces,
-          { id: 'w4', name: 'Tandem', path: '/t', lastAgentId: null, agents: [] },
+          { groups: [], id: 'w4', name: 'Tandem', path: '/t', lastAgentId: null, agents: [] },
         ],
       };
       h['wsChanged']({});
@@ -3193,7 +3193,7 @@ describe('AppComponent', () => {
     const multi: StateDto = {
       selectedWorkspaceId: 'w1',
       workspaces: [
-        {
+        { groups: [],
           id: 'w1',
           name: 'Remux',
           path: '/Users/me/dev/remux',
@@ -3202,7 +3202,7 @@ describe('AppComponent', () => {
             { id: 'a2', name: 'notes', status: 'done', statusChangedMs: 1_000_000 },
           ],
         },
-        {
+        { groups: [],
           id: 'w2',
           name: 'Scran',
           path: '/Users/me/dev/scran',
@@ -3424,7 +3424,7 @@ describe('AppComponent', () => {
       setup({
         ...multi,
         workspaces: [
-          { id: 'h', name: 'Home', path: '/Users/me', agents: [], isHome: true },
+          { groups: [], id: 'h', name: 'Home', path: '/Users/me', agents: [], isHome: true },
           ...multi.workspaces,
         ],
       });
@@ -3546,7 +3546,7 @@ describe('AppComponent', () => {
   describe('model', () => {
     const withModels: StateDto = {
       workspaces: [
-        {
+        { groups: [],
           id: 'w1',
           name: 'Scran',
           path: '/x',
@@ -3636,7 +3636,7 @@ describe('Claude tab subagents', () => {
   });
   const withSub: StateDto = {
     workspaces: [
-      {
+      { groups: [],
         id: 'w1',
         name: 'Scran',
         path: '/x',
@@ -3669,7 +3669,7 @@ describe('Claude tab subagents', () => {
   describe('ticket reviewer tab', () => {
     const withReviewer = (lead = true): StateDto => ({
       workspaces: [
-        {
+        { groups: [],
           id: 'w1',
           name: 'Scran',
           path: '/x',
