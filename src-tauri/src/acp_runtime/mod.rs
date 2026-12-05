@@ -1550,12 +1550,16 @@ impl AcpRuntime {
     }
 
     /// Start a tab's adapter just to load its stored conversation (after an
-    /// app relaunch), without sending anything to the model. False when there
-    /// is nothing to resume or the adapter already runs.
+    /// app relaunch), without sending anything to the model. A fresh Cursor tab
+    /// starts too, to report its models. False when there is nothing to start
+    /// or the adapter already runs.
     pub fn resume(&self, agent_id: &str) -> bool {
-        let Some(_) = self.session_id(agent_id) else {
+        // A Cursor tab with no session yet still starts on open, like Zed's thread: its
+        // model list comes from the adapter, so the picker needs it before a first message.
+        // Claude tabs stay lazy: their adapter (and a session on disk) wait for a prompt.
+        if self.session_id(agent_id).is_none() && self.is_claude(agent_id) {
             return false;
-        };
+        }
         let Some(cwd) = self.agent_cwd(agent_id) else {
             return false;
         };

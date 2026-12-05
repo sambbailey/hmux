@@ -1342,6 +1342,36 @@ fn resume_without_a_stored_session_does_nothing() {
     assert_eq!(f.rt.state(&f.id), AcpTabState::NotStarted);
 }
 
+// Zed lists Cursor's models the moment a thread opens: a fresh Cursor tab starts its
+// adapter on open (no prompt sent), so its model picker has options before a message.
+#[test]
+fn fresh_cursor_tab_starts_on_open_and_reports_its_models_without_a_prompt() {
+    let f = fx_cursor(Script {
+        config: vec![json!({"id": "model", "name": "Model", "category": "model", "type": "select",
+            "currentValue": "composer-2.5", "options": [{"value": "composer-2.5", "name": "Composer 2.5"}]})],
+        ..Script::default()
+    });
+    assert!(f.rt.resume(&f.id), "a new Cursor tab warms up on open");
+    wait_for("models", || !f.rt.config(&f.id).is_empty());
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
+    let seen = lock(&f.fake.seen);
+    assert_eq!(seen.launch_agents, ["cursor"]);
+    assert!(
+        !seen.methods.iter().any(|m| m == "session/prompt"),
+        "nothing sent to the model: {:?}",
+        seen.methods
+    );
+    drop(seen);
+    assert!(!f.rt.resume(&f.id), "already running: nothing to do");
+}
+
+#[test]
+fn fresh_claude_tab_stays_lazy_on_open() {
+    let f = fx(Script::default());
+    assert!(!f.rt.resume(&f.id));
+    assert_eq!(f.fake.launches.load(Ordering::SeqCst), 0);
+}
+
 /// The real adapter and the user's real Claude Code: one trivial prompt.
 /// Spends a little quota, so it only runs on request:
 /// `HMUX_ACP_ADAPTER=<path to claude-agent-acp> cargo test -p hmux --lib real_adapter -- --ignored`
