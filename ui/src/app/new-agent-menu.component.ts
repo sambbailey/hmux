@@ -1,4 +1,4 @@
-import { CURSOR_ICON_PATH } from './cursor-icon';
+import { BRAND_ICONS } from './brand-icons';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -128,7 +128,7 @@ const ENTRIES: Entry[] = [
   `,
 })
 export class NewAgentMenuComponent {
-  protected readonly cursorPath = CURSOR_ICON_PATH;
+  protected readonly cursorPath = BRAND_ICONS.cursor.path;
   readonly pick = output<NewAgentKind>();
 
   protected readonly entries = ENTRIES;

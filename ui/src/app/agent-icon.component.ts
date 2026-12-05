@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { AgentDto } from './api.service';
 import { effectiveKind } from './status';
-import { CURSOR_ICON_PATH } from './cursor-icon';
+import { BRAND_ICONS } from './brand-icons';
 
 /**
  * Kind icon (the Claude logo, with a >_ badge for Claude Code; or Terminal
@@ -73,7 +73,7 @@ export class AgentIconComponent {
   /** The agent's pane is still connecting: the dot flashes whatever its status. */
   readonly connecting = input(false);
 
-  protected readonly cursorPath = CURSOR_ICON_PATH;
+  protected readonly cursorPath = BRAND_ICONS.cursor.path;
   /** hmux's own Cursor tab: the Cursor mark instead of the Claude logo. */
   protected readonly cursor = computed(() => this.agent().kind === 'acp' && this.agent().acpAgent === 'cursor');
 

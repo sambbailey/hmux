@@ -29,7 +29,7 @@ import { VERBS, formatElapsed } from './transcript-status';
 import { buildView } from './transcript-view';
 import { BgTasks, bgEnds } from './bg-tasks';
 import { BRIEF_PROMPT } from './handoff';
-import { CURSOR_ICON_PATH } from './cursor-icon';
+import { BRAND_ICONS } from './brand-icons';
 
 
 /** How long one spinner verb stays up. */
@@ -457,7 +457,7 @@ export class ChatPaneComponent implements OnInit {
   readonly login = output<void>();
 
   protected readonly logo = CLAUDE_LOGO;
-  protected readonly cursorPath = CURSOR_ICON_PATH;
+  protected readonly cursorPath = BRAND_ICONS.cursor.path;
   protected readonly state = signal<AcpTabState>({ type: 'not_started' });
   protected readonly blocks = signal<ChatBlock[]>([]);
   protected readonly loaded = signal(false);
