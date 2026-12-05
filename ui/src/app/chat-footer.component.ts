@@ -107,6 +107,7 @@ export class ChatFooterComponent {
   readonly handoff = output<void>();
 
   protected readonly menuOpen = signal(false);
+  private readonly isCursor = computed(() => this.agent().acpAgent === 'cursor');
   /** The saved defaults, to name what a not-yet-started tab will use. */
   private readonly settings = signal<SettingsDto | null>(null);
   /** The last real model/effort names a started tab reported, to name "Default" before a tab starts. */
@@ -144,6 +145,8 @@ export class ChatFooterComponent {
       const cfg = this.config();
       this.picks.set({});
       const next = { ...untracked(this.resolved) };
+      // Claude's "last model" memory: a Cursor tab's models must not overwrite it.
+      if (this.isCursor()) return;
       for (const [category, key] of [['model', 'model'], ['thought_level', 'effort']] as const) {
         const o = cfg.find((x) => x.category === category);
         const name = o?.options.find((c) => c.value === o.current)?.name;
@@ -163,6 +166,8 @@ export class ChatFooterComponent {
     const picks = this.picks();
     const mk = (category: string, label: string, key: 'model' | 'effort' | 'mode', beforeStart = true) => {
       const opt = cfg.find((o) => o.category === category);
+      // A Cursor tab has no Claude defaults to show before its adapter reports its own options.
+      if (this.isCursor() && !cfg.length) return null;
       if (cfg.length ? !opt : !beforeStart) return null;
       const pick = opt ? picks[opt.id] : undefined;
       const notStarted = cfg.length === 0;

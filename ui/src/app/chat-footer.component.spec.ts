@@ -117,6 +117,30 @@ describe('ChatFooterComponent', () => {
       }
     });
 
+    it('a cursor tab before config shows no pickers: Claude defaults are not its models', async () => {
+      settings = { ...DEFAULT_SETTINGS, defaultModel: 'claude-sonnet-5-5', claudeEffort: 'xhigh', claudeMode: 'plan' };
+      const r = await setup(null);
+      r.f.componentInstance.agent.set({ id: 'c1', name: 'Cursor', status: 'idle', kind: 'acp', acpAgent: 'cursor' });
+      r.f.detectChanges();
+      await r.f.whenStable();
+      expect(r.el.querySelectorAll('hmx-option-picker').length).toBe(0);
+    });
+
+    it('a cursor tab names its own models and never saves them as Claude\'s last model', async () => {
+      localStorage.setItem(RESOLVED_KEY, JSON.stringify({ model: 'Opus', effort: 'High' }));
+      const r = await setup(null);
+      r.f.componentInstance.agent.set({ id: 'c1', name: 'Cursor', status: 'idle', kind: 'acp', acpAgent: 'cursor' });
+      r.f.componentInstance.config.set([
+        { id: 'model', name: 'Model', category: 'model', current: 'composer-2.5', options: [{ value: 'composer-2.5', name: 'composer-2.5' }] },
+        { id: 'mode', name: 'Mode', category: 'mode', current: 'agent', options: [{ value: 'agent', name: 'Agent' }] },
+      ]);
+      r.f.detectChanges();
+      await r.f.whenStable();
+      const pills = Array.from(r.el.querySelectorAll<HTMLElement>('hmx-option-picker .hmx-pill')).map((p) => p.textContent!.trim());
+      expect(pills).toEqual(['composer-2.5', 'Agent']);
+      expect(JSON.parse(localStorage.getItem(RESOLVED_KEY)!)).toEqual({ model: 'Opus', effort: 'High' });
+    });
+
     it('before config the pickers show the saved default model, effort and mode, and follow a settings change', async () => {
       settings = { ...DEFAULT_SETTINGS, defaultModel: 'claude-sonnet-5-5', claudeEffort: 'xhigh', claudeMode: 'plan' };
       const { pills, f } = await withCfg([]);

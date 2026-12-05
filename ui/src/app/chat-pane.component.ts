@@ -29,6 +29,7 @@ import { VERBS, formatElapsed } from './transcript-status';
 import { buildView } from './transcript-view';
 import { BgTasks, bgEnds } from './bg-tasks';
 import { BRIEF_PROMPT } from './handoff';
+import { CURSOR_ICON_PATH } from './cursor-icon';
 
 
 /** How long one spinner verb stays up. */
@@ -101,7 +102,11 @@ export class ChatDrafts {
           <div class="loading" role="status">Loading conversation…</div>
         } @else if (loaded()) {
           <div class="welcome">
-            <svg class="logo" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="logo" fill="currentColor"/></svg>
+            @if (cursor()) {
+              <svg class="logo ic-cursor" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path [attr.d]="cursorPath"/></svg>
+            } @else {
+              <svg class="logo claude" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="logo" fill="currentColor"/></svg>
+            }
             <h2>{{ who() }}</h2>
             <p>Ask {{ who() }} to work in this project. It asks before it runs a tool or changes a file.</p>
           </div>
@@ -302,6 +307,7 @@ export class ChatDrafts {
       padding: 24px; text-align: center; user-select: none; -webkit-user-select: none; animation: fade-in 160ms var(--ease);
     }
     .logo { color: var(--brand-claude); margin-bottom: 4px; }
+    .logo.ic-cursor { color: var(--text-2); }
     .welcome h2 { margin: 0; display: inline-flex; align-items: center; gap: 8px; font-size: calc(15px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
     .welcome p { margin: 0; max-width: 340px; color: var(--text-2); text-wrap: pretty; }
     .loading { padding: 14px 0; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
@@ -451,6 +457,7 @@ export class ChatPaneComponent implements OnInit {
   readonly login = output<void>();
 
   protected readonly logo = CLAUDE_LOGO;
+  protected readonly cursorPath = CURSOR_ICON_PATH;
   protected readonly state = signal<AcpTabState>({ type: 'not_started' });
   protected readonly blocks = signal<ChatBlock[]>([]);
   protected readonly loaded = signal(false);

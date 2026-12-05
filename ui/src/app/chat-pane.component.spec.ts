@@ -428,6 +428,15 @@ describe('ChatPaneComponent', () => {
       expect(n.textContent).not.toContain('Claude');
     });
 
+    it('cursor_welcome_uses_the_cursor_mark_not_the_claude_logo', async () => {
+      const t = setup({ type: 'not_started' });
+      asCursor(t);
+      await flush(t.f);
+      expect(q(t.el, '.welcome .ic-cursor')).not.toBeNull();
+      expect(q(t.el, '.welcome .logo.claude')).toBeNull();
+      expect(q(t.el, '.welcome')!.textContent).toContain('Cursor');
+    });
+
     it('cursor_logged_out_shows_login_hint', async () => {
       const t = setup({ type: 'not_logged_in' }, [], { cursorAuthStatus: vi.fn().mockResolvedValue(false) });
       asCursor(t);
