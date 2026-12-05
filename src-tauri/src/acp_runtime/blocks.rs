@@ -74,6 +74,9 @@ struct Call {
 pub struct Conversation {
     blocks: Vec<ChatBlock>,
     calls: HashMap<String, Call>,
+    /// `messageId` of the last text-like chunk; a chunk with a different id
+    /// is a new message (e.g. a later turn) and starts its own block.
+    last_message_id: Option<String>,
 }
 
 fn clip(s: &str) -> String {
@@ -210,7 +213,17 @@ impl Conversation {
             return Vec::new();
         }
         let fresh = make(String::new());
-        if let Some(last) = self.blocks.last_mut() {
+        let message_id = u
+            .get("messageId")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let new_message = message_id.is_some()
+            && self.last_message_id.is_some()
+            && message_id != self.last_message_id;
+        if message_id.is_some() {
+            self.last_message_id = message_id;
+        }
+        if let Some(last) = self.blocks.last_mut().filter(|_| !new_message) {
             if last.parent == parent
                 && std::mem::discriminant(&last.block) == std::mem::discriminant(&fresh)
             {
@@ -428,6 +441,32 @@ mod tests {
             c.blocks_from(0)[0].block,
             Block::Text {
                 text: "Hello".into()
+            }
+        );
+    }
+
+    #[test]
+    fn replies_from_separate_messages_stay_separate_blocks() {
+        let with_id = |kind: &str, text: &str, id: &str| json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}, "messageId": id});
+        let mut c = Conversation::default();
+        c.apply(&with_id("agent_message_chunk", "...resubmit.", "m1"));
+        c.apply(&with_id("agent_message_chunk", " more", "m1"));
+        c.apply(&with_id(
+            "agent_message_chunk",
+            "That's a stale monitor",
+            "m2",
+        ));
+        assert_eq!(kinds(&c), ["text", "text"]);
+        assert_eq!(
+            c.blocks_from(0)[0].block,
+            Block::Text {
+                text: "...resubmit. more".into()
+            }
+        );
+        assert_eq!(
+            c.blocks_from(0)[1].block,
+            Block::Text {
+                text: "That's a stale monitor".into()
             }
         );
     }
