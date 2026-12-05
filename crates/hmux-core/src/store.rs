@@ -209,7 +209,7 @@ impl Agent {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
     pub id: WorkspaceId,
     pub name: String,
@@ -219,6 +219,115 @@ pub struct Workspace {
     /// [`Store::resolve_selection`]).
     #[serde(default)]
     pub last_agent_id: Option<AgentId>,
+    /// Split groups: top-level agent tabs shown side by side. Each agent is in
+    /// at most one group; see [`Store::set_groups`] and [`Store::prune_groups`].
+    #[serde(default)]
+    pub groups: Vec<Group>,
+}
+
+/// Fewest and most agents a split group may hold.
+pub const MIN_GROUP_LEAVES: usize = 2;
+pub const MAX_GROUP_LEAVES: usize = 4;
+/// Allowed range of a split's [`LayoutNode::Split::ratio`].
+pub const MIN_SPLIT_RATIO: f32 = 0.1;
+pub const MAX_SPLIT_RATIO: f32 = 0.9;
+
+/// A set of agent tabs shown side by side in one workspace.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: String,
+    pub tree: LayoutNode,
+}
+
+/// How a split group's agents are laid out: leaves are agents, splits divide
+/// their area between `a` and `b` (`ratio` is `a`'s share).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+pub enum LayoutNode {
+    Leaf {
+        agent_id: AgentId,
+    },
+    Split {
+        dir: SplitDir,
+        ratio: f32,
+        a: Box<LayoutNode>,
+        b: Box<LayoutNode>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SplitDir {
+    /// Side by side (a left of b).
+    Row,
+    /// Stacked (a above b).
+    Col,
+}
+
+impl LayoutNode {
+    /// Agent ids of the leaves, left to right / top to bottom.
+    pub fn leaves(&self) -> Vec<&AgentId> {
+        match self {
+            LayoutNode::Leaf { agent_id } => vec![agent_id],
+            LayoutNode::Split { a, b, .. } => {
+                let mut v = a.leaves();
+                v.extend(b.leaves());
+                v
+            }
+        }
+    }
+
+    /// The tree with the leaf for `id` removed; its parent split collapses
+    /// into the sibling. `None` when nothing is left.
+    pub fn without(self, id: &AgentId) -> Option<LayoutNode> {
+        match self {
+            LayoutNode::Leaf { agent_id } => {
+                (&agent_id != id).then_some(LayoutNode::Leaf { agent_id })
+            }
+            LayoutNode::Split { dir, ratio, a, b } => match ((*a).without(id), (*b).without(id)) {
+                (None, None) => None,
+                (Some(only), None) | (None, Some(only)) => Some(only),
+                (Some(a), Some(b)) => Some(LayoutNode::Split {
+                    dir,
+                    ratio,
+                    a: Box::new(a),
+                    b: Box::new(b),
+                }),
+            },
+        }
+    }
+}
+
+fn ratio_ok(ratio: f32) -> bool {
+    ratio.is_finite() && (MIN_SPLIT_RATIO..=MAX_SPLIT_RATIO).contains(&ratio)
+}
+
+/// Every split's ratio is within range (NaN fails).
+fn ratios_ok(node: &LayoutNode) -> bool {
+    match node {
+        LayoutNode::Leaf { .. } => true,
+        LayoutNode::Split { ratio, a, b, .. } => ratio_ok(*ratio) && ratios_ok(a) && ratios_ok(b),
+    }
+}
+
+/// Clamp every split's ratio into range; NaN becomes an even split.
+fn clamp_ratios(node: &mut LayoutNode) {
+    match node {
+        LayoutNode::Leaf { .. } => {}
+        LayoutNode::Split { ratio, a, b, .. } => {
+            *ratio = if ratio.is_finite() {
+                ratio.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO)
+            } else {
+                0.5
+            };
+            clamp_ratios(a);
+            clamp_ratios(b);
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -297,12 +406,16 @@ impl Store {
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
         match serde_json::from_str::<StoreFile>(&text) {
-            Ok(f) => Ok(Store {
-                path: path.to_path_buf(),
-                workspaces: f.workspaces,
-                selected_workspace_id: f.selected_workspace_id,
-                home: None,
-            }),
+            Ok(f) => {
+                let mut s = Store {
+                    path: path.to_path_buf(),
+                    workspaces: f.workspaces,
+                    selected_workspace_id: f.selected_workspace_id,
+                    home: None,
+                };
+                s.prune_groups();
+                Ok(s)
+            }
             Err(e) => {
                 let mut name = path.as_os_str().to_owned();
                 name.push(format!(".corrupt-{}", now_ms()));
@@ -363,6 +476,7 @@ impl Store {
             path: canon,
             agents: vec![],
             last_agent_id: None,
+            groups: vec![],
         });
         Ok((id, true))
     }
@@ -781,10 +895,123 @@ impl Store {
                 if w.last_agent_id.as_ref() == Some(id) {
                     w.last_agent_id = None;
                 }
-                return Some(w.agents.remove(i));
+                let removed = w.agents.remove(i);
+                // The agent's group loses its leaf (siblings collapse); a group
+                // left with fewer than MIN_GROUP_LEAVES dissolves.
+                w.groups = std::mem::take(&mut w.groups)
+                    .into_iter()
+                    .filter_map(|g| {
+                        if !g.tree.leaves().contains(&id) {
+                            return Some(g);
+                        }
+                        let tree = g.tree.without(id)?;
+                        (tree.leaves().len() >= MIN_GROUP_LEAVES)
+                            .then_some(Group { id: g.id, tree })
+                    })
+                    .collect();
+                return Some(removed);
             }
         }
         None
+    }
+
+    /// Replace workspace `ws`'s split groups after validating them: 2-4 leaves
+    /// each, every leaf a top-level agent of `ws` (not a subagent), no agent in
+    /// two places, split ratios within [`MIN_SPLIT_RATIO`]..=[`MAX_SPLIT_RATIO`],
+    /// unique group ids. On error nothing changes.
+    pub fn set_groups(&mut self, ws: &WorkspaceId, groups: Vec<Group>) -> anyhow::Result<()> {
+        let w = self
+            .workspaces
+            .iter()
+            .find(|w| &w.id == ws)
+            .ok_or_else(|| anyhow!("unknown workspace {ws}"))?;
+        let mut group_ids = std::collections::HashSet::new();
+        let mut placed = std::collections::HashSet::new();
+        for g in &groups {
+            if !group_ids.insert(g.id.as_str()) {
+                return Err(anyhow!("duplicate group id {}", g.id));
+            }
+            if !ratios_ok(&g.tree) {
+                return Err(anyhow!(
+                    "group {}: split ratio must be within {MIN_SPLIT_RATIO}..={MAX_SPLIT_RATIO}",
+                    g.id
+                ));
+            }
+            let leaves = g.tree.leaves();
+            if !(MIN_GROUP_LEAVES..=MAX_GROUP_LEAVES).contains(&leaves.len()) {
+                return Err(anyhow!(
+                    "group {} has {} agents; needs {MIN_GROUP_LEAVES}-{MAX_GROUP_LEAVES}",
+                    g.id,
+                    leaves.len()
+                ));
+            }
+            for id in leaves {
+                let top_level =
+                    w.agents.iter().find(|a| &a.id == id).is_some_and(|a| {
+                        a.acp.as_ref().and_then(|i| i.parent_id.as_ref()).is_none()
+                    });
+                if !top_level {
+                    return Err(anyhow!(
+                        "group {}: agent {id} is not a top-level tab of {ws}",
+                        g.id
+                    ));
+                }
+                if !placed.insert(id) {
+                    return Err(anyhow!("agent {id} is in more than one group slot"));
+                }
+            }
+        }
+        if let Some(w) = self.workspaces.iter_mut().find(|w| &w.id == ws) {
+            w.groups = groups;
+        }
+        Ok(())
+    }
+
+    /// Drop what a loaded store can't honour, so nothing downstream sees an
+    /// invalid group: leaves naming missing agents, subagents, or an agent an
+    /// earlier group already holds are removed (siblings collapse); a group
+    /// left with fewer than [`MIN_GROUP_LEAVES`] or more than
+    /// [`MAX_GROUP_LEAVES`] leaves, or a repeated group id, is dropped; ratios
+    /// are clamped into range.
+    pub fn prune_groups(&mut self) {
+        use std::collections::HashSet;
+        for w in &mut self.workspaces {
+            let top_level: HashSet<&AgentId> = w
+                .agents
+                .iter()
+                .filter(|a| a.acp.as_ref().and_then(|i| i.parent_id.as_ref()).is_none())
+                .map(|a| &a.id)
+                .collect();
+            let mut group_ids: HashSet<String> = HashSet::new();
+            let mut placed: HashSet<AgentId> = HashSet::new();
+            let mut kept = Vec::new();
+            for g in std::mem::take(&mut w.groups) {
+                if group_ids.contains(&g.id) {
+                    continue;
+                }
+                let leaves: Vec<AgentId> = g.tree.leaves().into_iter().cloned().collect();
+                // An agent twice in one group is ambiguous: drop the group.
+                let mut seen: HashSet<&AgentId> = HashSet::new();
+                if !leaves.iter().all(|id| seen.insert(id)) {
+                    continue;
+                }
+                let mut tree = Some(g.tree);
+                for id in &leaves {
+                    if !(top_level.contains(id) && !placed.contains(id)) {
+                        tree = tree.and_then(|t| t.without(id));
+                    }
+                }
+                let Some(mut tree) = tree else { continue };
+                if !(MIN_GROUP_LEAVES..=MAX_GROUP_LEAVES).contains(&tree.leaves().len()) {
+                    continue;
+                }
+                clamp_ratios(&mut tree);
+                placed.extend(tree.leaves().into_iter().cloned());
+                group_ids.insert(g.id.clone());
+                kept.push(Group { id: g.id, tree });
+            }
+            w.groups = kept;
+        }
     }
 
     /// Marks agents whose session is not live as Stopped (and Stopped ones whose
@@ -1913,6 +2140,7 @@ mod tests {
             path: link,
             agents: vec![],
             last_agent_id: None,
+            groups: vec![],
         });
         s.ensure_home(&real).unwrap();
         assert_eq!(s.workspaces.len(), 1);
@@ -1970,6 +2198,7 @@ mod tests {
                 path,
                 agents: vec![],
                 last_agent_id: None,
+                groups: vec![],
             });
         }
         s.ensure_home(&home).unwrap();
@@ -1993,6 +2222,7 @@ mod tests {
             path: link,
             agents: vec![],
             last_agent_id: None,
+            groups: vec![],
         });
         assert!(
             s.ensure_home(&real).unwrap(),
@@ -2009,5 +2239,254 @@ mod tests {
         s.add_workspace("h", &home).unwrap();
         assert!(!s.is_home(&s.workspaces[0]));
         assert_eq!(s.home_id(), None);
+    }
+
+    /// A workspace with `n` top-level Claude agents; returns their ids.
+    fn ws_with_agents(
+        s: &mut Store,
+        d: &tempfile::TempDir,
+        n: usize,
+    ) -> (WorkspaceId, Vec<AgentId>) {
+        let p = d.path().join("proj");
+        std::fs::create_dir_all(&p).unwrap();
+        let ws = s.add_workspace("proj", &p).unwrap().0;
+        let agents = (0..n)
+            .map(|_| s.add_agent(&ws, None, AgentKind::Claude).unwrap())
+            .collect();
+        (ws, agents)
+    }
+
+    fn leaf(id: &AgentId) -> LayoutNode {
+        LayoutNode::Leaf {
+            agent_id: id.clone(),
+        }
+    }
+
+    fn split(dir: SplitDir, ratio: f32, a: LayoutNode, b: LayoutNode) -> LayoutNode {
+        LayoutNode::Split {
+            dir,
+            ratio,
+            a: Box::new(a),
+            b: Box::new(b),
+        }
+    }
+
+    fn group(id: &str, tree: LayoutNode) -> Group {
+        Group {
+            id: id.into(),
+            tree,
+        }
+    }
+
+    /// Row split of `ids` as a flat chain: [a, [b, [c, ...]]].
+    fn chain(ids: &[AgentId]) -> LayoutNode {
+        match ids {
+            [only] => leaf(only),
+            [first, rest @ ..] => split(SplitDir::Row, 0.5, leaf(first), chain(rest)),
+            [] => panic!("empty chain"),
+        }
+    }
+
+    #[test]
+    fn set_groups_rejects_more_than_four_leaves() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, ids) = ws_with_agents(&mut s, &d, 5);
+        assert!(s
+            .set_groups(&ws, vec![group("g", chain(&ids[..4]))])
+            .is_ok());
+        assert!(s.set_groups(&ws, vec![group("g", chain(&ids))]).is_err());
+    }
+
+    #[test]
+    fn set_groups_rejects_one_leaf_group() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, ids) = ws_with_agents(&mut s, &d, 1);
+        assert!(s.set_groups(&ws, vec![group("g", leaf(&ids[0]))]).is_err());
+        assert!(s.workspace(&ws).unwrap().groups.is_empty());
+    }
+
+    #[test]
+    fn set_groups_rejects_agent_in_two_groups() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, ids) = ws_with_agents(&mut s, &d, 3);
+        let two = vec![group("g1", chain(&ids[..2])), group("g2", chain(&ids[1..]))];
+        assert!(s.set_groups(&ws, two).is_err());
+        assert!(
+            s.workspace(&ws).unwrap().groups.is_empty(),
+            "failed call leaves groups alone"
+        );
+        // The same agent twice inside one group is also a repeat.
+        let dup = vec![group(
+            "g",
+            split(SplitDir::Col, 0.5, leaf(&ids[0]), leaf(&ids[0])),
+        )];
+        assert!(s.set_groups(&ws, dup).is_err());
+    }
+
+    #[test]
+    fn set_groups_rejects_unknown_or_subagent() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, ids) = ws_with_agents(&mut s, &d, 1);
+        let ghost = AgentId("ghost".into());
+        let bad = vec![group(
+            "g",
+            split(SplitDir::Row, 0.5, leaf(&ids[0]), leaf(&ghost)),
+        )];
+        assert!(s.set_groups(&ws, bad).is_err());
+        let sub = s.add_acp_subagent(&ws, &ids[0], "sub").unwrap();
+        let bad = vec![group(
+            "g",
+            split(SplitDir::Row, 0.5, leaf(&ids[0]), leaf(&sub)),
+        )];
+        assert!(s.set_groups(&ws, bad).is_err());
+        assert!(s.workspace(&ws).unwrap().groups.is_empty());
+    }
+
+    #[test]
+    fn set_groups_rejects_ratio_outside_0_1_to_0_9() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, ids) = ws_with_agents(&mut s, &d, 2);
+        for bad in [0.05_f32, 0.95, 0.0, 1.0, f32::NAN] {
+            let g = vec![group(
+                "g",
+                split(SplitDir::Row, bad, leaf(&ids[0]), leaf(&ids[1])),
+            )];
+            assert!(s.set_groups(&ws, g).is_err(), "ratio {bad} accepted");
+        }
+        for ok in [0.1_f32, 0.5, 0.9] {
+            let g = vec![group(
+                "g",
+                split(SplitDir::Row, ok, leaf(&ids[0]), leaf(&ids[1])),
+            )];
+            assert!(s.set_groups(&ws, g).is_ok(), "ratio {ok} rejected");
+        }
+    }
+
+    #[test]
+    fn remove_agent_collapses_group_and_dissolves_pair() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let (ws, ids) = ws_with_agents(&mut s, &d, 3);
+        s.set_groups(&ws, vec![group("g", chain(&ids))]).unwrap();
+        // Three leaves: removing the middle one collapses to a two-leaf group.
+        s.remove_agent(&ids[1]).unwrap();
+        let groups = &s.workspace(&ws).unwrap().groups;
+        assert_eq!(groups.len(), 1);
+        assert_eq!(
+            groups[0].tree,
+            split(SplitDir::Row, 0.5, leaf(&ids[0]), leaf(&ids[2]))
+        );
+        // Two leaves: removing either dissolves the group.
+        s.remove_agent(&ids[0]).unwrap();
+        assert!(s.workspace(&ws).unwrap().groups.is_empty());
+    }
+
+    #[test]
+    fn load_prunes_groups_naming_missing_agents() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("store.json");
+        let mut s = Store::load(&p).unwrap();
+        let (ws, ids) = ws_with_agents(&mut s, &d, 4);
+        let sub = s.add_acp_subagent(&ws, &ids[2], "sub").unwrap();
+        let ghost = AgentId("ghost".into());
+        // Written directly: set_groups would refuse all of these.
+        s.workspace_mut(&ws).unwrap().groups = vec![
+            group(
+                "ok",
+                split(SplitDir::Row, 0.5, leaf(&ids[0]), leaf(&ids[1])),
+            ),
+            // ids[0] is already placed by "ok"; ghost is missing -> group dies.
+            group(
+                "dup-ghost",
+                split(SplitDir::Row, 0.5, leaf(&ids[0]), leaf(&ghost)),
+            ),
+            // subagent is not allowed, leaving one leaf -> group dies.
+            group("sub", split(SplitDir::Row, 0.5, leaf(&sub), leaf(&ids[2]))),
+            // Three leaves, ghost missing: prunes to a collapsed pair (ratio clamped).
+            group(
+                "shrink",
+                split(
+                    SplitDir::Col,
+                    0.5,
+                    leaf(&ghost),
+                    split(SplitDir::Row, 2.0, leaf(&ids[2]), leaf(&ids[3])),
+                ),
+            ),
+        ];
+        s.save().unwrap();
+        let loaded = Store::load(&p).unwrap();
+        let groups = &loaded.workspace(&ws).unwrap().groups;
+        let ids_out: Vec<&str> = groups.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids_out, ["ok", "shrink"]);
+        assert_eq!(
+            groups[1].tree,
+            split(SplitDir::Row, 0.9, leaf(&ids[2]), leaf(&ids[3]))
+        );
+    }
+
+    #[test]
+    fn load_prunes_and_clamps_out_of_range_ratio() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("store.json");
+        let mut s = Store::load(&p).unwrap();
+        let (ws, ids) = ws_with_agents(&mut s, &d, 2);
+        s.workspace_mut(&ws).unwrap().groups = vec![group(
+            "g",
+            split(SplitDir::Row, 2.0, leaf(&ids[0]), leaf(&ids[1])),
+        )];
+        s.save().unwrap();
+        let loaded = Store::load(&p).unwrap();
+        assert_eq!(
+            loaded.workspace(&ws).unwrap().groups[0].tree,
+            split(SplitDir::Row, 0.9, leaf(&ids[0]), leaf(&ids[1]))
+        );
+    }
+
+    #[test]
+    fn old_state_file_without_groups_loads() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("store.json");
+        std::fs::write(
+            &p,
+            r#"{"workspaces":[{"id":"w1","name":"proj","path":"/tmp/proj","agents":[]}]}"#,
+        )
+        .unwrap();
+        let s = Store::load(&p).unwrap();
+        assert_eq!(s.workspaces.len(), 1);
+        assert!(s.workspaces[0].groups.is_empty());
+    }
+
+    #[test]
+    fn groups_serialize_in_documented_shape() {
+        let g = group(
+            "g1",
+            split(
+                SplitDir::Col,
+                0.25,
+                leaf(&AgentId("a".into())),
+                leaf(&AgentId("b".into())),
+            ),
+        );
+        let v = serde_json::to_value(&g).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "id": "g1",
+                "tree": {
+                    "type": "split",
+                    "dir": "col",
+                    "ratio": 0.25,
+                    "a": {"type": "leaf", "agentId": "a"},
+                    "b": {"type": "leaf", "agentId": "b"}
+                }
+            })
+        );
+        let back: Group = serde_json::from_value(v).unwrap();
+        assert_eq!(back, g);
     }
 }
