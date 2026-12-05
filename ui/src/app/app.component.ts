@@ -19,15 +19,9 @@ import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
 import { GitViewComponent } from './git/git-view.component';
 import { GitViewService, type GitTab } from './git/git-view.service';
-import { ModelPickerComponent } from './model-picker.component';
-import { EffortPickerComponent } from './effort-picker.component';
-import { showsEffort } from './effort';
-import { CtxMeterComponent } from './ctx-meter.component';
-import { showsCtx } from './ctx';
-import { ModelChoice, ModelSwitcher, showsModel } from './model';
-import { TerminalPaneComponent } from './terminal-pane.component';
+import { ModelChoice, ModelSwitcher } from './model';
+import { AgentCellComponent } from './agent-cell.component';
 import { claudeLike, statusLabel } from './status';
-import { ChatPaneComponent } from './chat-pane.component';
 import { FileDropEvent, shellPaths } from './drop';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
@@ -36,9 +30,6 @@ import { NewAgentMenuComponent } from './new-agent-menu.component';
 import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
 import { chipState, subagentTitle } from './subagent-chips';
 import { chipsFor, isTeammateTab, memberColor, reviewsOf, subsOf, topLevel } from './acp-subagents';
-import { SubagentPanelComponent } from './subagent-panel.component';
-import { BgTaskPanelComponent } from './bg-task-panel.component';
-import { BgTasksMenuComponent } from './bg-tasks-menu.component';
 import { BgTasks } from './bg-tasks';
 import { PaneLoading } from './pane-loading.service';
 import { AgentIconComponent } from './agent-icon.component';
@@ -84,7 +75,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
 
 @Component({
   selector: 'app-root',
-  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, SubagentPanelComponent, BgTaskPanelComponent, BgTasksMenuComponent, ChatPaneComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent, BoardComponent, NotificationsComponent],
+  imports: [AgentCellComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, NotificationsComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   template: `
     @if (mac || workspace()) {
@@ -456,59 +447,29 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
           <div class="error">{{ e }}</div>
         }
         <div data-under style="display: contents" [attr.inert]="boardOpen() || settingsOpen() || usageHistoryOpen() || gitOpen() ? '' : null">
-          <div class="status-line">
-            @if (selectedAgent(); as a) {
-              <span class="st" [attr.data-status]="showDot(a) ? a.status : 'shell'">{{ statusText(a) }}</span>
-              @if (isClaude(a) && (a.status === 'running' || waitingOnBg(a)) && elapsed(a); as t) {
-                <span class="st-time mono">· {{ t }}</span>
-              }
-              @if (a.kind === 'acp' && a.acpAgent !== 'cursor') {
-                <hmx-bg-tasks-menu [agentId]="a.id" />
-              }
-            }
-            <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
-          </div>
           @if (selectedAgent(); as a) {
-            @if (bgOpenFor(a); as bt) {
-              <div class="pane-body sub-body">
-                @for (k of [bt.id]; track k) {
-                  <hmx-bg-task-panel [agentId]="a.id" [task]="bt" (closed)="bg.open.set(null)" />
-                }
-              </div>
-            } @else if (openSubFor(a); as sb) {
-              <div class="pane-body sub-body">
-                @for (k of [sb.id]; track k) {
-                  <hmx-subagent-panel [agentId]="a.id" [sub]="sb" (closed)="closeSub()" (messageLead)="messageViaLead(a, sb)" />
-                }
-              </div>
-            } @else if (a.kind === 'acp') {
-              <div class="pane-body sub-body">
-                @for (k of [a.id]; track k) {
-                  <hmx-chat-pane [agent]="a" [leadName]="leadNameOf(a)" [hasTeammates]="hasTeammates(a)" (login)="agentLogin(a)" />
-                }
-              </div>
-            } @else {
-            <div class="pane-body" [class.footed]="showsModel(a)">
-              @for (k of [paneKey(a.id)]; track k) {
-                <hmx-terminal-pane #pane [agentId]="a.id" [fontSize]="settings().fontSize" [theme]="resolvedTheme()" />
-              }
-            </div>
-            }
-            @if (showsModel(a) && !openSubFor(a)) {
-              <div class="pane-footer">
-                <div class="pf-left"></div>
-                <div class="pf-right">
-                  @if (showsCtx(a)) {
-                    <hmx-ctx-meter [agent]="a" />
-                  }
-                  <hmx-model-picker [agent]="a" (picked)="focusPane()" />
-                  @if (showsEffort(a)) {
-                    <hmx-effort-picker [agent]="a" (picked)="focusPane()" />
-                  }
-                </div>
-              </div>
-            }
+            <hmx-agent-cell
+              #cell
+              [agent]="a"
+              [focused]="true"
+              [paneKey]="paneKey(a.id)"
+              [leadName]="leadNameOf(a)"
+              [hasTeammates]="hasTeammates(a)"
+              [fontSize]="settings().fontSize"
+              [theme]="resolvedTheme()"
+              [elapsed]="elapsed(a)"
+              [waitingOnBg]="waitingOnBg(a)"
+              [openSub]="openSubFor(a)"
+              (login)="agentLogin(a)"
+              (closeSub)="closeSub()"
+              (messageLead)="messageViaLead(a, $event)"
+            >
+              <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
+            </hmx-agent-cell>
           } @else {
+            <div class="status-line">
+              <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
+            </div>
             <div class="empty">
               <svg class="glyph" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
                 <rect x="4.75" y="8.75" width="30.5" height="22.5" rx="5" fill="none" stroke="currentColor" stroke-width="1.5"/>
@@ -715,13 +676,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
         min-height: 34px; padding: 0 24px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3);
         user-select: none; -webkit-user-select: none; white-space: nowrap; overflow: visible;
       }
-      .st[data-status='needs_you'] { color: var(--st-needs-you); }
-      .st[data-status='stopped'] { color: var(--st-stopped); }
-      .st-time { font-size: calc(11px * var(--text-scale, 1)); font-variant-numeric: tabular-nums; }
       .ws-path { margin-left: auto; min-width: 0; font-size: calc(11.5px * var(--text-scale, 1)); overflow: hidden; text-overflow: ellipsis; }
-      .pane-body { flex: 1; min-height: 0; padding: 2px 20px 12px 24px; animation: fade-in 160ms var(--ease); }
-      .pane-body.footed { padding-bottom: 6px; }
-      @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 
       /* Empty states */
       .empty {
@@ -768,7 +723,6 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
       .error { flex: none; color: var(--danger); white-space: pre-wrap; padding: 8px 24px; font-size: calc(12px * var(--text-scale, 1)); border-bottom: 1px solid var(--hairline); }
       .create .error { border: none; padding: 0; }
       @media (prefers-reduced-motion: reduce) {
-        .pane-body { animation: none; }
         * { transition: none !important; }
       }
       /* Narrow title bar steps; last so they beat the base rules above. */
@@ -805,7 +759,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly wsRenameRef = viewChild<ElementRef<HTMLInputElement>>('wsRename');
   private readonly stripRef = viewChild<ElementRef<HTMLElement>>('strip');
   /** The mounted terminal pane: focus goes back to it when settings closes. */
-  private readonly paneRef = viewChild<{ focus(): void }>('pane');
+  private readonly paneRef = viewChild<AgentCellComponent>('cell');
   private readonly injector = inject(Injector);
   private stripObserver: ResizeObserver | null = null;
   /** Title-bar menus for narrow windows: every tab, and the ⋯ overflow. */
@@ -1860,9 +1814,6 @@ export class AppComponent implements OnInit, OnDestroy {
       .catch((e: unknown) => this.error.set(`Could not open menu: ${errText(e)}`));
   }
 
-  readonly showsModel = showsModel;
-  readonly showsEffort = showsEffort;
-  readonly showsCtx = showsCtx;
   private readonly models = inject(ModelSwitcher);
 
   /** Hand the keyboard back to the terminal (after the model picker). */

@@ -4,6 +4,7 @@ import { AppComponent, tildePath } from './app.component';
 import { AgentKind, HmuxApi, StateDto } from './api.service';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { ChatPaneComponent } from './chat-pane.component';
+import { AgentCellComponent } from './agent-cell.component';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.service';
 import { vi } from 'vitest';
@@ -134,8 +135,12 @@ function setup(
     ],
   });
   TestBed.overrideComponent(AppComponent, {
-    remove: { imports: [TerminalPaneComponent, BoardComponent] },
-    add: { imports: [StubPane, StubBoard] },
+    remove: { imports: [BoardComponent] },
+    add: { imports: [StubBoard] },
+  });
+  TestBed.overrideComponent(AgentCellComponent, {
+    remove: { imports: [TerminalPaneComponent] },
+    add: { imports: [StubPane] },
   });
   return Object.assign(handlers, { api });
 }
@@ -3648,7 +3653,7 @@ describe('Claude tab subagents', () => {
       },
     ],
   };
-  const stubChat = () => TestBed.overrideComponent(AppComponent, { remove: { imports: [ChatPaneComponent] }, add: { imports: [StubChat] } });
+  const stubChat = () => TestBed.overrideComponent(AgentCellComponent, { remove: { imports: [ChatPaneComponent] }, add: { imports: [StubChat] } });
   const names = (f: { nativeElement: HTMLElement }) => rows(f).map((r) => r.querySelector('.name')!.textContent);
 
   async function open(state: StateDto = withSub, subs: unknown[] = [sub('s1', 'tests')]) {

@@ -1,0 +1,76 @@
+import { TestBed } from '@angular/core/testing';
+import { Component, input, output } from '@angular/core';
+import { vi } from 'vitest';
+import { AgentCellComponent } from './agent-cell.component';
+import { AgentDto, HmuxApi } from './api.service';
+import { TerminalPaneComponent } from './terminal-pane.component';
+import { ChatPaneComponent } from './chat-pane.component';
+
+@Component({ selector: 'hmx-terminal-pane', template: '<i class="term-stub"></i>' })
+class StubPane {
+  agentId = input.required<string>();
+  fontSize = input(13);
+  theme = input('dark');
+  focus = vi.fn();
+}
+
+@Component({ selector: 'hmx-chat-pane', template: '<i class="chat-stub"></i>' })
+class StubChat {
+  agent = input.required<{ id: string }>();
+  leadName = input<string | null>(null);
+  hasTeammates = input(false);
+  login = output<void>();
+}
+
+function render(agent: Record<string, unknown>) {
+  TestBed.configureTestingModule({
+    providers: [{ provide: HmuxApi, useValue: { onBgTasks: async () => () => {} } }],
+  });
+  TestBed.overrideComponent(AgentCellComponent, {
+    remove: { imports: [TerminalPaneComponent, ChatPaneComponent] },
+    add: { imports: [StubPane, StubChat] },
+  });
+  const f = TestBed.createComponent(AgentCellComponent);
+  f.componentRef.setInput('agent', { id: 'a1', name: 'A', status: 'idle', ...agent } as AgentDto);
+  f.componentRef.setInput('paneKey', 'a1:0');
+  f.detectChanges();
+  return f;
+}
+
+describe('AgentCellComponent', () => {
+  it('renders a terminal pane for a shell agent', () => {
+    const el = render({ kind: 'shell' }).nativeElement as HTMLElement;
+    expect(el.querySelector('hmx-terminal-pane')).toBeTruthy();
+    expect(el.querySelector('hmx-chat-pane')).toBeNull();
+    expect(el.querySelector('.status-line .st')?.textContent).toBe('Terminal');
+  });
+
+  it('renders a chat pane for an acp agent', () => {
+    const el = render({ kind: 'acp' }).nativeElement as HTMLElement;
+    expect(el.querySelector('hmx-chat-pane')).toBeTruthy();
+    expect(el.querySelector('hmx-terminal-pane')).toBeNull();
+  });
+
+  it('shows the footer only when the agent shows a model', () => {
+    expect((render({ kind: 'shell' }).nativeElement as HTMLElement).querySelector('.pane-footer')).toBeNull();
+  });
+
+  it('shows the footer for a Claude Code terminal tab', () => {
+    expect((render({ kind: 'claude' }).nativeElement as HTMLElement).querySelector('.pane-footer')).toBeTruthy();
+  });
+
+  it('emits focusCell on pointerdown', () => {
+    const f = render({ kind: 'shell' });
+    const spy = vi.fn();
+    f.componentInstance.focusCell.subscribe(spy);
+    (f.nativeElement as HTMLElement).dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('focus() delegates to the terminal pane', () => {
+    const f = render({ kind: 'shell' });
+    const pane = f.debugElement.query((d) => d.name === 'hmx-terminal-pane').componentInstance as StubPane;
+    f.componentInstance.focus();
+    expect(pane.focus).toHaveBeenCalled();
+  });
+});
