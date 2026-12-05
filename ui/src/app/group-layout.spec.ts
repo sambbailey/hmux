@@ -27,6 +27,12 @@ describe('group layout', () => {
   describe('dropZone', () => {
     const rect = { left: 0, top: 0, width: 100, height: 100 };
 
+    it('a zero-size rect does not throw and gives center', () => {
+      const zero = { left: 10, top: 10, width: 0, height: 0 };
+      expect(dropZone(zero, 10, 10)).toBe('center');
+      expect(dropZone(zero, 50, 50)).toBe('center');
+    });
+
     it('outer 25% band on each side is an edge zone', () => {
       expect(dropZone(rect, 10, 50)).toBe('left');
       expect(dropZone(rect, 90, 50)).toBe('right');
@@ -173,6 +179,60 @@ describe('group layout', () => {
       expect(groupOf(solo!, 'a')).toBeNull();
       const swapped = applyDrop([four], 'd', { agentId: 'a', zone: 'center' }, all);
       expect(leaves(swapped![0].tree)).toEqual(['d', 'b', 'c', 'a']);
+    });
+
+    it('member dragged onto a solo tab, right edge: solo joins the group', () => {
+      const groups = [pair('g', 'a', 'b')];
+      const result = applyDrop(groups, 'a', { agentId: 's', zone: 'right' }, all);
+      expect(result!.length).toBe(1);
+      expect(result![0].id).toBe('g');
+      expect(result![0].tree).toEqual(split('row', split('row', leaf('a'), leaf('s')), leaf('b')));
+    });
+
+    it('member dragged onto a solo tab, left edge: solo joins on the left', () => {
+      const groups = [pair('g', 'a', 'b')];
+      const result = applyDrop(groups, 'b', { agentId: 's', zone: 'left' }, all);
+      expect(result![0].id).toBe('g');
+      expect(leaves(result![0].tree)).toEqual(['a', 's', 'b']);
+    });
+
+    it('member onto a solo tab, center: solo goes right of the drag cell', () => {
+      const groups = [pair('g', 'a', 'b')];
+      const result = applyDrop(groups, 'a', { agentId: 's', zone: 'center' }, all);
+      expect(result![0].id).toBe('g');
+      expect(result![0].tree).toEqual(split('row', split('row', leaf('a'), leaf('s')), leaf('b')));
+    });
+
+    it('member of a 4-leaf group onto a solo tab is refused', () => {
+      const four = group(
+        'g',
+        split('row', split('col', leaf('a'), leaf('b')), split('col', leaf('c'), leaf('d'))),
+      );
+      expect(applyDrop([four], 'a', { agentId: 's', zone: 'right' }, all)).toBeNull();
+    });
+
+    it('same-group edge drop rearranges and keeps the group id and leaves', () => {
+      const groups = [group('g', split('row', leaf('a'), split('col', leaf('b'), leaf('c'))))];
+      const result = applyDrop(groups, 'a', { agentId: 'c', zone: 'bottom' }, all);
+      expect(result!.length).toBe(1);
+      expect(result![0].id).toBe('g');
+      expect([...leaves(result![0].tree)].sort()).toEqual(['a', 'b', 'c']);
+    });
+
+    it('same-group edge drop in a pair keeps the group id', () => {
+      const result = applyDrop([pair('g', 'a', 'b')], 'a', { agentId: 'b', zone: 'top' }, all);
+      expect(result!.length).toBe(1);
+      expect(result![0].id).toBe('g');
+      expect(result![0].tree).toEqual(split('col', leaf('a'), leaf('b')));
+    });
+
+    it('cross-group move into a 3-leaf group reaches 4 and dissolves the source', () => {
+      const three = group('g2', split('row', leaf('c'), split('col', leaf('d'), leaf('e'))));
+      const result = applyDrop([pair('g1', 'a', 'b'), three], 'a', { agentId: 'c', zone: 'right' }, all);
+      expect(result!.length).toBe(1);
+      expect(result![0].id).toBe('g2');
+      expect(leaves(result![0].tree).length).toBe(4);
+      expect(groupOf(result!, 'b')).toBeNull();
     });
 
     it('refuses a self-drop with null', () => {

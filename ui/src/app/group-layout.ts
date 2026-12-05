@@ -19,6 +19,7 @@ export function dropZone(
   x: number,
   y: number,
 ): DropZone {
+  if (!(rect.width > 0) || !(rect.height > 0)) return 'center';
   const fx = (x - rect.left) / rect.width;
   const fy = (y - rect.top) / rect.height;
   const candidates: [DropZone, number][] = [];
@@ -106,6 +107,29 @@ export function applyDrop(
   // displaced tab leaves the group and the group keeps its size.
   if (target.zone === 'center' && groupOf(groups, t)) {
     return groups.map((g) => ({ ...g, tree: swapLeaves(g.tree, drag, t) }));
+  }
+
+  const dragGroup = groupOf(groups, drag);
+  const targetGroup = groupOf(groups, t);
+
+  // A group member dropped on a solo tab pulls that tab into its group, next to
+  // the member's cell (center puts the tab to the right).
+  if (dragGroup && !targetGroup) {
+    const zone = target.zone === 'center' ? 'right' : target.zone;
+    const next = groups.map((g) =>
+      g.id === dragGroup.id ? { ...g, tree: replaceLeaf(g.tree, drag, pair(zone, t, drag)) } : g,
+    );
+    return next.some((g) => leaves(g.tree).length > MAX_CELLS) ? null : next;
+  }
+
+  // Re-arranging inside one group keeps its id (it may briefly hold one cell).
+  if (dragGroup && targetGroup && dragGroup.id === targetGroup.id) {
+    const rest = removeLeaf(dragGroup.tree, drag)!;
+    return groups.map((g) =>
+      g.id === dragGroup.id
+        ? { ...g, tree: replaceLeaf(rest, t, pair(target.zone, drag, t)) }
+        : g,
+    );
   }
 
   // Everything else: take drag out of its group, then place it next to target.
