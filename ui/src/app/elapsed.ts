@@ -15,3 +15,19 @@ export function formatDuration(ms: number): string {
   const m = Math.floor((total % 3600) / 60);
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
+
+/**
+ * The start of an agent's continuous "working" clock. It starts when the agent
+ * runs and survives the turn ending while a background task (a test run) is
+ * still going, so the timer doesn't vanish or restart during the wait. It is
+ * dropped once the agent is idle with nothing running.
+ */
+export function nextWorkAnchor(
+  prev: number | undefined,
+  status: string,
+  statusChangedMs: number | null,
+  bgRunning: number,
+): number | undefined {
+  if (status === 'running') return prev ?? statusChangedMs ?? undefined;
+  return bgRunning > 0 ? prev : undefined;
+}

@@ -43,7 +43,7 @@ import { BgTasks } from './bg-tasks';
 import { PaneLoading } from './pane-loading.service';
 import { AgentIconComponent } from './agent-icon.component';
 import { CommandPaletteComponent, PaletteEntry } from './command-palette.component';
-import { formatElapsed } from './elapsed';
+import { formatElapsed, nextWorkAnchor } from './elapsed';
 import { initials, tileColour } from './rail';
 import { tildePath } from './paths';
 import { matchShortcut } from './shortcuts';
@@ -183,6 +183,9 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
                         @case ('done') {
                           <svg class="meta check" aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
                         }
+                      }
+                      @if (a.status !== 'running' && waitingOnBg(a) && elapsed(a); as t) {
+                        <span class="meta elapsed mono" aria-hidden="true">{{ t }}</span>
                       }
                     }
                     <button
@@ -456,7 +459,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
           <div class="status-line">
             @if (selectedAgent(); as a) {
               <span class="st" [attr.data-status]="showDot(a) ? a.status : 'shell'">{{ statusText(a) }}</span>
-              @if (isClaude(a) && a.status === 'running' && elapsed(a); as t) {
+              @if (isClaude(a) && (a.status === 'running' || waitingOnBg(a)) && elapsed(a); as t) {
                 <span class="st-time mono">· {{ t }}</span>
               }
               @if (a.kind === 'acp') {
@@ -894,7 +897,11 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Agent id → last status change, for the board's ticket timers (they match the tabs). */
   protected readonly agentSince = computed(() => {
     const out: Record<string, number> = {};
-    for (const a of this.workspace()?.agents ?? []) if (a.statusChangedMs != null) out[a.id] = a.statusChangedMs;
+    const anchors = this.workAnchors();
+    for (const a of this.workspace()?.agents ?? []) {
+      const since = anchors[a.id] ?? a.statusChangedMs;
+      if (since != null) out[a.id] = since;
+    }
     return out;
   });
   readonly selectedAgent = computed(() => {
@@ -1067,13 +1074,26 @@ export class AppComponent implements OnInit, OnDestroy {
       // this effect on every scroll would snap the strip back to the selected tab.
       untracked(() => this.measureStrip());
     });
+    // Keep each agent's working clock across a turn that ends while a background task runs.
+    effect(() => {
+      const prev = untracked(() => this.workAnchors());
+      const next: Record<string, number> = {};
+      for (const w of this.workspaces()) {
+        for (const a of w.agents) {
+          const v = nextWorkAnchor(prev[a.id], a.status, a.statusChangedMs ?? null, this.bg.running(a.id));
+          if (v !== undefined) next[a.id] = v;
+        }
+      }
+      const same = Object.keys(next).length === Object.keys(prev).length && Object.keys(next).every((k) => next[k] === prev[k]);
+      if (!same) this.workAnchors.set(next);
+    });
     // Tick once a second, but only while a running Claude tab (or a running
     // subagent chip) shows its timer.
     effect((onCleanup) => {
       const live = this.workspace()?.agents.some(
         (a) =>
           this.isClaude(a) &&
-          ((a.status === 'running' && a.statusChangedMs != null) || a.subagents?.some((s) => s.running)),
+          ((a.status === 'running' && a.statusChangedMs != null) || this.waitingOnBg(a) || a.subagents?.some((s) => s.running)),
       );
       if (!live) return;
       this.now.set(Date.now());
@@ -1310,8 +1330,16 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   elapsed(agent: AgentDto): string | null {
-    if (agent.statusChangedMs == null) return null;
-    return formatElapsed(this.now() - agent.statusChangedMs);
+    const since = this.workAnchors()[agent.id] ?? agent.statusChangedMs;
+    return since == null ? null : formatElapsed(this.now() - since);
+  }
+
+  /** Start of each agent's continuous working clock (see `nextWorkAnchor`). */
+  private readonly workAnchors = signal<Record<string, number>>({});
+
+  /** The turn ended but a background command (a test run) is still going: the agent is still working. */
+  protected waitingOnBg(a: AgentDto): boolean {
+    return this.workAnchors()[a.id] !== undefined && this.bg.running(a.id) > 0;
   }
 
   /** Download, install and relaunch. On success the app restarts, so this only returns on failure. */

@@ -3964,4 +3964,29 @@ describe('background tasks of a Claude tab', () => {
     expect(el.querySelector('hmx-bg-task-panel')).toBeNull();
     f.destroy();
   });
+
+  it('keeps the working timer when the turn ends while a background task runs (T-75)', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(1_000_000 + 252_000);
+    try {
+      const running = { id: 'c1', name: 'Claude', status: 'running', kind: 'acp' as const, statusChangedMs: 1_000_000 };
+      const state = withAcp();
+      state.workspaces[0].agents = [...twoAgents.workspaces[0].agents, running];
+      const h = setup(state, acpApi);
+      const f = await render();
+      await settle(f);
+      await settle(f);
+      const tab = () => rows(f)[2];
+      expect(tab().querySelector('.elapsed')?.textContent).toBe('4:12');
+      // The turn ends to wait on the test run: status flips and its own clock restarts.
+      h['status']({ agentId: 'c1', status: 'done', claudeActive: true, statusChangedMs: 1_000_000 + 250_000 });
+      await settle(f);
+      expect(tab().querySelector('.elapsed')?.textContent).toBe('4:12');
+      vi.advanceTimersByTime(3000);
+      await settle(f);
+      expect(tab().querySelector('.elapsed')?.textContent).toBe('4:15');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
