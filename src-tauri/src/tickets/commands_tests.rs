@@ -902,6 +902,35 @@ fn ticket_dto_carries_review_round_and_cap() {
 }
 
 #[test]
+fn review_queue_position_counts_only_runs_without_a_reviewer() {
+    let run = |ticket_id: u32, agent: Option<&str>| Run {
+        id: ticket_id as i64,
+        ticket_id,
+        project_id: P.into(),
+        agent_id: "a".into(),
+        branch: "b".into(),
+        worktree_path: "/w".into(),
+        base_sha: "s".into(),
+        config_json: String::new(),
+        started_ms: 0,
+        ended_ms: None,
+        outcome: None,
+        nudges: 0,
+        check_failures: 0,
+        created_count: 0,
+        reviewed_sha: None,
+        review_rounds: 0,
+        review_agent_id: agent.map(String::from),
+        review_raised: 0,
+    };
+    let runs = vec![run(1, Some("r")), run(2, None), run(3, None)];
+    assert_eq!(review_queue_position(&runs, 1), None);
+    assert_eq!(review_queue_position(&runs, 2), Some(1));
+    assert_eq!(review_queue_position(&runs, 3), Some(2));
+    assert_eq!(review_queue_position(&runs, 9), None);
+}
+
+#[test]
 fn draft_is_parked_until_marked_ready() {
     let (eng, _wt) = engine(None);
     let d = ticket_create(&eng, P, "idea", "", "", &[], true).unwrap();

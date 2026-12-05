@@ -250,6 +250,8 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
                       </button>
                       @if (s.status === 'needs_you') {
                         <span class="meta pill" aria-hidden="true">!</span>
+                      } @else if (s.reviewOf && s.status === 'running' && elapsed(s); as t) {
+                        <span class="meta elapsed mono review-elapsed" aria-hidden="true">{{ t }}</span>
                       }
                       @if (!s.reviewOf) {
                         <button type="button" class="close" tabindex="-1" [attr.aria-label]="'Close ' + s.name" title="Close tab (the subagent keeps its conversation)" (click)="$event.stopPropagation(); closeSubTab(s)">

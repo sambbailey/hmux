@@ -3684,6 +3684,22 @@ describe('Claude tab subagents', () => {
       expect(names(f)).toContain('T-1 review');
     });
 
+    it('shows elapsed time while reviewing', async () => {
+      const st = withReviewer();
+      const ags = st.workspaces![0].agents!;
+      ags[1] = { ...ags[1], statusChangedMs: Date.now() - 65_000 };
+      const { f } = await open(st, []);
+      expect(rows(f)[1].querySelector('.review-elapsed')?.textContent).toMatch(/^\d+:\d\d$/);
+      expect(rows(f)[0].querySelector('.review-elapsed')).toBeNull();
+    });
+
+    it('hides elapsed time once the reviewer stops running', async () => {
+      const idle = withReviewer();
+      idle.workspaces![0].agents![1] = { ...idle.workspaces![0].agents![1], status: 'done', statusChangedMs: Date.now() - 65_000 };
+      const { f } = await open(idle, []);
+      expect(rows(f)[1].querySelector('.review-elapsed')).toBeNull();
+    });
+
     it('is a top-level tab once its lead is gone', async () => {
       const { f } = await open(withReviewer(false), []);
       expect(names(f)).toEqual(['T-1 review', 'agent 2']);

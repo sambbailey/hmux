@@ -8807,3 +8807,26 @@ fn a_background_bash_task_shows_until_stopped() {
     assert!(f.rt.stop_bg_task(&f.id, "tk1").is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn send_now_on_a_prompt_claude_code_holds_stops_the_turn_and_sends_it_first() {
+    let f = fx(Script {
+        hang: true,
+        queueing: true,
+        ..Script::default()
+    });
+    f.rt.prompt(&f.id, "first").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.prompt(&f.id, "held").unwrap();
+    wait_for("held by Claude Code", || f.rt.queue(&f.id)[0].sent);
+    f.rt.prompt(&f.id, "later").unwrap();
+    let id = f.rt.queue(&f.id)[0].id;
+    f.rt.send_now(&f.id, id).unwrap();
+    wait_for("held sent next", || {
+        prompt_texts(&f).last().is_some_and(|t| t == "held")
+    });
+    assert!(lock(&f.fake.seen)
+        .methods
+        .iter()
+        .any(|m| m == "session/cancel"));
+}
