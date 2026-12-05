@@ -386,6 +386,11 @@ export interface SettingsDto {
   /** UI theme; `system` follows macOS (resolves to dark or light). */
   theme: ThemeId;
 }
+/** A model `cursor-agent models` offers. */
+export interface CursorModelDto {
+  id: string;
+  name: string;
+}
 /** One Claude plan rate-limit window. */
 export interface UsageWindowDto {
   /** Percent used, 0–100. */
@@ -909,6 +914,10 @@ export class HmuxApi {
   /** Whether `cursor-agent` is logged in (rejects when it isn't installed). */
   cursorAuthStatus(): Promise<boolean> {
     return invoke<boolean>('cursor_auth_status');
+  }
+  /** The models `cursor-agent models` offers; rejects with `not_installed`, `not_logged_in` or `failed`. */
+  cursorModels(): Promise<CursorModelDto[]> {
+    return invoke<CursorModelDto[]>('cursor_models');
   }
   /** Commands Claude Code advertises for this tab (empty until its adapter starts). */
   acpCommands(agentId: string): Promise<AcpCommand[]> {

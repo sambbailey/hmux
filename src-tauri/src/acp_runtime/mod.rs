@@ -14,6 +14,7 @@ pub mod auth;
 pub mod bg_tasks;
 pub mod blocks;
 pub mod cursor_auth;
+pub mod cursor_models;
 mod elicit;
 pub mod host;
 pub mod launch;
