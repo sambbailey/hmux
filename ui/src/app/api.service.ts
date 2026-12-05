@@ -276,6 +276,15 @@ export interface TeammatesEvent {
   agentId: string;
   teammates: TeammateDto[];
 }
+/** A split group's layout: leaves are agents; a split divides its area between `a` and `b` (`ratio` is `a`'s share). */
+export type LayoutNode =
+  | { type: 'leaf'; agentId: string }
+  | { type: 'split'; dir: 'row' | 'col'; ratio: number; a: LayoutNode; b: LayoutNode };
+/** A set of agent tabs shown side by side in one workspace. */
+export interface GroupDto {
+  id: string;
+  tree: LayoutNode;
+}
 export interface WorkspaceDto {
   id: string;
   name: string;
@@ -285,6 +294,8 @@ export interface WorkspaceDto {
   lastAgentId?: string | null;
   /** The built-in Home workspace at ~: always first, can't be renamed or removed. */
   isHome?: boolean;
+  /** Split groups: agent tabs shown side by side. */
+  groups: GroupDto[];
 }
 export interface StateDto {
   workspaces: WorkspaceDto[];
@@ -760,6 +771,10 @@ export class HmuxApi {
   }
   reorderWorkspaces(ids: string[]): Promise<void> {
     return invoke('reorder_workspaces', { ids });
+  }
+  /** Replaces the workspace's split groups; the backend validates them. */
+  setGroups(workspaceId: string, groups: GroupDto[]): Promise<void> {
+    return invoke('set_groups', { workspaceId, groups });
   }
   /** Stops and kills its agents; files on disk are untouched. */
   removeWorkspace(workspaceId: string): Promise<void> {

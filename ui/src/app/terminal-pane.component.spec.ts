@@ -93,6 +93,43 @@ describe('TerminalPaneComponent', () => {
     return f;
   }
 
+  it('inactive_pane_neither_focuses_nor_reports_focus_on_creation', () => {
+    const ta = document.createElement('textarea');
+    (term as { textarea: unknown }).textarea = ta;
+    try {
+      const f = TestBed.createComponent(TerminalPaneComponent);
+      f.componentRef.setInput('agentId', 'a1');
+      f.componentRef.setInput('active', false);
+      f.detectChanges();
+      expect(term.focus).not.toHaveBeenCalled();
+      expect(api.setFocusedAgent).not.toHaveBeenCalled();
+      ta.dispatchEvent(new Event('focus'));
+      expect(api.setFocusedAgent).not.toHaveBeenCalled();
+      f.destroy();
+    } finally {
+      (term as { textarea: unknown }).textarea = undefined;
+    }
+  });
+
+  it('pane_becoming_active_takes_keyboard_focus_and_reports_it', () => {
+    const f = TestBed.createComponent(TerminalPaneComponent);
+    f.componentRef.setInput('agentId', 'a1');
+    f.componentRef.setInput('active', false);
+    f.detectChanges();
+    f.componentRef.setInput('active', true);
+    f.detectChanges();
+    expect(term.focus).toHaveBeenCalled();
+    expect(api.setFocusedAgent).toHaveBeenCalledWith('a1');
+    f.destroy();
+  });
+
+  it('active_pane_focuses_and_reports_on_creation', () => {
+    const f = make();
+    expect(term.focus).toHaveBeenCalled();
+    expect(api.setFocusedAgent).toHaveBeenCalledWith('a1');
+    f.destroy();
+  });
+
   it('shows_this_tabs_board_confirms_over_the_terminal', async () => {
     const f = make();
     const el = f.nativeElement as HTMLElement;

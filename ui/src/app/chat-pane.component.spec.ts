@@ -9,12 +9,13 @@ const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status
 
 @Component({
   imports: [ChatPaneComponent],
-  template: `<hmx-chat-pane [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" (login)="logins = logins + 1" />`,
+  template: `<hmx-chat-pane [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" (login)="logins = logins + 1" />`,
 })
 class Host {
   agent = signal(agent());
   leadName = signal<string | null>(null);
   hasTeammates = signal(false);
+  active = signal(true);
   logins = 0;
   pane = viewChild.required(ChatPaneComponent);
 }
@@ -178,6 +179,23 @@ describe('ChatPaneComponent', () => {
     const t = setup({ type: 'ready' });
     await flush(t.f);
     expect(t.api.setFocusedAgent).toHaveBeenCalledWith('a1');
+  });
+
+  it('an inactive chat pane does not report itself as focused until it becomes active', async () => {
+    const t = setup({ type: 'ready' });
+    t.f.componentInstance.active.set(false);
+    await flush(t.f);
+    expect(t.api.setFocusedAgent).not.toHaveBeenCalled();
+    t.f.componentInstance.active.set(true);
+    await flush(t.f);
+    expect(t.api.setFocusedAgent).toHaveBeenCalledTimes(1);
+    expect(t.api.setFocusedAgent).toHaveBeenCalledWith('a1');
+    // active -> inactive -> active reports again
+    t.f.componentInstance.active.set(false);
+    await flush(t.f);
+    t.f.componentInstance.active.set(true);
+    await flush(t.f);
+    expect(t.api.setFocusedAgent).toHaveBeenCalledTimes(2);
   });
 
   it('shows the context pill under the message box once usage is reported', async () => {

@@ -178,6 +178,24 @@ describe('HmuxApi', () => {
     expect(got).toEqual(['changed', { workspaceId: 'w1' }]);
   });
 
+  it('setGroups invokes set_groups with the workspace and its groups', async () => {
+    const api = new HmuxApi();
+    const groups = [
+      {
+        id: 'g1',
+        tree: {
+          type: 'split' as const,
+          dir: 'row' as const,
+          ratio: 0.5,
+          a: { type: 'leaf' as const, agentId: 'a1' },
+          b: { type: 'leaf' as const, agentId: 'a2' },
+        },
+      },
+    ];
+    await api.setGroups('w1', groups);
+    expect(invoke.mock.calls).toEqual([['set_groups', { workspaceId: 'w1', groups }]]);
+  });
+
   it('settings commands invoke the right commands', async () => {
     const api = new HmuxApi();
     const settings = { claudeArgs: '--x', banners: true, sound: false, fontSize: 14, hmuxStatusline: true, hmuxSkill: false, usageMeter: true, usageBackground: true, usagePollMins: 2, agentTeams: false, agentFolders: 'same' as const, theme: 'dark' as const };

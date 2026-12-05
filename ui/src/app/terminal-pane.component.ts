@@ -101,6 +101,12 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
   readonly fontSize = input(13);
   /** The resolved UI theme; the xterm palette follows it live. */
   readonly theme = input<ResolvedTheme>('dark');
+  /**
+   * False for an unfocused cell of a split group: it must neither take keyboard
+   * focus nor report focus to the backend (several panes are created together
+   * and the last would win). Becoming true takes both.
+   */
+  readonly active = input(true);
   readonly exited = signal(false);
   readonly error = signal<string | null>(null);
   /** True from creation until the pane shows something (first output, a failed
@@ -133,6 +139,18 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
   private id = '';
 
   constructor() {
+    // A cell gaining focus in a split group: take the keyboard and tell the
+    // backend. The textarea may already hold DOM focus (the user clicked into
+    // it while inactive), in which case no focus event fires again.
+    let wasActive = this.active();
+    effect(() => {
+      const now = this.active();
+      const gained = now && !wasActive;
+      wasActive = now;
+      if (!gained || !this.term || this.destroyed) return;
+      this.term.focus();
+      this.reportFocus();
+    });
     effect(() => {
       const palette = TERMINAL_THEMES[this.theme()];
       const term = this.term;
@@ -221,7 +239,9 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
       this.api.writePane(id, d).catch(() => {});
     });
     if (term.textarea) quietTextInput(term.textarea);
-    term.textarea?.addEventListener('focus', () => this.reportFocus());
+    term.textarea?.addEventListener('focus', () => {
+      if (this.active()) this.reportFocus();
+    });
     term.textarea?.addEventListener('blur', () => this.clearFocus());
 
     this.observer = new ResizeObserver(() => {
@@ -269,8 +289,10 @@ export class TerminalPaneComponent implements OnInit, OnDestroy {
 
     // The selected pane is the one the user is looking at: give it keyboard
     // focus and tell the backend, even before the textarea focus event.
-    term.focus();
-    this.reportFocus();
+    if (this.active()) {
+      term.focus();
+      this.reportFocus();
+    }
 
     this.api
       .attachPane(id, term.cols, term.rows, (bytes) => {

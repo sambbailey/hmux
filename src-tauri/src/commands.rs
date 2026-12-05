@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use hmux_core::claude_sessions;
 use hmux_core::ids::{AgentId, WorkspaceId};
 use hmux_core::status::Status;
-use hmux_core::store::{Agent, AgentKind, Store, Workspace};
+use hmux_core::store::{Agent, AgentKind, Group, Store, Workspace};
 use hmux_core::tmux::restart_command_with;
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -75,7 +75,7 @@ pub struct AgentDto {
     pub acp_agent: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceDto {
     pub id: String,
@@ -87,9 +87,11 @@ pub struct WorkspaceDto {
     pub last_agent_id: Option<String>,
     /// The built-in Home workspace (see `Store::ensure_home`).
     pub is_home: bool,
+    /// Split groups: agent tabs shown side by side (see `Store::set_groups`).
+    pub groups: Vec<Group>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StateDto {
     pub workspaces: Vec<WorkspaceDto>,
@@ -200,6 +202,7 @@ impl WorkspaceDto {
             name: w.name.clone(),
             path: w.path.to_string_lossy().into_owned(),
             agents: w.agents.iter().map(AgentDto::from).collect(),
+            groups: w.groups.clone(),
             last_agent_id: w
                 .last_agent_id
                 .as_ref()
@@ -787,6 +790,20 @@ pub fn reorder_workspaces(
 ) -> CmdResult<()> {
     state
         .reorder_workspaces(&ids, &mut AppSink(app))
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Replace the workspace's split groups; validated, persisted, and emits
+/// `workspaces-changed`.
+#[tauri::command]
+pub fn set_groups(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    workspace_id: String,
+    groups: Vec<Group>,
+) -> CmdResult<()> {
+    state
+        .set_groups(&workspace_id, groups, &mut AppSink(app))
         .map_err(|e| format!("{e:#}"))
 }
 
@@ -1995,6 +2012,33 @@ mod tests {
         assert!(dto.workspaces[0].is_home);
         assert_eq!(dto.workspaces[0].name, "Home");
         assert!(!dto.workspaces[1].is_home);
+    }
+
+    #[test]
+    fn workspace_dto_carries_groups() {
+        use hmux_core::store::{Group, LayoutNode, SplitDir};
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(&dir.path().join("store.json")).unwrap();
+        let ws = store.add_workspace("W", dir.path()).unwrap().0;
+        let a = store.add_agent(&ws, Some("a"), AgentKind::Claude).unwrap();
+        let b = store.add_agent(&ws, Some("b"), AgentKind::Claude).unwrap();
+        assert!(state_dto(&store).workspaces[0].groups.is_empty());
+        let group = Group {
+            id: "g1".into(),
+            tree: LayoutNode::Split {
+                dir: SplitDir::Col,
+                ratio: 0.5,
+                a: Box::new(LayoutNode::Leaf { agent_id: a }),
+                b: Box::new(LayoutNode::Leaf { agent_id: b }),
+            },
+        };
+        store.set_groups(&ws, vec![group.clone()]).unwrap();
+        let dto = state_dto(&store);
+        assert_eq!(dto.workspaces[0].groups, vec![group]);
+        let json = serde_json::to_value(&dto.workspaces[0]).unwrap();
+        assert_eq!(json["groups"][0]["id"], "g1");
+        assert_eq!(json["groups"][0]["tree"]["type"], "split");
+        assert_eq!(json["groups"][0]["tree"]["dir"], "col");
     }
 
     #[test]

@@ -514,6 +514,7 @@ pub fn run() {
             commands::create_workspace,
             commands::select_workspace,
             commands::rename_workspace,
+            commands::set_groups,
             commands::reorder_workspaces,
             commands::remove_workspace,
             commands::reveal_workspace,

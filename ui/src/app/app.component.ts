@@ -14,20 +14,18 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { AcpSubagentDto, AgentDto, AgentKind, BgTaskDto, AgentToastEvent, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentKind, AgentToastEvent, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
 import { GitViewComponent } from './git/git-view.component';
 import { GitViewService, type GitTab } from './git/git-view.service';
-import { ModelPickerComponent } from './model-picker.component';
-import { EffortPickerComponent } from './effort-picker.component';
-import { showsEffort } from './effort';
-import { CtxMeterComponent } from './ctx-meter.component';
-import { showsCtx } from './ctx';
-import { ModelChoice, ModelSwitcher, showsModel } from './model';
-import { TerminalPaneComponent } from './terminal-pane.component';
+import { ModelChoice, ModelSwitcher } from './model';
+import { NgTemplateOutlet } from '@angular/common';
+import { AgentCellComponent } from './agent-cell.component';
+import { GroupViewComponent } from './group-view.component';
+import { applyDrop, groupOf, leaves, neighbour, removeFromGroups, setRatio } from './group-layout';
+import { DragTarget, TabDrag } from './tab-drag';
 import { claudeLike, statusLabel } from './status';
-import { ChatPaneComponent } from './chat-pane.component';
 import { FileDropEvent, shellPaths } from './drop';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
@@ -36,9 +34,6 @@ import { NewAgentMenuComponent } from './new-agent-menu.component';
 import { isCollapsed, mateColor, nextTarget, setCollapsed, trayState } from './team-tray';
 import { chipState, subagentTitle } from './subagent-chips';
 import { chipsFor, isTeammateTab, memberColor, reviewsOf, subsOf, topLevel } from './acp-subagents';
-import { SubagentPanelComponent } from './subagent-panel.component';
-import { BgTaskPanelComponent } from './bg-task-panel.component';
-import { BgTasksMenuComponent } from './bg-tasks-menu.component';
 import { BgTasks } from './bg-tasks';
 import { PaneLoading } from './pane-loading.service';
 import { AgentIconComponent } from './agent-icon.component';
@@ -84,7 +79,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
 
 @Component({
   selector: 'app-root',
-  imports: [TerminalPaneComponent, ProjectMenuComponent, NewAgentMenuComponent, SubagentPanelComponent, BgTaskPanelComponent, BgTasksMenuComponent, ChatPaneComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, ModelPickerComponent, EffortPickerComponent, CtxMeterComponent, BoardComponent, NotificationsComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, NotificationsComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   template: `
     @if (mac || workspace()) {
@@ -119,6 +114,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
             <div
               #strip
               class="tabs"
+              data-strip
               role="tablist"
               aria-label="Agents"
               data-tauri-drag-region
@@ -127,11 +123,15 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
               (scroll)="measureStrip()"
               (wheel)="onStripWheel($event)"
             >
-              @for (a of top(w.agents); track a.id; let i = $index) {
+              <ng-template #tabTpl let-a let-i="i">
                 <div class="grp" [class.tray]="a.teammates?.length || a.subagents?.length || hasSubTabs(w.agents, a)">
                 <div
                   class="tab"
                   role="presentation"
+                  [attr.data-tab]="a.id"
+                  [class.dragging]="drag.state()?.agentId === a.id"
+                  [class.drop-over]="drag.state() && dropTabId() === a.id"
+                  (pointerdown)="onTabDown($event, a)"
                   [class.selected]="!boardOpen() && !gitOpen() && a.id === selectedId() && !focusedPane()[a.id] && !openSubFor(a)"
                   [class.editing]="editingId() === a.id"
                   [attr.data-status]="a.status"
@@ -299,6 +299,18 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
                     }
                   }
                 </div>
+              </ng-template>
+              @for (item of stripItems(w.agents); track item.key) {
+                @if (item.grouped) {
+                  <div class="cluster" role="group" [attr.data-group]="item.key" aria-label="Split group">
+                    <span class="cluster-label" aria-hidden="true">group</span>
+                    @for (m of item.members; track m.a.id) {
+                      <ng-container *ngTemplateOutlet="tabTpl; context: { $implicit: m.a, i: m.i }" />
+                    }
+                  </div>
+                } @else {
+                  <ng-container *ngTemplateOutlet="tabTpl; context: { $implicit: item.members[0].a, i: item.members[0].i }" />
+                }
               }
             </div>
             @if (stripScroll(); as sc) {
@@ -323,7 +335,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
               </button>
               @if (tabListOpen()) {
                 <div class="hmx-pop tb-menu tlist" role="menu" aria-label="All tabs">
-                  @for (a of top(w.agents); track a.id; let i = $index) {
+                  @for (a of shownTabs(w.agents); track a.id; let i = $index) {
                     <button type="button" role="menuitem" class="tb-mi" [class.on]="a.id === selectedId()" (click)="tabListOpen.set(false); pickLead(a)">
                       <hmx-agent-icon [agent]="a" [connecting]="false" />
                       <span class="tb-mn">{{ a.name }}</span>
@@ -452,63 +464,64 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
       }
     } @else {
       <main>
+        @if (drag.state(); as d) {
+          <div class="drag-ghost" [style.left.px]="d.x + 12" [style.top.px]="d.y + 12">{{ dragName(d.agentId) }}</div>
+          @if (dropHighlight(); as r) {
+            <div class="drop-hl" [style.left.px]="r.left" [style.top.px]="r.top" [style.width.px]="r.width" [style.height.px]="r.height"></div>
+          }
+        }
         @if (error(); as e) {
           <div class="error">{{ e }}</div>
         }
         <div data-under style="display: contents" [attr.inert]="boardOpen() || settingsOpen() || usageHistoryOpen() || gitOpen() ? '' : null">
-          <div class="status-line">
-            @if (selectedAgent(); as a) {
-              <span class="st" [attr.data-status]="showDot(a) ? a.status : 'shell'">{{ statusText(a) }}</span>
-              @if (isClaude(a) && (a.status === 'running' || waitingOnBg(a)) && elapsed(a); as t) {
-                <span class="st-time mono">· {{ t }}</span>
-              }
-              @if (a.kind === 'acp' && a.acpAgent !== 'cursor') {
-                <hmx-bg-tasks-menu [agentId]="a.id" />
-              }
+          @if (activeGroup(); as g) {
+            @for (gk of [g.id]; track gk) {
+              <hmx-group-view
+                [group]="g"
+                [focusedId]="cellIdOf(selectedId())!"
+                [shownChild]="shownChild()"
+                [agents]="workspace()!.agents"
+                [paneKey]="paneKeyFn"
+                [leadName]="leadNameFn"
+                [hasTeammates]="hasTeammatesFn"
+                [elapsed]="elapsedFn"
+                [waitingOnBg]="waitingOnBgFn"
+                [openSub]="openSubFn"
+                [fontSize]="settings().fontSize"
+                [theme]="resolvedTheme()"
+                [pathText]="tilde(workspace()!.path)"
+                [pathTitle]="workspace()!.path"
+                (focusCell)="onFocusCell($event)"
+                (ratioChange)="onRatioChange(g, $event)"
+                (login)="agentLogin($event)"
+                (closeSub)="closeSub()"
+                (messageLead)="messageViaLead($event.agent, $event.sub)"
+              />
             }
-            <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
-          </div>
-          @if (selectedAgent(); as a) {
-            @if (bgOpenFor(a); as bt) {
-              <div class="pane-body sub-body">
-                @for (k of [bt.id]; track k) {
-                  <hmx-bg-task-panel [agentId]="a.id" [task]="bt" (closed)="bg.open.set(null)" />
-                }
-              </div>
-            } @else if (openSubFor(a); as sb) {
-              <div class="pane-body sub-body">
-                @for (k of [sb.id]; track k) {
-                  <hmx-subagent-panel [agentId]="a.id" [sub]="sb" (closed)="closeSub()" (messageLead)="messageViaLead(a, sb)" />
-                }
-              </div>
-            } @else if (a.kind === 'acp') {
-              <div class="pane-body sub-body">
-                @for (k of [a.id]; track k) {
-                  <hmx-chat-pane [agent]="a" [leadName]="leadNameOf(a)" [hasTeammates]="hasTeammates(a)" (login)="agentLogin(a)" />
-                }
-              </div>
-            } @else {
-            <div class="pane-body" [class.footed]="showsModel(a)">
-              @for (k of [paneKey(a.id)]; track k) {
-                <hmx-terminal-pane #pane [agentId]="a.id" [fontSize]="settings().fontSize" [theme]="resolvedTheme()" />
-              }
-            </div>
-            }
-            @if (showsModel(a) && !openSubFor(a)) {
-              <div class="pane-footer">
-                <div class="pf-left"></div>
-                <div class="pf-right">
-                  @if (showsCtx(a)) {
-                    <hmx-ctx-meter [agent]="a" />
-                  }
-                  <hmx-model-picker [agent]="a" (picked)="focusPane()" />
-                  @if (showsEffort(a)) {
-                    <hmx-effort-picker [agent]="a" (picked)="focusPane()" />
-                  }
-                </div>
-              </div>
-            }
+          } @else if (selectedAgent(); as a) {
+            <hmx-agent-cell
+              #cell
+              [attr.data-cell]="a.id"
+              [agent]="a"
+              [focused]="true"
+              [paneKey]="paneKey(a.id)"
+              [leadName]="leadNameOf(a)"
+              [hasTeammates]="hasTeammates(a)"
+              [fontSize]="settings().fontSize"
+              [theme]="resolvedTheme()"
+              [elapsed]="elapsed(a)"
+              [waitingOnBg]="waitingOnBg(a)"
+              [openSub]="openSubFor(a)"
+              (login)="agentLogin(a)"
+              (closeSub)="closeSub()"
+              (messageLead)="messageViaLead(a, $event)"
+            >
+              <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
+            </hmx-agent-cell>
           } @else {
+            <div class="status-line">
+              <span class="ws-path mono" [title]="workspace()!.path">{{ tilde(workspace()!.path) }}</span>
+            </div>
             <div class="empty">
               <svg class="glyph" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
                 <rect x="4.75" y="8.75" width="30.5" height="22.5" rx="5" fill="none" stroke="currentColor" stroke-width="1.5"/>
@@ -715,13 +728,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
         min-height: 34px; padding: 0 24px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3);
         user-select: none; -webkit-user-select: none; white-space: nowrap; overflow: visible;
       }
-      .st[data-status='needs_you'] { color: var(--st-needs-you); }
-      .st[data-status='stopped'] { color: var(--st-stopped); }
-      .st-time { font-size: calc(11px * var(--text-scale, 1)); font-variant-numeric: tabular-nums; }
       .ws-path { margin-left: auto; min-width: 0; font-size: calc(11.5px * var(--text-scale, 1)); overflow: hidden; text-overflow: ellipsis; }
-      .pane-body { flex: 1; min-height: 0; padding: 2px 20px 12px 24px; animation: fade-in 160ms var(--ease); }
-      .pane-body.footed { padding-bottom: 6px; }
-      @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 
       /* Empty states */
       .empty {
@@ -768,7 +775,6 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
       .error { flex: none; color: var(--danger); white-space: pre-wrap; padding: 8px 24px; font-size: calc(12px * var(--text-scale, 1)); border-bottom: 1px solid var(--hairline); }
       .create .error { border: none; padding: 0; }
       @media (prefers-reduced-motion: reduce) {
-        .pane-body { animation: none; }
         * { transition: none !important; }
       }
       /* Narrow title bar steps; last so they beat the base rules above. */
@@ -805,7 +811,8 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly wsRenameRef = viewChild<ElementRef<HTMLInputElement>>('wsRename');
   private readonly stripRef = viewChild<ElementRef<HTMLElement>>('strip');
   /** The mounted terminal pane: focus goes back to it when settings closes. */
-  private readonly paneRef = viewChild<{ focus(): void }>('pane');
+  private readonly paneRef = viewChild<AgentCellComponent>('cell');
+  private readonly groupRef = viewChild(GroupViewComponent);
   private readonly injector = inject(Injector);
   private stripObserver: ResizeObserver | null = null;
   /** Title-bar menus for narrow windows: every tab, and the ⋯ overflow. */
@@ -903,6 +910,36 @@ export class AppComponent implements OnInit, OnDestroy {
       if (since != null) out[a.id] = since;
     }
     return out;
+  });
+  /**
+   * The split group the selected tab belongs to (its focused cell), if two or
+   * more of its members still exist. A non-member shows full-screen and leaves
+   * every group untouched.
+   */
+  readonly activeGroup = computed(() => {
+    const ws = this.workspace();
+    const id = this.cellIdOf(this.selectedId());
+    const g = ws && id ? groupOf(ws.groups ?? [], id) : null;
+    if (!g || !ws) return null;
+    const live = new Set(ws.agents.map((a) => a.id));
+    return leaves(g.tree).filter((l) => live.has(l)).length >= 2 ? g : null;
+  });
+  /**
+   * The cell a tab lives in: a subagent or reviewer tab shows inside its
+   * lead's cell (so a group never changes shape), anything else is its own.
+   */
+  protected cellIdOf(id: string | null): string | null {
+    if (!id) return null;
+    const agents = this.workspace()?.agents ?? [];
+    const a = agents.find((x) => x.id === id);
+    const lead = a?.parentId ?? a?.reviewOf;
+    return lead && agents.some((x) => x.id === lead) ? lead : id;
+  }
+  /** The selected subagent/reviewer tab and the lead cell it fills, if any. */
+  protected readonly shownChild = computed(() => {
+    const a = this.selectedAgent();
+    const lead = a ? this.cellIdOf(a.id) : null;
+    return a && lead && lead !== a.id ? { leadId: lead, agent: a } : null;
   });
   readonly selectedAgent = computed(() => {
     const id = this.selectedId();
@@ -1003,6 +1040,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   constructor() {
+    this.drag.onDrop = (id, target) => this.dropTab(id, target);
     // Appearance > Font size scales all UI text (CSS calc against --text-scale; see uiTextScale).
     effect(() => {
       document.documentElement.style.setProperty('--text-scale', String(uiTextScale(this.settings().fontSize)));
@@ -1062,7 +1100,7 @@ export class AppComponent implements OnInit, OnDestroy {
     let wasOpen = false;
     afterRenderEffect(() => {
       const open = this.settingsOpen() || this.paletteOpen() || this.boardOpen() || this.gitOpen();
-      if (wasOpen && !open) this.paneRef()?.focus();
+      if (wasOpen && !open) this.focusMain();
       wasOpen = open;
     });
     // Keep the selected tab in view when the strip overflows (⌘N, banners).
@@ -1247,6 +1285,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.drag.cancel();
     clearTimeout(this.toastTimer);
     this.agentToastTimers.forEach(clearTimeout);
     this.agentToastTimers.clear();
@@ -1576,12 +1615,6 @@ export class AppComponent implements OnInit, OnDestroy {
     for (const w of this.workspaces()) for (const a of w.agents) if (a.kind === 'acp' && a.acpAgent !== 'cursor') void this.bg.refresh(a.id);
   }
 
-  /** The background task whose panel is open in tab `a`, live from its list. */
-  protected bgOpenFor(a: AgentDto): BgTaskDto | null {
-    const o = this.bg.open();
-    return o && o.agentId === a.id ? this.bg.task(a.id, o.taskId) : null;
-  }
-
   /** The subagent whose transcript panel is open (agent id + subagent id). */
   private readonly openSub = signal<{ agentId: string; subId: string } | null>(null);
 
@@ -1690,7 +1723,7 @@ export class AppComponent implements OnInit, OnDestroy {
       () => {
         const pill = document.querySelector<HTMLElement>('hmx-usage-meter .pill');
         if (pill) pill.focus();
-        else this.paneRef()?.focus();
+        else this.focusMain();
       },
       { injector: this.injector },
     );
@@ -1849,6 +1882,152 @@ export class AppComponent implements OnInit, OnDestroy {
     return `${id}:${this.paneGen()[id] ?? 0}`;
   }
 
+  /** Hand the keyboard back to the focused cell's terminal. */
+  private focusMain(): void {
+    (this.groupRef() ?? this.paneRef())?.focus();
+  }
+
+  // Per-cell lookups handed to the group view (stable references).
+  protected readonly paneKeyFn = (id: string) => this.paneKey(id);
+  protected readonly leadNameFn = (a: AgentDto) => this.leadNameOf(a);
+  protected readonly hasTeammatesFn = (a: AgentDto) => this.hasTeammates(a);
+  protected readonly elapsedFn = (a: AgentDto) => this.elapsed(a);
+  protected readonly waitingOnBgFn = (a: AgentDto) => this.waitingOnBg(a);
+  protected readonly openSubFn = (a: AgentDto) => this.openSubFor(a);
+
+  /** The cell under the pointer or keyboard became the focused one. Idempotent: a click fires both pointerdown and focusin. */
+  protected onFocusCell(id: string): void {
+    if (this.cellIdOf(this.selectedId()) !== id) this.select(id);
+  }
+
+  protected readonly drag = inject(TabDrag);
+
+  /**
+   * Strip order: a group's members sit together (in layout order) where its
+   * first member is; solo tabs stay put. A group with under two live top-level
+   * members shows as plain tabs.
+   */
+  protected stripItems(agents: AgentDto[]): { key: string; grouped: boolean; members: { a: AgentDto; i: number }[] }[] {
+    const tops = this.top(agents);
+    const groups = this.workspace()?.groups ?? [];
+    const out: { key: string; grouped: boolean; members: { a: AgentDto; i: number }[] }[] = [];
+    const seen = new Set<string>();
+    // `i` is the displayed position (what ⌘N and the tab list number), not the list index.
+    let shown = 0;
+    tops.forEach((a) => {
+      if (seen.has(a.id)) return;
+      const g = groupOf(groups, a.id);
+      const members = g
+        ? leaves(g.tree).flatMap((id) => {
+            const t = tops.find((x) => x.id === id);
+            return t ? [{ a: t, i: -1 }] : [];
+          })
+        : [];
+      if (g && members.length >= 2) {
+        members.forEach((m) => {
+          seen.add(m.a.id);
+          m.i = shown++;
+        });
+        out.push({ key: g.id, grouped: true, members });
+      } else {
+        seen.add(a.id);
+        out.push({ key: a.id, grouped: false, members: [{ a, i: shown++ }] });
+      }
+    });
+    return out;
+  }
+
+  /** Top-level tabs in the order the strip shows them (group members together). */
+  protected shownTabs(agents: AgentDto[]): AgentDto[] {
+    return this.stripItems(agents).flatMap((it) => it.members.map((m) => m.a));
+  }
+
+  protected dragName(id: string): string {
+    return this.workspace()?.agents.find((a) => a.id === id)?.name ?? '';
+  }
+
+  /** The tab under the pointer while dragging, for its drop highlight. */
+  protected dropTabId(): string | null {
+    const o = this.drag.over();
+    return o.kind === 'tab' ? o.agentId : null;
+  }
+
+  /** Where the dragged tab would land: the hovered cell's rect, narrowed to the zone's edge (all of it for center). */
+  protected dropHighlight(): { left: number; top: number; width: number; height: number } | null {
+    const o = this.drag.over();
+    if (o.kind !== 'cell') return null;
+    const el = document.querySelector<HTMLElement>(`[data-cell="${CSS.escape(o.agentId)}"]`);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    const half = (n: number) => n / 2;
+    switch (o.zone) {
+      case 'left': return { left: r.left, top: r.top, width: half(r.width), height: r.height };
+      case 'right': return { left: r.left + half(r.width), top: r.top, width: half(r.width), height: r.height };
+      case 'top': return { left: r.left, top: r.top, width: r.width, height: half(r.height) };
+      case 'bottom': return { left: r.left, top: r.top + half(r.height), width: r.width, height: half(r.height) };
+      default: return { left: r.left, top: r.top, width: r.width, height: r.height };
+    }
+  }
+
+  /** Press on a top-level tab: a click selects as ever; moving 6px starts a drag. */
+  protected onTabDown(ev: PointerEvent, a: AgentDto): void {
+    if (ev.button !== 0 || this.editingId() === a.id) return;
+    const t = ev.target as HTMLElement | null;
+    if (t?.closest('.close, input')) return;
+    this.drag.start(a.id, ev);
+  }
+
+  /** A tab was released over `target`: regroup, apply locally, save. Anything refused changes nothing. */
+  private dropTab(dragId: string, target: DragTarget): void {
+    const ws = this.workspace();
+    if (!ws) return;
+    const tops = this.top(ws.agents);
+    // Same rule as the backend: an agent with a parent or reviewee is never a group member.
+    const topLevelFn = (id: string) => tops.some((t) => t.id === id && !t.parentId && !t.reviewOf);
+    if (!topLevelFn(dragId)) return;
+    const cur = ws.groups ?? [];
+    let next: GroupDto[] | null = null;
+    if (target.kind === 'cell') {
+      next = applyDrop(cur, dragId, { agentId: target.agentId, zone: target.zone }, topLevelFn);
+    } else if (target.kind === 'tab') {
+      // A solo tab pairs with the dragged one; a grouped tab takes it in beside it.
+      next = applyDrop(cur, dragId, { agentId: target.agentId, zone: groupOf(cur, target.agentId) ? 'right' : 'center' }, topLevelFn);
+    } else if (target.kind === 'strip' && groupOf(cur, dragId)) {
+      next = removeFromGroups(cur, dragId);
+    }
+    if (!next) return;
+    this.workspaces.update((l) => l.map((w) => (w.id === ws.id ? { ...w, groups: next! } : w)));
+    this.saveGroups(ws.id, next);
+  }
+
+  /** Groups being saved, per workspace: a refetch landing meanwhile must not undo them. */
+  private readonly pendingGroups = new Map<string, { groups: GroupDto[]; saves: number }>();
+
+  /** Save groups already applied locally. A failure resyncs from the backend. */
+  private saveGroups(wsId: string, groups: GroupDto[]): void {
+    this.pendingGroups.set(wsId, { groups, saves: (this.pendingGroups.get(wsId)?.saves ?? 0) + 1 });
+    const settle = () => {
+      const p = this.pendingGroups.get(wsId);
+      if (!p) return;
+      if (p.saves <= 1) this.pendingGroups.delete(wsId);
+      else this.pendingGroups.set(wsId, { ...p, saves: p.saves - 1 });
+    };
+    this.api.setGroups(wsId, groups).then(settle, (err: unknown) => {
+      settle();
+      this.error.set(`Could not save layout: ${errText(err)}`);
+      void this.refetch();
+    });
+  }
+
+  /** A divider drag ended: apply the ratio locally, then save the groups. */
+  protected onRatioChange(g: GroupDto, e: { path: ('a' | 'b')[]; ratio: number }): void {
+    const ws = this.workspace();
+    if (!ws) return;
+    const groups = ws.groups.map((x) => (x.id === g.id ? { ...x, tree: setRatio(x.tree, e.path, e.ratio) } : x));
+    this.workspaces.update((l) => l.map((w) => (w.id === ws.id ? { ...w, groups } : w)));
+    this.saveGroups(ws.id, groups);
+  }
+
   openMenu(ev: MouseEvent, agent: AgentDto): void {
     ev.preventDefault();
     this.menu
@@ -1860,14 +2039,11 @@ export class AppComponent implements OnInit, OnDestroy {
       .catch((e: unknown) => this.error.set(`Could not open menu: ${errText(e)}`));
   }
 
-  readonly showsModel = showsModel;
-  readonly showsEffort = showsEffort;
-  readonly showsCtx = showsCtx;
   private readonly models = inject(ModelSwitcher);
 
   /** Hand the keyboard back to the terminal (after the model picker). */
   focusPane(): void {
-    this.paneRef()?.focus();
+    this.focusMain();
   }
 
   /** Tab menu → Model ▸: show that agent (its pane must be attached), then type `/model`. */
@@ -2006,7 +2182,7 @@ export class AppComponent implements OnInit, OnDestroy {
       const ws = this.workspaces()[s.index];
       if (ws) this.pickWorkspace(ws.id);
     } else {
-      const agent = topLevel(this.workspace()?.agents ?? [])[s.index];
+      const agent = this.shownTabs(this.workspace()?.agents ?? [])[s.index];
       if (agent) this.pickAgent(agent.id);
     }
   };
@@ -2059,7 +2235,10 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private applyState(state: StateDto, appliedSeq: number): void {
-    const list = state.workspaces.map((w) => ({ ...w, agents: w.agents ?? [] }));
+    const list = state.workspaces.map((w) => {
+      const saving = this.pendingGroups.get(w.id);
+      return { ...w, agents: w.agents ?? [], ...(saving ? { groups: saving.groups } : {}) };
+    });
     // agent-status events that arrived while this getState was in flight are
     // newer than its snapshot (events and invoke replies use separate channels).
     for (const w of list) {
@@ -2152,10 +2331,19 @@ export class AppComponent implements OnInit, OnDestroy {
     const next = ws.agents[i + 1] ?? ws.agents[i - 1] ?? null;
     if (this.lastAgent[ws.id] === agentId) delete this.lastAgent[ws.id];
     if (this.editingId() === agentId) this.editingId.set(null);
+    // A grouped leaf hands focus to its neighbour in the group, chosen from
+    // the tree before the group is pruned below.
+    const tree = groupOf(ws.groups ?? [], agentId)?.tree;
+    const mate = tree ? neighbour(tree, agentId) : null;
+    const focusNext = mate && ws.agents.some((a) => a.id === mate) ? mate : (next?.id ?? null);
     this.workspaces.update((l) =>
-      l.map((w) => (w.id === ws.id ? { ...w, agents: w.agents.filter((a) => a.id !== agentId && a.parentId !== agentId) } : w)),
+      l.map((w) =>
+        w.id === ws.id
+          ? { ...w, agents: w.agents.filter((a) => a.id !== agentId && a.parentId !== agentId), groups: removeFromGroups(w.groups ?? [], agentId) }
+          : w,
+      ),
     );
-    if (this.selectedId() === agentId) this.select(ws.id === this.removingWs ? null : (next?.id ?? null));
+    if (this.selectedId() === agentId) this.select(ws.id === this.removingWs ? null : focusNext);
   }
 
   private patchAgent(agentId: string, patch: Partial<AgentDto>): void {

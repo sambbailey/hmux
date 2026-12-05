@@ -19,7 +19,7 @@ use hmux_core::paths::{login_path, Paths};
 use hmux_core::pty::{self, PtySession};
 use hmux_core::settings::Settings;
 use hmux_core::status::{on_viewed, Status};
-use hmux_core::store::{validate_workspace_name, AgentKind, Store, MAX_AGENT_NAME};
+use hmux_core::store::{validate_workspace_name, AgentKind, Group, Store, MAX_AGENT_NAME};
 use hmux_core::tmux::{agent_command, agent_command_with, shell_command, SessionSpec, Tmux};
 use hmux_core::usage::{self, Usage};
 
@@ -590,6 +590,24 @@ impl CoreState {
             store.save()?;
         }
         eventlog::log(format!("workspaces reordered {ids:?}"));
+        sink.workspaces_changed();
+        Ok(())
+    }
+
+    /// Replace workspace `workspace_id`'s split groups (validated by
+    /// `Store::set_groups`), persist and emit `workspaces-changed`.
+    pub fn set_groups(
+        &self,
+        workspace_id: &str,
+        groups: Vec<Group>,
+        sink: &mut impl EventSink,
+    ) -> anyhow::Result<()> {
+        {
+            let mut store = lock(&self.store);
+            store.set_groups(&WorkspaceId(workspace_id.to_string()), groups)?;
+            store.save()?;
+        }
+        eventlog::log(format!("workspace groups set {workspace_id}"));
         sink.workspaces_changed();
         Ok(())
     }
@@ -2752,6 +2770,42 @@ mod tests {
                 .reorder_workspaces(std::slice::from_ref(&w2.0), &mut sink)
                 .is_err());
             assert_eq!(sink.0, vec![Ev::WorkspacesChanged, Ev::WorkspacesChanged]);
+        }
+
+        #[test]
+        fn set_groups_persists_and_emits_workspaces_changed() {
+            use hmux_core::store::{Group, LayoutNode, SplitDir};
+            let f = fx();
+            let a = add_agent_with(&f, &f.ws, Status::Idle);
+            let b = add_agent_with(&f, &f.ws, Status::Idle);
+            let group = Group {
+                id: "g1".into(),
+                tree: LayoutNode::Split {
+                    dir: SplitDir::Row,
+                    ratio: 0.5,
+                    a: Box::new(LayoutNode::Leaf {
+                        agent_id: a.clone(),
+                    }),
+                    b: Box::new(LayoutNode::Leaf {
+                        agent_id: b.clone(),
+                    }),
+                },
+            };
+            let mut sink = RecSink::default();
+            f.state
+                .set_groups(&f.ws.0, vec![group.clone()], &mut sink)
+                .unwrap();
+            assert_eq!(reload(&f).workspace(&f.ws).unwrap().groups, vec![group]);
+            assert_eq!(sink.0, vec![Ev::WorkspacesChanged]);
+            // Invalid (one leaf) is rejected and nothing is emitted or changed.
+            let bad = Group {
+                id: "g2".into(),
+                tree: LayoutNode::Leaf { agent_id: a },
+            };
+            let mut sink = RecSink::default();
+            assert!(f.state.set_groups(&f.ws.0, vec![bad], &mut sink).is_err());
+            assert!(sink.0.is_empty());
+            assert_eq!(reload(&f).workspace(&f.ws).unwrap().groups.len(), 1);
         }
 
         #[test]

@@ -4,9 +4,11 @@ import { AppComponent, tildePath } from './app.component';
 import { AgentKind, HmuxApi, StateDto } from './api.service';
 import { TerminalPaneComponent } from './terminal-pane.component';
 import { ChatPaneComponent } from './chat-pane.component';
+import { AgentCellComponent } from './agent-cell.component';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuHandlers, WorkspaceMenuService } from './workspace-menu.service';
 import { vi } from 'vitest';
+import { TabDrag } from './tab-drag';
 import { MODELS, ModelChoice } from './model';
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
@@ -18,6 +20,7 @@ beforeEach(() => localStorage.removeItem(NOTIFICATIONS_KEY));
 @Component({ selector: 'hmx-terminal-pane', template: '' })
 class StubPane {
   agentId = input.required<string>();
+  active = input(true);
   fontSize = input(13);
   theme = input('dark');
   focus = vi.fn();
@@ -77,6 +80,7 @@ function setup(
     revealWorkspace: vi.fn(async () => {}),
     pickFolder: vi.fn(async (): Promise<string | null> => null),
     setFocusedAgent: vi.fn(async () => {}),
+    setGroups: vi.fn(async () => {}),
     setOverlayOpen: vi.fn(async () => {}),
     removeAgent: vi.fn(async () => {}),
     renameAgent: vi.fn(async (id: string, name: string) => ({ id, name: name.trim(), status: 'running' })),
@@ -134,15 +138,19 @@ function setup(
     ],
   });
   TestBed.overrideComponent(AppComponent, {
-    remove: { imports: [TerminalPaneComponent, BoardComponent] },
-    add: { imports: [StubPane, StubBoard] },
+    remove: { imports: [BoardComponent] },
+    add: { imports: [StubBoard] },
+  });
+  TestBed.overrideComponent(AgentCellComponent, {
+    remove: { imports: [TerminalPaneComponent] },
+    add: { imports: [StubPane] },
   });
   return Object.assign(handlers, { api });
 }
 
 const twoAgents: StateDto = {
   workspaces: [
-    {
+    { groups: [],
       id: 'w1',
       name: 'Scran',
       path: '/x',
@@ -158,7 +166,7 @@ const twoAgents: StateDto = {
 const twoProjects: StateDto = {
   workspaces: [
     ...twoAgents.workspaces,
-    { id: 'w2', name: 'Other', path: '/y', agents: [{ id: 'b1', name: 'agent b', status: 'running' }] },
+    { groups: [], id: 'w2', name: 'Other', path: '/y', agents: [{ id: 'b1', name: 'agent b', status: 'running' }] },
   ],
   selectedWorkspaceId: 'w1',
 };
@@ -225,7 +233,7 @@ describe('AppComponent', () => {
   it('tab_title_mentions_creator', async () => {
     setup({
       workspaces: [
-        {
+        { groups: [],
           id: 'w1',
           name: 'Scran',
           path: '/x',
@@ -1252,7 +1260,7 @@ describe('AppComponent', () => {
 
     it('the board gets each agent status-change time so ticket timers match the tabs', async () => {
       setup({
-        workspaces: [{
+        workspaces: [{ groups: [],
           id: 'w1', name: 'Scran', path: '/x',
           agents: [
             { id: 'a1', name: 'agent 1', status: 'running', statusChangedMs: 1_000 },
@@ -1706,7 +1714,7 @@ describe('AppComponent', () => {
   describe('agent kinds', () => {
     const mixed: StateDto = {
       workspaces: [
-        {
+        { groups: [],
           id: 'w1',
           name: 'Remux',
           path: '/Users/me/Developer/Remux',
@@ -1747,7 +1755,7 @@ describe('AppComponent', () => {
       try {
         const h = setup({
           workspaces: [
-            {
+            { groups: [],
               id: 'w1',
               name: 'Remux',
               path: '/Users/me/Developer/Remux',
@@ -1911,7 +1919,7 @@ describe('AppComponent', () => {
 
     it('empty_state_offers_a_terminal_too', async () => {
       const createAgent = vi.fn(async (_w: string, _n?: string, kind: AgentKind = 'claude') => created(kind));
-      setup({ workspaces: [{ id: 'w1', name: 'Scran', path: '/x', agents: [] }] }, { createAgent });
+      setup({ workspaces: [{ groups: [], id: 'w1', name: 'Scran', path: '/x', agents: [] }] }, { createAgent });
       const f = await render();
       (f.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('main .empty button.secondary')!.click();
       await settle(f);
@@ -2263,7 +2271,7 @@ describe('AppComponent', () => {
     ];
     const teamState: StateDto = {
       workspaces: [
-        {
+        { groups: [],
           id: 'w1',
           name: 'Scran',
           path: '/x',
@@ -2352,7 +2360,7 @@ describe('AppComponent', () => {
         }));
       const withSubs = (n: number, running = n, extra: Record<string, unknown> = {}): StateDto => ({
         workspaces: [
-          {
+          { groups: [],
             id: 'w1',
             name: 'Scran',
             path: '/x',
@@ -2656,7 +2664,7 @@ describe('AppComponent', () => {
 
   it('empty_workspace_offers_new_agent', async () => {
     const createAgent = vi.fn(async () => ({ id: 'a9', name: 'agent 9', status: 'idle' }));
-    setup({ workspaces: [{ id: 'w1', name: 'Scran', path: '/x', agents: [] }] }, { createAgent });
+    setup({ workspaces: [{ groups: [], id: 'w1', name: 'Scran', path: '/x', agents: [] }] }, { createAgent });
     const f = await render();
     const el = f.nativeElement as HTMLElement;
     const empty = el.querySelector('main .empty');
@@ -2695,7 +2703,7 @@ describe('AppComponent', () => {
     const three: StateDto = {
       selectedWorkspaceId: 'w2',
       workspaces: [
-        {
+        { groups: [],
           id: 'w1',
           name: 'Remux',
           path: '/r',
@@ -2705,7 +2713,7 @@ describe('AppComponent', () => {
             { id: 'a2', name: 'r two', status: 'needs_you' },
           ],
         },
-        {
+        { groups: [],
           id: 'w2',
           name: 'Scran',
           path: '/s',
@@ -2716,7 +2724,7 @@ describe('AppComponent', () => {
             { id: 'b3', name: 's three', status: 'idle' },
           ],
         },
-        { id: 'w3', name: 'Census', path: '/c', lastAgentId: null, agents: [] },
+        { groups: [], id: 'w3', name: 'Census', path: '/c', lastAgentId: null, agents: [] },
       ],
     };
 
@@ -3166,7 +3174,7 @@ describe('AppComponent', () => {
         selectedWorkspaceId: 'w1',
         workspaces: [
           ...three.workspaces,
-          { id: 'w4', name: 'Tandem', path: '/t', lastAgentId: null, agents: [] },
+          { groups: [], id: 'w4', name: 'Tandem', path: '/t', lastAgentId: null, agents: [] },
         ],
       };
       h['wsChanged']({});
@@ -3193,7 +3201,7 @@ describe('AppComponent', () => {
     const multi: StateDto = {
       selectedWorkspaceId: 'w1',
       workspaces: [
-        {
+        { groups: [],
           id: 'w1',
           name: 'Remux',
           path: '/Users/me/dev/remux',
@@ -3202,7 +3210,7 @@ describe('AppComponent', () => {
             { id: 'a2', name: 'notes', status: 'done', statusChangedMs: 1_000_000 },
           ],
         },
-        {
+        { groups: [],
           id: 'w2',
           name: 'Scran',
           path: '/Users/me/dev/scran',
@@ -3424,7 +3432,7 @@ describe('AppComponent', () => {
       setup({
         ...multi,
         workspaces: [
-          { id: 'h', name: 'Home', path: '/Users/me', agents: [], isHome: true },
+          { groups: [], id: 'h', name: 'Home', path: '/Users/me', agents: [], isHome: true },
           ...multi.workspaces,
         ],
       });
@@ -3546,7 +3554,7 @@ describe('AppComponent', () => {
   describe('model', () => {
     const withModels: StateDto = {
       workspaces: [
-        {
+        { groups: [],
           id: 'w1',
           name: 'Scran',
           path: '/x',
@@ -3621,6 +3629,7 @@ class StubChat {
   agent = input.required<{ id: string }>();
   leadName = input<string | null>(null);
   hasTeammates = input(false);
+  active = input(true);
   login = output<void>();
 }
 
@@ -3636,7 +3645,7 @@ describe('Claude tab subagents', () => {
   });
   const withSub: StateDto = {
     workspaces: [
-      {
+      { groups: [],
         id: 'w1',
         name: 'Scran',
         path: '/x',
@@ -3648,7 +3657,7 @@ describe('Claude tab subagents', () => {
       },
     ],
   };
-  const stubChat = () => TestBed.overrideComponent(AppComponent, { remove: { imports: [ChatPaneComponent] }, add: { imports: [StubChat] } });
+  const stubChat = () => TestBed.overrideComponent(AgentCellComponent, { remove: { imports: [ChatPaneComponent] }, add: { imports: [StubChat] } });
   const names = (f: { nativeElement: HTMLElement }) => rows(f).map((r) => r.querySelector('.name')!.textContent);
 
   async function open(state: StateDto = withSub, subs: unknown[] = [sub('s1', 'tests')]) {
@@ -3669,7 +3678,7 @@ describe('Claude tab subagents', () => {
   describe('ticket reviewer tab', () => {
     const withReviewer = (lead = true): StateDto => ({
       workspaces: [
-        {
+        { groups: [],
           id: 'w1',
           name: 'Scran',
           path: '/x',
@@ -3999,5 +4008,463 @@ describe('background tasks of a Claude tab', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('split groups', () => {
+  const leaf = (agentId: string) => ({ type: 'leaf' as const, agentId });
+  const grouped = (tree?: unknown): StateDto => ({
+    workspaces: [
+      {
+        id: 'w1',
+        name: 'Scran',
+        path: '/x',
+        agents: [
+          { id: 'a1', name: 'agent 1', status: 'running' },
+          { id: 'a2', name: 'agent 2', status: 'idle' },
+          { id: 'a3', name: 'agent 3', status: 'idle' },
+        ],
+        groups: [{ id: 'g1', tree: (tree ?? { type: 'split', dir: 'row', ratio: 0.5, a: leaf('a1'), b: leaf('a2') }) as any }],
+      },
+    ],
+    selectedWorkspaceId: 'w1',
+  });
+  const stubs = (f: any) => f.debugElement.queryAll((d: any) => d.name === 'hmx-terminal-pane').map((d: any) => d.componentInstance as StubPane);
+  const cellEls = (f: any) => Array.from((f.nativeElement as HTMLElement).querySelectorAll('hmx-agent-cell')) as HTMLElement[];
+
+  it('selecting a member shows the group, selecting a non-member shows one cell and leaves groups unchanged', async () => {
+    const h = setup(grouped());
+    const f = await render();
+    const el = f.nativeElement as HTMLElement;
+    f.componentInstance.pickAgent('a1');
+    await settle(f);
+    expect(el.querySelector('hmx-group-view')).toBeTruthy();
+    expect(cellEls(f).length).toBe(2);
+    f.componentInstance.pickAgent('a3');
+    await settle(f);
+    expect(el.querySelector('hmx-group-view')).toBeNull();
+    expect(cellEls(f).length).toBe(1);
+    expect(h.api.setGroups).not.toHaveBeenCalled();
+    f.componentInstance.pickAgent('a2');
+    await settle(f);
+    expect(el.querySelector('hmx-group-view')).toBeTruthy();
+    f.destroy();
+  });
+
+  it('switching straight between two groups remounts the group view', async () => {
+    const st = grouped();
+    st.workspaces[0].agents.push({ id: 'a4', name: 'agent 4', status: 'idle' } as any);
+    st.workspaces[0].groups!.push({ id: 'g2', tree: { type: 'split', dir: 'row', ratio: 0.5, a: leaf('a3'), b: leaf('a4') } as any });
+    setup(st);
+    const f = await render();
+    const el = f.nativeElement as HTMLElement;
+    f.componentInstance.pickAgent('a1');
+    await settle(f);
+    const first = el.querySelector('hmx-group-view');
+    expect(first).toBeTruthy();
+    f.componentInstance.pickAgent('a3');
+    await settle(f);
+    const second = el.querySelector('hmx-group-view');
+    expect(second).toBeTruthy();
+    expect(second).not.toBe(first);
+    f.destroy();
+  });
+
+  it('only the focused cell is an active pane', async () => {
+    setup(grouped());
+    const f = await render();
+    f.componentInstance.pickAgent('a2');
+    await settle(f);
+    expect(stubs(f).map((s: StubPane) => [s.agentId(), s.active()])).toEqual([['a1', false], ['a2', true]]);
+    f.destroy();
+  });
+
+  it('pointerdown on another cell focuses it, and repeated focus events are idempotent', async () => {
+    const h = setup(grouped());
+    const f = await render();
+    f.componentInstance.pickAgent('a1');
+    await settle(f);
+    const second = cellEls(f)[1];
+    second.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    second.dispatchEvent(new Event('focusin', { bubbles: true }));
+    second.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('a2');
+    expect(stubs(f).map((s: StubPane) => s.active())).toEqual([false, true]);
+    // the app itself never reports focus; only the focused terminal pane does
+    expect(h.api.setFocusedAgent).not.toHaveBeenCalled();
+    f.destroy();
+  });
+
+  it('restarting one member remounts only that member', async () => {
+    setup(grouped());
+    const f = await render();
+    f.componentInstance.pickAgent('a1');
+    await settle(f);
+    const [p1, p2] = stubs(f);
+    await f.componentInstance.onMenuAction('restart', { id: 'a2', name: 'agent 2', status: 'idle' });
+    await settle(f);
+    const [q1, q2] = stubs(f);
+    expect(q1).toBe(p1);
+    expect(q2).not.toBe(p2);
+    f.destroy();
+  });
+
+  it('removing the focused leaf focuses its neighbour before the group is pruned', async () => {
+    const tree = { type: 'split', dir: 'row', ratio: 0.5, a: leaf('a1'), b: { type: 'split', dir: 'col', ratio: 0.5, a: leaf('a2'), b: leaf('a3') } };
+    const h = setup(grouped(tree));
+    const f = await render();
+    f.componentInstance.pickAgent('a1');
+    await settle(f);
+    h['removed']({ agentId: 'a1' });
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('a2');
+    expect((f.nativeElement as HTMLElement).querySelector('hmx-group-view')).toBeTruthy();
+    expect(cellEls(f).length).toBe(2);
+    // removing one of the last two dissolves the group: neighbour still takes focus
+    h['removed']({ agentId: 'a2' });
+    await settle(f);
+    expect(f.componentInstance.selectedId()).toBe('a3');
+    expect((f.nativeElement as HTMLElement).querySelector('hmx-group-view')).toBeNull();
+    expect(cellEls(f).length).toBe(1);
+    f.destroy();
+  });
+
+  it('a stale group member that no longer exists does not crash and shows no group', async () => {
+    setup(grouped({ type: 'split', dir: 'row', ratio: 0.5, a: leaf('a1'), b: leaf('ghost') }));
+    const f = await render();
+    f.componentInstance.pickAgent('a1');
+    await settle(f);
+    expect(cellEls(f).length).toBe(1);
+    f.destroy();
+  });
+
+  it('a ratio change is applied locally and saved with setGroups', async () => {
+    const h = setup(grouped());
+    const f = await render();
+    f.componentInstance.pickAgent('a1');
+    await settle(f);
+    f.debugElement.query((d: any) => d.name === 'hmx-group-view').componentInstance.ratioChange.emit({ path: [], ratio: 0.3 });
+    await settle(f);
+    expect(h.api.setGroups).toHaveBeenCalledTimes(1);
+    const [ws, groups] = h.api.setGroups.mock.calls[0] as unknown as [string, any[]];
+    expect(ws).toBe('w1');
+    expect(groups[0].tree.ratio).toBe(0.3);
+    f.destroy();
+  });
+
+  describe('child tabs of a grouped lead', () => {
+    const withKid = (): StateDto => {
+      const s = grouped();
+      s.workspaces[0].agents.push({ id: 'kid', name: 'kid', status: 'idle', parentId: 'a1' } as any);
+      s.workspaces[0].agents.push({ id: 'rev', name: 'rev', status: 'idle', reviewOf: 'a2' } as any);
+      return s;
+    };
+
+    it('selecting a subagent keeps the group, same cell count, child shown in its lead\'s cell', async () => {
+      setup(withKid());
+      const f = await render();
+      const el = f.nativeElement as HTMLElement;
+      f.componentInstance.pickAgent('a1');
+      await settle(f);
+      const before = cellEls(f).length;
+      f.componentInstance.pickAgent('kid');
+      await settle(f);
+      expect(el.querySelector('hmx-group-view')).toBeTruthy();
+      expect(cellEls(f).length).toBe(before);
+      expect(f.debugElement.query((d: any) => d.name === 'hmx-group-view').componentInstance.focusedId()).toBe('a1');
+      expect(cellEls(f)[0].getAttribute('data-cell')).toBe('a1');
+      const cells = f.debugElement.queryAll((d: any) => d.name === 'hmx-agent-cell').map((c: any) => c.componentInstance.agent().id);
+      expect(cells).toEqual(['kid', 'a2']);
+      // the lead's tab is the way back
+      f.componentInstance.pickAgent('a1');
+      await settle(f);
+      expect(f.debugElement.queryAll((d: any) => d.name === 'hmx-agent-cell').map((c: any) => c.componentInstance.agent().id)).toEqual(['a1', 'a2']);
+      f.destroy();
+    });
+
+    it('a reviewer tab of a grouped lead shows in that lead\'s cell; focusing its cell keeps the child', async () => {
+      setup(withKid());
+      const f = await render();
+      f.componentInstance.focusAgent('rev');
+      await settle(f);
+      expect(f.debugElement.queryAll((d: any) => d.name === 'hmx-agent-cell').map((c: any) => c.componentInstance.agent().id)).toEqual(['a1', 'rev']);
+      cellEls(f)[1].dispatchEvent(new Event('focusin', { bubbles: true }));
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('rev');
+      f.destroy();
+    });
+  });
+
+  describe('saving groups', () => {
+    const emitRatio = (f: any, ratio = 0.3) =>
+      f.debugElement.query((d: any) => d.name === 'hmx-group-view').componentInstance.ratioChange.emit({ path: [], ratio });
+
+    it('a failed ratio save refetches state so the UI matches the backend', async () => {
+      const h = setup(grouped());
+      const f = await render();
+      f.componentInstance.pickAgent('a1');
+      await settle(f);
+      h.api.setGroups.mockRejectedValueOnce(new Error('nope'));
+      const getState = vi.fn(async () => grouped());
+      (h.api as any).getState = getState;
+      emitRatio(f);
+      await settle(f);
+      expect(getState).toHaveBeenCalled();
+      expect((f.componentInstance.workspace()!.groups[0].tree as any).ratio).toBe(0.5);
+      expect((f.nativeElement as HTMLElement).textContent).toContain('Could not save layout');
+      f.destroy();
+    });
+
+    it('a failed drop save refetches state', async () => {
+      const h = setup(grouped());
+      const f = await render();
+      h.api.setGroups.mockRejectedValueOnce(new Error('nope'));
+      const getState = vi.fn(async () => grouped());
+      (h.api as any).getState = getState;
+      TestBed.inject(TabDrag).onDrop('a3', { kind: 'tab', agentId: 'a1' });
+      await settle(f);
+      expect(getState).toHaveBeenCalled();
+      f.destroy();
+    });
+
+    it('a refetch landing before the save resolves keeps the local groups', async () => {
+      const h = setup(grouped());
+      const f = await render();
+      f.componentInstance.pickAgent('a1');
+      await settle(f);
+      let done!: () => void;
+      h.api.setGroups.mockImplementationOnce(() => new Promise<void>((r) => (done = r)));
+      emitRatio(f);
+      await settle(f);
+      await (f.componentInstance as any).refetch();
+      await settle(f);
+      expect((f.componentInstance.workspace()!.groups[0].tree as any).ratio).toBe(0.3);
+      done();
+      await settle(f);
+      f.destroy();
+    });
+
+    it('a ratio or focus change within the same group keeps the same group view element', async () => {
+      setup(grouped());
+      const f = await render();
+      f.componentInstance.pickAgent('a1');
+      await settle(f);
+      const el = f.nativeElement as HTMLElement;
+      const first = el.querySelector('hmx-group-view');
+      emitRatio(f);
+      await settle(f);
+      f.componentInstance.pickAgent('a2');
+      await settle(f);
+      expect(el.querySelector('hmx-group-view')).toBe(first);
+      f.destroy();
+    });
+
+    it('an orphan subagent (lead gone) is not draggable into a group', async () => {
+      const s = grouped();
+      s.workspaces[0].agents.push({ id: 'orph', name: 'orph', status: 'idle', parentId: 'gone' } as any);
+      const h = setup(s);
+      const f = await render();
+      TestBed.inject(TabDrag).onDrop('orph', { kind: 'tab', agentId: 'a3' });
+      await settle(f);
+      expect(h.api.setGroups).not.toHaveBeenCalled();
+      f.destroy();
+    });
+  });
+
+  describe('drag into groups', () => {
+    const solo = (): StateDto => {
+      const s = grouped();
+      s.workspaces[0].groups = [];
+      s.workspaces[0].agents.push({ id: 'sub1', name: 'sub', status: 'idle', parentId: 'a1' } as any);
+      return s;
+    };
+    const dropper = () => TestBed.inject(TabDrag);
+
+    it('renders no cluster for solo tabs', async () => {
+      setup(solo());
+      const f = await render();
+      expect((f.nativeElement as HTMLElement).querySelectorAll('.cluster').length).toBe(0);
+      expect((f.nativeElement as HTMLElement).querySelectorAll('[data-tab]').length).toBe(3);
+      f.destroy();
+    });
+
+    it('renders one cluster around a group\'s members', async () => {
+      setup(grouped());
+      const f = await render();
+      const el = f.nativeElement as HTMLElement;
+      expect(el.querySelectorAll('.cluster').length).toBe(1);
+      expect(el.querySelectorAll('.cluster [data-tab]').length).toBe(2);
+      expect(el.querySelectorAll('[data-strip]').length).toBe(1);
+      f.destroy();
+    });
+
+    it('dropping a tab on a solo tab saves a two-leaf group', async () => {
+      const h = setup(solo());
+      const f = await render();
+      dropper().onDrop('a2', { kind: 'tab', agentId: 'a1' });
+      await settle(f);
+      expect(h.api.setGroups).toHaveBeenCalledTimes(1);
+      const [ws, groups] = h.api.setGroups.mock.calls[0] as unknown as [string, any[]];
+      expect(ws).toBe('w1');
+      expect(groups.length).toBe(1);
+      expect(groups[0].tree.type).toBe('split');
+      f.destroy();
+    });
+
+    it('dropping on strip space removes the tab from its group', async () => {
+      const h = setup(grouped({ type: 'split', dir: 'row', ratio: 0.5, a: leaf('a1'), b: { type: 'split', dir: 'col', ratio: 0.5, a: leaf('a2'), b: leaf('a3') } }));
+      const f = await render();
+      dropper().onDrop('a3', { kind: 'strip' });
+      await settle(f);
+      const groups = (h.api.setGroups.mock.calls[0] as unknown as [string, any[]])[1];
+      expect(JSON.stringify(groups)).not.toContain('a3');
+      f.destroy();
+    });
+
+    it('refused drops make no call: subagent tab, own cell, none, solo tab on strip', async () => {
+      const h = setup(solo());
+      const f = await render();
+      dropper().onDrop('sub1', { kind: 'tab', agentId: 'a2' });
+      dropper().onDrop('a2', { kind: 'cell', agentId: 'a2', zone: 'left' });
+      dropper().onDrop('a2', { kind: 'none' });
+      dropper().onDrop('a2', { kind: 'strip' });
+      dropper().onDrop('nope', { kind: 'tab', agentId: 'a2' });
+      await settle(f);
+      expect(h.api.setGroups).not.toHaveBeenCalled();
+      f.destroy();
+    });
+
+    it('dropping on a cell edge splits that side', async () => {
+      const h = setup(solo());
+      const f = await render();
+      dropper().onDrop('a2', { kind: 'cell', agentId: 'a1', zone: 'bottom' });
+      await settle(f);
+      const groups = (h.api.setGroups.mock.calls[0] as unknown as [string, any[]])[1];
+      expect(groups[0].tree.dir).toBe('col');
+      f.destroy();
+    });
+  });
+  describe('per-pane actions', () => {
+    const press = (init: KeyboardEventInit) => {
+      const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+      document.body.dispatchEvent(ev);
+      return ev;
+    };
+    // List order is a1 a2 a3 but group {a1,a3} sits together: the strip shows a1 a3 a2.
+    const spread = (): StateDto => grouped({ type: 'split', dir: 'row', ratio: 0.5, a: leaf('a1'), b: leaf('a3') });
+
+    it('a file drop writes to the focused cell\'s agent', async () => {
+      const h = setup(grouped());
+      const f = await render();
+      f.componentInstance.pickAgent('a1');
+      await settle(f);
+      f.debugElement.query((d: any) => d.name === 'hmx-group-view').componentInstance.focusCell.emit('a2');
+      await settle(f);
+      h['drop']({ type: 'drop', paths: ['/x/a b.png'] });
+      await settle(f);
+      expect(h.api.writePane).toHaveBeenCalledTimes(1);
+      expect(h.api.writePane).toHaveBeenCalledWith('a2', '/x/a\\ b.png ');
+      f.destroy();
+    });
+
+    it('a picker in an unfocused cell focuses that cell first', async () => {
+      const st = grouped();
+      st.workspaces[0].agents[0] = { id: 'a1', name: 'agent 1', status: 'running', kind: 'claude' } as any;
+      st.workspaces[0].agents[1] = { id: 'a2', name: 'agent 2', status: 'idle', kind: 'claude' } as any;
+      setup(st);
+      const f = await render();
+      f.componentInstance.pickAgent('a1');
+      await settle(f);
+      const cells = f.debugElement.queryAll((d: any) => d.name === 'hmx-agent-cell');
+      const second = cells.find((c: any) => c.componentInstance.agent().id === 'a2')!;
+      const spy = vi.spyOn(second.componentInstance, 'focus');
+      second.componentInstance.pickerDone();
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      expect(spy).toHaveBeenCalled();
+      f.destroy();
+    });
+
+    it('⌘N follows the displayed strip order (group members pulled together)', async () => {
+      // list order a1 a2 a3, group {a1,a3}: strip shows a1 a3 a2
+      setup(spread());
+      const f = await render();
+      press({ code: 'Digit2', metaKey: true });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a3');
+      press({ code: 'Digit3', metaKey: true });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      f.destroy();
+    });
+
+    it('⌘2 on a grouped tab shows its group focused on that tab', async () => {
+      setup(grouped());
+      const f = await render();
+      f.componentInstance.pickAgent('a3');
+      await settle(f);
+      press({ code: 'Digit2', metaKey: true });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      expect((f.nativeElement as HTMLElement).querySelector('hmx-group-view')).toBeTruthy();
+      expect(f.debugElement.query((d: any) => d.name === 'hmx-group-view').componentInstance.focusedId()).toBe('a2');
+      f.destroy();
+    });
+
+    it('focusAgent (Board openTab) on a grouped tab shows its group focused on it', async () => {
+      setup(grouped());
+      const f = await render();
+      f.componentInstance.pickAgent('a3');
+      await settle(f);
+      f.componentInstance.focusAgent('a2');
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      expect(f.debugElement.query((d: any) => d.name === 'hmx-group-view').componentInstance.focusedId()).toBe('a2');
+      f.destroy();
+    });
+
+    it('⌘W closes the focused cell\'s agent and the pair dissolves onto its neighbour', async () => {
+      const h = setup(grouped());
+      const f = await render();
+      f.componentInstance.pickAgent('a1');
+      await settle(f);
+      f.debugElement.query((d: any) => d.name === 'hmx-group-view').componentInstance.focusCell.emit('a2');
+      await settle(f);
+      const spy = vi.spyOn(f.componentInstance, 'closeTab');
+      press({ code: 'KeyW', metaKey: true });
+      await settle(f);
+      expect(spy).toHaveBeenCalledWith(expect.objectContaining({ id: 'a2' }));
+      h['removed']({ agentId: 'a2' });
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a1');
+      expect((f.nativeElement as HTMLElement).querySelector('hmx-group-view')).toBeNull();
+      f.destroy();
+    });
+
+    it('opening Board then switching project and back restores the group with the same focus', async () => {
+      const st = grouped();
+      st.workspaces.push({ id: 'w2', name: 'Other', path: '/y', agents: [{ id: 'b1', name: 'b', status: 'idle' }], groups: [] } as any);
+      setup(st);
+      const f = await render();
+      f.componentInstance.pickAgent('a1');
+      await settle(f);
+      f.debugElement.query((d: any) => d.name === 'hmx-group-view').componentInstance.focusCell.emit('a2');
+      await settle(f);
+      f.componentInstance.toggleBoard();
+      await settle(f);
+      f.componentInstance.toggleBoard();
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      f.componentInstance.pickWorkspace('w2');
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('b1');
+      f.componentInstance.pickWorkspace('w1');
+      await settle(f);
+      expect(f.componentInstance.selectedId()).toBe('a2');
+      const gv = f.debugElement.query((d: any) => d.name === 'hmx-group-view');
+      expect(gv.componentInstance.focusedId()).toBe('a2');
+      f.destroy();
+    });
   });
 });

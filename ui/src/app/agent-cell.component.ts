@@ -1,0 +1,158 @@
+import { Component, computed, inject, input, output, viewChild } from '@angular/core';
+import { AgentDto, SubagentDto } from './api.service';
+import { BgTasks } from './bg-tasks';
+import { claudeLike, statusLabel } from './status';
+import { showsModel } from './model';
+import { showsEffort } from './effort';
+import { showsCtx } from './ctx';
+import { TerminalPaneComponent } from './terminal-pane.component';
+import { ChatPaneComponent } from './chat-pane.component';
+import { SubagentPanelComponent } from './subagent-panel.component';
+import { BgTaskPanelComponent } from './bg-task-panel.component';
+import { BgTasksMenuComponent } from './bg-tasks-menu.component';
+import { ModelPickerComponent } from './model-picker.component';
+import { EffortPickerComponent } from './effort-picker.component';
+import { CtxMeterComponent } from './ctx-meter.component';
+import type { ResolvedTheme } from './theme';
+
+/**
+ * One agent's area: status line, then its bg-task panel / subagent panel /
+ * chat pane / terminal pane, then the model/effort/context footer. Reads
+ * nothing about which agent is selected; everything arrives as inputs, so a
+ * split group can render several side by side.
+ */
+@Component({
+  selector: 'hmx-agent-cell',
+  imports: [
+    TerminalPaneComponent,
+    ChatPaneComponent,
+    SubagentPanelComponent,
+    BgTaskPanelComponent,
+    BgTasksMenuComponent,
+    ModelPickerComponent,
+    EffortPickerComponent,
+    CtxMeterComponent,
+  ],
+  host: {
+    '[class.focused]': 'focused()',
+    '(pointerdown)': 'focusCell.emit()',
+    '(focusin)': 'focusCell.emit()',
+  },
+  template: `
+    <div class="status-line">
+      <span class="st" [attr.data-status]="dot() ? agent().status : 'shell'">{{ statusText() }}</span>
+      @if (claude() && (agent().status === 'running' || waitingOnBg()) && elapsed(); as t) {
+        <span class="st-time mono">· {{ t }}</span>
+      }
+      @if (agent().kind === 'acp' && agent().acpAgent !== 'cursor') {
+        <hmx-bg-tasks-menu [agentId]="agent().id" />
+      }
+      <ng-content />
+    </div>
+    @if (bgOpen(); as bt) {
+      <div class="pane-body sub-body">
+        @for (k of [bt.id]; track k) {
+          <hmx-bg-task-panel [agentId]="agent().id" [task]="bt" (closed)="bg.open.set(null)" />
+        }
+      </div>
+    } @else if (openSub(); as sb) {
+      <div class="pane-body sub-body">
+        @for (k of [sb.id]; track k) {
+          <hmx-subagent-panel [agentId]="agent().id" [sub]="sb" (closed)="closeSub.emit()" (messageLead)="messageLead.emit(sb)" />
+        }
+      </div>
+    } @else if (agent().kind === 'acp') {
+      <div class="pane-body sub-body">
+        @for (k of [agent().id]; track k) {
+          <hmx-chat-pane [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" (login)="login.emit()" />
+        }
+      </div>
+    } @else {
+      <div class="pane-body" [class.footed]="hasModel()">
+        @for (k of [paneKey()]; track k) {
+          <hmx-terminal-pane #pane [agentId]="agent().id" [fontSize]="fontSize()" [theme]="theme()" [active]="active()" />
+        }
+      </div>
+    }
+    @if (hasModel() && !openSub()) {
+      <div class="pane-footer">
+        <div class="pf-left"></div>
+        <div class="pf-right">
+          @if (hasCtx()) {
+            <hmx-ctx-meter [agent]="agent()" />
+          }
+          <hmx-model-picker [agent]="agent()" (picked)="pickerDone()" />
+          @if (hasEffort()) {
+            <hmx-effort-picker [agent]="agent()" (picked)="pickerDone()" />
+          }
+        </div>
+      </div>
+    }
+  `,
+  styles: [
+    `
+      :host { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+      .status-line {
+        flex: none; display: flex; align-items: center; gap: 6px; box-sizing: border-box;
+        min-height: 34px; padding: 0 24px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3);
+        user-select: none; -webkit-user-select: none; white-space: nowrap; overflow: visible;
+      }
+      .st[data-status='needs_you'] { color: var(--st-needs-you); }
+      .st[data-status='stopped'] { color: var(--st-stopped); }
+      .st-time { font-size: calc(11px * var(--text-scale, 1)); font-variant-numeric: tabular-nums; }
+      .pane-body { flex: 1; min-height: 0; padding: 2px 20px 12px 24px; animation: fade-in 160ms var(--ease); }
+      .pane-body.footed { padding-bottom: 6px; }
+      @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) { .pane-body { animation: none; } }
+    `,
+  ],
+})
+export class AgentCellComponent {
+  protected readonly bg = inject(BgTasks);
+  private readonly pane = viewChild<{ focus(): void }>('pane');
+
+  readonly agent = input.required<AgentDto>();
+  readonly focused = input(false);
+  /** Whether its terminal may take keyboard focus (only the focused cell of a group). */
+  readonly active = input(true);
+  readonly paneKey = input('');
+  readonly leadName = input<string | null>(null);
+  readonly hasTeammates = input(false);
+  readonly fontSize = input(13);
+  readonly theme = input<ResolvedTheme>('dark');
+  /** Running time since the last status change ("4:12"), or null when unknown. */
+  readonly elapsed = input<string | null>(null);
+  /** The turn ended but a background command is still going. */
+  readonly waitingOnBg = input(false);
+  /** The subagent whose transcript panel is open in this cell, if any. */
+  readonly openSub = input<SubagentDto | null>(null);
+
+  readonly login = output<void>();
+  readonly focusCell = output<void>();
+  readonly closeSub = output<void>();
+  readonly messageLead = output<SubagentDto>();
+
+  protected readonly claude = computed(() => claudeLike(this.agent()));
+  /** Shells have no needs-you/done states: they show a dot only when stopped. */
+  protected readonly dot = computed(() => this.claude() || this.agent().status === 'stopped');
+  protected readonly statusText = computed(() => (this.dot() ? statusLabel(this.agent().status) : 'Terminal'));
+  protected readonly hasModel = computed(() => showsModel(this.agent()));
+  protected readonly hasEffort = computed(() => showsEffort(this.agent()));
+  protected readonly hasCtx = computed(() => showsCtx(this.agent()));
+  /** The background task whose panel is open in this cell, live from its list. */
+  protected readonly bgOpen = computed(() => {
+    const o = this.bg.open();
+    return o && o.agentId === this.agent().id ? this.bg.task(o.agentId, o.taskId) : null;
+  });
+
+  /** Hand the keyboard back to the terminal (after a picker). A no-op for a chat cell: it has no pane handle, and the composer keeps its own DOM focus. */
+  focus(): void {
+    this.pane()?.focus();
+  }
+
+  /** A model/effort picker closed: make this the focused cell, then give it the keyboard (the terminal only takes focus once active). */
+  pickerDone(): void {
+    this.focusCell.emit();
+    setTimeout(() => this.focus());
+  }
+}
