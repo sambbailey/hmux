@@ -163,7 +163,7 @@ describe('GitViewComponent', () => {
     ],
   });
   const row = (el: HTMLElement, name: string) => [...el.querySelectorAll('.brw')].find((r) => r.querySelector('.bn')!.textContent === name) as HTMLElement;
-  const tick = (el: HTMLElement, name: string, mods: { shiftKey?: boolean; ctrlKey?: boolean } = {}) => row(el, name).querySelector('.br')!.dispatchEvent(new MouseEvent('click', { bubbles: true, ...mods }));
+  const tick = (el: HTMLElement, name: string, mods: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean } = {}) => row(el, name).querySelector('.br')!.dispatchEvent(new MouseEvent('click', { bubbles: true, ...mods }));
   const rclick = (el: HTMLElement, name: string) => row(el, name).querySelector('.br')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10, button: 2 }));
 
   it('current and default branches cannot be selected or deleted', async () => {
@@ -173,6 +173,19 @@ describe('GitViewComponent', () => {
     rclick(el, 'master');
     expect(el.querySelector('.bmenu')).toBeNull();
     expect(el.querySelector('.bsel')).toBeNull();
+  });
+
+  it('cmd-click selection includes the open branch, top-to-bottom and bottom-to-top', async () => {
+    const { f, el } = await setup({ graph: many() });
+    const picked = () => [...el.querySelectorAll('.br.picked .bn')].map((n) => n.textContent);
+    tick(el, 'feature/x');
+    tick(el, 'done/b', { metaKey: true });
+    f.detectChanges();
+    expect(picked()).toEqual(['feature/x', 'done/b']);
+    tick(el, 'done/a');
+    tick(el, 'feature/x', { metaKey: true });
+    f.detectChanges();
+    expect(picked()).toEqual(['feature/x', 'done/a']);
   });
 
   it('a single unmerged branch asks in a modal, lists the commit count, and Undo restores it', async () => {
