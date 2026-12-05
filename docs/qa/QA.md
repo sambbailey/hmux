@@ -80,6 +80,20 @@ Protocol checked by hand against the real `cursor-agent acp` (2026.11.22): `docs
 
 Known gap: `session/cancel` makes cursor-agent end the turn with `stopReason: "end_turn"`, so a stopped Cursor turn is recorded as done, not cancelled.
 
+## Cursor settings (T-76), 2026-12-05
+Automated, all green (`npm test`: full cargo + UI): settings fields and old-file defaults; `cursor_models` parse/list (fake `cursor-agent`, not installed, auth required); runtime tests with the fake adapter (new Cursor session gets saved mode then model, unoffered model skipped, mode already current sends nothing, resumed session untouched, Claude tab ignores Cursor defaults, Cursor tab ignores Claude `defaultModel`); settings-panel specs (nav, page contents, model list with Auto first, saves, not installed / not logged in, saved model missing from list). `./scripts/build-dev.sh` built `hmux Dev.app` fine.
+
+Checked by hand against the real `cursor-agent acp` (2026.11.x, script, no app): `session/new` reports `configOptions` with `mode` (agent|plan|ask) and `model` (bracketed ids such as `composer-2.5[fast=true]`); `session/set_mode` `plan` and `session/set_config_option` on `model` are both accepted. Finding: `cursor-agent models` prints ~350 variant ids (`composer-2.5-fast`) that the adapter does not accept, so the Cursor page lists models from a throwaway `cursor-agent acp` session instead (same live source, correct ids).
+
+**Not run (needs the owner to open hmux Dev; ticket agents must not launch apps).** Steps:
+1. Settings nav shows Claude and Cursor (brand icons); Claude page unchanged from the old Agents page.
+2. Cursor page: Default model lists Auto first, then Cursor's models; Default mode lists Agent / Plan / Ask. Pick a model and Plan; reopen Settings: both kept.
+3. Open a new Cursor tab (+ menu > Cursor): footer shows the picked model and Plan.
+4. Quit and reopen hmux Dev, resume that tab: model and mode unchanged (even after changing the defaults in between).
+5. New Claude tab: unaffected by the Cursor defaults.
+6. Start hmux Dev with `cursor-agent` off `PATH` (and no `~/.local/bin/cursor-agent`): Cursor page shows the not-installed message and keeps the saved model selectable.
+7. `cursor-agent logout`: Cursor page shows the login hint.
+
 ## Fixed (re-verify on the next run)
 | ID | Fix |
 |---|---|
