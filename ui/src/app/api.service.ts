@@ -111,6 +111,7 @@ export type AcpTabState =
   | { type: 'question'; request_id: string; message: string; fields: QuestionField[] }
   | { type: 'not_logged_in' }
   | { type: 'claude_not_installed' }
+  | { type: 'cursor_not_installed' }
   | { type: 'crashed'; stderr_tail: string };
 export interface AcpBlocksPage {
   blocks: ChatBlock[];
@@ -898,8 +899,12 @@ export class HmuxApi {
     return invoke<AcpTabState>('acp_state', { agentId });
   }
   /** Open a Terminal tab running the user's Claude Code, to log in. */
-  acpLogin(workspaceId: string): Promise<AgentDto> {
-    return invoke<AgentDto>('acp_login', { workspaceId });
+  acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor'): Promise<AgentDto> {
+    return invoke<AgentDto>('acp_login', { workspaceId, acpAgent });
+  }
+  /** Whether `cursor-agent` is logged in (rejects when it isn't installed). */
+  cursorAuthStatus(): Promise<boolean> {
+    return invoke<boolean>('cursor_auth_status');
   }
   /** Commands Claude Code advertises for this tab (empty until its adapter starts). */
   acpCommands(agentId: string): Promise<AcpCommand[]> {

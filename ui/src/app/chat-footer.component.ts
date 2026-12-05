@@ -198,7 +198,7 @@ export class ChatFooterComponent {
   protected readonly pct = computed(() => {
     const a = this.agent();
     const p = a.contextPct;
-    return a.kind === 'acp' && typeof p === 'number' && Number.isFinite(p) ? Math.round(p) : null;
+    return a.kind === 'acp' && a.acpAgent !== 'cursor' && typeof p === 'number' && Number.isFinite(p) ? Math.round(p) : null;
   });
   protected readonly level = computed(() => {
     const l = ctxLevel(this.pct() ?? 0);

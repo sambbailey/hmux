@@ -1053,6 +1053,24 @@ impl AppState {
         )
     }
 
+    /// Open a Terminal tab named "Cursor login" running `cursor-agent login`,
+    /// for a Cursor tab that isn't logged in. hmux never sees the login.
+    pub fn open_cursor_login(
+        &self,
+        ws: &WorkspaceId,
+        cursor_agent: &Path,
+    ) -> anyhow::Result<AgentId> {
+        let command = cursor_login_command(&default_shell(), cursor_agent);
+        self.spawn_agent_full(
+            ws,
+            Some("Cursor login"),
+            AgentKind::Shell,
+            Some(command),
+            None,
+            None,
+        )
+    }
+
     /// Add an agent to the store and start its tmux session running
     /// `command` (default: [`CoreState::default_agent_command`]). On tmux failure the
     /// agent is removed again.
@@ -1264,6 +1282,17 @@ pub fn claude_login_command(shell: &str, claude: &Path) -> Vec<String> {
     vec![shell.into(), "-l".into(), "-c".into(), line]
 }
 
+/// A Terminal tab that runs `cursor-agent login`, then stays open as a login
+/// shell.
+pub fn cursor_login_command(shell: &str, cursor_agent: &Path) -> Vec<String> {
+    let line = format!(
+        "{} login; exec {} -l",
+        sh_quote(&cursor_agent.to_string_lossy()),
+        sh_quote(shell)
+    );
+    vec![shell.into(), "-l".into(), "-c".into(), line]
+}
+
 /// Command for the autotest agent: `HMUX_AUTOTEST_AGENT_CMD` run through
 /// the login shell, else the default (real claude).
 pub fn autotest_command(cmd: Option<String>) -> Vec<String> {
@@ -1298,6 +1327,19 @@ mod tests {
             "/d/bin:/usr/bin:/bin"
         );
         assert_eq!(session_path("", Some(Path::new("/d/bin"))), "/d/bin");
+    }
+
+    #[test]
+    fn cursor_login_command_runs_cursor_agent_login_then_a_shell() {
+        let c = cursor_login_command(
+            "/bin/zsh",
+            std::path::Path::new("/Users/x/.local/bin/cursor-agent"),
+        );
+        assert_eq!(c[..3], ["/bin/zsh", "-l", "-c"]);
+        assert_eq!(
+            c[3],
+            "'/Users/x/.local/bin/cursor-agent' login; exec '/bin/zsh' -l"
+        );
     }
 
     #[test]

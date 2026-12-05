@@ -1593,10 +1593,26 @@ pub fn acp_set_config(
         .map_err(|e| e.to_string())
 }
 
-/// Open a Terminal tab running the user's Claude Code so they can log in.
+/// Open a Terminal tab running the user's Claude Code (or `cursor-agent login`) so they can log in.
 #[tauri::command(async)]
-pub fn acp_login(state: State<'_, AppState>, workspace_id: String) -> CmdResult<AgentDto> {
+pub fn acp_login(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    acp_agent: Option<String>,
+) -> CmdResult<AgentDto> {
     let path = hmux_core::paths::login_path();
+    if acp_agent.as_deref() == Some("cursor") {
+        let bin = crate::acp_runtime::launch::find_cursor_agent(
+            Some(std::ffi::OsStr::new(&path)),
+            dirs::home_dir().as_deref(),
+        )
+        .ok_or_else(|| "cursor-agent isn't installed".to_string())?;
+        let id = state
+            .open_cursor_login(&WorkspaceId(workspace_id), &bin)
+            .map_err(|e| format!("{e:#}"))?;
+        let store = lock(&state.store);
+        return Ok(AgentDto::from(store.agent(&id).expect("just added")));
+    }
     let claude = crate::acp_runtime::launch::find_claude(
         Some(std::ffi::OsStr::new(&path)),
         dirs::home_dir().as_deref(),

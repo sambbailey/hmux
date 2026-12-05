@@ -416,6 +416,55 @@ describe('ChatPaneComponent', () => {
     expect(t.f.componentInstance.logins).toBe(1);
   });
 
+  describe('Cursor tab', () => {
+    const asCursor = (t: ReturnType<typeof setup>) => t.f.componentInstance.agent.set({ ...agent(), name: 'Cursor', acpAgent: 'cursor' });
+
+    it('cursor_not_installed_state_shows_install_hint', async () => {
+      const t = setup({ type: 'cursor_not_installed' });
+      asCursor(t);
+      await flush(t.f);
+      const n = q(t.el, '.notice')!;
+      expect(n.textContent).toContain("cursor-agent isn't installed");
+      expect(n.textContent).not.toContain('Claude');
+    });
+
+    it('cursor_logged_out_shows_login_hint', async () => {
+      const t = setup({ type: 'not_logged_in' }, [], { cursorAuthStatus: vi.fn().mockResolvedValue(false) });
+      asCursor(t);
+      await flush(t.f);
+      const n = q(t.el, '.notice')!;
+      expect(n.textContent).toContain("Cursor isn't logged in");
+      expect(n.textContent).toContain('cursor-agent login');
+      q(n, 'button')!.click();
+      expect(t.f.componentInstance.logins).toBe(1);
+    });
+
+    it('cursor_login_noticed_without_restart', async () => {
+      const t = setup({ type: 'not_logged_in' }, [], { cursorAuthStatus: vi.fn().mockResolvedValue(true) });
+      asCursor(t);
+      await flush(t.f);
+      expect(q(t.el, '.notice')!.textContent).toContain("You're logged in now");
+    });
+
+    it('cursor_tab_hides_claude_only_controls', async () => {
+      const t = setup({ type: 'ready' });
+      asCursor(t);
+      await flush(t.f);
+      expect(q(t.el, 'button.more')).toBeNull();
+      type(t.el, '/');
+      await flush(t.f);
+      expect(q(t.el, '.slash')).toBeNull();
+      expect(q(t.el, 'textarea')!.getAttribute('placeholder')).toBe('Message Cursor…');
+    });
+
+    it('claude_tab_keeps_its_controls', async () => {
+      const t = setup({ type: 'ready' });
+      await flush(t.f);
+      expect(q(t.el, 'button.more')).not.toBeNull();
+      expect(q(t.el, 'textarea')!.getAttribute('placeholder')).toBe('Message Claude…');
+    });
+  });
+
   it('claude_not_installed_explains', async () => {
     const t = setup({ type: 'claude_not_installed' });
     await flush(t.f);

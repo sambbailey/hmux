@@ -14,7 +14,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { AcpSubagentDto, AgentDto, AgentKind, BgTaskDto, AgentToastEvent, HmuxApi, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentKind, BgTaskDto, AgentToastEvent, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
 import { GitViewComponent } from './git/git-view.component';
@@ -459,7 +459,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
               @if (isClaude(a) && a.status === 'running' && elapsed(a); as t) {
                 <span class="st-time mono">· {{ t }}</span>
               }
-              @if (a.kind === 'acp') {
+              @if (a.kind === 'acp' && a.acpAgent !== 'cursor') {
                 <hmx-bg-tasks-menu [agentId]="a.id" />
               }
             }
@@ -481,7 +481,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
             } @else if (a.kind === 'acp') {
               <div class="pane-body sub-body">
                 @for (k of [a.id]; track k) {
-                  <hmx-chat-pane [agent]="a" [leadName]="leadNameOf(a)" [hasTeammates]="hasTeammates(a)" (login)="claudeLogin()" />
+                  <hmx-chat-pane [agent]="a" [leadName]="leadNameOf(a)" [hasTeammates]="hasTeammates(a)" (login)="agentLogin(a)" />
                 }
               </div>
             } @else {
@@ -932,6 +932,7 @@ export class AppComponent implements OnInit, OnDestroy {
     }));
     const actions: PaletteEntry[] = [
       { id: 'new:acp', group: 'Actions', label: 'New Claude tab', icon: 'claude', hint: '⌥⌘T', run: () => void this.newAgent('acp') },
+      { id: 'new:cursor', group: 'Actions', label: 'New Cursor tab', icon: 'terminal', run: () => void this.newAgent('cursor') },
       { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌘T', run: () => void this.newAgent('claude') },
       { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => void this.newAgent('shell') },
       { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => void this.addWorkspace() },
@@ -1040,7 +1041,7 @@ export class AppComponent implements OnInit, OnDestroy {
     });
     // Selecting a Claude tab: has the account changed meanwhile?
     effect(() => {
-      if (this.selectedAgent()?.kind === 'acp') untracked(() => this.checkAccount());
+      if (this.selectedAgent()?.kind === 'acp' && this.selectedAgent()?.acpAgent !== 'cursor') untracked(() => this.checkAccount());
     });
     // Focus and select an inline rename field when it appears.
     effect(() => {
@@ -1543,8 +1544,8 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private refreshAllSubs(): void {
-    for (const w of this.workspaces()) for (const a of topLevel(w.agents)) if (a.kind === 'acp') void this.refreshSubs(a.id);
-    for (const w of this.workspaces()) for (const a of w.agents) if (a.kind === 'acp') void this.bg.refresh(a.id);
+    for (const w of this.workspaces()) for (const a of topLevel(w.agents)) if (a.kind === 'acp' && a.acpAgent !== 'cursor') void this.refreshSubs(a.id);
+    for (const w of this.workspaces()) for (const a of w.agents) if (a.kind === 'acp' && a.acpAgent !== 'cursor') void this.bg.refresh(a.id);
   }
 
   /** The background task whose panel is open in tab `a`, live from its list. */
@@ -1771,7 +1772,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.editingWsId.set(null);
   }
 
-  async newAgent(kind: AgentKind = 'claude'): Promise<void> {
+  async newAgent(kind: NewAgentKind = 'claude'): Promise<void> {
     const ws = this.workspace();
     if (!ws) return;
     let agent: AgentDto;
@@ -1785,13 +1786,14 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /** A Claude tab isn't logged in: open a Terminal tab running Claude Code, where the user logs in. */
-  async claudeLogin(): Promise<void> {
+  async agentLogin(agent: AgentDto): Promise<void> {
     const ws = this.workspace();
     if (!ws) return;
+    const cursor = agent.acpAgent === 'cursor';
     try {
-      this.addAndSelect(ws.id, await this.api.acpLogin(ws.id));
+      this.addAndSelect(ws.id, await this.api.acpLogin(ws.id, cursor ? 'cursor' : undefined));
     } catch (e) {
-      this.error.set(`Could not open Claude Code to log in: ${errText(e)}`);
+      this.error.set(`Could not open ${cursor ? 'cursor-agent' : 'Claude Code'} to log in: ${errText(e)}`);
     }
   }
 
