@@ -172,7 +172,7 @@ fn board_tools() -> Vec<Value> {
         ),
         board_tool(
             "board_create",
-            "Create a ticket in Backlog. It is parked (proposed) and does not start until the user starts it or you call board_start.".into(),
+            "Create a ticket in Backlog. It is parked (proposed) and does not start until the user starts it or you call board_start. Create tickets only when the user asks. A multi-step plan is ONE ticket, never one per task: tasks depend on each other and tickets can start together. Put the path to the plan file in the description, say to work its tasks in order, and make the acceptance criteria cover the whole plan.".into(),
             json!({
                 "title": {"type": "string", "description": "A short title."},
                 "description": {"type": "string", "description": "What needs doing (optional)."},
@@ -182,7 +182,7 @@ fn board_tools() -> Vec<Value> {
         ),
         board_tool(
             "board_update",
-            "Change a Backlog ticket's title, description or acceptance criteria. Tickets that have started cannot be edited.".into(),
+            "Change a Backlog ticket's title, description or acceptance criteria. Tickets that have started cannot be edited. Keep one ticket per plan: do not split a plan's tasks across tickets.".into(),
             json!({
                 "id": id_prop(),
                 "title": {"type": "string", "description": "New title (optional)."},
@@ -193,7 +193,7 @@ fn board_tools() -> Vec<Value> {
         ),
         board_tool(
             "board_reorder",
-            "Set the Backlog order, top first. Tickets not listed keep their relative order after the listed ones.".into(),
+            "Set the Backlog order, top first. Tickets not listed keep their relative order after the listed ones. Use it to order separate pieces of work, not to sequence a plan's tasks: keep one ticket per plan.".into(),
             json!({"ids": {"type": "array", "items": id_prop(), "description": "Backlog tickets, top first."}}),
             &["ids"],
         ),
@@ -685,6 +685,15 @@ mod tests {
             assert!(!desc(n).contains("Allow"), "{n}");
         }
         assert!(desc("board_create").contains("parked"));
+        // A plan is one ticket, never one per task (tickets can start together).
+        let create = desc("board_create");
+        assert!(create.contains("ONE ticket"), "{create}");
+        assert!(create.contains("plan file"), "{create}");
+        assert!(create.contains("in order"), "{create}");
+        assert!(create.contains("only when the user asks"), "{create}");
+        for n in ["board_update", "board_reorder"] {
+            assert!(desc(n).contains("one ticket per plan"), "{n}");
+        }
     }
 
     #[test]
