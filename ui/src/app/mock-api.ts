@@ -46,6 +46,7 @@ import type {
   HooksStatus,
   AppFlavor,
   SettingsDto,
+  CursorModelDto,
   StateDto,
   GitFileDiffDto,
   GitLogDto,
@@ -921,6 +922,13 @@ export class MockHmuxApi implements Api {
   }
   async cursorAuthStatus(): Promise<boolean> {
     return true;
+  }
+  async cursorModels(): Promise<CursorModelDto[]> {
+    return [
+      { id: 'auto', name: 'Auto' },
+      { id: 'composer-2.5', name: 'Composer 2.5' },
+      { id: 'gpt-5.2', name: 'GPT-5.2' },
+    ];
   }
   async acpCommands(_agentId: string): Promise<AcpCommand[]> {
     return [

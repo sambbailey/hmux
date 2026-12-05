@@ -144,7 +144,7 @@ describe('MockHmuxApi', () => {
     const seen: unknown[] = [];
     await api.onSettingsChanged((e) => seen.push(e));
     const s = await api.getSettings();
-    expect(s).toEqual({ claudeArgs: '', banners: true, sound: true, fontSize: 13, hmuxStatusline: false, hmuxSkill: false, usageMeter: true, usageBackground: true, usagePollMins: 1, agentTeams: false, agentFolders: 'same', claudeMode: 'default', autoCompact: true, autoCompactThreshold: 90, useDefaultSettings: true, theme: 'dark' });
+    expect(s).toEqual({ claudeArgs: '', banners: true, sound: true, fontSize: 13, hmuxStatusline: false, hmuxSkill: false, usageMeter: true, usageBackground: true, usagePollMins: 1, agentTeams: false, agentFolders: 'same', claudeMode: 'default', cursorMode: 'agent', autoCompact: true, autoCompactThreshold: 90, useDefaultSettings: true, theme: 'dark' });
     const next = await api.updateSettings({ ...s, fontSize: 15 });
     expect(next.fontSize).toBe(15);
     expect((await api.getSettings()).fontSize).toBe(15);

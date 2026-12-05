@@ -7,6 +7,7 @@ import { DEFAULT_MODEL, modelByValue, validModelValue } from './model';
 export const FONT_MIN = 10;
 export const FONT_MAX = 20;
 export const MAX_ARGS = 500;
+export const MAX_PICK = 100;
 export const USAGE_POLL_MINS = [1, 2, 5];
 export const COMPACT_MIN = 50;
 export const COMPACT_MAX = 95;
@@ -34,6 +35,7 @@ export const DEFAULT_SETTINGS: SettingsDto = {
   agentTeams: false,
   agentFolders: 'same',
   claudeMode: 'default',
+  cursorMode: 'agent',
   autoCompact: true,
   autoCompactThreshold: 90,
   useDefaultSettings: true,
@@ -54,6 +56,12 @@ export function validateSettings(s: SettingsDto): string | null {
   if (t !== undefined && (!Number.isInteger(t) || t < COMPACT_MIN || t > COMPACT_MAX)) {
     return `Auto-compact threshold must be a whole number from ${COMPACT_MIN} to ${COMPACT_MAX}.`;
   }
+  if (s.cursorMode !== undefined && !CURSOR_TAB_MODES.some((m) => m.value === s.cursorMode)) {
+    return 'Cursor mode must be Agent, Plan or Ask.';
+  }
+  if (s.cursorModel != null && (s.cursorModel === '' || /\s/.test(s.cursorModel) || s.cursorModel.length > MAX_PICK)) {
+    return 'Cursor model must be a single id of 100 characters or fewer.';
+  }
   if (/[\r\n]/.test(s.claudeArgs)) return 'Flags cannot contain a newline.';
   if (s.claudeArgs.length > MAX_ARGS) return `Flags must be ${MAX_ARGS} characters or fewer.`;
   return null;
@@ -66,6 +74,13 @@ export const CLAUDE_TAB_MODES = [
   { value: 'plan', label: 'Plan' },
   { value: 'auto', label: 'Auto' },
   { value: 'bypassPermissions', label: 'Bypass permissions' },
+];
+
+/** The modes a Cursor tab offers (cursor-agent's ACP values). */
+export const CURSOR_TAB_MODES = [
+  { value: 'agent', label: 'Agent' },
+  { value: 'plan', label: 'Plan' },
+  { value: 'ask', label: 'Ask' },
 ];
 
 /** What a new Claude tab will start with, as footer labels (before the adapter reports the real values). */

@@ -46,6 +46,16 @@ describe('validateSettings', () => {
     expect(validateSettings({ ...ok, defaultModel: 'gpt-5' })).toMatch(/model/i);
     expect(validateSettings({ ...ok, defaultModel: 'claude-x; rm' })).toMatch(/model/i);
   });
+
+  it('cursor_mode_and_model_validate', () => {
+    expect(DEFAULT_SETTINGS.cursorMode).toBe('agent');
+    expect(DEFAULT_SETTINGS.cursorModel ?? null).toBeNull();
+    for (const m of ['agent', 'plan', 'ask']) expect(validateSettings({ ...ok, cursorMode: m })).toBeNull();
+    expect(validateSettings({ ...ok, cursorMode: 'yolo' })).toMatch(/cursor mode/i);
+    expect(validateSettings({ ...ok, cursorModel: 'gpt-5[reasoning=high]' })).toBeNull();
+    expect(validateSettings({ ...ok, cursorModel: null })).toBeNull();
+    for (const bad of ['a b', 'a\nb', 'x'.repeat(101), '']) expect(validateSettings({ ...ok, cursorModel: bad })).toMatch(/cursor model/i);
+  });
 });
 
 describe('plannedStart', () => {

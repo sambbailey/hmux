@@ -120,9 +120,9 @@ describe('SettingsPanelComponent', () => {
     expect(el.querySelector('button.back')).toBeNull();
     expect(el.querySelector('#settings-title')!.textContent).toBe('Settings');
     const items = Array.from(el.querySelectorAll('.nav-item')).map((b) => b.textContent!.trim());
-    expect(items).toEqual(['Agents', 'Board', 'Notifications', 'Appearance', 'About']);
-    expect(el.querySelector('.nav-item.active')!.textContent!.trim()).toBe('Agents');
-    expect(el.querySelector('h2')!.textContent).toBe('Agents');
+    expect(items).toEqual(['Claude', 'Cursor', 'Board', 'Notifications', 'Appearance', 'About']);
+    expect(el.querySelector('.nav-item.active')!.textContent!.trim()).toBe('Claude');
+    expect(el.querySelector('h2')!.textContent).toBe('Claude');
     expect(el.textContent).toContain('Claude Code');
     expect(el.querySelector('.version')).toBeNull();
     await nav(f, 'About');
@@ -174,9 +174,9 @@ describe('SettingsPanelComponent', () => {
     expect(api.updateSettings).toHaveBeenCalledWith({ ...DEFAULT_SETTINGS, claudeArgs: '--verbose' });
   });
 
-  it('Agents page holds a Claude Code sub-section with the flags, model and hooks settings', async () => {
+  it('Claude page holds a Claude Code sub-section with the flags, model and hooks settings', async () => {
     const { f, el } = await setup();
-    await nav(f, 'Agents');
+    await nav(f, 'Claude');
     expect(el.querySelector('h3.sub')!.textContent).toBe('Claude Code');
     expect(el.querySelector('#flags')).not.toBeNull();
     expect(el.querySelector('.hooks-state')).not.toBeNull();
@@ -356,7 +356,7 @@ describe('SettingsPanelComponent', () => {
       hooksStatus: vi.fn(async () => ({ installed: false, settingsPath: null })),
     });
     await settle(f);
-    await nav(f, 'Agents');
+    await nav(f, 'Claude');
     expect(q('.hooks-state').textContent).toContain('Not installed');
     q<HTMLButtonElement>('button.reinstall').click();
     await settle(f);
@@ -370,7 +370,7 @@ describe('SettingsPanelComponent', () => {
       hooksStatus: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json', devBuild: true })),
     });
     await settle(f);
-    await nav(f, 'Agents');
+    await nav(f, 'Claude');
     expect(q('.dev-hooks').textContent).toContain('Dev build: uses the hooks installed by hmux');
     const btn = q<HTMLButtonElement>('button.reinstall');
     expect(btn.disabled).toBe(true);
@@ -382,7 +382,7 @@ describe('SettingsPanelComponent', () => {
   it('prod build: no dev note, reinstall enabled', async () => {
     const { f, el, q } = setup();
     await settle(f);
-    await nav(f, 'Agents');
+    await nav(f, 'Claude');
     expect(el.querySelector('.dev-hooks')).toBeNull();
     expect(q<HTMLButtonElement>('button.reinstall').disabled).toBe(false);
   });
@@ -390,7 +390,7 @@ describe('SettingsPanelComponent', () => {
   it('skill toggle saves hmuxSkill and is off for dev builds', async () => {
     const { f, q, api } = setup();
     await settle(f);
-    await nav(f, 'Agents');
+    await nav(f, 'Claude');
     const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Teach Claude about hmux terminals"]');
     expect(sw().getAttribute('aria-checked')).toBe('false');
     expect(q('.skill').textContent).toContain('hmux term');
@@ -406,7 +406,7 @@ describe('SettingsPanelComponent', () => {
   it('statusline toggle saves hmuxStatusline on and off', async () => {
     const { f, q, api, host } = setup();
     await settle(f);
-    await nav(f, 'Agents');
+    await nav(f, 'Claude');
     const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Use hmux statusline"]');
     expect(sw().getAttribute('aria-checked')).toBe('false');
     expect(sw().disabled).toBe(false);
@@ -425,7 +425,7 @@ describe('SettingsPanelComponent', () => {
   it('usage meter toggle saves usageMeter on and off', async () => {
     const { f, q, api } = setup();
     await settle(f);
-    await nav(f, 'Agents');
+    await nav(f, 'Claude');
     const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Show usage in the title bar"]');
     expect(sw().getAttribute('aria-checked')).toBe('true');
     sw().click();
@@ -440,7 +440,7 @@ describe('SettingsPanelComponent', () => {
   it('agent teams switch saves agentTeams and lives in the Claude Code sub-section', async () => {
     const { f, q, api } = setup();
     await settle(f);
-    await nav(f, 'Agents');
+    await nav(f, 'Claude');
     const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Agent teams"]');
     expect(sw().getAttribute('aria-checked')).toBe('false');
     sw().click();
@@ -452,7 +452,7 @@ describe('SettingsPanelComponent', () => {
   it('the Use default settings switch is on by default and patches useDefaultSettings', async () => {
     const { f, q, api, el } = setup();
     await settle(f);
-    await nav(f, 'Agents');
+    await nav(f, 'Claude');
     const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Use default settings"]');
     expect(sw().getAttribute('aria-checked')).toBe('true');
     expect(el.textContent!.replace(/\s+/g, ' ')).toContain('Claude tabs load your Claude Code settings, plugins, skills, hooks and CLAUDE.md, and start with your default model, effort and permission mode. Applies to new and restarted tabs.');
@@ -465,7 +465,7 @@ describe('SettingsPanelComponent', () => {
   it('Agent teams label and note, and the Agent folders select saves agentFolders', async () => {
     const { f, q, api, el } = setup();
     await settle(f);
-    await nav(f, 'Agents');
+    await nav(f, 'Claude');
     expect(q<HTMLButtonElement>('button[role=switch][aria-label="Agent teams"]')).not.toBeNull();
     const text = el.textContent!.replace(/\s+/g, ' ');
     expect(text).toContain('Claude Code tabs show each teammate as its own tab. In Claude tabs the lead can start teammates that stay around, message each other and share a task list. Applies to new and restarted agents.');
@@ -482,7 +482,7 @@ describe('SettingsPanelComponent', () => {
   it('Claude tab defaults: effort and mode selects save claudeEffort and claudeMode; the model is the one Default model', async () => {
     const { f, q, api, el } = setup();
     await settle(f);
-    await nav(f, 'Agents');
+    await nav(f, 'Claude');
     const pick = async (aria: string, label: string) => {
       q<HTMLButtonElement>(`hmx-select button[aria-label="${aria}"]`).click();
       await settle(f);
@@ -505,7 +505,7 @@ describe('SettingsPanelComponent', () => {
   it('Claude tab effort and mode are disabled while Use default settings is on', async () => {
     const { f, q, el } = setup();
     await settle(f);
-    await nav(f, 'Agents');
+    await nav(f, 'Claude');
     expect(q<HTMLButtonElement>('hmx-select button[aria-label="Claude tab effort"]').disabled).toBe(true);
     expect(q<HTMLButtonElement>('hmx-select button[aria-label="Claude tab mode"]').disabled).toBe(true);
     expect(el.textContent!.replace(/\s+/g, ' ')).toContain('Follows your Claude Code settings');
@@ -514,7 +514,7 @@ describe('SettingsPanelComponent', () => {
   it('auto-compact: the switch saves autoCompact and the stepper moves the threshold by 5 within 50-95', async () => {
     const { f, q, api } = setup();
     await settle(f);
-    await nav(f, 'Agents');
+    await nav(f, 'Claude');
     const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Auto-compact long conversations"]');
     expect(sw().getAttribute('aria-checked')).toBe('true');
     expect(q<HTMLElement>('.compact-value').textContent).toContain('90%');
@@ -531,7 +531,7 @@ describe('SettingsPanelComponent', () => {
   it('auto-compact threshold stepper stops at 95 and 50', async () => {
     const { f, q } = setup();
     await settle(f);
-    await nav(f, 'Agents');
+    await nav(f, 'Claude');
     expect(q<HTMLButtonElement>('button[aria-label="Raise the auto-compact threshold"]').disabled).toBe(false);
     for (let i = 0; i < 1; i++) q<HTMLButtonElement>('button[aria-label="Raise the auto-compact threshold"]').click();
     await settle(f);
@@ -542,7 +542,7 @@ describe('SettingsPanelComponent', () => {
   it('usage polling: background toggle and interval select save the settings', async () => {
     const { f, q, api, el } = setup();
     await settle(f);
-    await nav(f, 'Agents');
+    await nav(f, 'Claude');
     const sw = () => q<HTMLButtonElement>('button[role=switch][aria-label="Check usage in the background"]');
     expect(sw().getAttribute('aria-checked')).toBe('true');
     sw().click();
@@ -564,7 +564,7 @@ describe('SettingsPanelComponent', () => {
       }),
     });
     await settle(f);
-    await nav(f, 'Agents');
+    await nav(f, 'Claude');
     q<HTMLButtonElement>('button[role=switch][aria-label="Use hmux statusline"]').click();
     await settle(f);
     expect(q('.save-state').textContent).toContain('not valid JSON');
@@ -575,7 +575,7 @@ describe('SettingsPanelComponent', () => {
   it('usage hint: shown with no usage and the statusline off, hidden otherwise', async () => {
     const { f, el, q, host } = setup();
     await settle(f);
-    await nav(f, 'Agents');
+    await nav(f, 'Claude');
     expect(q('.usage-hint').textContent).toContain('hmux-hook usage');
     host.settings.set({ ...DEFAULT_SETTINGS, hmuxStatusline: true });
     await settle(f);
@@ -585,7 +585,7 @@ describe('SettingsPanelComponent', () => {
       getUsage: vi.fn(async () => ({ fiveHour: { pct: 4, resetsAt: null }, sevenDay: null, observedMs: 1 })),
     });
     await settle(seen.f);
-    await nav(seen.f, 'Agents');
+    await nav(seen.f, 'Claude');
     expect(seen.el.querySelector('.usage-hint')).toBeNull();
   });
 
@@ -594,7 +594,7 @@ describe('SettingsPanelComponent', () => {
       hooksStatus: vi.fn(async () => ({ installed: true, settingsPath: '/u/.claude/settings.json', devBuild: true })),
     });
     await settle(f);
-    await nav(f, 'Agents');
+    await nav(f, 'Claude');
     const sw = q<HTMLButtonElement>('button[role=switch][aria-label="Use hmux statusline"]');
     expect(sw.disabled).toBe(true);
     expect(q('.dev-statusline').textContent).toContain('Dev build');
@@ -608,5 +608,102 @@ describe('SettingsPanelComponent', () => {
     await settle(f);
     q<HTMLButtonElement>('button.close').click();
     expect(host.closes).toBe(1);
+  });
+
+  describe('Cursor page', () => {
+    const MODELS = [{ id: 'composer-2.5[fast=true]', name: 'composer-2.5' }, { id: 'gpt-5.2[x=1]', name: 'gpt-5.2' }];
+    const pickIn = async (f: any, el: HTMLElement, aria: string, label: string) => {
+      el.querySelector<HTMLButtonElement>(`hmx-select button[aria-label="${aria}"]`)!.click();
+      await settle(f);
+      Array.from(el.querySelectorAll<HTMLElement>('.panel .row'))
+        .find((r) => r.querySelector('.label')!.textContent === label)!
+        .click();
+      await settle(f);
+    };
+    const options = async (f: any, el: HTMLElement, aria: string) => {
+      el.querySelector<HTMLButtonElement>(`hmx-select button[aria-label="${aria}"]`)!.click();
+      await settle(f);
+      const labels = Array.from(el.querySelectorAll<HTMLElement>('.panel .row .label')).map((l) => l.textContent);
+      el.querySelector<HTMLButtonElement>(`hmx-select button[aria-label="${aria}"]`)!.click();
+      await settle(f);
+      return labels;
+    };
+
+    it('nav_lists_claude_and_cursor_not_agents', async () => {
+      const { el } = setup({ cursorModels: vi.fn(async () => MODELS) });
+      const items = Array.from(el.querySelectorAll('.nav-item')).map((b) => b.textContent!.trim());
+      expect(items).toContain('Claude');
+      expect(items).toContain('Cursor');
+      expect(items).not.toContain('Agents');
+      expect(el.querySelectorAll('.nav-item svg.brand').length).toBe(2);
+    });
+
+    it('claude_page_has_claude_settings_and_cursor_page_has_none_of_them', async () => {
+      const { f, el } = setup({ cursorModels: vi.fn(async () => MODELS) });
+      expect(el.querySelector('#flags')).not.toBeNull();
+      await nav(f, 'Cursor');
+      expect(el.querySelector('h2')!.textContent).toBe('Cursor');
+      for (const sel of ['#flags', '.hooks-state', '.statusline', '.use-default-settings']) expect(el.querySelector(sel)).toBeNull();
+      const text = el.textContent!;
+      for (const word of ['hooks', 'skill', 'teammate', 'compact', 'flags']) expect(text.toLowerCase()).not.toContain(word);
+      expect(el.querySelector('hmx-select button[aria-label="Cursor default model"]')).not.toBeNull();
+      expect(el.querySelector('hmx-select button[aria-label="Cursor default mode"]')).not.toBeNull();
+    });
+
+    it('cursor_page_model_options_come_from_cursor_models_with_auto_first', async () => {
+      const cursorModels = vi.fn(async () => MODELS);
+      const { f, el } = setup({ cursorModels });
+      await nav(f, 'Cursor');
+      expect(cursorModels).toHaveBeenCalledTimes(1);
+      expect(await options(f, el, 'Cursor default model')).toEqual(['Auto', 'composer-2.5', 'gpt-5.2']);
+      expect(await options(f, el, 'Cursor default mode')).toEqual(['Agent', 'Plan', 'Ask']);
+      await nav(f, 'Appearance');
+      await nav(f, 'Cursor');
+      expect(cursorModels).toHaveBeenCalledTimes(1);
+    });
+
+    it('cursor_page_picking_saves_cursor_model_and_mode', async () => {
+      const { f, el, api } = setup({ cursorModels: vi.fn(async () => MODELS) });
+      await nav(f, 'Cursor');
+      await pickIn(f, el, 'Cursor default model', 'gpt-5.2');
+      expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, cursorModel: 'gpt-5.2[x=1]' });
+      await pickIn(f, el, 'Cursor default mode', 'Plan');
+      expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, cursorModel: 'gpt-5.2[x=1]', cursorMode: 'plan' });
+      await pickIn(f, el, 'Cursor default model', 'Auto');
+      expect(api.updateSettings).toHaveBeenLastCalledWith({ ...DEFAULT_SETTINGS, cursorModel: null, cursorMode: 'plan' });
+      // Claude's own defaults are never touched.
+      expect(api.updateSettings).not.toHaveBeenCalledWith(expect.objectContaining({ defaultModel: expect.anything() }));
+    });
+
+    it('cursor_not_installed_shows_message_and_keeps_saved_value', async () => {
+      const { f, el, host } = setup({ cursorModels: vi.fn(async () => { throw 'not_installed'; }) });
+      host.settings.set({ ...DEFAULT_SETTINGS, cursorModel: 'gpt-5.2[x=1]' });
+      await nav(f, 'Cursor');
+      expect(el.querySelector('.cursor-models-note')!.textContent).toContain("cursor-agent isn't installed");
+      expect(el.querySelector('hmx-select button[aria-label="Cursor default model"]')!.textContent).toContain('gpt-5.2[x=1]');
+      expect(await options(f, el, 'Cursor default model')).toEqual(['Auto', 'gpt-5.2[x=1]']);
+      expect(el.querySelector('hmx-select button[aria-label="Cursor default mode"]')).not.toBeNull();
+    });
+
+    it('cursor_not_logged_in_shows_login_hint', async () => {
+      const { f, el } = setup({ cursorModels: vi.fn(async () => { throw 'not_logged_in'; }) });
+      await nav(f, 'Cursor');
+      expect(el.querySelector('.cursor-models-note')!.textContent).toContain('cursor-agent login');
+    });
+
+    it('saved_model_missing_from_list_is_still_shown', async () => {
+      const { f, el, host } = setup({ cursorModels: vi.fn(async () => MODELS) });
+      host.settings.set({ ...DEFAULT_SETTINGS, cursorModel: 'retired[]' });
+      await nav(f, 'Cursor');
+      expect(el.querySelector('hmx-select button[aria-label="Cursor default model"]')!.textContent).toContain('retired[]');
+      expect(await options(f, el, 'Cursor default model')).toEqual(['Auto', 'composer-2.5', 'gpt-5.2', 'retired[]']);
+    });
+
+    it('opens_straight_on_the_cursor_page_and_loads_models', async () => {
+      const cursorModels = vi.fn(async () => MODELS);
+      const { el } = setup({ cursorModels }, { initialSection: 'cursor' });
+      expect(el.querySelector('h2')!.textContent).toBe('Cursor');
+      expect(cursorModels).toHaveBeenCalledTimes(1);
+    });
   });
 });

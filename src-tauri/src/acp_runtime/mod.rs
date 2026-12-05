@@ -14,6 +14,7 @@ pub mod auth;
 pub mod bg_tasks;
 pub mod blocks;
 pub mod cursor_auth;
+pub mod cursor_models;
 mod elicit;
 pub mod host;
 pub mod launch;
@@ -559,6 +560,9 @@ struct Tab {
     /// Which remembered picks the current session start already tried.
     apply_model_tried: bool,
     apply_effort_tried: bool,
+    /// This Cursor session is brand new (not `session/load`ed): the saved
+    /// Cursor model may be applied to it.
+    cursor_defaults: bool,
     /// Skip the auto-compact after the next turn (the handoff brief turn).
     skip_auto_compact: bool,
     /// The lead's agent id when this tab is a subagent.
@@ -3066,14 +3070,14 @@ impl AcpRuntime {
             Pending::New => {
                 self.apply_config(agent_id, tab, &result["configOptions"]);
                 self.store_session_id(agent_id, result);
-                self.set_mode(agent_id, tab);
+                self.set_mode(agent_id, tab, true);
             }
             Pending::Load => {
                 self.apply_config(agent_id, tab, &result["configOptions"]);
                 if !tab.conv.is_empty() {
                     self.0.sink.blocks_changed(agent_id, 0);
                 }
-                self.set_mode(agent_id, tab);
+                self.set_mode(agent_id, tab, false);
             }
             Pending::Steer(_) | Pending::Queued(_) => unreachable!("answered above"),
             Pending::SetMode => self.mode_set(agent_id, tab),
@@ -3304,11 +3308,12 @@ impl AcpRuntime {
         }
     }
 
-    /// Start the session in the saved Claude tab mode (Manual unless picked).
-    fn set_mode(&self, agent_id: &str, tab: &mut Tab) {
-        // Claude's mode ids mean nothing to Cursor (agent/plan/ask): its own stands.
+    /// Start the session in the saved mode: Claude's for a Claude tab; for a
+    /// Cursor tab, the saved Cursor mode, on a brand-new session only (`fresh`).
+    fn set_mode(&self, agent_id: &str, tab: &mut Tab, fresh: bool) {
         if !self.is_claude(agent_id) {
-            return self.mode_set(agent_id, tab);
+            tab.cursor_defaults = fresh;
+            return self.set_cursor_mode(agent_id, tab, fresh);
         }
         let Some(sid) = self.session_id(agent_id) else {
             return;
@@ -3332,6 +3337,31 @@ impl AcpRuntime {
         }
     }
 
+    /// Put a new Cursor session in the saved Cursor mode when the adapter
+    /// offers it and the session isn't in it already; otherwise nothing is sent.
+    /// Never touches a resumed session, and never reads Claude's mode.
+    fn set_cursor_mode(&self, agent_id: &str, tab: &mut Tab, fresh: bool) {
+        let want = self.0.core.settings().cursor_mode;
+        let differs = fresh
+            && tab
+                .config
+                .iter()
+                .find(|o| o.category.as_deref() == Some("mode"))
+                .is_some_and(|o| o.current != want && o.options.iter().any(|c| c.value == want));
+        let (Some(sid), true) = (self.session_id(agent_id), differs) else {
+            return self.mode_set(agent_id, tab);
+        };
+        let Some(conn) = tab.conn.as_mut() else {
+            return self.mode_set(agent_id, tab);
+        };
+        Self::request(
+            conn,
+            "session/set_mode",
+            Pending::SetMode,
+            json!({"sessionId": sid, "modeId": want}),
+        );
+    }
+
     /// The session's mode is settled: ready, and send what was typed meanwhile.
     fn mode_set(&self, agent_id: &str, tab: &mut Tab) {
         tab.apply_model_tried = false;
@@ -3342,9 +3372,10 @@ impl AcpRuntime {
     /// Set the next remembered pick (model, then effort) or, when none is left,
     /// finish starting. One at a time: the effort list depends on the model.
     fn apply_next(&self, agent_id: &str, tab: &mut Tab) {
-        if let (Some(sid), Some((id, value))) =
-            (self.session_id(agent_id), self.next_saved_set(tab))
-        {
+        if let (Some(sid), Some((id, value))) = (
+            self.session_id(agent_id),
+            self.next_saved_set(agent_id, tab),
+        ) {
             if let Some(conn) = tab.conn.as_mut() {
                 Self::request(
                     conn,
@@ -3418,8 +3449,11 @@ impl AcpRuntime {
 
     /// The next remembered model/effort to set: offered by the adapter (as of
     /// now) and not already current.
-    fn next_saved_set(&self, tab: &mut Tab) -> Option<(String, String)> {
+    fn next_saved_set(&self, agent_id: &str, tab: &mut Tab) -> Option<(String, String)> {
         let s = self.0.core.settings();
+        if !self.is_claude(agent_id) {
+            return Self::next_cursor_model(&s, tab);
+        }
         // With the owner's Claude Code setup in use, its own effort stands.
         let remembered_effort = if s.use_default_settings {
             None
@@ -3462,6 +3496,25 @@ impl AcpRuntime {
         tab.apply_model_tried = model_tried;
         tab.apply_effort_tried = effort_tried;
         found
+    }
+
+    /// A new Cursor session's saved model, once: offered by the adapter and not
+    /// already current. Cursor tabs never read Claude's `default_model`, and a
+    /// resumed session keeps its own model.
+    fn next_cursor_model(
+        s: &hmux_core::settings::Settings,
+        tab: &mut Tab,
+    ) -> Option<(String, String)> {
+        if std::mem::replace(&mut tab.apply_model_tried, true) || !tab.cursor_defaults {
+            return None;
+        }
+        let want = s.cursor_model.clone()?;
+        let o = tab
+            .config
+            .iter()
+            .find(|o| o.category.as_deref() == Some("model"))?;
+        (o.current != want && o.options.iter().any(|c| c.value == want))
+            .then(|| (o.id.clone(), want))
     }
 
     /// Whether a dropped host connection may be reconnected once more (see

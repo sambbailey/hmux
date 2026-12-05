@@ -9066,3 +9066,139 @@ fn send_now_on_a_prompt_claude_code_holds_stops_the_turn_and_sends_it_first() {
         .iter()
         .any(|m| m == "session/cancel"));
 }
+
+// ---- Cursor defaults (T-76) ----
+
+/// What a real `cursor-agent acp` reports: a mode option and a model option with bracketed ids.
+fn cursor_cfg() -> Script {
+    Script {
+        config: vec![
+            json!({"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "agent",
+                   "options": [{"value": "agent", "name": "Agent"}, {"value": "plan", "name": "Plan"}, {"value": "ask", "name": "Ask"}]}),
+            json!({"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "composer-2.5[fast=true]",
+                   "options": [{"value": "composer-2.5[fast=true]", "name": "composer-2.5"}, {"value": "gpt-5.2[reasoning=medium]", "name": "gpt-5.2"}]}),
+        ],
+        ..Script::default()
+    }
+}
+
+fn save_cursor_defaults(f: &Fx, model: Option<&str>, mode: &str) {
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            cursor_model: model.map(String::from),
+            cursor_mode: mode.into(),
+            ..f.core.settings()
+        })
+        .unwrap();
+}
+
+#[test]
+fn new_cursor_session_gets_saved_mode_then_model() {
+    let f = fx_cursor(cursor_cfg());
+    save_cursor_defaults(&f, Some("gpt-5.2[reasoning=medium]"), "plan");
+    ready(&f);
+    let seen = lock(&f.fake.seen);
+    assert_eq!(
+        seen.set_mode,
+        Some(json!({"sessionId": "sess-1", "modeId": "plan"}))
+    );
+    assert_eq!(
+        seen.set_configs,
+        [json!({"sessionId": "sess-1", "configId": "model", "value": "gpt-5.2[reasoning=medium]"})]
+    );
+    let at = |m: &str| seen.methods.iter().position(|x| x == m).unwrap();
+    assert!(at("session/set_mode") < at("session/set_config_option"));
+    assert!(at("session/set_config_option") < at("session/prompt"));
+}
+
+#[test]
+fn saved_cursor_model_not_offered_is_skipped_quietly() {
+    let f = fx_cursor(cursor_cfg());
+    save_cursor_defaults(&f, Some("retired-model[x=1]"), "agent");
+    ready(&f);
+    assert!(lock(&f.fake.seen).set_configs.is_empty());
+    assert_eq!(f.rt.config(&f.id)[1].current, "composer-2.5[fast=true]");
+    assert_eq!(f.rt.state(&f.id), AcpTabState::Ready);
+}
+
+#[test]
+fn cursor_mode_already_current_sends_nothing() {
+    let f = fx_cursor(cursor_cfg());
+    save_cursor_defaults(&f, None, "agent");
+    ready(&f);
+    let seen = lock(&f.fake.seen);
+    assert!(seen.set_mode.is_none());
+    assert!(seen.set_configs.is_empty(), "Auto: no model pick either");
+}
+
+#[test]
+fn cursor_mode_the_adapter_does_not_offer_is_skipped() {
+    let f = fx_cursor(Script::default());
+    save_cursor_defaults(&f, None, "plan");
+    ready(&f);
+    assert!(lock(&f.fake.seen).set_mode.is_none());
+}
+
+#[test]
+fn resumed_cursor_session_keeps_its_own_model_and_mode() {
+    let script = Script {
+        load: true,
+        ..cursor_cfg()
+    };
+    let f = fx_cursor(script.clone());
+    ready(&f);
+    save_cursor_defaults(&f, Some("gpt-5.2[reasoning=medium]"), "plan");
+    // A relaunch over the same store: the stored session is loaded, not created.
+    let (l, fake) = launcher(script);
+    let rt = AcpRuntime::new(f.core.clone(), f.sink.clone(), l);
+    assert!(rt.resume(&f.id));
+    wait_for("loaded", || rt.state(&f.id) == AcpTabState::Ready);
+    let seen = lock(&fake.seen);
+    assert!(seen.methods.iter().any(|m| m == "session/load"));
+    assert!(!seen.methods.iter().any(|m| m == "session/new"));
+    assert!(
+        seen.set_mode.is_none(),
+        "mode untouched: {:?}",
+        seen.methods
+    );
+    assert!(seen.set_configs.is_empty());
+}
+
+#[test]
+fn claude_tab_ignores_cursor_defaults() {
+    let f = fx(Script {
+        config: cursor_cfg().config,
+        ..Script::default()
+    });
+    save_cursor_defaults(&f, Some("gpt-5.2[reasoning=medium]"), "plan");
+    ready(&f);
+    let seen = lock(&f.fake.seen);
+    assert_eq!(
+        seen.set_mode,
+        Some(json!({"sessionId": "sess-1", "modeId": "default"})),
+        "Claude's own mode"
+    );
+    assert!(seen.set_configs.is_empty());
+}
+
+#[test]
+fn cursor_tab_ignores_claude_default_model() {
+    let f = fx_cursor(Script {
+        config: vec![
+            json!({"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "default",
+                   "options": [{"value": "default", "name": "Default"}, {"value": "sonnet", "name": "Sonnet"}, {"value": "claude-sonnet-5-5", "name": "Sonnet 5.5"}]}),
+        ],
+        ..Script::default()
+    });
+    f.core
+        .update_settings(hmux_core::settings::Settings {
+            default_model: Some("claude-sonnet-5-5".into()),
+            claude_mode: "plan".into(),
+            ..f.core.settings()
+        })
+        .unwrap();
+    ready(&f);
+    let seen = lock(&f.fake.seen);
+    assert!(seen.set_configs.is_empty(), "{:?}", seen.set_configs);
+    assert!(seen.set_mode.is_none());
+}

@@ -1640,6 +1640,22 @@ pub async fn cursor_auth_status() -> CmdResult<bool> {
     .map_err(|e| e.to_string())?
 }
 
+/// The models `cursor-agent models` offers. `Err` is `not_installed`,
+/// `not_logged_in` or `failed`.
+#[tauri::command]
+pub async fn cursor_models() -> CmdResult<Vec<crate::acp_runtime::cursor_models::CursorModel>> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let path = hmux_core::paths::login_path();
+        crate::acp_runtime::cursor_models::list(
+            Some(std::ffi::OsStr::new(&path)),
+            dirs::home_dir().as_deref(),
+        )
+        .map_err(|e| e.kind().to_string())
+    })
+    .await
+    .map_err(|_| "failed".to_string())?
+}
+
 /// The installed Claude Code, found with the login `PATH`.
 fn claude_binary() -> CmdResult<std::path::PathBuf> {
     let path = hmux_core::paths::login_path();
@@ -2193,7 +2209,7 @@ mod tests {
         let v = serde_json::to_value(SettingsDto::default()).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark"})
+            serde_json::json!({"claudeArgs": "", "banners": true, "sound": true, "fontSize": 13, "hmuxStatusline": false, "hmuxSkill": false, "usageMeter": true, "usageBackground": true, "usagePollMins": 1, "agentTeams": false, "claudeMode": "default", "cursorMode": "agent", "agentFolders": "same", "autoCompact": true, "autoCompactThreshold": 90, "useDefaultSettings": true, "theme": "dark"})
         );
         let d: SettingsDto =
             serde_json::from_value(serde_json::json!({"claudeArgs": "--x", "fontSize": 15}))

@@ -14,8 +14,9 @@ import {
   viewChild,
   AfterViewInit,
 } from '@angular/core';
-import { HmuxApi, HooksStatus, SettingsDto } from './api.service';
-import { CLAUDE_TAB_MODES, COMPACT_MAX, COMPACT_MIN, COMPACT_STEP, FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
+import { CursorModelDto, HmuxApi, HooksStatus, SettingsDto } from './api.service';
+import { BRAND_ICONS } from './brand-icons';
+import { CLAUDE_TAB_MODES, CURSOR_TAB_MODES, COMPACT_MAX, COMPACT_MIN, COMPACT_STEP, FONT_MAX, FONT_MIN, MAX_ARGS, USAGE_POLL_MINS, validateSettings } from './settings';
 import { DEFAULT_MODEL_CHOICES } from './model';
 import { EFFORTS } from './effort';
 import { SelectComponent, SelectOption } from './select.component';
@@ -34,7 +35,8 @@ type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { k
 
 /** Settings sections, in nav order. */
 export const SETTINGS_SECTIONS = [
-  { id: 'agents', label: 'Agents' },
+  { id: 'claude', label: 'Claude' },
+  { id: 'cursor', label: 'Cursor' },
   { id: 'board', label: 'Board' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'appearance', label: 'Appearance' },
@@ -75,15 +77,20 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
             [attr.aria-current]="section() === s.id ? 'page' : null"
             (click)="go(s.id)"
           >
+            @switch (s.id) {
+              @case ('claude') { <svg class="brand" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path [attr.d]="claudePath"/></svg> }
+              @case ('cursor') { <svg class="brand" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path [attr.d]="cursorPath"/></svg> }
+              @default {
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               @switch (s.id) {
-                @case ('agents') { <path d="M8 2v3.2M8 10.8V14M2 8h3.2M10.8 8H14M3.8 3.8l2.2 2.2M10 10l2.2 2.2M12.2 3.8L10 6M6 10l-2.2 2.2"/> }
                 @case ('board') { <rect x="2" y="2.75" width="3.5" height="10.5" rx="1"/><rect x="6.25" y="2.75" width="3.5" height="7" rx="1"/><rect x="10.5" y="2.75" width="3.5" height="9" rx="1"/> }
                 @case ('notifications') { <path d="M4 11V7a4 4 0 0 1 8 0v4l1.2 1.5H2.8zM6.5 14h3"/> }
                 @case ('appearance') { <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M4.5 6.5L6.5 8l-2 1.5M8 10h3"/> }
                 @case ('about') { <circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v4M8 4.9v.1"/> }
               }
             </svg>
+              }
+            }
             <span>{{ s.label }}</span>
           </button>
         }
@@ -103,9 +110,9 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
         </header>
         <div class="body">
         @switch (section()) {
-          @case ('agents') {
+          @case ('claude') {
           <section>
-            <h2>Agents</h2>
+            <h2>Claude</h2>
             <h3 class="sub">Claude Code</h3>
             <div class="group use-default-settings">
               <div class="row">
@@ -328,6 +335,32 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
             </div>
           </section>
           }
+          @case ('cursor') {
+          <section>
+            <h2>Cursor</h2>
+            <div class="group cursor-defaults">
+              <div class="row">
+                <div class="text">
+                  <div class="label">Default model</div>
+                  <div class="note">For new Cursor tabs. Auto lets Cursor choose.</div>
+                  @if (cursorModelsMessage(); as msg) {
+                    <div class="note cursor-models-note">{{ msg }}</div>
+                  }
+                </div>
+                <hmx-select ariaLabel="Cursor default model" [options]="cursorModelOptions()" [value]="local().cursorModel ?? ''"
+                  (changed)="patch({ cursorModel: $event || null })" />
+              </div>
+              <div class="row">
+                <div class="text">
+                  <div class="label">Default mode</div>
+                  <div class="note">New Cursor tabs start in this mode.</div>
+                </div>
+                <hmx-select ariaLabel="Cursor default mode" [options]="cursorModeOptions" [value]="local().cursorMode ?? 'agent'"
+                  (changed)="patch({ cursorMode: $event })" />
+              </div>
+            </div>
+          </section>
+          }
           @case ('board') {
           <section>
             <h2>Board</h2>
@@ -528,7 +561,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   readonly close = output<void>();
   /** A theme being previewed from the picker (arrow keys; not saved), or null to drop it. */
   readonly themePreview = output<ThemeId | null>();
-  /** The section to open on (default Agents). */
+  /** The section to open on (default Claude). */
   readonly initialSection = input<SettingsSection | undefined>(undefined);
   /** Projects for the Board section's picker. */
   readonly workspaces = input<{ id: string; name: string }[]>([]);
@@ -554,6 +587,30 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     { value: 'always', label: 'Own worktree' },
   ];
   protected readonly tabModeOptions: SelectOption[] = CLAUDE_TAB_MODES.map((m) => ({ value: m.value, label: m.label }));
+  protected readonly cursorModeOptions: SelectOption[] = CURSOR_TAB_MODES.map((m) => ({ value: m.value, label: m.label }));
+  protected readonly claudePath = BRAND_ICONS.claude.path;
+  protected readonly cursorPath = BRAND_ICONS.cursor.path;
+  /** The Cursor page's model list: loaded when the page first shows. */
+  protected readonly cursorList = signal<
+    { state: 'idle' | 'loading' } | { state: 'ok'; models: CursorModelDto[] } | { state: 'error'; kind: string }
+  >({ state: 'idle' });
+  /** Auto first, then Cursor's models; a saved model Cursor doesn't list (or can't be asked for) stays selectable. */
+  protected readonly cursorModelOptions = computed<SelectOption[]>(() => {
+    const l = this.cursorList();
+    const models = l.state === 'ok' ? l.models : [];
+    const saved = this.local().cursorModel;
+    const opts: SelectOption[] = [{ value: '', label: 'Auto' }, ...models.map((m) => ({ value: m.id, label: m.name }))];
+    if (saved && !models.some((m) => m.id === saved)) opts.push({ value: saved, label: saved });
+    return opts;
+  });
+  protected readonly cursorModelsMessage = computed(() => {
+    const l = this.cursorList();
+    if (l.state === 'loading') return 'Loading Cursor models…';
+    if (l.state !== 'error') return '';
+    if (l.kind === 'not_installed') return "cursor-agent isn't installed, so the model list isn't available.";
+    if (l.kind === 'not_logged_in') return 'Log in with `cursor-agent login` to see Cursor models.';
+    return "Couldn't load Cursor models.";
+  });
   protected readonly usagePollOptions: SelectOption[] = USAGE_POLL_MINS.map((m) => ({ value: '' + m, label: `${m} min` }));
   /** ` --model <alias>` the preview adds for the default model, unless the flags pick one. */
   protected readonly modelFlag = computed(() => {
@@ -566,7 +623,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   private readonly dialog = viewChild.required<ElementRef<HTMLElement>>('dialog');
   protected readonly sections = SETTINGS_SECTIONS;
   /** The section shown on the right. */
-  readonly section = signal<SettingsSection>('agents');
+  readonly section = signal<SettingsSection>('claude');
   /** Board section scope: '' is the global defaults, else a workspace id. */
   protected readonly boardScope = signal('');
   protected readonly scopeOptions = computed<SelectOption[]>(() => [
@@ -604,6 +661,7 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
     document.addEventListener('focusin', this.keepFocus, true);
     const section = this.initialSection();
     if (section) this.section.set(section);
+    if (section === 'cursor') this.loadCursorModels();
     if (section === 'board') this.boardScope.set(this.initialBoardWorkspace() ?? '');
     this.api.hooksStatus().then(
       (h) => this.hooks.set(h),
@@ -633,6 +691,18 @@ export class SettingsPanelComponent implements OnInit, AfterViewInit, OnDestroy 
   go(id: SettingsSection): void {
     this.flushArgs();
     this.section.set(id);
+    if (id === 'cursor') this.loadCursorModels();
+  }
+
+  /** Ask Cursor for its models (once per successful load; a failure is retried on the next visit). */
+  private loadCursorModels(): void {
+    const st = this.cursorList().state;
+    if (st === 'loading' || st === 'ok') return;
+    this.cursorList.set({ state: 'loading' });
+    this.api.cursorModels().then(
+      (models) => !this.destroyed && this.cursorList.set({ state: 'ok', models }),
+      (e: unknown) => !this.destroyed && this.cursorList.set({ state: 'error', kind: errText(e) }),
+    );
   }
 
   /** A click on the dimmed backdrop (not the dialog) closes. */
