@@ -29,7 +29,7 @@ import { VERBS, formatElapsed } from './transcript-status';
 import { buildView } from './transcript-view';
 import { BgTasks, bgEnds } from './bg-tasks';
 import { BRIEF_PROMPT } from './handoff';
-import { CURSOR_ICON_PATH } from './cursor-icon';
+import { CURSOR_OUTLINE_PATH, CURSOR_SOLID_PATH } from './cursor-icon';
 
 
 /** How long one spinner verb stays up. */
@@ -103,7 +103,7 @@ export class ChatDrafts {
         } @else if (loaded()) {
           <div class="welcome">
             @if (cursor()) {
-              <svg class="logo ic-cursor" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path [attr.d]="cursorPath"/></svg>
+              <svg class="logo ic-cursor" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path [attr.d]="cursorSolid" fill="currentColor" stroke="none"/><path [attr.d]="cursorOutline"/></svg>
             } @else {
               <svg class="logo claude" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="logo" fill="currentColor"/></svg>
             }
@@ -457,7 +457,8 @@ export class ChatPaneComponent implements OnInit {
   readonly login = output<void>();
 
   protected readonly logo = CLAUDE_LOGO;
-  protected readonly cursorPath = CURSOR_ICON_PATH;
+  protected readonly cursorSolid = CURSOR_SOLID_PATH;
+  protected readonly cursorOutline = CURSOR_OUTLINE_PATH;
   protected readonly state = signal<AcpTabState>({ type: 'not_started' });
   protected readonly blocks = signal<ChatBlock[]>([]);
   protected readonly loaded = signal(false);
