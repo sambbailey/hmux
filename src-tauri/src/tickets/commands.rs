@@ -69,6 +69,9 @@ pub struct TicketDto {
     /// Review only: how the reviewer ended its last review of this submit:
     /// `pass`, `gave_up` or `failed`. `None` while reviewing or no reviewer ran.
     pub review_verdict: Option<String>,
+    /// Review only: 1-based place in the reviewer queue while the ticket waits
+    /// for a free reviewer slot. `None` when not queued (reviewing or not in review).
+    pub review_queue_position: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -243,7 +246,17 @@ fn ticket_dto(
         review_round: run.map_or(0, |r| r.review_rounds),
         review_max_rounds: run.and_then(snapshot).map_or(0, |c| c.reviewer_max_rounds),
         review_verdict: None,
+        review_queue_position: None,
     }
+}
+
+/// 1-based queue place of `id` among runs waiting for a reviewer slot
+/// (`runs` in claim order, as `reviewing_runs` returns them).
+fn review_queue_position(runs: &[Run], id: u32) -> Option<u32> {
+    runs.iter()
+        .filter(|r| r.review_agent_id.is_none())
+        .position(|r| r.ticket_id == id)
+        .map(|i| i as u32 + 1)
 }
 
 fn run_dto(r: &Run) -> RunDto {
@@ -379,6 +392,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
         let cfg = config::load(db, project)?;
         let mut rows = Vec::new();
         let all = db.tickets(project)?;
+        let reviewing = db.reviewing_runs(project)?;
         for t in all.iter().cloned() {
             let waiting = is_waiting(&t, &all);
             let run = db.active_run(project, t.id)?;
@@ -397,14 +411,23 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
             } else {
                 None
             };
-            rows.push((t, run, failing, (last_error, verdict), active, waiting));
+            let queue = review_queue_position(&reviewing, t.id);
+            rows.push((
+                t,
+                run,
+                failing,
+                (last_error, verdict),
+                active,
+                waiting,
+                queue,
+            ));
         }
         Ok((cfg, rows))
     })?;
     // Git runs outside the db lock.
     let tickets: Vec<TicketDto> = rows
         .iter()
-        .map(|(t, run, failing, last_error, active, waiting)| {
+        .map(|(t, run, failing, last_error, active, waiting, queue)| {
             let stat = match (&repo, run) {
                 (Some(repo), Some(r)) if t.state != TicketState::Backlog => {
                     git::diff_stat(repo, &effective_base(repo, r), &r.branch).ok()
@@ -416,6 +439,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
             dto.review_verdict = last_error.1.clone();
             dto.active_ms = *active;
             dto.waiting = *waiting;
+            dto.review_queue_position = *queue;
             dto
         })
         .collect();
@@ -651,6 +675,8 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
     if d.ticket.state == TicketState::Review {
         ticket.last_error = last_merge_error(&d.events);
         ticket.review_verdict = last_review_verdict(&d.events);
+        let runs = eng.with_db(|db| db.reviewing_runs(project))?;
+        ticket.review_queue_position = review_queue_position(&runs, d.ticket.id);
     }
     if d.ticket.starts_after.is_some() {
         let all = eng.with_db(|db| db.tickets(project))?;
