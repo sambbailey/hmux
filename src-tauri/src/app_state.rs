@@ -1078,6 +1078,25 @@ impl AppState {
         self.spawn_agent_full(ws, name, kind, command, None, None)
     }
 
+    /// Add an ACP chat tab running `acp_agent` (`"claude"` or `"cursor"`).
+    /// No tmux session: the adapter starts lazily (AcpRuntime).
+    pub fn spawn_acp_agent(
+        &self,
+        ws: &WorkspaceId,
+        name: Option<&str>,
+        acp_agent: &str,
+    ) -> anyhow::Result<AgentId> {
+        anyhow::ensure!(
+            matches!(acp_agent, "claude" | "cursor"),
+            "unknown ACP agent {acp_agent}"
+        );
+        let mut store = lock(&self.store);
+        let id = store.add_acp_agent(ws, name, acp_agent)?;
+        store.save()?;
+        eventlog::log(format!("agent created {id} (acp {acp_agent})"));
+        Ok(id)
+    }
+
     /// [`AppState::spawn_agent_kind`] with an optional start directory
     /// (default: the workspace folder) and the name of the agent that
     /// created the tab (`hmux term new`).
@@ -1091,12 +1110,7 @@ impl AppState {
         created_by: Option<String>,
     ) -> anyhow::Result<AgentId> {
         if kind == AgentKind::Acp {
-            // No tmux session: the adapter starts lazily (AcpRuntime).
-            let mut store = lock(&self.store);
-            let id = store.add_acp_agent(ws, name, "claude")?;
-            store.save()?;
-            eventlog::log(format!("agent created {id} (acp claude)"));
-            return Ok(id);
+            return self.spawn_acp_agent(ws, name, "claude");
         }
         let shell_name = shell_display_name(&default_shell());
         let name = match (kind, name) {
@@ -2179,6 +2193,37 @@ mod tests {
             f.state
                 .spawn_agent_kind(&f.ws, None, AgentKind::Acp, None)
                 .unwrap()
+        }
+
+        #[test]
+        fn create_agent_cursor_kind_makes_acp_cursor() {
+            let f = fx();
+            let id = f.state.spawn_acp_agent(&f.ws, None, "cursor").unwrap();
+            {
+                let st = lock(&f.state.store);
+                let ag = st.agent(&id).unwrap();
+                assert_eq!(ag.kind, AgentKind::Acp);
+                assert_eq!(ag.acp.as_ref().unwrap().agent, "cursor");
+                assert_eq!(ag.name, "Cursor");
+                assert!(ag.session.is_empty(), "no tmux session");
+            }
+            let back = reload(&f);
+            assert_eq!(
+                back.agent(&id).unwrap().acp.as_ref().unwrap().agent,
+                "cursor"
+            );
+            assert!(f.state.spawn_acp_agent(&f.ws, None, "grok").is_err());
+            let c = spawn_acp(&f);
+            assert_eq!(
+                lock(&f.state.store)
+                    .agent(&c)
+                    .unwrap()
+                    .acp
+                    .as_ref()
+                    .unwrap()
+                    .agent,
+                "claude"
+            );
         }
 
         #[test]

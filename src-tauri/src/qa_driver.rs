@@ -333,14 +333,15 @@ fn new_agent(state: &AppState, args: &Value, sink: &mut impl EventSink) -> Resul
     if lock(&state.store).workspace(&ws).is_none() {
         return fail("not_found", format!("no project {ws}"));
     }
-    let kind = match str_arg(args, "kind").unwrap_or("claude") {
-        "claude" => AgentKind::Claude,
-        "shell" => AgentKind::Shell,
-        "acp" => AgentKind::Acp,
+    let (kind, acp_agent) = match str_arg(args, "kind").unwrap_or("claude") {
+        "claude" => (AgentKind::Claude, None),
+        "shell" => (AgentKind::Shell, None),
+        "acp" => (AgentKind::Acp, Some("claude")),
+        "cursor" => (AgentKind::Acp, Some("cursor")),
         other => {
             return fail(
                 "bad_args",
-                format!("kind must be claude, shell or acp, not {other}"),
+                format!("kind must be claude, shell, acp or cursor, not {other}"),
             )
         }
     };
@@ -348,9 +349,11 @@ fn new_agent(state: &AppState, args: &Value, sink: &mut impl EventSink) -> Resul
         Some(n) => Some(validate_agent_name(n).map_err(|e| ("bad_args", format!("{e:#}")))?),
         None => None,
     };
-    let id = state
-        .spawn_agent_kind(&ws, name.as_deref(), kind, None)
-        .map_err(|e| ("tmux", format!("{e:#}")))?;
+    let id = match acp_agent {
+        Some(agent) => state.spawn_acp_agent(&ws, name.as_deref(), agent),
+        None => state.spawn_agent_kind(&ws, name.as_deref(), kind, None),
+    }
+    .map_err(|e| ("tmux", format!("{e:#}")))?;
     sink.workspaces_changed();
     let store = lock(&state.store);
     let a = store

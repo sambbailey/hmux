@@ -561,15 +561,20 @@ impl Store {
         Ok(id)
     }
 
-    /// Add an ACP agent (`agent`, e.g. `"claude"`) named `name`, or
-    /// "Claude" by default. It has no tmux session.
+    /// Add an ACP agent (`agent`: `"claude"` or `"cursor"`) named `name`, or
+    /// "Claude" / "Cursor" by default. It has no tmux session.
     pub fn add_acp_agent(
         &mut self,
         ws: &WorkspaceId,
         name: Option<&str>,
         agent: &str,
     ) -> anyhow::Result<AgentId> {
-        let id = self.add_agent(ws, Some(name.unwrap_or("Claude")), AgentKind::Acp)?;
+        let default_name = if agent == "cursor" {
+            "Cursor"
+        } else {
+            "Claude"
+        };
+        let id = self.add_agent(ws, Some(name.unwrap_or(default_name)), AgentKind::Acp)?;
         let a = self.agent_mut(&id).expect("just added");
         a.session = String::new();
         a.acp = Some(AcpAgentInfo {
@@ -963,6 +968,35 @@ mod tests {
         assert!(raw.contains(r#""owner_touched":true"#), "{raw}");
         let back: AcpAgentInfo = serde_json::from_str(&raw).unwrap();
         assert_eq!(back, with);
+    }
+
+    #[test]
+    fn add_acp_agent_cursor_defaults_name_cursor() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let a = s.add_acp_agent(&ws, None, "cursor").unwrap();
+        let c = s.add_acp_agent(&ws, None, "claude").unwrap();
+        assert_eq!(s.agent(&a).unwrap().name, "Cursor");
+        assert_eq!(s.agent(&c).unwrap().name, "Claude");
+    }
+
+    #[test]
+    fn cursor_agent_roundtrips_through_save_and_load() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = store_in(&d);
+        let ws = s.add_workspace("proj", d.path()).unwrap().0;
+        let a = s.add_acp_agent(&ws, None, "cursor").unwrap();
+        let c = s.add_acp_agent(&ws, None, "claude").unwrap();
+        s.save().unwrap();
+        let back = Store::load(&d.path().join("store.json")).unwrap();
+        let ag = back.agent(&a).unwrap();
+        assert_eq!(ag.kind, AgentKind::Acp);
+        assert_eq!(ag.acp.as_ref().unwrap().agent, "cursor");
+        assert_eq!(
+            back.agent(&c).unwrap().acp.as_ref().unwrap().agent,
+            "claude"
+        );
     }
 
     #[test]

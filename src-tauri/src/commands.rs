@@ -69,6 +69,10 @@ pub struct AgentDto {
     /// The ticket agent's tab this ticket reviewer is attached to (display only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review_of: Option<String>,
+    /// Which ACP agent a chat tab runs (`"claude"` or `"cursor"`); absent for
+    /// terminal tabs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acp_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -113,6 +117,7 @@ impl From<&Agent> for AgentDto {
             subagents: Vec::new(),
             parent_id: a.acp.as_ref().and_then(|i| i.parent_id.clone()),
             review_of: a.acp.as_ref().and_then(|i| i.review_of.clone()),
+            acp_agent: a.acp.as_ref().map(|i| i.agent.clone()),
         }
     }
 }
@@ -913,16 +918,16 @@ pub fn create_agent(
     workspace_id: String,
     name: Option<String>,
     kind: Option<AgentKind>,
+    acp_agent: Option<String>,
 ) -> CmdResult<AgentDto> {
     let name = name.filter(|n| !n.trim().is_empty());
-    let id = state
-        .spawn_agent_kind(
-            &WorkspaceId(workspace_id),
-            name.as_deref(),
-            kind.unwrap_or(AgentKind::Claude),
-            None,
-        )
-        .map_err(|e| format!("{e:#}"))?;
+    let ws = WorkspaceId(workspace_id);
+    let kind = kind.unwrap_or(AgentKind::Claude);
+    let id = match (kind, acp_agent.as_deref()) {
+        (AgentKind::Acp, Some(agent)) => state.spawn_acp_agent(&ws, name.as_deref(), agent),
+        _ => state.spawn_agent_kind(&ws, name.as_deref(), kind, None),
+    }
+    .map_err(|e| format!("{e:#}"))?;
     let store = lock(&state.store);
     Ok(AgentDto::from(store.agent(&id).expect("just added")))
 }
