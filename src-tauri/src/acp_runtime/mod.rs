@@ -1304,6 +1304,20 @@ impl AcpRuntime {
         let busy = {
             let mut tabs = self.tabs();
             let tab = tabs.get_mut(agent_id).ok_or(AcpError::NotQueued)?;
+            if let Some(at) = tab.waiting.iter().position(|(_, q)| q.id == id) {
+                // Claude Code already holds it for its next step: take it back, first in
+                // hmux's queue, and stop the turn (which ends what Claude Code held too);
+                // the stopped turn's end sends it.
+                let (_, mut q) = tab.waiting.remove(at).expect("found above");
+                q.sent = false;
+                tab.queue.push_front(q);
+                self.announce_queue(agent_id, tab);
+                tab.hold_queue = false;
+                drop(tabs);
+                self.release_waits(agent_id);
+                self.cancel_turn(agent_id, false);
+                return Ok(());
+            }
             let at = tab
                 .queue
                 .iter()

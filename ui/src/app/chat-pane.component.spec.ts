@@ -259,6 +259,17 @@ describe('ChatPaneComponent', () => {
     expect(q(t.el, '.queue')).toBeNull();
   });
 
+  it('a message Claude Code already holds can be sent now too', async () => {
+    const t = setup({ type: 'running' });
+    await flush(t.f);
+    t.pushQueue([{ id: 5, text: 'held', files: [], sent: true }]);
+    await flush(t.f);
+    const item = q(t.el, '.queue .q-item')!;
+    expect(q(item, '.q-count')!.textContent).toContain('waiting for Claude');
+    q(item, '.q-now')!.click();
+    expect(t.api.acpSendNow).toHaveBeenCalledWith('a1', 5);
+  });
+
   it('a queued peer message shows without the note markers', async () => {
     const t = setup({ type: 'running' });
     await flush(t.f);
