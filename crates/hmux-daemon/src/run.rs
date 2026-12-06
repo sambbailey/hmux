@@ -48,6 +48,14 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
     Ok(o)
 }
 
+/// The data dir this daemon uses (not created).
+pub fn data_dir(o: &Options) -> Result<PathBuf> {
+    Ok(match &o.data_dir {
+        Some(d) => d.clone(),
+        None => Paths::from_env_for(FLAVOR)?.data_dir,
+    })
+}
+
 pub struct Running {
     pub handle: ServerHandle,
     pub token_file: PathBuf,
@@ -55,10 +63,7 @@ pub struct Running {
 
 /// Bring the runtime up, then serve it on 127.0.0.1.
 pub fn start(o: &Options) -> Result<Running> {
-    let paths = match &o.data_dir {
-        Some(d) => Paths::at(d),
-        None => Paths::from_env_for(FLAVOR)?,
-    };
+    let paths = Paths::at(&data_dir(o)?);
     paths.ensure()?;
     eventlog::init(paths.event_log.clone());
     eventlog::log(format!(
@@ -159,9 +164,60 @@ mod tests {
     }
 
     #[test]
+    fn data_dir_is_the_flag_or_the_flavour_default_and_is_not_created() {
+        let d = tempfile::tempdir().unwrap();
+        let want = d.path().join("nope");
+        let o = Options {
+            port: 1,
+            data_dir: Some(want.clone()),
+        };
+        assert_eq!(data_dir(&o).unwrap(), want);
+        assert!(!want.exists());
+        let o = Options {
+            port: 1,
+            data_dir: None,
+        };
+        assert!(data_dir(&o).unwrap().is_absolute());
+    }
+
+    #[test]
     fn args_reject_unknown_and_missing() {
         assert!(parse_args(&a(&["--nope"])).is_err());
         assert!(parse_args(&a(&["--port"])).is_err());
         assert!(parse_args(&a(&["--port", "x"])).is_err());
+    }
+}
+
+#[cfg(test)]
+mod service_tests {
+    const UNIT: &str = include_str!("service/hmux-daemon.service");
+    const PLIST: &str = include_str!("service/com.hmux.daemon.plist");
+
+    #[test]
+    fn the_service_files_restart_the_daemon_and_leave_agents_alone() {
+        for key in [
+            "Restart=always",
+            "KillMode=process",
+            "ExecStart=@BIN@ serve --port @PORT@",
+            "WantedBy=default.target",
+        ] {
+            assert!(UNIT.contains(key), "systemd unit lacks {key}");
+        }
+        for key in [
+            "<key>KeepAlive</key>",
+            "<key>RunAtLoad</key>",
+            "<key>AbandonProcessGroup</key>",
+            "@BIN@",
+            "@PORT@",
+        ] {
+            assert!(PLIST.contains(key), "launchd plist lacks {key}");
+        }
+    }
+
+    #[test]
+    fn neither_service_binds_beyond_loopback_or_names_a_host() {
+        for f in [UNIT, PLIST] {
+            assert!(!f.contains("0.0.0.0") && !f.contains("--bind") && !f.contains("--host"));
+        }
     }
 }

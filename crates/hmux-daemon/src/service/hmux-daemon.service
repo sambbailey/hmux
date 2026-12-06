@@ -1,0 +1,13 @@
+[Unit]
+Description=hmux daemon: runs coding agents headless, served over a loopback WebSocket
+After=network.target
+
+[Service]
+ExecStart=@BIN@ serve --port @PORT@
+Restart=always
+RestartSec=3
+# Agents live in tmux, outside this process: a stop or restart does not end them.
+KillMode=process
+
+[Install]
+WantedBy=default.target
