@@ -4368,6 +4368,13 @@ describe('split groups', () => {
       expect(el.querySelectorAll('.cluster').length).toBe(1);
       expect(el.querySelectorAll('.cluster [data-tab]').length).toBe(2);
       expect(el.querySelectorAll('[data-strip]').length).toBe(1);
+      // The glyph draws one block per pane; only a showing group fills its focused one.
+      expect(el.querySelectorAll('.cluster hmx-group-glyph rect.cell').length).toBe(2);
+      expect(el.querySelector('.cluster')?.getAttribute('aria-label')).toBe('Split group of 2');
+      // a1 is selected, so its block (the first) is the filled one.
+      const on = el.querySelectorAll('.cluster hmx-group-glyph rect.cell.on');
+      expect(on.length).toBe(1);
+      expect(on[0]).toBe(el.querySelectorAll('.cluster hmx-group-glyph rect.cell')[0]);
       f.destroy();
     });
 

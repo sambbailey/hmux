@@ -70,8 +70,11 @@ function loadResolved(): Partial<Record<'model' | 'effort', string>> {
     }
   `,
   styles: `
-    :host { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; margin-top: 6px; }
-    .left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    /* A container, so a narrow pane (a split) can drop the Context word; the pickers shrink (names ellipsise) and wrap rather than overlap. */
+    :host { container-type: inline-size; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; margin-top: 6px; }
+    .left { flex: 0 1 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+    .ctx, .ctx-wrap { flex: none; }
+    @container (max-width: 420px) { .label { display: none; } }
     .ctx { margin-left: auto; gap: 6px; }
     .ctx-wrap { position: relative; margin-left: auto; display: flex; }
     .ctx-wrap .ctx { margin-left: 0; }

@@ -88,10 +88,13 @@ interface Drag {
       .split { flex: 1; min-width: 0; min-height: 0; display: flex; }
       .split[data-dir='col'] { flex-direction: column; }
       hmx-agent-cell { position: relative; }
-      hmx-agent-cell.focused::after {
+      /* Focus by contrast, not a line: the other panes sit under a dark veil. */
+      hmx-agent-cell::after {
         content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 2;
-        border: 1px solid var(--accent); border-radius: 2px;
+        background: color-mix(in srgb, var(--shade) 45%, transparent); transition: opacity 160ms var(--ease);
       }
+      hmx-agent-cell.focused::after { opacity: 0; }
+      hmx-agent-cell:not(.focused):hover::after { opacity: 0.7; }
       /* 6px hit area, 1px visible line through its middle. */
       .divider { flex: none; position: relative; width: 6px; cursor: col-resize; touch-action: none; z-index: 3; }
       .divider.col { width: auto; height: 6px; cursor: row-resize; }

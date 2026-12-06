@@ -90,7 +90,11 @@ const GAP = 6;
   styles: [
     PICKER_STYLES,
     `
-    .opt-btn { gap: 6px; }
+    /* In a narrow pane the pill shrinks and its name ellipsises instead of spilling out. */
+    :host { flex: 0 1 auto; min-width: 0; }
+    .opt-btn { gap: 6px; min-width: 0; max-width: 100%; }
+    .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chev { flex: none; }
     .opt-btn.pending .name { opacity: 0.55; }
     .opt-btn:disabled { opacity: 0.55; cursor: default; }
     .panel { width: 188px; }

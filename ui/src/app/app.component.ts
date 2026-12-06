@@ -17,7 +17,7 @@ import {
 import { RemotesService } from './remotes.service';
 import { RemoteFolderDialogComponent } from './remote-folder-dialog.component';
 import { RemoteChip } from './project-menu.component';
-import { AcpSubagentDto, AgentDto, AgentKind, AgentToastEvent, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentKind, AgentToastEvent, GroupDto, HmuxApi, LayoutNode, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
 import { GitViewComponent } from './git/git-view.component';
@@ -26,6 +26,7 @@ import { ModelChoice, ModelSwitcher } from './model';
 import { NgTemplateOutlet } from '@angular/common';
 import { AgentCellComponent } from './agent-cell.component';
 import { GroupViewComponent } from './group-view.component';
+import { GroupGlyphComponent } from './group-glyph.component';
 import { applyDrop, groupOf, leaves, neighbour, removeFromGroups, setRatio } from './group-layout';
 import { DragTarget, TabDrag } from './tab-drag';
 import { claudeLike, statusLabel } from './status';
@@ -82,7 +83,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, NotificationsComponent, RemoteFolderDialogComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, NotificationsComponent, RemoteFolderDialogComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   template: `
     @if (mac || workspace()) {
@@ -306,8 +307,8 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
               </ng-template>
               @for (item of stripItems(w.agents); track item.key) {
                 @if (item.grouped) {
-                  <div class="cluster" role="group" [attr.data-group]="item.key" aria-label="Split group">
-                    <span class="cluster-label" aria-hidden="true">group</span>
+                  <div class="cluster" role="group" [attr.data-group]="item.key" [attr.aria-label]="'Split group of ' + item.members.length" [title]="'Split: ' + item.members.length + ' tabs side by side'">
+                    <hmx-group-glyph class="cluster-glyph" [tree]="item.tree!" [focused]="activeGroup()?.id === item.key ? cellIdOf(selectedId()) : null" />
                     @for (m of item.members; track m.a.id) {
                       <ng-container *ngTemplateOutlet="tabTpl; context: { $implicit: m.a, i: m.i }" />
                     }
@@ -1967,10 +1968,10 @@ export class AppComponent implements OnInit, OnDestroy {
    * first member is; solo tabs stay put. A group with under two live top-level
    * members shows as plain tabs.
    */
-  protected stripItems(agents: AgentDto[]): { key: string; grouped: boolean; members: { a: AgentDto; i: number }[] }[] {
+  protected stripItems(agents: AgentDto[]): { key: string; grouped: boolean; tree?: LayoutNode; members: { a: AgentDto; i: number }[] }[] {
     const tops = this.top(agents);
     const groups = this.workspace()?.groups ?? [];
-    const out: { key: string; grouped: boolean; members: { a: AgentDto; i: number }[] }[] = [];
+    const out: { key: string; grouped: boolean; tree?: LayoutNode; members: { a: AgentDto; i: number }[] }[] = [];
     const seen = new Set<string>();
     // `i` is the displayed position (what ⌘N and the tab list number), not the list index.
     let shown = 0;
@@ -1988,7 +1989,7 @@ export class AppComponent implements OnInit, OnDestroy {
           seen.add(m.a.id);
           m.i = shown++;
         });
-        out.push({ key: g.id, grouped: true, members });
+        out.push({ key: g.id, grouped: true, tree: g.tree, members });
       } else {
         seen.add(a.id);
         out.push({ key: a.id, grouped: false, members: [{ a, i: shown++ }] });
