@@ -1294,6 +1294,9 @@ export class MockHmuxApi implements Api {
   onPaneExited(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on('pane-exited', cb);
   }
+  onResync(_cb: () => void): Promise<Unlisten> {
+    return Promise.resolve(() => {});
+  }
   onWorkspacesChanged(cb: () => void): Promise<Unlisten> {
     return this.on('workspaces-changed', () => cb());
   }

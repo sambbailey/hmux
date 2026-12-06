@@ -297,6 +297,8 @@ export interface WorkspaceDto {
   isHome?: boolean;
   /** Split groups: agent tabs shown side by side. */
   groups: GroupDto[];
+  /** The remote this workspace lives on; absent for this machine. */
+  connectionId?: string;
 }
 export interface StateDto {
   workspaces: WorkspaceDto[];
@@ -772,8 +774,14 @@ export class HmuxApi {
   getState(): Promise<StateDto> {
     return this.t.call<StateDto>('get_state');
   }
-  createWorkspace(name: string, path: string): Promise<WorkspaceDto> {
-    return this.t.call<WorkspaceDto>('create_workspace', { name, path });
+  /** The app's own runtime, plus remotes: refetch when a link comes back. */
+  onResync(cb: () => void): Promise<Unlisten> {
+    const sub = this.t.resync$.subscribe(() => cb());
+    return Promise.resolve(() => sub.unsubscribe());
+  }
+  /** `connectionId` picks a remote to create it on; none is this machine. */
+  createWorkspace(name: string, path: string, connectionId?: string): Promise<WorkspaceDto> {
+    return this.t.call<WorkspaceDto>('create_workspace', connectionId ? { name, path, connectionId } : { name, path });
   }
   /** Select a workspace (persisted); the backend focuses its last agent. */
   selectWorkspace(workspaceId: string): Promise<void> {

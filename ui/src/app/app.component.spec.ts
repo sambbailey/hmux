@@ -1,3 +1,4 @@
+import { RemotesService } from './remotes.service';
 import { TestBed } from '@angular/core/testing';
 import { Component, input, output } from '@angular/core';
 import { AppComponent, tildePath } from './app.component';
@@ -129,10 +130,12 @@ function setup(
     focusTeammate: vi.fn(async () => {}),
     onWorkspacesChanged: async (cb: any) => ((handlers['wsChanged'] = cb), () => {}),
     onWorkspaceRemoved: async (cb: any) => ((handlers['wsRemoved'] = cb), () => {}),
+    onResync: async (cb: any) => ((handlers['resync'] = cb), () => {}),
   };
   TestBed.configureTestingModule({
     providers: [
       { provide: HmuxApi, useValue: api },
+      { provide: RemotesService, useValue: { init: async () => {} } },
       { provide: AgentMenuService, useValue: menu },
       { provide: WorkspaceMenuService, useValue: wsMenu },
     ],
@@ -3061,6 +3064,16 @@ describe('AppComponent', () => {
       await settle(f);
       const b1b = f.componentInstance.workspaces()[1].agents.find((a) => a.id === 'b1');
       expect(b1b?.status).toBe('idle');
+    });
+
+    it('a_link_resync_refetches_the_state', async () => {
+      const getState = vi.fn(async () => three);
+      const h = setup(three, { getState });
+      const f = await render();
+      const before = getState.mock.calls.length;
+      h['resync']({});
+      await settle(f);
+      expect(getState.mock.calls.length).toBe(before + 1);
     });
 
     it('remove_workspace_cancelled_keeps_it', async () => {

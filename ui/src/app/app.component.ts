@@ -14,6 +14,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { RemotesService } from './remotes.service';
 import { AcpSubagentDto, AgentDto, AgentKind, AgentToastEvent, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
@@ -795,6 +796,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
 })
 export class AppComponent implements OnInit, OnDestroy {
   private readonly api = inject(HmuxApi);
+  private readonly remotes = inject(RemotesService);
   /** Background tasks of the Claude tabs (badge, status line, panel). */
   protected readonly bg = inject(BgTasks);
   protected readonly paneLoading = inject(PaneLoading);
@@ -1161,6 +1163,7 @@ export class AppComponent implements OnInit, OnDestroy {
   async ngOnInit(): Promise<void> {
     // Capture phase: runs before xterm's textarea handlers see the key.
     window.addEventListener('keydown', this.onKeydown, true);
+    void this.remotes.init();
     const subs = await Promise.all([
       this.api.onAgentStatus((e) => this.setStatus(e.agentId, e.status, e.claudeActive)),
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
@@ -1184,6 +1187,8 @@ export class AppComponent implements OnInit, OnDestroy {
       this.api.onSubagentsChanged((e) => this.patchAgent(e.agentId, { subagents: e.subagents })),
       this.api.onAcpSubagents((e) => void this.refreshSubs(e.agentId)),
       this.api.onWorkspacesChanged(() => void this.refetch()),
+      // A remote came up, went away or reconnected: events may have been missed.
+      this.api.onResync(() => void this.refetch()),
       this.api.onFileDrop((e) => this.onFileDrop(e)),
       this.api.onWorkspaceRemoved((e) => this.dropWorkspace(e.workspaceId)),
       this.api.onSettingsChanged((s) => this.settings.set(s)),

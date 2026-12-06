@@ -67,6 +67,11 @@ export class WsTransport implements Transport {
 
   constructor(private readonly o: WsOptions) {}
 
+  /** Why the link is permanently offline (refused handshake), if it is. */
+  get failure(): string | null {
+    return this.fatal === 'closed' ? null : this.fatal;
+  }
+
   connect(): void {
     if (this.ws || this.fatal) return;
     const make = this.o.socketFactory ?? ((u: string) => new WebSocket(u) as WebSocketLike);
