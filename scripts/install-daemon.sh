@@ -56,6 +56,10 @@ triple="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)"
 for a in "$src/claude-agent-acp" "$root/src-tauri/binaries/claude-agent-acp-$triple"; do
   if [ -x "$a" ]; then adapter="$a"; break; fi
 done
+if [ -z "$adapter" ] && [ "$os" = Linux ] && command -v rustc >/dev/null && command -v curl >/dev/null; then
+  # Claude (chat) tabs need the adapter; upstream ships a pinned Linux build.
+  if "$root/scripts/fetch-acp-adapter.sh" >&2; then adapter="$root/src-tauri/binaries/claude-agent-acp-$triple"; fi
+fi
 for b in hmux-daemon hmux-hook; do
   install -m 0755 "$src/$b" "$bin_dir/$b.new"
   mv -f "$bin_dir/$b.new" "$bin_dir/$b"   # swap in place: a running daemon keeps its old inode

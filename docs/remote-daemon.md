@@ -57,16 +57,16 @@ terminal there and follow its sign-in; the same for the Cursor agent. The daemon
 uses that user's credentials, so every agent it starts is signed in.
 
 Claude (chat) tabs need the `claude-agent-acp` adapter next to the daemon. The
-installer copies it when it finds one (the macOS build fetches it with
-`scripts/fetch-acp-adapter.sh`). There is no Linux adapter in the build yet, so on a
-Linux server use terminal agents and Claude Code in a terminal tab for now.
+installer fetches the pinned build for the server's platform (macOS or Linux,
+x64 or arm64) with `scripts/fetch-acp-adapter.sh`, which checks its SHA-256, so
+the server needs `curl` and `rustc` (you built the daemon there, so it has both).
+The adapter drives the `claude` you installed on the server.
 
 ## Known limits
 
 - **Attachments to a remote Claude tab.** Pasting or dropping an image saves it on
   your Mac, and the path is not readable on the server, so images do not reach a
   remote Claude tab yet. Text and terminal tabs are unaffected.
-- **Linux Claude (chat) tabs** need the adapter described above.
 - **Usage meter and settings** are always this Mac's own; a remote's do not replace them.
 
 ## Alerts

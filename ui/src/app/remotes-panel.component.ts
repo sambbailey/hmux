@@ -33,7 +33,7 @@ const LABEL = { connected: 'Connected', reconnecting: 'Reconnecting', offline: '
                 <div class="rerr">{{ err }}</div>
               }
               @if (tests()[r.id]; as t) {
-                <div class="rtest" [class.bad]="t !== 'ok'">{{ t === 'ok' ? 'Works: the daemon answered.' : t }}</div>
+                <div class="rtest" [class.bad]="t !== 'ok' && t !== 'Testing…'">{{ t === 'ok' ? 'Works: the daemon answered.' : t }}</div>
               }
             </div>
             <span class="chip" [attr.data-state]="state(r.id)"><span class="dot"></span>{{ label(r.id) }}</span>
