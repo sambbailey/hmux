@@ -18,6 +18,7 @@ pub const FLAVOR: Flavor = if cfg!(feature = "qa") {
 
 pub mod acp_runtime;
 pub mod agent_model;
+pub mod api;
 pub mod app_state;
 pub mod claude_skill_setup;
 pub mod cli_link;

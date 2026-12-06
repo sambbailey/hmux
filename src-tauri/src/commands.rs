@@ -16,6 +16,7 @@ use crate::hooks_setup::{self, HooksStatus};
 use crate::tauri_host::TauriHost;
 use crate::usage_poller::{Poller, UsageStatusDto};
 
+use hmux_runtime::api;
 pub use hmux_runtime::dto::*;
 
 type CmdResult<T> = Result<T, String>;
@@ -25,11 +26,8 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 #[tauri::command]
-pub fn get_state(state: State<'_, AppState>) -> StateDto {
-    let mut dto = state_dto(&lock(&state.store));
-    fill_teammates(&mut dto, &lock(&state.teammates));
-    fill_subagents(&mut dto, &lock(&state.subagents));
-    dto
+pub fn get_state(app: AppHandle) -> CmdResult<StateDto> {
+    api::get_state(&TauriHost(app), api::NoArgs {})
 }
 
 /// Show a teammate in the lead's terminal (select + zoom its pane), or with
@@ -103,30 +101,6 @@ pub fn subagent_transcript(
         stats,
         offset,
     })
-}
-
-/// Attach each lead's visible background subagents to its agent row.
-pub fn fill_subagents(
-    dto: &mut StateDto,
-    subagents: &std::collections::HashMap<String, crate::subagents_runtime::LeadSubs>,
-) {
-    for a in dto.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
-        if let Some(l) = subagents.get(&a.id) {
-            a.subagents = l.shown.clone();
-        }
-    }
-}
-
-/// Attach each lead's current teammates to its agent row.
-pub fn fill_teammates(
-    dto: &mut StateDto,
-    teammates: &std::collections::HashMap<String, Vec<crate::teams_runtime::Teammate>>,
-) {
-    for a in dto.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
-        if let Some(t) = teammates.get(&a.id) {
-            a.teammates = t.clone();
-        }
-    }
 }
 
 fn workspace_dto(state: &AppState, id: &WorkspaceId) -> CmdResult<WorkspaceDto> {
@@ -556,14 +530,8 @@ pub fn create_workspace(
 /// Select a workspace (persisted) and focus its last agent. Emits
 /// `workspaces-changed`.
 #[tauri::command]
-pub fn select_workspace(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    workspace_id: String,
-) -> CmdResult<()> {
-    state
-        .select_workspace(&workspace_id, &mut AppSink(TauriHost(app)))
-        .map_err(|e| format!("{e:#}"))
+pub fn select_workspace(app: AppHandle, workspace_id: String) -> CmdResult<()> {
+    api::select_workspace(&TauriHost(app), api::SelectWorkspaceArgs { workspace_id })
 }
 
 /// Rename (trimmed, 1–40 chars); emits `workspaces-changed`.

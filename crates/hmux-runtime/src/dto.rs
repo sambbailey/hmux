@@ -252,6 +252,30 @@ impl From<&hmux_core::usage::Usage> for UsageDto {
     }
 }
 
+/// Attach each lead's visible background subagents to its agent row.
+pub fn fill_subagents(
+    dto: &mut StateDto,
+    subagents: &std::collections::HashMap<String, crate::subagents_runtime::LeadSubs>,
+) {
+    for a in dto.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
+        if let Some(l) = subagents.get(&a.id) {
+            a.subagents = l.shown.clone();
+        }
+    }
+}
+
+/// Attach each lead's current teammates to its agent row.
+pub fn fill_teammates(
+    dto: &mut StateDto,
+    teammates: &std::collections::HashMap<String, Vec<crate::teams_runtime::Teammate>>,
+) {
+    for a in dto.workspaces.iter_mut().flat_map(|w| w.agents.iter_mut()) {
+        if let Some(t) = teammates.get(&a.id) {
+            a.teammates = t.clone();
+        }
+    }
+}
+
 /// The restart behind [`restart_agent`], shared with the QA driver.
 pub fn restart_agent_for(
     state: &AppState,
