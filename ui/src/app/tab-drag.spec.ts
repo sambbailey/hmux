@@ -145,6 +145,22 @@ describe('TabDrag', () => {
     }
   });
 
+  it.each([
+    ['window blur', () => window.dispatchEvent(new Event('blur'))],
+    ['a new pointerdown', () => window.dispatchEvent(new MouseEvent('pointerdown'))],
+  ])('after Escape, %s disarms the click eater without a pointerup', (_n, trigger) => {
+    const btn = document.createElement('button');
+    document.body.appendChild(btn);
+    const onClick = vi.fn();
+    btn.addEventListener('click', onClick);
+    drag.start('a', down(0, 0));
+    move(20, 0);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    trigger();
+    btn.click();
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
   it('swallows the click that follows a drag', () => {
     const btn = document.createElement('button');
     document.body.appendChild(btn);
