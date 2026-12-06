@@ -48,6 +48,7 @@ let menu: {
 let wsMenu: {
   open: ReturnType<typeof vi.fn>;
   confirmRemove: ReturnType<typeof vi.fn>;
+  confirmGitInit: ReturnType<typeof vi.fn>;
   handlers?: WorkspaceMenuHandlers;
 };
 
@@ -72,6 +73,7 @@ function setup(
       wsMenu.handlers = h;
     }),
     confirmRemove: vi.fn(async () => confirm),
+    confirmGitInit: vi.fn(async () => confirm),
   };
   const api = {
     selectWorkspace: vi.fn(async () => {}),
@@ -3146,6 +3148,32 @@ describe('AppComponent', () => {
       wsMenu.handlers!.reveal();
       await settle(f);
       expect(h.api.revealWorkspace).toHaveBeenCalledWith('w3');
+    });
+
+    it('enable_board_asks_then_runs_git_init_and_refetches', async () => {
+      const getState = vi.fn(async () => three);
+      const boardGitInit = vi.fn(async () => {});
+      setup(three, { getState, boardGitInit });
+      const f = await render();
+      tiles(f)[2].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      const before = getState.mock.calls.length;
+      wsMenu.handlers!.enableBoard!();
+      await settle(f);
+      expect(wsMenu.confirmGitInit).toHaveBeenCalledWith(expect.objectContaining({ id: 'w3' }));
+      expect(boardGitInit).toHaveBeenCalledWith('w3');
+      expect(getState.mock.calls.length).toBe(before + 1);
+    });
+
+    it('enable_board_declined_does_nothing', async () => {
+      const boardGitInit = vi.fn(async () => {});
+      setup(three, { boardGitInit }, false);
+      const f = await render();
+      tiles(f)[2].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      wsMenu.handlers!.enableBoard!();
+      await settle(f);
+      expect(boardGitInit).not.toHaveBeenCalled();
     });
 
     it('rename_workspace_inline', async () => {

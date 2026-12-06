@@ -1831,8 +1831,21 @@ export class AppComponent implements OnInit, OnDestroy {
             .revealWorkspace(ws.id)
             .catch((e: unknown) => this.error.set(`Could not reveal project: ${errText(e)}`)),
         remove: () => void this.removeWorkspace(ws.id),
+        enableBoard: () => void this.enableBoard(ws),
       })
       .catch((e: unknown) => this.error.set(`Could not open menu: ${errText(e)}`));
+  }
+
+  /** A plain folder becomes a repo (after asking), so it gets the board and git panel. */
+  private async enableBoard(ws: WorkspaceDto): Promise<void> {
+    if (!(await this.wsMenu.confirmGitInit(ws))) return;
+    try {
+      await this.api.boardGitInit(ws.id);
+    } catch (e) {
+      this.error.set(`Could not enable the board: ${errText(e)}`);
+      return;
+    }
+    await this.refetch();
   }
 
   async removeWorkspace(id: string): Promise<void> {

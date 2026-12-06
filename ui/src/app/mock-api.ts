@@ -1382,6 +1382,9 @@ export class MockWorkspaceMenuService implements Pick<WorkspaceMenuService, keyo
   async confirmRemove(ws: WorkspaceDto, agents: AgentDto[] = ws.agents): Promise<boolean> {
     return window.confirm(removeMessage(ws, agents));
   }
+  async confirmGitInit(ws: WorkspaceDto): Promise<boolean> {
+    return window.confirm(`Run git init in ${ws.name}?`);
+  }
 }
 
 /** The mock Claude tab's conversation so far. */
