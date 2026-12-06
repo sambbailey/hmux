@@ -53,7 +53,8 @@ pub fn validate(t: &Target) -> Result<(), String> {
 }
 
 /// The ssh arguments (never through a shell) forwarding `local_port` to the
-/// daemon. `BatchMode` makes a missing key fail instead of prompting.
+/// daemon. `BatchMode` makes a missing key fail instead of prompting; on macOS
+/// `UseKeychain` supplies a protected key's passphrase so it never needs to.
 pub fn argv(t: &Target, local_port: u16) -> Vec<String> {
     let dest = match &t.user {
         Some(u) => format!("{u}@{}", t.host),
@@ -70,6 +71,14 @@ pub fn argv(t: &Target, local_port: u16) -> Vec<String> {
         "ServerAliveCountMax=3",
         "-o",
         "BatchMode=yes",
+        // macOS: take a passphrase-protected key's passphrase from the Keychain
+        // (no prompt), including after a reboot. Other systems ignore these.
+        "-o",
+        "IgnoreUnknown=UseKeychain",
+        "-o",
+        "UseKeychain=yes",
+        "-o",
+        "AddKeysToAgent=yes",
         "-L",
     ]
     .iter()
@@ -271,6 +280,12 @@ mod tests {
                 "ServerAliveCountMax=3",
                 "-o",
                 "BatchMode=yes",
+                "-o",
+                "IgnoreUnknown=UseKeychain",
+                "-o",
+                "UseKeychain=yes",
+                "-o",
+                "AddKeysToAgent=yes",
                 "-L",
                 "127.0.0.1:51000:127.0.0.1:7777",
                 "--",
