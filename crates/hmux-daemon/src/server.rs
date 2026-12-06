@@ -25,8 +25,63 @@ static NEXT_CONN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 const QUEUE: usize = 4096;
 /// How long a connection may take to send an accepted `hello`.
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
-/// The largest message accepted (a pasted image is base64 in a call).
+/// The largest message accepted from an authenticated client (a pasted image is base64 in a call).
 const MAX_MESSAGE: usize = 48 * 1024 * 1024;
+/// Before `hello` is accepted nobody has shown they know the token: keep their buffers small.
+const MAX_PRE_HELLO: usize = 64 * 1024;
+/// A client that stops reading must not hold its thread forever.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Connections that have not yet said a valid `hello`; further ones are dropped.
+pub const MAX_PREAUTH: usize = 16;
+
+/// One of the [`MAX_PREAUTH`] slots, given back when the connection says a
+/// good `hello` or ends.
+struct PreauthSlot(Arc<std::sync::atomic::AtomicUsize>);
+
+impl PreauthSlot {
+    /// `held` counts the slots in use on one server.
+    fn take(held: &Arc<std::sync::atomic::AtomicUsize>) -> Option<PreauthSlot> {
+        if held.fetch_add(1, Ordering::SeqCst) >= MAX_PREAUTH {
+            held.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(PreauthSlot(held.clone()))
+    }
+}
+
+impl Drop for PreauthSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Run a command; a panic in it becomes an error answer, so the caller's
+/// promise settles instead of hanging until the connection drops.
+fn guarded(
+    id: u64,
+    f: impl FnOnce() -> Result<serde_json::Value, hmux_runtime::api::ApiError>,
+) -> ServerFrame {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(Ok(ok)) => ServerFrame::Result { id, ok },
+        Ok(Err(e)) => ServerFrame::Error {
+            id: Some(id),
+            code: e.code,
+            message: e.message,
+        },
+        Err(p) => {
+            let what = p
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".into());
+            ServerFrame::Error {
+                id: Some(id),
+                code: "panicked".into(),
+                message: format!("the command panicked: {what}"),
+            }
+        }
+    }
+}
 
 pub struct ServerHandle {
     addr: SocketAddr,
@@ -58,15 +113,20 @@ pub fn serve(host: DaemonHost, bind: SocketAddr, token: String) -> io::Result<Se
     let addr = listener.local_addr()?;
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
+    let preauth = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     std::thread::spawn(move || {
         for conn in listener.incoming() {
             if flag.load(Ordering::SeqCst) {
                 break;
             }
             let Ok(stream) = conn else { continue };
+            // Over the limit of connections that have not authenticated: drop it.
+            let Some(slot) = PreauthSlot::take(&preauth) else {
+                continue;
+            };
             let (host, token) = (host.clone(), token.clone());
             std::thread::spawn(move || {
-                let _ = connection(stream, host, token);
+                let _ = connection(stream, host, token, slot);
             });
         }
     });
@@ -94,11 +154,15 @@ fn connection(
     stream: TcpStream,
     host: DaemonHost,
     token: String,
+    slot: PreauthSlot,
 ) -> Result<(), tungstenite::Error> {
     stream.set_nodelay(true).ok();
+    // The upgrade must arrive in time, and a stalled reader must not pin us.
+    stream.set_read_timeout(Some(HELLO_WITHIN)).ok();
+    stream.set_write_timeout(Some(WRITE_TIMEOUT)).ok();
     let config = WebSocketConfig::default()
-        .max_message_size(Some(MAX_MESSAGE))
-        .max_frame_size(Some(MAX_MESSAGE));
+        .max_message_size(Some(MAX_PRE_HELLO))
+        .max_frame_size(Some(MAX_PRE_HELLO));
     let mut ws = tungstenite::accept_with_config(stream, Some(config))
         .map_err(|e| tungstenite::Error::Io(io::Error::other(e.to_string())))?;
     ws.get_mut()
@@ -118,6 +182,7 @@ fn connection(
         &mut ptys,
         started,
         conn,
+        slot,
     );
     for (_, (agent_id, gen)) in ptys.drain() {
         let _ = api::detach_pane(&host, api::DetachPaneArgs { agent_id, gen });
@@ -125,6 +190,7 @@ fn connection(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     ws: &mut WebSocket<TcpStream>,
     host: &DaemonHost,
@@ -134,7 +200,9 @@ fn run(
     ptys: &mut HashMap<u32, (String, u64)>,
     started: Instant,
     conn: u64,
+    slot: PreauthSlot,
 ) -> Result<(), tungstenite::Error> {
+    let mut slot = Some(slot);
     loop {
         // Everything queued for this client goes out first.
         loop {
@@ -181,7 +249,15 @@ fn run(
                         continue;
                     }
                 };
-                match session.on_frame(frame) {
+                let outcome = session.on_frame(frame);
+                if session.ready() && slot.take().is_some() {
+                    // Authenticated: give the slot back and allow large calls.
+                    ws.set_config(|c| {
+                        c.max_message_size = Some(MAX_MESSAGE);
+                        c.max_frame_size = Some(MAX_MESSAGE);
+                    });
+                }
+                match outcome {
                     Outcome::Reply(f) => send_frame(ws, &f)?,
                     Outcome::Close(f) => {
                         let _ = send_frame(ws, &f);
@@ -235,14 +311,7 @@ fn act(
             let (host, out) = (host.clone(), out.clone());
             // A call may take long (git, a login): never hold up the socket.
             std::thread::spawn(move || {
-                let frame = match api::dispatch(&host, &method, args) {
-                    Ok(ok) => ServerFrame::Result { id, ok },
-                    Err(e) => ServerFrame::Error {
-                        id: Some(id),
-                        code: e.code,
-                        message: e.message,
-                    },
-                };
+                let frame = guarded(id, || api::dispatch(&host, &method, args));
                 out.push(Out::Frame(frame));
             });
         }
@@ -307,5 +376,28 @@ fn act(
             }
             out.push(Out::Frame(ServerFrame::PtyClosed { id }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panicking_command_answers_with_an_error_instead_of_hanging_the_caller() {
+        let f = guarded(7, || panic!("boom"));
+        let ServerFrame::Error { id, code, message } = f else {
+            panic!("expected an error frame")
+        };
+        assert_eq!((id, code.as_str()), (Some(7), "panicked"));
+        assert!(message.contains("boom"), "{message}");
+        let ok = guarded(8, || Ok(serde_json::json!(1)));
+        assert_eq!(
+            ok,
+            ServerFrame::Result {
+                id: 8,
+                ok: serde_json::json!(1)
+            }
+        );
     }
 }

@@ -413,3 +413,80 @@ fn two_clients_on_one_agent_both_get_its_terminal_output() {
         );
     }
 }
+
+/// True when the server closed the connection, false when it just stayed quiet.
+fn closed_by_server(ws: &mut WebSocket<TcpStream>) -> bool {
+    ws.get_mut()
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    loop {
+        match ws.read() {
+            Ok(Message::Close(_)) => return true,
+            Ok(_) => continue,
+            Err(tungstenite::Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return false
+            }
+            Err(_) => return true,
+        }
+    }
+}
+
+#[test]
+fn a_big_message_before_hello_is_refused() {
+    let f = fx();
+    let stream = TcpStream::connect(f.handle.addr()).unwrap();
+    let (mut ws, _) = tungstenite::client(format!("ws://{}", f.handle.addr()), stream).unwrap();
+    // Nobody has proved they know the token: the server will not buffer megabytes for them.
+    let _ = ws.send(Message::Text("x".repeat(200_000).into()));
+    assert!(
+        closed_by_server(&mut ws),
+        "server kept a connection that sent 200 kB before hello"
+    );
+}
+
+#[test]
+fn a_big_message_is_fine_after_hello() {
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    // A pasted image travels as base64 in a call: far over the pre-hello limit.
+    let big = "y".repeat(2_000_000);
+    let ServerFrame::Error { id, code, .. } = c.call(7, "no_such_method", json!({"data": big}))
+    else {
+        panic!("expected an error answer")
+    };
+    assert_eq!((id, code.as_str()), (Some(7), "not_found"));
+}
+
+#[test]
+fn only_so_many_unauthenticated_connections_are_held() {
+    use hmux_daemon::server::MAX_PREAUTH;
+    use std::io::Read;
+    let f = fx();
+    // Raw sockets that never speak: each would otherwise hold a thread forever.
+    let held: Vec<TcpStream> = (0..MAX_PREAUTH)
+        .map(|_| TcpStream::connect(f.handle.addr()).unwrap())
+        .collect();
+    std::thread::sleep(Duration::from_millis(300));
+    let mut extra = TcpStream::connect(f.handle.addr()).unwrap();
+    extra
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut b = [0u8; 1];
+    assert!(
+        matches!(extra.read(&mut b), Ok(0) | Err(_)) && {
+            // EOF or reset, not a timeout
+            extra.read(&mut b).map(|n| n == 0).unwrap_or(true)
+        },
+        "the connection over the limit should be closed at once"
+    );
+    drop(held);
+    std::thread::sleep(Duration::from_millis(500));
+    let mut c = Client::connect(f.handle.addr());
+    c.hello(); // slots free again
+}
