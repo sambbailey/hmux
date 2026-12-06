@@ -54,7 +54,7 @@ fn fx() -> Fx {
     let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
     let poller = Arc::new(hmux_runtime::usage_poller::Poller::new(core.clone()));
     let state = Arc::new(AppState::new(core, tmux));
-    let host = DaemonHost::new(state, poller, None);
+    let host = DaemonHost::new(state, poller);
     let handle = serve(host.clone(), "127.0.0.1:0".parse().unwrap(), TOKEN.into()).unwrap();
     Fx {
         handle,

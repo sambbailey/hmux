@@ -1,6 +1,6 @@
 //! The daemon's [`Host`]: no window, events go to the connected clients.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use hmux_runtime::app_state::AppState;
 use hmux_runtime::host::Host;
@@ -14,22 +14,23 @@ use crate::hub::Hub;
 pub struct DaemonHost {
     state: Arc<AppState>,
     poller: Arc<Poller>,
-    engine: Option<TicketEngine>,
+    /// Set once the board opens; the engine itself needs this host.
+    engine: Arc<OnceLock<TicketEngine>>,
     hub: Arc<Hub>,
 }
 
 impl DaemonHost {
-    pub fn new(
-        state: Arc<AppState>,
-        poller: Arc<Poller>,
-        engine: Option<TicketEngine>,
-    ) -> DaemonHost {
+    pub fn new(state: Arc<AppState>, poller: Arc<Poller>) -> DaemonHost {
         DaemonHost {
             state,
             poller,
-            engine,
+            engine: Arc::new(OnceLock::new()),
             hub: Arc::new(Hub::default()),
         }
+    }
+
+    pub fn set_engine(&self, engine: TicketEngine) {
+        let _ = self.engine.set(engine);
     }
 
     pub fn hub(&self) -> &Arc<Hub> {
@@ -47,7 +48,7 @@ impl Host for DaemonHost {
     }
 
     fn ticket_engine(&self) -> Option<&TicketEngine> {
-        self.engine.as_ref()
+        self.engine.get()
     }
 
     fn poller(&self) -> &Arc<Poller> {

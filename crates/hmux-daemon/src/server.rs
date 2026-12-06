@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hmux_runtime::api;
-use hmux_runtime::host::Host;
 use hmux_runtime::pty_stream::PtyOut;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
