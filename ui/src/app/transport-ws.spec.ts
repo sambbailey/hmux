@@ -1,0 +1,185 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ConnState } from './transport';
+import { WsTransport, WebSocketLike } from './transport-ws';
+
+class FakeSocket implements WebSocketLike {
+  static all: FakeSocket[] = [];
+  binaryType = 'blob';
+  readyState = 0;
+  sent: string[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((e: { data: string | ArrayBuffer }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  constructor(public url: string) {
+    FakeSocket.all.push(this);
+  }
+  send(d: string) {
+    this.sent.push(d);
+  }
+  close() {
+    this.readyState = 3;
+    this.onclose?.();
+  }
+  // helpers
+  open() {
+    this.readyState = 1;
+    this.onopen?.();
+  }
+  text(o: object) {
+    this.onmessage?.({ data: JSON.stringify(o) });
+  }
+  bytes(id: number, ...b: number[]) {
+    const buf = new Uint8Array(4 + b.length);
+    new DataView(buf.buffer).setUint32(0, id);
+    buf.set(b, 4);
+    this.onmessage?.({ data: buf.buffer });
+  }
+  drop() {
+    this.readyState = 3;
+    this.onclose?.();
+  }
+  frames() {
+    return this.sent.map((s) => JSON.parse(s));
+  }
+}
+
+const welcome = { type: 'welcome', protocol: 1, daemon_version: '9' };
+
+function make(extra: object = {}) {
+  FakeSocket.all = [];
+  const t = new WsTransport({
+    url: 'ws://127.0.0.1:1',
+    token: 'tok',
+    socketFactory: (u) => new FakeSocket(u),
+    backoffMs: (n) => 100 * 2 ** n,
+    ...extra,
+  });
+  return t;
+}
+const sock = (i = -1) => FakeSocket.all.at(i)!;
+async function ready(t: WsTransport) {
+  t.connect();
+  sock().open();
+  sock().text(welcome);
+  await Promise.resolve();
+}
+
+describe('WsTransport', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('says hello with the protocol and token, and holds calls until welcome', async () => {
+    const t = make();
+    t.connect();
+    const p = t.call<string>('app_thing', { a: 1 });
+    sock().open();
+    expect(sock().frames()).toEqual([{ type: 'hello', protocol: 1, token: 'tok', client: 'hmux-app' }]);
+    sock().text(welcome);
+    await Promise.resolve();
+    const call = sock().frames()[1];
+    expect(call).toEqual({ type: 'call', id: expect.any(Number), method: 'app_thing', args: { a: 1 } });
+    sock().text({ type: 'result', id: call.id, ok: 'fine' });
+    await expect(p).resolves.toBe('fine');
+  });
+
+  it('rejects a failed call with its message', async () => {
+    const t = make();
+    await ready(t);
+    const p = t.call('x');
+    sock().text({ type: 'error', id: sock().frames()[1].id, code: 'failed', message: 'nope' });
+    await expect(p).rejects.toBe('nope');
+  });
+
+  it('a version mismatch surfaces the server message and does not retry', async () => {
+    const t = make();
+    const states: ConnState[] = [];
+    t.state$.subscribe((s) => states.push(s));
+    t.connect();
+    const p = t.call('x');
+    sock().open();
+    sock().text({ type: 'error', id: null, code: 'protocol', message: 'daemon speaks protocol 2' });
+    sock().drop();
+    await expect(p).rejects.toBe('daemon speaks protocol 2');
+    vi.advanceTimersByTime(60_000);
+    expect(FakeSocket.all.length).toBe(1);
+    expect(states.at(-1)).toBe('offline');
+    await expect(t.call('y')).rejects.toBe('daemon speaks protocol 2');
+  });
+
+  it('subscribes once and fans events out until unlistened', async () => {
+    const t = make();
+    await ready(t);
+    const a = vi.fn();
+    const b = vi.fn();
+    const offA = await t.on('acp-blocks', a);
+    await t.on('acp-blocks', b);
+    expect(sock().frames().filter((f) => f.type === 'subscribe').length).toBe(1);
+    sock().text({ type: 'event', event: 'acp-blocks', data: { n: 1 } });
+    offA();
+    sock().text({ type: 'event', event: 'acp-blocks', data: { n: 2 } });
+    expect(a.mock.calls).toEqual([[{ n: 1 }]]);
+    expect(b.mock.calls).toEqual([[{ n: 1 }], [{ n: 2 }]]);
+  });
+
+  it('reconnects with growing backoff, re-subscribes and signals a resync', async () => {
+    const t = make();
+    const states: ConnState[] = [];
+    t.state$.subscribe((s) => states.push(s));
+    const resync = vi.fn();
+    t.resync$.subscribe(resync);
+    await ready(t);
+    await t.on('e', vi.fn());
+    const inflight = t.call('slow');
+    sock().drop();
+    await expect(inflight).rejects.toBe('connection lost');
+    expect(states.at(-1)).toBe('reconnecting');
+    vi.advanceTimersByTime(99);
+    expect(FakeSocket.all.length).toBe(1);
+    vi.advanceTimersByTime(1);
+    expect(FakeSocket.all.length).toBe(2);
+    sock().drop(); // second attempt fails before opening: wait longer
+    vi.advanceTimersByTime(199);
+    expect(FakeSocket.all.length).toBe(2);
+    vi.advanceTimersByTime(1);
+    expect(FakeSocket.all.length).toBe(3);
+    sock().open();
+    sock().text(welcome);
+    await Promise.resolve();
+    expect(sock().frames().map((f) => f.type)).toEqual(['hello', 'subscribe']);
+    expect(states.at(-1)).toBe('connected');
+    expect(resync).toHaveBeenCalledTimes(1);
+  });
+
+  it('delivers terminal bytes once and in order across a reconnect', async () => {
+    const t = make();
+    await ready(t);
+    const got: number[] = [];
+    const p = t.openPty('a1', 80, 24, (b) => got.push(...b));
+    const open = sock().frames().find((f) => f.type === 'pty_open');
+    expect(open).toEqual({ type: 'pty_open', id: expect.any(Number), agent_id: 'a1', cols: 80, rows: 24 });
+    sock().text({ type: 'pty_opened', id: open.id, generation: 7 });
+    const h = await p;
+    expect(h.gen).toBe(7);
+    sock().bytes(open.id, 1, 2);
+    const old = sock();
+    old.drop();
+    old.bytes(open.id, 99); // a late frame from the dead socket is ignored
+    vi.advanceTimersByTime(100);
+    sock().open();
+    sock().text(welcome);
+    await Promise.resolve();
+    const reopen = sock().frames().find((f) => f.type === 'pty_open');
+    expect(reopen.id).toBe(open.id);
+    sock().text({ type: 'pty_opened', id: open.id, generation: 8 });
+    sock().bytes(open.id, 3, 4);
+    expect(got).toEqual([1, 2, 3, 4]);
+    await h.write('ls\n');
+    await h.resize(100, 30);
+    await h.close();
+    expect(sock().frames().slice(-3)).toEqual([
+      { type: 'pty_input', id: open.id, data: 'ls\n' },
+      { type: 'pty_resize', id: open.id, cols: 100, rows: 30 },
+      { type: 'pty_close', id: open.id },
+    ]);
+  });
+});

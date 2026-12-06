@@ -1,10 +1,11 @@
 import { Injectable } from '@angular/core';
-import { Channel, invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import type { FileDropEvent } from './drop';
 import type { ThemeId } from './theme';
 import { ask, open } from '@tauri-apps/plugin-dialog';
+import { PtyHandle, Transport } from './transport';
+import { TauriTransport } from './transport-tauri';
 
 /**
  * `claude` runs Claude Code in a terminal; `shell` is a plain login shell
@@ -750,6 +751,18 @@ type Unlisten = () => void;
 
 @Injectable({ providedIn: 'root' })
 export class HmuxApi {
+  private readonly ptys = new Map<string, PtyHandle>();
+  private readonly latestPty = new Map<string, PtyHandle>();
+
+  /** The runtime this API talks to: the app's own unless made `over` a remote's. */
+  protected t: Transport = new TauriTransport();
+
+  static over(t: Transport): HmuxApi {
+    const api = new HmuxApi();
+    api.t = t;
+    return api;
+  }
+
   appVersion(): Promise<string> {
     return invoke<string>('app_version');
   }
@@ -757,39 +770,39 @@ export class HmuxApi {
     return invoke<AppFlavor>('app_flavor');
   }
   getState(): Promise<StateDto> {
-    return invoke<StateDto>('get_state');
+    return this.t.call<StateDto>('get_state');
   }
   createWorkspace(name: string, path: string): Promise<WorkspaceDto> {
-    return invoke<WorkspaceDto>('create_workspace', { name, path });
+    return this.t.call<WorkspaceDto>('create_workspace', { name, path });
   }
   /** Select a workspace (persisted); the backend focuses its last agent. */
   selectWorkspace(workspaceId: string): Promise<void> {
-    return invoke('select_workspace', { workspaceId });
+    return this.t.call('select_workspace', { workspaceId });
   }
   renameWorkspace(workspaceId: string, name: string): Promise<WorkspaceDto> {
-    return invoke<WorkspaceDto>('rename_workspace', { workspaceId, name });
+    return this.t.call<WorkspaceDto>('rename_workspace', { workspaceId, name });
   }
   reorderWorkspaces(ids: string[]): Promise<void> {
-    return invoke('reorder_workspaces', { ids });
+    return this.t.call('reorder_workspaces', { ids });
   }
   /** Replaces the workspace's split groups; the backend validates them. */
   setGroups(workspaceId: string, groups: GroupDto[]): Promise<void> {
-    return invoke('set_groups', { workspaceId, groups });
+    return this.t.call('set_groups', { workspaceId, groups });
   }
   /** Stops and kills its agents; files on disk are untouched. */
   removeWorkspace(workspaceId: string): Promise<void> {
-    return invoke('remove_workspace', { workspaceId });
+    return this.t.call('remove_workspace', { workspaceId });
   }
   revealWorkspace(workspaceId: string): Promise<void> {
     return invoke('reveal_workspace', { workspaceId });
   }
   /** Save an image pasted into a Claude tab (base64); resolves to its file path. */
   savePastedImage(data: string, mime: string): Promise<string> {
-    return invoke('save_pasted_image', { data, mime });
+    return this.t.call('save_pasted_image', { data, mime });
   }
   /** A data: URL of an attached png/jpeg/gif/webp, for its thumbnail. */
   imagePreview(path: string): Promise<string> {
-    return invoke('image_preview', { path });
+    return this.t.call('image_preview', { path });
   }
   /** Opens an http(s) or mailto link in the default browser. */
   openUrl(url: string): Promise<void> {
@@ -807,8 +820,8 @@ export class HmuxApi {
   }
   createAgent(workspaceId: string, name?: string, kind: NewAgentKind = 'claude'): Promise<AgentDto> {
     return kind === 'cursor'
-      ? invoke<AgentDto>('create_agent', { workspaceId, name, kind: 'acp', acpAgent: 'cursor' })
-      : invoke<AgentDto>('create_agent', { workspaceId, name, kind });
+      ? this.t.call<AgentDto>('create_agent', { workspaceId, name, kind: 'acp', acpAgent: 'cursor' })
+      : this.t.call<AgentDto>('create_agent', { workspaceId, name, kind });
   }
   async attachPane(
     agentId: string,
@@ -816,162 +829,167 @@ export class HmuxApi {
     rows: number,
     onData: (bytes: Uint8Array) => void,
   ): Promise<number> {
-    const channel = new Channel<ArrayBuffer | number[]>();
-    channel.onmessage = (msg) => {
-      onData(msg instanceof Uint8Array ? msg : new Uint8Array(msg));
-    };
+    const handle = await this.t.openPty(agentId, cols, rows, onData);
+    this.ptys.set(`${agentId}:${handle.gen}`, handle);
+    this.latestPty.set(agentId, handle);
     // The attach generation: pass it back to detachPane.
-    return invoke<number>('attach_pane', { agentId, cols, rows, onData: channel });
+    return handle.gen;
   }
   writePane(agentId: string, data: string): Promise<void> {
-    return invoke('write_pane', { agentId, data });
+    const h = this.latestPty.get(agentId);
+    return h ? h.write(data) : this.t.call('write_pane', { agentId, data });
   }
   resizePane(agentId: string, cols: number, rows: number): Promise<void> {
-    return invoke('resize_pane', { agentId, cols, rows });
+    const h = this.latestPty.get(agentId);
+    return h ? h.resize(cols, rows) : this.t.call('resize_pane', { agentId, cols, rows });
   }
   /** Detach attach `gen` only; a stale generation is ignored by the backend. */
   detachPane(agentId: string, gen: number): Promise<void> {
-    return invoke('detach_pane', { agentId, gen });
+    const key = `${agentId}:${gen}`;
+    const h = this.ptys.get(key);
+    this.ptys.delete(key);
+    if (this.latestPty.get(agentId) === h) this.latestPty.delete(agentId);
+    return h ? h.close() : this.t.call('detach_pane', { agentId, gen });
   }
   setFocusedAgent(agentId: string | null): Promise<void> {
-    return invoke('set_focused_agent', { agentId });
+    return this.t.call('set_focused_agent', { agentId });
   }
   /** The board or Settings covers the tabs: alerts treat the pane under it as unfocused. */
   setOverlayOpen(open: boolean): Promise<void> {
-    return invoke('set_overlay_open', { open });
+    return this.t.call('set_overlay_open', { open });
   }
   stopAgent(agentId: string): Promise<void> {
-    return invoke('stop_agent', { agentId });
+    return this.t.call('stop_agent', { agentId });
   }
   removeAgent(agentId: string): Promise<void> {
-    return invoke('remove_agent', { agentId });
+    return this.t.call('remove_agent', { agentId });
   }
   /** Record the user's model choice (`null` = Claude Code's default); emits `agent-model`. */
   setModelChoice(agentId: string, choice: string | null): Promise<void> {
-    return invoke<void>('set_model_choice', { agentId, choice });
+    return this.t.call<void>('set_model_choice', { agentId, choice });
   }
   renameAgent(agentId: string, name: string): Promise<AgentDto> {
-    return invoke<AgentDto>('rename_agent', { agentId, name });
+    return this.t.call<AgentDto>('rename_agent', { agentId, name });
   }
   restartAgent(agentId: string): Promise<void> {
-    return invoke('restart_agent', { agentId });
+    return this.t.call('restart_agent', { agentId });
   }
   /** Type `text` into the agent's lead pane without pressing Enter. */
   prefillLead(agentId: string, text: string): Promise<void> {
-    return invoke('prefill_lead', { agentId, text });
+    return this.t.call('prefill_lead', { agentId, text });
   }
   /** Send a prompt to a Claude (ACP) tab, starting its adapter if needed. */
   acpPrompt(agentId: string, text: string, files: string[] = []): Promise<void> {
-    return invoke('acp_prompt', { agentId, text, files });
+    return this.t.call('acp_prompt', { agentId, text, files });
   }
   /** Cancel a Claude tab's running turn (answers an open permission card as cancelled). */
   /** Stops the turn; queued messages stay queued. */
   acpCancel(agentId: string): Promise<void> {
-    return invoke('acp_cancel', { agentId });
+    return this.t.call('acp_cancel', { agentId });
   }
   acpQueue(agentId: string): Promise<AcpQueued[]> {
-    return invoke('acp_queue', { agentId });
+    return this.t.call('acp_queue', { agentId });
   }
   /** Takes a queued message out (to edit or drop it); null if it already went. */
   acpUnqueue(agentId: string, id: number): Promise<AcpQueued | null> {
-    return invoke('acp_unqueue', { agentId, id });
+    return this.t.call('acp_unqueue', { agentId, id });
   }
   /** Stops the running turn and sends this queued message next. */
   acpSendNow(agentId: string, id: number): Promise<void> {
-    return invoke('acp_send_now', { agentId, id });
+    return this.t.call('acp_send_now', { agentId, id });
   }
   acpPermission(agentId: string, requestId: string, optionId: string): Promise<void> {
-    return invoke('acp_permission', { agentId, requestId, optionId });
+    return this.t.call('acp_permission', { agentId, requestId, optionId });
   }
   /** Answer a Claude tab's open question card: Submit (`accept`) or Skip (`decline`). */
   acpAnswerQuestion(agentId: string, requestId: string, action: 'accept' | 'decline', content?: QuestionContent): Promise<void> {
-    return invoke('acp_answer_question', { agentId, requestId, action, content: content ?? null });
+    return this.t.call('acp_answer_question', { agentId, requestId, action, content: content ?? null });
   }
   /** A Claude tab's conversation from block `from`. */
   acpBlocks(agentId: string, from: number): Promise<AcpBlocksPage> {
-    return invoke<AcpBlocksPage>('acp_blocks', { agentId, from });
+    return this.t.call<AcpBlocksPage>('acp_blocks', { agentId, from });
   }
   /** Load a Claude tab's stored conversation (after a relaunch) without a prompt; false = nothing to resume. */
   acpResume(agentId: string): Promise<boolean> {
-    return invoke<boolean>('acp_resume', { agentId });
+    return this.t.call<boolean>('acp_resume', { agentId });
   }
   /** The hmux-owned subagents of a Claude tab, oldest first. */
   acpSubagents(agentId: string): Promise<AcpSubagentDto[]> {
-    return invoke<AcpSubagentDto[]>('acp_subagents', { agentId });
+    return this.t.call<AcpSubagentDto[]>('acp_subagents', { agentId });
   }
   /** A Claude tab's background tasks, oldest first. */
   acpBgTasks(agentId: string): Promise<BgTaskDto[]> {
-    return invoke<BgTaskDto[]>('acp_bg_tasks', { agentId });
+    return this.t.call<BgTaskDto[]>('acp_bg_tasks', { agentId });
   }
   /** Output of a background task from byte `fromOffset`. */
   acpBgTaskOutput(agentId: string, taskId: string, fromOffset: number): Promise<BgOutputDto> {
-    return invoke<BgOutputDto>('acp_bg_task_output', { agentId, taskId, fromOffset });
+    return this.t.call<BgOutputDto>('acp_bg_task_output', { agentId, taskId, fromOffset });
   }
   /** Stop a running background task (ends its shell). */
   acpBgTaskStop(agentId: string, taskId: string): Promise<void> {
-    return invoke<void>('acp_bg_task_stop', { agentId, taskId });
+    return this.t.call<void>('acp_bg_task_stop', { agentId, taskId });
   }
   /** The shared task list of the team a Claude tab leads. */
   acpTeamTasks(agentId: string): Promise<TeamTaskDto[]> {
-    return invoke<TeamTaskDto[]>('acp_team_tasks', { agentId });
+    return this.t.call<TeamTaskDto[]>('acp_team_tasks', { agentId });
   }
   /** Delete a subagent (by id or name). */
   acpRemoveSubagent(leadId: string, who: string): Promise<void> {
-    return invoke<void>('acp_remove_subagent', { leadId, who });
+    return this.t.call<void>('acp_remove_subagent', { leadId, who });
   }
   acpState(agentId: string): Promise<AcpTabState> {
-    return invoke<AcpTabState>('acp_state', { agentId });
+    return this.t.call<AcpTabState>('acp_state', { agentId });
   }
   /** Open a Terminal tab running the user's Claude Code, to log in. */
   acpLogin(workspaceId: string, acpAgent?: 'claude' | 'cursor'): Promise<AgentDto> {
-    return invoke<AgentDto>('acp_login', { workspaceId, acpAgent });
+    return this.t.call<AgentDto>('acp_login', { workspaceId, acpAgent });
   }
   /** Whether `cursor-agent` is logged in (rejects when it isn't installed). */
   cursorAuthStatus(): Promise<boolean> {
-    return invoke<boolean>('cursor_auth_status');
+    return this.t.call<boolean>('cursor_auth_status');
   }
   /** The models `cursor-agent models` offers; rejects with `not_installed`, `not_logged_in` or `failed`. */
   cursorModels(): Promise<CursorModelDto[]> {
-    return invoke<CursorModelDto[]>('cursor_models');
+    return this.t.call<CursorModelDto[]>('cursor_models');
   }
   /** Commands Claude Code advertises for this tab (empty until its adapter starts). */
   acpCommands(agentId: string): Promise<AcpCommand[]> {
-    return invoke<AcpCommand[]>('acp_commands', { agentId });
+    return this.t.call<AcpCommand[]>('acp_commands', { agentId });
   }
   /** Session config options (model, effort) the adapter reported; empty until it starts. */
   acpConfig(agentId: string): Promise<AcpConfigOption[]> {
-    return invoke<AcpConfigOption[]>('acp_config', { agentId });
+    return this.t.call<AcpConfigOption[]>('acp_config', { agentId });
   }
   /** Set a config option (model, effort); rejects while the tab is busy. */
   acpSetConfig(agentId: string, configId: string, value: string): Promise<void> {
-    return invoke<void>('acp_set_config', { agentId, configId, value });
+    return this.t.call<void>('acp_set_config', { agentId, configId, value });
   }
   /** Restart a Claude tab's adapter so it picks up a changed login or settings. */
   /** The text of the tab's newest assistant message, or null. */
   acpLastReply(agentId: string): Promise<string | null> {
-    return invoke<string | null>('acp_last_reply', { agentId });
+    return this.t.call<string | null>('acp_last_reply', { agentId });
   }
   /** Replace the tab's session with a fresh one seeded with `brief`. */
   acpRollover(agentId: string, brief: string): Promise<void> {
-    return invoke<void>('acp_rollover', { agentId, brief });
+    return this.t.call<void>('acp_rollover', { agentId, brief });
   }
   /** Skip the auto-compact after this tab's next turn (a handoff brief). */
   acpHoldAutoCompact(agentId: string): Promise<void> {
-    return invoke<void>('acp_hold_auto_compact', { agentId });
+    return this.t.call<void>('acp_hold_auto_compact', { agentId });
   }
   acpReload(agentId: string): Promise<void> {
-    return invoke<void>('acp_reload', { agentId });
+    return this.t.call<void>('acp_reload', { agentId });
   }
   /** Whether Claude Code is logged in, and as whom. Rust reloads the Claude tabs if the account changed since the last call. */
   authStatus(): Promise<AuthStatus> {
-    return invoke<AuthStatus>('acp_auth_status');
+    return this.t.call<AuthStatus>('acp_auth_status');
   }
   /** Log Claude Code in; `needs_terminal` means a Terminal tab was opened to finish it. */
   authLogin(): Promise<LoginOutcome> {
-    return invoke<LoginOutcome>('acp_auth_login');
+    return this.t.call<LoginOutcome>('acp_auth_login');
   }
   authLogout(): Promise<void> {
-    return invoke<void>('acp_auth_logout');
+    return this.t.call<void>('acp_auth_logout');
   }
   /** Files dragged over / dropped on the window (paths; Tauri takes the drop from the page). */
   onFileDrop(cb: (e: FileDropEvent) => void): Promise<Unlisten> {
@@ -1015,141 +1033,141 @@ export class HmuxApi {
   }
   /** Rows of a background subagent's transcript from byte `fromOffset`. */
   subagentTranscript(agentId: string, subId: string, fromOffset: number): Promise<TranscriptChunk> {
-    return invoke<TranscriptChunk>('subagent_transcript', { agentId, subId, fromOffset });
+    return this.t.call<TranscriptChunk>('subagent_transcript', { agentId, subId, fromOffset });
   }
   /** Show a teammate (`paneId`) in the lead's terminal; `null` returns to the lead. */
   focusTeammate(agentId: string, paneId: string | null): Promise<void> {
-    return invoke('focus_teammate', { agentId, paneId });
+    return this.t.call('focus_teammate', { agentId, paneId });
   }
   /** Tell the backend whether macOS is dark (new Claude Code tabs launch with a matching theme). */
   setSystemDark(dark: boolean): Promise<void> {
-    return invoke<void>('set_system_dark', { dark });
+    return this.t.call<void>('set_system_dark', { dark });
   }
   getSettings(): Promise<SettingsDto> {
-    return invoke<SettingsDto>('get_settings');
+    return this.t.call<SettingsDto>('get_settings');
   }
   /** Validates and saves; rejects with a string error when invalid. */
   updateSettings(settings: SettingsDto): Promise<SettingsDto> {
-    return invoke<SettingsDto>('update_settings', { settings });
+    return this.t.call<SettingsDto>('update_settings', { settings });
   }
   /** Git state of the workspace's main checkout; null when not a repo. */
   gitStatus(workspaceId: string): Promise<GitStatusDto | null> {
-    return invoke<GitStatusDto | null>('git_status', { workspaceId });
+    return this.t.call<GitStatusDto | null>('git_status', { workspaceId });
   }
   /** Unpushed commits, newest first (at most `limit`) and the total. */
   gitLog(workspaceId: string, limit: number): Promise<GitLogDto> {
-    return invoke<GitLogDto>('git_log', { workspaceId, limit });
+    return this.t.call<GitLogDto>('git_log', { workspaceId, limit });
   }
   /** All branches, tags and the newest `limit` commits; null when not a repo. */
   gitGraph(workspaceId: string, limit: number): Promise<GraphDto | null> {
-    return invoke<GraphDto | null>('git_graph', { workspaceId, limit });
+    return this.t.call<GraphDto | null>('git_graph', { workspaceId, limit });
   }
   /** Files one commit changed (against its first parent). */
   gitCommitFiles(workspaceId: string, hash: string): Promise<FileChangeDto[]> {
-    return invoke<FileChangeDto[]>('git_commit_files', { workspaceId, hash });
+    return this.t.call<FileChangeDto[]>('git_commit_files', { workspaceId, hash });
   }
   gitLastCommit(workspaceId: string): Promise<LastCommitDto | null> {
-    return invoke<LastCommitDto | null>('git_last_commit', { workspaceId });
+    return this.t.call<LastCommitDto | null>('git_last_commit', { workspaceId });
   }
   /** Undo the last commit (still `hash`, unpushed); its changes stay in the files. */
   gitUndoCommit(workspaceId: string, hash: string): Promise<UndoDto> {
-    return invoke<UndoDto>('git_undo_commit', { workspaceId, hash });
+    return this.t.call<UndoDto>('git_undo_commit', { workspaceId, hash });
   }
   gitRedoCommit(workspaceId: string, hash: string): Promise<void> {
-    return invoke<void>('git_redo_commit', { workspaceId, hash });
+    return this.t.call<void>('git_redo_commit', { workspaceId, hash });
   }
   /** Fold `paths` (may be none) and `message` into the last, unpushed commit. */
   gitAmend(workspaceId: string, paths: string[], message: string): Promise<void> {
-    return invoke<void>('git_amend', { workspaceId, paths, message });
+    return this.t.call<void>('git_amend', { workspaceId, paths, message });
   }
   gitFetch(workspaceId: string): Promise<void> {
-    return invoke<void>('git_fetch', { workspaceId });
+    return this.t.call<void>('git_fetch', { workspaceId });
   }
   /** Fast-forward only; resolves to how many commits came in. */
   gitPull(workspaceId: string): Promise<number> {
-    return invoke<number>('git_pull', { workspaceId });
+    return this.t.call<number>('git_pull', { workspaceId });
   }
   /** Delete a local branch; resolves to its tip, for Undo. */
   gitDeleteBranch(workspaceId: string, name: string): Promise<string> {
-    return invoke('git_delete_branch', { workspaceId, name });
+    return this.t.call('git_delete_branch', { workspaceId, name });
   }
   /** Delete several local branches; each result is its tip (for Undo) or an error. */
   gitDeleteBranches(workspaceId: string, names: string[]): Promise<BranchDeleteResult[]> {
-    return invoke('git_delete_branches', { workspaceId, names });
+    return this.t.call('git_delete_branches', { workspaceId, names });
   }
   gitStashList(workspaceId: string): Promise<StashDto[]> {
-    return invoke<StashDto[]>('git_stash_list', { workspaceId });
+    return this.t.call<StashDto[]>('git_stash_list', { workspaceId });
   }
   /** Apply (keeps the stash) or pop; conflicts are a result and the stash is kept. */
   gitStashApply(workspaceId: string, hash: string, pop: boolean): Promise<MergeResultDto> {
-    return invoke<MergeResultDto>('git_stash_apply', { workspaceId, hash, pop });
+    return this.t.call<MergeResultDto>('git_stash_apply', { workspaceId, hash, pop });
   }
   gitStashDrop(workspaceId: string, hash: string): Promise<void> {
-    return invoke<void>('git_stash_drop', { workspaceId, hash });
+    return this.t.call<void>('git_stash_drop', { workspaceId, hash });
   }
   gitMergePreview(workspaceId: string, source: string): Promise<MergePreviewDto> {
-    return invoke<MergePreviewDto>('git_merge_preview', { workspaceId, source });
+    return this.t.call<MergePreviewDto>('git_merge_preview', { workspaceId, source });
   }
   /** Conflicts are a result, not an error; git's refusals reject. */
   gitMergeBranch(workspaceId: string, source: string): Promise<MergeResultDto> {
-    return invoke<MergeResultDto>('git_merge_branch', { workspaceId, source });
+    return this.t.call<MergeResultDto>('git_merge_branch', { workspaceId, source });
   }
   /** Conflicted files of a merge still in progress; null when none. */
   gitMergeStatus(workspaceId: string): Promise<string[] | null> {
-    return invoke<string[] | null>('git_merge_status', { workspaceId });
+    return this.t.call<string[] | null>('git_merge_status', { workspaceId });
   }
   gitMergeAbort(workspaceId: string): Promise<void> {
-    return invoke<void>('git_merge_abort', { workspaceId });
+    return this.t.call<void>('git_merge_abort', { workspaceId });
   }
   gitRenameBranch(workspaceId: string, old: string, name: string): Promise<void> {
-    return invoke<void>('git_rename_branch', { workspaceId, old, new: name });
+    return this.t.call<void>('git_rename_branch', { workspaceId, old, new: name });
   }
   /** `git push <remote> --delete`; `name` is the remote-tracking name (`origin/feat/x`). */
   gitDeleteRemoteBranch(workspaceId: string, name: string): Promise<void> {
-    return invoke<void>('git_delete_remote_branch', { workspaceId, name });
+    return this.t.call<void>('git_delete_remote_branch', { workspaceId, name });
   }
   gitRestoreBranch(workspaceId: string, name: string, hash: string): Promise<void> {
-    return invoke('git_restore_branch', { workspaceId, name, hash });
+    return this.t.call('git_restore_branch', { workspaceId, name, hash });
   }
   gitSwitchBranch(workspaceId: string, name: string, create: boolean): Promise<void> {
-    return invoke<void>('git_switch_branch', { workspaceId, name, create });
+    return this.t.call<void>('git_switch_branch', { workspaceId, name, create });
   }
   /** Claude writes a commit message for `paths`; `context` names the ticket. */
   gitSuggestMessage(workspaceId: string, paths: string[], context: string | null): Promise<string> {
-    return invoke<string>('git_suggest_message', { workspaceId, paths, context });
+    return this.t.call<string>('git_suggest_message', { workspaceId, paths, context });
   }
   gitFileDiff(workspaceId: string, path: string): Promise<GitFileDiffDto> {
-    return invoke<GitFileDiffDto>('git_file_diff', { workspaceId, path });
+    return this.t.call<GitFileDiffDto>('git_file_diff', { workspaceId, path });
   }
   /** Commit exactly `paths`; rejects with git's message (hook, identity). */
   gitCommit(workspaceId: string, paths: string[], message: string): Promise<void> {
-    return invoke<void>('git_commit', { workspaceId, paths, message });
+    return this.t.call<void>('git_commit', { workspaceId, paths, message });
   }
   /** Push the current branch (never forced); rejects with git's message. */
   gitPush(workspaceId: string): Promise<GitPushResult> {
-    return invoke<GitPushResult>('git_push', { workspaceId });
+    return this.t.call<GitPushResult>('git_push', { workspaceId });
   }
   /** Latest plan usage; null when none was ever observed. */
   getUsage(): Promise<UsageDto | null> {
-    return invoke<UsageDto | null>('get_usage');
+    return this.t.call<UsageDto | null>('get_usage');
   }
   /** Weeks, burn per local day and the verdict; `dayBoundsMs` = local midnights. */
   getUsageHistory(dayBoundsMs: number[]): Promise<UsageHistoryDto> {
-    return invoke<UsageHistoryDto>('get_usage_history', { dayBoundsMs });
+    return this.t.call<UsageHistoryDto>('get_usage_history', { dayBoundsMs });
   }
   onUsageChanged(cb: (e: UsageDto) => void): Promise<Unlisten> {
     return this.on<UsageDto>('usage-changed', cb);
   }
   /** ↻ Refresh. Rejects with "next check in Ns" inside the 30 s floor or while backing off. */
   refreshUsage(): Promise<void> {
-    return invoke<void>('refresh_usage');
+    return this.t.call<void>('refresh_usage');
   }
   /** The usage card opened/closed; open counts as foreground for polling. */
   setUsageCardOpen(open: boolean): Promise<void> {
-    return invoke<void>('set_usage_card_open', { open });
+    return this.t.call<void>('set_usage_card_open', { open });
   }
   getUsageStatus(): Promise<UsageStatusDto> {
-    return invoke<UsageStatusDto>('get_usage_status');
+    return this.t.call<UsageStatusDto>('get_usage_status');
   }
   onUsageStatus(cb: (e: UsageStatusDto) => void): Promise<Unlisten> {
     return this.on<UsageStatusDto>('usage-status', cb);
@@ -1170,10 +1188,10 @@ export class HmuxApi {
     return invoke<string | null>('updated_to_version');
   }
   hooksStatus(): Promise<HooksStatus> {
-    return invoke<HooksStatus>('hooks_status');
+    return this.t.call<HooksStatus>('hooks_status');
   }
   reinstallHooks(): Promise<HooksStatus> {
-    return invoke<HooksStatus>('reinstall_hooks');
+    return this.t.call<HooksStatus>('reinstall_hooks');
   }
   onSettingsChanged(cb: (e: SettingsDto) => void): Promise<Unlisten> {
     return this.on<SettingsDto>('settings-changed', cb);
@@ -1221,83 +1239,83 @@ export class HmuxApi {
   }
   // Ticket board.
   boardState(workspaceId: string): Promise<BoardDto> {
-    return invoke<BoardDto>('board_state', { workspaceId });
+    return this.t.call<BoardDto>('board_state', { workspaceId });
   }
   boardGitInit(workspaceId: string): Promise<void> {
-    return invoke<void>('board_git_init', { workspaceId });
+    return this.t.call<void>('board_git_init', { workspaceId });
   }
   /** `screenshots`: image paths (at most 5); the backend keeps its own copies. `draft`: park it until marked ready. */
   ticketCreate(workspaceId: string, title: string, description: string, acceptance: string, screenshots: string[] = [], draft = false): Promise<TicketDto> {
-    return invoke<TicketDto>('ticket_create', { workspaceId, title, description, acceptance, screenshots, draft });
+    return this.t.call<TicketDto>('ticket_create', { workspaceId, title, description, acceptance, screenshots, draft });
   }
   /** Mark a draft ready: it joins the queue without being started. */
   ticketReady(workspaceId: string, id: number): Promise<void> {
-    return invoke<void>('ticket_ready', { workspaceId, id });
+    return this.t.call<void>('ticket_ready', { workspaceId, id });
   }
   ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string }): Promise<void> {
-    return invoke<void>('ticket_update', { workspaceId, id, ...fields });
+    return this.t.call<void>('ticket_update', { workspaceId, id, ...fields });
   }
   ticketReorder(workspaceId: string, ids: number[]): Promise<void> {
-    return invoke<void>('ticket_reorder', { workspaceId, ids });
+    return this.t.call<void>('ticket_reorder', { workspaceId, ids });
   }
   /** Resolves to a "Waiting for a free slot (n of m running)" message when the board is full and the ticket was queued, else null. */
   ticketStart(workspaceId: string, id: number): Promise<string | null> {
-    return invoke<string | null>('ticket_start', { workspaceId, id });
+    return this.t.call<string | null>('ticket_start', { workspaceId, id });
   }
   ticketMove(workspaceId: string, id: number, to: TicketState): Promise<void> {
-    return invoke<void>('ticket_move', { workspaceId, id, to });
+    return this.t.call<void>('ticket_move', { workspaceId, id, to });
   }
   ticketAnswer(workspaceId: string, id: number, text: string): Promise<void> {
-    return invoke<void>('ticket_answer', { workspaceId, id, text });
+    return this.t.call<void>('ticket_answer', { workspaceId, id, text });
   }
   ticketResume(workspaceId: string, id: number, note?: string): Promise<void> {
-    return invoke<void>('ticket_resume', { workspaceId, id, note: note ?? null });
+    return this.t.call<void>('ticket_resume', { workspaceId, id, note: note ?? null });
   }
   ticketSendBack(workspaceId: string, id: number, notes: string): Promise<void> {
-    return invoke<void>('ticket_send_back', { workspaceId, id, notes });
+    return this.t.call<void>('ticket_send_back', { workspaceId, id, notes });
   }
   ticketApprove(workspaceId: string, id: number): Promise<void> {
-    return invoke<void>('ticket_approve', { workspaceId, id });
+    return this.t.call<void>('ticket_approve', { workspaceId, id });
   }
   ticketReset(workspaceId: string, id: number): Promise<void> {
-    return invoke<void>('ticket_reset', { workspaceId, id });
+    return this.t.call<void>('ticket_reset', { workspaceId, id });
   }
   ticketDelete(workspaceId: string, id: number): Promise<void> {
-    return invoke<void>('ticket_delete', { workspaceId, id });
+    return this.t.call<void>('ticket_delete', { workspaceId, id });
   }
   /** Hide every Done ticket from the board; resolves to how many were archived. */
   ticketArchiveDone(workspaceId: string): Promise<number> {
-    return invoke<number>('ticket_archive_done', { workspaceId });
+    return this.t.call<number>('ticket_archive_done', { workspaceId });
   }
   ticketDetail(workspaceId: string, id: number): Promise<TicketDetailDto> {
-    return invoke<TicketDetailDto>('ticket_detail', { workspaceId, id });
+    return this.t.call<TicketDetailDto>('ticket_detail', { workspaceId, id });
   }
   ticketChanges(workspaceId: string, id: number, sinceReview: boolean): Promise<FileChangeDto[]> {
-    return invoke<FileChangeDto[]>('ticket_changes', { workspaceId, id, sinceReview });
+    return this.t.call<FileChangeDto[]>('ticket_changes', { workspaceId, id, sinceReview });
   }
   /** Commits on the ticket's branch since it started, newest first. */
   ticketCommits(workspaceId: string, id: number): Promise<TicketCommitsDto> {
-    return invoke<TicketCommitsDto>('ticket_commits', { workspaceId, id });
+    return this.t.call<TicketCommitsDto>('ticket_commits', { workspaceId, id });
   }
   /** Files one of the ticket's commits changed, with their old and new text. */
   ticketCommitChanges(workspaceId: string, id: number, hash: string): Promise<FileChangeDto[]> {
-    return invoke<FileChangeDto[]>('ticket_commit_changes', { workspaceId, id, hash });
+    return this.t.call<FileChangeDto[]>('ticket_commit_changes', { workspaceId, id, hash });
   }
   /** Effective board config; global when `workspaceId` is omitted. */
   boardConfigGet(workspaceId?: string): Promise<BoardConfigDto> {
-    return invoke<BoardConfigDto>('board_config_get', { workspaceId: workspaceId ?? null });
+    return this.t.call<BoardConfigDto>('board_config_get', { workspaceId: workspaceId ?? null });
   }
   /** Rejects with `BoardConfigErrors` when a value is invalid. */
   boardConfigSet(workspaceId: string | undefined, partial: Record<string, unknown>): Promise<BoardConfigDto> {
-    return invoke<BoardConfigDto>('board_config_set', { workspaceId: workspaceId ?? null, partial });
+    return this.t.call<BoardConfigDto>('board_config_set', { workspaceId: workspaceId ?? null, partial });
   }
   /** Pending chat confirms, oldest first. */
   boardConfirms(): Promise<BoardConfirmDto[]> {
-    return invoke<BoardConfirmDto[]>('board_confirms');
+    return this.t.call<BoardConfirmDto[]>('board_confirms');
   }
   /** Rejects with "That request is no longer open." when it already ended. */
   boardConfirmRespond(id: number, allow: boolean): Promise<void> {
-    return invoke<void>('board_confirm_respond', { id, allow });
+    return this.t.call<void>('board_confirm_respond', { id, allow });
   }
   /** The full pending confirm list, whenever it changes. */
   onBoardConfirms(cb: (e: BoardConfirmsEvent) => void): Promise<Unlisten> {
@@ -1308,6 +1326,6 @@ export class HmuxApi {
     return this.on<BoardChangedEvent>('board-changed', cb);
   }
   private on<T>(event: string, cb: (e: T) => void): Promise<Unlisten> {
-    return listen<T>(event, (e) => cb(e.payload));
+    return this.t.on<T>(event, cb);
   }
 }
