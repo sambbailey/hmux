@@ -66,6 +66,15 @@ Owner picked option 1 on 2026-12-06.
 
 A server the app connects to is a **Remote**, in the UI (Settings → Remotes, "Add remote") and in code (`remotes.rs`, `remotes.service.ts`). The built-in local machine is not a remote. `Host` is taken: it is the runtime trait.
 
+## Workspace capabilities (repo vs plain folder)
+
+A workspace is a folder, local or on a remote. What it offers follows from the folder:
+
+- **Git repo:** agents, terminals, Claude tabs, the ticket board and the git panel.
+- **Plain folder** (for example `/srv/ops` for a server running podman or docker): agents, terminals and Claude tabs only. No board, no git panel.
+
+The board already reports `isGit` and can run `git init` (`board_git_init`). The workspace list shows a repo or folder marker. A plain folder shows the board as off with an "Enable board (git init)" button; hmux never creates a repo on its own. A remote can hold any mix. An "ops" tag that hides git UI on a repo is possible later, not now.
+
 ## Design
 
 ### Shape
