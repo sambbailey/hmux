@@ -1,0 +1,22 @@
+[package]
+name = "hmux-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "hmux daemon: runs the hmux runtime headless and serves it over a local WebSocket (reach it through an SSH tunnel)."
+
+[[bin]]
+name = "hmux-daemon"
+path = "src/main.rs"
+
+[dependencies]
+hmux-core.workspace = true
+hmux-runtime.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+getrandom.workspace = true
+tungstenite = "0.26"
+
+[dev-dependencies]
+tempfile.workspace = true
