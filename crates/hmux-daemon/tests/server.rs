@@ -286,3 +286,28 @@ fn a_terminal_streams_output_and_takes_input() {
     assert!(String::from_utf8_lossy(&seen).contains("hmux-42"));
     c.send(ClientFrame::PtyClose { id: 5 });
 }
+
+#[test]
+fn claude_tab_events_reach_a_subscribed_client() {
+    use hmux_runtime::acp_runtime::{app::AppAcpSink, AcpSink};
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    c.send(ClientFrame::Subscribe);
+    // A subscribe has no reply: a round trip proves it landed.
+    c.call(1, "get_state", json!({}));
+    // What the Claude-tab runtime does as a turn streams in.
+    let sink = AppAcpSink(f.host.clone());
+    sink.blocks_changed("agent-1", 3);
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < end, "no acp-blocks event");
+        if let ServerFrame::Event { event, data } = c.recv() {
+            if event == "acp-blocks" {
+                assert_eq!(data["agentId"], "agent-1");
+                assert_eq!(data["from"], 3);
+                break;
+            }
+        }
+    }
+}
