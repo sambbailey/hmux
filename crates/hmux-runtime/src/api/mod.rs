@@ -12,8 +12,10 @@ use crate::dto::{fill_subagents, fill_teammates, state_dto, StateDto};
 use crate::hooks_runtime::AppSink;
 use crate::host::Host;
 
+mod acp;
 mod settings;
 mod workspaces;
+pub use acp::*;
 pub use settings::*;
 pub use workspaces::*;
 
@@ -99,6 +101,30 @@ rpc_commands! {
     set_system_dark(DarkArgs) => set_system_dark;
     hooks_status(NoArgs) => hooks_status;
     reinstall_hooks(NoArgs) => reinstall_hooks;
+    acp_prompt(PromptArgs) => acp_prompt;
+    acp_last_reply(AgentIdArgs) => acp_last_reply;
+    acp_hold_auto_compact(AgentIdArgs) => acp_hold_auto_compact;
+    acp_rollover(RolloverArgs) => acp_rollover;
+    acp_cancel(AgentIdArgs) => acp_cancel;
+    acp_queue(AgentIdArgs) => acp_queue;
+    acp_unqueue(QueuedArgs) => acp_unqueue;
+    acp_send_now(QueuedArgs) => acp_send_now;
+    acp_permission(PermissionArgs) => acp_permission;
+    acp_answer_question(AnswerQuestionArgs) => acp_answer_question;
+    acp_blocks(BlocksArgs) => acp_blocks;
+    acp_resume(AgentIdArgs) => acp_resume;
+    acp_subagents(AgentIdArgs) => acp_subagents;
+    acp_bg_tasks(AgentIdArgs) => acp_bg_tasks;
+    acp_bg_task_output(BgOutputArgs) => acp_bg_task_output;
+    acp_bg_task_stop(BgStopArgs) => acp_bg_task_stop;
+    acp_remove_subagent(RemoveSubagentArgs) => acp_remove_subagent;
+    acp_team_tasks(AgentIdArgs) => acp_team_tasks;
+    acp_state(AgentIdArgs) => acp_state;
+    acp_reload(AgentIdArgs) => acp_reload;
+    acp_commands(AgentIdArgs) => acp_commands;
+    acp_config(AgentIdArgs) => acp_config;
+    acp_set_config(SetConfigArgs) => acp_set_config;
+    acp_login(LoginArgs) => acp_login;
 }
 
 pub fn get_state<H: Host>(host: &H, _: NoArgs) -> Result<StateDto, String> {

@@ -19,6 +19,14 @@ use hmux_runtime::host::Host;
 use hmux_runtime::api;
 pub use hmux_runtime::dto::*;
 
+/// The ACP runtime (set at app setup).
+fn acp(state: &AppState) -> CmdResult<&crate::acp_runtime::AcpRuntime> {
+    state
+        .acp
+        .get()
+        .ok_or_else(|| "Claude tabs are not ready".to_string())
+}
+
 type CmdResult<T> = Result<T, String>;
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -918,319 +926,238 @@ pub fn reinstall_hooks(app: AppHandle) -> CmdResult<HooksStatus> {
     api::reinstall_hooks(&TauriHost(app), api::NoArgs {})
 }
 
-/// The ACP runtime (set at app setup).
-fn acp(state: &AppState) -> CmdResult<&crate::acp_runtime::AcpRuntime> {
-    state
-        .acp
-        .get()
-        .ok_or_else(|| "Claude tabs are not ready".to_string())
-}
-
 /// Send a prompt (and attached files) to a Claude (ACP) tab, starting its
 /// adapter if needed.
 #[tauri::command(async)]
 pub fn acp_prompt(
     app: AppHandle,
-    state: State<'_, AppState>,
     agent_id: String,
     text: String,
     files: Option<Vec<String>>,
 ) -> CmdResult<()> {
-    let files = files.unwrap_or_default();
-    if text.trim().is_empty() && files.is_empty() {
-        return Err("empty prompt".into());
-    }
-    if files.iter().any(|f| !std::path::Path::new(f).is_absolute()) {
-        return Err("attached files must be absolute paths".into());
-    }
-    // The owner typing in a Blocked ticket's tab answers / resumes it. Only this
-    // command (typed messages) tells the board; the engine's own prompts don't.
-    if let Some(engine) = app.try_state::<crate::tickets::engine::TicketEngine>() {
-        engine.on_owner_message(&agent_id, text.trim());
-    }
-    acp(&state)?
-        .prompt_with_files(&agent_id, text.trim(), &files)
-        .map_err(err)
+    api::acp_prompt(
+        &TauriHost(app),
+        api::PromptArgs {
+            agent_id,
+            text,
+            files,
+        },
+    )
 }
 
 /// The text of a Claude tab's newest assistant message.
 #[tauri::command(async)]
-pub fn acp_last_reply(state: State<'_, AppState>, agent_id: String) -> CmdResult<Option<String>> {
-    Ok(acp(&state)?.last_reply(&agent_id))
+pub fn acp_last_reply(app: AppHandle, agent_id: String) -> CmdResult<Option<String>> {
+    api::acp_last_reply(&TauriHost(app), api::AgentIdArgs { agent_id })
 }
 
 /// Skip the auto-compact after this Claude tab's next turn (a handoff brief).
 #[tauri::command(async)]
-pub fn acp_hold_auto_compact(state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
-    acp(&state)?.hold_auto_compact(&agent_id);
-    Ok(())
+pub fn acp_hold_auto_compact(app: AppHandle, agent_id: String) -> CmdResult<()> {
+    api::acp_hold_auto_compact(&TauriHost(app), api::AgentIdArgs { agent_id })
 }
 
 /// Replace a Claude tab's session with a fresh one seeded with `brief`.
 #[tauri::command(async)]
-pub fn acp_rollover(state: State<'_, AppState>, agent_id: String, brief: String) -> CmdResult<()> {
-    acp(&state)?.rollover(&agent_id, &brief).map_err(err)
+pub fn acp_rollover(app: AppHandle, agent_id: String, brief: String) -> CmdResult<()> {
+    api::acp_rollover(&TauriHost(app), api::RolloverArgs { agent_id, brief })
 }
 
 /// Cancel a Claude tab's running turn.
 #[tauri::command(async)]
-pub fn acp_cancel(state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
-    acp(&state)?.cancel(&agent_id);
-    Ok(())
+pub fn acp_cancel(app: AppHandle, agent_id: String) -> CmdResult<()> {
+    api::acp_cancel(&TauriHost(app), api::AgentIdArgs { agent_id })
 }
 
 /// Messages typed while a Claude tab was busy, waiting for the turn to end.
 #[tauri::command(async)]
 pub fn acp_queue(
-    state: State<'_, AppState>,
+    app: AppHandle,
     agent_id: String,
 ) -> CmdResult<Vec<crate::acp_runtime::AcpQueued>> {
-    Ok(acp(&state)?.queue(&agent_id))
+    api::acp_queue(&TauriHost(app), api::AgentIdArgs { agent_id })
 }
 
 /// Take a queued message out (to edit or drop it); `null` if it already went.
 #[tauri::command(async)]
 pub fn acp_unqueue(
-    state: State<'_, AppState>,
+    app: AppHandle,
     agent_id: String,
     id: u64,
 ) -> CmdResult<Option<crate::acp_runtime::AcpQueued>> {
-    Ok(acp(&state)?.unqueue(&agent_id, id))
+    api::acp_unqueue(&TauriHost(app), api::QueuedArgs { agent_id, id })
 }
 
 /// Send a queued message now: stops the running turn, then sends it.
 #[tauri::command(async)]
-pub fn acp_send_now(state: State<'_, AppState>, agent_id: String, id: u64) -> CmdResult<()> {
-    acp(&state)?.send_now(&agent_id, id).map_err(err)
+pub fn acp_send_now(app: AppHandle, agent_id: String, id: u64) -> CmdResult<()> {
+    api::acp_send_now(&TauriHost(app), api::QueuedArgs { agent_id, id })
 }
 
 /// Answer a Claude tab's open permission request.
 #[tauri::command(async)]
 pub fn acp_permission(
-    state: State<'_, AppState>,
+    app: AppHandle,
     agent_id: String,
     request_id: String,
     option_id: String,
 ) -> CmdResult<()> {
-    acp(&state)?
-        .answer_permission(&agent_id, &request_id, &option_id)
-        .map_err(err)
+    api::acp_permission(
+        &TauriHost(app),
+        api::PermissionArgs {
+            agent_id,
+            request_id,
+            option_id,
+        },
+    )
 }
 
 /// Answer a Claude tab's open question card: `accept` with the filled
 /// fields, or `decline` (skipped).
 #[tauri::command(async)]
 pub fn acp_answer_question(
-    state: State<'_, AppState>,
+    app: AppHandle,
     agent_id: String,
     request_id: String,
     action: String,
     content: Option<serde_json::Value>,
 ) -> CmdResult<()> {
-    let answer = question_answer(&action, content).map_err(err)?;
-    acp(&state)?
-        .answer_question(&agent_id, &request_id, answer)
-        .map_err(err)
-}
-
-fn question_answer(
-    action: &str,
-    content: Option<serde_json::Value>,
-) -> Result<crate::acp_runtime::QuestionAnswer, String> {
-    use crate::acp_runtime::QuestionAnswer;
-    match action {
-        "accept" => Ok(QuestionAnswer::Accept(
-            content.unwrap_or(serde_json::Value::Null),
-        )),
-        "decline" => Ok(QuestionAnswer::Decline),
-        other => Err(format!("unknown answer action {other:?}")),
-    }
-}
-
-#[derive(Serialize)]
-pub struct AcpBlocksDto {
-    pub blocks: Vec<crate::acp_runtime::ChatBlock>,
-    pub next: usize,
+    api::acp_answer_question(
+        &TauriHost(app),
+        api::AnswerQuestionArgs {
+            agent_id,
+            request_id,
+            action,
+            content,
+        },
+    )
 }
 
 /// A Claude tab's conversation from block `from`.
 #[tauri::command(async)]
-pub fn acp_blocks(
-    state: State<'_, AppState>,
-    agent_id: String,
-    from: usize,
-) -> CmdResult<AcpBlocksDto> {
-    let (blocks, next) = acp(&state)?.blocks_page(&agent_id, from);
-    Ok(AcpBlocksDto { blocks, next })
+pub fn acp_blocks(app: AppHandle, agent_id: String, from: usize) -> CmdResult<api::AcpBlocksDto> {
+    api::acp_blocks(&TauriHost(app), api::BlocksArgs { agent_id, from })
 }
 
 /// Load a Claude tab's stored conversation without a prompt (opened after a
 /// relaunch); false when there is nothing to resume or it already runs.
 #[tauri::command(async)]
-pub fn acp_resume(state: State<'_, AppState>, agent_id: String) -> CmdResult<bool> {
-    Ok(acp(&state)?.resume(&agent_id))
+pub fn acp_resume(app: AppHandle, agent_id: String) -> CmdResult<bool> {
+    api::acp_resume(&TauriHost(app), api::AgentIdArgs { agent_id })
 }
 
 /// The subagents of a Claude tab, oldest first.
 #[tauri::command(async)]
-pub fn acp_subagents(
-    state: State<'_, AppState>,
-    agent_id: String,
-) -> CmdResult<Vec<AcpSubagentDto>> {
-    let infos = acp(&state)?.subagents(&agent_id);
-    let store = lock(&state.store);
-    Ok(infos
-        .iter()
-        .filter_map(|i| {
-            store
-                .agent(&AgentId(i.id.clone()))
-                .map(|a| AcpSubagentDto::of(i, a))
-        })
-        .collect())
+pub fn acp_subagents(app: AppHandle, agent_id: String) -> CmdResult<Vec<AcpSubagentDto>> {
+    api::acp_subagents(&TauriHost(app), api::AgentIdArgs { agent_id })
 }
 
 /// A Claude tab's background tasks, oldest first.
 #[tauri::command(async)]
 pub fn acp_bg_tasks(
-    state: State<'_, AppState>,
+    app: AppHandle,
     agent_id: String,
 ) -> CmdResult<Vec<crate::acp_runtime::bg_tasks::BgTask>> {
-    Ok(acp(&state)?.bg_tasks(&agent_id))
-}
-
-/// Output of a background task from byte `from_offset`.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BgOutputDto {
-    pub text: String,
-    pub offset: u64,
-    /// Earlier output was left out (a long log is read from its end).
-    pub skipped: bool,
+    api::acp_bg_tasks(&TauriHost(app), api::AgentIdArgs { agent_id })
 }
 
 #[tauri::command(async)]
 pub fn acp_bg_task_output(
-    state: State<'_, AppState>,
+    app: AppHandle,
     agent_id: String,
     task_id: String,
     from_offset: u64,
-) -> CmdResult<BgOutputDto> {
-    let (text, offset, skipped) = acp(&state)?.bg_task_output(&agent_id, &task_id, from_offset)?;
-    Ok(BgOutputDto {
-        text,
-        offset,
-        skipped,
-    })
+) -> CmdResult<api::BgOutputDto> {
+    api::acp_bg_task_output(
+        &TauriHost(app),
+        api::BgOutputArgs {
+            agent_id,
+            task_id,
+            from_offset,
+        },
+    )
 }
 
 /// Stop a running background task.
 #[tauri::command(async)]
-pub fn acp_bg_task_stop(
-    state: State<'_, AppState>,
-    agent_id: String,
-    task_id: String,
-) -> CmdResult<()> {
-    acp(&state)?.stop_bg_task(&agent_id, &task_id)
+pub fn acp_bg_task_stop(app: AppHandle, agent_id: String, task_id: String) -> CmdResult<()> {
+    api::acp_bg_task_stop(&TauriHost(app), api::BgStopArgs { agent_id, task_id })
 }
 
 /// Delete one of a Claude tab's subagents (by id or name); the lead is told.
 #[tauri::command(async)]
-pub fn acp_remove_subagent(
-    state: State<'_, AppState>,
-    lead_id: String,
-    who: String,
-) -> CmdResult<()> {
-    acp(&state)?.remove_by_owner(&lead_id, &who).map_err(err)
+pub fn acp_remove_subagent(app: AppHandle, lead_id: String, who: String) -> CmdResult<()> {
+    api::acp_remove_subagent(&TauriHost(app), api::RemoveSubagentArgs { lead_id, who })
 }
 
 /// The shared task list of the team a Claude tab leads (or belongs to).
 #[tauri::command(async)]
-pub fn acp_team_tasks(state: State<'_, AppState>, agent_id: String) -> CmdResult<Vec<TeamTaskDto>> {
-    Ok(acp(&state)?
-        .team_tasks(&agent_id)
-        .map_err(err)?
-        .into_iter()
-        .map(TeamTaskDto::from)
-        .collect())
+pub fn acp_team_tasks(app: AppHandle, agent_id: String) -> CmdResult<Vec<TeamTaskDto>> {
+    api::acp_team_tasks(&TauriHost(app), api::AgentIdArgs { agent_id })
 }
 
 /// A Claude tab's state.
 #[tauri::command(async)]
-pub fn acp_state(
-    state: State<'_, AppState>,
-    agent_id: String,
-) -> CmdResult<crate::acp_runtime::AcpTabState> {
-    Ok(acp(&state)?.state(&agent_id))
+pub fn acp_state(app: AppHandle, agent_id: String) -> CmdResult<crate::acp_runtime::AcpTabState> {
+    api::acp_state(&TauriHost(app), api::AgentIdArgs { agent_id })
 }
 
 /// Start a Claude tab over: end its adapter and load the stored session again.
 #[tauri::command(async)]
-pub fn acp_reload(state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
-    acp(&state)?.reload(&agent_id);
-    Ok(())
+pub fn acp_reload(app: AppHandle, agent_id: String) -> CmdResult<()> {
+    api::acp_reload(&TauriHost(app), api::AgentIdArgs { agent_id })
 }
 
 /// The slash commands a Claude tab's adapter advertised.
 #[tauri::command(async)]
 pub fn acp_commands(
-    state: State<'_, AppState>,
+    app: AppHandle,
     agent_id: String,
 ) -> CmdResult<Vec<crate::acp_runtime::AcpCommand>> {
-    Ok(acp(&state)?.commands(&agent_id))
+    api::acp_commands(&TauriHost(app), api::AgentIdArgs { agent_id })
 }
 
 /// The session config options (model, effort, ...) a Claude tab's adapter reported.
 #[tauri::command(async)]
 pub fn acp_config(
-    state: State<'_, AppState>,
+    app: AppHandle,
     agent_id: String,
 ) -> CmdResult<Vec<crate::acp_runtime::AcpConfigOption>> {
-    Ok(acp(&state)?.config(&agent_id))
+    api::acp_config(&TauriHost(app), api::AgentIdArgs { agent_id })
 }
 
 /// Set a Claude tab's config option (model, effort); only while the tab is idle.
 #[tauri::command(async)]
 pub fn acp_set_config(
-    state: State<'_, AppState>,
+    app: AppHandle,
     agent_id: String,
     config_id: String,
     value: String,
 ) -> CmdResult<()> {
-    acp(&state)?
-        .set_config(&agent_id, &config_id, &value)
-        .map_err(|e| e.to_string())
+    api::acp_set_config(
+        &TauriHost(app),
+        api::SetConfigArgs {
+            agent_id,
+            config_id,
+            value,
+        },
+    )
 }
 
 /// Open a Terminal tab running the user's Claude Code (or `cursor-agent login`) so they can log in.
 #[tauri::command(async)]
 pub fn acp_login(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     acp_agent: Option<String>,
 ) -> CmdResult<AgentDto> {
-    let path = hmux_core::paths::login_path();
-    if acp_agent.as_deref() == Some("cursor") {
-        let bin = crate::acp_runtime::launch::find_cursor_agent(
-            Some(std::ffi::OsStr::new(&path)),
-            dirs::home_dir().as_deref(),
-        )
-        .ok_or_else(|| "cursor-agent isn't installed".to_string())?;
-        let id = state
-            .open_cursor_login(&WorkspaceId(workspace_id), &bin)
-            .map_err(|e| format!("{e:#}"))?;
-        let store = lock(&state.store);
-        return Ok(AgentDto::from(store.agent(&id).expect("just added")));
-    }
-    let claude = crate::acp_runtime::launch::find_claude(
-        Some(std::ffi::OsStr::new(&path)),
-        dirs::home_dir().as_deref(),
+    api::acp_login(
+        &TauriHost(app),
+        api::LoginArgs {
+            workspace_id,
+            acp_agent,
+        },
     )
-    .ok_or_else(|| "Claude Code isn't installed".to_string())?;
-    let id = state
-        .open_claude_login(&WorkspaceId(workspace_id), &claude)
-        .map_err(|e| format!("{e:#}"))?;
-    let store = lock(&state.store);
-    Ok(AgentDto::from(store.agent(&id).expect("just added")))
 }
 
 /// Whether `cursor-agent` is logged in. `Err` when it isn't installed.
@@ -1366,24 +1293,6 @@ pub async fn acp_auth_logout(state: State<'_, AppState>) -> CmdResult<()> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn acp_answer_question_rejects_unknown_action() {
-        use crate::acp_runtime::QuestionAnswer;
-        assert_eq!(
-            super::question_answer("accept", Some(serde_json::json!({"question_0": "Blue"}))),
-            Ok(QuestionAnswer::Accept(
-                serde_json::json!({"question_0": "Blue"})
-            ))
-        );
-        assert_eq!(
-            super::question_answer("decline", None),
-            Ok(QuestionAnswer::Decline)
-        );
-        assert_eq!(
-            super::question_answer("cancel", None),
-            Err("unknown answer action \"cancel\"".to_string())
-        );
-    }
 
     /// A sync Tauri command runs on the main thread. The Claude runtime takes its
     /// tabs lock inside event emits that wait for the main thread (tray refresh),

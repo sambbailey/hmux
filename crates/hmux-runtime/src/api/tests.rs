@@ -314,3 +314,53 @@ fn hooks_status_reports_for_this_build() {
     let st = dispatch(&h, "hooks_status", json!({})).unwrap();
     assert!(st.is_object(), "{st}");
 }
+
+#[test]
+fn acp_commands_say_not_ready_without_a_runtime() {
+    let h = host();
+    for (m, args) in [
+        ("acp_state", json!({"agentId": "x"})),
+        ("acp_queue", json!({"agentId": "x"})),
+        ("acp_blocks", json!({"agentId": "x", "from": 0})),
+        ("acp_resume", json!({"agentId": "x"})),
+        ("acp_subagents", json!({"agentId": "x"})),
+        ("acp_bg_tasks", json!({"agentId": "x"})),
+        ("acp_cancel", json!({"agentId": "x"})),
+        ("acp_commands", json!({"agentId": "x"})),
+        ("acp_config", json!({"agentId": "x"})),
+    ] {
+        let err = dispatch(&h, m, args).unwrap_err();
+        assert_eq!(err.code, "failed", "{m}");
+        assert_eq!(err.message, "Claude tabs are not ready", "{m}");
+    }
+}
+
+#[test]
+fn acp_prompt_refuses_an_empty_prompt_and_relative_files() {
+    let h = host();
+    let e = dispatch(&h, "acp_prompt", json!({"agentId": "x", "text": "  "})).unwrap_err();
+    assert_eq!(e.message, "empty prompt");
+    let e = dispatch(
+        &h,
+        "acp_prompt",
+        json!({"agentId": "x", "text": "hi", "files": ["rel/path.png"]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.message, "attached files must be absolute paths");
+}
+
+#[test]
+fn question_answers_accept_decline_and_refuse_others() {
+    use crate::acp_runtime::QuestionAnswer;
+    assert!(matches!(
+        question_answer("accept", Some(json!({"question_0": "Blue"}))),
+        Ok(QuestionAnswer::Accept(v)) if v == json!({"question_0": "Blue"})
+    ));
+    assert!(matches!(
+        question_answer("decline", None),
+        Ok(QuestionAnswer::Decline)
+    ));
+    assert!(question_answer("cancel", None)
+        .unwrap_err()
+        .contains("unknown answer action"));
+}
