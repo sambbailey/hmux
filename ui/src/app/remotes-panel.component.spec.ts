@@ -25,21 +25,25 @@ function setup(list: RemoteDto[] = [box], status: Record<string, RemoteStatus> =
   };
   const btn = (label: string) =>
     Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent!.trim() === label)!;
-  const type = (label: string, value: string) => {
-    const input = el.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
-    input.value = value;
-    input.dispatchEvent(new Event('input'));
+  const openMenu = async () => {
+    el.querySelector<HTMLButtonElement>('button.more')!.click();
+    await settle();
   };
-  return { f, el, svc, settle, btn, type };
+  return { f, el, svc, settle, btn, openMenu };
 }
 
 describe('RemotesPanelComponent', () => {
-  it('lists each remote with where it lives and how the link is', () => {
+  it('lists each remote with its address and link state', () => {
     const { el } = setup();
     expect(el.querySelector('.rname')!.textContent!.trim()).toBe('Box');
-    expect(el.querySelector('.raddr')!.textContent!.trim()).toBe('sam@box.example.com · port 7777');
+    expect(el.querySelector('.raddr')!.textContent!.trim()).toBe('sam@box.example.com');
     expect(el.querySelector('.chip')!.textContent!.trim()).toBe('Connected');
-    expect(el.querySelector('.chip')!.getAttribute('data-state')).toBe('connected');
+    expect(el.querySelector('.dot')!.getAttribute('data-state')).toBe('connected');
+  });
+
+  it('shows a non-default port in the address', () => {
+    const { el } = setup([{ ...box, daemonPort: 9000 }]);
+    expect(el.querySelector('.raddr')!.textContent!.trim()).toBe('sam@box.example.com:9000');
   });
 
   it('says why a remote is offline', () => {
@@ -48,80 +52,59 @@ describe('RemotesPanelComponent', () => {
     expect(el.querySelector('.rerr')!.textContent).toContain('daemon speaks protocol 2');
   });
 
-  it('with no remotes it explains what one is', () => {
-    const { el } = setup([], {});
+  it('with no remotes it explains what one is and still offers Add', () => {
+    const { el, btn } = setup([], {});
     expect(el.querySelector('.empty')!.textContent).toContain('hmux-daemon serve');
+    expect(btn('Add remote')).toBeTruthy();
   });
 
-  it('adds a remote from the form, with the token, and closes it', async () => {
-    const { el, svc, settle, btn, type } = setup([], {});
+  it('keeps row actions in one menu, closed until asked', async () => {
+    const { el, openMenu } = setup();
+    expect(el.querySelector('[role="menu"]')).toBeNull();
+    expect(el.querySelector('button.more')!.getAttribute('aria-label')).toBe('Actions for Box');
+    await openMenu();
+    const items = [...el.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent!.trim());
+    expect(items).toEqual(['Test connection', 'Edit…', 'Remove…']);
+  });
+
+  it('Add remote opens the connect dialog', async () => {
+    const { el, settle, btn } = setup([], {});
     btn('Add remote').click();
     await settle();
-    expect(el.querySelector<HTMLInputElement>('input[aria-label="Port"]')!.value).toBe('7777');
-    type('Name', 'Box');
-    type('SSH host', 'box.example.com');
-    type('SSH user', 'sam');
-    type('Token', 'abc123');
-    btn('Save').click();
-    await settle();
-    expect(svc.add).toHaveBeenCalledWith({ name: 'Box', sshHost: 'box.example.com', sshUser: 'sam', daemonPort: 7777 }, 'abc123');
-    expect(el.querySelector('form')).toBeNull();
+    expect(el.querySelector('hmx-remote-connect-dialog')!.textContent).toContain('Connect a remote');
   });
 
-  it('keeps the form open and shows the error when the backend refuses', async () => {
-    const { el, svc, settle, btn, type } = setup([], {});
-    svc.add.mockRejectedValueOnce('not a valid ssh host: "-x"');
-    btn('Add remote').click();
+  it('Edit opens the dialog filled from the remote', async () => {
+    const { el, settle, btn, openMenu } = setup([{ ...box, daemonPort: 9000 }]);
+    await openMenu();
+    btn('Edit…').click();
     await settle();
-    type('Name', 'Box');
-    type('SSH host', '-x');
-    type('Token', 't');
-    btn('Save').click();
-    await settle();
-    expect(el.querySelector('.ferr')!.textContent).toContain('not a valid ssh host');
-    expect(el.querySelector('form')).not.toBeNull();
+    expect(el.querySelector<HTMLInputElement>('input[aria-label="Address"]')!.value).toBe('sam@box.example.com:9000');
+    expect(el.querySelector<HTMLInputElement>('input[aria-label="Name"]')!.value).toBe('Box');
   });
 
-  it('will not send a form missing its name, host or (when adding) token', async () => {
-    const { el, svc, settle, btn } = setup([], {});
-    btn('Add remote').click();
-    await settle();
-    btn('Save').click();
-    await settle();
-    expect(svc.add).not.toHaveBeenCalled();
-    expect(el.querySelector('.ferr')!.textContent).toContain('name');
-  });
-
-  it('edit keeps the stored token unless a new one is typed', async () => {
-    const { el, svc, settle, btn, type } = setup();
-    btn('Edit').click();
-    await settle();
-    expect(el.querySelector<HTMLInputElement>('input[aria-label="SSH host"]')!.value).toBe('box.example.com');
-    expect(el.querySelector<HTMLInputElement>('input[aria-label="Token"]')!.placeholder).toContain('unchanged');
-    type('SSH host', 'box2.example.com');
-    btn('Save').click();
-    await settle();
-    expect(svc.update).toHaveBeenCalledWith('r1', { name: 'Box', sshHost: 'box2.example.com', sshUser: 'sam', daemonPort: 7777 }, undefined);
-  });
-
-  it('removes only after a second click', async () => {
-    const { svc, settle, btn } = setup();
-    btn('Remove').click();
+  it('removes only after the confirm dialog', async () => {
+    const { el, svc, settle, btn, openMenu } = setup();
+    await openMenu();
+    btn('Remove…').click();
     await settle();
     expect(svc.remove).not.toHaveBeenCalled();
-    btn('Yes, remove').click();
+    expect(el.querySelector('hmx-confirm-dialog')!.textContent).toContain('Remove Box?');
+    btn('Remove').click();
     await settle();
     expect(svc.remove).toHaveBeenCalledWith('r1');
   });
 
-  it('tests a connection and reports it', async () => {
-    const { el, svc, settle, btn } = setup();
-    btn('Test').click();
+  it('tests a connection from the menu and reports it', async () => {
+    const { el, svc, settle, btn, openMenu } = setup();
+    await openMenu();
+    btn('Test connection').click();
     await settle();
     expect(svc.test).toHaveBeenCalledWith('r1');
     expect(el.querySelector('.rtest')!.textContent).toContain('Works');
     svc.test.mockResolvedValueOnce('connection lost');
-    btn('Test').click();
+    await openMenu();
+    btn('Test connection').click();
     await settle();
     expect(el.querySelector('.rtest')!.textContent).toContain('connection lost');
   });

@@ -114,11 +114,15 @@ export class RemotesService {
     link.connect();
   }
 
-  /** Test a remote without keeping it: resolves with an error text, or null when it works. */
-  async test(id: string): Promise<string | null> {
+  /**
+   * Test a remote: resolves with an error text, or null when it works.
+   * `onTunnel` runs once the SSH tunnel is up, before the daemon is asked.
+   */
+  async test(id: string, onTunnel?: () => void): Promise<string | null> {
     await this.connect(id);
     const link = this.links.get(id);
     if (!link) return this.status()[id]?.error ?? 'could not connect';
+    onTunnel?.();
     try {
       await link.call('get_state');
       return null;

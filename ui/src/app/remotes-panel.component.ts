@@ -1,143 +1,119 @@
 import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
-import { RemoteDto, RemoteInput, RemotesService } from './remotes.service';
-
-interface Form {
-  /** The remote being edited; none when adding. */
-  id: string | null;
-  name: string;
-  sshHost: string;
-  sshUser: string;
-  daemonPort: string;
-  token: string;
-}
+import { ConfirmDialogComponent } from './confirm-dialog.component';
+import { RemoteConnectDialogComponent, formatAddress } from './remote-connect-dialog.component';
+import { RemoteDto, RemotesService } from './remotes.service';
 
 const LABEL = { connected: 'Connected', reconnecting: 'Reconnecting', offline: 'Offline' } as const;
 
 /**
  * Settings → Remotes: servers running `hmux-daemon`, reached through an SSH
- * tunnel. Tokens are sent to the keychain and never shown again.
+ * tunnel. A quiet list with one actions menu per row; adding and editing
+ * happen in the connect dialog, which checks the link before it closes.
  */
 @Component({
   selector: 'hmx-remotes-panel',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [ConfirmDialogComponent, RemoteConnectDialogComponent],
+  host: { '(document:click)': 'onDocClick($event)', '(document:keydown.escape)': 'menu.set(null)' },
   template: `
-    <h2>Remotes</h2>
+    <div class="top">
+      <h2>Remotes</h2>
+      <button type="button" class="add" (click)="openDialog(null)">
+        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+        Add remote
+      </button>
+    </div>
     @if (svc.remotes().length) {
-      <div class="group">
+      <ul class="group">
         @for (r of svc.remotes(); track r.id) {
-          <div class="row">
+          <li class="row">
+            <span class="dot" [attr.data-state]="state(r.id)" aria-hidden="true"></span>
             <div class="text">
               <div class="rname">{{ r.name }}</div>
-              <div class="raddr mono">{{ addr(r) }}</div>
               @if (svc.status()[r.id]?.error; as err) {
                 <div class="rerr">{{ err }}</div>
-              }
-              @if (tests()[r.id]; as t) {
+              } @else if (tests()[r.id]; as t) {
                 <div class="rtest" [class.bad]="t !== 'ok' && t !== 'Testing…'">{{ t === 'ok' ? 'Works: the daemon answered.' : t }}</div>
+              } @else {
+                <div class="raddr mono">{{ addr(r) }}</div>
               }
             </div>
-            <span class="chip" [attr.data-state]="state(r.id)"><span class="dot"></span>{{ label(r.id) }}</span>
-            @if (confirming() === r.id) {
-              <button type="button" class="btn danger" (click)="remove(r)">Yes, remove</button>
-              <button type="button" class="btn" (click)="confirming.set(null)">Keep</button>
-            } @else {
-              <button type="button" class="btn" (click)="test(r)">Test</button>
-              <button type="button" class="btn" (click)="edit(r)">Edit</button>
-              <button type="button" class="btn" (click)="confirming.set(r.id)">Remove</button>
-            }
-          </div>
+            <span class="chip" [attr.data-state]="state(r.id)">{{ label(r.id) }}</span>
+            <div class="mwrap">
+              <button type="button" class="more" [class.open]="menu() === r.id" [attr.aria-label]="'Actions for ' + r.name" aria-haspopup="menu" [attr.aria-expanded]="menu() === r.id" (click)="toggle(r.id, $event)">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg>
+              </button>
+              @if (menu() === r.id) {
+                <div class="hmx-pop menu" role="menu">
+                  <button type="button" role="menuitem" (click)="test(r)">Test connection</button>
+                  <button type="button" role="menuitem" (click)="openDialog(r)">Edit…</button>
+                  <hr />
+                  <button type="button" role="menuitem" class="danger" (click)="askRemove(r)">Remove…</button>
+                </div>
+              }
+            </div>
+          </li>
         }
-      </div>
-    } @else if (!form()) {
+      </ul>
+    } @else {
       <p class="empty">
         A remote is a server running <span class="mono">hmux-daemon serve</span>. hmux reaches it through an SSH
         tunnel, using your ssh keys, so nothing is opened to the network.
       </p>
     }
-    @if (form(); as f) {
-      <h3 class="sub">{{ f.id ? 'Edit remote' : 'New remote' }}</h3>
-      <form class="group" (submit)="$event.preventDefault(); save()">
-        <div class="frow">
-          <label for="r-name">Name<span class="note">Shown in the sidebar.</span></label>
-          <input id="r-name" aria-label="Name" autocomplete="off" placeholder="Build box" [value]="f.name" (input)="set('name', $any($event.target).value)" />
-        </div>
-        <div class="frow">
-          <label for="r-host">SSH host<span class="note">Hostname or an ssh config alias.</span></label>
-          <input id="r-host" aria-label="SSH host" class="mono" spellcheck="false" autocomplete="off" placeholder="box.example.com" [value]="f.sshHost" (input)="set('sshHost', $any($event.target).value)" />
-        </div>
-        <div class="frow">
-          <label for="r-user">SSH user<span class="note">Optional.</span></label>
-          <input id="r-user" aria-label="SSH user" class="mono" spellcheck="false" autocomplete="off" placeholder="same as your ssh config" [value]="f.sshUser" (input)="set('sshUser', $any($event.target).value)" />
-        </div>
-        <div class="frow">
-          <label for="r-port">Port<span class="note">Where the daemon listens.</span></label>
-          <input id="r-port" aria-label="Port" class="mono short" inputmode="numeric" [value]="f.daemonPort" (input)="set('daemonPort', $any($event.target).value)" />
-        </div>
-        <div class="frow">
-          <label for="r-token">Token<span class="note">In the daemon-token file on the server. Kept in your Keychain.</span></label>
-          <input id="r-token" aria-label="Token" type="password" autocomplete="off" class="mono" [placeholder]="f.id ? 'unchanged' : 'paste the token'" [value]="f.token" (input)="set('token', $any($event.target).value)" />
-        </div>
-        @if (formError(); as e) {
-          <p class="ferr" role="alert">{{ e }}</p>
-        }
-        <div class="acts">
-          <button type="button" class="btn" (click)="form.set(null)">Cancel</button>
-          <button type="submit" class="btn primary" [disabled]="saving()">Save</button>
-        </div>
-      </form>
-    } @else {
-      <button type="button" class="btn add" (click)="add()">Add remote</button>
+    @if (dialog(); as d) {
+      <hmx-remote-connect-dialog [remote]="d.remote" (closed)="dialog.set(null)" />
+    }
+    @if (removing(); as r) {
+      <hmx-confirm-dialog
+        [title]="'Remove ' + r.name + '?'"
+        body="hmux disconnects and forgets its token. Nothing on the server changes."
+        confirmLabel="Remove"
+        [danger]="true"
+        (confirmed)="remove(r)"
+        (cancelled)="removing.set(null)"
+      />
     }
   `,
   styles: `
     :host { display: block; }
-    h2 { margin: 0 0 10px 2px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.06em; }
-    h3.sub { margin: 16px 0 8px 2px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
-    .group { background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
-    .row { display: flex; align-items: center; gap: 10px; min-height: 40px; box-sizing: border-box; padding: 10px 12px; }
+    .top { display: flex; align-items: center; justify-content: space-between; margin: 0 0 10px 2px; }
+    h2 { margin: 0; font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.06em; }
+    .add { display: inline-flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 10px; border: 1px solid var(--field-border); border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-size: calc(12px * var(--text-scale, 1)); transition: background-color 120ms var(--ease); }
+    .add:hover { background: var(--hover); }
+    .group { margin: 0; padding: 0; list-style: none; background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
+    .row { display: flex; align-items: center; gap: 10px; min-height: 48px; box-sizing: border-box; padding: 8px 8px 8px 14px; }
     .row + .row { border-top: 1px solid var(--hairline); }
+    .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--st-stopped); }
+    .dot[data-state='connected'] { background: var(--st-done); }
+    .dot[data-state='reconnecting'] { background: var(--st-needs-you); }
     .text { flex: 1; min-width: 0; }
     .rname { font-size: calc(13px * var(--text-scale, 1)); color: var(--text); }
-    .raddr { font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .rerr, .rtest.bad, .ferr { margin: 4px 0 0; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--danger); }
-    .rtest { margin-top: 4px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
-    .chip { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-2); }
-    .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--st-stopped); }
-    .chip[data-state='connected'] .dot { background: var(--st-done); }
-    .chip[data-state='reconnecting'] .dot { background: var(--st-needs-you); }
+    .raddr, .rtest, .rerr { margin-top: 2px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rerr, .rtest.bad { color: var(--danger); white-space: normal; }
+    .chip { flex: none; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
+    .mwrap { position: relative; flex: none; }
+    .more { display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }
+    .more:hover, .more.open { background: var(--hover-strong); color: var(--text); }
+    .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 170px; padding: 4px; display: flex; flex-direction: column; }
+    .menu button { display: block; width: 100%; min-height: 28px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-size: calc(12.5px * var(--text-scale, 1)); text-align: left; }
+    .menu button:hover, .menu button:focus-visible { background: var(--hover-strong); outline: none; }
+    .menu .danger { color: var(--danger); }
+    .menu hr { margin: 4px 6px; border: 0; border-top: 1px solid var(--hairline); }
+    .add:focus-visible, .more:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .empty { margin: 0 0 12px 2px; max-width: 56ch; color: var(--text-3); font-size: calc(12.5px * var(--text-scale, 1)); line-height: 1.45; }
-    .frow { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; box-sizing: border-box; padding: 10px 12px; }
-    .frow + .frow { border-top: 1px solid var(--hairline); }
-    label { display: flex; flex-direction: column; gap: 2px; flex: none; width: 210px; font-size: calc(13px * var(--text-scale, 1)); color: var(--text); }
-    .note { font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
-    input { flex: 1; min-width: 0; max-width: 320px; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--field-border); border-radius: 6px; background: var(--input-bg); color: var(--text); font: inherit; font-size: calc(12.5px * var(--text-scale, 1)); outline: none; transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease); }
-    input.mono { font-size: calc(12px * var(--text-scale, 1)); }
-    input.short { flex: none; width: 88px; }
-    input::placeholder { color: var(--text-3); opacity: 0.8; }
-    input:focus { border-color: var(--focus-border); box-shadow: 0 0 0 3px var(--focus-ring); }
-    .ferr { padding: 0 12px; margin: 0 0 4px; }
-    .acts { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--hairline); }
-    .btn { flex: none; min-height: 28px; padding: 0 12px; border: 1px solid var(--field-border); border-radius: 6px; background: transparent; color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1)); transition: background-color 120ms var(--ease); }
-    .btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
-    .btn.primary { background: var(--selected); color: var(--text); }
-    .btn.primary:hover:not(:disabled) { background: var(--button-hover); }
-    .btn:disabled { opacity: 0.5; }
-    .btn.danger { border-color: color-mix(in srgb, var(--danger) 50%, transparent); color: var(--danger); }
-    .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-    .add { margin-top: 12px; }
-    @media (prefers-reduced-motion: reduce) { input, .btn { transition: none; } }
+    @media (prefers-reduced-motion: reduce) { .add { transition: none; } }
   `,
 })
 export class RemotesPanelComponent {
   protected readonly svc = inject(RemotesService);
-  protected readonly form = signal<Form | null>(null);
-  protected readonly formError = signal<string | null>(null);
-  protected readonly saving = signal(false);
-  protected readonly confirming = signal<string | null>(null);
+  protected readonly menu = signal<string | null>(null);
+  protected readonly dialog = signal<{ remote: RemoteDto | null } | null>(null);
+  protected readonly removing = signal<RemoteDto | null>(null);
   protected readonly tests = signal<Record<string, string>>({});
 
   protected addr(r: RemoteDto): string {
-    return `${r.sshUser ? r.sshUser + '@' : ''}${r.sshHost} · port ${r.daemonPort}`;
+    return formatAddress(r);
   }
 
   protected state(id: string): string {
@@ -148,47 +124,27 @@ export class RemotesPanelComponent {
     return LABEL[this.svc.status()[id]?.state ?? 'reconnecting'];
   }
 
-  protected add(): void {
-    this.formError.set(null);
-    this.form.set({ id: null, name: '', sshHost: '', sshUser: '', daemonPort: '7777', token: '' });
+  protected toggle(id: string, e: MouseEvent): void {
+    e.stopPropagation();
+    this.menu.update((m) => (m === id ? null : id));
   }
 
-  protected edit(r: RemoteDto): void {
-    this.formError.set(null);
-    this.form.set({ id: r.id, name: r.name, sshHost: r.sshHost, sshUser: r.sshUser ?? '', daemonPort: String(r.daemonPort), token: '' });
+  protected onDocClick(e: MouseEvent): void {
+    if (this.menu() && !(e.target as Element | null)?.closest?.('.mwrap')) this.menu.set(null);
   }
 
-  protected set(k: keyof Form, v: string): void {
-    this.form.update((f) => (f ? { ...f, [k]: v } : f));
+  protected openDialog(remote: RemoteDto | null): void {
+    this.menu.set(null);
+    this.dialog.set({ remote });
   }
 
-  protected async save(): Promise<void> {
-    const f = this.form();
-    if (!f) return;
-    const port = Number(f.daemonPort);
-    if (!f.name.trim() || !f.sshHost.trim()) return this.formError.set('A remote needs a name and an SSH host.');
-    if (!Number.isInteger(port) || port < 1 || port > 65535) return this.formError.set('The port must be 1-65535.');
-    if (!f.id && !f.token.trim()) return this.formError.set('Paste the daemon token: it is in the daemon-token file on the server.');
-    const input: RemoteInput = {
-      name: f.name.trim(),
-      sshHost: f.sshHost.trim(),
-      ...(f.sshUser.trim() ? { sshUser: f.sshUser.trim() } : {}),
-      daemonPort: port,
-    };
-    this.saving.set(true);
-    try {
-      if (f.id) await this.svc.update(f.id, input, f.token.trim() || undefined);
-      else await this.svc.add(input, f.token.trim());
-      this.form.set(null);
-    } catch (e) {
-      this.formError.set(e instanceof Error ? e.message : String(e));
-    } finally {
-      this.saving.set(false);
-    }
+  protected askRemove(r: RemoteDto): void {
+    this.menu.set(null);
+    this.removing.set(r);
   }
 
   protected async remove(r: RemoteDto): Promise<void> {
-    this.confirming.set(null);
+    this.removing.set(null);
     try {
       await this.svc.remove(r.id);
     } catch (e) {
@@ -197,6 +153,7 @@ export class RemotesPanelComponent {
   }
 
   protected async test(r: RemoteDto): Promise<void> {
+    this.menu.set(null);
     this.tests.update((t) => ({ ...t, [r.id]: 'Testing…' }));
     const err = await this.svc.test(r.id);
     this.tests.update((t) => ({ ...t, [r.id]: err ?? 'ok' }));
