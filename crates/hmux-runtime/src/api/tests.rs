@@ -478,6 +478,11 @@ fn git(dir: &std::path::Path, args: &[&str]) {
 fn repo_workspace(h: &TestHost) -> (String, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap().keep();
     git(&dir, &["init", "-q", "-b", "main"]);
+    // Commands under test run a plain `git commit`: give the repo its own identity
+    // so they do not depend on the machine's global one (CI has none).
+    git(&dir, &["config", "user.name", "t"]);
+    git(&dir, &["config", "user.email", "t@t"]);
+    git(&dir, &["config", "commit.gpgsign", "false"]);
     std::fs::write(dir.join("a.txt"), "a\n").unwrap();
     git(&dir, &["add", "."]);
     git(&dir, &["commit", "-q", "-m", "init"]);
