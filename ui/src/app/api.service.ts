@@ -299,6 +299,25 @@ export interface WorkspaceDto {
   groups: GroupDto[];
   /** The remote this workspace lives on; absent for this machine. */
   connectionId?: string;
+  /** Inside a git repo: gets the board and git panel. A plain folder runs agents only. */
+  isRepo?: boolean;
+}
+export interface FsEntryDto {
+  name: string;
+  isRepo: boolean;
+}
+export interface FsListingDto {
+  path: string;
+  parent: string | null;
+  entries: FsEntryDto[];
+}
+/** A banner a remote's daemon raised; this machine shows it. */
+export interface RemoteBannerEvent {
+  agentId: string;
+  title: string;
+  body: string;
+  sound: boolean;
+  ticket?: { workspaceId: string; ticketId: number } | null;
 }
 export interface StateDto {
   workspaces: WorkspaceDto[];
@@ -800,6 +819,17 @@ export class HmuxApi {
   /** Stops and kills its agents; files on disk are untouched. */
   removeWorkspace(workspaceId: string): Promise<void> {
     return this.t.call('remove_workspace', { workspaceId });
+  }
+  /** The folders inside `path` on a remote (empty path: its home), for the folder browser. */
+  fsList(path: string, connectionId: string): Promise<FsListingDto> {
+    return this.t.call<FsListingDto>('fs_list', { path, connectionId });
+  }
+  /** Show a remote's banner in this machine's notification center. */
+  showBanner(e: RemoteBannerEvent): Promise<void> {
+    return invoke('show_banner', { agentId: e.agentId, title: e.title, body: e.body, sound: e.sound, ticket: e.ticket ?? null });
+  }
+  onRemoteBanner(cb: (e: RemoteBannerEvent) => void): Promise<Unlisten> {
+    return this.on<RemoteBannerEvent>('remote-banner', cb);
   }
   revealWorkspace(workspaceId: string): Promise<void> {
     return invoke('reveal_workspace', { workspaceId });

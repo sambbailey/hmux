@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { Component, signal } from '@angular/core';
-import { ProjectMenuComponent } from './project-menu.component';
+import { ProjectMenuComponent, RemoteChip } from './project-menu.component';
 import { WorkspaceDto } from './api.service';
 
 const ws = (id: string, name: string, statuses: string[]): WorkspaceDto => ({ groups: [],
@@ -15,8 +15,9 @@ const ws = (id: string, name: string, statuses: string[]): WorkspaceDto => ({ gr
   template: `<hmx-project-menu
     [workspaces]="wss()"
     [selectedId]="sel()"
+    [remotes]="remotes()"
     (select)="selected.push($event)"
-    (add)="adds = adds + 1"
+    (add)="adds = adds + 1; addedOn.push($event)"
     (contextMenu)="menus.push($event)"
   />`,
 })
@@ -28,6 +29,8 @@ class Host {
     ws('w4', 'Quiet', ['idle']),
   ]);
   sel = signal<string | null>('w2');
+  remotes = signal<RemoteChip[]>([]);
+  addedOn: (string | null)[] = [];
   selected: string[] = [];
   menus: WorkspaceDto[] = [];
   adds = 0;
@@ -179,5 +182,51 @@ describe('ProjectMenuComponent', () => {
   it('identity hues render through --ident-strength so Light/Nord can soften them', () => {
     const css = (ProjectMenuComponent as unknown as { ɵcmp: { styles: string[] } }).ɵcmp.styles.join('').replaceAll('%NS%', '').replace(/\s+/g, ' ');
     expect(css).toContain('color: color-mix(in oklab, var(--tint) var(--ident-strength), var(--text))');
+  });
+
+  describe('remotes and folders', () => {
+    it('a remote workspace carries its remote chip; a local one has none', async () => {
+      const { f, el, rows, open, host } = await setup();
+      host.remotes.set([{ id: 'r1', name: 'Box', state: 'reconnecting' }]);
+      host.wss.set([ws('w1', 'Local', []), { ...ws('w2', 'Far', []), connectionId: 'r1' }]);
+      f.detectChanges();
+      await open();
+      const [local, far] = rows();
+      expect(local.querySelector('.rchip')).toBeNull();
+      const chip = far.querySelector('.rchip')!;
+      expect(chip.textContent!.trim()).toBe('Box');
+      expect(chip.getAttribute('data-state')).toBe('reconnecting');
+      expect(el.querySelectorAll('.rchip').length).toBe(1);
+    });
+
+    it('marks a repo and a plain folder, and says nothing when the backend did not', async () => {
+      const { f, rows, open, host } = await setup();
+      host.wss.set([
+        { ...ws('w1', 'Repo', []), isRepo: true },
+        { ...ws('w2', 'Folder', []), isRepo: false },
+        ws('w3', 'Unknown', []),
+      ]);
+      f.detectChanges();
+      await open();
+      const labels = rows().map((r) => r.querySelector('.kind')?.getAttribute('aria-label') ?? null);
+      expect(labels).toEqual(['Git repo: board and git panel', 'Plain folder: agents and terminals', null]);
+    });
+
+    it('offers Add project on each connected remote, and says which one was picked', async () => {
+      const { f, el, open, host } = await setup();
+      host.remotes.set([
+        { id: 'r1', name: 'Box', state: 'connected' },
+        { id: 'r2', name: 'Down', state: 'offline' },
+      ]);
+      f.detectChanges();
+      await open();
+      const adds = Array.from(el.querySelectorAll<HTMLElement>('.row.add'));
+      expect(adds.map((a) => a.textContent!.trim())).toEqual(['Add project…', 'Add project on Box…']);
+      adds[1].click();
+      expect(host.addedOn).toEqual(['r1']);
+      await open();
+      el.querySelector<HTMLElement>('.row.add')!.click();
+      expect(host.addedOn).toEqual(['r1', null]);
+    });
   });
 });

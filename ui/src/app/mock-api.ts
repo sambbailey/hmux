@@ -7,6 +7,8 @@ import type {
   AcpBlocksEvent,
   GroupDto,
   BoardChangedEvent,
+  RemoteBannerEvent,
+  FsListingDto,
   BoardConfirmDto,
   BoardConfirmsEvent,
   BoardConfigDto,
@@ -1293,6 +1295,14 @@ export class MockHmuxApi implements Api {
   }
   onPaneExited(cb: (e: AgentIdEvent) => void): Promise<Unlisten> {
     return this.on('pane-exited', cb);
+  }
+  async fsList(path: string, _connectionId: string): Promise<FsListingDto> {
+    const at = path || '/home/dev';
+    return { path: at, parent: at === '/' ? null : at.replace(/\/[^/]*$/, '') || '/', entries: [{ name: 'projects', isRepo: false }, { name: 'api', isRepo: true }] };
+  }
+  async showBanner(_e: RemoteBannerEvent): Promise<void> {}
+  onRemoteBanner(_cb: (e: RemoteBannerEvent) => void): Promise<Unlisten> {
+    return Promise.resolve(() => {});
   }
   onResync(_cb: () => void): Promise<Unlisten> {
     return Promise.resolve(() => {});
