@@ -193,6 +193,7 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) -> bool {
     }
     if let WindowEvent::CloseRequested { api, .. } = event {
         api.prevent_close();
+        crate::window_state::save(window.app_handle());
         let _ = window.hide();
         eventlog::log("main window hidden (close)");
         return true;
@@ -207,6 +208,7 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) -> bool {
 pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
     match event {
         RunEvent::Exit => {
+            crate::window_state::save(app);
             // No ssh -L is left running after the app quits.
             if let Some(remotes) = app.try_state::<std::sync::Arc<crate::remotes::Remotes>>() {
                 remotes.shutdown();
