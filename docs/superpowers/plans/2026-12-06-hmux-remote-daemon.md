@@ -20,6 +20,8 @@
 - Test gate: `npm test` (= `cargo test --workspace && cargo test -p hmux --features dev && cargo test -p hmux --features qa && npm --prefix ui test -- --watch=false`).
 - Per repo practice: run the full suite once at the end, before pushing; watch CI to the end after pushing.
 
+- UI and code name for a server the app connects to: **Remote** ("Add remote", Settings → Remotes). Never "Host" (the runtime trait).
+
 ## Review Focus
 
 - App and daemon on different versions: a protocol-version handshake must fail with a clear message, not garbled calls.

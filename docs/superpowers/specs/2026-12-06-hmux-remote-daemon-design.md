@@ -62,6 +62,10 @@ Reopening the app must show where everything stands.
 
 Owner picked option 1 on 2026-12-06.
 
+## Naming
+
+A server the app connects to is a **Remote**, in the UI (Settings → Remotes, "Add remote") and in code (`remotes.rs`, `remotes.service.ts`). The built-in local machine is not a remote. `Host` is taken: it is the runtime trait.
+
 ## Design
 
 ### Shape
