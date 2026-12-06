@@ -65,13 +65,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          # Linux builds run in AlmaLinux 9 (glibc 2.34) so the binary also runs on
+          # RHEL/CentOS Stream 9, Ubuntu 22.04+ and Debian 12+; a newer builder
+          # would link newer glibc symbols and refuse to start on those.
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, container: "almalinux:9" }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, container: "almalinux:9" }
           - { os: macos-latest, target: aarch64-apple-darwin }
           - { os: macos-latest, target: x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
     timeout-minutes: 45
     steps:
+      - name: Build tools (Linux container)
+        if: matrix.container
+        run: dnf install -y gcc make git tar gzip
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
@@ -93,11 +100,11 @@ jobs:
           mkdir -p "dist/$name"
           cp "target/$TARGET/release/hmux-daemon" "target/$TARGET/release/hmux-hook" "dist/$name/"
           mkdir -p "dist/$name/scripts" "dist/$name/crates/hmux-daemon/src"
-          cp scripts/install-daemon.sh "dist/$name/scripts/"
+          cp scripts/install-daemon.sh scripts/fetch-acp-adapter.sh "dist/$name/scripts/"
           cp -R crates/hmux-daemon/src/service "dist/$name/crates/hmux-daemon/src/"
           cp docs/remote-daemon.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
-          (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+          (cd dist && { sha256sum "$name.tar.gz" 2>/dev/null || shasum -a 256 "$name.tar.gz"; } > "$name.tar.gz.sha256")
       - uses: actions/upload-artifact@v4
         with:
           name: hmux-daemon-${{ matrix.target }}

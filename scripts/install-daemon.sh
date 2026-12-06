@@ -43,7 +43,7 @@ if [ "$print_unit" = 1 ]; then
 fi
 
 src=""
-for d in "$root/target/release" "$PWD"; do
+for d in "$root/target/release" "$root" "$PWD"; do
   if [ -x "$d/hmux-daemon" ] && [ -x "$d/hmux-hook" ]; then src="$d"; break; fi
 done
 [ -n "$src" ] || { echo "install-daemon: build first (cargo build --release -p hmux-daemon -p hmux-hook), or run it next to the binaries" >&2; exit 1; }
@@ -52,11 +52,17 @@ command -v tmux >/dev/null || { echo "install-daemon: tmux is required (agents r
 # hmux-hook (and the Claude tab adapter) must sit next to hmux-daemon: the daemon looks for them there.
 mkdir -p "$bin_dir"
 adapter=""
-triple="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)"
+case "$os-$(uname -m)" in
+  Darwin-arm64) triple=aarch64-apple-darwin ;;
+  Darwin-x86_64) triple=x86_64-apple-darwin ;;
+  Linux-x86_64) triple=x86_64-unknown-linux-gnu ;;
+  Linux-aarch64|Linux-arm64) triple=aarch64-unknown-linux-gnu ;;
+  *) triple="" ;;
+esac
 for a in "$src/claude-agent-acp" "$root/src-tauri/binaries/claude-agent-acp-$triple"; do
   if [ -x "$a" ]; then adapter="$a"; break; fi
 done
-if [ -z "$adapter" ] && [ "$os" = Linux ] && command -v rustc >/dev/null && command -v curl >/dev/null; then
+if [ -z "$adapter" ] && [ "$os" = Linux ] && command -v curl >/dev/null && [ -x "$root/scripts/fetch-acp-adapter.sh" ]; then
   # Claude (chat) tabs need the adapter; upstream ships a pinned Linux build.
   if "$root/scripts/fetch-acp-adapter.sh" >&2; then adapter="$root/src-tauri/binaries/claude-agent-acp-$triple"; fi
 fi

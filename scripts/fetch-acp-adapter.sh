@@ -10,7 +10,13 @@ set -euo pipefail
 VERSION=0.113.0
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
-triple="$(rustc -vV | sed -n 's/^host: //p')"
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) triple=aarch64-apple-darwin ;;
+  Darwin-x86_64) triple=x86_64-apple-darwin ;;
+  Linux-x86_64) triple=x86_64-unknown-linux-gnu ;;
+  Linux-aarch64|Linux-arm64) triple=aarch64-unknown-linux-gnu ;;
+  *) triple="$(uname -s)-$(uname -m)" ;;
+esac
 case "$triple" in
   aarch64-apple-darwin) arch=arm64; sha=68064a101b35cb4b671861270909435c083fdcd35701043394d6e376b192b482 ;;
   x86_64-apple-darwin) arch=x64; sha=3ecfe12daa3171bc9a2dbdb07b616ac053e360aa548f69c61f051b8450d9078b ;;

@@ -14,14 +14,26 @@ your own ssh keys. A token adds a second check on top of the tunnel.
 
 ## Install on the server
 
-Build (or copy) `hmux-daemon` and `hmux-hook`, then:
+On the server (Linux or macOS, with `tmux`, `git`, `curl`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/sambbailey/hmux/master/scripts/get-daemon.sh | sh
+```
+
+It downloads the newest release that has a build for the server's OS and CPU,
+checks its SHA-256, and runs `scripts/install-daemon.sh`. Add `-s -- --port N` to
+change the port, or set `HMUX_VERSION=0.4.8` to pin a release. Linux builds are
+made on a glibc 2.34 baseline, so they run on RHEL/CentOS Stream 9, Ubuntu 22.04+
+and Debian 12+.
+
+To build from source instead (needs Rust):
 
 ```sh
 cargo build --release -p hmux-daemon -p hmux-hook
 scripts/install-daemon.sh            # --port N, --bin-dir DIR, --no-start
 ```
 
-The script copies the binaries to `~/.local/bin`, writes a per-user service
+The installer copies the binaries to `~/.local/bin`, writes a per-user service
 (systemd on Linux, launchd on macOS) that restarts the daemon if it exits, and on
 Linux turns on *linger* so it runs at boot without anyone logged in (if that needs
 root it tells you the `sudo loginctl enable-linger` line to run). It finishes by
@@ -59,7 +71,7 @@ uses that user's credentials, so every agent it starts is signed in.
 Claude (chat) tabs need the `claude-agent-acp` adapter next to the daemon. The
 installer fetches the pinned build for the server's platform (macOS or Linux,
 x64 or arm64) with `scripts/fetch-acp-adapter.sh`, which checks its SHA-256, so
-the server needs `curl` and `rustc` (you built the daemon there, so it has both).
+the server needs `curl`.
 The adapter drives the `claude` you installed on the server.
 
 ## Known limits
