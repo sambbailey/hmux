@@ -199,15 +199,12 @@ fn supervise(
 ) {
     while !stop.load(Ordering::SeqCst) {
         set(status, Status::Connecting);
-        match spawn(args) {
-            Ok(mut p) => {
-                set(status, Status::Up);
-                while !stop.load(Ordering::SeqCst) && !p.exited() {
-                    nap(poll, stop);
-                }
-                p.kill();
+        if let Ok(mut p) = spawn(args) {
+            set(status, Status::Up);
+            while !stop.load(Ordering::SeqCst) && !p.exited() {
+                nap(poll, stop);
             }
-            Err(_) => {}
+            p.kill();
         }
         if stop.load(Ordering::SeqCst) {
             break;

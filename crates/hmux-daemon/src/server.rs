@@ -1,4 +1,6 @@
 //! The WebSocket server: one thread per connection, loopback only.
+// tungstenite's own error is large; these functions just pass it up the connection thread.
+#![allow(clippy::result_large_err)]
 
 use std::collections::HashMap;
 use std::io::{self, ErrorKind};
