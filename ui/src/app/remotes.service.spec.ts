@@ -6,9 +6,18 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) })
 
 import { TestBed } from '@angular/core/testing';
 import { BehaviorSubject, Subject } from 'rxjs';
-import { ConnState } from './transport';
-import { RoutingTransport } from './transport-routing';
-import { REMOTE_LINK, RemotesService } from './remotes.service';
+import type { ConnState } from './transport';
+
+// Imported after the mocks with a fresh module cache: in a full run another
+// spec may already have loaded remotes.service against the real Tauri modules.
+let RoutingTransport: typeof import('./transport-routing').RoutingTransport;
+let REMOTE_LINK: typeof import('./remotes.service').REMOTE_LINK;
+let RemotesService: typeof import('./remotes.service').RemotesService;
+beforeAll(async () => {
+  vi.resetModules();
+  ({ RoutingTransport } = await import('./transport-routing'));
+  ({ REMOTE_LINK, RemotesService } = await import('./remotes.service'));
+});
 
 class FakeLink {
   state = new BehaviorSubject<ConnState>('reconnecting');

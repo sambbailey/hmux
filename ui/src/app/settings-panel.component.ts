@@ -21,6 +21,7 @@ import { DEFAULT_MODEL_CHOICES } from './model';
 import { EFFORTS } from './effort';
 import { SelectComponent, SelectOption } from './select.component';
 import { BoardSettingsComponent } from './board/board-settings.component';
+import { RemotesPanelComponent } from './remotes-panel.component';
 
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -38,6 +39,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'claude', label: 'Claude' },
   { id: 'cursor', label: 'Cursor' },
   { id: 'board', label: 'Board' },
+  { id: 'remotes', label: 'Remotes' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'appearance', label: 'Appearance' },
   { id: 'about', label: 'About' },
@@ -52,7 +54,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
  */
 @Component({
   selector: 'hmx-settings-panel',
-  imports: [SelectComponent, BoardSettingsComponent],
+  imports: [SelectComponent, BoardSettingsComponent, RemotesPanelComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(click)': 'onBackdrop($event)',
@@ -84,6 +86,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               @switch (s.id) {
                 @case ('board') { <rect x="2" y="2.75" width="3.5" height="10.5" rx="1"/><rect x="6.25" y="2.75" width="3.5" height="7" rx="1"/><rect x="10.5" y="2.75" width="3.5" height="9" rx="1"/> }
+                @case ('remotes') { <rect x="2" y="2.75" width="12" height="4.25" rx="1.2"/><rect x="2" y="9" width="12" height="4.25" rx="1.2"/><path d="M4.5 4.9v.1M4.5 11.1v.1"/> }
                 @case ('notifications') { <path d="M4 11V7a4 4 0 0 1 8 0v4l1.2 1.5H2.8zM6.5 14h3"/> }
                 @case ('appearance') { <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M4.5 6.5L6.5 8l-2 1.5M8 10h3"/> }
                 @case ('about') { <circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v4M8 4.9v.1"/> }
@@ -424,6 +427,11 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
                 </div>
               </div>
             </div>
+          </section>
+          }
+          @case ('remotes') {
+          <section>
+            <hmx-remotes-panel />
           </section>
           }
           @case ('about') {
