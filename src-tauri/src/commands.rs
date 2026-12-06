@@ -26,6 +26,34 @@ pub fn get_state(app: AppHandle) -> CmdResult<StateDto> {
     api::get_state(&TauriHost(app), api::NoArgs {})
 }
 
+/// A banner a remote's daemon raised (`remote-banner`), shown by this
+/// machine's notification center. The daemon already applied its own
+/// banner and sound settings.
+#[tauri::command]
+pub fn show_banner(
+    state: State<'_, AppState>,
+    agent_id: String,
+    title: String,
+    body: String,
+    sound: bool,
+    ticket: Option<hmux_runtime::notify::TicketRef>,
+) {
+    state.notifier.notify(hmux_runtime::notify::Banner {
+        agent_id,
+        title,
+        body,
+        sound,
+        ticket,
+    });
+}
+
+/// The folders inside `path` on this machine (the daemon serves it for the
+/// remote folder browser).
+#[tauri::command]
+pub fn fs_list(app: AppHandle, path: String) -> CmdResult<api::FsListing> {
+    api::fs_list(&TauriHost(app), api::FsListArgs { path })
+}
+
 /// Show a teammate in the lead's terminal (select + zoom its pane), or with
 /// no `pane_id` return to the lead (unzoomed).
 #[tauri::command]

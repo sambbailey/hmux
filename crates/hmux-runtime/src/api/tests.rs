@@ -762,3 +762,81 @@ fn misc_commands_through_dispatch() {
     assert!(std::path::Path::new(saved.as_str().unwrap()).is_file());
     let _ = ws;
 }
+
+fn git_init(dir: &std::path::Path) {
+    let ok = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+}
+
+#[test]
+fn a_workspace_says_whether_it_is_inside_a_git_repo() {
+    let h = host();
+    let plain = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    git_init(repo.path());
+    let sub = repo.path().join("pkg");
+    std::fs::create_dir_all(&sub).unwrap();
+    for (dir, want) in [
+        (plain.path(), false),
+        (repo.path(), true),
+        (sub.as_path(), true),
+    ] {
+        let ws = dispatch(&h, "create_workspace", json!({"name": "w", "path": dir})).unwrap();
+        assert_eq!(ws["isRepo"], want, "{}", dir.display());
+    }
+    let st = dispatch(&h, "get_state", json!({})).unwrap();
+    let repos = st["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["isRepo"] == true)
+        .count();
+    assert_eq!(repos, 2);
+}
+
+#[test]
+fn fs_list_names_the_folders_in_a_directory_and_marks_repos() {
+    let h = host();
+    let d = tempfile::tempdir().unwrap();
+    for n in ["b-dir", "a-repo", ".hidden"] {
+        std::fs::create_dir_all(d.path().join(n)).unwrap();
+    }
+    std::fs::write(d.path().join("file.txt"), "x").unwrap();
+    git_init(&d.path().join("a-repo"));
+    let out = dispatch(&h, "fs_list", json!({"path": d.path()})).unwrap();
+    assert_eq!(out["path"], d.path().to_string_lossy().as_ref());
+    assert_eq!(
+        out["parent"],
+        d.path().parent().unwrap().to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        out["entries"],
+        json!([
+            {"name": "a-repo", "isRepo": true},
+            {"name": "b-dir", "isRepo": false},
+        ])
+    );
+}
+
+#[test]
+fn fs_list_refuses_files_and_missing_paths_and_defaults_to_home() {
+    let h = host();
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("f");
+    std::fs::write(&file, "x").unwrap();
+    for bad in [
+        file.to_string_lossy().into_owned(),
+        d.path().join("nope").to_string_lossy().into_owned(),
+        "relative/path".to_string(),
+    ] {
+        let e = dispatch(&h, "fs_list", json!({"path": bad})).unwrap_err();
+        assert_eq!(e.code, "failed", "{bad}");
+    }
+    let home = dispatch(&h, "fs_list", json!({"path": ""})).unwrap();
+    assert!(home["path"].as_str().unwrap().starts_with('/'));
+}

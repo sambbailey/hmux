@@ -76,6 +76,9 @@ pub struct WorkspaceDto {
     pub is_home: bool,
     /// Split groups: agent tabs shown side by side (see `Store::set_groups`).
     pub groups: Vec<Group>,
+    /// The folder is inside a git repo: it gets the board and the git panel.
+    /// A plain folder runs agents and terminals only.
+    pub is_repo: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -180,11 +183,18 @@ impl AcpSubagentDto {
     }
 }
 
+/// `dir` or one of its parents has a `.git` (a folder, or a file for a
+/// worktree). A cheap look at the disk; no git process.
+pub fn is_repo(dir: &std::path::Path) -> bool {
+    dir.ancestors().any(|d| d.join(".git").exists())
+}
+
 impl WorkspaceDto {
     /// `w` as the UI sees it; `store` says whether it is Home.
     pub fn of(store: &Store, w: &Workspace) -> Self {
         WorkspaceDto {
             is_home: store.is_home(w),
+            is_repo: is_repo(&w.path),
             id: w.id.0.clone(),
             name: w.name.clone(),
             path: w.path.to_string_lossy().into_owned(),

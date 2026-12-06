@@ -4,6 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use hmux_runtime::app_state::AppState;
 use hmux_runtime::host::Host;
+use hmux_runtime::notify::{banner_payload, Banner, Notifier, REMOTE_BANNER_EVENT};
 use hmux_runtime::tickets::engine::TicketEngine;
 use hmux_runtime::usage_poller::Poller;
 use serde_json::Value;
@@ -21,11 +22,16 @@ pub struct DaemonHost {
 
 impl DaemonHost {
     pub fn new(state: Arc<AppState>, poller: Arc<Poller>) -> DaemonHost {
+        Self::with_hub(state, poller, Arc::new(Hub::default()))
+    }
+
+    /// For a host whose notifier needs the hub before the state exists.
+    pub fn with_hub(state: Arc<AppState>, poller: Arc<Poller>, hub: Arc<Hub>) -> DaemonHost {
         DaemonHost {
             state,
             poller,
             engine: Arc::new(OnceLock::new()),
-            hub: Arc::new(Hub::default()),
+            hub,
         }
     }
 
@@ -57,5 +63,21 @@ impl Host for DaemonHost {
 
     fn window_active(&self) -> Option<bool> {
         None
+    }
+}
+
+/// Banners have no screen to land on here: the connected apps show them.
+pub struct HubNotifier(Arc<Hub>);
+
+impl HubNotifier {
+    pub fn new(hub: Arc<Hub>) -> HubNotifier {
+        HubNotifier(hub)
+    }
+}
+
+impl Notifier for HubNotifier {
+    fn request_permission(&self) {}
+    fn notify(&self, b: Banner) {
+        self.0.publish(REMOTE_BANNER_EVENT, banner_payload(&b));
     }
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use hmux_core::status::Alert;
 
 /// The board ticket an alert is about: a click opens its drawer.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketRef {
     pub workspace_id: String,
@@ -60,6 +60,20 @@ pub fn play_alert_sound() {
             .stderr(std::process::Stdio::null())
             .spawn();
     }
+}
+
+/// A headless host has no screen: it raises its banners as this event and
+/// the app that is connected shows them natively.
+pub const REMOTE_BANNER_EVENT: &str = "remote-banner";
+
+pub fn banner_payload(b: &Banner) -> serde_json::Value {
+    serde_json::json!({
+        "agentId": b.agent_id,
+        "title": b.title,
+        "body": b.body,
+        "sound": b.sound,
+        "ticket": b.ticket,
+    })
 }
 
 pub trait Notifier: Send + Sync {

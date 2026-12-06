@@ -19,6 +19,8 @@ mod tests {
         "open_url",
         "reveal_workspace",
         "qa_result",
+        // A remote's banner, shown by this machine.
+        "show_banner",
         // The tunnel and keychain live on this machine.
         "remotes_list",
         "remote_add",

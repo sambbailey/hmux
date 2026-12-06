@@ -279,3 +279,59 @@ pub fn acp_auth_logout<H: Host>(host: &H, _: NoArgs) -> Result<(), String> {
     remember_account();
     Ok(())
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsListArgs {
+    /// An absolute folder; empty means the home folder.
+    pub path: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsEntry {
+    pub name: String,
+    pub is_repo: bool,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsListing {
+    pub path: String,
+    pub parent: Option<String>,
+    pub entries: Vec<FsEntry>,
+}
+
+/// The folders inside `path` (hidden ones left out), for the remote folder
+/// browser. Files are never listed.
+pub fn fs_list<H: Host>(_host: &H, a: FsListArgs) -> Result<FsListing, String> {
+    let dir = if a.path.trim().is_empty() {
+        dirs::home_dir().ok_or("no home folder")?
+    } else {
+        std::path::PathBuf::from(&a.path)
+    };
+    if !dir.is_absolute() {
+        return Err(format!("not an absolute path: {}", dir.display()));
+    }
+    let rd = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut entries: Vec<FsEntry> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            // `metadata` follows symlinks, so a linked folder counts.
+            let is_dir = std::fs::metadata(e.path())
+                .map(|m| m.is_dir())
+                .unwrap_or(false);
+            (is_dir && !name.starts_with('.')).then(|| FsEntry {
+                is_repo: e.path().join(".git").exists(),
+                name,
+            })
+        })
+        .collect();
+    entries.sort_by_key(|e| e.name.to_lowercase());
+    Ok(FsListing {
+        path: dir.to_string_lossy().into_owned(),
+        parent: dir.parent().map(|p| p.to_string_lossy().into_owned()),
+        entries,
+    })
+}

@@ -337,6 +337,8 @@ pub fn run() {
             #[cfg(feature = "qa")]
             commands::qa_result,
             commands::get_state,
+            commands::fs_list,
+            commands::show_banner,
             remote_cmds::remotes_list,
             remote_cmds::remote_add,
             remote_cmds::remote_update,

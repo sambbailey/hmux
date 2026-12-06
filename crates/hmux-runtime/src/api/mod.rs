@@ -214,6 +214,7 @@ rpc_commands! {
     acp_auth_status(NoArgs) => acp_auth_status;
     acp_auth_login(NoArgs) => acp_auth_login;
     acp_auth_logout(NoArgs) => acp_auth_logout;
+    fs_list(FsListArgs) => fs_list;
 }
 
 pub fn get_state<H: Host>(host: &H, _: NoArgs) -> Result<StateDto, String> {

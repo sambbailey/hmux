@@ -311,3 +311,39 @@ fn claude_tab_events_reach_a_subscribed_client() {
         }
     }
 }
+
+#[test]
+fn a_banner_on_the_daemon_reaches_subscribed_clients_as_an_event() {
+    use hmux_daemon::host::HubNotifier;
+    use hmux_runtime::notify::TicketRef;
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    c.send(ClientFrame::Subscribe);
+    c.call(1, "get_state", json!({}));
+    let n = HubNotifier::new(f.host.hub().clone());
+    n.notify(Banner {
+        agent_id: "a1".into(),
+        title: "Done".into(),
+        body: "built it".into(),
+        sound: true,
+        ticket: Some(TicketRef {
+            workspace_id: "w1".into(),
+            ticket_id: 7,
+        }),
+    });
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < end, "no remote-banner event");
+        if let ServerFrame::Event { event, data } = c.recv() {
+            if event == "remote-banner" {
+                assert_eq!(
+                    data,
+                    json!({"agentId": "a1", "title": "Done", "body": "built it", "sound": true,
+                           "ticket": {"workspaceId": "w1", "ticketId": 7}})
+                );
+                break;
+            }
+        }
+    }
+}

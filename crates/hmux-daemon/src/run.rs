@@ -11,11 +11,11 @@ use hmux_core::store::Store;
 use hmux_core::tmux::Tmux;
 use hmux_runtime::acp_runtime::{self, app::AppAcpSink};
 use hmux_runtime::app_state::{AppState, CoreState};
-use hmux_runtime::notify::{Banner, Notifier};
 use hmux_runtime::{boot, eventlog, hooks_runtime, hooks_setup, usage_poller, FLAVOR};
 use hmux_runtime::{subagents_runtime, teams_runtime};
 
-use crate::host::DaemonHost;
+use crate::host::{DaemonHost, HubNotifier};
+use crate::hub::Hub;
 use crate::server::{serve, ServerHandle};
 use crate::token::{load_or_create_token, token_path};
 
@@ -25,16 +25,6 @@ pub const DEFAULT_PORT: u16 = 7777;
 pub struct Options {
     pub port: u16,
     pub data_dir: Option<PathBuf>,
-}
-
-/// No desktop to show a banner on: log it.
-struct LogNotifier;
-
-impl Notifier for LogNotifier {
-    fn request_permission(&self) {}
-    fn notify(&self, b: Banner) {
-        eventlog::log(format!("notify {}: {} {}", b.agent_id, b.title, b.body));
-    }
 }
 
 pub fn parse_args(args: &[String]) -> Result<Options> {
@@ -78,6 +68,7 @@ pub fn start(o: &Options) -> Result<Running> {
     ));
     let token = load_or_create_token(&paths.data_dir)?;
     let token_file = token_path(&paths.data_dir);
+    let hub = Arc::new(Hub::default());
 
     let socket =
         hmux_core::paths::tmux_socket_name_for(std::env::var_os("HMUX_TMUX_SOCKET"), FLAVOR);
@@ -93,8 +84,10 @@ pub fn start(o: &Options) -> Result<Running> {
     let _ = hooks_setup::install_for(FLAVOR, false);
 
     let settings = Settings::load(&paths.settings);
-    let core =
-        Arc::new(CoreState::new(store, paths, Box::new(LogNotifier)).with_settings(settings));
+    let core = Arc::new(
+        CoreState::new(store, paths, Box::new(HubNotifier::new(hub.clone())))
+            .with_settings(settings),
+    );
     let hook = std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(|d| d.join("hmux-hook")))
@@ -122,7 +115,7 @@ pub fn start(o: &Options) -> Result<Running> {
     }
     let poller = Arc::new(poller);
     let state = Arc::new(AppState::new(core.clone(), tmux));
-    let host = DaemonHost::new(state.clone(), poller.clone());
+    let host = DaemonHost::with_hub(state.clone(), poller.clone(), hub);
     let _ = state.acp.set(acp_runtime::AcpRuntime::new(
         core,
         Arc::new(AppAcpSink(host.clone())),
