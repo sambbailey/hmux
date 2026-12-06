@@ -12,6 +12,7 @@ pub mod eventlog;
 pub mod git_panel;
 pub mod hooks_runtime;
 pub mod hooks_setup;
+pub mod host;
 pub mod lifecycle;
 pub mod notify;
 #[cfg(feature = "qa")]
@@ -43,6 +44,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 use app_state::{autotest_command, lock, AppState, CoreState};
 use hooks_runtime::{AgentIdEvent, AppSink};
+use host::TauriHost;
 use notify::{platform_notifier, BannerClick, ClickFn, LogFn};
 
 /// This build's flavour: cargo feature `dev` → hmux Dev, else prod.
@@ -65,7 +67,7 @@ pub fn focus_agent(app: &AppHandle, agent_id: String) {
         let _ = w.set_focus();
     }
     if let Some(state) = app.try_state::<AppState>() {
-        state.set_focused_agent(Some(agent_id.clone()), &mut AppSink(app.clone()));
+        state.set_focused_agent(Some(agent_id.clone()), &mut AppSink(TauriHost(app.clone())));
     }
     eventlog::log(format!("focus-agent {agent_id}"));
     let _ = app.emit("focus-agent", AgentIdEvent { agent_id });
@@ -225,7 +227,9 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         .acp
         .set(acp_runtime::AcpRuntime::new(
             core,
-            Arc::new(acp_runtime::app::AppAcpSink(app.handle().clone())),
+            Arc::new(acp_runtime::app::AppAcpSink(TauriHost(
+                app.handle().clone(),
+            ))),
             launcher,
         ));
     if let Some(rt) = app.state::<AppState>().acp.get() {
@@ -267,16 +271,16 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     #[cfg(feature = "qa")]
     app.manage(Arc::new(qa_driver::QaResults::new()));
 
-    hooks_runtime::start(app.handle().clone())?;
+    hooks_runtime::start(TauriHost(app.handle().clone()))?;
     let mut poller = usage_poller::Poller::new(app.state::<AppState>().core.clone());
     if let Some(p) = hmux_core::usage_desktop::default_path() {
         poller = poller.with_desktop_path(p);
     }
     let poller = Arc::new(poller);
     app.manage(poller.clone());
-    usage_poller::start(app.handle().clone(), poller);
-    teams_runtime::start(app.handle().clone());
-    subagents_runtime::start(app.handle().clone());
+    usage_poller::start(TauriHost(app.handle().clone()), poller);
+    teams_runtime::start(TauriHost(app.handle().clone()));
+    subagents_runtime::start(TauriHost(app.handle().clone()));
     start_session_watch(app.handle().clone());
 
     autotest_step(app.handle());
@@ -293,7 +297,9 @@ fn start_ticket_board(app: &tauri::App, rt: &acp_runtime::AcpRuntime) {
     let path = app.state::<AppState>().core.paths.data_dir.join("hmux.db");
     match tickets::db::Db::open(&path) {
         Ok(db) => {
-            let host = Arc::new(tickets::host::AppTicketHost::new(app.handle().clone()));
+            let host = Arc::new(tickets::host::AppTicketHost::new(TauriHost(
+                app.handle().clone(),
+            )));
             let engine = tickets::engine::TicketEngine::new(db, host);
             // After ACP reconnect (`tab_alive` must see the reconnected tabs) and
             // before anything can reach the engine (tools, commands, events), so
@@ -322,7 +328,7 @@ fn start_session_watch(app: AppHandle) {
         .spawn(move || loop {
             std::thread::sleep(SESSION_WATCH_INTERVAL);
             if let Some(state) = app.try_state::<AppState>() {
-                state.reconcile_sessions(&mut AppSink(app.clone()));
+                state.reconcile_sessions(&mut AppSink(TauriHost(app.clone())));
             }
         });
     if let Err(e) = spawned {
@@ -436,7 +442,7 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     if let WindowEvent::Focused(focused) = event {
         let app = window.app_handle();
         if let Some(state) = app.try_state::<AppState>() {
-            state.set_app_active(*focused, &mut AppSink(app.clone()));
+            state.set_app_active(*focused, &mut AppSink(TauriHost(app.clone())));
         }
     }
 }

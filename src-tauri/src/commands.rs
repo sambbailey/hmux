@@ -16,6 +16,7 @@ use crate::app_state::{default_shell, lock, now_ms, AppState};
 use crate::eventlog;
 use crate::hooks_runtime::{AgentIdEvent, AppSink};
 use crate::hooks_setup::{self, HooksStatus};
+use crate::host::TauriHost;
 use crate::usage_poller::{Poller, UsageStatusDto};
 use hmux_core::settings::Settings;
 
@@ -748,7 +749,7 @@ pub fn create_workspace(
     path: String,
 ) -> CmdResult<WorkspaceDto> {
     let id = state
-        .create_workspace(&name, Path::new(&path), &mut AppSink(app))
+        .create_workspace(&name, Path::new(&path), &mut AppSink(TauriHost(app)))
         .map_err(|e| format!("{e:#}"))?;
     workspace_dto(&state, &id)
 }
@@ -762,7 +763,7 @@ pub fn select_workspace(
     workspace_id: String,
 ) -> CmdResult<()> {
     state
-        .select_workspace(&workspace_id, &mut AppSink(app))
+        .select_workspace(&workspace_id, &mut AppSink(TauriHost(app)))
         .map_err(|e| format!("{e:#}"))
 }
 
@@ -775,7 +776,7 @@ pub fn rename_workspace(
     name: String,
 ) -> CmdResult<WorkspaceDto> {
     state
-        .rename_workspace(&workspace_id, &name, &mut AppSink(app))
+        .rename_workspace(&workspace_id, &name, &mut AppSink(TauriHost(app)))
         .map_err(|e| format!("{e:#}"))?;
     workspace_dto(&state, &WorkspaceId(workspace_id))
 }
@@ -789,7 +790,7 @@ pub fn reorder_workspaces(
     ids: Vec<String>,
 ) -> CmdResult<()> {
     state
-        .reorder_workspaces(&ids, &mut AppSink(app))
+        .reorder_workspaces(&ids, &mut AppSink(TauriHost(app)))
         .map_err(|e| format!("{e:#}"))
 }
 
@@ -803,7 +804,7 @@ pub fn set_groups(
     groups: Vec<Group>,
 ) -> CmdResult<()> {
     state
-        .set_groups(&workspace_id, groups, &mut AppSink(app))
+        .set_groups(&workspace_id, groups, &mut AppSink(TauriHost(app)))
         .map_err(|e| format!("{e:#}"))
 }
 
@@ -817,7 +818,7 @@ pub fn remove_workspace(
     workspace_id: String,
 ) -> CmdResult<()> {
     state
-        .remove_workspace(&workspace_id, &mut AppSink(app))
+        .remove_workspace(&workspace_id, &mut AppSink(TauriHost(app)))
         .map_err(|e| format!("{e:#}"))
 }
 
@@ -980,7 +981,7 @@ pub fn attach_pane(
                 let _ = app.emit("pane-exited", AgentIdEvent { agent_id: exit_id });
                 // The session may have been killed externally: update status now.
                 if let Some(state) = app.try_state::<AppState>() {
-                    state.reconcile_sessions(&mut AppSink(app.clone()));
+                    state.reconcile_sessions(&mut AppSink(TauriHost(app.clone())));
                 }
             },
         )
@@ -1026,7 +1027,7 @@ pub fn detach_pane(state: State<'_, AppState>, agent_id: String, gen: u64) {
 /// Also remembers the agent as its workspace's last agent (persisted).
 #[tauri::command]
 pub fn set_focused_agent(app: AppHandle, state: State<'_, AppState>, agent_id: Option<String>) {
-    state.set_focused_agent(agent_id, &mut AppSink(app));
+    state.set_focused_agent(agent_id, &mut AppSink(TauriHost(app)));
 }
 
 /// The board or Settings covers (or stops covering) the tabs.
@@ -1041,7 +1042,7 @@ pub fn stop_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) 
         .try_state::<crate::tickets::engine::TicketEngine>()
         .map(|e| e.inner().clone());
     let r = state
-        .stop_agent(&agent_id, &mut AppSink(app))
+        .stop_agent(&agent_id, &mut AppSink(TauriHost(app)))
         .map_err(|e| format!("{e:#}"));
     if r.is_ok() {
         // A ticket's tab the owner stopped is no longer in progress.
@@ -1061,7 +1062,7 @@ pub fn remove_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String
         .try_state::<crate::tickets::engine::TicketEngine>()
         .map(|e| e.inner().clone());
     let r = state
-        .remove_agent(&agent_id, &mut AppSink(app))
+        .remove_agent(&agent_id, &mut AppSink(TauriHost(app)))
         .map_err(|e| format!("{e:#}"));
     if r.is_ok() {
         // Closing a ticket's tab leaves it with no agent: block it (a no-op for other tabs).
@@ -1086,7 +1087,7 @@ pub fn rename_agent(
     name: String,
 ) -> CmdResult<AgentDto> {
     state
-        .rename_agent(&agent_id, &name, &mut AppSink(app))
+        .rename_agent(&agent_id, &name, &mut AppSink(TauriHost(app)))
         .map_err(|e| format!("{e:#}"))?;
     let store = lock(&state.store);
     store
@@ -1124,7 +1125,7 @@ pub fn restart_agent(
     if let Some(e) = app.try_state::<crate::tickets::engine::TicketEngine>() {
         e.cancel_confirms(&agent_id);
     }
-    restart_agent_for(&state, &agent_id, &mut AppSink(app)).map_err(|e| format!("{e:#}"))
+    restart_agent_for(&state, &agent_id, &mut AppSink(TauriHost(app))).map_err(|e| format!("{e:#}"))
 }
 
 /// The restart behind [`restart_agent`], shared with the QA driver.

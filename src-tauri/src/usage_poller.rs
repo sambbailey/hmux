@@ -9,14 +9,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::host::Host;
 use hmux_core::usage::{Usage, UsageSource};
 use hmux_core::usage_desktop::read_desktop_usage;
 use hmux_core::usage_policy::{self, PollInputs};
 use hmux_core::usage_probe::{run_probe, ProbeConfig, ProbeOutcome};
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
 
-use crate::app_state::{lock, now_ms, AppState, CoreState};
+use crate::app_state::{lock, now_ms, CoreState};
 use crate::eventlog;
 use crate::hooks_runtime::{handle_usage, AppSink, EventSink};
 
@@ -200,9 +200,9 @@ impl Poller {
 }
 
 /// Spawn the polling thread: one policy step per second.
-pub fn start(app: AppHandle, poller: Arc<Poller>) {
-    let data_dir = app.state::<AppState>().paths.data_dir.clone();
-    let core = app.state::<AppState>().core.clone();
+pub fn start<H: Host>(app: H, poller: Arc<Poller>) {
+    let data_dir = app.state().paths.data_dir.clone();
+    let core = app.state().core.clone();
     std::thread::spawn(move || {
         let mut cfg = ProbeConfig::new(&data_dir);
         if let Some(bin) = std::env::var_os("HMUX_USAGE_CLAUDE_BIN").filter(|b| !b.is_empty()) {

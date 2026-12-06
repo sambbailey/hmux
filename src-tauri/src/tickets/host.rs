@@ -4,12 +4,12 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::host::Host;
 use anyhow::anyhow;
 use hmux_core::ids::{AgentId, WorkspaceId};
 use hmux_core::status::{alert_surface, AlertSurface, Status, ViewCtx};
 use hmux_core::store::{AgentKind, AgentWorktree};
 use serde_json::json;
-use tauri::{AppHandle, Emitter, Manager};
 
 use super::config::BoardConfig;
 use super::confirm::ConfirmRequest;
@@ -81,17 +81,17 @@ pub trait TicketHost: Send + Sync {
 
 /// The app's implementation: tabs are Claude (ACP) agents in the store, the
 /// notifier and Tauri events carry alerts and board refreshes.
-pub struct AppTicketHost {
-    app: AppHandle,
+pub struct AppTicketHost<H: Host> {
+    app: H,
 }
 
-impl AppTicketHost {
-    pub fn new(app: AppHandle) -> AppTicketHost {
+impl<H: Host> AppTicketHost<H> {
+    pub fn new(app: H) -> AppTicketHost<H> {
         AppTicketHost { app }
     }
 
-    fn state(&self) -> tauri::State<'_, AppState> {
-        self.app.state::<AppState>()
+    fn state(&self) -> &AppState {
+        self.app.state()
     }
 
     fn rt(&self) -> anyhow::Result<AcpRuntime> {
@@ -103,7 +103,7 @@ impl AppTicketHost {
     }
 }
 
-impl AppTicketHost {
+impl<H: Host> AppTicketHost<H> {
     fn create_tab(
         &self,
         project: &str,
@@ -142,7 +142,7 @@ impl AppTicketHost {
     }
 }
 
-impl TicketHost for AppTicketHost {
+impl<H: Host> TicketHost for AppTicketHost<H> {
     fn project_dir(&self, project: &str) -> Option<PathBuf> {
         let state = self.state();
         let store = lock(&state.store);
@@ -345,21 +345,13 @@ impl TicketHost for AppTicketHost {
 
     fn confirms_changed(&self, pending: &[ConfirmRequest]) {
         let confirms: Vec<_> = pending.iter().map(super::commands::confirm_dto).collect();
-        if let Err(e) = self
-            .app
-            .emit("board-confirms", json!({ "confirms": confirms }))
-        {
-            eventlog::log(format!("emit board-confirms failed: {e}"));
-        }
+        self.app
+            .emit("board-confirms", json!({ "confirms": confirms }));
     }
 
     fn board_changed(&self, project: &str) {
-        if let Err(e) = self
-            .app
-            .emit("board-changed", json!({ "workspaceId": project }))
-        {
-            eventlog::log(format!("emit board-changed failed: {e}"));
-        }
+        self.app
+            .emit("board-changed", json!({ "workspaceId": project }));
     }
 
     fn set_needs_you(&self, agent_id: &str, on: bool) {

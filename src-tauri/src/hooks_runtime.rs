@@ -13,11 +13,11 @@ use hmux_core::status::{alert_surface, transition, Alert, AlertSurface, Status, 
 use hmux_core::store::AgentKind;
 use hmux_core::usage::Usage;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
 
-use crate::app_state::{lock, now_ms, status_name, AppState, CoreState};
+use crate::app_state::{lock, now_ms, status_name, CoreState};
 use crate::commands::UsageDto;
 use crate::eventlog;
+use crate::host::Host;
 use crate::notify::{banner_for, Banner};
 
 /// Where status changes are published (Tauri events in the app, a recorder
@@ -130,20 +130,21 @@ pub struct AgentUpdatedEvent {
 /// Emits `agent-status {agentId, status, claudeActive}`, `agent-removed {agentId}`,
 /// `agent-updated {agentId, name}`, `workspace-removed {workspaceId}` and
 /// `workspaces-changed {}` to the webview.
-pub struct AppSink(pub AppHandle);
+pub struct AppSink<H: Host>(pub H);
 
-impl AppSink {
-    fn emit<S: Serialize + Clone>(&self, event: &str, payload: S) {
-        if let Err(e) = self.0.emit(event, payload) {
-            eventlog::log(format!("emit {event} failed: {e}"));
+impl<H: Host> AppSink<H> {
+    fn emit<S: Serialize>(&self, event: &str, payload: S) {
+        match serde_json::to_value(payload) {
+            Ok(v) => self.0.emit(event, v),
+            Err(e) => eventlog::log(format!("emit {event} failed: {e}")),
         }
     }
 }
 
-impl EventSink for AppSink {
+impl<H: Host> EventSink for AppSink<H> {
     fn agent_toast(&mut self, event: AgentToastEvent) {
         if event.sound {
-            crate::notify::play_alert_sound();
+            self.0.play_alert_sound();
         }
         self.emit("agent-toast", event);
     }
@@ -655,11 +656,10 @@ pub fn drain_spool(
 /// banner. Focus-change events alone are not reliable (none arrives when the
 /// window is already key at launch), which let banners through while the
 /// user was looking at the agent.
-pub(crate) fn refresh_app_active(app: &AppHandle, core: &CoreState) {
-    let Some(w) = app.get_webview_window("main") else {
+pub(crate) fn refresh_app_active(host: &impl Host, core: &CoreState) {
+    let Some(active) = host.window_active() else {
         return;
     };
-    let active = w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false);
     let mut v = lock(&core.view);
     if v.app_active != active {
         eventlog::log(format!(
@@ -671,8 +671,8 @@ pub(crate) fn refresh_app_active(app: &AppHandle, core: &CoreState) {
 }
 
 /// Whether tmux has session `name`; a tmux error counts as not live.
-fn tmux_session_live(app: &AppHandle, name: &str) -> bool {
-    match app.state::<AppState>().tmux.has_session(name) {
+fn tmux_session_live(host: &impl Host, name: &str) -> bool {
+    match host.state().tmux.has_session(name) {
         Ok(live) => live,
         Err(e) => {
             eventlog::log(format!("has-session {name} failed: {e:#}"));
@@ -703,8 +703,8 @@ pub fn ends_board_confirms(state: &CoreState, msg: &HookMessage) -> bool {
         && !matches!((agent.lead_pane.as_deref(), msg.pane.as_deref()), (Some(l), Some(p)) if l != p)
 }
 
-pub fn start(app: AppHandle) -> anyhow::Result<()> {
-    let core: Arc<CoreState> = app.state::<AppState>().core.clone();
+pub fn start<H: Host>(app: H) -> anyhow::Result<()> {
+    let core: Arc<CoreState> = app.state().core.clone();
     let server = HookServer::bind(&core.paths.socket)?;
     eventlog::log(format!(
         "hook server listening {}",
@@ -720,7 +720,7 @@ pub fn start(app: AppHandle) -> anyhow::Result<()> {
             let mut sink = AppSink(server_app.clone());
             refresh_app_active(&server_app, &server_core);
             if ends_board_confirms(&server_core, &msg) {
-                if let Some(e) = server_app.try_state::<crate::tickets::engine::TicketEngine>() {
+                if let Some(e) = server_app.ticket_engine() {
                     e.cancel_confirms(&msg.agent_id);
                 }
             }
@@ -729,21 +729,11 @@ pub fn start(app: AppHandle) -> anyhow::Result<()> {
         },
         move |msg| crate::agent_model::handle(&usage_core, msg, &usage_app),
         move |req| {
-            let state = request_app.state::<AppState>();
+            let state = request_app.state();
             // The QA build answers `qa.*` first; every other build has no such code.
             #[cfg(feature = "qa")]
-            {
-                let results = request_app.state::<Arc<crate::qa_driver::QaResults>>();
-                let ui = crate::qa_driver::AppUi(request_app.clone());
-                if let Some(resp) = crate::qa_driver::handle(
-                    &ui,
-                    &state,
-                    &results,
-                    req.clone(),
-                    &mut AppSink(request_app.clone()),
-                ) {
-                    return resp;
-                }
+            if let Some(resp) = request_app.qa_request(&req) {
+                return resp;
             }
             // A terminal Claude Code tab's board tools (`hmux-hook mcp`, role `tab`).
             let caller = |id: &str| {
@@ -751,10 +741,9 @@ pub fn start(app: AppHandle) -> anyhow::Result<()> {
                     .agent(&AgentId(id.to_string()))
                     .map(|a| (a.kind, a.workspace_id.0.clone()))
             };
-            let engine = request_app.try_state::<crate::tickets::engine::TicketEngine>();
-            let tools = engine
-                .as_ref()
-                .map(|e| e.inner() as &dyn crate::acp_runtime::TicketTools);
+            let tools = request_app
+                .ticket_engine()
+                .map(|e| e as &dyn crate::acp_runtime::TicketTools);
             if let Some(resp) = crate::tab_mcp::handle(
                 &crate::tab_mcp::config_dir(&state.paths.data_dir),
                 &caller,
@@ -771,7 +760,7 @@ pub fn start(app: AppHandle) -> anyhow::Result<()> {
             {
                 return resp;
             }
-            crate::term_ops::handle(&state, req, &mut AppSink(request_app.clone()))
+            crate::term_ops::handle(state, req, &mut AppSink(request_app.clone()))
         },
     );
     let live = |s: &str| tmux_session_live(&app, s);
