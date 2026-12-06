@@ -19,6 +19,7 @@ pub mod ssh_tunnel;
 pub mod tauri_host;
 pub mod ticket_cmds;
 pub mod updater;
+pub mod window_state;
 pub mod window_theme;
 mod writing_tools;
 
@@ -88,6 +89,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     let paths = Paths::from_env_for(FLAVOR)?;
     paths.ensure()?;
     eventlog::init(paths.event_log.clone());
+    window_state::restore(app.handle(), &paths.data_dir);
     updater::note_launch(app.handle(), &paths.data_dir);
     // `hmux` for agents: link it next to the data, never fatal.
     match std::env::current_exe()
