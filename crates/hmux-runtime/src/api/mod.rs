@@ -13,10 +13,12 @@ use crate::hooks_runtime::AppSink;
 use crate::host::Host;
 
 mod acp;
+mod git;
 mod settings;
 mod tickets;
 mod workspaces;
 pub use acp::*;
+pub use git::*;
 pub use settings::*;
 pub use tickets::*;
 pub use workspaces::*;
@@ -168,6 +170,33 @@ rpc_commands! {
     board_config_set(BoardConfigSetArgs) => board_config_set;
     board_confirms(NoArgs) => board_confirms;
     board_confirm_respond(ConfirmRespondArgs) => board_confirm_respond;
+    git_status(GitStatusArgs) => git_status;
+    git_log(GitLogArgs) => git_log;
+    git_graph(GitGraphArgs) => git_graph;
+    git_commit_files(GitCommitFilesArgs) => git_commit_files;
+    git_last_commit(GitLastCommitArgs) => git_last_commit;
+    git_undo_commit(GitUndoCommitArgs) => git_undo_commit;
+    git_redo_commit(GitRedoCommitArgs) => git_redo_commit;
+    git_amend(GitAmendArgs) => git_amend;
+    git_fetch(GitFetchArgs) => git_fetch;
+    git_pull(GitPullArgs) => git_pull;
+    git_delete_branch(GitDeleteBranchArgs) => git_delete_branch;
+    git_delete_branches(GitDeleteBranchesArgs) => git_delete_branches;
+    git_merge_preview(GitMergePreviewArgs) => git_merge_preview;
+    git_merge_branch(GitMergeBranchArgs) => git_merge_branch;
+    git_merge_status(GitMergeStatusArgs) => git_merge_status;
+    git_merge_abort(GitMergeAbortArgs) => git_merge_abort;
+    git_stash_list(GitStashListArgs) => git_stash_list;
+    git_stash_apply(GitStashApplyArgs) => git_stash_apply;
+    git_stash_drop(GitStashDropArgs) => git_stash_drop;
+    git_rename_branch(GitRenameBranchArgs) => git_rename_branch;
+    git_delete_remote_branch(GitDeleteRemoteBranchArgs) => git_delete_remote_branch;
+    git_restore_branch(GitRestoreBranchArgs) => git_restore_branch;
+    git_switch_branch(GitSwitchBranchArgs) => git_switch_branch;
+    git_file_diff(GitFileDiffArgs) => git_file_diff;
+    git_commit(GitCommitArgs) => git_commit;
+    git_push(GitPushArgs) => git_push;
+    git_suggest_message(GitSuggestMessageArgs) => git_suggest_message;
 }
 
 pub fn get_state<H: Host>(host: &H, _: NoArgs) -> Result<StateDto, String> {

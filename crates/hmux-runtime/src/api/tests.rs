@@ -452,3 +452,137 @@ fn board_confirms_is_empty_at_rest() {
         json!([])
     );
 }
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let st = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        st.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&st.stderr)
+    );
+}
+
+/// A workspace on a fresh git repo with one commit; its id.
+fn repo_workspace(h: &TestHost) -> (String, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap().keep();
+    git(&dir, &["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-q", "-m", "init"]);
+    let ws = dispatch(h, "create_workspace", json!({"name": "repo", "path": dir})).unwrap();
+    (ws["id"].as_str().unwrap().to_string(), dir)
+}
+
+#[test]
+fn every_git_command_refuses_an_unknown_workspace() {
+    let h = host();
+    for (m, extra) in [
+        ("git_status", json!({})),
+        ("git_log", json!({"limit": 5})),
+        ("git_graph", json!({"limit": 5})),
+        ("git_commit_files", json!({"hash": "x"})),
+        ("git_last_commit", json!({})),
+        ("git_undo_commit", json!({"hash": "x"})),
+        ("git_redo_commit", json!({"hash": "x"})),
+        ("git_amend", json!({"paths": [], "message": "m"})),
+        ("git_fetch", json!({})),
+        ("git_pull", json!({})),
+        ("git_delete_branch", json!({"name": "b"})),
+        ("git_delete_branches", json!({"names": []})),
+        ("git_merge_preview", json!({"source": "b"})),
+        ("git_merge_branch", json!({"source": "b"})),
+        ("git_merge_status", json!({})),
+        ("git_merge_abort", json!({})),
+        ("git_stash_list", json!({})),
+        ("git_stash_apply", json!({"hash": "x", "pop": false})),
+        ("git_stash_drop", json!({"hash": "x"})),
+        ("git_rename_branch", json!({"old": "a", "new": "b"})),
+        ("git_delete_remote_branch", json!({"name": "b"})),
+        ("git_restore_branch", json!({"name": "b", "hash": "x"})),
+        ("git_switch_branch", json!({"name": "b", "create": false})),
+        ("git_suggest_message", json!({"paths": []})),
+        ("git_file_diff", json!({"path": "a"})),
+        ("git_commit", json!({"paths": [], "message": "m"})),
+        ("git_push", json!({})),
+    ] {
+        let mut args = extra.as_object().unwrap().clone();
+        args.insert("workspaceId".into(), json!("nope"));
+        let err = dispatch(&h, m, Value::Object(args)).unwrap_err();
+        assert_eq!(err.code, "failed", "{m}");
+        assert!(
+            err.message.contains("unknown workspace"),
+            "{m}: {}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn git_status_is_null_for_a_plain_folder_and_a_branch_for_a_repo() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    assert_eq!(
+        dispatch(&h, "git_status", json!({"workspaceId": ws})).unwrap(),
+        Value::Null
+    );
+    let (id, _) = repo_workspace(&h);
+    let st = dispatch(&h, "git_status", json!({"workspaceId": id})).unwrap();
+    assert_eq!(st["branch"], "main");
+}
+
+#[test]
+fn git_commit_then_last_commit_and_log() {
+    let h = host();
+    let (id, dir) = repo_workspace(&h);
+    std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+    dispatch(
+        &h,
+        "git_commit",
+        json!({"workspaceId": id, "paths": ["b.txt"], "message": "add b"}),
+    )
+    .unwrap();
+    let last = dispatch(&h, "git_last_commit", json!({"workspaceId": id})).unwrap();
+    assert_eq!(last["subject"], "add b");
+    let log = dispatch(&h, "git_log", json!({"workspaceId": id, "limit": 5})).unwrap();
+    assert!(log["total"].is_number(), "{log}");
+}
+
+#[test]
+fn git_switch_branch_creates_and_switches() {
+    let h = host();
+    let (id, _) = repo_workspace(&h);
+    dispatch(
+        &h,
+        "git_switch_branch",
+        json!({"workspaceId": id, "name": "feature", "create": true}),
+    )
+    .unwrap();
+    let st = dispatch(&h, "git_status", json!({"workspaceId": id})).unwrap();
+    assert_eq!(st["branch"], "feature");
+}
+
+#[test]
+fn git_file_diff_shows_an_edit() {
+    let h = host();
+    let (id, dir) = repo_workspace(&h);
+    std::fs::write(dir.join("a.txt"), "a\nmore\n").unwrap();
+    let d = dispatch(
+        &h,
+        "git_file_diff",
+        json!({"workspaceId": id, "path": "a.txt"}),
+    )
+    .unwrap();
+    assert!(d.is_object(), "{d}");
+}

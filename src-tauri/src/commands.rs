@@ -3,8 +3,7 @@
 use std::sync::Mutex;
 
 use hmux_core::ids::{AgentId, WorkspaceId};
-use hmux_core::store::{AgentKind, Group, Store};
-use serde::Serialize;
+use hmux_core::store::{AgentKind, Group};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -111,18 +110,6 @@ pub fn subagent_transcript(
     })
 }
 
-/// The main-checkout folder of a workspace, resolved from the store.
-fn workspace_dir(state: &AppState, id: &str) -> CmdResult<std::path::PathBuf> {
-    workspace_path(&lock(&state.store), id)
-}
-
-fn workspace_path(store: &Store, id: &str) -> CmdResult<std::path::PathBuf> {
-    store
-        .workspace(&WorkspaceId(id.to_string()))
-        .map(|w| w.path.clone())
-        .ok_or_else(|| format!("unknown workspace {id}"))
-}
-
 /// Run blocking git work off the async runtime's threads.
 async fn git_blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -132,35 +119,32 @@ async fn git_blocking<T: Send + 'static>(
         .map_err(|e| e.to_string())?
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct GitLogDto {
-    pub commits: Vec<crate::git_panel::CommitDto>,
-    pub total: u32,
-}
-
 /// Branch, ahead/behind and changed files of the workspace's main checkout;
 /// `None` when it is not a git repo.
 #[tauri::command]
 pub async fn git_status(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
 ) -> CmdResult<Option<crate::git_panel::GitStatusDto>> {
-    let dir = workspace_dir(&state, &workspace_id)?;
-    git_blocking(move || crate::git_panel::status(&dir)).await
+    git_blocking(move || api::git_status(&TauriHost(app), api::GitStatusArgs { workspace_id }))
+        .await
 }
 
 /// Unpushed commits (newest first, at most `limit`) and the total.
 #[tauri::command]
 pub async fn git_log(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     limit: u32,
-) -> CmdResult<GitLogDto> {
-    let dir = workspace_dir(&state, &workspace_id)?;
+) -> CmdResult<api::GitLogDto> {
     git_blocking(move || {
-        crate::git_panel::log_ahead(&dir, limit)
-            .map(|(commits, total)| GitLogDto { commits, total })
+        api::git_log(
+            &TauriHost(app),
+            api::GitLogArgs {
+                workspace_id,
+                limit,
+            },
+        )
     })
     .await
 }
@@ -168,63 +152,74 @@ pub async fn git_log(
 /// All branches and tags plus the newest `limit` commits, for the Git view.
 #[tauri::command]
 pub async fn git_graph(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     limit: u32,
 ) -> CmdResult<Option<crate::git_panel::GraphDto>> {
-    let dir = workspace_dir(&state, &workspace_id)?;
-    git_blocking(move || crate::git_panel::graph(&dir, limit.clamp(1, 5000))).await
+    git_blocking(move || {
+        api::git_graph(
+            &TauriHost(app),
+            api::GitGraphArgs {
+                workspace_id,
+                limit,
+            },
+        )
+    })
+    .await
 }
 
 /// Files one commit changed, with both sides' text.
 #[tauri::command]
 pub async fn git_commit_files(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     hash: String,
 ) -> CmdResult<Vec<crate::tickets::commands::FileChangeDto>> {
-    let dir = workspace_dir(&state, &workspace_id)?;
-    git_blocking(move || crate::git_panel::commit_files(&dir, &hash)).await
+    git_blocking(move || {
+        api::git_commit_files(
+            &TauriHost(app),
+            api::GitCommitFilesArgs { workspace_id, hash },
+        )
+    })
+    .await
 }
 
 /// The checked-out branch's newest commit (for Undo); `None` when not a repo or empty.
 #[tauri::command]
 pub async fn git_last_commit(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
 ) -> CmdResult<Option<crate::git_panel::LastCommitDto>> {
-    let dir = workspace_dir(&state, &workspace_id)?;
-    git_blocking(move || crate::git_panel::last_commit(&dir)).await
+    git_blocking(move || {
+        api::git_last_commit(&TauriHost(app), api::GitLastCommitArgs { workspace_id })
+    })
+    .await
 }
 
 /// Undo the last commit (it must still be `hash` and not pushed).
 #[tauri::command]
 pub async fn git_undo_commit(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     hash: String,
 ) -> CmdResult<crate::git_panel::UndoDto> {
-    let dir = workspace_dir(&state, &workspace_id)?;
     git_blocking(move || {
-        crate::git_panel::with_write_lock(&workspace_id, || {
-            crate::git_panel::undo_commit(&dir, &hash)
-        })
+        api::git_undo_commit(
+            &TauriHost(app),
+            api::GitUndoCommitArgs { workspace_id, hash },
+        )
     })
     .await
 }
 
 /// Put an undone commit back while HEAD is still its parent.
 #[tauri::command]
-pub async fn git_redo_commit(
-    state: State<'_, AppState>,
-    workspace_id: String,
-    hash: String,
-) -> CmdResult<()> {
-    let dir = workspace_dir(&state, &workspace_id)?;
+pub async fn git_redo_commit(app: AppHandle, workspace_id: String, hash: String) -> CmdResult<()> {
     git_blocking(move || {
-        crate::git_panel::with_write_lock(&workspace_id, || {
-            crate::git_panel::redo_commit(&dir, &hash)
-        })
+        api::git_redo_commit(
+            &TauriHost(app),
+            api::GitRedoCommitArgs { workspace_id, hash },
+        )
     })
     .await
 }
@@ -232,49 +227,48 @@ pub async fn git_redo_commit(
 /// Fold the given paths and message into the last (unpushed) commit.
 #[tauri::command]
 pub async fn git_amend(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     paths: Vec<String>,
     message: String,
 ) -> CmdResult<()> {
-    let dir = workspace_dir(&state, &workspace_id)?;
     git_blocking(move || {
-        crate::git_panel::with_write_lock(&workspace_id, || {
-            crate::git_panel::amend(&dir, &paths, &message)
-        })
+        api::git_amend(
+            &TauriHost(app),
+            api::GitAmendArgs {
+                workspace_id,
+                paths,
+                message,
+            },
+        )
     })
     .await
 }
 
 /// Fetch from every remote (prune); files are never touched.
 #[tauri::command]
-pub async fn git_fetch(state: State<'_, AppState>, workspace_id: String) -> CmdResult<()> {
-    let dir = workspace_dir(&state, &workspace_id)?;
-    git_blocking(move || crate::git_panel::fetch(&dir)).await
+pub async fn git_fetch(app: AppHandle, workspace_id: String) -> CmdResult<()> {
+    git_blocking(move || api::git_fetch(&TauriHost(app), api::GitFetchArgs { workspace_id })).await
 }
 
 /// Fast-forward to the upstream; returns how many commits came in.
 #[tauri::command]
-pub async fn git_pull(state: State<'_, AppState>, workspace_id: String) -> CmdResult<u32> {
-    let dir = workspace_dir(&state, &workspace_id)?;
-    git_blocking(move || {
-        crate::git_panel::with_write_lock(&workspace_id, || crate::git_panel::pull(&dir))
-    })
-    .await
+pub async fn git_pull(app: AppHandle, workspace_id: String) -> CmdResult<u32> {
+    git_blocking(move || api::git_pull(&TauriHost(app), api::GitPullArgs { workspace_id })).await
 }
 
 /// Delete local branch `name`; returns its tip for Undo.
 #[tauri::command]
 pub async fn git_delete_branch(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     name: String,
 ) -> CmdResult<String> {
-    let dir = workspace_dir(&state, &workspace_id)?;
     git_blocking(move || {
-        crate::git_panel::with_write_lock(&workspace_id, || {
-            crate::git_panel::delete_branch(&dir, &name)
-        })
+        api::git_delete_branch(
+            &TauriHost(app),
+            api::GitDeleteBranchArgs { workspace_id, name },
+        )
     })
     .await
 }
@@ -282,15 +276,18 @@ pub async fn git_delete_branch(
 /// Delete several local branches; per-branch failures are reported, not fatal.
 #[tauri::command]
 pub async fn git_delete_branches(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     names: Vec<String>,
 ) -> CmdResult<Vec<crate::git_panel::BranchDeleteResult>> {
-    let dir = workspace_dir(&state, &workspace_id)?;
     git_blocking(move || {
-        crate::git_panel::with_write_lock(&workspace_id, || {
-            Ok(crate::git_panel::delete_branches(&dir, &names))
-        })
+        api::git_delete_branches(
+            &TauriHost(app),
+            api::GitDeleteBranchesArgs {
+                workspace_id,
+                names,
+            },
+        )
     })
     .await
 }
@@ -298,26 +295,37 @@ pub async fn git_delete_branches(
 /// What merging `source` into the checked-out branch would do.
 #[tauri::command]
 pub async fn git_merge_preview(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     source: String,
 ) -> CmdResult<crate::git_panel::MergePreview> {
-    let dir = workspace_dir(&state, &workspace_id)?;
-    git_blocking(move || crate::git_panel::merge_preview(&dir, &source)).await
+    git_blocking(move || {
+        api::git_merge_preview(
+            &TauriHost(app),
+            api::GitMergePreviewArgs {
+                workspace_id,
+                source,
+            },
+        )
+    })
+    .await
 }
 
 /// Merge `source` into the checked-out branch; conflicts are returned, not failed.
 #[tauri::command]
 pub async fn git_merge_branch(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     source: String,
 ) -> CmdResult<crate::git_panel::MergeResult> {
-    let dir = workspace_dir(&state, &workspace_id)?;
     git_blocking(move || {
-        crate::git_panel::with_write_lock(&workspace_id, || {
-            crate::git_panel::merge_branch(&dir, &source)
-        })
+        api::git_merge_branch(
+            &TauriHost(app),
+            api::GitMergeBranchArgs {
+                workspace_id,
+                source,
+            },
+        )
     })
     .await
 }
@@ -325,19 +333,20 @@ pub async fn git_merge_branch(
 /// Conflicted files of a merge still in progress, if any.
 #[tauri::command]
 pub async fn git_merge_status(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
 ) -> CmdResult<Option<Vec<String>>> {
-    let dir = workspace_dir(&state, &workspace_id)?;
-    git_blocking(move || crate::git_panel::merge_in_progress(&dir)).await
+    git_blocking(move || {
+        api::git_merge_status(&TauriHost(app), api::GitMergeStatusArgs { workspace_id })
+    })
+    .await
 }
 
 /// `git merge --abort`.
 #[tauri::command]
-pub async fn git_merge_abort(state: State<'_, AppState>, workspace_id: String) -> CmdResult<()> {
-    let dir = workspace_dir(&state, &workspace_id)?;
+pub async fn git_merge_abort(app: AppHandle, workspace_id: String) -> CmdResult<()> {
     git_blocking(move || {
-        crate::git_panel::with_write_lock(&workspace_id, || crate::git_panel::merge_abort(&dir))
+        api::git_merge_abort(&TauriHost(app), api::GitMergeAbortArgs { workspace_id })
     })
     .await
 }
@@ -345,42 +354,44 @@ pub async fn git_merge_abort(state: State<'_, AppState>, workspace_id: String) -
 /// The stash stack, newest first.
 #[tauri::command]
 pub async fn git_stash_list(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
 ) -> CmdResult<Vec<crate::git_panel::StashDto>> {
-    let dir = workspace_dir(&state, &workspace_id)?;
-    git_blocking(move || crate::git_panel::stash_list(&dir)).await
+    git_blocking(move || {
+        api::git_stash_list(&TauriHost(app), api::GitStashListArgs { workspace_id })
+    })
+    .await
 }
 
 /// Apply (`pop` false) or pop the stash commit `hash`; conflicts are returned.
 #[tauri::command]
 pub async fn git_stash_apply(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     hash: String,
     pop: bool,
 ) -> CmdResult<crate::git_panel::MergeResult> {
-    let dir = workspace_dir(&state, &workspace_id)?;
     git_blocking(move || {
-        crate::git_panel::with_write_lock(&workspace_id, || {
-            crate::git_panel::stash_apply(&dir, &hash, pop)
-        })
+        api::git_stash_apply(
+            &TauriHost(app),
+            api::GitStashApplyArgs {
+                workspace_id,
+                hash,
+                pop,
+            },
+        )
     })
     .await
 }
 
 /// Drop the stash commit `hash`.
 #[tauri::command]
-pub async fn git_stash_drop(
-    state: State<'_, AppState>,
-    workspace_id: String,
-    hash: String,
-) -> CmdResult<()> {
-    let dir = workspace_dir(&state, &workspace_id)?;
+pub async fn git_stash_drop(app: AppHandle, workspace_id: String, hash: String) -> CmdResult<()> {
     git_blocking(move || {
-        crate::git_panel::with_write_lock(&workspace_id, || {
-            crate::git_panel::stash_drop(&dir, &hash)
-        })
+        api::git_stash_drop(
+            &TauriHost(app),
+            api::GitStashDropArgs { workspace_id, hash },
+        )
     })
     .await
 }
@@ -388,16 +399,20 @@ pub async fn git_stash_drop(
 /// Rename local branch `old` to `new`.
 #[tauri::command]
 pub async fn git_rename_branch(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     old: String,
     new: String,
 ) -> CmdResult<()> {
-    let dir = workspace_dir(&state, &workspace_id)?;
     git_blocking(move || {
-        crate::git_panel::with_write_lock(&workspace_id, || {
-            crate::git_panel::rename_branch(&dir, &old, &new)
-        })
+        api::git_rename_branch(
+            &TauriHost(app),
+            api::GitRenameBranchArgs {
+                workspace_id,
+                old,
+                new,
+            },
+        )
     })
     .await
 }
@@ -405,15 +420,15 @@ pub async fn git_rename_branch(
 /// Delete a branch on its remote (`origin/feat/x`).
 #[tauri::command]
 pub async fn git_delete_remote_branch(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     name: String,
 ) -> CmdResult<()> {
-    let dir = workspace_dir(&state, &workspace_id)?;
     git_blocking(move || {
-        crate::git_panel::with_write_lock(&workspace_id, || {
-            crate::git_panel::delete_remote_branch(&dir, &name)
-        })
+        api::git_delete_remote_branch(
+            &TauriHost(app),
+            api::GitDeleteRemoteBranchArgs { workspace_id, name },
+        )
     })
     .await
 }
@@ -421,16 +436,20 @@ pub async fn git_delete_remote_branch(
 /// Recreate a deleted branch at `hash`.
 #[tauri::command]
 pub async fn git_restore_branch(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     name: String,
     hash: String,
 ) -> CmdResult<()> {
-    let dir = workspace_dir(&state, &workspace_id)?;
     git_blocking(move || {
-        crate::git_panel::with_write_lock(&workspace_id, || {
-            crate::git_panel::restore_branch(&dir, &name, &hash)
-        })
+        api::git_restore_branch(
+            &TauriHost(app),
+            api::GitRestoreBranchArgs {
+                workspace_id,
+                name,
+                hash,
+            },
+        )
     })
     .await
 }
@@ -438,16 +457,20 @@ pub async fn git_restore_branch(
 /// Switch the main checkout to `name` (creating it from HEAD when `create`).
 #[tauri::command]
 pub async fn git_switch_branch(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     name: String,
     create: bool,
 ) -> CmdResult<()> {
-    let dir = workspace_dir(&state, &workspace_id)?;
     git_blocking(move || {
-        crate::git_panel::with_write_lock(&workspace_id, || {
-            crate::git_panel::switch_branch(&dir, &name, create)
-        })
+        api::git_switch_branch(
+            &TauriHost(app),
+            api::GitSwitchBranchArgs {
+                workspace_id,
+                name,
+                create,
+            },
+        )
     })
     .await
 }
@@ -455,17 +478,20 @@ pub async fn git_switch_branch(
 /// Claude writes a commit message for the checked `paths` (`context`: the ticket, if any).
 #[tauri::command]
 pub async fn git_suggest_message(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     paths: Vec<String>,
     context: Option<String>,
 ) -> CmdResult<String> {
-    let dir = workspace_dir(&state, &workspace_id)?;
-    let claude = claude_binary()?;
-    let path_env = hmux_core::paths::login_path();
     git_blocking(move || {
-        let input = crate::git_panel::message_input(&dir, &paths, context.as_deref())?;
-        crate::git_panel::ask_claude(&claude, &dir, &input, &path_env)
+        api::git_suggest_message(
+            &TauriHost(app),
+            api::GitSuggestMessageArgs {
+                workspace_id,
+                paths,
+                context,
+            },
+        )
     })
     .await
 }
@@ -473,27 +499,33 @@ pub async fn git_suggest_message(
 /// Old and new text of one changed file.
 #[tauri::command]
 pub async fn git_file_diff(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     path: String,
 ) -> CmdResult<crate::git_panel::FileDiffDto> {
-    let dir = workspace_dir(&state, &workspace_id)?;
-    git_blocking(move || crate::git_panel::file_diff(&dir, &path)).await
+    git_blocking(move || {
+        api::git_file_diff(&TauriHost(app), api::GitFileDiffArgs { workspace_id, path })
+    })
+    .await
 }
 
 /// Commit exactly the given paths with `message`.
 #[tauri::command]
 pub async fn git_commit(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     paths: Vec<String>,
     message: String,
 ) -> CmdResult<()> {
-    let dir = workspace_dir(&state, &workspace_id)?;
     git_blocking(move || {
-        crate::git_panel::with_write_lock(&workspace_id, || {
-            crate::git_panel::commit(&dir, &paths, &message)
-        })
+        api::git_commit(
+            &TauriHost(app),
+            api::GitCommitArgs {
+                workspace_id,
+                paths,
+                message,
+            },
+        )
     })
     .await
 }
@@ -501,14 +533,10 @@ pub async fn git_commit(
 /// Push the current branch (never forced).
 #[tauri::command]
 pub async fn git_push(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
 ) -> CmdResult<crate::git_panel::PushResult> {
-    let dir = workspace_dir(&state, &workspace_id)?;
-    git_blocking(move || {
-        crate::git_panel::with_write_lock(&workspace_id, || crate::git_panel::push(&dir))
-    })
-    .await
+    git_blocking(move || api::git_push(&TauriHost(app), api::GitPushArgs { workspace_id })).await
 }
 
 /// Add a workspace for the folder `path` (empty `name` → the folder's base
@@ -1405,7 +1433,7 @@ mod tests {
 
     use super::*;
     use hmux_core::status::Status;
-    use hmux_core::store::Agent;
+    use hmux_core::store::{Agent, Store};
 
     #[test]
     fn a_pasted_image_is_saved_under_the_data_dir() {
@@ -1792,18 +1820,5 @@ mod tests {
         );
         assert_eq!(super::version_string("0.1.0", None), "0.1.0");
         assert_eq!(super::version_string("0.1.0", Some("")), "0.1.0");
-    }
-
-    #[test]
-    fn git_status_unknown_workspace_errors() {
-        let d = tempfile::tempdir().unwrap();
-        let mut store = Store::load(&d.path().join("store.json")).unwrap();
-        let ws = store.add_workspace("p", d.path()).unwrap().0;
-        assert_eq!(
-            workspace_path(&store, &ws.0).unwrap(),
-            d.path().canonicalize().unwrap()
-        );
-        let e = workspace_path(&store, "w-nope").unwrap_err();
-        assert!(e.contains("unknown workspace"), "{e}");
     }
 }
