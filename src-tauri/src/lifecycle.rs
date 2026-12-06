@@ -207,6 +207,10 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) -> bool {
 pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
     match event {
         RunEvent::Exit => {
+            // No ssh -L is left running after the app quits.
+            if let Some(remotes) = app.try_state::<std::sync::Arc<crate::remotes::Remotes>>() {
+                remotes.shutdown();
+            }
             if let Some(state) = app.try_state::<AppState>() {
                 state.detach_all();
                 if let Some(rt) = state.acp.get() {

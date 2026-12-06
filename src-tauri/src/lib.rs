@@ -192,6 +192,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         core.paths.data_dir.join("remotes.json"),
         remotes::default_secrets(),
         ssh_tunnel::ssh_spawn(),
+        ssh_tunnel::tcp_probe(),
     )));
     app.manage(AppState::new(core.clone(), tmux));
     let _ = app

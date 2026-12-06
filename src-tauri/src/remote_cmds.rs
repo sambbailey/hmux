@@ -41,9 +41,13 @@ pub fn remote_remove(remotes: State<'_, Arc<Remotes>>, id: String) -> CmdResult<
 }
 
 /// Bring the tunnel up and return the local port and token to connect with.
+/// It waits for ssh (up to 15 s), so it runs off the UI thread.
 #[tauri::command]
-pub fn remote_connect(remotes: State<'_, Arc<Remotes>>, id: String) -> CmdResult<Connection> {
-    remotes.connect(&id)
+pub async fn remote_connect(remotes: State<'_, Arc<Remotes>>, id: String) -> CmdResult<Connection> {
+    let remotes = remotes.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || remotes.connect(&id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

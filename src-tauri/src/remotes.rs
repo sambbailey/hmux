@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ssh_tunnel::{self, Spawn, Status, Target, Tunnel};
+use crate::ssh_tunnel::{self, Probe, Spawn, Status, Target, Tunnel};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,7 +112,10 @@ pub struct Remotes {
     path: PathBuf,
     secrets: Arc<dyn SecretStore>,
     spawn: Spawn,
+    probe: Probe,
     retry: Duration,
+    /// How long `connect` waits for the tunnel to come up.
+    up_timeout: Duration,
     list: Mutex<Vec<Remote>>,
     tunnels: Mutex<HashMap<String, Tunnel>>,
 }
@@ -146,7 +149,12 @@ fn check(i: &RemoteInput) -> Result<RemoteInput, String> {
 }
 
 impl Remotes {
-    pub fn load(path: PathBuf, secrets: Arc<dyn SecretStore>, spawn: Spawn) -> Remotes {
+    pub fn load(
+        path: PathBuf,
+        secrets: Arc<dyn SecretStore>,
+        spawn: Spawn,
+        probe: Probe,
+    ) -> Remotes {
         // A missing or unreadable file is an empty list, never a startup failure.
         let list = std::fs::read_to_string(&path)
             .ok()
@@ -156,7 +164,9 @@ impl Remotes {
             path,
             secrets,
             spawn,
+            probe,
             retry: Duration::from_secs(3),
+            up_timeout: Duration::from_secs(15),
             list: Mutex::new(list),
             tunnels: Mutex::new(HashMap::new()),
         }
@@ -203,7 +213,8 @@ impl Remotes {
     }
 
     /// Edit a remote; a new `token` replaces the stored one. An open tunnel
-    /// is dropped so the next connect uses the new address.
+    /// is dropped so the next connect uses the new address. Nothing changes
+    /// unless the file was saved.
     pub fn update(
         &self,
         id: &str,
@@ -215,22 +226,31 @@ impl Remotes {
         if list.iter().any(|r| r.id != id && r.name == i.name) {
             return Err(format!("a remote named {:?} already exists", i.name));
         }
-        let r = list
-            .iter_mut()
-            .find(|r| r.id == id)
+        let at = list
+            .iter()
+            .position(|r| r.id == id)
             .ok_or_else(|| "no such remote".to_string())?;
+        let updated = Remote {
+            id: id.to_string(),
+            name: i.name,
+            ssh_host: i.ssh_host,
+            ssh_user: i.ssh_user,
+            daemon_port: i.daemon_port,
+        };
+        let mut next = list.clone();
+        next[at] = updated.clone();
+        self.save(&next)?;
         if let Some(t) = token.map(str::trim).filter(|t| !t.is_empty()) {
-            self.secrets.set(id, t)?;
+            if let Err(e) = self.secrets.set(id, t) {
+                // Put the file back as it was: the edit did not happen.
+                let _ = self.save(&list);
+                return Err(e);
+            }
         }
-        r.name = i.name;
-        r.ssh_host = i.ssh_host;
-        r.ssh_user = i.ssh_user;
-        r.daemon_port = i.daemon_port;
-        let out = r.clone();
-        self.save(&list)?;
+        *list = next;
         drop(list);
         lock(&self.tunnels).remove(id);
-        Ok(out)
+        Ok(updated)
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
@@ -263,15 +283,32 @@ impl Remotes {
             let t = Tunnel::open(
                 &remote.target(),
                 self.spawn.clone(),
+                self.probe.clone(),
                 self.retry,
-                Duration::from_millis(500),
+                Duration::from_millis(50),
             )?;
             tunnels.insert(id.to_string(), t);
         }
-        Ok(Connection {
-            port: tunnels[id].local_port,
-            token,
-        })
+        let port = tunnels[id].local_port;
+        drop(tunnels);
+        // Hand the port out only once our own ssh holds it: the token goes to
+        // whatever listens there.
+        let end = std::time::Instant::now() + self.up_timeout;
+        while self.status(id) != Some(Status::Up) {
+            if std::time::Instant::now() >= end {
+                return Err(format!(
+                    "could not open the SSH tunnel to {}: check that `ssh {}` works without a prompt",
+                    remote.ssh_host, remote.ssh_host
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(Connection { port, token })
+    }
+
+    /// Stop every tunnel (the app is quitting): no ssh is left behind.
+    pub fn shutdown(&self) {
+        lock(&self.tunnels).clear();
     }
 
     pub fn disconnect(&self, id: &str) {
@@ -324,7 +361,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mem = Arc::new(Mem::default());
         let spawn: Spawn = Arc::new(|_| Ok(Box::new(Idle) as Box<dyn Proc>));
-        let r = Remotes::load(d.path().join("remotes.json"), mem.clone(), spawn);
+        let r = Remotes::load(
+            d.path().join("remotes.json"),
+            mem.clone(),
+            spawn,
+            Arc::new(|_| true),
+        );
         (d, mem, r)
     }
 
@@ -343,12 +385,22 @@ mod tests {
         let (d, mem, r) = fx();
         let a = r.add(&input("Box", "box"), "t").unwrap();
         let spawn: Spawn = Arc::new(|_| Ok(Box::new(Idle) as Box<dyn Proc>));
-        let again = Remotes::load(d.path().join("remotes.json"), mem.clone(), spawn.clone());
+        let again = Remotes::load(
+            d.path().join("remotes.json"),
+            mem.clone(),
+            spawn.clone(),
+            Arc::new(|_| true),
+        );
         assert_eq!(again.list(), vec![a]);
         std::fs::write(d.path().join("remotes.json"), "{not json").unwrap();
-        assert!(Remotes::load(d.path().join("remotes.json"), mem, spawn)
-            .list()
-            .is_empty());
+        assert!(Remotes::load(
+            d.path().join("remotes.json"),
+            mem,
+            spawn,
+            Arc::new(|_| true)
+        )
+        .list()
+        .is_empty());
     }
 
     #[test]
@@ -403,5 +455,46 @@ mod tests {
         assert!(r.remove(&a.id).is_err());
         let file = std::fs::read_to_string(d.path().join("remotes.json")).unwrap();
         assert_eq!(file.trim(), "[]");
+    }
+
+    #[test]
+    fn connect_waits_for_the_tunnel_and_says_what_to_check_when_it_never_comes_up() {
+        let d = tempfile::tempdir().unwrap();
+        let mem = Arc::new(Mem::default());
+        let spawn: Spawn = Arc::new(|_| Ok(Box::new(Idle) as Box<dyn Proc>));
+        let mut r = Remotes::load(
+            d.path().join("remotes.json"),
+            mem,
+            spawn,
+            Arc::new(|_| false),
+        );
+        r.up_timeout = Duration::from_millis(150);
+        let a = r.add(&input("Box", "box"), "tok").unwrap();
+        let e = r.connect(&a.id).unwrap_err();
+        assert!(e.contains("ssh box"), "{e}");
+    }
+
+    #[test]
+    fn shutdown_stops_every_tunnel() {
+        let (_d, _mem, r) = fx();
+        let a = r.add(&input("Box", "box"), "t").unwrap();
+        r.connect(&a.id).unwrap();
+        assert!(r.status(&a.id).is_some());
+        r.shutdown();
+        assert_eq!(r.status(&a.id), None);
+    }
+
+    #[test]
+    fn a_failed_save_leaves_the_edit_undone() {
+        let (d, mem, r) = fx();
+        let a = r.add(&input("Box", "box"), "old").unwrap();
+        // The file cannot be replaced: a directory sits where the temp file goes.
+        std::fs::create_dir(d.path().join("remotes.tmp")).unwrap();
+        let e = r
+            .update(&a.id, &input("Box2", "box2"), Some("new"))
+            .unwrap_err();
+        assert!(!e.is_empty());
+        assert_eq!(r.list()[0].name, "Box", "list unchanged");
+        assert_eq!(mem.get(&a.id).as_deref(), Some("old"), "token unchanged");
     }
 }

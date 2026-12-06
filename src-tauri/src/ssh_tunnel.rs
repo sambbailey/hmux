@@ -103,6 +103,20 @@ impl Proc for Child {
 
 pub type Spawn = Arc<dyn Fn(&[String]) -> io::Result<Box<dyn Proc>> + Send + Sync>;
 
+/// Whether something accepts connections on this local port.
+pub type Probe = Arc<dyn Fn(u16) -> bool + Send + Sync>;
+
+/// The real check: a TCP connect to the forwarded port.
+pub fn tcp_probe() -> Probe {
+    Arc::new(|port| {
+        std::net::TcpStream::connect_timeout(
+            &(Ipv4Addr::LOCALHOST, port).into(),
+            Duration::from_millis(300),
+        )
+        .is_ok()
+    })
+}
+
 /// The real `ssh`.
 pub fn ssh_spawn() -> Spawn {
     Arc::new(|args| {
@@ -135,6 +149,7 @@ impl Tunnel {
     pub fn open(
         t: &Target,
         spawn: Spawn,
+        probe: Probe,
         retry: Duration,
         poll: Duration,
     ) -> Result<Tunnel, String> {
@@ -146,7 +161,7 @@ impl Tunnel {
         let (st, sp) = (status.clone(), stop.clone());
         let thread = std::thread::Builder::new()
             .name("hmux-ssh-tunnel".into())
-            .spawn(move || supervise(&args, &spawn, retry, poll, &st, &sp))
+            .spawn(move || supervise(&args, &spawn, &probe, local_port, retry, poll, &st, &sp))
             .map_err(|e| e.to_string())?;
         Ok(Tunnel {
             local_port,
@@ -189,9 +204,12 @@ fn nap(d: Duration, stop: &AtomicBool) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn supervise(
     args: &[String],
     spawn: &Spawn,
+    probe: &Probe,
+    port: u16,
     retry: Duration,
     poll: Duration,
     status: &Mutex<Status>,
@@ -200,8 +218,17 @@ fn supervise(
     while !stop.load(Ordering::SeqCst) {
         set(status, Status::Connecting);
         if let Ok(mut p) = spawn(args) {
-            set(status, Status::Up);
+            // `Up` only once our ssh is alive and something answers on the
+            // port. ssh exits at once when it cannot bind (ExitOnForwardFailure),
+            // so a live ssh plus an answering port means the forward is ours,
+            // not another local process squatting on it.
             while !stop.load(Ordering::SeqCst) && !p.exited() {
+                if *status.lock().unwrap_or_else(|e| e.into_inner()) != Status::Up
+                    && probe(port)
+                    && !p.exited()
+                {
+                    set(status, Status::Up);
+                }
                 nap(poll, stop);
             }
             p.kill();
@@ -288,6 +315,10 @@ mod tests {
         }
     }
 
+    fn yes() -> Probe {
+        Arc::new(|_| true)
+    }
+
     fn wait_for(f: impl Fn() -> bool) {
         let end = std::time::Instant::now() + Duration::from_secs(5);
         while !f() {
@@ -322,6 +353,7 @@ mod tests {
         let mut tun = Tunnel::open(
             &t("box", None),
             spawn,
+            yes(),
             Duration::from_millis(1),
             Duration::from_millis(1),
         )
@@ -352,6 +384,7 @@ mod tests {
         let mut tun = Tunnel::open(
             &t("box", None),
             spawn.clone(),
+            yes(),
             Duration::from_millis(1),
             Duration::from_millis(1),
         )
@@ -361,9 +394,64 @@ mod tests {
         assert!(Tunnel::open(
             &t("-oX=y", None),
             spawn,
+            yes(),
             Duration::from_millis(1),
             Duration::from_millis(1)
         )
         .is_err());
+    }
+
+    #[test]
+    fn the_tunnel_is_not_up_until_ssh_is_alive_and_the_port_answers() {
+        let answering = Arc::new(AtomicBool::new(false));
+        let spawn: Spawn = Arc::new(|_| {
+            Ok(Box::new(Fake {
+                gone: Arc::new(AtomicBool::new(false)),
+                killed: Arc::new(AtomicUsize::new(0)),
+            }) as Box<dyn Proc>)
+        });
+        let probe: Probe = {
+            let a = answering.clone();
+            Arc::new(move |_| a.load(Ordering::SeqCst))
+        };
+        let mut tun = Tunnel::open(
+            &t("box", None),
+            spawn,
+            probe,
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(
+            tun.status(),
+            Status::Connecting,
+            "ssh alive but nothing on the port"
+        );
+        answering.store(true, Ordering::SeqCst);
+        wait_for(|| tun.status() == Status::Up);
+        tun.stop();
+    }
+
+    #[test]
+    fn a_port_that_answers_while_ssh_is_already_dead_is_not_up() {
+        // Another process squatting on the port: ssh could not bind and exited.
+        let spawn: Spawn = Arc::new(|_| {
+            Ok(Box::new(Fake {
+                gone: Arc::new(AtomicBool::new(true)),
+                killed: Arc::new(AtomicUsize::new(0)),
+            }) as Box<dyn Proc>)
+        });
+        let mut tun = Tunnel::open(
+            &t("box", None),
+            spawn,
+            yes(),
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        assert_ne!(tun.status(), Status::Up);
+        tun.stop();
     }
 }
