@@ -13,6 +13,9 @@ pub mod lifecycle;
 pub mod notify;
 #[cfg(feature = "qa")]
 pub mod qa_driver;
+pub mod remote_cmds;
+pub mod remotes;
+pub mod ssh_tunnel;
 pub mod tauri_host;
 pub mod ticket_cmds;
 pub mod updater;
@@ -185,6 +188,11 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         }
     };
     core.start_usage_history();
+    app.manage(Arc::new(remotes::Remotes::load(
+        core.paths.data_dir.join("remotes.json"),
+        remotes::default_secrets(),
+        ssh_tunnel::ssh_spawn(),
+    )));
     app.manage(AppState::new(core.clone(), tmux));
     let _ = app
         .state::<AppState>()
@@ -329,6 +337,13 @@ pub fn run() {
             #[cfg(feature = "qa")]
             commands::qa_result,
             commands::get_state,
+            remote_cmds::remotes_list,
+            remote_cmds::remote_add,
+            remote_cmds::remote_update,
+            remote_cmds::remote_remove,
+            remote_cmds::remote_connect,
+            remote_cmds::remote_disconnect,
+            remote_cmds::remote_status,
             ticket_cmds::board_state,
             ticket_cmds::ticket_create,
             ticket_cmds::ticket_update,

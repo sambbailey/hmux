@@ -28,6 +28,7 @@ anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+getrandom.workspace = true
 dirs.workspace = true
 rusqlite.workspace = true
 tauri = { version = "~2.12.7", features = ["tray-icon"] }
@@ -43,6 +44,7 @@ objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-user-notifications = "0.3"
 block2 = "0.6"
+keyring = { version = "3", features = ["apple-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 notify-rust = "4"

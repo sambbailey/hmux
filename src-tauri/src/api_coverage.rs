@@ -19,6 +19,14 @@ mod tests {
         "open_url",
         "reveal_workspace",
         "qa_result",
+        // The tunnel and keychain live on this machine.
+        "remotes_list",
+        "remote_add",
+        "remote_update",
+        "remote_remove",
+        "remote_connect",
+        "remote_disconnect",
+        "remote_status",
         // Streams bytes: the daemon serves it over its pty frames.
         "attach_pane",
     ];
@@ -51,6 +59,7 @@ mod tests {
             include_str!("ticket_cmds.rs"),
             include_str!("clipboard.rs"),
             include_str!("updater.rs"),
+            include_str!("remote_cmds.rs"),
         ] {
             names.extend(command_names(src));
         }
