@@ -33,13 +33,33 @@ pub fn attach_pane<H: Host>(
     a: AttachPaneArgs,
     out: Arc<dyn PtyOut>,
 ) -> Result<u64, String> {
+    let key = a.agent_id.clone();
+    attach_pane_as(host, &key, a, out)
+}
+
+/// [`attach_pane`] under its own `key` (see [`AppState::attach_pane_keyed`]):
+/// the daemon gives each client stream a key so several clients can watch one
+/// agent. `write_pane`, `resize_pane` and `detach_pane` then take the key in
+/// their `agent_id`.
+pub fn attach_pane_as<H: Host>(
+    host: &H,
+    key: &str,
+    a: AttachPaneArgs,
+    out: Arc<dyn PtyOut>,
+) -> Result<u64, String> {
     let state = host.state();
     let session = state.tmux_session_of(&a.agent_id).map_err(msg)?;
     let argv = state.tmux.attach_argv(&session);
     let exit_id = a.agent_id.clone();
     let exit_host = host.clone();
+    if key == a.agent_id {
+        // The desktop's one pane: close the old client first so tmux never
+        // sizes the window for two.
+        state.detach(&a.agent_id);
+    }
     let gen = state
-        .attach_pane_with(
+        .attach_pane_keyed(
+            key,
             &a.agent_id,
             &argv,
             a.cols,

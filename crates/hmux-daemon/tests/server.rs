@@ -347,3 +347,69 @@ fn a_banner_on_the_daemon_reaches_subscribed_clients_as_an_event() {
         }
     }
 }
+
+#[test]
+fn two_clients_on_one_agent_both_get_its_terminal_output() {
+    let f = fx();
+    let mut a = Client::connect(f.handle.addr());
+    let mut b = Client::connect(f.handle.addr());
+    a.hello();
+    b.hello();
+    let ServerFrame::Result { ok: st, .. } = a.call(1, "get_state", json!({})) else {
+        panic!()
+    };
+    let ws = st["workspaces"][0]["id"].as_str().unwrap().to_string();
+    let ServerFrame::Result { ok: agent, .. } = a.call(
+        2,
+        "create_agent",
+        json!({"workspaceId": ws, "kind": "shell"}),
+    ) else {
+        panic!()
+    };
+    let agent_id = agent["id"].as_str().unwrap().to_string();
+    for c in [&mut a, &mut b] {
+        c.send(ClientFrame::PtyOpen {
+            id: 1,
+            agent_id: agent_id.clone(),
+            cols: 80,
+            rows: 24,
+        });
+    }
+    // Wait until both are attached before typing.
+    for c in [&mut a, &mut b] {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(Instant::now() < end, "pty_opened");
+            match c.ws.read().unwrap() {
+                Message::Text(t)
+                    if matches!(
+                        serde_json::from_str::<ServerFrame>(&t).unwrap(),
+                        ServerFrame::PtyOpened { id: 1, .. }
+                    ) =>
+                {
+                    break
+                }
+                _ => {}
+            }
+        }
+    }
+    // A types; B must see the result, and A must still be attached.
+    a.send(ClientFrame::PtyInput {
+        id: 1,
+        data: "echo shared-$((40+2))\n".into(),
+    });
+    for (name, c) in [("a", &mut a), ("b", &mut b)] {
+        let mut seen = Vec::new();
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end && !String::from_utf8_lossy(&seen).contains("shared-42") {
+            if let Message::Binary(bytes) = c.ws.read().unwrap() {
+                seen.extend_from_slice(split_pty_frame(&bytes).unwrap().1);
+            }
+        }
+        assert!(
+            String::from_utf8_lossy(&seen).contains("shared-42"),
+            "client {name} saw {:?}",
+            String::from_utf8_lossy(&seen)
+        );
+    }
+}

@@ -20,6 +20,8 @@ use crate::hub::{ClientOut, Out};
 use crate::protocol::{pty_frame, ClientFrame, Outcome, ServerFrame, Session};
 
 /// Frames queued per client before it counts as too slow.
+static NEXT_CONN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 const QUEUE: usize = 4096;
 /// How long a connection may take to send an accepted `hello`.
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
@@ -105,8 +107,18 @@ fn connection(
     let (out, rx) = ClientOut::channel(QUEUE);
     let mut session = Session::new(token);
     let mut ptys: HashMap<u32, (String, u64)> = HashMap::new();
+    let conn = NEXT_CONN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let started = Instant::now();
-    let result = run(&mut ws, &host, &mut session, &out, &rx, &mut ptys, started);
+    let result = run(
+        &mut ws,
+        &host,
+        &mut session,
+        &out,
+        &rx,
+        &mut ptys,
+        started,
+        conn,
+    );
     for (_, (agent_id, gen)) in ptys.drain() {
         let _ = api::detach_pane(&host, api::DetachPaneArgs { agent_id, gen });
     }
@@ -121,6 +133,7 @@ fn run(
     rx: &Receiver<Out>,
     ptys: &mut HashMap<u32, (String, u64)>,
     started: Instant,
+    conn: u64,
 ) -> Result<(), tungstenite::Error> {
     loop {
         // Everything queued for this client goes out first.
@@ -178,7 +191,7 @@ fn run(
                         while Instant::now() < end && ws.read().is_ok() {}
                         return Ok(());
                     }
-                    Outcome::Proceed(f) => act(f, host, out, ptys),
+                    Outcome::Proceed(f) => act(f, host, out, ptys, conn),
                 }
             }
             Ok(Message::Close(_)) => return Ok(()),
@@ -202,7 +215,20 @@ fn fail(out: &ClientOut, id: Option<u64>, code: &str, message: String) {
 }
 
 /// Carry out one authenticated frame.
-fn act(f: ClientFrame, host: &DaemonHost, out: &ClientOut, ptys: &mut HashMap<u32, (String, u64)>) {
+/// The stream id → (pane key, attach generation) of one connection. The key
+/// is unique per connection and stream, so another client opening the same
+/// agent never replaces this client's attach.
+fn pane_key(agent_id: &str, conn: u64, stream: u32) -> String {
+    format!("{agent_id}#{conn}.{stream}")
+}
+
+fn act(
+    f: ClientFrame,
+    host: &DaemonHost,
+    out: &ClientOut,
+    ptys: &mut HashMap<u32, (String, u64)>,
+    conn: u64,
+) {
     match f {
         ClientFrame::Hello { .. } => {}
         ClientFrame::Call { id, method, args } => {
@@ -231,8 +257,10 @@ fn act(f: ClientFrame, host: &DaemonHost, out: &ClientOut, ptys: &mut HashMap<u3
                 stream: id,
                 out: out.clone(),
             });
-            match api::attach_pane(
+            let key = pane_key(&agent_id, conn, id);
+            match api::attach_pane_as(
                 host,
+                &key,
                 api::AttachPaneArgs {
                     agent_id: agent_id.clone(),
                     cols,
@@ -241,7 +269,7 @@ fn act(f: ClientFrame, host: &DaemonHost, out: &ClientOut, ptys: &mut HashMap<u3
                 sink,
             ) {
                 Ok(generation) => {
-                    ptys.insert(id, (agent_id, generation));
+                    ptys.insert(id, (key, generation));
                     out.push(Out::Frame(ServerFrame::PtyOpened { id, generation }));
                 }
                 Err(m) => fail(out, None, "pty_failed", m),
