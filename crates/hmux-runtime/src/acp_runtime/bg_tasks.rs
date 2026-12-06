@@ -78,7 +78,10 @@ pub struct BgTasks {
 pub fn parse_started(text: &str) -> Option<(String, String)> {
     // A `run_in_background` command, and a foreground one that hit its timeout
     // and was moved to the background: the two results word the id differently.
-    const IDS: [&str; 2] = ["running in background with ID: ", "moved to the background (ID: "];
+    const IDS: [&str; 2] = [
+        "running in background with ID: ",
+        "moved to the background (ID: ",
+    ];
     const OUT: &str = "Output is being written to: ";
     let (at, marker) = IDS.iter().find_map(|m| text.find(m).map(|i| (i, m)))?;
     let rest = &text[at + marker.len()..];
