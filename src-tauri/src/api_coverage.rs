@@ -80,4 +80,47 @@ mod tests {
             "api methods the UI never invokes: {orphans:?}"
         );
     }
+
+    /// Events only the desktop app raises (window, updater, banner clicks).
+    const APP_ONLY_EVENTS: &[&str] = &["focus-agent", "open-ticket", "update-available"];
+
+    fn rust_sources(dir: &std::path::Path, out: &mut String) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                rust_sources(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push_str(&std::fs::read_to_string(&p).unwrap());
+            }
+        }
+    }
+
+    /// The UI subscribes by name; a name the runtime never emits is a dead
+    /// subscription, and a renamed event would silently break remotes.
+    #[test]
+    fn every_event_the_ui_listens_for_is_emitted_by_the_runtime() {
+        let ui = include_str!("../../ui/src/app/api.service.ts");
+        let mut names = Vec::new();
+        for l in ui.lines() {
+            if let Some(i) = l.find("this.on") {
+                let rest = &l[i..];
+                if let Some(q) = rest.find("('") {
+                    let n = &rest[q + 2..];
+                    names.push(n[..n.find('\'').unwrap()].to_string());
+                }
+            }
+        }
+        assert!(names.len() >= 25, "found only {names:?}");
+        let mut runtime = String::new();
+        rust_sources(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/hmux-runtime/src"),
+            &mut runtime,
+        );
+        let dead: Vec<_> = names
+            .iter()
+            .filter(|n| !APP_ONLY_EVENTS.contains(&n.as_str()))
+            .filter(|n| !runtime.contains(&format!("\"{n}\"")))
+            .collect();
+        assert!(dead.is_empty(), "UI listens, runtime never emits: {dead:?}");
+    }
 }
