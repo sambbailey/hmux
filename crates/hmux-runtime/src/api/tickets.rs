@@ -1,0 +1,260 @@
+//! Ticket board commands. The logic lives in `tickets::commands`; these take
+//! the host's engine and the UI's argument shapes.
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::host::Host;
+use crate::tickets::commands as c;
+use crate::tickets::commands::{
+    BoardConfigDto, BoardConfirmDto, BoardDto, FileChangeDto, TicketCommitsDto, TicketDetailDto,
+    TicketDto, ValidationErrors,
+};
+use crate::tickets::engine::{StartOutcome, TicketEngine};
+
+use super::NoArgs;
+
+fn engine<H: Host>(host: &H) -> Result<&TicketEngine, String> {
+    host.ticket_engine()
+        .ok_or_else(|| "the ticket board is not available".to_string())
+}
+
+fn msg(e: anyhow::Error) -> String {
+    format!("{e:#}")
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectArgs {
+    pub workspace_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketArgs {
+    pub workspace_id: String,
+    pub id: u32,
+}
+
+pub fn board_state<H: Host>(host: &H, a: ProjectArgs) -> Result<BoardDto, String> {
+    c::board_state(engine(host)?, &a.workspace_id).map_err(msg)
+}
+
+pub fn board_git_init<H: Host>(host: &H, a: ProjectArgs) -> Result<(), String> {
+    c::board_git_init(engine(host)?, &a.workspace_id).map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketCreateArgs {
+    pub workspace_id: String,
+    pub title: String,
+    pub description: String,
+    pub acceptance: String,
+    pub screenshots: Option<Vec<String>>,
+    pub draft: Option<bool>,
+}
+
+pub fn ticket_create<H: Host>(host: &H, a: TicketCreateArgs) -> Result<TicketDto, String> {
+    c::ticket_create(
+        engine(host)?,
+        &a.workspace_id,
+        &a.title,
+        &a.description,
+        &a.acceptance,
+        &a.screenshots.unwrap_or_default(),
+        a.draft.unwrap_or(false),
+    )
+    .map_err(msg)
+}
+
+pub fn ticket_ready<H: Host>(host: &H, a: TicketArgs) -> Result<(), String> {
+    c::ticket_ready(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketUpdateArgs {
+    pub workspace_id: String,
+    pub id: u32,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub acceptance: Option<String>,
+}
+
+pub fn ticket_update<H: Host>(host: &H, a: TicketUpdateArgs) -> Result<(), String> {
+    c::ticket_update(
+        engine(host)?,
+        &a.workspace_id,
+        a.id,
+        a.title,
+        a.description,
+        a.acceptance,
+    )
+    .map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketReorderArgs {
+    pub workspace_id: String,
+    pub ids: Vec<u32>,
+}
+
+pub fn ticket_reorder<H: Host>(host: &H, a: TicketReorderArgs) -> Result<(), String> {
+    c::ticket_reorder(engine(host)?, &a.workspace_id, &a.ids).map_err(msg)
+}
+
+/// `null` when started; the queue message when it is waiting for a slot.
+pub fn ticket_start<H: Host>(host: &H, a: TicketArgs) -> Result<Option<String>, String> {
+    c::ticket_start(engine(host)?, &a.workspace_id, a.id)
+        .map(|o| match o {
+            StartOutcome::Started => None,
+            StartOutcome::Queued(m) => Some(m),
+        })
+        .map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketMoveArgs {
+    pub workspace_id: String,
+    pub id: u32,
+    pub to: String,
+}
+
+pub fn ticket_move<H: Host>(host: &H, a: TicketMoveArgs) -> Result<(), String> {
+    c::ticket_move(engine(host)?, &a.workspace_id, a.id, &a.to).map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketAnswerArgs {
+    pub workspace_id: String,
+    pub id: u32,
+    pub text: String,
+}
+
+pub fn ticket_answer<H: Host>(host: &H, a: TicketAnswerArgs) -> Result<(), String> {
+    c::ticket_answer(engine(host)?, &a.workspace_id, a.id, &a.text).map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketResumeArgs {
+    pub workspace_id: String,
+    pub id: u32,
+    pub note: Option<String>,
+}
+
+pub fn ticket_resume<H: Host>(host: &H, a: TicketResumeArgs) -> Result<(), String> {
+    c::ticket_resume(engine(host)?, &a.workspace_id, a.id, a.note).map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketSendBackArgs {
+    pub workspace_id: String,
+    pub id: u32,
+    pub notes: String,
+}
+
+pub fn ticket_send_back<H: Host>(host: &H, a: TicketSendBackArgs) -> Result<(), String> {
+    c::ticket_send_back(engine(host)?, &a.workspace_id, a.id, &a.notes).map_err(msg)
+}
+
+pub fn ticket_approve<H: Host>(host: &H, a: TicketArgs) -> Result<(), String> {
+    c::ticket_approve(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+}
+
+pub fn ticket_reset<H: Host>(host: &H, a: TicketArgs) -> Result<(), String> {
+    c::ticket_reset(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+}
+
+pub fn ticket_archive_done<H: Host>(host: &H, a: ProjectArgs) -> Result<usize, String> {
+    c::ticket_archive_done(engine(host)?, &a.workspace_id).map_err(msg)
+}
+
+pub fn ticket_delete<H: Host>(host: &H, a: TicketArgs) -> Result<(), String> {
+    c::ticket_delete(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+}
+
+pub fn ticket_detail<H: Host>(host: &H, a: TicketArgs) -> Result<TicketDetailDto, String> {
+    c::ticket_detail(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketChangesArgs {
+    pub workspace_id: String,
+    pub id: u32,
+    pub since_review: bool,
+}
+
+pub fn ticket_changes<H: Host>(
+    host: &H,
+    a: TicketChangesArgs,
+) -> Result<Vec<FileChangeDto>, String> {
+    c::ticket_changes(engine(host)?, &a.workspace_id, a.id, a.since_review).map_err(msg)
+}
+
+pub fn ticket_commits<H: Host>(host: &H, a: TicketArgs) -> Result<TicketCommitsDto, String> {
+    c::ticket_commits(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketCommitChangesArgs {
+    pub workspace_id: String,
+    pub id: u32,
+    pub hash: String,
+}
+
+pub fn ticket_commit_changes<H: Host>(
+    host: &H,
+    a: TicketCommitChangesArgs,
+) -> Result<Vec<FileChangeDto>, String> {
+    c::ticket_commit_changes(engine(host)?, &a.workspace_id, a.id, &a.hash).map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardConfigGetArgs {
+    pub workspace_id: Option<String>,
+}
+
+pub fn board_config_get<H: Host>(
+    host: &H,
+    a: BoardConfigGetArgs,
+) -> Result<BoardConfigDto, String> {
+    c::board_config_get(engine(host)?, a.workspace_id.as_deref()).map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardConfigSetArgs {
+    pub workspace_id: Option<String>,
+    pub partial: Value,
+}
+
+pub fn board_config_set<H: Host>(
+    host: &H,
+    a: BoardConfigSetArgs,
+) -> Result<BoardConfigDto, ValidationErrors> {
+    let eng = engine(host).map_err(ValidationErrors::general)?;
+    c::board_config_set(eng, a.workspace_id.as_deref(), &a.partial)
+}
+
+pub fn board_confirms<H: Host>(host: &H, _: NoArgs) -> Result<Vec<BoardConfirmDto>, String> {
+    Ok(c::board_confirms(engine(host)?))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ConfirmRespondArgs {
+    pub id: u64,
+    pub allow: bool,
+}
+
+pub fn board_confirm_respond<H: Host>(host: &H, a: ConfirmRespondArgs) -> Result<(), String> {
+    c::board_confirm_respond(engine(host)?, a.id, a.allow).map_err(msg)
+}

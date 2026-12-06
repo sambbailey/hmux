@@ -14,9 +14,11 @@ use crate::host::Host;
 
 mod acp;
 mod settings;
+mod tickets;
 mod workspaces;
 pub use acp::*;
 pub use settings::*;
+pub use tickets::*;
 pub use workspaces::*;
 
 #[cfg(test)]
@@ -29,6 +31,23 @@ pub struct ApiError {
     /// ran and returned an error; `message` is its text).
     pub code: String,
     pub message: String,
+}
+
+impl From<String> for ApiError {
+    fn from(m: String) -> ApiError {
+        ApiError::new("failed", m)
+    }
+}
+
+/// Field errors travel as `code: "validation"`, message = the JSON
+/// `{ "errors": [{ "key", "message" }] }` the UI reads.
+impl From<crate::tickets::commands::ValidationErrors> for ApiError {
+    fn from(e: crate::tickets::commands::ValidationErrors) -> ApiError {
+        ApiError::new(
+            "validation",
+            serde_json::to_string(&e).unwrap_or_else(|_| "invalid".into()),
+        )
+    }
 }
 
 impl ApiError {
@@ -46,15 +65,16 @@ pub type ApiResult = Result<Value, ApiError>;
 #[derive(Debug, Deserialize)]
 pub struct NoArgs {}
 
-fn call<H, A, R>(host: &H, args: Value, f: fn(&H, A) -> Result<R, String>) -> ApiResult
+fn call<H, A, R, E>(host: &H, args: Value, f: fn(&H, A) -> Result<R, E>) -> ApiResult
 where
     H: Host,
     A: DeserializeOwned,
     R: Serialize,
+    E: Into<ApiError>,
 {
     let args: A =
         serde_json::from_value(args).map_err(|e| ApiError::new("invalid_args", e.to_string()))?;
-    let out = f(host, args).map_err(|m| ApiError::new("failed", m))?;
+    let out = f(host, args).map_err(Into::into)?;
     serde_json::to_value(out).map_err(|e| ApiError::new("failed", e.to_string()))
 }
 
@@ -125,6 +145,29 @@ rpc_commands! {
     acp_config(AgentIdArgs) => acp_config;
     acp_set_config(SetConfigArgs) => acp_set_config;
     acp_login(LoginArgs) => acp_login;
+    board_state(ProjectArgs) => board_state;
+    board_git_init(ProjectArgs) => board_git_init;
+    ticket_create(TicketCreateArgs) => ticket_create;
+    ticket_ready(TicketArgs) => ticket_ready;
+    ticket_update(TicketUpdateArgs) => ticket_update;
+    ticket_reorder(TicketReorderArgs) => ticket_reorder;
+    ticket_start(TicketArgs) => ticket_start;
+    ticket_move(TicketMoveArgs) => ticket_move;
+    ticket_answer(TicketAnswerArgs) => ticket_answer;
+    ticket_resume(TicketResumeArgs) => ticket_resume;
+    ticket_send_back(TicketSendBackArgs) => ticket_send_back;
+    ticket_approve(TicketArgs) => ticket_approve;
+    ticket_reset(TicketArgs) => ticket_reset;
+    ticket_archive_done(ProjectArgs) => ticket_archive_done;
+    ticket_delete(TicketArgs) => ticket_delete;
+    ticket_detail(TicketArgs) => ticket_detail;
+    ticket_changes(TicketChangesArgs) => ticket_changes;
+    ticket_commits(TicketArgs) => ticket_commits;
+    ticket_commit_changes(TicketCommitChangesArgs) => ticket_commit_changes;
+    board_config_get(BoardConfigGetArgs) => board_config_get;
+    board_config_set(BoardConfigSetArgs) => board_config_set;
+    board_confirms(NoArgs) => board_confirms;
+    board_confirm_respond(ConfirmRespondArgs) => board_confirm_respond;
 }
 
 pub fn get_state<H: Host>(host: &H, _: NoArgs) -> Result<StateDto, String> {

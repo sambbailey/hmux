@@ -1,36 +1,25 @@
-//! The ticket board's `#[tauri::command]` wrappers, named as the UI invokes them.
+//! The ticket board's `#[tauri::command]` wrappers, named as the UI invokes
+//! them. Each calls the same function the daemon dispatches by name.
 
-use anyhow::Result;
 use serde_json::Value;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
-use hmux_runtime::tickets::commands::*;
-use hmux_runtime::tickets::engine::{StartOutcome, TicketEngine};
+use hmux_runtime::api;
+use hmux_runtime::tickets::commands::{
+    BoardConfigDto, BoardConfirmDto, BoardDto, FileChangeDto, TicketCommitsDto, TicketDetailDto,
+    TicketDto, ValidationErrors,
+};
 
-fn engine(app: &AppHandle) -> Result<TicketEngine, String> {
-    app.try_state::<TicketEngine>()
-        .map(|s| s.inner().clone())
-        .ok_or_else(|| "the ticket board is not available".to_string())
-}
-
-fn cmd<T>(r: Result<T>) -> Result<T, String> {
-    r.map_err(|e| format!("{e:#}"))
-}
+use crate::tauri_host::TauriHost;
 
 #[tauri::command(async)]
 pub fn board_state(app: AppHandle, workspace_id: String) -> Result<BoardDto, String> {
-    cmd(hmux_runtime::tickets::commands::board_state(
-        &engine(&app)?,
-        &workspace_id,
-    ))
+    api::board_state(&TauriHost(app), api::ProjectArgs { workspace_id })
 }
 
 #[tauri::command(async)]
 pub fn board_git_init(app: AppHandle, workspace_id: String) -> Result<(), String> {
-    cmd(hmux_runtime::tickets::commands::board_git_init(
-        &engine(&app)?,
-        &workspace_id,
-    ))
+    api::board_git_init(&TauriHost(app), api::ProjectArgs { workspace_id })
 }
 
 #[tauri::command(async)]
@@ -43,24 +32,22 @@ pub fn ticket_create(
     screenshots: Option<Vec<String>>,
     draft: Option<bool>,
 ) -> Result<TicketDto, String> {
-    cmd(hmux_runtime::tickets::commands::ticket_create(
-        &engine(&app)?,
-        &workspace_id,
-        &title,
-        &description,
-        &acceptance,
-        &screenshots.unwrap_or_default(),
-        draft.unwrap_or(false),
-    ))
+    api::ticket_create(
+        &TauriHost(app),
+        api::TicketCreateArgs {
+            workspace_id,
+            title,
+            description,
+            acceptance,
+            screenshots,
+            draft,
+        },
+    )
 }
 
 #[tauri::command(async)]
 pub fn ticket_ready(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
-    cmd(hmux_runtime::tickets::commands::ticket_ready(
-        &engine(&app)?,
-        &workspace_id,
-        id,
-    ))
+    api::ticket_ready(&TauriHost(app), api::TicketArgs { workspace_id, id })
 }
 
 #[tauri::command(async)]
@@ -72,23 +59,24 @@ pub fn ticket_update(
     description: Option<String>,
     acceptance: Option<String>,
 ) -> Result<(), String> {
-    cmd(hmux_runtime::tickets::commands::ticket_update(
-        &engine(&app)?,
-        &workspace_id,
-        id,
-        title,
-        description,
-        acceptance,
-    ))
+    api::ticket_update(
+        &TauriHost(app),
+        api::TicketUpdateArgs {
+            workspace_id,
+            id,
+            title,
+            description,
+            acceptance,
+        },
+    )
 }
 
 #[tauri::command(async)]
 pub fn ticket_reorder(app: AppHandle, workspace_id: String, ids: Vec<u32>) -> Result<(), String> {
-    cmd(hmux_runtime::tickets::commands::ticket_reorder(
-        &engine(&app)?,
-        &workspace_id,
-        &ids,
-    ))
+    api::ticket_reorder(
+        &TauriHost(app),
+        api::TicketReorderArgs { workspace_id, ids },
+    )
 }
 
 #[tauri::command(async)]
@@ -97,14 +85,7 @@ pub fn ticket_start(
     workspace_id: String,
     id: u32,
 ) -> Result<Option<String>, String> {
-    cmd(
-        hmux_runtime::tickets::commands::ticket_start(&engine(&app)?, &workspace_id, id).map(|o| {
-            match o {
-                StartOutcome::Started => None,
-                StartOutcome::Queued(m) => Some(m),
-            }
-        }),
-    )
+    api::ticket_start(&TauriHost(app), api::TicketArgs { workspace_id, id })
 }
 
 #[tauri::command(async)]
@@ -114,12 +95,14 @@ pub fn ticket_move(
     id: u32,
     to: String,
 ) -> Result<(), String> {
-    cmd(hmux_runtime::tickets::commands::ticket_move(
-        &engine(&app)?,
-        &workspace_id,
-        id,
-        &to,
-    ))
+    api::ticket_move(
+        &TauriHost(app),
+        api::TicketMoveArgs {
+            workspace_id,
+            id,
+            to,
+        },
+    )
 }
 
 #[tauri::command(async)]
@@ -129,12 +112,14 @@ pub fn ticket_answer(
     id: u32,
     text: String,
 ) -> Result<(), String> {
-    cmd(hmux_runtime::tickets::commands::ticket_answer(
-        &engine(&app)?,
-        &workspace_id,
-        id,
-        &text,
-    ))
+    api::ticket_answer(
+        &TauriHost(app),
+        api::TicketAnswerArgs {
+            workspace_id,
+            id,
+            text,
+        },
+    )
 }
 
 #[tauri::command(async)]
@@ -144,12 +129,14 @@ pub fn ticket_resume(
     id: u32,
     note: Option<String>,
 ) -> Result<(), String> {
-    cmd(hmux_runtime::tickets::commands::ticket_resume(
-        &engine(&app)?,
-        &workspace_id,
-        id,
-        note,
-    ))
+    api::ticket_resume(
+        &TauriHost(app),
+        api::TicketResumeArgs {
+            workspace_id,
+            id,
+            note,
+        },
+    )
 }
 
 #[tauri::command(async)]
@@ -159,47 +146,34 @@ pub fn ticket_send_back(
     id: u32,
     notes: String,
 ) -> Result<(), String> {
-    cmd(hmux_runtime::tickets::commands::ticket_send_back(
-        &engine(&app)?,
-        &workspace_id,
-        id,
-        &notes,
-    ))
+    api::ticket_send_back(
+        &TauriHost(app),
+        api::TicketSendBackArgs {
+            workspace_id,
+            id,
+            notes,
+        },
+    )
 }
 
 #[tauri::command(async)]
 pub fn ticket_approve(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
-    cmd(hmux_runtime::tickets::commands::ticket_approve(
-        &engine(&app)?,
-        &workspace_id,
-        id,
-    ))
+    api::ticket_approve(&TauriHost(app), api::TicketArgs { workspace_id, id })
 }
 
 #[tauri::command(async)]
 pub fn ticket_reset(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
-    cmd(hmux_runtime::tickets::commands::ticket_reset(
-        &engine(&app)?,
-        &workspace_id,
-        id,
-    ))
+    api::ticket_reset(&TauriHost(app), api::TicketArgs { workspace_id, id })
 }
 
 #[tauri::command(async)]
 pub fn ticket_archive_done(app: AppHandle, workspace_id: String) -> Result<usize, String> {
-    cmd(hmux_runtime::tickets::commands::ticket_archive_done(
-        &engine(&app)?,
-        &workspace_id,
-    ))
+    api::ticket_archive_done(&TauriHost(app), api::ProjectArgs { workspace_id })
 }
 
 #[tauri::command(async)]
 pub fn ticket_delete(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
-    cmd(hmux_runtime::tickets::commands::ticket_delete(
-        &engine(&app)?,
-        &workspace_id,
-        id,
-    ))
+    api::ticket_delete(&TauriHost(app), api::TicketArgs { workspace_id, id })
 }
 
 #[tauri::command(async)]
@@ -208,11 +182,7 @@ pub fn ticket_detail(
     workspace_id: String,
     id: u32,
 ) -> Result<TicketDetailDto, String> {
-    cmd(hmux_runtime::tickets::commands::ticket_detail(
-        &engine(&app)?,
-        &workspace_id,
-        id,
-    ))
+    api::ticket_detail(&TauriHost(app), api::TicketArgs { workspace_id, id })
 }
 
 #[tauri::command(async)]
@@ -222,12 +192,14 @@ pub fn ticket_changes(
     id: u32,
     since_review: bool,
 ) -> Result<Vec<FileChangeDto>, String> {
-    cmd(hmux_runtime::tickets::commands::ticket_changes(
-        &engine(&app)?,
-        &workspace_id,
-        id,
-        since_review,
-    ))
+    api::ticket_changes(
+        &TauriHost(app),
+        api::TicketChangesArgs {
+            workspace_id,
+            id,
+            since_review,
+        },
+    )
 }
 
 #[tauri::command(async)]
@@ -236,11 +208,7 @@ pub fn ticket_commits(
     workspace_id: String,
     id: u32,
 ) -> Result<TicketCommitsDto, String> {
-    cmd(hmux_runtime::tickets::commands::ticket_commits(
-        &engine(&app)?,
-        &workspace_id,
-        id,
-    ))
+    api::ticket_commits(&TauriHost(app), api::TicketArgs { workspace_id, id })
 }
 
 #[tauri::command(async)]
@@ -250,12 +218,14 @@ pub fn ticket_commit_changes(
     id: u32,
     hash: String,
 ) -> Result<Vec<FileChangeDto>, String> {
-    cmd(hmux_runtime::tickets::commands::ticket_commit_changes(
-        &engine(&app)?,
-        &workspace_id,
-        id,
-        &hash,
-    ))
+    api::ticket_commit_changes(
+        &TauriHost(app),
+        api::TicketCommitChangesArgs {
+            workspace_id,
+            id,
+            hash,
+        },
+    )
 }
 
 #[tauri::command(async)]
@@ -263,10 +233,17 @@ pub fn board_config_get(
     app: AppHandle,
     workspace_id: Option<String>,
 ) -> Result<BoardConfigDto, String> {
-    cmd(hmux_runtime::tickets::commands::board_config_get(
-        &engine(&app)?,
-        workspace_id.as_deref(),
-    ))
+    api::board_config_get(&TauriHost(app), api::BoardConfigGetArgs { workspace_id })
+}
+
+#[tauri::command(async)]
+pub fn board_confirms(app: AppHandle) -> Result<Vec<BoardConfirmDto>, String> {
+    api::board_confirms(&TauriHost(app), api::NoArgs {})
+}
+
+#[tauri::command(async)]
+pub fn board_confirm_respond(app: AppHandle, id: u64, allow: bool) -> Result<(), String> {
+    api::board_confirm_respond(&TauriHost(app), api::ConfirmRespondArgs { id, allow })
 }
 
 #[tauri::command(async)]
@@ -275,24 +252,13 @@ pub fn board_config_set(
     workspace_id: Option<String>,
     partial: Value,
 ) -> Result<BoardConfigDto, ValidationErrors> {
-    let eng = engine(&app).map_err(ValidationErrors::general)?;
-    hmux_runtime::tickets::commands::board_config_set(&eng, workspace_id.as_deref(), &partial)
-}
-
-#[tauri::command(async)]
-pub fn board_confirms(app: AppHandle) -> Result<Vec<BoardConfirmDto>, String> {
-    Ok(hmux_runtime::tickets::commands::board_confirms(&engine(
-        &app,
-    )?))
-}
-
-#[tauri::command(async)]
-pub fn board_confirm_respond(app: AppHandle, id: u64, allow: bool) -> Result<(), String> {
-    cmd(hmux_runtime::tickets::commands::board_confirm_respond(
-        &engine(&app)?,
-        id,
-        allow,
-    ))
+    api::board_config_set(
+        &TauriHost(app),
+        api::BoardConfigSetArgs {
+            workspace_id,
+            partial,
+        },
+    )
 }
 
 #[cfg(test)]

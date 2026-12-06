@@ -33,6 +33,7 @@ struct TestHost {
     _dir: Arc<tempfile::TempDir>,
     _cleanup: Arc<Cleanup>,
     poller: Arc<crate::usage_poller::Poller>,
+    engine: Option<TicketEngine>,
 }
 
 impl Host for TestHost {
@@ -43,7 +44,7 @@ impl Host for TestHost {
         &self.state
     }
     fn ticket_engine(&self) -> Option<&TicketEngine> {
-        None
+        self.engine.as_ref()
     }
     fn poller(&self) -> &Arc<crate::usage_poller::Poller> {
         &self.poller
@@ -71,6 +72,7 @@ fn host() -> TestHost {
     store.add_workspace("Scran", dir.path()).unwrap();
     let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
     TestHost {
+        engine: None,
         poller: Arc::new(crate::usage_poller::Poller::new(core.clone())),
         state: Arc::new(AppState::new(core, tmux)),
         events: Arc::default(),
@@ -363,4 +365,90 @@ fn question_answers_accept_decline_and_refuse_others() {
     assert!(question_answer("cancel", None)
         .unwrap_err()
         .contains("unknown answer action"));
+}
+
+fn host_with_board() -> TestHost {
+    use crate::tickets::db::Db;
+    use crate::tickets::fake_host::FakeHost;
+    let mut h = host();
+    let wt = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeHost::new(None, wt.path().to_path_buf()));
+    h.engine = Some(TicketEngine::new(Db::open_in_memory().unwrap(), fake));
+    std::mem::forget(wt);
+    h
+}
+
+#[test]
+fn board_commands_say_unavailable_without_an_engine() {
+    let h = host();
+    let err = dispatch(&h, "board_state", json!({"workspaceId": "p"})).unwrap_err();
+    assert_eq!(err.code, "failed");
+    assert_eq!(err.message, "the ticket board is not available");
+}
+
+#[test]
+fn ticket_create_update_delete_through_dispatch() {
+    let h = host_with_board();
+    let t = dispatch(
+        &h,
+        "ticket_create",
+        json!({"workspaceId": "p", "title": "Fix it", "description": "d", "acceptance": "a", "draft": true}),
+    )
+    .unwrap();
+    let id = t["id"].as_u64().unwrap();
+    assert_eq!(t["title"], "Fix it");
+    dispatch(
+        &h,
+        "ticket_update",
+        json!({"workspaceId": "p", "id": id, "title": "Fixed"}),
+    )
+    .unwrap();
+    let board = dispatch(&h, "board_state", json!({"workspaceId": "p"})).unwrap();
+    assert_eq!(board["isGit"], false);
+    assert_eq!(board["tickets"][0]["title"], "Fixed");
+    dispatch(&h, "ticket_delete", json!({"workspaceId": "p", "id": id})).unwrap();
+    let board = dispatch(&h, "board_state", json!({"workspaceId": "p"})).unwrap();
+    assert!(board["tickets"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn board_config_set_reports_field_errors_structurally() {
+    let h = host_with_board();
+    let err = dispatch(
+        &h,
+        "board_config_set",
+        json!({"workspaceId": "p", "partial": {"max_concurrent": "lots"}}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "validation");
+    let v: Value = serde_json::from_str(&err.message).unwrap();
+    assert!(v["errors"].as_array().is_some_and(|e| !e.is_empty()), "{v}");
+}
+
+#[test]
+fn ticket_start_reports_started_as_null() {
+    let h = host_with_board();
+    let t = dispatch(
+        &h,
+        "ticket_create",
+        json!({"workspaceId": "p", "title": "T", "description": "", "acceptance": ""}),
+    )
+    .unwrap();
+    // Not a git project: starting is refused, not a panic.
+    let err = dispatch(
+        &h,
+        "ticket_start",
+        json!({"workspaceId": "p", "id": t["id"]}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "failed");
+}
+
+#[test]
+fn board_confirms_is_empty_at_rest() {
+    let h = host_with_board();
+    assert_eq!(
+        dispatch(&h, "board_confirms", json!({})).unwrap(),
+        json!([])
+    );
 }
