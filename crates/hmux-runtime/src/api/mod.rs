@@ -12,7 +12,9 @@ use crate::dto::{fill_subagents, fill_teammates, state_dto, StateDto};
 use crate::hooks_runtime::AppSink;
 use crate::host::Host;
 
+mod settings;
 mod workspaces;
+pub use settings::*;
 pub use workspaces::*;
 
 #[cfg(test)]
@@ -87,6 +89,16 @@ rpc_commands! {
     rename_agent(RenameAgentArgs) => rename_agent;
     set_model_choice(ModelChoiceArgs) => set_model_choice;
     restart_agent(AgentIdArgs) => restart_agent;
+    get_usage(NoArgs) => get_usage;
+    get_usage_history(UsageHistoryArgs) => get_usage_history;
+    get_usage_status(NoArgs) => get_usage_status;
+    refresh_usage(NoArgs) => refresh_usage;
+    set_usage_card_open(CardOpenArgs) => set_usage_card_open;
+    get_settings(NoArgs) => get_settings;
+    update_settings(UpdateSettingsArgs) => update_settings;
+    set_system_dark(DarkArgs) => set_system_dark;
+    hooks_status(NoArgs) => hooks_status;
+    reinstall_hooks(NoArgs) => reinstall_hooks;
 }
 
 pub fn get_state<H: Host>(host: &H, _: NoArgs) -> Result<StateDto, String> {

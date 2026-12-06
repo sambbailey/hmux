@@ -1,6 +1,6 @@
 //! `#[tauri::command]` handlers. Names are exact — the UI relies on them.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use hmux_core::ids::{AgentId, WorkspaceId};
 use hmux_core::store::{AgentKind, Group, Store};
@@ -8,12 +8,13 @@ use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::app_state::{lock, now_ms, AppState};
+use crate::app_state::{lock, AppState};
 use crate::eventlog;
 use crate::hooks_runtime::{AgentIdEvent, AppSink};
-use crate::hooks_setup::{self, HooksStatus};
+use crate::hooks_setup::HooksStatus;
 use crate::tauri_host::TauriHost;
-use crate::usage_poller::{Poller, UsageStatusDto};
+use crate::usage_poller::UsageStatusDto;
+use hmux_runtime::host::Host;
 
 use hmux_runtime::api;
 pub use hmux_runtime::dto::*;
@@ -833,42 +834,45 @@ pub fn app_version() -> String {
 
 /// Latest plan usage, or `null` when none was ever observed.
 #[tauri::command]
-pub fn get_usage(state: State<'_, AppState>) -> Option<UsageDto> {
-    state.usage().as_ref().map(UsageDto::from)
+pub fn get_usage(app: AppHandle) -> Option<UsageDto> {
+    api::get_usage(&TauriHost(app), api::NoArgs {})
+        .ok()
+        .flatten()
 }
 
 /// Usage history for the History view: this/last week, burn per local day
 /// (`day_bounds_ms` = local midnights computed by the UI) and the verdict.
 #[tauri::command]
 pub fn get_usage_history(
-    state: State<'_, AppState>,
+    app: AppHandle,
     day_bounds_ms: Vec<i64>,
 ) -> crate::usage_history::analysis::UsageHistoryDto {
-    state.usage_history_view(&day_bounds_ms, now_ms())
+    api::get_usage_history(&TauriHost(app), api::UsageHistoryArgs { day_bounds_ms })
+        .expect("usage history cannot fail")
 }
 
 /// Poll state for the usage card ("next check in 4m").
 #[tauri::command]
-pub fn get_usage_status(poller: State<'_, Arc<Poller>>) -> UsageStatusDto {
-    poller.status(now_ms())
+pub fn get_usage_status(app: AppHandle) -> UsageStatusDto {
+    api::get_usage_status(&TauriHost(app), api::NoArgs {}).expect("usage status cannot fail")
 }
 
 /// ↻ Refresh: ask for a usage check now. `Err("next check in Ns")` inside
 /// the 30 s floor or during backoff.
 #[tauri::command]
-pub fn refresh_usage(poller: State<'_, Arc<Poller>>) -> CmdResult<()> {
-    poller.request_refresh(now_ms())
+pub fn refresh_usage(app: AppHandle) -> CmdResult<()> {
+    api::refresh_usage(&TauriHost(app), api::NoArgs {})
 }
 
 /// The usage card opened/closed; open counts as foreground for polling.
 #[tauri::command]
-pub fn set_usage_card_open(poller: State<'_, Arc<Poller>>, open: bool) {
-    poller.set_card_open(open);
+pub fn set_usage_card_open(app: AppHandle, open: bool) {
+    let _ = api::set_usage_card_open(&TauriHost(app), api::CardOpenArgs { open });
 }
 
 #[tauri::command]
-pub fn get_settings(state: State<'_, AppState>) -> SettingsDto {
-    state.settings()
+pub fn get_settings(app: AppHandle) -> SettingsDto {
+    api::get_settings(&TauriHost(app), api::NoArgs {}).expect("settings cannot fail")
 }
 
 /// Validate (font 10–20, flags ≤500 chars on one line; flags trimmed), save
@@ -878,42 +882,22 @@ pub fn get_settings(state: State<'_, AppState>) -> SettingsDto {
 /// Invalid input → `Err(message)`, nothing saved. Running agents are never
 /// restarted; new flags apply to the next spawn/restart.
 #[tauri::command]
-pub fn update_settings(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    settings: SettingsDto,
-) -> CmdResult<SettingsDto> {
-    let backup = state.paths.statusline_backup.clone();
-    // The opt-in Claude skill is installed first and put back if saving fails.
-    let skill_was = state.settings().hmux_skill;
-    let skill_toggled = skill_was != settings.hmux_skill;
-    if skill_toggled {
-        crate::claude_skill_setup::apply_for(crate::FLAVOR, settings.hmux_skill)
-            .map_err(|e| format!("{e:#}"))?;
-    }
-    let theme_was = state.settings().theme;
-    let saved = state
-        .update_settings_with(settings, |enabled| {
-            crate::statusline_setup::apply_for(crate::FLAVOR, &backup, enabled).map(|_| ())
-        })
-        .map_err(|e| {
-            if skill_toggled {
-                let _ = crate::claude_skill_setup::apply_for(crate::FLAVOR, skill_was);
-            }
-            format!("{e:#}")
-        })?;
+pub fn update_settings(app: AppHandle, settings: SettingsDto) -> CmdResult<SettingsDto> {
+    let host = TauriHost(app.clone());
+    let theme_was = host.state().settings().theme;
+    let saved = api::update_settings(&host, api::UpdateSettingsArgs { settings })?;
+    // The window chrome follows the theme: a client concern, not the API's.
     if saved.theme != theme_was {
         crate::window_theme::apply(&app, &saved.theme);
     }
-    let _ = app.emit("settings-changed", saved.clone());
     Ok(saved)
 }
 
 /// The UI reports whether the OS appearance is dark. Used when the theme
 /// setting is `system`, so new Claude Code tabs launch with a matching theme.
 #[tauri::command]
-pub fn set_system_dark(state: State<'_, AppState>, dark: bool) {
-    state.set_system_dark(dark);
+pub fn set_system_dark(app: AppHandle, dark: bool) {
+    let _ = api::set_system_dark(&TauriHost(app), api::DarkArgs { dark });
 }
 
 /// `"prod"` or `"dev"` (the UI shows a DEV tag for dev builds).
@@ -923,16 +907,15 @@ pub fn app_flavor() -> &'static str {
 }
 
 #[tauri::command]
-pub fn hooks_status() -> HooksStatus {
-    hooks_setup::status_for(crate::FLAVOR)
+pub fn hooks_status(app: AppHandle) -> HooksStatus {
+    api::hooks_status(&TauriHost(app), api::NoArgs {}).expect("hooks status cannot fail")
 }
 
 /// Re-run the hook installer (forced), then report the status. Refused in
 /// dev builds, which never touch Claude Code's settings.
 #[tauri::command]
-pub fn reinstall_hooks() -> CmdResult<HooksStatus> {
-    hooks_setup::install_for(crate::FLAVOR, true).map_err(|e| format!("{e:#}"))?;
-    Ok(hooks_setup::status_for(crate::FLAVOR))
+pub fn reinstall_hooks(app: AppHandle) -> CmdResult<HooksStatus> {
+    api::reinstall_hooks(&TauriHost(app), api::NoArgs {})
 }
 
 /// The ACP runtime (set at app setup).

@@ -13,6 +13,7 @@ pub trait Host: Clone + Send + Sync + 'static {
     fn emit(&self, event: &str, payload: Value);
     fn state(&self) -> &AppState;
     fn ticket_engine(&self) -> Option<&TicketEngine>;
+    fn poller(&self) -> &std::sync::Arc<crate::usage_poller::Poller>;
     /// Whether the main window is visible and focused; `None` when there is no window.
     fn window_active(&self) -> Option<bool>;
     /// Play the alert sound on the machine the user is sitting at.

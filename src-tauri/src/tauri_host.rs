@@ -26,6 +26,12 @@ impl Host for TauriHost {
         self.0.try_state::<TicketEngine>().map(|s| s.inner())
     }
 
+    fn poller(&self) -> &std::sync::Arc<hmux_runtime::usage_poller::Poller> {
+        self.0
+            .state::<std::sync::Arc<hmux_runtime::usage_poller::Poller>>()
+            .inner()
+    }
+
     fn window_active(&self) -> Option<bool> {
         let w = self.0.get_webview_window("main")?;
         Some(w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))

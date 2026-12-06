@@ -32,6 +32,7 @@ struct TestHost {
     events: Arc<Mutex<Vec<(String, Value)>>>,
     _dir: Arc<tempfile::TempDir>,
     _cleanup: Arc<Cleanup>,
+    poller: Arc<crate::usage_poller::Poller>,
 }
 
 impl Host for TestHost {
@@ -43,6 +44,9 @@ impl Host for TestHost {
     }
     fn ticket_engine(&self) -> Option<&TicketEngine> {
         None
+    }
+    fn poller(&self) -> &Arc<crate::usage_poller::Poller> {
+        &self.poller
     }
     fn window_active(&self) -> Option<bool> {
         None
@@ -67,6 +71,7 @@ fn host() -> TestHost {
     store.add_workspace("Scran", dir.path()).unwrap();
     let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
     TestHost {
+        poller: Arc::new(crate::usage_poller::Poller::new(core.clone())),
         state: Arc::new(AppState::new(core, tmux)),
         events: Arc::default(),
         _dir: Arc::new(dir),
@@ -254,4 +259,58 @@ fn set_model_choice_publishes_agent_model() {
     )
     .unwrap();
     assert_eq!(emitted(&h, "agent-model"), 1);
+}
+
+#[test]
+fn get_settings_returns_the_stored_settings() {
+    let h = host();
+    let st = dispatch(&h, "get_settings", json!({})).unwrap();
+    assert_eq!(st, serde_json::to_value(h.state.settings()).unwrap());
+}
+
+#[test]
+fn update_settings_saves_and_announces() {
+    let h = host();
+    let mut s = h.state.settings();
+    s.font_size = 15;
+    let out = dispatch(&h, "update_settings", json!({"settings": s})).unwrap();
+    assert_eq!(out["fontSize"], 15);
+    assert_eq!(h.state.settings().font_size, 15);
+    assert_eq!(emitted(&h, "settings-changed"), 1);
+}
+
+#[test]
+fn update_settings_rejects_a_bad_font_size_and_saves_nothing() {
+    let h = host();
+    let mut s = h.state.settings();
+    let before = s.font_size;
+    s.font_size = 99;
+    let err = dispatch(&h, "update_settings", json!({"settings": s})).unwrap_err();
+    assert_eq!(err.code, "failed");
+    assert_eq!(h.state.settings().font_size, before);
+    assert_eq!(emitted(&h, "settings-changed"), 0);
+}
+
+#[test]
+fn usage_commands_answer_without_a_window() {
+    let h = host();
+    assert_eq!(dispatch(&h, "get_usage", json!({})).unwrap(), Value::Null);
+    let status = dispatch(&h, "get_usage_status", json!({})).unwrap();
+    assert!(status.is_object(), "{status}");
+    dispatch(&h, "set_usage_card_open", json!({"open": true})).unwrap();
+    let hist = dispatch(&h, "get_usage_history", json!({"dayBoundsMs": []})).unwrap();
+    assert!(hist.is_object(), "{hist}");
+}
+
+#[test]
+fn set_system_dark_is_accepted() {
+    let h = host();
+    dispatch(&h, "set_system_dark", json!({"dark": true})).unwrap();
+}
+
+#[test]
+fn hooks_status_reports_for_this_build() {
+    let h = host();
+    let st = dispatch(&h, "hooks_status", json!({})).unwrap();
+    assert!(st.is_object(), "{st}");
 }
