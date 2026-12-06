@@ -149,4 +149,67 @@ describe('RoutingTransport', () => {
     expect(r.connectionOf('wr')).toBe('local');
     void EMPTY;
   });
+
+  it('machine-wide events come from this machine only: a remote cannot overwrite them', async () => {
+    const { local, box, r } = setup();
+    const usage = vi.fn();
+    const settings = vi.fn();
+    await r.on('usage-changed', usage);
+    await r.on('usage-status', usage);
+    await r.on('settings-changed', settings);
+    local.emit('usage-changed', 'mine');
+    box.emit('usage-changed', 'theirs');
+    box.emit('settings-changed', 'theirs');
+    local.emit('settings-changed', 'mine');
+    expect(usage.mock.calls.flat()).toEqual(['mine']);
+    expect(settings.mock.calls.flat()).toEqual(['mine']);
+    expect(box.listeners.get('usage-changed') ?? []).toEqual([]);
+  });
+
+  it('a call that names a lead goes to the connection that owns the lead', async () => {
+    const { local, box, r } = setup();
+    await r.call('get_state');
+    await r.call('acp_remove_subagent', { leadId: 'ar', who: 's1' });
+    await r.call('acp_remove_subagent', { leadId: 'al', who: 's1' });
+    expect(box.calls.at(-1)).toEqual(['acp_remove_subagent', { leadId: 'ar', who: 's1' }]);
+    expect(local.calls.at(-1)![0]).toBe('acp_remove_subagent');
+  });
+
+  describe('board confirms', () => {
+    const confirm = (id: number, agentId: string) => ({ id, agentId, workspaceId: 'w', ticketId: 1, ticketTitle: 't', action: 'move', expiresMs: 1 });
+
+    it('merges every connection\'s list, keeping ids unique, and answers the right one', async () => {
+      const { local, box, r } = setup();
+      local.results.set('board_confirms', [confirm(1, 'al')]);
+      box.results.set('board_confirms', [confirm(1, 'ar')]);
+      const all = await r.call<{ id: number; agentId: string }[]>('board_confirms');
+      expect(all.map((c) => c.agentId)).toEqual(['al', 'ar']);
+      expect(new Set(all.map((c) => c.id)).size).toBe(2);
+      const remote = all.find((c) => c.agentId === 'ar')!;
+      await r.call('board_confirm_respond', { id: remote.id, allow: true });
+      expect(box.calls.at(-1)).toEqual(['board_confirm_respond', { id: 1, allow: true }]);
+      await r.call('board_confirm_respond', { id: all[0].id, allow: false });
+      expect(local.calls.at(-1)).toEqual(['board_confirm_respond', { id: 1, allow: false }]);
+    });
+
+    it('the event carries the union, so one connection\'s update does not drop the other\'s', async () => {
+      const { local, box, r } = setup();
+      const cb = vi.fn();
+      await r.on('board-confirms', cb);
+      local.emit('board-confirms', { confirms: [confirm(1, 'al')] });
+      box.emit('board-confirms', { confirms: [confirm(1, 'ar')] });
+      const last = cb.mock.calls.at(-1)![0] as { confirms: { agentId: string }[] };
+      expect(last.confirms.map((c) => c.agentId)).toEqual(['al', 'ar']);
+      local.emit('board-confirms', { confirms: [] });
+      expect((cb.mock.calls.at(-1)![0] as { confirms: unknown[] }).confirms.length).toBe(1);
+    });
+
+    it('a dead remote\'s confirms drop out and do not fail the list', async () => {
+      const { local, box, r } = setup();
+      local.results.set('board_confirms', [confirm(1, 'al')]);
+      box.fail = 'connection lost';
+      const all = await r.call<{ agentId: string }[]>('board_confirms');
+      expect(all.map((c) => c.agentId)).toEqual(['al']);
+    });
+  });
 });

@@ -8,9 +8,20 @@ interface StateLike {
   selectedWorkspaceId?: string | null;
 }
 
+/** Events about this machine (its Claude account, its settings): a remote's are not ours. */
+const LOCAL_ONLY_EVENTS = new Set(['usage-changed', 'usage-status', 'settings-changed']);
+/** Confirm ids are per runtime, so a remote's are shifted into their own range. */
+const CONFIRM_RANGE = 1_000_000_000;
+
+interface ConfirmLike {
+  id: number;
+}
+
 interface Listener {
   event: string;
   cb: (d: unknown) => void;
+  /** Hands this connection's events to `cb` (the board confirms are merged). */
+  wrap?: (connection: string) => (d: unknown) => void;
   offs: Map<string, () => void>;
   dead: boolean;
 }
@@ -29,6 +40,10 @@ export class RoutingTransport implements Transport {
   private readonly resync = new Subject<void>();
   private resyncSubs = new Map<string, { unsubscribe(): void }>();
   private selected: string | null = null;
+  /** Each remote's slot in the confirm id range (never reused). */
+  private readonly slot = new Map<string, number>();
+  private nextSlot = 1;
+  private readonly confirmLists = new Map<string, ConfirmLike[]>();
 
   constructor(private readonly local: Transport) {
     this.local.resync$.subscribe(() => this.resync.next());
@@ -51,11 +66,12 @@ export class RoutingTransport implements Transport {
 
   addRemote(id: string, t: Transport): void {
     this.remotes.set(id, t);
+    if (!this.slot.has(id)) this.slot.set(id, this.nextSlot++);
     this.resyncSubs.set(
       id,
       t.resync$.subscribe(() => this.resync.next()),
     );
-    for (const l of this.listeners) this.subscribe(l, id, t);
+    for (const l of this.listeners) if (!LOCAL_ONLY_EVENTS.has(l.event)) void this.subscribe(l, id, t);
   }
 
   removeRemote(id: string): void {
@@ -63,6 +79,7 @@ export class RoutingTransport implements Transport {
     this.resyncSubs.get(id)?.unsubscribe();
     this.resyncSubs.delete(id);
     for (const [k, v] of this.owner) if (v === id) this.owner.delete(k);
+    if (this.confirmLists.delete(id)) this.emitConfirms();
     for (const l of this.listeners) {
       l.offs.get(id)?.();
       l.offs.delete(id);
@@ -82,6 +99,8 @@ export class RoutingTransport implements Transport {
 
   async call<T>(method: string, args?: object): Promise<T> {
     if (method === 'get_state') return (await this.mergedState()) as T;
+    if (method === 'board_confirms') return (await this.mergedConfirms()) as T;
+    if (method === 'board_confirm_respond') return this.respondConfirm<T>(args as { id: number; allow: boolean });
     const a = (args ?? {}) as Record<string, unknown>;
     let connection: string;
     let sent = args;
@@ -90,7 +109,7 @@ export class RoutingTransport implements Transport {
       const { connectionId: _drop, ...rest } = a;
       sent = rest;
     } else {
-      connection = this.connectionOf((a['workspaceId'] ?? a['agentId']) as string | undefined);
+      connection = this.connectionOf((a['workspaceId'] ?? a['agentId'] ?? a['leadId']) as string | undefined);
     }
     const result = await this.transport(connection).call<T>(method, sent);
     this.learn(method, connection, a, result);
@@ -135,10 +154,16 @@ export class RoutingTransport implements Transport {
 
   async on<T>(event: string, cb: (data: T) => void): Promise<() => void> {
     const l: Listener = { event, cb: cb as (d: unknown) => void, offs: new Map(), dead: false };
+    if (event === 'board-confirms') {
+      l.wrap = (connection) => (d) => {
+        this.confirmLists.set(connection, (d as { confirms: ConfirmLike[] }).confirms);
+        this.emitConfirms(l);
+      };
+    }
     this.listeners.add(l);
     await Promise.all([
       this.subscribe(l, LOCAL, this.local),
-      ...[...this.remotes].map(([id, t]) => this.subscribe(l, id, t)),
+      ...(LOCAL_ONLY_EVENTS.has(event) ? [] : [...this.remotes].map(([id, t]) => this.subscribe(l, id, t))),
     ]);
     return () => {
       l.dead = true;
@@ -149,9 +174,44 @@ export class RoutingTransport implements Transport {
   }
 
   private async subscribe(l: Listener, id: string, t: Transport): Promise<void> {
-    const off = await t.on(l.event, l.cb);
+    const off = await t.on(l.event, l.wrap ? l.wrap(id) : l.cb);
     if (l.dead || (id !== LOCAL && !this.remotes.has(id))) off();
     else l.offs.set(id, off);
+  }
+
+  private encode(connection: string, c: ConfirmLike): ConfirmLike {
+    const slot = connection === LOCAL ? 0 : (this.slot.get(connection) ?? 0);
+    return { ...c, id: slot * CONFIRM_RANGE + c.id };
+  }
+
+  private union(): ConfirmLike[] {
+    const out: ConfirmLike[] = [];
+    for (const [connection, list] of this.confirmLists) for (const c of list) out.push(this.encode(connection, c));
+    return out.sort((a, b) => a.id - b.id);
+  }
+
+  private emitConfirms(only?: Listener): void {
+    const e = { confirms: this.union() };
+    for (const l of only ? [only] : this.listeners) if (l.event === 'board-confirms') l.cb(e);
+  }
+
+  private async mergedConfirms(): Promise<ConfirmLike[]> {
+    const conns: [string, Transport][] = [[LOCAL, this.local], ...this.remotes];
+    const results = await Promise.allSettled(conns.map(([, t]) => t.call<ConfirmLike[]>('board_confirms')));
+    conns.forEach(([id], i) => {
+      const r = results[i];
+      if (r.status === 'fulfilled') this.confirmLists.set(id, r.value);
+      else if (id !== LOCAL) this.confirmLists.delete(id); // down: its confirms drop out
+    });
+    if (results[0].status === 'rejected') throw results[0].reason;
+    return this.union();
+  }
+
+  private respondConfirm<T>(a: { id: number; allow: boolean }): Promise<T> {
+    const slot = Math.floor(a.id / CONFIRM_RANGE);
+    const connection = slot === 0 ? LOCAL : [...this.slot].find(([, s]) => s === slot)?.[0];
+    if (!connection) return Promise.reject('That request is no longer open.');
+    return this.transport(connection).call<T>('board_confirm_respond', { ...a, id: a.id - slot * CONFIRM_RANGE });
   }
 
   openPty(
