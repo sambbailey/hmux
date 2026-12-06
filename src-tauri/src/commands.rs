@@ -1,15 +1,12 @@
 //! `#[tauri::command]` handlers. Names are exact — the UI relies on them.
 
-use std::sync::Mutex;
-
-use hmux_core::ids::{AgentId, WorkspaceId};
+use hmux_core::ids::WorkspaceId;
 use hmux_core::store::{AgentKind, Group};
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, State};
 
 use crate::app_state::{lock, AppState};
 use crate::eventlog;
-use crate::hooks_runtime::{AgentIdEvent, AppSink};
 use crate::hooks_setup::HooksStatus;
 use crate::tauri_host::TauriHost;
 use crate::usage_poller::UsageStatusDto;
@@ -17,14 +14,6 @@ use hmux_runtime::host::Host;
 
 use hmux_runtime::api;
 pub use hmux_runtime::dto::*;
-
-/// The ACP runtime (set at app setup).
-fn acp(state: &AppState) -> CmdResult<&crate::acp_runtime::AcpRuntime> {
-    state
-        .acp
-        .get()
-        .ok_or_else(|| "Claude tabs are not ready".to_string())
-}
 
 type CmdResult<T> = Result<T, String>;
 
@@ -40,74 +29,36 @@ pub fn get_state(app: AppHandle) -> CmdResult<StateDto> {
 /// Show a teammate in the lead's terminal (select + zoom its pane), or with
 /// no `pane_id` return to the lead (unzoomed).
 #[tauri::command]
-pub fn focus_teammate(
-    state: State<'_, AppState>,
-    agent_id: String,
-    pane_id: Option<String>,
-) -> CmdResult<()> {
-    let session = state
-        .tmux_session_of(&agent_id)
-        .map_err(|e| format!("{e:#}"))?;
-    let lead_pane = lock(&state.store)
-        .agent(&AgentId(agent_id.clone()))
-        .and_then(|a| a.lead_pane.clone());
-    let known = lock(&state.teammates)
-        .get(&agent_id)
-        .cloned()
-        .unwrap_or_default();
-    let (pane, zoom) =
-        crate::teams_runtime::resolve_focus(&known, lead_pane.as_deref(), pane_id.as_deref())?;
-    state
-        .tmux
-        .focus_pane(&session, &pane, zoom)
-        .map_err(|e| format!("{e:#}"))
-}
-
-/// Plain single-line text (no control characters, so no Enter or escapes), short.
-pub fn validate_prefill(text: &str) -> Result<(), String> {
-    if text.is_empty() || text.chars().count() > 200 || text.chars().any(|c| c.is_control()) {
-        return Err("not plain single-line text".into());
-    }
-    Ok(())
+pub fn focus_teammate(app: AppHandle, agent_id: String, pane_id: Option<String>) -> CmdResult<()> {
+    api::focus_teammate(
+        &TauriHost(app),
+        api::FocusTeammateArgs { agent_id, pane_id },
+    )
 }
 
 /// Type `text` into the agent's lead pane without pressing Enter (the pane
 /// needs no attached view). Used by "Message via lead".
 #[tauri::command]
-pub fn prefill_lead(state: State<'_, AppState>, agent_id: String, text: String) -> CmdResult<()> {
-    validate_prefill(&text)?;
-    let session = state
-        .tmux_session_of(&agent_id)
-        .map_err(|e| format!("{e:#}"))?;
-    let lead_pane = lock(&state.store)
-        .agent(&AgentId(agent_id.clone()))
-        .and_then(|a| a.lead_pane.clone());
-    match lead_pane {
-        Some(p) => state.tmux.send_literal_pane(&p, &text),
-        None => state.tmux.send_literal(&session, &text),
-    }
-    .map_err(|e| format!("{e:#}"))
+pub fn prefill_lead(app: AppHandle, agent_id: String, text: String) -> CmdResult<()> {
+    api::prefill_lead(&TauriHost(app), api::PrefillLeadArgs { agent_id, text })
 }
 
 /// A slice of a background subagent's transcript, from byte `from_offset`.
 #[tauri::command]
 pub fn subagent_transcript(
-    state: State<'_, AppState>,
+    app: AppHandle,
     agent_id: String,
     sub_id: String,
     from_offset: Option<u64>,
 ) -> CmdResult<crate::subagent_transcript::Chunk> {
-    let projects = crate::claude_skill_setup::real_claude_dir()
-        .map(|d| d.join("projects"))
-        .ok_or_else(|| "no Claude config directory".to_string())?;
-    let path = crate::subagent_transcript::resolve(&state, &projects, &agent_id, &sub_id)?;
-    let (blocks, stats, offset) =
-        crate::subagent_transcript::read_blocks(&path, from_offset.unwrap_or(0), 500);
-    Ok(crate::subagent_transcript::Chunk {
-        blocks,
-        stats,
-        offset,
-    })
+    api::subagent_transcript(
+        &TauriHost(app),
+        api::SubagentTranscriptArgs {
+            agent_id,
+            sub_id,
+            from_offset,
+        },
+    )
 }
 
 /// Run blocking git work off the async runtime's threads.
@@ -627,73 +578,15 @@ pub fn open_url(app: AppHandle, url: String) -> CmdResult<()> {
 /// Save an image pasted into a Claude tab's message box (base64), so it can be
 /// attached like a dropped file. Returns its path.
 #[tauri::command]
-pub fn save_pasted_image(
-    state: State<'_, AppState>,
-    data: String,
-    mime: String,
-) -> CmdResult<String> {
-    save_pasted(&state.paths.data_dir, &data, &mime)
-        .map(|p| p.to_string_lossy().into_owned())
-        .map_err(err)
-}
-
-fn save_pasted(
-    data_dir: &std::path::Path,
-    data: &str,
-    mime: &str,
-) -> anyhow::Result<std::path::PathBuf> {
-    use base64::Engine;
-    let ext = match mime {
-        "image/png" => "png",
-        "image/jpeg" => "jpg",
-        "image/gif" => "gif",
-        "image/webp" => "webp",
-        _ => anyhow::bail!("not an image hmux can attach: {mime}"),
-    };
-    let bytes = base64::engine::general_purpose::STANDARD.decode(data)?;
-    anyhow::ensure!(bytes.len() <= 30_000_000, "pasted image too large");
-    let dir = data_dir.join("pasted");
-    std::fs::create_dir_all(&dir)?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_millis();
-    let mut path = dir.join(format!("pasted-{stamp}.{ext}"));
-    let mut n = 1;
-    while path.exists() {
-        n += 1;
-        path = dir.join(format!("pasted-{stamp}-{n}.{ext}"));
-    }
-    std::fs::write(&path, bytes)?;
-    Ok(path)
+pub fn save_pasted_image(app: AppHandle, data: String, mime: String) -> CmdResult<String> {
+    api::save_pasted_image(&TauriHost(app), api::SavePastedImageArgs { data, mime })
 }
 
 /// A `data:` URL of an attached image, for the thumbnail in a Claude tab's
 /// message box. Only png/jpeg/gif/webp up to 10 MB.
 #[tauri::command]
-pub fn image_preview(path: String) -> CmdResult<String> {
-    preview_data_url(std::path::Path::new(&path)).map_err(err)
-}
-
-fn preview_data_url(path: &std::path::Path) -> anyhow::Result<String> {
-    use base64::Engine;
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let mime = match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        _ => anyhow::bail!("no preview for {}", path.display()),
-    };
-    anyhow::ensure!(
-        std::fs::metadata(path)?.len() <= 10_000_000,
-        "image too large to preview"
-    );
-    let b64 = base64::engine::general_purpose::STANDARD.encode(std::fs::read(path)?);
-    Ok(format!("data:{mime};base64,{b64}"))
+pub fn image_preview(app: AppHandle, path: String) -> CmdResult<String> {
+    api::image_preview(&TauriHost(app), api::ImagePreviewArgs { path })
 }
 
 fn is_openable_url(url: &str) -> bool {
@@ -728,72 +621,53 @@ pub fn create_agent(
 #[tauri::command]
 pub fn attach_pane(
     app: AppHandle,
-    state: State<'_, AppState>,
     agent_id: String,
     cols: u16,
     rows: u16,
     on_data: Channel<InvokeResponseBody>,
 ) -> CmdResult<u64> {
-    let session = state
-        .tmux_session_of(&agent_id)
-        .map_err(|e| format!("{e:#}"))?;
-    let argv = state.tmux.attach_argv(&session);
-    let exit_id = agent_id.clone();
-    let gen = state
-        .attach_pane_with(
-            &agent_id,
-            &argv,
+    api::attach_pane(
+        &TauriHost(app),
+        api::AttachPaneArgs {
+            agent_id,
             cols,
             rows,
-            move |bytes| {
-                let _ = on_data.send(InvokeResponseBody::Raw(bytes.to_vec()));
-            },
-            move || {
-                eventlog::log(format!("pane exited {exit_id}"));
-                let _ = app.emit("pane-exited", AgentIdEvent { agent_id: exit_id });
-                // The session may have been killed externally: update status now.
-                if let Some(state) = app.try_state::<AppState>() {
-                    state.reconcile_sessions(&mut AppSink(TauriHost(app.clone())));
-                }
-            },
-        )
-        .map_err(|e| format!("{e:#}"))?;
-    eventlog::log(format!("attach {agent_id} gen {gen} {cols}x{rows}"));
-    Ok(gen)
+        },
+        std::sync::Arc::new(ChannelOut(on_data)),
+    )
+}
+
+/// A terminal's output channel to the webview.
+struct ChannelOut(Channel<InvokeResponseBody>);
+
+impl hmux_runtime::pty_stream::PtyOut for ChannelOut {
+    fn send(&self, bytes: &[u8]) {
+        let _ = self.0.send(InvokeResponseBody::Raw(bytes.to_vec()));
+    }
 }
 
 #[tauri::command]
-pub fn write_pane(state: State<'_, AppState>, agent_id: String, data: String) -> CmdResult<()> {
-    let ptys = lock(&state.ptys);
-    let p = ptys
-        .get(&agent_id)
-        .ok_or_else(|| format!("pane {agent_id} not attached"))?;
-    p.pty.write(data.as_bytes()).map_err(err)
+pub fn write_pane(app: AppHandle, agent_id: String, data: String) -> CmdResult<()> {
+    api::write_pane(&TauriHost(app), api::WritePaneArgs { agent_id, data })
 }
 
 #[tauri::command]
-pub fn resize_pane(
-    state: State<'_, AppState>,
-    agent_id: String,
-    cols: u16,
-    rows: u16,
-) -> CmdResult<()> {
-    let ptys = lock(&state.ptys);
-    let p = ptys
-        .get(&agent_id)
-        .ok_or_else(|| format!("pane {agent_id} not attached"))?;
-    p.pty.resize(cols.max(1), rows.max(1)).map_err(err)
+pub fn resize_pane(app: AppHandle, agent_id: String, cols: u16, rows: u16) -> CmdResult<()> {
+    api::resize_pane(
+        &TauriHost(app),
+        api::ResizePaneArgs {
+            agent_id,
+            cols,
+            rows,
+        },
+    )
 }
 
 /// Close the agent's attach if it is still generation `gen` (from
 /// `attach_pane`); a stale generation is a no-op.
 #[tauri::command]
-pub fn detach_pane(state: State<'_, AppState>, agent_id: String, gen: u64) {
-    if state.detach_gen(&agent_id, gen) {
-        eventlog::log(format!("detach {agent_id} gen {gen}"));
-    } else {
-        eventlog::log(format!("detach {agent_id} gen {gen} ignored (stale)"));
-    }
+pub fn detach_pane(app: AppHandle, agent_id: String, gen: u64) {
+    let _ = api::detach_pane(&TauriHost(app), api::DetachPaneArgs { agent_id, gen });
 }
 
 /// Also remembers the agent as its workspace's last agent (persisted).
@@ -1190,14 +1064,9 @@ pub fn acp_login(
 
 /// Whether `cursor-agent` is logged in. `Err` when it isn't installed.
 #[tauri::command]
-pub async fn cursor_auth_status() -> CmdResult<bool> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let path = hmux_core::paths::login_path();
-        crate::acp_runtime::cursor_auth::status(
-            Some(std::ffi::OsStr::new(&path)),
-            dirs::home_dir().as_deref(),
-        )
-        .map(|s| s == crate::acp_runtime::cursor_auth::AuthStatus::LoggedIn)
+pub async fn cursor_auth_status(app: AppHandle) -> CmdResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || {
+        api::cursor_auth_status(&TauriHost(app), api::NoArgs {})
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1206,117 +1075,41 @@ pub async fn cursor_auth_status() -> CmdResult<bool> {
 /// The models `cursor-agent models` offers. `Err` is `not_installed`,
 /// `not_logged_in` or `failed`.
 #[tauri::command]
-pub async fn cursor_models() -> CmdResult<Vec<crate::acp_runtime::cursor_models::CursorModel>> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let path = hmux_core::paths::login_path();
-        crate::acp_runtime::cursor_models::list(
-            Some(std::ffi::OsStr::new(&path)),
-            dirs::home_dir().as_deref(),
-        )
-        .map_err(|e| e.kind().to_string())
-    })
-    .await
-    .map_err(|_| "failed".to_string())?
-}
-
-/// The installed Claude Code, found with the login `PATH`.
-fn claude_binary() -> CmdResult<std::path::PathBuf> {
-    let path = hmux_core::paths::login_path();
-    crate::acp_runtime::launch::find_claude(
-        Some(std::ffi::OsStr::new(&path)),
-        dirs::home_dir().as_deref(),
-    )
-    .ok_or_else(|| "Claude Code isn't installed".to_string())
-}
-
-/// Run `claude <args>` off the async runtime's threads.
-async fn run_claude_auth(
-    args: &'static [&'static str],
-    timeout: std::time::Duration,
-) -> CmdResult<std::process::Output> {
-    let claude = claude_binary()?;
+pub async fn cursor_models(
+    app: AppHandle,
+) -> CmdResult<Vec<crate::acp_runtime::cursor_models::CursorModel>> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::acp_runtime::auth::run_auth(&claude, args, timeout)
+        api::cursor_models(&TauriHost(app), api::NoArgs {})
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-/// Run `claude auth status --json`.
-async fn fetch_auth_status() -> CmdResult<crate::acp_runtime::auth::AuthStatus> {
-    let out = run_claude_auth(
-        &["auth", "status", "--json"],
-        std::time::Duration::from_secs(10),
-    )
-    .await?;
-    crate::acp_runtime::auth::parse_status(&String::from_utf8_lossy(&out.stdout))
-}
-
-/// The account hmux last saw. A change seen by `acp_auth_status` (a login in a
-/// Terminal tab, or outside hmux) reloads every Claude tab.
-static LAST_ACCOUNT: Mutex<Option<crate::acp_runtime::auth::Who>> = Mutex::new(None);
-
-/// After hmux's own login/logout reloaded the tabs: remember the new account so
-/// the next `acp_auth_status` doesn't reload them again.
-async fn remember_account() {
-    if let Ok(s) = fetch_auth_status().await {
-        *lock(&LAST_ACCOUNT) = Some(crate::acp_runtime::auth::who(&s));
-    }
-}
-
-/// Who Claude Code is logged in as. Reloads every Claude tab if that changed
-/// since the last look.
 #[tauri::command]
-pub async fn acp_auth_status(
-    state: State<'_, AppState>,
-) -> CmdResult<crate::acp_runtime::auth::AuthStatus> {
-    let s = fetch_auth_status().await?;
-    let changed = {
-        let mut last = lock(&LAST_ACCOUNT);
-        let c = crate::acp_runtime::auth::account_changed(&last, &s);
-        *last = Some(crate::acp_runtime::auth::who(&s));
-        c
-    };
-    if changed {
-        acp(&state)?.reload_all();
-    }
-    Ok(s)
+pub async fn acp_auth_status(app: AppHandle) -> CmdResult<crate::acp_runtime::auth::AuthStatus> {
+    tauri::async_runtime::spawn_blocking(move || {
+        api::acp_auth_status(&TauriHost(app), api::NoArgs {})
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-/// Set while `claude auth login` or `logout` runs; one at a time app-wide.
-static AUTH_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Run `claude auth login`; on success every Claude tab reloads with the new account.
 #[tauri::command]
-pub async fn acp_auth_login(
-    state: State<'_, AppState>,
-) -> CmdResult<crate::acp_runtime::auth::LoginOutcome> {
-    let _busy = crate::acp_runtime::auth::BusyGuard::acquire(&AUTH_BUSY)?;
-    let out = run_claude_auth(&["auth", "login"], std::time::Duration::from_secs(300)).await?;
-    let outcome = crate::acp_runtime::auth::login_outcome(&out)?;
-    if outcome == crate::acp_runtime::auth::LoginOutcome::Done {
-        acp(&state)?.reload_all();
-        remember_account().await;
-    }
-    Ok(outcome)
+pub async fn acp_auth_login(app: AppHandle) -> CmdResult<crate::acp_runtime::auth::LoginOutcome> {
+    tauri::async_runtime::spawn_blocking(move || {
+        api::acp_auth_login(&TauriHost(app), api::NoArgs {})
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-/// Run `claude auth logout`, then reload every Claude tab.
 #[tauri::command]
-pub async fn acp_auth_logout(state: State<'_, AppState>) -> CmdResult<()> {
-    let _busy = crate::acp_runtime::auth::BusyGuard::acquire(&AUTH_BUSY)?;
-    let out = run_claude_auth(&["auth", "logout"], std::time::Duration::from_secs(10)).await?;
-    if !out.status.success() {
-        let e = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if e.is_empty() {
-            "logout failed".into()
-        } else {
-            e
-        });
-    }
-    acp(&state)?.reload_all();
-    remember_account().await;
-    Ok(())
+pub async fn acp_auth_logout(app: AppHandle) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        api::acp_auth_logout(&TauriHost(app), api::NoArgs {})
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -1436,34 +1229,6 @@ mod tests {
     use hmux_core::store::{Agent, Store};
 
     #[test]
-    fn a_pasted_image_is_saved_under_the_data_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = save_pasted(dir.path(), "iVBORw==", "image/png").unwrap();
-        assert!(path.starts_with(dir.path().join("pasted")));
-        assert_eq!(path.extension().unwrap(), "png");
-        assert_eq!(std::fs::read(&path).unwrap(), [137, 80, 78, 71]);
-        let again = save_pasted(dir.path(), "iVBORw==", "image/jpeg").unwrap();
-        assert_ne!(again, path, "each paste its own file");
-        assert_eq!(again.extension().unwrap(), "jpg");
-        assert!(save_pasted(dir.path(), "iVBORw==", "text/html").is_err());
-        assert!(save_pasted(dir.path(), "not base64!", "image/png").is_err());
-    }
-
-    #[test]
-    fn an_image_preview_is_a_data_url() {
-        let dir = tempfile::tempdir().unwrap();
-        let png = save_pasted(dir.path(), "iVBORw==", "image/png").unwrap();
-        assert_eq!(
-            preview_data_url(&png).unwrap(),
-            "data:image/png;base64,iVBORw=="
-        );
-        let txt = dir.path().join("notes.txt");
-        std::fs::write(&txt, "hi").unwrap();
-        assert!(preview_data_url(&txt).is_err());
-        assert!(preview_data_url(&dir.path().join("gone.png")).is_err());
-    }
-
-    #[test]
     fn open_url_allows_only_web_and_mail_links() {
         assert!(is_openable_url("https://tauri.app"));
         assert!(is_openable_url("HTTP://example.com"));
@@ -1510,22 +1275,6 @@ mod tests {
             .unwrap()
             .get("contextPct")
             .is_none());
-    }
-
-    #[test]
-    fn prefill_text_must_be_plain_single_line_text() {
-        assert!(validate_prefill("Tell the \"Review\" agent: ").is_ok());
-        assert!(validate_prefill("").is_err());
-        for bad in [
-            "a\nb",
-            "a\rb",
-            "a\x1bb",
-            "a\x7fb",
-            "a\u{85}b",
-            &"x".repeat(300),
-        ] {
-            assert!(validate_prefill(bad).is_err(), "{bad:?}");
-        }
     }
 
     #[test]

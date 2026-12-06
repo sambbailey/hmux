@@ -586,3 +586,179 @@ fn git_file_diff_shows_an_edit() {
     .unwrap();
     assert!(d.is_object(), "{d}");
 }
+
+#[derive(Default, Clone)]
+struct Collect(Arc<Mutex<Vec<u8>>>);
+impl crate::pty_stream::PtyOut for Collect {
+    fn send(&self, bytes: &[u8]) {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+    }
+}
+
+fn wait_for(what: &str, f: impl Fn() -> bool) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !f() {
+        assert!(
+            std::time::Instant::now() < end,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn attached_pane_streams_output_and_accepts_input() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let a = dispatch(
+        &h,
+        "create_agent",
+        json!({"workspaceId": ws, "kind": "shell"}),
+    )
+    .unwrap();
+    let id = a["id"].as_str().unwrap().to_string();
+    let out = Collect::default();
+    let gen = attach_pane(
+        &h,
+        AttachPaneArgs {
+            agent_id: id.clone(),
+            cols: 80,
+            rows: 24,
+        },
+        Arc::new(out.clone()),
+    )
+    .unwrap();
+    dispatch(
+        &h,
+        "resize_pane",
+        json!({"agentId": id, "cols": 100, "rows": 30}),
+    )
+    .unwrap();
+    dispatch(
+        &h,
+        "write_pane",
+        json!({"agentId": id, "data": "echo hmux-$((20+22))\n"}),
+    )
+    .unwrap();
+    wait_for("shell output", || {
+        String::from_utf8_lossy(&out.0.lock().unwrap()).contains("hmux-42")
+    });
+    dispatch(&h, "detach_pane", json!({"agentId": id, "gen": gen})).unwrap();
+    let err = dispatch(&h, "write_pane", json!({"agentId": id, "data": "x"})).unwrap_err();
+    assert!(err.message.contains("not attached"), "{}", err.message);
+}
+
+#[test]
+fn a_stale_detach_leaves_the_pane_attached() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let a = dispatch(
+        &h,
+        "create_agent",
+        json!({"workspaceId": ws, "kind": "shell"}),
+    )
+    .unwrap();
+    let id = a["id"].as_str().unwrap().to_string();
+    let args = || AttachPaneArgs {
+        agent_id: id.clone(),
+        cols: 80,
+        rows: 24,
+    };
+    let first = attach_pane(&h, args(), Arc::new(Collect::default())).unwrap();
+    let second = attach_pane(&h, args(), Arc::new(Collect::default())).unwrap();
+    assert!(second > first);
+    dispatch(&h, "detach_pane", json!({"agentId": id, "gen": first})).unwrap();
+    dispatch(&h, "write_pane", json!({"agentId": id, "data": ""})).unwrap();
+}
+
+#[test]
+fn pane_commands_refuse_an_unattached_agent() {
+    let h = host();
+    for (m, extra) in [
+        ("write_pane", json!({"data": "x"})),
+        ("resize_pane", json!({"cols": 80, "rows": 24})),
+    ] {
+        let mut args = extra.as_object().unwrap().clone();
+        args.insert("agentId".into(), json!("nope"));
+        let err = dispatch(&h, m, Value::Object(args)).unwrap_err();
+        assert!(err.message.contains("not attached"), "{m}: {}", err.message);
+    }
+}
+
+#[test]
+fn attach_pane_unknown_agent_fails() {
+    let h = host();
+    let err = attach_pane(
+        &h,
+        AttachPaneArgs {
+            agent_id: "nope".into(),
+            cols: 80,
+            rows: 24,
+        },
+        Arc::new(Collect::default()),
+    )
+    .unwrap_err();
+    assert!(!err.is_empty());
+}
+
+#[test]
+fn a_pasted_image_is_saved_under_the_data_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = save_pasted(dir.path(), "iVBORw==", "image/png").unwrap();
+    assert!(path.starts_with(dir.path().join("pasted")));
+    assert_eq!(path.extension().unwrap(), "png");
+    assert_eq!(std::fs::read(&path).unwrap(), [137, 80, 78, 71]);
+    let again = save_pasted(dir.path(), "iVBORw==", "image/jpeg").unwrap();
+    assert_ne!(again, path, "each paste its own file");
+    assert_eq!(again.extension().unwrap(), "jpg");
+    assert!(save_pasted(dir.path(), "iVBORw==", "text/html").is_err());
+    assert!(save_pasted(dir.path(), "not base64!", "image/png").is_err());
+}
+
+#[test]
+fn an_image_preview_is_a_data_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = save_pasted(dir.path(), "iVBORw==", "image/png").unwrap();
+    assert_eq!(
+        preview_data_url(&png).unwrap(),
+        "data:image/png;base64,iVBORw=="
+    );
+    let txt = dir.path().join("notes.txt");
+    std::fs::write(&txt, "hi").unwrap();
+    assert!(preview_data_url(&txt).is_err());
+    assert!(preview_data_url(&dir.path().join("gone.png")).is_err());
+}
+
+#[test]
+fn prefill_text_must_be_plain_single_line_text() {
+    assert!(validate_prefill("Tell the \"Review\" agent: ").is_ok());
+    assert!(validate_prefill("").is_err());
+    for bad in [
+        "a\nb",
+        "a\rb",
+        "a\x1bb",
+        "a\x7fb",
+        "a\u{85}b",
+        &"x".repeat(300),
+    ] {
+        assert!(validate_prefill(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn misc_commands_through_dispatch() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let e = dispatch(&h, "prefill_lead", json!({"agentId": "x", "text": "a\nb"})).unwrap_err();
+    assert_eq!(e.message, "not plain single-line text");
+    assert!(dispatch(&h, "focus_teammate", json!({"agentId": "nope"})).is_err());
+    assert!(dispatch(&h, "image_preview", json!({"path": "/nope/gone.png"})).is_err());
+    let saved = dispatch(
+        &h,
+        "save_pasted_image",
+        json!({"data": "iVBORw==", "mime": "image/png"}),
+    )
+    .unwrap();
+    assert!(std::path::Path::new(saved.as_str().unwrap()).is_file());
+    let _ = ws;
+}

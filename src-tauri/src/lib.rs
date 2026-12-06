@@ -7,6 +7,7 @@ pub use hmux_runtime::{
     hooks_runtime, hooks_setup, host, statusline_setup, subagent_transcript, subagents_runtime,
     tab_mcp, teams_runtime, term_ops, tickets, usage_history, usage_poller,
 };
+mod api_coverage;
 pub mod commands;
 pub mod lifecycle;
 pub mod notify;

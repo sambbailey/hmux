@@ -29,6 +29,7 @@ pub mod hooks_runtime;
 pub mod hooks_setup;
 pub mod host;
 pub mod notify;
+pub mod pty_stream;
 pub mod statusline_setup;
 pub mod subagent_transcript;
 pub mod subagents_runtime;

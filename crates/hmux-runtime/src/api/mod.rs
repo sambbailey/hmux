@@ -14,12 +14,16 @@ use crate::host::Host;
 
 mod acp;
 mod git;
+mod misc;
 mod settings;
+mod terminals;
 mod tickets;
 mod workspaces;
 pub use acp::*;
 pub use git::*;
+pub use misc::*;
 pub use settings::*;
+pub use terminals::*;
 pub use tickets::*;
 pub use workspaces::*;
 
@@ -197,6 +201,19 @@ rpc_commands! {
     git_commit(GitCommitArgs) => git_commit;
     git_push(GitPushArgs) => git_push;
     git_suggest_message(GitSuggestMessageArgs) => git_suggest_message;
+    write_pane(WritePaneArgs) => write_pane;
+    resize_pane(ResizePaneArgs) => resize_pane;
+    detach_pane(DetachPaneArgs) => detach_pane;
+    focus_teammate(FocusTeammateArgs) => focus_teammate;
+    prefill_lead(PrefillLeadArgs) => prefill_lead;
+    subagent_transcript(SubagentTranscriptArgs) => subagent_transcript;
+    save_pasted_image(SavePastedImageArgs) => save_pasted_image;
+    image_preview(ImagePreviewArgs) => image_preview;
+    cursor_auth_status(NoArgs) => cursor_auth_status;
+    cursor_models(NoArgs) => cursor_models;
+    acp_auth_status(NoArgs) => acp_auth_status;
+    acp_auth_login(NoArgs) => acp_auth_login;
+    acp_auth_logout(NoArgs) => acp_auth_logout;
 }
 
 pub fn get_state<H: Host>(host: &H, _: NoArgs) -> Result<StateDto, String> {
