@@ -1,0 +1,68 @@
+# hmux design system
+
+The source of truth is `ui/src/styles.css`; the browsable version, with every token and its usage note, is the hmux design system artifact: https://claude.ai/artifact/JKYJ8eGZ93UkQgCgdnzniG. Change a token in `styles.css` first, then update this doc and the artifact.
+
+hmux is a quiet, dark desktop app for running coding agents side by side. The interface is a frame around terminals and chats: it should recede, so what the agents are doing reads first. This system is taken straight from the app's stylesheet (`ui/src/styles.css`) and is the default look for anything new in hmux, in code and in design mocks.
+
+## Principles
+
+- **Neutral first.** Greys do almost all the work. Colour is spent on state (status dots, needs-you amber, danger red) and on the Claude mark, never on decoration.
+- **Accent is for focus and drop targets only.** `accent` marks a keyboard focus ring or where a dragged tab will land. It never marks a resting state: no accent outlines, fills or labels on things at rest.
+- **Show state by contrast, not by lines.** A selected tab is a slightly lighter fill (`selected`); a focused split pane is the one left bright while the others sit under a `shade` veil. Avoid outlines that sit on top of edges and dividers.
+- **One ground.** The window, terminals and chats share `pane-bg` so no seams show. Raised things (menus, popovers, the grouped-tab pill) step up to `surface` / `pop-bg` with a `border` hairline.
+- **Small, calm type.** Geist Sans at 13px for body, 12px for controls, 11–11.5px for meta. Geist Mono for timers, paths, commands and counts. No heavy weights beyond 600.
+- **Motion is short and optional.** 120–160 ms with the `ease` curve (`cubic-bezier(0.2, 0, 0, 1)`); every animation is off under `prefers-reduced-motion`.
+
+## Colour
+
+Three themes: **Dark** (default), **Light** and **Nord**. Components never name a theme: they use tokens, and a theme swaps the token values. Every token is written `var(--<name>)` in code.
+
+- Grounds: `pane-bg` (window, terminal, chat) → `sidebar-bg` / `nav-bg` → `surface` / `pop-bg` (raised).
+- Lines, quietest first: `hairline` → `border` → `divider` → `field-border`.
+- Text: `text` (primary), `text-2` (secondary, inactive tabs), `text-3` (muted meta, still AA on `pane-bg`).
+- Interaction: `hover`, `selected`, `hover-strong`, `row-active`, `button-hover`.
+- Status: `st-running`, `st-needs-you`, `st-done`, `st-idle`, `st-stopped`. Needs-you is the only status that may tint a whole row or banner (`needs-you-bg`).
+- Translucent washes are mixed in code, not stored: `color-mix(in srgb, var(--shade|--wash) N%, transparent)`. Same for halos: `color-mix(in srgb, var(--accent) 18%, transparent)`.
+
+## Type
+
+| style | size | use |
+| --- | --- | --- |
+| title | 20 / 600 | dialog and page titles (rare) |
+| heading | 15 / 600 | panel headings |
+| body | 13 / 400, 1.45 | chat, settings copy |
+| menu | 12.5 | popover and menu items |
+| control | 12 | pills, buttons, tab meta |
+| meta | 11.5 | hints, reset times, muted lines |
+| caption | 11 | the smallest readable text |
+| tag | 9 / 600 caps, 0.08em | `.hmx-tag` only |
+| mono | 12 | timers, paths, commands, counts |
+
+Every size in code is written `calc(<n>px * var(--text-scale, 1))` so the Appearance font-size setting scales text without moving layout.
+
+## Space and shape
+
+Spacing steps 4 / 8 / 12 / 16 / 24. Radii: 3 tags, 6 chips and menu items, 8 tabs and pills, 10 popovers and the grouped-tab pill, 14 dialogs, full for dots.
+
+## Patterns
+
+- **Tab** — 30px tall, `radius-tab`, `text-2`; hover `hover`, selected `selected` + `text`. Agent icon, name, mono timer, status dot.
+- **Grouped tabs (split)** — members fused in one pill: `surface` fill, `border` inset hairline, `radius-pop`, a 1px `border` line between members, led by a 16×12 glyph that draws the split's shape with the focused pane filled `text`. The selected member uses `hover-strong`. No accent, no label.
+- **Team tray** — a lead and its teammates in a rounded tray: `wash` at 3.5%, `hairline` inset.
+- **Focused split pane** — unfocused panes get a `shade` veil at 45% (70% of that on hover); the focused pane has none. No outline.
+- **Pill (`.hmx-pill`)** — 30px, `border` hairline, `radius-tab`, `text-3`; hover border `field-border`. Used by the usage meter, model picker, background-task menu.
+- **Popover (`.hmx-pop`)** — `pop-bg`, `border`, `radius-pop`, `shadow-pop`, 140 ms drop-in. Always the class, never a one-off.
+- **Tag (`.hmx-tag`)** — tinted hairline pill in tight caps: DEV, QA, BETA.
+- **Status dot** — 6–7px circle in a status token; running pulses (1.8 s), off under reduced motion.
+
+## Icons
+
+Inline stroke SVG, 1.6–1.8 stroke, round caps, `currentColor`, 10–16px. No emoji in UI. The Claude mark is ✻ in `brand-claude`.
+
+## For Claude Code (and anyone writing hmux UI)
+
+- Use tokens: `var(--text-3)`, never a raw hex. A theme lint (`npm test` pretest) checks this.
+- Reuse the shared classes (`.hmx-pill`, `.hmx-pop`, `.hmx-tag`, `.mono`) before writing new CSS.
+- Component styles have a ~7 kB budget; shared or cross-component CSS goes in `ui/src/styles.css`.
+- Mocks and design canvases use these tokens and Geist, not system-ui.
+

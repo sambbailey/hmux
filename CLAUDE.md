@@ -1,0 +1,11 @@
+# hmux
+
+## UI and design
+
+Before writing or changing any UI (Angular components, CSS) or drawing a mock or design canvas, read `docs/design/DESIGN.md`. It is the hmux design system: quiet, neutral-first, Geist type, theme tokens from `ui/src/styles.css`.
+
+- Use theme tokens (`var(--text-3)`), never raw hex; the theme lint in `npm test` checks this.
+- Accent (`--accent`) is for focus rings and drop targets only, never a resting state.
+- Show selection and focus by contrast (fills, dimming), not by outlines.
+- Reuse `.hmx-pill`, `.hmx-pop`, `.hmx-tag`, `.mono` before writing new CSS; shared CSS goes in `ui/src/styles.css` (component styles have a ~7 kB budget).
+- Mocks use Geist and these tokens, not system-ui.
