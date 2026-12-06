@@ -112,7 +112,7 @@ let disposeClickEater: (() => void) | undefined;
 /**
  * The release of a drag still fires a click on the tab; drop it. When the
  * button is still held (Escape), the eater waits for the next pointerup and
- * is removed after that click.
+ * is removed after that click, or at the next pointerdown / window blur.
  */
 function swallowNextClick(held: boolean): void {
   disposeClickEater?.();
@@ -124,6 +124,8 @@ function swallowNextClick(held: boolean): void {
   const dispose = () => {
     window.removeEventListener('click', eat, { capture: true });
     window.removeEventListener('pointerup', released, { capture: true });
+    window.removeEventListener('pointerdown', dispose, { capture: true });
+    window.removeEventListener('blur', dispose);
     if (timer !== undefined) clearTimeout(timer);
     if (disposeClickEater === dispose) disposeClickEater = undefined;
   };
@@ -132,7 +134,13 @@ function swallowNextClick(held: boolean): void {
     timer = setTimeout(dispose, 0);
   };
   window.addEventListener('click', eat, { capture: true });
-  if (held) window.addEventListener('pointerup', released, { capture: true });
+  if (held) {
+    window.addEventListener('pointerup', released, { capture: true });
+    // The release may never reach the window (outside it, or focus lost); a
+    // new press or a blur means the held button is gone, so stop eating.
+    window.addEventListener('pointerdown', dispose, { capture: true });
+    window.addEventListener('blur', dispose);
+  }
   else timer = setTimeout(dispose, 0);
   disposeClickEater = dispose;
 }
