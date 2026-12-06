@@ -230,7 +230,7 @@ mod tests {
     use hmux_core::usage::{Usage, UsageSource, UsageWindow};
 
     use super::*;
-    use crate::commands::UsageDto;
+    use crate::dto::UsageDto;
     use crate::notify::{Banner, Notifier};
 
     const MIN: u64 = 60_000;

@@ -1,30 +1,12 @@
-//! What the runtime needs from whatever hosts it: the managed state, a way
-//! to publish named events, the ticket engine, and the window (if any).
-//! The desktop app implements it over a Tauri `AppHandle` ([`TauriHost`]);
-//! the daemon will implement it without a window.
+//! The desktop app's [`Host`]: events go to the webview, the window answers
+//! focus questions, alerts use the native sound.
 
+use hmux_runtime::app_state::AppState;
+use hmux_runtime::eventlog;
+use hmux_runtime::host::Host;
+use hmux_runtime::tickets::engine::TicketEngine;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
-
-use crate::app_state::AppState;
-use crate::eventlog;
-use crate::tickets::engine::TicketEngine;
-
-pub trait Host: Clone + Send + Sync + 'static {
-    /// Publish `event` with a JSON payload to every connected client.
-    fn emit(&self, event: &str, payload: Value);
-    fn state(&self) -> &AppState;
-    fn ticket_engine(&self) -> Option<&TicketEngine>;
-    /// Whether the main window is visible and focused; `None` when there is no window.
-    fn window_active(&self) -> Option<bool>;
-    /// Play the alert sound on the machine the user is sitting at.
-    fn play_alert_sound(&self) {}
-    /// The QA build's `qa.*` requests; `None` when not one of them.
-    #[cfg(feature = "qa")]
-    fn qa_request(&self, _req: &hmux_core::ipc::Request) -> Option<hmux_core::ipc::Response> {
-        None
-    }
-}
 
 #[derive(Clone)]
 pub struct TauriHost(pub AppHandle);
@@ -50,7 +32,7 @@ impl Host for TauriHost {
     }
 
     fn play_alert_sound(&self) {
-        crate::notify::play_alert_sound();
+        hmux_runtime::notify::play_alert_sound();
     }
 
     #[cfg(feature = "qa")]
@@ -65,7 +47,7 @@ impl Host for TauriHost {
             &state,
             &results,
             req.clone(),
-            &mut crate::hooks_runtime::AppSink(self.clone()),
+            &mut hmux_runtime::hooks_runtime::AppSink(self.clone()),
         )
     }
 }

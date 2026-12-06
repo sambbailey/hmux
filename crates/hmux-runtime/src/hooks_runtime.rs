@@ -15,7 +15,7 @@ use hmux_core::usage::Usage;
 use serde::Serialize;
 
 use crate::app_state::{lock, now_ms, status_name, CoreState};
-use crate::commands::UsageDto;
+use crate::dto::UsageDto;
 use crate::eventlog;
 use crate::host::Host;
 use crate::notify::{banner_for, Banner};

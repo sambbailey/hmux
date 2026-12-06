@@ -19,7 +19,9 @@ use objc2_user_notifications::{
     UNUserNotificationCenterDelegate,
 };
 
-use super::{banner_info, click_from_info, Banner, BannerClick, ClickFn, LogFn, Notifier};
+use hmux_runtime::notify::{
+    banner_info, click_from_info, Banner, BannerClick, ClickFn, LogFn, Notifier,
+};
 
 /// `userInfo` key carrying the agent id on every banner.
 const AGENT_ID_KEY: &str = "agentId";

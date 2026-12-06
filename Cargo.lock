@@ -1693,6 +1693,7 @@ dependencies = [
  "block2",
  "dirs 6.0.0",
  "hmux-core",
+ "hmux-runtime",
  "libc",
  "notify-rust",
  "objc2",
@@ -1735,6 +1736,21 @@ dependencies = [
  "dirs 6.0.0",
  "hmux-core",
  "libc",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "hmux-runtime"
+version = "0.4.7"
+dependencies = [
+ "anyhow",
+ "base64 0.21.7",
+ "dirs 6.0.0",
+ "hmux-core",
+ "libc",
+ "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
 ]

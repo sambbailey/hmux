@@ -6,7 +6,7 @@ use std::thread;
 
 use notify_rust::{Hint, Notification};
 
-use super::{Banner, BannerClick, ClickFn, LogFn, Notifier};
+use hmux_runtime::notify::{Banner, BannerClick, ClickFn, LogFn, Notifier};
 
 pub struct LinuxNotifier {
     on_click: ClickFn,

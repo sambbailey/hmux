@@ -2563,7 +2563,7 @@ mod tests {
                 None,
                 "removed agent unfocused"
             );
-            let dto = crate::commands::state_dto(&lock(&f.state.store));
+            let dto = crate::dto::state_dto(&lock(&f.state.store));
             assert_eq!(dto.selected_workspace_id.as_deref(), Some(w2.0.as_str()));
             f.state
                 .remove_workspace(&w3.0, &mut RecSink::default())
@@ -2572,7 +2572,7 @@ mod tests {
                 .remove_workspace(&w2.0, &mut RecSink::default())
                 .unwrap();
             assert_eq!(reload(&f).selected_workspace_id, None);
-            let dto = crate::commands::state_dto(&lock(&f.state.store));
+            let dto = crate::dto::state_dto(&lock(&f.state.store));
             assert_eq!(dto.selected_workspace_id, None);
             assert!(dto.workspaces.is_empty());
         }
@@ -2819,7 +2819,7 @@ mod tests {
                 store.selected_workspace_id = Some(WorkspaceId("wgone00".into()));
                 store.workspaces[1].last_agent_id = Some(AgentId("agone00".into()));
             }
-            let dto = crate::commands::state_dto(&lock(&f.state.store));
+            let dto = crate::dto::state_dto(&lock(&f.state.store));
             assert_eq!(dto.selected_workspace_id.as_deref(), Some(f.ws.0.as_str()));
             assert_eq!(dto.workspaces[0].last_agent_id, None, "no agents");
             assert_eq!(

@@ -12,7 +12,7 @@ use hmux_core::flavor::Flavor;
 use crate::app_state::settings_path;
 use crate::eventlog;
 
-const SKILL: &str = include_str!("../../crates/hmux-core/assets/hmux-terminals-skill.md");
+const SKILL: &str = include_str!("../../hmux-core/assets/hmux-terminals-skill.md");
 const DEV_REFUSAL: &str = "Dev build: never changes Claude Code’s config; turn this on in hmux";
 
 /// `<claude dir>/skills/hmux-terminals`.

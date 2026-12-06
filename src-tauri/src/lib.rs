@@ -1,39 +1,26 @@
 //! hmux Tauri app: wires hmux-core into commands, events, the hook
 //! runtime and native notifications.
 
-pub mod acp_runtime;
-pub mod agent_model;
-pub mod app_state;
-pub mod claude_skill_setup;
-pub mod cli_link;
 pub mod clipboard;
+pub use hmux_runtime::{
+    acp_runtime, agent_model, app_state, claude_skill_setup, cli_link, eventlog, git_panel,
+    hooks_runtime, hooks_setup, host, statusline_setup, subagent_transcript, subagents_runtime,
+    tab_mcp, teams_runtime, term_ops, tickets, usage_history, usage_poller,
+};
 pub mod commands;
-pub mod eventlog;
-pub mod git_panel;
-pub mod hooks_runtime;
-pub mod hooks_setup;
-pub mod host;
 pub mod lifecycle;
 pub mod notify;
 #[cfg(feature = "qa")]
 pub mod qa_driver;
-pub mod statusline_setup;
-pub mod subagent_transcript;
-pub mod subagents_runtime;
-pub mod tab_mcp;
-pub mod teams_runtime;
-pub mod term_ops;
-pub mod tickets;
+pub mod tauri_host;
+pub mod ticket_cmds;
 pub mod updater;
-pub mod usage_history;
-pub mod usage_poller;
 pub mod window_theme;
 mod writing_tools;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hmux_core::flavor::Flavor;
 use hmux_core::migrate;
 use hmux_core::paths::Paths;
 use hmux_core::settings::Settings;
@@ -44,20 +31,10 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 use app_state::{autotest_command, lock, AppState, CoreState};
 use hooks_runtime::{AgentIdEvent, AppSink};
-use host::TauriHost;
 use notify::{platform_notifier, BannerClick, ClickFn, LogFn};
+use tauri_host::TauriHost;
 
-/// This build's flavour: cargo feature `dev` → hmux Dev, else prod.
-#[cfg(all(feature = "dev", feature = "qa"))]
-compile_error!("features `dev` and `qa` are mutually exclusive");
-
-pub const FLAVOR: Flavor = if cfg!(feature = "qa") {
-    Flavor::Qa
-} else if cfg!(feature = "dev") {
-    Flavor::Dev
-} else {
-    Flavor::Prod
-};
+pub use hmux_runtime::FLAVOR;
 
 /// Bring the main window forward focused on `agent_id` (banner click).
 pub fn focus_agent(app: &AppHandle, agent_id: String) {
@@ -462,29 +439,29 @@ pub fn run() {
             #[cfg(feature = "qa")]
             commands::qa_result,
             commands::get_state,
-            tickets::commands::cmds::board_state,
-            tickets::commands::cmds::ticket_create,
-            tickets::commands::cmds::ticket_update,
-            tickets::commands::cmds::ticket_ready,
-            tickets::commands::cmds::ticket_reorder,
-            tickets::commands::cmds::ticket_start,
-            tickets::commands::cmds::ticket_move,
-            tickets::commands::cmds::ticket_answer,
-            tickets::commands::cmds::ticket_resume,
-            tickets::commands::cmds::ticket_send_back,
-            tickets::commands::cmds::ticket_approve,
-            tickets::commands::cmds::ticket_reset,
-            tickets::commands::cmds::ticket_delete,
-            tickets::commands::cmds::ticket_archive_done,
-            tickets::commands::cmds::ticket_detail,
-            tickets::commands::cmds::ticket_changes,
-            tickets::commands::cmds::ticket_commits,
-            tickets::commands::cmds::ticket_commit_changes,
-            tickets::commands::cmds::board_git_init,
-            tickets::commands::cmds::board_config_get,
-            tickets::commands::cmds::board_config_set,
-            tickets::commands::cmds::board_confirms,
-            tickets::commands::cmds::board_confirm_respond,
+            ticket_cmds::board_state,
+            ticket_cmds::ticket_create,
+            ticket_cmds::ticket_update,
+            ticket_cmds::ticket_ready,
+            ticket_cmds::ticket_reorder,
+            ticket_cmds::ticket_start,
+            ticket_cmds::ticket_move,
+            ticket_cmds::ticket_answer,
+            ticket_cmds::ticket_resume,
+            ticket_cmds::ticket_send_back,
+            ticket_cmds::ticket_approve,
+            ticket_cmds::ticket_reset,
+            ticket_cmds::ticket_delete,
+            ticket_cmds::ticket_archive_done,
+            ticket_cmds::ticket_detail,
+            ticket_cmds::ticket_changes,
+            ticket_cmds::ticket_commits,
+            ticket_cmds::ticket_commit_changes,
+            ticket_cmds::board_git_init,
+            ticket_cmds::board_config_get,
+            ticket_cmds::board_config_set,
+            ticket_cmds::board_confirms,
+            ticket_cmds::board_confirm_respond,
             commands::focus_teammate,
             commands::subagent_transcript,
             commands::prefill_lead,
@@ -627,6 +604,7 @@ pub fn run() {
 #[cfg(test)]
 mod flavor_tests {
     use super::*;
+    use hmux_core::flavor::Flavor;
 
     #[test]
     fn flavor_follows_the_dev_feature() {
