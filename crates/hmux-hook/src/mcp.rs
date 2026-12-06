@@ -172,7 +172,7 @@ fn board_tools() -> Vec<Value> {
         ),
         board_tool(
             "board_create",
-            "Create a ticket in Backlog. It is parked (proposed) and does not start until the user starts it or you call board_start. Create tickets only when the user asks. A multi-step plan is ONE ticket, never one per task: tasks depend on each other and tickets can start together. Put the path to the plan file in the description, say to work its tasks in order, and make the acceptance criteria cover the whole plan.".into(),
+            "Create a ticket in Backlog. When the board holds agent tickets it is parked (proposed) and does not start until the user starts it or you call board_start; when set to start them automatically it starts on its own when a slot is free. Create tickets only when the user asks. A multi-step plan is ONE ticket, never one per task: tasks depend on each other and tickets can start together. Put the path to the plan file in the description, say to work its tasks in order, and make the acceptance criteria cover the whole plan.".into(),
             json!({
                 "title": {"type": "string", "description": "A short title."},
                 "description": {"type": "string", "description": "What needs doing (optional)."},
