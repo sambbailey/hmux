@@ -76,9 +76,12 @@ pub struct BgTasks {
 
 /// The task id and output path in a backgrounded command's result text.
 pub fn parse_started(text: &str) -> Option<(String, String)> {
-    const ID: &str = "running in background with ID: ";
+    // A `run_in_background` command, and a foreground one that hit its timeout
+    // and was moved to the background: the two results word the id differently.
+    const IDS: [&str; 2] = ["running in background with ID: ", "moved to the background (ID: "];
     const OUT: &str = "Output is being written to: ";
-    let rest = &text[text.find(ID)? + ID.len()..];
+    let (at, marker) = IDS.iter().find_map(|m| text.find(m).map(|i| (i, m)))?;
+    let rest = &text[at + marker.len()..];
     let id: String = rest
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
@@ -432,6 +435,14 @@ mod tests {
             Some((
                 "bwgy4jwyb".into(),
                 "/private/tmp/claude-501/x/tasks/bwgy4jwyb.output".into()
+            ))
+        );
+        // A foreground command that hit its timeout and was moved to the background.
+        assert_eq!(
+            parse_started("out\nCommand did not complete within its 600s timeout and was moved to the background (ID: ba9wmwx1l). Output is being written to: /private/tmp/claude-501/x/tasks/ba9wmwx1l.output"),
+            Some((
+                "ba9wmwx1l".into(),
+                "/private/tmp/claude-501/x/tasks/ba9wmwx1l.output".into()
             ))
         );
         assert_eq!(parse_started("ran fine"), None);
