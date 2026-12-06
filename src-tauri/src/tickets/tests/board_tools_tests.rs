@@ -40,7 +40,11 @@ struct Env {
 }
 
 /// A git project with an empty board and config `cfg`.
-fn env(cfg: Value) -> Option<Env> {
+/// Chat tickets are parked unless a test opts into `auto`.
+fn env(mut cfg: Value) -> Option<Env> {
+    if let Some(m) = cfg.as_object_mut() {
+        m.entry("agent_ticket_mode").or_insert(json!("hold"));
+    }
     if Command::new("git").arg("--version").output().is_err() {
         println!("git not available; skipping");
         return None;
@@ -149,8 +153,10 @@ fn parse_id_accepts_int_and_t_forms() {
 }
 
 #[test]
-fn board_create_is_parked_even_with_auto_start() {
-    let Some(e) = env(json!({"auto_start": true, "max_concurrent": 2})) else {
+fn board_create_is_parked_in_hold_mode_even_with_auto_start() {
+    let Some(e) = env(json!({
+        "auto_start": true, "max_concurrent": 2, "agent_ticket_mode": "hold"
+    })) else {
         return;
     };
     let out = call(
@@ -179,6 +185,37 @@ fn board_create_is_parked_even_with_auto_start() {
         .iter()
         .any(|c| matches!(c, HostCall::CreateTab { .. })));
     assert!(call(&e, "board_create", json!({"title": "  "})).is_err());
+}
+
+#[test]
+fn board_create_auto_mode_starts_without_confirm() {
+    let Some(e) = env(json!({
+        "auto_start": true, "max_concurrent": 2, "agent_ticket_mode": "auto"
+    })) else {
+        return;
+    };
+    let out = call(&e, "board_create", json!({"title": "Go now"})).unwrap();
+    e.eng.idle();
+    assert!(
+        out.contains("Created T-1") && !out.contains("parked"),
+        "{out}"
+    );
+    let t = ticket(&e, 1).unwrap();
+    assert_eq!(
+        (t.state, t.proposed, t.created_by),
+        (TicketState::InProgress, false, CreatedBy::Chat)
+    );
+    assert!(e.eng.pending_confirms().is_empty());
+}
+
+#[test]
+fn board_create_auto_mode_waits_when_auto_start_off() {
+    let Some(e) = env(json!({"auto_start": false, "agent_ticket_mode": "auto"})) else {
+        return;
+    };
+    call(&e, "board_create", json!({"title": "Queued"})).unwrap();
+    e.eng.idle();
+    assert_eq!(ticket(&e, 1).unwrap().state, TicketState::Backlog);
 }
 
 #[test]

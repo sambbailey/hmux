@@ -11,7 +11,7 @@ use anyhow::{anyhow, Result};
 use serde_json::Value;
 
 use super::commands::{self, TicketDto};
-use super::config;
+use super::config::{self, AgentTicketMode};
 use super::confirm::{ConfirmAction, ConfirmRequest, Decision};
 use super::engine::{StartOutcome, TicketEngine};
 use super::machine::{block_kind, BLOCK_ASK};
@@ -343,26 +343,32 @@ impl TicketEngine {
             .join("\n"))
     }
 
-    /// Chat-created tickets are parked (`proposed`), so auto-start never
-    /// picks them up: the owner starts them, or Allows `board_start`.
+    /// Chat-created tickets follow `agent_ticket_mode`: `hold` parks them
+    /// (`proposed`) so auto-start never picks them up and the owner starts
+    /// them or Allows `board_start`; `auto` leaves them for auto-start.
     fn board_create(&self, project: &str, args: &Value) -> Result<String, String> {
         let title = arg(args, "title").trim();
         if title.is_empty() {
             return Err("a ticket needs a title".into());
         }
+        let cfg = self
+            .with_db(|db| config::load(db, project))
+            .unwrap_or_default();
         let t = self
             .chat_create(
                 project,
                 title,
                 arg(args, "description").trim(),
                 arg(args, "acceptance").trim(),
+                cfg.agent_ticket_mode == AgentTicketMode::Hold,
             )
             .map_err(err)?;
-        let backlog = self
-            .with_db(|db| config::load(db, project))
-            .map(|c| column_name(&c.columns, TicketState::Backlog))
-            .unwrap_or_else(|_| "Backlog".into());
-        Ok(format!("Created T-{} in {backlog}. It is parked (proposed) until the user starts it or you call board_start.", t.id))
+        let backlog = column_name(&cfg.columns, TicketState::Backlog);
+        Ok(if t.proposed {
+            format!("Created T-{} in {backlog}. It is parked (proposed) until the user starts it or you call board_start.", t.id)
+        } else {
+            format!("Created T-{} in {backlog}. It starts on its own when a slot is free (auto-start); no board_start needed.", t.id)
+        })
     }
 
     pub(super) fn chat_create(
@@ -371,6 +377,7 @@ impl TicketEngine {
         title: &str,
         description: &str,
         acceptance: &str,
+        proposed: bool,
     ) -> Result<Ticket> {
         self.create(
             project,
@@ -379,7 +386,7 @@ impl TicketEngine {
                 description: description.to_string(),
                 acceptance: acceptance.to_string(),
                 created_by: CreatedBy::Chat,
-                proposed: true,
+                proposed,
                 screenshots: Vec::new(),
                 starts_after: None,
             },
