@@ -104,6 +104,11 @@ impl Session {
         }
     }
 
+    /// Whether a `hello` has been accepted.
+    pub fn ready(&self) -> bool {
+        self.ready
+    }
+
     pub fn on_frame(&mut self, f: ClientFrame) -> Outcome {
         match (self.ready, f) {
             (

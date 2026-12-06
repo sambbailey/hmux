@@ -1,0 +1,288 @@
+//! The daemon over a real loopback socket.
+
+use std::net::{SocketAddr, TcpStream};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use hmux_core::paths::Paths;
+use hmux_core::store::Store;
+use hmux_core::tmux::Tmux;
+use hmux_daemon::host::DaemonHost;
+use hmux_daemon::protocol::{split_pty_frame, ClientFrame, ServerFrame, PROTOCOL_VERSION};
+use hmux_daemon::server::{serve, ServerHandle};
+use hmux_runtime::app_state::{AppState, CoreState};
+use hmux_runtime::notify::{Banner, Notifier};
+use serde_json::{json, Value};
+use tungstenite::{Message, WebSocket};
+
+struct NoNotify;
+impl Notifier for NoNotify {
+    fn request_permission(&self) {}
+    fn notify(&self, _b: Banner) {}
+}
+
+struct Fx {
+    handle: ServerHandle,
+    host: DaemonHost,
+    tmux: Tmux,
+    _dir: tempfile::TempDir,
+}
+
+impl Drop for Fx {
+    fn drop(&mut self) {
+        self.handle.shutdown();
+        let _ = self.tmux.kill_server();
+    }
+}
+
+const TOKEN: &str = "test-token";
+
+fn fx() -> Fx {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::at(dir.path());
+    paths.ensure().unwrap();
+    let socket = format!(
+        "hmux-test-daemon-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    );
+    let tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
+    let kill = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
+    let mut store = Store::load(&paths.store).unwrap();
+    store.add_workspace("Scran", dir.path()).unwrap();
+    let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
+    let poller = Arc::new(hmux_runtime::usage_poller::Poller::new(core.clone()));
+    let state = Arc::new(AppState::new(core, tmux));
+    let host = DaemonHost::new(state, poller, None);
+    let handle = serve(host.clone(), "127.0.0.1:0".parse().unwrap(), TOKEN.into()).unwrap();
+    Fx {
+        handle,
+        host,
+        tmux: kill,
+        _dir: dir,
+    }
+}
+
+struct Client {
+    ws: WebSocket<TcpStream>,
+}
+
+impl Client {
+    fn connect(addr: SocketAddr) -> Client {
+        let stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let (ws, _) = tungstenite::client(format!("ws://{addr}"), stream).unwrap();
+        Client { ws }
+    }
+
+    fn send(&mut self, f: ClientFrame) {
+        self.ws
+            .send(Message::Text(serde_json::to_string(&f).unwrap().into()))
+            .unwrap();
+    }
+
+    /// The next text frame (binary frames are returned via `next_binary`).
+    fn recv(&mut self) -> ServerFrame {
+        loop {
+            match self.ws.read().unwrap() {
+                Message::Text(t) => return serde_json::from_str(&t).unwrap(),
+                Message::Close(_) => panic!("closed"),
+                _ => {}
+            }
+        }
+    }
+
+    fn recv_closed(&mut self) -> bool {
+        loop {
+            match self.ws.read() {
+                Ok(Message::Close(_)) | Err(_) => return true,
+                Ok(_) => {}
+            }
+        }
+    }
+
+    fn hello(&mut self) {
+        self.send(ClientFrame::Hello {
+            protocol: PROTOCOL_VERSION,
+            token: TOKEN.into(),
+            client: "test".into(),
+        });
+        assert!(matches!(self.recv(), ServerFrame::Welcome { .. }));
+    }
+
+    fn call(&mut self, id: u64, method: &str, args: Value) -> ServerFrame {
+        self.send(ClientFrame::Call {
+            id,
+            method: method.into(),
+            args,
+        });
+        loop {
+            match self.recv() {
+                ServerFrame::Event { .. } => continue,
+                f => return f,
+            }
+        }
+    }
+}
+
+#[test]
+fn refuses_a_non_loopback_bind() {
+    let f = fx();
+    let err = serve(f.host.clone(), "0.0.0.0:0".parse().unwrap(), TOKEN.into())
+        .err()
+        .expect("must refuse");
+    assert!(err.to_string().contains("loopback"), "{err}");
+}
+
+#[test]
+fn call_get_state_round_trips() {
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    let ServerFrame::Result { id, ok } = c.call(1, "get_state", json!({})) else {
+        panic!("not a result");
+    };
+    assert_eq!(id, 1);
+    assert_eq!(ok["workspaces"][0]["name"], "Scran");
+}
+
+#[test]
+fn an_unknown_method_answers_not_found_with_the_call_id() {
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    let ServerFrame::Error { id, code, .. } = c.call(9, "nope", json!({})) else {
+        panic!("not an error");
+    };
+    assert_eq!((id, code.as_str()), (Some(9), "not_found"));
+}
+
+#[test]
+fn a_wrong_token_gets_an_error_then_the_connection_closes() {
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.send(ClientFrame::Hello {
+        protocol: PROTOCOL_VERSION,
+        token: "wrong".into(),
+        client: "t".into(),
+    });
+    let ServerFrame::Error { code, .. } = c.recv() else {
+        panic!("not an error");
+    };
+    assert_eq!(code, "unauthorized");
+    assert!(c.recv_closed());
+}
+
+#[test]
+fn a_protocol_mismatch_names_both_versions() {
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.send(ClientFrame::Hello {
+        protocol: PROTOCOL_VERSION + 5,
+        token: TOKEN.into(),
+        client: "t".into(),
+    });
+    let ServerFrame::Error { code, message, .. } = c.recv() else {
+        panic!("not an error");
+    };
+    assert_eq!(code, "protocol_mismatch");
+    assert!(
+        message.contains(&(PROTOCOL_VERSION + 5).to_string()),
+        "{message}"
+    );
+}
+
+#[test]
+fn two_clients_both_receive_events() {
+    let f = fx();
+    let mut a = Client::connect(f.handle.addr());
+    let mut b = Client::connect(f.handle.addr());
+    a.hello();
+    b.hello();
+    a.send(ClientFrame::Subscribe);
+    b.send(ClientFrame::Subscribe);
+    // A subscribe has no reply: a round trip on each connection proves it landed.
+    a.call(1, "get_state", json!({}));
+    b.call(1, "get_state", json!({}));
+    let ws = {
+        let ServerFrame::Result { ok, .. } = a.call(2, "get_state", json!({})) else {
+            panic!()
+        };
+        ok["workspaces"][0]["id"].as_str().unwrap().to_string()
+    };
+    a.send(ClientFrame::Call {
+        id: 3,
+        method: "rename_workspace".into(),
+        args: json!({"workspaceId": ws, "name": "Renamed"}),
+    });
+    for c in [&mut a, &mut b] {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(Instant::now() < end, "no event");
+            if let ServerFrame::Event { event, .. } = c.recv() {
+                if event == "workspaces-changed" {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_terminal_streams_output_and_takes_input() {
+    let f = fx();
+    let mut c = Client::connect(f.handle.addr());
+    c.hello();
+    let ServerFrame::Result { ok: ws, .. } = c.call(1, "get_state", json!({})) else {
+        panic!()
+    };
+    let ws = ws["workspaces"][0]["id"].as_str().unwrap().to_string();
+    let ServerFrame::Result { ok: agent, .. } = c.call(
+        2,
+        "create_agent",
+        json!({"workspaceId": ws, "kind": "shell"}),
+    ) else {
+        panic!()
+    };
+    let agent_id = agent["id"].as_str().unwrap().to_string();
+    c.send(ClientFrame::PtyOpen {
+        id: 5,
+        agent_id: agent_id.clone(),
+        cols: 80,
+        rows: 24,
+    });
+    c.send(ClientFrame::PtyInput {
+        id: 5,
+        data: "echo hmux-$((20+22))\n".into(),
+    });
+    let mut seen = Vec::new();
+    let mut opened = false;
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end {
+        match c.ws.read().unwrap() {
+            Message::Text(t) => {
+                if matches!(
+                    serde_json::from_str::<ServerFrame>(&t).unwrap(),
+                    ServerFrame::PtyOpened { id: 5, .. }
+                ) {
+                    opened = true;
+                }
+            }
+            Message::Binary(b) => {
+                let (id, bytes) = split_pty_frame(&b).unwrap();
+                assert_eq!(id, 5);
+                seen.extend_from_slice(bytes);
+                if String::from_utf8_lossy(&seen).contains("hmux-42") {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(opened, "pty_opened");
+    assert!(String::from_utf8_lossy(&seen).contains("hmux-42"));
+    c.send(ClientFrame::PtyClose { id: 5 });
+}
