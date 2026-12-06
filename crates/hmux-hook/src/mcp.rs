@@ -142,7 +142,7 @@ fn review_tools() -> Vec<Value> {
 }
 
 /// The text every asking board tool carries, so Claude knows the call blocks.
-const ASKS: &str = " This waits for the user to Allow it in hmux; if they deny it, do not retry.";
+const ASKS: &str = " When the board holds agent tickets this waits for the user to Allow it in hmux (if they deny it, do not retry); when set to start them automatically it runs at once with no prompt.";
 
 fn id_prop() -> Value {
     json!({"type": ["integer", "string"], "description": "The ticket number, e.g. 4 or \"T-4\"."})
@@ -212,7 +212,7 @@ fn board_tools() -> Vec<Value> {
         ),
         board_tool(
             "board_move",
-            asks("Move a ticket: to backlog resets it (its branch and work are discarded); to in_progress starts a Backlog ticket or resumes a blocked one. Tickets reach Review only when their agent submits, and only the user can approve and merge, so neither Review nor Done is a target."),
+            asks("Move a ticket: to backlog resets it (its branch and work are discarded); to in_progress starts a Backlog ticket or resumes a blocked one. Tickets reach Review only when their agent submits; use board_approve to merge one, so neither Review nor Done is a target."),
             json!({"id": id_prop(), "to": {"type": "string", "enum": ["backlog", "in_progress"], "description": "The column."}}),
             &["id", "to"],
         ),
@@ -222,6 +222,7 @@ fn board_tools() -> Vec<Value> {
             json!({"id": id_prop(), "notes": {"type": "string", "description": "What to change."}}),
             &["id", "notes"],
         ),
+        board_tool("board_approve", asks("Approve a ticket in Review and merge it into base."), json!({"id": id_prop()}), &["id"]),
         board_tool("board_reset", asks("Reset a ticket to Backlog, discarding its branch and work."), json!({"id": id_prop()}), &["id"]),
         board_tool("board_delete", asks("Delete a ticket for good."), json!({"id": id_prop()}), &["id"]),
     ]
@@ -596,7 +597,7 @@ mod tests {
         assert_eq!(pass["inputSchema"]["required"], json!(["summary"]));
     }
 
-    const BOARD: [&str; 13] = [
+    const BOARD: [&str; 14] = [
         "board_list",
         "board_get",
         "board_changes",
@@ -608,6 +609,7 @@ mod tests {
         "board_resume",
         "board_move",
         "board_send_back",
+        "board_approve",
         "board_reset",
         "board_delete",
     ];
@@ -635,9 +637,9 @@ mod tests {
     }
 
     #[test]
-    fn no_board_approve_and_move_cannot_target_done() {
+    fn board_approve_exists_and_move_cannot_target_done() {
         let t = listed("lead", "board");
-        assert!(!names(&t).contains(&"board_approve"));
+        assert!(names(&t).contains(&"board_approve"));
         let mv = t.iter().find(|t| t["name"] == "board_move").unwrap();
         let to: Vec<&str> = mv["inputSchema"]["properties"]["to"]["enum"]
             .as_array()
@@ -662,6 +664,7 @@ mod tests {
             "board_resume",
             "board_move",
             "board_send_back",
+            "board_approve",
             "board_reset",
             "board_delete",
         ] {

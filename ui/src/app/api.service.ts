@@ -725,7 +725,7 @@ export interface BoardConfigErrors {
 export interface BoardChangedEvent {
   workspaceId: string;
 }
-export type BoardConfirmAction = 'start' | 'resume' | 'move' | 'send_back' | 'reset' | 'delete';
+export type BoardConfirmAction = 'start' | 'resume' | 'move' | 'send_back' | 'approve' | 'reset' | 'delete';
 /** A Claude chat tab's board action waiting for the owner's Allow. */
 export interface BoardConfirmDto {
   id: number;

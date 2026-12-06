@@ -16,6 +16,7 @@ pub enum ConfirmAction {
     Resume { note: Option<String> },
     Move { to: TicketState },
     SendBack { notes: String },
+    Approve,
     Reset,
     Delete,
 }
@@ -28,6 +29,7 @@ impl ConfirmAction {
             ConfirmAction::Resume { .. } => "resuming",
             ConfirmAction::Move { .. } => "moving",
             ConfirmAction::SendBack { .. } => "sending back",
+            ConfirmAction::Approve => "approving",
             ConfirmAction::Reset => "resetting",
             ConfirmAction::Delete => "deleting",
         }
@@ -40,6 +42,7 @@ impl ConfirmAction {
             ConfirmAction::Resume { .. } => "resume",
             ConfirmAction::Move { .. } => "move",
             ConfirmAction::SendBack { .. } => "send_back",
+            ConfirmAction::Approve => "approve",
             ConfirmAction::Reset => "reset",
             ConfirmAction::Delete => "delete",
         }

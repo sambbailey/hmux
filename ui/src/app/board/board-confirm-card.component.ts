@@ -6,6 +6,7 @@ const VERB: Record<BoardConfirmDto['action'], string> = {
   resume: 'resume',
   move: 'move',
   send_back: 'send back',
+  approve: 'approve and merge',
   reset: 'reset',
   delete: 'delete',
 };

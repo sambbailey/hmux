@@ -85,7 +85,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
   template: `
     @if (mac || workspace()) {
       <!-- Title bar: window controls (macOS), project switcher, agent tabs, palette and settings. -->
-      <div class="chrome" data-tauri-drag-region>
+      <div class="chrome" data-strip data-tauri-drag-region>
         @if (workspace(); as w) {
           @if (editingWsId() === w.id) {
             <input
@@ -467,6 +467,9 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
       <main>
         @if (drag.state(); as d) {
           <div class="drag-ghost" [style.left.px]="d.x + 12" [style.top.px]="d.y + 12">{{ dragName(d.agentId) }}</div>
+          @if (stripDropLine(); as l) {
+            <div class="strip-drop" [style.left.px]="l.left" [style.top.px]="l.top" [style.height.px]="l.height"></div>
+          }
           @if (dropHighlight(); as r) {
             <div class="drop-hl" [style.left.px]="r.left" [style.top.px]="r.top" [style.width.px]="r.width" [style.height.px]="r.height"></div>
           }
@@ -995,6 +998,8 @@ export class AppComponent implements OnInit, OnDestroy {
   });
   /** Last-selected agent per workspace (seeded from the backend's lastAgentId). */
   private lastAgent: Record<string, string> = {};
+  /** Whether each workspace was on its board (not its tabs) when you left it. */
+  private boardWas: Record<string, boolean> = {};
   /** A focus-agent event that arrived before the state did. */
   private pendingFocus: string | null = null;
   /** A ticket to open once the state has loaded (see `openTicket`). */
@@ -1745,8 +1750,11 @@ export class AppComponent implements OnInit, OnDestroy {
     this.editingId.set(null);
     this.editingWsId.set(null);
     this.error.set(null);
+    const from = this.workspace()?.id;
+    if (from) this.boardWas[from] = this.boardOpen();
     this.selectedWorkspaceId.set(id);
     this.selectedId.set(this.agentFor(id));
+    this.boardOpen.set((this.boardWas[id] ?? false) && this.boardAvailable());
     this.api
       .selectWorkspace(id)
       .catch((e: unknown) => this.error.set(`Could not switch project: ${errText(e)}`));
@@ -1951,6 +1959,18 @@ export class AppComponent implements OnInit, OnDestroy {
   protected dropTabId(): string | null {
     const o = this.drag.over();
     return o.kind === 'tab' ? o.agentId : null;
+  }
+
+  /** Insertion line after the last tab while a grouped tab hovers the title bar: releasing there takes it out of its split. */
+  protected stripDropLine(): { left: number; top: number; height: number } | null {
+    const d = this.drag.state();
+    const ws = this.workspace();
+    if (!d || !ws || this.drag.over().kind !== 'strip' || !groupOf(ws.groups ?? [], d.agentId)) return null;
+    const tabs = document.querySelectorAll<HTMLElement>('.chrome .tabs [data-tab]');
+    const last = tabs[tabs.length - 1];
+    if (!last) return null;
+    const r = last.getBoundingClientRect();
+    return { left: r.right + 3, top: r.top + 2, height: r.height - 4 };
   }
 
   /** Where the dragged tab would land: the hovered cell's rect, narrowed to the zone's edge (all of it for center). */
@@ -2212,9 +2232,9 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
     this.settingsOpen.set(false);
-    this.boardOpen.set(false);
     this.gitView.hide();
     this.switchWorkspace(ws.id);
+    this.boardOpen.set(false);
     this.select(agentId);
   }
 
@@ -2312,6 +2332,7 @@ export class AppComponent implements OnInit, OnDestroy {
     const shown = this.workspace()?.id === id;
     const next = list[i + 1] ?? list[i - 1] ?? null;
     delete this.lastAgent[id];
+    delete this.boardWas[id];
     if (this.editingWsId() === id) this.editingWsId.set(null);
     if (list[i].agents.some((a) => a.id === this.editingId())) this.editingId.set(null);
     for (const a of list[i].agents) this.notifications.forgetAgent(a.id);

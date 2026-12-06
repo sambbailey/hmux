@@ -312,7 +312,7 @@ fn board_list_groups_by_column_with_flags() {
         .unwrap();
     let out = call(&e, "board_list", json!({})).unwrap();
     assert!(
-        out.starts_with("Board: 0 running of 2 at once; git: yes"),
+        out.starts_with("Board: 0 of 2 agent slots in use; 0 of 1 reviewer slots in use (set in board settings); git: yes"),
         "{out}"
     );
     let backlog = out.find("Backlog (1)").unwrap();
@@ -497,6 +497,33 @@ fn delete_denied_keeps_ticket_and_errors() {
 }
 
 #[test]
+fn auto_mode_skips_confirms_for_asking_tools() {
+    let Some(e) = env(json!({"auto_start": false, "agent_ticket_mode": "auto"})) else {
+        return;
+    };
+    call(&e, "board_create", json!({"title": "Gone"})).unwrap();
+    assert_eq!(
+        call(&e, "board_delete", json!({"id": 1})),
+        Ok("Deleted T-1.".into())
+    );
+    assert!(ticket(&e, 1).is_none());
+    assert!(e.eng.pending_confirms().is_empty());
+}
+
+#[test]
+fn approve_only_applies_to_review_tickets() {
+    let Some(e) = env(json!({"auto_start": false, "agent_ticket_mode": "auto"})) else {
+        return;
+    };
+    call(&e, "board_create", json!({"title": "Early"})).unwrap();
+    assert_eq!(
+        call(&e, "board_approve", json!({"id": 1})),
+        Err("T-1 is backlog; only a ticket in Review can be approved.".into())
+    );
+    assert!(e.eng.pending_confirms().is_empty());
+}
+
+#[test]
 fn confirm_times_out_with_clear_error() {
     let Some(e) = env(json!({"auto_start": false, "confirm_timeout_secs": 600})) else {
         return;
@@ -542,7 +569,7 @@ fn refusals_come_before_any_card() {
     call(&e, "board_create", json!({"title": "x"})).unwrap();
     assert_eq!(
         call(&e, "board_move", json!({"id": 1, "to": "done"})),
-        Err("Only the user can approve and merge; ask them to press Approve in Review.".into())
+        Err("Use board_approve to approve and merge a ticket in Review.".into())
     );
     assert!(call(&e, "board_move", json!({"id": 1, "to": "blocked"})).is_err());
     assert_eq!(

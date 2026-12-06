@@ -292,6 +292,10 @@ body {
   background: var(--surface); color: var(--text); border: 1px solid var(--accent);
   font-size: 12px; box-shadow: 0 6px 18px color-mix(in srgb, var(--shade) 35%, transparent);
 }
+.strip-drop {
+  position: fixed; z-index: 999; pointer-events: none; width: 2px; margin-left: -1px; border-radius: 1px;
+  background: var(--accent); box-shadow: 0 0 0 3px var(--accent-halo);
+}
 .drop-hl {
   position: fixed; z-index: 999; pointer-events: none; box-sizing: border-box;
   border: 2px solid var(--accent); background: var(--accent-halo); border-radius: 4px;

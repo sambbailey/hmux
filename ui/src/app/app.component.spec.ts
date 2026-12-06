@@ -4295,7 +4295,7 @@ describe('split groups', () => {
       const el = f.nativeElement as HTMLElement;
       expect(el.querySelectorAll('.cluster').length).toBe(1);
       expect(el.querySelectorAll('.cluster [data-tab]').length).toBe(2);
-      expect(el.querySelectorAll('[data-strip]').length).toBe(1);
+      expect(el.querySelectorAll('.tabs[data-strip]').length).toBe(1);
       // The glyph draws one block per pane; only a showing group fills its focused one.
       expect(el.querySelectorAll('.cluster hmx-group-glyph rect.cell').length).toBe(2);
       expect(el.querySelector('.cluster')?.getAttribute('aria-label')).toBe('Split group of 2');

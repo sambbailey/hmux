@@ -19,8 +19,7 @@ use super::{CreatedBy, NewTicket, Ticket, TicketState};
 use crate::eventlog;
 
 const ID_HELP: &str = "give the ticket number, e.g. 4 or T-4";
-const APPROVE_TEXT: &str =
-    "Only the user can approve and merge; ask them to press Approve in Review.";
+const APPROVE_TEXT: &str = "Use board_approve to approve and merge a ticket in Review.";
 const REVIEW_TEXT: &str =
     "A ticket reaches Review when its agent submits; it cannot be moved there.";
 const CANCEL_TEXT: &str =
@@ -214,6 +213,21 @@ impl TicketEngine {
                     },
                 )
             }),
+            "board_approve" => id().and_then(|id| {
+                let t = self.ticket_exists(project, id)?;
+                if t.state != TicketState::Review {
+                    return Err(format!(
+                        "T-{id} is {}; only a ticket in Review can be approved.",
+                        t.state.as_str()
+                    ));
+                }
+                if let Some(sub) = t.sub_status.as_deref() {
+                    return Err(format!(
+                        "T-{id} is busy ({sub}); wait for it to finish, then approve it. While the reviewer runs it decides first: it sends the ticket back, or passes it (and merges it itself when auto-merge is on)."
+                    ));
+                }
+                self.board_ask(agent_id, project, id, ConfirmAction::Approve)
+            }),
             "board_reset" => {
                 id().and_then(|id| self.board_ask(agent_id, project, id, ConfirmAction::Reset))
             }
@@ -233,10 +247,23 @@ impl TicketEngine {
 
     fn board_list(&self, project: &str) -> Result<String, String> {
         let b = commands::board_state(self, project).map_err(err)?;
+        let (rev_live, rev_max) = self
+            .with_db(|db| -> Result<(usize, u32)> {
+                let cfg = config::load(db, project)?;
+                let live = db
+                    .reviewing_runs(project)?
+                    .iter()
+                    .filter(|r| r.review_agent_id.is_some())
+                    .count();
+                Ok((live, cfg.reviewer_max_concurrent))
+            })
+            .map_err(err)?;
         let mut out = format!(
-            "Board: {} running of {} at once; git: {}\n",
+            "Board: {} of {} agent slots in use; {} of {} reviewer slots in use (set in board settings); git: {}\n",
             b.running,
             b.max_concurrent,
+            rev_live,
+            rev_max,
             if b.is_git { "yes" } else { "no" }
         );
         for (i, name) in b.columns.iter().enumerate() {
@@ -451,7 +478,16 @@ impl TicketEngine {
     ) -> Result<String, String> {
         let ticket = self.ticket_exists(project, id)?;
         let cfg = self.with_db(|db| config::load(db, project)).map_err(err)?;
+        // Auto mode gives chat agents full control of the board: no Allow needed.
+        if cfg.agent_ticket_mode == AgentTicketMode::Auto {
+            eventlog::log(format!(
+                "board confirm skipped {agent_id} T-{id} {} (auto mode)",
+                action.kind()
+            ));
+            return self.board_do(project, id, action).map_err(err);
+        }
         let secs = cfg.confirm_timeout_secs;
+
         #[allow(unused_mut)]
         let mut wait = Duration::from_secs(secs);
         #[cfg(test)]
@@ -465,6 +501,7 @@ impl TicketEngine {
                 format!("Move T-{id} to {}?", column_name(&cfg.columns, *to))
             }
             ConfirmAction::SendBack { .. } => format!("Send T-{id} back?"),
+            ConfirmAction::Approve => format!("Approve and merge T-{id}?"),
             ConfirmAction::Reset => format!("Reset T-{id}?"),
             ConfirmAction::Delete => format!("Delete T-{id}?"),
         };
@@ -543,6 +580,10 @@ impl TicketEngine {
             ConfirmAction::SendBack { notes } => {
                 commands::ticket_send_back(self, project, id, &notes)?;
                 format!("Sent T-{id} back with your notes.")
+            }
+            ConfirmAction::Approve => {
+                commands::ticket_approve(self, project, id)?;
+                format!("Approved T-{id}; merging.")
             }
             ConfirmAction::Reset => {
                 commands::ticket_reset(self, project, id)?;

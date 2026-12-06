@@ -313,8 +313,13 @@ export function stateLabel(state: string): string {
     .waiting { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text-2); }
     .link { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
     .link:hover { text-decoration: underline; }
-    .q { color: var(--text); margin-bottom: 6px; overflow-wrap: anywhere; }
-    .actions { display: flex; gap: 8px; margin-top: 8px; }
+    .blocked .q {
+      margin: 0 0 14px; padding: 12px 14px; border: 1px solid var(--hairline); border-radius: 8px;
+      background: var(--hover); color: var(--text); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere;
+      max-height: 320px; overflow-y: auto; user-select: text;
+    }
+    .blocked textarea { margin-top: 2px; }
+    .actions { display: flex; gap: 8px; margin-top: 10px; }
     .desc { color: var(--text-2); overflow-wrap: anywhere; }
     .desc :first-child { margin-top: 0; }
     .desc :last-child { margin-bottom: 0; }
