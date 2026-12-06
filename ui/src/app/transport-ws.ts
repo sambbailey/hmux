@@ -21,6 +21,8 @@ export interface WsOptions {
   socketFactory?: (url: string) => WebSocketLike;
   /** Wait before reconnect attempt `n` (0-based). */
   backoffMs?: (attempt: number) => number;
+  /** How long a call may wait for the first connection before it fails. */
+  firstConnectMs?: number;
 }
 
 interface Pending {
@@ -34,7 +36,12 @@ interface Pty {
   rows: number;
   onBytes: (b: Uint8Array) => void;
   opened?: (gen: number) => void;
+  /** Set while the first open is unanswered. */
+  failed?: (message: string) => void;
 }
+
+/** A refused handshake: retrying cannot help, so the link stays offline. */
+const FATAL_CODES = new Set(['protocol_mismatch', 'unauthorized', 'hello_required']);
 
 const PROTOCOL = 1;
 const OPEN = 1;
@@ -60,7 +67,9 @@ export class WsTransport implements Transport {
   private nextPty = 1;
   private readonly calls = new Map<number, Pending>();
   /** Calls made before the link is up; sent on the next welcome. */
-  private readonly waiting: { frame: object; p: Pending }[] = [];
+  private readonly waiting: { frame: object; p: Pending; timer: ReturnType<typeof setTimeout> }[] = [];
+  /** Whether a first connection attempt has already ended without a welcome. */
+  private triedOnce = false;
   private readonly listeners = new Map<string, Set<(d: unknown) => void>>();
   private readonly ptys = new Map<number, Pty>();
   private subscribed = false;
@@ -96,7 +105,9 @@ export class WsTransport implements Transport {
       if (this.ws !== ws) return;
       this.ws = null;
       this.ready = false;
+      this.triedOnce = true;
       this.failCalls('connection lost');
+      this.failWaiting('not connected');
       if (this.fatal) return;
       this.state.next('reconnecting');
       const wait = (this.o.backoffMs ?? defaultBackoff)(this.attempt++);
@@ -128,8 +139,17 @@ export class WsTransport implements Transport {
       if (this.ready) {
         this.calls.set(id, p);
         this.sendRaw(frame);
+      } else if (this.triedOnce) {
+        // The link was up or failed to come up: do not queue a call (a
+        // mutation) to be sent later, when the user no longer expects it.
+        reject('not connected');
       } else {
-        this.waiting.push({ frame, p });
+        const timer = setTimeout(() => {
+          const i = this.waiting.findIndex((w) => w.p === p);
+          if (i >= 0) this.waiting.splice(i, 1);
+          reject('connection timed out');
+        }, this.o.firstConnectMs ?? 10_000);
+        this.waiting.push({ frame, p, timer });
       }
     });
   }
@@ -154,9 +174,11 @@ export class WsTransport implements Transport {
     const id = this.nextPty++;
     const pty: Pty = { agentId, cols, rows, onBytes };
     this.ptys.set(id, pty);
-    return new Promise<PtyHandle>((resolve) => {
+    return new Promise<PtyHandle>((resolve, reject) => {
+      pty.failed = (m) => reject(m);
       pty.opened = (gen) => {
         pty.opened = undefined;
+        pty.failed = undefined;
         resolve({
           gen,
           write: async (data) => this.sendIfReady({ type: 'pty_input', id, data }),
@@ -196,6 +218,7 @@ export class WsTransport implements Transport {
         if (this.subscribed) this.sendRaw({ type: 'subscribe' });
         for (const [id, p] of this.ptys) this.sendPtyOpen(id, p);
         for (const w of this.waiting.splice(0)) {
+          clearTimeout(w.timer);
           const id = (w.frame as { id: number }).id;
           this.calls.set(id, w.p);
           this.sendRaw(w.frame);
@@ -212,12 +235,24 @@ export class WsTransport implements Transport {
       case 'error': {
         const message = String(f['message']);
         if (f['id'] == null) {
-          // A refused handshake (wrong token, protocol mismatch): retrying
-          // cannot help, so say why and stay offline.
-          this.fatal = message;
-          this.failCalls(message);
-          this.failWaiting(message);
-          this.state.next('offline');
+          const code = String(f['code']);
+          if (FATAL_CODES.has(code)) {
+            // A refused handshake (wrong token, protocol mismatch): say why and stay offline.
+            this.fatal = message;
+            this.failCalls(message);
+            this.failWaiting(message);
+            this.state.next('offline');
+          } else if (code === 'pty_failed') {
+            // The attach could not start: that terminal fails, the link is fine.
+            for (const [id, p] of this.ptys) {
+              if (p.failed) {
+                p.failed(message);
+                this.ptys.delete(id);
+              }
+            }
+          }
+          // too_slow, invalid_frame, ...: the server closes if it must, and the
+          // normal reconnect path takes it from there.
           break;
         }
         const p = this.calls.get(f['id'] as number);
@@ -249,6 +284,9 @@ export class WsTransport implements Transport {
   }
 
   private failWaiting(why: string): void {
-    for (const w of this.waiting.splice(0)) w.p.reject(why);
+    for (const w of this.waiting.splice(0)) {
+      clearTimeout(w.timer);
+      w.p.reject(why);
+    }
   }
 }

@@ -97,7 +97,7 @@ describe('WsTransport', () => {
     t.connect();
     const p = t.call('x');
     sock().open();
-    sock().text({ type: 'error', id: null, code: 'protocol', message: 'daemon speaks protocol 2' });
+    sock().text({ type: 'error', id: null, code: 'protocol_mismatch', message: 'daemon speaks protocol 2' });
     sock().drop();
     await expect(p).rejects.toBe('daemon speaks protocol 2');
     vi.advanceTimersByTime(60_000);
@@ -181,5 +181,59 @@ describe('WsTransport', () => {
       { type: 'pty_resize', id: open.id, cols: 100, rows: 30 },
       { type: 'pty_close', id: open.id },
     ]);
+  });
+
+  it('only a refused handshake is permanent: too_slow reconnects', async () => {
+    const t = make();
+    const states: ConnState[] = [];
+    t.state$.subscribe((s) => states.push(s));
+    await ready(t);
+    sock().text({ type: 'error', id: null, code: 'too_slow', message: 'client is not reading fast enough' });
+    sock().drop();
+    expect(states.at(-1)).toBe('reconnecting');
+    expect(t.failure).toBeNull();
+    vi.advanceTimersByTime(100);
+    expect(FakeSocket.all.length).toBe(2);
+    sock().open();
+    sock().text(welcome);
+    await Promise.resolve();
+    expect(states.at(-1)).toBe('connected');
+  });
+
+  it('a failed terminal attach rejects that open and leaves the link up', async () => {
+    const t = make();
+    const states: ConnState[] = [];
+    t.state$.subscribe((s) => states.push(s));
+    await ready(t);
+    const p = t.openPty('gone', 80, 24, () => {});
+    sock().text({ type: 'error', id: null, code: 'pty_failed', message: 'unknown agent gone' });
+    await expect(p).rejects.toBe('unknown agent gone');
+    expect(states.at(-1)).toBe('connected');
+    await expect(Promise.race([t.call('x'), Promise.resolve('sent')])).resolves.toBe('sent');
+    expect(sock().frames().at(-1).method).toBe('x');
+  });
+
+  it('calls wait for the first connection but give up after a while', async () => {
+    const t = make();
+    t.connect();
+    const p = t.call('x');
+    const outcome = p.then(() => 'ok', (e) => e);
+    vi.advanceTimersByTime(9_999);
+    await Promise.resolve();
+    sock().open(); // still no welcome
+    vi.advanceTimersByTime(2);
+    await expect(outcome).resolves.toBe('connection timed out');
+  });
+
+  it('once a link has dropped, a call fails at once instead of queueing for hours', async () => {
+    const t = make();
+    await ready(t);
+    sock().drop();
+    await expect(t.call('git_push')).rejects.toBe('not connected');
+    vi.advanceTimersByTime(100);
+    sock().open();
+    sock().text(welcome);
+    await Promise.resolve();
+    expect(sock().frames().map((f) => f.type)).toEqual(['hello']);
   });
 });
