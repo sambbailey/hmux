@@ -7,6 +7,8 @@ export interface WorkspaceMenuHandlers {
   rename(): void;
   reveal(): void;
   remove(): void;
+  /** A plain folder: turn it into a git repo so it gets the board and git panel. */
+  enableBoard?(): void;
 }
 
 /** Confirm copy for removing a workspace. */
@@ -23,17 +25,27 @@ export function removeMessage(ws: Pick<WorkspaceDto, 'name'>, agents: AgentDto[]
 /** Native context menu and confirm dialog for rail tiles. */
 @Injectable({ providedIn: 'root' })
 export class WorkspaceMenuService {
-  /** Rename / Reveal / Remove; Home (never renamed or removed) gets Reveal only. */
+  /** Rename / Reveal / Enable board / Remove. Home (never renamed or removed) gets Reveal only,
+   *  and a remote's workspace has no Reveal (its folder is on another machine). */
   async open(ws: WorkspaceDto, handlers: WorkspaceMenuHandlers): Promise<void> {
+    const local = !ws.connectionId;
     const reveal = () => MenuItem.new({ id: 'reveal', text: 'Reveal in Finder', action: () => handlers.reveal() });
+    const enable = async () =>
+      ws.isRepo === false && handlers.enableBoard
+        ? [await MenuItem.new({ id: 'enable-board', text: 'Enable Board (git init)…', action: () => handlers.enableBoard?.() })]
+        : [];
     const items = ws.isHome
-      ? [await reveal()]
+      ? local
+        ? [await reveal()]
+        : []
       : [
           await MenuItem.new({ id: 'rename', text: 'Rename…', action: () => handlers.rename() }),
-          await reveal(),
+          ...(local ? [await reveal()] : []),
+          ...(await enable()),
           await PredefinedMenuItem.new({ item: 'Separator' }),
           await MenuItem.new({ id: 'remove', text: 'Remove Project…', action: () => handlers.remove() }),
         ];
+    if (!items.length) return;
     // Menu resources live Rust-side; close after the popup (as AgentMenuService).
     const resources: { close(): Promise<void> }[] = [...items];
     try {
@@ -53,5 +65,14 @@ export class WorkspaceMenuService {
       okLabel: 'Remove',
       cancelLabel: 'Cancel',
     });
+  }
+
+  /** Native dialog; true when the user agrees to `git init` this folder. hmux never does it on its own. */
+  confirmGitInit(ws: WorkspaceDto): Promise<boolean> {
+    return ask(
+      `Run git init in ${ws.name}? The folder becomes a git repo with a first commit of its current files, ` +
+        `so it gets the board and git panel. Nothing else changes.`,
+      { title: 'Enable Board', kind: 'info', okLabel: 'Run git init', cancelLabel: 'Cancel' },
+    );
   }
 }

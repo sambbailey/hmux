@@ -272,4 +272,33 @@ describe('HmuxApi', () => {
     (listen.mock.calls[0][1] as (e: unknown) => void)({ payload });
     expect(got).toEqual([payload]);
   });
+
+  it('over(transport) sends commands, events and terminals through that transport only', async () => {
+    const calls: unknown[][] = [];
+    const written: string[] = [];
+    const closed: number[] = [];
+    const off = () => {};
+    const t = {
+      call: async (...a: unknown[]) => {
+        calls.push(a);
+        return undefined;
+      },
+      on: async () => off,
+      openPty: async () => ({
+        gen: 4,
+        write: async (d: string) => void written.push(d),
+        resize: async () => {},
+        close: async () => void closed.push(4),
+      }),
+    };
+    const api = HmuxApi.over(t as never);
+    await api.removeAgent('a1');
+    const gen = await api.attachPane('a1', 80, 24, () => {});
+    await api.writePane('a1', 'ls\n');
+    await api.detachPane('a1', gen);
+    expect(calls).toEqual([['remove_agent', { agentId: 'a1' }]]);
+    expect(written).toEqual(['ls\n']);
+    expect(closed).toEqual([4]);
+    expect(invoke).not.toHaveBeenCalled();
+  });
 });

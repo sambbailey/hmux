@@ -1,0 +1,23 @@
+[package]
+name = "hmux-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "hmux runtime: agents, tickets, git, usage. No UI toolkit; hosted by the desktop app or the daemon."
+
+[features]
+dev = []
+qa = []
+
+[dependencies]
+libc = "0.2"
+hmux-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+dirs.workspace = true
+rusqlite.workspace = true
+base64 = "0.21"
+
+[dev-dependencies]
+tempfile.workspace = true

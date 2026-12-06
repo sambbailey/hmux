@@ -5,6 +5,7 @@ import { HmuxApi, HooksStatus, SettingsDto } from './api.service';
 import { SettingsPanelComponent, SettingsSection } from './settings-panel.component';
 import { DEFAULT_SETTINGS } from './settings';
 import { MODELS } from './model';
+import { RemotesService } from './remotes.service';
 
 @Component({
   imports: [SettingsPanelComponent],
@@ -42,7 +43,13 @@ function setup(over: Partial<Record<string, unknown>> = {}, hostInit: Partial<Ho
     getUsage: vi.fn(async (): Promise<unknown> => null),
     ...over,
   };
-  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
+  const remotes = { remotes: signal([]), status: signal({}) };
+  TestBed.configureTestingModule({
+    providers: [
+      { provide: HmuxApi, useValue: api },
+      { provide: RemotesService, useValue: remotes },
+    ],
+  });
   const f = TestBed.createComponent(Host);
   Object.assign(f.componentInstance, hostInit);
   f.detectChanges();
@@ -105,6 +112,14 @@ describe('SettingsPanelComponent', () => {
     expect(host.closes).toBe(0);
   });
 
+  it('has a Remotes section that lists and adds remotes', async () => {
+    const { f, el } = setup({}, { initialSection: 'remotes' });
+    await settle(f);
+    expect(el.querySelector('.nav-item.active')!.textContent!.trim()).toBe('Remotes');
+    expect(el.querySelector('hmx-remotes-panel')).not.toBeNull();
+    expect(el.querySelector('hmx-remotes-panel .empty')!.textContent).toContain('hmux-daemon serve');
+  });
+
   it('sizes the dialog responsively: grows with the viewport, never exceeds the available space', () => {
     const css = (SettingsPanelComponent as unknown as { ɵcmp: { styles: string[] } }).ɵcmp.styles.join('\n');
     expect(css).toContain('width: min(max(1000px, 82vw), 1400px, 100%)');
@@ -120,7 +135,7 @@ describe('SettingsPanelComponent', () => {
     expect(el.querySelector('button.back')).toBeNull();
     expect(el.querySelector('#settings-title')!.textContent).toBe('Settings');
     const items = Array.from(el.querySelectorAll('.nav-item')).map((b) => b.textContent!.trim());
-    expect(items).toEqual(['Claude', 'Cursor', 'Board', 'Notifications', 'Appearance', 'About']);
+    expect(items).toEqual(['Claude', 'Cursor', 'Board', 'Remotes', 'Notifications', 'Appearance', 'About']);
     expect(el.querySelector('.nav-item.active')!.textContent!.trim()).toBe('Claude');
     expect(el.querySelector('h2')!.textContent).toBe('Claude');
     expect(el.textContent).toContain('Claude Code');

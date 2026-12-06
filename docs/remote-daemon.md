@@ -1,0 +1,109 @@
+# Running hmux on a server
+
+`hmux-daemon` runs the hmux runtime without a window, so agents keep working
+24/7 on a server. The desktop app connects to it as a **Remote** and shows its
+projects, tabs and terminals next to your local ones.
+
+```
+your Mac (hmux app) ──ssh -L──▶ server: hmux-daemon (127.0.0.1:7777) ──▶ tmux ──▶ agents
+```
+
+Nothing listens on the network. The daemon binds `127.0.0.1` only and refuses
+anything else; the app reaches it through an SSH tunnel it starts for you, using
+your own ssh keys. A token adds a second check on top of the tunnel.
+
+## Install on the server
+
+On the server (Linux or macOS, with `tmux`, `git`, `curl`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/sambbailey/hmux/master/scripts/get-daemon.sh | sh
+```
+
+It downloads the newest release that has a build for the server's OS and CPU,
+checks its SHA-256, and runs `scripts/install-daemon.sh`. Add `-s -- --port N` to
+change the port, or set `HMUX_VERSION=0.4.8` to pin a release. Linux builds are
+made on a glibc 2.34 baseline, so they run on RHEL/CentOS Stream 9, Ubuntu 22.04+
+and Debian 12+.
+
+To build from source instead (needs Rust):
+
+```sh
+cargo build --release -p hmux-daemon -p hmux-hook
+scripts/install-daemon.sh            # --port N, --bin-dir DIR, --no-start
+```
+
+The installer copies the binaries to `~/.local/bin`, writes a per-user service
+(systemd on Linux, launchd on macOS) that restarts the daemon if it exits, and on
+Linux turns on *linger* so it runs at boot without anyone logged in (if that needs
+root it tells you the `sudo loginctl enable-linger` line to run). It finishes by
+printing the path of the token file.
+
+Requirements: `tmux` (agents run in it), `git`, and the agent CLIs you use.
+
+## Connect from the app
+
+1. Read the token: `cat $(hmux-daemon token-path)` on the server.
+2. In hmux: **Settings → Remotes → Add remote**. Give it a name, the SSH host
+   (or an `~/.ssh/config` alias), an optional user, the port (7777) and paste the
+   token. The token goes to the macOS Keychain, not to a file.
+3. **Test** shows whether the daemon answers. The status chip next to the remote
+   (and on its projects in the project menu) shows connected / reconnecting /
+   offline, and says why when a link is refused.
+4. Project menu → **Add project on <remote>…** browses the server's folders.
+
+SSH must work without a prompt (a key, ssh-agent or a config alias): the tunnel
+runs in the background and cannot ask for a password.
+
+## Projects: repo or folder
+
+A project is a folder, local or on a remote. A git repo gets the board and the git
+panel. A plain folder runs agents and terminals only (a server managing Podman or
+Docker, say). The project menu marks which is which. A folder's context menu offers
+**Enable Board (git init)…**, which asks first: hmux never runs `git init` on its own.
+
+## Signing in to Claude and Cursor on the server
+
+Sign in once, on the server, as the user the daemon runs as: run `claude` in a
+terminal there and follow its sign-in; the same for the Cursor agent. The daemon
+uses that user's credentials, so every agent it starts is signed in.
+
+Claude (chat) tabs need the `claude-agent-acp` adapter next to the daemon. The
+installer fetches the pinned build for the server's platform (macOS or Linux,
+x64 or arm64) with `scripts/fetch-acp-adapter.sh`, which checks its SHA-256, so
+the server needs `curl`.
+The adapter drives the `claude` you installed on the server.
+
+## Known limits
+
+- **Attachments to a remote Claude tab.** Pasting or dropping an image saves it on
+  your Mac, and the path is not readable on the server, so images do not reach a
+  remote Claude tab yet. Text and terminal tabs are unaffected.
+- **Usage meter and settings** are always this Mac's own; a remote's do not replace them.
+
+## Alerts
+
+When an agent on a remote finishes or needs you, the daemon raises the alert and the
+app that is connected shows it as a native banner on your Mac. There is no
+store-and-forward: an alert raised while no app is connected is not replayed, but
+the agent's status is right when you reconnect.
+
+## Upgrade
+
+```sh
+scripts/install-daemon.sh --no-start   # replaces the binaries in place
+systemctl --user restart hmux-daemon   # Linux (macOS: launchctl kickstart -k gui/$UID/com.hmux.daemon)
+```
+
+Agents live in tmux, not in the daemon, so a restart does not end them: the new
+daemon re-adopts them. The app reconnects by itself.
+
+## Troubleshooting
+
+- **"daemon speaks protocol N"**: the app and the daemon are different versions.
+  Upgrade whichever is older. The chip stays offline until you do.
+- **"wrong token"**: edit the remote and paste the token again (the file is
+  `hmux-daemon token-path`; deleting it makes the daemon create a new one).
+- **Offline, no message**: the tunnel cannot reach the server. Try
+  `ssh <host>` by hand; check the port matches `--port`.
+- **Logs**: `journalctl --user -u hmux-daemon` (Linux), `~/Library/Logs/hmux-daemon.log` (macOS).

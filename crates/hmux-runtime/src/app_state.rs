@@ -646,6 +646,9 @@ pub struct PaneEntry {
     pub pty: PtySession,
     pub closed: Arc<AtomicBool>,
     pub gen: u64,
+    /// The agent this attach shows. The map key is the agent id itself for
+    /// the desktop's single pane, or one key per client for the daemon.
+    pub agent: String,
 }
 
 type PaneMap = HashMap<String, PaneEntry>;
@@ -704,11 +707,29 @@ impl AppState {
     ) -> anyhow::Result<u64> {
         // Close the old client first so tmux never sizes the window for two.
         self.detach(agent_id);
+        self.attach_pane_keyed(agent_id, agent_id, argv, cols, rows, on_data, on_exited)
+    }
+
+    /// Like [`AppState::attach_pane_with`], but the attach lives under `key`
+    /// and replaces only an attach with that same key. The daemon gives each
+    /// client stream its own key, so several clients can watch one agent
+    /// (tmux fans the session out to each of its clients).
+    #[allow(clippy::too_many_arguments)]
+    pub fn attach_pane_keyed(
+        &self,
+        key: &str,
+        agent_id: &str,
+        argv: &[String],
+        cols: u16,
+        rows: u16,
+        on_data: impl FnMut(&[u8]) + Send + 'static,
+        on_exited: impl FnOnce() + Send + 'static,
+    ) -> anyhow::Result<u64> {
         let gen = self.next_gen.fetch_add(1, Ordering::SeqCst);
         let closed = Arc::new(AtomicBool::new(false));
         let exit_closed = closed.clone();
         let ptys = self.ptys.clone();
-        let exit_id = agent_id.to_string();
+        let exit_key = key.to_string();
         let pty = pty::spawn(argv, &[], cols.max(1), rows.max(1), on_data, move || {
             if exit_closed.load(Ordering::SeqCst) {
                 return;
@@ -717,15 +738,23 @@ impl AppState {
             // newer attach already replaced it.
             let stale = {
                 let mut map = lock(&ptys);
-                match map.get(&exit_id) {
-                    Some(e) if e.gen == gen => map.remove(&exit_id),
+                match map.get(&exit_key) {
+                    Some(e) if e.gen == gen => map.remove(&exit_key),
                     _ => None,
                 }
             };
             drop(stale);
             on_exited();
         })?;
-        let old = lock(&self.ptys).insert(agent_id.to_string(), PaneEntry { pty, closed, gen });
+        let old = lock(&self.ptys).insert(
+            key.to_string(),
+            PaneEntry {
+                pty,
+                closed,
+                gen,
+                agent: agent_id.to_string(),
+            },
+        );
         if let Some(old) = old {
             old.close();
         }
@@ -765,16 +794,23 @@ impl AppState {
         }
     }
 
-    /// Close the attach for one agent, if any.
+    /// Close every attach of one agent (the desktop's pane, or each daemon
+    /// client's), if any.
     pub fn detach(&self, agent_id: &str) -> bool {
-        let p = lock(&self.ptys).remove(agent_id);
-        match p {
-            Some(p) => {
-                p.close();
-                true
-            }
-            None => false,
+        let closing: Vec<PaneEntry> = {
+            let mut map = lock(&self.ptys);
+            let keys: Vec<String> = map
+                .iter()
+                .filter(|(k, e)| k.as_str() == agent_id || e.agent == agent_id)
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.iter().filter_map(|k| map.remove(k)).collect()
+        };
+        let any = !closing.is_empty();
+        for p in closing {
+            p.close();
         }
+        any
     }
 
     /// Query tmux for live sessions and mark agents without one Stopped.
@@ -2128,8 +2164,73 @@ mod tests {
             (gen, exited)
         }
 
+        /// A second client's attach of the same agent, under its own key.
+        fn attach_keyed(f: &Fx, key: &str, id: &AgentId) -> (u64, Arc<AtomicBool>) {
+            let session = lock(&f.state.store).agent(id).unwrap().session.clone();
+            let argv = f.state.tmux.attach_argv(&session);
+            let exited = Arc::new(AtomicBool::new(false));
+            let e = exited.clone();
+            let gen = f
+                .state
+                .attach_pane_keyed(
+                    key,
+                    &id.0,
+                    &argv,
+                    80,
+                    24,
+                    |_| {},
+                    move || e.store(true, Ordering::SeqCst),
+                )
+                .unwrap();
+            (gen, exited)
+        }
+
         fn settle() {
             std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+
+        #[test]
+        fn two_clients_attach_one_agent_without_closing_each_other() {
+            let f = fx();
+            let (a, _) = spawn(&f);
+            let (g1, ex1) = attach_keyed(&f, "c1:1", &a);
+            let (g2, ex2) = attach_keyed(&f, "c2:1", &a);
+            settle();
+            assert_ne!(g1, g2);
+            assert_eq!(
+                f.state.pane_gen("c1:1"),
+                Some(g1),
+                "first client's attach survives"
+            );
+            assert_eq!(f.state.pane_gen("c2:1"), Some(g2));
+            assert!(!ex1.load(Ordering::SeqCst) && !ex2.load(Ordering::SeqCst));
+            // Re-attaching under the same key replaces only that client's attach.
+            let (g3, _) = attach_keyed(&f, "c1:1", &a);
+            assert_eq!(f.state.pane_gen("c1:1"), Some(g3));
+            assert_eq!(f.state.pane_gen("c2:1"), Some(g2));
+            assert!(f.state.detach_gen("c2:1", g2));
+            assert_eq!(
+                f.state.pane_gen("c1:1"),
+                Some(g3),
+                "closing one leaves the other"
+            );
+        }
+
+        #[test]
+        fn detaching_an_agent_closes_every_clients_attach_of_it() {
+            let f = fx();
+            let (a, _) = spawn(&f);
+            let (b, _) = spawn(&f);
+            attach_keyed(&f, "c1:1", &a);
+            attach_keyed(&f, "c2:1", &a);
+            attach_keyed(&f, "c1:2", &b);
+            assert!(f.state.detach(&a.0));
+            assert_eq!(f.state.pane_gen("c1:1"), None);
+            assert_eq!(f.state.pane_gen("c2:1"), None);
+            assert!(
+                f.state.pane_gen("c1:2").is_some(),
+                "another agent's attach is untouched"
+            );
         }
 
         #[test]
@@ -2563,7 +2664,7 @@ mod tests {
                 None,
                 "removed agent unfocused"
             );
-            let dto = crate::commands::state_dto(&lock(&f.state.store));
+            let dto = crate::dto::state_dto(&lock(&f.state.store));
             assert_eq!(dto.selected_workspace_id.as_deref(), Some(w2.0.as_str()));
             f.state
                 .remove_workspace(&w3.0, &mut RecSink::default())
@@ -2572,7 +2673,7 @@ mod tests {
                 .remove_workspace(&w2.0, &mut RecSink::default())
                 .unwrap();
             assert_eq!(reload(&f).selected_workspace_id, None);
-            let dto = crate::commands::state_dto(&lock(&f.state.store));
+            let dto = crate::dto::state_dto(&lock(&f.state.store));
             assert_eq!(dto.selected_workspace_id, None);
             assert!(dto.workspaces.is_empty());
         }
@@ -2819,7 +2920,7 @@ mod tests {
                 store.selected_workspace_id = Some(WorkspaceId("wgone00".into()));
                 store.workspaces[1].last_agent_id = Some(AgentId("agone00".into()));
             }
-            let dto = crate::commands::state_dto(&lock(&f.state.store));
+            let dto = crate::dto::state_dto(&lock(&f.state.store));
             assert_eq!(dto.selected_workspace_id.as_deref(), Some(f.ws.0.as_str()));
             assert_eq!(dto.workspaces[0].last_agent_id, None, "no agents");
             assert_eq!(

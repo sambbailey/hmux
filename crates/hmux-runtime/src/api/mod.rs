@@ -1,0 +1,240 @@
+//! The command API: one plain function per command, called by the desktop
+//! app's `#[tauri::command]` wrappers and, by name, through [`dispatch`] by
+//! the daemon. Each takes the [`Host`] and a deserialisable args struct
+//! (camelCase fields, as the UI sends them) and returns `Result<T, String>`.
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::app_state::lock;
+use crate::dto::{fill_subagents, fill_teammates, state_dto, StateDto};
+use crate::hooks_runtime::AppSink;
+use crate::host::Host;
+
+mod acp;
+mod git;
+mod misc;
+mod settings;
+mod terminals;
+mod tickets;
+mod workspaces;
+pub use acp::*;
+pub use git::*;
+pub use misc::*;
+pub use settings::*;
+pub use terminals::*;
+pub use tickets::*;
+pub use workspaces::*;
+
+#[cfg(test)]
+mod tests;
+
+/// What a failed call returns over the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiError {
+    /// `not_found` (no such method), `invalid_args`, or `failed` (the command
+    /// ran and returned an error; `message` is its text).
+    pub code: String,
+    pub message: String,
+}
+
+impl From<String> for ApiError {
+    fn from(m: String) -> ApiError {
+        ApiError::new("failed", m)
+    }
+}
+
+/// Field errors travel as `code: "validation"`, message = the JSON
+/// `{ "errors": [{ "key", "message" }] }` the UI reads.
+impl From<crate::tickets::commands::ValidationErrors> for ApiError {
+    fn from(e: crate::tickets::commands::ValidationErrors) -> ApiError {
+        ApiError::new(
+            "validation",
+            serde_json::to_string(&e).unwrap_or_else(|_| "invalid".into()),
+        )
+    }
+}
+
+impl ApiError {
+    fn new(code: &str, message: impl Into<String>) -> ApiError {
+        ApiError {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+pub type ApiResult = Result<Value, ApiError>;
+
+/// Args of a command that takes none.
+#[derive(Debug, Deserialize)]
+pub struct NoArgs {}
+
+fn call<H, A, R, E>(host: &H, args: Value, f: fn(&H, A) -> Result<R, E>) -> ApiResult
+where
+    H: Host,
+    A: DeserializeOwned,
+    R: Serialize,
+    E: Into<ApiError>,
+{
+    let args: A =
+        serde_json::from_value(args).map_err(|e| ApiError::new("invalid_args", e.to_string()))?;
+    let out = f(host, args).map_err(Into::into)?;
+    serde_json::to_value(out).map_err(|e| ApiError::new("failed", e.to_string()))
+}
+
+/// Declares the dispatch table: `name(ArgsType) => function;`. The name is
+/// the command's name as the UI invokes it.
+macro_rules! rpc_commands {
+    ($($name:ident($args:ty) => $f:path;)*) => {
+        /// Every method [`dispatch`] answers.
+        pub const METHODS: &[&str] = &[$(stringify!($name)),*];
+
+        /// Run the command `method` with JSON `args`.
+        pub fn dispatch<H: Host>(host: &H, method: &str, args: Value) -> ApiResult {
+            match method {
+                $(stringify!($name) => call(host, args, $f),)*
+                other => Err(ApiError::new("not_found", format!("no such method: {other}"))),
+            }
+        }
+    };
+}
+
+rpc_commands! {
+    get_state(NoArgs) => get_state;
+    select_workspace(SelectWorkspaceArgs) => select_workspace;
+    create_workspace(CreateWorkspaceArgs) => create_workspace;
+    rename_workspace(RenameWorkspaceArgs) => rename_workspace;
+    reorder_workspaces(ReorderWorkspacesArgs) => reorder_workspaces;
+    set_groups(SetGroupsArgs) => set_groups;
+    remove_workspace(WorkspaceIdArgs) => remove_workspace;
+    create_agent(CreateAgentArgs) => create_agent;
+    set_focused_agent(FocusedAgentArgs) => set_focused_agent;
+    set_overlay_open(OverlayArgs) => set_overlay_open;
+    stop_agent(AgentIdArgs) => stop_agent;
+    remove_agent(AgentIdArgs) => remove_agent;
+    rename_agent(RenameAgentArgs) => rename_agent;
+    set_model_choice(ModelChoiceArgs) => set_model_choice;
+    restart_agent(AgentIdArgs) => restart_agent;
+    get_usage(NoArgs) => get_usage;
+    get_usage_history(UsageHistoryArgs) => get_usage_history;
+    get_usage_status(NoArgs) => get_usage_status;
+    refresh_usage(NoArgs) => refresh_usage;
+    set_usage_card_open(CardOpenArgs) => set_usage_card_open;
+    get_settings(NoArgs) => get_settings;
+    update_settings(UpdateSettingsArgs) => update_settings;
+    set_system_dark(DarkArgs) => set_system_dark;
+    hooks_status(NoArgs) => hooks_status;
+    reinstall_hooks(NoArgs) => reinstall_hooks;
+    acp_prompt(PromptArgs) => acp_prompt;
+    acp_last_reply(AgentIdArgs) => acp_last_reply;
+    acp_hold_auto_compact(AgentIdArgs) => acp_hold_auto_compact;
+    acp_rollover(RolloverArgs) => acp_rollover;
+    acp_cancel(AgentIdArgs) => acp_cancel;
+    acp_queue(AgentIdArgs) => acp_queue;
+    acp_unqueue(QueuedArgs) => acp_unqueue;
+    acp_send_now(QueuedArgs) => acp_send_now;
+    acp_permission(PermissionArgs) => acp_permission;
+    acp_answer_question(AnswerQuestionArgs) => acp_answer_question;
+    acp_blocks(BlocksArgs) => acp_blocks;
+    acp_resume(AgentIdArgs) => acp_resume;
+    acp_subagents(AgentIdArgs) => acp_subagents;
+    acp_bg_tasks(AgentIdArgs) => acp_bg_tasks;
+    acp_bg_task_output(BgOutputArgs) => acp_bg_task_output;
+    acp_bg_task_stop(BgStopArgs) => acp_bg_task_stop;
+    acp_remove_subagent(RemoveSubagentArgs) => acp_remove_subagent;
+    acp_team_tasks(AgentIdArgs) => acp_team_tasks;
+    acp_state(AgentIdArgs) => acp_state;
+    acp_reload(AgentIdArgs) => acp_reload;
+    acp_commands(AgentIdArgs) => acp_commands;
+    acp_config(AgentIdArgs) => acp_config;
+    acp_set_config(SetConfigArgs) => acp_set_config;
+    acp_login(LoginArgs) => acp_login;
+    board_state(ProjectArgs) => board_state;
+    board_git_init(ProjectArgs) => board_git_init;
+    ticket_create(TicketCreateArgs) => ticket_create;
+    ticket_ready(TicketArgs) => ticket_ready;
+    ticket_update(TicketUpdateArgs) => ticket_update;
+    ticket_reorder(TicketReorderArgs) => ticket_reorder;
+    ticket_start(TicketArgs) => ticket_start;
+    ticket_move(TicketMoveArgs) => ticket_move;
+    ticket_answer(TicketAnswerArgs) => ticket_answer;
+    ticket_resume(TicketResumeArgs) => ticket_resume;
+    ticket_send_back(TicketSendBackArgs) => ticket_send_back;
+    ticket_approve(TicketArgs) => ticket_approve;
+    ticket_reset(TicketArgs) => ticket_reset;
+    ticket_archive_done(ProjectArgs) => ticket_archive_done;
+    ticket_delete(TicketArgs) => ticket_delete;
+    ticket_detail(TicketArgs) => ticket_detail;
+    ticket_changes(TicketChangesArgs) => ticket_changes;
+    ticket_commits(TicketArgs) => ticket_commits;
+    ticket_commit_changes(TicketCommitChangesArgs) => ticket_commit_changes;
+    board_config_get(BoardConfigGetArgs) => board_config_get;
+    board_config_set(BoardConfigSetArgs) => board_config_set;
+    board_confirms(NoArgs) => board_confirms;
+    board_confirm_respond(ConfirmRespondArgs) => board_confirm_respond;
+    git_status(GitStatusArgs) => git_status;
+    git_log(GitLogArgs) => git_log;
+    git_graph(GitGraphArgs) => git_graph;
+    git_commit_files(GitCommitFilesArgs) => git_commit_files;
+    git_last_commit(GitLastCommitArgs) => git_last_commit;
+    git_undo_commit(GitUndoCommitArgs) => git_undo_commit;
+    git_redo_commit(GitRedoCommitArgs) => git_redo_commit;
+    git_amend(GitAmendArgs) => git_amend;
+    git_fetch(GitFetchArgs) => git_fetch;
+    git_pull(GitPullArgs) => git_pull;
+    git_delete_branch(GitDeleteBranchArgs) => git_delete_branch;
+    git_delete_branches(GitDeleteBranchesArgs) => git_delete_branches;
+    git_merge_preview(GitMergePreviewArgs) => git_merge_preview;
+    git_merge_branch(GitMergeBranchArgs) => git_merge_branch;
+    git_merge_status(GitMergeStatusArgs) => git_merge_status;
+    git_merge_abort(GitMergeAbortArgs) => git_merge_abort;
+    git_stash_list(GitStashListArgs) => git_stash_list;
+    git_stash_apply(GitStashApplyArgs) => git_stash_apply;
+    git_stash_drop(GitStashDropArgs) => git_stash_drop;
+    git_rename_branch(GitRenameBranchArgs) => git_rename_branch;
+    git_delete_remote_branch(GitDeleteRemoteBranchArgs) => git_delete_remote_branch;
+    git_restore_branch(GitRestoreBranchArgs) => git_restore_branch;
+    git_switch_branch(GitSwitchBranchArgs) => git_switch_branch;
+    git_file_diff(GitFileDiffArgs) => git_file_diff;
+    git_commit(GitCommitArgs) => git_commit;
+    git_push(GitPushArgs) => git_push;
+    git_suggest_message(GitSuggestMessageArgs) => git_suggest_message;
+    write_pane(WritePaneArgs) => write_pane;
+    resize_pane(ResizePaneArgs) => resize_pane;
+    detach_pane(DetachPaneArgs) => detach_pane;
+    focus_teammate(FocusTeammateArgs) => focus_teammate;
+    prefill_lead(PrefillLeadArgs) => prefill_lead;
+    subagent_transcript(SubagentTranscriptArgs) => subagent_transcript;
+    save_pasted_image(SavePastedImageArgs) => save_pasted_image;
+    image_preview(ImagePreviewArgs) => image_preview;
+    cursor_auth_status(NoArgs) => cursor_auth_status;
+    cursor_models(NoArgs) => cursor_models;
+    acp_auth_status(NoArgs) => acp_auth_status;
+    acp_auth_login(NoArgs) => acp_auth_login;
+    acp_auth_logout(NoArgs) => acp_auth_logout;
+    fs_list(FsListArgs) => fs_list;
+}
+
+pub fn get_state<H: Host>(host: &H, _: NoArgs) -> Result<StateDto, String> {
+    let state = host.state();
+    let mut dto = state_dto(&lock(&state.store));
+    fill_teammates(&mut dto, &lock(&state.teammates));
+    fill_subagents(&mut dto, &lock(&state.subagents));
+    Ok(dto)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectWorkspaceArgs {
+    pub workspace_id: String,
+}
+
+/// Select a workspace (persisted) and focus its last agent. Emits
+/// `workspaces-changed`.
+pub fn select_workspace<H: Host>(host: &H, a: SelectWorkspaceArgs) -> Result<(), String> {
+    host.state()
+        .select_workspace(&a.workspace_id, &mut AppSink(host.clone()))
+        .map_err(|e| format!("{e:#}"))
+}

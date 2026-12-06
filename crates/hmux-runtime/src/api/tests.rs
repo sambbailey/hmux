@@ -1,0 +1,842 @@
+use std::sync::{Arc, Mutex};
+
+use hmux_core::paths::Paths;
+use hmux_core::store::Store;
+use hmux_core::tmux::Tmux;
+use serde_json::{json, Value};
+
+use super::*;
+use crate::app_state::{AppState, CoreState};
+use crate::host::Host;
+use crate::notify::{Banner, Notifier};
+use crate::tickets::engine::TicketEngine;
+
+struct NoNotify;
+impl Notifier for NoNotify {
+    fn request_permission(&self) {}
+    fn notify(&self, _b: Banner) {}
+}
+
+/// Kills the host's tmux server when the last clone of the host is gone.
+struct Cleanup(Tmux);
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = self.0.kill_server();
+    }
+}
+
+/// A host with no window and no ticket engine; records what is emitted.
+#[derive(Clone)]
+struct TestHost {
+    state: Arc<AppState>,
+    events: Arc<Mutex<Vec<(String, Value)>>>,
+    _dir: Arc<tempfile::TempDir>,
+    _cleanup: Arc<Cleanup>,
+    poller: Arc<crate::usage_poller::Poller>,
+    engine: Option<TicketEngine>,
+}
+
+impl Host for TestHost {
+    fn emit(&self, event: &str, payload: Value) {
+        self.events.lock().unwrap().push((event.into(), payload));
+    }
+    fn state(&self) -> &AppState {
+        &self.state
+    }
+    fn ticket_engine(&self) -> Option<&TicketEngine> {
+        self.engine.as_ref()
+    }
+    fn poller(&self) -> &Arc<crate::usage_poller::Poller> {
+        &self.poller
+    }
+    fn window_active(&self) -> Option<bool> {
+        None
+    }
+}
+
+fn host() -> TestHost {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::at(dir.path());
+    paths.ensure().unwrap();
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let socket = format!(
+        "hmux-test-api-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    );
+    let tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
+    let cleanup = Arc::new(Cleanup(
+        Tmux::new(&socket, paths.tmux_conf.clone()).unwrap(),
+    ));
+    let mut store = Store::load(&paths.store).unwrap();
+    store.add_workspace("Scran", dir.path()).unwrap();
+    let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
+    TestHost {
+        engine: None,
+        poller: Arc::new(crate::usage_poller::Poller::new(core.clone())),
+        state: Arc::new(AppState::new(core, tmux)),
+        events: Arc::default(),
+        _dir: Arc::new(dir),
+        _cleanup: cleanup,
+    }
+}
+
+#[test]
+fn dispatch_unknown_method_is_not_found() {
+    let h = host();
+    let err = dispatch(&h, "nope", json!({})).unwrap_err();
+    assert_eq!(err.code, "not_found");
+    assert!(err.message.contains("nope"), "{}", err.message);
+}
+
+#[test]
+fn dispatch_bad_args_is_invalid() {
+    let h = host();
+    let err = dispatch(&h, "select_workspace", json!({"wrong": 1})).unwrap_err();
+    assert_eq!(err.code, "invalid_args");
+    assert!(err.message.contains("workspaceId"), "{}", err.message);
+}
+
+#[test]
+fn dispatch_get_state_matches_the_direct_call() {
+    let h = host();
+    let via_rpc = dispatch(&h, "get_state", json!({})).unwrap();
+    let direct = serde_json::to_value(get_state(&h, NoArgs {}).unwrap()).unwrap();
+    assert_eq!(via_rpc, direct);
+    assert_eq!(via_rpc["workspaces"][0]["name"], "Scran");
+}
+
+#[test]
+fn dispatch_select_workspace_selects_and_announces() {
+    let h = host();
+    let id = dispatch(&h, "get_state", json!({})).unwrap()["workspaces"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = dispatch(&h, "select_workspace", json!({"workspaceId": id})).unwrap();
+    assert_eq!(out, Value::Null);
+    assert!(h
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(e, _)| e == "workspaces-changed"));
+}
+
+#[test]
+fn a_failing_command_is_a_failed_error_with_its_message() {
+    let h = host();
+    let err = dispatch(&h, "select_workspace", json!({"workspaceId": "nope"})).unwrap_err();
+    assert_eq!(err.code, "failed");
+    assert!(!err.message.is_empty());
+}
+
+#[test]
+fn methods_lists_every_dispatched_name() {
+    assert!(METHODS.contains(&"get_state"));
+    assert!(METHODS.contains(&"select_workspace"));
+}
+
+fn first_ws_id(h: &TestHost) -> String {
+    dispatch(h, "get_state", json!({})).unwrap()["workspaces"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn emitted(h: &TestHost, name: &str) -> usize {
+    h.events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(e, _)| e == name)
+        .count()
+}
+
+#[test]
+fn create_workspace_adds_and_selects_a_folder() {
+    let h = host();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dispatch(
+        &h,
+        "create_workspace",
+        json!({"name": "Second", "path": dir.path()}),
+    )
+    .unwrap();
+    assert_eq!(out["name"], "Second");
+    let st = dispatch(&h, "get_state", json!({})).unwrap();
+    assert_eq!(st["workspaces"].as_array().unwrap().len(), 2);
+    assert_eq!(st["selectedWorkspaceId"], out["id"]);
+    assert!(emitted(&h, "workspaces-changed") >= 1);
+}
+
+#[test]
+fn rename_workspace_returns_the_renamed_workspace() {
+    let h = host();
+    let id = first_ws_id(&h);
+    let out = dispatch(
+        &h,
+        "rename_workspace",
+        json!({"workspaceId": id, "name": "  Renamed "}),
+    )
+    .unwrap();
+    assert_eq!(out["name"], "Renamed");
+}
+
+#[test]
+fn reorder_workspaces_rejects_a_non_permutation() {
+    let h = host();
+    let err = dispatch(&h, "reorder_workspaces", json!({"ids": ["nope"]})).unwrap_err();
+    assert_eq!(err.code, "failed");
+}
+
+#[test]
+fn set_groups_with_none_clears_them() {
+    let h = host();
+    let id = first_ws_id(&h);
+    dispatch(&h, "set_groups", json!({"workspaceId": id, "groups": []})).unwrap();
+}
+
+#[test]
+fn agent_lifecycle_create_rename_stop_remove() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let a = dispatch(
+        &h,
+        "create_agent",
+        json!({"workspaceId": ws, "kind": "shell", "name": "sh"}),
+    )
+    .unwrap();
+    let id = a["id"].as_str().unwrap().to_string();
+    assert_eq!(a["name"], "sh");
+    let r = dispatch(
+        &h,
+        "rename_agent",
+        json!({"agentId": id, "name": "renamed"}),
+    )
+    .unwrap();
+    assert_eq!(r["name"], "renamed");
+    assert_eq!(emitted(&h, "agent-updated"), 1);
+    dispatch(&h, "set_focused_agent", json!({"agentId": id})).unwrap();
+    dispatch(&h, "set_overlay_open", json!({"open": true})).unwrap();
+    dispatch(&h, "stop_agent", json!({"agentId": id})).unwrap();
+    dispatch(&h, "remove_agent", json!({"agentId": id})).unwrap();
+    assert_eq!(emitted(&h, "agent-removed"), 1);
+    let st = dispatch(&h, "get_state", json!({})).unwrap();
+    assert!(st["workspaces"][0]["agents"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn restart_agent_unknown_agent_fails() {
+    let h = host();
+    let err = dispatch(&h, "restart_agent", json!({"agentId": "nope"})).unwrap_err();
+    assert_eq!(err.code, "failed");
+}
+
+#[test]
+fn remove_workspace_removes_it_and_announces() {
+    let h = host();
+    let id = first_ws_id(&h);
+    dispatch(&h, "remove_workspace", json!({"workspaceId": id})).unwrap();
+    assert_eq!(emitted(&h, "workspace-removed"), 1);
+    let st = dispatch(&h, "get_state", json!({})).unwrap();
+    assert!(st["workspaces"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn set_model_choice_publishes_agent_model() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let a = dispatch(
+        &h,
+        "create_agent",
+        json!({"workspaceId": ws, "kind": "claude", "name": "c"}),
+    )
+    .unwrap();
+    let id = a["id"].as_str().unwrap();
+    dispatch(
+        &h,
+        "set_model_choice",
+        json!({"agentId": id, "choice": "opus"}),
+    )
+    .unwrap();
+    assert_eq!(emitted(&h, "agent-model"), 1);
+}
+
+#[test]
+fn get_settings_returns_the_stored_settings() {
+    let h = host();
+    let st = dispatch(&h, "get_settings", json!({})).unwrap();
+    assert_eq!(st, serde_json::to_value(h.state.settings()).unwrap());
+}
+
+#[test]
+fn update_settings_saves_and_announces() {
+    let h = host();
+    let mut s = h.state.settings();
+    s.font_size = 15;
+    let out = dispatch(&h, "update_settings", json!({"settings": s})).unwrap();
+    assert_eq!(out["fontSize"], 15);
+    assert_eq!(h.state.settings().font_size, 15);
+    assert_eq!(emitted(&h, "settings-changed"), 1);
+}
+
+#[test]
+fn update_settings_rejects_a_bad_font_size_and_saves_nothing() {
+    let h = host();
+    let mut s = h.state.settings();
+    let before = s.font_size;
+    s.font_size = 99;
+    let err = dispatch(&h, "update_settings", json!({"settings": s})).unwrap_err();
+    assert_eq!(err.code, "failed");
+    assert_eq!(h.state.settings().font_size, before);
+    assert_eq!(emitted(&h, "settings-changed"), 0);
+}
+
+#[test]
+fn usage_commands_answer_without_a_window() {
+    let h = host();
+    assert_eq!(dispatch(&h, "get_usage", json!({})).unwrap(), Value::Null);
+    let status = dispatch(&h, "get_usage_status", json!({})).unwrap();
+    assert!(status.is_object(), "{status}");
+    dispatch(&h, "set_usage_card_open", json!({"open": true})).unwrap();
+    let hist = dispatch(&h, "get_usage_history", json!({"dayBoundsMs": []})).unwrap();
+    assert!(hist.is_object(), "{hist}");
+}
+
+#[test]
+fn set_system_dark_is_accepted() {
+    let h = host();
+    dispatch(&h, "set_system_dark", json!({"dark": true})).unwrap();
+}
+
+#[test]
+fn hooks_status_reports_for_this_build() {
+    let h = host();
+    let st = dispatch(&h, "hooks_status", json!({})).unwrap();
+    assert!(st.is_object(), "{st}");
+}
+
+#[test]
+fn acp_commands_say_not_ready_without_a_runtime() {
+    let h = host();
+    for (m, args) in [
+        ("acp_state", json!({"agentId": "x"})),
+        ("acp_queue", json!({"agentId": "x"})),
+        ("acp_blocks", json!({"agentId": "x", "from": 0})),
+        ("acp_resume", json!({"agentId": "x"})),
+        ("acp_subagents", json!({"agentId": "x"})),
+        ("acp_bg_tasks", json!({"agentId": "x"})),
+        ("acp_cancel", json!({"agentId": "x"})),
+        ("acp_commands", json!({"agentId": "x"})),
+        ("acp_config", json!({"agentId": "x"})),
+    ] {
+        let err = dispatch(&h, m, args).unwrap_err();
+        assert_eq!(err.code, "failed", "{m}");
+        assert_eq!(err.message, "Claude tabs are not ready", "{m}");
+    }
+}
+
+#[test]
+fn acp_prompt_refuses_an_empty_prompt_and_relative_files() {
+    let h = host();
+    let e = dispatch(&h, "acp_prompt", json!({"agentId": "x", "text": "  "})).unwrap_err();
+    assert_eq!(e.message, "empty prompt");
+    let e = dispatch(
+        &h,
+        "acp_prompt",
+        json!({"agentId": "x", "text": "hi", "files": ["rel/path.png"]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.message, "attached files must be absolute paths");
+}
+
+#[test]
+fn question_answers_accept_decline_and_refuse_others() {
+    use crate::acp_runtime::QuestionAnswer;
+    assert!(matches!(
+        question_answer("accept", Some(json!({"question_0": "Blue"}))),
+        Ok(QuestionAnswer::Accept(v)) if v == json!({"question_0": "Blue"})
+    ));
+    assert!(matches!(
+        question_answer("decline", None),
+        Ok(QuestionAnswer::Decline)
+    ));
+    assert!(question_answer("cancel", None)
+        .unwrap_err()
+        .contains("unknown answer action"));
+}
+
+fn host_with_board() -> TestHost {
+    use crate::tickets::db::Db;
+    use crate::tickets::fake_host::FakeHost;
+    let mut h = host();
+    let wt = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeHost::new(None, wt.path().to_path_buf()));
+    h.engine = Some(TicketEngine::new(Db::open_in_memory().unwrap(), fake));
+    std::mem::forget(wt);
+    h
+}
+
+#[test]
+fn board_commands_say_unavailable_without_an_engine() {
+    let h = host();
+    let err = dispatch(&h, "board_state", json!({"workspaceId": "p"})).unwrap_err();
+    assert_eq!(err.code, "failed");
+    assert_eq!(err.message, "the ticket board is not available");
+}
+
+#[test]
+fn ticket_create_update_delete_through_dispatch() {
+    let h = host_with_board();
+    let t = dispatch(
+        &h,
+        "ticket_create",
+        json!({"workspaceId": "p", "title": "Fix it", "description": "d", "acceptance": "a", "draft": true}),
+    )
+    .unwrap();
+    let id = t["id"].as_u64().unwrap();
+    assert_eq!(t["title"], "Fix it");
+    dispatch(
+        &h,
+        "ticket_update",
+        json!({"workspaceId": "p", "id": id, "title": "Fixed"}),
+    )
+    .unwrap();
+    let board = dispatch(&h, "board_state", json!({"workspaceId": "p"})).unwrap();
+    assert_eq!(board["isGit"], false);
+    assert_eq!(board["tickets"][0]["title"], "Fixed");
+    dispatch(&h, "ticket_delete", json!({"workspaceId": "p", "id": id})).unwrap();
+    let board = dispatch(&h, "board_state", json!({"workspaceId": "p"})).unwrap();
+    assert!(board["tickets"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn board_config_set_reports_field_errors_structurally() {
+    let h = host_with_board();
+    let err = dispatch(
+        &h,
+        "board_config_set",
+        json!({"workspaceId": "p", "partial": {"max_concurrent": "lots"}}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "validation");
+    let v: Value = serde_json::from_str(&err.message).unwrap();
+    assert!(v["errors"].as_array().is_some_and(|e| !e.is_empty()), "{v}");
+}
+
+#[test]
+fn ticket_start_reports_started_as_null() {
+    let h = host_with_board();
+    let t = dispatch(
+        &h,
+        "ticket_create",
+        json!({"workspaceId": "p", "title": "T", "description": "", "acceptance": ""}),
+    )
+    .unwrap();
+    // Not a git project: starting is refused, not a panic.
+    let err = dispatch(
+        &h,
+        "ticket_start",
+        json!({"workspaceId": "p", "id": t["id"]}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "failed");
+}
+
+#[test]
+fn board_confirms_is_empty_at_rest() {
+    let h = host_with_board();
+    assert_eq!(
+        dispatch(&h, "board_confirms", json!({})).unwrap(),
+        json!([])
+    );
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let st = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        st.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&st.stderr)
+    );
+}
+
+/// A workspace on a fresh git repo with one commit; its id.
+fn repo_workspace(h: &TestHost) -> (String, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap().keep();
+    git(&dir, &["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-q", "-m", "init"]);
+    let ws = dispatch(h, "create_workspace", json!({"name": "repo", "path": dir})).unwrap();
+    (ws["id"].as_str().unwrap().to_string(), dir)
+}
+
+#[test]
+fn every_git_command_refuses_an_unknown_workspace() {
+    let h = host();
+    for (m, extra) in [
+        ("git_status", json!({})),
+        ("git_log", json!({"limit": 5})),
+        ("git_graph", json!({"limit": 5})),
+        ("git_commit_files", json!({"hash": "x"})),
+        ("git_last_commit", json!({})),
+        ("git_undo_commit", json!({"hash": "x"})),
+        ("git_redo_commit", json!({"hash": "x"})),
+        ("git_amend", json!({"paths": [], "message": "m"})),
+        ("git_fetch", json!({})),
+        ("git_pull", json!({})),
+        ("git_delete_branch", json!({"name": "b"})),
+        ("git_delete_branches", json!({"names": []})),
+        ("git_merge_preview", json!({"source": "b"})),
+        ("git_merge_branch", json!({"source": "b"})),
+        ("git_merge_status", json!({})),
+        ("git_merge_abort", json!({})),
+        ("git_stash_list", json!({})),
+        ("git_stash_apply", json!({"hash": "x", "pop": false})),
+        ("git_stash_drop", json!({"hash": "x"})),
+        ("git_rename_branch", json!({"old": "a", "new": "b"})),
+        ("git_delete_remote_branch", json!({"name": "b"})),
+        ("git_restore_branch", json!({"name": "b", "hash": "x"})),
+        ("git_switch_branch", json!({"name": "b", "create": false})),
+        ("git_suggest_message", json!({"paths": []})),
+        ("git_file_diff", json!({"path": "a"})),
+        ("git_commit", json!({"paths": [], "message": "m"})),
+        ("git_push", json!({})),
+    ] {
+        let mut args = extra.as_object().unwrap().clone();
+        args.insert("workspaceId".into(), json!("nope"));
+        let err = dispatch(&h, m, Value::Object(args)).unwrap_err();
+        assert_eq!(err.code, "failed", "{m}");
+        assert!(
+            err.message.contains("unknown workspace"),
+            "{m}: {}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn git_status_is_null_for_a_plain_folder_and_a_branch_for_a_repo() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    assert_eq!(
+        dispatch(&h, "git_status", json!({"workspaceId": ws})).unwrap(),
+        Value::Null
+    );
+    let (id, _) = repo_workspace(&h);
+    let st = dispatch(&h, "git_status", json!({"workspaceId": id})).unwrap();
+    assert_eq!(st["branch"], "main");
+}
+
+#[test]
+fn git_commit_then_last_commit_and_log() {
+    let h = host();
+    let (id, dir) = repo_workspace(&h);
+    std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+    dispatch(
+        &h,
+        "git_commit",
+        json!({"workspaceId": id, "paths": ["b.txt"], "message": "add b"}),
+    )
+    .unwrap();
+    let last = dispatch(&h, "git_last_commit", json!({"workspaceId": id})).unwrap();
+    assert_eq!(last["subject"], "add b");
+    let log = dispatch(&h, "git_log", json!({"workspaceId": id, "limit": 5})).unwrap();
+    assert!(log["total"].is_number(), "{log}");
+}
+
+#[test]
+fn git_switch_branch_creates_and_switches() {
+    let h = host();
+    let (id, _) = repo_workspace(&h);
+    dispatch(
+        &h,
+        "git_switch_branch",
+        json!({"workspaceId": id, "name": "feature", "create": true}),
+    )
+    .unwrap();
+    let st = dispatch(&h, "git_status", json!({"workspaceId": id})).unwrap();
+    assert_eq!(st["branch"], "feature");
+}
+
+#[test]
+fn git_file_diff_shows_an_edit() {
+    let h = host();
+    let (id, dir) = repo_workspace(&h);
+    std::fs::write(dir.join("a.txt"), "a\nmore\n").unwrap();
+    let d = dispatch(
+        &h,
+        "git_file_diff",
+        json!({"workspaceId": id, "path": "a.txt"}),
+    )
+    .unwrap();
+    assert!(d.is_object(), "{d}");
+}
+
+#[derive(Default, Clone)]
+struct Collect(Arc<Mutex<Vec<u8>>>);
+impl crate::pty_stream::PtyOut for Collect {
+    fn send(&self, bytes: &[u8]) {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+    }
+}
+
+fn wait_for(what: &str, f: impl Fn() -> bool) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !f() {
+        assert!(
+            std::time::Instant::now() < end,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn attached_pane_streams_output_and_accepts_input() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let a = dispatch(
+        &h,
+        "create_agent",
+        json!({"workspaceId": ws, "kind": "shell"}),
+    )
+    .unwrap();
+    let id = a["id"].as_str().unwrap().to_string();
+    let out = Collect::default();
+    let gen = attach_pane(
+        &h,
+        AttachPaneArgs {
+            agent_id: id.clone(),
+            cols: 80,
+            rows: 24,
+        },
+        Arc::new(out.clone()),
+    )
+    .unwrap();
+    dispatch(
+        &h,
+        "resize_pane",
+        json!({"agentId": id, "cols": 100, "rows": 30}),
+    )
+    .unwrap();
+    dispatch(
+        &h,
+        "write_pane",
+        json!({"agentId": id, "data": "echo hmux-$((20+22))\n"}),
+    )
+    .unwrap();
+    wait_for("shell output", || {
+        String::from_utf8_lossy(&out.0.lock().unwrap()).contains("hmux-42")
+    });
+    dispatch(&h, "detach_pane", json!({"agentId": id, "gen": gen})).unwrap();
+    let err = dispatch(&h, "write_pane", json!({"agentId": id, "data": "x"})).unwrap_err();
+    assert!(err.message.contains("not attached"), "{}", err.message);
+}
+
+#[test]
+fn a_stale_detach_leaves_the_pane_attached() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let a = dispatch(
+        &h,
+        "create_agent",
+        json!({"workspaceId": ws, "kind": "shell"}),
+    )
+    .unwrap();
+    let id = a["id"].as_str().unwrap().to_string();
+    let args = || AttachPaneArgs {
+        agent_id: id.clone(),
+        cols: 80,
+        rows: 24,
+    };
+    let first = attach_pane(&h, args(), Arc::new(Collect::default())).unwrap();
+    let second = attach_pane(&h, args(), Arc::new(Collect::default())).unwrap();
+    assert!(second > first);
+    dispatch(&h, "detach_pane", json!({"agentId": id, "gen": first})).unwrap();
+    dispatch(&h, "write_pane", json!({"agentId": id, "data": ""})).unwrap();
+}
+
+#[test]
+fn pane_commands_refuse_an_unattached_agent() {
+    let h = host();
+    for (m, extra) in [
+        ("write_pane", json!({"data": "x"})),
+        ("resize_pane", json!({"cols": 80, "rows": 24})),
+    ] {
+        let mut args = extra.as_object().unwrap().clone();
+        args.insert("agentId".into(), json!("nope"));
+        let err = dispatch(&h, m, Value::Object(args)).unwrap_err();
+        assert!(err.message.contains("not attached"), "{m}: {}", err.message);
+    }
+}
+
+#[test]
+fn attach_pane_unknown_agent_fails() {
+    let h = host();
+    let err = attach_pane(
+        &h,
+        AttachPaneArgs {
+            agent_id: "nope".into(),
+            cols: 80,
+            rows: 24,
+        },
+        Arc::new(Collect::default()),
+    )
+    .unwrap_err();
+    assert!(!err.is_empty());
+}
+
+#[test]
+fn a_pasted_image_is_saved_under_the_data_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = save_pasted(dir.path(), "iVBORw==", "image/png").unwrap();
+    assert!(path.starts_with(dir.path().join("pasted")));
+    assert_eq!(path.extension().unwrap(), "png");
+    assert_eq!(std::fs::read(&path).unwrap(), [137, 80, 78, 71]);
+    let again = save_pasted(dir.path(), "iVBORw==", "image/jpeg").unwrap();
+    assert_ne!(again, path, "each paste its own file");
+    assert_eq!(again.extension().unwrap(), "jpg");
+    assert!(save_pasted(dir.path(), "iVBORw==", "text/html").is_err());
+    assert!(save_pasted(dir.path(), "not base64!", "image/png").is_err());
+}
+
+#[test]
+fn an_image_preview_is_a_data_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = save_pasted(dir.path(), "iVBORw==", "image/png").unwrap();
+    assert_eq!(
+        preview_data_url(&png).unwrap(),
+        "data:image/png;base64,iVBORw=="
+    );
+    let txt = dir.path().join("notes.txt");
+    std::fs::write(&txt, "hi").unwrap();
+    assert!(preview_data_url(&txt).is_err());
+    assert!(preview_data_url(&dir.path().join("gone.png")).is_err());
+}
+
+#[test]
+fn prefill_text_must_be_plain_single_line_text() {
+    assert!(validate_prefill("Tell the \"Review\" agent: ").is_ok());
+    assert!(validate_prefill("").is_err());
+    for bad in [
+        "a\nb",
+        "a\rb",
+        "a\x1bb",
+        "a\x7fb",
+        "a\u{85}b",
+        &"x".repeat(300),
+    ] {
+        assert!(validate_prefill(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn misc_commands_through_dispatch() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let e = dispatch(&h, "prefill_lead", json!({"agentId": "x", "text": "a\nb"})).unwrap_err();
+    assert_eq!(e.message, "not plain single-line text");
+    assert!(dispatch(&h, "focus_teammate", json!({"agentId": "nope"})).is_err());
+    assert!(dispatch(&h, "image_preview", json!({"path": "/nope/gone.png"})).is_err());
+    let saved = dispatch(
+        &h,
+        "save_pasted_image",
+        json!({"data": "iVBORw==", "mime": "image/png"}),
+    )
+    .unwrap();
+    assert!(std::path::Path::new(saved.as_str().unwrap()).is_file());
+    let _ = ws;
+}
+
+fn git_init(dir: &std::path::Path) {
+    let ok = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+}
+
+#[test]
+fn a_workspace_says_whether_it_is_inside_a_git_repo() {
+    let h = host();
+    let plain = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    git_init(repo.path());
+    let sub = repo.path().join("pkg");
+    std::fs::create_dir_all(&sub).unwrap();
+    for (dir, want) in [
+        (plain.path(), false),
+        (repo.path(), true),
+        (sub.as_path(), true),
+    ] {
+        let ws = dispatch(&h, "create_workspace", json!({"name": "w", "path": dir})).unwrap();
+        assert_eq!(ws["isRepo"], want, "{}", dir.display());
+    }
+    let st = dispatch(&h, "get_state", json!({})).unwrap();
+    let repos = st["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["isRepo"] == true)
+        .count();
+    assert_eq!(repos, 2);
+}
+
+#[test]
+fn fs_list_names_the_folders_in_a_directory_and_marks_repos() {
+    let h = host();
+    let d = tempfile::tempdir().unwrap();
+    for n in ["b-dir", "a-repo", ".hidden"] {
+        std::fs::create_dir_all(d.path().join(n)).unwrap();
+    }
+    std::fs::write(d.path().join("file.txt"), "x").unwrap();
+    git_init(&d.path().join("a-repo"));
+    let out = dispatch(&h, "fs_list", json!({"path": d.path()})).unwrap();
+    assert_eq!(out["path"], d.path().to_string_lossy().as_ref());
+    assert_eq!(
+        out["parent"],
+        d.path().parent().unwrap().to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        out["entries"],
+        json!([
+            {"name": "a-repo", "isRepo": true},
+            {"name": "b-dir", "isRepo": false},
+        ])
+    );
+}
+
+#[test]
+fn fs_list_refuses_files_and_missing_paths_and_defaults_to_home() {
+    let h = host();
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("f");
+    std::fs::write(&file, "x").unwrap();
+    for bad in [
+        file.to_string_lossy().into_owned(),
+        d.path().join("nope").to_string_lossy().into_owned(),
+        "relative/path".to_string(),
+    ] {
+        let e = dispatch(&h, "fs_list", json!({"path": bad})).unwrap_err();
+        assert_eq!(e.code, "failed", "{bad}");
+    }
+    let home = dispatch(&h, "fs_list", json!({"path": ""})).unwrap();
+    assert!(home["path"].as_str().unwrap().starts_with('/'));
+}

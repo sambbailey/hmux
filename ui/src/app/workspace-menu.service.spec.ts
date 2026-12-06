@@ -77,6 +77,59 @@ describe('WorkspaceMenuService', () => {
     expect(calls).toEqual(['reveal']);
   });
 
+  it('a remote workspace has no Reveal (its folder is on another machine)', async () => {
+    const calls: string[] = [];
+    await new WorkspaceMenuService().open({ ...ws([]), connectionId: 'r1' }, {
+      rename: () => calls.push('rename'),
+      reveal: () => calls.push('reveal'),
+      remove: () => calls.push('remove'),
+    });
+    expect(menu.items.map((i) => i.text ?? i.item)).toEqual(['Rename…', 'Separator', 'Remove Project…']);
+  });
+
+  it("a remote's Home has nothing to offer, so no menu opens", async () => {
+    await new WorkspaceMenuService().open({ ...ws([]), isHome: true, connectionId: 'r1' }, {
+      rename: () => {},
+      reveal: () => {},
+      remove: () => {},
+    });
+    expect(menu.popup).not.toHaveBeenCalled();
+  });
+
+  it('a plain folder can enable the board; a repo or an unknown one cannot', async () => {
+    const calls: string[] = [];
+    const h = {
+      rename: () => {},
+      reveal: () => {},
+      remove: () => {},
+      enableBoard: () => calls.push('enable'),
+    };
+    await new WorkspaceMenuService().open({ ...ws([]), isRepo: false }, h);
+    expect(menu.items.map((i) => i.text ?? i.item)).toEqual([
+      'Rename…',
+      'Reveal in Finder',
+      'Enable Board (git init)…',
+      'Separator',
+      'Remove Project…',
+    ]);
+    menu.items[2].action();
+    expect(calls).toEqual(['enable']);
+    for (const isRepo of [true, undefined]) {
+      await new WorkspaceMenuService().open({ ...ws([]), isRepo }, h);
+      expect(menu.items.map((i) => i.text ?? i.item)).not.toContain('Enable Board (git init)…');
+    }
+  });
+
+  it('asks before turning a folder into a git repo, and says what that does', async () => {
+    ask.mockResolvedValueOnce(false);
+    const svc = new WorkspaceMenuService();
+    expect(await svc.confirmGitInit({ ...ws([]), isRepo: false })).toBe(false);
+    const msg = String(ask.mock.calls[0][0]);
+    expect(msg).toContain('git init');
+    expect(msg).toContain('Remux');
+    expect(msg).toContain('first commit');
+  });
+
   it('closes resources when popup fails', async () => {
     menu.popup.mockImplementationOnce(async () => {
       throw new Error('boom');

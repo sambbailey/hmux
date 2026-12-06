@@ -4,16 +4,16 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
+use crate::host::Host;
 use hmux_core::flavor::Flavor;
 use hmux_core::store::Status;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
 
 use super::launch::{adapter_spec, dev_override_for, LaunchInputs, ADAPTER_OVERRIDE_ENV};
 use super::{AcpCommand, AcpConfigOption, AcpQueued, AcpSink, AcpTabState, Launcher, Spawned};
 use crate::eventlog;
 use crate::hooks_runtime::{AppSink, EventSink};
-use crate::tickets::engine::{AgentEvent, TicketEngine};
+use crate::tickets::engine::AgentEvent;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,109 +64,100 @@ pub struct AcpConfigEvent {
 }
 
 /// Emits `acp-blocks`, `acp-state`, `acp-commands`, `acp-config` and `agent-status`.
-pub struct AppAcpSink(pub AppHandle);
+pub struct AppAcpSink<H: Host>(pub H);
 
-impl AppAcpSink {
+impl<H: Host> AppAcpSink<H> {
+    fn emit<S: Serialize>(&self, event: &str, payload: S) {
+        match serde_json::to_value(payload) {
+            Ok(v) => self.0.emit(event, v),
+            Err(e) => eventlog::log(format!("emit {event} failed: {e}")),
+        }
+    }
+
     /// Tell the ticket board (if running) about a tab event; it ignores tabs without a run.
     fn ticket_event(&self, agent_id: &str, ev: AgentEvent) {
-        if let Some(engine) = self.0.try_state::<TicketEngine>() {
+        if let Some(engine) = self.0.ticket_engine() {
             engine.on_agent_event(agent_id, ev);
         }
     }
 
     /// The tab's turn was stopped or the tab is gone: its board confirms end.
     fn cancel_confirms(&self, agent_id: &str) {
-        if let Some(engine) = self.0.try_state::<TicketEngine>() {
+        if let Some(engine) = self.0.ticket_engine() {
             engine.cancel_confirms(agent_id);
         }
     }
 }
 
-impl AcpSink for AppAcpSink {
+impl<H: Host> AcpSink for AppAcpSink<H> {
     fn blocks_changed(&self, agent_id: &str, from: usize) {
-        if let Err(e) = self.0.emit(
+        self.emit(
             "acp-blocks",
             AcpBlocksEvent {
                 agent_id: agent_id.into(),
                 from,
             },
-        ) {
-            eventlog::log(format!("emit acp-blocks failed: {e}"));
-        }
+        );
     }
     fn state_changed(&self, agent_id: &str, state: &AcpTabState) {
-        if let Err(e) = self.0.emit(
+        self.emit(
             "acp-state",
             AcpStateEvent {
                 agent_id: agent_id.into(),
                 state: state.clone(),
             },
-        ) {
-            eventlog::log(format!("emit acp-state failed: {e}"));
-        }
+        );
     }
     fn commands_changed(&self, agent_id: &str, commands: &[AcpCommand]) {
-        if let Err(e) = self.0.emit(
+        self.emit(
             "acp-commands",
             AcpCommandsEvent {
                 agent_id: agent_id.into(),
                 commands: commands.to_vec(),
             },
-        ) {
-            eventlog::log(format!("emit acp-commands failed: {e}"));
-        }
+        );
     }
     fn config_changed(&self, agent_id: &str, options: &[AcpConfigOption]) {
-        if let Err(e) = self.0.emit(
+        self.emit(
             "acp-config",
             AcpConfigEvent {
                 agent_id: agent_id.into(),
                 options: options.to_vec(),
             },
-        ) {
-            eventlog::log(format!("emit acp-config failed: {e}"));
-        }
+        );
     }
     fn config_error(&self, agent_id: &str, message: &str) {
-        if let Err(e) = self.0.emit(
+        self.emit(
             "acp-config-error",
             AcpConfigErrorEvent {
                 agent_id: agent_id.into(),
                 message: message.into(),
             },
-        ) {
-            eventlog::log(format!("emit acp-config-error failed: {e}"));
-        }
+        );
     }
     fn notice(&self, agent_id: &str, message: &str) {
-        if let Err(e) = self.0.emit(
+        self.emit(
             "acp-notice",
             AcpConfigErrorEvent {
                 agent_id: agent_id.into(),
                 message: message.into(),
             },
-        ) {
-            eventlog::log(format!("emit acp-notice failed: {e}"));
-        }
+        );
     }
     fn context_changed(&self, ev: crate::agent_model::AgentModelEvent) {
-        if let Err(e) = self.0.emit("agent-model", ev) {
-            eventlog::log(format!("emit agent-model failed: {e}"));
-        }
+        self.emit("agent-model", ev);
     }
     fn agent_status(&self, agent_id: &str, status: Status) {
         AppSink(self.0.clone()).agent_status(agent_id, status, false);
     }
     fn queue_changed(&self, agent_id: &str, queue: &[AcpQueued]) {
-        if let Err(e) = self.0.emit(
+        self.emit(
             "acp-queue",
             AcpQueueEvent {
                 agent_id: agent_id.into(),
                 queue: queue.to_vec(),
             },
-        ) {
-            eventlog::log(format!("emit acp-queue failed: {e}"));
-        }
+        );
     }
     fn agent_toast(&self, event: crate::hooks_runtime::AgentToastEvent) {
         AppSink(self.0.clone()).agent_toast(event);
@@ -198,29 +189,23 @@ impl AcpSink for AppAcpSink {
         );
     }
     fn subagents_changed(&self, lead_id: &str) {
-        if let Err(e) = self.0.emit(
+        self.emit(
             "acp-subagents",
             AcpSubagentsEvent {
                 agent_id: lead_id.into(),
             },
-        ) {
-            eventlog::log(format!("emit acp-subagents failed: {e}"));
-        }
+        );
     }
     fn bg_tasks_changed(&self, agent_id: &str) {
-        if let Err(e) = self.0.emit(
+        self.emit(
             "acp-bg-tasks",
             AcpSubagentsEvent {
                 agent_id: agent_id.into(),
             },
-        ) {
-            eventlog::log(format!("emit acp-bg-tasks failed: {e}"));
-        }
+        );
     }
     fn settings_changed(&self, settings: &hmux_core::settings::Settings) {
-        if let Err(e) = self.0.emit("settings-changed", settings.clone()) {
-            eventlog::log(format!("emit settings-changed failed: {e}"));
-        }
+        self.emit("settings-changed", settings);
     }
 }
 

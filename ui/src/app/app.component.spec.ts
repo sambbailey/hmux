@@ -1,5 +1,6 @@
+import { RemotesService } from './remotes.service';
 import { TestBed } from '@angular/core/testing';
-import { Component, input, output } from '@angular/core';
+import { Component, input, output, signal } from '@angular/core';
 import { AppComponent, tildePath } from './app.component';
 import { AgentKind, HmuxApi, StateDto } from './api.service';
 import { TerminalPaneComponent } from './terminal-pane.component';
@@ -47,6 +48,7 @@ let menu: {
 let wsMenu: {
   open: ReturnType<typeof vi.fn>;
   confirmRemove: ReturnType<typeof vi.fn>;
+  confirmGitInit: ReturnType<typeof vi.fn>;
   handlers?: WorkspaceMenuHandlers;
 };
 
@@ -71,6 +73,7 @@ function setup(
       wsMenu.handlers = h;
     }),
     confirmRemove: vi.fn(async () => confirm),
+    confirmGitInit: vi.fn(async () => confirm),
   };
   const api = {
     selectWorkspace: vi.fn(async () => {}),
@@ -129,10 +132,15 @@ function setup(
     focusTeammate: vi.fn(async () => {}),
     onWorkspacesChanged: async (cb: any) => ((handlers['wsChanged'] = cb), () => {}),
     onWorkspaceRemoved: async (cb: any) => ((handlers['wsRemoved'] = cb), () => {}),
+    onResync: async (cb: any) => ((handlers['resync'] = cb), () => {}),
+    onRemoteBanner: async (cb: any) => ((handlers['remoteBanner'] = cb), () => {}),
+    showBanner: vi.fn(async () => {}),
   };
+  const remotesStub = { init: async () => {}, remotes: signal<unknown[]>([]), status: signal<Record<string, unknown>>({}) };
   TestBed.configureTestingModule({
     providers: [
       { provide: HmuxApi, useValue: api },
+      { provide: RemotesService, useValue: remotesStub },
       { provide: AgentMenuService, useValue: menu },
       { provide: WorkspaceMenuService, useValue: wsMenu },
     ],
@@ -145,7 +153,7 @@ function setup(
     remove: { imports: [TerminalPaneComponent] },
     add: { imports: [StubPane] },
   });
-  return Object.assign(handlers, { api });
+  return Object.assign(handlers, { api, remotes: remotesStub });
 }
 
 const twoAgents: StateDto = {
@@ -2935,6 +2943,26 @@ describe('AppComponent', () => {
       expect(tiles(f).length).toBe(1);
     });
 
+    it('add_project_on_a_remote_browses_there_and_creates_on_that_connection', async () => {
+      const created = { id: 'wr', name: 'api', path: '/home/dev/api', agents: [], lastAgentId: null };
+      const createWorkspace = vi.fn(async () => created);
+      const h = setup(three, { createWorkspace, fsList: vi.fn(async () => ({ path: '/home/dev', parent: '/home', entries: [] })) });
+      h.remotes.remotes.set([{ id: 'r1', name: 'Box', sshHost: 'box', daemonPort: 7777 }]);
+      const f = await render();
+      await f.componentInstance.addWorkspace('r1');
+      await settle(f);
+      const el = f.nativeElement as HTMLElement;
+      expect(h.api.pickFolder).not.toHaveBeenCalled();
+      expect(el.querySelector('hmx-remote-folder-dialog')).not.toBeNull();
+      const choose = Array.from(el.querySelectorAll('hmx-remote-folder-dialog button')).find((b) => b.textContent!.trim() === 'Choose this folder') as HTMLButtonElement;
+      choose.click();
+      await settle(f);
+      expect(createWorkspace).toHaveBeenCalledWith('', '/home/dev', 'r1');
+      expect(el.querySelector('hmx-remote-folder-dialog')).toBeNull();
+      expect(f.componentInstance.selectedWorkspaceId()).toBe('wr');
+      expect(f.componentInstance.workspaces().find((w) => w.id === 'wr')?.connectionId).toBe('r1');
+    });
+
     it('choose_folder_cancel_does_nothing', async () => {
       const createWorkspace = vi.fn(async () => ({}));
       const h = setup({ workspaces: [], selectedWorkspaceId: null }, { createWorkspace });
@@ -3063,6 +3091,24 @@ describe('AppComponent', () => {
       expect(b1b?.status).toBe('idle');
     });
 
+    it('a_link_resync_refetches_the_state', async () => {
+      const getState = vi.fn(async () => three);
+      const h = setup(three, { getState });
+      const f = await render();
+      const before = getState.mock.calls.length;
+      h['resync']({});
+      await settle(f);
+      expect(getState.mock.calls.length).toBe(before + 1);
+    });
+
+    it('a_remote_banner_is_shown_by_this_machine', async () => {
+      const h = setup(three, {});
+      await render();
+      const b = { agentId: 'b1', title: 'Done', body: 'built', sound: true };
+      h['remoteBanner'](b);
+      expect(h.api.showBanner).toHaveBeenCalledWith(b);
+    });
+
     it('remove_workspace_cancelled_keeps_it', async () => {
       const h = setup(three, {}, false);
       const f = await render();
@@ -3102,6 +3148,32 @@ describe('AppComponent', () => {
       wsMenu.handlers!.reveal();
       await settle(f);
       expect(h.api.revealWorkspace).toHaveBeenCalledWith('w3');
+    });
+
+    it('enable_board_asks_then_runs_git_init_and_refetches', async () => {
+      const getState = vi.fn(async () => three);
+      const boardGitInit = vi.fn(async () => {});
+      setup(three, { getState, boardGitInit });
+      const f = await render();
+      tiles(f)[2].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      const before = getState.mock.calls.length;
+      wsMenu.handlers!.enableBoard!();
+      await settle(f);
+      expect(wsMenu.confirmGitInit).toHaveBeenCalledWith(expect.objectContaining({ id: 'w3' }));
+      expect(boardGitInit).toHaveBeenCalledWith('w3');
+      expect(getState.mock.calls.length).toBe(before + 1);
+    });
+
+    it('enable_board_declined_does_nothing', async () => {
+      const boardGitInit = vi.fn(async () => {});
+      setup(three, { boardGitInit }, false);
+      const f = await render();
+      tiles(f)[2].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      wsMenu.handlers!.enableBoard!();
+      await settle(f);
+      expect(boardGitInit).not.toHaveBeenCalled();
     });
 
     it('rename_workspace_inline', async () => {

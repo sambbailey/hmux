@@ -1,0 +1,42 @@
+//! The hmux runtime: agents, Claude (ACP) tabs, tickets and the board, git,
+//! usage. It has no UI toolkit dependency; the desktop app and the daemon
+//! host it through the [`host::Host`] trait.
+
+use hmux_core::flavor::Flavor;
+
+#[cfg(all(feature = "dev", feature = "qa"))]
+compile_error!("features `dev` and `qa` are mutually exclusive");
+
+/// This build's flavour: cargo feature `dev` → hmux Dev, `qa` → hmux QA, else prod.
+pub const FLAVOR: Flavor = if cfg!(feature = "qa") {
+    Flavor::Qa
+} else if cfg!(feature = "dev") {
+    Flavor::Dev
+} else {
+    Flavor::Prod
+};
+
+pub mod acp_runtime;
+pub mod agent_model;
+pub mod api;
+pub mod app_state;
+pub mod boot;
+pub mod claude_skill_setup;
+pub mod cli_link;
+pub mod dto;
+pub mod eventlog;
+pub mod git_panel;
+pub mod hooks_runtime;
+pub mod hooks_setup;
+pub mod host;
+pub mod notify;
+pub mod pty_stream;
+pub mod statusline_setup;
+pub mod subagent_transcript;
+pub mod subagents_runtime;
+pub mod tab_mcp;
+pub mod teams_runtime;
+pub mod term_ops;
+pub mod tickets;
+pub mod usage_history;
+pub mod usage_poller;

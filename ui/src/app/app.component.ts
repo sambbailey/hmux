@@ -14,6 +14,9 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { RemotesService } from './remotes.service';
+import { RemoteFolderDialogComponent } from './remote-folder-dialog.component';
+import { RemoteChip } from './project-menu.component';
 import { AcpSubagentDto, AgentDto, AgentKind, AgentToastEvent, GroupDto, HmuxApi, LayoutNode, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
@@ -80,7 +83,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, NotificationsComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, NotificationsComponent, RemoteFolderDialogComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   template: `
     @if (mac || workspace()) {
@@ -103,7 +106,8 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
               [workspaces]="workspaces()"
               [selectedId]="w.id"
               (select)="pickWorkspace($event)"
-              (add)="addWorkspace()"
+              [remotes]="remoteChips()"
+              (add)="addWorkspace($event)"
               (contextMenu)="openWorkspaceMenu($event)"
             />
           }
@@ -555,6 +559,14 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
             <hmx-git-view [workspaceId]="k" [refresh]="gitTick()" [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null" (closed)="closeGit()" (changed)="gitTick.set(gitTick() + 1)" (openTicket)="openTicket(k, $event)" />
           }
         }
+        @if (folderBrowser(); as fb) {
+          <hmx-remote-folder-dialog
+            [connectionId]="fb.id"
+            [remoteName]="fb.name"
+            (chosen)="addRemoteWorkspace(fb.id, $event)"
+            (cancelled)="folderBrowser.set(null)"
+          />
+        }
         @if (settingsOpen()) {
           <hmx-settings-panel
             [settings]="settings()"
@@ -799,6 +811,13 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
 })
 export class AppComponent implements OnInit, OnDestroy {
   private readonly api = inject(HmuxApi);
+  private readonly remotes = inject(RemotesService);
+  /** Remotes as the project menu shows them. */
+  protected readonly remoteChips = computed<RemoteChip[]>(() =>
+    this.remotes.remotes().map((r) => ({ id: r.id, name: r.name, state: this.remotes.status()[r.id]?.state ?? 'reconnecting' })),
+  );
+  /** The remote whose folder browser is open. */
+  protected readonly folderBrowser = signal<{ id: string; name: string } | null>(null);
   /** Background tasks of the Claude tabs (badge, status line, panel). */
   protected readonly bg = inject(BgTasks);
   protected readonly paneLoading = inject(PaneLoading);
@@ -1167,6 +1186,7 @@ export class AppComponent implements OnInit, OnDestroy {
   async ngOnInit(): Promise<void> {
     // Capture phase: runs before xterm's textarea handlers see the key.
     window.addEventListener('keydown', this.onKeydown, true);
+    void this.remotes.init();
     const subs = await Promise.all([
       this.api.onAgentStatus((e) => this.setStatus(e.agentId, e.status, e.claudeActive)),
       this.api.onFocusAgent((e) => this.focusAgent(e.agentId)),
@@ -1190,6 +1210,10 @@ export class AppComponent implements OnInit, OnDestroy {
       this.api.onSubagentsChanged((e) => this.patchAgent(e.agentId, { subagents: e.subagents })),
       this.api.onAcpSubagents((e) => void this.refreshSubs(e.agentId)),
       this.api.onWorkspacesChanged(() => void this.refetch()),
+      // A remote came up, went away or reconnected: events may have been missed.
+      this.api.onResync(() => void this.refetch()),
+      // A remote's alert: its machine has no screen, so this one shows the banner.
+      this.api.onRemoteBanner((b) => void this.api.showBanner(b).catch(() => {})),
       this.api.onFileDrop((e) => this.onFileDrop(e)),
       this.api.onWorkspaceRemoved((e) => this.dropWorkspace(e.workspaceId)),
       this.api.onSettingsChanged((s) => this.settings.set(s)),
@@ -1760,8 +1784,14 @@ export class AppComponent implements OnInit, OnDestroy {
       .catch((e: unknown) => this.error.set(`Could not switch project: ${errText(e)}`));
   }
 
-  /** "Add project…" and the first-run card: pick a folder, add it (or find it) and show it. */
-  async addWorkspace(): Promise<void> {
+  /** "Add project…" and the first-run card: pick a folder, add it (or find it) and show it.
+   *  With a remote's id the folder is chosen on that machine instead. */
+  async addWorkspace(remoteId: string | null = null): Promise<void> {
+    if (remoteId) {
+      const r = this.remotes.remotes().find((x) => x.id === remoteId);
+      if (r) this.folderBrowser.set({ id: r.id, name: r.name });
+      return;
+    }
     let path: string | null;
     let ws: WorkspaceDto;
     try {
@@ -1772,6 +1802,23 @@ export class AppComponent implements OnInit, OnDestroy {
       this.error.set(`Could not add project: ${errText(e)}`);
       return;
     }
+    this.showAdded(ws);
+  }
+
+  /** The remote folder browser chose `path` on remote `id`. */
+  async addRemoteWorkspace(id: string, path: string): Promise<void> {
+    this.folderBrowser.set(null);
+    let ws: WorkspaceDto;
+    try {
+      ws = await this.api.createWorkspace('', path, id);
+    } catch (e) {
+      this.error.set(`Could not add project: ${errText(e)}`);
+      return;
+    }
+    this.showAdded({ ...ws, connectionId: id });
+  }
+
+  private showAdded(ws: WorkspaceDto): void {
     this.error.set(null);
     this.settingsOpen.set(false);
     const added = { ...ws, agents: ws.agents ?? [] };
@@ -1793,8 +1840,21 @@ export class AppComponent implements OnInit, OnDestroy {
             .revealWorkspace(ws.id)
             .catch((e: unknown) => this.error.set(`Could not reveal project: ${errText(e)}`)),
         remove: () => void this.removeWorkspace(ws.id),
+        enableBoard: () => void this.enableBoard(ws),
       })
       .catch((e: unknown) => this.error.set(`Could not open menu: ${errText(e)}`));
+  }
+
+  /** A plain folder becomes a repo (after asking), so it gets the board and git panel. */
+  private async enableBoard(ws: WorkspaceDto): Promise<void> {
+    if (!(await this.wsMenu.confirmGitInit(ws))) return;
+    try {
+      await this.api.boardGitInit(ws.id);
+    } catch (e) {
+      this.error.set(`Could not enable the board: ${errText(e)}`);
+      return;
+    }
+    await this.refetch();
   }
 
   async removeWorkspace(id: string): Promise<void> {

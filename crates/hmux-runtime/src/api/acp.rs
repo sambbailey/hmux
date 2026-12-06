@@ -1,0 +1,332 @@
+//! Claude (ACP) tab commands.
+
+use hmux_core::ids::{AgentId, WorkspaceId};
+use serde::{Deserialize, Serialize};
+
+use crate::acp_runtime::{
+    bg_tasks::BgTask, AcpCommand, AcpConfigOption, AcpQueued, AcpRuntime, AcpTabState, ChatBlock,
+    QuestionAnswer,
+};
+use crate::app_state::{lock, AppState};
+use crate::dto::{AcpSubagentDto, AgentDto, TeamTaskDto};
+use crate::host::Host;
+
+use super::AgentIdArgs;
+
+fn acp(state: &AppState) -> Result<&AcpRuntime, String> {
+    state
+        .acp
+        .get()
+        .ok_or_else(|| "Claude tabs are not ready".to_string())
+}
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptArgs {
+    pub agent_id: String,
+    pub text: String,
+    pub files: Option<Vec<String>>,
+}
+
+/// Send a prompt (and attached files) to a Claude (ACP) tab, starting its
+/// adapter if needed.
+pub fn acp_prompt<H: Host>(host: &H, a: PromptArgs) -> Result<(), String> {
+    let files = a.files.unwrap_or_default();
+    if a.text.trim().is_empty() && files.is_empty() {
+        return Err("empty prompt".into());
+    }
+    if files.iter().any(|f| !std::path::Path::new(f).is_absolute()) {
+        return Err("attached files must be absolute paths".into());
+    }
+    // The owner typing in a Blocked ticket's tab answers / resumes it. Only this
+    // command (typed messages) tells the board; the engine's own prompts don't.
+    if let Some(engine) = host.ticket_engine() {
+        engine.on_owner_message(&a.agent_id, a.text.trim());
+    }
+    acp(host.state())?
+        .prompt_with_files(&a.agent_id, a.text.trim(), &files)
+        .map_err(err)
+}
+
+/// The text of a Claude tab's newest assistant message.
+pub fn acp_last_reply<H: Host>(host: &H, a: AgentIdArgs) -> Result<Option<String>, String> {
+    Ok(acp(host.state())?.last_reply(&a.agent_id))
+}
+
+/// Skip the auto-compact after this Claude tab's next turn (a handoff brief).
+pub fn acp_hold_auto_compact<H: Host>(host: &H, a: AgentIdArgs) -> Result<(), String> {
+    acp(host.state())?.hold_auto_compact(&a.agent_id);
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RolloverArgs {
+    pub agent_id: String,
+    pub brief: String,
+}
+
+/// Replace a Claude tab's session with a fresh one seeded with `brief`.
+pub fn acp_rollover<H: Host>(host: &H, a: RolloverArgs) -> Result<(), String> {
+    acp(host.state())?
+        .rollover(&a.agent_id, &a.brief)
+        .map_err(err)
+}
+
+/// Cancel a Claude tab's running turn.
+pub fn acp_cancel<H: Host>(host: &H, a: AgentIdArgs) -> Result<(), String> {
+    acp(host.state())?.cancel(&a.agent_id);
+    Ok(())
+}
+
+/// Messages typed while a Claude tab was busy, waiting for the turn to end.
+pub fn acp_queue<H: Host>(host: &H, a: AgentIdArgs) -> Result<Vec<AcpQueued>, String> {
+    Ok(acp(host.state())?.queue(&a.agent_id))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedArgs {
+    pub agent_id: String,
+    pub id: u64,
+}
+
+/// Take a queued message out (to edit or drop it); `null` if it already went.
+pub fn acp_unqueue<H: Host>(host: &H, a: QueuedArgs) -> Result<Option<AcpQueued>, String> {
+    Ok(acp(host.state())?.unqueue(&a.agent_id, a.id))
+}
+
+/// Send a queued message now: stops the running turn, then sends it.
+pub fn acp_send_now<H: Host>(host: &H, a: QueuedArgs) -> Result<(), String> {
+    acp(host.state())?.send_now(&a.agent_id, a.id).map_err(err)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionArgs {
+    pub agent_id: String,
+    pub request_id: String,
+    pub option_id: String,
+}
+
+/// Answer a Claude tab's open permission request.
+pub fn acp_permission<H: Host>(host: &H, a: PermissionArgs) -> Result<(), String> {
+    acp(host.state())?
+        .answer_permission(&a.agent_id, &a.request_id, &a.option_id)
+        .map_err(err)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerQuestionArgs {
+    pub agent_id: String,
+    pub request_id: String,
+    pub action: String,
+    pub content: Option<serde_json::Value>,
+}
+
+/// Answer a Claude tab's open question card: `accept` with the filled
+/// fields, or `decline` (skipped).
+pub fn acp_answer_question<H: Host>(host: &H, a: AnswerQuestionArgs) -> Result<(), String> {
+    let answer = question_answer(&a.action, a.content)?;
+    acp(host.state())?
+        .answer_question(&a.agent_id, &a.request_id, answer)
+        .map_err(err)
+}
+
+pub fn question_answer(
+    action: &str,
+    content: Option<serde_json::Value>,
+) -> Result<QuestionAnswer, String> {
+    match action {
+        "accept" => Ok(QuestionAnswer::Accept(
+            content.unwrap_or(serde_json::Value::Null),
+        )),
+        "decline" => Ok(QuestionAnswer::Decline),
+        other => Err(format!("unknown answer action {other:?}")),
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct AcpBlocksDto {
+    pub blocks: Vec<ChatBlock>,
+    pub next: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlocksArgs {
+    pub agent_id: String,
+    pub from: usize,
+}
+
+/// A Claude tab's conversation from block `from`.
+pub fn acp_blocks<H: Host>(host: &H, a: BlocksArgs) -> Result<AcpBlocksDto, String> {
+    let (blocks, next) = acp(host.state())?.blocks_page(&a.agent_id, a.from);
+    Ok(AcpBlocksDto { blocks, next })
+}
+
+/// Load a Claude tab's stored conversation without a prompt (opened after a
+/// relaunch); false when there is nothing to resume or it already runs.
+pub fn acp_resume<H: Host>(host: &H, a: AgentIdArgs) -> Result<bool, String> {
+    Ok(acp(host.state())?.resume(&a.agent_id))
+}
+
+/// The subagents of a Claude tab, oldest first.
+pub fn acp_subagents<H: Host>(host: &H, a: AgentIdArgs) -> Result<Vec<AcpSubagentDto>, String> {
+    let state = host.state();
+    let infos = acp(state)?.subagents(&a.agent_id);
+    let store = lock(&state.store);
+    Ok(infos
+        .iter()
+        .filter_map(|i| {
+            store
+                .agent(&AgentId(i.id.clone()))
+                .map(|ag| AcpSubagentDto::of(i, ag))
+        })
+        .collect())
+}
+
+/// A Claude tab's background tasks, oldest first.
+pub fn acp_bg_tasks<H: Host>(host: &H, a: AgentIdArgs) -> Result<Vec<BgTask>, String> {
+    Ok(acp(host.state())?.bg_tasks(&a.agent_id))
+}
+
+/// Output of a background task from byte `from_offset`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BgOutputDto {
+    pub text: String,
+    pub offset: u64,
+    /// Earlier output was left out (a long log is read from its end).
+    pub skipped: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BgOutputArgs {
+    pub agent_id: String,
+    pub task_id: String,
+    pub from_offset: u64,
+}
+
+pub fn acp_bg_task_output<H: Host>(host: &H, a: BgOutputArgs) -> Result<BgOutputDto, String> {
+    let (text, offset, skipped) =
+        acp(host.state())?.bg_task_output(&a.agent_id, &a.task_id, a.from_offset)?;
+    Ok(BgOutputDto {
+        text,
+        offset,
+        skipped,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BgStopArgs {
+    pub agent_id: String,
+    pub task_id: String,
+}
+
+/// Stop a running background task.
+pub fn acp_bg_task_stop<H: Host>(host: &H, a: BgStopArgs) -> Result<(), String> {
+    acp(host.state())?.stop_bg_task(&a.agent_id, &a.task_id)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveSubagentArgs {
+    pub lead_id: String,
+    pub who: String,
+}
+
+/// Delete one of a Claude tab's subagents (by id or name); the lead is told.
+pub fn acp_remove_subagent<H: Host>(host: &H, a: RemoveSubagentArgs) -> Result<(), String> {
+    acp(host.state())?
+        .remove_by_owner(&a.lead_id, &a.who)
+        .map_err(err)
+}
+
+/// The shared task list of the team a Claude tab leads (or belongs to).
+pub fn acp_team_tasks<H: Host>(host: &H, a: AgentIdArgs) -> Result<Vec<TeamTaskDto>, String> {
+    Ok(acp(host.state())?
+        .team_tasks(&a.agent_id)
+        .map_err(err)?
+        .into_iter()
+        .map(TeamTaskDto::from)
+        .collect())
+}
+
+/// A Claude tab's state.
+pub fn acp_state<H: Host>(host: &H, a: AgentIdArgs) -> Result<AcpTabState, String> {
+    Ok(acp(host.state())?.state(&a.agent_id))
+}
+
+/// Start a Claude tab over: end its adapter and load the stored session again.
+pub fn acp_reload<H: Host>(host: &H, a: AgentIdArgs) -> Result<(), String> {
+    acp(host.state())?.reload(&a.agent_id);
+    Ok(())
+}
+
+/// The slash commands a Claude tab's adapter advertised.
+pub fn acp_commands<H: Host>(host: &H, a: AgentIdArgs) -> Result<Vec<AcpCommand>, String> {
+    Ok(acp(host.state())?.commands(&a.agent_id))
+}
+
+/// The session config options (model, effort, ...) a Claude tab's adapter reported.
+pub fn acp_config<H: Host>(host: &H, a: AgentIdArgs) -> Result<Vec<AcpConfigOption>, String> {
+    Ok(acp(host.state())?.config(&a.agent_id))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetConfigArgs {
+    pub agent_id: String,
+    pub config_id: String,
+    pub value: String,
+}
+
+/// Set a Claude tab's config option (model, effort); only while the tab is idle.
+pub fn acp_set_config<H: Host>(host: &H, a: SetConfigArgs) -> Result<(), String> {
+    acp(host.state())?
+        .set_config(&a.agent_id, &a.config_id, &a.value)
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginArgs {
+    pub workspace_id: String,
+    pub acp_agent: Option<String>,
+}
+
+/// Open a Terminal tab running the user's Claude Code (or `cursor-agent login`) so they can log in.
+pub fn acp_login<H: Host>(host: &H, a: LoginArgs) -> Result<AgentDto, String> {
+    let state = host.state();
+    let path = hmux_core::paths::login_path();
+    if a.acp_agent.as_deref() == Some("cursor") {
+        let bin = crate::acp_runtime::launch::find_cursor_agent(
+            Some(std::ffi::OsStr::new(&path)),
+            dirs::home_dir().as_deref(),
+        )
+        .ok_or_else(|| "cursor-agent isn't installed".to_string())?;
+        let id = state
+            .open_cursor_login(&WorkspaceId(a.workspace_id), &bin)
+            .map_err(|e| format!("{e:#}"))?;
+        let store = lock(&state.store);
+        return Ok(AgentDto::from(store.agent(&id).expect("just added")));
+    }
+    let claude = crate::acp_runtime::launch::find_claude(
+        Some(std::ffi::OsStr::new(&path)),
+        dirs::home_dir().as_deref(),
+    )
+    .ok_or_else(|| "Claude Code isn't installed".to_string())?;
+    let id = state
+        .open_claude_login(&WorkspaceId(a.workspace_id), &claude)
+        .map_err(|e| format!("{e:#}"))?;
+    let store = lock(&state.store);
+    Ok(AgentDto::from(store.agent(&id).expect("just added")))
+}

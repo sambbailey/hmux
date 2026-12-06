@@ -1,0 +1,240 @@
+//! The real `hmux-daemon` binary over a loopback socket: terminal agents,
+//! reconnects and a daemon restart. HOME, data dir and tmux socket are private
+//! to each run, so the user's Claude settings and agents are never touched.
+
+use std::io::{BufRead, BufReader};
+use std::net::{SocketAddr, TcpStream};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use hmux_daemon::protocol::{split_pty_frame, ClientFrame, ServerFrame, PROTOCOL_VERSION};
+use serde_json::{json, Value};
+use tungstenite::{Message, WebSocket};
+
+struct Daemon {
+    child: Child,
+    addr: SocketAddr,
+}
+
+impl Daemon {
+    fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+struct Env {
+    dir: tempfile::TempDir,
+    socket: String,
+}
+
+impl Env {
+    fn new() -> Env {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        Env {
+            dir: tempfile::tempdir().unwrap(),
+            socket: format!(
+                "hmux-e2e-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            ),
+        }
+    }
+
+    fn home(&self) -> std::path::PathBuf {
+        let h = self.dir.path().join("home");
+        std::fs::create_dir_all(&h).unwrap();
+        h
+    }
+
+    fn data(&self) -> std::path::PathBuf {
+        self.dir.path().join("data")
+    }
+
+    fn token(&self) -> String {
+        std::fs::read_to_string(self.data().join("daemon-token"))
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    fn start(&self) -> Daemon {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hmux-daemon"))
+            .args(["serve", "--port", "0", "--data-dir"])
+            .arg(self.data())
+            .env("HOME", self.home())
+            .env("HMUX_TMUX_SOCKET", &self.socket)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let first = lines.next().expect("daemon printed nothing").unwrap();
+        let addr = first
+            .strip_prefix("listening ")
+            .unwrap_or_else(|| panic!("unexpected first line {first:?}"))
+            .parse()
+            .unwrap();
+        // Keep draining so the daemon never blocks on a full pipe.
+        std::thread::spawn(move || for _ in lines {});
+        Daemon { child, addr }
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = Command::new("tmux")
+            .args(["-L", &self.socket, "kill-server"])
+            .output();
+    }
+}
+
+struct Client {
+    ws: WebSocket<TcpStream>,
+}
+
+impl Client {
+    fn connect(addr: SocketAddr, token: &str) -> Client {
+        let stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let (ws, _) = tungstenite::client(format!("ws://{addr}"), stream).unwrap();
+        let mut c = Client { ws };
+        c.send(ClientFrame::Hello {
+            protocol: PROTOCOL_VERSION,
+            token: token.into(),
+            client: "e2e".into(),
+        });
+        assert!(matches!(c.recv(), ServerFrame::Welcome { .. }));
+        c
+    }
+
+    fn send(&mut self, f: ClientFrame) {
+        self.ws
+            .send(Message::Text(serde_json::to_string(&f).unwrap().into()))
+            .unwrap();
+    }
+
+    fn recv(&mut self) -> ServerFrame {
+        loop {
+            match self.ws.read().unwrap() {
+                Message::Text(t) => return serde_json::from_str(&t).unwrap(),
+                Message::Close(_) => panic!("closed"),
+                _ => {}
+            }
+        }
+    }
+
+    fn call(&mut self, id: u64, method: &str, args: Value) -> Value {
+        self.send(ClientFrame::Call {
+            id,
+            method: method.into(),
+            args,
+        });
+        loop {
+            match self.recv() {
+                ServerFrame::Event { .. } => continue,
+                ServerFrame::Result { ok, .. } => return ok,
+                f => panic!("{method}: {f:?}"),
+            }
+        }
+    }
+
+    /// Read pty bytes on stream `id` until `needle` shows up.
+    fn pty_until(&mut self, id: u32, needle: &str) -> String {
+        let mut seen = Vec::new();
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            if let Message::Binary(b) = self.ws.read().unwrap() {
+                let (sid, bytes) = split_pty_frame(&b).unwrap();
+                assert_eq!(sid, id);
+                seen.extend_from_slice(bytes);
+                if String::from_utf8_lossy(&seen).contains(needle) {
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&seen).into_owned()
+    }
+}
+
+/// Every agent id across all workspaces in a `get_state` result.
+fn agent_ids(state: &Value) -> Vec<String> {
+    state["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|w| w["agents"].as_array().cloned().unwrap_or_default())
+        .map(|a| a["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn daemon_end_to_end() {
+    let env = Env::new();
+    let mut d = env.start();
+    let work = env.dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+
+    let mut c = Client::connect(d.addr, &env.token());
+    let ws = c.call(1, "create_workspace", json!({"name": "e2e", "path": work}));
+    let ws_id = ws["id"].as_str().unwrap().to_string();
+    let agent = c.call(
+        2,
+        "create_agent",
+        json!({"workspaceId": ws_id, "kind": "shell"}),
+    );
+    let agent_id = agent["id"].as_str().unwrap().to_string();
+
+    c.send(ClientFrame::PtyOpen {
+        id: 1,
+        agent_id: agent_id.clone(),
+        cols: 80,
+        rows: 24,
+    });
+    c.send(ClientFrame::PtyInput {
+        id: 1,
+        data: "echo e2e-$((6*7))\n".into(),
+    });
+    assert!(c.pty_until(1, "e2e-42").contains("e2e-42"));
+    drop(c);
+
+    // A second client sees the same agent.
+    let mut c = Client::connect(d.addr, &env.token());
+    let before = agent_ids(&c.call(1, "get_state", json!({})));
+    assert!(before.contains(&agent_id), "{before:?}");
+    drop(c);
+
+    // The daemon dies hard; the tmux-hosted agent survives and is adopted
+    // again, not duplicated.
+    d.kill();
+    let d = env.start();
+    let mut c = Client::connect(d.addr, &env.token());
+    let after = agent_ids(&c.call(1, "get_state", json!({})));
+    assert_eq!(
+        after.iter().filter(|i| **i == agent_id).count(),
+        1,
+        "{after:?}"
+    );
+    assert_eq!(after.len(), before.len(), "{after:?} vs {before:?}");
+
+    // And its terminal still answers.
+    c.send(ClientFrame::PtyOpen {
+        id: 2,
+        agent_id,
+        cols: 80,
+        rows: 24,
+    });
+    c.send(ClientFrame::PtyInput {
+        id: 2,
+        data: "echo again-$((1+1))\n".into(),
+    });
+    assert!(c.pty_until(2, "again-2").contains("again-2"));
+}

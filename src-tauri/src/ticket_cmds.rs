@@ -1,0 +1,294 @@
+//! The ticket board's `#[tauri::command]` wrappers, named as the UI invokes
+//! them. Each calls the same function the daemon dispatches by name.
+
+use serde_json::Value;
+use tauri::AppHandle;
+
+use hmux_runtime::api;
+use hmux_runtime::tickets::commands::{
+    BoardConfigDto, BoardConfirmDto, BoardDto, FileChangeDto, TicketCommitsDto, TicketDetailDto,
+    TicketDto, ValidationErrors,
+};
+
+use crate::tauri_host::TauriHost;
+
+#[tauri::command(async)]
+pub fn board_state(app: AppHandle, workspace_id: String) -> Result<BoardDto, String> {
+    api::board_state(&TauriHost(app), api::ProjectArgs { workspace_id })
+}
+
+#[tauri::command(async)]
+pub fn board_git_init(app: AppHandle, workspace_id: String) -> Result<(), String> {
+    api::board_git_init(&TauriHost(app), api::ProjectArgs { workspace_id })
+}
+
+#[tauri::command(async)]
+pub fn ticket_create(
+    app: AppHandle,
+    workspace_id: String,
+    title: String,
+    description: String,
+    acceptance: String,
+    screenshots: Option<Vec<String>>,
+    draft: Option<bool>,
+) -> Result<TicketDto, String> {
+    api::ticket_create(
+        &TauriHost(app),
+        api::TicketCreateArgs {
+            workspace_id,
+            title,
+            description,
+            acceptance,
+            screenshots,
+            draft,
+        },
+    )
+}
+
+#[tauri::command(async)]
+pub fn ticket_ready(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
+    api::ticket_ready(&TauriHost(app), api::TicketArgs { workspace_id, id })
+}
+
+#[tauri::command(async)]
+pub fn ticket_update(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+    title: Option<String>,
+    description: Option<String>,
+    acceptance: Option<String>,
+) -> Result<(), String> {
+    api::ticket_update(
+        &TauriHost(app),
+        api::TicketUpdateArgs {
+            workspace_id,
+            id,
+            title,
+            description,
+            acceptance,
+        },
+    )
+}
+
+#[tauri::command(async)]
+pub fn ticket_reorder(app: AppHandle, workspace_id: String, ids: Vec<u32>) -> Result<(), String> {
+    api::ticket_reorder(
+        &TauriHost(app),
+        api::TicketReorderArgs { workspace_id, ids },
+    )
+}
+
+#[tauri::command(async)]
+pub fn ticket_start(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+) -> Result<Option<String>, String> {
+    api::ticket_start(&TauriHost(app), api::TicketArgs { workspace_id, id })
+}
+
+#[tauri::command(async)]
+pub fn ticket_move(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+    to: String,
+) -> Result<(), String> {
+    api::ticket_move(
+        &TauriHost(app),
+        api::TicketMoveArgs {
+            workspace_id,
+            id,
+            to,
+        },
+    )
+}
+
+#[tauri::command(async)]
+pub fn ticket_answer(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+    text: String,
+) -> Result<(), String> {
+    api::ticket_answer(
+        &TauriHost(app),
+        api::TicketAnswerArgs {
+            workspace_id,
+            id,
+            text,
+        },
+    )
+}
+
+#[tauri::command(async)]
+pub fn ticket_resume(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+    note: Option<String>,
+) -> Result<(), String> {
+    api::ticket_resume(
+        &TauriHost(app),
+        api::TicketResumeArgs {
+            workspace_id,
+            id,
+            note,
+        },
+    )
+}
+
+#[tauri::command(async)]
+pub fn ticket_send_back(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+    notes: String,
+) -> Result<(), String> {
+    api::ticket_send_back(
+        &TauriHost(app),
+        api::TicketSendBackArgs {
+            workspace_id,
+            id,
+            notes,
+        },
+    )
+}
+
+#[tauri::command(async)]
+pub fn ticket_approve(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
+    api::ticket_approve(&TauriHost(app), api::TicketArgs { workspace_id, id })
+}
+
+#[tauri::command(async)]
+pub fn ticket_reset(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
+    api::ticket_reset(&TauriHost(app), api::TicketArgs { workspace_id, id })
+}
+
+#[tauri::command(async)]
+pub fn ticket_archive_done(app: AppHandle, workspace_id: String) -> Result<usize, String> {
+    api::ticket_archive_done(&TauriHost(app), api::ProjectArgs { workspace_id })
+}
+
+#[tauri::command(async)]
+pub fn ticket_delete(app: AppHandle, workspace_id: String, id: u32) -> Result<(), String> {
+    api::ticket_delete(&TauriHost(app), api::TicketArgs { workspace_id, id })
+}
+
+#[tauri::command(async)]
+pub fn ticket_detail(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+) -> Result<TicketDetailDto, String> {
+    api::ticket_detail(&TauriHost(app), api::TicketArgs { workspace_id, id })
+}
+
+#[tauri::command(async)]
+pub fn ticket_changes(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+    since_review: bool,
+) -> Result<Vec<FileChangeDto>, String> {
+    api::ticket_changes(
+        &TauriHost(app),
+        api::TicketChangesArgs {
+            workspace_id,
+            id,
+            since_review,
+        },
+    )
+}
+
+#[tauri::command(async)]
+pub fn ticket_commits(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+) -> Result<TicketCommitsDto, String> {
+    api::ticket_commits(&TauriHost(app), api::TicketArgs { workspace_id, id })
+}
+
+#[tauri::command(async)]
+pub fn ticket_commit_changes(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+    hash: String,
+) -> Result<Vec<FileChangeDto>, String> {
+    api::ticket_commit_changes(
+        &TauriHost(app),
+        api::TicketCommitChangesArgs {
+            workspace_id,
+            id,
+            hash,
+        },
+    )
+}
+
+#[tauri::command(async)]
+pub fn board_config_get(
+    app: AppHandle,
+    workspace_id: Option<String>,
+) -> Result<BoardConfigDto, String> {
+    api::board_config_get(&TauriHost(app), api::BoardConfigGetArgs { workspace_id })
+}
+
+#[tauri::command(async)]
+pub fn board_confirms(app: AppHandle) -> Result<Vec<BoardConfirmDto>, String> {
+    api::board_confirms(&TauriHost(app), api::NoArgs {})
+}
+
+#[tauri::command(async)]
+pub fn board_confirm_respond(app: AppHandle, id: u64, allow: bool) -> Result<(), String> {
+    api::board_confirm_respond(&TauriHost(app), api::ConfirmRespondArgs { id, allow })
+}
+
+#[tauri::command(async)]
+pub fn board_config_set(
+    app: AppHandle,
+    workspace_id: Option<String>,
+    partial: Value,
+) -> Result<BoardConfigDto, ValidationErrors> {
+    api::board_config_set(
+        &TauriHost(app),
+        api::BoardConfigSetArgs {
+            workspace_id,
+            partial,
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    /// A sync Tauri command runs on the main thread, and these do git (numstat,
+    /// diffs, worktree removal, branch facts): all of them must be `(async)`.
+    #[test]
+    fn every_ticket_command_runs_off_the_main_thread() {
+        let src = include_str!("ticket_cmds.rs");
+        let lines: Vec<&str> = src.lines().collect();
+        let mut seen = 0;
+        let mut bad = Vec::new();
+        for (i, l) in lines.iter().enumerate() {
+            if l.trim_start().starts_with("pub fn ") {
+                seen += 1;
+                let attr = lines[..i]
+                    .iter()
+                    .rev()
+                    .find(|x| x.trim_start().starts_with("#[tauri::command"))
+                    .copied()
+                    .unwrap_or("");
+                if !attr.contains("(async)") {
+                    bad.push(l.trim().to_string());
+                }
+            }
+        }
+        assert!(seen >= 14, "found {seen} commands");
+        assert!(
+            bad.is_empty(),
+            "sync ticket commands (main thread): {bad:?}"
+        );
+    }
+}

@@ -1,0 +1,142 @@
+import { TestBed } from '@angular/core/testing';
+import { signal } from '@angular/core';
+import { RemotesService, RemoteDto } from './remotes.service';
+import { RemoteConnectDialogComponent, formatAddress, parseAddress } from './remote-connect-dialog.component';
+
+const box: RemoteDto = { id: 'r1', name: 'Box', sshHost: 'box.example.com', sshUser: 'sam', daemonPort: 7777 };
+
+describe('parseAddress', () => {
+  it('reads user, host and port, defaulting the port', () => {
+    expect(parseAddress('sam@box.lan:9000')).toEqual({ user: 'sam', host: 'box.lan', port: 9000 });
+    expect(parseAddress(' box ')).toEqual({ host: 'box', port: 7777 });
+    expect(parseAddress('box:22')).toEqual({ host: 'box', port: 22 });
+  });
+
+  it('refuses what is not an address', () => {
+    expect(parseAddress('')).toBeNull();
+    expect(parseAddress('a b')).toBeNull();
+    expect(parseAddress('box:99999')).toBeNull();
+    expect(parseAddress('a@b@c')).toBeNull();
+  });
+
+  it('formats back, leaving out the default port', () => {
+    expect(formatAddress(box)).toBe('sam@box.example.com');
+    expect(formatAddress({ sshHost: 'h', daemonPort: 9000 })).toBe('h:9000');
+  });
+});
+
+function setup(remote: RemoteDto | null = null) {
+  const svc = {
+    remotes: signal<RemoteDto[]>([]),
+    status: signal({}),
+    add: vi.fn(async () => box),
+    update: vi.fn(async () => box),
+    remove: vi.fn(async () => {}),
+    test: vi.fn(async (_id: string, onTunnel?: () => void): Promise<string | null> => {
+      onTunnel?.();
+      return null;
+    }),
+  };
+  TestBed.configureTestingModule({ providers: [{ provide: RemotesService, useValue: svc }] });
+  const f = TestBed.createComponent(RemoteConnectDialogComponent);
+  f.componentRef.setInput('remote', remote);
+  const closed = vi.fn();
+  f.componentInstance.closed.subscribe(closed);
+  f.detectChanges();
+  const el: HTMLElement = f.nativeElement;
+  const settle = async () => {
+    f.detectChanges();
+    await new Promise((r) => setTimeout(r));
+    await f.whenStable();
+    f.detectChanges();
+  };
+  const btn = (label: string) =>
+    Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent!.trim() === label)!;
+  const type = (label: string, value: string) => {
+    const input = el.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+    f.detectChanges();
+  };
+  const submit = async () => {
+    el.querySelector('form')!.dispatchEvent(new Event('submit'));
+    await settle();
+  };
+  return { f, el, svc, settle, btn, type, submit, closed };
+}
+
+describe('RemoteConnectDialogComponent', () => {
+  it('splits the address as you type', () => {
+    const { el, type } = setup();
+    type('Address', 'sam@box.lan:9000');
+    expect(el.querySelector('.hint')!.textContent!.replace(/\s+/g, ' ')).toContain('user sam · host box.lan · port 9000');
+  });
+
+  it('adds, checks tunnel then daemon, and ends on Done', async () => {
+    const { el, svc, type, submit, btn, closed } = setup();
+    type('Address', 'sam@box.example.com');
+    type('Token', 'abc123');
+    await submit();
+    expect(svc.add).toHaveBeenCalledWith({ name: 'box.example.com', sshHost: 'box.example.com', sshUser: 'sam', daemonPort: 7777 }, 'abc123');
+    expect(svc.test).toHaveBeenCalledWith('r1', expect.any(Function));
+    const states = [...el.querySelectorAll('.checks li')].map((l) => l.getAttribute('data-state'));
+    expect(states).toEqual(['ok', 'ok']);
+    btn('Done').click();
+    expect(closed).toHaveBeenCalled();
+    expect(svc.remove).not.toHaveBeenCalled();
+  });
+
+  it('marks the failing step, offers Try again, and updates rather than re-adds', async () => {
+    const { el, svc, type, submit, btn } = setup();
+    svc.test.mockImplementationOnce(async () => 'ssh: connection refused');
+    type('Address', 'box');
+    type('Token', 't');
+    type('Name', 'Build box');
+    await submit();
+    expect([...el.querySelectorAll('.checks li')].map((l) => l.getAttribute('data-state'))).toEqual(['bad', 'wait']);
+    expect(el.querySelector('.err')!.textContent).toContain('connection refused');
+    expect(btn('Try again')).toBeTruthy();
+    await submit();
+    expect(svc.add).toHaveBeenCalledTimes(1);
+    expect(svc.update).toHaveBeenCalledWith('r1', { name: 'Build box', sshHost: 'box', daemonPort: 7777 }, 't');
+  });
+
+  it('a new remote that never connected is forgotten on Cancel', async () => {
+    const { svc, type, submit, btn, closed, settle } = setup();
+    svc.test.mockImplementationOnce(async () => 'refused');
+    type('Address', 'box');
+    type('Token', 't');
+    await submit();
+    btn('Cancel').click();
+    await settle();
+    expect(svc.remove).toHaveBeenCalledWith('r1');
+    expect(closed).toHaveBeenCalled();
+  });
+
+  it('will not send without an address or, when adding, a token', async () => {
+    const { el, svc, type, submit } = setup();
+    await submit();
+    expect(el.querySelector('.err')!.textContent).toContain('address');
+    type('Address', 'box');
+    await submit();
+    expect(el.querySelector('.err')!.textContent).toContain('token');
+    expect(svc.add).not.toHaveBeenCalled();
+  });
+
+  it('shows a backend refusal and stays on the form', async () => {
+    const { el, svc, type, submit } = setup();
+    svc.add.mockRejectedValueOnce('not a valid ssh host: "-x"');
+    type('Address', 'box');
+    type('Token', 't');
+    await submit();
+    expect(el.querySelector('.err')!.textContent).toContain('not a valid ssh host');
+    expect(el.querySelector('.checks')).toBeNull();
+  });
+
+  it('edit keeps the stored token unless a new one is typed', async () => {
+    const { el, svc, submit } = setup(box);
+    expect(el.querySelector<HTMLInputElement>('input[aria-label="Token"]')!.placeholder).toBe('unchanged');
+    await submit();
+    expect(svc.update).toHaveBeenCalledWith('r1', { name: 'Box', sshHost: 'box.example.com', sshUser: 'sam', daemonPort: 7777 }, undefined);
+  });
+});

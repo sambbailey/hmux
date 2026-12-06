@@ -1,5 +1,7 @@
-import { Provider } from '@angular/core';
+import { inject, Provider } from '@angular/core';
 import { HmuxApi } from './api.service';
+import { RoutingTransport } from './transport-routing';
+import { TauriTransport } from './transport-tauri';
 import { AgentMenuService } from './agent-menu.service';
 import { WorkspaceMenuService } from './workspace-menu.service';
 import { MockAgentMenuService, MockHmuxApi, MOCK_GIT_KINDS, MockScenario, MockUsage, MockWorkspaceMenuService } from './mock-api';
@@ -14,8 +16,9 @@ export function useMockApi(win: Window): boolean {
   return new URLSearchParams(win.location?.search ?? '').get('mock') === '1';
 }
 
-export function createHmuxApi(win: Window): HmuxApi {
-  if (!useMockApi(win)) return new HmuxApi();
+/** With a router the API reaches the app's own runtime and any remotes. */
+export function createHmuxApi(win: Window, router?: RoutingTransport): HmuxApi {
+  if (!useMockApi(win)) return router ? HmuxApi.over(router) : new HmuxApi();
   const params = new URLSearchParams(win.location.search);
   const scenario = params.get('scenario');
   const known: MockScenario[] = ['full', 'empty', 'new'];
@@ -40,7 +43,8 @@ export function createWorkspaceMenu(win: Window): WorkspaceMenuService {
 
 export function provideHmuxApi(): Provider[] {
   return [
-    { provide: HmuxApi, useFactory: () => createHmuxApi(window) },
+    { provide: RoutingTransport, useFactory: () => new RoutingTransport(new TauriTransport()) },
+    { provide: HmuxApi, useFactory: () => createHmuxApi(window, inject(RoutingTransport)) },
     { provide: AgentMenuService, useFactory: () => createAgentMenu(window) },
     { provide: WorkspaceMenuService, useFactory: () => createWorkspaceMenu(window) },
   ];

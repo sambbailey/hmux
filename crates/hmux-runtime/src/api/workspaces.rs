@@ -1,0 +1,230 @@
+//! Workspace and agent commands.
+
+use std::path::Path;
+
+use hmux_core::ids::{AgentId, WorkspaceId};
+use hmux_core::store::{AgentKind, Group};
+use serde::Deserialize;
+
+use crate::app_state::lock;
+use crate::dto::{restart_agent_for, workspace_dto, AgentDto, WorkspaceDto};
+use crate::hooks_runtime::AppSink;
+use crate::host::Host;
+use crate::tickets::engine::AgentEvent;
+
+fn msg(e: anyhow::Error) -> String {
+    format!("{e:#}")
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateWorkspaceArgs {
+    pub name: String,
+    pub path: String,
+}
+
+/// Add a workspace for the folder `path` (empty `name` → the folder's base
+/// name) and select it. A folder that already is a workspace returns (and
+/// selects) the existing one. Emits `workspaces-changed`.
+pub fn create_workspace<H: Host>(host: &H, a: CreateWorkspaceArgs) -> Result<WorkspaceDto, String> {
+    let state = host.state();
+    let id = state
+        .create_workspace(&a.name, Path::new(&a.path), &mut AppSink(host.clone()))
+        .map_err(msg)?;
+    workspace_dto(state, &id)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameWorkspaceArgs {
+    pub workspace_id: String,
+    pub name: String,
+}
+
+/// Rename (trimmed, 1–40 chars); emits `workspaces-changed`.
+pub fn rename_workspace<H: Host>(host: &H, a: RenameWorkspaceArgs) -> Result<WorkspaceDto, String> {
+    let state = host.state();
+    state
+        .rename_workspace(&a.workspace_id, &a.name, &mut AppSink(host.clone()))
+        .map_err(msg)?;
+    workspace_dto(state, &WorkspaceId(a.workspace_id))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReorderWorkspacesArgs {
+    pub ids: Vec<String>,
+}
+
+/// Reorder the rail; `ids` must be a permutation of all workspace ids.
+/// Emits `workspaces-changed`.
+pub fn reorder_workspaces<H: Host>(host: &H, a: ReorderWorkspacesArgs) -> Result<(), String> {
+    host.state()
+        .reorder_workspaces(&a.ids, &mut AppSink(host.clone()))
+        .map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetGroupsArgs {
+    pub workspace_id: String,
+    pub groups: Vec<Group>,
+}
+
+/// Replace the workspace's split groups; validated, persisted, and emits
+/// `workspaces-changed`.
+pub fn set_groups<H: Host>(host: &H, a: SetGroupsArgs) -> Result<(), String> {
+    host.state()
+        .set_groups(&a.workspace_id, a.groups, &mut AppSink(host.clone()))
+        .map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceIdArgs {
+    pub workspace_id: String,
+}
+
+/// Stop and kill all the workspace's agents, then delete it (files on disk
+/// are untouched). Emits `agent-removed` per agent, `workspace-removed` and
+/// `workspaces-changed`.
+pub fn remove_workspace<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<(), String> {
+    host.state()
+        .remove_workspace(&a.workspace_id, &mut AppSink(host.clone()))
+        .map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateAgentArgs {
+    pub workspace_id: String,
+    pub name: Option<String>,
+    pub kind: Option<AgentKind>,
+    pub acp_agent: Option<String>,
+}
+
+pub fn create_agent<H: Host>(host: &H, a: CreateAgentArgs) -> Result<AgentDto, String> {
+    let state = host.state();
+    let name = a.name.filter(|n| !n.trim().is_empty());
+    let ws = WorkspaceId(a.workspace_id);
+    let kind = a.kind.unwrap_or(AgentKind::Claude);
+    let id = match (kind, a.acp_agent.as_deref()) {
+        (AgentKind::Acp, Some(agent)) => state.spawn_acp_agent(&ws, name.as_deref(), agent),
+        _ => state.spawn_agent_kind(&ws, name.as_deref(), kind, None),
+    }
+    .map_err(msg)?;
+    let store = lock(&state.store);
+    Ok(AgentDto::from(store.agent(&id).expect("just added")))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusedAgentArgs {
+    pub agent_id: Option<String>,
+}
+
+/// Also remembers the agent as its workspace's last agent (persisted).
+pub fn set_focused_agent<H: Host>(host: &H, a: FocusedAgentArgs) -> Result<(), String> {
+    host.state()
+        .set_focused_agent(a.agent_id, &mut AppSink(host.clone()));
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OverlayArgs {
+    pub open: bool,
+}
+
+/// The board or Settings covers (or stops covering) the tabs.
+pub fn set_overlay_open<H: Host>(host: &H, a: OverlayArgs) -> Result<(), String> {
+    host.state().set_overlay_open(a.open);
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentIdArgs {
+    pub agent_id: String,
+}
+
+pub fn stop_agent<H: Host>(host: &H, a: AgentIdArgs) -> Result<(), String> {
+    host.state()
+        .stop_agent(&a.agent_id, &mut AppSink(host.clone()))
+        .map_err(msg)?;
+    // A ticket's tab the owner stopped is no longer in progress.
+    if let Some(e) = host.ticket_engine() {
+        // Its board confirms (terminal tabs; chat tabs end theirs as the turn stops).
+        e.cancel_confirms(&a.agent_id);
+        e.on_agent_event(&a.agent_id, AgentEvent::OwnerStopped);
+    }
+    Ok(())
+}
+
+/// Kill the agent's session and delete it; emits `agent-removed`.
+pub fn remove_agent<H: Host>(host: &H, a: AgentIdArgs) -> Result<(), String> {
+    host.state()
+        .remove_agent(&a.agent_id, &mut AppSink(host.clone()))
+        .map_err(msg)?;
+    // Closing a ticket's tab leaves it with no agent: block it (a no-op for other tabs).
+    if let Some(e) = host.ticket_engine() {
+        // A closed terminal tab's board confirms end with it.
+        e.cancel_confirms(&a.agent_id);
+        e.on_agent_event(
+            &a.agent_id,
+            AgentEvent::Exited {
+                error: Some("tab closed".into()),
+            },
+        );
+    }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameAgentArgs {
+    pub agent_id: String,
+    pub name: String,
+}
+
+/// Rename (trimmed, 1–40 chars); emits `agent-updated`. Returns the agent.
+pub fn rename_agent<H: Host>(host: &H, a: RenameAgentArgs) -> Result<AgentDto, String> {
+    let state = host.state();
+    state
+        .rename_agent(&a.agent_id, &a.name, &mut AppSink(host.clone()))
+        .map_err(msg)?;
+    let store = lock(&state.store);
+    store
+        .agent(&AgentId(a.agent_id.clone()))
+        .map(AgentDto::from)
+        .ok_or_else(|| format!("unknown agent {}", a.agent_id))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelChoiceArgs {
+    pub agent_id: String,
+    pub choice: Option<String>,
+}
+
+/// Record the user's model choice for the agent (the UI calls this as it
+/// types `/model <choice>`; `null` or `"default"` = Claude Code's default).
+/// Persists and emits `agent-model` with the new `modelChoice`.
+pub fn set_model_choice<H: Host>(host: &H, a: ModelChoiceArgs) -> Result<(), String> {
+    let ev = crate::agent_model::set_choice(host.state(), &a.agent_id, a.choice.as_deref())
+        .map_err(msg)?;
+    host.emit(
+        "agent-model",
+        serde_json::to_value(ev).map_err(|e| e.to_string())?,
+    );
+    Ok(())
+}
+
+/// Kill and relaunch the agent's session: Claude agents resume their Claude
+/// session when known (`claude <flags> --resume <id>`, flags from Settings
+/// plus `--model` for the agent's chosen model, else the default model);
+/// shell agents get a login shell. Emits `agent-status` idle.
+pub fn restart_agent<H: Host>(host: &H, a: AgentIdArgs) -> Result<(), String> {
+    // The old Claude (and its board tools server) is going: so are its confirms.
+    if let Some(e) = host.ticket_engine() {
+        e.cancel_confirms(&a.agent_id);
+    }
+    restart_agent_for(host.state(), &a.agent_id, &mut AppSink(host.clone())).map_err(msg)
+}

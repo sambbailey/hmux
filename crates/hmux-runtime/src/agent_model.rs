@@ -12,11 +12,11 @@
 use hmux_core::ids::AgentId;
 use hmux_core::ipc::UsageMessage;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
 
 use crate::app_state::{lock, CoreState};
 use crate::eventlog;
 use crate::hooks_runtime::{handle_usage, AppSink};
+use crate::host::Host;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,10 +120,11 @@ pub fn apply_context(state: &CoreState, agent_id: &str, pct: f64) -> Option<Agen
 
 /// One usage line from the hook server: the agent's model (if any), then
 /// the plan usage (if any).
-pub fn handle(state: &CoreState, msg: UsageMessage, app: &AppHandle) {
+pub fn handle<H: Host>(state: &CoreState, msg: UsageMessage, app: &H) {
     if let Some(ev) = apply_model(state, &msg) {
-        if let Err(e) = app.emit("agent-model", ev) {
-            eventlog::log(format!("emit agent-model failed: {e}"));
+        match serde_json::to_value(ev) {
+            Ok(v) => app.emit("agent-model", v),
+            Err(e) => eventlog::log(format!("emit agent-model failed: {e}")),
         }
     }
     if let Some(u) = msg.usage {

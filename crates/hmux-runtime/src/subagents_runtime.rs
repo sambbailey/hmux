@@ -5,12 +5,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::host::Host;
 use hmux_core::hook_event::{HookEvent, SubRef};
 use hmux_core::status::Status;
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
 
-use crate::app_state::{lock, now_ms, AppState, CoreState};
+use crate::app_state::{lock, now_ms, CoreState};
 use crate::hooks_runtime::{AppSink, EventSink};
 
 /// A chip appears only once its agent has run this long.
@@ -346,10 +346,10 @@ pub fn tick(core: &CoreState, projects: &Path, now: u64, sink: &mut impl EventSi
 }
 
 /// Poll every 2 s on a background thread.
-pub fn start(app: AppHandle) {
+pub fn start<H: Host>(app: H) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(2));
-        let state = app.state::<AppState>();
+        let state = app.state();
         let Some(dir) = crate::claude_skill_setup::real_claude_dir().map(|d| d.join("projects"))
         else {
             continue;

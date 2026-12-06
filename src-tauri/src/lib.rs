@@ -1,38 +1,30 @@
 //! hmux Tauri app: wires hmux-core into commands, events, the hook
 //! runtime and native notifications.
 
-pub mod acp_runtime;
-pub mod agent_model;
-pub mod app_state;
-pub mod claude_skill_setup;
-pub mod cli_link;
 pub mod clipboard;
+pub use hmux_runtime::{
+    acp_runtime, agent_model, app_state, boot, claude_skill_setup, cli_link, eventlog, git_panel,
+    hooks_runtime, hooks_setup, host, statusline_setup, subagent_transcript, subagents_runtime,
+    tab_mcp, teams_runtime, term_ops, tickets, usage_history, usage_poller,
+};
+mod api_coverage;
 pub mod commands;
-pub mod eventlog;
-pub mod git_panel;
-pub mod hooks_runtime;
-pub mod hooks_setup;
 pub mod lifecycle;
 pub mod notify;
 #[cfg(feature = "qa")]
 pub mod qa_driver;
-pub mod statusline_setup;
-pub mod subagent_transcript;
-pub mod subagents_runtime;
-pub mod tab_mcp;
-pub mod teams_runtime;
-pub mod term_ops;
-pub mod tickets;
+pub mod remote_cmds;
+pub mod remotes;
+pub mod ssh_tunnel;
+pub mod tauri_host;
+pub mod ticket_cmds;
 pub mod updater;
-pub mod usage_history;
-pub mod usage_poller;
 pub mod window_theme;
 mod writing_tools;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hmux_core::flavor::Flavor;
 use hmux_core::migrate;
 use hmux_core::paths::Paths;
 use hmux_core::settings::Settings;
@@ -44,18 +36,9 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use app_state::{autotest_command, lock, AppState, CoreState};
 use hooks_runtime::{AgentIdEvent, AppSink};
 use notify::{platform_notifier, BannerClick, ClickFn, LogFn};
+use tauri_host::TauriHost;
 
-/// This build's flavour: cargo feature `dev` → hmux Dev, else prod.
-#[cfg(all(feature = "dev", feature = "qa"))]
-compile_error!("features `dev` and `qa` are mutually exclusive");
-
-pub const FLAVOR: Flavor = if cfg!(feature = "qa") {
-    Flavor::Qa
-} else if cfg!(feature = "dev") {
-    Flavor::Dev
-} else {
-    Flavor::Prod
-};
+pub use hmux_runtime::FLAVOR;
 
 /// Bring the main window forward focused on `agent_id` (banner click).
 pub fn focus_agent(app: &AppHandle, agent_id: String) {
@@ -65,7 +48,7 @@ pub fn focus_agent(app: &AppHandle, agent_id: String) {
         let _ = w.set_focus();
     }
     if let Some(state) = app.try_state::<AppState>() {
-        state.set_focused_agent(Some(agent_id.clone()), &mut AppSink(app.clone()));
+        state.set_focused_agent(Some(agent_id.clone()), &mut AppSink(TauriHost(app.clone())));
     }
     eventlog::log(format!("focus-agent {agent_id}"));
     let _ = app.emit("focus-agent", AgentIdEvent { agent_id });
@@ -156,21 +139,7 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
     }
 
     let mut store = Store::load(&paths.store)?;
-    match tmux.live_sessions() {
-        Ok(live) => {
-            let orphans = store.reconcile(&live);
-            for o in &orphans {
-                eventlog::log(format!("orphan tmux session {o} (no store record)"));
-            }
-            store.save()?;
-            eventlog::log(format!("reconciled {} live session(s)", live.len()));
-        }
-        Err(e) => eventlog::log(format!("reconcile skipped: {e:#}")),
-    }
-    let line = ensure_home_step(&mut store, dirs::home_dir().as_deref());
-    if !line.is_empty() {
-        eventlog::log(line);
-    }
+    boot::reconcile_store(&mut store, &tmux)?;
 
     install_hooks_step();
 
@@ -219,134 +188,47 @@ fn startup(app: &mut App) -> anyhow::Result<()> {
         }
     };
     core.start_usage_history();
+    app.manage(Arc::new(remotes::Remotes::load(
+        core.paths.data_dir.join("remotes.json"),
+        remotes::default_secrets(),
+        ssh_tunnel::ssh_spawn(),
+        ssh_tunnel::tcp_probe(),
+    )));
     app.manage(AppState::new(core.clone(), tmux));
     let _ = app
         .state::<AppState>()
         .acp
         .set(acp_runtime::AcpRuntime::new(
             core,
-            Arc::new(acp_runtime::app::AppAcpSink(app.handle().clone())),
+            Arc::new(acp_runtime::app::AppAcpSink(TauriHost(
+                app.handle().clone(),
+            ))),
             launcher,
         ));
-    if let Some(rt) = app.state::<AppState>().acp.get() {
-        // Subagent tools for Claude tabs need the hmux-hook sidecar next to the executable.
-        if let Some(hook) = hook {
-            let socket = app
-                .state::<AppState>()
-                .core
-                .paths
-                .socket
-                .to_string_lossy()
-                .into_owned();
-            rt.enable_mcp(socket, hook.to_string_lossy().into_owned());
-        }
-        if let Some(h) = host {
-            let attach = h.clone();
-            rt.set_attacher(Arc::new(move |id: &str| attach.attach(id)));
-            let kill = h.clone();
-            rt.set_killer(Arc::new(move |id: &str| kill.kill(id)));
-            let n = rt.reconnect_all();
-            // Hosts nothing reconnected to (dead, unknown agent, not answering) and
-            // their files are left over: end them.
-            let swept = h.sweep(&|id| rt.connected(id));
-            eventlog::log(format!("acp reconnected {n} tab(s), swept {swept} host(s)"));
-        }
-        start_ticket_board(app, rt);
-        // A Claude tab saved busy whose host died while hmux was closed isn't running anything.
-        rt.idle_unreconnected();
-        rt.set_worktree_root(
-            app.state::<AppState>()
-                .core
-                .paths
-                .data_dir
-                .join("worktrees"),
-        );
-        // A subagent finished before the last quit and its lead was never told.
-        rt.deliver_pending_all();
-    }
+    let tauri_host = TauriHost(app.handle().clone());
+    boot::finish_acp(&tauri_host, hook, host, |engine| {
+        app.manage(engine);
+    });
     #[cfg(feature = "qa")]
     app.manage(Arc::new(qa_driver::QaResults::new()));
 
-    hooks_runtime::start(app.handle().clone())?;
+    hooks_runtime::start(TauriHost(app.handle().clone()))?;
     let mut poller = usage_poller::Poller::new(app.state::<AppState>().core.clone());
     if let Some(p) = hmux_core::usage_desktop::default_path() {
         poller = poller.with_desktop_path(p);
     }
     let poller = Arc::new(poller);
     app.manage(poller.clone());
-    usage_poller::start(app.handle().clone(), poller);
-    teams_runtime::start(app.handle().clone());
-    subagents_runtime::start(app.handle().clone());
-    start_session_watch(app.handle().clone());
+    usage_poller::start(TauriHost(app.handle().clone()), poller);
+    teams_runtime::start(TauriHost(app.handle().clone()));
+    subagents_runtime::start(TauriHost(app.handle().clone()));
+    boot::start_session_watch(TauriHost(app.handle().clone()));
 
     autotest_step(app.handle());
 
     app.state::<AppState>().notifier.request_permission();
     eventlog::log("startup complete");
     Ok(())
-}
-
-/// Open the ticket database and hand the engine to the Claude tabs (their
-/// `ticket_*` tools and events). A database that will not open leaves the
-/// board off; it never blocks startup.
-fn start_ticket_board(app: &tauri::App, rt: &acp_runtime::AcpRuntime) {
-    let path = app.state::<AppState>().core.paths.data_dir.join("hmux.db");
-    match tickets::db::Db::open(&path) {
-        Ok(db) => {
-            let host = Arc::new(tickets::host::AppTicketHost::new(app.handle().clone()));
-            let engine = tickets::engine::TicketEngine::new(db, host);
-            // After ACP reconnect (`tab_alive` must see the reconnected tabs) and
-            // before anything can reach the engine (tools, commands, events), so
-            // reconcile never races a live call.
-            engine.reconcile_all();
-            rt.set_ticket_tools(Arc::new(engine.clone()));
-            let probe = engine.clone();
-            *lock(&app.state::<AppState>().core.is_ticket_tab) = Some(Arc::new(move |id: &str| {
-                acp_runtime::TicketTools::has_ticket_history(&probe, id)
-            }));
-            app.manage(engine);
-        }
-        Err(e) => eventlog::log(format!("ticket board off: {e:#}")),
-    }
-}
-
-/// How often agent tmux sessions are checked for a live pane.
-const SESSION_WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// Background reconcile: an agent whose session was killed externally or
-/// whose process exited (dead pane, kept by remain-on-exit) becomes Stopped
-/// while the app runs, not only at the next launch.
-fn start_session_watch(app: AppHandle) {
-    let spawned = std::thread::Builder::new()
-        .name("hmux-session-watch".into())
-        .spawn(move || loop {
-            std::thread::sleep(SESSION_WATCH_INTERVAL);
-            if let Some(state) = app.try_state::<AppState>() {
-                state.reconcile_sessions(&mut AppSink(app.clone()));
-            }
-        });
-    if let Err(e) = spawned {
-        eventlog::log(format!("session watch not started: {e}"));
-    }
-}
-
-/// Startup install: leaves an already-correct install alone; failures are
-/// logged (Settings shows the status and offers a reinstall).
-/// The built-in Home workspace at ~ (adopts an existing ~ project), saved
-/// when it changed. Never fails startup: returns the line to log (empty when
-/// nothing changed); the first-run card stays the fallback.
-fn ensure_home_step(store: &mut Store, home: Option<&std::path::Path>) -> String {
-    let Some(home) = home else {
-        return "home workspace skipped: no home dir".into();
-    };
-    match store.ensure_home(home) {
-        Ok(true) => match store.save() {
-            Ok(()) => "home workspace ensured".into(),
-            Err(e) => format!("home workspace save failed: {e:#}"),
-        },
-        Ok(false) => String::new(),
-        Err(e) => format!("home workspace skipped: {e:#}"),
-    }
 }
 
 fn install_hooks_step() {
@@ -436,7 +318,7 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     if let WindowEvent::Focused(focused) = event {
         let app = window.app_handle();
         if let Some(state) = app.try_state::<AppState>() {
-            state.set_app_active(*focused, &mut AppSink(app.clone()));
+            state.set_app_active(*focused, &mut AppSink(TauriHost(app.clone())));
         }
     }
 }
@@ -456,29 +338,38 @@ pub fn run() {
             #[cfg(feature = "qa")]
             commands::qa_result,
             commands::get_state,
-            tickets::commands::cmds::board_state,
-            tickets::commands::cmds::ticket_create,
-            tickets::commands::cmds::ticket_update,
-            tickets::commands::cmds::ticket_ready,
-            tickets::commands::cmds::ticket_reorder,
-            tickets::commands::cmds::ticket_start,
-            tickets::commands::cmds::ticket_move,
-            tickets::commands::cmds::ticket_answer,
-            tickets::commands::cmds::ticket_resume,
-            tickets::commands::cmds::ticket_send_back,
-            tickets::commands::cmds::ticket_approve,
-            tickets::commands::cmds::ticket_reset,
-            tickets::commands::cmds::ticket_delete,
-            tickets::commands::cmds::ticket_archive_done,
-            tickets::commands::cmds::ticket_detail,
-            tickets::commands::cmds::ticket_changes,
-            tickets::commands::cmds::ticket_commits,
-            tickets::commands::cmds::ticket_commit_changes,
-            tickets::commands::cmds::board_git_init,
-            tickets::commands::cmds::board_config_get,
-            tickets::commands::cmds::board_config_set,
-            tickets::commands::cmds::board_confirms,
-            tickets::commands::cmds::board_confirm_respond,
+            commands::fs_list,
+            commands::show_banner,
+            remote_cmds::remotes_list,
+            remote_cmds::remote_add,
+            remote_cmds::remote_update,
+            remote_cmds::remote_remove,
+            remote_cmds::remote_connect,
+            remote_cmds::remote_disconnect,
+            remote_cmds::remote_status,
+            ticket_cmds::board_state,
+            ticket_cmds::ticket_create,
+            ticket_cmds::ticket_update,
+            ticket_cmds::ticket_ready,
+            ticket_cmds::ticket_reorder,
+            ticket_cmds::ticket_start,
+            ticket_cmds::ticket_move,
+            ticket_cmds::ticket_answer,
+            ticket_cmds::ticket_resume,
+            ticket_cmds::ticket_send_back,
+            ticket_cmds::ticket_approve,
+            ticket_cmds::ticket_reset,
+            ticket_cmds::ticket_delete,
+            ticket_cmds::ticket_archive_done,
+            ticket_cmds::ticket_detail,
+            ticket_cmds::ticket_changes,
+            ticket_cmds::ticket_commits,
+            ticket_cmds::ticket_commit_changes,
+            ticket_cmds::board_git_init,
+            ticket_cmds::board_config_get,
+            ticket_cmds::board_config_set,
+            ticket_cmds::board_confirms,
+            ticket_cmds::board_confirm_respond,
             commands::focus_teammate,
             commands::subagent_transcript,
             commands::prefill_lead,
@@ -621,6 +512,7 @@ pub fn run() {
 #[cfg(test)]
 mod flavor_tests {
     use super::*;
+    use hmux_core::flavor::Flavor;
 
     #[test]
     fn flavor_follows_the_dev_feature() {
@@ -655,44 +547,6 @@ mod flavor_tests {
             get("PATH").unwrap().starts_with("/x/bin:"),
             "hmux's bin dir leads PATH: {:?}",
             get("PATH")
-        );
-    }
-}
-
-#[cfg(test)]
-mod home_step_tests {
-    use super::*;
-
-    #[test]
-    fn home_step_logs_save_failure_and_carries_on() {
-        let d = tempfile::tempdir().unwrap();
-        let home = d.path().join("home");
-        std::fs::create_dir_all(&home).unwrap();
-        let blocker = d.path().join("blocker");
-        let mut store = Store::load(&blocker.join("store.json")).unwrap();
-        // The store's parent is now a file, so save() must fail.
-        std::fs::write(&blocker, "").unwrap();
-        let line = ensure_home_step(&mut store, Some(&home));
-        assert!(line.starts_with("home workspace save failed:"), "{line}");
-        assert!(store.home_id().is_some(), "Home still shown this run");
-    }
-
-    #[test]
-    fn home_step_saves_only_on_change() {
-        let d = tempfile::tempdir().unwrap();
-        let home = d.path().join("home");
-        std::fs::create_dir_all(&home).unwrap();
-        let path = d.path().join("store.json");
-        let mut store = Store::load(&path).unwrap();
-        assert_eq!(
-            ensure_home_step(&mut store, Some(&home)),
-            "home workspace ensured"
-        );
-        assert!(path.exists());
-        assert_eq!(ensure_home_step(&mut store, Some(&home)), "");
-        assert_eq!(
-            ensure_home_step(&mut store, None),
-            "home workspace skipped: no home dir"
         );
     }
 }

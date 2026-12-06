@@ -489,36 +489,6 @@ fn only_review_tickets_carry_last_error() {
     assert_eq!(board_state(&eng, P).unwrap().tickets[0].last_error, None);
 }
 
-/// A sync Tauri command runs on the main thread, and these do git (numstat,
-/// diffs, worktree removal, branch facts): all of them must be `(async)`.
-#[test]
-fn every_ticket_command_runs_off_the_main_thread() {
-    let src = include_str!("commands.rs");
-    let cmds = src.split("pub mod cmds").nth(1).unwrap();
-    let lines: Vec<&str> = cmds.lines().collect();
-    let mut seen = 0;
-    let mut bad = Vec::new();
-    for (i, l) in lines.iter().enumerate() {
-        if l.trim_start().starts_with("pub fn ") {
-            seen += 1;
-            let attr = lines[..i]
-                .iter()
-                .rev()
-                .find(|x| x.trim_start().starts_with("#[tauri::command"))
-                .copied()
-                .unwrap_or("");
-            if !attr.contains("(async)") {
-                bad.push(l.trim().to_string());
-            }
-        }
-    }
-    assert!(seen >= 14, "found {seen} commands");
-    assert!(
-        bad.is_empty(),
-        "sync ticket commands (main thread): {bad:?}"
-    );
-}
-
 #[test]
 fn confirm_dto_fields() {
     use crate::tickets::confirm::{ConfirmAction, ConfirmRequest};

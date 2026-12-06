@@ -5,15 +5,15 @@
 use std::path::Path;
 use std::time::Duration;
 
+use crate::host::Host;
 use hmux_core::ids::AgentId;
 use hmux_core::status::Status;
 use hmux_core::store::AgentKind;
 use hmux_core::teams::{find_team, find_team_by_pid, Team};
 use hmux_core::tmux::PaneInfo;
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
 
-use crate::app_state::{lock, AppState, CoreState};
+use crate::app_state::{lock, CoreState};
 use crate::eventlog;
 use crate::hooks_runtime::{AppSink, EventSink};
 
@@ -180,10 +180,10 @@ pub fn tick(
 }
 
 /// Poll every 2 s on a background thread.
-pub fn start(app: AppHandle) {
+pub fn start<H: Host>(app: H) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(2));
-        let state = app.state::<AppState>();
+        let state = app.state();
         let Some(dir) = crate::claude_skill_setup::real_claude_dir().map(|d| d.join("teams"))
         else {
             continue;

@@ -1,0 +1,137 @@
+//! Every `#[tauri::command]` is either in the runtime's dispatch table (so a
+//! remote daemon answers it) or named here as belonging to the desktop app.
+//! A command added to one side and not the other fails this test.
+
+#[cfg(test)]
+mod tests {
+    use hmux_runtime::api::METHODS;
+
+    /// Commands that act on the machine the user sits at (window, clipboard,
+    /// updater, browser, Finder, the app's own build info) or need a stream.
+    const APP_ONLY: &[&str] = &[
+        "app_flavor",
+        "app_version",
+        "clipboard_read_text",
+        "clipboard_write_text",
+        "install_update",
+        "update_available",
+        "updated_to_version",
+        "open_url",
+        "reveal_workspace",
+        "qa_result",
+        // A remote's banner, shown by this machine.
+        "show_banner",
+        // The tunnel and keychain live on this machine.
+        "remotes_list",
+        "remote_add",
+        "remote_update",
+        "remote_remove",
+        "remote_connect",
+        "remote_disconnect",
+        "remote_status",
+        // Streams bytes: the daemon serves it over its pty frames.
+        "attach_pane",
+    ];
+
+    fn command_names(src: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut lines = src.lines().peekable();
+        while let Some(l) = lines.next() {
+            if l.trim_start().starts_with("#[tauri::command") {
+                for next in lines.by_ref() {
+                    let t = next.trim_start();
+                    if let Some(rest) = t
+                        .strip_prefix("pub async fn ")
+                        .or_else(|| t.strip_prefix("pub fn "))
+                    {
+                        out.push(rest.split('(').next().unwrap().to_string());
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_tauri_command_is_dispatchable_or_app_only() {
+        let mut names = Vec::new();
+        for src in [
+            include_str!("commands.rs"),
+            include_str!("ticket_cmds.rs"),
+            include_str!("clipboard.rs"),
+            include_str!("updater.rs"),
+            include_str!("remote_cmds.rs"),
+        ] {
+            names.extend(command_names(src));
+        }
+        assert!(names.len() > 100, "found only {}", names.len());
+        let missing: Vec<_> = names
+            .iter()
+            .filter(|n| !METHODS.contains(&n.as_str()) && !APP_ONLY.contains(&n.as_str()))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "not in api::METHODS nor APP_ONLY: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn every_dispatchable_method_has_a_tauri_command() {
+        let mut names = Vec::new();
+        for src in [include_str!("commands.rs"), include_str!("ticket_cmds.rs")] {
+            names.extend(command_names(src));
+        }
+        let orphans: Vec<_> = METHODS
+            .iter()
+            .filter(|m| !names.iter().any(|n| n == *m))
+            .collect();
+        assert!(
+            orphans.is_empty(),
+            "api methods the UI never invokes: {orphans:?}"
+        );
+    }
+
+    /// Events only the desktop app raises (window, updater, banner clicks).
+    const APP_ONLY_EVENTS: &[&str] = &["focus-agent", "open-ticket", "update-available"];
+
+    fn rust_sources(dir: &std::path::Path, out: &mut String) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                rust_sources(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push_str(&std::fs::read_to_string(&p).unwrap());
+            }
+        }
+    }
+
+    /// The UI subscribes by name; a name the runtime never emits is a dead
+    /// subscription, and a renamed event would silently break remotes.
+    #[test]
+    fn every_event_the_ui_listens_for_is_emitted_by_the_runtime() {
+        let ui = include_str!("../../ui/src/app/api.service.ts");
+        let mut names = Vec::new();
+        for l in ui.lines() {
+            if let Some(i) = l.find("this.on") {
+                let rest = &l[i..];
+                if let Some(q) = rest.find("('") {
+                    let n = &rest[q + 2..];
+                    names.push(n[..n.find('\'').unwrap()].to_string());
+                }
+            }
+        }
+        assert!(names.len() >= 25, "found only {names:?}");
+        let mut runtime = String::new();
+        rust_sources(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/hmux-runtime/src"),
+            &mut runtime,
+        );
+        let dead: Vec<_> = names
+            .iter()
+            .filter(|n| !APP_ONLY_EVENTS.contains(&n.as_str()))
+            .filter(|n| !runtime.contains(&format!("\"{n}\"")))
+            .collect();
+        assert!(dead.is_empty(), "UI listens, runtime never emits: {dead:?}");
+    }
+}

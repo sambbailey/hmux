@@ -11,11 +11,22 @@ import {
   viewChild,
 } from '@angular/core';
 import { WorkspaceDto } from './api.service';
+import { ConnState } from './transport';
 import { initials, railState, tileColour } from './rail';
 import { tildePath } from './paths';
 
+/** A remote as the menu shows it: a chip on its workspaces and an "Add project on" row. */
+export interface RemoteChip {
+  id: string;
+  name: string;
+  state: ConnState;
+}
+
 interface Row {
   ws: WorkspaceDto;
+  remote: RemoteChip | null;
+  /** Git repo (board and git panel) vs plain folder; null when the backend did not say. */
+  repo: boolean | null;
   home: boolean;
   initials: string;
   colour: string;
@@ -91,7 +102,20 @@ interface Row {
                   <svg class="mark" aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"></path></svg>
                 }
               </span>
-              <span class="path mono">{{ r.path }}</span>
+              <span class="path">
+                @if (r.remote; as rc) {
+                  <span class="rchip" [attr.data-state]="rc.state" [title]="rc.name + ' is ' + rc.state"><span class="rdot"></span>{{ rc.name }}</span>
+                }
+                <span class="ptext mono">{{ r.path }}</span>
+                @if (r.repo !== null) {
+                  <svg class="kind" role="img" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"
+                    [attr.aria-label]="r.repo ? 'Git repo: board and git panel' : 'Plain folder: agents and terminals'">
+                    <title>{{ r.repo ? 'Git repo: board and git panel' : 'Plain folder: agents and terminals' }}</title>
+                    @if (r.repo) { <circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="6" r="1.5"/><path d="M4.5 5v6M11.5 7.5c0 2.5-3 2-7 3.5"/> }
+                    @else { <path d="M1.75 4.5a1 1 0 0 1 1-1h3l1.5 1.75h6a1 1 0 0 1 1 1V11.5a1 1 0 0 1-1 1h-10.5a1 1 0 0 1-1-1z"/> }
+                  </svg>
+                }
+              </span>
             </span>
             <span class="status" aria-hidden="true">
               @switch (r.state) {
@@ -121,20 +145,22 @@ interface Row {
           }
         }
         <div class="sep" role="presentation"></div>
-        <div
-          class="row add"
-          role="option"
-          [id]="'pm-opt-' + rows().length"
-          [class.active]="active() === rows().length"
-          aria-selected="false"
-          (pointerenter)="active.set(rows().length)"
-          (click)="addProject()"
-        >
-          <span class="tile plus" aria-hidden="true">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
-          </span>
-          <span class="text"><span class="name">Add project…</span></span>
-        </div>
+        @for (a of adds(); track a.id; let j = $index) {
+          <div
+            class="row add"
+            role="option"
+            [id]="'pm-opt-' + (rows().length + j)"
+            [class.active]="active() === rows().length + j"
+            aria-selected="false"
+            (pointerenter)="active.set(rows().length + j)"
+            (click)="addProject(a.id)"
+          >
+            <span class="tile plus" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
+            </span>
+            <span class="text"><span class="name">{{ a.label }}</span></span>
+          </div>
+        }
       </div>
     }
   `,
@@ -182,7 +208,13 @@ interface Row {
     .name { display: flex; align-items: center; gap: 6px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .row.active .name { color: var(--text); }
     .mark { flex: none; color: var(--text-2); }
-    .path { font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .path { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
+    .ptext { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .kind { flex: none; }
+    .rchip { flex: none; display: inline-flex; align-items: center; gap: 4px; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+    .rdot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--st-stopped); }
+    .rchip[data-state='connected'] .rdot { background: var(--st-done); }
+    .rchip[data-state='reconnecting'] .rdot { background: var(--st-needs-you); }
     .status { flex: none; display: flex; align-items: center; }
     .badge {
       min-width: 16px; min-height: 16px; padding: 0 5px; box-sizing: border-box; border-radius: 999px;
@@ -208,7 +240,10 @@ export class ProjectMenuComponent {
   readonly workspaces = input.required<WorkspaceDto[]>();
   readonly selectedId = input<string | null>(null);
   readonly select = output<string>();
-  readonly add = output<void>();
+  /** Add a project: no id is this machine (native picker), else a remote's id (folder browser). */
+  readonly add = output<string | null>();
+  /** Remotes this menu shows chips for and offers "Add project on" for. */
+  readonly remotes = input<RemoteChip[]>([]);
   /** Right-click or "…" on a project: the native Rename / Reveal / Remove menu. */
   readonly contextMenu = output<WorkspaceDto>();
 
@@ -227,6 +262,14 @@ export class ProjectMenuComponent {
     this.workspaces().some((w) => w.id !== this.selectedId() && w.agents.some((a) => a.status === 'needs_you')),
   );
 
+  /** "Add project…" rows: this machine, then each connected remote. */
+  protected readonly adds = computed(() => [
+    { id: null as string | null, label: 'Add project…' },
+    ...this.remotes()
+      .filter((r) => r.state === 'connected')
+      .map((r) => ({ id: r.id as string | null, label: `Add project on ${r.name}…` })),
+  ]);
+
   protected readonly rows = computed<Row[]>(() =>
     this.workspaces().map((ws, i) => {
       const { state, needsCount } = railState(ws.agents);
@@ -234,6 +277,8 @@ export class ProjectMenuComponent {
         state === 'needs_you' ? `${needsCount} need you` : state === 'quiet' ? 'quiet' : state;
       return {
         ws,
+        remote: this.remotes().find((r) => r.id === ws.connectionId) ?? null,
+        repo: ws.isRepo ?? null,
         home: !!ws.isHome,
         initials: initials(ws.name),
         colour: tileColour(ws.id),
@@ -278,9 +323,9 @@ export class ProjectMenuComponent {
     this.select.emit(id);
   }
 
-  addProject(): void {
+  addProject(remoteId: string | null = null): void {
     this.close();
-    this.add.emit();
+    this.add.emit(remoteId);
   }
 
   protected onContext(e: Event, ws: WorkspaceDto | null): void {
@@ -289,7 +334,7 @@ export class ProjectMenuComponent {
   }
 
   protected onKeydown(e: KeyboardEvent): void {
-    const n = this.rows().length + 1;
+    const n = this.rows().length + this.adds().length;
     switch (e.key) {
       case 'ArrowDown':
         this.active.update((i) => (i + 1) % n);
@@ -307,7 +352,7 @@ export class ProjectMenuComponent {
       case ' ': {
         const r = this.rows()[this.active()];
         if (r) this.pick(r.ws.id);
-        else this.addProject();
+        else this.addProject(this.adds()[this.active() - this.rows().length]?.id ?? null);
         break;
       }
       case 'Escape':

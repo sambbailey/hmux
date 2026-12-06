@@ -8,10 +8,10 @@ description = "hmux — desktop manager for Claude Code agents"
 [features]
 # Build the "hmux Dev" flavour (own data dir, tmux socket and bundle id; no
 # hook install, no legacy migration). See docs/dev-vs-prod.md.
-dev = []
+dev = ["hmux-runtime/dev"]
 # Build the "hmux QA" flavour: a third app (own bundle id, data dir and tmux
 # socket) that runs beside prod and dev, for testers. Behaves like dev.
-qa = []
+qa = ["hmux-runtime/qa"]
 
 [lib]
 name = "hmux_lib"
@@ -23,10 +23,12 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 libc = "0.2"
 hmux-core.workspace = true
+hmux-runtime.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+getrandom.workspace = true
 dirs.workspace = true
 rusqlite.workspace = true
 tauri = { version = "~2.12.7", features = ["tray-icon"] }
@@ -42,6 +44,7 @@ objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-user-notifications = "0.3"
 block2 = "0.6"
+keyring = { version = "3", features = ["apple-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 notify-rust = "4"
