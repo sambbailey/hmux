@@ -12,12 +12,12 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Result};
 use serde_json::json;
 
-use super::config::{self, BoardConfig, PermissionMode};
+use super::config::{self, AgentTicketMode, BoardConfig, PermissionMode};
 use super::confirm::Confirms;
 use super::db::Db;
 use super::host::TicketHost;
 use super::machine::{self, Input, BLOCK_ERROR};
-use super::{CheckRecord, EventRow, NewTicket, Run, Ticket, TicketState};
+use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketState};
 use crate::eventlog;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -397,7 +397,7 @@ impl TicketEngine {
         self.host().board_changed(project);
     }
 
-    /// Start Backlog tickets (top first, never `proposed`, never one still
+    /// Start Backlog tickets (top first, never `proposed` (see below), never one still
     /// waiting for its parent) while fewer than
     /// `max_concurrent` are InProgress. Returns how many were started.
     fn schedule_inner(&self, project: &str) -> usize {
@@ -419,8 +419,13 @@ impl TicketEngine {
             .filter(|t| t.state == TicketState::InProgress)
             .count();
         let mut started = 0;
+        // In `auto` mode a chat-created ticket parked back when chat tickets
+        // were always held is released too. Other parked tickets (owner
+        // drafts, reviewer follow-ups, `hold`-mode tickets) stay parked.
+        let release_chat = cfg.agent_ticket_mode == AgentTicketMode::Auto;
         for t in tickets.iter().filter(|t| {
-            t.state == TicketState::Backlog && !t.proposed && !super::is_waiting(t, &tickets)
+            let parked = t.proposed && !(release_chat && t.created_by == CreatedBy::Chat);
+            t.state == TicketState::Backlog && !parked && !super::is_waiting(t, &tickets)
         }) {
             if running >= cfg.max_concurrent as usize {
                 break;

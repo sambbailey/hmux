@@ -218,6 +218,72 @@ fn board_create_auto_mode_waits_when_auto_start_off() {
     assert_eq!(ticket(&e, 1).unwrap().state, TicketState::Backlog);
 }
 
+/// A parked ticket as an earlier build left it, then a slot-free kick.
+fn parked(e: &Env, title: &str, by: CreatedBy) -> Ticket {
+    let t = e
+        .eng
+        .create(
+            P,
+            NewTicket {
+                title: title.into(),
+                description: String::new(),
+                acceptance: String::new(),
+                created_by: by,
+                proposed: true,
+                screenshots: Vec::new(),
+                starts_after: None,
+            },
+        )
+        .unwrap();
+    e.eng.idle();
+    t
+}
+
+#[test]
+fn auto_mode_releases_parked_chat_tickets_in_order() {
+    // Created while chat tickets were held, then the owner flips to auto.
+    let Some(e) = env(json!({
+        "auto_start": true, "max_concurrent": 2, "agent_ticket_mode": "hold"
+    })) else {
+        return;
+    };
+    let a = parked(&e, "old chat 1", CreatedBy::Chat);
+    let b = parked(&e, "old chat 2", CreatedBy::Chat);
+    let c = parked(&e, "old chat 3", CreatedBy::Chat);
+    let d = parked(&e, "owner draft", CreatedBy::User);
+    let r = parked(&e, "reviewer idea", CreatedBy::Reviewer(9));
+    assert!([&a, &b, &c, &d, &r]
+        .iter()
+        .all(|t| ticket(&e, t.id).unwrap().state == TicketState::Backlog));
+    let auto = json!({
+        "auto_start": true, "max_concurrent": 2, "agent_ticket_mode": "auto"
+    });
+    e.eng
+        .with_db(|db| config::save_override(db, Some(P), &auto))
+        .unwrap();
+    e.eng.schedule(P);
+    e.eng.idle();
+    let st = |t: &Ticket| ticket(&e, t.id).unwrap().state;
+    assert_eq!(st(&a), TicketState::InProgress);
+    assert_eq!(st(&b), TicketState::InProgress);
+    assert_eq!(st(&c), TicketState::Backlog, "max_concurrent respected");
+    assert_eq!(st(&d), TicketState::Backlog, "owner draft stays parked");
+    assert_eq!(st(&r), TicketState::Backlog, "reviewer ticket stays parked");
+}
+
+#[test]
+fn hold_mode_keeps_parked_chat_tickets_parked() {
+    let Some(e) = env(json!({
+        "auto_start": true, "max_concurrent": 2, "agent_ticket_mode": "hold"
+    })) else {
+        return;
+    };
+    let a = parked(&e, "old chat", CreatedBy::Chat);
+    e.eng.schedule(P);
+    e.eng.idle();
+    assert_eq!(ticket(&e, a.id).unwrap().state, TicketState::Backlog);
+}
+
 #[test]
 fn owner_create_still_auto_starts() {
     let Some(e) = env(json!({})) else { return };
