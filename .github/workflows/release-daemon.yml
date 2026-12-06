@@ -1,0 +1,124 @@
+# Builds hmux-daemon (with hmux-hook and the installer) for Linux and macOS and
+# attaches the tarballs to the release the dmg workflow just made.
+#
+#   * After "Release dmg" succeeds on master: if release v<version> exists and
+#     has no daemon tarballs yet, builds and uploads them.
+#   * By hand (workflow_dispatch): builds the tarballs as build artifacts only.
+#
+# No Tauri or GUI libraries are needed: the daemon crate is Tauri-free.
+name: Release daemon
+
+on:
+  workflow_run:
+    workflows: [Release dmg]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    name: Decide whether to build
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.p.outputs.version }}
+      tag: ${{ steps.p.outputs.tag }}
+      build: ${{ steps.p.outputs.build }}
+      publish: ${{ steps.p.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Read the version, check the release
+        id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          tag="v$version"
+          build=false; publish=false
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            build=true
+          elif gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' | grep -q '^hmux-daemon-'; then
+              echo "release $tag already has daemon tarballs: nothing to do"
+            else
+              build=true; publish=true
+            fi
+          else
+            echo "no release $tag (the dmg run built nothing): nothing to do"
+          fi
+          { echo "version=$version"; echo "tag=$tag"; echo "build=$build"; echo "publish=$publish"; } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: daemon-${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }} -p hmux-daemon -p hmux-hook
+      - name: Package
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          name="hmux-daemon-$VERSION-$TARGET"
+          mkdir -p "dist/$name"
+          cp "target/$TARGET/release/hmux-daemon" "target/$TARGET/release/hmux-hook" "dist/$name/"
+          mkdir -p "dist/$name/scripts" "dist/$name/crates/hmux-daemon/src"
+          cp scripts/install-daemon.sh "dist/$name/scripts/"
+          cp -R crates/hmux-daemon/src/service "dist/$name/crates/hmux-daemon/src/"
+          cp docs/remote-daemon.md "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hmux-daemon-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+
+  publish:
+    name: Attach to the release
+    needs: [plan, build]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hmux-daemon-*
+          merge-multiple: true
+          path: dist
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
