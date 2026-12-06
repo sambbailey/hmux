@@ -188,3 +188,26 @@ export function neighbour(tree: LayoutNode, agentId: string): string | null {
   if (tree.b.type === 'leaf' && tree.b.agentId === agentId) return edgeLeaf(tree.a, false);
   return neighbour(tree.a, agentId) ?? neighbour(tree.b, agentId);
 }
+
+/** One cell of a group's layout, in a w×h box: where to draw it in a tiny preview. */
+export interface GlyphCell {
+  agentId: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * A layout tree's cells laid out in a w×h box, `gap` apart, each split at its
+ * own ratio. Draws the shape of a split group on its tab.
+ */
+export function glyphCells(tree: LayoutNode, w: number, h: number, gap = 1, x = 0, y = 0): GlyphCell[] {
+  if (tree.type === 'leaf') return [{ agentId: tree.agentId, x, y, w, h }];
+  if (tree.dir === 'row') {
+    const aw = Math.max(0, (w - gap) * tree.ratio);
+    return [...glyphCells(tree.a, aw, h, gap, x, y), ...glyphCells(tree.b, w - gap - aw, h, gap, x + aw + gap, y)];
+  }
+  const ah = Math.max(0, (h - gap) * tree.ratio);
+  return [...glyphCells(tree.a, w, ah, gap, x, y), ...glyphCells(tree.b, w, h - gap - ah, gap, x, y + ah + gap)];
+}

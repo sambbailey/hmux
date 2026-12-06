@@ -271,17 +271,20 @@ body {
   display: flex; flex: none; align-items: center; gap: 2px; min-height: 34px; padding: 0 3px;
   border-radius: 11px; background: color-mix(in srgb, var(--wash) 3.5%, transparent); box-shadow: inset 0 0 0 1px var(--hairline);
 }
-/* Split groups: one cluster around its members' tabs. A dashed accent outline
-   plus a "group" label, unlike the tray's solid hairline pill. */
+/* Split groups: members fused into one quiet pill, a hairline between them,
+   led by a glyph of the split's shape (focused pane filled). No accent at rest. */
 .chrome .cluster {
-  position: relative; flex: none; display: flex; align-items: center; gap: 2px; min-height: 34px; padding: 0 4px 0 3px;
-  border-radius: 11px; border: 1px dashed var(--accent);
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  flex: none; display: flex; align-items: center; gap: 0; min-height: 30px; padding: 0 2px 0 8px;
+  border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--border);
 }
-.chrome .cluster-label {
-  flex: none; padding: 0 3px 0 4px; font-size: 9px; letter-spacing: 0.06em; text-transform: uppercase;
-  color: var(--accent); user-select: none; -webkit-user-select: none;
+.chrome .cluster-glyph { margin-right: 4px; }
+.chrome .cluster .tab { min-height: 26px; border-radius: 7px; }
+.chrome .cluster .tab.selected { --icon-cut: var(--hover-strong); background: var(--hover-strong); }
+.chrome .cluster .grp + .grp > .tab::before {
+  content: ''; position: absolute; left: -0.5px; top: 8px; bottom: 8px; width: 1px; background: var(--border);
 }
+.chrome .cluster .grp:has(> .tab:is(.selected, :hover)) + .grp > .tab::before,
+.chrome .cluster .grp > .tab:is(.selected, :hover)::before { background: transparent; }
 .chrome .tab.dragging { opacity: 0.4; }
 .chrome .tab.drop-over { box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-halo); }
 .drag-ghost {

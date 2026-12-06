@@ -3,6 +3,7 @@ import {
   MAX_CELLS,
   applyDrop,
   dropZone,
+  glyphCells,
   groupOf,
   leaves,
   neighbour,
@@ -325,5 +326,26 @@ describe('group layout', () => {
     it('returns null for an agent not in the tree', () => {
       expect(neighbour(split('row', leaf('a'), leaf('b')), 'z')).toBeNull();
     });
+  });
+});
+
+describe('glyphCells', () => {
+  const leaf = (agentId: string) => ({ type: 'leaf' as const, agentId });
+  it('splits a row at its ratio, a gap apart', () => {
+    const cells = glyphCells({ type: 'split', dir: 'row', ratio: 0.5, a: leaf('a'), b: leaf('b') }, 11, 7);
+    expect(cells).toEqual([
+      { agentId: 'a', x: 0, y: 0, w: 5, h: 7 },
+      { agentId: 'b', x: 6, y: 0, w: 5, h: 7 },
+    ]);
+  });
+  it('nests a column inside a row', () => {
+    const tree = { type: 'split' as const, dir: 'row' as const, ratio: 0.5, a: leaf('a'), b: { type: 'split' as const, dir: 'col' as const, ratio: 0.5, a: leaf('b'), b: leaf('c') } };
+    const cells = glyphCells(tree, 11, 7);
+    expect(cells.map((c) => c.agentId)).toEqual(['a', 'b', 'c']);
+    expect(cells[1]).toEqual({ agentId: 'b', x: 6, y: 0, w: 5, h: 3 });
+    expect(cells[2]).toEqual({ agentId: 'c', x: 6, y: 4, w: 5, h: 3 });
+  });
+  it('a single leaf fills the box', () => {
+    expect(glyphCells(leaf('a'), 10, 7)).toEqual([{ agentId: 'a', x: 0, y: 0, w: 10, h: 7 }]);
   });
 });
