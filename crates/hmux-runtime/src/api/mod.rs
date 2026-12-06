@@ -12,6 +12,9 @@ use crate::dto::{fill_subagents, fill_teammates, state_dto, StateDto};
 use crate::hooks_runtime::AppSink;
 use crate::host::Host;
 
+mod workspaces;
+pub use workspaces::*;
+
 #[cfg(test)]
 mod tests;
 
@@ -71,6 +74,19 @@ macro_rules! rpc_commands {
 rpc_commands! {
     get_state(NoArgs) => get_state;
     select_workspace(SelectWorkspaceArgs) => select_workspace;
+    create_workspace(CreateWorkspaceArgs) => create_workspace;
+    rename_workspace(RenameWorkspaceArgs) => rename_workspace;
+    reorder_workspaces(ReorderWorkspacesArgs) => reorder_workspaces;
+    set_groups(SetGroupsArgs) => set_groups;
+    remove_workspace(WorkspaceIdArgs) => remove_workspace;
+    create_agent(CreateAgentArgs) => create_agent;
+    set_focused_agent(FocusedAgentArgs) => set_focused_agent;
+    set_overlay_open(OverlayArgs) => set_overlay_open;
+    stop_agent(AgentIdArgs) => stop_agent;
+    remove_agent(AgentIdArgs) => remove_agent;
+    rename_agent(RenameAgentArgs) => rename_agent;
+    set_model_choice(ModelChoiceArgs) => set_model_choice;
+    restart_agent(AgentIdArgs) => restart_agent;
 }
 
 pub fn get_state<H: Host>(host: &H, _: NoArgs) -> Result<StateDto, String> {

@@ -2,14 +2,14 @@
 //! restart helper shared by the app and the QA driver.
 
 use hmux_core::claude_sessions;
-use hmux_core::ids::AgentId;
+use hmux_core::ids::{AgentId, WorkspaceId};
 use hmux_core::settings::Settings;
 use hmux_core::status::Status;
 use hmux_core::store::{Agent, AgentKind, Group, Store, Workspace};
 use hmux_core::tmux::restart_command_with;
 use serde::Serialize;
 
-use crate::app_state::{default_shell, AppState};
+use crate::app_state::{default_shell, lock, AppState};
 use crate::eventlog;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -250,6 +250,14 @@ impl From<&hmux_core::usage::Usage> for UsageDto {
             source: u.source,
         }
     }
+}
+
+pub fn workspace_dto(state: &AppState, id: &WorkspaceId) -> Result<WorkspaceDto, String> {
+    let store = lock(&state.store);
+    store
+        .workspace(id)
+        .map(|w| WorkspaceDto::of(&store, w))
+        .ok_or_else(|| format!("unknown workspace {id}"))
 }
 
 /// Attach each lead's visible background subagents to its agent row.

@@ -17,12 +17,21 @@ impl Notifier for NoNotify {
     fn notify(&self, _b: Banner) {}
 }
 
+/// Kills the host's tmux server when the last clone of the host is gone.
+struct Cleanup(Tmux);
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = self.0.kill_server();
+    }
+}
+
 /// A host with no window and no ticket engine; records what is emitted.
 #[derive(Clone)]
 struct TestHost {
     state: Arc<AppState>,
     events: Arc<Mutex<Vec<(String, Value)>>>,
     _dir: Arc<tempfile::TempDir>,
+    _cleanup: Arc<Cleanup>,
 }
 
 impl Host for TestHost {
@@ -44,8 +53,16 @@ fn host() -> TestHost {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::at(dir.path());
     paths.ensure().unwrap();
-    let socket = format!("hmux-test-api-{}", std::process::id());
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let socket = format!(
+        "hmux-test-api-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    );
     let tmux = Tmux::new(&socket, paths.tmux_conf.clone()).unwrap();
+    let cleanup = Arc::new(Cleanup(
+        Tmux::new(&socket, paths.tmux_conf.clone()).unwrap(),
+    ));
     let mut store = Store::load(&paths.store).unwrap();
     store.add_workspace("Scran", dir.path()).unwrap();
     let core = Arc::new(CoreState::new(store, paths, Box::new(NoNotify)));
@@ -53,6 +70,7 @@ fn host() -> TestHost {
         state: Arc::new(AppState::new(core, tmux)),
         events: Arc::default(),
         _dir: Arc::new(dir),
+        _cleanup: cleanup,
     }
 }
 
@@ -110,4 +128,130 @@ fn a_failing_command_is_a_failed_error_with_its_message() {
 fn methods_lists_every_dispatched_name() {
     assert!(METHODS.contains(&"get_state"));
     assert!(METHODS.contains(&"select_workspace"));
+}
+
+fn first_ws_id(h: &TestHost) -> String {
+    dispatch(h, "get_state", json!({})).unwrap()["workspaces"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn emitted(h: &TestHost, name: &str) -> usize {
+    h.events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(e, _)| e == name)
+        .count()
+}
+
+#[test]
+fn create_workspace_adds_and_selects_a_folder() {
+    let h = host();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dispatch(
+        &h,
+        "create_workspace",
+        json!({"name": "Second", "path": dir.path()}),
+    )
+    .unwrap();
+    assert_eq!(out["name"], "Second");
+    let st = dispatch(&h, "get_state", json!({})).unwrap();
+    assert_eq!(st["workspaces"].as_array().unwrap().len(), 2);
+    assert_eq!(st["selectedWorkspaceId"], out["id"]);
+    assert!(emitted(&h, "workspaces-changed") >= 1);
+}
+
+#[test]
+fn rename_workspace_returns_the_renamed_workspace() {
+    let h = host();
+    let id = first_ws_id(&h);
+    let out = dispatch(
+        &h,
+        "rename_workspace",
+        json!({"workspaceId": id, "name": "  Renamed "}),
+    )
+    .unwrap();
+    assert_eq!(out["name"], "Renamed");
+}
+
+#[test]
+fn reorder_workspaces_rejects_a_non_permutation() {
+    let h = host();
+    let err = dispatch(&h, "reorder_workspaces", json!({"ids": ["nope"]})).unwrap_err();
+    assert_eq!(err.code, "failed");
+}
+
+#[test]
+fn set_groups_with_none_clears_them() {
+    let h = host();
+    let id = first_ws_id(&h);
+    dispatch(&h, "set_groups", json!({"workspaceId": id, "groups": []})).unwrap();
+}
+
+#[test]
+fn agent_lifecycle_create_rename_stop_remove() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let a = dispatch(
+        &h,
+        "create_agent",
+        json!({"workspaceId": ws, "kind": "shell", "name": "sh"}),
+    )
+    .unwrap();
+    let id = a["id"].as_str().unwrap().to_string();
+    assert_eq!(a["name"], "sh");
+    let r = dispatch(
+        &h,
+        "rename_agent",
+        json!({"agentId": id, "name": "renamed"}),
+    )
+    .unwrap();
+    assert_eq!(r["name"], "renamed");
+    assert_eq!(emitted(&h, "agent-updated"), 1);
+    dispatch(&h, "set_focused_agent", json!({"agentId": id})).unwrap();
+    dispatch(&h, "set_overlay_open", json!({"open": true})).unwrap();
+    dispatch(&h, "stop_agent", json!({"agentId": id})).unwrap();
+    dispatch(&h, "remove_agent", json!({"agentId": id})).unwrap();
+    assert_eq!(emitted(&h, "agent-removed"), 1);
+    let st = dispatch(&h, "get_state", json!({})).unwrap();
+    assert!(st["workspaces"][0]["agents"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn restart_agent_unknown_agent_fails() {
+    let h = host();
+    let err = dispatch(&h, "restart_agent", json!({"agentId": "nope"})).unwrap_err();
+    assert_eq!(err.code, "failed");
+}
+
+#[test]
+fn remove_workspace_removes_it_and_announces() {
+    let h = host();
+    let id = first_ws_id(&h);
+    dispatch(&h, "remove_workspace", json!({"workspaceId": id})).unwrap();
+    assert_eq!(emitted(&h, "workspace-removed"), 1);
+    let st = dispatch(&h, "get_state", json!({})).unwrap();
+    assert!(st["workspaces"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn set_model_choice_publishes_agent_model() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let a = dispatch(
+        &h,
+        "create_agent",
+        json!({"workspaceId": ws, "kind": "claude", "name": "c"}),
+    )
+    .unwrap();
+    let id = a["id"].as_str().unwrap();
+    dispatch(
+        &h,
+        "set_model_choice",
+        json!({"agentId": id, "choice": "opus"}),
+    )
+    .unwrap();
+    assert_eq!(emitted(&h, "agent-model"), 1);
 }

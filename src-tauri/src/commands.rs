@@ -1,6 +1,5 @@
 //! `#[tauri::command]` handlers. Names are exact — the UI relies on them.
 
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use hmux_core::ids::{AgentId, WorkspaceId};
@@ -101,14 +100,6 @@ pub fn subagent_transcript(
         stats,
         offset,
     })
-}
-
-fn workspace_dto(state: &AppState, id: &WorkspaceId) -> CmdResult<WorkspaceDto> {
-    let store = lock(&state.store);
-    store
-        .workspace(id)
-        .map(|w| WorkspaceDto::of(&store, w))
-        .ok_or_else(|| format!("unknown workspace {id}"))
 }
 
 /// The main-checkout folder of a workspace, resolved from the store.
@@ -515,16 +506,8 @@ pub async fn git_push(
 /// name) and select it. A folder that already is a workspace returns (and
 /// selects) the existing one. Emits `workspaces-changed`.
 #[tauri::command]
-pub fn create_workspace(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    name: String,
-    path: String,
-) -> CmdResult<WorkspaceDto> {
-    let id = state
-        .create_workspace(&name, Path::new(&path), &mut AppSink(TauriHost(app)))
-        .map_err(|e| format!("{e:#}"))?;
-    workspace_dto(&state, &id)
+pub fn create_workspace(app: AppHandle, name: String, path: String) -> CmdResult<WorkspaceDto> {
+    api::create_workspace(&TauriHost(app), api::CreateWorkspaceArgs { name, path })
 }
 
 /// Select a workspace (persisted) and focus its last agent. Emits
@@ -538,55 +521,41 @@ pub fn select_workspace(app: AppHandle, workspace_id: String) -> CmdResult<()> {
 #[tauri::command]
 pub fn rename_workspace(
     app: AppHandle,
-    state: State<'_, AppState>,
     workspace_id: String,
     name: String,
 ) -> CmdResult<WorkspaceDto> {
-    state
-        .rename_workspace(&workspace_id, &name, &mut AppSink(TauriHost(app)))
-        .map_err(|e| format!("{e:#}"))?;
-    workspace_dto(&state, &WorkspaceId(workspace_id))
+    api::rename_workspace(
+        &TauriHost(app),
+        api::RenameWorkspaceArgs { workspace_id, name },
+    )
 }
 
 /// Reorder the rail; `ids` must be a permutation of all workspace ids.
 /// Emits `workspaces-changed`.
 #[tauri::command]
-pub fn reorder_workspaces(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    ids: Vec<String>,
-) -> CmdResult<()> {
-    state
-        .reorder_workspaces(&ids, &mut AppSink(TauriHost(app)))
-        .map_err(|e| format!("{e:#}"))
+pub fn reorder_workspaces(app: AppHandle, ids: Vec<String>) -> CmdResult<()> {
+    api::reorder_workspaces(&TauriHost(app), api::ReorderWorkspacesArgs { ids })
 }
 
 /// Replace the workspace's split groups; validated, persisted, and emits
 /// `workspaces-changed`.
 #[tauri::command]
-pub fn set_groups(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    workspace_id: String,
-    groups: Vec<Group>,
-) -> CmdResult<()> {
-    state
-        .set_groups(&workspace_id, groups, &mut AppSink(TauriHost(app)))
-        .map_err(|e| format!("{e:#}"))
+pub fn set_groups(app: AppHandle, workspace_id: String, groups: Vec<Group>) -> CmdResult<()> {
+    api::set_groups(
+        &TauriHost(app),
+        api::SetGroupsArgs {
+            workspace_id,
+            groups,
+        },
+    )
 }
 
 /// Stop and kill all the workspace's agents, then delete it (files on disk
 /// are untouched). Emits `agent-removed` per agent, `workspace-removed` and
 /// `workspaces-changed`.
 #[tauri::command(async)]
-pub fn remove_workspace(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    workspace_id: String,
-) -> CmdResult<()> {
-    state
-        .remove_workspace(&workspace_id, &mut AppSink(TauriHost(app)))
-        .map_err(|e| format!("{e:#}"))
+pub fn remove_workspace(app: AppHandle, workspace_id: String) -> CmdResult<()> {
+    api::remove_workspace(&TauriHost(app), api::WorkspaceIdArgs { workspace_id })
 }
 
 /// Show the workspace folder in Finder.
@@ -699,22 +668,21 @@ fn is_openable_url(url: &str) -> bool {
 
 #[tauri::command]
 pub fn create_agent(
-    state: State<'_, AppState>,
+    app: AppHandle,
     workspace_id: String,
     name: Option<String>,
     kind: Option<AgentKind>,
     acp_agent: Option<String>,
 ) -> CmdResult<AgentDto> {
-    let name = name.filter(|n| !n.trim().is_empty());
-    let ws = WorkspaceId(workspace_id);
-    let kind = kind.unwrap_or(AgentKind::Claude);
-    let id = match (kind, acp_agent.as_deref()) {
-        (AgentKind::Acp, Some(agent)) => state.spawn_acp_agent(&ws, name.as_deref(), agent),
-        _ => state.spawn_agent_kind(&ws, name.as_deref(), kind, None),
-    }
-    .map_err(|e| format!("{e:#}"))?;
-    let store = lock(&state.store);
-    Ok(AgentDto::from(store.agent(&id).expect("just added")))
+    api::create_agent(
+        &TauriHost(app),
+        api::CreateAgentArgs {
+            workspace_id,
+            name,
+            kind,
+            acp_agent,
+        },
+    )
 }
 
 /// Attach a `tmux attach` client for the agent, streaming output over
@@ -793,89 +761,39 @@ pub fn detach_pane(state: State<'_, AppState>, agent_id: String, gen: u64) {
 
 /// Also remembers the agent as its workspace's last agent (persisted).
 #[tauri::command]
-pub fn set_focused_agent(app: AppHandle, state: State<'_, AppState>, agent_id: Option<String>) {
-    state.set_focused_agent(agent_id, &mut AppSink(TauriHost(app)));
+pub fn set_focused_agent(app: AppHandle, agent_id: Option<String>) {
+    let _ = api::set_focused_agent(&TauriHost(app), api::FocusedAgentArgs { agent_id });
 }
 
 /// The board or Settings covers (or stops covering) the tabs.
 #[tauri::command]
-pub fn set_overlay_open(state: State<'_, AppState>, open: bool) {
-    state.set_overlay_open(open);
+pub fn set_overlay_open(app: AppHandle, open: bool) {
+    let _ = api::set_overlay_open(&TauriHost(app), api::OverlayArgs { open });
 }
 
 #[tauri::command(async)]
-pub fn stop_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
-    let engine = app
-        .try_state::<crate::tickets::engine::TicketEngine>()
-        .map(|e| e.inner().clone());
-    let r = state
-        .stop_agent(&agent_id, &mut AppSink(TauriHost(app)))
-        .map_err(|e| format!("{e:#}"));
-    if r.is_ok() {
-        // A ticket's tab the owner stopped is no longer in progress.
-        if let Some(e) = engine {
-            // Its board confirms (terminal tabs; chat tabs end theirs as the turn stops).
-            e.cancel_confirms(&agent_id);
-            e.on_agent_event(&agent_id, crate::tickets::engine::AgentEvent::OwnerStopped);
-        }
-    }
-    r
+pub fn stop_agent(app: AppHandle, agent_id: String) -> CmdResult<()> {
+    api::stop_agent(&TauriHost(app), api::AgentIdArgs { agent_id })
 }
 
 /// Kill the agent's session and delete it; emits `agent-removed`.
 #[tauri::command(async)]
-pub fn remove_agent(app: AppHandle, state: State<'_, AppState>, agent_id: String) -> CmdResult<()> {
-    let engine = app
-        .try_state::<crate::tickets::engine::TicketEngine>()
-        .map(|e| e.inner().clone());
-    let r = state
-        .remove_agent(&agent_id, &mut AppSink(TauriHost(app)))
-        .map_err(|e| format!("{e:#}"));
-    if r.is_ok() {
-        // Closing a ticket's tab leaves it with no agent: block it (a no-op for other tabs).
-        if let Some(e) = engine {
-            // A closed terminal tab's board confirms end with it.
-            e.cancel_confirms(&agent_id);
-            let ev = crate::tickets::engine::AgentEvent::Exited {
-                error: Some("tab closed".into()),
-            };
-            e.on_agent_event(&agent_id, ev);
-        }
-    }
-    r
+pub fn remove_agent(app: AppHandle, agent_id: String) -> CmdResult<()> {
+    api::remove_agent(&TauriHost(app), api::AgentIdArgs { agent_id })
 }
 
 /// Rename (trimmed, 1–40 chars); emits `agent-updated`. Returns the agent.
 #[tauri::command]
-pub fn rename_agent(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    agent_id: String,
-    name: String,
-) -> CmdResult<AgentDto> {
-    state
-        .rename_agent(&agent_id, &name, &mut AppSink(TauriHost(app)))
-        .map_err(|e| format!("{e:#}"))?;
-    let store = lock(&state.store);
-    store
-        .agent(&AgentId(agent_id.clone()))
-        .map(AgentDto::from)
-        .ok_or_else(|| format!("unknown agent {agent_id}"))
+pub fn rename_agent(app: AppHandle, agent_id: String, name: String) -> CmdResult<AgentDto> {
+    api::rename_agent(&TauriHost(app), api::RenameAgentArgs { agent_id, name })
 }
 
 /// Record the user's model choice for the agent (the UI calls this as it
 /// types `/model <choice>`; `null` or `"default"` = Claude Code's default).
 /// Persists and emits `agent-model` with the new `modelChoice`.
 #[tauri::command]
-pub fn set_model_choice(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    agent_id: String,
-    choice: Option<String>,
-) -> CmdResult<()> {
-    let ev = crate::agent_model::set_choice(&state, &agent_id, choice.as_deref())
-        .map_err(|e| format!("{e:#}"))?;
-    app.emit("agent-model", ev).map_err(err)
+pub fn set_model_choice(app: AppHandle, agent_id: String, choice: Option<String>) -> CmdResult<()> {
+    api::set_model_choice(&TauriHost(app), api::ModelChoiceArgs { agent_id, choice })
 }
 
 /// Kill and relaunch the agent's session: Claude agents resume their Claude
@@ -883,16 +801,8 @@ pub fn set_model_choice(
 /// plus `--model` for the agent's chosen model, else the default model);
 /// shell agents get a login shell. Emits `agent-status` idle.
 #[tauri::command(async)]
-pub fn restart_agent(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    agent_id: String,
-) -> CmdResult<()> {
-    // The old Claude (and its board tools server) is going: so are its confirms.
-    if let Some(e) = app.try_state::<crate::tickets::engine::TicketEngine>() {
-        e.cancel_confirms(&agent_id);
-    }
-    restart_agent_for(&state, &agent_id, &mut AppSink(TauriHost(app))).map_err(|e| format!("{e:#}"))
+pub fn restart_agent(app: AppHandle, agent_id: String) -> CmdResult<()> {
+    api::restart_agent(&TauriHost(app), api::AgentIdArgs { agent_id })
 }
 
 /// QA build only: the page reports a `qa.eval` result back.
