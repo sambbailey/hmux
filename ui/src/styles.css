@@ -226,6 +226,12 @@ body {
 .hmx-tag[data-tone='beta'] { --tag: var(--tag-beta); }
 .chrome hmx-project-menu + .hmx-tag { margin-left: 4px; }
 
+/* A remote's connection state as a dot: the project menu's machine headers
+   and the Remotes settings panel. */
+.hmx-conn-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-stopped); }
+.hmx-conn-dot[data-state='connected'] { background: var(--st-done); }
+.hmx-conn-dot[data-state='reconnecting'] { background: var(--st-needs-you); }
+
 /* Shared "pill + popover" look: the title-bar usage meter and the pane
    footer's model picker use these classes so both stay identical. Components
    add only their own layout (position, size, padding). */

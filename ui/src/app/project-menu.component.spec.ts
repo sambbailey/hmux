@@ -185,18 +185,30 @@ describe('ProjectMenuComponent', () => {
   });
 
   describe('remotes and folders', () => {
-    it('a remote workspace carries its remote chip; a local one has none', async () => {
+    it('groups projects by machine, this computer first, with a header per machine', async () => {
       const { f, el, rows, open, host } = await setup();
       host.remotes.set([{ id: 'r1', name: 'Box', state: 'reconnecting' }]);
-      host.wss.set([ws('w1', 'Local', []), { ...ws('w2', 'Far', []), connectionId: 'r1' }]);
+      host.wss.set([
+        { ...ws('w1', 'Far', []), connectionId: 'r1' },
+        ws('w2', 'Local', []),
+      ]);
       f.detectChanges();
       await open();
-      const [local, far] = rows();
-      expect(local.querySelector('.rchip')).toBeNull();
-      const chip = far.querySelector('.rchip')!;
-      expect(chip.textContent!.trim()).toBe('Box');
-      expect(chip.getAttribute('data-state')).toBe('reconnecting');
-      expect(el.querySelectorAll('.rchip').length).toBe(1);
+      expect(rows().map((r) => r.getAttribute('aria-label'))).toEqual(['Local, quiet', 'Far, quiet']);
+      const heads = [...el.querySelectorAll('.ghead')];
+      expect(heads.map((h) => h.textContent!.trim())).toEqual(['This computer', 'Box']);
+      expect(heads[1].querySelector('.hmx-conn-dot')!.getAttribute('data-state')).toBe('reconnecting');
+      // shortcut hints follow workspace order, not the grouped order
+      expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌥⌘2', '⌥⌘1']);
+    });
+
+    it('shows no machine headers with no remote projects', async () => {
+      const { f, el, open, host } = await setup();
+      host.remotes.set([{ id: 'r1', name: 'Box', state: 'connected' }]);
+      host.wss.set([ws('w1', 'Local', [])]);
+      f.detectChanges();
+      await open();
+      expect(el.querySelectorAll('.ghead').length).toBe(0);
     });
 
     it('marks a repo and a plain folder, and says nothing when the backend did not', async () => {

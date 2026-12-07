@@ -15,7 +15,7 @@ import { ConnState } from './transport';
 import { initials, railState, tileColour } from './rail';
 import { tildePath } from './paths';
 
-/** A remote as the menu shows it: a chip on its workspaces and an "Add project on" row. */
+/** A remote as the menu shows it: a section header over its workspaces and an "Add project on" row. */
 export interface RemoteChip {
   id: string;
   name: string;
@@ -24,10 +24,11 @@ export interface RemoteChip {
 
 interface Row {
   ws: WorkspaceDto;
-  remote: RemoteChip | null;
   /** Git repo (board and git panel) vs plain folder; null when the backend did not say. */
   repo: boolean | null;
   home: boolean;
+  /** Section header when this row opens a machine's group; null otherwise or with no remotes. */
+  group: { name: string; state: ConnState | null } | null;
   initials: string;
   colour: string;
   state: ReturnType<typeof railState>['state'];
@@ -77,6 +78,12 @@ interface Row {
       >
         <div class="head">Projects</div>
         @for (r of rows(); track r.ws.id; let i = $index) {
+          @if (r.group; as g) {
+            <div class="head ghead" role="presentation">
+              @if (g.state) { <span class="hmx-conn-dot" [attr.data-state]="g.state" [title]="g.name + ' is ' + g.state"></span> }
+              {{ g.name }}
+            </div>
+          }
           <div
             class="row"
             role="option"
@@ -103,9 +110,6 @@ interface Row {
                 }
               </span>
               <span class="path">
-                @if (r.remote; as rc) {
-                  <span class="rchip" [attr.data-state]="rc.state" [title]="rc.name + ' is ' + rc.state"><span class="rdot"></span>{{ rc.name }}</span>
-                }
                 <span class="ptext mono">{{ r.path }}</span>
                 @if (r.repo !== null) {
                   <svg class="kind" role="img" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"
@@ -140,7 +144,7 @@ interface Row {
               <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
             </button>
           </div>
-          @if (r.home && i < rows().length - 1) {
+          @if (r.home && !grouped() && i < rows().length - 1) {
             <div class="sep home-sep" role="presentation"></div>
           }
         }
@@ -211,10 +215,7 @@ interface Row {
     .path { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); }
     .ptext { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .kind { flex: none; }
-    .rchip { flex: none; display: inline-flex; align-items: center; gap: 4px; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
-    .rdot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--st-stopped); }
-    .rchip[data-state='connected'] .rdot { background: var(--st-done); }
-    .rchip[data-state='reconnecting'] .rdot { background: var(--st-needs-you); }
+    .ghead { display: flex; align-items: center; gap: 6px; padding: 10px 10px 4px; }
     .status { flex: none; display: flex; align-items: center; }
     .badge {
       min-width: 16px; min-height: 16px; padding: 0 5px; box-sizing: border-box; border-radius: 999px;
@@ -270,16 +271,35 @@ export class ProjectMenuComponent {
       .map((r) => ({ id: r.id as string | null, label: `Add project on ${r.name}…` })),
   ]);
 
-  protected readonly rows = computed<Row[]>(() =>
-    this.workspaces().map((ws, i) => {
+  /** Remotes are shown as their own sections only once one has a project. */
+  protected readonly grouped = computed(() =>
+    this.workspaces().some((w) => w.connectionId && this.remotes().some((r) => r.id === w.connectionId)),
+  );
+
+  /** Projects grouped by machine: this computer first, then each remote in order. ⌥⌘N hints keep the workspace order. */
+  protected readonly rows = computed<Row[]>(() => {
+    const remotes = this.remotes();
+    const machine = (ws: WorkspaceDto): number => {
+      const k = remotes.findIndex((r) => r.id === ws.connectionId);
+      return k < 0 ? 0 : k + 1;
+    };
+    const grouped = this.grouped();
+    const items = this.workspaces()
+      .map((ws, i) => ({ ws, i, m: machine(ws) }))
+      .sort((a, b) => a.m - b.m);
+    return items.map(({ ws, i, m }, k) => {
       const { state, needsCount } = railState(ws.agents);
       const desc =
         state === 'needs_you' ? `${needsCount} need you` : state === 'quiet' ? 'quiet' : state;
+      const rc = m > 0 ? remotes[m - 1] : null;
       return {
         ws,
-        remote: this.remotes().find((r) => r.id === ws.connectionId) ?? null,
         repo: ws.isRepo ?? null,
         home: !!ws.isHome,
+        group:
+          grouped && (k === 0 || items[k - 1].m !== m)
+            ? { name: rc ? rc.name : 'This computer', state: rc ? rc.state : null }
+            : null,
         initials: initials(ws.name),
         colour: tileColour(ws.id),
         state,
@@ -288,8 +308,8 @@ export class ProjectMenuComponent {
         hint: i < 9 ? `⌥⌘${i + 1}` : null,
         label: `${ws.name}, ${desc}`,
       };
-    }),
-  );
+    });
+  });
 
   constructor() {
     // Focus the panel when it opens so arrows / Enter / Esc reach it.

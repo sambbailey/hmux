@@ -38,7 +38,7 @@ describe('RemotesPanelComponent', () => {
     expect(el.querySelector('.rname')!.textContent!.trim()).toBe('Box');
     expect(el.querySelector('.raddr')!.textContent!.trim()).toBe('sam@box.example.com');
     expect(el.querySelector('.chip')!.textContent!.trim()).toBe('Connected');
-    expect(el.querySelector('.dot')!.getAttribute('data-state')).toBe('connected');
+    expect(el.querySelector('.hmx-conn-dot')!.getAttribute('data-state')).toBe('connected');
   });
 
   it('shows a non-default port in the address', () => {

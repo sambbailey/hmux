@@ -27,7 +27,7 @@ const LABEL = { connected: 'Connected', reconnecting: 'Reconnecting', offline: '
       <ul class="group">
         @for (r of svc.remotes(); track r.id) {
           <li class="row">
-            <span class="dot" [attr.data-state]="state(r.id)" aria-hidden="true"></span>
+            <span class="hmx-conn-dot" [attr.data-state]="state(r.id)" aria-hidden="true"></span>
             <div class="text">
               <div class="rname">{{ r.name }}</div>
               @if (svc.status()[r.id]?.error; as err) {
@@ -84,9 +84,6 @@ const LABEL = { connected: 'Connected', reconnecting: 'Reconnecting', offline: '
     .group { margin: 0; padding: 0; list-style: none; background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; }
     .row { display: flex; align-items: center; gap: 10px; min-height: 48px; box-sizing: border-box; padding: 8px 8px 8px 14px; }
     .row + .row { border-top: 1px solid var(--hairline); }
-    .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--st-stopped); }
-    .dot[data-state='connected'] { background: var(--st-done); }
-    .dot[data-state='reconnecting'] { background: var(--st-needs-you); }
     .text { flex: 1; min-width: 0; }
     .rname { font-size: calc(13px * var(--text-scale, 1)); color: var(--text); }
     .raddr, .rtest, .rerr { margin-top: 2px; font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
