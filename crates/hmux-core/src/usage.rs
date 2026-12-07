@@ -2,9 +2,8 @@
 //! JSON Claude Code pipes to the user's statusLine command
 //! (`hmux-hook usage`). Account-wide: not tied to any agent.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -58,8 +57,9 @@ impl Usage {
     ///
     /// Within one window usage only grows, but sources disagree: a session's
     /// statusline snapshot can lag behind a fresher poll. So a window with
-    /// the same reset time (± [`SAME_WINDOW_SECS`]) never goes down; a new
-    /// reset time is a new window and is taken as is.
+    /// the same reset time (± [`SAME_WINDOW_SECS`]) never goes down. Windows
+    /// only move forward: a later reset time is a new window and is taken as
+    /// is, an earlier one is a lagging reading and is dropped.
     pub fn merged_onto(mut self, prev: Option<&Usage>) -> Usage {
         if let Some(p) = prev {
             self.five_hour = merge_window(
@@ -93,10 +93,14 @@ fn merge_window(
     if n.resets_at.is_none() && n.pct < p.pct && p.resets_at.is_some_and(|r| r * 1000 > now_ms) {
         return Some(p.clone());
     }
-    if let (Some(a), Some(b)) = (n.resets_at, p.resets_at) {
-        if a.abs_diff(b) <= SAME_WINDOW_SECS && p.pct > n.pct {
-            n.pct = p.pct;
-        }
+    match (n.resets_at, p.resets_at) {
+        // Earlier than the known window: a lagging reading of the window
+        // before it (windows only move forward), never a new window.
+        (Some(a), Some(b)) if a + SAME_WINDOW_SECS < b => return Some(p.clone()),
+        // Same window: usage never goes down.
+        (Some(a), Some(b)) if a <= b + SAME_WINDOW_SECS => n.pct = n.pct.max(p.pct),
+        // Later, or no reset time to compare: taken as is.
+        _ => {}
     }
     Some(n)
 }
@@ -158,19 +162,9 @@ pub fn load(path: &Path) -> Option<Usage> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Write atomically (unique temp file + rename), so concurrent writers and
-/// readers never see a partial file.
+/// Write atomically, so concurrent writers and readers never see a partial file.
 pub fn save(path: &Path, usage: &Usage) -> anyhow::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let json = serde_json::to_vec(usage)?;
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".{}.tmp", std::process::id()));
-    let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, json).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
-    Ok(())
+    crate::atomic::write(path, serde_json::to_vec(usage)?)
 }
 
 /// Save `usage` unless the file already holds an equal-or-newer observation.
@@ -243,6 +237,24 @@ mod tests {
             ..at(reset * 1000 + 1, None, None)
         };
         assert_eq!(after.merged_onto(Some(&prev)).five_hour.unwrap().pct, 0.0);
+    }
+
+    #[test]
+    fn a_reading_for_an_older_window_never_replaces_a_live_one() {
+        // `get_usage` sometimes answers with the window that just ended (0%,
+        // reset time already past) while the new window is live at 3%.
+        let live_reset = 1_796_607_600;
+        let old_reset = 1_796_589_599;
+        let prev = at(1, w(3.0, live_reset), w(48.0, 1_796_756_400));
+        let lagging = at(1_796_590_514_000, w(0.0, old_reset), w(48.0, 1_796_756_399));
+        let m = lagging.merged_onto(Some(&prev));
+        assert_eq!(
+            m.five_hour.unwrap(),
+            UsageWindow {
+                pct: 3.0,
+                resets_at: Some(live_reset)
+            }
+        );
     }
 
     #[test]

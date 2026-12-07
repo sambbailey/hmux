@@ -435,19 +435,11 @@ impl Store {
 
     /// Atomic: write `<file>.tmp` then rename over the target.
     pub fn save(&self) -> anyhow::Result<()> {
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
         let json = serde_json::to_string_pretty(&StoreFile {
             workspaces: self.workspaces.clone(),
             selected_workspace_id: self.selected_workspace_id.clone(),
         })?;
-        let mut tmp = self.path.as_os_str().to_owned();
-        tmp.push(".tmp");
-        let tmp = PathBuf::from(tmp);
-        std::fs::write(&tmp, json).with_context(|| format!("writing {}", tmp.display()))?;
-        std::fs::rename(&tmp, &self.path)?;
-        Ok(())
+        crate::atomic::write(&self.path, json)
     }
 
     /// Add a workspace for the directory `path`, stored canonical. If any

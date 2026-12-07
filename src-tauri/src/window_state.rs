@@ -35,14 +35,11 @@ pub fn load(dir: &Path) -> Option<WindowSize> {
         .filter(WindowSize::valid)
 }
 
-pub fn store(dir: &Path, size: WindowSize) -> std::io::Result<()> {
+pub fn store(dir: &Path, size: WindowSize) -> anyhow::Result<()> {
     if !size.valid() {
         return Ok(());
     }
-    let json = serde_json::to_string(&size).map_err(std::io::Error::other)?;
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    std::fs::write(&tmp, json)?;
-    std::fs::rename(tmp, dir.join(FILE))
+    hmux_core::atomic::write(&dir.join(FILE), serde_json::to_string(&size)?)
 }
 
 /// Remember where state lives and apply the saved size to the main window.

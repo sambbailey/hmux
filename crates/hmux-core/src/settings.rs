@@ -3,9 +3,9 @@
 //! Loading never fails: a missing or corrupt file yields defaults, and an
 //! out-of-range field (e.g. hand-edited) falls back to its default alone.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use anyhow::{anyhow, Context};
+use anyhow::anyhow;
 use serde::{Deserialize, Serialize};
 
 pub const MIN_FONT_SIZE: u8 = 10;
@@ -310,16 +310,7 @@ impl Settings {
 
     /// Write atomically (temp file + rename).
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let json = serde_json::to_string_pretty(self)?;
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(".tmp");
-        let tmp = PathBuf::from(tmp);
-        std::fs::write(&tmp, json).with_context(|| format!("writing {}", tmp.display()))?;
-        std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
-        Ok(())
+        crate::atomic::write(path, serde_json::to_string_pretty(self)?)
     }
 }
 

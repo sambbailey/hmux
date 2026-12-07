@@ -1,6 +1,7 @@
 //! hmux-core: tmux control, store, hook protocol, status state machine,
 //! IPC, spool, hook installer and PTY bridge. No Tauri dependency.
 
+pub mod atomic;
 pub mod claude_sessions;
 pub mod env;
 pub mod flavor;

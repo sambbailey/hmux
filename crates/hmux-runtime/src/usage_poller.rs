@@ -284,12 +284,16 @@ mod tests {
     }
 
     fn ok(pct: f64) -> impl Fn(u64) -> anyhow::Result<ProbeOutcome> {
+        ok_at(pct, far())
+    }
+
+    fn ok_at(pct: f64, resets_at: u64) -> impl Fn(u64) -> anyhow::Result<ProbeOutcome> {
         move |t| {
             Ok(ProbeOutcome::Usage(usage(
                 t,
                 pct,
                 UsageSource::ClaudeCode,
-                far(),
+                resets_at,
             )))
         }
     }
@@ -533,7 +537,7 @@ mod tests {
     fn reset_triggers_one_poll_not_a_loop() {
         let (_d, core, p) = setup(true);
         let mut sink = Rec::default();
-        p.tick(T0 - 20_000, &ok(10.0), &mut sink);
+        p.tick(T0 - 20_000, &ok_at(10.0, (T0 - 10_000) / 1000), &mut sink);
         // A window reset 10 s ago; a push landed 5 s ago. Poll (20 s ago) and
         // push are both inside the 60 s interval: only the reset makes it due.
         core.apply_usage(usage(

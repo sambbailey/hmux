@@ -417,17 +417,9 @@ pub fn uninstall_statusline(settings: &Path, backup: &Path) -> anyhow::Result<bo
 
 /// Backup file shape: `{"statusLine": <the user's value, verbatim>}`.
 fn save_statusline_backup(backup: &Path, v: &Value) -> anyhow::Result<()> {
-    if let Some(dir) = backup.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    }
     let mut text = serde_json::to_string_pretty(&json!({ "statusLine": v }))?;
     text.push('\n');
-    let mut tmp = backup.as_os_str().to_owned();
-    tmp.push(format!(".hmux-tmp-{}", std::process::id()));
-    let tmp = std::path::PathBuf::from(tmp);
-    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, backup).with_context(|| format!("replacing {}", backup.display()))?;
-    Ok(())
+    crate::atomic::write(backup, text)
 }
 
 /// The saved statusLine; `None` when there is no backup. A corrupt backup is
