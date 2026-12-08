@@ -38,6 +38,8 @@ Legend: PASS · FAIL(bug) · PARTIAL · UNTESTED (reason). Detail per case in th
 | ID | Sev | Title | Status |
 |---|---|---|---|
 | B-12 | Major (QA tooling) | QA driver `eval`/`text`/`click` refused by the CSP (`unsafe-eval`); workaround: CSP overlay for the QA build (3/3; still open at ff4baed) | open |
+| B-13 | Critical | All agents (6 Claude tabs + 6 Claude Code tabs) died in the same ms on 2026-12-06 18:01:52Z: the shared `tmux -L hmux` server went away; cause unknown. See `docs/qa/2026-12-08-tmux-server-death-investigation.md` | open, investigating; owner re-testing |
+| B-14 | Minor (tests) | `hmux-test-api-*` tmux servers from cargo tests leak (10 alive on 2026-12-08); same doc | open |
 | B-6 | Major | Subagent panel "Message via lead" fails: `pane not attached`, nothing typed (2/2) | open |
 | U-1 | Minor (unconfirmed) | Beta tab click right after alpha once selected the lead instead (not reproduced) | open: single sighting |
 | B-5 | Minor (unconfirmed) | Restart passes `--effort <old level>` after the model moved to one without effort | open: verify claude's behaviour first |
