@@ -127,7 +127,8 @@ function main(argv) {
   const errors = [];
   for (const f of walk(APP)) {
     const base = f.split('/').pop();
-    if (!f.endsWith('.ts') || f.endsWith('.spec.ts') || SKIP.has(base)) continue;
+    // Components keep their styles inline (.ts) or beside them (.css, .html).
+    if (!/\.(ts|css|html)$/.test(f) || f.endsWith('.spec.ts') || SKIP.has(base)) continue;
     errors.push(...scanLiterals(relative(root, f), readFileSync(f, 'utf8')));
   }
   const css = readFileSync(STYLES, 'utf8');

@@ -1,0 +1,72 @@
+import { AgentDto, NewAgentKind, WorkspaceDto } from './api.service';
+import { PaletteEntry } from './command-palette.component';
+import { tildePath } from './paths';
+import { initials, tileColour } from './rail';
+
+/** What the palette lists, as the window has it now. */
+export interface PaletteState {
+  /** The project on screen: its agents come first. */
+  current: WorkspaceDto | null;
+  workspaces: WorkspaceDto[];
+  /** An agent's status in words (with its running time). */
+  status: (a: AgentDto) => string;
+  board: boolean;
+  usageHistory: boolean;
+  git: boolean;
+}
+
+/** What a palette row does when run. */
+export interface PaletteActions {
+  focusAgent(id: string): void;
+  pickWorkspace(id: string): void;
+  newAgent(kind: NewAgentKind): void;
+  addWorkspace(): void;
+  toggleBoard(): void;
+  openUsageHistory(): void;
+  openSettings(): void;
+  openGit(tab: 'history' | 'changes'): void;
+}
+
+/** Everything ⌘K can do: switch agent (any project), switch project, actions. */
+export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEntry[] {
+  const cur = s.current;
+  const list = s.workspaces;
+  const ordered = [...list.filter((w) => w.id === cur?.id), ...list.filter((w) => w.id !== cur?.id)];
+  const agents: PaletteEntry[] = ordered.flatMap((w) =>
+    w.agents.map((a) => ({
+      id: `agent:${a.id}`,
+      group: 'Agents' as const,
+      label: a.name,
+      detail: w.name,
+      hint: s.status(a),
+      agent: a,
+      run: () => run.focusAgent(a.id),
+    })),
+  );
+  const projects: PaletteEntry[] = list.map((w, i) => ({
+    id: `ws:${w.id}`,
+    group: 'Projects' as const,
+    label: w.name,
+    detail: tildePath(w.path),
+    hint: i < 9 ? `⌥⌘${i + 1}` : undefined,
+    ...(w.isHome ? { icon: 'home' as const } : { tile: { initials: initials(w.name), colour: tileColour(w.id) } }),
+    run: () => run.pickWorkspace(w.id),
+  }));
+  const actions: PaletteEntry[] = [
+    { id: 'new:acp', group: 'Actions', label: 'New Claude tab', icon: 'claude', hint: '⌥⌘T', run: () => run.newAgent('acp') },
+    { id: 'new:cursor', group: 'Actions', label: 'New Cursor tab', icon: 'plus', run: () => run.newAgent('cursor') },
+    { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌘T', run: () => run.newAgent('claude') },
+    { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => run.newAgent('shell') },
+    { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => run.addWorkspace() },
+    ...(s.board ? [{ id: 'board', group: 'Actions' as const, label: 'Board', hint: '⌘B', run: () => run.toggleBoard() }] : []),
+    ...(s.usageHistory ? [{ id: 'usage-history', group: 'Actions' as const, label: 'Usage history', run: () => run.openUsageHistory() }] : []),
+    { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => run.openSettings() },
+    ...(s.git && cur
+      ? [
+          { id: 'git-history', group: 'Actions' as const, label: 'Git: History', hint: '⌘G', run: () => run.openGit('history') },
+          { id: 'git', group: 'Actions' as const, label: 'Git: Changes', run: () => run.openGit('changes') },
+        ]
+      : []),
+  ];
+  return [...agents, ...projects, ...actions];
+}
