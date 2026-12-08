@@ -4,7 +4,9 @@ import {
   DestroyRef,
   ElementRef,
   Injectable,
+  Injector,
   OnInit,
+  afterNextRender,
   afterRenderEffect,
   computed,
   effect,
@@ -23,6 +25,7 @@ import { BoardConfirmService } from './board/board-confirm.service';
 import { ClaudeActionId, actionsMenu, lockAccountRows, slashMenu } from './claude-actions';
 import { ChatFooterComponent } from './chat-footer.component';
 import { PickerCategory } from './picker-cycle';
+import { PickerShortcuts } from './picker-shortcuts.service';
 import { TasksToggleComponent } from './team-tasks.component';
 import { CommandMenuComponent } from './command-menu.component';
 import { TranscriptBlocksComponent } from './transcript-blocks.component';
@@ -611,6 +614,17 @@ export class ChatPaneComponent implements OnInit {
   private initialised = false;
 
   constructor() {
+    // ⌘K Model… / Effort… / Mode… for this tab: open the picker once the palette has closed.
+    const shortcuts = inject(PickerShortcuts);
+    const injector = inject(Injector);
+    let seenSeq = untracked(shortcuts.request)?.seq ?? 0;
+    effect(() => {
+      const r = shortcuts.request();
+      if (!r || r.seq === seenSeq) return;
+      seenSeq = r.seq;
+      if (r.agentId !== untracked(this.agent).id) return;
+      afterNextRender(() => this.openPicker(r.category), { injector });
+    });
     // An inactive -> active flip (focus moved into this cell) reports focus again.
     let wasActive = this.active();
     effect(() => {

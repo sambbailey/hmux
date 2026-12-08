@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { ChatFooterComponent } from './chat-footer.component';
+import { PickerShortcuts } from './picker-shortcuts.service';
 import { BoardService } from './board/board.service';
 import { Component, signal, viewChild } from '@angular/core';
 import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpTabState, AgentDto, BoardConfirmDto, BoardConfirmsEvent, ChatBlock, HmuxApi } from './api.service';
@@ -1501,5 +1502,15 @@ describe('picker shortcuts', () => {
     t.on(q(t.el, '.body')!, { key: '´', code: 'KeyE', altKey: true });
     expect(t.cycle).not.toHaveBeenCalled();
   });
-});
 
+  it('a palette request for this tab opens its picker; one for another tab does not', async () => {
+    const t = await ready();
+    const svc = TestBed.inject(PickerShortcuts);
+    svc.ask('other', 'model');
+    await flush(t.f);
+    expect(t.open).not.toHaveBeenCalled();
+    svc.ask('a1', 'model');
+    await flush(t.f);
+    expect(t.open).toHaveBeenCalledWith('model');
+  });
+});
