@@ -967,7 +967,7 @@ export class MockHmuxApi implements Api {
   async acpConfig(agentId: string): Promise<AcpConfigOption[]> {
     return this.cfg(agentId).map((o) => ({ ...o }));
   }
-  async acpSetConfig(agentId: string, configId: string, value: string): Promise<void> {
+  async acpSetConfig(agentId: string, configId: string, value: string, _remember = true): Promise<void> {
     const c = this.cfg(agentId).map((o) => (o.id === configId ? { ...o, current: value } : o));
     this.acpCfg.set(agentId, c);
     this.emit('acp-config', { agentId, options: c } satisfies AcpConfigEvent);
