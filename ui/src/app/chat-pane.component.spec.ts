@@ -1,4 +1,6 @@
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { ChatFooterComponent } from './chat-footer.component';
 import { BoardService } from './board/board.service';
 import { Component, signal, viewChild } from '@angular/core';
 import { AcpBlocksEvent, AcpCommand, AcpCommandsEvent, AcpConfigEvent, AcpConfigOption, AcpQueued, AcpQueueEvent, AcpStateEvent, AcpTabState, AgentDto, BoardConfirmDto, BoardConfirmsEvent, ChatBlock, HmuxApi } from './api.service';
@@ -1431,3 +1433,73 @@ describe('ChatPaneComponent board confirms', () => {
     expect(q(t.el, 'hmx-board-confirm-card [role=alert]')!.textContent).toContain('That request is no longer open.');
   });
 });
+
+describe('picker shortcuts', () => {
+  async function ready() {
+    const t = setup({ type: 'ready' });
+    await flush(t.f);
+    const footer = t.f.debugElement.query(By.directive(ChatFooterComponent)).componentInstance as ChatFooterComponent;
+    const cycle = vi.spyOn(footer, 'cycle').mockImplementation(() => {});
+    const open = vi.spyOn(footer, 'open').mockImplementation(() => {});
+    const on = (target: HTMLElement, init: KeyboardEventInit) => {
+      const e = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+      target.dispatchEvent(e);
+      return e;
+    };
+    return { ...t, cycle, open, on };
+  }
+
+  it('⇧Tab in the composer cycles the mode', async () => {
+    const t = await ready();
+    const e = t.on(input(t.el), { key: 'Tab', shiftKey: true });
+    expect(t.cycle).toHaveBeenCalledWith('mode');
+    expect(e.defaultPrevented).toBe(true);
+  });
+
+  it('⇧Tab outside the composer keeps moving focus', async () => {
+    const t = await ready();
+    const e = t.on(q(t.el, '.body')!, { key: 'Tab', shiftKey: true });
+    expect(t.cycle).not.toHaveBeenCalled();
+    expect(e.defaultPrevented).toBe(false);
+  });
+
+  it('⇧Tab while the / menu is open does not cycle', async () => {
+    const t = await ready();
+    type(t.el, '/');
+    await flush(t.f);
+    t.on(input(t.el), { key: 'Tab', shiftKey: true });
+    expect(t.cycle).not.toHaveBeenCalled();
+  });
+
+  it('⌥E cycles effort, matched by code (macOS types ´)', async () => {
+    const t = await ready();
+    const e = t.on(q(t.el, '.body')!, { key: '´', code: 'KeyE', altKey: true });
+    expect(t.cycle).toHaveBeenCalledWith('thought_level');
+    expect(e.defaultPrevented).toBe(true);
+  });
+
+  it('⌥P opens the model picker and ⌥M the mode picker', async () => {
+    const t = await ready();
+    t.on(input(t.el), { key: 'π', code: 'KeyP', altKey: true });
+    t.on(input(t.el), { key: 'µ', code: 'KeyM', altKey: true });
+    expect(t.open.mock.calls).toEqual([['model'], ['mode']]);
+  });
+
+  it('⌥ keys with ⌘ or ⌃ also held do nothing', async () => {
+    const t = await ready();
+    t.on(input(t.el), { key: 'π', code: 'KeyP', altKey: true, metaKey: true });
+    t.on(input(t.el), { key: 'π', code: 'KeyP', altKey: true, ctrlKey: true });
+    t.on(input(t.el), { key: '´', code: 'KeyE', altKey: true, shiftKey: true });
+    expect(t.open).not.toHaveBeenCalled();
+    expect(t.cycle).not.toHaveBeenCalled();
+  });
+
+  it('⌥E with the ⋯ menu open does nothing', async () => {
+    const t = await ready();
+    q(t.el, 'button.more')!.click();
+    await flush(t.f);
+    t.on(q(t.el, '.body')!, { key: '´', code: 'KeyE', altKey: true });
+    expect(t.cycle).not.toHaveBeenCalled();
+  });
+});
+

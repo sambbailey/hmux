@@ -22,6 +22,7 @@ import { BoardConfirmCardComponent } from './board/board-confirm-card.component'
 import { BoardConfirmService } from './board/board-confirm.service';
 import { ClaudeActionId, actionsMenu, lockAccountRows, slashMenu } from './claude-actions';
 import { ChatFooterComponent } from './chat-footer.component';
+import { PickerCategory } from './picker-cycle';
 import { TasksToggleComponent } from './team-tasks.component';
 import { CommandMenuComponent } from './command-menu.component';
 import { TranscriptBlocksComponent } from './transcript-blocks.component';
@@ -68,7 +69,7 @@ export class ChatDrafts {
 @Component({
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { '(window:focus)': 'checkCursorLogin()' },
+  host: { '(window:focus)': 'checkCursorLogin()', '(keydown)': 'onPaneKey($event)' },
   imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, BoardConfirmCardComponent],
   template: `
     @if (!cursor()) {
@@ -532,6 +533,7 @@ export class ChatPaneComponent implements OnInit {
   protected readonly actionsOpen = signal(false);
   protected readonly actionSections = computed(() => lockAccountRows(actionsMenu(this.auth()), this.acting() !== null));
   private readonly amenu = viewChild<CommandMenuComponent>('amenu');
+  private readonly footer = viewChild(ChatFooterComponent);
   private readonly moreBtn = viewChild<ElementRef<HTMLElement>>('moreBtn');
   private readonly actionsPop = viewChild<ElementRef<HTMLElement>>('actionsPop');
   protected readonly notice = computed<{ kind: 'login' | 'install' | 'crashed' | 'action'; title: string; text: string; detail?: string } | null>(() => {
@@ -872,7 +874,29 @@ export class ChatPaneComponent implements OnInit {
     if (id !== 'reload') await this.refreshAuth();
   }
 
+  /** Open the footer's Model, Effort or Mode picker (⌥P, ⌥M, ⌘K). */
+  openPicker(category: PickerCategory): void {
+    this.footer()?.open(category);
+  }
+
+  /** ⌥E cycles effort, ⌥P / ⌥M open the Model / Mode picker, anywhere in the pane. Matched by `code`: on macOS ⌥P types π. */
+  protected onPaneKey(e: KeyboardEvent): void {
+    if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || e.isComposing || e.defaultPrevented) return;
+    if (this.menuShown() || this.actionsOpen()) return;
+    if ((e.target as Element | null)?.closest?.('[role=listbox]')) return;
+    const act = { KeyE: () => this.footer()?.cycle('thought_level'), KeyP: () => this.openPicker('model'), KeyM: () => this.openPicker('mode') }[e.code];
+    if (!act) return;
+    e.preventDefault();
+    act();
+  }
+
   protected onKeydown(e: KeyboardEvent): void {
+    // ⇧Tab in the box cycles the mode (Manual, Accept edits, Plan), as in Claude Code.
+    if (e.key === 'Tab' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !e.isComposing && !this.menuShown()) {
+      e.preventDefault();
+      this.footer()?.cycle('mode');
+      return;
+    }
     if (this.menuShown() && !e.isComposing) {
       const menu = this.menu();
       const plain = !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey;
