@@ -240,7 +240,9 @@ export class ChatFooterComponent {
   }
 
   protected async choose(opt: AcpConfigOption, value: string, remember = true): Promise<void> {
-    if (value === opt.current) return;
+    // Compare with what the pill shows: a pick held mid-turn may differ from the adapter's current
+    // value, and going back to that value must still replace the held pick.
+    if (value === (this.picks()[opt.id] ?? opt.current)) return;
     this.picks.update((p) => ({ ...p, [opt.id]: value }));
     try {
       await this.api.acpSetConfig(this.agent().id, opt.id, value, remember);
