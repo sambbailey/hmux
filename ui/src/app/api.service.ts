@@ -1002,6 +1002,10 @@ export class HmuxApi {
   acpSetConfig(agentId: string, configId: string, value: string): Promise<void> {
     return this.t.call<void>('acp_set_config', { agentId, configId, value });
   }
+  /** Pick a not-yet-started Claude tab's model, effort or mode (`model` / `thought_level` / `mode`). */
+  acpSetStartPick(agentId: string, category: string, value: string): Promise<void> {
+    return this.t.call<void>('acp_set_start_pick', { agentId, category, value });
+  }
   /** Restart a Claude tab's adapter so it picks up a changed login or settings. */
   /** The text of the tab's newest assistant message, or null. */
   acpLastReply(agentId: string): Promise<string | null> {

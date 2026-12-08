@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { Component, signal } from '@angular/core';
 import { AcpConfigOption, AgentDto, HmuxApi, SettingsDto } from './api.service';
 import { DEFAULT_SETTINGS } from './settings';
-import { ChatFooterComponent, RESOLVED_KEY } from './chat-footer.component';
+import { ChatFooterComponent, RESOLVED_KEY, clearStartPicks } from './chat-footer.component';
 
 @Component({
   imports: [ChatFooterComponent],
@@ -30,12 +30,15 @@ const api = {
   getSettings: vi.fn(async () => settings),
   onSettingsChanged: vi.fn((cb: (s: SettingsDto) => void) => ((fireSettings = cb), Promise.resolve(() => {}))),
   acpSetConfig: vi.fn().mockResolvedValue(undefined),
+  acpSetStartPick: vi.fn().mockResolvedValue(undefined),
   onAcpConfigError: vi.fn((cb: (e: { agentId: string; message: string }) => void) => ((fireError = cb), Promise.resolve(() => {}))),
 };
 beforeEach(() => {
   localStorage.removeItem(RESOLVED_KEY);
+  clearStartPicks();
   settings = { ...DEFAULT_SETTINGS };
   api.acpSetConfig.mockReset().mockResolvedValue(undefined);
+  api.acpSetStartPick.mockReset().mockResolvedValue(undefined);
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
 });
 
@@ -108,13 +111,29 @@ describe('ChatFooterComponent', () => {
       expect(api.acpSetConfig).toHaveBeenCalledWith('a1', 'mode', 'bypassPermissions');
     });
 
-    it('before config: dimmed disabled pickers name what the tab will start with, with a hint', async () => {
+    it('before config: enabled pickers name what the tab will start with', async () => {
       const { pills } = await withCfg([]);
       expect(pills().map((p) => p.textContent!.trim())).toEqual(['Default', 'Default', 'Manual']);
-      for (const p of pills()) {
-        expect((p as HTMLButtonElement).disabled).toBe(true);
-        expect(p.getAttribute('title')).toBe('Starts with your first message');
-      }
+      for (const p of pills()) expect((p as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it('before config: a pick is held as a start pick and shown', async () => {
+      const { f, pills, el } = await withCfg([]);
+      pills()[2].click();
+      f.detectChanges();
+      el.querySelector<HTMLElement>('[data-value="plan"]')!.click();
+      f.detectChanges();
+      await f.whenStable();
+      expect(api.acpSetStartPick).toHaveBeenCalledWith('a1', 'mode', 'plan');
+      expect(api.acpSetConfig).not.toHaveBeenCalled();
+      expect(pills()[2].textContent!.trim()).toBe('Plan');
+    });
+
+    it('while starting: pickers are disabled', async () => {
+      const { f, pills } = await withCfg([]);
+      f.componentInstance.starting.set(true);
+      f.detectChanges();
+      for (const p of pills()) expect((p as HTMLButtonElement).disabled).toBe(true);
     });
 
     it('a cursor tab before config shows no pickers: Claude defaults are not its models', async () => {

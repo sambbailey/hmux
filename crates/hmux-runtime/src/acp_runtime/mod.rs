@@ -951,6 +951,30 @@ impl AcpRuntime {
             .start_picks = Some(picks);
     }
 
+    /// One start pick (`model`, `thought_level` or `mode`) made in a tab's
+    /// footer before its adapter has started; the others stay as they were.
+    pub fn set_start_pick(
+        &self,
+        agent_id: &str,
+        category: &str,
+        value: &str,
+    ) -> Result<(), AcpError> {
+        let mut tabs = self.tabs();
+        let tab = tabs.entry(agent_id.to_string()).or_default();
+        if tab.conn.is_some() {
+            return Err(AcpError::Busy);
+        }
+        let picks = tab.start_picks.get_or_insert_with(Default::default);
+        let slot = match category {
+            "model" => &mut picks.model,
+            "thought_level" => &mut picks.effort,
+            "mode" => &mut picks.mode,
+            _ => return Err(AcpError::UnknownAgent),
+        };
+        *slot = Some(value.to_string());
+        Ok(())
+    }
+
     /// Ask the adapter to set a config option (model, effort). The new list
     /// arrives with the response and as a `config_option_update`.
     pub fn set_config(&self, agent_id: &str, config_id: &str, value: &str) -> Result<(), AcpError> {

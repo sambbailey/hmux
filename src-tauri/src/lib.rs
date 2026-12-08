@@ -393,6 +393,7 @@ pub fn run() {
             commands::acp_commands,
             commands::acp_config,
             commands::acp_set_config,
+            commands::acp_set_start_pick,
             commands::acp_resume,
             commands::acp_reload,
             commands::acp_last_reply,
