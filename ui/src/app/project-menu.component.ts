@@ -53,14 +53,17 @@ interface Row {
       type="button"
       class="trigger"
       [class.open]="open()"
+      [class.remote]="!!currentRemote()"
       aria-haspopup="listbox"
       [attr.aria-expanded]="open()"
-      [attr.aria-label]="'Switch project, current ' + (current()?.name ?? 'none')"
+      [attr.aria-label]="triggerLabel()"
       title="Switch project (⌥⌘1–9)"
       (click)="toggle()"
       (contextmenu)="onContext($event, current())"
     >
+      @if (currentRemote(); as r) { <span class="hmx-conn-dot" [attr.data-state]="r.state" aria-hidden="true"></span> }
       <span class="current">{{ current()?.name ?? 'No project' }}</span>
+      @if (currentRemote(); as r) { <span class="machine">{{ r.name }}</span> }
       @if (othersNeedYou()) {
         <span class="attn" aria-hidden="true"></span>
       }
@@ -176,9 +179,13 @@ interface Row {
       font-weight: 600; color: var(--text); max-width: 220px;
       transition: background-color 120ms var(--ease);
     }
+    .trigger.remote { max-width: 260px; }
     @container chrome (max-width: 800px) {
       .trigger { max-width: 120px; }
+      .trigger.remote { max-width: 150px; }
     }
+    .machine { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: var(--text-3); }
+    .machine::before { content: '·'; margin-right: 6px; }
     .trigger svg { flex: none; color: var(--text-3); transition: transform 160ms var(--ease); }
     .trigger:hover, .trigger.open { background: var(--hover); }
     .trigger.open svg { transform: rotate(180deg); }
@@ -259,6 +266,16 @@ export class ProjectMenuComponent {
   protected readonly current = computed(
     () => this.workspaces().find((w) => w.id === this.selectedId()) ?? null,
   );
+  /** The remote the current project lives on; null for this machine or a removed remote. */
+  protected readonly currentRemote = computed<RemoteChip | null>(() => {
+    const id = this.current()?.connectionId;
+    return id ? (this.remotes().find((r) => r.id === id) ?? null) : null;
+  });
+  protected readonly triggerLabel = computed(() => {
+    const r = this.currentRemote();
+    const base = 'Switch project, current ' + (this.current()?.name ?? 'none');
+    return r ? `${base} on ${r.name} (${r.state})` : base;
+  });
   protected readonly othersNeedYou = computed(() =>
     this.workspaces().some((w) => w.id !== this.selectedId() && w.agents.some((a) => a.status === 'needs_you')),
   );

@@ -20,6 +20,12 @@
         ],
         "createdAt": "2026-12-02T17:32:22.579Z",
         "reason": "assistant triage: L186 is the markdown blockquote's standard neutral left rule (var(--border)), not a coloured card accent; pre-existing since ff908ed"
+      },
+      {
+        "rule": "overused-font",
+        "value": "geist",
+        "createdAt": "2026-12-08T20:40:40.710Z",
+        "reason": "Project design system: CLAUDE.md and docs/design/DESIGN.md require Geist for UI and mocks"
       }
     ]
   }

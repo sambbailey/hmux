@@ -202,6 +202,47 @@ describe('ProjectMenuComponent', () => {
       expect(rows().map((r) => r.querySelector('.hint')!.textContent)).toEqual(['⌥⌘2', '⌥⌘1']);
     });
 
+    it('marks a remote current project with its machine and link state', async () => {
+      const { f, trigger, host } = await setup();
+      host.remotes.set([{ id: 'r1', name: 'devbox', state: 'connected' }]);
+      host.wss.set([{ ...ws('w1', 'Home', []), connectionId: 'r1' }]);
+      host.sel.set('w1');
+      f.detectChanges();
+      await f.whenStable();
+      expect(trigger().querySelector('.hmx-conn-dot')!.getAttribute('data-state')).toBe('connected');
+      expect(trigger().querySelector('.machine')!.textContent!.trim()).toBe('devbox');
+      expect(trigger().getAttribute('aria-label')).toBe('Switch project, current Home on devbox (connected)');
+
+      host.remotes.set([{ id: 'r1', name: 'devbox2', state: 'reconnecting' }]);
+      f.detectChanges();
+      await f.whenStable();
+      expect(trigger().querySelector('.hmx-conn-dot')!.getAttribute('data-state')).toBe('reconnecting');
+      expect(trigger().querySelector('.machine')!.textContent!.trim()).toBe('devbox2');
+      expect(trigger().getAttribute('aria-label')).toBe('Switch project, current Home on devbox2 (reconnecting)');
+    });
+
+    it('leaves a local current project unmarked', async () => {
+      const { f, trigger, host } = await setup();
+      host.remotes.set([{ id: 'r1', name: 'devbox', state: 'connected' }]);
+      host.wss.set([ws('w1', 'Home', []), { ...ws('w2', 'Far', []), connectionId: 'r1' }]);
+      host.sel.set('w1');
+      f.detectChanges();
+      await f.whenStable();
+      expect(trigger().querySelector('.hmx-conn-dot')).toBeNull();
+      expect(trigger().querySelector('.machine')).toBeNull();
+      expect(trigger().getAttribute('aria-label')).toBe('Switch project, current Home');
+    });
+
+    it('treats a project on a removed remote as unmarked', async () => {
+      const { f, trigger, host } = await setup();
+      host.wss.set([{ ...ws('w1', 'Home', []), connectionId: 'gone' }]);
+      host.sel.set('w1');
+      f.detectChanges();
+      await f.whenStable();
+      expect(trigger().querySelector('.hmx-conn-dot')).toBeNull();
+      expect(trigger().querySelector('.machine')).toBeNull();
+    });
+
     it('shows no machine headers with no remote projects', async () => {
       const { f, el, open, host } = await setup();
       host.remotes.set([{ id: 'r1', name: 'Box', state: 'connected' }]);
