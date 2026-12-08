@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { Component, signal } from '@angular/core';
 import { AcpConfigOption, AgentDto, HmuxApi, SettingsDto } from './api.service';
 import { DEFAULT_SETTINGS } from './settings';
@@ -108,7 +109,7 @@ describe('ChatFooterComponent', () => {
       el.querySelector<HTMLElement>('[data-value="bypassPermissions"]')!.click();
       f.detectChanges();
       await f.whenStable();
-      expect(api.acpSetConfig).toHaveBeenCalledWith('a1', 'mode', 'bypassPermissions');
+      expect(api.acpSetConfig).toHaveBeenCalledWith('a1', 'mode', 'bypassPermissions', true);
     });
 
     it('before config: enabled pickers name what the tab will start with', async () => {
@@ -193,7 +194,7 @@ describe('ChatFooterComponent', () => {
       el.querySelector<HTMLElement>('[data-value="default"]')!.click();
       f.detectChanges();
       await f.whenStable();
-      expect(api.acpSetConfig).toHaveBeenCalledWith('a1', 'model', 'default');
+      expect(api.acpSetConfig).toHaveBeenCalledWith('a1', 'model', 'default', true);
       // Optimistic: shown dimmed until the config event confirms.
       expect(pills()[0].textContent!.trim()).toBe('Default');
       expect(pills()[0].classList).toContain('pending');
@@ -319,5 +320,94 @@ describe('ChatFooterComponent', () => {
       f.detectChanges();
       expect(items().length).toBe(0);
     });
+  });
+});
+
+describe('ChatFooterComponent keyboard cycle and open', () => {
+  const MODES = { ...CFG[2], options: [{ value: 'default', name: 'Manual' }, { value: 'acceptEdits', name: 'Accept edits' }, { value: 'plan', name: 'Plan' }, { value: 'bypassPermissions', name: 'Bypass permissions' }] };
+  async function withCfg(config: AcpConfigOption[], starting = false) {
+    const r = await setup(null);
+    r.f.componentInstance.config.set(config);
+    r.f.componentInstance.starting.set(starting);
+    r.f.detectChanges();
+    await r.f.whenStable();
+    const footer = r.f.debugElement.query(By.directive(ChatFooterComponent)).componentInstance as ChatFooterComponent;
+    const pills = () => Array.from(r.el.querySelectorAll<HTMLButtonElement>('hmx-option-picker .hmx-pill'));
+    const settle = async () => {
+      r.f.detectChanges();
+      await r.f.whenStable();
+    };
+    return { ...r, footer, pills, settle };
+  }
+
+  it('cycle mode after start sets the next mode without saving it as the default', async () => {
+    const { footer, settle } = await withCfg([CFG[0], CFG[1], MODES]);
+    footer.cycle('mode');
+    await settle();
+    expect(api.acpSetConfig).toHaveBeenCalledWith('a1', 'mode', 'acceptEdits', false);
+  });
+
+  it('cycle effort after start wraps to the lowest, not saved', async () => {
+    const { footer, settle } = await withCfg(CFG);
+    footer.cycle('thought_level');
+    await settle();
+    expect(api.acpSetConfig).toHaveBeenCalledWith('a1', 'effort', 'low', false);
+  });
+
+  it('cycle mode before start holds a start pick', async () => {
+    const { footer, settle, pills } = await withCfg([]);
+    footer.cycle('mode');
+    await settle();
+    expect(api.acpSetStartPick).toHaveBeenCalledWith('a1', 'mode', 'acceptEdits');
+    expect(pills()[2].textContent!.trim()).toBe('Accept edits');
+  });
+
+  it('cycle while starting does nothing', async () => {
+    const { footer, settle } = await withCfg([], true);
+    footer.cycle('mode');
+    footer.cycle('thought_level');
+    await settle();
+    expect(api.acpSetStartPick).not.toHaveBeenCalled();
+    expect(api.acpSetConfig).not.toHaveBeenCalled();
+  });
+
+  it('cycle with nothing to move to makes no call', async () => {
+    const { footer, settle } = await withCfg(CFG);
+    footer.cycle('mode');
+    await settle();
+    expect(api.acpSetConfig).not.toHaveBeenCalled();
+  });
+
+  it('a click pick still saves (remember true)', async () => {
+    const { f, pills, el, settle } = await withCfg(CFG);
+    pills()[2].click();
+    f.detectChanges();
+    el.querySelector<HTMLElement>('[data-value="bypassPermissions"]')!.click();
+    await settle();
+    expect(api.acpSetConfig).toHaveBeenCalledWith('a1', 'mode', 'bypassPermissions', true);
+  });
+
+  it('open(model) opens the Model picker; not while starting', async () => {
+    const { footer, settle, el } = await withCfg(CFG);
+    footer.open('model');
+    await settle();
+    expect(el.querySelector('[role=listbox]')?.getAttribute('aria-label')).toBe('Model');
+    const s = await withCfg([], true);
+    s.footer.open('model');
+    await s.settle();
+    expect(s.el.querySelector('[role=listbox]')).toBeNull();
+  });
+
+  it('a cycled pill flashes', async () => {
+    const { footer, settle, pills } = await withCfg([CFG[0], CFG[1], MODES]);
+    expect(pills()[2].classList).not.toContain('flash');
+    footer.cycle('mode');
+    await settle();
+    expect(pills()[2].classList).toContain('flash');
+  });
+
+  it('pill titles name their keys', async () => {
+    const { pills } = await withCfg(CFG);
+    expect(pills().map((p) => p.getAttribute('title'))).toEqual(['Model (⌥P)', 'Effort (⌥E)', 'Mode (⇧Tab, ⌥M)']);
   });
 });

@@ -4,6 +4,7 @@ import {
   ElementRef,
   afterRenderEffect,
   computed,
+  effect,
   inject,
   input,
   output,
@@ -43,8 +44,10 @@ const GAP = 6;
       class="hmx-pill opt-btn"
       [class.pending]="pending()"
       [class.open]="open()"
+      [class.flash]="flashing()"
       [disabled]="disabled()"
-      [attr.title]="disabled() ? disabledHint() : null"
+      [attr.title]="disabled() ? disabledHint() : keyHint() ? label() + ' (' + keyHint() + ')' : null"
+      (animationend)="flashing.set(false)"
       aria-haspopup="listbox"
       [attr.aria-expanded]="open()"
       [attr.aria-label]="label() + ': ' + shownName() + '. Change ' + label().toLowerCase()"
@@ -113,6 +116,11 @@ export class OptionPickerComponent {
   readonly disabledHint = input('');
   /** The shown name is a pick not yet confirmed. */
   readonly pending = input(false);
+  /** The keyboard shortcut for this picker, named in the pill's title (e.g. `⌥P`). */
+  readonly keyHint = input('');
+  /** Bumped when a keyboard shortcut changed the value: the pill flashes once per change. */
+  readonly flash = input(0);
+  protected readonly flashing = signal(false);
   readonly pick = output<string>();
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -126,6 +134,9 @@ export class OptionPickerComponent {
   protected readonly shownName = computed(() => this.choices().find((c) => c.value === this.current())?.name ?? this.fallbackName());
 
   constructor() {
+    effect(() => {
+      if (this.flash()) this.flashing.set(true);
+    });
     // The list takes the keyboard when the panel opens.
     afterRenderEffect(() => this.listEl()?.nativeElement.focus());
   }

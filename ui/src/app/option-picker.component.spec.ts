@@ -10,6 +10,7 @@ import { OptionPickerComponent } from './option-picker.component';
     [current]="current()"
     [disabled]="disabled()"
     disabledHint="no"
+    [keyHint]="keyHint()"
     (pick)="picks.push($event)"
   />`,
 })
@@ -17,6 +18,7 @@ class Host {
   choices = signal([{ value: 'low', name: 'Low' }, { value: 'mid', name: 'Mid' }, { value: 'high', name: 'High' }]);
   current = signal('mid');
   disabled = signal(false);
+  keyHint = signal('');
   picks: string[] = [];
 }
 
@@ -75,5 +77,13 @@ describe('OptionPickerComponent', () => {
     btn().click();
     f.detectChanges();
     expect(list()).toBeNull();
+  });
+
+  it('keyHint: the title names the label and its key; none without a hint', async () => {
+    const { f, btn } = await setup();
+    expect(btn().getAttribute('title')).toBeNull();
+    f.componentInstance.keyHint.set('⌥E');
+    f.detectChanges();
+    expect(btn().getAttribute('title')).toBe('Effort (⌥E)');
   });
 });
