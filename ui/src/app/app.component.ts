@@ -32,6 +32,7 @@ import { DragTarget, TabDrag } from './tab-drag';
 import { claudeLike, statusLabel } from './status';
 import { FileDropEvent, shellPaths } from './drop';
 import { AgentMenuAction, AgentMenuService } from './agent-menu.service';
+import { closeTargets, rangeIds, toggled } from './tab-select';
 import { WorkspaceMenuService } from './workspace-menu.service';
 import { ProjectMenuComponent } from './project-menu.component';
 import { NewAgentMenuComponent } from './new-agent-menu.component';
@@ -134,6 +135,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
                   class="tab"
                   role="presentation"
                   [attr.data-tab]="a.id"
+                  [class.marked]="marks().has(a.id)"
                   [class.dragging]="drag.state()?.agentId === a.id"
                   [class.drop-over]="drag.state() && dropTabId() === a.id"
                   (pointerdown)="onTabDown($event, a)"
@@ -141,7 +143,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
                   [class.editing]="editingId() === a.id"
                   [attr.data-status]="a.status"
                   [title]="tabTitle(a, i)"
-                  (click)="pickLead(a)"
+                  (click)="onTabClick($event, a)"
                   (dblclick)="editingId.set(a.id)"
                   (contextmenu)="openMenu($event, a)"
                 >
@@ -668,6 +670,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
         transition: background-color 120ms var(--ease), color 120ms var(--ease);
       }
       .tab:hover { --icon-cut: var(--hover); background: var(--hover); color: var(--text); }
+      .tab.marked { --icon-cut: var(--hover-strong); background: var(--hover-strong); color: var(--text); }
       .tab.selected { --icon-cut: var(--selected); background: var(--selected); color: var(--text); }
       .tab[data-status='needs_you'] { color: var(--text); }
       .tab:has(.tab-btn:focus-visible) { outline: 2px solid var(--accent); outline-offset: -1px; }
@@ -2054,7 +2057,7 @@ export class AppComponent implements OnInit, OnDestroy {
   protected onTabDown(ev: PointerEvent, a: AgentDto): void {
     if (ev.button !== 0 || this.editingId() === a.id) return;
     const t = ev.target as HTMLElement | null;
-    if (t?.closest('.close, input')) return;
+    if (t?.closest('.close, input') || ev.shiftKey || ev.metaKey || ev.ctrlKey) return;
     this.drag.start(a.id, ev);
   }
 
@@ -2109,13 +2112,73 @@ export class AppComponent implements OnInit, OnDestroy {
     this.saveGroups(ws.id, groups);
   }
 
+  /** Tabs ⌘/Ctrl- or Shift-clicked into a multiselection (always two or more, or empty). */
+  protected readonly marks = signal<ReadonlySet<string>>(new Set());
+
+  /** Marked tabs that are still in the strip, in strip order. */
+  private markedIds(): string[] {
+    const m = this.marks();
+    return this.stripOrder().filter((id) => m.has(id));
+  }
+
+  private stripOrder(): string[] {
+    return this.shownTabs(this.workspace()?.agents ?? []).map((a) => a.id);
+  }
+
+  /** Plain click shows the tab; ⌘/Ctrl toggles it in the selection, Shift selects the range from the shown tab. */
+  protected onTabClick(ev: MouseEvent, a: AgentDto): void {
+    if (!ev.metaKey && !ev.ctrlKey && !ev.shiftKey) {
+      this.marks.set(new Set());
+      this.pickLead(a);
+      return;
+    }
+    const order = this.stripOrder();
+    const shown = this.selectedId();
+    const next = ev.shiftKey
+      ? new Set(rangeIds(order, shown, a.id))
+      : toggled(this.marks().size ? this.marks() : new Set(shown && order.includes(shown) ? [shown] : []), a.id);
+    this.marks.set(next.size > 1 ? next : new Set());
+  }
+
+  /** Confirm once, then remove each agent; one failure stops the rest and reports. */
+  private async removeMany(ids: string[]): Promise<void> {
+    const agents = (this.workspace()?.agents ?? []).filter((a) => ids.includes(a.id));
+    if (!agents.length || !(await this.menu.confirmRemoveMany(agents))) return;
+    this.marks.set(new Set());
+    await this.run('remove', async () => {
+      for (const a of agents) {
+        await this.api.removeAgent(a.id);
+        this.dropAgent(a.id);
+      }
+    });
+  }
+
   openMenu(ev: MouseEvent, agent: AgentDto): void {
     ev.preventDefault();
+    const order = this.stripOrder();
+    const marked = this.markedIds();
+    if (marked.length > 1 && marked.includes(agent.id)) {
+      this.menu
+        .showMarked(marked.length, closeTargets(order, marked, 'others').length > 0, (action) =>
+          void this.removeMany(action === 'remove' ? marked : closeTargets(order, marked, 'others')),
+        )
+        .catch((e: unknown) => this.error.set(`Could not open menu: ${errText(e)}`));
+      return;
+    }
+    if (this.marks().size) this.marks.set(new Set());
+    const close = order.includes(agent.id)
+      ? {
+          left: closeTargets(order, [agent.id], 'left').length > 0,
+          right: closeTargets(order, [agent.id], 'right').length > 0,
+          others: closeTargets(order, [agent.id], 'others').length > 0,
+        }
+      : undefined;
     this.menu
       .show(
         this.models.withChoice(agent),
         (action) => void this.onMenuAction(action, agent),
         (choice) => void this.switchModel(agent, choice),
+        close,
       )
       .catch((e: unknown) => this.error.set(`Could not open menu: ${errText(e)}`));
   }
@@ -2152,6 +2215,12 @@ export class AppComponent implements OnInit, OnDestroy {
         });
       case 'stop':
         return this.run('stop', () => this.api.stopAgent(agent.id));
+      case 'close-left':
+      case 'close-right':
+      case 'close-others': {
+        const scope = action === 'close-left' ? 'left' : action === 'close-right' ? 'right' : 'others';
+        return this.removeMany(closeTargets(this.stripOrder(), [agent.id], scope));
+      }
       case 'remove': {
         if (!(await this.menu.confirmRemove(agent))) return;
         return this.run('remove', async () => {
