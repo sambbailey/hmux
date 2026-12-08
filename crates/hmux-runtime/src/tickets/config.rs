@@ -159,7 +159,9 @@ impl Default for BoardConfig {
             advisor_model: DEFAULT_ADVISOR_MODEL.to_string(),
             advisor_escalate_after_check_failures: 2,
             advisor_escalate_on_ask: true,
-            permission_mode: PermissionMode::BypassPermissions,
+            // Bypass lets an agent run any command as the owner, so the owner
+            // has to choose it; it is never the default.
+            permission_mode: PermissionMode::AcceptEdits,
             blocked_after_secs: 120,
             allow_subagents: true,
             allow_teams: false,
@@ -378,7 +380,7 @@ mod tests {
         let c = BoardConfig::default();
         assert!(c.auto_start);
         assert_eq!(c.max_concurrent, 2);
-        assert_eq!(c.permission_mode, PermissionMode::BypassPermissions);
+        assert_eq!(c.permission_mode, PermissionMode::AcceptEdits);
         assert_eq!(c.max_created_per_run, 5);
         assert_eq!(c.max_nudges, 1);
         assert_eq!(c.branch_template, "hmux/t-{{id}}-{{slug}}");
