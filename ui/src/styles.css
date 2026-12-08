@@ -243,6 +243,9 @@ body {
 }
 .hmx-pill:hover, .hmx-pill.open { border-color: var(--field-border); }
 .hmx-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* A keyboard shortcut changed the pill's value: one short fill pulse. */
+.hmx-pill.flash { animation: hmx-pill-flash 160ms var(--ease); }
+@keyframes hmx-pill-flash { from { background: var(--hover-strong); color: var(--text); } }
 .hmx-pop {
   z-index: 30; box-sizing: border-box;
   background: var(--pop-bg); border: 1px solid var(--border); border-radius: 10px;
@@ -256,7 +259,7 @@ body {
 /* Small muted text in a popover (reset times, hints, section titles). */
 .hmx-pop-muted { font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
 @media (prefers-reduced-motion: reduce) {
-  .hmx-pill { transition: none; }
+  .hmx-pill, .hmx-pill.flash { transition: none; animation: none; }
   .hmx-pop { animation: none; }
 }
 

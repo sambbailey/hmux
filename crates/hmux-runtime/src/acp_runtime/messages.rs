@@ -340,9 +340,15 @@ impl AcpRuntime {
             }
             Pending::SetConfig => {
                 self.apply_config(agent_id, tab, &result["configOptions"]);
-                if let Some((category, value)) = tab.picks.pop_front().flatten() {
+                if let Some((category, value, remember)) = tab.picks.pop_front().flatten() {
+                    // The tab's own pick: a reload or restart starts it the same way.
+                    let start = tab.start_picks.get_or_insert_with(Default::default);
+                    match category.as_str() {
+                        "mode" => start.mode = Some(value.clone()),
+                        _ => start.effort = Some(value.clone()),
+                    }
                     // A subagent's picks are its own: never the saved defaults.
-                    if tab.parent.is_none() {
+                    if remember && tab.parent.is_none() {
                         self.save_pick(&category, &value);
                     }
                 }

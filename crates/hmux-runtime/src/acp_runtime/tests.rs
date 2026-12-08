@@ -1977,7 +1977,7 @@ fn config_options_are_stored_and_announced_from_session_new() {
 fn set_config_sends_the_request_and_updates_current() {
     let f = fx(cfg_script());
     ready(&f);
-    f.rt.set_config(&f.id, "model", "opus").unwrap();
+    f.rt.set_config(&f.id, "model", "opus", true).unwrap();
     wait_for("model opus", || f.rt.config(&f.id)[0].current == "opus");
     let seen = lock(&f.fake.seen);
     assert_eq!(
@@ -2049,8 +2049,8 @@ fn set_config_while_running_is_held_until_the_turn_ends() {
     });
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
-    f.rt.set_config(&f.id, "model", "opus").unwrap();
-    f.rt.set_config(&f.id, "model", "sonnet").unwrap();
+    f.rt.set_config(&f.id, "model", "opus", true).unwrap();
+    f.rt.set_config(&f.id, "model", "sonnet", true).unwrap();
     std::thread::sleep(Duration::from_millis(100));
     assert!(
         lock(&f.fake.seen).set_configs.is_empty(),
@@ -2075,7 +2075,7 @@ fn stop_drops_held_picks() {
     });
     f.rt.prompt(&f.id, "hi").unwrap();
     wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
-    f.rt.set_config(&f.id, "model", "opus").unwrap();
+    f.rt.set_config(&f.id, "model", "opus", true).unwrap();
     f.rt.stop(&f.id);
     std::thread::sleep(Duration::from_millis(100));
     assert!(lock(&f.fake.seen).set_configs.is_empty());
@@ -2085,7 +2085,7 @@ fn stop_drops_held_picks() {
 fn set_config_without_a_session_is_unknown_agent() {
     let f = fx(cfg_script());
     assert!(matches!(
-        f.rt.set_config(&f.id, "model", "opus"),
+        f.rt.set_config(&f.id, "model", "opus", true),
         Err(AcpError::UnknownAgent)
     ));
 }
@@ -2117,7 +2117,7 @@ fn set_config_adapter_error_is_not_fatal_and_is_announced() {
     });
     ready(&f);
     let launches = f.fake.launches.load(Ordering::SeqCst);
-    f.rt.set_config(&f.id, "model", "nope").unwrap();
+    f.rt.set_config(&f.id, "model", "nope", true).unwrap();
     wait_for("config error", || !lock(&f.sink.config_errors).is_empty());
     assert_eq!(
         lock(&f.sink.config_errors)[0],
@@ -2130,7 +2130,7 @@ fn set_config_adapter_error_is_not_fatal_and_is_announced() {
     assert_eq!(f.fake.launches.load(Ordering::SeqCst), launches);
     assert_eq!(f.rt.config(&f.id)[0].current, "default");
     // Still usable.
-    f.rt.set_config(&f.id, "model", "opus").unwrap();
+    f.rt.set_config(&f.id, "model", "opus", true).unwrap();
 }
 
 #[test]
@@ -2141,7 +2141,7 @@ fn set_config_accepted_with_an_unchanged_list_still_announces() {
     });
     ready(&f);
     let before = lock(&f.sink.configs).len();
-    f.rt.set_config(&f.id, "model", "opus").unwrap();
+    f.rt.set_config(&f.id, "model", "opus", true).unwrap();
     wait_for("announce", || lock(&f.sink.configs).len() > before);
 }
 
@@ -2185,7 +2185,8 @@ fn session_starts_in_the_saved_claude_mode() {
 fn picking_a_mode_saves_it_for_the_next_session_and_announces_settings() {
     let f = fx(mode_script());
     ready(&f);
-    f.rt.set_config(&f.id, "mode", "bypassPermissions").unwrap();
+    f.rt.set_config(&f.id, "mode", "bypassPermissions", true)
+        .unwrap();
     wait_for("saved", || {
         f.core.settings().claude_mode == "bypassPermissions"
     });
@@ -2200,10 +2201,62 @@ fn picking_a_mode_saves_it_for_the_next_session_and_announces_settings() {
 }
 
 #[test]
+fn a_cycled_mode_is_not_saved_as_the_default() {
+    let f = fx(mode_script());
+    ready(&f);
+    f.rt.set_config(&f.id, "mode", "bypassPermissions", false)
+        .unwrap();
+    wait_for("mode set", || {
+        f.rt.config(&f.id)
+            .iter()
+            .any(|o| o.id == "mode" && o.current == "bypassPermissions")
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(f.core.settings().claude_mode, "default");
+}
+
+#[test]
+fn a_cycled_mode_is_kept_as_the_tabs_start_pick_so_a_reload_keeps_it() {
+    let f = fx(mode_script());
+    ready(&f);
+    f.rt.set_config(&f.id, "mode", "bypassPermissions", false)
+        .unwrap();
+    wait_for("start pick recorded", || {
+        lock(&f.rt.0.tabs)[&f.id]
+            .start_picks
+            .as_ref()
+            .and_then(|p| p.mode.clone())
+            .as_deref()
+            == Some("bypassPermissions")
+    });
+}
+
+#[test]
+fn a_cycled_mode_held_mid_turn_is_not_saved_either() {
+    let f = fx(Script {
+        hang: true,
+        ..mode_script()
+    });
+    f.rt.prompt(&f.id, "hi").unwrap();
+    wait_for("running", || f.rt.state(&f.id) == AcpTabState::Running);
+    f.rt.set_config(&f.id, "mode", "bypassPermissions", false)
+        .unwrap();
+    f.rt.cancel(&f.id);
+    wait_for("ready", || f.rt.state(&f.id) == AcpTabState::Ready);
+    wait_for("mode set", || {
+        f.rt.config(&f.id)
+            .iter()
+            .any(|o| o.id == "mode" && o.current == "bypassPermissions")
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(f.core.settings().claude_mode, "default");
+}
+
+#[test]
 fn picking_a_model_does_not_touch_the_saved_mode() {
     let f = fx(cfg_script());
     ready(&f);
-    f.rt.set_config(&f.id, "model", "opus").unwrap();
+    f.rt.set_config(&f.id, "model", "opus", true).unwrap();
     wait_for("model opus", || f.rt.config(&f.id)[0].current == "opus");
     assert_eq!(f.core.settings().claude_mode, "default");
 }
@@ -2645,7 +2698,7 @@ fn saved(f: &Fx, model: Option<&str>, effort: Option<&str>) {
 fn picking_a_model_does_not_change_the_default_model() {
     let f = fx(cfg_script());
     ready(&f);
-    f.rt.set_config(&f.id, "model", "opus").unwrap();
+    f.rt.set_config(&f.id, "model", "opus", true).unwrap();
     wait_for("model opus", || f.rt.config(&f.id)[0].current == "opus");
     assert_eq!(f.core.settings().default_model, None);
     assert!(lock(&f.sink.settings).is_empty());
@@ -2687,7 +2740,7 @@ fn an_exact_adapter_value_wins_over_the_alias() {
 fn picking_effort_saves_claude_effort_and_leaves_the_default_model() {
     let f = fx(cfg_script());
     ready(&f);
-    f.rt.set_config(&f.id, "effort", "low").unwrap();
+    f.rt.set_config(&f.id, "effort", "low", true).unwrap();
     wait_for("saved", || {
         f.core.settings().claude_effort.as_deref() == Some("low")
     });
@@ -3014,8 +3067,9 @@ fn spawn_subagent_starts_a_session_and_runs_the_prompt_as_lead_origin() {
 fn subagent_copies_leads_current_mode_model_and_effort() {
     let f = fx(sub_script());
     ready(&f);
-    f.rt.set_config(&f.id, "model", "opus").unwrap();
-    f.rt.set_config(&f.id, "mode", "bypassPermissions").unwrap();
+    f.rt.set_config(&f.id, "model", "opus", true).unwrap();
+    f.rt.set_config(&f.id, "mode", "bypassPermissions", true)
+        .unwrap();
     wait_for("lead picks", || {
         let c = f.rt.config(&f.id);
         c.iter().any(|o| o.id == "model" && o.current == "opus")
@@ -3055,13 +3109,14 @@ fn a_pick_in_a_subagent_tab_does_not_change_the_saved_defaults() {
     let s = spawn(&f, "tests", "go");
     sub_ready(&f, &s);
     let before = f.core.settings();
-    f.rt.set_config(&s.id, "effort", "low").unwrap();
+    f.rt.set_config(&s.id, "effort", "low", true).unwrap();
     wait_for("effort low", || {
         f.rt.config(&s.id)
             .iter()
             .any(|o| o.id == "effort" && o.current == "low")
     });
-    f.rt.set_config(&s.id, "mode", "bypassPermissions").unwrap();
+    f.rt.set_config(&s.id, "mode", "bypassPermissions", true)
+        .unwrap();
     wait_for("mode bypass", || {
         f.rt.config(&s.id)
             .iter()
@@ -6155,8 +6210,9 @@ fn setup_on_footer_pick_is_not_saved() {
     let f = fx(sub_script());
     use_setup(&f, true);
     ready(&f);
-    f.rt.set_config(&f.id, "effort", "low").unwrap();
-    f.rt.set_config(&f.id, "mode", "bypassPermissions").unwrap();
+    f.rt.set_config(&f.id, "effort", "low", true).unwrap();
+    f.rt.set_config(&f.id, "mode", "bypassPermissions", true)
+        .unwrap();
     wait_for("picks applied", || {
         let c = f.rt.config(&f.id);
         c.iter().any(|o| o.id == "effort" && o.current == "low")
@@ -6172,7 +6228,8 @@ fn setup_on_subagent_still_gets_the_leads_mode() {
     let f = fx(sub_script());
     use_setup(&f, true);
     ready(&f);
-    f.rt.set_config(&f.id, "mode", "bypassPermissions").unwrap();
+    f.rt.set_config(&f.id, "mode", "bypassPermissions", true)
+        .unwrap();
     wait_for("lead mode", || {
         f.rt.config(&f.id)
             .iter()

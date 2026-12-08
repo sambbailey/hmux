@@ -1063,6 +1063,7 @@ pub fn acp_set_config(
     agent_id: String,
     config_id: String,
     value: String,
+    remember: Option<bool>,
 ) -> CmdResult<()> {
     api::acp_set_config(
         &TauriHost(app),
@@ -1070,6 +1071,7 @@ pub fn acp_set_config(
             agent_id,
             config_id,
             value,
+            remember: remember.unwrap_or(true),
         },
     )
 }

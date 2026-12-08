@@ -149,12 +149,13 @@ struct Tab {
     config: Vec<AcpConfigOption>,
     /// A reload was asked for mid-turn: do it once the turn has ended.
     reload_after_turn: bool,
-    /// A mode, model or effort pick (category, value) awaiting the adapter's
-    /// answer, oldest first (one entry per request in flight, `None` for a pick
-    /// that is not saved); saved as the remembered default once accepted.
-    picks: VecDeque<Option<(String, String)>>,
-    /// Picks made mid-turn (config id, value): sent when the turn ends.
-    held_picks: Vec<(String, String)>,
+    /// A mode or effort pick (category, value, remember) awaiting the adapter's
+    /// answer, oldest first (one entry per request in flight, `None` for any
+    /// other option). Once accepted it becomes the tab's start pick (so a
+    /// reload keeps it) and, when `remember`, the saved default.
+    picks: VecDeque<Option<(String, String, bool)>>,
+    /// Picks made mid-turn (config id, value, remember): sent when the turn ends.
+    held_picks: Vec<(String, String, bool)>,
     /// Messages typed mid-turn, oldest first; the next goes out when a turn
     /// ends. Kept across stop, crash and restart.
     queue: VecDeque<AcpQueued>,

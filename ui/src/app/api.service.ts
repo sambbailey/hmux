@@ -998,9 +998,9 @@ export class HmuxApi {
   acpConfig(agentId: string): Promise<AcpConfigOption[]> {
     return this.t.call<AcpConfigOption[]>('acp_config', { agentId });
   }
-  /** Set a config option (model, effort); rejects while the tab is busy. */
-  acpSetConfig(agentId: string, configId: string, value: string): Promise<void> {
-    return this.t.call<void>('acp_set_config', { agentId, configId, value });
+  /** Set a config option (model, effort); rejects while the tab is busy. `remember`: an accepted mode/effort also becomes the saved default (false for a keyboard cycle). */
+  acpSetConfig(agentId: string, configId: string, value: string, remember = true): Promise<void> {
+    return this.t.call<void>('acp_set_config', { agentId, configId, value, remember });
   }
   /** Pick a not-yet-started Claude tab's model, effort or mode (`model` / `thought_level` / `mode`). */
   acpSetStartPick(agentId: string, category: string, value: string): Promise<void> {

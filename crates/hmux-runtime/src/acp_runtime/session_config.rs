@@ -38,8 +38,16 @@ impl AcpRuntime {
     }
 
     /// Ask the adapter to set a config option (model, effort). The new list
-    /// arrives with the response and as a `config_option_update`.
-    pub fn set_config(&self, agent_id: &str, config_id: &str, value: &str) -> Result<(), AcpError> {
+    /// arrives with the response and as a `config_option_update`. `remember`:
+    /// an accepted mode or effort also becomes the saved default (a keyboard
+    /// cycle passes false so stepping through values doesn't rewrite it).
+    pub fn set_config(
+        &self,
+        agent_id: &str,
+        config_id: &str,
+        value: &str,
+        remember: bool,
+    ) -> Result<(), AcpError> {
         let sid = self.session_id(agent_id).ok_or(AcpError::UnknownAgent)?;
         let mut tabs = self.tabs();
         let tab = tabs.get_mut(agent_id).ok_or(AcpError::UnknownAgent)?;
@@ -50,14 +58,14 @@ impl AcpRuntime {
             | AcpTabState::Permission { .. }
             | AcpTabState::Question { .. } => {
                 // Mid-turn: the pick waits (the latest per option) and goes out when the turn ends.
-                tab.held_picks.retain(|(id, _)| id != config_id);
+                tab.held_picks.retain(|(id, _, _)| id != config_id);
                 tab.held_picks
-                    .push((config_id.to_string(), value.to_string()));
+                    .push((config_id.to_string(), value.to_string(), remember));
                 return Ok(());
             }
             _ => {}
         }
-        self.send_pick(tab, &sid, config_id, value);
+        self.send_pick(tab, &sid, config_id, value, remember);
         Ok(())
     }
 
@@ -85,7 +93,7 @@ impl AcpRuntime {
             };
             (o.id.clone(), value)
         };
-        self.set_config(agent_id, &id, &value)?;
+        self.set_config(agent_id, &id, &value, true)?;
         // Only a pick the adapter accepted becomes the start pick a restart reuses.
         if let Some(tab) = self.tabs().get_mut(agent_id) {
             tab.start_picks.get_or_insert_with(Default::default).model = Some(model.to_string());
@@ -94,7 +102,14 @@ impl AcpRuntime {
     }
 
     /// Send one pick to the adapter (the tab is idle and connected).
-    pub(super) fn send_pick(&self, tab: &mut Tab, sid: &str, config_id: &str, value: &str) {
+    pub(super) fn send_pick(
+        &self,
+        tab: &mut Tab,
+        sid: &str,
+        config_id: &str,
+        value: &str,
+        remember: bool,
+    ) {
         let category = tab
             .config
             .iter()
@@ -106,7 +121,7 @@ impl AcpRuntime {
         tab.picks.push_back(
             category
                 .filter(|c| matches!(c.as_str(), "mode" | "thought_level"))
-                .map(|c| (c, value.to_string())),
+                .map(|c| (c, value.to_string(), remember)),
         );
         Self::request(
             conn,
@@ -125,8 +140,8 @@ impl AcpRuntime {
         let Some(sid) = self.session_id(agent_id) else {
             return;
         };
-        for (id, value) in held {
-            self.send_pick(tab, &sid, &id, &value);
+        for (id, value, remember) in held {
+            self.send_pick(tab, &sid, &id, &value, remember);
         }
     }
 

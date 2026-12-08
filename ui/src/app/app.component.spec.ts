@@ -1,4 +1,5 @@
 import { RemotesService } from './remotes.service';
+import { PickerShortcuts } from './picker-shortcuts.service';
 import { TestBed } from '@angular/core/testing';
 import { Component, input, output, signal } from '@angular/core';
 import { AppComponent, tildePath } from './app.component';
@@ -2143,6 +2144,22 @@ describe('AppComponent', () => {
       expect(h.api.authStatus.mock.calls.length).toBeGreaterThan(before);
       f.destroy();
     });
+  });
+
+  it('command palette: Model…, Effort… and Mode… ask the selected Claude tab to open its picker; absent for a terminal tab', async () => {
+    const withAcp = { ...twoAgents, workspaces: [{ ...twoAgents.workspaces[0], agents: [...twoAgents.workspaces[0].agents, { id: 'c1', name: 'Claude', status: 'idle', kind: 'acp' as const }] }] };
+    setup(withAcp, { acpState: async () => ({ type: 'ready' }), acpBlocks: async () => ({ blocks: [], next: 0 }), acpResume: async () => false, onAcpBlocks: async () => () => {}, onAcpState: async () => () => {}, onAcpCommands: async () => () => {}, acpCommands: async () => [], onAcpConfig: async () => () => {}, onAcpConfigError: async () => () => {}, acpConfig: async () => [], onAcpQueue: async () => () => {}, onAcpNotice: async () => () => {}, acpQueue: async () => [], authStatus: async () => ({ loggedIn: true, email: null, orgName: null, plan: null }) });
+    const f = await render();
+    const ids = () => f.componentInstance.paletteItems().map((i) => i.id);
+    expect(ids()).not.toContain('picker:model');
+    f.componentInstance.select('c1');
+    await settle(f);
+    const items = f.componentInstance.paletteItems().filter((i) => i.id.startsWith('picker:'));
+    expect(items.map((i) => [i.label, i.hint])).toEqual([['Model…', '⌥P'], ['Effort…', '⌥E'], ['Mode…', '⌥M']]);
+    const ask = vi.spyOn(TestBed.inject(PickerShortcuts), 'ask');
+    items[2].run();
+    expect(ask).toHaveBeenCalledWith('c1', 'mode');
+    f.destroy();
   });
 
   it('no tab gets a Beta tag of its own', async () => {

@@ -43,6 +43,7 @@ import { BgTasks } from './bg-tasks';
 import { PaneLoading } from './pane-loading.service';
 import { AgentIconComponent } from './agent-icon.component';
 import { CommandPaletteComponent, PaletteEntry } from './command-palette.component';
+import { PickerShortcuts } from './picker-shortcuts.service';
 import { formatElapsed, nextWorkAnchor } from './elapsed';
 import { tildePath } from './paths';
 import { matchShortcut } from './shortcuts';
@@ -91,6 +92,7 @@ function typingInField(el: Element | null): boolean {
 })
 export class AppComponent implements OnInit, OnDestroy {
   private readonly api = inject(HmuxApi);
+  private readonly pickerShortcuts = inject(PickerShortcuts);
   private readonly remotes = inject(RemotesService);
   /** Remotes as the project menu shows them. */
   protected readonly remoteChips = computed<RemoteChip[]>(() =>
@@ -253,6 +255,13 @@ export class AppComponent implements OnInit, OnDestroy {
     openSettings: () => this.openSettingsAt(undefined),
     openGit: (tab) => this.openGit(tab),
   };
+  /** ⌘K Model… / Effort… / Mode…: open that footer picker on the selected Claude tab. */
+  private pickerEntries(): PaletteEntry[] {
+    const a = this.selectedAgent();
+    if (a?.kind !== 'acp') return [];
+    const rows = [['model', 'Model…', '⌥P'], ['thought_level', 'Effort…', '⌥E'], ['mode', 'Mode…', '⌥M']] as const;
+    return rows.map(([category, label, hint]) => ({ id: `picker:${category}`, group: 'Actions' as const, label, hint, run: () => this.pickerShortcuts.ask(a.id, category) }));
+  }
   /** Everything ⌘K can do: switch agent (any project), switch project, actions. */
   readonly paletteItems = computed<PaletteEntry[]>(() =>
     paletteEntries(
@@ -260,6 +269,7 @@ export class AppComponent implements OnInit, OnDestroy {
         current: this.workspace(),
         workspaces: this.workspaces(),
         status: (a) => this.paletteStatus(a),
+        pickers: this.pickerEntries(),
         board: this.boardAvailable(),
         usageHistory: this.settings().usageMeter,
         git: this.gitAvailable(),

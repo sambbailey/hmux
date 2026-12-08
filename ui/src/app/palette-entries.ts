@@ -10,6 +10,8 @@ export interface PaletteState {
   workspaces: WorkspaceDto[];
   /** An agent's status in words (with its running time). */
   status: (a: AgentDto) => string;
+  /** The selected Claude tab's picker rows (Model…, Effort…, Mode…); none for other tabs. */
+  pickers: PaletteEntry[];
   board: boolean;
   usageHistory: boolean;
   git: boolean;
@@ -58,6 +60,7 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌘T', run: () => run.newAgent('claude') },
     { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => run.newAgent('shell') },
     { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => run.addWorkspace() },
+    ...s.pickers,
     ...(s.board ? [{ id: 'board', group: 'Actions' as const, label: 'Board', hint: '⌘B', run: () => run.toggleBoard() }] : []),
     ...(s.usageHistory ? [{ id: 'usage-history', group: 'Actions' as const, label: 'Usage history', run: () => run.openUsageHistory() }] : []),
     { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => run.openSettings() },

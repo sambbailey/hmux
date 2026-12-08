@@ -24,6 +24,7 @@ const state = (over: Partial<PaletteState> = {}): PaletteState => ({
   current: proj,
   workspaces: [home, proj],
   status: (a) => `status of ${a.id}`,
+  pickers: [],
   board: false,
   usageHistory: false,
   git: false,
@@ -51,6 +52,12 @@ describe('paletteEntries', () => {
     expect([h.icon, h.tile, h.hint]).toEqual(['home', undefined, '⌥⌘1']);
     expect(p.tile?.initials).toBeTruthy();
     expect(p.hint).toBe('⌥⌘2');
+  });
+
+  it('picker_rows_sit_after_add_project', () => {
+    const picker = { id: 'picker:model', group: 'Actions' as const, label: 'Model…', run: () => {} };
+    const ids = paletteEntries(state({ pickers: [picker] }), actions()).map((e) => e.id);
+    expect(ids.slice(ids.indexOf('add'))).toEqual(['add', 'picker:model', 'settings']);
   });
 
   it('board_usage_history_and_git_rows_appear_only_when_available', () => {

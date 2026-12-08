@@ -1,10 +1,11 @@
-import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, ElementRef, inject, input, output, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, ElementRef, inject, input, output, signal, untracked, viewChildren } from '@angular/core';
 import { AcpConfigOption, AgentDto, HmuxApi, SettingsDto } from './api.service';
 import { BUSY_HINT, MODELS } from './model';
 import { EFFORTS } from './effort';
 import { OptionChoice, OptionPickerComponent } from './option-picker.component';
 import { canActOnCtx, ctxLevel } from './ctx';
 import { CLAUDE_TAB_MODES, plannedStart } from './settings';
+import { nextChoice, PickerCategory } from './picker-cycle';
 import { GaugeRingComponent } from './gauge-ring.component';
 
 /** What a not-yet-started tab's pickers offer (the adapter's own lists arrive once it starts). */
@@ -13,6 +14,8 @@ const START_CHOICES: Record<string, OptionChoice[]> = {
   thought_level: EFFORTS.map((e) => ({ value: e.value, name: e.label })),
   mode: CLAUDE_TAB_MODES.map((m) => ({ value: m.value, name: m.label })),
 };
+/** Each picker's keyboard shortcut, named in its pill's title. */
+const KEY_HINTS: Record<PickerCategory, string> = { model: '⌥P', thought_level: '⌥E', mode: '⇧Tab, ⌥M' };
 /** Picks made before a tab starts, per agent: category -> value (kept across footer re-creation). */
 const startPicks = new Map<string, Record<string, string>>();
 /** Forget every held start pick (tests). */
@@ -53,6 +56,8 @@ function loadResolved(): Partial<Record<'model' | 'effort', string>> {
           [pending]="p.pending"
           [disabled]="p.disabled"
           [disabledHint]="p.hint"
+          [keyHint]="p.keyHint"
+          [flash]="flashes()[p.category] ?? 0"
           (pick)="p.opt ? choose(p.opt, $event) : chooseAtStart(p.category, $event)"
         />
       }
@@ -134,6 +139,9 @@ export class ChatFooterComponent {
   private readonly picks = signal<Record<string, string>>({});
   /** Picks made before the tab started (see `startPicks`). */
   private readonly atStart = signal<Record<string, string>>({});
+  /** Per category, bumped by each keyboard cycle so that pill flashes. */
+  protected readonly flashes = signal<Record<string, number>>({});
+  private readonly pickerEls = viewChildren(OptionPickerComponent);
 
   constructor() {
     const close = (e: Event) => {
@@ -185,7 +193,7 @@ export class ChatFooterComponent {
     const cfg = this.config();
     const picks = this.picks();
     const atStart = this.atStart();
-    const mk = (category: string, label: string, key: 'model' | 'effort' | 'mode', beforeStart = true) => {
+    const mk = (category: PickerCategory, label: string, key: 'model' | 'effort' | 'mode', beforeStart = true) => {
       const opt = cfg.find((o) => o.category === category);
       // A Cursor tab has no Claude defaults to show before its adapter reports its own options.
       if (this.isCursor() && !cfg.length) return null;
@@ -206,16 +214,38 @@ export class ChatFooterComponent {
         pending: pick !== undefined,
         disabled: this.starting(),
         hint: BUSY_HINT,
+        keyHint: KEY_HINTS[category],
       };
     };
     return [mk('model', 'Model', 'model'), mk('thought_level', 'Effort', 'effort'), mk('mode', 'Mode', 'mode')].filter((p) => p !== null);
   });
 
-  protected async choose(opt: AcpConfigOption, value: string): Promise<void> {
-    if (value === opt.current) return;
+  /** Step a picker to its next value (⇧Tab mode, ⌥E effort): this tab only, never the saved default. */
+  cycle(category: PickerCategory): void {
+    const p = this.pickers().find((x) => x.category === category);
+    if (!p || p.disabled) return;
+    // Before a pick, a not-yet-started tab shows what it will start with (by name): cycle from that.
+    const current = p.current || (p.choices.find((c) => c.name === p.fallback)?.value ?? '');
+    const next = nextChoice(category, p.choices, current);
+    if (next === null) return;
+    this.flashes.update((f) => ({ ...f, [category]: (f[category] ?? 0) + 1 }));
+    if (p.opt) void this.choose(p.opt, next, false);
+    else void this.chooseAtStart(category, next);
+  }
+  /** Open a picker's list (⌥P, ⌥M, ⌘K); does nothing while it is disabled or already open. */
+  open(category: PickerCategory): void {
+    const i = this.pickers().findIndex((x) => x.category === category);
+    const el = i < 0 ? undefined : this.pickerEls()[i];
+    if (el && !el.open()) el.toggle();
+  }
+
+  protected async choose(opt: AcpConfigOption, value: string, remember = true): Promise<void> {
+    // Compare with what the pill shows: a pick held mid-turn may differ from the adapter's current
+    // value, and going back to that value must still replace the held pick.
+    if (value === (this.picks()[opt.id] ?? opt.current)) return;
     this.picks.update((p) => ({ ...p, [opt.id]: value }));
     try {
-      await this.api.acpSetConfig(this.agent().id, opt.id, value);
+      await this.api.acpSetConfig(this.agent().id, opt.id, value, remember);
     } catch (e) {
       this.picks.update(({ [opt.id]: _, ...rest }) => rest);
       this.failed.emit(`Couldn't change ${opt.name}: ${e instanceof Error ? e.message : String(e)}`);
