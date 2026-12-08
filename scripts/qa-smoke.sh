@@ -28,7 +28,7 @@ trap 'rmdir "$proj" 2>/dev/null || true' EXIT
 check "app answers state"          "workspaces"        q state
 check "add a project"              "$(basename "$proj")" q add-project "$proj"
 sleep 1 # let the window render the new project and the flavour tag
-check "title bar shows the QA tag" "QA"                q text '.dev-tag'
+check "title bar shows the QA tag" "QA"                q text '.chrome .hmx-tag[data-tone=qa]'
 check "settings button exists"     "\"disabled\":false" q text '.chrome button.settings'
 q click '.chrome button.settings' >/dev/null 2>&1
 sleep 0.5

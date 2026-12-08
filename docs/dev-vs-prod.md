@@ -73,6 +73,19 @@ run from a prod or dev tab it is ignored and never reaches those apps), else
 | `hmux qa restart-agent <id>`, `select-agent <id>`, `quit` | App-level actions |
 
 Example: `hmux qa add-project /tmp/proj && hmux qa click '.effort-btn' && hmux qa text '.effort-btn + .panel .row'`.
+The driver evaluates scripts in the window, so the QA overlay's CSP adds
+`'unsafe-eval'` to `script-src`; prod and dev never allow it (a test in
+`src-tauri/src/ssh_tunnel.rs` checks all three).
+
+`scripts/e2e-qa.sh` (`npm run e2e:qa`) is the UI end-to-end test: it builds
+hmux QA, launches it with a throwaway data dir and tmux socket and a fake
+Claude Code agent, and checks the window itself: tabs and their status after
+hook events, a new terminal tab, tab clicks, ⌘K / ⌘, / ⌘B, a second project,
+and that tabs and tmux sessions come back after a quit. It refuses to start
+while a hmux QA is running (`E2E_QUIT_RUNNING_QA=1` quits it first) and never
+touches prod or dev. `scripts/e2e-phase1.sh` is the older backend-level run
+against the prod-named debug bundle; it quits a running hmux.
+
 `scripts/qa-smoke.sh` runs a short check against a running hmux QA. Screenshots
 stay with the shell (`screencapture -l <window id>`). Not covered: native menus
 and dialogs, and OS-level mouse or keyboard input.

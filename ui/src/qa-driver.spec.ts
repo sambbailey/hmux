@@ -68,6 +68,14 @@ describe('qa driver helper', () => {
     expect(seen).toEqual(['keydown:k:0101:i', 'doc:keydown:false', 'keyup:k:0101:i']);
   });
 
+  it('key_events_carry_the_code_the_apps_shortcuts_match_on', () => {
+    const codes: string[] = [];
+    document.addEventListener('keydown', (e) => codes.push(e.code));
+    const qa = load();
+    for (const key of ['k', 'B', ',', '3', 'Escape', 'ArrowLeft', ' ']) qa.key({ key });
+    expect(codes).toEqual(['KeyK', 'KeyB', 'Comma', 'Digit3', 'Escape', 'ArrowLeft', 'Space']);
+  });
+
   it('key_defaults_to_the_focused_element', () => {
     document.body.innerHTML = '<input id="a"><input id="b">';
     (document.getElementById('b') as HTMLElement).focus();
