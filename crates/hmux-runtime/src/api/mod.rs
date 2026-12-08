@@ -150,6 +150,7 @@ rpc_commands! {
     acp_commands(AgentIdArgs) => acp_commands;
     acp_config(AgentIdArgs) => acp_config;
     acp_set_config(SetConfigArgs) => acp_set_config;
+    acp_set_start_pick(StartPickArgs) => acp_set_start_pick;
     acp_login(LoginArgs) => acp_login;
     board_state(ProjectArgs) => board_state;
     board_git_init(ProjectArgs) => board_git_init;

@@ -1074,6 +1074,24 @@ pub fn acp_set_config(
     )
 }
 
+/// Pick a not-yet-started Claude tab's model, effort or mode; applied when its adapter starts.
+#[tauri::command(async)]
+pub fn acp_set_start_pick(
+    app: AppHandle,
+    agent_id: String,
+    category: String,
+    value: String,
+) -> CmdResult<()> {
+    api::acp_set_start_pick(
+        &TauriHost(app),
+        api::StartPickArgs {
+            agent_id,
+            category,
+            value,
+        },
+    )
+}
+
 /// Open a Terminal tab running the user's Claude Code (or `cursor-agent login`) so they can log in.
 #[tauri::command(async)]
 pub fn acp_login(

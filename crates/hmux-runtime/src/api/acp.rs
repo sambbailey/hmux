@@ -298,6 +298,22 @@ pub fn acp_set_config<H: Host>(host: &H, a: SetConfigArgs) -> Result<(), String>
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct StartPickArgs {
+    pub agent_id: String,
+    /// `model`, `thought_level` or `mode`.
+    pub category: String,
+    pub value: String,
+}
+
+/// Pick a not-yet-started Claude tab's model, effort or mode; applied when its adapter starts.
+pub fn acp_set_start_pick<H: Host>(host: &H, a: StartPickArgs) -> Result<(), String> {
+    acp(host.state())?
+        .set_start_pick(&a.agent_id, &a.category, &a.value)
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LoginArgs {
     pub workspace_id: String,
     pub acp_agent: Option<String>,

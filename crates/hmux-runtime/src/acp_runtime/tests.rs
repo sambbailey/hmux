@@ -2002,6 +2002,28 @@ fn set_model_resolves_an_alias_and_remembers_the_start_pick() {
 }
 
 #[test]
+fn start_picks_made_before_the_first_message_are_applied_at_start() {
+    let f = fx(cfg_script());
+    f.rt.set_start_pick(&f.id, "model", "claude-opus-5-5")
+        .unwrap();
+    f.rt.set_start_pick(&f.id, "thought_level", "low").unwrap();
+    f.rt.set_start_pick(&f.id, "mode", "plan").unwrap();
+    ready(&f);
+    wait_for("picks applied", || {
+        let c = f.rt.config(&f.id);
+        c[0].current == "opus" && c[1].current == "low"
+    });
+    assert_eq!(
+        lock(&f.fake.seen).set_mode.as_ref().unwrap()["modeId"],
+        json!("plan")
+    );
+    assert!(matches!(
+        f.rt.set_start_pick(&f.id, "model", "opus"),
+        Err(AcpError::Busy)
+    ));
+}
+
+#[test]
 fn set_model_the_adapter_does_not_offer_is_refused_and_not_remembered() {
     let f = fx(cfg_script());
     ready(&f);

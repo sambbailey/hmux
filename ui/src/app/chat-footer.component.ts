@@ -1,12 +1,24 @@
 import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, ElementRef, inject, input, output, signal, untracked } from '@angular/core';
 import { AcpConfigOption, AgentDto, HmuxApi, SettingsDto } from './api.service';
-import { BUSY_HINT } from './model';
-import { OptionPickerComponent } from './option-picker.component';
+import { BUSY_HINT, MODELS } from './model';
+import { EFFORTS } from './effort';
+import { OptionChoice, OptionPickerComponent } from './option-picker.component';
 import { canActOnCtx, ctxLevel } from './ctx';
-import { plannedStart } from './settings';
+import { CLAUDE_TAB_MODES, plannedStart } from './settings';
 import { GaugeRingComponent } from './gauge-ring.component';
 
-const NOT_STARTED_HINT = 'Starts with your first message';
+/** What a not-yet-started tab's pickers offer (the adapter's own lists arrive once it starts). */
+const START_CHOICES: Record<string, OptionChoice[]> = {
+  model: MODELS.map((m) => ({ value: m.value, name: m.label })),
+  thought_level: EFFORTS.map((e) => ({ value: e.value, name: e.label })),
+  mode: CLAUDE_TAB_MODES.map((m) => ({ value: m.value, name: m.label })),
+};
+/** Picks made before a tab starts, per agent: category -> value (kept across footer re-creation). */
+const startPicks = new Map<string, Record<string, string>>();
+/** Forget every held start pick (tests). */
+export function clearStartPicks(): void {
+  startPicks.clear();
+}
 /** localStorage key for the model/effort names the adapter last resolved (what "Default" turned out to be). */
 export const RESOLVED_KEY = 'hmux.resolvedDefaults';
 
@@ -35,13 +47,13 @@ function loadResolved(): Partial<Record<'model' | 'effort', string>> {
       @for (p of pickers(); track p.category) {
         <hmx-option-picker
           [label]="p.label"
-          [choices]="p.opt?.options ?? []"
+          [choices]="p.choices"
           [current]="p.current"
           [fallbackName]="p.fallback"
           [pending]="p.pending"
           [disabled]="p.disabled"
           [disabledHint]="p.hint"
-          (pick)="choose(p.opt!, $event)"
+          (pick)="p.opt ? choose(p.opt, $event) : chooseAtStart(p.category, $event)"
         />
       }
     </div>
@@ -120,6 +132,8 @@ export class ChatFooterComponent {
   private readonly api = inject(HmuxApi);
   /** Picks awaiting confirmation: option id -> picked value. */
   private readonly picks = signal<Record<string, string>>({});
+  /** Picks made before the tab started (see `startPicks`). */
+  private readonly atStart = signal<Record<string, string>>({});
 
   constructor() {
     const close = (e: Event) => {
@@ -131,6 +145,7 @@ export class ChatFooterComponent {
       document.removeEventListener('keydown', close);
       document.removeEventListener('click', close);
     });
+    effect(() => this.atStart.set(startPicks.get(this.agent().id) ?? {}));
     void this.api.getSettings().then((s) => this.settings.set(s)).catch(() => {});
     const unSettings = this.api.onSettingsChanged((s) => this.settings.set(s));
     inject(DestroyRef).onDestroy(() => void unSettings.then((f) => f()));
@@ -147,6 +162,8 @@ export class ChatFooterComponent {
     effect(() => {
       const cfg = this.config();
       this.picks.set({});
+      // Started: the adapter's own config now names what the tab runs with.
+      if (cfg.length) startPicks.delete(untracked(this.agent).id);
       const next = { ...untracked(this.resolved) };
       // Claude's "last model" memory: a Cursor tab's models must not overwrite it.
       if (this.isCursor()) return;
@@ -167,6 +184,7 @@ export class ChatFooterComponent {
   protected readonly pickers = computed(() => {
     const cfg = this.config();
     const picks = this.picks();
+    const atStart = this.atStart();
     const mk = (category: string, label: string, key: 'model' | 'effort' | 'mode', beforeStart = true) => {
       const opt = cfg.find((o) => o.category === category);
       // A Cursor tab has no Claude defaults to show before its adapter reports its own options.
@@ -183,10 +201,11 @@ export class ChatFooterComponent {
         category,
         label,
         opt,
-        current: pick ?? opt?.current ?? '',
+        choices: opt?.options ?? START_CHOICES[category] ?? [],
+        current: pick ?? opt?.current ?? atStart[category] ?? '',
         pending: pick !== undefined,
-        disabled: notStarted || this.starting(),
-        hint: notStarted ? NOT_STARTED_HINT : BUSY_HINT,
+        disabled: this.starting(),
+        hint: BUSY_HINT,
       };
     };
     return [mk('model', 'Model', 'model'), mk('thought_level', 'Effort', 'effort'), mk('mode', 'Mode', 'mode')].filter((p) => p !== null);
@@ -200,6 +219,21 @@ export class ChatFooterComponent {
     } catch (e) {
       this.picks.update(({ [opt.id]: _, ...rest }) => rest);
       this.failed.emit(`Couldn't change ${opt.name}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  /** A pick before the tab starts: held by hmux and applied when the adapter starts. */
+  protected async chooseAtStart(category: string, value: string): Promise<void> {
+    const id = this.agent().id;
+    const prev = this.atStart();
+    const next = { ...prev, [category]: value };
+    startPicks.set(id, next);
+    this.atStart.set(next);
+    try {
+      await this.api.acpSetStartPick(id, category, value);
+    } catch (e) {
+      startPicks.set(id, prev);
+      this.atStart.set(prev);
+      this.failed.emit(`Couldn't change that: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
   /** Whole percent, or null until the first usage is reported. */

@@ -972,6 +972,10 @@ export class MockHmuxApi implements Api {
     this.acpCfg.set(agentId, c);
     this.emit('acp-config', { agentId, options: c } satisfies AcpConfigEvent);
   }
+  startPicks: { agentId: string; category: string; value: string }[] = [];
+  async acpSetStartPick(agentId: string, category: string, value: string): Promise<void> {
+    this.startPicks.push({ agentId, category, value });
+  }
   lastReply: string | null = null;
   rollovers: { agentId: string; brief: string }[] = [];
   async acpLastReply(_agentId: string): Promise<string | null> {
