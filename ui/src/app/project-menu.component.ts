@@ -57,7 +57,7 @@ interface Row {
       aria-haspopup="listbox"
       [attr.aria-expanded]="open()"
       [attr.aria-label]="triggerLabel()"
-      title="Switch project (⌥⌘1–9)"
+      [title]="triggerTitle()"
       (click)="toggle()"
       (contextmenu)="onContext($event, current())"
     >
@@ -180,12 +180,13 @@ interface Row {
       transition: background-color 120ms var(--ease);
     }
     .trigger.remote { max-width: 260px; }
+    .machine { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: var(--text-3); }
+    .machine::before { content: '·'; margin-right: 6px; }
     @container chrome (max-width: 800px) {
       .trigger { max-width: 120px; }
       .trigger.remote { max-width: 150px; }
+      .machine { flex-shrink: 1000; }
     }
-    .machine { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: var(--text-3); }
-    .machine::before { content: '·'; margin-right: 6px; }
     .trigger svg { flex: none; color: var(--text-3); transition: transform 160ms var(--ease); }
     .trigger:hover, .trigger.open { background: var(--hover); }
     .trigger.open svg { transform: rotate(180deg); }
@@ -275,6 +276,11 @@ export class ProjectMenuComponent {
     const r = this.currentRemote();
     const base = 'Switch project, current ' + (this.current()?.name ?? 'none');
     return r ? `${base} on ${r.name} (${r.state})` : base;
+  });
+  protected readonly triggerTitle = computed(() => {
+    const r = this.currentRemote();
+    const hint = 'Switch project (⌥⌘1–9)';
+    return r ? `${this.current()!.name} on ${r.name} (${r.state}). ${hint}` : hint;
   });
   protected readonly othersNeedYou = computed(() =>
     this.workspaces().some((w) => w.id !== this.selectedId() && w.agents.some((a) => a.status === 'needs_you')),

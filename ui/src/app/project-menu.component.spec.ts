@@ -212,6 +212,7 @@ describe('ProjectMenuComponent', () => {
       expect(trigger().querySelector('.hmx-conn-dot')!.getAttribute('data-state')).toBe('connected');
       expect(trigger().querySelector('.machine')!.textContent!.trim()).toBe('devbox');
       expect(trigger().getAttribute('aria-label')).toBe('Switch project, current Home on devbox (connected)');
+      expect(trigger().title).toBe('Home on devbox (connected). Switch project (⌥⌘1–9)');
 
       host.remotes.set([{ id: 'r1', name: 'devbox2', state: 'reconnecting' }]);
       f.detectChanges();
@@ -219,6 +220,12 @@ describe('ProjectMenuComponent', () => {
       expect(trigger().querySelector('.hmx-conn-dot')!.getAttribute('data-state')).toBe('reconnecting');
       expect(trigger().querySelector('.machine')!.textContent!.trim()).toBe('devbox2');
       expect(trigger().getAttribute('aria-label')).toBe('Switch project, current Home on devbox2 (reconnecting)');
+
+      host.remotes.set([{ id: 'r1', name: 'devbox2', state: 'offline' }]);
+      f.detectChanges();
+      await f.whenStable();
+      expect(trigger().querySelector('.hmx-conn-dot')!.getAttribute('data-state')).toBe('offline');
+      expect(trigger().title).toBe('Home on devbox2 (offline). Switch project (⌥⌘1–9)');
     });
 
     it('leaves a local current project unmarked', async () => {
@@ -231,6 +238,7 @@ describe('ProjectMenuComponent', () => {
       expect(trigger().querySelector('.hmx-conn-dot')).toBeNull();
       expect(trigger().querySelector('.machine')).toBeNull();
       expect(trigger().getAttribute('aria-label')).toBe('Switch project, current Home');
+      expect(trigger().title).toBe('Switch project (⌥⌘1–9)');
     });
 
     it('treats a project on a removed remote as unmarked', async () => {
