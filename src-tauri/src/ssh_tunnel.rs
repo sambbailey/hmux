@@ -1,6 +1,7 @@
 //! An `ssh -L` tunnel to a remote's daemon. The daemon listens on its own
-//! loopback only; this forwards a free local port to it.
+//! loopback only; this forwards a free local port from [`TUNNEL_PORTS`] to it.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
 use std::process::{Child, Command, Stdio};
@@ -139,17 +140,56 @@ pub fn ssh_spawn() -> Spawn {
     })
 }
 
+/// The only local ports a tunnel uses. The webview's CSP (`connect-src` in
+/// tauri.conf.json and its dev and QA overlays) allows WebSockets to exactly
+/// these, so the page cannot reach any other local service; a test keeps the
+/// two in step. One port per connected remote, so this is also the limit on
+/// remotes connected at once.
+pub const TUNNEL_PORTS: std::ops::RangeInclusive<u16> = 47610..=47625;
+
+/// Ports held by this process's tunnels. A port is not bound until ssh
+/// starts, so without this two tunnels opened together would pick the same one.
+static LEASED: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+
+/// A port from [`TUNNEL_PORTS`], held until dropped.
+#[derive(Debug)]
+struct Lease(u16);
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        LEASED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
+/// The first pool port no tunnel of ours holds and nothing else listens on.
+fn lease_port() -> io::Result<Lease> {
+    let mut held = LEASED.lock().unwrap_or_else(|e| e.into_inner());
+    for port in TUNNEL_PORTS {
+        if !held.contains(&port) && TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
+            held.insert(port);
+            return Ok(Lease(port));
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AddrInUse,
+        format!(
+            "all local tunnel ports ({}-{}) are in use; disconnect a remote first",
+            TUNNEL_PORTS.start(),
+            TUNNEL_PORTS.end()
+        ),
+    ))
+}
+
 pub struct Tunnel {
     pub local_port: u16,
     status: Arc<Mutex<Status>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-}
-
-fn free_port() -> io::Result<u16> {
-    Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
-        .local_addr()?
-        .port())
+    /// Declared last: released after `Drop` has stopped ssh.
+    _lease: Lease,
 }
 
 impl Tunnel {
@@ -163,7 +203,8 @@ impl Tunnel {
         poll: Duration,
     ) -> Result<Tunnel, String> {
         validate(t)?;
-        let local_port = free_port().map_err(|e| format!("no free port: {e}"))?;
+        let lease = lease_port().map_err(|e| format!("no free port: {e}"))?;
+        let local_port = lease.0;
         let args = argv(t, local_port);
         let status = Arc::new(Mutex::new(Status::Connecting));
         let stop = Arc::new(AtomicBool::new(false));
@@ -177,6 +218,7 @@ impl Tunnel {
             status,
             stop,
             thread: Some(thread),
+            _lease: lease,
         })
     }
 
@@ -468,5 +510,54 @@ mod tests {
         std::thread::sleep(Duration::from_millis(80));
         assert_ne!(tun.status(), Status::Up);
         tun.stop();
+    }
+
+    #[test]
+    fn leases_are_different_pool_ports_held_until_dropped() {
+        let a = lease_port().unwrap();
+        let b = lease_port().unwrap();
+        assert_ne!(a.0, b.0);
+        assert!(TUNNEL_PORTS.contains(&a.0) && TUNNEL_PORTS.contains(&b.0));
+        // Other tests lease ports at the same time, so a freed port may be
+        // taken again at once: only the still-held one can be checked.
+        drop(a);
+        assert!(LEASED.lock().unwrap().contains(&b.0));
+    }
+
+    /// The `ws://127.0.0.1:<port>` sources in a config's `connect-src`.
+    fn csp_ws_ports(conf: &str) -> Vec<String> {
+        let v: serde_json::Value = serde_json::from_str(conf).unwrap();
+        let csp = v["app"]["security"]["csp"].as_str().unwrap();
+        let connect = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("connect-src"))
+            .unwrap();
+        connect
+            .split_whitespace()
+            .filter_map(|src| src.strip_prefix("ws://127.0.0.1:"))
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    fn the_csp_allows_websockets_to_the_tunnel_ports_and_no_others() {
+        let want: Vec<String> = TUNNEL_PORTS.map(|p| p.to_string()).collect();
+        for conf in [
+            include_str!("../tauri.conf.json"),
+            include_str!("../tauri.dev.conf.json"),
+            include_str!("../tauri.qa.conf.json"),
+        ] {
+            assert_eq!(csp_ws_ports(conf), want);
+        }
+    }
+
+    /// The QA driver evaluates scripts in the window, so the QA build alone
+    /// allows `eval`; the builds people work in never do.
+    #[test]
+    fn only_the_qa_build_allows_eval() {
+        assert!(include_str!("../tauri.qa.conf.json").contains("'unsafe-eval'"));
+        assert!(!include_str!("../tauri.conf.json").contains("unsafe-eval"));
+        assert!(!include_str!("../tauri.dev.conf.json").contains("unsafe-eval"));
     }
 }
