@@ -533,10 +533,11 @@ struct Tab {
     config: Vec<AcpConfigOption>,
     /// A reload was asked for mid-turn: do it once the turn has ended.
     reload_after_turn: bool,
-    /// A mode, model or effort pick (category, value) awaiting the adapter's
-    /// answer, oldest first (one entry per request in flight, `None` for a pick
-    /// that is not saved); saved as the remembered default once accepted.
-    picks: VecDeque<Option<(String, String)>>,
+    /// A mode or effort pick (category, value, remember) awaiting the adapter's
+    /// answer, oldest first (one entry per request in flight, `None` for any
+    /// other option). Once accepted it becomes the tab's start pick (so a
+    /// reload keeps it) and, when `remember`, the saved default.
+    picks: VecDeque<Option<(String, String, bool)>>,
     /// Picks made mid-turn (config id, value, remember): sent when the turn ends.
     held_picks: Vec<(String, String, bool)>,
     /// Messages typed mid-turn, oldest first; the next goes out when a turn
@@ -1051,8 +1052,8 @@ impl AcpRuntime {
         };
         tab.picks.push_back(
             category
-                .filter(|c| remember && matches!(c.as_str(), "mode" | "thought_level"))
-                .map(|c| (c, value.to_string())),
+                .filter(|c| matches!(c.as_str(), "mode" | "thought_level"))
+                .map(|c| (c, value.to_string(), remember)),
         );
         Self::request(
             conn,
@@ -3090,9 +3091,15 @@ impl AcpRuntime {
             }
             Pending::SetConfig => {
                 self.apply_config(agent_id, tab, &result["configOptions"]);
-                if let Some((category, value)) = tab.picks.pop_front().flatten() {
+                if let Some((category, value, remember)) = tab.picks.pop_front().flatten() {
+                    // The tab's own pick: a reload or restart starts it the same way.
+                    let start = tab.start_picks.get_or_insert_with(Default::default);
+                    match category.as_str() {
+                        "mode" => start.mode = Some(value.clone()),
+                        _ => start.effort = Some(value.clone()),
+                    }
                     // A subagent's picks are its own: never the saved defaults.
-                    if tab.parent.is_none() {
+                    if remember && tab.parent.is_none() {
                         self.save_pick(&category, &value);
                     }
                 }

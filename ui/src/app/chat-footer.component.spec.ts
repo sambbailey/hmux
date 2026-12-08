@@ -347,6 +347,17 @@ describe('ChatFooterComponent keyboard cycle and open', () => {
     expect(api.acpSetConfig).toHaveBeenCalledWith('a1', 'mode', 'acceptEdits', false);
   });
 
+  it('cycling mid-turn keeps going from the held pick, back to the current mode', async () => {
+    const { f, footer, settle } = await withCfg([CFG[0], CFG[1], MODES]);
+    f.componentInstance.busy.set(true);
+    await settle();
+    for (let i = 0; i < 3; i++) {
+      footer.cycle('mode');
+      await settle();
+    }
+    expect(api.acpSetConfig.mock.calls.map((c) => c[2])).toEqual(['acceptEdits', 'plan', 'default']);
+  });
+
   it('cycle effort after start wraps to the lowest, not saved', async () => {
     const { footer, settle } = await withCfg(CFG);
     footer.cycle('thought_level');

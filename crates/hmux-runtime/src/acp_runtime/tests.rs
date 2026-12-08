@@ -2216,6 +2216,22 @@ fn a_cycled_mode_is_not_saved_as_the_default() {
 }
 
 #[test]
+fn a_cycled_mode_is_kept_as_the_tabs_start_pick_so_a_reload_keeps_it() {
+    let f = fx(mode_script());
+    ready(&f);
+    f.rt.set_config(&f.id, "mode", "bypassPermissions", false)
+        .unwrap();
+    wait_for("start pick recorded", || {
+        lock(&f.rt.0.tabs)[&f.id]
+            .start_picks
+            .as_ref()
+            .and_then(|p| p.mode.clone())
+            .as_deref()
+            == Some("bypassPermissions")
+    });
+}
+
+#[test]
 fn a_cycled_mode_held_mid_turn_is_not_saved_either() {
     let f = fx(Script {
         hang: true,
@@ -3099,7 +3115,8 @@ fn a_pick_in_a_subagent_tab_does_not_change_the_saved_defaults() {
             .iter()
             .any(|o| o.id == "effort" && o.current == "low")
     });
-    f.rt.set_config(&s.id, "mode", "bypassPermissions", true).unwrap();
+    f.rt.set_config(&s.id, "mode", "bypassPermissions", true)
+        .unwrap();
     wait_for("mode bypass", || {
         f.rt.config(&s.id)
             .iter()
