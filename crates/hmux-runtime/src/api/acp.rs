@@ -287,12 +287,19 @@ pub struct SetConfigArgs {
     pub agent_id: String,
     pub config_id: String,
     pub value: String,
+    /// Save an accepted mode/effort as the default (false for a keyboard cycle).
+    #[serde(default = "remember_default")]
+    pub remember: bool,
+}
+
+fn remember_default() -> bool {
+    true
 }
 
 /// Set a Claude tab's config option (model, effort); only while the tab is idle.
 pub fn acp_set_config<H: Host>(host: &H, a: SetConfigArgs) -> Result<(), String> {
     acp(host.state())?
-        .set_config(&a.agent_id, &a.config_id, &a.value)
+        .set_config(&a.agent_id, &a.config_id, &a.value, a.remember)
         .map_err(|e| e.to_string())
 }
 

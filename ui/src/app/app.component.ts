@@ -43,6 +43,7 @@ import { BgTasks } from './bg-tasks';
 import { PaneLoading } from './pane-loading.service';
 import { AgentIconComponent } from './agent-icon.component';
 import { CommandPaletteComponent, PaletteEntry } from './command-palette.component';
+import { PickerShortcuts } from './picker-shortcuts.service';
 import { formatElapsed, nextWorkAnchor } from './elapsed';
 import { initials, tileColour } from './rail';
 import { tildePath } from './paths';
@@ -814,6 +815,7 @@ export type AgentToast = AgentToastEvent & { agentId: string; id: number; nid: n
 })
 export class AppComponent implements OnInit, OnDestroy {
   private readonly api = inject(HmuxApi);
+  private readonly pickerShortcuts = inject(PickerShortcuts);
   private readonly remotes = inject(RemotesService);
   /** Remotes as the project menu shows them. */
   protected readonly remoteChips = computed<RemoteChip[]>(() =>
@@ -975,6 +977,13 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly workspaceKey = computed(() => this.workspace()?.id ?? null);
   private readonly selectedAgentKey = computed(() => this.selectedAgent()?.id ?? null);
   readonly mac = IS_MAC;
+  /** ⌘K Model… / Effort… / Mode…: open that footer picker on the selected Claude tab. */
+  private pickerEntries(): PaletteEntry[] {
+    const a = this.selectedAgent();
+    if (a?.kind !== 'acp') return [];
+    const rows = [['model', 'Model…', '⌥P'], ['thought_level', 'Effort…', '⌥E'], ['mode', 'Mode…', '⌥M']] as const;
+    return rows.map(([category, label, hint]) => ({ id: `picker:${category}`, group: 'Actions' as const, label, hint, run: () => this.pickerShortcuts.ask(a.id, category) }));
+  }
   /** Everything ⌘K can do: switch agent (any project), switch project, actions. */
   readonly paletteItems = computed<PaletteEntry[]>(() => {
     const cur = this.workspace();
@@ -1006,6 +1015,7 @@ export class AppComponent implements OnInit, OnDestroy {
       { id: 'new:claude', group: 'Actions', label: 'New Claude Code agent', icon: 'claude', hint: '⌘T', run: () => void this.newAgent('claude') },
       { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => void this.newAgent('shell') },
       { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => void this.addWorkspace() },
+      ...this.pickerEntries(),
       ...(this.boardAvailable() ? [{ id: 'board', group: 'Actions' as const, label: 'Board', hint: '⌘B', run: () => this.toggleBoard() }] : []),
       ...(this.settings().usageMeter ? [{ id: 'usage-history', group: 'Actions' as const, label: 'Usage history', run: () => this.openUsageHistory() }] : []),
       { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => this.openSettingsAt(undefined) },
