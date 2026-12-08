@@ -1,0 +1,192 @@
+:host { display: flex; flex-direction: column; position: relative; box-sizing: border-box; height: 100%; color: var(--text); background: var(--pane-bg); }
+/* A 52px title bar spans the window; on macOS the traffic lights sit
+   in it (trafficLightPosition y 28.5 → centre 26 = half of 52). */
+:host(.barred) { padding-top: 52px; }
+.chrome {
+  position: absolute; inset: 0 0 auto 0; z-index: 30; height: 52px; box-sizing: border-box;
+  background: var(--pane-bg); border-bottom: 1px solid var(--hairline);
+  display: flex; align-items: center; gap: 6px; padding: 0 12px 0 14px;
+  user-select: none; -webkit-user-select: none; white-space: nowrap;
+  /* The title bar gives way in steps as it narrows (its own width, so side panels count). */
+  container: chrome / inline-size;
+}
+.more-wrap, .tlist-wrap { position: relative; display: flex; align-items: center; flex: none; height: 100%; }
+.more-wrap { display: none; }
+/* Clear of the traffic lights (x 20 + ~52pt of buttons, plus a 24px gap). */
+:host(.mac) .chrome { padding-left: 96px; }
+button { font: inherit; color: inherit; cursor: default; }
+.divider { flex: none; width: 1px; height: 18px; margin: 0 6px; background: var(--divider); }
+.spacer { flex: 1 1 0; min-width: 12px; align-self: stretch; }
+.ws-rename { width: 180px; min-height: 28px; box-sizing: border-box; font-weight: 600; }
+
+/* Agent tabs: they keep their size and the strip scrolls instead. The
+   native scrollbar is an auto-hiding overlay on macOS, so a drawn
+   indicator (and edge fades) show that more tabs exist. */
+.tabs-wrap { position: relative; flex: 0 1 auto; min-width: 0; height: 100%; display: flex; }
+.tabs {
+  flex: 1; min-width: 0; height: 100%; box-sizing: border-box;
+  display: flex; align-items: center; gap: 2px;
+  overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: none;
+  --fl: #000; --fr: #000; /* theme-ok: alpha mask, not a colour */
+  mask-image: linear-gradient(to right, var(--fl), #000 24px, #000 calc(100% - 24px), var(--fr)); /* theme-ok */
+}
+.tabs::-webkit-scrollbar { display: none; }
+.tabs.fade-l { --fl: transparent; }
+.tabs.fade-r { --fr: transparent; }
+.scroll-ind {
+  position: absolute; left: 4px; right: 4px; bottom: 4px; height: 2px; border-radius: 1px;
+  pointer-events: none;
+}
+.thumb {
+  position: absolute; top: 0; height: 100%; border-radius: 1px;
+  background: color-mix(in srgb, var(--wash) 12%, transparent); transition: background-color 120ms var(--ease);
+}
+.tabs-wrap:hover .thumb { background: color-mix(in srgb, var(--wash) 24%, transparent); }
+.tab {
+  --icon-cut: var(--pane-bg);
+  position: relative; flex: none; box-sizing: border-box;
+  display: flex; align-items: center; gap: 8px;
+  min-height: 30px; max-width: 260px; padding: 0 30px 0 12px;
+  border-radius: 8px; color: var(--text-2); font-size: calc(13px * var(--text-scale, 1));
+  transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+.tab:hover { --icon-cut: var(--hover); background: var(--hover); color: var(--text); }
+.tab.marked { --icon-cut: var(--hover-strong); background: var(--hover-strong); color: var(--text); }
+.tab.selected { --icon-cut: var(--selected); background: var(--selected); color: var(--text); }
+.tab[data-status='needs_you'] { color: var(--text); }
+.tab:has(.tab-btn:focus-visible) { outline: 2px solid var(--accent); outline-offset: -1px; }
+.tab-btn {
+  flex: 0 1 auto; min-width: 0; height: 100%; padding: 0; border: none; background: none; outline: none;
+  display: flex; align-items: center; text-align: left;
+}
+.tab .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sr {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
+}
+.meta { flex: none; }
+.elapsed { font-size: calc(11px * var(--text-scale, 1)); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.pill {
+  min-width: 16px; box-sizing: border-box; padding: 0 5px; border-radius: 999px; text-align: center;
+  background: var(--st-needs-you); color: var(--on-needs-you); font-size: calc(11px * var(--text-scale, 1)); font-weight: 600; line-height: calc(16px * var(--text-scale, 1));
+}
+.check { color: var(--st-done); }
+/* × overlays the tab's right end on hover (no reserved gap), on the tab's own fill. */
+.close {
+  position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 18px; height: 18px; padding: 0;
+  border: none; border-radius: 5px; background: var(--icon-cut); color: var(--text-3);
+  box-shadow: -8px 0 8px var(--icon-cut);
+  opacity: 0; transition: opacity 120ms var(--ease), background-color 120ms var(--ease), color 120ms var(--ease);
+}
+.tab:hover .close { opacity: 1; }
+.close:hover { background: var(--hover-strong); color: var(--text); }
+.tab.editing { padding-right: 12px; }
+.rename {
+  flex: 1; min-width: 0; width: 140px; padding: 2px 4px; margin: 0 -4px; font-size: inherit;
+  border-radius: 4px; user-select: text; -webkit-user-select: text;
+}
+.icon-btn {
+  display: grid; place-items: center; width: 30px; height: 30px; padding: 0; flex: none;
+  border: none; border-radius: 8px; background: transparent; color: var(--text-3);
+  transition: background-color 120ms var(--ease), color 120ms var(--ease);
+}
+.icon-btn:hover { background: var(--hover); color: var(--text); }
+.icon-btn:active, .icon-btn.active { background: var(--selected); color: var(--text); }
+.palette-btn {
+  flex: none; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 10px;
+  border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text-3);
+  transition: border-color 120ms var(--ease), color 120ms var(--ease);
+}
+.palette-btn .mono { font-size: calc(11px * var(--text-scale, 1)); }
+.palette-btn:hover { border-color: var(--field-border); color: var(--text-2); }
+.toast {
+  position: fixed; right: 16px; bottom: 64px; z-index: 50; display: flex; align-items: center; gap: 10px;
+  max-width: 320px; padding: 10px 10px 10px 14px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface); color: var(--text); box-shadow: 0 8px 24px color-mix(in srgb, var(--shade) 45%, transparent);
+  font-size: calc(13px * var(--text-scale, 1)); animation: toast-in 180ms var(--ease);
+}
+.toast-mark { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--st-done); }
+.toast-text { flex: 1; min-width: 0; }
+.toast-close { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); cursor: pointer; }
+.toast-close:hover { background: var(--selected); color: var(--text); }
+@keyframes toast-in { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+.update-btn { gap: 7px; cursor: pointer; }
+.update-btn:hover:not(:disabled) { color: var(--text-2); }
+.update-btn.busy { cursor: default; }
+.update-mark { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-done); box-sizing: border-box; }
+.update-btn.busy .update-mark {
+  width: 10px; height: 10px; background: none;
+  border: 1.5px solid var(--border); border-top-color: var(--text-2); animation: update-spin 0.8s linear infinite;
+}
+@keyframes update-spin { to { transform: rotate(360deg); } }
+
+/* Pane */
+main { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--pane-bg); }
+.status-line {
+  flex: none; display: flex; align-items: center; gap: 6px; box-sizing: border-box;
+  min-height: 34px; padding: 0 24px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3);
+  user-select: none; -webkit-user-select: none; white-space: nowrap; overflow: visible;
+}
+.ws-path { margin-left: auto; min-width: 0; font-size: calc(11.5px * var(--text-scale, 1)); overflow: hidden; text-overflow: ellipsis; }
+
+/* Empty states */
+.empty {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 8px; padding: 24px; text-align: center; user-select: none; -webkit-user-select: none;
+}
+.glyph { color: var(--text-3); margin-bottom: 4px; }
+.empty h2 { margin: 0; font-size: calc(15px * var(--text-scale, 1)); font-weight: 600; color: var(--text); }
+.empty p { margin: 0 0 8px; color: var(--text-2); }
+.actions { display: flex; gap: 8px; }
+.secondary {
+  min-height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--border); background: transparent;
+  color: var(--text); font-weight: 500; transition: background-color 120ms var(--ease), border-color 120ms var(--ease);
+}
+.secondary:hover { background: var(--hover); border-color: var(--field-border); }
+.secondary:active { background: var(--selected); }
+
+/* First run */
+.create {
+  display: flex; flex-direction: column; gap: 12px; box-sizing: border-box;
+  width: 380px; max-width: calc(100vw - 32px); padding: 28px; border-radius: 14px;
+  background: var(--sidebar-bg); border: 1px solid var(--border);
+  box-shadow: var(--shadow-pop);
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+}
+.create h1 { margin: 0; font-size: calc(20px * var(--text-scale, 1)); font-weight: 600; letter-spacing: -0.01em; }
+.brand { display: block; margin-bottom: 4px; }
+.lede { margin: -4px 0 4px; color: var(--text-2); text-wrap: pretty; }
+input {
+  font: inherit; font-size: calc(13px * var(--text-scale, 1)); color: var(--text); background: var(--pop-bg);
+  border: 1px solid var(--field-border); border-radius: 6px; padding: 4px 8px; outline: none;
+  transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
+}
+input:focus { border-color: var(--focus-border); box-shadow: 0 0 0 3px var(--focus-ring); }
+.primary {
+  min-height: 30px; padding: 0 12px; border-radius: 8px; border: none; background: var(--primary-bg); color: var(--primary-fg);
+  font-weight: 500; transition: background-color 120ms var(--ease);
+}
+.create .primary { margin-top: 4px; min-height: 34px; align-self: stretch; }
+.primary:hover { background: var(--primary-hover); }
+.primary:active { background: var(--primary-active); }
+.icon-btn:focus-visible, .close:focus-visible, .primary:focus-visible, .secondary:focus-visible,
+.palette-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.error { flex: none; color: var(--danger); white-space: pre-wrap; padding: 8px 24px; font-size: calc(12px * var(--text-scale, 1)); border-bottom: 1px solid var(--hairline); }
+.create .error { border: none; padding: 0; }
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+}
+/* Narrow title bar steps; last so they beat the base rules above. */
+@container chrome (max-width: 1280px) {
+  .palette-btn { width: 30px; padding: 0; justify-content: center; border-color: transparent; }
+  .palette-btn:hover { background: var(--hover); }
+  .palette-btn .mono { display: none; }
+}
+@container chrome (max-width: 1100px) {
+  .hmx-tag[data-tone='beta'] { display: none; }
+}
+@container chrome (max-width: 960px) {
+  .palette-btn, .icon-btn.settings { display: none; }
+  .more-wrap { display: flex; }
+}

@@ -15,6 +15,7 @@ import { MODELS, ModelChoice } from './model';
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
 import { NOTIFICATIONS_KEY, NotificationCenter } from './notifications.service';
+import { WorkspaceStore } from './workspace-store';
 
 // The notification center persists to localStorage; start each test empty.
 beforeEach(() => localStorage.removeItem(NOTIFICATIONS_KEY));
@@ -3710,8 +3711,9 @@ describe('AppComponent', () => {
         const c = f.componentInstance as any;
         const saved = f.componentInstance.workspaces()[0].agents[0];
         // A reconnecting tab reports the status it already has before the list is loaded.
-        c.liveStatus.set(saved.id, { status: saved.status, statusChangedMs: undefined, seq: c.stateSeq + 1 });
-        c.applyState({ workspaces: f.componentInstance.workspaces() }, c.stateSeq);
+        const store = TestBed.inject(WorkspaceStore) as any;
+        store.liveStatus.set(saved.id, { status: saved.status, statusChangedMs: undefined, seq: store.seq + 1 });
+        c.applyState({ workspaces: f.componentInstance.workspaces() }, store.seq);
         expect(f.componentInstance.workspaces()[0].agents[0].statusChangedMs).toBe(saved.statusChangedMs);
       } finally {
         vi.useRealTimers();

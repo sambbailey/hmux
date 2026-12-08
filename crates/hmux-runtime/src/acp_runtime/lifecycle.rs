@@ -1,0 +1,302 @@
+//! Starting, stopping, reloading and forgetting a tab's adapter.
+
+use super::*;
+
+impl AcpRuntime {
+    /// Start a tab's adapter just to load its stored conversation (after an
+    /// app relaunch), without sending anything to the model. A fresh Cursor tab
+    /// starts too, to report its models. False when there is nothing to start
+    /// or the adapter already runs.
+    pub fn resume(&self, agent_id: &str) -> bool {
+        // A Cursor tab with no session yet still starts on open, like Zed's thread: its
+        // model list comes from the adapter, so the picker needs it before a first message.
+        // Claude tabs stay lazy: their adapter (and a session on disk) wait for a prompt.
+        if self.session_id(agent_id).is_none() && self.is_claude(agent_id) {
+            return false;
+        }
+        let Some(cwd) = self.agent_cwd(agent_id) else {
+            return false;
+        };
+        let mut tabs = self.tabs();
+        let tab = tabs.entry(agent_id.to_string()).or_default();
+        self.adopt_parent(agent_id, tab);
+        if tab.conn.is_some() || tab.state() != AcpTabState::NotStarted {
+            return false;
+        }
+        let gen = self.start(agent_id, tab);
+        drop(tabs);
+        self.launch(agent_id, gen, &cwd);
+        // A tab the owner stopped runs again once opened: it no longer shows Stopped.
+        let stopped = lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .is_some_and(|a| a.status == Status::Stopped);
+        if stopped {
+            self.set_status(agent_id, Status::Idle, "resumed", true);
+        }
+        true
+    }
+
+    /// Get the tab ready for a fresh adapter, under the tabs lock: it shows
+    /// Starting and expects the launch this returns. The caller then drops the
+    /// lock and runs [`AcpRuntime::launch`] with it.
+    #[must_use]
+    pub(super) fn start(&self, agent_id: &str, tab: &mut Tab) -> u64 {
+        // A connection can outlive its usefulness (not logged in): end it first.
+        Self::kill(agent_id, tab);
+        tab.turn_origin = None;
+        // A fresh adapter runs no turn: a saved one from an adapter that is gone is moot.
+        self.save_turn(agent_id, None);
+        // What was in flight to the old adapter may never have reached it: owed again.
+        self.restore_in_flight(agent_id);
+        tab.owner_stopped = false;
+        tab.reconnected = false;
+        // A replay cut short (no live marker) must not leave a fresh adapter quiet.
+        tab.quiet = false;
+        tab.permissions.clear();
+        tab.stderr.clear();
+        tab.reattaches = 0;
+        let gen = self.next_gen();
+        tab.launching = Some(gen);
+        self.set_state(agent_id, tab, AcpTabState::Starting);
+        gen
+    }
+
+    /// Launch the adapter for the start that returned `gen` and send
+    /// `initialize`; the reader takes it from there. A tmux host's launch runs
+    /// tmux and waits on its socket, so it never holds the tabs lock. If the tab
+    /// was stopped, removed or started again meanwhile, the new adapter is ended.
+    pub(super) fn launch(&self, agent_id: &str, gen: u64, cwd: &Path) {
+        let one = self.launch_lock(agent_id);
+        let _one_at_a_time = self.held(&one);
+        let acp_agent = lock(&self.0.core.store)
+            .agent(&AgentId(agent_id.to_string()))
+            .and_then(|a| a.acp.as_ref().map(|i| i.agent.clone()))
+            .unwrap_or_else(|| "claude".to_string());
+        let launched = (self.0.launcher)(agent_id, cwd, &acp_agent);
+        let mut tabs = self.tabs();
+        let Some(tab) = tabs.get_mut(agent_id).filter(|t| t.launching == Some(gen)) else {
+            // Nobody wants this adapter any more. The lock above keeps any newer
+            // launch for the agent from starting until it is gone.
+            if let Ok(mut sp) = launched {
+                (sp.kill)();
+            }
+            eventlog::log(format!(
+                "acp {agent_id} launch gen {gen} dropped (stopped meanwhile)"
+            ));
+            return;
+        };
+        tab.launching = None;
+        match launched {
+            Ok(sp) => {
+                let mut conn = Conn {
+                    gen,
+                    stdin: sp.stdin,
+                    kill: sp.kill,
+                    next_id: 0,
+                    pending: HashMap::new(),
+                    load_supported: false,
+                    steering: false,
+                    prompt_queueing: false,
+                    stopping: false,
+                    persistent: sp.persistent,
+                    host_pid: sp.host_pid,
+                };
+                Self::request(
+                    &mut conn,
+                    "initialize",
+                    Pending::Initialize,
+                    json!({
+                        "protocolVersion": 1,
+                        "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false, "elicitation": {"form": {}}},
+                        "clientInfo": {"name": "hmux", "version": env!("CARGO_PKG_VERSION")},
+                    }),
+                );
+                tab.conn = Some(conn);
+                eventlog::log(format!("acp {agent_id} start gen {gen}"));
+                self.spawn_readers(agent_id, gen, sp.stdout, sp.stderr, Resume::Fresh);
+            }
+            Err(e) => {
+                eventlog::log(format!("acp {agent_id} launch failed: {e}"));
+                tab.queued = None;
+                let state = match e {
+                    LaunchError::ClaudeNotInstalled => AcpTabState::ClaudeNotInstalled,
+                    LaunchError::CursorNotInstalled => AcpTabState::CursorNotInstalled,
+                    LaunchError::AdapterMissing(_) => AcpTabState::Crashed {
+                        stderr_tail: e.to_string(),
+                    },
+                };
+                self.set_state(agent_id, tab, state);
+            }
+        }
+    }
+
+    /// End the adapter (Stop, Restart); the conversation stays until the
+    /// next start replays or replaces it.
+    pub fn stop(&self, agent_id: &str) {
+        // Stopping a lead blocked in a foreground call ends that subagent turn too.
+        self.cancel_foreground_subs(agent_id);
+        {
+            let mut tabs = self.tabs();
+            match tabs.get_mut(agent_id) {
+                Some(tab) => {
+                    self.stop_tab(agent_id, tab);
+                    // A stopped lead stays stopped: only the owner starts it again.
+                    tab.owner_stopped = tab.parent.is_none();
+                }
+                // Never opened since hmux started: a host may still run for it.
+                None => self.kill_unconnected(agent_id),
+            }
+        }
+        // A subagent stopped mid-turn may owe its lead a report.
+        self.deliver_due();
+    }
+
+    /// End the tab's adapter under the tabs lock the caller already holds.
+    pub(super) fn stop_tab(&self, agent_id: &str, tab: &mut Tab) {
+        self.end_turn_stopped(agent_id, tab);
+        self.end_host(agent_id, tab);
+        tab.launching = None;
+        tab.queued = None;
+        if !tab.held_picks.is_empty() {
+            // The view shows those picks dimmed: settle it back to what the adapter has.
+            tab.held_picks.clear();
+            self.0.sink.config_changed(agent_id, &tab.config);
+        }
+        tab.picks.clear();
+        tab.permissions.clear();
+        tab.reload_after_turn = false;
+        self.set_state(agent_id, tab, AcpTabState::NotStarted);
+    }
+
+    /// Start the tab over: end the adapter, clear the conversation and load
+    /// the stored session again (no stored session leaves it not started).
+    pub fn reload(&self, agent_id: &str) {
+        self.reload_inner(agent_id, false);
+    }
+
+    /// Reload only if the tab is idle right now (checked under the lock), so a
+    /// prompt that slipped in since the caller decided isn't killed.
+    pub(super) fn reload_if_idle(&self, agent_id: &str) {
+        self.reload_inner(agent_id, true);
+    }
+
+    pub(super) fn reload_inner(&self, agent_id: &str, only_if_idle: bool) {
+        {
+            let mut tabs = self.tabs();
+            let Some(tab) = tabs.get_mut(agent_id) else {
+                // A lead that restarts can no longer receive its foreground results: they come as wake-ups.
+                self.release_foreground(agent_id);
+                return;
+            };
+            if only_if_idle
+                && !matches!(
+                    tab.state(),
+                    AcpTabState::Ready | AcpTabState::NotStarted | AcpTabState::NotLoggedIn
+                )
+            {
+                return;
+            }
+            self.release_foreground(agent_id);
+            self.end_turn_stopped(agent_id, tab);
+            self.end_host(agent_id, tab);
+            tab.launching = None;
+            tab.reconnected = false;
+            tab.queued = None;
+            tab.permissions.clear();
+            tab.reload_after_turn = false;
+            tab.conv = Conversation::default();
+            self.set_state(agent_id, tab, AcpTabState::NotStarted);
+        }
+        self.0.sink.blocks_changed(agent_id, 0);
+        // `resume` takes the tabs lock itself.
+        self.resume(agent_id);
+    }
+
+    /// After an account change: reload every live tab. A tab mid-turn is
+    /// reloaded when its turn ends, not killed under the user.
+    pub fn reload_all(&self) {
+        let mut now = Vec::new();
+        {
+            let mut tabs = self.tabs();
+            for (id, tab) in tabs.iter_mut() {
+                let busy = matches!(
+                    tab.state(),
+                    AcpTabState::Starting
+                        | AcpTabState::Running
+                        | AcpTabState::Permission { .. }
+                        | AcpTabState::Question { .. }
+                );
+                if (tab.conn.is_some() || tab.launching.is_some()) && busy {
+                    tab.reload_after_turn = true;
+                } else if tab.conn.is_some() || tab.state() == AcpTabState::NotLoggedIn {
+                    now.push(id.clone());
+                }
+            }
+        }
+        // Cursor tabs have their own login: a Claude account change leaves them be.
+        now.retain(|id| self.is_claude(id));
+        for id in now {
+            self.reload(&id);
+        }
+    }
+
+    /// End every adapter (tmux hosts too).
+    pub fn stop_all(&self) {
+        // App exit: no lead may be woken (started) by a subagent stopping before it.
+        for tab in self.tabs().values_mut().filter(|t| t.parent.is_none()) {
+            tab.owner_stopped = true;
+        }
+        let ids: Vec<String> = self.tabs().keys().cloned().collect();
+        for id in ids {
+            self.stop(&id);
+        }
+    }
+
+    /// The agent is gone: end the adapter and forget the tab.
+    pub fn forget(&self, agent_id: &str) {
+        let mut tabs = self.tabs();
+        let subs: Vec<String> = tabs
+            .iter()
+            .filter(|(_, t)| t.parent.as_deref() == Some(agent_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in subs
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(agent_id))
+        {
+            match tabs.remove(id) {
+                Some(mut tab) => self.end_host(id, &mut tab),
+                None => self.kill_unconnected(id),
+            }
+            self.drop_roll(id);
+        }
+    }
+
+    pub(super) fn kill(agent_id: &str, tab: &mut Tab) {
+        tab.reattaching = false;
+        if let Some(mut conn) = tab.conn.take() {
+            conn.stopping = true;
+            (conn.kill)();
+            eventlog::log(format!("acp {agent_id} stop gen {}", conn.gen));
+        }
+    }
+
+    /// End the tab's adapter for good (Stop, Remove, tidy, restart): through its
+    /// connection, or, with none, its tmux host if one still runs. A launch in
+    /// flight is not killed here: it ends itself once it sees it is unwanted.
+    pub(super) fn end_host(&self, agent_id: &str, tab: &mut Tab) {
+        let connected = tab.conn.is_some();
+        Self::kill(agent_id, tab);
+        if !connected && tab.launching.is_none() {
+            self.kill_unconnected(agent_id);
+        }
+    }
+
+    /// End the agent's tmux host, if one runs, that hmux has no connection to.
+    pub(super) fn kill_unconnected(&self, agent_id: &str) {
+        if let Some(k) = lock(&self.0.killer).clone() {
+            k(agent_id);
+        }
+    }
+}

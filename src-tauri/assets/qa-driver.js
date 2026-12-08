@@ -35,6 +35,20 @@
     });
   }
 
+  // The physical key a US keyboard sends for `key`: the app matches its
+  // shortcuts on `code`, so an event without one triggers none of them.
+  var PUNCTUATION = {
+    ',': 'Comma', '.': 'Period', '/': 'Slash', ';': 'Semicolon', "'": 'Quote', '[': 'BracketLeft', ']': 'BracketRight',
+    '\\': 'Backslash', '-': 'Minus', '=': 'Equal', '`': 'Backquote', ' ': 'Space',
+  };
+
+  function codeFor(key) {
+    if (/^[a-zA-Z]$/.test(key)) return 'Key' + key.toUpperCase();
+    if (/^[0-9]$/.test(key)) return 'Digit' + key;
+    // Named keys (Enter, Escape, ArrowLeft, Tab, …) have the same code.
+    return PUNCTUATION[key] || key;
+  }
+
   function key(opts) {
     var target;
     if (opts.selector) {
@@ -47,6 +61,7 @@
     }
     var init = {
       key: opts.key,
+      code: codeFor(String(opts.key)),
       ctrlKey: !!opts.ctrl,
       altKey: !!opts.alt,
       shiftKey: !!opts.shift,
