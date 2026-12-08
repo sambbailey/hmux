@@ -1,0 +1,475 @@
+//! Sending prompts: the per-tab queue, steering a running turn and
+//! sending queued messages ahead.
+
+use super::*;
+
+impl AcpRuntime {
+    /// Send a prompt, starting the adapter first if needed.
+    pub fn prompt(&self, agent_id: &str, text: &str) -> Result<(), AcpError> {
+        self.prompt_with_files(agent_id, text, &[])
+    }
+
+    /// [`AcpRuntime::prompt`] with files attached (absolute paths), sent as
+    /// ACP `resource_link`s after the text.
+    pub fn prompt_with_files(
+        &self,
+        agent_id: &str,
+        text: &str,
+        files: &[String],
+    ) -> Result<(), AcpError> {
+        self.prompt_from(agent_id, text, files, Origin::Owner)
+    }
+
+    /// [`AcpRuntime::prompt_with_files`] for a prompt started by `origin`.
+    pub(crate) fn prompt_from(
+        &self,
+        agent_id: &str,
+        text: &str,
+        files: &[String],
+        origin: Origin,
+    ) -> Result<(), AcpError> {
+        let cwd = self.agent_cwd(agent_id).ok_or(AcpError::UnknownAgent)?;
+        let mut tabs = self.tabs();
+        let tab = tabs.entry(agent_id.to_string()).or_default();
+        self.adopt_parent(agent_id, tab);
+        // The owner typing to a lead that is blocked in one of hmux's wait tools frees it
+        // (nothing is cancelled); its short turn then ends and this message goes out.
+        if tab.parent.is_none()
+            && origin == Origin::Owner
+            && matches!(
+                tab.state(),
+                AcpTabState::Running
+                    | AcpTabState::Permission { .. }
+                    | AcpTabState::Question { .. }
+            )
+        {
+            self.release_waits(agent_id);
+        }
+        if tab.parent.is_some() && origin == Origin::Owner {
+            self.mark_owner_touched(agent_id, tab);
+        }
+        if matches!(origin, Origin::Lead | Origin::Owner) {
+            // Someone above the team spoke: peers may talk freely again.
+            self.reset_storm_guard(tab.parent.as_deref().unwrap_or(agent_id));
+        }
+        if let (Some(lead), Origin::Lead | Origin::Owner) = (tab.parent.clone(), origin) {
+            // Talking to a stopped member starts it again.
+            if self.with_info(agent_id, |i| i.ended || i.tidied) == Some(true) {
+                self.with_info(agent_id, |i| {
+                    i.ended = false;
+                    i.tidied = false;
+                });
+                self.0.sink.subagents_changed(&lead);
+            }
+        }
+        if let (Some(lead), Origin::Owner) = (tab.parent.clone(), origin) {
+            // The lead always knows what the owner told its subagent.
+            self.note_owner_message(agent_id, &lead, text);
+        }
+        // A tab replaying its host's log (or reconnecting to it) takes input like one
+        // starting: it goes out once live.
+        let state = if tab.quiet || tab.reattaching {
+            AcpTabState::Starting
+        } else {
+            tab.state()
+        };
+        match state {
+            AcpTabState::Starting if tab.queued.is_none() => {
+                // Loading a stored session: the prompt goes out once it's ready.
+                tab.queued = Some((text.to_string(), files.to_vec()));
+                tab.queued_origin = origin;
+                return Ok(());
+            }
+            AcpTabState::Running
+            | AcpTabState::Permission { .. }
+            | AcpTabState::Question { .. }
+                if origin == Origin::Owner && Self::can_queue_ahead(tab) =>
+            {
+                // As in Claude Code: it waits in Claude Code's own queue, and Claude takes
+                // it in at its next step without stopping what it's doing.
+                tab.next_queued_id += 1;
+                let q = AcpQueued {
+                    id: tab.next_queued_id,
+                    text: text.to_string(),
+                    files: files.to_vec(),
+                    origin,
+                    sent: false,
+                };
+                self.send_ahead(agent_id, tab, q);
+                return Ok(());
+            }
+            AcpTabState::Starting
+            | AcpTabState::Running
+            | AcpTabState::Permission { .. }
+            | AcpTabState::Question { .. } => {
+                tab.next_queued_id += 1;
+                tab.queue.push_back(AcpQueued {
+                    id: tab.next_queued_id,
+                    text: text.to_string(),
+                    files: files.to_vec(),
+                    origin,
+                    sent: false,
+                });
+                self.announce_queue(agent_id, tab);
+                return Ok(());
+            }
+            AcpTabState::Ready if tab.conn.is_some() => {
+                tab.next_origin = Some(origin);
+                self.send_prompt(agent_id, tab, text.to_string(), files.to_vec());
+                return Ok(());
+            }
+            _ => {}
+        }
+        // Not running: start the adapter; the prompt goes out once it's ready.
+        tab.queued = Some((text.to_string(), files.to_vec()));
+        tab.queued_origin = origin;
+        let gen = self.start(agent_id, tab);
+        drop(tabs);
+        self.launch(agent_id, gen, &cwd);
+        Ok(())
+    }
+
+    /// Messages waiting for the turn to end, oldest first.
+    pub fn queue(&self, agent_id: &str) -> Vec<AcpQueued> {
+        self.tabs()
+            .get(agent_id)
+            .map(Self::queue_view)
+            .unwrap_or_default()
+    }
+
+    /// Take a message out of the queue (to edit or drop it).
+    pub fn unqueue(&self, agent_id: &str, id: u64) -> Option<AcpQueued> {
+        let mut tabs = self.tabs();
+        let tab = tabs.get_mut(agent_id)?;
+        let at = tab.queue.iter().position(|q| q.id == id)?;
+        let q = tab.queue.remove(at);
+        self.announce_queue(agent_id, tab);
+        q
+    }
+
+    /// Send a queued message next: a running turn is stopped first, and the
+    /// message goes out as soon as it has ended.
+    pub fn send_now(&self, agent_id: &str, id: u64) -> Result<(), AcpError> {
+        let busy = {
+            let mut tabs = self.tabs();
+            let tab = tabs.get_mut(agent_id).ok_or(AcpError::NotQueued)?;
+            if let Some(at) = tab.waiting.iter().position(|(_, q)| q.id == id) {
+                // Claude Code already holds it for its next step: take it back, first in
+                // hmux's queue, and stop the turn (which ends what Claude Code held too);
+                // the stopped turn's end sends it.
+                let (_, mut q) = tab.waiting.remove(at).expect("found above");
+                q.sent = false;
+                tab.queue.push_front(q);
+                self.announce_queue(agent_id, tab);
+                tab.hold_queue = false;
+                drop(tabs);
+                self.release_waits(agent_id);
+                self.cancel_turn(agent_id, false);
+                return Ok(());
+            }
+            let at = tab
+                .queue
+                .iter()
+                .position(|q| q.id == id)
+                .ok_or(AcpError::NotQueued)?;
+            let q = tab.queue.remove(at).expect("found above");
+            tab.hold_queue = false;
+            if q.origin == Origin::Owner && Self::can_steer(tab) {
+                // Into the running turn at once: Claude stops what it's generating
+                // (a running tool goes on in the background) and reads it.
+                self.announce_queue(agent_id, tab);
+                self.steer(agent_id, tab, q);
+                return Ok(());
+            }
+            tab.queue.push_front(q);
+            self.announce_queue(agent_id, tab);
+            match if tab.quiet || tab.reattaching {
+                AcpTabState::Starting
+            } else {
+                tab.state()
+            } {
+                AcpTabState::Running
+                | AcpTabState::Permission { .. }
+                | AcpTabState::Question { .. } => true,
+                AcpTabState::Starting => return Ok(()),
+                AcpTabState::Ready if tab.conn.is_some() => {
+                    self.send_next(agent_id, tab);
+                    return Ok(());
+                }
+                _ => false,
+            }
+        };
+        if busy {
+            // A lead blocked in a wait is released, not allowed to cancel its subagent's work.
+            self.release_waits(agent_id);
+            self.cancel_turn(agent_id, false);
+            return Ok(());
+        }
+        // Not running (stopped, crashed): start it; the queue goes once it's ready.
+        let Some(q) = self.unqueue(agent_id, id) else {
+            return Ok(());
+        };
+        self.prompt_with_files(agent_id, &q.text, &q.files)
+    }
+
+    /// A turn is running that a message can join: the adapter takes steering,
+    /// the turn's prompt is in flight and the user hasn't stopped it.
+    pub(super) fn can_steer(tab: &Tab) -> bool {
+        !tab.hold_queue
+            && tab
+                .conn
+                .as_ref()
+                .is_some_and(|c| c.steering && c.pending.values().any(|k| *k == Pending::Prompt))
+    }
+
+    /// A turn is running that Claude Code's own queue can take a message for: it
+    /// folds the message in at Claude's next step. Only a top-level tab's (a
+    /// subagent's turns report to its lead one prompt at a time).
+    pub(super) fn can_queue_ahead(tab: &Tab) -> bool {
+        !tab.hold_queue
+            && tab.parent.is_none()
+            && tab.conn.as_ref().is_some_and(|c| {
+                c.prompt_queueing && c.pending.values().any(|k| *k == Pending::Prompt)
+            })
+    }
+
+    /// Send a message mid-turn into Claude Code's queue. It stays in hmux's queue
+    /// (as sent) until Claude takes it in (see [`Self::take_in_next`]).
+    pub(super) fn send_ahead(&self, agent_id: &str, tab: &mut Tab, mut q: AcpQueued) {
+        let (Some(sid), Some(conn)) = (self.session_id(agent_id), tab.conn.as_mut()) else {
+            tab.queue.push_back(q);
+            return self.announce_queue(agent_id, tab);
+        };
+        let id = conn.next_id + 1;
+        let params = json!({"sessionId": sid, "prompt": prompt_content(&q.text, &q.files)});
+        if !Self::request(conn, "session/prompt", Pending::Queued(id), params) {
+            conn.pending.remove(&id);
+            tab.queue.push_back(q);
+            return self.announce_queue(agent_id, tab);
+        }
+        q.sent = true;
+        tab.waiting.push_back((id, q));
+        self.announce_queue(agent_id, tab);
+    }
+
+    /// The owner's messages waiting in hmux's queue go to Claude Code's (oldest
+    /// first) when a running turn can take them; anyone else's wait for it to end.
+    pub(super) fn send_queue_ahead(&self, agent_id: &str, tab: &mut Tab) {
+        if !Self::can_queue_ahead(tab) || !tab.queue.iter().any(|q| q.origin == Origin::Owner) {
+            return;
+        }
+        let (owner, rest): (Vec<_>, Vec<_>) =
+            tab.queue.drain(..).partition(|q| q.origin == Origin::Owner);
+        tab.queue.extend(rest);
+        for q in owner {
+            self.send_ahead(agent_id, tab, q);
+        }
+    }
+
+    /// The running turn handed off to the oldest waiting prompt: Claude took it in.
+    /// It shows in the transcript, and the turn goes on under it.
+    pub(super) fn take_in_next(&self, agent_id: &str, tab: &mut Tab) {
+        let Some((id, q)) = tab.waiting.pop_front() else {
+            return;
+        };
+        if let Some(conn) = tab.conn.as_mut() {
+            conn.pending.insert(id, Pending::Prompt);
+        }
+        let at = tab.conv.len();
+        tab.conv.push_prompt(&shown_prompt(&q.text, &q.files));
+        self.0.sink.blocks_changed(agent_id, at);
+        self.announce_queue(agent_id, tab);
+    }
+
+    /// A waiting prompt answered before Claude took it in (the turn was stopped, or
+    /// the adapter refused it): back in hmux's queue, to go when a turn ends.
+    pub(super) fn queued_answered(&self, agent_id: &str, tab: &mut Tab, id: u64, msg: &Value) {
+        let Some(at) = tab.waiting.iter().position(|(i, _)| *i == id) else {
+            return;
+        };
+        let (_, mut q) = tab.waiting.remove(at).expect("found above");
+        if let Some(err) = msg.get("error") {
+            eventlog::log(format!(
+                "acp {agent_id} queued prompt error: {}",
+                err.get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("error")
+            ));
+        }
+        q.sent = false;
+        tab.queue.push_back(q);
+        self.announce_queue(agent_id, tab);
+    }
+
+    /// What the queue shows: the prompts Claude Code holds, then hmux's own.
+    pub(super) fn queue_view(tab: &Tab) -> Vec<AcpQueued> {
+        tab.waiting
+            .iter()
+            .map(|(_, q)| q.clone())
+            .chain(tab.queue.iter().cloned())
+            .collect()
+    }
+
+    pub(super) fn announce_queue(&self, agent_id: &str, tab: &Tab) {
+        self.0.sink.queue_changed(agent_id, &Self::queue_view(tab));
+    }
+
+    /// Send a message into the running turn. It shows in the transcript once the
+    /// adapter takes it; if it can't, it goes back to the queue (see [`Self::steer_answered`]).
+    pub(super) fn steer(&self, agent_id: &str, tab: &mut Tab, q: AcpQueued) {
+        let (Some(sid), Some(conn)) = (self.session_id(agent_id), tab.conn.as_mut()) else {
+            return self.requeue(agent_id, tab, q);
+        };
+        let id = conn.next_id + 1;
+        let shown = shown_prompt(&q.text, &q.files);
+        let params = json!({
+            "sessionId": sid,
+            "prompt": prompt_content(&q.text, &q.files),
+            // When the turn has already ended, hmux sends it as a prompt itself.
+            "_meta": {"steering": {"idleBehavior": "promptRequired"}},
+        });
+        if !Self::request(conn, "_session/steering", Pending::Steer(id), params) {
+            conn.pending.remove(&id);
+            return self.requeue(agent_id, tab, q);
+        }
+        tab.steers.insert(id, (q, shown));
+    }
+
+    /// The adapter answered a steer: shown in the transcript when it joined the
+    /// turn; otherwise sent as a prompt (the turn has ended) or queued.
+    pub(super) fn steer_answered(&self, agent_id: &str, tab: &mut Tab, id: u64, msg: &Value) {
+        let Some((q, shown)) = tab.steers.remove(&id) else {
+            return;
+        };
+        if let Some(err) = msg.get("error") {
+            eventlog::log(format!(
+                "acp {agent_id} steer error: {}",
+                err.get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("error")
+            ));
+            return self.requeue(agent_id, tab, q);
+        }
+        if msg.pointer("/result/outcome").and_then(Value::as_str) == Some("promptRequired") {
+            return self.requeue(agent_id, tab, q);
+        }
+        let at = tab.conv.len();
+        tab.conv.push_prompt(&shown);
+        self.0.sink.blocks_changed(agent_id, at);
+    }
+
+    /// A message that couldn't join the turn: sent now if the tab is ready,
+    /// else it waits in the queue like any other.
+    pub(super) fn requeue(&self, agent_id: &str, tab: &mut Tab, q: AcpQueued) {
+        if tab.state() == AcpTabState::Ready
+            && tab.conn.is_some()
+            && tab.queue.is_empty()
+            && !tab.hold_queue
+        {
+            tab.next_origin = Some(q.origin);
+            return self.send_prompt(agent_id, tab, q.text, q.files);
+        }
+        tab.queue.push_back(q);
+        self.announce_queue(agent_id, tab);
+    }
+
+    /// Send the next queued message (the tab is ready).
+    pub(super) fn send_next(&self, agent_id: &str, tab: &mut Tab) -> bool {
+        let Some(q) = tab.queue.pop_front() else {
+            return false;
+        };
+        self.announce_queue(agent_id, tab);
+        tab.next_origin = Some(q.origin);
+        self.send_prompt(agent_id, tab, q.text, q.files);
+        true
+    }
+
+    pub(super) fn send_prompt(
+        &self,
+        agent_id: &str,
+        tab: &mut Tab,
+        text: String,
+        files: Vec<String>,
+    ) {
+        let Some(sid) = self.session_id(agent_id) else {
+            return;
+        };
+        if tab.conn.is_none() {
+            return;
+        }
+        tab.turn_origin = Some(tab.next_origin.take().unwrap_or_default());
+        self.new_turn_for_sub(agent_id, tab);
+        let carries = tab.parent.is_none() || tab.teammate;
+        // The id `request` gives the prompt below: what it carries is in flight under it.
+        let prompt_id = tab.conn.as_ref().map_or(0, |c| c.next_id + 1);
+        let text = if carries {
+            let kind = match tab.next_kind.take() {
+                Some(k) => k,
+                None if tab.skip_auto_compact => TurnKind::Handoff,
+                None => TurnKind::Ordinary,
+            };
+            self.take_for_prompt(agent_id, kind, text, prompt_id)
+        } else {
+            text
+        };
+        // Status first: the turn's end must land after its start.
+        self.hook(agent_id, HookEvent::PromptSubmitted);
+        let conn = tab.conn.as_mut().expect("checked above");
+        let content = prompt_content(&text, &files);
+        let written = Self::request(
+            conn,
+            "session/prompt",
+            Pending::Prompt,
+            json!({"sessionId": sid, "prompt": content}),
+        );
+        if carries {
+            // Only now are the reports and notes it carries delivered (a prompt that never
+            // got written leaves them owed; a crash before this leaves them in flight).
+            self.prompt_written(agent_id, prompt_id, written);
+        }
+        if tab.parent.is_some() {
+            // Saved so the turn still reaches the lead the same way if hmux restarts before it ends.
+            let prompt_id = conn.next_id;
+            self.save_turn(agent_id, tab.turn_origin.map(|o| (o, prompt_id)));
+        }
+        let shown = shown_prompt(&text, &files);
+        let at = tab.conv.len();
+        tab.conv.push_prompt(&shown);
+        tab.conv.split_notes_in_last_prompt();
+        self.set_state(agent_id, tab, AcpTabState::Running);
+        self.0.sink.blocks_changed(agent_id, at);
+    }
+
+    /// Input that arrived while the tab replayed or reconnected (typed, or a lead's
+    /// wake) goes out now, as `start_ready` would send it; true if a prompt went.
+    pub(super) fn send_held_input(&self, agent_id: &str, tab: &mut Tab) -> bool {
+        let sent = tab.state() == AcpTabState::Ready
+            && match tab.queued.take() {
+                Some((text, files)) => {
+                    tab.next_origin = Some(std::mem::take(&mut tab.queued_origin));
+                    self.send_prompt(agent_id, tab, text, files);
+                    true
+                }
+                None => !tab.hold_queue && self.send_next(agent_id, tab),
+            };
+        if !matches!(tab.state(), AcpTabState::Ready | AcpTabState::Starting) {
+            // Live mid-turn (or with a card open): the prompt held for start-up waits
+            // in the queue instead, shown there, and goes when the turn ends.
+            if let Some((text, files)) = tab.queued.take() {
+                tab.next_queued_id += 1;
+                let origin = std::mem::take(&mut tab.queued_origin);
+                tab.queue.push_front(AcpQueued {
+                    id: tab.next_queued_id,
+                    text,
+                    files,
+                    origin,
+                    sent: false,
+                });
+                self.announce_queue(agent_id, tab);
+            }
+        }
+        // Live mid-turn: the owner's waiting messages go to Claude Code's queue.
+        self.send_queue_ahead(agent_id, tab);
+        sent
+    }
+}
