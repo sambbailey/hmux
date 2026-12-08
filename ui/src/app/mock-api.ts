@@ -1366,7 +1366,12 @@ export class MockAgentMenuService implements Pick<AgentMenuService, keyof AgentM
     _agent: AgentDto,
     _onAction: (a: AgentMenuAction) => void,
     _onModel?: (c: ModelChoice) => void,
+    _close?: unknown,
   ): Promise<void> {}
+  async showMarked(_count: number, _othersAvail: boolean, _onAction: (a: AgentMenuAction) => void): Promise<void> {}
+  async confirmRemoveMany(agents: AgentDto[]): Promise<boolean> {
+    return window.confirm(`Remove ${agents.length} tabs?`);
+  }
   /** No native menu in the browser: + starts a Claude Code agent (⇧⌘T still makes a Terminal). */
   async showNew(onPick: (kind: AgentKind) => void): Promise<void> {
     onPick('claude');

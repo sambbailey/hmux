@@ -39,6 +39,9 @@ class StubBoard {
 let menu: {
   show: ReturnType<typeof vi.fn>;
   showNew: ReturnType<typeof vi.fn>;
+  showMarked: ReturnType<typeof vi.fn>;
+  confirmRemoveMany: ReturnType<typeof vi.fn>;
+  pickMarked?: (a: AgentMenuAction) => void;
   pickNew?: (k: AgentKind) => void;
   confirmRemove: ReturnType<typeof vi.fn>;
   pick?: (a: AgentMenuAction) => void;
@@ -66,6 +69,10 @@ function setup(
     showNew: vi.fn(async (onPick: (k: AgentKind) => void) => {
       menu.pickNew = onPick;
     }),
+    showMarked: vi.fn(async (_n: number, _o: boolean, onAction: (a: AgentMenuAction) => void) => {
+      menu.pickMarked = onAction;
+    }),
+    confirmRemoveMany: vi.fn(async () => confirm),
     confirmRemove: vi.fn(async () => confirm),
   };
   wsMenu = {
@@ -2174,6 +2181,99 @@ describe('AppComponent', () => {
     expect(ev.defaultPrevented).toBe(true);
     expect(menu.show).toHaveBeenCalledTimes(1);
     expect(menu.show.mock.calls[0][0]).toMatchObject({ id: 'a2', name: 'agent 2' });
+  });
+
+  describe('multiselect tabs', () => {
+    const fourAgents: StateDto = {
+      workspaces: [
+        {
+          groups: [],
+          id: 'w1',
+          name: 'Scran',
+          path: '/x',
+          agents: ['a1', 'a2', 'a3', 'a4'].map((id, i) => ({ id, name: `agent ${i + 1}`, status: 'running' })),
+        },
+      ],
+    };
+    const click = (f: any, i: number, init: MouseEventInit = {}) => {
+      rows(f)[i].dispatchEvent(new MouseEvent('click', { bubbles: true, ...init }));
+      return settle(f);
+    };
+    const marked = (f: any) => rows(f).flatMap((r, i) => (r.classList.contains('marked') ? [i] : []));
+
+    it('cmd_click_toggles_marks_from_the_shown_tab_without_switching', async () => {
+      setup(fourAgents);
+      const f = await render();
+      await click(f, 2, { metaKey: true });
+      expect(marked(f)).toEqual([0, 2]);
+      expect(f.componentInstance.selectedId()).toBe('a1');
+      await click(f, 3, { ctrlKey: true });
+      expect(marked(f)).toEqual([0, 2, 3]);
+      await click(f, 2, { metaKey: true });
+      expect(marked(f)).toEqual([0, 3]);
+    });
+
+    it('shift_click_marks_the_range_and_plain_click_clears', async () => {
+      setup(fourAgents);
+      const f = await render();
+      await click(f, 2, { shiftKey: true });
+      expect(marked(f)).toEqual([0, 1, 2]);
+      await click(f, 1);
+      expect(marked(f)).toEqual([]);
+      expect(f.componentInstance.selectedId()).toBe('a2');
+    });
+
+    it('right_click_on_a_marked_tab_offers_the_multi_menu_and_removes_all_after_one_confirm', async () => {
+      const h = setup(fourAgents);
+      const f = await render();
+      await click(f, 2, { shiftKey: true });
+      rows(f)[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      expect(menu.show).not.toHaveBeenCalled();
+      expect(menu.showMarked).toHaveBeenCalledWith(3, true, expect.any(Function));
+      menu.pickMarked!('remove');
+      await settle(f);
+      expect(menu.confirmRemoveMany).toHaveBeenCalledTimes(1);
+      expect(h.api.removeAgent.mock.calls.map((c: unknown[]) => c[0])).toEqual(['a1', 'a2', 'a3']);
+      expect(rows(f).length).toBe(1);
+    });
+
+    it('multi_menu_remove_others_removes_the_unmarked', async () => {
+      const h = setup(fourAgents);
+      const f = await render();
+      await click(f, 1, { shiftKey: true });
+      rows(f)[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      await settle(f);
+      menu.pickMarked!('close-others');
+      await settle(f);
+      expect(h.api.removeAgent.mock.calls.map((c: unknown[]) => c[0])).toEqual(['a3', 'a4']);
+    });
+
+    it('close_left_right_others_remove_the_right_tabs', async () => {
+      const h = setup(fourAgents);
+      const f = await render();
+      await openMenu(f, 2, 'close-left');
+      expect(h.api.removeAgent.mock.calls.map((c: unknown[]) => c[0])).toEqual(['a1', 'a2']);
+      expect(rows(f).length).toBe(2);
+      h.api.removeAgent.mockClear();
+      await openMenu(f, 0, 'close-right');
+      expect(h.api.removeAgent.mock.calls.map((c: unknown[]) => c[0])).toEqual(['a4']);
+    });
+
+    it('menu_tells_which_close_entries_have_tabs', async () => {
+      setup(fourAgents);
+      const f = await render();
+      rows(f)[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      expect(menu.show.mock.calls[0][3]).toEqual({ left: false, right: true, others: true });
+    });
+
+    it('cancelling_the_confirm_removes_nothing', async () => {
+      const h = setup(fourAgents, {}, false);
+      const f = await render();
+      await openMenu(f, 3, 'close-others');
+      expect(h.api.removeAgent).not.toHaveBeenCalled();
+      expect(rows(f).length).toBe(4);
+    });
   });
 
   it('rename_enter_saves', async () => {

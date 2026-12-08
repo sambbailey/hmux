@@ -4,7 +4,10 @@ import { ask } from '@tauri-apps/plugin-dialog';
 import { AgentDto, AgentKind } from './api.service';
 import { BUSY_HINT, MENU_MODEL_COUNT, MODELS, ModelChoice, canSwitchModel, chosenValue, showsModel } from './model';
 
-export type AgentMenuAction = 'rename' | 'restart' | 'stop' | 'remove';
+export type AgentMenuAction = 'rename' | 'restart' | 'stop' | 'remove' | 'close-left' | 'close-right' | 'close-others';
+
+/** Which "close" entries have tabs to close; absent = the menu has none (a single-tab menu without a strip). */
+export type CloseAvail = { left: boolean; right: boolean; others: boolean };
 
 export interface AgentMenuEntry {
   action: AgentMenuAction;
@@ -13,13 +16,29 @@ export interface AgentMenuEntry {
 }
 
 /** Menu layout for an agent row; `null` is a separator. */
-export function agentMenuEntries(agent: AgentDto): (AgentMenuEntry | null)[] {
+export function agentMenuEntries(agent: AgentDto, close?: CloseAvail): (AgentMenuEntry | null)[] {
   return [
     { action: 'rename', text: 'Rename…', enabled: true },
     { action: 'restart', text: 'Restart', enabled: true },
     { action: 'stop', text: 'Stop', enabled: agent.status !== 'stopped' },
     null,
     { action: 'remove', text: 'Remove Agent', enabled: true },
+    ...(close
+      ? [
+          null,
+          { action: 'close-left' as const, text: 'Remove Tabs to the Left', enabled: close.left },
+          { action: 'close-right' as const, text: 'Remove Tabs to the Right', enabled: close.right },
+          { action: 'close-others' as const, text: 'Remove Other Tabs', enabled: close.others },
+        ]
+      : []),
+  ];
+}
+
+/** Menu for several marked tabs: remove them, or everything else. */
+export function markedMenuEntries(count: number, othersAvail: boolean): AgentMenuEntry[] {
+  return [
+    { action: 'remove', text: `Remove ${count} Tabs`, enabled: true },
+    { action: 'close-others', text: 'Remove Other Tabs', enabled: othersAvail },
   ];
 }
 
@@ -84,9 +103,10 @@ export class AgentMenuService {
     agent: AgentDto,
     onAction: (a: AgentMenuAction) => void,
     onModel?: (c: ModelChoice) => void,
+    close?: CloseAvail,
   ): Promise<void> {
     const items: AnyItem[] = await Promise.all(
-      agentMenuEntries(agent).map((e) =>
+      agentMenuEntries(agent, close).map((e) =>
         e === null
           ? PredefinedMenuItem.new({ item: 'Separator' })
           : MenuItem.new({
@@ -124,6 +144,16 @@ export class AgentMenuService {
     await popup(items, subItems);
   }
 
+  /** Pop up the menu for several marked tabs at the cursor. */
+  async showMarked(count: number, othersAvail: boolean, onAction: (a: AgentMenuAction) => void): Promise<void> {
+    const items = await Promise.all(
+      markedMenuEntries(count, othersAvail).map((e) =>
+        MenuItem.new({ id: e.action, text: e.text, enabled: e.enabled, action: () => onAction(e.action) }),
+      ),
+    );
+    await popup(items);
+  }
+
   /** The + menu: pick what kind of agent to start. */
   async showNew(onPick: (kind: AgentKind) => void): Promise<void> {
     const items = await Promise.all(
@@ -132,6 +162,17 @@ export class AgentMenuService {
       ),
     );
     await popup(items);
+  }
+
+  /** One native warning for removing several tabs at once. */
+  confirmRemoveMany(agents: AgentDto[]): Promise<boolean> {
+    if (agents.length === 1) return this.confirmRemove(agents[0]);
+    return ask(`Remove ${agents.length} tabs? Their shells and Claude sessions will be stopped.`, {
+      title: 'Remove Agents',
+      kind: 'warning',
+      okLabel: 'Remove',
+      cancelLabel: 'Cancel',
+    });
   }
 
   /** Native warning dialog; true when the user confirms removal. */

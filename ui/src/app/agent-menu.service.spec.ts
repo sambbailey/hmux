@@ -59,6 +59,38 @@ describe('AgentMenuService', () => {
     expect(picked).toEqual(['remove', 'rename']);
   });
 
+  it('with close availability, adds Remove Tabs to the Left / Right / Other entries', async () => {
+    const picked: string[] = [];
+    await new AgentMenuService().show(agent, (a) => picked.push(a), undefined, { left: false, right: true, others: true });
+    expect(menu.items.slice(5).map((i) => [i.text ?? i.item, i.enabled])).toEqual([
+      ['Separator', undefined],
+      ['Remove Tabs to the Left', false],
+      ['Remove Tabs to the Right', true],
+      ['Remove Other Tabs', true],
+    ]);
+    menu.items[7].action();
+    menu.items[8].action();
+    expect(picked).toEqual(['close-right', 'close-others']);
+  });
+
+  it('showMarked offers Remove N Tabs and Remove Other Tabs', async () => {
+    const picked: string[] = [];
+    await new AgentMenuService().showMarked(3, false, (a) => picked.push(a));
+    expect(menu.items.map((i) => [i.text, i.enabled])).toEqual([
+      ['Remove 3 Tabs', true],
+      ['Remove Other Tabs', false],
+    ]);
+    menu.items[0].action();
+    expect(picked).toEqual(['remove']);
+  });
+
+  it('confirmRemoveMany asks once for several tabs, and per-agent for one', async () => {
+    await new AgentMenuService().confirmRemoveMany([agent, { ...agent, id: 'a2' }] as any);
+    expect(ask).toHaveBeenLastCalledWith(expect.stringContaining('Remove 2 tabs?'), expect.objectContaining({ kind: 'warning' }));
+    await new AgentMenuService().confirmRemoveMany([agent] as any);
+    expect(ask).toHaveBeenLastCalledWith('Remove agent 1? Its Claude session will be stopped.', expect.anything());
+  });
+
   it('closes the menu and its items after the popup, even when it fails', async () => {
     await new AgentMenuService().show(agent, () => {});
     expect(menu.close).toHaveBeenCalledTimes(1);
