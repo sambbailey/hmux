@@ -18,6 +18,15 @@ export class WorkspaceStore {
     const id = this.selectedWorkspaceId();
     return list.find((w) => w.id === id) ?? list[0] ?? null;
   });
+  /** Any agent by id, hidden planners included; null when unknown. */
+  agentById(id: string | null): AgentDto | null {
+    if (!id) return null;
+    for (const w of this.workspaces()) {
+      const a = w.agents.find((x) => x.id === id);
+      if (a) return a;
+    }
+    return null;
+  }
   readonly selectedAgent = computed(() => {
     const id = this.selectedId();
     return this.workspace()?.agents.find((a) => a.id === id) ?? null;

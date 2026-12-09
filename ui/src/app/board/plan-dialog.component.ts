@@ -73,7 +73,7 @@ export function ticketTitle(thought: string): string {
         </div>
         <div class="side">
           @if (ticket(); as t) {
-            <hmx-plan-card [ticket]="t" [subtasks]="subtasks()" [busy]="busy()" [queued]="queued()" [error]="error()" (approve)="approve()" />
+            <hmx-plan-card [ticket]="t" [subtasks]="subtasks()" [busy]="busy()" [queued]="queued()" [plannerWorking]="plannerWorking()" [error]="error()" (approve)="approve()" />
           }
         </div>
       </div>
@@ -141,6 +141,7 @@ export class PlanDialogComponent {
 
   protected readonly ticketId = computed(() => this.board.draft(this.workspaceId()).planTicket);
   protected readonly ticket = computed(() => this.detail()?.ticket ?? null);
+  protected readonly plannerWorking = computed(() => this.agent()?.status === 'running');
   /** The planner (or owner) has renamed the ticket, so its title is worth showing. */
   protected readonly named = computed(() => {
     const t = this.ticket();
@@ -293,7 +294,7 @@ export class PlanDialogComponent {
   /** Approve ⌘↵: lock the plan and start the ticket, then show it on the board. */
   protected async approve(): Promise<void> {
     const t = this.ticket();
-    if (!t || !t.plan.length || this.busy() || this.queued()) return;
+    if (!t || !t.plan.length || this.busy() || this.queued() || this.plannerWorking()) return;
     const ws = this.workspaceId();
     this.busy.set(true);
     this.error.set('');

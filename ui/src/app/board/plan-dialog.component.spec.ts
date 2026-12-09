@@ -3,6 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { AgentDto, HmuxApi, PlanStepDto, TicketDto } from '../api.service';
 import { ChatPaneComponent } from '../chat-pane.component';
+import { WorkspaceStore } from '../workspace-store';
 import { BoardService } from './board.service';
 import { PlanDialogComponent, ticketTitle } from './plan-dialog.component';
 
@@ -252,6 +253,30 @@ describe('PlanDialogComponent', () => {
     const { el } = await setup({ planTicket: 7, t: ticket({ planStage: 'design', design: 'Commands in `.hmux/commands.json`.' }) });
     expect(el.querySelector('.sec .md code')?.textContent).toBe('.hmux/commands.json');
     expect(el.textContent).not.toContain('`');
+  });
+
+  describe('Approve while the planner works', () => {
+    const planned = async (status: string) => {
+      const r = await setup({ planTicket: 7, t: ticket({ planStage: 'approve', design: 'd', plan: [step(1)] }) });
+      TestBed.inject(WorkspaceStore).workspaces.set([{ id: 'w1', agents: [{ id: 'pl1', name: 'Plan T-7', status, kind: 'acp', planOf: 'T-7' }] }] as never);
+      await r.flush();
+      return r;
+    };
+    const approveBtn = (el: HTMLElement) => el.querySelector('.approve') as HTMLButtonElement;
+
+    it('is disabled, with a note, and ⌘↵ does nothing while the planner is running', async () => {
+      const { f, el, api } = await planned('running');
+      expect(approveBtn(el).disabled).toBe(true);
+      expect(el.querySelector('.foot .note')?.textContent).toContain('Claude is still working on the plan');
+      el.querySelector('.side')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
+      await f.whenStable();
+      expect(api.ticketPlanApprove).not.toHaveBeenCalled();
+    });
+
+    it('is enabled while the planner is idle', async () => {
+      const { el } = await planned('idle');
+      expect(approveBtn(el).disabled).toBe(false);
+    });
   });
 
   describe('keys from the chat composer', () => {

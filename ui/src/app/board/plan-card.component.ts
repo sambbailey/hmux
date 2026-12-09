@@ -28,9 +28,9 @@ import { PlanStepsComponent } from './plan-steps.component';
       </div>
     </div>
     <div class="foot">
-      <span class="note" [attr.role]="queued() ? 'status' : null">{{ queued() || (ticket().plan.length ? 'Starts T-' + ticket().id + ' with a fresh agent that follows these steps only' : "Approve unlocks once there's a plan") }}</span>
+      <span class="note" [attr.role]="queued() ? 'status' : null">{{ queued() || (plannerWorking() ? 'Claude is still working on the plan' : ticket().plan.length ? 'Starts T-' + ticket().id + ' with a fresh agent that follows these steps only' : "Approve unlocks once there's a plan") }}</span>
       @if (error(); as e) { <span class="note bad" role="alert">{{ e }}</span> }
-      <button type="button" class="hmx-plan-act approve" [class.primary]="ticket().plan.length > 0" [disabled]="!ticket().plan.length || busy() || !!queued()" (click)="approve.emit()">Approve <kbd>⌘↵</kbd></button>
+      <button type="button" class="hmx-plan-act approve" [class.primary]="ticket().plan.length > 0" [disabled]="!ticket().plan.length || busy() || !!queued() || plannerWorking()" (click)="approve.emit()">Approve <kbd>⌘↵</kbd></button>
     </div>
   `,
   styles: `
@@ -62,6 +62,8 @@ export class PlanCardComponent {
   readonly busy = input(false);
   /** Approve's queue message (e.g. waiting for a slot): shown, not an error. */
   readonly queued = input('');
+  /** The planner is mid-reply, so the plan may still change: Approve waits. */
+  readonly plannerWorking = input(false);
   readonly error = input('');
   readonly approve = output<void>();
   protected readonly html = computed(() => renderMarkdown(this.ticket().design));
