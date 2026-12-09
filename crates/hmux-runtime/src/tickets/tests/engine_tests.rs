@@ -2827,6 +2827,24 @@ fn subtask_tab_and_reviewer_named_with_label() {
 }
 
 #[test]
+fn subtask_prompts_use_the_label() {
+    let Some(e) = env(reviewer_cfg()) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    let sub_agent = agent_of(&e, 2);
+    let first = agent_prompts(&e, &sub_agent).into_iter().next().unwrap();
+    assert!(first.contains("ticket T-1.1:"), "{first}");
+    to_review(&e, 2, "sub.txt", "sub\n");
+    let rv = reviewer_of(&e, 2).expect("reviewer tab");
+    let review = agent_prompts(&e, &rv).into_iter().next().unwrap();
+    assert!(review.contains("ticket T-1.1:"), "{review}");
+}
+
+#[test]
 fn reconcile_keeps_ready_and_retells_lead() {
     let Some((e, lead)) = epic_with_sub_in_review() else {
         return;

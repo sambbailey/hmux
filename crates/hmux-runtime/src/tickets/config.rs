@@ -192,7 +192,7 @@ impl Default for BoardConfig {
             branch_template: "hmux/t-{{id}}-{{slug}}".to_string(),
             worktree_root: None,
             merge_style: MergeStyle::NoFf,
-            merge_message_template: "T-{{id}}: {{title}}".to_string(),
+            merge_message_template: "{{label}}: {{title}}".to_string(),
             rerun_checks_before_merge: RerunChecks::WhenBaseMoved,
             auto_rebase_on_behind: true,
             rebase_steer_after_secs: 300,
@@ -416,7 +416,7 @@ mod tests {
         assert_eq!(c.max_created_per_run, 5);
         assert_eq!(c.max_nudges, 1);
         assert_eq!(c.branch_template, "hmux/t-{{id}}-{{slug}}");
-        assert_eq!(c.merge_message_template, "T-{{id}}: {{title}}");
+        assert_eq!(c.merge_message_template, "{{label}}: {{title}}");
         assert_eq!(c.blocked_after_secs, 120);
         assert_eq!(c.check_timeout_secs, 900);
         assert_eq!(c.confirm_timeout_secs, 600);

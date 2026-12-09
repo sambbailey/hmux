@@ -1,7 +1,7 @@
 //! Default prompt templates for ticket agents. Placeholders use `{{name}}`.
 
 pub const DEFAULT_PROMPT: &str = "\
-Your single goal is ticket T-{{id}}: \"{{title}}\".
+Your single goal is ticket {{label}}: \"{{title}}\".
 
 Description:
 {{description}}
@@ -27,7 +27,7 @@ Rules:
 ";
 
 pub const DEFAULT_NUDGE: &str = "\
-You stopped without finishing T-{{id}}. Continue the work, or call \
+You stopped without finishing {{label}}. Continue the work, or call \
 `ticket_submit_for_review` if it is done, or `ticket_ask` if you are stuck.
 
 Notes so far:
@@ -35,7 +35,7 @@ Notes so far:
 ";
 
 pub const DEFAULT_CHECKS_FAILED: &str = "\
-The checks for T-{{id}} failed. Output:
+The checks for {{label}} failed. Output:
 
 {{output}}
 
@@ -43,14 +43,14 @@ Fix the problems, commit, and call `ticket_submit_for_review` again.
 ";
 
 pub const DEFAULT_REBASE: &str = "\
-The base branch {{base_branch}} has moved since you started T-{{id}}. Rebase your \
+The base branch {{base_branch}} has moved since you started {{label}}. Rebase your \
 branch onto it, resolve any conflicts, re-run the checks, and call \
 `ticket_submit_for_review` again.
 {{notes}}
 ";
 
 pub const DEFAULT_SEND_BACK: &str = "\
-The reviewer sent T-{{id}} back with these notes:
+The reviewer sent {{label}} back with these notes:
 
 {{notes}}
 
@@ -58,7 +58,7 @@ Address them, commit, and call `ticket_submit_for_review` again.
 ";
 
 pub const DEFAULT_REVIEWER: &str = "\
-You are the read-only reviewer for ticket T-{{id}}: \"{{title}}\". You never edit \
+You are the read-only reviewer for ticket {{label}}: \"{{title}}\". You never edit \
 files, commit, or call `ticket_*` tools.
 
 Description:
@@ -84,7 +84,7 @@ Problems you find that are outside this ticket's scope: call `review_raise_ticke
 ";
 
 pub const DEFAULT_EPIC: &str = "\
-You are the lead of epic T-{{id}}: \"{{title}}\". You coordinate; other agents do the \
+You are the lead of epic {{label}}: \"{{title}}\". You coordinate; other agents do the \
 work.
 
 Description:
@@ -133,6 +133,8 @@ pub const DEFAULT_EPIC_MERGE_BLOCKED: &str = "\
 
 pub struct PromptVars {
     pub id: u32,
+    /// `T-18.1` for a sub-task, else `T-<id>` (`{{label}}`).
+    pub label: String,
     pub title: String,
     pub description: String,
     pub acceptance: String,
@@ -164,6 +166,7 @@ fn yes_no(b: bool) -> &'static str {
 fn lookup(v: &PromptVars, name: &str) -> Option<String> {
     Some(match name {
         "id" => v.id.to_string(),
+        "label" => v.label.clone(),
         "title" => v.title.clone(),
         "description" => v.description.clone(),
         "acceptance" => v.acceptance.clone(),
@@ -247,6 +250,7 @@ mod tests {
     fn vars() -> PromptVars {
         PromptVars {
             id: 7,
+            label: "T-7".into(),
             title: "Fix it".into(),
             description: String::new(),
             acceptance: String::new(),

@@ -31,6 +31,7 @@ pub(super) fn vars(
 ) -> PromptVars {
     PromptVars {
         id: t.id,
+        label: t.label(),
         title: t.title.clone(),
         description: t.description.clone(),
         acceptance: t.acceptance.clone(),
