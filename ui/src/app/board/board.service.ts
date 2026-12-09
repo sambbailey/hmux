@@ -71,6 +71,8 @@ export class BoardService {
    */
   readonly visible = signal(false);
   readonly board = signal<BoardDto | null>(null);
+  /** The workspace `board` was fetched for (null while none is loaded). */
+  readonly loadedFor = signal<string | null>(null);
   /** The first load of the open board is in flight (a new board can take seconds to initialise). */
   readonly loading = signal(false);
   /** The board's `max_check_retries`, for the retries badge; null until known. */
@@ -147,6 +149,7 @@ export class BoardService {
   async open(workspaceId: string, onError?: (message: string) => void): Promise<void> {
     if (workspaceId !== this.ws) {
       this.board.set(null);
+      this.loadedFor.set(null);
       this.maxRetries.set(null);
       this.noCheckCommand.set(false);
     }
@@ -173,7 +176,10 @@ export class BoardService {
     const seq = ++this.seq;
     try {
       const b = await this.api.boardState(ws);
-      if (seq === this.seq && ws === this.ws) this.board.set(b);
+      if (seq === this.seq && ws === this.ws) {
+        this.board.set(b);
+        this.loadedFor.set(ws);
+      }
     } catch (e) {
       throw new Error(errText(e));
     } finally {

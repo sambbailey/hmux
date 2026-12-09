@@ -190,3 +190,4 @@ input:focus { border-color: var(--focus-border); box-shadow: 0 0 0 3px var(--foc
   .palette-btn, .icon-btn.settings { display: none; }
   .more-wrap { display: flex; }
 }
+.ticket-tab .tid { margin-right: 6px; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }

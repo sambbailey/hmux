@@ -14,6 +14,8 @@ import { TabDrag } from './tab-drag';
 import { MODELS, ModelChoice } from './model';
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
+import { TicketPageComponent } from './board/ticket-page.component';
+import { TicketTabsService } from './board/ticket-tabs.service';
 import { NOTIFICATIONS_KEY, NotificationCenter } from './notifications.service';
 import { WorkspaceStore } from './workspace-store';
 
@@ -36,6 +38,16 @@ class StubBoard {
   agentSince = input<Record<string, number>>({});
   notify = output<string>();
   openTab = output<string>();
+  openTicketTab = output<number>();
+}
+
+@Component({ selector: 'hmx-ticket-page', template: '' })
+class StubTicketPage {
+  workspaceId = input.required<string>();
+  ticketId = input.required<number>();
+  openTab = output<string>();
+  openTicketTab = output<number>();
+  closed = output<void>();
 }
 
 let menu: {
@@ -155,8 +167,8 @@ function setup(
     ],
   });
   TestBed.overrideComponent(AppComponent, {
-    remove: { imports: [BoardComponent] },
-    add: { imports: [StubBoard] },
+    remove: { imports: [BoardComponent, TicketPageComponent] },
+    add: { imports: [StubBoard, StubTicketPage] },
   });
   TestBed.overrideComponent(AgentCellComponent, {
     remove: { imports: [TerminalPaneComponent] },
@@ -986,6 +998,95 @@ describe('AppComponent', () => {
       expect(pill(f)?.textContent?.trim()).toBe('Update');
       expect(pill(f)?.disabled).toBe(false);
       expect((f.nativeElement as HTMLElement).querySelector('.error')?.textContent).toContain('offline');
+    });
+  });
+
+  describe('ticket tabs', () => {
+    const el = (f: any) => f.nativeElement as HTMLElement;
+    const tabs = (f: any) => [...el(f).querySelectorAll<HTMLElement>('.tab[data-ticket]')];
+    const openFromBoard = async (f: any, id: number) => {
+      el(f).querySelector<HTMLButtonElement>('.chrome button.board-btn')!.click();
+      await settle(f);
+      (f.debugElement.query((d: any) => d.name === 'hmx-board').componentInstance as StubBoard).openTicketTab.emit(id);
+      await settle(f);
+    };
+    const twoWs: StateDto = {
+      workspaces: [
+        { groups: [], id: 'w1', name: 'One', path: '/1', agents: [{ id: 'a1', name: 'agent 1', status: 'running' }] },
+        { groups: [], id: 'w2', name: 'Two', path: '/2', agents: [{ id: 'b1', name: 'agent b', status: 'running' }] },
+      ],
+    };
+    beforeEach(() => localStorage.clear());
+
+    it('Open in tab from the board adds a selected T-n tab and shows the ticket page', async () => {
+      setup(twoAgents);
+      const f = await render();
+      await openFromBoard(f, 42);
+      expect(tabs(f).map((t) => t.textContent)).toEqual([expect.stringContaining('T-42')]);
+      expect(tabs(f)[0].classList).toContain('selected');
+      expect(el(f).querySelectorAll('.tab.selected').length).toBe(1);
+      expect(el(f).querySelector('hmx-board')).toBeNull();
+      expect(el(f).querySelector('hmx-ticket-page')).toBeTruthy();
+    });
+
+    it('opening the same ticket twice keeps one tab', async () => {
+      setup(twoAgents);
+      const f = await render();
+      await openFromBoard(f, 42);
+      await openFromBoard(f, 42);
+      expect(tabs(f).length).toBe(1);
+    });
+
+    it('an agent tab hides the ticket page and keeps the ticket tab', async () => {
+      setup(twoAgents);
+      const f = await render();
+      await openFromBoard(f, 42);
+      el(f).querySelector<HTMLElement>('.tab[data-tab="a2"]')!.click();
+      await settle(f);
+      expect(el(f).querySelector('hmx-ticket-page')).toBeNull();
+      expect(tabs(f).length).toBe(1);
+      expect(tabs(f)[0].classList).not.toContain('selected');
+      tabs(f)[0].querySelector<HTMLButtonElement>('.tab-btn')!.click();
+      await settle(f);
+      expect(el(f).querySelector('hmx-ticket-page')).toBeTruthy();
+    });
+
+    it('closing the open ticket tab removes it and shows the agent again', async () => {
+      setup(twoAgents);
+      const f = await render();
+      await openFromBoard(f, 42);
+      tabs(f)[0].querySelector<HTMLButtonElement>('button[aria-label="Close T-42"]')!.click();
+      await settle(f);
+      expect(tabs(f).length).toBe(0);
+      expect(el(f).querySelector('hmx-ticket-page')).toBeNull();
+      expect(el(f).querySelector('.tab.selected')).toBeTruthy();
+    });
+
+    it('a ticket gone from the board loses its tab', async () => {
+      setup(twoAgents);
+      const f = await render();
+      await openFromBoard(f, 42);
+      const svc = TestBed.inject(BoardService);
+      svc.loadedFor.set('w1');
+      svc.board.set({ isGit: true, columns: ['Backlog', 'In Progress', 'Review', 'Done'], tickets: [], running: 0, maxConcurrent: 1 });
+      await settle(f);
+      expect(tabs(f).length).toBe(0);
+      expect(el(f).querySelector('hmx-ticket-page')).toBeNull();
+    });
+
+    it('ticket tabs belong to their workspace and come back active when switching back', async () => {
+      setup(twoWs);
+      const f = await render();
+      await openFromBoard(f, 42);
+      f.componentInstance.switchWorkspace('w2');
+      await settle(f);
+      expect(tabs(f).length).toBe(0);
+      expect(el(f).querySelector('hmx-ticket-page')).toBeNull();
+      f.componentInstance.switchWorkspace('w1');
+      await settle(f);
+      expect(tabs(f).length).toBe(1);
+      expect(el(f).querySelector('hmx-ticket-page')).toBeTruthy();
+      expect(TestBed.inject(TicketTabsService).active()).toEqual({ ws: 'w1', id: 42 });
     });
   });
 
