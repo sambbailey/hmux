@@ -34,6 +34,7 @@ async function setup(opts: { t?: TicketDto; planTicket?: number | null; mode?: '
     ticketPlanApprove: vi.fn(async () => opts.approve ?? null),
     ticketDetail: vi.fn(async () => ({ ticket: current, run: null, checks: [], events: [], planAgent: opts.planAgent === undefined ? 'pl1' : opts.planAgent })),
     onBoardChanged: vi.fn(async () => () => {}),
+    imagePreview: vi.fn(async () => 'data:image/png;base64,'),
   };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
   TestBed.overrideComponent(PlanDialogComponent, { remove: { imports: [ChatPaneComponent] }, add: { imports: [StubChat] } });
@@ -81,6 +82,18 @@ describe('PlanDialogComponent', () => {
     await f.whenStable();
     expect(api.ticketPlanOpen).toHaveBeenCalledTimes(1);
     expect(api.ticketPlanOpen).toHaveBeenCalledWith('w1', 7);
+    expect(board.draft('w1').planTicket).toBe(7);
+  });
+
+  it('start sends the draft screenshots and clears them', async () => {
+    const { f, el, api, board } = await setup({ planAgent: null });
+    board.patchDraft('w1', { screenshots: ['/a.png'] });
+    f.detectChanges();
+    enter(type(el, 'add a button'));
+    await f.whenStable();
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'add a button', 'add a button', '', ['/a.png'], true, 'task');
+    await f.whenStable();
+    expect(board.draft('w1').screenshots).toEqual([]);
     expect(board.draft('w1').planTicket).toBe(7);
   });
 
@@ -256,6 +269,7 @@ describe('PlanDialogComponent', () => {
       ticketDetail: vi.fn(async () => ({ ticket: epic, run: null, checks: [], events: [], planAgent: 'pl1' })),
       boardState: vi.fn(async () => ({ tickets: [epic, ticket({ id: 6, title: 'Runner', parentId: 5 })] })),
       onBoardChanged: vi.fn(async () => () => {}),
+    imagePreview: vi.fn(async () => 'data:image/png;base64,'),
     };
     TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
     TestBed.overrideComponent(PlanDialogComponent, { remove: { imports: [ChatPaneComponent] }, add: { imports: [StubChat] } });

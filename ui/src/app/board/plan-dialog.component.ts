@@ -6,6 +6,7 @@ import { WorkspaceStore } from '../workspace-store';
 import { BoardService } from './board.service';
 import { PlanCardComponent } from './plan-card.component';
 import { PlanStagesComponent } from './plan-stages.component';
+import { ScreenshotStripComponent } from './screenshot-strip.component';
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const TITLE_MAX = 60;
@@ -29,7 +30,7 @@ export function ticketTitle(thought: string): string {
 @Component({
   selector: 'hmx-plan-dialog',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ChatPaneComponent, ClaudeMarkComponent, PlanCardComponent, PlanStagesComponent],
+  imports: [ChatPaneComponent, ClaudeMarkComponent, PlanCardComponent, PlanStagesComponent, ScreenshotStripComponent],
   host: { '(keydown)': 'onKey($event)' },
   template: `
     <div class="head">
@@ -47,8 +48,9 @@ export function ticketTitle(thought: string): string {
         <textarea
           #ask rows="3" aria-label="New ticket" spellcheck="false" [value]="thought()" [disabled]="busy()"
           placeholder="What are you thinking? Claude reads the code, talks it through with you, and writes the plan."
-          (input)="setThought($any($event.target).value)" (keydown)="onAskKey($event)"
+          (input)="setThought($any($event.target).value)" (keydown)="onAskKey($event)" (paste)="strip()?.paste($event)"
         ></textarea>
+        <hmx-screenshot-strip [screenshots]="shots()" (screenshotsChange)="setShots($event)" />
       </div>
       @if (error(); as e) { <div class="err" role="alert">{{ e }}</div> }
       <div class="rows">
@@ -81,8 +83,8 @@ export function ticketTitle(thought: string): string {
     .ttl { font-weight: 500; color: var(--text-2); }
     .sp { flex: 1; }
     .chip { font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
-    .ask { display: flex; padding: 0 16px 12px; }
-    textarea { flex: 1; min-height: 60px; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: calc(14px * var(--text-scale, 1)); line-height: 1.45; }
+    .ask { display: flex; flex-direction: column; gap: 4px; padding: 0 16px 12px; }
+    textarea { flex: none; min-height: 60px; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: calc(14px * var(--text-scale, 1)); line-height: 1.45; }
     textarea::placeholder { color: var(--text-3); }
     .err { padding: 0 16px 8px; color: var(--danger); font-size: calc(12px * var(--text-scale, 1)); }
     .rows { padding: 6px; border-top: 1px solid var(--hairline); }
@@ -118,6 +120,9 @@ export class PlanDialogComponent {
   protected readonly queued = signal('');
   /** What was typed before Enter lives in the draft, so Esc keeps it. */
   protected readonly thought = computed(() => this.board.draft(this.workspaceId()).description);
+  /** The screenshots picked or pasted on the first prompt; they live in the draft too. */
+  protected readonly shots = computed(() => this.board.draft(this.workspaceId()).screenshots);
+  protected readonly strip = viewChild(ScreenshotStripComponent);
   private readonly detail = signal<TicketDetailDto | null>(null);
   protected readonly subtasks = signal<TicketDto[]>([]);
   private readonly opened = signal<string | null>(null);
@@ -160,6 +165,10 @@ export class PlanDialogComponent {
 
   protected setThought(v: string): void {
     this.board.patchDraft(this.workspaceId(), { description: v });
+  }
+
+  protected setShots(screenshots: string[]): void {
+    this.board.patchDraft(this.workspaceId(), { screenshots });
   }
 
   private async load(id: number | null): Promise<void> {
@@ -244,7 +253,7 @@ export class PlanDialogComponent {
     try {
       const t = await this.api.ticketCreate(ws, ticketTitle(thought), thought, '', this.board.draft(ws).screenshots, true, 'task');
       // Parked (draft) so auto-start never takes it; the planner opens from load() once planTicket is set.
-      this.board.patchDraft(ws, { planTicket: t.id });
+      this.board.patchDraft(ws, { planTicket: t.id, screenshots: [] });
       this.setThought('');
     } catch (e) {
       this.error.set(errText(e));
