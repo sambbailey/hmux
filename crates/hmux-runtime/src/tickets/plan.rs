@@ -175,50 +175,66 @@ fn lexical_join(root: &Path, p: &str) -> PathBuf {
 /// must exist, `new_files` need only an existing parent folder. Errors name
 /// the step (1-based, in order) and the path as the planner wrote it.
 pub fn ground_steps(root: &Path, steps: &[StepInput]) -> Result<()> {
-    let root = root.canonicalize()?;
     for (i, s) in steps.iter().enumerate() {
-        let n = i + 1;
-        let outside = |p: &str| anyhow!("step {n}: {p} is outside the project");
-        let missing = |p: &str| {
-            anyhow!(
-                "step {n}: {p} does not exist in the project; read the code and use a real path, or mark it new"
-            )
-        };
-        for p in s.files.iter().chain(&s.new_files) {
-            let joined = lexical_join(&root, p);
-            if !joined.starts_with(&root) {
-                return Err(outside(p));
+        ground_step(root, i + 1, s)?;
+    }
+    Ok(())
+}
+
+/// `ground_steps` for the one step `s`, numbered `n` in error messages.
+fn ground_step(root: &Path, n: usize, s: &StepInput) -> Result<()> {
+    let root = root.canonicalize()?;
+    let outside = |p: &str| anyhow!("step {n}: {p} is outside the project");
+    let missing = |p: &str| {
+        anyhow!(
+            "step {n}: {p} does not exist in the project; read the code and use a real path, or mark it new"
+        )
+    };
+    for p in s.files.iter().chain(&s.new_files) {
+        let joined = lexical_join(&root, p);
+        if !joined.starts_with(&root) {
+            return Err(outside(p));
+        }
+        // The project folder itself ("" or ".") is not a file.
+        if joined == root {
+            return Err(missing(p));
+        }
+        let is_new = s.new_files.contains(p);
+        match joined.canonicalize() {
+            // Resolves symlinks: one pointing out of the project is outside.
+            Ok(real) if real.starts_with(&root) => {}
+            Ok(_) => return Err(outside(p)),
+            // A dangling symlink: judge it by where it points.
+            Err(_) if joined.symlink_metadata().is_ok_and(|m| m.is_symlink()) => {
+                let to = std::fs::read_link(&joined)?;
+                let base = joined.parent().unwrap_or(&root);
+                let target = lexical_join(base, &to.to_string_lossy());
+                return Err(if target.starts_with(&root) {
+                    missing(p)
+                } else {
+                    outside(p)
+                });
             }
-            // The project folder itself ("" or ".") is not a file.
-            if joined == root {
-                return Err(missing(p));
-            }
-            let is_new = s.new_files.contains(p);
-            match joined.canonicalize() {
-                // Resolves symlinks: one pointing out of the project is outside.
-                Ok(real) if real.starts_with(&root) => {}
-                Ok(_) => return Err(outside(p)),
-                // A dangling symlink: judge it by where it points.
-                Err(_) if joined.symlink_metadata().is_ok_and(|m| m.is_symlink()) => {
-                    let to = std::fs::read_link(&joined)?;
-                    let base = joined.parent().unwrap_or(&root);
-                    let target = lexical_join(base, &to.to_string_lossy());
-                    return Err(if target.starts_with(&root) {
-                        missing(p)
-                    } else {
-                        outside(p)
-                    });
+            Err(_) if is_new => {
+                let parent = joined.parent().ok_or_else(|| missing(p))?;
+                match parent.canonicalize() {
+                    Ok(real) if real.starts_with(&root) => {}
+                    Ok(_) => return Err(outside(p)),
+                    Err(_) => return Err(missing(p)),
                 }
-                Err(_) if is_new => {
-                    let parent = joined.parent().ok_or_else(|| missing(p))?;
-                    match parent.canonicalize() {
-                        Ok(real) if real.starts_with(&root) => {}
-                        Ok(_) => return Err(outside(p)),
-                        Err(_) => return Err(missing(p)),
-                    }
-                }
-                Err(_) => return Err(missing(p)),
             }
+            Err(_) => return Err(missing(p)),
+        }
+    }
+    Ok(())
+}
+
+/// A step's `sub` must be a sub-task of ticket `id`.
+fn check_sub(eng: &TicketEngine, project: &str, id: u32, n: usize, sub: Option<u32>) -> Result<()> {
+    if let Some(sub) = sub {
+        let child = eng.with_db(|db| db.ticket(project, sub))?;
+        if child.and_then(|c| c.parent_id) != Some(id) {
+            bail!("step {n}: T-{sub} is not a sub-task of T-{id}");
         }
     }
     Ok(())
@@ -268,12 +284,7 @@ pub fn plan_save_steps(
         .ok_or_else(|| anyhow!("no folder for this project"))?;
     ground_steps(&root, &steps)?;
     for (i, s) in steps.iter().enumerate() {
-        if let Some(sub) = s.sub {
-            let child = eng.with_db(|db| db.ticket(project, sub))?;
-            if child.and_then(|c| c.parent_id) != Some(id) {
-                bail!("step {}: T-{sub} is not a sub-task of T-{id}", i + 1);
-            }
-        }
+        check_sub(eng, project, id, i + 1, s.sub)?;
     }
     let after: Vec<PlanStep> = steps
         .into_iter()
@@ -308,6 +319,164 @@ pub fn plan_save_steps(
     })?;
     eng.after(project);
     last_event(eng, project, id, "plan_steps")
+}
+
+/// The fields of one step to change; unset fields keep their value.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct StepPatch {
+    pub title: Option<String>,
+    pub files: Option<Vec<String>>,
+    pub new_files: Option<Vec<String>>,
+    pub change: Option<String>,
+    pub check: Option<String>,
+    pub sub: Option<u32>,
+}
+
+fn no_step(n: u32, plan: &[PlanStep]) -> anyhow::Error {
+    anyhow!("no step {n}; the plan has {} steps", plan.len())
+}
+
+fn as_input(s: &PlanStep) -> StepInput {
+    StepInput {
+        title: s.title.clone(),
+        files: s.files.clone(),
+        new_files: s.new_files.clone(),
+        change: s.change.clone(),
+        check: s.check.clone(),
+        sub: s.sub,
+    }
+}
+
+/// Renumber 1..N and reset every step to Todo.
+fn renumber(steps: Vec<PlanStep>) -> Vec<PlanStep> {
+    steps
+        .into_iter()
+        .enumerate()
+        .map(|(i, s)| PlanStep {
+            n: i as u32 + 1,
+            status: StepStatus::Todo,
+            note: String::new(),
+            ..s
+        })
+        .collect()
+}
+
+/// Apply one single-step edit. `edit` turns the current plan into the new one
+/// and names the touched step (1-based), which alone is checked against the
+/// project's files and sub-tasks. Returns the `plan_steps` event id.
+fn edit_steps(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    edit: impl Fn(&[PlanStep]) -> Result<(Vec<PlanStep>, Option<usize>)>,
+) -> Result<i64> {
+    let t = eng
+        .with_db(|db| db.ticket(project, id))?
+        .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+    require_backlog(&t)?;
+    let (next, touched) = edit(&t.plan)?;
+    if let Some(i) = touched {
+        let root = eng
+            .host()
+            .project_dir(project)
+            .ok_or_else(|| anyhow!("no folder for this project"))?;
+        let s = as_input(&next[i]);
+        ground_step(&root, i + 1, &s)?;
+        check_sub(eng, project, id, i + 1, s.sub)?;
+    }
+    let now = eng.host().now_ms();
+    eng.with_db(|db| {
+        // Re-read under the lock: the ticket may have changed meanwhile.
+        let t = db
+            .ticket(project, id)?
+            .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        require_backlog(&t)?;
+        let after = renumber(edit(&t.plan)?.0);
+        db.set_plan(project, id, &after)?;
+        db.add_event(
+            project,
+            id,
+            "plan_steps",
+            &json!({"before": t.plan, "after": after}),
+            now,
+        )
+    })?;
+    eng.after(project);
+    last_event(eng, project, id, "plan_steps")
+}
+
+/// Insert `step` after step `after` (0 = first). Returns the `plan_steps` event id.
+pub fn plan_add_step(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    after: u32,
+    step: StepInput,
+) -> Result<i64> {
+    edit_steps(eng, project, id, |plan| {
+        if after as usize > plan.len() {
+            return Err(no_step(after, plan));
+        }
+        let at = after as usize;
+        let mut next = plan.to_vec();
+        next.insert(
+            at,
+            PlanStep {
+                n: 0,
+                title: step.title.clone(),
+                files: step.files.clone(),
+                new_files: step.new_files.clone(),
+                change: step.change.clone(),
+                check: step.check.clone(),
+                sub: step.sub,
+                status: StepStatus::Todo,
+                note: String::new(),
+            },
+        );
+        Ok((next, Some(at)))
+    })
+}
+
+/// Change only the given fields of step `n`. Returns the `plan_steps` event id.
+pub fn plan_update_step(
+    eng: &TicketEngine,
+    project: &str,
+    id: u32,
+    n: u32,
+    patch: StepPatch,
+) -> Result<i64> {
+    edit_steps(eng, project, id, |plan| {
+        let i = (n as usize)
+            .checked_sub(1)
+            .filter(|&i| i < plan.len())
+            .ok_or_else(|| no_step(n, plan))?;
+        let mut next = plan.to_vec();
+        let s = &mut next[i];
+        let p = patch.clone();
+        s.title = p.title.unwrap_or_else(|| s.title.clone());
+        s.files = p.files.unwrap_or_else(|| s.files.clone());
+        s.new_files = p.new_files.unwrap_or_else(|| s.new_files.clone());
+        s.change = p.change.unwrap_or_else(|| s.change.clone());
+        s.check = p.check.unwrap_or_else(|| s.check.clone());
+        s.sub = p.sub.or(s.sub);
+        Ok((next, Some(i)))
+    })
+}
+
+/// Remove step `n`, refusing to empty the plan. Returns the `plan_steps` event id.
+pub fn plan_remove_step(eng: &TicketEngine, project: &str, id: u32, n: u32) -> Result<i64> {
+    edit_steps(eng, project, id, |plan| {
+        let i = (n as usize)
+            .checked_sub(1)
+            .filter(|&i| i < plan.len())
+            .ok_or_else(|| no_step(n, plan))?;
+        if plan.len() == 1 {
+            bail!("step {n} is the only step; use plan_save_steps to replace the plan");
+        }
+        let mut next = plan.to_vec();
+        next.remove(i);
+        Ok((next, None))
+    })
 }
 
 /// Reverse one planner edit (`plan_edit` or `plan_subtask`) on a ticket.
