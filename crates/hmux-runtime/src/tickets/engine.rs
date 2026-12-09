@@ -71,6 +71,8 @@ pub(super) struct Inner {
     pub(super) signal: (Mutex<Signal>, Condvar),
     /// Serialises `schedule` so concurrent callers cannot overshoot the cap.
     pub(super) sched: Mutex<()>,
+    /// Serialises `ticket_plan_open`, so two callers never create two planners.
+    pub(super) plan_open: Mutex<()>,
     /// Epics whose reset cascade is running. Their sub-tasks do not start
     /// meanwhile, so the cascade needs no lock held across host calls.
     pub(super) resetting: Mutex<HashSet<(String, u32)>>,
@@ -147,6 +149,7 @@ impl TicketEngine {
                 perms: Mutex::new((0, HashMap::new())),
                 signal: (Mutex::new(Signal::default()), Condvar::new()),
                 sched: Mutex::new(()),
+                plan_open: Mutex::new(()),
                 resetting: Mutex::new(HashSet::new()),
                 rsched: Mutex::new(()),
                 confirms: Confirms::default(),
@@ -362,6 +365,11 @@ impl TicketEngine {
         // An epic is never a sub-task, so its label is its id.
         let epic_label = format!("T-{id}");
         for k in &kids {
+            // A sub-task already in Backlog (queued, approved) takes no reset
+            // transition, but its copied steps are just as stale.
+            if k.state == TicketState::Backlog {
+                self.with_db(|db| super::plan::reset_plan(db, project, k.id))?;
+            }
             let input = if k.state == TicketState::Done {
                 // An archived Done sub-task must come back to the board, or
                 // the epic could never finish.
@@ -509,7 +517,7 @@ impl TicketEngine {
                     run_update = Some(r2);
                 }
             }
-            let new = db.transition_with_run(
+            let mut new = db.transition_with_run(
                 project,
                 id,
                 |t| {
@@ -538,6 +546,14 @@ impl TicketEngine {
                 && new.blocked_reason.as_deref().map(block_kind) == Some(BLOCK_ASK);
             if new.plan_change.is_some() && !asking {
                 db.set_plan_change(project, id, None)?;
+            }
+            // A reset is "rethink this": planning unlocks and the owner approves
+            // again, so nothing of the discarded run's progress may carry over.
+            if new.state == TicketState::Backlog && prev.state != TicketState::Backlog {
+                super::plan::reset_plan(&mut db, project, id)?;
+                new = db
+                    .ticket(project, id)?
+                    .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
             }
             (prev, new, run, step)
         };
@@ -687,7 +703,12 @@ impl TicketEngine {
         let release_chat = cfg.agent_ticket_mode == AgentTicketMode::Auto;
         for t in tickets.iter().filter(|t| {
             let parked = t.proposed && !(release_chat && t.created_by == CreatedBy::Chat);
-            t.state == TicketState::Backlog && !parked && !super::is_waiting(t, &tickets)
+            // A plan the owner has not approved is not the scheduler's to start.
+            let unapproved = !t.plan.is_empty() && t.plan_approved_ms.is_none();
+            t.state == TicketState::Backlog
+                && !parked
+                && !unapproved
+                && !super::is_waiting(t, &tickets)
         }) {
             let is_epic = t.kind == TicketKind::Epic;
             if is_epic {

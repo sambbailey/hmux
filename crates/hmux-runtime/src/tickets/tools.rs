@@ -410,6 +410,11 @@ impl TicketEngine {
                     cfg.max_created_per_run
                 )));
             }
+            // An approved epic builds only what its plan covers: a sub-task the
+            // lead adds has no steps, so it waits parked for the owner.
+            let approved = db
+                .ticket(project, id)?
+                .is_some_and(|e| e.plan_approved_ms.is_some());
             let t = db.create_ticket(
                 project,
                 NewTicket {
@@ -417,7 +422,7 @@ impl TicketEngine {
                     description: arg(args, "description").trim().to_string(),
                     acceptance: arg(args, "acceptance").trim().to_string(),
                     created_by: CreatedBy::Ticket(id),
-                    proposed: false,
+                    proposed: approved,
                     screenshots: Vec::new(),
                     starts_after: after,
                     kind: TicketKind::Task,
@@ -427,7 +432,14 @@ impl TicketEngine {
             )?;
             r.created_count += 1;
             db.update_run(&r)?;
-            Ok::<_, anyhow::Error>(Ok(t.label()))
+            Ok::<_, anyhow::Error>(Ok(if approved {
+                format!(
+                    "{} (parked: this epic follows an approved plan, so the owner must plan and approve it before it starts)",
+                    t.label()
+                )
+            } else {
+                t.label()
+            }))
         });
         let label = created.map_err(|e| e.to_string())??;
         self.after(project);

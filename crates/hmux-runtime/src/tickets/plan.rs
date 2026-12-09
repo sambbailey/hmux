@@ -447,6 +447,8 @@ pub fn planning_notes(lines: &[(bool, String)], cap: usize) -> String {
 
 /// Open (or reuse) a Backlog ticket's planning chat. Returns its agent id.
 pub fn ticket_plan_open(eng: &TicketEngine, project: &str, id: u32) -> Result<String> {
+    // One at a time: a second caller finds the first one's planner and reuses it.
+    let _open = super::engine::lock(&eng.inner.plan_open);
     let t = eng
         .with_db(|db| db.ticket(project, id))?
         .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
@@ -482,6 +484,34 @@ pub fn ticket_plan_open(eng: &TicketEngine, project: &str, id: u32) -> Result<St
     Ok(agent)
 }
 
+/// Back to an unapproved plan: every step `todo` with no notes, no open plan
+/// change, no approval. The plan text stays so the owner can revise or approve it.
+pub(super) fn reset_plan(db: &mut super::db::Db, project: &str, id: u32) -> Result<()> {
+    let t = db
+        .ticket(project, id)?
+        .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+    if !t.plan.is_empty() {
+        let plan: Vec<PlanStep> = t
+            .plan
+            .into_iter()
+            .map(|s| PlanStep {
+                status: StepStatus::Todo,
+                note: String::new(),
+                ..s
+            })
+            .collect();
+        db.set_plan(project, id, &plan)?;
+    }
+    db.set_plan_change(project, id, None)?;
+    if t.plan_approved_ms.is_some() {
+        db.transition(project, id, |t| {
+            t.plan_approved_ms = None;
+            Ok(vec![])
+        })?;
+    }
+    Ok(())
+}
+
 /// Approve a Backlog ticket's plan and start it. An epic's steps are copied
 /// onto their sub-tasks (keeping the plan-wide step numbers) so each sub-task
 /// builds from its own steps. Returns what `ticket_start` returned.
@@ -498,11 +528,16 @@ pub fn ticket_plan_approve(eng: &TicketEngine, project: &str, id: u32) -> Result
         approve_plan(db, project, &t, now)?;
         db.plan_agent(project, id)
     })?;
-    eng.after(project);
     if let Some(p) = planner {
         eng.host().stop_agent(&p);
     }
-    super::commands::ticket_start(eng, project, id)
+    // No scheduling pass between the approval and the start: the scheduler
+    // would start it first and the start below would then be refused.
+    let started = super::commands::ticket_start(eng, project, id);
+    if started.is_err() {
+        eng.host().board_changed(project);
+    }
+    started
 }
 
 /// Validate the plan and record the approval. On a retry the sub-tasks are
@@ -522,6 +557,17 @@ fn approve_plan(db: &mut super::db::Db, project: &str, t: &Ticket, now: u64) -> 
             if !kids.iter().any(|k| k.id == sub) {
                 bail!("step {}: sub-task T-{sub} no longer exists", s.n);
             }
+        }
+    }
+    // Refused before the approval is recorded, which would lock the plan with
+    // nothing for the owner to build from.
+    if t.kind == TicketKind::Epic && kids.is_empty() {
+        bail!("Add sub-tasks first");
+    }
+    // Before any write: a sub-task with no steps would build with no plan.
+    for k in &kids {
+        if k.state != TicketState::Done && !t.plan.iter().any(|s| s.sub == Some(k.id)) {
+            bail!("step plan has nothing for T-{}", k.id);
         }
     }
     for k in &kids {

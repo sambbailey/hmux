@@ -2193,3 +2193,50 @@ fn reviewer_with_custom_template_gets_the_plan_appended() {
     assert!(p.contains("1. Build part A"), "{p}");
     assert!(p.contains("Not marked done"), "{p}");
 }
+
+#[test]
+fn epic_add_subtask_in_an_approved_epic_is_parked() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng
+        .with_db(|db| {
+            db.transition(P, 1, |t| {
+                t.plan_approved_ms = Some(1);
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    let out = ecall(&e, "epic_add_subtask", json!({"title": "Extra"})).unwrap();
+    assert!(out.starts_with("T-1.3"), "{out}");
+    assert!(out.contains("owner must plan and approve"), "{out}");
+    let t = ticket(&e, 4);
+    assert!(t.proposed, "parked, so the scheduler never starts it");
+    assert_eq!(t.state, TicketState::Backlog);
+}
+
+mod plan_open_race {
+    use super::*;
+    use crate::tickets::plan::ticket_plan_open;
+
+    #[test]
+    fn concurrent_opens_share_one_planner() {
+        let Some(e) = env_with(json!({"auto_start": false}), true) else {
+            return;
+        };
+        let agents: Vec<String> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..4)
+                .map(|_| s.spawn(|| ticket_plan_open(&e.eng, P, 1).unwrap()))
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert!(agents.iter().all(|a| a == &agents[0]), "{agents:?}");
+        let tabs = e
+            .host
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, HostCall::CreatePlannerTab { .. }))
+            .count();
+        assert_eq!(tabs, 1);
+    }
+}
