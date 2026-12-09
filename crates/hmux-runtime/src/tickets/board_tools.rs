@@ -119,17 +119,6 @@ fn ticket_line(t: &TicketDto) -> String {
     line
 }
 
-/// A sub-task under its epic: `T-90.1 (T-93) [state] title`.
-fn subtask_line(t: &TicketDto) -> String {
-    let label = match (t.parent_id, t.subtask_index) {
-        (Some(p), Some(i)) => format!("T-{p}.{i} (T-{})", t.id),
-        _ => format!("T-{}", t.id),
-    };
-    let rest = ticket_line(t);
-    let rest = rest.strip_prefix(&format!("T-{} ", t.id)).unwrap_or(&rest);
-    format!("{label} {rest}")
-}
-
 /// "Column name" for a target state, from the board's column names.
 fn column_name(columns: &[String], to: TicketState) -> String {
     columns
@@ -305,7 +294,7 @@ impl TicketEngine {
                     .iter()
                     .filter_map(|id| b.tickets.iter().find(|k| k.id == *id))
                 {
-                    out.push_str(&format!("    {}\n", subtask_line(k)));
+                    out.push_str(&format!("    {}\n", ticket_line(k)));
                 }
             }
             if hidden > 0 {

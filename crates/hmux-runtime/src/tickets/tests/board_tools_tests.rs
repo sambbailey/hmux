@@ -818,8 +818,8 @@ fn board_list_nests_children() {
     .unwrap();
     let out = call(&e, "board_list", json!({})).unwrap();
     let epic = out.find("\n  T-1 [backlog] Big").expect(&out);
-    let a = out.find("\n    T-1.1 (T-3) [backlog] Part A").expect(&out);
-    let b = out.find("\n    T-1.2 (T-4) [backlog] Part B").expect(&out);
+    let a = out.find("\n    T-3 [backlog] Part A").expect(&out);
+    let b = out.find("\n    T-4 [backlog] Part B").expect(&out);
     assert!(epic < a && a < b, "{out}");
     // Sub-tasks are listed once, under their epic, and the column counts top-level cards.
     assert_eq!(out.matches("Part A").count(), 1, "{out}");
