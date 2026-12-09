@@ -1549,3 +1549,26 @@ describe('picker shortcuts', () => {
     expect(t.open).toHaveBeenCalledWith('model');
   });
 });
+
+describe('ChatPaneComponent ticket ask', () => {
+  const ask = { workspaceId: 'w1', id: 4, question: 'Approve the mock?', detail: 'Background', file: 'docs/m.html', approval: true };
+
+  it('shows_the_open_question_with_approve_and_request_changes', async () => {
+    const ticketAnswer = vi.fn().mockResolvedValue(undefined);
+    const t = setup({ type: 'running' }, [], { ticketOpenAsk: vi.fn().mockResolvedValue(ask), ticketAnswer, onBoardChanged: vi.fn(() => Promise.resolve(() => {})) });
+    await flush(t.f);
+    const card = q(t.el, 'hmx-needs-you')!;
+    expect(card.textContent).toContain('Approve the mock?');
+    expect(card.textContent).toContain('Details');
+    qa(card, 'button').find((b) => b.textContent!.trim() === 'Approve')!.click();
+    expect(ticketAnswer).toHaveBeenCalledWith('w1', 4, 'Approved. Go ahead.');
+    await flush(t.f);
+    expect(q(t.el, 'hmx-needs-you')).toBeNull();
+  });
+
+  it('shows_nothing_without_an_open_question', async () => {
+    const t = setup({ type: 'running' }, [], { ticketOpenAsk: vi.fn().mockResolvedValue(null), onBoardChanged: vi.fn(() => Promise.resolve(() => {})) });
+    await flush(t.f);
+    expect(q(t.el, 'hmx-needs-you')).toBeNull();
+  });
+});

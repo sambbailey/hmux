@@ -18,10 +18,12 @@ import {
   viewChild,
 } from '@angular/core';
 import { BoardService } from './board/board.service';
-import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, PermissionOption, QuestionContent } from './api.service';
+import { AcpCommand, AcpConfigOption, AcpQueued, AcpTabState, AgentDto, AuthStatus, ChatBlock, HmuxApi, OpenAskDto, PermissionOption, QuestionContent } from './api.service';
 import { QuestionCardComponent } from './question-card.component';
 import { BoardConfirmCardComponent } from './board/board-confirm-card.component';
 import { BoardConfirmService } from './board/board-confirm.service';
+import { AgentAskService } from './board/agent-ask.service';
+import { NeedsYouComponent } from './board/needs-you.component';
 import { ClaudeActionId, actionsMenu, lockAccountRows, slashMenu } from './claude-actions';
 import { ChatFooterComponent } from './chat-footer.component';
 import { PickerCategory } from './picker-cycle';
@@ -73,7 +75,7 @@ export class ChatDrafts {
   selector: 'hmx-chat-pane',
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '(window:focus)': 'checkCursorLogin()', '(keydown)': 'onPaneKey($event)' },
-  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, BoardConfirmCardComponent],
+  imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, BoardConfirmCardComponent, NeedsYouComponent],
   template: `
     @if (!cursor() && !embedded()) {
     <button
@@ -165,6 +167,10 @@ export class ChatDrafts {
       }
       @for (c of confirms(); track c.id) {
         <hmx-board-confirm-card [confirm]="c" [error]="confirmErrors()[c.id] ?? null" (decide)="decideConfirm(c.id, $event)" />
+      }
+      @if (ticketAsk(); as a) {
+        <hmx-needs-you class="ticket-ask" [question]="a.question" [detail]="a.detail" [file]="a.file" [approval]="a.approval" [error]="askError()"
+          (answer)="answerTicketAsk(a, $event)" (open)="openAskFile(a)" />
       }
       @if (question(); as qc) {
         <hmx-question-card [card]="qc" (answer)="answerQuestion(qc.request_id, $event)" (skip)="skipQuestion(qc.request_id)" />
@@ -343,6 +349,7 @@ export class ChatDrafts {
     .h-text { width: 100%; box-sizing: border-box; resize: vertical; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text); font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); }
     .h-actions { display: flex; gap: 8px; }
     /* Composer */
+    .ticket-ask { margin-bottom: 12px; padding: 0 2px; }
     .composer { flex: none; position: relative; }
     .slash { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 6px; z-index: 5; }
     .box {
@@ -620,6 +627,10 @@ export class ChatPaneComponent implements OnInit {
   private readonly confirmSvc = inject(BoardConfirmService);
   /** Claude's board actions in this tab waiting for Allow/Deny, oldest first. */
   protected readonly confirms = computed(() => this.confirmSvc.forAgent(this.agent().id)());
+  private readonly askSvc = inject(AgentAskService);
+  /** The ticket question this tab's agent is waiting on (a `ticket_ask`), if any. */
+  protected readonly ticketAsk = computed(() => this.askSvc.forAgent(this.agent().id)());
+  protected readonly askError = signal('');
   /** Why answering a confirm failed, by confirm id. */
   protected readonly confirmErrors = signal<Record<number, string>>({});
   private readonly drafts = inject(ChatDrafts);
@@ -1211,6 +1222,19 @@ export class ChatPaneComponent implements OnInit {
     this.confirmSvc.respond(id, allow).catch((e: unknown) => {
       this.confirmErrors.update((all) => ({ ...all, [id]: typeof e === 'string' ? e : e instanceof Error ? e.message : 'Could not answer.' }));
     });
+  }
+
+  protected answerTicketAsk(a: OpenAskDto, text: string): void {
+    this.askError.set('');
+    this.api.ticketAnswer(a.workspaceId, a.id, text).then(
+      () => this.askSvc.clear(this.agent().id),
+      (e: unknown) => this.askError.set(typeof e === 'string' ? e : e instanceof Error ? e.message : 'Could not answer.'),
+    );
+  }
+
+  protected openAskFile(a: OpenAskDto): void {
+    this.askError.set('');
+    if (a.file) this.api.ticketOpenFile(a.workspaceId, a.id, a.file).catch((e: unknown) => this.askError.set(typeof e === 'string' ? e : e instanceof Error ? e.message : 'Could not open the file.'));
   }
 
   protected answerQuestion(requestId: string, content: QuestionContent): void {

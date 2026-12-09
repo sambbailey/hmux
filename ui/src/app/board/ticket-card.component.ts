@@ -50,7 +50,7 @@ export function ticketLabel(t: Pick<TicketDto, 'id' | 'parentId' | 'subtaskIndex
     </div>
     @if (ticket().naming) { <div class="title naming" [title]="ticket().title">Naming…</div> } @else { <div class="title">{{ ticket().title }}</div> }
     @if (ticket().state === 'blocked') {
-      <div class="line needs">Needs you{{ ticket().blockedDetail ? ' — ' + ticket().blockedDetail : '' }}</div>
+      <div class="line needs" [title]="ticket().blockedDetail ?? ''">Needs you@if (ticket().blockedDetail; as d) { — <span class="ask">{{ d }}</span> }</div>
     } @else if (ticket().state === 'review' && ticket().reviewQueuePosition; as q) {
       <div class="line reviewing queued">In review queue · #{{ q }}</div>
     } @else if (reviewing()) {
@@ -84,7 +84,8 @@ export function ticketLabel(t: Pick<TicketDto, 'id' | 'parentId' | 'subtaskIndex
     .title.naming { color: var(--text-3); }
     .title { color: var(--text); line-height: 1.4; overflow-wrap: anywhere; }
     .line { color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .needs { color: var(--st-needs-you); }
+    .needs { color: var(--st-needs-you); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
+    .needs .ask { color: var(--text-2); }
     .reviewing { color: var(--st-running); }
     .err { color: var(--danger); }
   `,
