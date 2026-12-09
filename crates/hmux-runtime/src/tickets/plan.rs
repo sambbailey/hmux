@@ -487,7 +487,7 @@ pub fn ticket_plan_open(eng: &TicketEngine, project: &str, id: u32) -> Result<St
 /// builds from its own steps. Returns what `ticket_start` returned.
 ///
 /// Safe to repeat: when the start fails or the ticket is queued, the approval
-/// stays and a second call only retries the start.
+/// stays and a second call re-checks the sub-tasks and retries the start.
 pub fn ticket_plan_approve(eng: &TicketEngine, project: &str, id: u32) -> Result<StartOutcome> {
     let now = eng.host().now_ms();
     let planner = eng.with_db(|db| {
@@ -495,9 +495,7 @@ pub fn ticket_plan_approve(eng: &TicketEngine, project: &str, id: u32) -> Result
             .ticket(project, id)?
             .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
         require_backlog_state(&t)?;
-        if t.plan_approved_ms.is_none() {
-            approve_plan(db, project, &t, now)?;
-        }
+        approve_plan(db, project, &t, now)?;
         db.plan_agent(project, id)
     })?;
     eng.after(project);
@@ -507,7 +505,9 @@ pub fn ticket_plan_approve(eng: &TicketEngine, project: &str, id: u32) -> Result
     super::commands::ticket_start(eng, project, id)
 }
 
-/// Validate the plan and record the approval (first approval only).
+/// Validate the plan and record the approval. On a retry the sub-tasks are
+/// checked again and any still without their steps get them; nothing already
+/// approved is written twice.
 fn approve_plan(db: &mut super::db::Db, project: &str, t: &Ticket, now: u64) -> Result<()> {
     let id = t.id;
     if t.design.trim().is_empty() {
@@ -531,7 +531,7 @@ fn approve_plan(db: &mut super::db::Db, project: &str, t: &Ticket, now: u64) -> 
             .filter(|s| s.sub == Some(k.id))
             .cloned()
             .collect();
-        if own.is_empty() {
+        if own.is_empty() || k.plan_approved_ms.is_some() {
             continue;
         }
         db.set_plan(project, k.id, &own)?;
@@ -543,6 +543,9 @@ fn approve_plan(db: &mut super::db::Db, project: &str, t: &Ticket, now: u64) -> 
                 json!({"steps": own.len()}),
             )])
         })?;
+    }
+    if t.plan_approved_ms.is_some() {
+        return Ok(());
     }
     let steps = t.plan.len();
     db.transition(project, id, |t| {

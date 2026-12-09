@@ -1740,4 +1740,54 @@ mod plan_steps {
         assert_eq!(err.to_string(), want);
         assert_eq!(get(&eng, id).design, "the design");
     }
+
+    #[test]
+    fn approve_retry_rechecks_subtasks() {
+        use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
+        let (eng, _fake, _wt, _d, id) = setup_fake(json!({}));
+        let (sub, _) = plan_add_subtask(&eng, P, id, "s".into(), "".into(), "".into()).unwrap();
+        plan_save_design(&eng, P, id, "d".into()).unwrap();
+        let mut own = step("own", &["src/a.rs"], &[]);
+        own.sub = Some(sub);
+        plan_save_steps(&eng, P, id, vec![own]).unwrap();
+        // The state a failed first attempt leaves: approved, still Backlog,
+        // the sub-task never got its steps.
+        eng.with_db(|db| {
+            db.transition(P, id, |t| {
+                t.plan_approved_ms = Some(1);
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+        // Retry copies the steps to the sub-task that still lacks them.
+        ticket_plan_approve(&eng, P, id).unwrap();
+        assert_eq!(get(&eng, sub).plan.len(), 1);
+        assert!(get(&eng, sub).plan_approved_ms.is_some());
+        assert_eq!(approvals(&eng, sub), 1);
+    }
+
+    #[test]
+    fn approve_retry_refuses_a_deleted_subtask() {
+        use crate::tickets::plan::{plan_add_subtask, ticket_plan_approve};
+        let (eng, _fake, _wt, _d, id) = setup_fake(json!({}));
+        let (sub, _) = plan_add_subtask(&eng, P, id, "s".into(), "".into(), "".into()).unwrap();
+        plan_save_design(&eng, P, id, "d".into()).unwrap();
+        let mut own = step("own", &["src/a.rs"], &[]);
+        own.sub = Some(sub);
+        plan_save_steps(&eng, P, id, vec![own]).unwrap();
+        eng.with_db(|db| {
+            db.transition(P, id, |t| {
+                t.plan_approved_ms = Some(1);
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+        eng.delete(P, sub).unwrap();
+        let err = ticket_plan_approve(&eng, P, id).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("step 1: sub-task T-{sub} no longer exists")
+        );
+        assert_eq!(get(&eng, id).state, TicketState::Backlog);
+    }
 }
