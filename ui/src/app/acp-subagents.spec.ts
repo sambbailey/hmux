@@ -20,6 +20,12 @@ const dto = (id: string, over: Partial<AcpSubagentDto> = {}): AcpSubagentDto => 
 describe('acp subagent tabs', () => {
   const agents = [ag('a'), ag('b'), ag('s1', 'a'), ag('c'), ag('s2', 'a')];
 
+  it('a ticket planning chat is never a tab of its own', () => {
+    const withPlanner = [ag('a'), { ...ag('p'), planOf: 'T-9' }, ag('b')];
+    expect(topLevel(withPlanner).map((a) => a.id)).toEqual(['a', 'b']);
+    expect(orderTabs(withPlanner).map((a) => a.id)).toEqual(['a', 'b']);
+  });
+
   it('orderTabs puts subagents after their lead', () => {
     expect(orderTabs(agents).map((a) => a.id)).toEqual(['a', 's1', 's2', 'b', 'c']);
   });
