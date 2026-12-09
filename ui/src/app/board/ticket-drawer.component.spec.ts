@@ -549,6 +549,18 @@ describe('TicketDrawerComponent', () => {
       expect(el.getAttribute('data-plan')).toBe('open');
     });
 
+    it('pressing cmd-J twice quickly opens one planner', async () => {
+      const { f, el, api } = await setup(ticket({ state: 'backlog', agentId: null, branch: null }));
+      let done!: (v: string) => void;
+      (api as any).ticketPlanOpen = vi.fn(() => new Promise<string>((r) => (done = r)));
+      const j = () => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', code: 'KeyJ', metaKey: true, bubbles: true }));
+      j();
+      j();
+      done('pl');
+      await flush(f);
+      expect((api as any).ticketPlanOpen).toHaveBeenCalledTimes(1);
+    });
+
     it('a started ticket with no planning chat has no button', async () => {
       const { el } = await setup(ticket());
       expect(planBtn(el)).toBeUndefined();

@@ -21,6 +21,14 @@ describe('WorkspaceStore', () => {
     expect(store.workspace()?.id).toBe('w1');
   });
 
+  it('a_planning_chat_is_never_the_agent_to_show', () => {
+    store.workspaces.set([ws('w1', [agent('pl', { planOf: 'T-9' }), agent('a1')], { lastAgentId: 'pl' })]);
+    store.seedLastAgent(store.workspaces()[0]);
+    expect(store.agentFor('w1')).toBe('a1');
+    store.select('pl');
+    expect(store.agentFor('w1')).toBe('a1');
+  });
+
   it('select_remembers_the_agent_as_its_workspaces_last', () => {
     expect(store.agentFor('w1')).toBe('a1');
     store.select('a2');

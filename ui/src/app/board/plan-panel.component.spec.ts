@@ -9,6 +9,7 @@ import { PlanPanelComponent } from './plan-panel.component';
 class StubChat {
   agent = input.required<AgentDto>();
   readOnly = input(false);
+  active = input(true);
 }
 
 function ticket(over: Partial<TicketDto> = {}): TicketDto {
@@ -70,6 +71,17 @@ describe('PlanPanelComponent', () => {
     expect(chat.readOnly()).toBe(true);
     expect(chat.agent().id).toBe('pl');
     expect(el.querySelector('.change button')).toBeNull();
+  });
+
+  it('the chat never becomes the focused or last tab', async () => {
+    const { f } = await setup([]);
+    const chat = f.debugElement.query((d) => d.name === 'hmx-chat-pane').componentInstance as StubChat;
+    expect(chat.active()).toBe(false);
+  });
+
+  it('labels each Undo with what it undoes', async () => {
+    const { el } = await setup([edit(2, text('A'), text('B'))]);
+    expect(el.querySelector('.change button')?.getAttribute('aria-label')).toBe('Undo: Changed title');
   });
 
   it('header says what it is', async () => {

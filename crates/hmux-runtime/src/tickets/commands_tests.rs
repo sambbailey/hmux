@@ -1160,6 +1160,31 @@ mod plan_edits {
     }
 
     #[test]
+    fn undo_of_the_only_subtask_turns_the_epic_back_into_a_task() {
+        let (eng, _wt) = engine(None);
+        let id = backlog(&eng, "Parent");
+        let (_, ev) =
+            plan_add_subtask(&eng, P, id, "Child".into(), String::new(), String::new()).unwrap();
+        ticket_plan_undo(&eng, P, id, ev).unwrap();
+        assert_eq!(get(&eng, id).kind, TicketKind::Task);
+    }
+
+    #[test]
+    fn undo_subtask_refuses_after_hand_edit() {
+        let (eng, _wt) = engine(None);
+        let id = backlog(&eng, "Parent");
+        let (sub, ev) =
+            plan_add_subtask(&eng, P, id, "Child".into(), String::new(), String::new()).unwrap();
+        ticket_update(&eng, P, sub, None, Some("mine".into()), None).unwrap();
+        let err = ticket_plan_undo(&eng, P, id, ev).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("{} changed since; undo it by hand", get(&eng, sub).label())
+        );
+        assert!(eng.with_db(|db| db.ticket(P, sub)).unwrap().is_some());
+    }
+
+    #[test]
     fn undo_twice_refused() {
         let (eng, _wt) = engine(None);
         let id = backlog(&eng, "Old");

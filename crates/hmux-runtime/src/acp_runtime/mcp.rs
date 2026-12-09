@@ -184,6 +184,18 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
             req.id,
         ));
     };
+    // A ticket's planning chat may use its own plan tools and nothing else,
+    // whatever its bridge is asked to forward.
+    if !tool.starts_with("plan_") && rt.ticket_tools().is_some_and(|t| t.is_planner_agent(lead)) {
+        return Some(with_id(
+            Response::err(
+                0,
+                "unsupported",
+                "only the plan tools are available to a planning chat",
+            ),
+            req.id,
+        ));
+    }
     if tool.starts_with("board_") {
         // A top-level chat tab that never worked a ticket, on its own project only.
         let r = match (role, rt.ticket_tools(), rt.workspace_of(lead)) {

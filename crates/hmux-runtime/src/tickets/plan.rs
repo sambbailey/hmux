@@ -96,6 +96,8 @@ pub fn plan_add_subtask(
     if p.kind == TicketKind::Task {
         eng.with_db(|db| db.set_kind(project, parent, TicketKind::Epic))?;
     }
+    let was_task = p.kind == TicketKind::Task;
+    let text = json!({"title": title.trim(), "description": description, "acceptance": acceptance});
     let sub = eng.create(
         project,
         NewTicket {
@@ -111,7 +113,15 @@ pub fn plan_add_subtask(
         },
     )?;
     let now = eng.host().now_ms();
-    eng.with_db(|db| db.add_event(project, parent, "plan_subtask", &json!({"id": sub.id}), now))?;
+    eng.with_db(|db| {
+        db.add_event(
+            project,
+            parent,
+            "plan_subtask",
+            &json!({"id": sub.id, "was_task": was_task, "text": text}),
+            now,
+        )
+    })?;
     eng.after(project);
     Ok((sub.id, last_event(eng, project, parent, "plan_subtask")?))
 }
@@ -174,7 +184,18 @@ pub fn ticket_plan_undo(eng: &TicketEngine, project: &str, id: u32, event: i64) 
                 if s.state != TicketState::Backlog {
                     bail!("{} has started; undo it by hand", s.label());
                 }
+                // Never delete what the owner has edited since the chat added it.
+                let made = &ev.payload["text"];
+                if made.is_object() && text_of(&s) != *made {
+                    bail!("{} changed since; undo it by hand", s.label());
+                }
                 eng.delete(project, sub)?;
+            }
+            // The chat made a task an epic for this sub-task: with none left, it is a task again.
+            if ev.payload["was_task"] == json!(true)
+                && eng.with_db(|db| db.children(project, id))?.is_empty()
+            {
+                eng.with_db(|db| db.set_kind(project, id, TicketKind::Task))?;
             }
             eng.with_db(|db| {
                 db.add_event(project, id, "plan_undone", &json!({"event": event}), now)
@@ -214,7 +235,9 @@ pub fn ticket_plan_open(eng: &TicketEngine, project: &str, id: u32) -> Result<St
         .with_db(|db| db.ticket(project, id))?
         .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
     if let Some(a) = eng.with_db(|db| db.plan_agent(project, id))? {
-        if eng.host().tab_alive(&a) {
+        // Keep the chat: a planner that is only disconnected (stopped on Start
+        // and reset, crashed, not loaded since a relaunch) is resumed, not replaced.
+        if eng.host().tab_alive(&a) || eng.host().resume(&a) {
             return Ok(a);
         }
     }

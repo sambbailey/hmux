@@ -8993,6 +8993,34 @@ fn planner_gets_only_the_plan_feature_and_read_only_session() {
 }
 
 #[test]
+fn a_planner_is_refused_every_tool_but_plan() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let tools = ticket_tools_for(&f, &[]);
+    lock(&tools.planners).push(f.id.clone());
+    let tok = f.rt.issue_token(&f.id);
+    for op in [
+        "board_start",
+        "board_update",
+        "spawn_agent",
+        "ticket_get",
+        "team_message",
+    ] {
+        let r = super::mcp::handle(
+            &f.rt,
+            &mcp_req(&f.id, op, &tok, json!({"prompt": "go", "id": 1})),
+        )
+        .unwrap();
+        assert_eq!(
+            r.error.map(|e| e.code).as_deref(),
+            Some("unsupported"),
+            "{op} must be refused"
+        );
+    }
+    assert!(lock(&tools.board).is_empty());
+}
+
+#[test]
 fn plan_tools_route_only_for_a_planner_tab() {
     let f = fx(Script::default());
     let tools = ticket_tools_for(&f, &[]);

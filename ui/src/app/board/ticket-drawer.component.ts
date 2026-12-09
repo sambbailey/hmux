@@ -83,6 +83,7 @@ export const DRAWER_STYLES = `
   :host([data-plan='open']) { width: min(1280px, 100% - 48px); height: calc(100% - 96px); }
   .cols > .plan { flex: 0 0 440px; }
   :host([data-layout='page']) .cols > .plan { flex-basis: 480px; }
+  :host([data-layout='page'][data-plan='open']) .cols { max-width: none; }
   .hmx-plan-btn { margin-left: auto; }
   .hmx-plan-btn + hmx-ticket-nav { margin-left: 4px; }
   :host([data-layout='page']) { width: 100%; height: 100%; max-height: none; border: 0; border-radius: 0; box-shadow: none; background: var(--pane-bg); }
@@ -566,6 +567,7 @@ export class TicketDrawerComponent {
   }
 
   protected async togglePlan(): Promise<void> {
+    if (this.planBusy()) return;
     if (this.planOpen()) {
       this.planOpen.set(false);
       return;

@@ -41,7 +41,7 @@ export function standingChanges(events: TicketEventDto[]): Change[] {
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="plan-head"><span class="mark" aria-hidden="true">✻</span><span class="name">Planning</span><span class="muted">&nbsp;· read-only</span></div>
-    <hmx-chat-pane class="chat" [agent]="agent()" [readOnly]="ticket().state !== 'backlog'" />
+    <hmx-chat-pane class="chat" [agent]="agent()" [active]="false" [readOnly]="ticket().state !== 'backlog'" />
     @if (changes().length) {
       <section class="changes" aria-label="Changes from chat">
         <h3 class="changes-title">Changes from chat</h3>
@@ -49,7 +49,7 @@ export function standingChanges(events: TicketEventDto[]): Change[] {
           <div class="change">
             <span class="what">{{ c.what }}</span>
             @if (ticket().state === 'backlog') {
-              <button type="button" class="undo" [disabled]="busy()" (click)="undo(c.event)">Undo</button>
+              <button type="button" class="undo" [attr.aria-label]="'Undo: ' + c.what" [disabled]="busy()" (click)="undo(c.event)">Undo</button>
             }
           </div>
         }

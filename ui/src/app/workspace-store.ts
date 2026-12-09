@@ -33,7 +33,8 @@ export class WorkspaceStore {
   select(id: string | null): void {
     this.selectedId.set(id);
     const ws = id ? this.workspaceOf(id) : null;
-    if (ws && id) this.lastAgent[ws.id] = id;
+    // A ticket's planning chat is never a tab to come back to.
+    if (ws && id && !ws.agents.some((a) => a.id === id && a.planOf)) this.lastAgent[ws.id] = id;
   }
 
   /** The agent to show for a workspace: its last agent if still there, else the first. */
@@ -41,7 +42,8 @@ export class WorkspaceStore {
     const ws = this.workspaces().find((w) => w.id === wsId);
     if (!ws) return null;
     const last = this.lastAgent[ws.id];
-    return (ws.agents.find((a) => a.id === last) ?? ws.agents[0])?.id ?? null;
+    const tabs = ws.agents.filter((a) => !a.planOf);
+    return (tabs.find((a) => a.id === last) ?? tabs[0])?.id ?? null;
   }
 
   workspaceOf(agentId: string): WorkspaceDto | null {

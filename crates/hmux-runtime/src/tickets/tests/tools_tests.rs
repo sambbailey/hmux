@@ -1729,6 +1729,25 @@ mod planning {
     }
 
     #[test]
+    fn plan_open_resumes_a_disconnected_planner_instead_of_replacing_it() {
+        let Some(e) = backlog_env() else { return };
+        let a = ticket_plan_open(&e.eng, P, 1).unwrap();
+        e.host.mark_dead(&a);
+        assert_eq!(ticket_plan_open(&e.eng, P, 1).unwrap(), a);
+        assert_eq!(planner_tabs(&e), 1, "the chat is kept");
+    }
+
+    #[test]
+    fn deleting_a_planned_ticket_closes_its_planner() {
+        let Some(e) = backlog_env() else { return };
+        let a = ticket_plan_open(&e.eng, P, 1).unwrap();
+        e.eng.delete(P, 1).unwrap();
+        let calls = e.host.calls();
+        assert!(calls.contains(&HostCall::Stop(a.clone())), "{calls:?}");
+        assert!(calls.contains(&HostCall::Archive(a)), "{calls:?}");
+    }
+
+    #[test]
     fn plan_open_refused_outside_backlog() {
         let Some(e) = env(json!({})) else { return };
         let err = ticket_plan_open(&e.eng, P, 1).unwrap_err().to_string();
