@@ -640,9 +640,21 @@ impl TicketEngine {
         };
         let mut v = self.with_epic_vars(&ticket, vars(&ticket, Some(&run), &cfg, "", ""));
         let planner = self.with_db(|db| db.plan_agent(project, id))?;
-        if ticket.plan_approved_ms.is_some() && ticket.kind != TicketKind::Epic {
+        if ticket.plan_approved_ms.is_some() {
             // An approved plan is the contract; the chat that led to it is not.
-            let block = prompt::execute_plan_block(&ticket.design, &ticket.plan);
+            let block = if ticket.kind == TicketKind::Epic {
+                let kids = self
+                    .with_db(|db| db.children(project, id))
+                    .unwrap_or_default();
+                let label_of = |sub: u32| {
+                    kids.iter()
+                        .find(|k| k.id == sub)
+                        .map_or_else(|| format!("sub-task {sub}"), |k| k.label())
+                };
+                prompt::epic_plan_block(&ticket.design, &ticket.plan, &label_of)
+            } else {
+                prompt::execute_plan_block(&ticket.design, &ticket.plan)
+            };
             v.extra.push(("plan_block".into(), block));
         } else {
             // The owner's planning chat, if they had one, goes along as notes.

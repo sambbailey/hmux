@@ -2106,3 +2106,90 @@ fn new_proposal_right_after_an_answer_survives() {
     h2.join().unwrap().unwrap();
     assert_eq!(ticket(&e, 1).plan[1].title, "Two");
 }
+
+fn plan_step(n: u32, title: &str, sub: Option<u32>) -> crate::tickets::PlanStep {
+    crate::tickets::PlanStep {
+        n,
+        title: title.into(),
+        files: vec!["src/a.rs".into()],
+        new_files: Vec::new(),
+        change: "change it".into(),
+        check: "cargo test".into(),
+        sub,
+        status: crate::tickets::StepStatus::Todo,
+        note: String::new(),
+    }
+}
+
+fn approve_with_steps(e: &Env, id: u32, design: &str, steps: Vec<crate::tickets::PlanStep>) {
+    e.eng
+        .with_db(|db| {
+            db.set_design(P, id, design)?;
+            db.set_plan(P, id, &steps)?;
+            db.transition(P, id, |t| {
+                t.plan_approved_ms = Some(1);
+                Ok(Vec::new())
+            })
+        })
+        .unwrap();
+}
+
+#[test]
+fn approved_epic_lead_gets_design_and_grouped_steps_not_the_chat() {
+    let Some(e) = env_with(json!({"max_concurrent": 3}), false) else {
+        return;
+    };
+    let mut epic = new_ticket("Big", true, None);
+    epic.kind = TicketKind::Epic;
+    e.eng.create(P, epic).unwrap();
+    e.eng
+        .create(P, new_ticket("Part A", false, Some(1)))
+        .unwrap();
+    approve_with_steps(
+        &e,
+        1,
+        "One thing, two parts.",
+        vec![
+            plan_step(1, "Build part A", Some(2)),
+            plan_step(2, "Glue it together", None),
+        ],
+    );
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    let lead = prompts(&e)
+        .into_iter()
+        .find(|p| p.contains("You are the lead of epic"))
+        .expect("lead prompt");
+    assert!(lead.contains("One thing, two parts."), "{lead}");
+    assert!(
+        lead.contains("T-1.1") && lead.contains("1. Build part A"),
+        "{lead}"
+    );
+    assert!(lead.contains("coordinate, don't execute"), "{lead}");
+    assert!(
+        lead.contains("Your own steps") && lead.contains("2. Glue it together"),
+        "{lead}"
+    );
+    assert!(lead.contains("ticket_step_done"), "{lead}");
+    assert!(!lead.contains("Planning chat with the owner"), "{lead}");
+}
+
+#[test]
+fn reviewer_with_custom_template_gets_the_plan_appended() {
+    let Some(e) = epic_env(json!({
+        "max_concurrent": 3,
+        "reviewer_enabled": true,
+        "check_command": "true",
+        "reviewer_prompt": "Review {{label}} please.",
+    })) else {
+        return;
+    };
+    approve_with_steps(&e, 2, "d", vec![plan_step(1, "Build part A", None)]);
+    submit_subtask(&e, 2);
+    let p = prompts(&e)
+        .into_iter()
+        .find(|p| p.starts_with("Review T-1.1 please."))
+        .expect("reviewer prompt");
+    assert!(p.contains("1. Build part A"), "{p}");
+    assert!(p.contains("Not marked done"), "{p}");
+}

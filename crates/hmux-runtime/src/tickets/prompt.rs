@@ -70,20 +70,63 @@ fn steps_text(steps: &[PlanStep], progress: bool) -> String {
     out
 }
 
-/// `{{plan_block}}` of an approved ticket's first prompt: how to follow the
-/// plan, the design it came from, and the numbered steps.
-pub fn execute_plan_block(design: &str, steps: &[PlanStep]) -> String {
+fn design_text(design: &str) -> String {
     let design = design.trim();
-    let design = if design.is_empty() {
+    if design.is_empty() {
         String::new()
     } else {
         format!("\nDesign the owner agreed:\n{design}\n")
-    };
+    }
+}
+
+/// `{{plan_block}}` of an approved ticket's first prompt: how to follow the
+/// plan, the design it came from, and the numbered steps.
+pub fn execute_plan_block(design: &str, steps: &[PlanStep]) -> String {
     format!(
-        "\n{}{design}\nThe plan:\n{}",
+        "\n{}{}\nThe plan:\n{}",
         EXECUTE_PLAN_PROMPT.trim_end(),
+        design_text(design),
         steps_text(steps, false)
     )
+}
+
+/// `{{plan_block}}` of an approved epic's lead: the design and every step
+/// grouped by the sub-task that carries it, as context; steps with no
+/// sub-task are the lead's own and come with the execution rules.
+pub fn epic_plan_block(
+    design: &str,
+    steps: &[PlanStep],
+    label_of: &dyn Fn(u32) -> String,
+) -> String {
+    let mut out = format!(
+        "\nThe owner approved a plan for this epic.{}\nYour sub-tasks carry these steps; coordinate, don't execute them yourself.\n",
+        design_text(design)
+    );
+    let mut subs: Vec<u32> = Vec::new();
+    for s in steps {
+        if let Some(id) = s.sub {
+            if !subs.contains(&id) {
+                subs.push(id);
+            }
+        }
+    }
+    for id in subs {
+        let own: Vec<PlanStep> = steps
+            .iter()
+            .filter(|s| s.sub == Some(id))
+            .cloned()
+            .collect();
+        out.push_str(&format!("\n{}:\n{}", label_of(id), steps_text(&own, false)));
+    }
+    let mine: Vec<PlanStep> = steps.iter().filter(|s| s.sub.is_none()).cloned().collect();
+    if !mine.is_empty() {
+        out.push_str(&format!(
+            "\nYour own steps:\n{}\n{}",
+            EXECUTE_PLAN_PROMPT.trim_end(),
+            steps_text(&mine, false)
+        ));
+    }
+    out
 }
 
 /// `{{plan_block}}` of an approved ticket's reviewer prompt: the steps with
@@ -166,7 +209,7 @@ Acceptance criteria:
 
 Sub-tasks:
 {{subtasks}}
-{{planning_block}}
+{{planning_block}}{{plan_block}}
 How this works:
 - The sub-tasks are worked by other agents, each in its own worktree. Never edit a \
 sub-task's worktree.
@@ -278,7 +321,7 @@ fn lookup(v: &PromptVars, name: &str) -> Option<String> {
         "epic_scope" => v.epic_scope.clone(),
         // Only a ticket's first prompt fills these (from its planning chat);
         // everywhere else they render empty rather than as a raw placeholder.
-        "planning" | "planning_block" | "plan_block" | "design" => v
+        "planning" | "planning_block" | "plan_block" => v
             .extra
             .iter()
             .find(|(k, _)| k == name)
@@ -600,5 +643,42 @@ mod tests {
     fn license_file_present() {
         let l = include_str!("prompts/LICENSE-superpowers");
         assert!(l.contains("Jesse Vincent") && l.contains("MIT License"));
+    }
+    #[test]
+    fn epic_plan_block_groups_steps_by_sub_task() {
+        let steps = [step(1, "Part"), {
+            let mut s = step(2, "Own");
+            s.sub = None;
+            s
+        }];
+        let mut steps = steps;
+        steps[0].sub = Some(5);
+        let out = epic_plan_block("Design!", &steps, &|id| format!("T-1.{id}"));
+        assert!(
+            out.contains("Design!") && out.contains("coordinate, don't execute"),
+            "{out}"
+        );
+        assert!(out.contains("T-1.5") && out.contains("1. Part"), "{out}");
+        assert!(
+            out.contains("Your own steps") && out.contains("2. Own"),
+            "{out}"
+        );
+        assert!(out.contains("ticket_step_done"), "{out}");
+        let none = epic_plan_block("", &[steps[0].clone()], &|id| format!("T-1.{id}"));
+        assert!(
+            !none.contains("Your own steps") && !none.contains("ticket_step_done"),
+            "{none}"
+        );
+    }
+
+    #[test]
+    fn execute_prompt_routes_rework_through_plan_change() {
+        assert!(!EXECUTE_PLAN_PROMPT.contains("Revisit"));
+    }
+
+    #[test]
+    fn plan_prompt_keeps_the_how_and_shortcut_rules() {
+        assert!(DEFAULT_PLAN_PROMPT.contains("one sensible way"));
+        assert!(DEFAULT_PLAN_PROMPT.contains("How it gets made"));
     }
 }
