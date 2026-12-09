@@ -1,7 +1,7 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRender, computed, effect, inject, input, model, output, signal, untracked } from '@angular/core';
-import { HmuxApi } from '../api.service';
-import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
+import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRender, computed, effect, inject, input, model, output, signal, untracked, viewChild } from '@angular/core';
+import { ClaudeMarkComponent } from '../claude-mark.component';
+import { ScreenshotStripComponent } from './screenshot-strip.component';
 
 /**
  * A ticket being written: a card-shaped draft at the top of Backlog that can
@@ -14,9 +14,9 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
 @Component({
   selector: 'hmx-ticket-draft',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [NgTemplateOutlet],
+  imports: [NgTemplateOutlet, ClaudeMarkComponent, ScreenshotStripComponent],
   host: {
-    '(paste)': 'onPaste($event)',
+    '(paste)': 'strip()?.paste($event)',
     '(keydown.escape)': 'onEscape($event)',
     '(keydown.meta.enter)': 'onCreate($event)',
     '(keydown.control.enter)': 'onCreate($event)',
@@ -53,7 +53,7 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
             [value]="acceptance()" (input)="acceptance.set($any($event.target).value)"></textarea>
         }
         <label class="epic-toggle"><input class="d-epic" type="checkbox" [checked]="epic()" (change)="epic.set($any($event.target).checked)" />Epic</label>
-        <ng-container [ngTemplateOutlet]="shots" />
+        <hmx-screenshot-strip [(screenshots)]="screenshots" />
         @if (error(); as e) { <div class="d-error" role="alert">{{ e }}</div> }
         <div class="actions">
           <span class="hint" aria-hidden="true">⌘↵</span>
@@ -82,19 +82,20 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
           @for (a of actions(); track a.id; let i = $index) {
             <button type="button" role="option" [class]="'hmx-cmd-item qc-action ' + a.cls" [class.active]="i === choice()" [attr.aria-selected]="i === choice()"
               [disabled]="a.needsTitle && (!title().trim() || creating())" (pointermove)="choice.set(i)" (click)="run(a.id)">
-              <span class="hmx-cmd-lead qc-ic" [class.claude]="a.id === 'plan'" aria-hidden="true">{{ a.icon }}</span>
+              <span class="hmx-cmd-lead qc-ic" [class.claude]="a.id === 'plan'" aria-hidden="true">@if (a.id === 'plan') { <hmx-claude-mark [size]="15" /> } @else { {{ a.icon }} }</span>
               <span class="qc-label">{{ a.label }}</span>
               @if (a.key) { <span class="hmx-cmd-hint mono">{{ a.key }}</span> }
             </button>
           }
         </div>
+        <hmx-screenshot-strip hidden [(screenshots)]="screenshots" />
       } @else {
         <div class="qc-details">
           <label class="qc-field">Description
             <textarea class="d-desc" rows="3" placeholder="Markdown works. Paste a screenshot here." spellcheck="false"
               [value]="description()" (input)="description.set($any($event.target).value)"></textarea>
           </label>
-          @if (screenshots().length) { <ng-container [ngTemplateOutlet]="shots" /> }
+          <hmx-screenshot-strip [hidden]="!screenshots().length" [(screenshots)]="screenshots" />
           <label class="qc-field">{{ epic() ? 'Done when (whole epic)' : 'Done when' }}
             <textarea class="d-acc" rows="2" placeholder="- One line per thing that must be true" spellcheck="false"
               [value]="acceptance()" (input)="acceptance.set($any($event.target).value)"></textarea>
@@ -105,11 +106,11 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
             <button type="button" [attr.aria-pressed]="!epic()" (click)="epic.set(false)">Task</button>
             <button type="button" [attr.aria-pressed]="epic()" (click)="epic.set(true)">Epic</button>
           </div>
-          <button type="button" class="qc-ib" aria-label="Add screenshots" title="Add screenshots (or paste)" (click)="pick()"><svg width="13" height="13" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.25" y="1.75" width="9.5" height="8.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.1"/><circle cx="4.2" cy="4.6" r="0.9" fill="currentColor"/><path d="M1.6 9.2 4.6 6.6l2 1.7 1.6-1.3 2.3 2" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg></button>
+          <button type="button" class="qc-ib" aria-label="Add screenshots" title="Add screenshots (or paste)" (click)="strip()?.pick()"><svg width="13" height="13" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.25" y="1.75" width="9.5" height="8.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.1"/><circle cx="4.2" cy="4.6" r="0.9" fill="currentColor"/><path d="M1.6 9.2 4.6 6.6l2 1.7 1.6-1.3 2.3 2" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg></button>
           <button type="button" class="qc-ghost d-cancel" (click)="cancel.emit()">Discard</button>
           <span class="qc-spacer"></span>
           <button type="button" class="qc-ghost d-save-draft" title="Save as a draft: not started until you mark it ready" [disabled]="!title().trim() || creating()" (click)="saveDraft.emit()">Save draft</button>
-          <button type="button" class="hmx-plan-btn" title="Plan with AI (⌘J): saves a draft and opens the chat" [disabled]="!title().trim() || creating()" (click)="planWithAi.emit()"><span class="mark" aria-hidden="true">✻</span>Plan with AI</button>
+          <button type="button" class="hmx-plan-btn" title="Plan with AI (⌘J): saves a draft and opens the chat" [disabled]="!title().trim() || creating()" (click)="planWithAi.emit()"><hmx-claude-mark />Plan with AI</button>
           <button type="button" class="qc-primary d-create" title="Create (⌘↵)" [disabled]="!title().trim() || creating()" (click)="create.emit()">Create</button>
         </div>
       }
@@ -121,30 +122,6 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
           <span class="kbd">⌘↵</span> create · <span class="kbd">⌘J</span> plan with AI · <span class="kbd">Esc</span> close, keeps the text
         }
       </div>
-    </ng-template>
-    <ng-template #shots>
-      <div class="shots" role="list" aria-label="Screenshots">
-        @for (p of screenshots(); track p) {
-          <div class="shot" role="listitem" [title]="p">
-            @if (previews()[p]; as src) {
-              <img [src]="src" alt="" />
-            } @else {
-              <span class="ph" aria-hidden="true"></span>
-            }
-            <button type="button" class="shot-remove" [attr.aria-label]="'Remove ' + baseName(p)" (click)="remove(p)">
-              <svg width="9" height="9" viewBox="0 0 8 8" aria-hidden="true"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
-            </button>
-          </div>
-        }
-        @if (screenshots().length < max) {
-          <button type="button" class="shot-add" title="Add screenshots (or paste / drop images)" (click)="pick()">
-            <svg width="14" height="14" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.25" y="1.75" width="9.5" height="8.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.1"/><circle cx="4.2" cy="4.6" r="0.9" fill="currentColor"/><path d="M1.6 9.2 4.6 6.6l2 1.7 1.6-1.3 2.3 2" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>
-            <span>{{ screenshots().length ? 'Add' : 'Add screenshots' }}</span>
-          </button>
-        }
-        @if (screenshots().length) { <span class="shot-count">{{ screenshots().length }}/{{ max }}</span> }
-      </div>
-      @if (shotNote(); as n) { <div class="shot-note" role="status">{{ n }}</div> }
     </ng-template>
   `,
   styles: `
@@ -203,41 +180,20 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
     .qc-hints { display: flex; align-items: center; gap: 5px; padding: 8px 16px; border-top: 1px solid var(--hairline); color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
     .qc-error { margin: 0; padding: 8px 16px 0; }
     .kbd { font-family: var(--font-mono); font-size: calc(12.5px * var(--text-scale, 1)); color: var(--text-2); background: var(--selected); border-radius: 5px; padding: 1px 6px; }
-    .qc-details .shots { margin: 0; }
-    .shots { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
-    .field .shots { margin-top: 0; }
-    .shot { position: relative; width: 56px; height: 40px; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; background: var(--hover); }
-    .shot img { display: block; width: 100%; height: 100%; object-fit: cover; }
-    .shot .ph { display: block; width: 100%; height: 100%; }
-    .shot-remove {
-      position: absolute; top: 2px; right: 2px; display: grid; place-items: center; width: 18px; height: 18px; padding: 0;
-      border: 0; border-radius: 50%; background: var(--img-chip-bg); color: var(--img-chip-fg); opacity: 0;
-    }
-    .shot:hover .shot-remove, .shot-remove:focus-visible { opacity: 1; }
-    .shot-add {
-      display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border: 1px dashed var(--field-border);
-      border-radius: 6px; background: transparent; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1));
-    }
-    .shot-add:hover { background: var(--hover); color: var(--text); }
-    .shot-count { color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
-    .shot-note { margin-top: 4px; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
+    .qc-details hmx-screenshot-strip { margin: 0; }
   `,
 })
 export class TicketDraftComponent {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
-  private readonly api = inject(HmuxApi);
-  protected readonly max = MAX_SCREENSHOTS;
+  /** The screenshot strip in view; the host's paste goes to it. Always present, hidden until there is something to show. */
+  protected readonly strip = viewChild(ScreenshotStripComponent);
 
   readonly title = model('');
   readonly description = model('');
   readonly acceptance = model('');
   /** Image paths to attach; the board owns them like the text fields. */
   readonly screenshots = model<string[]>([]);
-  /** Thumbnails (data URLs) by path. */
-  protected readonly previews = signal<Record<string, string>>({});
-  /** Why an image was not added (the limit, an unsupported type). */
-  protected readonly shotNote = signal('');
   readonly expanded = model(false);
   /** Create an epic: split into sub-tasks and run by a lead. */
   readonly epic = model(false);
@@ -263,7 +219,7 @@ export class TicketDraftComponent {
   protected readonly choice = signal(0);
   protected readonly actions = computed(() => [
     { id: 'create', label: 'Create in Backlog', icon: '↵', key: '↵', needsTitle: true, cls: 'd-create' },
-    { id: 'plan', label: 'Plan with AI first', icon: '✻', key: '⌘J', needsTitle: true, cls: '' },
+    { id: 'plan', label: 'Plan with AI first', icon: '', key: '⌘J', needsTitle: true, cls: '' },
     { id: 'details', label: 'Add description and done when', icon: '≡', key: '⇥', needsTitle: false, cls: 'add-details' },
     { id: 'epic', label: this.epic() ? 'Make it a task' : 'Make it an epic', icon: '◇', key: '⌘E', needsTitle: false, cls: '' },
     { id: 'draft', label: 'Save as draft', icon: '◌', key: '', needsTitle: true, cls: 'd-save-draft' },
@@ -323,79 +279,6 @@ export class TicketDraftComponent {
     effect(() => {
       if (this.description().trim() || this.acceptance().trim() || this.screenshots().length) untracked(() => this.details.set(true));
     });
-    effect(() => {
-      const paths = this.screenshots();
-      untracked(() => this.loadPreviews(paths));
-    });
-  }
-
-  /** Add image paths, keeping at most `max`; says why any were left out. */
-  protected add(paths: string[]): void {
-    const next = [...this.screenshots()];
-    let skipped = 0;
-    let unsupported = 0;
-    for (const p of paths) {
-      if (!isScreenshot(p)) unsupported++;
-      else if (next.includes(p)) continue;
-      else if (next.length >= MAX_SCREENSHOTS) skipped++;
-      else next.push(p);
-    }
-    this.shotNote.set(
-      skipped ? `Up to ${MAX_SCREENSHOTS} screenshots per ticket.` : unsupported ? 'Screenshots must be PNG, JPEG, GIF or WebP images.' : '',
-    );
-    if (next.length !== this.screenshots().length) this.screenshots.set(next);
-  }
-
-  protected remove(path: string): void {
-    this.shotNote.set('');
-    this.screenshots.set(this.screenshots().filter((p) => p !== path));
-  }
-
-  protected async pick(): Promise<void> {
-    try {
-      this.add(await this.api.pickImages());
-    } catch {
-      /* picker unavailable or cancelled */
-    }
-  }
-
-  /** A pasted image (a screenshot on the clipboard) is saved and attached; pasted text stays text. */
-  protected onPaste(e: ClipboardEvent): void {
-    const items = Array.from(e.clipboardData?.items ?? []);
-    const images = items.filter((i) => i.kind === 'file' && i.type.startsWith('image/'));
-    if (!images.length) return;
-    if (!items.some((i) => i.kind === 'string' && i.type === 'text/plain')) e.preventDefault();
-    for (const item of images) {
-      const file = item.getAsFile();
-      if (!file) continue;
-      if (this.screenshots().length >= MAX_SCREENSHOTS) {
-        this.shotNote.set(`Up to ${MAX_SCREENSHOTS} screenshots per ticket.`);
-        return;
-      }
-      void readBase64(file)
-        .then((data) => this.api.savePastedImage(data, file.type))
-        .then((path) => this.add([path]))
-        .catch(() => this.shotNote.set('That image could not be attached.'));
-    }
-  }
-
-  protected baseName(path: string): string {
-    return path.split('/').filter(Boolean).pop() ?? path;
-  }
-
-  private loadPreviews(paths: string[]): void {
-    const have = this.previews();
-    const kept = Object.fromEntries(Object.entries(have).filter(([p]) => paths.includes(p)));
-    if (Object.keys(kept).length !== Object.keys(have).length) this.previews.set(kept);
-    for (const p of paths) {
-      if (p in kept) continue;
-      this.api
-        .imagePreview(p)
-        .then((src) => {
-          if (this.screenshots().includes(p)) this.previews.update((m) => ({ ...m, [p]: src }));
-        })
-        .catch(() => {});
-    }
   }
 
   protected setExpanded(v: boolean): void {
@@ -419,14 +302,4 @@ export class TicketDraftComponent {
   private focusTitle(): void {
     this.host.nativeElement.querySelector<HTMLInputElement>('.d-title')?.focus();
   }
-}
-
-/** A file's bytes as base64 (no `data:` prefix). */
-function readBase64(file: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
-    r.onerror = () => reject(r.error);
-    r.readAsDataURL(file);
-  });
 }

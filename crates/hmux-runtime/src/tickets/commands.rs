@@ -95,6 +95,9 @@ pub struct TicketDto {
     pub plan_change: Option<PlanChange>,
     /// `talk`, `design`, `plan` or `approved` (see `plan_stage`).
     pub plan_stage: String,
+    /// Made by "Plan it with Claude" and not renamed yet: the title is a
+    /// stopgap the UI hides.
+    pub naming: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -283,7 +286,28 @@ fn ticket_dto(
         plan_change: t.plan_change.clone(),
         // Callers that know the ticket's events refine this (`planner_edited`).
         plan_stage: plan_stage(t, false).to_string(),
+        naming: false,
     }
+}
+
+/// Still waiting for a real name: a `naming` event recorded the current title,
+/// nobody has edited the ticket since, and it is an unapproved Backlog ticket.
+fn is_naming(t: &Ticket, naming_title: Option<&str>, planner_edited: bool) -> bool {
+    naming_title == Some(t.title.as_str())
+        && !planner_edited
+        && t.state == TicketState::Backlog
+        && t.plan_approved_ms.is_none()
+}
+
+/// Record that the ticket's current title is a stopgap to be replaced.
+pub fn mark_naming(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
+    let now = eng.host().now_ms();
+    eng.with_db(|db| {
+        let t = db
+            .ticket(project, id)?
+            .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        db.add_event(project, id, "naming", &json!({"title": t.title}), now)
+    })
 }
 
 /// Epic/sub-task numbers of one ticket, read from the db (archived siblings
@@ -488,6 +512,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
         let all = db.tickets(project)?;
         let reviewing = db.reviewing_runs(project)?;
         let edited = db.planner_edited_ids(project)?;
+        let namings = db.naming_titles(project)?;
         for t in all.iter().cloned() {
             let waiting = is_waiting(&t, &all);
             let run = db.active_run(project, t.id)?;
@@ -508,7 +533,11 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
             };
             let queue = review_queue_position(&reviewing, t.id);
             let fam = family(db, &t)?;
-            let stage = plan_stage(&t, edited.contains(&t.id));
+            let is_edited = edited.contains(&t.id);
+            let stage = (
+                plan_stage(&t, is_edited),
+                is_naming(&t, namings.get(&t.id).map(String::as_str), is_edited),
+            );
             rows.push((
                 t,
                 run,
@@ -540,7 +569,8 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 dto.active_ms = *active;
                 dto.waiting = *waiting;
                 dto.review_queue_position = *queue;
-                dto.plan_stage = stage.to_string();
+                dto.plan_stage = stage.0.to_string();
+                dto.naming = stage.1;
                 fam.clone().apply(&mut dto);
                 dto
             },
@@ -846,6 +876,13 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
     eng.with_db(|db| family(db, &d.ticket))?.apply(&mut ticket);
     let edited = d.events.iter().any(|e| e.kind == "plan_edit");
     ticket.plan_stage = plan_stage(&d.ticket, edited).to_string();
+    let naming_title = d
+        .events
+        .iter()
+        .rev()
+        .find(|e| e.kind == "naming")
+        .and_then(|e| e.payload["title"].as_str());
+    ticket.naming = is_naming(&d.ticket, naming_title, edited);
     if d.ticket.starts_after.is_some() {
         let all = eng.with_db(|db| db.tickets(project))?;
         ticket.waiting = is_waiting(&d.ticket, &all);

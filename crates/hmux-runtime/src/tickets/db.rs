@@ -937,6 +937,26 @@ impl Db {
         Ok(ids)
     }
 
+    /// Per ticket, the title recorded by its latest `naming` event.
+    pub fn naming_titles(&self, project: &str) -> Result<std::collections::HashMap<u32, String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT ticket_id, payload_json FROM ticket_events \
+             WHERE project_id = ?1 AND kind = 'naming' ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![project], |r| {
+            Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (id, payload) = row?;
+            let v: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+            if let Some(t) = v["title"].as_str() {
+                out.insert(id, t.to_string());
+            }
+        }
+        Ok(out)
+    }
+
     pub fn events(&self, project: &str, id: u32) -> Result<Vec<EventRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, ticket_id, run_id, ms, kind, payload_json FROM ticket_events \
@@ -1058,7 +1078,7 @@ mod tests {
         assert_eq!(plan_stage(&t, false), "plan");
         t.design.clear();
         t.plan.push(step(1, "s"));
-        assert_eq!(plan_stage(&t, false), "plan");
+        assert_eq!(plan_stage(&t, false), "approve");
         t.plan_approved_ms = Some(1);
         assert_eq!(plan_stage(&t, true), "approved");
     }

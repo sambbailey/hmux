@@ -1729,6 +1729,23 @@ mod planning {
     }
 
     #[test]
+    fn plan_open_sends_ticket_screenshots() {
+        let Some(e) = env_with(json!({"auto_start": false}), false) else {
+            return;
+        };
+        let shots = vec!["/shots/a.png".to_string()];
+        let mut nt = new_ticket("Shots", false, None);
+        nt.screenshots = shots.clone();
+        let id = e.eng.create(P, nt).unwrap().id;
+        let a = ticket_plan_open(&e.eng, P, id).unwrap();
+        let files = e.host.calls().into_iter().find_map(|c| match c {
+            HostCall::Prompt { agent, files, .. } if agent == a => Some(files),
+            _ => None,
+        });
+        assert_eq!(files, Some(shots));
+    }
+
+    #[test]
     fn planner_tab_uses_planner_model() {
         let Some(e) = backlog_env() else { return };
         ticket_plan_open(&e.eng, P, 1).unwrap();

@@ -48,7 +48,7 @@ export function ticketLabel(t: Pick<TicketDto, 'id' | 'parentId' | 'subtaskIndex
         <span class="meta wait">after T-{{ ticket().startsAfter }}</span>
       }
     </div>
-    <div class="title">{{ ticket().title }}</div>
+    @if (ticket().naming) { <div class="title naming" [title]="ticket().title">Naming…</div> } @else { <div class="title">{{ ticket().title }}</div> }
     @if (ticket().state === 'blocked') {
       <div class="line needs">Needs you{{ ticket().blockedDetail ? ' — ' + ticket().blockedDetail : '' }}</div>
     } @else if (ticket().state === 'review' && ticket().reviewQueuePosition; as q) {
@@ -81,6 +81,7 @@ export function ticketLabel(t: Pick<TicketDto, 'id' | 'parentId' | 'subtaskIndex
     .meta { margin-left: auto; white-space: nowrap; }
     .add { color: var(--st-done); }
     .del { color: var(--danger); }
+    .title.naming { color: var(--text-3); }
     .title { color: var(--text); line-height: 1.4; overflow-wrap: anywhere; }
     .line { color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .needs { color: var(--st-needs-you); }

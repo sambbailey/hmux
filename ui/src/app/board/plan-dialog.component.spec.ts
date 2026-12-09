@@ -3,6 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { AgentDto, HmuxApi, PlanStepDto, TicketDto } from '../api.service';
 import { ChatPaneComponent } from '../chat-pane.component';
+import { WorkspaceStore } from '../workspace-store';
 import { BoardService } from './board.service';
 import { PlanDialogComponent, ticketTitle } from './plan-dialog.component';
 
@@ -34,6 +35,7 @@ async function setup(opts: { t?: TicketDto; planTicket?: number | null; mode?: '
     ticketPlanApprove: vi.fn(async () => opts.approve ?? null),
     ticketDetail: vi.fn(async () => ({ ticket: current, run: null, checks: [], events: [], planAgent: opts.planAgent === undefined ? 'pl1' : opts.planAgent })),
     onBoardChanged: vi.fn(async () => () => {}),
+    imagePreview: vi.fn(async () => 'data:image/png;base64,'),
   };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
   TestBed.overrideComponent(PlanDialogComponent, { remove: { imports: [ChatPaneComponent] }, add: { imports: [StubChat] } });
@@ -77,11 +79,53 @@ describe('PlanDialogComponent', () => {
     const thought = 'add commands to the workspaces so it can run web, api, all the different commands to run stuff in the background';
     enter(type(el, thought));
     await f.whenStable();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'add commands to the workspaces so it can run web, api, all', thought, '', [], true, 'task');
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'add commands to the workspaces so it can run web, api, all', thought, '', [], true, 'task', undefined, true);
     await f.whenStable();
     expect(api.ticketPlanOpen).toHaveBeenCalledTimes(1);
     expect(api.ticketPlanOpen).toHaveBeenCalledWith('w1', 7);
     expect(board.draft('w1').planTicket).toBe(7);
+  });
+
+  it('start sends the draft screenshots and clears them', async () => {
+    const { f, el, api, board } = await setup({ planAgent: null });
+    board.patchDraft('w1', { screenshots: ['/a.png'] });
+    f.detectChanges();
+    enter(type(el, 'add a button'));
+    await f.whenStable();
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'add a button', 'add a button', '', ['/a.png'], true, 'task', undefined, true);
+    await f.whenStable();
+    expect(board.draft('w1').screenshots).toEqual([]);
+    expect(board.draft('w1').planTicket).toBe(7);
+  });
+
+  it('start asks for naming', async () => {
+    const { f, el, api } = await setup({ planAgent: null });
+    enter(type(el, 'add a button'));
+    await f.whenStable();
+    expect((api.ticketCreate.mock.calls[0] as unknown[])[8]).toBe(true);
+  });
+
+  it('Open in tab clears the open ticket and emits its id', async () => {
+    const { f, el, board } = await setup({ planTicket: 7 });
+    const opened = vi.fn();
+    f.componentInstance.openTab.subscribe(opened);
+    (el.querySelector('button[aria-label="Open in tab"]') as HTMLButtonElement).click();
+    expect(opened).toHaveBeenCalledWith(7);
+    expect(board.draft('w1').planTicket).toBeNull();
+  });
+
+  it('header reads Planning T-7 while naming, then the title with T-7 muted', async () => {
+    const naming = await setup({ planTicket: 7, t: ticket({ naming: true, title: 'First line' }) });
+    expect(naming.el.querySelector('.ttl')!.textContent!.trim()).toBe('Planning T-7');
+    expect(naming.el.querySelector('.t-title')!.textContent).toBe('Naming…');
+    expect(naming.el.textContent).not.toContain('First line');
+  });
+
+  it('header reads Planning {title} with T-7 once named', async () => {
+    const { el } = await setup({ planTicket: 7, t: ticket({ naming: false, title: 'Project commands' }) });
+    expect(el.querySelector('.ttl .nm')!.textContent).toBe('Planning Project commands');
+    expect(el.querySelector('.ttl .id')!.textContent).toBe('T-7');
+    expect(el.querySelector('.t-title')!.textContent).toBe('Project commands');
   });
 
   it('drops a ticket that was started elsewhere', async () => {
@@ -114,7 +158,8 @@ describe('PlanDialogComponent', () => {
   it('write_it_myself_shows_manual_form', async () => {
     const { el, board } = await setup();
     const rows = [...el.querySelectorAll('.row')] as HTMLElement[];
-    expect(rows.map((r) => r.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['✻Plan it with Claude↵', '≡Write it myself⌘E']);
+    expect(rows.map((r) => r.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Plan it with Claude↵', '≡Write it myself⌘E']);
+    expect(rows[0].querySelector('hmx-claude-mark svg')).toBeTruthy();
     rows[1].click();
     expect(board.draft('w1').mode).toBe('manual');
   });
@@ -161,7 +206,7 @@ describe('PlanDialogComponent', () => {
     expect(el.querySelector('textarea')).toBeNull();
     expect(el.querySelector('hmx-chat-pane')).not.toBeNull();
     expect(el.querySelector('.t-title')?.textContent).toContain('Project commands');
-    expect(el.querySelector('.ttl')?.textContent).toContain('Planning T-7');
+    expect(el.querySelector('.ttl')?.textContent).toContain('Planning Project commands');
   });
 
   it('stage_strip_follows_plan_stage', async () => {
@@ -210,6 +255,30 @@ describe('PlanDialogComponent', () => {
     expect(el.textContent).not.toContain('`');
   });
 
+  describe('Approve while the planner works', () => {
+    const planned = async (status: string) => {
+      const r = await setup({ planTicket: 7, t: ticket({ planStage: 'approve', design: 'd', plan: [step(1)] }) });
+      TestBed.inject(WorkspaceStore).workspaces.set([{ id: 'w1', agents: [{ id: 'pl1', name: 'Plan T-7', status, kind: 'acp', planOf: 'T-7' }] }] as never);
+      await r.flush();
+      return r;
+    };
+    const approveBtn = (el: HTMLElement) => el.querySelector('.approve') as HTMLButtonElement;
+
+    it('is disabled, with a note, and ⌘↵ does nothing while the planner is running', async () => {
+      const { f, el, api } = await planned('running');
+      expect(approveBtn(el).disabled).toBe(true);
+      expect(el.querySelector('.foot .note')?.textContent).toContain('Claude is still working on the plan');
+      el.querySelector('.side')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
+      await f.whenStable();
+      expect(api.ticketPlanApprove).not.toHaveBeenCalled();
+    });
+
+    it('is enabled while the planner is idle', async () => {
+      const { el } = await planned('idle');
+      expect(approveBtn(el).disabled).toBe(false);
+    });
+  });
+
   describe('keys from the chat composer', () => {
     const planned = () => setup({ planTicket: 7, t: ticket({ planStage: 'plan', design: 'd', plan: [step(1)] }) });
     const composer = (el: HTMLElement) => {
@@ -255,6 +324,7 @@ describe('PlanDialogComponent', () => {
       ticketDetail: vi.fn(async () => ({ ticket: epic, run: null, checks: [], events: [], planAgent: 'pl1' })),
       boardState: vi.fn(async () => ({ tickets: [epic, ticket({ id: 6, title: 'Runner', parentId: 5 })] })),
       onBoardChanged: vi.fn(async () => () => {}),
+    imagePreview: vi.fn(async () => 'data:image/png;base64,'),
     };
     TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
     TestBed.overrideComponent(PlanDialogComponent, { remove: { imports: [ChatPaneComponent] }, add: { imports: [StubChat] } });

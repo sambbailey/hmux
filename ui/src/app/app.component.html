@@ -528,7 +528,7 @@
         @let d = boardSvc.draft(w.id);
         @if (d.mode === 'plan') {
           @defer (on immediate) {
-            <hmx-plan-dialog [workspaceId]="w.id" [workspaceName]="w.name" (closed)="closePalette()" (approved)="capturePlanned(w.id, $event)" />
+            <hmx-plan-dialog [workspaceId]="w.id" [workspaceName]="w.name" (closed)="closePalette()" (approved)="capturePlanned(w.id, $event)" (openTab)="closePalette(); openTicketTab($event)" />
           }
         } @else {
         <hmx-ticket-draft (keydown.meta.e)="boardSvc.patchDraft(w.id, { mode: 'plan' })"

@@ -1,14 +1,15 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { AgentDto, HmuxApi, TicketDetailDto, TicketDto } from '../api.service';
 import { ChatPaneComponent } from '../chat-pane.component';
+import { ClaudeMarkComponent } from '../claude-mark.component';
 import { WorkspaceStore } from '../workspace-store';
 import { BoardService } from './board.service';
 import { PlanCardComponent } from './plan-card.component';
+import { PlanStagesComponent } from './plan-stages.component';
+import { ScreenshotStripComponent } from './screenshot-strip.component';
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const TITLE_MAX = 60;
-const STAGES = ['Talk', 'Design', 'Plan', 'Approve'] as const;
-const STAGE_INDEX = { talk: 0, design: 1, plan: 2, approved: 3 } as const;
 
 /** A ticket title from the owner's first thought: its first line, cut at 60 characters on a word boundary. */
 export function ticketTitle(thought: string): string {
@@ -29,36 +30,35 @@ export function ticketTitle(thought: string): string {
 @Component({
   selector: 'hmx-plan-dialog',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ChatPaneComponent, PlanCardComponent],
+  imports: [ChatPaneComponent, ClaudeMarkComponent, PlanCardComponent, PlanStagesComponent, ScreenshotStripComponent],
   host: { '(keydown)': 'onKey($event)' },
   template: `
     <div class="head">
-      <span class="mark" aria-hidden="true">✻</span>
-      <span class="ttl">{{ ticketId() === null ? 'New ticket' : 'Planning T-' + ticketId() }}</span>
+      <hmx-claude-mark />
+      <span class="ttl"><span class="nm">{{ headline() }}</span>@if (named()) { <span class="id mono">T-{{ ticketId() }}</span> }</span>
       <span class="sp"></span>
       @if (ticketId() === null) {
         @if (workspaceName()) { <span class="chip">{{ workspaceName() }}</span> }
       } @else {
-        <div class="stages" aria-label="Planning stage">
-          @for (s of stages; track s; let i = $index) {
-            @if (i) { <i aria-hidden="true">›</i> }
-            <span [class.done]="i < stageIndex()" [class.now]="i === stageIndex()">{{ s }}</span>
-          }
-        </div>
+        <hmx-plan-stages [stage]="ticket()?.planStage ?? 'talk'" />
+        <button type="button" class="tab-btn" aria-label="Open in tab" title="Open in tab" (click)="openInTab()">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M5 2H2.5v7.5H10V7M7 1.5h3.5V5M10.5 1.5 5.5 6.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
       }
     </div>
     @if (ticketId() === null) {
       <div class="ask">
         <textarea
-          #ask rows="3" aria-label="New ticket" spellcheck="false" [value]="thought()" [disabled]="busy()"
+          #ask rows="8" aria-label="New ticket" spellcheck="false" [value]="thought()" [disabled]="busy()"
           placeholder="What are you thinking? Claude reads the code, talks it through with you, and writes the plan."
-          (input)="setThought($any($event.target).value)" (keydown)="onAskKey($event)"
+          (input)="setThought($any($event.target).value)" (keydown)="onAskKey($event)" (paste)="strip()?.paste($event)"
         ></textarea>
+        <hmx-screenshot-strip [screenshots]="shots()" (screenshotsChange)="setShots($event)" />
       </div>
       @if (error(); as e) { <div class="err" role="alert">{{ e }}</div> }
       <div class="rows">
         <div class="row on" role="button" tabindex="0" (click)="start()" (keydown.enter)="start(); $event.stopPropagation()">
-          <span class="ic mark" aria-hidden="true">✻</span>Plan it with Claude<span class="k"><kbd>↵</kbd></span>
+          <span class="ic"><hmx-claude-mark /></span>Plan it with Claude<span class="k"><kbd>↵</kbd></span>
         </div>
         <div class="row" role="button" tabindex="0" (click)="manual()" (keydown.enter)="manual(); $event.stopPropagation()">
           <span class="ic" aria-hidden="true">≡</span>Write it myself<span class="k"><kbd>⌘E</kbd></span>
@@ -68,12 +68,12 @@ export function ticketTitle(thought: string): string {
       <div class="split">
         <div class="chat">
           @if (agent(); as a) {
-            <hmx-chat-pane class="pane" [agent]="a" [active]="false" [embedded]="true" [placeholder]="stageIndex() >= 2 ? 'Ask for a change…' : 'Reply…'" />
+            <hmx-chat-pane class="pane" [agent]="a" [active]="false" [embedded]="true" [placeholder]="asksForChange() ? 'Ask for a change…' : 'Reply…'" />
           }
         </div>
         <div class="side">
           @if (ticket(); as t) {
-            <hmx-plan-card [ticket]="t" [subtasks]="subtasks()" [busy]="busy()" [queued]="queued()" [error]="error()" (approve)="approve()" />
+            <hmx-plan-card [ticket]="t" [subtasks]="subtasks()" [busy]="busy()" [queued]="queued()" [plannerWorking]="plannerWorking()" [error]="error()" (approve)="approve()" />
           }
         </div>
       </div>
@@ -83,25 +83,23 @@ export function ticketTitle(thought: string): string {
     :host { display: flex; flex-direction: column; flex: 1; min-height: 0; }
     .head { flex: none; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 16px; font-size: calc(13px * var(--text-scale, 1)); }
     :host-context(.wide) .head { border-bottom: 1px solid var(--hairline); }
-    .ttl { font-weight: 500; color: var(--text-2); }
+    .ttl { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-weight: 500; color: var(--text-2); }
+    .ttl .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ttl .id { flex: none; font-weight: 400; color: var(--text-3); }
     .sp { flex: 1; }
-    .mark { color: var(--brand-claude); }
+    .tab-btn { flex: none; display: grid; place-items: center; width: 30px; height: 30px; margin-right: -6px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--text-3); cursor: default; }
+    .tab-btn:hover { background: var(--hover); color: var(--text); }
+    .tab-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .chip { font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
-    .stages { display: flex; align-items: center; gap: 6px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
-    .stages span { padding: 0 9px; line-height: 22px; border-radius: 14px; }
-    .stages .done { color: var(--text-2); }
-    .stages .now { background: var(--hover-strong); color: var(--text); }
-    .stages i { font-style: normal; color: var(--st-idle); }
-    .ask { display: flex; padding: 0 16px 12px; }
-    textarea { flex: 1; min-height: 60px; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: calc(14px * var(--text-scale, 1)); line-height: 1.45; }
+    .ask { display: flex; flex-direction: column; gap: 4px; padding: 0 16px 12px; }
+    textarea { flex: none; min-height: 170px; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: calc(14px * var(--text-scale, 1)); line-height: 1.45; }
     textarea::placeholder { color: var(--text-3); }
     .err { padding: 0 16px 8px; color: var(--danger); font-size: calc(12px * var(--text-scale, 1)); }
     .rows { padding: 6px; border-top: 1px solid var(--hairline); }
     .row { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: 6px; color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1)); cursor: default; }
     .row:hover { background: var(--hover); }
     .row.on { background: var(--row-active); color: var(--text); }
-    .row .ic { width: 16px; text-align: center; color: var(--text-3); }
-    .row .ic.mark { color: var(--brand-claude); }
+    .row .ic { width: 16px; display: grid; place-items: center; text-align: center; color: var(--text-3); }
     .row .k { margin-left: auto; }
     .row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     kbd { font: calc(11px * var(--text-scale, 1)) var(--font-mono); color: var(--text-3); }
@@ -123,14 +121,18 @@ export class PlanDialogComponent {
   readonly closed = output<void>();
   /** Approved and started: the ticket to show on the board. */
   readonly approved = output<number>();
+  /** ⧉: hand the open ticket to its ticket tab, which hosts the same planning chat. */
+  readonly openTab = output<number>();
 
-  protected readonly stages = STAGES;
   protected readonly busy = signal(false);
   protected readonly error = signal('');
   /** Approve's queue message (e.g. waiting for a slot): shown, not an error. */
   protected readonly queued = signal('');
   /** What was typed before Enter lives in the draft, so Esc keeps it. */
   protected readonly thought = computed(() => this.board.draft(this.workspaceId()).description);
+  /** The screenshots picked or pasted on the first prompt; they live in the draft too. */
+  protected readonly shots = computed(() => this.board.draft(this.workspaceId()).screenshots);
+  protected readonly strip = viewChild(ScreenshotStripComponent);
   private readonly detail = signal<TicketDetailDto | null>(null);
   protected readonly subtasks = signal<TicketDto[]>([]);
   private readonly opened = signal<string | null>(null);
@@ -139,7 +141,19 @@ export class PlanDialogComponent {
 
   protected readonly ticketId = computed(() => this.board.draft(this.workspaceId()).planTicket);
   protected readonly ticket = computed(() => this.detail()?.ticket ?? null);
-  protected readonly stageIndex = computed(() => STAGE_INDEX[this.ticket()?.planStage ?? 'talk']);
+  protected readonly plannerWorking = computed(() => this.agent()?.status === 'running');
+  /** The planner (or owner) has renamed the ticket, so its title is worth showing. */
+  protected readonly named = computed(() => {
+    const t = this.ticket();
+    return t !== null && !t.naming;
+  });
+  protected readonly headline = computed(() => {
+    const id = this.ticketId();
+    if (id === null) return 'New ticket';
+    return 'Planning ' + (this.named() ? this.ticket()!.title : 'T-' + id);
+  });
+  /** Past the first chat stages, the composer is for changes. */
+  protected readonly asksForChange = computed(() => ['plan', 'approve', 'approved'].includes(this.ticket()?.planStage ?? 'talk'));
   private readonly agentId = computed(() => this.opened() ?? this.detail()?.planAgent ?? null);
   protected readonly agent = computed<AgentDto | null>(() => {
     const id = this.agentId();
@@ -172,6 +186,18 @@ export class PlanDialogComponent {
 
   protected setThought(v: string): void {
     this.board.patchDraft(this.workspaceId(), { description: v });
+  }
+
+  /** Leave the modal for the ticket tab: the draft forgets the ticket so ⌘K starts fresh; the planner keeps running. */
+  protected openInTab(): void {
+    const id = this.ticketId();
+    if (id === null) return;
+    this.board.patchDraft(this.workspaceId(), { planTicket: null });
+    this.openTab.emit(id);
+  }
+
+  protected setShots(screenshots: string[]): void {
+    this.board.patchDraft(this.workspaceId(), { screenshots });
   }
 
   private async load(id: number | null): Promise<void> {
@@ -254,9 +280,9 @@ export class PlanDialogComponent {
     this.busy.set(true);
     this.error.set('');
     try {
-      const t = await this.api.ticketCreate(ws, ticketTitle(thought), thought, '', this.board.draft(ws).screenshots, true, 'task');
+      const t = await this.api.ticketCreate(ws, ticketTitle(thought), thought, '', this.board.draft(ws).screenshots, true, 'task', undefined, true);
       // Parked (draft) so auto-start never takes it; the planner opens from load() once planTicket is set.
-      this.board.patchDraft(ws, { planTicket: t.id });
+      this.board.patchDraft(ws, { planTicket: t.id, screenshots: [] });
       this.setThought('');
     } catch (e) {
       this.error.set(errText(e));
@@ -268,7 +294,7 @@ export class PlanDialogComponent {
   /** Approve ⌘↵: lock the plan and start the ticket, then show it on the board. */
   protected async approve(): Promise<void> {
     const t = this.ticket();
-    if (!t || !t.plan.length || this.busy() || this.queued()) return;
+    if (!t || !t.plan.length || this.busy() || this.queued() || this.plannerWorking()) return;
     const ws = this.workspaceId();
     this.busy.set(true);
     this.error.set('');

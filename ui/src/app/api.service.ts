@@ -663,7 +663,7 @@ export interface PlanChangeDto {
   reason: string;
   after: PlanStepDto;
 }
-export type PlanStage = 'talk' | 'design' | 'plan' | 'approved';
+export type PlanStage = 'talk' | 'design' | 'plan' | 'approve' | 'approved';
 export interface TicketDto {
   id: number;
   title: string;
@@ -730,6 +730,8 @@ export interface TicketDto {
   /** The building agent's open request to change a step. */
   planChange: PlanChangeDto | null;
   planStage: PlanStage;
+  /** Made by Plan it with Claude and not renamed yet: the title is a stopgap, shown as "Naming…". */
+  naming?: boolean;
 }
 export interface BoardDto {
   isGit: boolean;
@@ -1367,9 +1369,9 @@ export class HmuxApi {
   /** `screenshots`: image paths (at most 5); the backend keeps its own copies. `draft`: park it until marked ready. */
   ticketCreate(
     workspaceId: string, title: string, description: string, acceptance: string, screenshots: string[] = [], draft = false,
-    kind: 'task' | 'epic' = 'task', parentId: number | null = null,
+    kind: 'task' | 'epic' = 'task', parentId: number | null = null, naming = false,
   ): Promise<TicketDto> {
-    return this.t.call<TicketDto>('ticket_create', { workspaceId, title, description, acceptance, screenshots, draft, kind, parentId });
+    return this.t.call<TicketDto>('ticket_create', { workspaceId, title, description, acceptance, screenshots, draft, kind, parentId, naming });
   }
   /** Mark a draft ready: it joins the queue without being started. */
   ticketReady(workspaceId: string, id: number): Promise<void> {

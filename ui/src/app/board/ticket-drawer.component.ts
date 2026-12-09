@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRender, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, TicketEventDto } from '../api.service';
+import { ClaudeMarkComponent } from '../claude-mark.component';
 import { formatDuration, formatElapsed } from '../elapsed';
 import { renderMarkdown } from '../markdown';
 import { ticketDot, ticketLabel } from './ticket-card.component';
@@ -9,6 +10,7 @@ import { PlanPanelComponent } from './plan-panel.component';
 import { PlanStepsComponent } from './plan-steps.component';
 import { PlanCardComponent } from './plan-card.component';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
+import { WorkspaceStore } from '../workspace-store';
 import { BoardService } from './board.service';
 
 export function errText(e: unknown): string {
@@ -160,7 +162,7 @@ export function stateLabel(state: string): string {
  */
 @Component({
   selector: 'hmx-ticket-drawer',
-  imports: [TicketNavComponent, TicketCommitsComponent, PlanPanelComponent, PlanStepsComponent, PlanCardComponent, ConfirmDialogComponent],
+  imports: [ClaudeMarkComponent, TicketNavComponent, TicketCommitsComponent, PlanPanelComponent, PlanStepsComponent, PlanCardComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': 'layout()', '[attr.data-plan]': 'planOpen() ? "open" : null', '[attr.data-card]': 'planCard() ? "" : null' },
   template: `
@@ -174,7 +176,7 @@ export function stateLabel(state: string): string {
       @if (dot(); as d) { <span class="dot" [attr.data-status]="d" aria-hidden="true"></span> }
       <span class="id mono">T-{{ ticket().id }} · {{ label() }}</span>
       @if (canPlan()) {
-        <button type="button" class="hmx-plan-btn" [attr.aria-pressed]="planOpen()" [title]="planOpen() ? 'Hide the planning chat (⌘J)' : 'Plan with AI (⌘J)'" [disabled]="planBusy()" (click)="togglePlan()"><span class="mark" aria-hidden="true">✻</span>{{ planOpen() ? 'Planning' : 'Plan with AI' }}</button>
+        <button type="button" class="hmx-plan-btn" [attr.aria-pressed]="planOpen()" [title]="planOpen() ? 'Hide the planning chat (⌘J)' : 'Plan with AI (⌘J)'" [disabled]="planBusy()" (click)="togglePlan()"><hmx-claude-mark />{{ planOpen() ? 'Planning' : 'Plan with AI' }}</button>
       }
       <hmx-ticket-nav [layout]="layout()" [position]="position()" closeLabel="Close ticket" (step)="step.emit($event)" (popOut)="popOut.emit(ticket().id)" (closed)="closed.emit()" />
       }
@@ -244,7 +246,7 @@ export function stateLabel(state: string): string {
         </section>
       }
       @if (planCard()) {
-        <hmx-plan-card [ticket]="ticket()" [subtasks]="subtasks()" [busy]="planApproving()" [queued]="planQueued()" [error]="planError()" (approve)="approvePlan()" />
+        <hmx-plan-card [ticket]="ticket()" [subtasks]="subtasks()" [busy]="planApproving()" [queued]="planQueued()" [plannerWorking]="plannerWorking()" [error]="planError()" (approve)="approvePlan()" />
       } @else {
       @if (editing()) {
         <section class="edit">
@@ -372,10 +374,10 @@ export function stateLabel(state: string): string {
       }
     <footer class="foot rail-actions" (pointermove)="pointRow($event)">
       @if (isBacklog() && !editing()) {
-        <button type="button" class="btn primary" data-row="start" data-icon="▶" data-key="↵" [class.active]="row() === 'start'" [disabled]="busy() || planApproving() || (noSubtasks() && !needsApproval())" [attr.title]="noSubtasks() && !needsApproval() ? 'Add sub-tasks first' : null" (click)="startOrApprove()">{{ needsApproval() ? 'Approve plan and start' : 'Start' }}</button>
+        <button type="button" class="btn primary" data-row="start" data-icon="▶" data-key="↵" [class.active]="row() === 'start'" [disabled]="busy() || planApproving() || (noSubtasks() && !needsApproval()) || approveBlocked()" [attr.title]="noSubtasks() && !needsApproval() ? 'Add sub-tasks first' : approveBlocked() ? 'Claude is still working on the plan' : null" (click)="startOrApprove()">{{ needsApproval() ? 'Approve plan and start' : 'Start' }}</button>
       }
       @if (layout() === 'modal' && canPlan()) {
-        <button type="button" class="btn plan-row" data-row="plan" data-icon="✻" data-key="⌘J" [attr.aria-pressed]="planOpen()" [class.active]="row() === 'plan'" [disabled]="planBusy()" (click)="togglePlan()">{{ planOpen() ? 'Hide planning chat' : 'Plan with AI' }}</button>
+        <button type="button" class="btn plan-row" data-row="plan" data-key="⌘J" [attr.aria-pressed]="planOpen()" [class.active]="row() === 'plan'" [disabled]="planBusy()" (click)="togglePlan()"><hmx-claude-mark />{{ planOpen() ? 'Hide planning chat' : 'Plan with AI' }}</button>
       }
       @if (isBacklog() && !editing()) {
         @if (ticket().proposed && !needsApproval()) {
@@ -448,6 +450,7 @@ export function stateLabel(state: string): string {
 export class TicketDrawerComponent {
   private readonly api = inject(HmuxApi);
   private readonly board = inject(BoardService);
+  private readonly store = inject(WorkspaceStore);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -479,6 +482,9 @@ export class TicketDrawerComponent {
   /** The planning chat is open on a Backlog ticket: the plan card replaces the description column. */
   protected readonly planCard = computed(() => this.planOpen() && !!this.planAgent() && this.isBacklog() && !this.editing());
   protected readonly planApproving = signal(false);
+  /** The planning chat is mid-reply: the plan may still change, so it cannot be approved yet. */
+  protected readonly plannerWorking = computed(() => this.store.agentById(this.planAgent())?.status === 'running');
+  protected readonly approveBlocked = computed(() => this.needsApproval() && this.plannerWorking());
   protected readonly planQueued = signal('');
   protected readonly planError = signal('');
   /** Reply and Approve change act on the agent's open question, so the card shows only while it is blocked on one. */
@@ -738,7 +744,8 @@ export class TicketDrawerComponent {
 
   /** Start, except a planned ticket: approving is what starts it. */
   protected startOrApprove(): Promise<unknown> {
-    return this.needsApproval() ? this.approvePlan() : this.start();
+    if (this.needsApproval()) return this.approveBlocked() ? Promise.resolve() : this.approvePlan();
+    return this.start();
   }
 
   /** The agent's proposed plan change is fine: it edits the plan and carries on. */

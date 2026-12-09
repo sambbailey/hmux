@@ -2,6 +2,7 @@ import { Component, input } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { AcpTabState, HmuxApi, TicketDetailDto, TicketDto, TicketEventDto } from '../api.service';
+import { WorkspaceStore } from '../workspace-store';
 import { TicketDrawerComponent } from './ticket-drawer.component';
 import { PlanPanelComponent } from './plan-panel.component';
 
@@ -733,6 +734,21 @@ describe('TicketDrawerComponent', () => {
       await flush(f);
       expect((api as any).ticketPlanApprove).toHaveBeenCalledWith('w1', 4);
       expect(api.ticketStart).not.toHaveBeenCalled();
+    });
+
+    it('Approve plan and start is disabled while the planner is running', async () => {
+      TestBed.overrideComponent(TicketDrawerComponent, { remove: { imports: [PlanPanelComponent] }, add: { imports: [StubPlan] } });
+      const { f, el, api } = await setup(planned(), { planAgent: 'pl1' });
+      const store = TestBed.inject(WorkspaceStore);
+      store.workspaces.set([{ id: 'w1', agents: [{ id: 'pl1', name: 'Plan T-4', status: 'running', kind: 'acp', planOf: 'T-4' }] }] as never);
+      await flush(f);
+      expect(startBtn(el).disabled).toBe(true);
+      click(startBtn(el));
+      await flush(f);
+      expect((api as any).ticketPlanApprove).not.toHaveBeenCalled();
+      store.workspaces.set([{ id: 'w1', agents: [{ id: 'pl1', name: 'Plan T-4', status: 'idle', kind: 'acp', planOf: 'T-4' }] }] as never);
+      await flush(f);
+      expect(startBtn(el).disabled).toBe(false);
     });
 
     it('a queue message is shown as a status, not an error', async () => {

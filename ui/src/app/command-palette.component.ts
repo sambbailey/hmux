@@ -138,7 +138,7 @@ export class CommandPaletteComponent {
 
   /** Showing the New ticket capture (projected) instead of the search and list. */
   readonly capture = input(false);
-  /** The capture is the plan-first dialog (720 wide), and `wide` once it has grown into the chat (1100×600). */
+  /** The capture is the plan-first dialog (880 wide), and `wide` once it has grown into the chat (the window minus a 48px margin, 1600 wide at most). */
   readonly plan = input(false);
   readonly wide = input(false);
 

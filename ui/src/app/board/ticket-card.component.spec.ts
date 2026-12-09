@@ -163,3 +163,16 @@ describe('TicketCardComponent', () => {
     expect(el.querySelector('.line')?.textContent?.trim()).toBe('Conflict · lead resolving');
   });
 });
+
+describe('TicketCardComponent naming', () => {
+  it('shows Naming… instead of the stopgap title', () => {
+    const el = render({ title: 'First line', naming: true, state: 'backlog' });
+    expect(el.querySelector('.title')!.textContent).toBe('Naming…');
+    expect(el.textContent).not.toContain('First line');
+  });
+
+  it('shows the title once named', () => {
+    const el = render({ title: 'First line', naming: false, state: 'backlog' });
+    expect(el.querySelector('.title')!.textContent).toBe('First line');
+  });
+});

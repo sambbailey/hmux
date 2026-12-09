@@ -1067,6 +1067,38 @@ mod plan_edits {
             .unwrap()
     }
 
+    fn naming_flags(eng: &TicketEngine, id: u32) -> (bool, bool) {
+        let b = board_state(eng, P)
+            .unwrap()
+            .tickets
+            .into_iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .naming;
+        (b, ticket_detail(eng, P, id).unwrap().ticket.naming)
+    }
+
+    #[test]
+    fn naming_until_renamed() {
+        let (eng, _wt) = engine(None);
+        let id = backlog(&eng, "First line");
+        assert_eq!(naming_flags(&eng, id), (false, false));
+        mark_naming(&eng, P, id).unwrap();
+        assert_eq!(naming_flags(&eng, id), (true, true));
+        plan_ticket_update(&eng, P, id, Some("Real name".into()), None, None).unwrap();
+        assert_eq!(naming_flags(&eng, id), (false, false));
+    }
+
+    #[test]
+    fn naming_clears_on_owner_rename() {
+        let (eng, _wt) = engine(None);
+        let id = backlog(&eng, "First line");
+        mark_naming(&eng, P, id).unwrap();
+        assert_eq!(naming_flags(&eng, id), (true, true));
+        ticket_update(&eng, P, id, Some("Owner name".into()), None, None).unwrap();
+        assert_eq!(naming_flags(&eng, id), (false, false));
+    }
+
     #[test]
     fn plan_update_records_before_after() {
         let (eng, _wt) = engine(None);
@@ -2054,10 +2086,11 @@ mod plan_steps {
             "design"
         );
         plan_save_design(&eng, P, id, "the design".into()).unwrap();
-        plan_save_steps(&eng, P, id, vec![step("a", &["src/a.rs"], &[])]).unwrap();
         assert_eq!(board_stage(&eng, id), "plan");
+        plan_save_steps(&eng, P, id, vec![step("a", &["src/a.rs"], &[])]).unwrap();
+        assert_eq!(board_stage(&eng, id), "approve");
         let d = ticket_detail(&eng, P, id).unwrap().ticket;
-        assert_eq!(d.plan_stage, "plan");
+        assert_eq!(d.plan_stage, "approve");
         assert_eq!((d.design.as_str(), d.plan.len()), ("the design", 1));
         ticket_plan_approve(&eng, P, id).unwrap();
         assert_eq!(board_stage(&eng, id), "approved");

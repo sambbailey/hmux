@@ -1070,7 +1070,7 @@ export class MockHmuxApi implements Api {
       design: 'Commands run in hidden PTYs; a tab attaches to the PTY, so output is the real terminal.',
     });
     const epic = make('Project commands: run web, api and more in the background', {
-      kind: 'epic', planStage: 'plan',
+      kind: 'epic', planStage: 'approve',
       design: 'Commands in `.hmux/commands.json`, run in hidden PTYs, once or service. Dead services show stopped. ⌘K runs them; agents use MCP tools.',
     });
     const [runner, palette] = [this.nextTicket++, this.nextTicket++];
@@ -1125,7 +1125,7 @@ export class MockHmuxApi implements Api {
     t.proposed = false;
     this.boardChanged(workspaceId);
   }
-  async ticketCreate(workspaceId: string, title: string, description: string, acceptance: string, screenshots: string[] = [], draft = false): Promise<TicketDto> {
+  async ticketCreate(workspaceId: string, title: string, description: string, acceptance: string, screenshots: string[] = [], draft = false, _kind: 'task' | 'epic' = 'task', _parentId: number | null = null, naming = false): Promise<TicketDto> {
     if (!title.trim()) throw 'a ticket needs a title';
     if (screenshots.length > 5) throw 'a ticket can have at most 5 screenshots';
     const b = this.boardOf(workspaceId);
@@ -1135,7 +1135,7 @@ export class MockHmuxApi implements Api {
       position: b.length, blockedKind: null, blockedDetail: null, createdByLabel: null, proposed: draft,
       progress: null, behindBase: false, createdMs: now, updatedMs: now, agentId: null, branch: null,
       diffStat: null, checksFailing: false, retries: 0, screenshots: [...screenshots],
-      design: '', plan: [], planApprovedMs: null, planChange: null, planStage: 'talk',
+      design: '', plan: [], planApprovedMs: null, planChange: null, planStage: 'talk', naming,
     };
     b.push(t);
     this.boardChanged(workspaceId);
