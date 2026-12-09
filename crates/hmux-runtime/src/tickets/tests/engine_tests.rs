@@ -3301,6 +3301,73 @@ fn reset_epic_brings_an_archived_done_subtask_back() {
     assert!(run.id > old.id);
 }
 
+/// An epic in Review whose sub-task was merged, then a new proposed
+/// sub-task appeared (as a reviewer raise or the owner adding one does).
+fn epic_in_review_with_open_child(cfg: Value) -> Option<Env> {
+    let e = env(cfg)?;
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    to_review(&e, 2, "sub.txt", "sub\n");
+    lead_merges(&e, 2);
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+    let mut late = nsub("Late", 1);
+    late.proposed = true;
+    e.eng.create(P, late).unwrap();
+    Some(e)
+}
+
+#[test]
+fn epic_cannot_be_approved_past_an_unfinished_subtask() {
+    let Some(e) = epic_in_review_with_open_child(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    let main = base_sha(&e);
+    let err = e.eng.input(P, 1, Input::Approve).unwrap_err().to_string();
+    assert!(err.contains("1 sub-tasks are not done"), "{err}");
+    let err = e
+        .eng
+        .input(
+            P,
+            1,
+            Input::ManualMove {
+                to: TicketState::Done,
+            },
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("1 sub-tasks are not done"), "{err}");
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+    assert_eq!(base_sha(&e), main, "nothing merged to base");
+}
+
+#[test]
+fn reviewer_auto_merge_waits_for_the_owner_on_an_unfinished_epic() {
+    let Some(e) = epic_in_review_with_open_child(
+        json!({"max_concurrent": 3, "reviewer_auto_merge": true}),
+    ) else {
+        return;
+    };
+    let main = base_sha(&e);
+    leave_sub_status(&e, 1, "reviewing");
+    e.eng
+        .input(
+            P,
+            1,
+            Input::ReviewPass {
+                summary: "fine".into(),
+            },
+        )
+        .unwrap();
+    e.eng.idle();
+    let epic = state(&e, 1);
+    assert_eq!(epic.state, TicketState::Review);
+    assert_eq!(epic.sub_status, None, "waits for the owner, not merging");
+    assert_eq!(base_sha(&e), main, "nothing merged to base");
+}
+
 #[test]
 fn reset_epic_returns_done_children_to_backlog() {
     let Some((e, _lead)) = epic_with_sub_in_review() else {

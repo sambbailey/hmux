@@ -108,6 +108,13 @@ pub enum Input {
     ReviewPass {
         summary: String,
     },
+    /// The reviewer passed an epic that still has sub-tasks which are not Done
+    /// (the engine rewrites `ReviewPass` into this): it must not merge, the
+    /// owner decides.
+    ReviewPassHeld {
+        summary: String,
+        open_children: usize,
+    },
     /// The reviewer sent the ticket back to its agent.
     ReviewSendBack {
         notes: String,
@@ -149,6 +156,7 @@ impl Input {
             Input::OwnerReply { .. } => "owner_reply",
             Input::OwnerStopped => "owner_stopped",
             Input::ReviewPass { .. } => "review_pass",
+            Input::ReviewPassHeld { .. } => "review_pass",
             Input::ReviewSendBack { .. } => "review_send_back",
             Input::ReviewerFailed { .. } => "reviewer_failed",
         }
@@ -798,6 +806,20 @@ fn apply(
             } else {
                 s.review_for_owner(cfg);
             }
+            Ok("")
+        }
+        Input::ReviewPassHeld {
+            summary,
+            open_children,
+        } => {
+            if !in_review || t.sub_status.as_deref() != Some(SUB_REVIEWING) {
+                return Ok("");
+            }
+            s.event(
+                "review_pass",
+                json!({"summary": summary, "auto_merge": false, "held_open_children": open_children}),
+            );
+            s.review_for_owner(cfg);
             Ok("")
         }
         Input::ReviewSendBack { notes } => {
@@ -2760,6 +2782,44 @@ mod tests {
         let mut t = epic(TicketState::InProgress);
         t.sub_status = Some(sub_status.into());
         t
+    }
+
+    #[test]
+    fn review_pass_held_goes_to_the_owner_never_merges() {
+        let t = sub(TicketState::Review, SUB_REVIEWING);
+        let c = BoardConfig {
+            reviewer_enabled: true,
+            reviewer_auto_merge: true,
+            ..cfg()
+        };
+        let s = step(
+            &t,
+            None,
+            &c,
+            Input::ReviewPassHeld {
+                summary: "ok".into(),
+                open_children: 2,
+            },
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.sub_status, None);
+        assert!(!s.effects.contains(&Effect::Merge), "{:?}", s.effects);
+        assert!(s.effects.contains(&Effect::StopReviewer));
+        assert!(has_event(&s, "review_pass"));
+        // Only while a reviewer is reviewing.
+        let idle = ticket(TicketState::Review);
+        let s = step(
+            &idle,
+            None,
+            &c,
+            Input::ReviewPassHeld {
+                summary: "ok".into(),
+                open_children: 2,
+            },
+        )
+        .unwrap();
+        assert_noop(&idle, &s);
     }
 
     #[test]

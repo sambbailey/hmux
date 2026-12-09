@@ -421,9 +421,36 @@ impl TicketEngine {
                 Some(c) => c,
                 None => config::load(&db, project)?,
             };
+            // An epic never merges to base past sub-tasks that are not Done.
+            let open_children = if prev.kind == TicketKind::Epic
+                && matches!(
+                    input,
+                    Input::Approve
+                        | Input::ReviewPass { .. }
+                        | Input::ManualMove {
+                            to: TicketState::Done
+                        }
+                ) {
+                db.children(project, id)?
+                    .iter()
+                    .filter(|k| k.state != TicketState::Done)
+                    .count()
+            } else {
+                0
+            };
             let input = match input {
                 Input::Start if prev.kind == TicketKind::Epic => Input::StartEpic {
                     children: db.children(project, id)?.len(),
+                },
+                Input::Approve
+                | Input::ManualMove {
+                    to: TicketState::Done,
+                } if open_children > 0 => {
+                    bail!("{open_children} sub-tasks are not done")
+                }
+                Input::ReviewPass { summary } if open_children > 0 => Input::ReviewPassHeld {
+                    summary,
+                    open_children,
                 },
                 other => other,
             };
