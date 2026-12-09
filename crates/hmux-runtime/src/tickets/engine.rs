@@ -900,13 +900,19 @@ impl TicketEngine {
             // Sub-tasks first, so their rows never outlive the epic's.
             for t in all.into_iter().rev() {
                 let run = db.active_run(project, t.id)?;
+                let planner = db.plan_agent(project, t.id)?;
                 db.delete_ticket(project, t.id)?;
-                gone.push((t, run));
+                gone.push((t, run, planner));
             }
             Ok::<_, anyhow::Error>(gone)
         })?;
-        for (ticket, run) in gone {
+        for (ticket, run, planner) in gone {
             let tid = ticket.id;
+            // Its planning chat goes with it (it would otherwise linger, hidden, as a plain lead).
+            if let Some(p) = planner {
+                self.host().stop_agent(&p);
+                self.host().archive_tab(&p);
+            }
             eventlog::log(format!("ticket {project}/T-{tid} deleted"));
             super::screenshots::remove(&self.host().screenshots_root(), &ticket.screenshots);
             if let Some(r) = &run {

@@ -8,10 +8,13 @@ export interface SubChip {
   needsYou: boolean;
 }
 
-/** Agents that are tabs of their own: not an hmux-owned subagent of a tab that is still here. */
+/**
+ * Agents that are tabs of their own: not an hmux-owned subagent of a tab that
+ * is still here, and never a ticket's planning chat (it lives in the ticket).
+ */
 export function topLevel(agents: AgentDto[]): AgentDto[] {
   const ids = new Set(agents.map((a) => a.id));
-  return agents.filter((a) => !(a.parentId && ids.has(a.parentId)) && !(a.reviewOf && ids.has(a.reviewOf)));
+  return agents.filter((a) => !a.planOf && !(a.parentId && ids.has(a.parentId)) && !(a.reviewOf && ids.has(a.reviewOf)));
 }
 
 /** The ticket reviewer tabs attached to `leadId`: always open, never subagents. */

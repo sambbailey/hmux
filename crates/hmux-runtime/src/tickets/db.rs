@@ -124,6 +124,15 @@ INSERT INTO subtask_counters (project_id, parent_id, next_no)
     SELECT project_id, parent_id, MAX(sub_no) + 1 FROM tickets
     WHERE parent_id IS NOT NULL GROUP BY project_id, parent_id;
 "#,
+    r#"
+CREATE TABLE ticket_plans (
+    project_id TEXT NOT NULL,
+    ticket_id  INTEGER NOT NULL,
+    agent_id   TEXT NOT NULL,
+    PRIMARY KEY (project_id, ticket_id)
+);
+CREATE INDEX ticket_plans_agent ON ticket_plans (agent_id);
+"#,
 ];
 
 /// `board_config.project_id` value for the global defaults row.
@@ -625,6 +634,10 @@ impl Db {
             params![project, id],
         )?;
         tx.execute(
+            "DELETE FROM ticket_plans WHERE project_id = ?1 AND ticket_id = ?2",
+            params![project, id],
+        )?;
+        tx.execute(
             "DELETE FROM tickets WHERE project_id = ?1 AND id = ?2",
             params![project, id],
         )?;
@@ -727,6 +740,60 @@ impl Db {
     }
 
     /// Unended run whose live reviewer tab is `agent_id`.
+    /// Change a ticket's kind (task ⇄ epic). Storage only: the caller checks it may.
+    pub fn set_kind(&mut self, project: &str, id: u32, kind: TicketKind) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE tickets SET kind = ?3 WHERE project_id = ?1 AND id = ?2",
+            params![project, id, kind.as_str()],
+        )?;
+        if n == 0 {
+            bail!("no ticket T-{id}");
+        }
+        Ok(())
+    }
+
+    /// Record `agent` as the planning chat for a ticket (replacing any earlier one).
+    pub fn set_plan_agent(&mut self, project: &str, ticket: u32, agent: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO ticket_plans (project_id, ticket_id, agent_id) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (project_id, ticket_id) DO UPDATE SET agent_id = excluded.agent_id",
+            params![project, ticket, agent],
+        )?;
+        Ok(())
+    }
+
+    /// The planning chat's agent for a ticket, if it has one.
+    pub fn plan_agent(&self, project: &str, ticket: u32) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT agent_id FROM ticket_plans WHERE project_id = ?1 AND ticket_id = ?2",
+                params![project, ticket],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The ticket an agent is the planning chat of: `(project, ticket)`.
+    pub fn plan_by_agent(&self, agent: &str) -> Result<Option<(String, u32)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT project_id, ticket_id FROM ticket_plans WHERE agent_id = ?1",
+                [agent],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn clear_plan(&mut self, project: &str, ticket: u32) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM ticket_plans WHERE project_id = ?1 AND ticket_id = ?2",
+            params![project, ticket],
+        )?;
+        Ok(())
+    }
+
     pub fn run_by_review_agent(&self, agent_id: &str) -> Result<Option<Run>> {
         Ok(self
             .conn
@@ -881,6 +948,45 @@ mod tests {
             Ok(vec![])
         })
         .unwrap();
+    }
+
+    #[test]
+    fn plan_agent_round_trips() {
+        let mut db = Db::open_in_memory().unwrap();
+        let t = db.create_ticket("A", nt("one"), 1).unwrap();
+        db.set_plan_agent("A", t.id, "p1").unwrap();
+        assert_eq!(db.plan_agent("A", t.id).unwrap().as_deref(), Some("p1"));
+        assert_eq!(
+            db.plan_by_agent("p1").unwrap(),
+            Some(("A".to_string(), t.id))
+        );
+        db.clear_plan("A", t.id).unwrap();
+        assert_eq!(db.plan_agent("A", t.id).unwrap(), None);
+    }
+
+    #[test]
+    fn set_plan_agent_replaces() {
+        let mut db = Db::open_in_memory().unwrap();
+        let t = db.create_ticket("A", nt("one"), 1).unwrap();
+        db.set_plan_agent("A", t.id, "p1").unwrap();
+        db.set_plan_agent("A", t.id, "p2").unwrap();
+        assert_eq!(db.plan_agent("A", t.id).unwrap().as_deref(), Some("p2"));
+        assert_eq!(db.plan_by_agent("p1").unwrap(), None);
+    }
+
+    #[test]
+    fn plan_by_agent_unknown_is_none() {
+        let db = Db::open_in_memory().unwrap();
+        assert_eq!(db.plan_by_agent("nope").unwrap(), None);
+    }
+
+    #[test]
+    fn deleting_ticket_clears_plan() {
+        let mut db = Db::open_in_memory().unwrap();
+        let t = db.create_ticket("A", nt("one"), 1).unwrap();
+        db.set_plan_agent("A", t.id, "p1").unwrap();
+        db.delete_ticket("A", t.id).unwrap();
+        assert_eq!(db.plan_by_agent("p1").unwrap(), None);
     }
 
     #[test]
@@ -1119,12 +1225,17 @@ mod tests {
             let conn = Connection::open(&p).unwrap();
             conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
                 .unwrap();
-            for m in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+            // Everything before the sub_no migration (later ones run on open).
+            let sub_no = MIGRATIONS
+                .iter()
+                .position(|m| m.contains("ADD COLUMN sub_no"))
+                .unwrap();
+            for m in &MIGRATIONS[..sub_no] {
                 conn.execute_batch(m).unwrap();
             }
             conn.execute(
                 "INSERT INTO schema_version (version) VALUES (?1)",
-                [(MIGRATIONS.len() - 1) as i64],
+                [sub_no as i64],
             )
             .unwrap();
             // epic 1, flat 2, subs 3,5 of epic 1, epic 4, sub 6 of epic 4,

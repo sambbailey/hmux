@@ -35,7 +35,8 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
   const list = s.workspaces;
   const ordered = [...list.filter((w) => w.id === cur?.id), ...list.filter((w) => w.id !== cur?.id)];
   const agents: PaletteEntry[] = ordered.flatMap((w) =>
-    w.agents.map((a) => ({
+    // A ticket's planning chat is reached through its ticket, not as an agent.
+    w.agents.filter((a) => !a.planOf).map((a) => ({
       id: `agent:${a.id}`,
       group: 'Agents' as const,
       label: a.name,

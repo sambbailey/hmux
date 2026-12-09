@@ -918,6 +918,73 @@ impl TicketEngine {
 }
 
 impl TicketTools for TicketEngine {
+    fn is_planner_agent(&self, agent_id: &str) -> bool {
+        matches!(self.with_db(|db| db.plan_by_agent(agent_id)), Ok(Some(_)))
+    }
+
+    fn plan_call(&self, agent_id: &str, tool: &str, args: &Value) -> Result<String, String> {
+        use super::plan::{plan_add_subtask, plan_ticket_update};
+        // The ticket always comes from the store: any id in `args` is ignored.
+        let (project, id) = match self.with_db(|db| db.plan_by_agent(agent_id)) {
+            Ok(Some(p)) => p,
+            Ok(None) => return Err("This tab is not planning a ticket.".into()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let s = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
+        let undo = |ev: i64| format!(" (undo: event {ev})");
+        match tool {
+            "plan_ticket_get" => {
+                let t = self
+                    .with_db(|db| db.ticket(&project, id))
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("T-{id} no longer exists."))?;
+                let kids = self
+                    .with_db(|db| db.children(&project, id))
+                    .unwrap_or_default();
+                let mut out = format!(
+                    "{} ({}): {}\n\nDescription:\n{}\n\nAcceptance criteria:\n{}\n",
+                    t.label(),
+                    t.state.as_str(),
+                    t.title,
+                    t.description,
+                    t.acceptance
+                );
+                if !kids.is_empty() {
+                    out.push_str("\nSub-tasks:\n");
+                    for k in kids {
+                        out.push_str(&format!("- {} {}\n", k.label(), k.title));
+                    }
+                }
+                Ok(out)
+            }
+            "plan_ticket_update" => plan_ticket_update(
+                self,
+                &project,
+                id,
+                s("title"),
+                s("description"),
+                s("acceptance"),
+            )
+            .map(|ev| format!("Updated T-{id}.{}", undo(ev)))
+            .map_err(|e| e.to_string()),
+            "plan_add_subtask" => plan_add_subtask(
+                self,
+                &project,
+                id,
+                s("title").unwrap_or_default(),
+                s("description").unwrap_or_default(),
+                s("acceptance").unwrap_or_default(),
+            )
+            .map(|(sub, ev)| format!("Added sub-task T-{sub} under T-{id}.{}", undo(ev)))
+            .map_err(|e| e.to_string()),
+            other => Err(format!("unknown tool {other}")),
+        }
+    }
+
+    fn planner_allowed_tools(&self, _agent_id: &str) -> Vec<String> {
+        REVIEWER_READ_TOOLS.iter().map(|s| s.to_string()).collect()
+    }
+
     fn is_ticket_agent(&self, agent_id: &str) -> bool {
         matches!(self.with_db(|db| db.run_by_agent(agent_id)), Ok(Some(_)))
     }

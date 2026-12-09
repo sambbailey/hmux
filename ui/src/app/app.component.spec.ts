@@ -1018,6 +1018,16 @@ describe('AppComponent', () => {
     };
     beforeEach(() => localStorage.clear());
 
+    it('focusing a planning chat (banner or toast) opens its ticket on the board instead', async () => {
+      setup({ workspaces: [{ groups: [], id: 'w1', name: 'One', path: '/1', agents: [{ id: 'a1', name: 'agent 1', status: 'running' }, { id: 'pl', name: 'Plan T-9', status: 'needs_you', kind: 'acp', planOf: 'T-9' } as any] }] });
+      const f = await render();
+      f.componentInstance.focusAgent('pl');
+      await settle(f);
+      expect(TestBed.inject(BoardService).selectedId('w1')).toBe(9);
+      expect(el(f).querySelector('main hmx-board')).toBeTruthy();
+      expect(el(f).querySelectorAll('.tab[data-tab="pl"]').length).toBe(0);
+    });
+
     it('Open in tab from the board adds a selected T-n tab and shows the ticket page', async () => {
       setup(twoAgents);
       const f = await render();

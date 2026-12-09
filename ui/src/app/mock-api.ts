@@ -1095,6 +1095,10 @@ export class MockHmuxApi implements Api {
     this.boardChanged(workspaceId);
     return { ...t };
   }
+  async ticketPlanOpen(_workspaceId: string, id: number): Promise<string> {
+    return `planner-${id}`;
+  }
+  async ticketPlanUndo(_workspaceId: string, _id: number, _event: number): Promise<void> {}
   async ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string }): Promise<void> {
     const t = this.ticketOf(workspaceId, id);
     if (t.state !== 'backlog') throw `T-${id} is ${t.state}; only backlog tickets can be edited`;

@@ -99,6 +99,25 @@ pub fn ticket_update<H: Host>(host: &H, a: TicketUpdateArgs) -> Result<(), Strin
     .map_err(msg)
 }
 
+/// Open (or reuse) a Backlog ticket's planning chat; returns its agent id.
+pub fn ticket_plan_open<H: Host>(host: &H, a: TicketArgs) -> Result<String, String> {
+    crate::tickets::plan::ticket_plan_open(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketPlanUndoArgs {
+    pub workspace_id: String,
+    pub id: u32,
+    pub event: i64,
+}
+
+/// Undo one change the planning chat made to a ticket.
+pub fn ticket_plan_undo<H: Host>(host: &H, a: TicketPlanUndoArgs) -> Result<(), String> {
+    crate::tickets::plan::ticket_plan_undo(engine(host)?, &a.workspace_id, a.id, a.event)
+        .map_err(msg)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketReorderArgs {

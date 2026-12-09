@@ -50,6 +50,8 @@ export interface AgentDto {
   parentId?: string;
   /** The ticket agent's tab this ticket reviewer is attached to (not a subagent). */
   reviewOf?: string;
+  /** The ticket (`T-12`) this tab is the planning chat of; never a tab in the strip. */
+  planOf?: string;
 }
 /** A background subagent, shown as a quiet chip in its lead's tray. */
 export interface SubagentDto {
@@ -719,6 +721,8 @@ export interface TicketDetailDto {
   run: TicketRunDto | null;
   checks: TicketCheckDto[];
   events: TicketEventDto[];
+  /** The ticket's planning chat (agent id), if it was ever planned with Claude. */
+  planAgent?: string | null;
 }
 export interface FileChangeDto {
   path: string;
@@ -1309,6 +1313,14 @@ export class HmuxApi {
   }
   ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string }): Promise<void> {
     return this.t.call<void>('ticket_update', { workspaceId, id, ...fields });
+  }
+  /** Open (or reuse) a Backlog ticket's planning chat; resolves to its agent id. */
+  ticketPlanOpen(workspaceId: string, id: number): Promise<string> {
+    return this.t.call<string>('ticket_plan_open', { workspaceId, id });
+  }
+  /** Undo one change the planning chat made (a `plan_edit` or `plan_subtask` event). */
+  ticketPlanUndo(workspaceId: string, id: number, event: number): Promise<void> {
+    return this.t.call<void>('ticket_plan_undo', { workspaceId, id, event });
   }
   ticketReorder(workspaceId: string, ids: number[]): Promise<void> {
     return this.t.call<void>('ticket_reorder', { workspaceId, ids });

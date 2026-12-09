@@ -139,6 +139,8 @@ pub struct TicketDetailDto {
     pub run: Option<RunDto>,
     pub checks: Vec<CheckDto>,
     pub events: Vec<EventDto>,
+    /// The ticket's planning chat (agent id), if it was ever planned with Claude.
+    pub plan_agent: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -779,6 +781,7 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
         run: d.run.as_ref().map(run_dto),
         checks: d.checks.iter().map(check_dto).collect(),
         events: d.events.iter().map(event_dto).collect(),
+        plan_agent: eng.with_db(|db| db.plan_agent(project, id))?,
     })
 }
 

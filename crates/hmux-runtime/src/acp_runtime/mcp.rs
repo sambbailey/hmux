@@ -184,6 +184,18 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
             req.id,
         ));
     };
+    // A ticket's planning chat may use its own plan tools and nothing else,
+    // whatever its bridge is asked to forward.
+    if !tool.starts_with("plan_") && rt.ticket_tools().is_some_and(|t| t.is_planner_agent(lead)) {
+        return Some(with_id(
+            Response::err(
+                0,
+                "unsupported",
+                "only the plan tools are available to a planning chat",
+            ),
+            req.id,
+        ));
+    }
     if tool.starts_with("board_") {
         // A top-level chat tab that never worked a ticket, on its own project only.
         let r = match (role, rt.ticket_tools(), rt.workspace_of(lead)) {
@@ -206,6 +218,19 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
                 Err(e) => Response::err(0, "epic", e),
             },
             _ => Response::err(0, "unsupported", "epic tools are not available here"),
+        };
+        return Some(with_id(r, req.id));
+    }
+    if tool.starts_with("plan_") {
+        // Only a planner's own tab, as the engine knows it.
+        let r = match (role, rt.ticket_tools()) {
+            (CallerRole::Lead, Some(tools)) if tools.is_planner_agent(lead) => {
+                match tools.plan_call(lead, tool, args) {
+                    Ok(body) => text(rt, lead, body),
+                    Err(e) => Response::err(0, "plan", e),
+                }
+            }
+            _ => Response::err(0, "unsupported", "plan tools are not available here"),
         };
         return Some(with_id(r, req.id));
     }

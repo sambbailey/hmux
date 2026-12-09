@@ -284,6 +284,13 @@ impl AcpRuntime {
         {
             return reviewer_meta(setup, t.reviewer_allowed_tools(agent_id));
         }
+        if let Some(t) = self
+            .ticket_tools()
+            .filter(|t| self.parent_of(agent_id).is_none() && t.is_planner_agent(agent_id))
+        {
+            // Read-only like a reviewer: it changes only its ticket, through hmux.
+            return reviewer_meta(setup, t.planner_allowed_tools(agent_id));
+        }
         if self.parent_of(agent_id).is_some() {
             let mut m = subagent_meta(setup);
             if self.is_teammate(agent_id) && lock(&self.0.subs.mcp).is_some() {
@@ -462,7 +469,10 @@ impl AcpRuntime {
                 f.push("worktree");
             }
             if let Some(t) = self.ticket_tools() {
-                if t.is_reviewer_agent(agent_id) {
+                if t.is_planner_agent(agent_id) {
+                    f.clear();
+                    f.push("plan");
+                } else if t.is_reviewer_agent(agent_id) {
                     f.clear();
                     f.push("review");
                 } else if t.is_ticket_agent(agent_id) {

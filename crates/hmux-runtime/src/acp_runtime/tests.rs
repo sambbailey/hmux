@@ -8767,6 +8767,8 @@ struct FakeTicketTools {
     leads: Mutex<Vec<String>>,
     /// Sub-task agents (ticket agents whose ticket has an epic).
     subtasks: Mutex<Vec<String>>,
+    /// Planning chats of Backlog tickets.
+    planners: Mutex<Vec<String>>,
 }
 
 impl super::TicketTools for FakeTicketTools {
@@ -8800,6 +8802,16 @@ impl super::TicketTools for FakeTicketTools {
     }
     fn reviewer_allowed_tools(&self, _agent_id: &str) -> Vec<String> {
         vec!["Read".into(), "Bash(git diff:*)".into()]
+    }
+    fn is_planner_agent(&self, agent_id: &str) -> bool {
+        lock(&self.planners).iter().any(|a| a == agent_id)
+    }
+    fn plan_call(&self, agent_id: &str, tool: &str, _args: &Value) -> Result<String, String> {
+        lock(&self.calls).push((agent_id.into(), tool.into()));
+        Ok(format!("planned {tool}"))
+    }
+    fn planner_allowed_tools(&self, _agent_id: &str) -> Vec<String> {
+        vec!["Read".into(), "Grep".into()]
     }
     fn is_ticket_agent(&self, agent_id: &str) -> bool {
         self.agents.iter().any(|a| a == agent_id)
@@ -8836,6 +8848,7 @@ fn ticket_tools_for(f: &Fx, agents: &[&str]) -> Arc<FakeTicketTools> {
         reviewers: Mutex::new(Vec::new()),
         leads: Mutex::new(Vec::new()),
         subtasks: Mutex::new(Vec::new()),
+        planners: Mutex::new(Vec::new()),
     });
     f.rt.set_ticket_tools(t.clone());
     t
@@ -8940,6 +8953,83 @@ fn reviewer_gets_only_the_review_feature_and_read_only_session() {
         .filter_map(Value::as_str)
         .collect();
     assert_eq!(allowed, ["mcp__hmux__*", "Read", "Bash(git diff:*)"]);
+}
+
+#[test]
+fn planner_gets_only_the_plan_feature_and_read_only_session() {
+    let f = fx(Script::default());
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    teams_on(&f);
+    let tools = ticket_tools_for(&f, &[]);
+    lock(&tools.planners).push(f.id.clone());
+    assert_eq!(
+        env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
+        Some("plan")
+    );
+    let meta = f.rt.session_meta(&f.id);
+    let opts = &meta["claudeCode"]["options"];
+    let list = |k: &str| -> Vec<String> {
+        opts[k]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect()
+    };
+    for t in [
+        "Edit",
+        "Write",
+        "MultiEdit",
+        "NotebookEdit",
+        "Agent",
+        "Task",
+    ] {
+        assert!(
+            list("disallowedTools").iter().any(|d| d == t),
+            "{t} must be denied"
+        );
+    }
+    assert_eq!(list("allowedTools"), ["mcp__hmux__*", "Read", "Grep"]);
+}
+
+#[test]
+fn a_planner_is_refused_every_tool_but_plan() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    let tools = ticket_tools_for(&f, &[]);
+    lock(&tools.planners).push(f.id.clone());
+    let tok = f.rt.issue_token(&f.id);
+    for op in [
+        "board_start",
+        "board_update",
+        "spawn_agent",
+        "ticket_get",
+        "team_message",
+    ] {
+        let r = super::mcp::handle(
+            &f.rt,
+            &mcp_req(&f.id, op, &tok, json!({"prompt": "go", "id": 1})),
+        )
+        .unwrap();
+        assert_eq!(
+            r.error.map(|e| e.code).as_deref(),
+            Some("unsupported"),
+            "{op} must be refused"
+        );
+    }
+    assert!(lock(&tools.board).is_empty());
+}
+
+#[test]
+fn plan_tools_route_only_for_a_planner_tab() {
+    let f = fx(Script::default());
+    let tools = ticket_tools_for(&f, &[]);
+    let tok = f.rt.issue_token(&f.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "plan_ticket_get", &tok, json!({}))).unwrap();
+    assert_eq!(r.error.unwrap().code, "unsupported");
+    lock(&tools.planners).push(f.id.clone());
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "plan_ticket_get", &tok, json!({}))).unwrap();
+    assert_eq!(mcp_text(&r), "planned plan_ticket_get");
 }
 
 #[test]

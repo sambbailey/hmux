@@ -4,7 +4,8 @@ import { formatDuration, formatElapsed } from '../elapsed';
 import { renderMarkdown } from '../markdown';
 import { ticketDot, ticketLabel } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
-import { TicketLayout, TicketNavComponent, TicketPosition, isTextField, quickKey } from './ticket-nav.component';
+import { TicketLayout, TicketNavComponent, TicketPosition, isPlanKey, isTextField, quickKey } from './ticket-nav.component';
+import { PlanPanelComponent } from './plan-panel.component';
 
 export function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -76,42 +77,48 @@ export const DRAWER_STYLES = `
   :host {
     outline: none; display: flex; flex-direction: column; min-height: 0; overflow: hidden; box-sizing: border-box;
     width: min(820px, 100% - 48px); max-height: calc(100% - 96px);
-    background: var(--pop-bg); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-pop);
-    font-size: calc(12.5px * var(--text-scale, 1));
+    background: var(--pop-bg); border: 1px solid var(--border); border-radius: 20px; box-shadow: var(--shadow-pop);
+    font-size: calc(14px * var(--text-scale, 1));
   }
+  :host([data-plan='open']) { width: min(1280px, 100% - 48px); height: calc(100% - 96px); }
+  .cols > .plan { flex: 0 0 440px; }
+  :host([data-layout='page']) .cols > .plan { flex-basis: 480px; }
+  :host([data-layout='page'][data-plan='open']) .cols { max-width: none; }
+  .hmx-plan-btn { margin-left: auto; }
+  .hmx-plan-btn + hmx-ticket-nav { margin-left: 4px; }
   :host([data-layout='page']) { width: 100%; height: 100%; max-height: none; border: 0; border-radius: 0; box-shadow: none; background: var(--pane-bg); }
   button { font: inherit; color: inherit; cursor: default; }
-  .head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 8px 12px 0 28px; box-sizing: border-box; }
+  .head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 10px 14px 0 32px; box-sizing: border-box; }
   .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
   .dot[data-status='needs_you'] { background: var(--st-needs-you); }
-  .id { color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
-  .hints { flex: none; display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 24px; border-top: 1px solid var(--hairline); color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
-  .kbd { font-family: var(--font-mono); font-size: calc(11px * var(--text-scale, 1)); color: var(--text-2); background: var(--selected); border-radius: 4px; padding: 1px 5px; }
-  .hero { flex: none; display: flex; flex-direction: column; gap: 14px; padding: 4px 28px 0; }
-  .title { margin: 0; font-size: calc(20px * var(--text-scale, 1)); font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; color: var(--text); overflow-wrap: anywhere; }
+  .id { color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
+  .hints { flex: none; display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 32px; border-top: 1px solid var(--hairline); color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
+  .kbd { font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); background: var(--selected); border-radius: 6px; padding: 2px 6px; }
+  .hero { flex: none; display: flex; flex-direction: column; gap: 14px; padding: 6px 32px 0; }
+  .title { margin: 0; font-size: calc(25px * var(--text-scale, 1)); font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; color: var(--text); overflow-wrap: anywhere; }
   .tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--hairline); }
-  .tab { margin-bottom: -1px; padding: 0 0 9px; border: 0; border-bottom: 1.5px solid transparent; background: transparent; color: var(--text-3); font-size: calc(12.5px * var(--text-scale, 1)); }
+  .tab { margin-bottom: -1px; padding: 0 0 9px; border: 0; border-bottom: 1.5px solid transparent; background: transparent; color: var(--text-3); font-size: calc(14px * var(--text-scale, 1)); }
   .tab:hover { color: var(--text-2); }
   .tab[aria-selected='true'] { border-bottom-color: var(--text); color: var(--text); }
   .tab .n { color: var(--text-3); margin-left: 3px; }
   .cols { flex: 1; min-height: 0; display: flex; }
-  .body { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 24px; padding: 20px 28px 28px; }
-  .rail { flex: none; width: 220px; box-sizing: border-box; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding: 20px; border-left: 1px solid var(--hairline); }
+  .body { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 24px; padding: 24px 32px 32px; }
+  .rail { flex: none; width: 240px; box-sizing: border-box; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; padding: 24px 22px; border-left: 1px solid var(--hairline); }
   .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-  .fk { color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
+  .fk { color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
   .fv { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .fv.bad, .del { color: var(--danger); }
   .add { color: var(--st-done); }
   :host([data-layout='page']) .hero, :host([data-layout='page']) .cols { width: 100%; max-width: 1040px; margin: 0 auto; box-sizing: border-box; }
   :host([data-layout='page']) .head { width: 100%; max-width: 1040px; margin: 0 auto; }
-  :host([data-layout='page']) .title { font-size: calc(24px * var(--text-scale, 1)); }
+  :host([data-layout='page']) .title { font-size: calc(28px * var(--text-scale, 1)); }
   .no-check { font-size: 12px; line-height: 1.4; }
   .foot { display: flex; flex-direction: column; align-items: stretch; gap: 6px; margin-top: 8px; }
   .foot .spacer { display: none; }
-  .sec-title { margin: 0 0 8px; font-size: calc(12px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
+  .sec-title { margin: 0 0 8px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
   .btn {
-    min-height: 30px; padding: 0 12px; border: 0; border-radius: 6px; background: var(--selected);
-    color: var(--text); font-size: calc(12px * var(--text-scale, 1));
+    min-height: 38px; padding: 0 16px; border: 0; border-radius: 10px; background: var(--selected);
+    color: var(--text); font-size: calc(13px * var(--text-scale, 1));
   }
   .btn:hover:not(:disabled) { background: var(--hover-strong); }
   .btn:disabled { opacity: 0.4; }
@@ -123,15 +130,15 @@ export const DRAWER_STYLES = `
   .error { color: var(--danger); overflow-wrap: anywhere; }
   .muted { color: var(--text-3); }
   .mono { font-family: var(--font-mono); }
-  .now { display: flex; align-items: center; gap: 10px; padding: 11px 14px; border-radius: 8px; background: var(--hover); color: var(--text); }
+  .now { display: flex; align-items: center; gap: 10px; padding: 11px 14px; border-radius: 12px; background: var(--hover); color: var(--text); }
   pre {
     margin: 6px 0 0; padding: 8px 10px; max-height: 240px; overflow: auto; background: var(--pane-bg); border-radius: 6px;
-    font-family: var(--font-mono); font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere;
+    font-family: var(--font-mono); font-size: calc(13px * var(--text-scale, 1)); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere;
   }
   details > summary { color: var(--text-2); cursor: default; }
   textarea {
     width: 100%; box-sizing: border-box; padding: 8px 12px; color: var(--text); background: var(--pane-bg);
-    border: 1px solid var(--hairline); border-radius: 8px; font: inherit; resize: vertical;
+    border: 1px solid var(--hairline); border-radius: 12px; font: inherit; resize: vertical;
   }
   textarea:focus { border-color: var(--focus-border); outline: none; box-shadow: 0 0 0 3px var(--focus-ring); }
   button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -152,13 +159,16 @@ export function stateLabel(state: string): string {
  */
 @Component({
   selector: 'hmx-ticket-drawer',
-  imports: [TicketNavComponent, TicketCommitsComponent],
+  imports: [TicketNavComponent, TicketCommitsComponent, PlanPanelComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': 'layout()' },
+  host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': 'layout()', '[attr.data-plan]': 'planOpen() ? "open" : null' },
   template: `
     <header class="head">
       @if (dot(); as d) { <span class="dot" [attr.data-status]="d" aria-hidden="true"></span> }
       <span class="id mono">T-{{ ticket().id }} · {{ label() }}</span>
+      @if (canPlan()) {
+        <button type="button" class="hmx-plan-btn" [attr.aria-pressed]="planOpen()" title="Plan with AI (⌘J)" [disabled]="planBusy()" (click)="togglePlan()"><span class="mark" aria-hidden="true">✻</span>Plan with AI</button>
+      }
       <hmx-ticket-nav [layout]="layout()" [position]="position()" closeLabel="Close ticket" (step)="step.emit($event)" (popOut)="popOut.emit(ticket().id)" (closed)="closed.emit()" />
     </header>
     <div class="hero">
@@ -365,6 +375,9 @@ export function stateLabel(state: string): string {
       }
     </footer>
     </aside>
+    @if (planOpen() && planAgent(); as pa) {
+      <hmx-plan-panel class="plan" [workspaceId]="workspaceId()" [ticket]="ticket()" [agentId]="pa" [events]="detail()?.events ?? []" />
+    }
     </div>
     @if (layout() === 'modal') {
       <footer class="hints"><span class="kbd">Esc</span> close · <span class="kbd">← →</span> prev / next · <span class="kbd">⌘↵</span> open in tab</footer>
@@ -432,6 +445,15 @@ export class TicketDrawerComponent {
   readonly step = output<-1 | 1>();
   /** Open this ticket in its own tab. */
   readonly popOut = output<number>();
+  /** Open the planning chat as soon as the view shows (New ticket → Plan with AI). */
+  readonly openPlan = input(false);
+  protected readonly planOpen = signal(false);
+  protected readonly planBusy = signal(false);
+  private readonly planOpened = signal<string | null>(null);
+  /** The planning chat: one opened here, else the one the ticket already has. */
+  protected readonly planAgent = computed(() => this.planOpened() ?? this.detail()?.planAgent ?? null);
+  /** Backlog tickets can be planned; a planned ticket keeps showing its chat. */
+  protected readonly canPlan = computed(() => this.ticket().state === 'backlog' || !!this.detail()?.planAgent);
   /** An epic's sub-tasks, in order (from the board). */
   readonly subtasks = input<TicketDto[]>([]);
   /** A sub-task's epic. */
@@ -497,6 +519,10 @@ export class TicketDrawerComponent {
 
   constructor() {
     afterNextRender(() => this.host.nativeElement.focus());
+    // Asked to arrive with the planning chat open: once, when the input says so.
+    effect(() => {
+      if (this.openPlan() && !untracked(() => this.planOpen() || this.planBusy())) untracked(() => void this.togglePlan());
+    });
     this.destroyRef.onDestroy(() => (this.alive = false));
     // Reload on any change of the board row (it moves whenever the backend does).
     effect(() => {
@@ -540,7 +566,33 @@ export class TicketDrawerComponent {
     }
   }
 
+  protected async togglePlan(): Promise<void> {
+    if (this.planBusy()) return;
+    if (this.planOpen()) {
+      this.planOpen.set(false);
+      return;
+    }
+    if (this.ticket().state === 'backlog' && !this.planOpened()) {
+      this.planBusy.set(true);
+      this.actionError.set('');
+      try {
+        this.planOpened.set(await this.api.ticketPlanOpen(this.workspaceId(), this.ticket().id));
+      } catch (e) {
+        this.actionError.set(errText(e));
+        return;
+      } finally {
+        this.planBusy.set(false);
+      }
+    }
+    this.planOpen.set(!!this.planAgent());
+  }
+
   protected onKey(e: KeyboardEvent): void {
+    if (isPlanKey(e) && this.canPlan()) {
+      e.preventDefault();
+      void this.togglePlan();
+      return;
+    }
     const k = quickKey(e, this.layout());
     if (k === null) return;
     e.preventDefault();

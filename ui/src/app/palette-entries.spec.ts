@@ -32,6 +32,13 @@ const state = (over: Partial<PaletteState> = {}): PaletteState => ({
 });
 
 describe('paletteEntries', () => {
+  it('leaves_out_ticket_planning_chats', () => {
+    const planner = { ...agent('plan1'), planOf: 'T-9' } as AgentDto;
+    const ids = paletteEntries(state({ current: ws('proj', [agent('p1'), planner]), workspaces: [ws('proj', [agent('p1'), planner])] }), actions()).map((e) => e.id);
+    expect(ids).toContain('agent:p1');
+    expect(ids).not.toContain('agent:plan1');
+  });
+
   it('lists_the_current_projects_agents_first_then_projects_then_actions', () => {
     const ids = paletteEntries(state(), actions()).map((e) => e.id);
     expect(ids).toEqual(['agent:p1', 'agent:h1', 'ws:home', 'ws:proj', 'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'settings']);

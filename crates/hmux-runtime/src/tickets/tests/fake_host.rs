@@ -23,6 +23,11 @@ pub enum HostCall {
         effort: Option<String>,
         parent: String,
     },
+    CreatePlannerTab {
+        name: String,
+        cwd: PathBuf,
+        label: String,
+    },
     Prompt {
         agent: String,
         text: String,
@@ -59,6 +64,8 @@ pub type PromptHook = Box<dyn Fn(&str) + Send>;
 pub type NeedsYouHook = Box<dyn FnOnce(&str, bool) + Send>;
 
 pub struct FakeHost {
+    /// Planning chats' conversations, by agent (see `set_chat`).
+    chats: Mutex<std::collections::HashMap<String, Vec<(bool, String)>>>,
     pub project_dir: Mutex<Option<PathBuf>>,
     pub worktree_root: PathBuf,
     calls: Mutex<Vec<HostCall>>,
@@ -83,6 +90,7 @@ pub struct FakeHost {
 impl FakeHost {
     pub fn new(project_dir: Option<PathBuf>, worktree_root: PathBuf) -> FakeHost {
         FakeHost {
+            chats: Mutex::new(std::collections::HashMap::new()),
             project_dir: Mutex::new(project_dir),
             worktree_root,
             calls: Mutex::new(Vec::new()),
@@ -98,6 +106,10 @@ impl FakeHost {
             on_stop: Mutex::new(None),
             on_needs_you: Mutex::new(None),
         }
+    }
+
+    pub fn set_chat(&self, agent: &str, lines: Vec<(bool, String)>) {
+        self.chats.lock().unwrap().insert(agent.to_string(), lines);
     }
 
     pub fn calls(&self) -> Vec<HostCall> {
@@ -178,6 +190,33 @@ impl TicketHost for FakeHost {
             "reviewer-{}",
             self.next_agent.fetch_add(1, Ordering::SeqCst)
         ))
+    }
+
+    fn create_planner_tab(
+        &self,
+        _project: &str,
+        name: &str,
+        cwd: &Path,
+        ticket_label: &str,
+    ) -> anyhow::Result<String> {
+        self.rec(HostCall::CreatePlannerTab {
+            name: name.to_string(),
+            cwd: cwd.to_path_buf(),
+            label: ticket_label.to_string(),
+        });
+        Ok(format!(
+            "planner-{}",
+            self.next_agent.fetch_add(1, Ordering::SeqCst)
+        ))
+    }
+
+    fn chat_lines(&self, agent_id: &str) -> Vec<(bool, String)> {
+        self.chats
+            .lock()
+            .unwrap()
+            .get(agent_id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn prompt(&self, agent_id: &str, text: &str, files: &[String]) -> anyhow::Result<()> {

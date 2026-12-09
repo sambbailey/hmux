@@ -7,6 +7,12 @@ export function isTextField(t: HTMLElement): boolean {
   return t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable;
 }
 
+/** ⌘J / Ctrl+J outside a text field: show or hide the planning chat. */
+export function isPlanKey(e: KeyboardEvent): boolean {
+  const t = e.target as HTMLElement | null;
+  return (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.code === 'KeyJ' || e.key.toLowerCase() === 'j') && !(t && isTextField(t));
+}
+
 /** What a key pressed in the quick look asks for: step to a neighbour, or open the ticket in a tab. Keys typed in a field stay there. */
 export function quickKey(e: KeyboardEvent, layout: TicketLayout): -1 | 1 | 'pop' | null {
   const t = e.target as HTMLElement | null;
@@ -44,8 +50,8 @@ export function quickKey(e: KeyboardEvent, layout: TicketLayout): -1 | 1 | 'pop'
   `,
   styles: `
     :host { margin-left: auto; display: flex; align-items: center; gap: 2px; }
-    .pos { margin-right: 6px; color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
-    .nb { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); font: inherit; cursor: default; }
+    .pos { margin-right: 8px; color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
+    .nb { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--text-3); font: inherit; cursor: default; }
     .nb:hover:not(:disabled) { background: var(--hover); color: var(--text); }
     .nb:disabled { opacity: 0.35; }
     .nb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

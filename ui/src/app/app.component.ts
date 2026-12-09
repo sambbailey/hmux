@@ -1536,6 +1536,13 @@ export class AppComponent implements OnInit, OnDestroy {
       this.pendingFocus = agentId;
       return;
     }
+    // A planning chat has no tab: show its ticket (the chat sits beside it).
+    const planOf = ws.agents.find((a) => a.id === agentId)?.planOf;
+    const ticket = planOf ? Number(planOf.replace(/^T-/, '')) : NaN;
+    if (Number.isInteger(ticket)) {
+      this.openTicket(ws.id, ticket);
+      return;
+    }
     this.settingsOpen.set(false);
     this.gitView.hide();
     this.switchWorkspace(ws.id);

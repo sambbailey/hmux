@@ -12,13 +12,14 @@ const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status
 
 @Component({
   imports: [ChatPaneComponent],
-  template: `<hmx-chat-pane [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" (login)="logins = logins + 1" />`,
+  template: `<hmx-chat-pane [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" [readOnly]="readOnly()" (login)="logins = logins + 1" />`,
 })
 class Host {
   agent = signal(agent());
   leadName = signal<string | null>(null);
   hasTeammates = signal(false);
   active = signal(true);
+  readOnly = signal(false);
   logins = 0;
   pane = viewChild.required(ChatPaneComponent);
 }
@@ -112,6 +113,20 @@ function type(el: HTMLElement, value: string) {
 }
 const key = (el: HTMLElement, k: string, extra: KeyboardEventInit = {}) =>
   input(el).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }));
+
+describe('ChatPaneComponent read-only', () => {
+  it('hides the composer and its footer, keeping the transcript', async () => {
+    const { f, el } = setup({ type: 'ready' });
+    f.componentInstance.readOnly.set(true);
+    f.detectChanges();
+    await flush(f);
+    expect(q(el, '.composer')).toBeNull();
+    expect(q(el, 'hmx-chat-footer')).toBeNull();
+    f.componentInstance.readOnly.set(false);
+    await flush(f);
+    expect(q(el, '.composer')).toBeTruthy();
+  });
+});
 
 describe('ChatPaneComponent width', () => {
   it('never grows past its pane: a long diff line scrolls inside the diff, not the window', async () => {

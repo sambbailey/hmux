@@ -12,7 +12,7 @@ Screenshots from the owner (attached to this message as images):{{screenshots}}
 
 Notes from previous attempts or reviewers:
 {{notes}}
-
+{{planning_block}}
 Rules:
 - Work only in this worktree, on branch {{branch}} (base: {{base_branch}}).
 - Commit as you go, with clear messages.
@@ -26,6 +26,17 @@ Rules:
 - When finished, call `ticket_submit_for_review` with a non-empty summary (required; an empty one is rejected) of what changed and how you verified it.
 
 {{epic_scope}}";
+
+/// The first message to a Backlog ticket's planning chat.
+pub const DEFAULT_PLAN_PROMPT: &str = "\
+You are planning ticket {{label}} (\"{{title}}\") with the owner before any agent starts on it. \
+You are read-only: read the code and run only commands that change nothing.
+
+1. Call `plan_ticket_get`, then read the code the ticket touches.
+2. Reply with two lines on what you understood, then ask only the questions that block starting, numbered.
+3. As the owner answers, edit the ticket with `plan_ticket_update` (keep acceptance as a checklist, one `- ` line each) \
+and `plan_add_subtask` when the work splits. Say in one line what you changed; the owner can undo it.
+4. When nothing blocks starting, say so in one line. The agent that starts the ticket gets this chat as notes.";
 
 pub const DEFAULT_NUDGE: &str = "\
 You stopped without finishing {{label}}. Continue the work, or call \
@@ -97,7 +108,7 @@ Acceptance criteria:
 
 Sub-tasks:
 {{subtasks}}
-
+{{planning_block}}
 How this works:
 - The sub-tasks are worked by other agents, each in its own worktree. Never edit a \
 sub-task's worktree.
@@ -207,6 +218,14 @@ fn lookup(v: &PromptVars, name: &str) -> Option<String> {
         "subtasks" => v.subtasks.clone(),
         "parent" => v.parent.clone(),
         "epic_scope" => v.epic_scope.clone(),
+        // Only a ticket's first prompt fills these (from its planning chat);
+        // everywhere else they render empty rather than as a raw placeholder.
+        "planning" | "planning_block" => v
+            .extra
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, x)| x.clone())
+            .unwrap_or_default(),
         "screenshots" => v.screenshots.iter().map(|p| format!("\n- {p}")).collect(),
         other => {
             return v

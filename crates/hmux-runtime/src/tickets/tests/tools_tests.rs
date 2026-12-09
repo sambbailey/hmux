@@ -1685,3 +1685,140 @@ fn flat_ticket_prompt_has_no_scope_block() {
         assert!(!p.contains("epic_overview") && !p.contains("{{"), "{p}");
     }
 }
+
+mod planning {
+    use super::*;
+    use crate::tickets::commands::ticket_start;
+    use crate::tickets::plan::{planning_notes, ticket_plan_open};
+
+    fn backlog_env() -> Option<Env> {
+        env_with(json!({"auto_start": false}), true)
+    }
+
+    fn planner_tabs(e: &Env) -> usize {
+        e.host
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, HostCall::CreatePlannerTab { .. }))
+            .count()
+    }
+
+    fn prompt_to(e: &Env, agent: &str) -> Option<String> {
+        e.host.calls().into_iter().rev().find_map(|c| match c {
+            HostCall::Prompt { agent: a, text, .. } if a == agent => Some(text),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn plan_open_creates_once_and_reuses() {
+        let Some(e) = backlog_env() else { return };
+        let a = ticket_plan_open(&e.eng, P, 1).unwrap();
+        assert_eq!(planner_tabs(&e), 1);
+        assert_eq!(
+            e.eng.with_db(|db| db.plan_agent(P, 1)).unwrap().as_deref(),
+            Some(a.as_str())
+        );
+        let first = prompt_to(&e, &a).unwrap();
+        assert!(
+            first.contains("T-1") && first.contains("plan_ticket_update"),
+            "{first}"
+        );
+        assert_eq!(ticket_plan_open(&e.eng, P, 1).unwrap(), a);
+        assert_eq!(planner_tabs(&e), 1, "a live planner is reused");
+    }
+
+    #[test]
+    fn plan_open_resumes_a_disconnected_planner_instead_of_replacing_it() {
+        let Some(e) = backlog_env() else { return };
+        let a = ticket_plan_open(&e.eng, P, 1).unwrap();
+        e.host.mark_dead(&a);
+        assert_eq!(ticket_plan_open(&e.eng, P, 1).unwrap(), a);
+        assert_eq!(planner_tabs(&e), 1, "the chat is kept");
+    }
+
+    #[test]
+    fn deleting_a_planned_ticket_closes_its_planner() {
+        let Some(e) = backlog_env() else { return };
+        let a = ticket_plan_open(&e.eng, P, 1).unwrap();
+        e.eng.delete(P, 1).unwrap();
+        let calls = e.host.calls();
+        assert!(calls.contains(&HostCall::Stop(a.clone())), "{calls:?}");
+        assert!(calls.contains(&HostCall::Archive(a)), "{calls:?}");
+    }
+
+    #[test]
+    fn plan_open_refused_outside_backlog() {
+        let Some(e) = env(json!({})) else { return };
+        let err = ticket_plan_open(&e.eng, P, 1).unwrap_err().to_string();
+        assert!(err.contains("Backlog"), "{err}");
+        assert_eq!(planner_tabs(&e), 0);
+    }
+
+    #[test]
+    fn planning_notes_are_capped_keeping_the_newest() {
+        let lines: Vec<(bool, String)> = (0..300)
+            .map(|i| (i % 2 == 0, format!("line {i} {}", "x".repeat(40))))
+            .collect();
+        let n = planning_notes(&lines, 8000);
+        assert!(n.chars().count() <= 8000);
+        assert!(
+            n.ends_with(&format!("Claude: line 299 {}", "x".repeat(40))),
+            "{}",
+            &n[n.len() - 80..]
+        );
+        assert!(!n.contains("line 0 "));
+        assert_eq!(
+            planning_notes(&[(true, "hi".into()), (false, "ok".into())], 8000),
+            "Owner: hi\nClaude: ok"
+        );
+    }
+
+    #[test]
+    fn start_includes_planning_notes_and_stops_planner() {
+        let Some(e) = backlog_env() else { return };
+        let p = ticket_plan_open(&e.eng, P, 1).unwrap();
+        e.host.set_chat(
+            &p,
+            vec![(true, "Same as tabs".into()), (false, "Got it".into())],
+        );
+        ticket_start(&e.eng, P, 1).unwrap();
+        e.eng.idle();
+        let agent = e
+            .eng
+            .with_db(|db| db.active_run(P, 1))
+            .unwrap()
+            .unwrap()
+            .agent_id;
+        let text = prompt_to(&e, &agent).unwrap();
+        assert!(text.contains("Planning chat with the owner"), "{text}");
+        assert!(
+            text.contains("Owner: Same as tabs\nClaude: Got it"),
+            "{text}"
+        );
+        assert!(e.host.calls().contains(&HostCall::Stop(p.clone())));
+        assert_eq!(
+            e.eng.with_db(|db| db.plan_agent(P, 1)).unwrap(),
+            Some(p),
+            "the chat is kept"
+        );
+    }
+
+    #[test]
+    fn start_without_planner_has_no_planning_block() {
+        let Some(e) = backlog_env() else { return };
+        ticket_start(&e.eng, P, 1).unwrap();
+        e.eng.idle();
+        let agent = e
+            .eng
+            .with_db(|db| db.active_run(P, 1))
+            .unwrap()
+            .unwrap()
+            .agent_id;
+        let text = prompt_to(&e, &agent).unwrap();
+        assert!(
+            !text.contains("Planning chat") && !text.contains("{{planning"),
+            "{text}"
+        );
+    }
+}
