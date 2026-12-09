@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { BoardChangedEvent, BoardDto, HmuxApi, TicketDto, TicketState } from '../api.service';
-import { BoardComponent } from './board.component';
+import { BoardComponent, ticketOrder } from './board.component';
 
 function ticket(id: number, state: TicketState, over: Partial<TicketDto> = {}): TicketDto {
   return {
@@ -121,6 +121,40 @@ describe('BoardComponent', () => {
     expect(drawer.parentElement).toBe(el.querySelector('.modal-backdrop'));
     expect(el.querySelector('.work')!.parentElement).toBe(el.querySelector('.page'));
     expect(el.querySelector('.page > hmx-ticket-drawer')).toBeNull();
+  });
+
+  it('ticketOrder lists ids column by column, in each column\'s order', () => {
+    expect(ticketOrder([[ticket(3, 'backlog')], [ticket(1, 'in_progress'), ticket(7, 'blocked')], [ticket(5, 'review')], []])).toEqual([3, 1, 7, 5]);
+  });
+
+  it('quick look: arrow keys step to the next and previous ticket in board order, clamped at the ends', async () => {
+    const { fixture, el } = await setup(board([ticket(1, 'backlog'), ticket(2, 'in_progress')]));
+    (el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement).click();
+    fixture.detectChanges();
+    const key = (k: string) => {
+      el.querySelector('hmx-ticket-drawer')!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+      fixture.detectChanges();
+    };
+    expect(el.querySelector('hmx-ticket-drawer')?.getAttribute('aria-label')).toBe('Ticket T-1');
+    expect(el.querySelector('hmx-ticket-drawer')?.textContent).toContain('1 of 2');
+    key('ArrowLeft');
+    expect(el.querySelector('hmx-ticket-drawer')?.getAttribute('aria-label')).toBe('Ticket T-1');
+    key('ArrowRight');
+    expect(el.querySelector('hmx-ticket-drawer')?.getAttribute('aria-label')).toBe('Ticket T-2');
+    expect(el.querySelector('hmx-ticket-drawer')?.textContent).toContain('2 of 2');
+  });
+
+  it('quick look: Open in tab emits openTicketTab and closes the modal; the hint row names the keys', async () => {
+    const { fixture, el } = await setup(board([ticket(1, 'backlog')]));
+    const tabs: number[] = [];
+    fixture.componentInstance.openTicketTab.subscribe((id: number) => tabs.push(id));
+    (el.querySelector('hmx-ticket-card[data-id="1"]') as HTMLElement).click();
+    fixture.detectChanges();
+    expect(el.querySelector('.modal-backdrop .hints')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Esc close · ← → prev / next · ⌘↵ open in tab');
+    (el.querySelector('button[aria-label="Open in tab"]') as HTMLElement).click();
+    fixture.detectChanges();
+    expect(tabs).toEqual([1]);
+    expect(el.querySelector('hmx-ticket-drawer')).toBeNull();
   });
 
   it('blocked card shows needs-you in progress column', async () => {

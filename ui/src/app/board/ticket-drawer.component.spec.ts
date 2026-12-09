@@ -431,4 +431,44 @@ describe('TicketDrawerComponent', () => {
       expect(opened).toEqual([90]);
     });
   });
+  describe('quick look', () => {
+    it('shows its place in the board and steps with the prev / next buttons', async () => {
+      const { f, el } = await setup(ticket());
+      f.componentRef.setInput('position', { index: 2, total: 9 });
+      f.detectChanges();
+      const steps: number[] = [];
+      f.componentInstance.step.subscribe((d: number) => steps.push(d));
+      expect(el.querySelector('.pos')?.textContent?.trim()).toBe('3 of 9');
+      click(el.querySelector('button[aria-label="Previous ticket"]'));
+      click(el.querySelector('button[aria-label="Next ticket"]'));
+      expect(steps).toEqual([-1, 1]);
+    });
+
+    it('Open in tab button and cmd-enter emit popOut with the ticket id', async () => {
+      const { f, el } = await setup(ticket({ id: 42 }));
+      const out: number[] = [];
+      f.componentInstance.popOut.subscribe((id: number) => out.push(id));
+      click(el.querySelector('button[aria-label="Open in tab"]'));
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
+      expect(out).toEqual([42, 42]);
+    });
+
+    it('arrow keys typed in a text field move the caret, not the ticket', async () => {
+      const { f, el } = await setup(ticket({ state: 'blocked', blockedKind: 'ask', blockedDetail: 'Which?' }));
+      const steps: number[] = [];
+      f.componentInstance.step.subscribe((d: number) => steps.push(d));
+      el.querySelector('textarea.answer')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      expect(steps).toEqual([1]);
+    });
+
+    it('page layout drops the key hints and the prev / next buttons', async () => {
+      const { f, el } = await setup(ticket());
+      f.componentRef.setInput('layout', 'page');
+      f.detectChanges();
+      expect(el.querySelector('.hints')).toBeNull();
+      expect(el.querySelector('button[aria-label="Next ticket"]')).toBeNull();
+      expect(el.querySelector('button[aria-label="Open in tab"]')).toBeNull();
+    });
+  });
 });

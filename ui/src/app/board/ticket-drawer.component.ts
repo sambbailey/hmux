@@ -3,6 +3,7 @@ import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, Ticke
 import { renderMarkdown } from '../markdown';
 import { ticketDot, ticketLabel } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
+import { TicketLayout, TicketNavComponent, TicketPosition, quickKey } from './ticket-nav.component';
 
 export function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -72,19 +73,19 @@ export function checkSummary(c: TicketCheckDto): string {
 /** Styles the ticket and review drawers share. */
 export const DRAWER_STYLES = `
   :host {
-    outline: none; display: flex; flex-direction: column; min-height: 0; overflow: hidden;
-    width: min(560px, 100%); height: 100%; box-sizing: border-box;
-    background: var(--sidebar-bg); border-left: 1px solid var(--hairline);
-    box-shadow: -24px 0 64px color-mix(in srgb, var(--shade) 25%, transparent);
+    outline: none; display: flex; flex-direction: column; min-height: 0; overflow: hidden; box-sizing: border-box;
+    width: min(820px, 100% - 48px); max-height: calc(100% - 96px);
+    background: var(--pop-bg); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-pop);
     font-size: calc(12.5px * var(--text-scale, 1));
   }
+  :host([data-layout='page']) { width: 100%; height: 100%; max-height: none; border: 0; border-radius: 0; box-shadow: none; background: var(--pane-bg); }
   button { font: inherit; color: inherit; cursor: default; }
-  .head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 10px 16px 0 28px; box-sizing: border-box; }
+  .head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 8px 12px 0 28px; box-sizing: border-box; }
   .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
   .dot[data-status='needs_you'] { background: var(--st-needs-you); }
   .id { color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
-  .close { flex: none; margin-left: auto; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }
-  .close:hover { background: var(--hover); color: var(--text); }
+  .hints { flex: none; display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 24px; border-top: 1px solid var(--hairline); color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
+  .kbd { font-family: var(--font-mono); font-size: calc(11px * var(--text-scale, 1)); color: var(--text-2); background: var(--selected); border-radius: 4px; padding: 1px 5px; }
   .hero { flex: none; display: flex; flex-direction: column; gap: 14px; padding: 4px 28px 0; }
   .title { margin: 0; font-size: calc(18px * var(--text-scale, 1)); font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; color: var(--text); overflow-wrap: anywhere; }
   .tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--hairline); }
@@ -139,16 +140,14 @@ export function stateLabel(state: string): string {
  */
 @Component({
   selector: 'hmx-ticket-drawer',
-  imports: [TicketCommitsComponent],
+  imports: [TicketNavComponent, TicketCommitsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)' },
+  host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': 'layout()' },
   template: `
     <header class="head">
       @if (dot(); as d) { <span class="dot" [attr.data-status]="d" aria-hidden="true"></span> }
       <span class="id mono">T-{{ ticket().id }} · {{ label() }}</span>
-      <button type="button" class="close" title="Close (Esc)" aria-label="Close ticket" (click)="closed.emit()">
-        <svg width="12" height="12" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-      </button>
+      <hmx-ticket-nav [layout]="layout()" [position]="position()" closeLabel="Close ticket" (step)="step.emit($event)" (popOut)="popOut.emit(ticket().id)" (closed)="closed.emit()" />
     </header>
     <div class="hero">
       <h2 class="title">{{ ticket().title }}</h2>
@@ -342,6 +341,9 @@ export function stateLabel(state: string): string {
         }
       }
     </footer>
+    @if (layout() === 'modal') {
+      <footer class="hints"><span class="kbd">Esc</span> close · <span class="kbd">← →</span> prev / next · <span class="kbd">⌘↵</span> open in tab</footer>
+    }
   `,
   styles: `
     ${DRAWER_STYLES}
@@ -397,6 +399,14 @@ export class TicketDrawerComponent {
   readonly openTab = output<string>();
   /** Select another ticket (the one this ticket starts after). */
   readonly openTicket = output<number>();
+  /** Quick look on the board, or the full-height ticket tab. */
+  readonly layout = input<TicketLayout>('modal');
+  /** This ticket's place in the board's order (quick look only). */
+  readonly position = input<TicketPosition | null>(null);
+  /** Step to the previous or next ticket on the board. */
+  readonly step = output<-1 | 1>();
+  /** Open this ticket in its own tab. */
+  readonly popOut = output<number>();
   /** An epic's sub-tasks, in order (from the board). */
   readonly subtasks = input<TicketDto[]>([]);
   /** A sub-task's epic. */
@@ -496,6 +506,14 @@ export class TicketDrawerComponent {
     } catch (e) {
       if (this.alive && seq === this.seq) this.loadError.set(errText(e));
     }
+  }
+
+  protected onKey(e: KeyboardEvent): void {
+    const k = quickKey(e, this.layout());
+    if (k === null) return;
+    e.preventDefault();
+    if (k === 'pop') this.popOut.emit(this.ticket().id);
+    else this.step.emit(k);
   }
 
   protected onEscape(e: Event): void {

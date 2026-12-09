@@ -16,6 +16,11 @@ const DRAG_THRESHOLD = 4;
 /** The state a drop on each column asks for (Blocked cards live in In Progress). */
 const COLUMN_STATE: TicketState[] = ['backlog', 'in_progress', 'review', 'done'];
 
+/** Ticket ids in the order the board shows them: column by column, top to bottom. */
+export function ticketOrder(cols: TicketDto[][]): number[] {
+  return cols.flatMap((c) => c.map((t) => t.id));
+}
+
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -122,9 +127,9 @@ function errText(e: unknown): string {
       @if (selected(); as t) {
         <div class="modal-backdrop" (pointerdown)="onBackdrop($event)">
           @if (t.state === 'review') {
-            <hmx-review-drawer [workspaceId]="workspaceId()" [ticket]="t" [parent]="parentOf(t)" (openTicket)="svc.select(workspaceId(), $event)" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
+            <hmx-review-drawer [workspaceId]="workspaceId()" [ticket]="t" [position]="positionOf(t.id)" (step)="stepFrom(t.id, $event)" (popOut)="popOut($event)" [parent]="parentOf(t)" (openTicket)="svc.select(workspaceId(), $event)" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
           } @else {
-            <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" [subtasks]="subtasksOf(t)" [parent]="parentOf(t)" [noCheckCommand]="svc.noCheckCommand()" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" (openTicket)="svc.select(workspaceId(), $event)" />
+            <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" [position]="positionOf(t.id)" (step)="stepFrom(t.id, $event)" (popOut)="popOut($event)" [subtasks]="subtasksOf(t)" [parent]="parentOf(t)" [noCheckCommand]="svc.noCheckCommand()" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" (openTicket)="svc.select(workspaceId(), $event)" />
           }
         </div>
       }
@@ -135,15 +140,15 @@ function errText(e: unknown): string {
     :host { outline: none; position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; background: var(--pane-bg); }
     button { font: inherit; color: inherit; cursor: default; }
     /* Ticket/review modal: the shared .hmx-modal-backdrop values (see styles.css). */
-    /* Ticket detail: a side panel over the right of the board, which stays visible (dimmed) beside it. */
+    /* Ticket quick look: a centred dialog over the dimmed board. */
     .modal-backdrop {
-      position: absolute; inset: 0; z-index: 100; display: flex; justify-content: flex-end;
-      background: color-mix(in srgb, var(--shade) 35%, transparent);
+      position: absolute; inset: 0; z-index: 100; display: flex; justify-content: center; align-items: flex-start; padding-top: 64px;
+      background: color-mix(in srgb, var(--shade) 55%, transparent);
       animation: modal-fade-in 140ms var(--ease);
     }
-    .modal-backdrop > * { animation: panel-in 180ms var(--ease); }
+    .modal-backdrop > * { animation: panel-in 140ms var(--ease); }
     @keyframes modal-fade-in { from { opacity: 0; } to { opacity: 1; } }
-    @keyframes panel-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+    @keyframes panel-in { from { transform: translateY(4px); opacity: 0; } to { transform: none; opacity: 1; } }
     @media (prefers-reduced-motion: reduce) { .modal-backdrop, .modal-backdrop > * { animation: none; } }
     .head { flex: none; display: flex; align-items: center; gap: 16px; min-height: 60px; padding: 8px 40px 0; box-sizing: border-box; flex-wrap: wrap; }
     /* The project name is already in the title bar's picker: keep it for screen readers only. */
@@ -235,6 +240,8 @@ export class BoardComponent implements OnInit {
   readonly workspaceName = input<string>('');
   /** Show this agent's tab (the app selects it and closes the board). */
   readonly openTab = output<string>();
+  /** Open this ticket in its own tab. */
+  readonly openTicketTab = output<number>();
   /** Agent id → its last status change (ms), so cards time like their agent's tab. */
   readonly agentSince = input<Record<string, number>>({});
 
@@ -243,6 +250,25 @@ export class BoardComponent implements OnInit {
   /** A pointerdown on the dimmed backdrop itself (not the modal) closes the open ticket. */
   protected onBackdrop(e: PointerEvent): void {
     if (e.target === e.currentTarget) this.svc.select(this.workspaceId(), null);
+  }
+
+  private readonly order = computed(() => ticketOrder(this.byColumn()));
+  protected positionOf(id: number): { index: number; total: number } | null {
+    const o = this.order();
+    const index = o.indexOf(id);
+    return index < 0 ? null : { index, total: o.length };
+  }
+
+  /** Quick look's previous / next: the neighbour in board order, staying put at either end. */
+  protected stepFrom(id: number, d: -1 | 1): void {
+    const o = this.order();
+    const next = o[o.indexOf(id) + d];
+    if (next !== undefined) this.svc.select(this.workspaceId(), next);
+  }
+
+  protected popOut(id: number): void {
+    this.svc.select(this.workspaceId(), null);
+    this.openTicketTab.emit(id);
   }
 
   protected readonly maxRetries = this.svc.maxRetries;
