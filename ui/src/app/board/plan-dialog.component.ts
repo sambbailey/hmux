@@ -41,12 +41,15 @@ export function ticketTitle(thought: string): string {
         @if (workspaceName()) { <span class="chip">{{ workspaceName() }}</span> }
       } @else {
         <hmx-plan-stages [stage]="ticket()?.planStage ?? 'talk'" />
+        <button type="button" class="tab-btn" aria-label="Open in tab" title="Open in tab" (click)="openInTab()">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M5 2H2.5v7.5H10V7M7 1.5h3.5V5M10.5 1.5 5.5 6.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
       }
     </div>
     @if (ticketId() === null) {
       <div class="ask">
         <textarea
-          #ask rows="3" aria-label="New ticket" spellcheck="false" [value]="thought()" [disabled]="busy()"
+          #ask rows="8" aria-label="New ticket" spellcheck="false" [value]="thought()" [disabled]="busy()"
           placeholder="What are you thinking? Claude reads the code, talks it through with you, and writes the plan."
           (input)="setThought($any($event.target).value)" (keydown)="onAskKey($event)" (paste)="strip()?.paste($event)"
         ></textarea>
@@ -82,9 +85,12 @@ export function ticketTitle(thought: string): string {
     :host-context(.wide) .head { border-bottom: 1px solid var(--hairline); }
     .ttl { font-weight: 500; color: var(--text-2); }
     .sp { flex: 1; }
+    .tab-btn { flex: none; display: grid; place-items: center; width: 30px; height: 30px; margin-right: -6px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--text-3); cursor: default; }
+    .tab-btn:hover { background: var(--hover); color: var(--text); }
+    .tab-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .chip { font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
     .ask { display: flex; flex-direction: column; gap: 4px; padding: 0 16px 12px; }
-    textarea { flex: none; min-height: 60px; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: calc(14px * var(--text-scale, 1)); line-height: 1.45; }
+    textarea { flex: none; min-height: 170px; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: calc(14px * var(--text-scale, 1)); line-height: 1.45; }
     textarea::placeholder { color: var(--text-3); }
     .err { padding: 0 16px 8px; color: var(--danger); font-size: calc(12px * var(--text-scale, 1)); }
     .rows { padding: 6px; border-top: 1px solid var(--hairline); }
@@ -113,6 +119,8 @@ export class PlanDialogComponent {
   readonly closed = output<void>();
   /** Approved and started: the ticket to show on the board. */
   readonly approved = output<number>();
+  /** ⧉: hand the open ticket to its ticket tab, which hosts the same planning chat. */
+  readonly openTab = output<number>();
 
   protected readonly busy = signal(false);
   protected readonly error = signal('');
@@ -165,6 +173,14 @@ export class PlanDialogComponent {
 
   protected setThought(v: string): void {
     this.board.patchDraft(this.workspaceId(), { description: v });
+  }
+
+  /** Leave the modal for the ticket tab: the draft forgets the ticket so ⌘K starts fresh; the planner keeps running. */
+  protected openInTab(): void {
+    const id = this.ticketId();
+    if (id === null) return;
+    this.board.patchDraft(this.workspaceId(), { planTicket: null });
+    this.openTab.emit(id);
   }
 
   protected setShots(screenshots: string[]): void {
@@ -251,7 +267,7 @@ export class PlanDialogComponent {
     this.busy.set(true);
     this.error.set('');
     try {
-      const t = await this.api.ticketCreate(ws, ticketTitle(thought), thought, '', this.board.draft(ws).screenshots, true, 'task');
+      const t = await this.api.ticketCreate(ws, ticketTitle(thought), thought, '', this.board.draft(ws).screenshots, true, 'task', undefined, true);
       // Parked (draft) so auto-start never takes it; the planner opens from load() once planTicket is set.
       this.board.patchDraft(ws, { planTicket: t.id, screenshots: [] });
       this.setThought('');

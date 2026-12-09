@@ -78,7 +78,7 @@ describe('PlanDialogComponent', () => {
     const thought = 'add commands to the workspaces so it can run web, api, all the different commands to run stuff in the background';
     enter(type(el, thought));
     await f.whenStable();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'add commands to the workspaces so it can run web, api, all', thought, '', [], true, 'task');
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'add commands to the workspaces so it can run web, api, all', thought, '', [], true, 'task', undefined, true);
     await f.whenStable();
     expect(api.ticketPlanOpen).toHaveBeenCalledTimes(1);
     expect(api.ticketPlanOpen).toHaveBeenCalledWith('w1', 7);
@@ -91,10 +91,26 @@ describe('PlanDialogComponent', () => {
     f.detectChanges();
     enter(type(el, 'add a button'));
     await f.whenStable();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'add a button', 'add a button', '', ['/a.png'], true, 'task');
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'add a button', 'add a button', '', ['/a.png'], true, 'task', undefined, true);
     await f.whenStable();
     expect(board.draft('w1').screenshots).toEqual([]);
     expect(board.draft('w1').planTicket).toBe(7);
+  });
+
+  it('start asks for naming', async () => {
+    const { f, el, api } = await setup({ planAgent: null });
+    enter(type(el, 'add a button'));
+    await f.whenStable();
+    expect((api.ticketCreate.mock.calls[0] as unknown[])[8]).toBe(true);
+  });
+
+  it('Open in tab clears the open ticket and emits its id', async () => {
+    const { f, el, board } = await setup({ planTicket: 7 });
+    const opened = vi.fn();
+    f.componentInstance.openTab.subscribe(opened);
+    (el.querySelector('button[aria-label="Open in tab"]') as HTMLButtonElement).click();
+    expect(opened).toHaveBeenCalledWith(7);
+    expect(board.draft('w1').planTicket).toBeNull();
   });
 
   it('drops a ticket that was started elsewhere', async () => {

@@ -643,6 +643,6 @@ hmx-ticket-drawer[data-layout='modal'] hmx-plan-panel .box .row { min-height: 34
 .hmx-plan-act.primary { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); font-weight: 500; }
 .hmx-plan-act:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-/* Plan-first New ticket (hmx-plan-dialog in the ⌘K palette): frame 1 is 720 wide, frames 2–3 grow to a chat + ticket. */
-.hmx-cmd.plan { width: 600px; }
-.hmx-cmd.plan.wide { width: 1100px; height: 600px; max-height: calc(100vh - 128px); }
+/* Plan-first New ticket (hmx-plan-dialog in the ⌘K palette): the first prompt is 880 wide; the chat + ticket fills the window minus a 48px margin (1600 wide at most). */
+.hmx-cmd.plan { width: min(880px, calc(100vw - 96px)); }
+.hmx-cmd.plan.wide { width: min(1600px, calc(100vw - 96px)); height: calc(100vh - 96px); max-height: calc(100vh - 96px); }
