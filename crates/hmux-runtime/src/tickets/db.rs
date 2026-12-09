@@ -740,6 +740,18 @@ impl Db {
     }
 
     /// Unended run whose live reviewer tab is `agent_id`.
+    /// Change a ticket's kind (task ⇄ epic). Storage only: the caller checks it may.
+    pub fn set_kind(&mut self, project: &str, id: u32, kind: TicketKind) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE tickets SET kind = ?3 WHERE project_id = ?1 AND id = ?2",
+            params![project, id, kind.as_str()],
+        )?;
+        if n == 0 {
+            bail!("no ticket T-{id}");
+        }
+        Ok(())
+    }
+
     /// Record `agent` as the planning chat for a ticket (replacing any earlier one).
     pub fn set_plan_agent(&mut self, project: &str, ticket: u32, agent: &str) -> Result<()> {
         self.conn.execute(

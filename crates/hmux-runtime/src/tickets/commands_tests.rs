@@ -1037,3 +1037,137 @@ fn drag_epic_to_backlog_resets_children() {
         assert!(eng.detail(P, id).unwrap().run.is_none(), "T-{id}");
     }
 }
+
+mod plan_edits {
+    use super::*;
+    use crate::tickets::plan::{plan_add_subtask, plan_ticket_update, ticket_plan_undo};
+    use crate::tickets::{TicketKind, TicketState};
+
+    fn backlog(eng: &TicketEngine, title: &str) -> u32 {
+        eng.create(P, new_ticket(title)).unwrap().id
+    }
+
+    fn get(eng: &TicketEngine, id: u32) -> crate::tickets::Ticket {
+        eng.with_db(|db| db.ticket(P, id)).unwrap().unwrap()
+    }
+
+    fn event(eng: &TicketEngine, id: u32, ev: i64) -> crate::tickets::EventRow {
+        eng.with_db(|db| db.events(P, id))
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == ev)
+            .unwrap()
+    }
+
+    #[test]
+    fn plan_update_records_before_after() {
+        let (eng, _wt) = engine(None);
+        let id = backlog(&eng, "Old");
+        let ev =
+            plan_ticket_update(&eng, P, id, Some("New".into()), None, Some("- a".into())).unwrap();
+        let t = get(&eng, id);
+        assert_eq!((t.title.as_str(), t.acceptance.as_str()), ("New", "- a"));
+        let e = event(&eng, id, ev);
+        assert_eq!(e.kind, "plan_edit");
+        assert_eq!(e.payload["before"]["title"], "Old");
+        assert_eq!(e.payload["after"]["title"], "New");
+        assert_eq!(e.payload["after"]["acceptance"], "- a");
+        assert_eq!(e.payload["before"]["description"], "");
+    }
+
+    #[test]
+    fn plan_update_refused_outside_backlog() {
+        let (eng, _wt) = engine(None);
+        let id = backlog(&eng, "Old");
+        eng.with_db(|db| {
+            db.transition(P, id, |t| {
+                t.state = TicketState::InProgress;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+        let err = plan_ticket_update(&eng, P, id, Some("New".into()), None, None).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("T-{id} is in_progress; planning edits stop once a ticket leaves Backlog")
+        );
+    }
+
+    #[test]
+    fn plan_subtask_turns_task_into_epic() {
+        let (eng, _wt) = engine(None);
+        let id = backlog(&eng, "Parent");
+        let (sub, ev) =
+            plan_add_subtask(&eng, P, id, "Child".into(), "d".into(), "- x".into()).unwrap();
+        assert_eq!(get(&eng, id).kind, TicketKind::Epic);
+        let s = get(&eng, sub);
+        assert_eq!((s.parent_id, s.title.as_str()), (Some(id), "Child"));
+        let e = event(&eng, id, ev);
+        assert_eq!(e.kind, "plan_subtask");
+        assert_eq!(e.payload["id"], sub);
+    }
+
+    #[test]
+    fn undo_edit_restores() {
+        let (eng, _wt) = engine(None);
+        let id = backlog(&eng, "Old");
+        let ev =
+            plan_ticket_update(&eng, P, id, Some("New".into()), Some("desc".into()), None).unwrap();
+        ticket_plan_undo(&eng, P, id, ev).unwrap();
+        let t = get(&eng, id);
+        assert_eq!((t.title.as_str(), t.description.as_str()), ("Old", ""));
+        let evs = eng.with_db(|db| db.events(P, id)).unwrap();
+        let last = evs.last().unwrap();
+        assert_eq!(
+            (last.kind.as_str(), &last.payload["event"]),
+            ("plan_undone", &json!(ev))
+        );
+    }
+
+    #[test]
+    fn undo_edit_refuses_after_hand_edit() {
+        let (eng, _wt) = engine(None);
+        let id = backlog(&eng, "Old");
+        let ev = plan_ticket_update(&eng, P, id, Some("New".into()), None, None).unwrap();
+        ticket_update(&eng, P, id, Some("Mine".into()), None, None).unwrap();
+        let err = ticket_plan_undo(&eng, P, id, ev).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("T-{id} changed since; undo it by hand")
+        );
+        assert_eq!(get(&eng, id).title, "Mine");
+    }
+
+    #[test]
+    fn undo_keeps_hand_edits_to_other_fields() {
+        let (eng, _wt) = engine(None);
+        let id = backlog(&eng, "Old");
+        let ev = plan_ticket_update(&eng, P, id, Some("New".into()), None, None).unwrap();
+        ticket_update(&eng, P, id, None, Some("mine".into()), None).unwrap();
+        ticket_plan_undo(&eng, P, id, ev).unwrap();
+        let t = get(&eng, id);
+        assert_eq!((t.title.as_str(), t.description.as_str()), ("Old", "mine"));
+    }
+
+    #[test]
+    fn undo_subtask_deletes_it() {
+        let (eng, _wt) = engine(None);
+        let id = backlog(&eng, "Parent");
+        let (sub, ev) =
+            plan_add_subtask(&eng, P, id, "Child".into(), String::new(), String::new()).unwrap();
+        ticket_plan_undo(&eng, P, id, ev).unwrap();
+        assert!(eng.with_db(|db| db.ticket(P, sub)).unwrap().is_none());
+    }
+
+    #[test]
+    fn undo_twice_refused() {
+        let (eng, _wt) = engine(None);
+        let id = backlog(&eng, "Old");
+        let ev = plan_ticket_update(&eng, P, id, Some("New".into()), None, None).unwrap();
+        ticket_plan_undo(&eng, P, id, ev).unwrap();
+        assert_eq!(
+            ticket_plan_undo(&eng, P, id, ev).unwrap_err().to_string(),
+            "already undone"
+        );
+    }
+}
