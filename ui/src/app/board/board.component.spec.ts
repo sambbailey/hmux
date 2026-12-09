@@ -183,6 +183,11 @@ describe('BoardComponent', () => {
   });
 
   const draftEl = (el: HTMLElement) => el.querySelector('.col .cards hmx-ticket-draft') as HTMLElement | null;
+  /** Grow the New ticket bar into its description / done-when part. */
+  const details = (el: HTMLElement, f: { detectChanges(): void }) => {
+    (el.querySelector('hmx-ticket-draft .add-details') as HTMLButtonElement | null)?.click();
+    f.detectChanges();
+  };
   const type = (input: HTMLInputElement | HTMLTextAreaElement, v: string) => {
     input.value = v;
     input.dispatchEvent(new Event('input'));
@@ -222,6 +227,7 @@ describe('BoardComponent', () => {
     const { el, fixture, api } = await setup(board([]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
     fixture.detectChanges();
+    details(el, fixture);
     const title = el.querySelector('.d-title') as HTMLInputElement;
     title.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await fixture.whenStable();
@@ -239,6 +245,7 @@ describe('BoardComponent', () => {
     const { el, fixture, api } = await setup(board([]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
     fixture.detectChanges();
+    details(el, fixture);
     ([...el.querySelectorAll<HTMLButtonElement>('.d-type button')].find((b) => b.textContent?.trim() === 'Epic') as HTMLButtonElement).click();
     fixture.detectChanges();
     type(el.querySelector('.d-title') as HTMLInputElement, 'Big');
@@ -266,13 +273,15 @@ describe('BoardComponent', () => {
     }
     add.click();
     fixture.detectChanges();
-    expect(size('.shot-add')).toEqual(['14', '14']);
+    details(el, fixture);
+    expect(size('.qc-ib')).toEqual(['13', '13']);
   });
 
   it('draft survives closing and reopening the board', async () => {
     const { el, fixture, reopen } = await setup(board([ticket(1, 'backlog')]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
     fixture.detectChanges();
+    details(el, fixture);
     type(el.querySelector('.d-title') as HTMLInputElement, 'Half written');
     type(el.querySelector('.d-desc') as HTMLTextAreaElement, 'notes');
     const r = await reopen();
@@ -287,6 +296,7 @@ describe('BoardComponent', () => {
     const { el, fixture, reopen } = await setup(board([]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
     fixture.detectChanges();
+    details(el, fixture);
     type(el.querySelector('.d-acc') as HTMLTextAreaElement, 'done when');
     const r = await reopen();
     r.fixture.detectChanges();
@@ -394,7 +404,7 @@ describe('BoardComponent', () => {
         ...chatApi(),
       });
       await open(el, fixture);
-      (el.querySelector('hmx-ticket-draft .hmx-plan-btn') as HTMLButtonElement).click();
+      (el.querySelector('hmx-ticket-draft .qc-action:nth-child(2)') as HTMLButtonElement).click();
       for (let i = 0; i < 4; i++) {
         await fixture.whenStable();
         await new Promise((r) => setTimeout(r));
@@ -414,7 +424,7 @@ describe('BoardComponent', () => {
         ticketPlanOpen: vi.fn(async () => 'pl'),
       });
       await open(el, fixture);
-      (el.querySelector('hmx-ticket-draft .hmx-plan-btn') as HTMLButtonElement).click();
+      (el.querySelector('hmx-ticket-draft .qc-action:nth-child(2)') as HTMLButtonElement).click();
       await fixture.whenStable();
       fixture.detectChanges();
       expect((api as any).ticketPlanOpen).not.toHaveBeenCalled();
@@ -423,20 +433,21 @@ describe('BoardComponent', () => {
     });
   });
 
-  it('expanded draft renders as centred modal', async () => {
+  it('New ticket opens as a bar near the top of the screen', async () => {
     const { el, fixture } = await setup(board([]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
     fixture.detectChanges();
     const backdrop = el.querySelector('.draft-full') as HTMLElement;
     expect(backdrop.classList).toContain('hmx-modal-backdrop');
     expect(backdrop.getAttribute('role')).toBe('dialog');
-    expect(backdrop.querySelector('.hmx-modal.sheet')).toBeTruthy();
+    expect(backdrop.querySelector('.qc .qc-title .d-title')).toBeTruthy();
   });
 
   it('cmd-enter creates from full-screen', async () => {
     const { el, fixture, api } = await setup(board([]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
     fixture.detectChanges();
+    details(el, fixture);
     type(el.querySelector('.d-title') as HTMLInputElement, 'Ship it');
     type(el.querySelector('.d-acc') as HTMLTextAreaElement, 'green');
     el.querySelector('.d-desc')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
@@ -450,7 +461,8 @@ describe('BoardComponent', () => {
     const { el, fixture, api } = await setup(board([]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
     fixture.detectChanges();
-    expect(el.querySelector('hmx-ticket-draft .hints')!.textContent).toContain('⌘↵');
+    details(el, fixture);
+    expect(el.querySelector('hmx-ticket-draft .qc-hints')!.textContent).toContain('⌘↵');
     expect(el.querySelector('.d-create')!.getAttribute('title')).toBe('Create (⌘↵)');
     const desc = el.querySelector('.d-desc') as HTMLTextAreaElement;
     // No title yet: the shortcut does nothing.
@@ -474,6 +486,7 @@ describe('BoardComponent', () => {
     const { el, fixture, api } = await setup(board([]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
     fixture.detectChanges();
+    details(el, fixture);
     type(el.querySelector('.d-title') as HTMLInputElement, 'Ctrl');
     el.querySelector('.d-desc')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
     await fixture.whenStable();
@@ -658,6 +671,7 @@ describe('BoardComponent', () => {
       const s = await setup(board([]), { onFileDrop: vi.fn(async (cb: typeof drop) => ((drop = cb), () => {})), ...over });
       (s.el.querySelector('.new-btn') as HTMLButtonElement).click();
       s.fixture.detectChanges();
+      details(s.el, s.fixture);
       return { ...s, drop: (paths: string[]) => (drop({ type: 'drop', paths }), s.fixture.detectChanges()) };
     };
 
@@ -680,7 +694,7 @@ describe('BoardComponent', () => {
     it('picked screenshots are sent with the ticket and can be removed first', async () => {
       const pickImages = vi.fn(async () => ['/p/a.png', '/p/b.png', '/p/readme.txt']);
       const { el, fixture, api } = await open({ pickImages });
-      (el.querySelector('.shot-add') as HTMLButtonElement).click();
+      (el.querySelector('.qc-ib') as HTMLButtonElement).click();
       await fixture.whenStable();
       fixture.detectChanges();
       expect(shots(el)).toEqual(['/p/a.png', '/p/b.png']);
