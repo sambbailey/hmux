@@ -188,24 +188,23 @@ describe('BoardComponent', () => {
     input.dispatchEvent(new Event('input'));
   };
 
-  it('new ticket opens inline draft in backlog', async () => {
+  it('New ticket and + open the New ticket modal straight away', async () => {
     const { el, fixture } = await setup(board([ticket(1, 'backlog')]));
     expect(draftEl(el)).toBeNull();
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
     fixture.detectChanges();
     const d = draftEl(el)!;
-    expect(d).toBeTruthy();
-    expect(el.querySelectorAll('.col')[0].contains(d)).toBe(true);
-    expect(d.querySelector('.cards, .draft-full')).toBeNull();
+    expect(d.querySelector('.draft-full')).toBeTruthy();
+    expect(d.querySelector('.card')).toBeNull();
+    expect(d.querySelector('.collapse')).toBeNull();
     expect(document.activeElement).toBe(d.querySelector('.d-title'));
     expect((d.querySelector('.d-create') as HTMLButtonElement).disabled).toBe(true);
-    // The "+" in the Backlog header opens it too.
     (d.querySelector('.d-cancel') as HTMLButtonElement).click();
     fixture.detectChanges();
     expect(draftEl(el)).toBeNull();
     (el.querySelector('.col .add-btn') as HTMLButtonElement).click();
     fixture.detectChanges();
-    expect(draftEl(el)).toBeTruthy();
+    expect(draftEl(el)?.querySelector('.draft-full')).toBeTruthy();
   });
 
   it('Save draft creates a parked ticket', async () => {
@@ -236,38 +235,19 @@ describe('BoardComponent', () => {
     expect(draftEl(el)).toBeNull();
   });
 
-  it('Epic toggle relabels acceptance and creates an epic', async () => {
+  it('Epic choice relabels acceptance and creates an epic', async () => {
     const { el, fixture, api } = await setup(board([]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
     fixture.detectChanges();
-    (el.querySelector('.d-epic') as HTMLInputElement).click();
+    ([...el.querySelectorAll<HTMLButtonElement>('.d-type button')].find((b) => b.textContent?.trim() === 'Epic') as HTMLButtonElement).click();
     fixture.detectChanges();
     type(el.querySelector('.d-title') as HTMLInputElement, 'Big');
     type(el.querySelector('.d-acc') as HTMLTextAreaElement, 'all green');
     fixture.detectChanges();
-    expect(el.querySelector('.d-acc')?.getAttribute('aria-label')).toBe('Done when (whole epic)');
+    expect(el.querySelector('.d-acc')!.closest('label')!.textContent).toContain('Done when (whole epic)');
     (el.querySelector('hmx-ticket-draft .d-create') as HTMLButtonElement).click();
     await fixture.whenStable();
     expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Big', '', 'all green', [], false, 'epic');
-  });
-
-  it('expand keeps draft and collapse restores it', async () => {
-    const { el, fixture } = await setup(board([]));
-    (el.querySelector('.new-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    type(el.querySelector('.d-title') as HTMLInputElement, 'Big idea');
-    type(el.querySelector('.d-desc') as HTMLTextAreaElement, 'some notes');
-    (el.querySelector('.expand') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    expect(el.querySelector('.draft-full')).toBeTruthy();
-    expect((el.querySelector('.d-title') as HTMLInputElement).value).toBe('Big idea');
-    expect((el.querySelector('.d-desc') as HTMLTextAreaElement).value).toBe('some notes');
-    type(el.querySelector('.d-acc') as HTMLTextAreaElement, 'it works');
-    (el.querySelector('.collapse') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    expect(el.querySelector('.draft-full')).toBeNull();
-    expect((draftEl(el)!.querySelector('.d-title') as HTMLInputElement).value).toBe('Big idea');
-    expect((draftEl(el)!.querySelector('.d-desc') as HTMLTextAreaElement).value).toBe('some notes');
   });
 
   it('board icons are sized up and the + follows the text scale', async () => {
@@ -286,11 +266,7 @@ describe('BoardComponent', () => {
     }
     add.click();
     fixture.detectChanges();
-    expect(size('.expand')).toEqual(['14', '14']);
     expect(size('.shot-add')).toEqual(['14', '14']);
-    (el.querySelector('.expand') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    expect(size('.collapse')).toEqual(['16', '16']);
   });
 
   it('draft survives closing and reopening the board', async () => {
@@ -310,8 +286,6 @@ describe('BoardComponent', () => {
   it('expanded draft reopens expanded', async () => {
     const { el, fixture, reopen } = await setup(board([]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    (el.querySelector('.expand') as HTMLButtonElement).click();
     fixture.detectChanges();
     type(el.querySelector('.d-acc') as HTMLTextAreaElement, 'done when');
     const r = await reopen();
@@ -392,8 +366,6 @@ describe('BoardComponent', () => {
     const open = async (el: HTMLElement, fixture: { detectChanges(): void }) => {
       (el.querySelector('.new-btn') as HTMLButtonElement).click();
       fixture.detectChanges();
-      (el.querySelector('.expand') as HTMLButtonElement).click();
-      fixture.detectChanges();
       type(el.querySelector('.d-title') as HTMLInputElement, 'Multi-select');
       fixture.detectChanges();
     };
@@ -455,8 +427,6 @@ describe('BoardComponent', () => {
     const { el, fixture } = await setup(board([]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
     fixture.detectChanges();
-    (el.querySelector('.expand') as HTMLButtonElement).click();
-    fixture.detectChanges();
     const backdrop = el.querySelector('.draft-full') as HTMLElement;
     expect(backdrop.classList).toContain('hmx-modal-backdrop');
     expect(backdrop.getAttribute('role')).toBe('dialog');
@@ -468,8 +438,6 @@ describe('BoardComponent', () => {
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
     fixture.detectChanges();
     type(el.querySelector('.d-title') as HTMLInputElement, 'Ship it');
-    (el.querySelector('.expand') as HTMLButtonElement).click();
-    fixture.detectChanges();
     type(el.querySelector('.d-acc') as HTMLTextAreaElement, 'green');
     el.querySelector('.d-desc')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
     await fixture.whenStable();
@@ -478,11 +446,11 @@ describe('BoardComponent', () => {
     expect(el.querySelector('hmx-ticket-draft')).toBeNull();
   });
 
-  it('cmd-enter creates from the inline card, once', async () => {
+  it('cmd-enter creates from the New ticket modal, once', async () => {
     const { el, fixture, api } = await setup(board([]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
     fixture.detectChanges();
-    expect(el.querySelector('hmx-ticket-draft .card .hint')!.textContent).toContain('⌘↵');
+    expect(el.querySelector('hmx-ticket-draft .hints')!.textContent).toContain('⌘↵');
     expect(el.querySelector('.d-create')!.getAttribute('title')).toBe('Create (⌘↵)');
     const desc = el.querySelector('.d-desc') as HTMLTextAreaElement;
     // No title yet: the shortcut does nothing.
@@ -526,8 +494,6 @@ describe('BoardComponent', () => {
     expect(el.querySelector('.d-error')!.textContent).toContain('db locked');
     expect((el.querySelector('.d-title') as HTMLInputElement).value).toBe('Keep me');
     // Also shown, and kept, in the full-screen view.
-    (el.querySelector('.expand') as HTMLButtonElement).click();
-    fixture.detectChanges();
     expect(el.querySelector('.draft-full .d-error')!.textContent).toContain('db locked');
     expect(notes).toEqual([]);
   });
@@ -641,26 +607,22 @@ describe('BoardComponent', () => {
     expect(notes.length).toBe(1);
   });
 
-  it('esc in full-screen collapses, esc inline cancels, board stays open', async () => {
+  it('esc closes the New ticket modal but keeps what was typed; the board stays open', async () => {
     const { el, fixture } = await setup(board([]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();
     fixture.detectChanges();
     let reached = false;
     const spy = () => (reached = true);
     document.body.addEventListener('keydown', spy);
-    const esc = () => new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
     type(el.querySelector('.d-title') as HTMLInputElement, 'x');
-    (el.querySelector('.expand') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    el.querySelector('.d-title')!.dispatchEvent(esc());
-    fixture.detectChanges();
-    expect(el.querySelector('.draft-full')).toBeNull();
-    expect((el.querySelector('.d-title') as HTMLInputElement).value).toBe('x');
-    el.querySelector('.d-title')!.dispatchEvent(esc());
+    el.querySelector('.d-title')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     fixture.detectChanges();
     document.body.removeEventListener('keydown', spy);
     expect(el.querySelector('hmx-ticket-draft')).toBeNull();
     expect(reached).toBe(false);
+    (el.querySelector('.col .add-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect((el.querySelector('.d-title') as HTMLInputElement).value).toBe('x');
   });
 
   it('a failed board-changed refetch toasts instead of rejecting', async () => {

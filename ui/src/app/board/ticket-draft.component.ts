@@ -30,9 +30,15 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
         <div class="hmx-modal sheet">
           <div class="bar">
             <span class="label">New ticket · Backlog</span>
-            <button type="button" class="icon collapse" aria-label="Collapse to card" title="Collapse (Esc)" (click)="setExpanded(false)">
-              <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v4h4M6 14v-4H2M10 6l4-4M6 10l-4 4" /></svg>
-            </button>
+            @if (collapsible()) {
+              <button type="button" class="icon collapse" aria-label="Collapse to card" title="Collapse (Esc)" (click)="setExpanded(false)">
+                <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v4h4M6 14v-4H2M10 6l4-4M6 10l-4 4" /></svg>
+              </button>
+            } @else {
+              <button type="button" class="icon dismiss" aria-label="Close (keeps what you typed)" title="Close (Esc)" (click)="dismiss.emit()">
+                <svg viewBox="0 0 10 10" width="11" height="11" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              </button>
+            }
           </div>
           <div class="cols">
             <div class="main">
@@ -228,6 +234,10 @@ export class TicketDraftComponent {
   /** Create parked: a draft the owner marks ready later. */
   readonly saveDraft = output<void>();
   readonly cancel = output<void>();
+  /** Whether the modal can shrink back to the inline card (off on the board: it opens as a modal). */
+  readonly collapsible = input(true);
+  /** Close the modal, keeping what was typed for next time. */
+  readonly dismiss = output<void>();
   /** Save as a draft and open it with its planning chat (expanded view only). */
   readonly planWithAi = output<void>();
 
@@ -320,9 +330,10 @@ export class TicketDraftComponent {
   }
 
   protected onEscape(e: Event): void {
-    // The draft takes its own Esc: collapse when full-screen, otherwise cancel.
+    // The draft takes its own Esc: collapse (or close, keeping the text) when full-screen, otherwise cancel.
     e.stopPropagation();
-    if (this.expanded()) this.setExpanded(false);
+    if (this.expanded() && this.collapsible()) this.setExpanded(false);
+    else if (this.expanded()) this.dismiss.emit();
     else this.cancel.emit();
   }
 

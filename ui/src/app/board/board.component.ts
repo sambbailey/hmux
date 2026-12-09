@@ -84,7 +84,7 @@ function errText(e: unknown): string {
                         [acceptance]="draft().acceptance" (acceptanceChange)="patch({ acceptance: $event })"
                         [epic]="draft().epic" (epicChange)="patch({ epic: $event })"
                         [screenshots]="draft().screenshots" (screenshotsChange)="patch({ screenshots: $event })"
-                        [expanded]="draft().expanded" (expandedChange)="patch({ expanded: $event })"
+                        [expanded]="true" [collapsible]="false" (dismiss)="patch({ open: false })"
                         [creating]="creating()" [error]="createError()" (create)="create()" (saveDraft)="create(true)" (planWithAi)="planWithAi()" (cancel)="resetForm()"
                       />
                     }
@@ -396,8 +396,9 @@ export class BoardComponent implements OnInit {
     else this.openDraft();
   }
 
+  /** New ticket opens as a modal; a closed one comes back with what was typed. */
   protected openDraft(): void {
-    this.patch({ open: true });
+    this.patch({ open: true, expanded: true });
   }
 
   protected patch(p: Partial<BoardDraft>): void {
