@@ -124,7 +124,7 @@ function errText(e: unknown): string {
           @if (t.state === 'review') {
             <hmx-review-drawer [workspaceId]="workspaceId()" [ticket]="t" [parent]="parentOf(t)" (openTicket)="svc.select(workspaceId(), $event)" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
           } @else {
-            <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" [subtasks]="subtasksOf(t)" [parent]="parentOf(t)" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" (openTicket)="svc.select(workspaceId(), $event)" />
+            <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" [subtasks]="subtasksOf(t)" [parent]="parentOf(t)" [noCheckCommand]="svc.noCheckCommand()" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" (openTicket)="svc.select(workspaceId(), $event)" />
           }
         </div>
       }

@@ -112,6 +112,17 @@ conflicts here, commit, then call `epic_merge_resolved`.
 - Answer a sub-task's question with `epic_answer`, or ask the owner with `ticket_ask` \
 first if you cannot decide.
 - Call `epic_overview` any time for the live picture: each sub-task's state and what it must deliver.
+- Once every sub-task is merged you are asked to integrate: run the tests on this \
+branch, fix what breaks, then submit the epic for review.
+";
+
+/// The last two lines of `DEFAULT_EPIC` before the lead owned integration, and
+/// their current form: a saved prompt with the old ending was never customised.
+pub const EPIC_INTEGRATE_BULLET: &str = "\
+- Once every sub-task is merged you are asked to integrate: run the tests on this \
+branch, fix what breaks, then submit the epic for review.
+";
+pub const EPIC_OLD_CHECKS_BULLET: &str = "\
 - Once every sub-task is merged, the board runs the checks on this branch. If they \
 fail, the fixes go here, on {{branch}}.
 ";
@@ -124,6 +135,9 @@ Merging {{subtask}} into {{branch}} conflicts in:\n{{paths}}\nThe merge is in pr
 
 pub const DEFAULT_EPIC_QUESTION: &str = "\
 {{subtask}} asks: {{question}}\nAnswer with epic_answer, or ask the owner with ticket_ask first.";
+
+pub const DEFAULT_EPIC_INTEGRATE: &str = "\
+All sub-tasks of {{label}} are merged into {{branch}}. You own integration now: run the project's tests on this branch ({{check_hint}}), fix anything that breaks when the pieces combine, commit, then call `ticket_submit_for_review` with a summary of what you ran and what you fixed. Call `epic_overview` if you need the plan.";
 
 /// Fixed text (not a config key): the owner took a conflicted sub-task back.
 pub const DEFAULT_EPIC_TAKEN_BACK: &str = "\
@@ -179,6 +193,13 @@ fn lookup(v: &PromptVars, name: &str) -> Option<String> {
         "notes" => v.notes.clone(),
         "base_branch" => v.base_branch.clone(),
         "check_command" => v.check_command.clone(),
+        "check_hint" => {
+            if v.check_command.trim().is_empty() {
+                "no check command is set; use the project's usual test command".into()
+            } else {
+                format!("`{}` or the project's usual test command", v.check_command)
+            }
+        }
         "branch" => v.branch.clone(),
         "output" => v.output.clone(),
         "allow_subagents" => yes_no(v.allow_subagents).to_string(),

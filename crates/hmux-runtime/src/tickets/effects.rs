@@ -62,6 +62,7 @@ pub(super) fn template<'a>(cfg: &'a BoardConfig, key: &str) -> Result<&'a str> {
         "epic_ready_prompt" => &cfg.epic_ready_prompt,
         "epic_conflict_prompt" => &cfg.epic_conflict_prompt,
         "epic_question_prompt" => &cfg.epic_question_prompt,
+        "epic_integrate_prompt" => &cfg.epic_integrate_prompt,
         "epic_taken_back" => prompt::DEFAULT_EPIC_TAKEN_BACK,
         "epic_merge_blocked" => prompt::DEFAULT_EPIC_MERGE_BLOCKED,
         other => bail!("unknown prompt template {other}"),
@@ -316,8 +317,8 @@ impl TicketEngine {
         })
     }
 
-    /// A sub-task landed in its epic: once every child is Done the epic moves
-    /// on to its integration checks.
+    /// A sub-task landed in its epic: once every child is Done the lead is
+    /// asked to integrate (the epic's integration step).
     fn subtask_merged(&self, project: &str, ticket: &Ticket) {
         let Some(parent) = ticket.parent_id else {
             return;

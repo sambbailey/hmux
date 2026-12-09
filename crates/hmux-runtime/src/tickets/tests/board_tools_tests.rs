@@ -849,3 +849,28 @@ fn board_list_nests_children() {
     assert_eq!(out.matches("Part A").count(), 1, "{out}");
     assert!(out.contains("Backlog (2)"), "{out}");
 }
+
+#[test]
+fn epic_create_and_start_warn_without_check_command() {
+    let note = "No check command: tests won't run automatically. Set one in board settings.";
+    let Some(e) = env(json!({})) else { return };
+    let out = call(&e, "board_create", json!({"title": "Big", "kind": "epic"})).unwrap();
+    assert!(out.ends_with(note), "{out}");
+    let out = call(&e, "board_create", json!({"title": "Plain"})).unwrap();
+    assert!(!out.contains("No check command"), "{out}");
+    call(&e, "board_create", json!({"title": "Part", "parent_id": 1})).unwrap();
+    let h = answer_next(&e, true);
+    let out = call(&e, "board_start", json!({"id": 1})).unwrap();
+    h.join().unwrap();
+    assert!(out.ends_with(note), "{out}");
+    e.eng.idle();
+}
+
+#[test]
+fn epic_create_is_quiet_with_a_check_command() {
+    let Some(e) = env(json!({"check_command": "true"})) else {
+        return;
+    };
+    let out = call(&e, "board_create", json!({"title": "Big", "kind": "epic"})).unwrap();
+    assert!(!out.contains("No check command"), "{out}");
+}

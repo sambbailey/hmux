@@ -29,6 +29,10 @@ const DONE_SHOWN: usize = 10;
 /// Lines of a check's output `board_get` shows.
 const CHECK_TAIL_LINES: usize = 20;
 
+/// Added to an epic's create/start result when the board has no check command.
+pub(crate) const NO_CHECK_NOTE: &str =
+    "No check command: tests won't run automatically. Set one in board settings.";
+
 /// A ticket number from `4`, `"4"`, `"T-4"` or `"t-4"`.
 pub(crate) fn parse_id(v: Option<&Value>) -> Result<u32, String> {
     let n = match v {
@@ -455,11 +459,16 @@ impl TicketEngine {
             )
             .map_err(err)?;
         let backlog = column_name(&cfg.columns, TicketState::Backlog);
-        Ok(if t.proposed {
+        let mut out = if t.proposed {
             format!("Created {} in {backlog}. It is parked (proposed) until the user starts it or you call board_start.", t.label())
         } else {
             format!("Created {} in {backlog}. It starts on its own when a slot is free (auto-start); no board_start needed.", t.label())
-        })
+        };
+        if kind == TicketKind::Epic && cfg.check_command.trim().is_empty() {
+            out.push(' ');
+            out.push_str(NO_CHECK_NOTE);
+        }
+        Ok(out)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -677,10 +686,25 @@ impl TicketEngine {
     fn board_do(&self, project: &str, id: u32, action: ConfirmAction) -> Result<String> {
         let lbl = self.label_of(project, id);
         Ok(match action {
-            ConfirmAction::Start => match commands::ticket_start(self, project, id)? {
-                StartOutcome::Started => format!("Started {lbl}."),
-                StartOutcome::Queued(m) => format!("{lbl} queued: {m}."),
-            },
+            ConfirmAction::Start => {
+                let mut out = match commands::ticket_start(self, project, id)? {
+                    StartOutcome::Started => format!("Started {lbl}."),
+                    StartOutcome::Queued(m) => format!("{lbl} queued: {m}."),
+                };
+                let no_check = self.with_db(|db| {
+                    let epic = db
+                        .ticket(project, id)?
+                        .is_some_and(|t| t.kind == TicketKind::Epic);
+                    Ok::<_, anyhow::Error>(
+                        epic && config::load(db, project)?.check_command.trim().is_empty(),
+                    )
+                })?;
+                if no_check {
+                    out.push(' ');
+                    out.push_str(NO_CHECK_NOTE);
+                }
+                out
+            }
             ConfirmAction::Resume { note } => {
                 commands::ticket_resume(self, project, id, note)?;
                 format!("Resumed {lbl}.")

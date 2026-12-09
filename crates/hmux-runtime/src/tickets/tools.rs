@@ -808,7 +808,7 @@ impl TicketEngine {
             .map_err(|e| e.to_string())?;
         if open > 0 {
             return Err(format!(
-                "{open} sub-tasks are not merged yet; the board runs the epic's checks once they are"
+                "{open} sub-tasks are not merged yet; once they all are, you integrate the epic and submit it"
             ));
         }
         let dirty = git::is_dirty(&run.worktree_path);
