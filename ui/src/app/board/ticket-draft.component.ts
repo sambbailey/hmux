@@ -177,9 +177,9 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
     .note { font-size: calc(12.5px * var(--text-scale, 1)); line-height: 1.4; }
     .plan-box { margin-top: auto; display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 14px; background: var(--surface); }
     .plan-box p { margin: 0; color: var(--text-2); font-size: calc(13px * var(--text-scale, 1)); line-height: 1.5; }
-    .plan-box .hmx-plan-btn { height: 38px; }
+    .plan-box .hmx-plan-btn { height: 32px; }
     .foot { flex: none; min-height: 64px; margin: 0; padding: 0 24px 0 32px; gap: 10px; border-top: 1px solid var(--hairline); }
-    .foot .btn { min-height: 38px; padding: 0 16px; border-radius: 10px; font-size: calc(13.5px * var(--text-scale, 1)); }
+    .foot .btn { min-height: 30px; padding: 0 14px; border-radius: 8px; font-size: calc(13px * var(--text-scale, 1)); }
     .hints { margin-right: auto; color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
     .kbd { font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); background: var(--selected); border-radius: 6px; padding: 2px 6px; }
     .sheet > .d-error { margin: 0 32px 12px; }

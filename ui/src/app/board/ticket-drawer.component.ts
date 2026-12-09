@@ -6,6 +6,7 @@ import { ticketDot, ticketLabel } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
 import { TicketLayout, TicketNavComponent, TicketPosition, isPlanKey, isTextField, quickKey } from './ticket-nav.component';
 import { PlanPanelComponent } from './plan-panel.component';
+import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { BoardService } from './board.service';
 
 export function errText(e: unknown): string {
@@ -115,7 +116,7 @@ export const DRAWER_STYLES = `
   .foot .spacer { display: none; }
   .sec-title { margin: 0 0 8px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
   .btn {
-    min-height: 38px; padding: 0 16px; border: 0; border-radius: 10px; background: var(--selected);
+    min-height: 32px; padding: 0 14px; border: 0; border-radius: 8px; background: var(--selected);
     color: var(--text); font-size: calc(13px * var(--text-scale, 1));
   }
   .btn:hover:not(:disabled) { background: var(--hover-strong); }
@@ -157,7 +158,7 @@ export function stateLabel(state: string): string {
  */
 @Component({
   selector: 'hmx-ticket-drawer',
-  imports: [TicketNavComponent, TicketCommitsComponent, PlanPanelComponent],
+  imports: [TicketNavComponent, TicketCommitsComponent, PlanPanelComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': 'layout()', '[attr.data-plan]': 'planOpen() ? "open" : null' },
   template: `
@@ -345,22 +346,6 @@ export function stateLabel(state: string): string {
         <div class="muted no-check">No check command: tests won't run automatically. Set one in board settings.</div>
       }
     <footer class="foot rail-actions">
-      @if (confirming(); as c) {
-        <div class="hmx-confirm" role="group" [attr.aria-label]="c === 'delete' ? 'Confirm delete' : 'Confirm reset'">
-          <p class="q">{{ c === 'delete' ? 'Delete' : 'Reset' }} {{ labelOf(ticket()) }}?</p>
-          @if (c === 'delete' && hasRun()) {
-            <p class="sub">Stops its agent and deletes its worktree and branch, including any commits.</p>
-          } @else if (c === 'delete') {
-            <p class="sub">This can't be undone.</p>
-          } @else {
-            <p class="sub">Stops its agent and puts it back in Backlog.</p>
-          }
-          <div class="row">
-            <button type="button" class="btn" (click)="confirming.set(null)">Cancel</button>
-            <button type="button" class="btn danger-fill" [disabled]="busy()" (click)="c === 'delete' ? remove() : reset()">{{ c === 'delete' ? 'Delete' : 'Reset' }}</button>
-          </div>
-        </div>
-      } @else {
       @if (isBacklog() && !editing()) {
         <button type="button" class="btn" [disabled]="busy()" (click)="startEdit()">Edit</button>
         @if (ticket().proposed) {
@@ -374,12 +359,15 @@ export function stateLabel(state: string): string {
       @if (canDelete()) {
         <button type="button" class="btn danger" (click)="confirming.set('delete')">Delete</button>
       }
-      }
     </footer>
     </aside>
     </div>
     @if (planOpen() && planAgent(); as pa) {
       <hmx-plan-panel class="plan" [workspaceId]="workspaceId()" [ticket]="ticket()" [agentId]="pa" [events]="detail()?.events ?? []" (closed)="togglePlan()" />
+    }
+    @if (confirming(); as c) {
+      <hmx-confirm-dialog [title]="(c === 'delete' ? 'Delete ' : 'Reset ') + labelOf(ticket()) + '?'" [body]="confirmBody(c)"
+        [confirmLabel]="c === 'delete' ? 'Delete' : 'Reset'" [danger]="true" (confirmed)="confirmed(c)" (cancelled)="confirming.set(null)" />
     }
     @if (layout() === 'modal') {
       <footer class="hints"><span class="kbd">Esc</span> close · <span class="kbd">← →</span> prev / next · <span class="kbd">⌘↵</span> open in tab</footer>
@@ -603,6 +591,7 @@ export class TicketDrawerComponent {
   }
 
   protected onKey(e: KeyboardEvent): void {
+    if (this.confirming()) return;
     if (isPlanKey(e) && this.canPlan()) {
       e.preventDefault();
       void this.togglePlan();
@@ -712,6 +701,17 @@ export class TicketDrawerComponent {
   /** A draft joins the queue; the backend clears "proposed". */
   protected ready(): Promise<boolean> {
     return this.act(() => this.api.ticketReady(this.workspaceId(), this.ticket().id));
+  }
+
+  protected confirmBody(c: 'reset' | 'delete'): string {
+    if (c === 'reset') return 'Stops its agent and puts it back in Backlog.';
+    return this.hasRun() ? 'Stops its agent and deletes its worktree and branch, including any commits.' : "This can't be undone.";
+  }
+
+  /** The owner confirmed in the dialog: it closes now; a failure shows in the ticket. */
+  protected confirmed(c: 'reset' | 'delete'): void {
+    this.confirming.set(null);
+    void (c === 'delete' ? this.remove() : this.reset());
   }
 
   protected reset(): Promise<boolean> {

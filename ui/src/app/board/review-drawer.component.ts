@@ -3,6 +3,7 @@ import { FileChangeDto, HmuxApi, TicketDetailDto, TicketDto } from '../api.servi
 import { FileView, fileRows } from './file-rows';
 import { FileDiffsComponent } from './file-diffs.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
+import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { TicketLayout, TicketNavComponent, TicketPosition, isTextField, quickKey } from './ticket-nav.component';
 import { DRAWER_STYLES, checkSummary, errText, eventLine, isBusy } from './ticket-drawer.component';
 
@@ -18,7 +19,7 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
  */
 @Component({
   selector: 'hmx-review-drawer',
-  imports: [TicketNavComponent, TicketCommitsComponent, FileDiffsComponent],
+  imports: [TicketNavComponent, TicketCommitsComponent, FileDiffsComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Review T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': 'layout()' },
   template: `
@@ -138,29 +139,22 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
       } @else if (ticket().behindBase) {
         <span class="muted">Behind the base branch; merged in on approve.</span>
       }
-      @if (confirmingDelete()) {
-        <div class="hmx-confirm" role="group" aria-label="Confirm delete">
-          <p class="q">Delete T-{{ ticket().id }}?</p>
-          <p class="sub">Stops its agent and deletes its worktree and branch, including any commits.</p>
-          <div class="row">
-            <button type="button" class="btn" (click)="confirmingDelete.set(false)">Cancel</button>
-            <button type="button" class="btn danger-fill" [disabled]="busy()" (click)="remove()">Delete</button>
-          </div>
-        </div>
+      @if (conflicts().length) {
+        <button type="button" class="btn primary" [disabled]="busy() || isBusy(ticket())" (click)="rebase()">Rebase first</button>
       } @else {
-        @if (conflicts().length) {
-          <button type="button" class="btn primary" [disabled]="busy() || isBusy(ticket())" (click)="rebase()">Rebase first</button>
-        } @else {
-          <button type="button" class="btn primary" [disabled]="busy() || isBusy(ticket())" (click)="approve()">{{ ticket().parentId != null ? 'Approve' : 'Approve &amp; merge' }}</button>
-        }
-        <button type="button" class="btn" [disabled]="!notes().trim() || busy() || isBusy(ticket())" (click)="sendBack()">Send back</button>
-        @if (!isBusy(ticket())) {
-          <button type="button" class="btn danger" (click)="confirmingDelete.set(true)">Delete</button>
-        }
+        <button type="button" class="btn primary" [disabled]="busy() || isBusy(ticket())" (click)="approve()">{{ ticket().parentId != null ? 'Approve' : 'Approve &amp; merge' }}</button>
+      }
+      <button type="button" class="btn" [disabled]="!notes().trim() || busy() || isBusy(ticket())" (click)="sendBack()">Send back</button>
+      @if (!isBusy(ticket())) {
+        <button type="button" class="btn danger" (click)="confirmingDelete.set(true)">Delete</button>
       }
     </footer>
     </aside>
     </div>
+    @if (confirmingDelete()) {
+      <hmx-confirm-dialog [title]="'Delete T-' + ticket().id + '?'" body="Stops its agent and deletes its worktree and branch, including any commits."
+        confirmLabel="Delete" [danger]="true" (confirmed)="confirmingDelete.set(false); remove()" (cancelled)="confirmingDelete.set(false)" />
+    }
     @if (layout() === 'modal') {
       <footer class="hints"><span class="kbd">Esc</span> close · <span class="kbd">← →</span> prev / next · <span class="kbd">⌘↵</span> open in tab</footer>
     }
@@ -279,6 +273,7 @@ export class ReviewDrawerComponent {
   }
 
   protected onKey(e: KeyboardEvent): void {
+    if (this.confirmingDelete()) return;
     const k = quickKey(e, this.layout());
     if (k === null) return;
     e.preventDefault();

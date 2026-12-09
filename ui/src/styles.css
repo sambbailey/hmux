@@ -450,26 +450,14 @@ hmx-chat-pane .p-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10p
 
 /* "✻ Plan with AI": opens a ticket's planning chat (quick look, New ticket). */
 .hmx-plan-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 34px; padding: 0 14px;
-  border: 0; border-radius: 10px; background: var(--selected); color: var(--text);
-  font: inherit; font-size: calc(13.5px * var(--text-scale, 1)); cursor: default;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; padding: 0 12px;
+  border: 0; border-radius: 8px; background: var(--selected); color: var(--text);
+  font: inherit; font-size: calc(13px * var(--text-scale, 1)); cursor: default;
 }
 .hmx-plan-btn:hover:not(:disabled), .hmx-plan-btn[aria-pressed='true'] { background: var(--hover-strong); }
 .hmx-plan-btn:disabled { opacity: 0.4; }
 .hmx-plan-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .hmx-plan-btn .mark { color: var(--brand-claude); }
-
-/* A confirm for a destructive step (delete, reset), in place of the buttons it guards. */
-.hmx-confirm {
-  display: flex; flex-direction: column; gap: 6px; padding: 14px; border-radius: 12px;
-  background: color-mix(in srgb, var(--danger) 8%, var(--surface)); border: 1px solid var(--danger-line);
-}
-.hmx-confirm .q { margin: 0; color: var(--text); font-size: calc(14px * var(--text-scale, 1)); font-weight: 500; }
-.hmx-confirm .sub { margin: 0; color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1)); line-height: 1.45; }
-.hmx-confirm .row { display: flex; gap: 8px; margin-top: 6px; }
-.hmx-confirm .row .btn { flex: 1; }
-.hmx-confirm .btn.danger-fill { background: var(--danger); color: var(--on-badge); font-weight: 500; }
-.hmx-confirm .btn.danger-fill:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 85%, var(--wash)); }
 
 /*
  * A ticket with its planning chat open (quick look and ticket tab): the chat
@@ -491,5 +479,4 @@ hmx-ticket-drawer[data-plan='open'] .rail {
 hmx-ticket-drawer[data-plan='open'] .rail > .field, hmx-ticket-drawer[data-plan='open'] .rail > .no-check { display: none; }
 hmx-ticket-drawer[data-plan='open'] .rail-actions { flex: 1; flex-direction: row; align-items: center; margin: 0; }
 hmx-ticket-drawer[data-plan='open'] .rail-actions > .btn.danger { margin-left: auto; }
-hmx-ticket-drawer[data-plan='open'] .rail-actions > .hmx-confirm { flex: 1; }
 hmx-ticket-drawer[data-plan='open'][data-layout='page'] { grid-template-columns: minmax(0, 1fr) 520px; }

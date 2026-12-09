@@ -51,7 +51,7 @@ export function quickKey(e: KeyboardEvent, layout: TicketLayout): -1 | 1 | 'pop'
   styles: `
     :host { margin-left: auto; display: flex; align-items: center; gap: 2px; }
     .pos { margin-right: 8px; color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
-    .nb { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--text-3); font: inherit; cursor: default; }
+    .nb { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--text-3); font: inherit; cursor: default; }
     .nb:hover:not(:disabled) { background: var(--hover); color: var(--text); }
     .nb:disabled { opacity: 0.35; }
     .nb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

@@ -185,13 +185,13 @@ describe('ReviewDrawerComponent', () => {
     f.detectChanges();
     expect(api.ticketDelete).not.toHaveBeenCalled();
     expect(el.textContent).toContain('Stops its agent and deletes its worktree and branch');
-    expect(btn(el, 'Approve & merge')).toBeNull();
-    (btn(el, 'Cancel') as HTMLElement).click();
+    expect(el.querySelector('hmx-confirm-dialog h2')?.textContent).toBe('Delete T-4?');
+    (btn(el.querySelector('hmx-confirm-dialog') as HTMLElement, 'Cancel') as HTMLElement).click();
     f.detectChanges();
-    expect(btn(el, 'Approve & merge')).not.toBeNull();
+    expect(el.querySelector('hmx-confirm-dialog')).toBeNull();
     (btn(el, 'Delete') as HTMLElement).click();
     f.detectChanges();
-    (btn(el.querySelector('.hmx-confirm') as HTMLElement, 'Delete') as HTMLElement).click();
+    (btn(el.querySelector('hmx-confirm-dialog') as HTMLElement, 'Delete') as HTMLElement).click();
     await settle(f);
     expect(api.ticketDelete).toHaveBeenCalledWith('w1', 4);
     expect(out.closed).toBe(1);
