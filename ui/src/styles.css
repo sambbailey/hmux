@@ -578,3 +578,32 @@ hmx-ticket-drawer[data-layout='modal'] hmx-plan-panel .box:focus-within {
   margin: 0 -16px; padding: 8px 10px 8px 16px; border: 0; border-top: 1px solid var(--hairline); border-radius: 0; background: transparent; box-shadow: none;
 }
 hmx-ticket-drawer[data-layout='modal'] hmx-plan-panel .box .row { min-height: 34px; }
+
+/* Plan steps (hmx-plan-steps): numbered steps, progress, and the building agent's plan-change card. */
+.hmx-plan { display: flex; flex-direction: column; gap: 12px; }
+.hmx-plan-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.hmx-plan-step { display: grid; grid-template-columns: 22px 1fr; gap: 6px; padding: 7px 8px; border-radius: 10px; }
+.hmx-plan-step:hover { background: var(--hover); }
+.hmx-plan-step.cur { background: var(--row-active); }
+.hmx-plan-n { font: 12px var(--font-mono); color: var(--text-3); padding-top: 2px; }
+.hmx-plan-title { color: var(--text); font-size: 13.5px; }
+.hmx-plan-files { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.hmx-plan-file { font: 11.5px var(--font-mono); color: var(--text-3); padding: 0 6px; line-height: 19px; background: var(--surface); border-radius: 6px; }
+.hmx-plan-file.new { color: var(--text-2); }
+.hmx-plan-chk { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+.hmx-plan-step.done .hmx-plan-title { color: var(--text-3); text-decoration: line-through; text-decoration-color: var(--st-idle); }
+.hmx-plan-step.done .hmx-plan-n { color: var(--st-done); }
+.hmx-plan-sub { font-size: 12px; color: var(--text-3); margin: 4px 0 -8px 8px; }
+.hmx-plan-progress { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text-3); }
+.hmx-plan-bar { flex: 1; height: 4px; border-radius: 4px; background: var(--hover-strong); overflow: hidden; }
+.hmx-plan-bar i { display: block; height: 100%; background: var(--text-2); }
+.hmx-plan-change { border: 1px solid color-mix(in srgb, var(--st-needs-you) 30%, transparent); background: var(--needs-you-bg); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.hmx-plan-change-h { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); }
+.hmx-plan-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--st-needs-you); }
+.hmx-plan-change p { margin: 0; font-size: 13px; color: var(--text-2); }
+.hmx-plan-diff { font: 12px/1.6 var(--font-mono); padding: 8px 10px; border-radius: 10px; background: var(--pane-bg); color: var(--text-2); }
+.hmx-plan-diff .del { color: var(--text-3); text-decoration: line-through; }
+.hmx-plan-acts { display: flex; gap: 8px; justify-content: flex-end; }
+.hmx-plan-btn { min-height: 32px; padding: 0 14px; border: 1px solid var(--border); border-radius: 10px; background: transparent; color: var(--text-2); font-size: 13px; }
+.hmx-plan-btn:hover { background: var(--hover); color: var(--text); }
+.hmx-plan-btn.primary { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); font-weight: 500; }

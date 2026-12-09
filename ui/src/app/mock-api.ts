@@ -1061,7 +1061,7 @@ export class MockHmuxApi implements Api {
       n, title, files, newFiles, change: '', check: '', sub, status: done ? 'done' : 'todo', note: '',
     });
     const make = (title: string, extra: Partial<TicketDto>): TicketDto => ({
-      ...base, id: this.nextTicket++, title, state: 'backlog', position: 0, agentId: null, ...extra,
+      ...base, title, state: 'backlog', position: 0, agentId: null, ...extra, id: extra.id ?? this.nextTicket++,
     });
     const talk = make('Run project commands in the background', {});
     const design = make('Show command output in a terminal tab', {
@@ -1082,7 +1082,7 @@ export class MockHmuxApi implements Api {
       step(5, 'MCP list / run / logs / stop', ['mcp.rs'], [], palette),
     ];
     const building = make('Runner', {
-      state: 'in_progress', planStage: 'approved', planApprovedMs: Date.now() - 3_600_000,
+      id: runner, parentId: epic.id, state: 'in_progress', planStage: 'approved', planApprovedMs: Date.now() - 3_600_000,
       design: epic.design,
       plan: [
         step(1, 'Load and validate commands.json', ['commands/config.rs'], ['commands/config.rs'], null, true),
