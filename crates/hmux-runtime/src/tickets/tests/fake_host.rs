@@ -72,6 +72,8 @@ pub struct FakeHost {
     pub fail_reviewer_tab: AtomicBool,
     /// Runs on every prompt, before it is recorded (agent id).
     pub on_prompt: Mutex<Option<PromptHook>>,
+    /// Runs on every stop (agent id), before it is recorded.
+    pub on_stop: Mutex<Option<PromptHook>>,
     /// Runs once, on the next "needs you" change (agent id, on): it lands
     /// between a transition and the engine's return, where a racing owner
     /// action would.
@@ -93,6 +95,7 @@ impl FakeHost {
             panic_on_create_tab: AtomicBool::new(false),
             fail_reviewer_tab: AtomicBool::new(false),
             on_prompt: Mutex::new(None),
+            on_stop: Mutex::new(None),
             on_needs_you: Mutex::new(None),
         }
     }
@@ -197,6 +200,9 @@ impl TicketHost for FakeHost {
     }
 
     fn stop_agent(&self, agent_id: &str) {
+        if let Some(f) = self.on_stop.lock().unwrap().as_ref() {
+            f(agent_id);
+        }
         self.rec(HostCall::Stop(agent_id.to_string()));
     }
 

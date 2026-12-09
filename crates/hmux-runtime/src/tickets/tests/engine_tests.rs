@@ -3246,6 +3246,37 @@ fn reset_epic_with_autostart_leaves_no_child_running() {
 }
 
 #[test]
+fn reset_epic_host_call_reentering_the_engine_does_not_deadlock() {
+    // The real runtime can run another thread's queued ticket notes on the
+    // thread that stops a tab, so a host call may re-enter the engine and
+    // schedule. The cascade must not hold the scheduler lock across host IO,
+    // and that re-entrant schedule must not restart a child mid-cascade.
+    let Some(e) = epic_with_two_running_subs() else {
+        return;
+    };
+    let eng = e.eng.clone();
+    *e.host.on_stop.lock().unwrap() = Some(Box::new(move |_| eng.schedule(P)));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let eng = e.eng.clone();
+    std::thread::spawn(move || {
+        let r = eng.input(P, 1, Input::ResetToBacklog).map(|_| ());
+        let _ = tx.send(r);
+    });
+    let done = rx.recv_timeout(Duration::from_secs(20));
+    *e.host.on_stop.lock().unwrap() = None;
+    let r = done.expect("reset_epic deadlocked: a host call re-entered the scheduler");
+    r.unwrap();
+    e.eng.idle();
+    // Nothing restarted before the epic's own new run.
+    let epic = e.eng.detail(P, 1).unwrap().run.expect("epic restarted");
+    for id in [2u32, 3] {
+        if let Some(r) = e.eng.detail(P, id).unwrap().run {
+            assert!(r.id > epic.id, "T-{id} restarted mid-cascade");
+        }
+    }
+}
+
+#[test]
 fn reset_epic_returns_done_children_to_backlog() {
     let Some((e, _lead)) = epic_with_sub_in_review() else {
         return;

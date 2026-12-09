@@ -5,7 +5,7 @@
 //! the transition, never across git, checks or host calls. Slow effects run on
 //! worker threads (see `effects.rs`) and report back through `apply`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -71,6 +71,9 @@ pub(super) struct Inner {
     pub(super) signal: (Mutex<Signal>, Condvar),
     /// Serialises `schedule` so concurrent callers cannot overshoot the cap.
     pub(super) sched: Mutex<()>,
+    /// Epics whose reset cascade is running. Their sub-tasks do not start
+    /// meanwhile, so the cascade needs no lock held across host calls.
+    pub(super) resetting: Mutex<HashSet<(String, u32)>>,
     /// Same for reviewer slots (`schedule_reviewers`).
     pub(super) rsched: Mutex<()>,
     /// Chat tabs' asking board tools waiting for the owner (see `board_tools`).
@@ -105,6 +108,18 @@ fn parent_ready(db: &Db, project: &str, parent: u32) -> Result<bool> {
     Ok(open && db.active_run(project, parent)?.is_some())
 }
 
+/// Clears an epic's resetting mark on every exit path.
+struct ResetGuard {
+    inner: Arc<Inner>,
+    key: (String, u32),
+}
+
+impl Drop for ResetGuard {
+    fn drop(&mut self) {
+        lock(&self.inner.resetting).remove(&self.key);
+    }
+}
+
 pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -124,6 +139,7 @@ impl TicketEngine {
                 perms: Mutex::new((0, HashMap::new())),
                 signal: (Mutex::new(Signal::default()), Condvar::new()),
                 sched: Mutex::new(()),
+                resetting: Mutex::new(HashSet::new()),
                 rsched: Mutex::new(()),
                 confirms: Confirms::default(),
                 #[cfg(test)]
@@ -186,6 +202,10 @@ impl TicketEngine {
         })
     }
 
+    fn is_resetting(&self, project: &str, epic: u32) -> bool {
+        lock(&self.inner.resetting).contains(&(project.to_string(), epic))
+    }
+
     /// Why a Backlog epic or sub-task cannot start now, if it cannot: an epic
     /// needs sub-tasks and a free epic slot; a sub-task needs its epic's run.
     fn epic_hold(&self, project: &str, t: &Ticket) -> Result<Option<String>> {
@@ -206,7 +226,7 @@ impl TicketEngine {
                     )));
                 }
             } else if let Some(pid) = t.parent_id {
-                if !parent_ready(db, project, pid)? {
+                if self.is_resetting(project, pid) || !parent_ready(db, project, pid)? {
                     return Ok(Some("Waiting for the epic to start".to_string()));
                 }
             }
@@ -292,11 +312,16 @@ impl TicketEngine {
     /// goes with the lead; merged ones too, their work lived on the epic
     /// branch that is about to go), then the epic. Refused, with nothing
     /// touched, while the epic or a sub-task has checks or a merge in flight.
-    /// The scheduler lock is held for the whole cascade so no sub-task is
-    /// restarted (cut from the epic's about-to-die branch) in between. If any
+    /// The epic is marked as resetting for the whole cascade so no sub-task is
+    /// restarted (cut from the epic's about-to-die branch) in between; the
+    /// scheduler lock is not held across the host calls (they can re-enter
+    /// the engine through the agent runtime's effect queue). If any
     /// sub-task does not end up in Backlog the epic is left as it is.
     fn reset_epic(&self, project: &str, id: u32) -> Result<Ticket> {
-        let _sched = lock(&self.inner.sched);
+        let _resetting = {
+            let _sched = lock(&self.inner.sched);
+            self.begin_reset(project, id)?
+        };
         let kids: Vec<Ticket> = self.with_db(|db| {
             let epic = db
                 .ticket(project, id)?
@@ -341,6 +366,18 @@ impl TicketEngine {
             }
         }
         self.apply(project, id, Input::ResetToBacklog)
+    }
+
+    /// Mark `epic` as resetting (call under `sched`, so the mark and the
+    /// scheduler's reads are ordered); the guard clears it.
+    fn begin_reset(&self, project: &str, epic: u32) -> Result<ResetGuard> {
+        if !lock(&self.inner.resetting).insert((project.to_string(), epic)) {
+            bail!("T-{epic} is already being reset");
+        }
+        Ok(ResetGuard {
+            inner: self.inner.clone(),
+            key: (project.to_string(), epic),
+        })
     }
 
     /// Step + persist + effects, without the board_changed/schedule epilogue.
@@ -610,7 +647,7 @@ impl TicketEngine {
                 }
                 if let Some(pid) = t.parent_id {
                     let ready = self.with_db(|db| parent_ready(db, project, pid));
-                    if !matches!(ready, Ok(true)) {
+                    if self.is_resetting(project, pid) || !matches!(ready, Ok(true)) {
                         continue;
                     }
                 }
