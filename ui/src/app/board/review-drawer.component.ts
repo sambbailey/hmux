@@ -139,18 +139,23 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
         <span class="muted">Behind the base branch; merged in on approve.</span>
       }
       @if (confirmingDelete()) {
-        <span class="muted">Stops its agent and deletes its worktree and branch, including any commits.</span>
-        <button type="button" class="btn" (click)="confirmingDelete.set(false)">Cancel</button>
-        <button type="button" class="btn danger" [disabled]="busy()" (click)="remove()">Confirm delete</button>
+        <div class="hmx-confirm" role="group" aria-label="Confirm delete">
+          <p class="q">Delete T-{{ ticket().id }}?</p>
+          <p class="sub">Stops its agent and deletes its worktree and branch, including any commits.</p>
+          <div class="row">
+            <button type="button" class="btn" (click)="confirmingDelete.set(false)">Cancel</button>
+            <button type="button" class="btn danger-fill" [disabled]="busy()" (click)="remove()">Delete</button>
+          </div>
+        </div>
       } @else {
-        @if (!isBusy(ticket())) {
-          <button type="button" class="btn danger" (click)="confirmingDelete.set(true)">Delete</button>
-        }
-        <button type="button" class="btn" [disabled]="!notes().trim() || busy() || isBusy(ticket())" (click)="sendBack()">Send back</button>
         @if (conflicts().length) {
           <button type="button" class="btn primary" [disabled]="busy() || isBusy(ticket())" (click)="rebase()">Rebase first</button>
         } @else {
           <button type="button" class="btn primary" [disabled]="busy() || isBusy(ticket())" (click)="approve()">{{ ticket().parentId != null ? 'Approve' : 'Approve &amp; merge' }}</button>
+        }
+        <button type="button" class="btn" [disabled]="!notes().trim() || busy() || isBusy(ticket())" (click)="sendBack()">Send back</button>
+        @if (!isBusy(ticket())) {
+          <button type="button" class="btn danger" (click)="confirmingDelete.set(true)">Delete</button>
         }
       }
     </footer>

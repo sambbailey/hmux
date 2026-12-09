@@ -10,6 +10,7 @@ class StubChat {
   agent = input.required<AgentDto>();
   readOnly = input(false);
   active = input(true);
+  embedded = input(false);
 }
 
 function ticket(over: Partial<TicketDto> = {}): TicketDto {
@@ -84,8 +85,14 @@ describe('PlanPanelComponent', () => {
     expect(el.querySelector('.change button')?.getAttribute('aria-label')).toBe('Undo: Changed title');
   });
 
-  it('header says what it is', async () => {
-    const { el } = await setup([]);
-    expect(el.querySelector('.plan-head')?.textContent?.replace(/\s+/g, ' ').trim()).toContain('Planning · read-only');
+  it('header says what it is and can hide the chat; the chat is embedded', async () => {
+    const { f, el } = await setup([]);
+    expect(el.querySelector('.plan-head')?.textContent?.replace(/\s+/g, ' ').trim()).toContain('Planning with Claude');
+    const chat = f.debugElement.query((d) => d.name === 'hmx-chat-pane').componentInstance as StubChat;
+    expect(chat.embedded()).toBe(true);
+    let closed = 0;
+    f.componentInstance.closed.subscribe(() => closed++);
+    (el.querySelector('button[aria-label="Hide chat"]') as HTMLButtonElement).click();
+    expect(closed).toBe(1);
   });
 });

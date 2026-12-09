@@ -12,7 +12,7 @@ const agent = (status = 'idle'): AgentDto => ({ id: 'a1', name: 'Claude', status
 
 @Component({
   imports: [ChatPaneComponent],
-  template: `<hmx-chat-pane [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" [readOnly]="readOnly()" (login)="logins = logins + 1" />`,
+  template: `<hmx-chat-pane [agent]="agent()" [leadName]="leadName()" [hasTeammates]="hasTeammates()" [active]="active()" [readOnly]="readOnly()" [embedded]="embedded()" (login)="logins = logins + 1" />`,
 })
 class Host {
   agent = signal(agent());
@@ -20,6 +20,7 @@ class Host {
   hasTeammates = signal(false);
   active = signal(true);
   readOnly = signal(false);
+  embedded = signal(false);
   logins = 0;
   pane = viewChild.required(ChatPaneComponent);
 }
@@ -124,6 +125,25 @@ describe('ChatPaneComponent read-only', () => {
     expect(q(el, 'hmx-chat-footer')).toBeNull();
     f.componentInstance.readOnly.set(false);
     await flush(f);
+    expect(q(el, '.composer')).toBeTruthy();
+  });
+});
+
+describe('ChatPaneComponent embedded (a ticket planning chat)', () => {
+  it('hides hmux\'s opening brief and the model / mode footer', async () => {
+    const { f, el } = setup({ type: 'ready' }, [
+      { kind: 'prompt', text: 'You are planning ticket T-9' },
+      { kind: 'text', text: 'Two questions first.' },
+      { kind: 'prompt', text: 'Same as tabs' },
+    ] as ChatBlock[]);
+    f.componentInstance.embedded.set(true);
+    f.detectChanges();
+    await flush(f);
+    expect(el.textContent).not.toContain('You are planning ticket');
+    expect(el.textContent).toContain('Two questions first.');
+    expect(el.textContent).toContain('Same as tabs');
+    expect(q(el, 'hmx-chat-footer')).toBeNull();
+    expect(q(el, '.foot')).toBeNull();
     expect(q(el, '.composer')).toBeTruthy();
   });
 });

@@ -192,7 +192,8 @@ describe('TicketDrawerComponent', () => {
     click(btn(el, 'Reset'));
     f.detectChanges();
     expect(api.ticketReset).not.toHaveBeenCalled();
-    click(btn(el, 'Confirm reset'));
+    expect(el.querySelector('.hmx-confirm')?.textContent).toContain('Reset T-4?');
+    click(btn(el.querySelector('.hmx-confirm') as HTMLElement, 'Reset'));
     expect(api.ticketReset).toHaveBeenCalledWith('w1', 4);
   });
 
@@ -202,7 +203,9 @@ describe('TicketDrawerComponent', () => {
     f.detectChanges();
     expect(api.ticketDelete).not.toHaveBeenCalled();
     expect(el.textContent).toContain('Stops its agent and deletes its worktree and branch');
-    click(btn(el, 'Confirm delete'));
+    expect(el.querySelector('.hmx-confirm')?.textContent).toContain('Delete T-4?');
+    expect(btn(el, 'Edit')).toBeNull();
+    click(btn(el.querySelector('.hmx-confirm') as HTMLElement, 'Delete'));
     await flush(f);
     expect(api.ticketDelete).toHaveBeenCalledWith('w1', 4);
     expect(out.closed).toBe(1);
@@ -215,7 +218,7 @@ describe('TicketDrawerComponent', () => {
       click(btn(el, 'Delete'));
       f.detectChanges();
       expect(el.textContent).not.toContain('Stops its agent');
-      click(btn(el, 'Confirm delete'));
+      click(btn(el.querySelector('.hmx-confirm') as HTMLElement, 'Delete'));
       expect(api.ticketDelete).toHaveBeenCalledWith('w1', 4);
     }
   });
@@ -521,7 +524,7 @@ describe('TicketDrawerComponent', () => {
     beforeEach(() => {
       TestBed.overrideComponent(TicketDrawerComponent, { remove: { imports: [PlanPanelComponent] }, add: { imports: [StubPanel] } });
     });
-    const planBtn = (el: HTMLElement) => [...el.querySelectorAll('button')].find((b) => b.textContent?.includes('Plan with AI')) as HTMLButtonElement | undefined;
+    const planBtn = (el: HTMLElement) => el.querySelector('.hmx-plan-btn') as HTMLButtonElement | undefined;
 
     it('a Backlog ticket offers Plan with AI; pressing it opens the planner beside the ticket', async () => {
       const { f, el, api } = await setup(ticket({ state: 'backlog', agentId: null, branch: null }));
@@ -561,15 +564,43 @@ describe('TicketDrawerComponent', () => {
       expect((api as any).ticketPlanOpen).toHaveBeenCalledTimes(1);
     });
 
+    it('a planned ticket reopens with its chat open, until the owner hides it', async () => {
+      const t = ticket({ state: 'backlog', agentId: null, branch: null });
+      const first = await setup(t, { planAgent: 'pl' } as any);
+      (first.api as any).ticketPlanOpen = vi.fn(async () => 'pl');
+      await flush(first.f);
+      expect(first.el.getAttribute('data-plan')).toBe('open');
+      expect((first.api as any).ticketPlanOpen).not.toHaveBeenCalled();
+      // Hide it, then open the ticket again: it stays hidden.
+      click(planBtn(first.el)!);
+      await flush(first.f);
+      expect(first.el.getAttribute('data-plan')).toBeNull();
+      first.f.destroy();
+      const again = TestBed.createComponent(TicketDrawerComponent);
+      again.componentRef.setInput('workspaceId', 'w1');
+      again.componentRef.setInput('ticket', t);
+      again.detectChanges();
+      await flush(again);
+      expect((again.nativeElement as HTMLElement).getAttribute('data-plan')).toBeNull();
+    });
+
+    it('while planning, the header says so', async () => {
+      const { f, el, api } = await setup(ticket({ state: 'backlog', agentId: null, branch: null }));
+      (api as any).ticketPlanOpen = vi.fn(async () => 'pl');
+      click(planBtn(el)!);
+      await flush(f);
+      expect(planBtn(el)!.getAttribute('aria-pressed')).toBe('true');
+      expect(planBtn(el)!.textContent?.trim()).toContain('Planning');
+    });
+
     it('a started ticket with no planning chat has no button', async () => {
       const { el } = await setup(ticket());
-      expect(planBtn(el)).toBeUndefined();
+      expect(planBtn(el)).toBeFalsy();
     });
 
     it('a started ticket that was planned shows its chat, read-only, without opening a new one', async () => {
       const { f, el, api } = await setup(ticket(), { planAgent: 'pl' } as any);
       (api as any).ticketPlanOpen = vi.fn(async () => 'nope');
-      click(planBtn(el)!);
       await flush(f);
       expect((api as any).ticketPlanOpen).not.toHaveBeenCalled();
       expect(el.querySelector('hmx-plan-panel')).toBeTruthy();

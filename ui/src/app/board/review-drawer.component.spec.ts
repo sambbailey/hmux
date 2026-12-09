@@ -191,7 +191,7 @@ describe('ReviewDrawerComponent', () => {
     expect(btn(el, 'Approve & merge')).not.toBeNull();
     (btn(el, 'Delete') as HTMLElement).click();
     f.detectChanges();
-    (btn(el, 'Confirm delete') as HTMLElement).click();
+    (btn(el.querySelector('.hmx-confirm') as HTMLElement, 'Delete') as HTMLElement).click();
     await settle(f);
     expect(api.ticketDelete).toHaveBeenCalledWith('w1', 4);
     expect(out.closed).toBe(1);

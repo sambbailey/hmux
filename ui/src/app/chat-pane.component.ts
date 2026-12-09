@@ -75,7 +75,7 @@ export class ChatDrafts {
   host: { '(window:focus)': 'checkCursorLogin()', '(keydown)': 'onPaneKey($event)' },
   imports: [TranscriptBlocksComponent, CommandMenuComponent, ChatFooterComponent, TasksToggleComponent, QuestionCardComponent, BoardConfirmCardComponent],
   template: `
-    @if (!cursor()) {
+    @if (!cursor() && !embedded()) {
     <button
       #moreBtn
       type="button"
@@ -286,11 +286,13 @@ export class ChatDrafts {
         </div>
         </div>
       </div>
+      @if (!embedded()) {
       <hmx-chat-footer [agent]="agent()" [config]="config()" [busy]="busy()" [starting]="state().type === 'starting'" (failed)="actionNote.set($event)" (compact)="compact()" (handoff)="startHandoff()" />
       <div class="foot mono">
         <span class="f-status" [class.live]="busy()">{{ footStatus() }}</span>
         <span class="f-hint">{{ footHint() }}</span>
       </div>
+      }
     </div>
     }
   `,
@@ -463,6 +465,11 @@ export class ChatPaneComponent implements OnInit {
   readonly active = input(true);
   /** Show the conversation only: no composer (a ticket's finished planning chat). */
   readonly readOnly = input(false);
+  /**
+   * Shown inside a ticket (its planning chat): hmux's opening brief is hidden,
+   * and so is the model / mode / context footer.
+   */
+  readonly embedded = input(false);
   /** The tab isn't logged in and the user asked to log in. */
   readonly login = output<void>();
 
@@ -483,7 +490,13 @@ export class ChatPaneComponent implements OnInit {
   /** Shell commands Claude left running in the background (rows in the chat). */
   protected readonly bgTasks = inject(BgTasks);
   protected readonly bgList = computed(() => this.bgTasks.tasks(this.agent().id));
-  protected readonly items = computed(() => buildView(this.blocks(), bgEnds(this.bgList())));
+  protected readonly items = computed(() => {
+    const blocks = this.blocks();
+    // The first prompt of an embedded chat is hmux's brief, not the owner's words.
+    const i = this.embedded() ? blocks.findIndex((b) => b.kind === 'prompt') : -1;
+    const shown = i < 0 ? blocks : blocks.map((b, j) => (j === i ? ({ kind: 'note', text: '' } as ChatBlock) : b));
+    return buildView(shown, bgEnds(this.bgList()));
+  });
   /** Text just sent, until it shows up as a prompt block (or the send fails). */
   protected readonly pending = signal<string | null>(null);
   protected readonly busy = computed(() => ['starting', 'running', 'permission', 'question'].includes(this.state().type));

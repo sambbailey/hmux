@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, output, signal } from '@angular/core';
 import { AgentDto, HmuxApi, TicketDto, TicketEventDto } from '../api.service';
 import { ChatPaneComponent } from '../chat-pane.component';
 import { WorkspaceStore } from '../workspace-store';
@@ -39,9 +39,16 @@ export function standingChanges(events: TicketEventDto[]): Change[] {
   selector: 'hmx-plan-panel',
   imports: [ChatPaneComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { role: 'complementary', 'aria-label': 'Planning chat' },
   template: `
-    <div class="plan-head"><span class="mark" aria-hidden="true">✻</span><span class="name">Planning</span><span class="muted">&nbsp;· read-only</span></div>
-    <hmx-chat-pane class="chat" [agent]="agent()" [active]="false" [readOnly]="ticket().state !== 'backlog'" />
+    <div class="plan-head">
+      <span class="mark" aria-hidden="true">✻</span><span class="name">Planning with Claude</span>
+      <span class="muted">reads code, edits only this ticket</span>
+      <button type="button" class="hide" aria-label="Hide chat" title="Hide chat (⌘J)" (click)="closed.emit()">
+        <svg width="11" height="11" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <hmx-chat-pane class="chat" [agent]="agent()" [active]="false" [embedded]="true" [readOnly]="ticket().state !== 'backlog'" />
     @if (changes().length) {
       <section class="changes" aria-label="Changes from chat">
         <h3 class="changes-title">Changes from chat</h3>
@@ -59,11 +66,18 @@ export function standingChanges(events: TicketEventDto[]): Change[] {
   `,
   styles: `
     :host { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--sidebar-bg); border-left: 1px solid var(--hairline); }
-    .plan-head { flex: none; display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 20px; border-bottom: 1px solid var(--hairline); font-size: calc(13px * var(--text-scale, 1)); color: var(--text-2); }
+    :host { animation: plan-in 180ms var(--ease); }
+    @keyframes plan-in { from { transform: translateX(32px); opacity: 0; } to { transform: none; opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { :host { animation: none; } }
+    .plan-head { flex: none; display: flex; align-items: center; gap: 8px; height: 56px; padding: 0 12px 0 22px; border-bottom: 1px solid var(--hairline); font-size: calc(13.5px * var(--text-scale, 1)); color: var(--text-2); }
+    .plan-head .muted { margin-left: 4px; font-size: calc(12.5px * var(--text-scale, 1)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .hide { flex: none; display: grid; place-items: center; width: 34px; height: 34px; margin-left: auto; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--text-3); cursor: default; }
+    .hide:hover { background: var(--hover); color: var(--text); }
+    .hide:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .mark { color: var(--brand-claude); }
     .name { color: var(--text); }
     .muted { color: var(--text-3); }
-    .chat { flex: 1; min-height: 0; background: var(--sidebar-bg); }
+    .chat { flex: 1; min-height: 0; padding: 0 20px 12px; background: var(--sidebar-bg); }
     .changes { flex: none; max-height: 30%; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 12px 20px 16px; border-top: 1px solid var(--hairline); }
     .changes-title { margin: 0 0 2px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
     .change { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 0 6px 0 12px; border-radius: 10px; background: var(--surface); font-size: calc(13.5px * var(--text-scale, 1)); color: var(--text-2); }
@@ -81,6 +95,8 @@ export class PlanPanelComponent {
   readonly ticket = input.required<TicketDto>();
   readonly agentId = input.required<string>();
   readonly events = input<TicketEventDto[]>([]);
+  /** The owner hid the chat. */
+  readonly closed = output<void>();
 
   protected readonly busy = signal(false);
   protected readonly error = signal('');
