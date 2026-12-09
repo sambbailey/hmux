@@ -11,6 +11,8 @@ export class AgentAskService {
   private readonly api = inject(HmuxApi);
   private readonly asks = new Map<string, ReturnType<typeof signal<OpenAskDto | null>>>();
   private listening = false;
+  /** Per agent, the latest fetch: an older reply that lands late is dropped. */
+  private readonly seq = new Map<string, number>();
 
   /** `agentId`'s open question, or null. */
   forAgent(agentId: string): Signal<OpenAskDto | null> {
@@ -26,13 +28,17 @@ export class AgentAskService {
 
   /** The owner answered from this tab: hide the card now, before the board event lands. */
   clear(agentId: string): void {
+    // Any fetch still in flight predates the answer.
+    this.seq.set(agentId, (this.seq.get(agentId) ?? 0) + 1);
     this.asks.get(agentId)?.set(null);
   }
 
   private async fetch(agentId: string): Promise<void> {
+    const n = (this.seq.get(agentId) ?? 0) + 1;
+    this.seq.set(agentId, n);
     try {
       const a = await this.api.ticketOpenAsk(agentId);
-      this.asks.get(agentId)?.set(a);
+      if (this.seq.get(agentId) === n) this.asks.get(agentId)?.set(a);
     } catch {
       // No ticket backend (tests with a partial API): nothing to show.
     }

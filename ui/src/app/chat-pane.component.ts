@@ -169,7 +169,7 @@ export class ChatDrafts {
         <hmx-board-confirm-card [confirm]="c" [error]="confirmErrors()[c.id] ?? null" (decide)="decideConfirm(c.id, $event)" />
       }
       @if (ticketAsk(); as a) {
-        <hmx-needs-you class="ticket-ask" [question]="a.question" [detail]="a.detail" [file]="a.file" [approval]="a.approval" [error]="askError()"
+        <hmx-needs-you class="ticket-ask" [question]="a.question" [detail]="a.detail" [file]="a.file" [approval]="a.approval" [busy]="askBusy()" [error]="askError()"
           (answer)="answerTicketAsk(a, $event)" (open)="openAskFile(a)" />
       }
       @if (question(); as qc) {
@@ -630,7 +630,14 @@ export class ChatPaneComponent implements OnInit {
   private readonly askSvc = inject(AgentAskService);
   /** The ticket question this tab's agent is waiting on (a `ticket_ask`), if any. */
   protected readonly ticketAsk = computed(() => this.askSvc.forAgent(this.agent().id)());
-  protected readonly askError = signal('');
+  protected readonly askBusy = signal(false);
+  /** Why answering or opening failed; tied to the ask it happened on. */
+  private readonly askFailure = signal<{ ask: OpenAskDto; text: string } | null>(null);
+  protected readonly askError = computed(() => {
+    const f = this.askFailure();
+    const a = this.ticketAsk();
+    return f && a && f.ask.workspaceId === a.workspaceId && f.ask.id === a.id && f.ask.question === a.question ? f.text : '';
+  });
   /** Why answering a confirm failed, by confirm id. */
   protected readonly confirmErrors = signal<Record<number, string>>({});
   private readonly drafts = inject(ChatDrafts);
@@ -1225,16 +1232,21 @@ export class ChatPaneComponent implements OnInit {
   }
 
   protected answerTicketAsk(a: OpenAskDto, text: string): void {
-    this.askError.set('');
-    this.api.ticketAnswer(a.workspaceId, a.id, text).then(
-      () => this.askSvc.clear(this.agent().id),
-      (e: unknown) => this.askError.set(typeof e === 'string' ? e : e instanceof Error ? e.message : 'Could not answer.'),
-    );
+    if (this.askBusy()) return;
+    this.askBusy.set(true);
+    this.askFailure.set(null);
+    this.api
+      .ticketAnswer(a.workspaceId, a.id, text)
+      .then(
+        () => this.askSvc.clear(this.agent().id),
+        (e: unknown) => this.askFailure.set({ ask: a, text: errText(e) }),
+      )
+      .finally(() => this.askBusy.set(false));
   }
 
   protected openAskFile(a: OpenAskDto): void {
-    this.askError.set('');
-    if (a.file) this.api.ticketOpenFile(a.workspaceId, a.id, a.file).catch((e: unknown) => this.askError.set(typeof e === 'string' ? e : e instanceof Error ? e.message : 'Could not open the file.'));
+    this.askFailure.set(null);
+    if (a.file) this.api.ticketOpenFile(a.workspaceId, a.id, a.file).catch((e: unknown) => this.askFailure.set({ ask: a, text: errText(e) }));
   }
 
   protected answerQuestion(requestId: string, content: QuestionContent): void {
