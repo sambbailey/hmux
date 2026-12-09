@@ -649,7 +649,7 @@ pub fn ticket_plan_open(eng: &TicketEngine, project: &str, id: u32) -> Result<St
     eng.with_db(|db| db.set_plan_agent(project, id, &agent))?;
     let v = super::effects::vars(&t, None, &cfg, "", "");
     let text = super::prompt::render(super::prompt::DEFAULT_PLAN_PROMPT, &v);
-    eng.host().prompt(&agent, &text, &[])?;
+    eng.host().prompt(&agent, &text, &t.screenshots)?;
     Ok(agent)
 }
 
