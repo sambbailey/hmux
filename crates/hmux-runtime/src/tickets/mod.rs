@@ -174,9 +174,6 @@ pub struct Ticket {
 pub const REBASE_QUEUED: &str = "queued";
 pub const REBASE_SENT: &str = "sent";
 
-/// True while `t` waits for its parent: `starts_after` names a ticket that
-/// still exists on the board (archived Done tickets are not listed) and is not
-/// Done. A missing parent means there is nothing to wait for.
 /// An epic whose lead is on the job: In Progress, Blocked or Review.
 pub fn is_open_epic(t: &Ticket) -> bool {
     t.kind == TicketKind::Epic
@@ -186,6 +183,9 @@ pub fn is_open_epic(t: &Ticket) -> bool {
         )
 }
 
+/// True while `t` waits for its parent: `starts_after` names a ticket that
+/// still exists on the board (archived Done tickets are not listed) and is not
+/// Done. A missing parent means there is nothing to wait for.
 pub fn is_waiting(t: &Ticket, all: &[Ticket]) -> bool {
     t.starts_after.is_some_and(|n| {
         all.iter()

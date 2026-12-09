@@ -1424,3 +1424,12 @@ fn review_raise_on_epic_creates_proposed_child() {
     assert_eq!(t.created_by, CreatedBy::Reviewer(1));
     // A raise from a sub-task review stays top-level (one level only).
 }
+
+#[test]
+fn epic_merge_blocked_text_never_has_an_empty_reason() {
+    let said = epic_merge_blocked(4, "commit your changes first: a.txt");
+    assert!(said.starts_with("Not merged: commit your changes first: a.txt."), "{said}");
+    let none = epic_merge_blocked(4, "");
+    assert!(!none.contains("Not merged: ."), "{none}");
+    assert!(none.contains("check git status") && none.contains("T-4"), "{none}");
+}

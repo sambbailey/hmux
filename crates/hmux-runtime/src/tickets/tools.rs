@@ -288,10 +288,9 @@ impl TicketEngine {
                 "Merge conflict in {}. The merge is in progress in your worktree: resolve the files, commit the merge, then call epic_merge_resolved for T-{n}.",
                 latest("merge_conflict")
             ),
-            (TicketState::Review, Some(SUB_READY)) => format!(
-                "Not merged: {}. Fix that, then call epic_merge for T-{n} again.",
-                latest("merge_error")
-            ),
+            (TicketState::Review, Some(SUB_READY)) => {
+                epic_merge_blocked(n, &latest("merge_error"))
+            }
             (TicketState::Blocked, _) => format!(
                 "T-{n} is blocked: {}",
                 t.blocked_reason.unwrap_or_default()
@@ -975,6 +974,16 @@ impl TicketTools for TicketEngine {
     ) -> Result<String, String> {
         TicketEngine::board_call(self, agent_id, project, tool, args)
     }
+}
+
+/// What the lead hears when its `epic_merge` left the sub-task unmerged.
+fn epic_merge_blocked(n: u32, why: &str) -> String {
+    let why = if why.is_empty() {
+        "no reason was recorded; check git status in your worktree"
+    } else {
+        why
+    };
+    format!("Not merged: {why}. Fix that, then call epic_merge for T-{n} again.")
 }
 
 #[cfg(test)]

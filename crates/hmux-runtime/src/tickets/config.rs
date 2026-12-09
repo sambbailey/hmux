@@ -276,6 +276,12 @@ pub fn validate(c: &BoardConfig) -> Result<(), Vec<(String, String)>> {
     if c.max_concurrent < 1 {
         bad("max_concurrent", "must be at least 1");
     }
+    if c.epic_max_concurrent < 1 {
+        bad("epic_max_concurrent", "must be at least 1");
+    }
+    if c.epic_max_conflict_attempts < 1 {
+        bad("epic_max_conflict_attempts", "must be at least 1");
+    }
     if c.check_timeout_secs < 1 {
         bad("check_timeout_secs", "must be at least 1");
     }
@@ -631,6 +637,17 @@ mod tests {
                 "branch_template"
             ]
         );
+    }
+
+    #[test]
+    fn zero_epic_caps_rejected() {
+        let c = BoardConfig {
+            epic_max_concurrent: 0,
+            epic_max_conflict_attempts: 0,
+            ..Default::default()
+        };
+        let keys: Vec<String> = validate(&c).unwrap_err().into_iter().map(|e| e.0).collect();
+        assert_eq!(keys, ["epic_max_concurrent", "epic_max_conflict_attempts"]);
     }
 
     #[test]
