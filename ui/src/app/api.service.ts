@@ -670,6 +670,16 @@ export interface TicketDto {
   reviewVerdict?: 'pass' | 'gave_up' | 'failed' | null;
   /** Review only: 1-based place in the reviewer queue while waiting for a free reviewer. */
   reviewQueuePosition?: number | null;
+  /** `epic` tickets are split into sub-tasks and run by a lead; absent means `task`. */
+  kind?: 'task' | 'epic';
+  /** Sub-task only: the epic it belongs to. */
+  parentId?: number | null;
+  /** Epic only: its sub-tasks' ids, in order. */
+  subtaskIds?: number[];
+  /** Epic only: how many sub-tasks have merged into the epic branch. */
+  subtasksMerged?: number;
+  /** Sub-task only: 1-based place in its epic (`T-90.1`). */
+  subtaskIndex?: number | null;
 }
 export interface BoardDto {
   isGit: boolean;
@@ -1287,8 +1297,11 @@ export class HmuxApi {
     return this.t.call<void>('board_git_init', { workspaceId });
   }
   /** `screenshots`: image paths (at most 5); the backend keeps its own copies. `draft`: park it until marked ready. */
-  ticketCreate(workspaceId: string, title: string, description: string, acceptance: string, screenshots: string[] = [], draft = false): Promise<TicketDto> {
-    return this.t.call<TicketDto>('ticket_create', { workspaceId, title, description, acceptance, screenshots, draft });
+  ticketCreate(
+    workspaceId: string, title: string, description: string, acceptance: string, screenshots: string[] = [], draft = false,
+    kind: 'task' | 'epic' = 'task', parentId: number | null = null,
+  ): Promise<TicketDto> {
+    return this.t.call<TicketDto>('ticket_create', { workspaceId, title, description, acceptance, screenshots, draft, kind, parentId });
   }
   /** Mark a draft ready: it joins the queue without being started. */
   ticketReady(workspaceId: string, id: number): Promise<void> {

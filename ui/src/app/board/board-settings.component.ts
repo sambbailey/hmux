@@ -125,6 +125,18 @@ const GROUPS: Group[] = [
     ],
   },
   {
+    title: 'Epics',
+    fields: [
+      { key: 'epic_max_concurrent', label: 'Epics at once', note: 'Epics in progress, blocked or in review. Their lead does not count against Run at once; sub-tasks do.', kind: 'int' },
+      { key: 'epic_max_conflict_attempts', label: 'Conflict attempts', note: 'Times the lead tries to resolve a sub-task’s merge conflict before asking you.', kind: 'int' },
+      { key: 'epic_questions_to', label: 'Sub-task questions go to', kind: 'select', options: opt([['lead', 'Lead'], ['owner', 'Me']]) },
+      { key: 'epic_prompt', label: 'Lead prompt', kind: 'textarea' },
+      { key: 'epic_ready_prompt', label: 'Sub-task ready', kind: 'textarea' },
+      { key: 'epic_conflict_prompt', label: 'Sub-task conflict', kind: 'textarea' },
+      { key: 'epic_question_prompt', label: 'Sub-task question', kind: 'textarea' },
+    ],
+  },
+  {
     title: 'Columns',
     fields: [{ key: 'columns', label: 'Column names', note: 'Display only; the states behind them are fixed.', kind: 'columns' }],
   },

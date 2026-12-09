@@ -167,7 +167,7 @@ describe('BoardComponent', () => {
     fixture.detectChanges();
     (el.querySelector('.d-save-draft') as HTMLButtonElement).click();
     await fixture.whenStable();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Idea', '', '', [], true);
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Idea', '', '', [], true, 'task');
   });
 
   it('enter in title creates', async () => {
@@ -183,8 +183,23 @@ describe('BoardComponent', () => {
     title.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await fixture.whenStable();
     fixture.detectChanges();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Add login', 'short', '', [], false);
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Add login', 'short', '', [], false, 'task');
     expect(draftEl(el)).toBeNull();
+  });
+
+  it('Epic toggle relabels acceptance and creates an epic', async () => {
+    const { el, fixture, api } = await setup(board([]));
+    (el.querySelector('.new-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    (el.querySelector('.d-epic') as HTMLInputElement).click();
+    fixture.detectChanges();
+    type(el.querySelector('.d-title') as HTMLInputElement, 'Big');
+    type(el.querySelector('.d-acc') as HTMLTextAreaElement, 'all green');
+    fixture.detectChanges();
+    expect(el.querySelector('.d-acc')?.getAttribute('aria-label')).toBe('Done when (whole epic)');
+    (el.querySelector('hmx-ticket-draft .d-create') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Big', '', 'all green', [], false, 'epic');
   });
 
   it('expand keeps draft and collapse restores it', async () => {
@@ -347,7 +362,7 @@ describe('BoardComponent', () => {
     el.querySelector('.d-desc')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
     await fixture.whenStable();
     fixture.detectChanges();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Ship it', '', 'green', [], false);
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Ship it', '', 'green', [], false, 'task');
     expect(el.querySelector('hmx-ticket-draft')).toBeNull();
   });
 
@@ -371,7 +386,7 @@ describe('BoardComponent', () => {
     await fixture.whenStable();
     fixture.detectChanges();
     expect(api.ticketCreate).toHaveBeenCalledTimes(1);
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Inline', 'from the card', '', [], false);
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Inline', 'from the card', '', [], false, 'task');
     expect(el.querySelector('hmx-ticket-draft')).toBeNull();
   });
 
@@ -383,7 +398,7 @@ describe('BoardComponent', () => {
     el.querySelector('.d-desc')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
     await fixture.whenStable();
     fixture.detectChanges();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Ctrl', '', '', [], false);
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Ctrl', '', '', [], false, 'task');
   });
 
   it('create error keeps draft', async () => {
@@ -603,7 +618,7 @@ describe('BoardComponent', () => {
       fixture.detectChanges();
       (el.querySelector('.d-create') as HTMLButtonElement).click();
       await fixture.whenStable();
-      expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Look at this', '', '', ['/p/b.png'], false);
+      expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Look at this', '', '', ['/p/b.png'], false, 'task');
     });
 
     it('a pasted image is saved and attached', async () => {
@@ -859,6 +874,36 @@ describe('BoardComponent', () => {
       archiveBtn(el)!.click();
       await fixture.whenStable();
       expect(ticketArchiveDone).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('epics', () => {
+    const tree = () => [
+      ticket(90, 'in_progress', { kind: 'epic', subtaskIds: [91, 92], subtasksMerged: 1 }),
+      ticket(91, 'done', { parentId: 90, subtaskIndex: 1 }),
+      ticket(92, 'in_progress', { parentId: 90, subtaskIndex: 2 }),
+      ticket(5, 'backlog'),
+    ];
+    const ids = (el: HTMLElement) => [...el.querySelectorAll('hmx-ticket-card')].map((c) => c.getAttribute('data-id'));
+
+    it('hides sub-tasks unless toggled', async () => {
+      const { fixture, el } = await setup(board(tree()));
+      expect(ids(el).sort()).toEqual(['5', '90']);
+      const toggle = el.querySelector<HTMLInputElement>('.show-sub input')!;
+      expect(toggle).toBeTruthy();
+      toggle.click();
+      fixture.detectChanges();
+      expect(ids(el).sort()).toEqual(['5', '90', '91', '92']);
+      expect(localStorage.getItem('hmux.board.showSubtasks')).toBe('1');
+    });
+
+    it('expands a compact sub-task list on the epic card', async () => {
+      const { fixture, el } = await setup(board(tree()));
+      expect(el.querySelector('.sub-list')).toBeNull();
+      el.querySelector<HTMLButtonElement>('.sub-toggle')!.click();
+      fixture.detectChanges();
+      const rows = [...el.querySelectorAll('.sub-list .sub-row')].map((r) => [...r.children].map((c) => c.textContent?.trim()).filter(Boolean).join(' '));
+      expect(rows).toEqual(['T-90.1 Ticket 91', 'T-90.2 Ticket 92']);
     });
   });
 });

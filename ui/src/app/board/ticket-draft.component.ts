@@ -38,10 +38,11 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
             <textarea class="d-desc grow" placeholder="What should the agent do?" spellcheck="false"
               [value]="description()" (input)="description.set($any($event.target).value)"></textarea>
           </label>
-          <label class="field">Acceptance criteria
+          <label class="field">{{ epic() ? 'Done when (whole epic)' : 'Acceptance criteria' }}
             <textarea class="d-acc" rows="4" placeholder="How will we know it is done?" spellcheck="false"
               [value]="acceptance()" (input)="acceptance.set($any($event.target).value)"></textarea>
           </label>
+          <label class="epic-toggle"><input class="d-epic" type="checkbox" [checked]="epic()" (change)="epic.set($any($event.target).checked)" />Epic <span class="label">split into sub-tasks, run by a lead</span></label>
           <div class="field">Screenshots <ng-container [ngTemplateOutlet]="shots" /></div>
           @if (error(); as e) { <div class="d-error" role="alert">{{ e }}</div> }
           <div class="actions">
@@ -65,6 +66,11 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
           [value]="title()" (input)="title.set($any($event.target).value)" (keydown.enter)="onCreate($event)" />
         <textarea class="d-desc" rows="3" placeholder="Short description" aria-label="Description" spellcheck="false"
           [value]="description()" (input)="description.set($any($event.target).value)"></textarea>
+        @if (epic()) {
+          <textarea class="d-acc" rows="2" placeholder="Done when (whole epic)" aria-label="Done when (whole epic)" spellcheck="false"
+            [value]="acceptance()" (input)="acceptance.set($any($event.target).value)"></textarea>
+        }
+        <label class="epic-toggle"><input class="d-epic" type="checkbox" [checked]="epic()" (change)="epic.set($any($event.target).checked)" />Epic</label>
         <ng-container [ngTemplateOutlet]="shots" />
         @if (error(); as e) { <div class="d-error" role="alert">{{ e }}</div> }
         <div class="actions">
@@ -107,6 +113,8 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
     .card { box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); font-size: calc(12.5px * var(--text-scale, 1)); }
     .top { display: flex; align-items: center; gap: 6px; min-height: 18px; }
     .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--st-idle); }
+    .epic-toggle { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); }
+    .epic-toggle input { width: auto; margin: 0; }
     .label { color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
     .icon { margin-left: auto; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-3); }
     .icon:hover { background: var(--hover); color: var(--text); }
@@ -178,6 +186,8 @@ export class TicketDraftComponent {
   /** Why an image was not added (the limit, an unsupported type). */
   protected readonly shotNote = signal('');
   readonly expanded = model(false);
+  /** Create an epic: split into sub-tasks and run by a lead. */
+  readonly epic = model(false);
   readonly creating = input(false);
   /** Why the last create failed; shown in whichever view is open. */
   readonly error = input('');

@@ -3,7 +3,7 @@ import { HmuxApi, TicketDto, TicketState } from '../api.service';
 import { chatPaths } from '../drop';
 import { BoardDraft, BoardService, MAX_SCREENSHOTS, isScreenshot } from './board.service';
 import { ReviewDrawerComponent } from './review-drawer.component';
-import { TicketCardComponent } from './ticket-card.component';
+import { TicketCardComponent, ticketDot, ticketLabel } from './ticket-card.component';
 import { TicketDraftComponent } from './ticket-draft.component';
 import { TicketDrawerComponent } from './ticket-drawer.component';
 
@@ -40,6 +40,9 @@ function errText(e: unknown): string {
         }
       }
       <span class="spacer"></span>
+      @if (hasEpics()) {
+        <label class="show-sub"><input type="checkbox" [checked]="svc.showSubtasks()" (change)="svc.setShowSubtasks($any($event.target).checked)" />Show sub-tasks</label>
+      }
       @if (board()?.isGit) {
         <button type="button" class="new-btn" [attr.aria-expanded]="formOpen()" (click)="toggleDraft()"><svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v9M1.5 6h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>New ticket</button>
       }
@@ -74,6 +77,7 @@ function errText(e: unknown): string {
                         [title]="draft().title" (titleChange)="patch({ title: $event })"
                         [description]="draft().description" (descriptionChange)="patch({ description: $event })"
                         [acceptance]="draft().acceptance" (acceptanceChange)="patch({ acceptance: $event })"
+                        [epic]="draft().epic" (epicChange)="patch({ epic: $event })"
                         [screenshots]="draft().screenshots" (screenshotsChange)="patch({ screenshots: $event })"
                         [expanded]="draft().expanded" (expandedChange)="patch({ expanded: $event })"
                         [creating]="creating()" [error]="createError()" (create)="create()" (saveDraft)="create(true)" (cancel)="resetForm()"
@@ -86,6 +90,22 @@ function errText(e: unknown): string {
                         [class.lifted]="dragged()?.id === t.id" [class.insert-before]="overCard() === t.id"
                         (pointerdown)="pointerDown(t, $event)" (click)="cardClick(t)"
                       />
+                      @if (t.kind === 'epic' && !svc.showSubtasks() && subtasksOf(t).length) {
+                        <button type="button" class="sub-toggle" [attr.aria-expanded]="expandedEpics().has(t.id)" (click)="toggleEpic(t.id)">
+                          {{ expandedEpics().has(t.id) ? 'Hide' : 'Show' }} sub-tasks
+                        </button>
+                        @if (expandedEpics().has(t.id)) {
+                          <ul class="sub-list">
+                            @for (s of subtasksOf(t); track s.id) {
+                              <li class="sub-row" (click)="svc.select(workspaceId(), s.id)">
+                                <span class="sub-dot" [attr.data-status]="dotOf(s)" aria-hidden="true"></span>
+                                <span class="sub-id mono">{{ labelOf(s) }}</span>
+                                <span class="sub-title">{{ s.title }}</span>
+                              </li>
+                            }
+                          </ul>
+                        }
+                      }
                     }
                     @if (i === 3 && column(i).length > visible(i).length) {
                       <button type="button" class="more-btn" (click)="showMore()">Show more ({{ column(i).length - visible(i).length }})</button>
@@ -102,9 +122,9 @@ function errText(e: unknown): string {
       @if (selected(); as t) {
         <div class="modal-backdrop" (pointerdown)="onBackdrop($event)">
           @if (t.state === 'review') {
-            <hmx-review-drawer [workspaceId]="workspaceId()" [ticket]="t" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
+            <hmx-review-drawer [workspaceId]="workspaceId()" [ticket]="t" [parent]="parentOf(t)" (openTicket)="svc.select(workspaceId(), $event)" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
           } @else {
-            <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" (openTicket)="svc.select(workspaceId(), $event)" />
+            <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" [subtasks]="subtasksOf(t)" [parent]="parentOf(t)" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" (openTicket)="svc.select(workspaceId(), $event)" />
           }
         </div>
       }
@@ -138,6 +158,20 @@ function errText(e: unknown): string {
     .new-btn:hover { background: var(--hover); color: var(--text); }
     .new-btn[aria-expanded='true'] { background: var(--selected); color: var(--text); }
     button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .show-sub { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); cursor: default; }
+    .show-sub:hover { color: var(--text-2); }
+    .show-sub input { margin: 0; }
+    .sub-toggle { flex: none; margin: -2px 0 0; min-height: 22px; padding: 0 13px; border: 0; background: transparent; color: var(--text-3); text-align: left; font-size: calc(11.5px * var(--text-scale, 1)); }
+    .sub-toggle:hover { color: var(--text-2); }
+    .sub-list { flex: none; list-style: none; margin: 0; padding: 0 0 0 13px; display: flex; flex-direction: column; gap: 2px; }
+    .sub-row { display: flex; align-items: center; gap: 7px; min-height: 24px; padding: 0 8px; border-radius: 6px; color: var(--text-2); font-size: calc(12px * var(--text-scale, 1)); }
+    .sub-row:hover { background: var(--hover); color: var(--text); }
+    .sub-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-idle); }
+    .sub-dot[data-status='running'] { background: var(--st-running); }
+    .sub-dot[data-status='needs_you'] { background: var(--st-needs-you); }
+    .sub-dot[data-status='done'] { background: var(--st-done); }
+    .sub-id { flex: none; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
+    .sub-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .page { flex: 1; min-height: 0; display: flex; }
     .loading { flex: 1; display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
     .spinner { width: 14px; height: 14px; border: 2px solid var(--hairline); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
@@ -234,13 +268,40 @@ export class BoardComponent implements OnInit {
 
   private readonly byColumn = computed(() => {
     const cols: TicketDto[][] = [[], [], [], []];
+    const showSub = this.svc.showSubtasks();
     for (const t of this.board()?.tickets ?? []) {
+      // Sub-tasks live under their epic unless the board header asks for their own cards.
+      if (t.parentId != null && !showSub) continue;
       cols[t.state === 'blocked' ? 1 : Math.max(0, COLUMN_STATE.indexOf(t.state))].push(t);
     }
     // Done: most recently finished first.
     cols[3].sort((a, b) => b.updatedMs - a.updatedMs);
     return cols;
   });
+  protected readonly hasEpics = computed(() => (this.board()?.tickets ?? []).some((t) => t.kind === 'epic'));
+  /** Epics whose compact sub-task list is open. */
+  protected readonly expandedEpics = signal<ReadonlySet<number>>(new Set());
+  protected readonly dotOf = ticketDot;
+  protected readonly labelOf = ticketLabel;
+
+  protected subtasksOf(t: TicketDto): TicketDto[] {
+    if (t.kind !== 'epic') return [];
+    const all = this.board()?.tickets ?? [];
+    return (t.subtaskIds ?? []).map((id) => all.find((x) => x.id === id)).filter((x): x is TicketDto => !!x);
+  }
+
+  protected parentOf(t: TicketDto): TicketDto | null {
+    return t.parentId == null ? null : (this.board()?.tickets.find((x) => x.id === t.parentId) ?? null);
+  }
+
+  protected toggleEpic(id: number): void {
+    this.expandedEpics.update((s) => {
+      const n = new Set(s);
+      if (!n.delete(id)) n.add(id);
+      return n;
+    });
+  }
+
   /** How many Done tickets are shown (grows by `DONE_PAGE` per "Show more"). */
   private readonly doneShown = signal(DONE_PAGE);
 
@@ -321,7 +382,7 @@ export class BoardComponent implements OnInit {
     this.creating.set(true);
     this.createError.set('');
     try {
-      await this.svc.create(d.title, d.description, d.acceptance, d.screenshots, draft);
+      await this.svc.create(d.title, d.description, d.acceptance, d.screenshots, draft, d.epic ? 'epic' : 'task');
       this.resetForm();
     } catch (e) {
       this.createError.set(errText(e));

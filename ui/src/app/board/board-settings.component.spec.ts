@@ -14,6 +14,7 @@ const EFFECTIVE: Record<string, unknown> = {
   columns: ['Backlog', 'In Progress', 'Review', 'Done'], prompt_template: 'Do {{title}}', nudge_prompt: 'n',
   checks_failed_prompt: 'c', rebase_prompt: 'r', send_back_prompt: 's',
   reviewer_enabled: false, reviewer_model: null, reviewer_effort: null, reviewer_permission_mode: 'default', reviewer_auto_merge: false, reviewer_max_rounds: 3, reviewer_max_raised: 3, reviewer_max_concurrent: 1, reviewer_prompt: 'rv',
+  epic_max_concurrent: 1, epic_max_conflict_attempts: 3, epic_questions_to: 'lead', epic_prompt: 'ep', epic_ready_prompt: 'er', epic_conflict_prompt: 'ec', epic_question_prompt: 'eq',
 };
 
 async function setup(workspaceId: string | undefined, overridden: string[] = [], effective = EFFECTIVE, setImpl?: (...a: unknown[]) => Promise<BoardConfigDto>) {
@@ -207,5 +208,20 @@ describe('BoardSettingsComponent', () => {
     inputs[0].dispatchEvent(new Event('blur'));
     await settle(f);
     expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { columns: ['Todo', 'In Progress', 'Review', 'Done'] });
+  });
+
+  it('edits epic keys', async () => {
+    const { el, api, f } = await setup('w1');
+    expect(el.textContent).toContain('Epics');
+    const num = row(el, 'epic_max_concurrent').querySelector('input') as HTMLInputElement;
+    num.value = '2';
+    num.dispatchEvent(new Event('input'));
+    num.dispatchEvent(new Event('blur'));
+    await settle(f);
+    expect(api.boardConfigSet).toHaveBeenCalledWith('w1', { epic_max_concurrent: 2 });
+    expect(row(el, 'epic_questions_to').textContent).toContain('Lead');
+    for (const k of ['epic_max_conflict_attempts', 'epic_prompt', 'epic_ready_prompt', 'epic_conflict_prompt', 'epic_question_prompt']) {
+      expect(row(el, k)).toBeTruthy();
+    }
   });
 });

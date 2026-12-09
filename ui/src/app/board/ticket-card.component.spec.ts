@@ -121,4 +121,27 @@ describe('TicketCardComponent', () => {
     expect(render({ state: 'done', activeMs: null }).querySelector('.completed')).toBeNull();
     expect(render({ state: 'done' }).querySelector('.completed')).toBeNull();
   });
+
+  it('shows EPIC tag and merged count', () => {
+    const el = render({ kind: 'epic', subtaskIds: [1, 2, 3, 4, 5], subtasksMerged: 3 });
+    expect(el.querySelector('.hmx-tag')?.textContent?.trim()).toBe('EPIC');
+    expect(el.querySelector('.merged')?.textContent?.trim()).toBe('3/5');
+    expect(el.querySelector('.id')?.textContent).toBe('T-3');
+  });
+
+  it('labels sub-task T-90.1', () => {
+    const el = render({ id: 7, parentId: 90, subtaskIndex: 1 });
+    expect(el.querySelector('.id')?.textContent).toBe('T-90.1');
+    expect(el.querySelector('.hmx-tag')).toBeNull();
+  });
+
+  it('shows ready to merge line', () => {
+    const ready = render({ parentId: 90, subtaskIndex: 1, state: 'review', subStatus: 'ready to merge' });
+    expect(ready.querySelector('.line')?.textContent?.trim()).toBe('Ready to merge · lead');
+  });
+
+  it('shows conflict line', () => {
+    const el = render({ parentId: 90, subtaskIndex: 2, state: 'review', subStatus: 'conflict' });
+    expect(el.querySelector('.line')?.textContent?.trim()).toBe('Conflict · lead resolving');
+  });
 });

@@ -10,6 +10,8 @@ export interface BoardDraft {
   acceptance: string;
   /** Image paths to attach (at most `MAX_SCREENSHOTS`). */
   screenshots: string[];
+  /** Create an epic (split into sub-tasks, run by a lead) rather than a plain ticket. */
+  epic: boolean;
 }
 
 /** Most screenshots one ticket may carry (the backend enforces it too). */
@@ -20,9 +22,10 @@ export function isScreenshot(path: string): boolean {
   return /\.(png|jpe?g|gif|webp)$/i.test(path);
 }
 
-const EMPTY_DRAFT: BoardDraft = { open: false, expanded: false, title: '', description: '', acceptance: '', screenshots: [] };
+const EMPTY_DRAFT: BoardDraft = { open: false, expanded: false, title: '', description: '', acceptance: '', screenshots: [], epic: false };
 const DRAFT_KEY = 'hmux.boardDraft.';
 const SAVE_DELAY_MS = 300;
+const SHOW_SUBTASKS_KEY = 'hmux.board.showSubtasks';
 
 function loadDraft(ws: string): BoardDraft {
   try {
@@ -33,10 +36,18 @@ function loadDraft(ws: string): BoardDraft {
     const shots = Array.isArray(d.screenshots) ? d.screenshots.filter((p): p is string => typeof p === 'string').slice(0, MAX_SCREENSHOTS) : [];
     return {
       open: d.open === true, expanded: d.expanded === true, title: str(d.title), description: str(d.description), acceptance: str(d.acceptance),
-      screenshots: shots,
+      screenshots: shots, epic: d.epic === true,
     };
   } catch {
     return EMPTY_DRAFT;
+  }
+}
+
+function readShowSubtasks(): boolean {
+  try {
+    return localStorage.getItem(SHOW_SUBTASKS_KEY) === '1';
+  } catch {
+    return false;
   }
 }
 
@@ -64,12 +75,23 @@ export class BoardService {
   readonly loading = signal(false);
   /** The board's `max_check_retries`, for the retries badge; null until known. */
   readonly maxRetries = signal<number | null>(null);
+  /** Board view pref: sub-tasks get their own cards in the columns (otherwise they live under their epic). */
+  readonly showSubtasks = signal(readShowSubtasks());
   private readonly drafts = signal<Record<string, BoardDraft>>({});
   private readonly drawers = signal<Record<string, number>>({});
   private readonly saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private ws: string | null = null;
   private seq = 0;
   private unlisten: Promise<() => void> | null = null;
+
+  setShowSubtasks(on: boolean): void {
+    this.showSubtasks.set(on);
+    try {
+      localStorage.setItem(SHOW_SUBTASKS_KEY, on ? '1' : '0');
+    } catch {
+      /* storage unavailable: the pref just won't survive a reload */
+    }
+  }
 
   /** The workspace's draft (restored from storage after a reload). */
   draft(ws: string): BoardDraft {
@@ -176,8 +198,8 @@ export class BoardService {
     }
   }
 
-  create(title: string, description: string, acceptance: string, screenshots: string[] = [], draft = false): Promise<void> {
-    return this.act(() => this.api.ticketCreate(this.id(), title.trim(), description, acceptance, screenshots, draft));
+  create(title: string, description: string, acceptance: string, screenshots: string[] = [], draft = false, kind: 'task' | 'epic' = 'task'): Promise<void> {
+    return this.act(() => this.api.ticketCreate(this.id(), title.trim(), description, acceptance, screenshots, draft, kind));
   }
   gitInit(): Promise<void> {
     return this.act(() => this.api.boardGitInit(this.id()));

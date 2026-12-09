@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRender, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, TicketEventDto } from '../api.service';
 import { renderMarkdown } from '../markdown';
-import { ticketDot } from './ticket-card.component';
+import { ticketDot, ticketLabel } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
 
 export function errText(e: unknown): string {
@@ -159,6 +159,9 @@ export function stateLabel(state: string): string {
       }
     </div>
     <div class="body">
+      @if (parent(); as p) {
+        <div class="part-of muted">Part of <button type="button" class="link mono" (click)="openTicket.emit(p.id)">T-{{ p.id }} {{ p.title }}</button></div>
+      }
       @if (loadError(); as e) {
         <div class="error" role="alert">{{ e }}</div>
       }
@@ -230,6 +233,39 @@ export function stateLabel(state: string): string {
           </section>
         }
       }
+      @if (ticket().kind === 'epic') {
+        <section class="subtasks">
+          <h3 class="sec-title">Sub-tasks</h3>
+          @if (subtasks().length) {
+            <ul class="sub-list">
+              @for (s of subtasks(); track s.id) {
+                <li class="sub-row">
+                  <span class="sub-id mono">{{ labelOf(s) }}</span>
+                  <button type="button" class="link sub-title" (click)="openTicket.emit(s.id)">{{ s.title }}</button>
+                  <span class="sub-state muted">{{ subState(s) }}</span>
+                </li>
+              }
+            </ul>
+          } @else {
+            <div class="muted">None yet.</div>
+          }
+          @if (isBacklog()) {
+            @if (adding()) {
+              <div class="add-form">
+                <input class="add-title" type="text" aria-label="Sub-task title" placeholder="Title" spellcheck="false" [value]="subTitle()" (input)="subTitle.set($any($event.target).value)" />
+                <textarea class="add-desc" rows="3" aria-label="Sub-task description" placeholder="Description" spellcheck="false" [value]="subDesc()" (input)="subDesc.set($any($event.target).value)"></textarea>
+                <textarea class="add-acc" rows="2" aria-label="Sub-task acceptance" placeholder="Acceptance" spellcheck="false" [value]="subAcc()" (input)="subAcc.set($any($event.target).value)"></textarea>
+                <div class="actions">
+                  <button type="button" class="btn primary" [disabled]="!subTitle().trim() || busy()" (click)="addSubtask()">Add</button>
+                  <button type="button" class="btn" [disabled]="busy()" (click)="adding.set(false)">Cancel</button>
+                </div>
+              </div>
+            } @else {
+              <div class="actions"><button type="button" class="btn" (click)="adding.set(true)">Add sub-task</button></div>
+            }
+          }
+        </section>
+      }
       @if (ticket().screenshots?.length) {
         <section>
           <h3 class="sec-title">Screenshots</h3>
@@ -280,7 +316,7 @@ export function stateLabel(state: string): string {
         @if (ticket().proposed) {
           <button type="button" class="btn" title="Queue it: it can start without you pressing Start" [disabled]="busy()" (click)="ready()">Mark ready</button>
         }
-        <button type="button" class="btn primary" [disabled]="busy()" (click)="start()">Start</button>
+        <button type="button" class="btn primary" [disabled]="busy() || noSubtasks()" [attr.title]="noSubtasks() ? 'Add sub-tasks first' : null" (click)="start()">Start</button>
       }
       @if (ticket().state !== 'backlog' && ticket().state !== 'done') {
         @if (confirming() === 'reset') {
@@ -311,8 +347,20 @@ export function stateLabel(state: string): string {
     }
     .edit .sec-title:not(:first-child) { margin-top: 10px; }
     .waiting { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text-2); }
+    .part-of { margin: -8px 0 -8px; }
+    .sub-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+    .sub-row { display: flex; align-items: baseline; gap: 8px; }
+    .sub-id { flex: none; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
+    .sub-title { min-width: 0; color: var(--text); text-align: left; overflow-wrap: anywhere; }
+    .sub-state { margin-left: auto; flex: none; font-size: calc(11.5px * var(--text-scale, 1)); }
+    .add-form { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+    .add-form input {
+      width: 100%; box-sizing: border-box; padding: 6px 10px; color: var(--text); background: var(--pane-bg);
+      border: 1px solid var(--field-border); border-radius: 6px; font: inherit;
+    }
     .link { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
     .link:hover { text-decoration: underline; }
+    .sub-row .link, .part-of .link { color: var(--text); }
     .blocked .q {
       margin: 0 0 14px; padding: 12px 14px; border: 1px solid var(--hairline); border-radius: 8px;
       background: var(--hover); color: var(--text); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere;
@@ -345,6 +393,10 @@ export class TicketDrawerComponent {
   readonly openTab = output<string>();
   /** Select another ticket (the one this ticket starts after). */
   readonly openTicket = output<number>();
+  /** An epic's sub-tasks, in order (from the board). */
+  readonly subtasks = input<TicketDto[]>([]);
+  /** A sub-task's epic. */
+  readonly parent = input<TicketDto | null>(null);
 
   protected readonly detail = signal<TicketDetailDto | null>(null);
   protected readonly tab = signal<'overview' | 'commits'>('overview');
@@ -377,6 +429,13 @@ export class TicketDrawerComponent {
   protected readonly summary = checkSummary;
   /** Only Backlog tickets can be edited or started from here. */
   protected readonly isBacklog = computed(() => this.ticket().state === 'backlog');
+  protected readonly labelOf = ticketLabel;
+  /** An epic cannot start until the owner has added at least one sub-task. */
+  protected readonly noSubtasks = computed(() => this.ticket().kind === 'epic' && !(this.ticket().subtaskIds?.length || this.subtasks().length));
+  protected readonly adding = signal(false);
+  protected readonly subTitle = signal('');
+  protected readonly subDesc = signal('');
+  protected readonly subAcc = signal('');
   protected readonly editing = signal(false);
   protected readonly draftTitle = signal('');
   protected readonly draftDescription = signal('');
@@ -464,6 +523,22 @@ export class TicketDrawerComponent {
       await this.api.ticketResume(this.workspaceId(), this.ticket().id, note || undefined);
       this.note.set('');
     });
+  }
+
+  protected subState(s: TicketDto): string {
+    return s.subStatus && s.state === 'review' ? s.subStatus[0].toUpperCase() + s.subStatus.slice(1) : stateLabel(s.state);
+  }
+
+  protected async addSubtask(): Promise<void> {
+    const title = this.subTitle().trim();
+    if (!title) return;
+    const ok = await this.act(() => this.api.ticketCreate(this.workspaceId(), title, this.subDesc(), this.subAcc(), [], false, 'task', this.ticket().id));
+    if (ok) {
+      this.subTitle.set('');
+      this.subDesc.set('');
+      this.subAcc.set('');
+      this.adding.set(false);
+    }
   }
 
   protected startEdit(): void {
