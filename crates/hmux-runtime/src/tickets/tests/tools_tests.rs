@@ -1729,6 +1729,17 @@ mod planning {
     }
 
     #[test]
+    fn planner_tab_uses_planner_model() {
+        let Some(e) = backlog_env() else { return };
+        ticket_plan_open(&e.eng, P, 1).unwrap();
+        let picks = e.host.calls().into_iter().find_map(|c| match c {
+            HostCall::CreatePlannerTab { model, effort, .. } => Some((model, effort)),
+            _ => None,
+        });
+        assert_eq!(picks, Some((Some("claude-opus-5-5".to_string()), None)));
+    }
+
+    #[test]
     fn plan_open_resumes_a_disconnected_planner_instead_of_replacing_it() {
         let Some(e) = backlog_env() else { return };
         let a = ticket_plan_open(&e.eng, P, 1).unwrap();

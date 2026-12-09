@@ -13,7 +13,7 @@ const EFFECTIVE: Record<string, unknown> = {
   archive_tab_on_done: true, on_restart: 'block', require_commits_to_submit: true, notify_on: ['blocked', 'review'],
   columns: ['Backlog', 'In Progress', 'Review', 'Done'], prompt_template: 'Do {{title}}', nudge_prompt: 'n',
   checks_failed_prompt: 'c', rebase_prompt: 'r', send_back_prompt: 's',
-  reviewer_enabled: false, reviewer_model: null, reviewer_effort: null, reviewer_permission_mode: 'default', reviewer_auto_merge: false, reviewer_max_rounds: 3, reviewer_max_raised: 3, reviewer_max_concurrent: 1, reviewer_prompt: 'rv',
+  planner_model: 'claude-opus-5-5', planner_effort: null, reviewer_enabled: false, reviewer_model: null, reviewer_effort: null, reviewer_permission_mode: 'default', reviewer_auto_merge: false, reviewer_max_rounds: 3, reviewer_max_raised: 3, reviewer_max_concurrent: 1, reviewer_prompt: 'rv',
   epic_max_concurrent: 1, epic_max_conflict_attempts: 3, epic_questions_to: 'lead', epic_prompt: 'ep', epic_ready_prompt: 'er', epic_conflict_prompt: 'ec', epic_question_prompt: 'eq', epic_integrate_prompt: 'ei',
 };
 
@@ -172,6 +172,20 @@ describe('BoardSettingsComponent', () => {
     sw('reviewer_enabled').click();
     await settle(f);
     expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { reviewer_enabled: true });
+  });
+
+  it('saves_planner_model', async () => {
+    const { el, api, f } = await setup(undefined);
+    const r = row(el, 'planner_model');
+    expect(r.textContent).toContain('Planner model');
+    expect(row(el, 'planner_effort').textContent).toContain('Planner effort');
+    r.querySelector<HTMLButtonElement>('button.trigger')!.click();
+    f.detectChanges();
+    const opt = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+      .find((o) => /Sonnet/.test(o.textContent ?? ''))!;
+    opt.click();
+    await settle(f);
+    expect(api.boardConfigSet).toHaveBeenCalledWith(undefined, { planner_model: 'claude-sonnet-5-5' });
   });
 
   it('Model select is disabled while the advisor is on', async () => {

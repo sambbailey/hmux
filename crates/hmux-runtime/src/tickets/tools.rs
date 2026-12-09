@@ -923,7 +923,9 @@ impl TicketTools for TicketEngine {
     }
 
     fn plan_call(&self, agent_id: &str, tool: &str, args: &Value) -> Result<String, String> {
-        use super::plan::{plan_add_subtask, plan_ticket_update};
+        use super::plan::{
+            plan_add_subtask, plan_save_design, plan_save_steps, plan_ticket_update, StepInput,
+        };
         // The ticket always comes from the store: any id in `args` is ignored.
         let (project, id) = match self.with_db(|db| db.plan_by_agent(agent_id)) {
             Ok(Some(p)) => p,
@@ -955,6 +957,25 @@ impl TicketTools for TicketEngine {
                         out.push_str(&format!("- {} {}\n", k.label(), k.title));
                     }
                 }
+                if !t.design.is_empty() {
+                    out.push_str(&format!("\nDesign:\n{}\n", t.design));
+                }
+                if !t.plan.is_empty() {
+                    out.push_str("\nPlan steps:\n");
+                    for st in &t.plan {
+                        out.push_str(&format!("{}. {}\n", st.n, st.title));
+                        if !st.files.is_empty() {
+                            out.push_str(&format!("   Files: {}\n", st.files.join(", ")));
+                        }
+                        if !st.new_files.is_empty() {
+                            out.push_str(&format!("   New: {}\n", st.new_files.join(", ")));
+                        }
+                        out.push_str(&format!(
+                            "   Change: {}\n   Check: {}\n",
+                            st.change, st.check
+                        ));
+                    }
+                }
                 Ok(out)
             }
             "plan_ticket_update" => plan_ticket_update(
@@ -977,6 +998,22 @@ impl TicketTools for TicketEngine {
             )
             .map(|(sub, ev)| format!("Added sub-task T-{sub} under T-{id}.{}", undo(ev)))
             .map_err(|e| e.to_string()),
+            "plan_save_design" => {
+                plan_save_design(self, &project, id, s("markdown").unwrap_or_default())
+                    .map(|ev| format!("Saved the design for T-{id}.{}", undo(ev)))
+                    .map_err(|e| e.to_string())
+            }
+            "plan_save_steps" => {
+                let steps: Vec<StepInput> =
+                    serde_json::from_value(args.get("steps").cloned().unwrap_or(Value::Null))
+                        .map_err(|e| {
+                            format!("steps must be a list of {{title, files, change, check}}: {e}")
+                        })?;
+                let n = steps.len();
+                plan_save_steps(self, &project, id, steps)
+                    .map(|ev| format!("Saved {n} plan steps for T-{id}.{}", undo(ev)))
+                    .map_err(|e| e.to_string())
+            }
             other => Err(format!("unknown tool {other}")),
         }
     }

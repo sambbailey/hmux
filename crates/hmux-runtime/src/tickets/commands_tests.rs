@@ -1303,6 +1303,55 @@ mod plan_steps {
     }
 
     #[test]
+    fn plan_call_save_steps_ignores_other_ids() {
+        use crate::acp_runtime::TicketTools;
+        let (eng, _wt, _d, mine) = setup();
+        let other = eng.create(P, new_ticket("Other")).unwrap().id;
+        eng.with_db(|db| db.set_plan_agent(P, mine, "planner"))
+            .unwrap();
+        let steps = json!([{
+            "title": "a", "files": ["src/a.rs"], "change": "c", "check": "k"
+        }]);
+        let out = eng
+            .plan_call(
+                "planner",
+                "plan_save_steps",
+                &json!({"id": other, "steps": steps}),
+            )
+            .unwrap();
+        assert!(out.contains("(undo: event "), "{out}");
+        assert_eq!(get(&eng, mine).plan.len(), 1);
+        assert!(get(&eng, other).plan.is_empty());
+        let out = eng
+            .plan_call(
+                "planner",
+                "plan_save_design",
+                &json!({"id": other, "markdown": "D"}),
+            )
+            .unwrap();
+        assert!(out.contains("(undo: event "), "{out}");
+        assert_eq!(get(&eng, mine).design, "D");
+        assert_eq!(get(&eng, other).design, "");
+        // A plan error goes back to the planner unchanged.
+        let bad = json!([{"title": "b", "files": ["src/nope.rs"], "change": "c", "check": "k"}]);
+        assert_eq!(
+            eng.plan_call("planner", "plan_save_steps", &json!({"steps": bad}))
+                .unwrap_err(),
+            "step 1: src/nope.rs does not exist in the project; read the code and use a real path, or mark it new"
+        );
+        // Malformed steps are an error, not a silent empty plan.
+        assert!(eng
+            .plan_call("planner", "plan_save_steps", &json!({"steps": "x"}))
+            .is_err());
+        // The design and numbered steps show in plan_ticket_get.
+        let got = eng
+            .plan_call("planner", "plan_ticket_get", &json!({}))
+            .unwrap();
+        assert!(got.contains("Design:\nD"), "{got}");
+        assert!(got.contains("1. a"), "{got}");
+    }
+
+    #[test]
     fn save_steps_numbers_from_one() {
         let (eng, _wt, _d, id) = setup();
         let ev = plan_save_steps(
