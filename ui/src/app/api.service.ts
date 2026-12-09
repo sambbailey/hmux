@@ -766,6 +766,15 @@ export interface TicketEventDto {
   kind: string;
   payload: unknown;
 }
+/** The `ticket_ask` an agent is waiting on. */
+export interface OpenAskDto {
+  workspaceId: string;
+  id: number;
+  question: string;
+  detail: string | null;
+  file: string | null;
+  approval: boolean;
+}
 export interface TicketDetailDto {
   ticket: TicketDto;
   run: TicketRunDto | null;
@@ -1408,6 +1417,12 @@ export class HmuxApi {
   }
   ticketAnswer(workspaceId: string, id: number, text: string): Promise<void> {
     return this.t.call<void>('ticket_answer', { workspaceId, id, text });
+  }
+  ticketOpenAsk(agentId: string): Promise<OpenAskDto | null> {
+    return this.t.call<OpenAskDto | null>('ticket_open_ask', { agentId });
+  }
+  ticketOpenFile(workspaceId: string, id: number, file: string): Promise<void> {
+    return this.t.call<void>('ticket_open_file', { workspaceId, id, file });
   }
   ticketResume(workspaceId: string, id: number, note?: string): Promise<void> {
     return this.t.call<void>('ticket_resume', { workspaceId, id, note: note ?? null });

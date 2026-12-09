@@ -1549,3 +1549,49 @@ describe('picker shortcuts', () => {
     expect(t.open).toHaveBeenCalledWith('model');
   });
 });
+
+describe('ChatPaneComponent ticket ask', () => {
+  const ask = { workspaceId: 'w1', id: 4, question: 'Approve the mock?', detail: 'Background', file: 'docs/m.html', approval: true };
+
+  it('shows_the_open_question_with_approve_and_request_changes', async () => {
+    const ticketAnswer = vi.fn().mockResolvedValue(undefined);
+    const t = setup({ type: 'running' }, [], { ticketOpenAsk: vi.fn().mockResolvedValue(ask), ticketAnswer, onBoardChanged: vi.fn(() => Promise.resolve(() => {})) });
+    await flush(t.f);
+    const card = q(t.el, 'hmx-needs-you')!;
+    expect(card.textContent).toContain('Approve the mock?');
+    expect(card.textContent).toContain('Details');
+    qa(card, 'button').find((b) => b.textContent!.trim() === 'Approve')!.click();
+    expect(ticketAnswer).toHaveBeenCalledWith('w1', 4, 'Approved. Go ahead.');
+    await flush(t.f);
+    expect(q(t.el, 'hmx-needs-you')).toBeNull();
+  });
+
+  it('answers_once_on_a_double_click_and_a_failure_does_not_stick_to_the_next_ask', async () => {
+    let finish!: () => void;
+    const ticketAnswer = vi.fn(() => new Promise<void>((_, reject) => (finish = () => reject(new Error('not allowed')))));
+    let onBoard!: () => void;
+    const ticketOpenAsk = vi.fn().mockResolvedValue(ask);
+    const t = setup({ type: 'running' }, [], { ticketOpenAsk, ticketAnswer, onBoardChanged: vi.fn((cb: () => void) => ((onBoard = cb), Promise.resolve(() => {}))) });
+    await flush(t.f);
+    const approve = () => qa(q(t.el, 'hmx-needs-you')!, 'button').find((b) => b.textContent!.trim() === 'Approve')!;
+    approve().click();
+    t.f.detectChanges();
+    expect((approve() as HTMLButtonElement).disabled).toBe(true);
+    approve().click();
+    expect(ticketAnswer).toHaveBeenCalledTimes(1);
+    finish();
+    await flush(t.f);
+    expect(q(t.el, 'hmx-needs-you [role=alert]')!.textContent).toContain('not allowed');
+    ticketOpenAsk.mockResolvedValue({ ...ask, question: 'Next question?' });
+    onBoard();
+    await flush(t.f);
+    expect(q(t.el, 'hmx-needs-you')!.textContent).toContain('Next question?');
+    expect(q(t.el, 'hmx-needs-you [role=alert]')).toBeNull();
+  });
+
+  it('shows_nothing_without_an_open_question', async () => {
+    const t = setup({ type: 'running' }, [], { ticketOpenAsk: vi.fn().mockResolvedValue(null), onBoardChanged: vi.fn(() => Promise.resolve(() => {})) });
+    await flush(t.f);
+    expect(q(t.el, 'hmx-needs-you')).toBeNull();
+  });
+});

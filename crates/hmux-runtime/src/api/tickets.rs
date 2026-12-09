@@ -187,6 +187,33 @@ pub fn ticket_answer<H: Host>(host: &H, a: TicketAnswerArgs) -> Result<(), Strin
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AgentArgs {
+    pub agent_id: String,
+}
+
+/// The question the ticket agent in this tab is waiting on, if any.
+pub fn ticket_open_ask<H: Host>(host: &H, a: AgentArgs) -> Result<Option<c::OpenAskDto>, String> {
+    c::ticket_open_ask(engine(host)?, &a.agent_id).map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketFileArgs {
+    pub workspace_id: String,
+    pub id: u32,
+    pub file: String,
+}
+
+/// Absolute path of a file a question names, checked to lie in the worktree.
+pub fn ticket_file_path<H: Host>(
+    host: &H,
+    a: TicketFileArgs,
+) -> Result<std::path::PathBuf, String> {
+    c::ticket_file_path(engine(host)?, &a.workspace_id, a.id, &a.file).map_err(msg)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TicketResumeArgs {
     pub workspace_id: String,
     pub id: u32,

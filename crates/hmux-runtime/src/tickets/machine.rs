@@ -65,8 +65,14 @@ pub enum Input {
     TabExited {
         error: Option<String>,
     },
+    /// `question` is one line; `detail`, `file` and `approval` are optional
+    /// extras the UI shows folded away, as an Open button, and as
+    /// Approve / Request changes.
     Ask {
         question: String,
+        detail: Option<String>,
+        file: Option<String>,
+        approval: bool,
     },
     Answered {
         answer: String,
@@ -616,7 +622,12 @@ fn apply(
             s.block(BLOCK_ERROR, error.as_deref().unwrap_or("agent tab exited"));
             Ok("agent tab exited")
         }
-        Input::Ask { question } => {
+        Input::Ask {
+            question,
+            detail,
+            file,
+            approval,
+        } => {
             if busy(t) {
                 return Ok("");
             }
@@ -624,13 +635,18 @@ fn apply(
                 return Err(not_allowed(t, &input));
             }
             s.block(BLOCK_ASK, question);
-            s.event("ask", json!({"question": question}));
+            s.event(
+                "ask",
+                json!({"question": question, "detail": detail, "file": file, "approval": approval}),
+            );
             if sub_asks_lead(t, cfg) {
                 s.tell_lead(
                     "epic_question_prompt",
                     vec![
                         ("subtask".into(), Step::subtask_name(t)),
                         ("question".into(), question.clone()),
+                        ("detail".into(), detail.clone().unwrap_or_default()),
+                        ("file".into(), file.clone().unwrap_or_default()),
                     ],
                 );
             }
@@ -1258,6 +1274,9 @@ mod tests {
             assert_eq!(s.blocked_reason, None);
             let ask = Input::Ask {
                 question: "q?".into(),
+                detail: None,
+                file: None,
+                approval: false,
             };
             let s = step(&b, None, &cfg(), ask).unwrap();
             assert_eq!(s.to, TicketState::Blocked);
@@ -1300,6 +1319,9 @@ mod tests {
             &cfg(),
             Input::Ask {
                 question: "which db?".into(),
+                detail: None,
+                file: None,
+                approval: false,
             },
         )
         .unwrap();
@@ -1338,7 +1360,10 @@ mod tests {
             None,
             &cfg(),
             Input::Ask {
-                question: "q".into()
+                question: "q".into(),
+                detail: None,
+                file: None,
+                approval: false,
             }
         )));
     }
@@ -1543,6 +1568,9 @@ mod tests {
         let t = ticket(TicketState::InProgress);
         let ask = || Input::Ask {
             question: "which db?".into(),
+            detail: None,
+            file: None,
+            approval: false,
         };
         let s = step(&t, None, &advisor_cfg(), ask()).unwrap();
         assert!(escalated(&s));
@@ -1570,7 +1598,10 @@ mod tests {
                 None,
                 &off,
                 Input::Ask {
-                    question: "q".into()
+                    question: "q".into(),
+                    detail: None,
+                    file: None,
+                    approval: false,
                 }
             )
             .unwrap()
@@ -2084,6 +2115,9 @@ mod tests {
             &cfg(),
             Input::Ask {
                 question: "which?".into(),
+                detail: None,
+                file: None,
+                approval: false,
             },
         )
         .unwrap();
@@ -2680,6 +2714,9 @@ mod tests {
             &cfg(),
             Input::Ask {
                 question: "why?".into(),
+                detail: None,
+                file: None,
+                approval: false,
             },
         )
         .unwrap();
@@ -2689,6 +2726,27 @@ mod tests {
         let v = tells_lead(&s, "epic_question_prompt").expect("tells lead");
         assert_eq!(var(&v, "question"), "why?");
         assert_eq!(var(&v, "subtask"), "T-7 Parser");
+        assert_eq!(var(&v, "detail"), "");
+    }
+
+    #[test]
+    fn subtask_ask_passes_detail_and_file_to_lead() {
+        let t = subtask(TicketState::InProgress, None);
+        let s = step(
+            &t,
+            None,
+            &cfg(),
+            Input::Ask {
+                question: "Approve the mock?".into(),
+                detail: Some("Grouped tabs, needs-you dot.".into()),
+                file: Some("docs/m.html".into()),
+                approval: true,
+            },
+        )
+        .unwrap();
+        let v = tells_lead(&s, "epic_question_prompt").expect("tells lead");
+        assert_eq!(var(&v, "detail"), "Grouped tabs, needs-you dot.");
+        assert_eq!(var(&v, "file"), "docs/m.html");
     }
 
     #[test]
@@ -2704,6 +2762,9 @@ mod tests {
             &c,
             Input::Ask {
                 question: "why?".into(),
+                detail: None,
+                file: None,
+                approval: false,
             },
         )
         .unwrap();
@@ -2716,6 +2777,9 @@ mod tests {
             &cfg(),
             Input::Ask {
                 question: "why?".into(),
+                detail: None,
+                file: None,
+                approval: false,
             },
         )
         .unwrap();

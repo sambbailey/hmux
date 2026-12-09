@@ -1,0 +1,100 @@
+import { ChangeDetectionStrategy, Component, input, output, signal } from '@angular/core';
+
+/** What the agent says when the owner approves. */
+export const APPROVED_TEXT = 'Approved. Go ahead.';
+
+/**
+ * The agent's open `ticket_ask`, one quiet block: a one-line question, its
+ * detail folded away, an Open button when it names a file, and either
+ * Approve / Request changes (an approval) or an answer box. Used by the ticket
+ * view and the agent's own tab. No box, tint or accent: only the amber label.
+ */
+@Component({
+  selector: 'hmx-needs-you',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <div class="lbl"><span class="dot" aria-hidden="true"></span>Needs you</div>
+    <div class="q">{{ question() }}</div>
+    @if (detail(); as d) {
+      <details class="more"><summary>Details</summary><div class="detail">{{ d }}</div></details>
+    }
+    @if (error(); as e) {
+      <div class="err" role="alert">{{ e }}</div>
+    }
+    @if (approval() && !changing()) {
+      <div class="row">
+        <button type="button" class="btn primary" [disabled]="busy()" (click)="answer.emit(approved)">Approve</button>
+        <button type="button" class="btn" [disabled]="busy()" (click)="changing.set(true)">Request changes</button>
+        @if (file()) { <button type="button" class="btn ghost" (click)="open.emit()">Open {{ fileName() }}</button> }
+      </div>
+    } @else {
+      <textarea class="answer" rows="2" [attr.placeholder]="approval() ? 'What should change?' : 'Your answer'" aria-label="Answer" spellcheck="false"
+        [value]="text()" (input)="text.set($any($event.target).value)" (keydown.meta.enter)="send()" (keydown.control.enter)="send()"></textarea>
+      <div class="row">
+        <button type="button" class="btn primary" [disabled]="!text().trim() || busy()" (click)="send()">{{ approval() ? 'Send' : 'Answer' }}</button>
+        @if (approval()) {
+          <button type="button" class="btn" [disabled]="busy()" (click)="changing.set(false)">Back</button>
+        } @else if (canResume()) {
+          <button type="button" class="btn" [disabled]="busy()" title="Carry on without answering" (click)="resume.emit()">Resume</button>
+        }
+        @if (file()) { <button type="button" class="btn ghost" (click)="open.emit()">Open {{ fileName() }}</button> }
+      </div>
+    }
+  `,
+  styles: `
+    :host { display: flex; flex-direction: column; gap: 8px; }
+    .lbl { display: flex; align-items: center; gap: 6px; color: var(--st-needs-you); font-size: calc(11.5px * var(--text-scale, 1)); font-weight: 500; }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--st-needs-you); }
+    .q { color: var(--text); font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; user-select: text; }
+    .more { color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
+    .more summary { color: var(--text-3); cursor: default; }
+    .detail { margin-top: 6px; max-height: 200px; overflow-y: auto; color: var(--text-2); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+    .err { color: var(--danger); font-size: calc(12px * var(--text-scale, 1)); }
+    textarea {
+      width: 100%; box-sizing: border-box; padding: 6px 10px; color: var(--text); background: var(--pane-bg);
+      border: 1px solid var(--hairline); border-radius: 8px; font: inherit; resize: vertical;
+    }
+    textarea:focus { border-color: var(--focus-border); outline: none; box-shadow: 0 0 0 3px var(--focus-ring); }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .btn {
+      min-height: 28px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--selected);
+      color: var(--text); font: inherit; font-size: calc(12.5px * var(--text-scale, 1));
+    }
+    .btn:hover:not(:disabled) { background: var(--hover-strong); }
+    .btn:disabled { opacity: 0.4; }
+    .btn.primary { background: var(--primary-bg); color: var(--primary-fg); font-weight: 500; }
+    .btn.primary:hover:not(:disabled) { background: var(--primary-bg); }
+    .btn.ghost { margin-left: auto; background: transparent; color: var(--text-2); }
+    .btn.ghost:hover { background: var(--hover); }
+    button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  `,
+})
+export class NeedsYouComponent {
+  readonly question = input.required<string>();
+  readonly detail = input<string | null>(null);
+  /** A path the question is about; shows an Open button. */
+  readonly file = input<string | null>(null);
+  readonly approval = input(false);
+  readonly busy = input(false);
+  readonly error = input('');
+  /** The ticket view can resume without answering; the agent's tab cannot. */
+  readonly canResume = input(false);
+  readonly answer = output<string>();
+  readonly resume = output<void>();
+  readonly open = output<void>();
+
+  protected readonly approved = APPROVED_TEXT;
+  protected readonly text = signal('');
+  protected readonly changing = signal(false);
+
+  protected fileName(): string {
+    const f = this.file() ?? '';
+    return f.split('/').pop() ?? f;
+  }
+
+  protected send(): void {
+    const t = this.text().trim();
+    if (!t || this.busy()) return;
+    this.answer.emit(this.approval() ? `Changes requested: ${t}` : t);
+  }
+}

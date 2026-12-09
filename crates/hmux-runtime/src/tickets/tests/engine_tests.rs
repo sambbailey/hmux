@@ -394,6 +394,9 @@ fn activity_disarms_pending_permission_timer() {
                     1,
                     Input::Ask {
                         question: "q".into(),
+                        detail: None,
+                        file: None,
+                        approval: false,
                     },
                 )
                 .unwrap();
@@ -453,6 +456,9 @@ fn ask_from_stale_permission_block_proceeds_without_repeat_alert() {
             1,
             Input::Ask {
                 question: "q".into(),
+                detail: None,
+                file: None,
+                approval: false,
             },
         )
         .unwrap();
@@ -644,6 +650,9 @@ fn delete_review_and_blocked_tickets() {
             2,
             Input::Ask {
                 question: "?".into(),
+                detail: None,
+                file: None,
+                approval: false,
             },
         )
         .unwrap();
@@ -1816,6 +1825,9 @@ fn owner_message_answers_ask_block() {
             1,
             Input::Ask {
                 question: "which db?".into(),
+                detail: None,
+                file: None,
+                approval: false,
             },
         )
         .unwrap();

@@ -29,6 +29,7 @@ async function setup(t: TicketDto, detail: Partial<TicketDetailDto> = {}, acp: A
   const api = {
     ticketDetail: vi.fn(async () => ({ ticket: t, run: null, checks: [], events: [], ...detail }) as TicketDetailDto),
     ticketAnswer: vi.fn(async () => {}),
+    ticketOpenFile: vi.fn(async () => {}),
     ticketReset: vi.fn(async () => {}),
     ticketResume: vi.fn(async () => {}),
     ticketDelete: vi.fn(async () => {}),
@@ -107,6 +108,41 @@ describe('TicketDrawerComponent', () => {
     TestBed.resetTestingModule();
     const plain = await setup(ticket());
     expect(plain.el.querySelector('textarea.answer')).toBeNull();
+  });
+
+  it('puts the question above the plan', async () => {
+    const plan: TicketDto['plan'] = [{ n: 1, title: 'One', files: [], newFiles: [], change: '', check: '', sub: null, status: 'todo', note: '' }];
+    const { el } = await setup(ticket({ state: 'blocked', blockedKind: 'ask', blockedDetail: 'Which db?', plan, planApprovedMs: 1, planStage: 'approved' }));
+    const blocked = el.querySelector('.blocked')!;
+    const planSec = el.querySelector('.plan-sec')!;
+    expect(planSec).toBeTruthy();
+    expect(blocked.compareDocumentPosition(planSec) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('an approval gets Approve and Request changes, detail folded and an Open button', async () => {
+    const events = [ev(1, 'ask', { question: 'Approve the mock?', detail: 'Long background', file: 'docs/m.html', approval: true })];
+    const { f, el, api } = await setup(ticket({ state: 'blocked', blockedKind: 'ask', blockedDetail: 'Approve the mock?' }), { events });
+    await flush(f);
+    expect(el.querySelector('textarea.answer')).toBeNull();
+    expect(el.querySelector('details.more')?.textContent).toContain('Long background');
+    click(btn(el, 'Open m.html'));
+    expect(api.ticketOpenFile).toHaveBeenCalledWith('w1', 4, 'docs/m.html');
+    click(btn(el, 'Approve'));
+    expect(api.ticketAnswer).toHaveBeenCalledWith('w1', 4, 'Approved. Go ahead.');
+  });
+
+  it('Request changes opens the box and sends the note', async () => {
+    const events = [ev(1, 'ask', { question: 'Approve the mock?', approval: true })];
+    const { f, el, api } = await setup(ticket({ state: 'blocked', blockedKind: 'ask', blockedDetail: 'Approve the mock?' }), { events });
+    await flush(f);
+    click(btn(el, 'Request changes'));
+    f.detectChanges();
+    const ta = el.querySelector('textarea.answer') as HTMLTextAreaElement;
+    ta.value = 'bigger dots';
+    ta.dispatchEvent(new Event('input'));
+    f.detectChanges();
+    click(btn(el, 'Send'));
+    expect(api.ticketAnswer).toHaveBeenCalledWith('w1', 4, 'Changes requested: bigger dots');
   });
 
   it('sends the typed answer', async () => {
@@ -662,7 +698,7 @@ describe('TicketDrawerComponent', () => {
   }
 
   describe('approved plan', () => {
-    const plan = [{ n: 1, title: 'Step 1', files: ['a.rs'], newFiles: [], check: '', sub: null, status: 'done', note: '' }, { n: 2, title: 'Step 2', files: ['a.rs'], newFiles: [], check: '', sub: null, status: 'done', note: '' }, { n: 3, title: 'Step 3', files: ['a.rs'], newFiles: [], check: '', sub: null, status: 'pending', note: '' }] as any;
+    const plan: TicketDto['plan'] = [{ n: 1, title: 'Step 1', files: ['a.rs'], newFiles: [], check: '', sub: null, status: 'done', note: '' }, { n: 2, title: 'Step 2', files: ['a.rs'], newFiles: [], check: '', sub: null, status: 'done', note: '' }, { n: 3, title: 'Step 3', files: ['a.rs'], newFiles: [], check: '', sub: null, status: 'pending', note: '' }] as any;
     const change = { n: 3, reason: 'Tabs live in workspace.rs', before: plan[2], after: { ...plan[2], files: ['workspace.rs', 'a.rs'] } } as any;
 
     it('drawer_shows_building_steps', async () => {
@@ -723,7 +759,7 @@ describe('TicketDrawerComponent', () => {
   });
 
   describe('planned Backlog ticket', () => {
-    const plan = [{ n: 1, title: 'Do it', files: ['a.rs'], newFiles: [], check: '', sub: null, status: 'todo', note: '' }] as any;
+    const plan: TicketDto['plan'] = [{ n: 1, title: 'Do it', files: ['a.rs'], newFiles: [], check: '', sub: null, status: 'todo', note: '' }] as any;
     const planned = (over: Partial<TicketDto> = {}) => ticket({ state: 'backlog', agentId: null, branch: null, design: 'The design', plan, ...over });
     const startBtn = (el: HTMLElement) => el.querySelector('[data-row=start]') as HTMLButtonElement;
 

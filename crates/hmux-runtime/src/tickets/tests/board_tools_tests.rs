@@ -311,6 +311,9 @@ fn board_list_groups_by_column_with_flags() {
             2,
             Input::Ask {
                 question: "Which?".into(),
+                detail: None,
+                file: None,
+                approval: false,
             },
         )
         .unwrap();
@@ -339,6 +342,9 @@ fn board_get_includes_open_question_verbatim() {
             1,
             Input::Ask {
                 question: "Use Postgres?".into(),
+                detail: None,
+                file: None,
+                approval: false,
             },
         )
         .unwrap();
@@ -352,6 +358,31 @@ fn board_get_includes_open_question_verbatim() {
     assert_eq!(
         call(&e, "board_get", json!({"id": 9})),
         Err("no ticket T-9".into())
+    );
+}
+
+#[test]
+fn board_get_shows_the_asks_detail_and_file() {
+    let Some(e) = env(json!({})) else { return };
+    user_ticket(&e, "Pick a db");
+    e.eng
+        .input(
+            P,
+            1,
+            Input::Ask {
+                question: "Approve the mock?".into(),
+                detail: Some("Grouped tabs.\nDark only.".into()),
+                file: Some("docs/m.html".into()),
+                approval: true,
+            },
+        )
+        .unwrap();
+    let out = call(&e, "board_get", json!({"id": "T-1"})).unwrap();
+    assert!(
+        out.contains(
+            "Blocked: Approve the mock?\nDetails: Grouped tabs.\nDark only.\nFile: docs/m.html\n"
+        ),
+        "{out}"
     );
 }
 
@@ -408,6 +439,9 @@ fn board_answer_delivers_to_open_question() {
             1,
             Input::Ask {
                 question: "Use Postgres?".into(),
+                detail: None,
+                file: None,
+                approval: false,
             },
         )
         .unwrap();
@@ -669,6 +703,9 @@ fn resume_allowed_with_note() {
             1,
             Input::Ask {
                 question: "Which?".into(),
+                detail: None,
+                file: None,
+                approval: false,
             },
         )
         .unwrap();

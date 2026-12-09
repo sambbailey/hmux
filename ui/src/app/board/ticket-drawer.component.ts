@@ -8,6 +8,7 @@ import { TicketCommitsComponent } from './ticket-commits.component';
 import { TicketLayout, TicketNavComponent, TicketPosition, isPlanKey, isTextField, quickKey } from './ticket-nav.component';
 import { PlanPanelComponent } from './plan-panel.component';
 import { PlanStepsComponent } from './plan-steps.component';
+import { NeedsYouComponent } from './needs-you.component';
 import { PlanCardComponent } from './plan-card.component';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { WorkspaceStore } from '../workspace-store';
@@ -162,7 +163,7 @@ export function stateLabel(state: string): string {
  */
 @Component({
   selector: 'hmx-ticket-drawer',
-  imports: [ClaudeMarkComponent, TicketNavComponent, TicketCommitsComponent, PlanPanelComponent, PlanStepsComponent, PlanCardComponent, ConfirmDialogComponent],
+  imports: [ClaudeMarkComponent, NeedsYouComponent, TicketNavComponent, TicketCommitsComponent, PlanPanelComponent, PlanStepsComponent, PlanCardComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': 'layout()', '[attr.data-plan]': 'planOpen() ? "open" : null', '[attr.data-card]': 'planCard() ? "" : null' },
   template: `
@@ -201,6 +202,30 @@ export function stateLabel(state: string): string {
       @if (tab() === 'commits' && ticket().branch) {
         <hmx-ticket-commits [workspaceId]="workspaceId()" [ticketId]="ticket().id" [branch]="ticket().branch" [version]="ticket().updatedMs" />
       } @else {
+      @if (ticket().state === 'blocked') {
+        <section class="blocked">
+          @if (ticket().blockedKind === 'permission' && permission(); as p) {
+            <h3 class="sec-title">Needs you</h3>
+            <div class="q">Allow Claude to <b>{{ p.title }}</b>?</div>
+            <div class="actions">
+              @for (o of p.options; track o.id; let i = $index) {
+                <button type="button" class="btn" [class.primary]="i === 0" [class.danger]="o.kind.startsWith('reject')" (click)="decide(p.request_id, o.id)">{{ o.label }}</button>
+              }
+            </div>
+          } @else if (ticket().blockedKind === 'ask') {
+            <hmx-needs-you [question]="ask().question" [detail]="ask().detail" [file]="ask().file" [approval]="ask().approval" [busy]="busy()" [canResume]="true"
+              (answer)="sendAnswer($event)" (resume)="resume(false)" (open)="openFile()" />
+          } @else {
+            <h3 class="sec-title">Needs you</h3>
+            @if (ticket().blockedDetail; as d) {
+              <div class="q">{{ d }}</div>
+            }
+            <textarea class="note" rows="2" placeholder="Note for the agent (optional)" aria-label="Note" spellcheck="false"
+              [value]="note()" (input)="note.set($any($event.target).value)"></textarea>
+            <div class="actions"><button type="button" class="btn primary" [disabled]="busy()" (click)="resume(true)">Resume</button></div>
+          }
+        </section>
+      }
       @if (ticket().state === 'in_progress' && ticket().progress; as p) {
         <div class="now"><span class="dot" aria-hidden="true"></span>{{ p }}</div>
       }
@@ -214,35 +239,6 @@ export function stateLabel(state: string): string {
         <section class="waiting">
           <span>Starts after <button type="button" class="link mono" (click)="openTicket.emit(n)">T-{{ n }}</button></span>
           <button type="button" class="btn" [disabled]="busy()" (click)="startOrApprove()">Start now</button>
-        </section>
-      }
-      @if (ticket().state === 'blocked') {
-        <section class="blocked">
-          <h3 class="sec-title">Needs you</h3>
-          @if (ticket().blockedKind === 'permission' && permission(); as p) {
-            <div class="q">Allow Claude to <b>{{ p.title }}</b>?</div>
-            <div class="actions">
-              @for (o of p.options; track o.id; let i = $index) {
-                <button type="button" class="btn" [class.primary]="i === 0" [class.danger]="o.kind.startsWith('reject')" (click)="decide(p.request_id, o.id)">{{ o.label }}</button>
-              }
-            </div>
-          } @else {
-            @if (ticket().blockedDetail; as d) {
-              <div class="q">{{ d }}</div>
-            }
-            @if (ticket().blockedKind === 'ask') {
-              <textarea class="answer" rows="3" placeholder="Your answer" aria-label="Answer" spellcheck="false"
-                [value]="answer()" (input)="answer.set($any($event.target).value)"></textarea>
-              <div class="actions">
-                <button type="button" class="btn primary" [disabled]="!answer().trim() || busy()" (click)="sendAnswer()">Answer</button>
-                <button type="button" class="btn" [disabled]="busy()" title="Carry on without answering" (click)="resume(false)">Resume</button>
-              </div>
-            } @else {
-              <textarea class="note" rows="2" placeholder="Note for the agent (optional)" aria-label="Note" spellcheck="false"
-                [value]="note()" (input)="note.set($any($event.target).value)"></textarea>
-              <div class="actions"><button type="button" class="btn primary" [disabled]="busy()" (click)="resume(true)">Resume</button></div>
-            }
-          }
         </section>
       }
       @if (planCard()) {
@@ -526,7 +522,6 @@ export class TicketDrawerComponent {
   });
   protected readonly loadError = signal('');
   protected readonly actionError = signal('');
-  protected readonly answer = signal('');
   protected readonly note = signal('');
   protected readonly busy = signal(false);
   protected readonly confirming = signal<'reset' | 'delete' | null>(null);
@@ -758,12 +753,21 @@ export class TicketDrawerComponent {
     this.host.nativeElement.querySelector<HTMLTextAreaElement>('textarea.answer')?.focus();
   }
 
-  protected sendAnswer(): Promise<boolean> {
-    const text = this.answer().trim();
-    return this.act(async () => {
-      await this.api.ticketAnswer(this.workspaceId(), this.ticket().id, text);
-      this.answer.set('');
-    });
+  /** The open question: one line from the board, with detail, file and approval once the ticket's events load. */
+  protected readonly ask = computed(() => {
+    const t = this.ticket();
+    const ev = [...(this.detail()?.events ?? [])].reverse().find((e) => e.kind === 'ask');
+    const p = (ev?.payload ?? {}) as { question?: string; detail?: string | null; file?: string | null; approval?: boolean };
+    return { question: t.blockedDetail || p.question || '', detail: p.detail ?? null, file: p.file ?? null, approval: !!p.approval };
+  });
+
+  protected sendAnswer(text: string): Promise<boolean> {
+    return this.act(() => this.api.ticketAnswer(this.workspaceId(), this.ticket().id, text));
+  }
+
+  protected openFile(): Promise<boolean> {
+    const file = this.ask().file;
+    return this.act(() => (file ? this.api.ticketOpenFile(this.workspaceId(), this.ticket().id, file) : Promise.resolve()));
   }
 
   /** Carry on after a block; `withNote` sends the typed note to the agent. */

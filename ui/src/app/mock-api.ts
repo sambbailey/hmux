@@ -1199,6 +1199,10 @@ export class MockHmuxApi implements Api {
     this.boardChanged(workspaceId);
   }
   async ticketAnswer(_w: string, _id: number, _text: string): Promise<void> {}
+  async ticketOpenAsk(_agentId: string): Promise<null> {
+    return null;
+  }
+  async ticketOpenFile(_w: string, _id: number, _file: string): Promise<void> {}
   async confirmAction(message: string, _okLabel: string): Promise<boolean> {
     return window.confirm(message);
   }
