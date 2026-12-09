@@ -91,8 +91,7 @@ impl TicketEngine {
                 (Ok(_), Some(slot @ AskSlot::Answering)) => {
                     *slot = AskSlot::Answered(text.to_string());
                     cv.notify_all();
-                    drop(g);
-                    return self.clear_plan_change(project, id);
+                    return Ok(());
                 }
                 (Err(_), Some(slot @ AskSlot::Answering)) => {
                     *slot = AskSlot::Open;
@@ -100,9 +99,6 @@ impl TicketEngine {
                 }
                 _ => {}
             }
-        }
-        if res.is_ok() {
-            self.clear_plan_change(project, id)?;
         }
         res?;
         let run = run.ok_or_else(|| anyhow!("no active run"))?;

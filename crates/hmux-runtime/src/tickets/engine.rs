@@ -16,7 +16,7 @@ use super::config::{self, AgentTicketMode, BoardConfig, PermissionMode};
 use super::confirm::Confirms;
 use super::db::Db;
 use super::host::TicketHost;
-use super::machine::{self, Input, BLOCK_ERROR};
+use super::machine::{self, block_kind, Input, BLOCK_ASK, BLOCK_ERROR};
 use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketKind, TicketState};
 use crate::eventlog;
 
@@ -531,6 +531,14 @@ impl TicketEngine {
                 },
                 run_update.as_ref(),
             )?;
+            // A plan change is only open while the ticket waits on that ask. Any
+            // other move (answer, resume, send-back, reset) drops it, in the same
+            // lock as the move so a new proposal can never be wiped later.
+            let asking = new.state == TicketState::Blocked
+                && new.blocked_reason.as_deref().map(block_kind) == Some(BLOCK_ASK);
+            if new.plan_change.is_some() && !asking {
+                db.set_plan_change(project, id, None)?;
+            }
             (prev, new, run, step)
         };
         // The agent acting proves any open permission prompt is stale (a

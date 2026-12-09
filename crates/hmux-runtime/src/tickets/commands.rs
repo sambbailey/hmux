@@ -10,7 +10,7 @@ use super::confirm::{ConfirmAction, ConfirmRequest};
 use super::db::Db;
 use super::engine::{snapshot, StartOutcome, TicketEngine};
 use super::git::{self, FileChange};
-use super::machine::{block_kind, Input};
+use super::machine::{block_kind, Input, BLOCK_ASK};
 use super::screenshots;
 use super::{
     is_waiting, CheckRecord, CreatedBy, EventRow, NewTicket, Run, StepStatus, Ticket, TicketKind,
@@ -713,6 +713,11 @@ pub fn ticket_plan_change_approve(eng: &TicketEngine, project: &str, id: u32) ->
         let t = db
             .ticket(project, id)?
             .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        let asking = t.state == TicketState::Blocked
+            && t.blocked_reason.as_deref().map(block_kind) == Some(BLOCK_ASK);
+        if !asking {
+            bail!("{} is not waiting on a plan change", t.label());
+        }
         let c = t
             .plan_change
             .clone()

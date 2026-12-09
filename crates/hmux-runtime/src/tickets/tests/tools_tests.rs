@@ -2027,3 +2027,82 @@ fn answer_clears_plan_change_without_editing() {
     assert_eq!(t.plan[0].title, "First");
     assert_eq!(t.plan[0].status, crate::tickets::StepStatus::Todo);
 }
+
+fn blocked_on_change(e: &Env, args: Value) -> std::thread::JoinHandle<Result<String, String>> {
+    approved(e);
+    let h = spawn_change(e, args);
+    wait_until("blocked on ask", || {
+        ticket(e, 1).state == TicketState::Blocked
+    });
+    h
+}
+
+#[test]
+fn plan_change_approve_when_not_blocked_edits_nothing() {
+    let Some(e) = env(json!({})) else { return };
+    let h = blocked_on_change(&e, json!({"n": 2, "reason": "r", "title": "Second v2"}));
+    // The owner resumes instead: the ticket moves on and the request is dropped.
+    e.eng.input(P, 1, Input::Resume { note: None }).unwrap();
+    let _ = h.join();
+    assert!(ticket(&e, 1).plan_change.is_none());
+    let err = crate::tickets::commands::ticket_plan_change_approve(&e.eng, P, 1).unwrap_err();
+    assert_eq!(err.to_string(), "T-1 is not waiting on a plan change");
+    assert_eq!(ticket(&e, 1).plan[1].title, "Second");
+    assert!(!event_kinds(&e).contains(&"plan_change_approved".to_string()));
+}
+
+#[test]
+fn stale_plan_change_cannot_be_approved() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    // A request left over in storage while the ticket works on.
+    let c = crate::tickets::PlanChange {
+        n: 2,
+        reason: "r".into(),
+        after: step(2, "Stale"),
+    };
+    e.eng
+        .with_db(|db| db.set_plan_change(P, 1, Some(&c)))
+        .unwrap();
+    let err = crate::tickets::commands::ticket_plan_change_approve(&e.eng, P, 1).unwrap_err();
+    assert_eq!(err.to_string(), "T-1 is not waiting on a plan change");
+    assert_eq!(ticket(&e, 1).plan[1].title, "Second");
+}
+
+#[test]
+fn plan_change_approve_after_reply_errors() {
+    let Some(e) = env(json!({})) else { return };
+    let h = blocked_on_change(&e, json!({"n": 2, "reason": "r", "title": "Second v2"}));
+    e.eng.answer(P, 1, "keep it").unwrap();
+    assert_eq!(h.join().unwrap().unwrap(), "keep it");
+    assert!(crate::tickets::commands::ticket_plan_change_approve(&e.eng, P, 1).is_err());
+    assert_eq!(ticket(&e, 1).plan[1].title, "Second");
+}
+
+#[test]
+fn plan_change_out_of_range() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    let err = call(&e, "ticket_plan_change", json!({"n": 5, "reason": "r"})).unwrap_err();
+    assert_eq!(err, "no step 5; the plan has 2 steps");
+    assert!(ticket(&e, 1).plan_change.is_none());
+}
+
+#[test]
+fn new_proposal_right_after_an_answer_survives() {
+    let Some(e) = env(json!({})) else { return };
+    let h = blocked_on_change(&e, json!({"n": 1, "reason": "r1", "title": "One"}));
+    e.eng.answer(P, 1, "no").unwrap();
+    h.join().unwrap().unwrap();
+    // The agent proposes again at once.
+    let h2 = spawn_change(&e, json!({"n": 2, "reason": "r2", "title": "Two"}));
+    wait_until("blocked on second ask", || {
+        let t = ticket(&e, 1);
+        t.state == TicketState::Blocked && t.plan_change.as_ref().is_some_and(|c| c.n == 2)
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(ticket(&e, 1).plan_change.unwrap().after.title, "Two");
+    crate::tickets::commands::ticket_plan_change_approve(&e.eng, P, 1).unwrap();
+    h2.join().unwrap().unwrap();
+    assert_eq!(ticket(&e, 1).plan[1].title, "Two");
+}

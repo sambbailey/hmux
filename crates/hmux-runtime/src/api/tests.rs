@@ -904,5 +904,8 @@ fn ticket_plan_change_approve_without_change_is_an_error() {
         json!({"workspaceId": "p", "id": id}),
     )
     .unwrap_err();
-    assert_eq!(err.message, format!("T-{id} has no plan change to approve"));
+    assert_eq!(
+        err.message,
+        format!("T-{id} is not waiting on a plan change")
+    );
 }
