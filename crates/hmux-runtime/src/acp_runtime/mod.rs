@@ -332,6 +332,15 @@ pub trait TicketTools: Send + Sync {
     fn epic_call(&self, _agent_id: &str, _tool: &str, _args: &Value) -> Result<String, String> {
         Err("epic tools are not available here".into())
     }
+    /// True when this agent works a sub-task (its active run's ticket has an epic).
+    fn is_subtask_agent(&self, _agent_id: &str) -> bool {
+        false
+    }
+    /// The `epic_overview` tool for an epic lead, a sub-task's agent or the
+    /// reviewer of an epic or sub-task. Read-only.
+    fn overview_call(&self, _agent_id: &str) -> Result<String, String> {
+        Err("epic tools are not available here".into())
+    }
     /// True when this agent is the read-only reviewer of a ticket in review.
     fn is_reviewer_agent(&self, _agent_id: &str) -> bool {
         false

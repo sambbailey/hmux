@@ -111,10 +111,21 @@ fn ticket_tools() -> Vec<Value> {
     ]
 }
 
+/// Read-only live picture of the caller's epic: for its lead (`epic`), a
+/// sub-task's agent (`epic_view`) and a reviewer (`review`).
+fn epic_overview_tool() -> Value {
+    json!({
+        "name": "epic_overview",
+        "description": "Show the epic this ticket belongs to: its goal, and every sub-task with its state and what it must deliver. Use it before treating anything as missing: sibling sub-tasks are other agents' work and may not be in your worktree yet. Read-only.",
+        "inputSchema": {"type": "object", "properties": {}}
+    })
+}
+
 /// The extra tools of an epic's lead (feature `epic`, on top of `tickets`).
 fn epic_tools() -> Vec<Value> {
     let sub = json!({"type": "string", "description": "The sub-task, as \"T-3\" or 3."});
     vec![
+        epic_overview_tool(),
         json!({
             "name": "epic_status",
             "description": "List the epic's sub-tasks with their state, and how many are merged.",
@@ -296,7 +307,9 @@ pub fn tools_for(role: &str, features: &str) -> Value {
     }
     if has("review") {
         // A reviewer is read-only: no subagents, no tickets, no board.
-        return Value::Array(review_tools());
+        let mut tools = review_tools();
+        tools.push(epic_overview_tool());
+        return Value::Array(tools);
     }
     let (teams, worktree) = (has("teams"), has("worktree"));
     let mut spawn_props = json!({
@@ -361,6 +374,8 @@ pub fn tools_for(role: &str, features: &str) -> Value {
     }
     if has("epic") {
         tools.extend(epic_tools());
+    } else if has("epic_view") {
+        tools.push(epic_overview_tool());
     }
     if has("board") {
         tools.extend(board_tools());
@@ -623,7 +638,8 @@ mod tests {
 
     #[test]
     fn epic_tools_only_with_feature() {
-        const EPIC: [&str; 6] = [
+        const EPIC: [&str; 7] = [
+            "epic_overview",
             "epic_status",
             "epic_merge",
             "epic_merge_resolved",
@@ -644,10 +660,10 @@ mod tests {
                 "{f}"
             );
         }
-        // Never for a reviewer, a teammate or a terminal tab.
+        // Never for a reviewer (bar the read-only overview), a teammate or a terminal tab.
         assert!(!names(&listed("lead", "review,tickets,epic"))
             .iter()
-            .any(|n| n.starts_with("epic_")));
+            .any(|n| n.starts_with("epic_") && *n != "epic_overview"));
         assert!(!names(&listed("teammate", "tickets,epic"))
             .iter()
             .any(|n| n.starts_with("epic_")));
@@ -662,17 +678,54 @@ mod tests {
     }
 
     #[test]
+    fn epic_view_feature_lists_overview() {
+        let t = listed("lead", "tickets,epic_view");
+        assert!(names(&t).contains(&"epic_overview"));
+        assert!(names(&t).contains(&"ticket_get"));
+        // Only the overview: none of the lead's epic tools.
+        assert!(!names(&t)
+            .iter()
+            .any(|n| n.starts_with("epic_") && *n != "epic_overview"));
+        // Once, even next to the lead's own tools.
+        let both = listed("lead", "tickets,epic,epic_view");
+        assert_eq!(
+            names(&both)
+                .iter()
+                .filter(|n| **n == "epic_overview")
+                .count(),
+            1
+        );
+        assert!(!names(&listed("lead", "tickets")).contains(&"epic_overview"));
+        assert!(!names(&listed("teammate", "epic_view")).contains(&"epic_overview"));
+        assert!(listed("tab", "epic_view").is_empty());
+        assert_eq!(
+            t.iter().find(|t| t["name"] == "epic_overview").unwrap()["inputSchema"]["required"],
+            Value::Null
+        );
+    }
+
+    #[test]
     fn review_feature_lists_only_review_tools() {
         let t = listed("lead", "review");
         assert_eq!(
             names(&t),
-            ["review_pass", "review_send_back", "review_raise_ticket"]
+            [
+                "review_pass",
+                "review_send_back",
+                "review_raise_ticket",
+                "epic_overview"
+            ]
         );
         // Even combined with other features: a reviewer never gets more.
-        let t = listed("lead", "review,tickets,board,teams");
+        let t = listed("lead", "review,tickets,board,teams,epic,epic_view");
         assert_eq!(
             names(&t),
-            ["review_pass", "review_send_back", "review_raise_ticket"]
+            [
+                "review_pass",
+                "review_send_back",
+                "review_raise_ticket",
+                "epic_overview"
+            ]
         );
         for f in ["", "tickets", "board", "teams,worktree"] {
             assert!(

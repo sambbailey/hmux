@@ -197,6 +197,18 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
         };
         return Some(with_id(r, req.id));
     }
+    if tool == "epic_overview" {
+        // An epic's lead, a sub-task's agent, or the reviewer of either: the
+        // store decides which, and refuses everyone else.
+        let r = match (role, rt.ticket_tools()) {
+            (CallerRole::Lead, Some(tools)) => match tools.overview_call(lead) {
+                Ok(body) => text(rt, lead, body),
+                Err(e) => Response::err(0, "epic", e),
+            },
+            _ => Response::err(0, "unsupported", "epic tools are not available here"),
+        };
+        return Some(with_id(r, req.id));
+    }
     if tool.starts_with("review_") {
         // Only a reviewer's own tab, as the engine knows it.
         let r = match (role, rt.ticket_tools()) {

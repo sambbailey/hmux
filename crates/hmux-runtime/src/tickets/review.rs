@@ -10,7 +10,7 @@ use super::effects::{template, vars};
 use super::engine::{lock, snapshot, AgentEvent, TicketEngine};
 use super::machine::{Input, SUB_REVIEWING};
 use super::prompt;
-use super::{Run, Ticket, TicketState};
+use super::{Run, Ticket, TicketKind, TicketState};
 use crate::eventlog;
 
 /// `review_agent_id` of a reviewer slot that is claimed but whose tab is not
@@ -119,10 +119,11 @@ impl TicketEngine {
             self.host().archive_tab(&agent);
             return Ok(());
         }
-        let text = prompt::render(
-            template(&cfg, "reviewer_prompt")?,
-            &vars(&ticket, Some(&run), &cfg, &summary, ""),
-        );
+        let v = self.with_epic_vars(&ticket, vars(&ticket, Some(&run), &cfg, &summary, ""));
+        let mut text = prompt::render_scoped(template(&cfg, "reviewer_prompt")?, &v);
+        if ticket.kind == TicketKind::Epic {
+            text.push_str("\nThis is the whole epic: all sub-tasks are merged here; check they work together. Call `epic_overview` for the plan.\n");
+        }
         if let Err(e) = self.host().prompt(&agent, &text, &[]) {
             self.reviewer_failed(project, id, &format!("cannot prompt the reviewer: {e:#}"));
         }

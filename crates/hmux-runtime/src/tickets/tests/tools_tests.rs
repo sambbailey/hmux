@@ -1485,3 +1485,191 @@ fn epic_merge_blocked_text_never_has_an_empty_reason() {
         "{none}"
     );
 }
+
+// ---- epic_overview ----
+
+#[test]
+fn subtask_agent_can_call_epic_overview() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    let a = agent(&e, 2);
+    assert!(e.eng.is_subtask_agent(&a));
+    assert!(!e.eng.is_subtask_agent(&agent(&e, 1)));
+    let out = e.eng.overview_call(&a).unwrap();
+    assert!(out.starts_with("Epic T-1 \"Big\""), "{out}");
+    assert!(out.contains("T-1.1  Part A"), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.contains("T-1.1") && l.ends_with("← you")),
+        "{out}"
+    );
+    assert!(
+        !out.lines()
+            .any(|l| l.contains("T-1.2") && l.contains("← you")),
+        "{out}"
+    );
+    // The lead sees it too, with nobody marked.
+    let lead = e.eng.overview_call(&agent(&e, 1)).unwrap();
+    assert!(lead.starts_with("Epic T-1 \"Big\""), "{lead}");
+    assert!(!lead.contains("← you"), "{lead}");
+}
+
+#[test]
+fn reviewer_of_subtask_gets_overview() {
+    let Some(e) = epic_env(json!({
+        "max_concurrent": 3,
+        "reviewer_enabled": true,
+        "check_command": "true",
+    })) else {
+        return;
+    };
+    let w = wt(&e, 2);
+    std::fs::write(w.join("r.txt"), "r\n").unwrap();
+    run_git(&w, &["add", "."]);
+    run_git(&w, &["commit", "-q", "-m", "work"]);
+    e.eng
+        .call(
+            &agent(&e, 2),
+            "ticket_submit_for_review",
+            &json!({"summary": "done"}),
+        )
+        .unwrap();
+    e.eng.idle();
+    let rv = e
+        .eng
+        .detail(P, 2)
+        .unwrap()
+        .run
+        .and_then(|r| r.review_agent_id)
+        .expect("reviewer tab");
+    let out = e.eng.overview_call(&rv).unwrap();
+    assert!(out.starts_with("Epic T-1 \"Big\""), "{out}");
+    assert!(out.contains("Part B"), "{out}");
+}
+
+#[test]
+fn reviewer_of_flat_ticket_is_told_it_is_not_in_an_epic() {
+    let Some((e, rv)) = under_review(json!({})) else {
+        return;
+    };
+    assert_eq!(
+        e.eng.overview_call(&rv).unwrap(),
+        "This ticket is not part of an epic."
+    );
+}
+
+#[test]
+fn chat_tab_and_flat_ticket_refused_epic_overview() {
+    let Some(e) = env(json!({})) else {
+        return;
+    };
+    assert!(!e.eng.is_subtask_agent(AGENT));
+    let err = e.eng.overview_call(AGENT).unwrap_err();
+    assert!(err.contains("not part of an epic"), "{err}");
+    let err = e.eng.overview_call("a-chat-tab").unwrap_err();
+    assert!(err.contains("not working on a ticket"), "{err}");
+    assert!(!e.eng.is_subtask_agent("a-chat-tab"));
+}
+
+#[test]
+fn ticket_get_for_subtask_includes_overview() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    let out = e.eng.call(&agent(&e, 2), "ticket_get", &json!({})).unwrap();
+    assert!(out.contains("T-1.1: Part A"), "{out}");
+    assert!(out.contains("Epic T-1 \"Big\""), "{out}");
+    assert!(out.contains("← you"), "{out}");
+    // A flat ticket's ticket_get has no overview.
+    let Some(f) = env(json!({})) else {
+        return;
+    };
+    let out = call(&f, "ticket_get", json!({})).unwrap();
+    assert!(!out.contains("Epic T-"), "{out}");
+}
+
+// ---- epic_scope in prompts ----
+
+/// Submit sub-task `id` (T-1.n) so its reviewer starts; returns the prompts sent.
+fn submit_subtask(e: &Env, id: u32) {
+    let w = wt(e, id);
+    std::fs::write(w.join("r.txt"), "r\n").unwrap();
+    run_git(&w, &["add", "."]);
+    run_git(&w, &["commit", "-q", "-m", "work"]);
+    e.eng
+        .call(
+            &agent(e, id),
+            "ticket_submit_for_review",
+            &json!({"summary": "done"}),
+        )
+        .unwrap();
+    e.eng.idle();
+}
+
+#[test]
+fn subtask_reviewer_prompt_has_scope_block() {
+    let Some(e) = epic_env(json!({
+        "max_concurrent": 3,
+        "reviewer_enabled": true,
+        "check_command": "true",
+    })) else {
+        return;
+    };
+    submit_subtask(&e, 2);
+    let all = prompts(&e);
+    let p = all
+        .iter()
+        .find(|p| p.contains("read-only reviewer"))
+        .expect("reviewer prompt");
+    assert!(
+        p.contains("This is T-1.1, a sub-task of epic T-1 \"Big\"."),
+        "{p}"
+    );
+    assert!(p.contains("call `epic_overview`"), "{p}");
+    assert!(p.contains("T-1.2  Part B"), "{p}");
+    assert!(p.contains("← you"), "{p}");
+    // The ticket agent's first prompt carries it too.
+    let first = all
+        .iter()
+        .find(|p| p.contains("Your single goal is ticket T-1.1"))
+        .expect("agent prompt");
+    assert!(first.contains("a sub-task of epic T-1"), "{first}");
+}
+
+#[test]
+fn custom_reviewer_template_gets_scope_appended() {
+    let Some(e) = epic_env(json!({
+        "max_concurrent": 3,
+        "reviewer_enabled": true,
+        "check_command": "true",
+        "reviewer_prompt": "Review {{label}} please.",
+    })) else {
+        return;
+    };
+    submit_subtask(&e, 2);
+    let p = prompts(&e)
+        .into_iter()
+        .find(|p| p.starts_with("Review T-1.1 please."))
+        .expect("reviewer prompt");
+    assert!(p.contains("a sub-task of epic T-1 \"Big\""), "{p}");
+    assert!(p.contains("Epic T-1 \"Big\""), "{p}");
+}
+
+#[test]
+fn flat_ticket_prompt_has_no_scope_block() {
+    let Some(e) = env(json!({"reviewer_enabled": true, "check_command": "true"})) else {
+        return;
+    };
+    commit_file(&e, "w.txt");
+    call(&e, "ticket_submit_for_review", json!({"summary": "done"})).unwrap();
+    e.eng.idle();
+    let all = prompts(&e);
+    assert!(
+        all.iter().any(|p| p.contains("read-only reviewer")),
+        "{all:?}"
+    );
+    for p in &all {
+        assert!(!p.contains("epic_overview") && !p.contains("{{"), "{p}");
+    }
+}

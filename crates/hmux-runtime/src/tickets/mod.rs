@@ -13,6 +13,7 @@ pub mod git;
 pub mod host;
 pub mod machine;
 pub mod merge;
+pub mod overview;
 pub mod prompt;
 pub mod reconcile;
 pub mod review;

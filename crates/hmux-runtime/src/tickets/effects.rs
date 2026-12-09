@@ -45,6 +45,7 @@ pub(super) fn vars(
         screenshots: t.screenshots.clone(),
         subtasks: String::new(),
         parent: String::new(),
+        epic_scope: String::new(),
         extra: Vec::new(),
     }
 }
@@ -337,7 +338,7 @@ impl TicketEngine {
 
     /// Fill `{{subtasks}}` (an epic's children) and `{{parent}}` (a sub-task's
     /// epic). Flat tickets get neither. A failed read leaves them empty.
-    fn with_epic_vars(&self, t: &Ticket, mut v: PromptVars) -> PromptVars {
+    pub(super) fn with_epic_vars(&self, t: &Ticket, mut v: PromptVars) -> PromptVars {
         let found = self.with_db(|db| {
             Ok::<_, anyhow::Error>(match (t.kind, t.parent_id) {
                 (TicketKind::Epic, _) => (db.children(&t.project_id, t.id)?, None),
@@ -355,6 +356,7 @@ impl TicketEngine {
                 v.parent = format!("T-{} {}: {}", p.id, p.title, p.description);
             }
         }
+        v.epic_scope = self.epic_scope(t);
         v
     }
 
@@ -634,7 +636,7 @@ impl TicketEngine {
             &cfg.prompt_template
         };
         let v = self.with_epic_vars(&ticket, vars(&ticket, Some(&run), &cfg, "", ""));
-        let text = prompt::render(first, &v);
+        let text = prompt::render_scoped(first, &v);
         // The owner's screenshots ride along as images on the first prompt.
         self.host()
             .prompt(&run.agent_id, &text, &ticket.screenshots)
