@@ -295,8 +295,8 @@ export class BoardComponent implements OnInit {
   protected readonly selected = computed(() => this.board()?.tickets.find((t) => t.id === this.selectedId()) ?? null);
   protected readonly draft = computed(() => this.svc.draft(this.workspaceId()));
   protected readonly formOpen = computed(() => this.draft().open);
-  protected readonly creating = signal(false);
-  protected readonly createError = signal('');
+  protected readonly creating = this.svc.draftBusy;
+  protected readonly createError = this.svc.draftError;
   protected readonly initing = signal(false);
   protected readonly initError = signal('');
 
@@ -407,45 +407,19 @@ export class BoardComponent implements OnInit {
 
   /** Cancel or finish: the draft is discarded. */
   protected resetForm(): void {
-    this.createError.set('');
-    this.svc.clearDraft(this.workspaceId());
+    this.svc.discardDraft(this.workspaceId());
   }
 
-  protected async create(draft = false): Promise<void> {
-    const d = this.draft();
-    if (!d.title.trim() || this.creating()) return;
-    this.creating.set(true);
-    this.createError.set('');
-    try {
-      await this.svc.create(d.title, d.description, d.acceptance, d.screenshots, draft, d.epic ? 'epic' : 'task');
-      this.resetForm();
-    } catch (e) {
-      this.createError.set(errText(e));
-    } finally {
-      this.creating.set(false);
-    }
+  protected create(draft = false): Promise<boolean> {
+    return this.svc.submitDraft(this.workspaceId(), draft);
   }
 
   /** The ticket just made from New ticket → Plan with AI: its quick look opens with the chat. */
-  protected readonly planFor = signal<number | null>(null);
+  protected readonly planFor = this.svc.planFor;
 
   /** New ticket → Plan with AI: save it as a draft, then open it with its planning chat. */
-  protected async planWithAi(): Promise<void> {
-    const d = this.draft();
-    if (!d.title.trim() || this.creating()) return;
-    this.creating.set(true);
-    this.createError.set('');
-    try {
-      const t = await this.api.ticketCreate(this.workspaceId(), d.title.trim(), d.description, d.acceptance, d.screenshots, true, d.epic ? 'epic' : 'task');
-      this.resetForm();
-      this.planFor.set(t.id);
-      await this.svc.refetch();
-      this.svc.select(this.workspaceId(), t.id);
-    } catch (e) {
-      this.createError.set(errText(e));
-    } finally {
-      this.creating.set(false);
-    }
+  protected planWithAi(): Promise<boolean> {
+    return this.svc.planDraft(this.workspaceId());
   }
 
   /** Make the project folder a git repo (after a native confirm); the board then refetches. */

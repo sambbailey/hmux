@@ -404,7 +404,7 @@ describe('BoardComponent', () => {
         ...chatApi(),
       });
       await open(el, fixture);
-      (el.querySelector('hmx-ticket-draft .qc-action:nth-child(2)') as HTMLButtonElement).click();
+      (el.querySelector('hmx-ticket-draft .qc-action:nth-of-type(2)') as HTMLButtonElement).click();
       for (let i = 0; i < 4; i++) {
         await fixture.whenStable();
         await new Promise((r) => setTimeout(r));
@@ -424,7 +424,7 @@ describe('BoardComponent', () => {
         ticketPlanOpen: vi.fn(async () => 'pl'),
       });
       await open(el, fixture);
-      (el.querySelector('hmx-ticket-draft .qc-action:nth-child(2)') as HTMLButtonElement).click();
+      (el.querySelector('hmx-ticket-draft .qc-action:nth-of-type(2)') as HTMLButtonElement).click();
       await fixture.whenStable();
       fixture.detectChanges();
       expect((api as any).ticketPlanOpen).not.toHaveBeenCalled();

@@ -512,7 +512,21 @@
     }
   </main>
   @if (paletteOpen()) {
-    <hmx-command-palette [items]="paletteItems()" (close)="paletteOpen.set(false)" />
+    <hmx-command-palette [items]="paletteItems()" [capture]="paletteCapture()" (close)="closePalette()">
+      @if (paletteCapture() && workspace(); as w) {
+        @let d = boardSvc.draft(w.id);
+        <hmx-ticket-draft
+          [title]="d.title" (titleChange)="boardSvc.patchDraft(w.id, { title: $event })"
+          [description]="d.description" (descriptionChange)="boardSvc.patchDraft(w.id, { description: $event })"
+          [acceptance]="d.acceptance" (acceptanceChange)="boardSvc.patchDraft(w.id, { acceptance: $event })"
+          [epic]="d.epic" (epicChange)="boardSvc.patchDraft(w.id, { epic: $event })"
+          [screenshots]="d.screenshots" (screenshotsChange)="boardSvc.patchDraft(w.id, { screenshots: $event })"
+          [expanded]="true" [collapsible]="false" [embedded]="true" (dismiss)="closePalette()"
+          [creating]="boardSvc.draftBusy()" [error]="boardSvc.draftError()"
+          (create)="captureCreate(w.id, false)" (saveDraft)="captureCreate(w.id, true)" (planWithAi)="capturePlan(w.id)" (cancel)="captureDiscard(w.id)"
+        />
+      }
+    </hmx-command-palette>
   }
 }
 <div class="toast-stack" role="status" aria-live="polite">
