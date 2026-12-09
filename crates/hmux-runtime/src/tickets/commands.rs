@@ -772,6 +772,23 @@ pub struct OpenAskDto {
     pub approval: bool,
 }
 
+/// The file an agent's question points at, as an absolute path inside the
+/// ticket's worktree. Refuses anything that resolves outside it.
+pub fn ticket_file_path(eng: &TicketEngine, project: &str, id: u32, file: &str) -> Result<PathBuf> {
+    let run = eng
+        .with_db(|db| db.active_run(project, id))?
+        .ok_or_else(|| anyhow!("T-{id} has no running work"))?;
+    let root = run.worktree_path.canonicalize()?;
+    let path = root
+        .join(file.trim())
+        .canonicalize()
+        .map_err(|_| anyhow!("no such file: {file}"))?;
+    if !path.starts_with(&root) {
+        bail!("{file} is outside the ticket's worktree");
+    }
+    Ok(path)
+}
+
 /// `agent_id`'s open question, if its ticket is blocked on one.
 pub fn ticket_open_ask(eng: &TicketEngine, agent_id: &str) -> Result<Option<OpenAskDto>> {
     eng.with_db(|db| {

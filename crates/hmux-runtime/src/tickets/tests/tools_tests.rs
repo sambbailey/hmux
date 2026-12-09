@@ -372,6 +372,16 @@ fn ask_extras_reach_the_open_ask() {
     assert_eq!(a.file.as_deref(), Some("docs/m.html"));
     assert!(a.approval);
     assert_eq!((a.workspace_id.as_str(), a.id), (P, 1));
+    let wt = e.eng.detail(P, 1).unwrap().run.unwrap().worktree_path;
+    std::fs::write(wt.join("m.html"), "x").unwrap();
+    let ok = crate::tickets::commands::ticket_file_path(&e.eng, P, 1, "m.html").unwrap();
+    assert_eq!(ok, wt.canonicalize().unwrap().join("m.html"));
+    for bad in ["../outside.txt", "/etc/passwd", "missing.html"] {
+        assert!(
+            crate::tickets::commands::ticket_file_path(&e.eng, P, 1, bad).is_err(),
+            "{bad}"
+        );
+    }
     e.eng.answer(P, 1, "yes").unwrap();
     assert_eq!(h.join().unwrap().unwrap(), "yes");
     assert_eq!(

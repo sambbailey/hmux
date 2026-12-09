@@ -177,6 +177,28 @@ pub fn ticket_open_ask(
     api::ticket_open_ask(&TauriHost(app), api::AgentArgs { agent_id })
 }
 
+/// Open the file a question points at (a mock, a doc) in its default app.
+#[tauri::command(async)]
+pub fn ticket_open_file(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+    file: String,
+) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let path = api::ticket_file_path(
+        &TauriHost(app.clone()),
+        api::TicketFileArgs {
+            workspace_id,
+            id,
+            file,
+        },
+    )?;
+    app.opener()
+        .open_path(path.to_string_lossy(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command(async)]
 pub fn ticket_resume(
     app: AppHandle,
