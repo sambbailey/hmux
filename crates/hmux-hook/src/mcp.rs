@@ -114,9 +114,12 @@ fn ticket_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ticket_ask",
-            "description": "Ask the user a question you cannot settle yourself and wait for the answer. If no answer comes in time, end your turn; the answer arrives later as a message.",
+            "description": "Ask the user a question you cannot settle yourself and wait for the answer. The question is ONE short line the user reads at a glance on the board card; put everything else in detail. Use approval for a yes/no sign-off (the user gets Approve and Request changes buttons). If no answer comes in time, end your turn; the answer arrives later as a message.",
             "inputSchema": {"type": "object", "properties": {
-                "question": {"type": "string", "description": "The question."}
+                "question": {"type": "string", "description": "One short line, e.g. \"Approve the tab-strip mock?\". No background here."},
+                "detail": {"type": "string", "description": "Optional background, shown folded away under Details."},
+                "file": {"type": "string", "description": "Optional path to a file the question is about (a mock, a doc); the user gets an Open button."},
+                "approval": {"type": "boolean", "description": "True when the user is approving something: shows Approve / Request changes instead of a text box."}
             }, "required": ["question"]}
         }),
         json!({

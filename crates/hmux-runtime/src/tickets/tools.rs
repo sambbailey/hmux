@@ -126,7 +126,7 @@ impl TicketEngine {
         match tool {
             "ticket_get" => self.tool_get(run),
             "ticket_progress" => self.tool_progress(run, arg(args, "text")),
-            "ticket_ask" => self.tool_ask(run, arg(args, "question")),
+            "ticket_ask" => self.tool_ask(run, args),
             "ticket_submit_for_review" => self.tool_submit(run, arg(args, "summary")),
             "ticket_create" => self.tool_create(run, args),
             "ticket_step_done" | "ticket_plan_change" if !self.plan_approved(run) => {
@@ -790,7 +790,10 @@ impl TicketEngine {
         })
         .map_err(|e| e.to_string())?;
         self.host().board_changed(project);
-        let res = self.tool_ask(run, &format!("Plan change for step {n}: {reason}"));
+        let res = self.tool_ask(
+            run,
+            &json!({"question": format!("Plan change for step {n}: {reason}")}),
+        );
         if res.is_err() {
             let _ = self.clear_plan_change(project, id);
         }
@@ -859,11 +862,26 @@ impl TicketEngine {
         Ok(msg)
     }
 
-    fn tool_ask(&self, run: &Run, question: &str) -> Result<String, String> {
-        let question = question.trim();
-        if question.is_empty() {
+    fn tool_ask(&self, run: &Run, args: &Value) -> Result<String, String> {
+        // The question is one line; anything after its first line is detail.
+        let raw = arg(args, "question").trim();
+        if raw.is_empty() {
             return Err("ticket_ask needs a question".into());
         }
+        let (question, spill) = raw.split_once('\n').unwrap_or((raw, ""));
+        let question = question.trim();
+        let detail = [spill.trim(), arg(args, "detail").trim()]
+            .iter()
+            .filter(|d| !d.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let detail = (!detail.is_empty()).then_some(detail);
+        let file = Some(arg(args, "file").trim().to_string()).filter(|f| !f.is_empty());
+        let approval = args
+            .get("approval")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let (project, id) = (run.project_id.clone(), run.ticket_id);
         let key = run.id;
         let cfg = snapshot(run).unwrap_or_default();
@@ -883,6 +901,9 @@ impl TicketEngine {
             id,
             Input::Ask {
                 question: question.to_string(),
+                detail,
+                file,
+                approval,
             },
         ) {
             Ok(t) => {

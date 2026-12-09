@@ -346,6 +346,40 @@ fn ask_blocks_until_answer() {
     );
 }
 
+#[test]
+fn ask_extras_reach_the_open_ask() {
+    let Some(e) = env(json!({})) else { return };
+    assert_eq!(
+        crate::tickets::commands::ticket_open_ask(&e.eng, AGENT).unwrap(),
+        None
+    );
+    let eng = e.eng.clone();
+    let h = std::thread::spawn(move || {
+        eng.call(
+            AGENT,
+            "ticket_ask",
+            &json!({"question": "Approve the mock?\nLong background", "detail": "More", "file": "docs/m.html", "approval": true}),
+        )
+    });
+    wait_until("blocked on ask", || {
+        ticket(&e, 1).state == TicketState::Blocked
+    });
+    let a = crate::tickets::commands::ticket_open_ask(&e.eng, AGENT)
+        .unwrap()
+        .unwrap();
+    assert_eq!(a.question, "Approve the mock?");
+    assert_eq!(a.detail.as_deref(), Some("Long background\n\nMore"));
+    assert_eq!(a.file.as_deref(), Some("docs/m.html"));
+    assert!(a.approval);
+    assert_eq!((a.workspace_id.as_str(), a.id), (P, 1));
+    e.eng.answer(P, 1, "yes").unwrap();
+    assert_eq!(h.join().unwrap().unwrap(), "yes");
+    assert_eq!(
+        crate::tickets::commands::ticket_open_ask(&e.eng, AGENT).unwrap(),
+        None
+    );
+}
+
 fn model_switches(e: &Env) -> Vec<String> {
     e.host
         .calls()

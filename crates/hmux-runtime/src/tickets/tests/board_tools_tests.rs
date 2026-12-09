@@ -311,6 +311,9 @@ fn board_list_groups_by_column_with_flags() {
             2,
             Input::Ask {
                 question: "Which?".into(),
+                detail: None,
+                file: None,
+                approval: false,
             },
         )
         .unwrap();
@@ -339,6 +342,9 @@ fn board_get_includes_open_question_verbatim() {
             1,
             Input::Ask {
                 question: "Use Postgres?".into(),
+                detail: None,
+                file: None,
+                approval: false,
             },
         )
         .unwrap();
@@ -408,6 +414,9 @@ fn board_answer_delivers_to_open_question() {
             1,
             Input::Ask {
                 question: "Use Postgres?".into(),
+                detail: None,
+                file: None,
+                approval: false,
             },
         )
         .unwrap();
@@ -669,6 +678,9 @@ fn resume_allowed_with_note() {
             1,
             Input::Ask {
                 question: "Which?".into(),
+                detail: None,
+                file: None,
+                approval: false,
             },
         )
         .unwrap();

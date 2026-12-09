@@ -170,6 +170,14 @@ pub fn ticket_answer(
 }
 
 #[tauri::command(async)]
+pub fn ticket_open_ask(
+    app: AppHandle,
+    agent_id: String,
+) -> Result<Option<hmux_runtime::tickets::commands::OpenAskDto>, String> {
+    api::ticket_open_ask(&TauriHost(app), api::AgentArgs { agent_id })
+}
+
+#[tauri::command(async)]
 pub fn ticket_resume(
     app: AppHandle,
     workspace_id: String,

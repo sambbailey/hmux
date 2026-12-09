@@ -760,6 +760,66 @@ pub fn ticket_answer(eng: &TicketEngine, project: &str, id: u32, text: &str) -> 
     eng.answer(project, id, text)
 }
 
+/// The `ticket_ask` an agent is waiting on, for its own tab.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenAskDto {
+    pub workspace_id: String,
+    pub id: u32,
+    pub question: String,
+    pub detail: Option<String>,
+    pub file: Option<String>,
+    pub approval: bool,
+}
+
+/// `agent_id`'s open question, if its ticket is blocked on one.
+pub fn ticket_open_ask(eng: &TicketEngine, agent_id: &str) -> Result<Option<OpenAskDto>> {
+    eng.with_db(|db| {
+        let Some(run) = db.run_by_agent(agent_id)? else {
+            return Ok(None);
+        };
+        let Some(t) = db.ticket(&run.project_id, run.ticket_id)? else {
+            return Ok(None);
+        };
+        let asking = t.state == TicketState::Blocked
+            && t.blocked_reason.as_deref().map(block_kind) == Some(BLOCK_ASK);
+        if !asking {
+            return Ok(None);
+        }
+        let events = db.events(&run.project_id, run.ticket_id)?;
+        let payload = events
+            .iter()
+            .rev()
+            .find(|e| e.kind == "ask")
+            .map(|e| &e.payload);
+        let text = |k: &str| {
+            payload
+                .and_then(|p| p.get(k))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        let question = text("question")
+            .or_else(|| {
+                t.blocked_reason
+                    .as_deref()
+                    .and_then(|r| r.split_once(':'))
+                    .map(|(_, d)| d.trim().to_string())
+            })
+            .unwrap_or_default();
+        Ok(Some(OpenAskDto {
+            workspace_id: run.project_id.clone(),
+            id: t.id,
+            question,
+            detail: text("detail"),
+            file: text("file"),
+            approval: payload
+                .and_then(|p| p.get("approval"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }))
+    })
+}
+
 /// Approve the open plan change: the step becomes the agent's proposal and
 /// the agent's `ticket_plan_change` call is answered.
 pub fn ticket_plan_change_approve(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
