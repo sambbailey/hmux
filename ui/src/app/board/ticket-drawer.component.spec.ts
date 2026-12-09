@@ -514,6 +514,14 @@ describe('TicketDrawerComponent', () => {
     expect(popped).toEqual([]);
   });
 
+  it('a Backlog ticket with no description says so in one quiet line', async () => {
+    const { el } = await setup(ticket({ state: 'backlog', description: '', agentId: null, branch: null }));
+    expect(el.querySelector('.desc-empty')?.textContent?.trim()).toBe('No description yet.');
+    TestBed.resetTestingModule();
+    const started = await setup(ticket({ description: '' }));
+    expect(started.el.querySelector('.desc-empty')).toBeNull();
+  });
+
   describe('plan with AI', () => {
     @Component({ selector: 'hmx-plan-panel', template: '' })
     class StubPanel {

@@ -247,6 +247,8 @@ export function stateLabel(state: string): string {
             <h3 class="sec-title">Description</h3>
             <div class="desc" [innerHTML]="html()"></div>
           </section>
+        } @else if (isBacklog()) {
+          <p class="desc-empty muted">No description yet.</p>
         }
         @if (ticket().acceptance.trim()) {
           <section>

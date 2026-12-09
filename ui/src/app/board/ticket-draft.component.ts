@@ -1,5 +1,5 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRender, effect, inject, input, model, output, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRender, computed, effect, inject, input, model, output, signal, untracked } from '@angular/core';
 import { HmuxApi } from '../api.service';
 import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
 
@@ -22,58 +22,69 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
     '(keydown.control.enter)': 'onCreate($event)',
     '(keydown.meta.j)': 'onPlanKey($event)',
     '(keydown.control.j)': 'onPlanKey($event)',
+    '(keydown.meta.e)': 'onEpicKey($event)',
+    '(keydown.control.e)': 'onEpicKey($event)',
     '[class.full]': 'expanded()',
   },
   template: `
     @if (expanded()) {
-      <div class="hmx-modal-backdrop draft-full" role="dialog" aria-modal="true" aria-label="New ticket">
-        <div class="hmx-modal sheet">
-          <div class="bar">
-            <span class="label">New ticket · Backlog</span>
-            @if (collapsible()) {
-              <button type="button" class="icon collapse" aria-label="Collapse to card" title="Collapse (Esc)" (click)="setExpanded(false)">
-                <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v4h4M6 14v-4H2M10 6l4-4M6 10l-4 4" /></svg>
-              </button>
-            } @else {
-              <button type="button" class="icon dismiss" aria-label="Close (keeps what you typed)" title="Close (Esc)" (click)="dismiss.emit()">
-                <svg viewBox="0 0 10 10" width="11" height="11" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-              </button>
-            }
-          </div>
-          <div class="cols">
-            <div class="main">
-              <input class="d-title big" type="text" placeholder="Title" aria-label="Title" autocomplete="off" spellcheck="false"
-                [value]="title()" (input)="title.set($any($event.target).value)" (keydown.enter)="onCreate($event)" />
-              <label class="field">Description
-                <textarea class="d-desc grow" placeholder="What should the agent do? Write as much as you know." spellcheck="false"
-                  [value]="description()" (input)="description.set($any($event.target).value)"></textarea>
-              </label>
-              <label class="field">{{ epic() ? 'Done when (whole epic)' : 'Acceptance' }}
-                <textarea class="d-acc" rows="4" placeholder="- One line per thing that must be true" spellcheck="false"
-                  [value]="acceptance()" (input)="acceptance.set($any($event.target).value)"></textarea>
-              </label>
+      <div class="hmx-modal-backdrop draft-full qc-backdrop" role="dialog" aria-modal="true" aria-label="New ticket">
+        <div class="qc-wrap">
+          <div class="qc">
+            <div class="qc-title">
+              <span class="qc-tag mono">New</span>
+              <input class="d-title" type="text" placeholder="What needs doing?" aria-label="Title" autocomplete="off" spellcheck="false"
+                [value]="title()" (input)="title.set($any($event.target).value)" (keydown)="onTitleKey($event)" />
+              @if (collapsible()) {
+                <button type="button" class="icon collapse" aria-label="Collapse to card" title="Collapse (Esc)" (click)="setExpanded(false)">
+                  <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v4h4M6 14v-4H2M10 6l4-4M6 10l-4 4" /></svg>
+                </button>
+              }
             </div>
-            <aside class="rail" aria-label="Ticket options">
-              <div class="field">Type
+            @if (!details()) {
+              <div class="qc-actions" role="listbox" aria-label="What next">
+                @for (a of actions(); track a.id; let i = $index) {
+                  <button type="button" role="option" class="qc-action" [class]="'qc-action ' + a.cls" [attr.aria-selected]="i === choice()"
+                    [disabled]="a.needsTitle && (!title().trim() || creating())" (mouseenter)="choice.set(i)" (click)="run(a.id)">
+                    <span class="qc-ic" [class.claude]="a.id === 'plan'" aria-hidden="true">{{ a.icon }}</span>
+                    <span class="qc-label">{{ a.label }}</span>
+                    <span class="qc-key mono">{{ a.key }}</span>
+                  </button>
+                }
+              </div>
+            } @else {
+              <div class="qc-details">
+                <label class="qc-field">Description
+                  <textarea class="d-desc" rows="3" placeholder="Markdown works. Paste a screenshot here." spellcheck="false"
+                    [value]="description()" (input)="description.set($any($event.target).value)"></textarea>
+                </label>
+                @if (screenshots().length) { <ng-container [ngTemplateOutlet]="shots" /> }
+                <label class="qc-field">{{ epic() ? 'Done when (whole epic)' : 'Done when' }}
+                  <textarea class="d-acc" rows="2" placeholder="- One line per thing that must be true" spellcheck="false"
+                    [value]="acceptance()" (input)="acceptance.set($any($event.target).value)"></textarea>
+                </label>
+              </div>
+              <div class="qc-foot">
                 <div class="d-type seg" role="group" aria-label="Type">
                   <button type="button" [attr.aria-pressed]="!epic()" (click)="epic.set(false)">Task</button>
                   <button type="button" [attr.aria-pressed]="epic()" (click)="epic.set(true)">Epic</button>
                 </div>
-                <span class="note">Epic: split into sub-tasks, run by a lead.</span>
-              </div>
-              <div class="field">Screenshots <ng-container [ngTemplateOutlet]="shots" /></div>
-              <div class="plan-box">
-                <p>Not sure it's complete? Claude reads it and the code, asks what's missing and fills the gaps with you.</p>
+                <button type="button" class="qc-ib" aria-label="Add screenshots" title="Add screenshots (or paste)" (click)="pick()"><svg width="13" height="13" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.25" y="1.75" width="9.5" height="8.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.1"/><circle cx="4.2" cy="4.6" r="0.9" fill="currentColor"/><path d="M1.6 9.2 4.6 6.6l2 1.7 1.6-1.3 2.3 2" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg></button>
+                <button type="button" class="qc-ghost d-cancel" (click)="cancel.emit()">Discard</button>
+                <span class="qc-spacer"></span>
+                <button type="button" class="qc-ghost d-save-draft" title="Save as a draft: not started until you mark it ready" [disabled]="!title().trim() || creating()" (click)="saveDraft.emit()">Save draft</button>
                 <button type="button" class="hmx-plan-btn" title="Plan with AI (⌘J): saves a draft and opens the chat" [disabled]="!title().trim() || creating()" (click)="planWithAi.emit()"><span class="mark" aria-hidden="true">✻</span>Plan with AI</button>
+                <button type="button" class="qc-primary d-create" title="Create (⌘↵)" [disabled]="!title().trim() || creating()" (click)="create.emit()">Create</button>
               </div>
-            </aside>
+            }
           </div>
           @if (error(); as e) { <div class="d-error" role="alert">{{ e }}</div> }
-          <div class="actions foot">
-            <span class="hints"><span class="kbd">⌘↵</span> create · <span class="kbd">⌘J</span> plan with AI · <span class="kbd">Esc</span> back to the board</span>
-            <button type="button" class="btn d-cancel" (click)="cancel.emit()">Cancel</button>
-            <button type="button" class="btn d-save-draft" title="Save as a draft: not started until you mark it ready" [disabled]="!title().trim() || creating()" (click)="saveDraft.emit()">Save draft</button>
-            <button type="button" class="btn primary d-create" title="Create (⌘↵)" [disabled]="!title().trim() || creating()" (click)="create.emit()">Create</button>
+          <div class="qc-hints">
+            @if (!details()) {
+              <span class="kbd">↑↓</span> choose · <span class="kbd">↵</span> do it · <span class="kbd">⇥</span> details · <span class="kbd">Esc</span> close, keeps the text
+            } @else {
+              <span class="kbd">⌘↵</span> create · <span class="kbd">⌘J</span> plan with AI · <span class="kbd">Esc</span> close, keeps the text
+            }
           </div>
         </div>
       </div>
@@ -162,34 +173,40 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
     .d-error { margin-top: 6px; color: var(--danger); font-size: calc(12px * var(--text-scale, 1)); overflow-wrap: anywhere; }
     .hint { margin-right: auto; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
 
-    /* Expanded editor: the shared modal frame (styles.css), quick look's larger scale. */
-    .sheet { box-sizing: border-box; width: min(1080px, 100%); height: min(760px, 100%); border-radius: 20px; background: var(--pop-bg); }
-    .bar { flex: none; display: flex; align-items: center; min-height: 56px; padding: 0 14px 0 32px; border-bottom: 1px solid var(--hairline); }
-    .bar .label { font-size: calc(13px * var(--text-scale, 1)); }
-    .cols { flex: 1; min-height: 0; display: flex; }
-    .main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 20px; padding: 24px 32px; overflow-y: auto; }
-    .rail { flex: none; width: 280px; box-sizing: border-box; display: flex; flex-direction: column; gap: 22px; padding: 24px 22px; border-left: 1px solid var(--hairline); overflow-y: auto; }
-    .big { padding: 6px 0 14px; font-size: calc(25px * var(--text-scale, 1)); font-weight: 600; border-bottom: 1px solid var(--hairline); border-radius: 0; }
-    .field { display: flex; flex-direction: column; gap: 8px; color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
-    .field textarea {
-      padding: 12px 14px; color: var(--text); background: var(--input-bg); border: 1px solid var(--hairline); border-radius: 12px;
-      font-size: calc(14.5px * var(--text-scale, 1)); line-height: 1.55; resize: vertical;
-    }
-    .field textarea:focus { border-color: var(--focus-border); }
-    .grow { flex: 1; min-height: 160px; }
-    .seg { display: flex; gap: 2px; padding: 3px; border-radius: 12px; background: var(--input-bg); border: 1px solid var(--hairline); }
-    .seg button { flex: 1; height: 32px; border: 0; border-radius: 9px; background: transparent; color: var(--text-3); font-size: calc(13.5px * var(--text-scale, 1)); }
+    /* Expanded: the quick capture bar near the top of the screen; Tab grows it into the details. */
+    .qc-backdrop { place-items: start center; padding-top: 12vh; }
+    .qc-wrap { width: min(680px, 100%); display: flex; flex-direction: column; gap: 10px; animation: hmx-pop-in 160ms var(--ease); }
+    .qc { background: var(--pop-bg); border: 1px solid var(--field-border); border-radius: 16px; box-shadow: var(--shadow-pop); overflow: hidden; }
+    .qc-title { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 0 18px; }
+    .qc-tag { flex: none; padding: 3px 7px; border-radius: 6px; background: var(--selected); color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
+    .qc-title .d-title { flex: 1; padding: 0; font-size: calc(17px * var(--text-scale, 1)); }
+    .qc-actions { display: flex; flex-direction: column; padding: 8px; border-top: 1px solid var(--hairline); }
+    .qc-action { display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: var(--text-2); font-size: calc(13.5px * var(--text-scale, 1)); text-align: left; }
+    .qc-action[aria-selected='true'] { background: var(--selected); color: var(--text); }
+    .qc-action:disabled { opacity: 0.45; }
+    .qc-ic { width: 16px; text-align: center; color: var(--text-3); }
+    .qc-ic.claude { color: var(--brand-claude); }
+    .qc-label { flex: 1; }
+    .qc-key { color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
+    .qc-details { display: flex; flex-direction: column; gap: 14px; padding: 16px 18px 14px; border-top: 1px solid var(--hairline); }
+    .qc-field { display: flex; flex-direction: column; gap: 6px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
+    .qc-field textarea { padding: 0; color: var(--text); font-size: calc(14.5px * var(--text-scale, 1)); line-height: 1.6; field-sizing: content; min-height: 3lh; }
+    .qc-field .d-acc { min-height: 2lh; }
+    .qc-foot { display: flex; align-items: center; gap: 6px; padding: 10px 12px 10px 14px; border-top: 1px solid var(--hairline); }
+    .qc-spacer { flex: 1; }
+    .seg { display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--input-bg); border: 1px solid var(--hairline); }
+    .seg button { height: 24px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; color: var(--text-3); font-size: calc(12.5px * var(--text-scale, 1)); }
     .seg button[aria-pressed='true'] { background: var(--selected); color: var(--text); }
-    .note { font-size: calc(12.5px * var(--text-scale, 1)); line-height: 1.4; }
-    .plan-box { margin-top: auto; display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 14px; background: var(--surface); }
-    .plan-box p { margin: 0; color: var(--text-2); font-size: calc(13px * var(--text-scale, 1)); line-height: 1.5; }
-    .plan-box .hmx-plan-btn { height: 32px; }
-    .foot { flex: none; min-height: 64px; margin: 0; padding: 0 24px 0 32px; gap: 10px; border-top: 1px solid var(--hairline); }
-    .foot .btn { min-height: 30px; padding: 0 14px; border-radius: 8px; font-size: calc(13px * var(--text-scale, 1)); }
-    .hints { margin-right: auto; color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
-    .kbd { font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); background: var(--selected); border-radius: 6px; padding: 2px 6px; }
-    .sheet > .d-error { margin: 0 32px 12px; }
-
+    .qc-ib { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text-3); }
+    .qc-ghost { height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
+    .qc-ghost:hover:not(:disabled), .qc-ib:hover { background: var(--hover); color: var(--text); }
+    .qc-ghost:disabled { opacity: 0.4; }
+    .qc-primary { height: 30px; padding: 0 14px; border: 0; border-radius: 8px; background: var(--primary-bg); color: var(--primary-fg); font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; }
+    .qc-primary:disabled { opacity: 0.4; }
+    .qc-hints { display: flex; justify-content: center; align-items: center; gap: 5px; color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
+    .kbd { font-family: var(--font-mono); font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-2); background: var(--selected); border-radius: 5px; padding: 1px 6px; }
+    .qc-details .shots { margin: 0; }
+    .qc-wrap > .d-error { margin: 0 6px; }
     .shots { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
     .field .shots { margin-top: 0; }
     .shot { position: relative; width: 56px; height: 40px; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; background: var(--hover); }
@@ -241,6 +258,60 @@ export class TicketDraftComponent {
   /** Save as a draft and open it with its planning chat (expanded view only). */
   readonly planWithAi = output<void>();
 
+  /** Whether the bar shows the description and done-when (after Tab, or when they already have text). */
+  protected readonly details = signal(false);
+  /** The highlighted row in the title-only bar. */
+  protected readonly choice = signal(0);
+  protected readonly actions = computed(() => [
+    { id: 'create', label: 'Create in Backlog', icon: '↵', key: '↵', needsTitle: true, cls: 'd-create' },
+    { id: 'plan', label: 'Plan with AI first', icon: '✻', key: '⌘J', needsTitle: true, cls: '' },
+    { id: 'details', label: 'Add description and done when', icon: '≡', key: '⇥', needsTitle: false, cls: 'add-details' },
+    { id: 'epic', label: this.epic() ? 'Make it a task' : 'Make it an epic', icon: '◇', key: '⌘E', needsTitle: false, cls: '' },
+    { id: 'draft', label: 'Save as draft', icon: '◌', key: '', needsTitle: true, cls: 'd-save-draft' },
+    { id: 'discard', label: 'Discard', icon: '×', key: '', needsTitle: false, cls: 'd-cancel' },
+  ]);
+
+  protected run(id: string): void {
+    const titled = !!this.title().trim() && !this.creating();
+    if (id === 'create' && titled) this.create.emit();
+    else if (id === 'plan' && titled) this.planWithAi.emit();
+    else if (id === 'details') this.openDetails();
+    else if (id === 'epic') this.epic.set(!this.epic());
+    else if (id === 'draft' && titled) this.saveDraft.emit();
+    else if (id === 'discard') this.cancel.emit();
+  }
+
+  protected openDetails(): void {
+    this.details.set(true);
+    afterNextRender(() => this.host.nativeElement.querySelector<HTMLTextAreaElement>('.d-desc')?.focus(), { injector: this.injector });
+  }
+
+  /** In the title: ↑↓ pick a row, ↵ runs it, ⇥ grows the bar into the details. */
+  protected onTitleKey(e: KeyboardEvent): void {
+    if (!this.expanded()) return;
+    if (this.details()) {
+      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) this.onCreate(e);
+      return;
+    }
+    const n = this.actions().length;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      this.choice.set(Math.min(n - 1, Math.max(0, this.choice() + (e.key === 'ArrowDown' ? 1 : -1))));
+    } else if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault();
+      this.run(this.actions()[this.choice()].id);
+    } else if (e.key === 'Tab' && !e.shiftKey) {
+      e.preventDefault();
+      this.openDetails();
+    }
+  }
+
+  protected onEpicKey(e: Event): void {
+    if (!this.expanded()) return;
+    e.preventDefault();
+    this.epic.set(!this.epic());
+  }
+
   protected onPlanKey(e: Event): void {
     if (!this.expanded() || !this.title().trim() || this.creating()) return;
     e.preventDefault();
@@ -249,6 +320,10 @@ export class TicketDraftComponent {
 
   constructor() {
     afterNextRender(() => this.focusTitle());
+    // Details that already exist, or arrive by drop or paste, open the details part (it never folds back).
+    effect(() => {
+      if (this.description().trim() || this.acceptance().trim() || this.screenshots().length) untracked(() => this.details.set(true));
+    });
     effect(() => {
       const paths = this.screenshots();
       untracked(() => this.loadPreviews(paths));
