@@ -79,7 +79,7 @@ const GROUPS: Group[] = [
   {
     title: 'Planner',
     fields: [
-      { key: 'planner_model', label: 'Planner: model', note: 'The Claude that plans a Backlog ticket with you. Default Opus 5.5; clearing it goes back to Opus 5.5.', kind: 'select', options: MODEL_OPTIONS },
+      { key: 'planner_model', label: 'Planner: model', note: 'The Claude that plans a Backlog ticket with you. Defaults to Opus 5.5. Not set uses the app’s Claude default.', kind: 'select', options: MODEL_OPTIONS },
       { key: 'planner_effort', label: 'Planner: effort', kind: 'select', options: EFFORT_OPTIONS },
     ],
   },
