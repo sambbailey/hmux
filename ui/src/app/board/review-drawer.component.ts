@@ -29,7 +29,8 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
     <div class="hero">
       <h2 class="title">{{ ticket().title }}</h2>
     </div>
-    <div class="body">
+    <div class="cols">
+    <div class="body main">
       @if (parent(); as p) {
         <div class="muted">Part of <button type="button" class="link mono" (click)="openTicket.emit(p.id)">T-{{ p.id }} {{ p.title }}</button></div>
       }
@@ -117,11 +118,21 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
         <div class="error" role="alert">{{ e }}</div>
       }
     </div>
-    <footer class="foot">
+    <aside class="rail" aria-label="Details">
+      <div class="field"><span class="fk">Status</span><span class="fv">Review</span></div>
+      @if (ticket().branch; as b) {
+        <div class="field"><span class="fk">Branch</span><span class="fv mono" [title]="b">{{ b }}</span></div>
+      }
+      @if (ticket().diffStat; as d) {
+        <div class="field"><span class="fk">Changes</span><span class="fv mono">{{ d[0] }} {{ d[0] === 1 ? 'file' : 'files' }} <span class="add">+{{ d[1] }}</span> <span class="del">−{{ d[2] }}</span></span></div>
+      }
+      @if (check(); as c) {
+        <div class="field"><span class="fk">Checks</span><span class="fv" [class.bad]="c.timedOut || c.exitCode !== 0">{{ c.timedOut ? 'Timed out' : c.exitCode === 0 ? 'Passed' : 'Failed' }}</span></div>
+      }
+    <footer class="foot rail-actions">
       @if (ticket().agentId) {
         <button type="button" class="btn" (click)="openTab.emit(ticket().agentId!)">Open tab</button>
       }
-      <span class="spacer"></span>
       @if (conflicts().length) {
         <span class="muted conflicts" [title]="conflicts().join('\n')">Conflicts with {{ ticket().baseBranch || 'the base branch' }}: {{ conflicts().join(', ') }}</span>
       } @else if (ticket().behindBase) {
@@ -143,6 +154,8 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
         }
       }
     </footer>
+    </aside>
+    </div>
     @if (layout() === 'modal') {
       <footer class="hints"><span class="kbd">Esc</span> close · <span class="kbd">← →</span> prev / next · <span class="kbd">⌘↵</span> open in tab</footer>
     }

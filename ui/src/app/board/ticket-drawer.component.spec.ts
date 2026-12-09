@@ -471,4 +471,29 @@ describe('TicketDrawerComponent', () => {
       expect(el.querySelector('button[aria-label="Open in tab"]')).toBeNull();
     });
   });
+
+  describe('field rail', () => {
+    const labels = (el: HTMLElement) => [...el.querySelectorAll('.rail .fk')].map((n) => n.textContent?.trim());
+    const value = (el: HTMLElement, k: string) => [...el.querySelectorAll('.rail .field')].find((f) => f.querySelector('.fk')?.textContent?.trim() === k)?.querySelector('.fv')?.textContent?.replace(/\s+/g, ' ').trim();
+
+    it('lists Status, Agent, Branch, Changes and Time for a running ticket', async () => {
+      const { el } = await setup(ticket({ branch: 'ticket/142-drag', diffStat: [6, 214, 38], agentId: 'a1' }));
+      expect(labels(el)).toEqual(['Status', 'Agent', 'Branch', 'Changes', 'Time']);
+      expect(value(el, 'Status')).toBe('In progress');
+      expect(value(el, 'Branch')).toBe('ticket/142-drag');
+      expect(value(el, 'Changes')).toContain('+214');
+      expect(value(el, 'Changes')).toContain('−38');
+    });
+
+    it('leaves out rows with nothing to show', async () => {
+      const { el } = await setup(ticket({ state: 'backlog', branch: null, agentId: null }));
+      expect(labels(el)).toEqual(['Status']);
+    });
+
+    it('the action buttons sit in the rail', async () => {
+      const { el } = await setup(ticket({ state: 'backlog', branch: null, agentId: null }));
+      expect(el.querySelector('.rail .rail-actions')?.textContent).toContain('Start');
+      expect(el.querySelector('.main')?.textContent).not.toContain('Start');
+    });
+  });
 });
