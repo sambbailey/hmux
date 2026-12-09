@@ -25,11 +25,9 @@ pub const SUB_READY: &str = "ready to merge";
 pub const SUB_CONFLICT: &str = "conflict";
 
 /// An epic's sub-tasks are all merged and the lead integrates (not busy: the
-/// lead is working, the owner may act). Fresh: the lead's integrate prompt may
-/// still be queued behind the turn that did the last merge.
+/// lead is working, the owner may act). Idle turn ends are nudged with the
+/// integrate prompt, with one extra nudge for the merge turn's own end.
 pub const SUB_INTEGRATING: &str = "integrating";
-/// Same, once that merge turn has ended: further idle turns are nudged.
-pub const SUB_INTEGRATING_IDLE: &str = "integrating, idle";
 
 /// Kind prefix of a stored `blocked_reason` (`"<kind>: <detail>"`).
 pub fn block_kind(reason: &str) -> &str {
@@ -54,11 +52,8 @@ pub enum Input {
         questions: usize,
         open_children: usize,
     },
-    /// Every sub-task of the epic is Done: the lead integrates. `lead_idle`:
-    /// the lead is not mid-turn, so no merge turn end is still to come.
-    SubtasksDone {
-        lead_idle: bool,
-    },
+    /// Every sub-task of the epic is Done: the lead integrates.
+    SubtasksDone,
     /// The lead merges a sub-task that is ready to merge.
     LeadMerge,
     /// The epic is being reset: its merged (Done) sub-task goes back to
@@ -146,7 +141,7 @@ impl Input {
             Input::StartEpic { .. } => "start",
             Input::TurnEnded => "turn_ended",
             Input::LeadTurnEnded { .. } => "lead_turn_ended",
-            Input::SubtasksDone { .. } => "subtasks_done",
+            Input::SubtasksDone => "subtasks_done",
             Input::LeadMerge => "lead_merge",
             Input::ResetWithEpic => "reset_with_epic",
             Input::PermissionOpened => "permission_opened",
@@ -478,10 +473,11 @@ fn turn_ended(
     run: Option<&Run>,
     cfg: &BoardConfig,
     prompt_key: &str,
+    extra_nudges: u32,
     s: &mut Step,
 ) -> &'static str {
     let nudges = run.map_or(0, |r| r.nudges);
-    if nudges < cfg.max_nudges {
+    if nudges < cfg.max_nudges + extra_nudges {
         if t.rebase_status.as_deref() == Some(REBASE_QUEUED) {
             // The turn ended with the rebase message still waiting:
             // that is the instruction, not a generic nudge.
@@ -538,7 +534,7 @@ fn apply(
             if !in_progress || busy(t) {
                 return Ok("");
             }
-            Ok(turn_ended(t, run, cfg, "nudge_prompt", s))
+            Ok(turn_ended(t, run, cfg, "nudge_prompt", 0, s))
         }
         Input::LeadTurnEnded {
             ready,
@@ -553,17 +549,11 @@ fn apply(
                 return Ok("");
             }
             if *open_children == 0 {
-                return Ok(match t.sub_status.as_deref() {
-                    // The turn that merged the last sub-task is ending and the
-                    // integrate prompt is still queued behind it: not idle.
-                    Some(SUB_INTEGRATING) => {
-                        s.sub_status = Some(SUB_INTEGRATING_IDLE.into());
-                        ""
-                    }
-                    Some(SUB_INTEGRATING_IDLE) => {
-                        turn_ended(t, run, cfg, "epic_integrate_prompt", s)
-                    }
-                    _ => turn_ended(t, run, cfg, "nudge_prompt", s),
+                return Ok(if t.sub_status.as_deref() == Some(SUB_INTEGRATING) {
+                    // +1: the turn that did the last merge ends too.
+                    turn_ended(t, run, cfg, "epic_integrate_prompt", 1, s)
+                } else {
+                    turn_ended(t, run, cfg, "nudge_prompt", 0, s)
                 });
             }
             // Something waits on the lead: a conflict first (it blocks every
@@ -578,9 +568,9 @@ fn apply(
                 // Waiting on sub-tasks that are still being worked: idle is fine.
                 return Ok("");
             };
-            Ok(turn_ended(t, run, cfg, key, s))
+            Ok(turn_ended(t, run, cfg, key, 0, s))
         }
-        Input::SubtasksDone { lead_idle } => {
+        Input::SubtasksDone => {
             if t.kind != TicketKind::Epic || !in_progress {
                 return Err(not_allowed(t, &input));
             }
@@ -590,15 +580,7 @@ fn apply(
             // The lead owns integration: it runs the tests on the combined
             // branch, fixes what breaks, then submits like any other agent
             // (which runs the board's checks, if any, and enters Review).
-            // Mid-turn (the lead's own merge): that turn end is not idleness.
-            s.sub_status = Some(
-                if *lead_idle {
-                    SUB_INTEGRATING_IDLE
-                } else {
-                    SUB_INTEGRATING
-                }
-                .into(),
-            );
+            s.sub_status = Some(SUB_INTEGRATING.into());
             s.run_delta.nudges = Some(0);
             s.prompt("epic_integrate_prompt", None);
             s.event("integrating", json!({}));
@@ -2841,27 +2823,26 @@ mod tests {
     }
 
     #[test]
-    fn merge_turn_end_does_not_use_up_integrate_nudge() {
+    fn merge_turn_end_nudges_with_integrate_text() {
         let mut t = epic(TicketState::InProgress);
         t.sub_status = Some(SUB_INTEGRATING.into());
         let s = idle_lead(&t, 0);
-        assert!(s.effects.is_empty(), "{:?}", s.effects);
-        assert_eq!(s.run_delta.nudges, None);
-        assert_eq!(s.to, TicketState::InProgress);
-        assert_eq!(s.sub_status.as_deref(), Some(SUB_INTEGRATING_IDLE));
+        assert_eq!(s.effects, vec![prompt("epic_integrate_prompt", None)]);
+        assert_eq!(s.run_delta.nudges, Some(1));
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_INTEGRATING));
     }
 
     #[test]
-    fn integrating_lead_nudged_with_integrate_text() {
+    fn integrating_budget_is_max_nudges_plus_one() {
         let mut t = epic(TicketState::InProgress);
-        t.sub_status = Some(SUB_INTEGRATING_IDLE.into());
-        let s = idle_lead(&t, 0);
-        assert_eq!(s.effects, vec![prompt("epic_integrate_prompt", None)]);
-        assert_eq!(s.run_delta.nudges, Some(1));
-        assert_eq!(s.sub_status.as_deref(), Some(SUB_INTEGRATING_IDLE));
-        // Past the budget it blocks like any idle agent.
-        let s = idle_lead(&t, 1);
+        t.sub_status = Some(SUB_INTEGRATING.into());
+        // cfg() has max_nudges 1: nudges 0 and 1 are sent, 2 blocks.
+        assert_eq!(idle_lead(&t, 1).run_delta.nudges, Some(2));
+        let s = idle_lead(&t, 2);
         assert_eq!(s.to, TicketState::Blocked);
+        // A plain epic keeps the normal budget.
+        let plain = epic(TicketState::InProgress);
+        assert_eq!(idle_lead(&plain, 1).to, TicketState::Blocked);
         // Submitting leaves the integrating state.
         let s = step(&t, None, &cfg(), submit(true, false)).unwrap();
         assert_eq!(s.to, TicketState::Review);
@@ -2869,35 +2850,9 @@ mod tests {
     }
 
     #[test]
-    fn resumed_epic_integrating_is_nudged_when_idle() {
-        let t = epic(TicketState::InProgress);
-        let s = step(
-            &t,
-            Some(&run(1, 0)),
-            &cfg(),
-            Input::SubtasksDone { lead_idle: true },
-        )
-        .unwrap();
-        assert_eq!(s.sub_status.as_deref(), Some(SUB_INTEGRATING_IDLE));
-        assert_eq!(s.effects, vec![prompt("epic_integrate_prompt", None)]);
-        // The next idle turn end is a real nudge, not swallowed.
-        let mut t = epic(TicketState::InProgress);
-        t.sub_status = s.sub_status.clone();
-        let n = idle_lead(&t, 0);
-        assert_eq!(n.effects, vec![prompt("epic_integrate_prompt", None)]);
-        assert_eq!(n.run_delta.nudges, Some(1));
-    }
-
-    #[test]
     fn subtasks_done_prompts_lead_to_integrate() {
         let t = epic(TicketState::InProgress);
-        let s = step(
-            &t,
-            Some(&run(1, 0)),
-            &cfg(),
-            Input::SubtasksDone { lead_idle: false },
-        )
-        .unwrap();
+        let s = step(&t, Some(&run(1, 0)), &cfg(), Input::SubtasksDone).unwrap();
         assert_eq!(s.to, TicketState::InProgress);
         assert_eq!(s.sub_status.as_deref(), Some(SUB_INTEGRATING));
         assert_eq!(s.effects, vec![prompt("epic_integrate_prompt", None)]);
@@ -2908,13 +2863,13 @@ mod tests {
             &ticket(TicketState::InProgress),
             None,
             &cfg(),
-            Input::SubtasksDone { lead_idle: false }
+            Input::SubtasksDone
         )));
         assert!(not_allowed(step(
             &epic(TicketState::Review),
             None,
             &cfg(),
-            Input::SubtasksDone { lead_idle: false }
+            Input::SubtasksDone
         )));
     }
 
@@ -2939,7 +2894,7 @@ mod tests {
                 &epic(TicketState::InProgress),
                 None,
                 &c,
-                Input::SubtasksDone { lead_idle: false },
+                Input::SubtasksDone,
             )
             .unwrap();
             assert!(!s.effects.contains(&Effect::RunChecks));

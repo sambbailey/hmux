@@ -10,8 +10,8 @@ use super::config::{self, BoardConfig, OnRestart};
 use super::engine::{lock, snapshot, TicketEngine};
 use super::git;
 use super::machine::{
-    Effect, Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_CONFLICT, SUB_INTEGRATING, SUB_INTEGRATING_IDLE,
-    SUB_MERGING, SUB_READY, SUB_REVIEWING, SUB_RUNNING_CHECKS,
+    Effect, Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_CONFLICT, SUB_INTEGRATING, SUB_MERGING,
+    SUB_READY, SUB_REVIEWING, SUB_RUNNING_CHECKS,
 };
 use super::{Run, Ticket, TicketState};
 use crate::acp_runtime::worktree;
@@ -100,15 +100,12 @@ impl TicketEngine {
             return;
         }
         if t.state == TicketState::InProgress
-            && matches!(
-                interrupted.as_deref(),
-                Some(SUB_INTEGRATING | SUB_INTEGRATING_IDLE)
-            )
+            && interrupted.as_deref() == Some(SUB_INTEGRATING)
             && self.host().tab_alive(&run.agent_id)
         {
             // Integrating is not in flight: keep it, and send the lead its
             // integrate prompt again (its tab may have restarted and lost
-            // it). Nothing is mid-turn now, so the next idle end nudges.
+            // it).
             self.retell_integrate(project, t, &run);
             return;
         }
@@ -141,18 +138,6 @@ impl TicketEngine {
 
     /// Re-send an integrating epic's prompt to its live lead.
     fn retell_integrate(&self, project: &str, t: &Ticket, run: &Run) {
-        let now = self.host().now_ms();
-        let res = self.with_db(|db| {
-            db.transition(project, t.id, |t| {
-                t.sub_status = Some(SUB_INTEGRATING_IDLE.into());
-                t.updated_ms = now;
-                Ok(vec![])
-            })
-        });
-        if let Err(e) = res {
-            eventlog::log(format!("reconcile {project}/T-{} integrate: {e:#}", t.id));
-            return;
-        }
         let effect = Effect::Prompt("epic_integrate_prompt".into(), None);
         if let Err(e) = self.exec(project, t, Some(run), vec![effect]) {
             eventlog::log(format!(

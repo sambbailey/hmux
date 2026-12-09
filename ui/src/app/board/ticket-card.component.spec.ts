@@ -140,7 +140,7 @@ describe('TicketCardComponent', () => {
   });
 
   it('shows Integrating · lead on an epic whose lead integrates', () => {
-    for (const subStatus of ['integrating', 'integrating, idle']) {
+    for (const subStatus of ['integrating']) {
       const el = render({ kind: 'epic', state: 'in_progress', subStatus });
       expect(el.textContent).toContain('Integrating · lead');
     }

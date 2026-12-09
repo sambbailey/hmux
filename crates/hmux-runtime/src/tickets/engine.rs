@@ -583,7 +583,7 @@ impl TicketEngine {
             )
         });
         if matches!(ready, Ok(true)) {
-            if let Err(e) = self.apply(project, id, Input::SubtasksDone { lead_idle: true }) {
+            if let Err(e) = self.apply(project, id, Input::SubtasksDone) {
                 eventlog::log(format!("epic {project}/T-{id} integration: {e:#}"));
             }
         }
