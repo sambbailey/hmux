@@ -1,0 +1,69 @@
+//! A project's saved commands (`.hmux/commands.json`, `.zed/tasks.json`).
+
+use hmux_core::ids::WorkspaceId;
+use serde::{Deserialize, Serialize};
+
+use super::WorkspaceIdArgs;
+use crate::app_state::lock;
+use crate::dto::AgentDto;
+use crate::host::Host;
+use crate::project_commands::{self as pc, Loaded};
+
+fn msg(e: impl std::fmt::Display) -> String {
+    format!("{e:#}")
+}
+
+fn project_path<H: Host>(host: &H, ws: &str) -> Result<std::path::PathBuf, String> {
+    lock(&host.state().store)
+        .workspace(&WorkspaceId(ws.to_string()))
+        .map(|w| w.path.clone())
+        .ok_or_else(|| format!("unknown workspace {ws}"))
+}
+
+/// The project's commands (both files merged) and the files that failed to parse.
+pub fn list_commands<H: Host>(host: &H, a: WorkspaceIdArgs) -> Result<Loaded, String> {
+    Ok(pc::load(&project_path(host, &a.workspace_id)?))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunCommandArgs {
+    pub workspace_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunCommandDto {
+    pub agent: AgentDto,
+    /// False when the command's tab was already open (nothing started).
+    pub created: bool,
+}
+
+/// Run the command in a Terminal tab named after it, or return its open tab.
+pub fn run_command<H: Host>(host: &H, a: RunCommandArgs) -> Result<RunCommandDto, String> {
+    let state = host.state();
+    let (id, created) = state
+        .run_project_command(&WorkspaceId(a.workspace_id), &a.name)
+        .map_err(msg)?;
+    let store = lock(&state.store);
+    let agent = AgentDto::from(store.agent(&id).ok_or("the command's tab is gone")?);
+    Ok(RunCommandDto { agent, created })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddCommandArgs {
+    pub workspace_id: String,
+    pub name: String,
+    pub command: String,
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
+}
+
+/// Append a command to the project's `.hmux/commands.json`.
+pub fn add_command<H: Host>(host: &H, a: AddCommandArgs) -> Result<(), String> {
+    let root = project_path(host, &a.workspace_id)?;
+    pc::add(&root, &a.name, &a.command, a.cwd.as_deref(), &a.env).map_err(msg)
+}

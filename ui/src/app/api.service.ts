@@ -15,12 +15,28 @@ export type AgentKind = 'claude' | 'shell' | 'acp';
 /** What the + menu can create: `cursor` is an `acp` tab running cursor-agent. */
 export type NewAgentKind = AgentKind | 'cursor';
 
+/** A saved project command (`.hmux/commands.json` or Zed's `.zed/tasks.json`). */
+export interface ProjectCommandDto {
+  name: string;
+  line: string;
+  cwd?: string;
+  env: [string, string][];
+  source: 'hmux' | 'zed';
+}
+/** A project's commands and the files that failed to parse (`<file>: <error>`). */
+export interface CommandsDto {
+  commands: ProjectCommandDto[];
+  errors: string[];
+}
+
 export interface AgentDto {
   id: string;
   name: string;
   status: string;
   /** Absent (older state) means `claude`. */
   kind?: AgentKind;
+  /** The saved project command this Terminal tab runs; it gets a Restart button. */
+  runName?: string;
   /** Unix ms of the last status change; drives the running timer. */
   statusChangedMs?: number;
   /** A Terminal agent is running Claude Code right now (see `effectiveKind`). */
@@ -957,6 +973,22 @@ export class HmuxApi {
   }
   restartAgent(agentId: string): Promise<void> {
     return this.t.call('restart_agent', { agentId });
+  }
+  /** The project's saved commands (both files merged) and the files that failed to parse. */
+  listCommands(workspaceId: string): Promise<CommandsDto> {
+    return this.t.call<CommandsDto>('list_commands', { workspaceId });
+  }
+  /** Runs a saved command in a Terminal tab named after it; `created` is false when its tab was already open. */
+  runCommand(workspaceId: string, name: string): Promise<{ agent: AgentDto; created: boolean }> {
+    return this.t.call('run_command', { workspaceId, name });
+  }
+  /** Appends a command to the project's `.hmux/commands.json`. Rejects with the reason (duplicate name, …). */
+  addCommand(workspaceId: string, name: string, command: string, cwd?: string, env: [string, string][] = []): Promise<void> {
+    return this.t.call('add_command', { workspaceId, name, command, cwd, env });
+  }
+  /** Opens the project's `.hmux/commands.json` (created with an example when missing) in the default editor. */
+  editCommandsFile(workspaceId: string): Promise<void> {
+    return invoke('edit_commands_file', { workspaceId });
   }
   /** Type `text` into the agent's lead pane without pressing Enter. */
   prefillLead(agentId: string, text: string): Promise<void> {

@@ -1,4 +1,4 @@
-import { AgentDto, NewAgentKind, WorkspaceDto } from './api.service';
+import { AgentDto, CommandsDto, NewAgentKind, WorkspaceDto } from './api.service';
 import { PaletteEntry } from './command-palette.component';
 import { tildePath } from './paths';
 import { initials, tileColour } from './rail';
@@ -15,6 +15,8 @@ export interface PaletteState {
   board: boolean;
   usageHistory: boolean;
   git: boolean;
+  /** The current project's saved commands, once fetched. */
+  commands: CommandsDto | null;
 }
 
 /** What a palette row does when run. */
@@ -28,6 +30,9 @@ export interface PaletteActions {
   openUsageHistory(): void;
   openSettings(): void;
   openGit(tab: 'history' | 'changes'): void;
+  runCommand(name: string): void;
+  editCommands(): void;
+  addCommand(): void;
 }
 
 /** Everything ⌘K can do: switch agent (any project), switch project, actions. */
@@ -56,6 +61,21 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     ...(w.isHome ? { icon: 'home' as const } : { tile: { initials: initials(w.name), colour: tileColour(w.id) } }),
     run: () => run.pickWorkspace(w.id),
   }));
+  const commands: PaletteEntry[] = cur
+    ? [
+        ...(s.commands?.commands ?? []).map((c) => ({
+          id: `cmd:${c.name}`,
+          group: 'Commands' as const,
+          label: c.name,
+          detail: c.line,
+          hint: c.source,
+          icon: 'terminal' as const,
+          run: () => run.runCommand(c.name),
+        })),
+        // A file that fails to parse shows as a row; running it does nothing.
+        ...(s.commands?.errors ?? []).map((e, i) => ({ id: `cmderr:${i}`, group: 'Commands' as const, label: e, run: () => {} })),
+      ]
+    : [];
   const actions: PaletteEntry[] = [
     { id: 'new:acp', group: 'Actions', label: 'New Claude tab', icon: 'claude', hint: '⌥⌘T', run: () => run.newAgent('acp') },
     { id: 'new:cursor', group: 'Actions', label: 'New Cursor tab', icon: 'plus', run: () => run.newAgent('cursor') },
@@ -63,6 +83,9 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     { id: 'new:shell', group: 'Actions', label: 'New Terminal', icon: 'terminal', hint: '⇧⌘T', run: () => run.newAgent('shell') },
     { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => run.addWorkspace() },
     ...s.pickers,
+    // The file is opened on this machine: not for a remote project.
+    ...(cur && !cur.connectionId ? [{ id: 'edit-commands', group: 'Actions' as const, label: 'Edit commands…', icon: 'terminal' as const, run: () => run.editCommands() }] : []),
+    ...(cur ? [{ id: 'add-command', group: 'Actions' as const, label: 'Add command…', icon: 'plus' as const, run: () => run.addCommand() }] : []),
     ...(s.board ? [{ id: 'board', group: 'Actions' as const, label: 'Board', hint: '⌘B', run: () => run.toggleBoard() }] : []),
     ...(s.board && cur ? [{ id: 'new:ticket', group: 'Actions' as const, label: 'New ticket', icon: 'plus' as const, run: () => run.newTicket() }] : []),
     ...(s.usageHistory ? [{ id: 'usage-history', group: 'Actions' as const, label: 'Usage history', run: () => run.openUsageHistory() }] : []),
@@ -74,5 +97,5 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
         ]
       : []),
   ];
-  return [...agents, ...projects, ...actions];
+  return [...commands, ...agents, ...projects, ...actions];
 }

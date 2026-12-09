@@ -909,3 +909,75 @@ fn ticket_plan_change_approve_without_change_is_an_error() {
         format!("T-{id} is not waiting on a plan change")
     );
 }
+
+fn write_commands_file(h: &TestHost, rel: &str, text: &str) {
+    let ws = first_ws_id(h);
+    let root = lock(&h.state.store)
+        .workspace(&hmux_core::ids::WorkspaceId(ws))
+        .unwrap()
+        .path
+        .clone();
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+#[test]
+fn list_commands_returns_merged_commands_and_errors() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    write_commands_file(
+        &h,
+        ".hmux/commands.json",
+        r#"[{"name":"api","command":"run"}]"#,
+    );
+    write_commands_file(&h, ".zed/tasks.json", "[{ broken");
+    let v = dispatch(&h, "list_commands", json!({"workspaceId": ws})).unwrap();
+    assert_eq!(v["commands"][0]["name"], "api");
+    assert_eq!(v["commands"][0]["line"], "run");
+    assert_eq!(v["commands"][0]["source"], "hmux");
+    assert_eq!(v["commands"][0]["env"], json!([]));
+    let errs = v["errors"].as_array().unwrap();
+    assert_eq!(errs.len(), 1);
+    assert!(errs[0].as_str().unwrap().starts_with(".zed/tasks.json: "));
+}
+
+#[test]
+fn run_command_returns_named_shell_tab_with_run_name_then_focuses() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    write_commands_file(
+        &h,
+        ".hmux/commands.json",
+        r#"[{"name":"api","command":"sleep 30"}]"#,
+    );
+    let a = dispatch(&h, "run_command", json!({"workspaceId": ws, "name": "api"})).unwrap();
+    assert_eq!(a["created"], true);
+    assert_eq!(a["agent"]["name"], "api");
+    assert_eq!(a["agent"]["kind"], "shell");
+    assert_eq!(a["agent"]["runName"], "api");
+    let b = dispatch(&h, "run_command", json!({"workspaceId": ws, "name": "api"})).unwrap();
+    assert_eq!(b["created"], false);
+    assert_eq!(b["agent"]["id"], a["agent"]["id"]);
+    let err = dispatch(
+        &h,
+        "run_command",
+        json!({"workspaceId": ws, "name": "nope"}),
+    )
+    .unwrap_err();
+    assert!(err.message.contains("no command nope"), "{}", err.message);
+}
+
+#[test]
+fn add_command_rejects_duplicate() {
+    let h = host();
+    let ws = first_ws_id(&h);
+    let args = json!({"workspaceId": ws, "name": "web", "command": "npm start",
+        "env": [["PORT", "3000"]]});
+    dispatch(&h, "add_command", args.clone()).unwrap();
+    let v = dispatch(&h, "list_commands", json!({"workspaceId": ws})).unwrap();
+    assert_eq!(v["commands"][0]["env"], json!([["PORT", "3000"]]));
+    let err = dispatch(&h, "add_command", args).unwrap_err();
+    assert_eq!(err.code, "failed");
+    assert!(err.message.contains("already exists"), "{}", err.message);
+}

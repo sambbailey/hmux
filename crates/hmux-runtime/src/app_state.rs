@@ -19,7 +19,9 @@ use hmux_core::paths::{login_path, Paths};
 use hmux_core::pty::{self, PtySession};
 use hmux_core::settings::Settings;
 use hmux_core::status::{on_viewed, Status};
-use hmux_core::store::{validate_workspace_name, AgentKind, Group, Store, MAX_AGENT_NAME};
+use hmux_core::store::{
+    validate_workspace_name, AgentKind, CommandRun, Group, Store, MAX_AGENT_NAME,
+};
 use hmux_core::tmux::{agent_command, agent_command_with, shell_command, SessionSpec, Tmux};
 use hmux_core::usage::{self, Usage};
 
@@ -1044,11 +1046,20 @@ impl AppState {
             .ok_or_else(|| anyhow!("unknown workspace {}", a.workspace_id))?
             .path
             .clone();
+        // A saved project command reruns as saved: same folder, same env.
+        let (cwd, run_env, command) = match &a.run {
+            Some(r) => (
+                r.cwd.clone(),
+                r.env.clone(),
+                crate::term_ops::run_argv(&r.line),
+            ),
+            None => (cwd, vec![], command(a.kind, a.claude_session_id.as_deref())),
+        };
         let spec = SessionSpec {
             name: a.session.clone(),
             cwd,
-            env: [agent_env(&self.paths, &id), self.team_env(a.kind)].concat(),
-            command: command(a.kind, a.claude_session_id.as_deref()),
+            env: [agent_env(&self.paths, &id), self.team_env(a.kind), run_env].concat(),
+            command,
         };
         self.tmux.kill_session_if_exists(&spec.name)?;
         let pane = self.tmux.new_session(&spec);
@@ -1092,6 +1103,55 @@ impl AppState {
         Ok(())
     }
 
+    /// Run the project command `name` (from `.hmux/commands.json` or
+    /// `.zed/tasks.json`) in a Terminal tab named after it, in its folder with
+    /// its env. If a Shell tab of the project already runs that command,
+    /// returns it unchanged: `(tab, false)`; otherwise `(new tab, true)`.
+    pub fn run_project_command(
+        &self,
+        ws: &WorkspaceId,
+        name: &str,
+    ) -> anyhow::Result<(AgentId, bool)> {
+        let root = {
+            let store = lock(&self.store);
+            let w = store
+                .workspace(ws)
+                .ok_or_else(|| anyhow!("unknown workspace {ws}"))?;
+            if let Some(a) = w.agents.iter().find(|a| {
+                a.kind == AgentKind::Shell && a.run.as_ref().is_some_and(|r| r.name == name)
+            }) {
+                return Ok((a.id.clone(), false));
+            }
+            w.path.clone()
+        };
+        let cmd = crate::project_commands::find(&root, name)
+            .ok_or_else(|| anyhow!("no command {name}"))?;
+        let cwd = match &cmd.cwd {
+            Some(c) => crate::term_ops::project_cwd(&root, c).map_err(|(_, m)| anyhow!(m))?,
+            None => root,
+        };
+        let id = self.spawn_agent_full(
+            ws,
+            Some(name),
+            AgentKind::Shell,
+            Some(crate::term_ops::run_argv(&cmd.line)),
+            Some(cwd.clone()),
+            None,
+            cmd.env.clone(),
+        )?;
+        let mut store = lock(&self.store);
+        if let Some(a) = store.agent_mut(&id) {
+            a.run = Some(CommandRun {
+                name: name.to_string(),
+                line: cmd.line,
+                cwd,
+                env: cmd.env,
+            });
+        }
+        store.save()?;
+        Ok((id, true))
+    }
+
     /// Open a Terminal tab named "Claude login" running `claude`, for a
     /// Claude tab whose adapter reports it isn't logged in. hmux never sees
     /// the login itself.
@@ -1104,6 +1164,7 @@ impl AppState {
             Some(command),
             None,
             None,
+            vec![],
         )
     }
 
@@ -1122,6 +1183,7 @@ impl AppState {
             Some(command),
             None,
             None,
+            vec![],
         )
     }
 
@@ -1147,7 +1209,7 @@ impl AppState {
         kind: AgentKind,
         command: Option<Vec<String>>,
     ) -> anyhow::Result<AgentId> {
-        self.spawn_agent_full(ws, name, kind, command, None, None)
+        self.spawn_agent_full(ws, name, kind, command, None, None, vec![])
     }
 
     /// Add an ACP chat tab running `acp_agent` (`"claude"` or `"cursor"`).
@@ -1180,6 +1242,7 @@ impl AppState {
         command: Option<Vec<String>>,
         cwd: Option<PathBuf>,
         created_by: Option<String>,
+        extra_env: Vec<(String, String)>,
     ) -> anyhow::Result<AgentId> {
         if kind == AgentKind::Acp {
             return self.spawn_acp_agent(ws, name, "claude");
@@ -1218,7 +1281,7 @@ impl AppState {
         let spec = SessionSpec {
             name: session.clone(),
             cwd,
-            env: [agent_env(&self.paths, &id), self.team_env(kind)].concat(),
+            env: [agent_env(&self.paths, &id), self.team_env(kind), extra_env].concat(),
             command,
         };
         match self.tmux.new_session(&spec) {
@@ -2060,6 +2123,125 @@ mod tests {
             // Stopping again (no session) still succeeds and emits.
             f.state.stop_agent(&a.0, &mut sink).unwrap();
             assert_eq!(sink.0.len(), 2);
+        }
+
+        fn write_commands(f: &Fx, json: &str) {
+            let p = f._dir.path().join(".hmux/commands.json");
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, json).unwrap();
+        }
+
+        #[test]
+        fn run_project_command_opens_named_tab_with_cwd_and_env() {
+            let f = fx();
+            std::fs::create_dir(f._dir.path().join("sub")).unwrap();
+            let out = f._dir.path().join("probe");
+            write_commands(
+                &f,
+                &format!(
+                    r#"[{{"name":"api","command":"pwd > {0}; echo $FOO >> {0}; sleep 30","cwd":"sub","env":{{"FOO":"bar"}}}}]"#,
+                    out.display()
+                ),
+            );
+            let (id, created) = f.state.run_project_command(&f.ws, "api").unwrap();
+            assert!(created);
+            {
+                let store = lock(&f.state.store);
+                let a = store.agent(&id).unwrap();
+                assert_eq!(a.name, "api");
+                assert_eq!(a.kind, AgentKind::Shell);
+                let run = a.run.as_ref().unwrap();
+                assert_eq!(run.name, "api");
+                assert_eq!(run.env, vec![("FOO".to_string(), "bar".to_string())]);
+                assert_eq!(
+                    run.cwd,
+                    std::fs::canonicalize(f._dir.path().join("sub")).unwrap()
+                );
+            }
+            wait_for(|| {
+                std::fs::read_to_string(&out)
+                    .unwrap_or_default()
+                    .lines()
+                    .count()
+                    >= 2
+            });
+            let text = std::fs::read_to_string(&out).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(
+                std::fs::canonicalize(lines[0]).unwrap(),
+                std::fs::canonicalize(f._dir.path().join("sub")).unwrap()
+            );
+            assert_eq!(lines[1], "bar");
+            assert_eq!(
+                reload(&f).agent(&id).unwrap().run.as_ref().unwrap().name,
+                "api"
+            );
+        }
+
+        #[test]
+        fn run_project_command_twice_focuses_existing() {
+            let f = fx();
+            write_commands(&f, r#"[{"name":"api","command":"sleep 30"}]"#);
+            let (a, first) = f.state.run_project_command(&f.ws, "api").unwrap();
+            let (b, second) = f.state.run_project_command(&f.ws, "api").unwrap();
+            assert!(first);
+            assert!(!second);
+            assert_eq!(a, b);
+            let n = lock(&f.state.store).workspace(&f.ws).unwrap().agents.len();
+            assert_eq!(n, 1);
+            assert!(f
+                .state
+                .run_project_command(&f.ws, "missing")
+                .unwrap_err()
+                .to_string()
+                .contains("no command missing"));
+        }
+
+        #[test]
+        fn restart_reruns_saved_command() {
+            let f = fx();
+            std::fs::create_dir(f._dir.path().join("sub")).unwrap();
+            let out = f._dir.path().join("probe");
+            write_commands(
+                &f,
+                &format!(
+                    r#"[{{"name":"api","command":"pwd >> {0}; echo $FOO >> {0}; sleep 30","cwd":"sub","env":{{"FOO":"bar"}}}}]"#,
+                    out.display()
+                ),
+            );
+            let (id, _) = f.state.run_project_command(&f.ws, "api").unwrap();
+            wait_for(|| {
+                out.exists() && std::fs::read_to_string(&out).unwrap().lines().count() >= 2
+            });
+            let mut sink = RecSink::default();
+            f.state
+                .restart_agent(
+                    &id.0,
+                    |_, _| vec!["/bin/sh".into(), "-c".into(), "exit 1".into()],
+                    &mut sink,
+                )
+                .unwrap();
+            wait_for(|| std::fs::read_to_string(&out).unwrap().lines().count() >= 4);
+            let text = std::fs::read_to_string(&out).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            let sub = std::fs::canonicalize(f._dir.path().join("sub")).unwrap();
+            assert_eq!(std::fs::canonicalize(lines[2]).unwrap(), sub);
+            assert_eq!(lines[3], "bar");
+            let line = reload(&f).agent(&id).unwrap().run.clone().unwrap().line;
+            assert!(crate::term_ops::run_argv(&line).ends_with(&[line.clone()]));
+        }
+
+        #[test]
+        fn run_project_command_refuses_cwd_outside_project() {
+            let f = fx();
+            write_commands(&f, r#"[{"name":"bad","command":"ls","cwd":"/"}]"#);
+            let e = f.state.run_project_command(&f.ws, "bad").unwrap_err();
+            assert!(e.to_string().contains("not a directory inside the project"));
+            assert!(lock(&f.state.store)
+                .workspace(&f.ws)
+                .unwrap()
+                .agents
+                .is_empty());
         }
 
         #[test]

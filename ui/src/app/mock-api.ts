@@ -5,6 +5,7 @@
  */
 import type {
   AcpBlocksEvent,
+  CommandsDto,
   GroupDto,
   BoardChangedEvent,
   RemoteBannerEvent,
@@ -1292,6 +1293,31 @@ export class MockHmuxApi implements Api {
   onTeammatesChanged(cb: (e: TeammatesEvent) => void): Promise<Unlisten> {
     return this.on('teammates-changed', cb);
   }
+  async listCommands(_workspaceId: string): Promise<CommandsDto> {
+    return {
+      commands: [
+        { name: 'api', line: 'cargo run', cwd: 'server', env: [['PORT', '8080']], source: 'hmux' },
+        { name: 'migrate database and seed fixtures', line: 'diesel migration run && cargo run --bin seed', env: [], source: 'hmux' },
+        { name: 'web', line: "npm 'run' 'dev'", cwd: 'web', env: [], source: 'zed' },
+        { name: 'test', line: "npm 'test'", env: [], source: 'zed' },
+      ],
+      errors: [],
+    };
+  }
+  async runCommand(workspaceId: string, name: string): Promise<{ agent: AgentDto; created: boolean }> {
+    const open = this.state.workspaces.find((w) => w.id === workspaceId)?.agents.find((a) => a.runName === name);
+    if (open) return { agent: { ...open }, created: false };
+    const agent = await this.createAgent(workspaceId, name, 'shell');
+    const stored = this.state.workspaces.find((w) => w.id === workspaceId)?.agents.find((a) => a.id === agent.id);
+    if (stored) stored.runName = name;
+    return { agent: { ...agent, runName: name }, created: true };
+  }
+  /** Like the backend: a name already in the file is refused. */
+  async addCommand(workspaceId: string, name: string): Promise<void> {
+    const taken = (await this.listCommands(workspaceId)).commands.some((c) => c.source === 'hmux' && c.name === name.trim());
+    if (taken) throw `a command named ${name.trim()} already exists`;
+  }
+  async editCommandsFile(): Promise<void> {}
   async restartAgent(agentId: string): Promise<void> {
     this.setStatus(agentId, 'idle', false);
   }

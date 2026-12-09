@@ -116,6 +116,7 @@ function setup(
     removeAgent: vi.fn(async () => {}),
     renameAgent: vi.fn(async (id: string, name: string) => ({ id, name: name.trim(), status: 'running' })),
     restartAgent: vi.fn(async () => {}),
+    listCommands: vi.fn(async () => ({ commands: [], errors: [] })),
     stopAgent: vi.fn(async () => {}),
     getState: async () => state,
     appVersion: async () => '0.1.0 · abc1234',
@@ -2846,6 +2847,27 @@ describe('AppComponent', () => {
     expect(h.api.stopAgent).toHaveBeenCalledWith('a2');
   });
 
+  it('command_tab_shows_restart_and_it_restarts', async () => {
+    const h = setup({
+      workspaces: [{ groups: [], id: 'w1', name: 'Scran', path: '/x', agents: [{ id: 'a1', name: 'api', status: 'idle', kind: 'shell', runName: 'api' }] }],
+    });
+    const f = await render();
+    const btn = rows(f)[0].querySelector('button.restart') as HTMLButtonElement;
+    expect(btn).toBeTruthy();
+    expect(btn.getAttribute('aria-label')).toBe('Restart api');
+    btn.click();
+    await settle(f);
+    expect(h.api.restartAgent).toHaveBeenCalledWith('a1');
+  });
+
+  it('plain_terminal_tab_has_no_restart', async () => {
+    setup({
+      workspaces: [{ groups: [], id: 'w1', name: 'Scran', path: '/x', agents: [{ id: 'a1', name: 'zsh', status: 'idle', kind: 'shell' }] }],
+    });
+    const f = await render();
+    expect(rows(f)[0].querySelector('button.restart')).toBeNull();
+  });
+
   it('restart_keeps_status_events_from_the_backend', async () => {
     // The backend emits idle itself; a newer event (a hook saying running)
     // that lands before the invoke resolves must not be clobbered.
@@ -3570,7 +3592,7 @@ describe('AppComponent', () => {
       const ids = f.componentInstance.paletteItems().map((i) => i.id);
       expect(ids).toEqual([
         'agent:a1', 'agent:a2', 'agent:b1', 'agent:b2', 'ws:w1', 'ws:w2',
-        'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'board', 'new:ticket', 'usage-history', 'settings',
+        'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'board', 'new:ticket', 'usage-history', 'settings',
       ]);
       expect(el(f).querySelector('hmx-command-palette input')).toBe(document.activeElement);
       press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);

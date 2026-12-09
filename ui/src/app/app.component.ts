@@ -17,7 +17,7 @@ import {
 import { RemotesService } from './remotes.service';
 import { RemoteFolderDialogComponent } from './remote-folder-dialog.component';
 import { RemoteChip } from './project-menu.component';
-import { AcpSubagentDto, AgentDto, AgentKind, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentKind, CommandsDto, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
 import { GitViewComponent } from './git/git-view.component';
@@ -62,6 +62,7 @@ import { NotificationCenter } from './notifications.service';
 import { Toasts, type AgentToast } from './toasts.service';
 import { WorkspaceStore } from './workspace-store';
 import { paletteEntries, type PaletteActions } from './palette-entries';
+import { AddCommandComponent } from './add-command.component';
 import { dropRect, groupsAfterDrop, stripItems, type StripItem } from './strip';
 
 /** Matches the backend limit (hmux-core `MAX_AGENT_NAME`). */
@@ -89,7 +90,7 @@ function typingInField(el: Element | null): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, TicketDraftComponent, PlanDialogComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, TicketPageComponent, NotificationsComponent, RemoteFolderDialogComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, AddCommandComponent, TicketDraftComponent, PlanDialogComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, TicketPageComponent, NotificationsComponent, RemoteFolderDialogComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -179,10 +180,12 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly paletteOpen = signal(false);
   /** ⌘K → New ticket: the palette shows the New ticket capture instead of its list. */
   readonly paletteCapture = signal(false);
+  /** The capture slot shows ⌘K Add command… (not New ticket). */
+  readonly addingCommand = signal(false);
   /** The capture shows the plan-first dialog (its last mode is Plan) rather than the manual form. */
   protected readonly planMode = computed(() => {
     const ws = this.workspace()?.id;
-    return this.paletteCapture() && !!ws && this.boardSvc.draft(ws).mode === 'plan';
+    return this.paletteCapture() && !this.addingCommand() && !!ws && this.boardSvc.draft(ws).mode === 'plan';
   });
   /** Once a ticket is being planned the dialog grows into chat + ticket. */
   protected readonly planWide = computed(() => {
@@ -281,7 +284,12 @@ export class AppComponent implements OnInit, OnDestroy {
     openUsageHistory: () => this.openUsageHistory(),
     openSettings: () => this.openSettingsAt(undefined),
     openGit: (tab) => this.openGit(tab),
+    runCommand: (name) => void this.runCommand(name),
+    editCommands: () => void this.editCommands(),
+    addCommand: () => this.addCommand(),
   };
+  /** The current project's saved commands, fetched each time ⌘K opens. */
+  private readonly paletteCommands = signal<CommandsDto | null>(null);
   /** ⌘K Model… / Effort… / Mode…: open that footer picker on the selected Claude tab. */
   private pickerEntries(): PaletteEntry[] {
     const a = this.selectedAgent();
@@ -300,6 +308,7 @@ export class AppComponent implements OnInit, OnDestroy {
         board: this.boardAvailable(),
         usageHistory: this.settings().usageMeter,
         git: this.gitAvailable(),
+        commands: this.paletteCommands(),
       },
       this.paletteActions,
     ),
@@ -662,12 +671,59 @@ export class AppComponent implements OnInit, OnDestroy {
     this.settingsOpen.set(false);
     this.usageHistoryOpen.set(false);
     this.paletteCapture.set(false);
+    this.addingCommand.set(false);
     this.paletteOpen.update((o) => !o);
+    if (this.paletteOpen()) void this.loadPaletteCommands();
+  }
+
+  private async loadPaletteCommands(): Promise<void> {
+    const ws = this.workspace();
+    this.paletteCommands.set(null);
+    if (!ws) return;
+    try {
+      const c = await this.api.listCommands(ws.id);
+      if (this.workspace()?.id === ws.id) this.paletteCommands.set(c);
+    } catch (e) {
+      this.paletteCommands.set({ commands: [], errors: [`Could not read commands: ${errText(e)}`] });
+    }
+  }
+
+  /** ⌘K Commands row: run it in a Terminal tab named after it, or go to its open tab. */
+  async runCommand(name: string): Promise<void> {
+    const ws = this.workspace();
+    if (!ws) return;
+    try {
+      const r = await this.api.runCommand(ws.id, name);
+      if (r.created) this.addAndSelect(ws.id, r.agent);
+      else this.focusAgent(r.agent.id);
+    } catch (e) {
+      this.error.set(`Could not run ${name}: ${errText(e)}`);
+    }
+  }
+
+  /** ⌘K Edit commands…: open the project's `.hmux/commands.json` in the default editor. */
+  async editCommands(): Promise<void> {
+    const ws = this.workspace();
+    if (!ws) return;
+    try {
+      await this.api.editCommandsFile(ws.id);
+    } catch (e) {
+      this.error.set(`Could not open commands file: ${errText(e)}`);
+    }
+  }
+
+  /** ⌘K Add command…: the palette turns into the Add command form. */
+  addCommand(): void {
+    if (!this.workspace()) return;
+    this.addingCommand.set(true);
+    this.paletteCapture.set(true);
+    this.paletteOpen.set(true);
   }
 
   closePalette(): void {
     this.paletteOpen.set(false);
     this.paletteCapture.set(false);
+    this.addingCommand.set(false);
   }
 
   /** Tab tooltip: name, status, its ⌘N shortcut (first nine only) and the agent that opened it. */
@@ -929,6 +985,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** ⌘K New ticket: the palette turns into the New ticket capture, over whatever is on screen. */
   newTicket(): void {
     if (!this.workspace() || !this.boardAvailable()) return;
+    this.addingCommand.set(false);
     this.paletteCapture.set(true);
     this.paletteOpen.set(true);
   }

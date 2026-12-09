@@ -106,6 +106,11 @@
                     <span class="meta elapsed mono" aria-hidden="true">{{ t }}</span>
                   }
                 }
+                @if (a.runName) {
+                  <button type="button" class="restart" tabindex="-1" [attr.aria-label]="'Restart ' + a.name" title="Restart" (click)="$event.stopPropagation(); onMenuAction('restart', a)" (dblclick)="$event.stopPropagation()">
+                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"></path><path d="M20 4v5h-5"></path></svg>
+                  </button>
+                }
                 <button
                   type="button"
                   class="close"
@@ -517,7 +522,9 @@
   </main>
   @if (paletteOpen()) {
     <hmx-command-palette [items]="paletteItems()" [capture]="paletteCapture()" [plan]="planMode()" [wide]="planWide()" (close)="closePalette()">
-      @if (paletteCapture() && workspace(); as w) {
+      @if (paletteCapture() && addingCommand() && workspace(); as w) {
+        <hmx-add-command [workspaceId]="w.id" [projectName]="w.name" (close)="closePalette()" />
+      } @else if (paletteCapture() && workspace(); as w) {
         @let d = boardSvc.draft(w.id);
         @if (d.mode === 'plan') {
           @defer (on immediate) {

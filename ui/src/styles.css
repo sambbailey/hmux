@@ -413,6 +413,36 @@ body {
 .hmx-cmd-item.active .hmx-cmd-hint.mono { background: var(--sidebar-bg); color: var(--text); }
 @media (prefers-reduced-motion: reduce) { .hmx-cmd-backdrop, .hmx-cmd { animation: none; } }
 
+/* ⌘K Add command… (docs/design/add-command-mock.html): a small form in the capture dialog. */
+.hmx-addcmd-head { display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 0 16px; border-bottom: 1px solid var(--hairline); }
+.hmx-addcmd-head .ttl { font-weight: 600; color: var(--text); }
+.hmx-addcmd-head .proj { color: var(--text-3); }
+.hmx-addcmd-head .sp, .hmx-addcmd-foot .sp { flex: 1; }
+.hmx-addcmd-form { display: flex; flex-direction: column; gap: 14px; padding: 16px; }
+.hmx-addcmd-f { display: flex; flex-direction: column; gap: 5px; }
+.hmx-addcmd-f .lbl { display: flex; align-items: baseline; gap: 8px; font-size: calc(12px * var(--text-scale, 1)); font-weight: 500; color: var(--text-2); }
+.hmx-addcmd-f .opt { font-weight: 400; color: var(--text-3); }
+.hmx-addcmd-in {
+  width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--input-bg);
+  color: var(--text); font: inherit; font-size: calc(13.5px * var(--text-scale, 1)); outline: 0; user-select: text; -webkit-user-select: text;
+}
+.hmx-addcmd-in.mono { font-family: var(--font-mono); font-size: calc(12.5px * var(--text-scale, 1)); }
+.hmx-addcmd-in::placeholder { color: var(--text-3); }
+.hmx-addcmd-in:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-halo); }
+.hmx-addcmd-in.bad { border-color: var(--danger-line); }
+textarea.hmx-addcmd-in { resize: none; min-height: 64px; line-height: 1.5; }
+.hmx-addcmd-err { font-size: calc(12px * var(--text-scale, 1)); color: var(--danger); }
+.hmx-addcmd-foot { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-top: 1px solid var(--hairline); }
+.hmx-addcmd-foot .note { font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
+.hmx-addcmd-btn {
+  height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: var(--text-2);
+  font: inherit; font-size: calc(13px * var(--text-scale, 1)); display: inline-flex; align-items: center; gap: 8px;
+}
+.hmx-addcmd-btn:hover { background: var(--hover); color: var(--text); }
+.hmx-addcmd-btn.primary { background: var(--primary-bg); color: var(--primary-fg); border-color: var(--primary-bg); font-weight: 500; }
+.hmx-addcmd-btn:disabled { opacity: 0.6; }
+.hmx-addcmd-btn kbd { font: 11px var(--font-mono); padding: 0 5px; line-height: 17px; border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: 5px; color: inherit; opacity: 0.8; }
+
 /* Claude's markdown in the transcript (rendered via innerHTML, so styled globally). Prose is sans; code stays mono. */
 .md { font-family: var(--font-sans); font-size: 1.08em; line-height: 1.6; overflow-wrap: anywhere; }
 .md > :first-child { margin-top: 0; }
