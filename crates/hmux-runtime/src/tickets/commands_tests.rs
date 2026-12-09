@@ -1383,6 +1383,35 @@ mod plan_steps {
     }
 
     #[test]
+    fn save_steps_refuses_empty_and_dot_paths() {
+        let (eng, _wt, _d, id) = setup();
+        for p in ["", ".", "src/.."] {
+            for (files, new) in [(vec![p], vec![]), (vec![], vec![p])] {
+                let err = plan_save_steps(&eng, P, id, vec![step("a", &files, &new)]).unwrap_err();
+                assert_eq!(
+                    err.to_string(),
+                    format!("step 1: {p} does not exist in the project; read the code and use a real path, or mark it new")
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_steps_refuses_new_file_symlinked_out() {
+        let (eng, _wt, d, id) = setup();
+        std::os::unix::fs::symlink("/nonexistent-out/x", d.path().join("dangling")).unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", d.path().join("live")).unwrap();
+        for p in ["dangling", "live"] {
+            let err = plan_save_steps(&eng, P, id, vec![step("a", &[p], &[p])]).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("step 1: {p} is outside the project")
+            );
+        }
+    }
+
+    #[test]
     fn save_steps_refuses_foreign_sub() {
         let (eng, _wt, _d, id) = setup();
         let other = eng.create(P, new_ticket("other")).unwrap().id;

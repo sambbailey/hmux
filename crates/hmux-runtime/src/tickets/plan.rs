@@ -176,11 +176,26 @@ pub fn ground_steps(root: &Path, steps: &[StepInput]) -> Result<()> {
             if !joined.starts_with(&root) {
                 return Err(outside(p));
             }
+            // The project folder itself ("" or ".") is not a file.
+            if joined == root {
+                return Err(missing(p));
+            }
             let is_new = s.new_files.contains(p);
             match joined.canonicalize() {
                 // Resolves symlinks: one pointing out of the project is outside.
                 Ok(real) if real.starts_with(&root) => {}
                 Ok(_) => return Err(outside(p)),
+                // A dangling symlink: judge it by where it points.
+                Err(_) if joined.symlink_metadata().is_ok_and(|m| m.is_symlink()) => {
+                    let to = std::fs::read_link(&joined)?;
+                    let base = joined.parent().unwrap_or(&root);
+                    let target = lexical_join(base, &to.to_string_lossy());
+                    return Err(if target.starts_with(&root) {
+                        missing(p)
+                    } else {
+                        outside(p)
+                    });
+                }
                 Err(_) if is_new => {
                     let parent = joined.parent().ok_or_else(|| missing(p))?;
                     match parent.canonicalize() {
