@@ -287,20 +287,32 @@ impl TicketEngine {
         t
     }
 
-    /// Reset an epic: every child that is not Done goes back to Backlog first
-    /// (a child parked in a merge conflict too: the epic worktree goes with
-    /// the lead), then the epic. Refused, with nothing touched, while the epic
-    /// or a child has checks or a merge in flight.
+    /// Reset an epic: every sub-task goes back to Backlog first (open ones with
+    /// their agent and worktree, a conflicted one too since the epic worktree
+    /// goes with the lead; merged ones too, their work lived on the epic
+    /// branch that is about to go), then the epic. Refused, with nothing
+    /// touched, while the epic or a sub-task has checks or a merge in flight.
+    /// The scheduler lock is held for the whole cascade so no sub-task is
+    /// restarted (cut from the epic's about-to-die branch) in between. If any
+    /// sub-task does not end up in Backlog the epic is left as it is.
     fn reset_epic(&self, project: &str, id: u32) -> Result<Ticket> {
+        let _sched = lock(&self.inner.sched);
         let kids: Vec<Ticket> = self.with_db(|db| {
             let epic = db
                 .ticket(project, id)?
                 .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
-            let mut all = db.children(project, id)?;
-            all.retain(|k| k.state != TicketState::Done);
+            let all = db.children(project, id)?;
             if epic.state != TicketState::Backlog {
+                if machine::busy(&epic) {
+                    return Err(anyhow!(
+                        "T-{id} is {}; wait for it to finish before resetting",
+                        epic.sub_status.as_deref().unwrap_or("busy")
+                    ));
+                }
                 if let Some(k) = all.iter().find(|k| {
-                    machine::busy(k) && k.sub_status.as_deref() != Some(machine::SUB_CONFLICT)
+                    k.state != TicketState::Done
+                        && machine::busy(k)
+                        && k.sub_status.as_deref() != Some(machine::SUB_CONFLICT)
                 }) {
                     return Err(anyhow!(
                         "T-{} is {}; wait for it to finish before resetting T-{id}",
@@ -312,7 +324,21 @@ impl TicketEngine {
             Ok::<_, anyhow::Error>(all)
         })?;
         for k in &kids {
-            self.apply(project, k.id, Input::ResetToBacklog)?;
+            let input = if k.state == TicketState::Done {
+                Input::ResetWithEpic
+            } else {
+                Input::ResetToBacklog
+            };
+            let after = self.apply(project, k.id, input).map_err(|e| {
+                anyhow!("T-{} could not be reset: {e:#}; T-{id} was not reset", k.id)
+            })?;
+            if after.state != TicketState::Backlog {
+                return Err(anyhow!(
+                    "T-{} could not be reset (it is {}); T-{id} was not reset",
+                    k.id,
+                    after.state.as_str()
+                ));
+            }
         }
         self.apply(project, id, Input::ResetToBacklog)
     }

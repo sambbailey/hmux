@@ -3160,3 +3160,110 @@ fn epic_unblocked_after_last_merge_runs_checks() {
     e.eng.idle();
     assert_eq!(state(&e, 1).state, TicketState::Review);
 }
+
+#[test]
+fn reset_epic_stops_when_a_child_reset_fails() {
+    let Some(e) = epic_with_two_running_subs() else {
+        return;
+    };
+    // The pre-check skips a Backlog epic, so a child that is mid-merge (as if
+    // it went busy after the check) is refused by its own reset: the cascade
+    // must stop there and say which child, leaving the epic's run alone.
+    leave_sub_status(&e, 3, "merging");
+    e.eng
+        .with_db(|db| {
+            db.transition(P, 1, |t| {
+                t.state = TicketState::Backlog;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    park_board(&e);
+    let err = e.eng.input(P, 1, Input::ResetToBacklog).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("T-3") && msg.contains("T-1 was not reset"),
+        "{msg}"
+    );
+    // T-2 (before it) was reset, T-3 was not, and the epic kept its run.
+    assert_eq!(state(&e, 2).state, TicketState::Backlog);
+    assert_eq!(state(&e, 3).state, TicketState::InProgress);
+    assert!(e.eng.detail(P, 1).unwrap().run.is_some());
+}
+
+#[test]
+fn reset_epic_with_autostart_leaves_no_child_running() {
+    // auto_start stays ON: nothing may restart a sub-task mid-cascade.
+    let Some(e) = epic_with_two_running_subs() else {
+        return;
+    };
+    let old: Vec<_> = [1, 2, 3]
+        .iter()
+        .map(|id| e.eng.detail(P, *id).unwrap().run.unwrap())
+        .collect();
+    // A scheduler hammering the board while the cascade runs.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hammer = {
+        let (eng, stop) = (e.eng.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                eng.schedule(P);
+            }
+        })
+    };
+    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+    stop.store(true, Ordering::SeqCst);
+    hammer.join().unwrap();
+    e.eng.idle();
+    // The epic restarts as any reset ticket does; its sub-tasks only after it,
+    // each cut from the NEW epic branch and run, never the old.
+    let epic = e.eng.detail(P, 1).unwrap().run.expect("epic restarted");
+    assert!(epic.id > old[0].id, "fresh epic run");
+    for (i, id) in [2u32, 3].into_iter().enumerate() {
+        let r = e
+            .eng
+            .detail(P, id)
+            .unwrap()
+            .run
+            .expect("sub-task restarted");
+        assert!(r.id > epic.id, "T-{id} started after the new epic run");
+        assert_ne!(r.agent_id, old[i + 1].agent_id);
+    }
+    // The stop of every old tab happened before any new tab was created.
+    let calls = e.host.calls();
+    let last_stop = calls
+        .iter()
+        .rposition(|c| matches!(c, HostCall::Stop(a) if old.iter().any(|r| &r.agent_id == a)))
+        .expect("old tabs stopped");
+    let first_new_tab = calls
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(i, c)| *i > 0 && matches!(c, HostCall::CreateTab { .. }))
+        .map(|(i, _)| i)
+        .find(|i| *i > last_stop);
+    assert!(first_new_tab.is_some(), "restarts come after the cascade");
+}
+
+#[test]
+fn reset_epic_returns_done_children_to_backlog() {
+    let Some((e, _lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    e.eng.idle();
+    lead_merges(&e, 2);
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    let prompt = e
+        .eng
+        .reset_prompt(P, 1, &e.eng.tickets(P).unwrap()[0].clone());
+    assert!(prompt.contains("will be redone: T-2"), "{prompt}");
+    park_board(&e);
+    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+    e.eng.idle();
+    for id in [1, 2, 3] {
+        assert_eq!(state(&e, id).state, TicketState::Backlog, "T-{id}");
+    }
+    let ev = e.eng.detail(P, 2).unwrap().events;
+    assert!(ev.iter().any(|x| x.kind == "reset_with_epic"), "{ev:?}");
+}

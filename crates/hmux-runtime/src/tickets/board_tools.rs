@@ -472,36 +472,43 @@ impl TicketEngine {
 
     /// "Reset T-n?", for an epic also the branches that go with it: its own and
     /// each unmerged sub-task's (merged ones are already in the epic branch).
-    fn reset_prompt(&self, project: &str, id: u32, ticket: &super::Ticket) -> String {
+    pub(super) fn reset_prompt(&self, project: &str, id: u32, ticket: &super::Ticket) -> String {
         if ticket.kind != super::TicketKind::Epic {
             return format!("Reset T-{id}?");
         }
         let branches = self
             .with_db(|db| {
-                let mut ids = vec![id];
-                ids.extend(
-                    db.children(project, id)?
-                        .iter()
+                let kids = db.children(project, id)?;
+                let mut out = Vec::new();
+                for i in std::iter::once(id).chain(
+                    kids.iter()
                         .filter(|k| k.state != super::TicketState::Done)
                         .map(|k| k.id),
-                );
-                let mut out = Vec::new();
-                for i in ids {
+                ) {
                     if let Some(r) = db.active_run(project, i)? {
                         out.push(r.branch);
                     }
                 }
-                Ok::<_, anyhow::Error>(out)
+                let redone: Vec<String> = kids
+                    .iter()
+                    .filter(|k| k.state == super::TicketState::Done)
+                    .map(|k| format!("T-{}", k.id))
+                    .collect();
+                Ok::<_, anyhow::Error>((out, redone))
             })
             .unwrap_or_default();
-        if branches.is_empty() {
-            format!("Reset epic T-{id} and its sub-tasks?")
-        } else {
-            format!(
-                "Reset epic T-{id} and its sub-tasks? Branches removed: {}",
-                branches.join(", ")
-            )
+        let (branches, redone) = branches;
+        let mut text = format!("Reset epic T-{id} and its sub-tasks?");
+        if !branches.is_empty() {
+            text.push_str(&format!(" Branches removed: {}.", branches.join(", ")));
         }
+        if !redone.is_empty() {
+            text.push_str(&format!(
+                " Merged sub-tasks go back to Backlog and will be redone: {}.",
+                redone.join(", ")
+            ));
+        }
+        text
     }
 
     /// Ask the owner, then (on Allow) do `action` on T-`id`.

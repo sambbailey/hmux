@@ -47,6 +47,9 @@ pub enum Input {
     SubtasksDone,
     /// The lead merges a sub-task that is ready to merge.
     LeadMerge,
+    /// The epic is being reset: its merged (Done) sub-task goes back to
+    /// Backlog too, its work lived on the epic branch that is going away.
+    ResetWithEpic,
     PermissionOpened,
     PermissionClosed,
     PermissionStale,
@@ -124,6 +127,7 @@ impl Input {
             Input::LeadTurnEnded { .. } => "lead_turn_ended",
             Input::SubtasksDone => "subtasks_done",
             Input::LeadMerge => "lead_merge",
+            Input::ResetWithEpic => "reset_with_epic",
             Input::PermissionOpened => "permission_opened",
             Input::PermissionClosed => "permission_closed",
             Input::PermissionStale => "permission_stale",
@@ -905,6 +909,14 @@ fn apply(
             }
         }
         Input::ResetToBacklog => reset_from(t, &input, s),
+        Input::ResetWithEpic => {
+            if t.state != Done || t.parent_id.is_none() {
+                return Err(not_allowed(t, &input));
+            }
+            s.go(Backlog);
+            s.event("reset_with_epic", json!({}));
+            Ok("reset with its epic")
+        }
         Input::ManualMove { to } => match (t.state, to) {
             (Review, Done) => approve_from(t, &input, s),
             (Blocked | InProgress | Review, Backlog) => reset_from(t, &input, s),
@@ -2090,6 +2102,26 @@ mod tests {
             Some("boom".into())
         )));
         assert!(has_event(&s, "checks_failed"));
+    }
+
+    #[test]
+    fn reset_with_epic_returns_done_subtask_to_backlog() {
+        let mut t = ticket(TicketState::Done);
+        t.parent_id = Some(9);
+        let s = step(&t, None, &cfg(), Input::ResetWithEpic).unwrap();
+        assert_eq!(s.to, TicketState::Backlog);
+        assert!(has_event(&s, "reset_with_epic"));
+        assert!(s.effects.is_empty(), "{:?}", s.effects);
+        // Only a Done sub-task: not a flat ticket, not an open one.
+        assert!(not_allowed(step(
+            &ticket(TicketState::Done),
+            None,
+            &cfg(),
+            Input::ResetWithEpic
+        )));
+        let mut open = ticket(TicketState::InProgress);
+        open.parent_id = Some(9);
+        assert!(not_allowed(step(&open, None, &cfg(), Input::ResetWithEpic)));
     }
 
     #[test]
