@@ -140,6 +140,8 @@ export class BoardService {
       const { [ws]: _, ...rest } = m;
       return id === null ? rest : { ...rest, [ws]: id };
     });
+    // Board settings may have changed since the board opened.
+    if (id !== null && ws === this.ws) void this.loadConfig(ws);
   }
 
   async open(workspaceId: string, onError?: (message: string) => void): Promise<void> {

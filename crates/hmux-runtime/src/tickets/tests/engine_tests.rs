@@ -3134,7 +3134,7 @@ fn last_subtask_merged_prompts_lead_to_integrate() {
     // No checks ran; the lead was told to integrate.
     let t = state(&e, 1);
     assert_eq!(t.state, TicketState::InProgress);
-    assert_eq!(t.sub_status, None);
+    assert_eq!(t.sub_status.as_deref(), Some("integrating"));
     assert!(e.eng.detail(P, 1).unwrap().checks.is_empty());
     let told = prompts_to(&e, &lead);
     assert!(

@@ -392,6 +392,15 @@ describe('TicketDrawerComponent', () => {
       expect(on.el.querySelector('.no-check')?.textContent).toContain(msg);
     });
 
+    it('warns for a running epic, above the footer buttons', async () => {
+      const on = await setup(epic({ state: 'in_progress', agentId: 'a1', subtaskIds: [3] }));
+      on.f.componentRef.setInput('noCheckCommand', true);
+      on.f.detectChanges();
+      const line = on.el.querySelector('.no-check') as HTMLElement;
+      expect(line).toBeTruthy();
+      expect(line.nextElementSibling?.classList.contains('foot')).toBe(true);
+    });
+
     it('does not warn about a check command on a plain ticket', async () => {
       const task = await setup(ticket({ state: 'backlog', agentId: null }));
       task.f.componentRef.setInput('noCheckCommand', true);

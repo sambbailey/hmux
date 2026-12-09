@@ -198,7 +198,7 @@ impl TicketEngine {
 
     /// A sub-task's merge target is its epic's branch, checked out in the
     /// epic's worktree: no catch-up (the lead resolves conflicts there) and no
-    /// check re-run (the integration checks cover the combined branch). A
+    /// check re-run (the lead integrates and tests the combined branch). A
     /// conflict stays in progress in that worktree for the lead.
     fn merge_subtask(
         &self,

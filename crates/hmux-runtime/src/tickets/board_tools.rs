@@ -29,11 +29,11 @@ const DONE_SHOWN: usize = 10;
 /// Lines of a check's output `board_get` shows.
 const CHECK_TAIL_LINES: usize = 20;
 
-/// A ticket number from `4`, `"4"`, `"T-4"` or `"t-4"`.
 /// Added to an epic's create/start result when the board has no check command.
 pub(crate) const NO_CHECK_NOTE: &str =
     "No check command: tests won't run automatically. Set one in board settings.";
 
+/// A ticket number from `4`, `"4"`, `"T-4"` or `"t-4"`.
 pub(crate) fn parse_id(v: Option<&Value>) -> Result<u32, String> {
     let n = match v {
         Some(Value::Number(n)) => n.as_u64(),

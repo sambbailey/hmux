@@ -24,6 +24,13 @@ pub const SUB_READY: &str = "ready to merge";
 /// A sub-task's merge into the epic branch conflicts; the lead resolves it.
 pub const SUB_CONFLICT: &str = "conflict";
 
+/// An epic's sub-tasks are all merged and the lead integrates (not busy: the
+/// lead is working, the owner may act). Fresh: the lead's integrate prompt may
+/// still be queued behind the turn that did the last merge.
+pub const SUB_INTEGRATING: &str = "integrating";
+/// Same, once that merge turn has ended: further idle turns are nudged.
+pub const SUB_INTEGRATING_IDLE: &str = "integrating, idle";
+
 /// Kind prefix of a stored `blocked_reason` (`"<kind>: <detail>"`).
 pub fn block_kind(reason: &str) -> &str {
     reason.split_once(':').map_or(reason, |(k, _)| k)
@@ -543,7 +550,18 @@ fn apply(
                 return Ok("");
             }
             if *open_children == 0 {
-                return Ok(turn_ended(t, run, cfg, "nudge_prompt", s));
+                return Ok(match t.sub_status.as_deref() {
+                    // The turn that merged the last sub-task is ending and the
+                    // integrate prompt is still queued behind it: not idle.
+                    Some(SUB_INTEGRATING) => {
+                        s.sub_status = Some(SUB_INTEGRATING_IDLE.into());
+                        ""
+                    }
+                    Some(SUB_INTEGRATING_IDLE) => {
+                        turn_ended(t, run, cfg, "epic_integrate_prompt", s)
+                    }
+                    _ => turn_ended(t, run, cfg, "nudge_prompt", s),
+                });
             }
             // Something waits on the lead: a conflict first (it blocks every
             // later merge), then a question, then a merge.
@@ -569,7 +587,7 @@ fn apply(
             // The lead owns integration: it runs the tests on the combined
             // branch, fixes what breaks, then submits like any other agent
             // (which runs the board's checks, if any, and enters Review).
-            s.sub_status = None;
+            s.sub_status = Some(SUB_INTEGRATING.into());
             s.run_delta.nudges = Some(0);
             s.prompt("epic_integrate_prompt", None);
             s.event("integrating", json!({}));
@@ -2796,12 +2814,55 @@ mod tests {
         assert_eq!(s.run_delta.nudges, Some(1));
     }
 
+    fn idle_lead(t: &Ticket, nudges: u32) -> Step {
+        step(
+            t,
+            Some(&run(nudges, 0)),
+            &cfg(),
+            Input::LeadTurnEnded {
+                ready: 0,
+                conflicts: 0,
+                questions: 0,
+                open_children: 0,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn merge_turn_end_does_not_use_up_integrate_nudge() {
+        let mut t = epic(TicketState::InProgress);
+        t.sub_status = Some(SUB_INTEGRATING.into());
+        let s = idle_lead(&t, 0);
+        assert!(s.effects.is_empty(), "{:?}", s.effects);
+        assert_eq!(s.run_delta.nudges, None);
+        assert_eq!(s.to, TicketState::InProgress);
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_INTEGRATING_IDLE));
+    }
+
+    #[test]
+    fn integrating_lead_nudged_with_integrate_text() {
+        let mut t = epic(TicketState::InProgress);
+        t.sub_status = Some(SUB_INTEGRATING_IDLE.into());
+        let s = idle_lead(&t, 0);
+        assert_eq!(s.effects, vec![prompt("epic_integrate_prompt", None)]);
+        assert_eq!(s.run_delta.nudges, Some(1));
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_INTEGRATING_IDLE));
+        // Past the budget it blocks like any idle agent.
+        let s = idle_lead(&t, 1);
+        assert_eq!(s.to, TicketState::Blocked);
+        // Submitting leaves the integrating state.
+        let s = step(&t, None, &cfg(), submit(true, false)).unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.sub_status, None);
+    }
+
     #[test]
     fn subtasks_done_prompts_lead_to_integrate() {
         let t = epic(TicketState::InProgress);
         let s = step(&t, Some(&run(1, 0)), &cfg(), Input::SubtasksDone).unwrap();
         assert_eq!(s.to, TicketState::InProgress);
-        assert_eq!(s.sub_status, None);
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_INTEGRATING));
         assert_eq!(s.effects, vec![prompt("epic_integrate_prompt", None)]);
         assert_eq!(s.run_delta.nudges, Some(0));
         assert!(has_event(&s, "integrating"));

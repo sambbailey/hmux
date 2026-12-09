@@ -317,8 +317,8 @@ impl TicketEngine {
         })
     }
 
-    /// A sub-task landed in its epic: once every child is Done the epic moves
-    /// on to its integration checks.
+    /// A sub-task landed in its epic: once every child is Done the lead is
+    /// asked to integrate (the epic's integration step).
     fn subtask_merged(&self, project: &str, ticket: &Ticket) {
         let Some(parent) = ticket.parent_id else {
             return;

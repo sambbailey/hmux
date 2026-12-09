@@ -1381,7 +1381,7 @@ fn epic_lead_cannot_submit_with_open_children() {
         .unwrap_err();
     assert_eq!(
         err,
-        "2 sub-tasks are not merged yet; the board runs the epic's checks once they are"
+        "2 sub-tasks are not merged yet; once they all are, you integrate the epic and submit it"
     );
 }
 

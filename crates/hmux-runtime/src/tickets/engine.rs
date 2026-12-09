@@ -552,8 +552,8 @@ impl TicketEngine {
         match self.exec(project, &new, run.as_ref(), step.effects) {
             Ok(()) => {
                 // The last sub-task merged while the epic was Blocked: its
-                // integration checks were refused then and are never retried,
-                // so run them as soon as the epic is back at work.
+                // integrate hand-off was refused then and is never retried,
+                // so send it as soon as the epic is back at work.
                 if prev.state == TicketState::Blocked
                     && new.state == TicketState::InProgress
                     && new.kind == TicketKind::Epic
@@ -571,7 +571,7 @@ impl TicketEngine {
     }
 
     /// An epic at work whose children are all Done and that is not busy moves
-    /// on to its integration checks.
+    /// on to the lead's integration step.
     fn integrate_if_done(&self, project: &str, id: u32) {
         let ready = self.with_db(|db| {
             let epic = db.ticket(project, id)?;

@@ -93,6 +93,7 @@ export const DRAWER_STYLES = `
   .tab[aria-selected='true'] { border-bottom-color: var(--text); color: var(--text); }
   .tab .n { color: var(--text-3); margin-left: 3px; }
   .body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 24px; padding: 20px 28px 28px; }
+  .no-check { flex: none; padding: 10px 28px 0; font-size: 12px; }
   .foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 14px 28px; border-top: 1px solid var(--hairline); }
   .sec-title { margin: 0 0 8px; font-size: calc(12px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
   .btn {
@@ -305,10 +306,10 @@ export function stateLabel(state: string): string {
       @if (actionError(); as e) {
         <div class="error" role="alert">{{ e }}</div>
       }
+    </div>
       @if (warnNoCheck()) {
         <div class="muted no-check">No check command: tests won't run automatically. Set one in board settings.</div>
       }
-    </div>
     <footer class="foot">
       @if (ticket().agentId) {
         <button type="button" class="btn" (click)="openTab.emit(ticket().agentId!)">Open tab</button>
