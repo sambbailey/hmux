@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { TicketDto } from '../api.service';
-import { TicketCardComponent } from './ticket-card.component';
+import { TicketCardComponent, ticketDot } from './ticket-card.component';
 
 function render(over: Partial<TicketDto>, now = 100_000, agentSinceMs: number | null = null) {
   const t: TicketDto = {
@@ -16,6 +16,16 @@ function render(over: Partial<TicketDto>, now = 100_000, agentSinceMs: number | 
   f.detectChanges();
   return f.nativeElement as HTMLElement;
 }
+
+describe('ticketDot', () => {
+  it('is not done for a sub-task waiting on its lead', () => {
+    expect(ticketDot({ state: 'review', subStatus: 'ready to merge' })).toBe('idle');
+    expect(ticketDot({ state: 'review', subStatus: 'conflict' })).toBe('idle');
+    expect(ticketDot({ state: 'review', subStatus: null })).toBe('done');
+    expect(ticketDot({ state: 'review' })).toBe('done');
+    expect(ticketDot({ state: 'done', subStatus: null })).toBe('done');
+  });
+});
 
 describe('TicketCardComponent', () => {
   it('shows id, title, progress and elapsed while running', () => {
