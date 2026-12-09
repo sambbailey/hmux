@@ -887,3 +887,22 @@ fn ticket_plan_approve_round_trip() {
     .unwrap_err();
     assert_eq!(err.message, format!("T-{id} has no design yet"));
 }
+
+#[test]
+fn ticket_plan_change_approve_without_change_is_an_error() {
+    let h = host_with_board();
+    let t = dispatch(
+        &h,
+        "ticket_create",
+        json!({"workspaceId": "p", "title": "Fix it", "description": "", "acceptance": "", "draft": true}),
+    )
+    .unwrap();
+    let id = t["id"].as_u64().unwrap();
+    let err = dispatch(
+        &h,
+        "ticket_plan_change_approve",
+        json!({"workspaceId": "p", "id": id}),
+    )
+    .unwrap_err();
+    assert_eq!(err.message, format!("T-{id} has no plan change to approve"));
+}

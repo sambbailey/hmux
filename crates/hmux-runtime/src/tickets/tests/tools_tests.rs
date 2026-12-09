@@ -1833,3 +1833,197 @@ mod planning {
         );
     }
 }
+
+// ---- plan-first: agents follow the approved plan ----
+
+fn step(n: u32, title: &str) -> crate::tickets::PlanStep {
+    crate::tickets::PlanStep {
+        n,
+        title: title.into(),
+        files: vec!["a.txt".into()],
+        new_files: vec![],
+        change: "edit it".into(),
+        check: "cat a.txt".into(),
+        sub: None,
+        status: crate::tickets::StepStatus::Todo,
+        note: String::new(),
+    }
+}
+
+/// T-1 in progress with a two-step plan the owner approved.
+fn approved(e: &Env) {
+    wait_until("in progress", || {
+        ticket(e, 1).state == TicketState::InProgress
+    });
+    e.eng
+        .with_db(|db| {
+            db.set_plan(P, 1, &[step(1, "First"), step(2, "Second")])?;
+            db.transition(P, 1, |t| {
+                t.plan_approved_ms = Some(5);
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+}
+
+fn event_kinds(e: &Env) -> Vec<String> {
+    e.eng
+        .with_db(|db| db.events(P, 1))
+        .unwrap()
+        .into_iter()
+        .map(|ev| ev.kind)
+        .collect()
+}
+
+#[test]
+fn plan_tools_refused_without_approved_plan() {
+    let Some(e) = env(json!({})) else { return };
+    wait_until("in progress", || {
+        ticket(&e, 1).state == TicketState::InProgress
+    });
+    for t in ["ticket_step_done", "ticket_plan_change"] {
+        let err = call(&e, t, json!({"n": 1, "note": "x", "reason": "y"})).unwrap_err();
+        assert_eq!(err, "This ticket has no approved plan.");
+    }
+}
+
+#[test]
+fn step_done_marks_and_reports_progress() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    call(&e, "ticket_step_done", json!({"n": 1, "note": "did it"})).unwrap();
+    let t = ticket(&e, 1);
+    assert_eq!(t.plan[0].status, crate::tickets::StepStatus::Done);
+    assert_eq!(t.plan[0].note, "did it");
+    assert_eq!(t.plan[1].status, crate::tickets::StepStatus::Todo);
+    assert_eq!(t.progress.as_deref(), Some("step 1/2: First"));
+    let ev = e
+        .eng
+        .with_db(|db| db.events(P, 1))
+        .unwrap()
+        .into_iter()
+        .find(|ev| ev.kind == "step_done")
+        .unwrap();
+    assert_eq!(ev.payload, json!({"n": 1, "note": "did it"}));
+}
+
+#[test]
+fn step_done_twice_is_idempotent() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    call(&e, "ticket_step_done", json!({"n": 1, "note": "first"})).unwrap();
+    call(&e, "ticket_step_done", json!({"n": 1, "note": "again"})).unwrap();
+    let t = ticket(&e, 1);
+    assert_eq!(t.plan[0].note, "first");
+    assert_eq!(t.progress.as_deref(), Some("step 1/2: First"));
+    let n = event_kinds(&e).iter().filter(|k| *k == "step_done").count();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn step_done_out_of_range() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    let err = call(&e, "ticket_step_done", json!({"n": 3, "note": "x"})).unwrap_err();
+    assert_eq!(err, "no step 3; the plan has 2 steps");
+}
+
+fn spawn_change(e: &Env, args: Value) -> std::thread::JoinHandle<Result<String, String>> {
+    let eng = e.eng.clone();
+    std::thread::spawn(move || eng.call(AGENT, "ticket_plan_change", &args))
+}
+
+#[test]
+fn plan_change_blocks_with_question() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    let h = spawn_change(
+        &e,
+        json!({"n": 2, "reason": "no such API", "title": "Second, differently", "change": "use b"}),
+    );
+    wait_until("blocked on ask", || {
+        ticket(&e, 1).state == TicketState::Blocked
+    });
+    let t = ticket(&e, 1);
+    assert!(t
+        .blocked_reason
+        .unwrap()
+        .contains("Plan change for step 2: no such API"));
+    let c = t.plan_change.unwrap();
+    assert_eq!((c.n, c.reason.as_str()), (2, "no such API"));
+    assert_eq!(c.after.title, "Second, differently");
+    assert_eq!(c.after.files, vec!["a.txt".to_string()]);
+    // The plan itself is untouched until the owner approves.
+    assert_eq!(t.plan[1].title, "Second");
+    let ev = e
+        .eng
+        .with_db(|db| db.events(P, 1))
+        .unwrap()
+        .into_iter()
+        .find(|ev| ev.kind == "plan_change")
+        .unwrap();
+    assert_eq!(ev.payload["before"]["title"], "Second");
+    assert_eq!(ev.payload["after"]["title"], "Second, differently");
+    e.eng.answer(P, 1, "no").unwrap();
+    assert_eq!(h.join().unwrap().unwrap(), "no");
+}
+
+#[test]
+fn plan_change_grounds_against_the_worktree() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    let err = call(
+        &e,
+        "ticket_plan_change",
+        json!({"n": 2, "reason": "r", "files": ["nope.rs"]}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        "step 2: nope.rs does not exist in the project; read the code and use a real path, or mark it new"
+    );
+    assert!(ticket(&e, 1).plan_change.is_none());
+    assert_eq!(ticket(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn plan_change_approve_edits_step_and_answers() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    let h = spawn_change(
+        &e,
+        json!({"n": 2, "reason": "r", "title": "Second v2", "check": "ls"}),
+    );
+    wait_until("blocked on ask", || {
+        ticket(&e, 1).state == TicketState::Blocked
+    });
+    crate::tickets::commands::ticket_plan_change_approve(&e.eng, P, 1).unwrap();
+    assert_eq!(
+        h.join().unwrap().unwrap(),
+        "Plan change approved: step 2 is now \"Second v2\". Carry on from step 2."
+    );
+    let t = ticket(&e, 1);
+    assert_eq!(t.state, TicketState::InProgress);
+    assert!(t.plan_change.is_none());
+    assert_eq!(t.plan[1].title, "Second v2");
+    assert_eq!(t.plan[1].check, "ls");
+    assert_eq!(t.plan[1].status, crate::tickets::StepStatus::Changed);
+    assert_eq!(t.plan[0].title, "First");
+    assert!(event_kinds(&e).contains(&"plan_change_approved".to_string()));
+}
+
+#[test]
+fn answer_clears_plan_change_without_editing() {
+    let Some(e) = env(json!({})) else { return };
+    approved(&e);
+    let h = spawn_change(&e, json!({"n": 1, "reason": "r", "title": "Other"}));
+    wait_until("blocked on ask", || {
+        ticket(&e, 1).state == TicketState::Blocked
+    });
+    e.eng.answer(P, 1, "keep it").unwrap();
+    assert_eq!(h.join().unwrap().unwrap(), "keep it");
+    let t = ticket(&e, 1);
+    assert!(t.plan_change.is_none());
+    assert_eq!(t.plan[0].title, "First");
+    assert_eq!(t.plan[0].status, crate::tickets::StepStatus::Todo);
+}

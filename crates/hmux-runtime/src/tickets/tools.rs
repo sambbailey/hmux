@@ -15,13 +15,15 @@ use super::machine::{
     block_kind, Input, BLOCK_ASK, NO_SUMMARY_NUDGE, SUB_CONFLICT, SUB_MERGING, SUB_READY,
     SUB_REVIEWING, SUB_RUNNING_CHECKS,
 };
-use super::{CreatedBy, NewTicket, Run, Ticket, TicketKind, TicketState};
+use super::plan::{ground_steps, StepInput};
+use super::{CreatedBy, NewTicket, PlanChange, Run, StepStatus, Ticket, TicketKind, TicketState};
 use crate::acp_runtime::TicketTools;
 use crate::eventlog;
 
 const SUBMIT_WAIT_SLACK: Duration = Duration::from_secs(60);
 const SUBMIT_PENDING_TEXT: &str = "Still running checks; you'll be told the result.";
 const MERGE_PENDING_TEXT: &str = "Still merging; you'll be told the result.";
+const NO_PLAN_TEXT: &str = "This ticket has no approved plan.";
 const ASK_TIMEOUT_TEXT: &str = "No answer yet. End your turn; the answer will arrive as a message.";
 
 fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
@@ -89,7 +91,8 @@ impl TicketEngine {
                 (Ok(_), Some(slot @ AskSlot::Answering)) => {
                     *slot = AskSlot::Answered(text.to_string());
                     cv.notify_all();
-                    return Ok(());
+                    drop(g);
+                    return self.clear_plan_change(project, id);
                 }
                 (Err(_), Some(slot @ AskSlot::Answering)) => {
                     *slot = AskSlot::Open;
@@ -97,6 +100,9 @@ impl TicketEngine {
                 }
                 _ => {}
             }
+        }
+        if res.is_ok() {
+            self.clear_plan_change(project, id)?;
         }
         res?;
         let run = run.ok_or_else(|| anyhow!("no active run"))?;
@@ -107,6 +113,19 @@ impl TicketEngine {
         )
     }
 
+    /// Drop an open plan-change request: the step stays as it was.
+    pub(super) fn clear_plan_change(&self, project: &str, id: u32) -> Result<()> {
+        self.with_db(|db| {
+            if db
+                .ticket(project, id)?
+                .is_some_and(|t| t.plan_change.is_some())
+            {
+                db.set_plan_change(project, id, None)?;
+            }
+            Ok(())
+        })
+    }
+
     fn tool(&self, run: &Run, tool: &str, args: &Value) -> Result<String, String> {
         match tool {
             "ticket_get" => self.tool_get(run),
@@ -114,6 +133,11 @@ impl TicketEngine {
             "ticket_ask" => self.tool_ask(run, arg(args, "question")),
             "ticket_submit_for_review" => self.tool_submit(run, arg(args, "summary")),
             "ticket_create" => self.tool_create(run, args),
+            "ticket_step_done" | "ticket_plan_change" if !self.plan_approved(run) => {
+                Err(NO_PLAN_TEXT.into())
+            }
+            "ticket_step_done" => self.tool_step_done(run, args),
+            "ticket_plan_change" => self.tool_plan_change(run, args),
             other => Err(format!("unknown tool {other}")),
         }
     }
@@ -636,6 +660,135 @@ impl TicketEngine {
         Ok("Noted.".into())
     }
 
+    fn plan_approved(&self, run: &Run) -> bool {
+        self.with_db(|db| db.ticket(&run.project_id, run.ticket_id))
+            .ok()
+            .flatten()
+            .is_some_and(|t| t.plan_approved_ms.is_some())
+    }
+
+    fn tool_step_done(&self, run: &Run, args: &Value) -> Result<String, String> {
+        let (project, id) = (run.project_id.as_str(), run.ticket_id);
+        let n = args.get("n").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let note = arg(args, "note").trim().to_string();
+        let now = self.host().now_ms();
+        let progress = self
+            .with_db(|db| {
+                let t = db
+                    .ticket(project, id)?
+                    .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+                let mut plan = t.plan.clone();
+                let Some(i) = plan.iter().position(|s| s.n == n) else {
+                    return Err(anyhow!("no step {n}; the plan has {} steps", plan.len()));
+                };
+                let done_before = plan[i].status == StepStatus::Done;
+                plan[i].status = StepStatus::Done;
+                if !done_before {
+                    plan[i].note = note.clone();
+                }
+                let done = plan.iter().filter(|s| s.status == StepStatus::Done).count();
+                let text = format!("step {done}/{}: {}", plan.len(), plan[i].title);
+                if done_before {
+                    return Ok(text);
+                }
+                db.set_plan(project, id, &plan)?;
+                db.transition(project, id, |t| {
+                    t.progress = Some(text.clone());
+                    t.updated_ms = now;
+                    Ok(vec![(
+                        "step_done".to_string(),
+                        json!({"n": n, "note": note}),
+                    )])
+                })?;
+                Ok(text)
+            })
+            .map_err(|e| e.to_string())?;
+        self.host().board_changed(project);
+        Ok(format!("Recorded. Progress: {progress}"))
+    }
+
+    fn tool_plan_change(&self, run: &Run, args: &Value) -> Result<String, String> {
+        let (project, id) = (run.project_id.as_str(), run.ticket_id);
+        let n = args.get("n").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let reason = arg(args, "reason").trim().to_string();
+        if reason.is_empty() {
+            return Err("ticket_plan_change needs a reason".into());
+        }
+        if lock(&self.inner.signal.0).asks.contains_key(&run.id) {
+            return Err("You already have a question open.".into());
+        }
+        let strings = |k: &str| -> Option<Vec<String>> {
+            args.get(k).and_then(Value::as_array).map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+        };
+        let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
+        let t = self
+            .with_db(|db| db.ticket(project, id))
+            .map_err(|e| e.to_string())?
+            .ok_or("no such ticket")?;
+        let before = t
+            .plan
+            .iter()
+            .find(|s| s.n == n)
+            .cloned()
+            .ok_or_else(|| format!("no step {n}; the plan has {} steps", t.plan.len()))?;
+        let mut after = before.clone();
+        if let Some(v) = text("title") {
+            after.title = v;
+        }
+        if let Some(v) = strings("files") {
+            after.files = v;
+        }
+        if let Some(v) = strings("new_files") {
+            after.new_files = v;
+        }
+        if let Some(v) = text("change") {
+            after.change = v;
+        }
+        if let Some(v) = text("check") {
+            after.check = v;
+        }
+        after.note = reason.clone();
+        let input = StepInput {
+            title: after.title.clone(),
+            files: after.files.clone(),
+            new_files: after.new_files.clone(),
+            change: after.change.clone(),
+            check: after.check.clone(),
+            sub: after.sub,
+        };
+        ground_steps(&run.worktree_path, &[input]).map_err(|e| {
+            // The lone step is numbered 1 there; name the real one.
+            e.to_string().replacen("step 1:", &format!("step {n}:"), 1)
+        })?;
+        let change = PlanChange {
+            n,
+            reason: reason.clone(),
+            after: after.clone(),
+        };
+        let payload = json!({"n": n, "reason": reason, "before": before, "after": after});
+        let now = self.host().now_ms();
+        self.with_db(|db| {
+            db.set_plan_change(project, id, Some(&change))?;
+            db.transition(project, id, |t| {
+                t.updated_ms = now;
+                Ok(vec![("plan_change".to_string(), payload)])
+            })
+            .map(|_| ())
+        })
+        .map_err(|e| e.to_string())?;
+        self.host().board_changed(project);
+        let res = self.tool_ask(run, &format!("Plan change for step {n}: {reason}"));
+        if res.is_err() {
+            let _ = self.clear_plan_change(project, id);
+        }
+        res
+    }
+
     fn tool_create(&self, run: &Run, args: &Value) -> Result<String, String> {
         let title = arg(args, "title").trim();
         if title.is_empty() {
@@ -1055,6 +1208,10 @@ impl TicketTools for TicketEngine {
             ));
         }
         res
+    }
+
+    fn has_approved_plan(&self, agent_id: &str) -> bool {
+        matches!(self.with_db(|db| db.run_by_agent(agent_id)), Ok(Some(r)) if self.plan_approved(&r))
     }
 
     fn is_epic_lead(&self, agent_id: &str) -> bool {

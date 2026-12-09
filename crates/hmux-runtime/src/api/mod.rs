@@ -164,6 +164,7 @@ rpc_commands! {
     ticket_start(TicketArgs) => ticket_start;
     ticket_move(TicketMoveArgs) => ticket_move;
     ticket_answer(TicketAnswerArgs) => ticket_answer;
+    ticket_plan_change_approve(TicketArgs) => ticket_plan_change_approve;
     ticket_resume(TicketResumeArgs) => ticket_resume;
     ticket_send_back(TicketSendBackArgs) => ticket_send_back;
     ticket_approve(TicketArgs) => ticket_approve;

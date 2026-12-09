@@ -1336,6 +1336,10 @@ export class HmuxApi {
   ticketMove(workspaceId: string, id: number, to: TicketState): Promise<void> {
     return this.t.call<void>('ticket_move', { workspaceId, id, to });
   }
+  /** Approve the building agent's open plan change; it carries on with the changed step. */
+  ticketPlanChangeApprove(workspaceId: string, id: number): Promise<void> {
+    return this.t.call<void>('ticket_plan_change_approve', { workspaceId, id });
+  }
   ticketAnswer(workspaceId: string, id: number, text: string): Promise<void> {
     return this.t.call<void>('ticket_answer', { workspaceId, id, text });
   }

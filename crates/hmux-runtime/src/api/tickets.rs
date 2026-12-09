@@ -169,6 +169,11 @@ pub struct TicketAnswerArgs {
     pub text: String,
 }
 
+/// Approve the agent's open plan change; its `ticket_plan_change` call is answered.
+pub fn ticket_plan_change_approve<H: Host>(host: &H, a: TicketArgs) -> Result<(), String> {
+    c::ticket_plan_change_approve(engine(host)?, &a.workspace_id, a.id).map_err(msg)
+}
+
 pub fn ticket_answer<H: Host>(host: &H, a: TicketAnswerArgs) -> Result<(), String> {
     c::ticket_answer(engine(host)?, &a.workspace_id, a.id, &a.text).map_err(msg)
 }

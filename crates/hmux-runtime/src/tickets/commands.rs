@@ -13,7 +13,8 @@ use super::git::{self, FileChange};
 use super::machine::{block_kind, Input};
 use super::screenshots;
 use super::{
-    is_waiting, CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketKind, TicketState,
+    is_waiting, CheckRecord, CreatedBy, EventRow, NewTicket, Run, StepStatus, Ticket, TicketKind,
+    TicketState,
 };
 use crate::acp_runtime::worktree;
 use anyhow::{anyhow, bail, Result};
@@ -702,6 +703,47 @@ pub fn ticket_move(eng: &TicketEngine, project: &str, id: u32, to: &str) -> Resu
 
 pub fn ticket_answer(eng: &TicketEngine, project: &str, id: u32, text: &str) -> Result<()> {
     eng.answer(project, id, text)
+}
+
+/// Approve the open plan change: the step becomes the agent's proposal and
+/// the agent's `ticket_plan_change` call is answered.
+pub fn ticket_plan_change_approve(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
+    let now = eng.host().now_ms();
+    let n = eng.with_db(|db| {
+        let t = db
+            .ticket(project, id)?
+            .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        let c = t
+            .plan_change
+            .clone()
+            .ok_or_else(|| anyhow!("{} has no plan change to approve", t.label()))?;
+        let mut plan = t.plan.clone();
+        let step = plan
+            .iter_mut()
+            .find(|s| s.n == c.n)
+            .ok_or_else(|| anyhow!("no step {}; the plan has {} steps", c.n, t.plan.len()))?;
+        *step = c.after.clone();
+        step.status = StepStatus::Changed;
+        db.set_plan(project, id, &plan)?;
+        db.set_plan_change(project, id, None)?;
+        db.transition(project, id, |t| {
+            t.updated_ms = now;
+            Ok(vec![(
+                "plan_change_approved".to_string(),
+                json!({"n": c.n}),
+            )])
+        })?;
+        Ok::<_, anyhow::Error>((c.n, c.after.title))
+    })?;
+    eng.host().board_changed(project);
+    eng.answer(
+        project,
+        id,
+        &format!(
+            "Plan change approved: step {} is now \"{}\". Carry on from step {}.",
+            n.0, n.1, n.0
+        ),
+    )
 }
 
 /// Carry on after a block (the agent's tab is told, with the optional note).

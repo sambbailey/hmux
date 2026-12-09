@@ -142,6 +142,15 @@ pub fn ticket_move(
 }
 
 #[tauri::command(async)]
+pub fn ticket_plan_change_approve(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+) -> Result<(), String> {
+    api::ticket_plan_change_approve(&TauriHost(app), api::TicketArgs { workspace_id, id })
+}
+
+#[tauri::command(async)]
 pub fn ticket_answer(
     app: AppHandle,
     workspace_id: String,

@@ -324,6 +324,10 @@ pub trait TicketTools: Send + Sync {
     /// True when this agent ever worked a ticket, ended or not: such a tab
     /// never gets the `board_*` tools.
     fn has_ticket_history(&self, agent_id: &str) -> bool;
+    /// True when this ticket agent builds from an owner-approved plan.
+    fn has_approved_plan(&self, _agent_id: &str) -> bool {
+        false
+    }
     /// True when this agent leads an epic: its active run is on an epic ticket.
     fn is_epic_lead(&self, _agent_id: &str) -> bool {
         false

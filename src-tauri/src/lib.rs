@@ -360,6 +360,7 @@ pub fn run() {
             ticket_cmds::ticket_start,
             ticket_cmds::ticket_move,
             ticket_cmds::ticket_answer,
+            ticket_cmds::ticket_plan_change_approve,
             ticket_cmds::ticket_resume,
             ticket_cmds::ticket_send_back,
             ticket_cmds::ticket_approve,

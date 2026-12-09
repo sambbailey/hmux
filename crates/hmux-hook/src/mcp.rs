@@ -69,6 +69,34 @@ fn team_tools() -> Vec<Value> {
     ]
 }
 
+/// The tools an agent building from an approved plan gets (feature `planned`).
+fn planned_tools() -> Vec<Value> {
+    let paths = |d: &str| json!({"type": "array", "items": {"type": "string"}, "description": d});
+    vec![
+        json!({
+            "name": "ticket_step_done",
+            "description": "Mark a plan step done once its check passes. Call it after each step, in order.",
+            "inputSchema": {"type": "object", "properties": {
+                "n": {"type": "integer", "description": "The step's number."},
+                "note": {"type": "string", "description": "One line on what you did and how you checked it."}
+            }, "required": ["n", "note"]}
+        }),
+        json!({
+            "name": "ticket_plan_change",
+            "description": "The plan cannot be followed as written for step n. Propose the changed step with the reason and wait for the owner. Only the fields you pass change. Paths must exist in your worktree, or be listed in new_files. If no answer comes in time, end your turn; the answer arrives later as a message.",
+            "inputSchema": {"type": "object", "properties": {
+                "n": {"type": "integer", "description": "The step's number."},
+                "reason": {"type": "string", "description": "Why the step must change."},
+                "title": {"type": "string", "description": "The new title (optional)."},
+                "files": paths("The step's files, project-relative (optional)."),
+                "new_files": paths("The files the step creates (optional)."),
+                "change": {"type": "string", "description": "The new description of the change (optional)."},
+                "check": {"type": "string", "description": "The new check (optional)."}
+            }, "required": ["n", "reason"]}
+        }),
+    ]
+}
+
 /// The ticket tools a lead working a board ticket gets (feature `tickets`).
 fn ticket_tools() -> Vec<Value> {
     vec![
@@ -429,6 +457,9 @@ pub fn tools_for(role: &str, features: &str) -> Value {
     }
     if has("tickets") {
         tools.extend(ticket_tools());
+        if has("planned") {
+            tools.extend(planned_tools());
+        }
     }
     if has("epic") {
         tools.extend(epic_tools());
@@ -692,6 +723,21 @@ mod tests {
         assert!(!names(&listed("teammate", "teams,tickets"))
             .iter()
             .any(|n| n.starts_with("ticket_")));
+    }
+
+    #[test]
+    fn plan_tools_hidden_without_approved_plan() {
+        const PLANNED: [&str; 2] = ["ticket_step_done", "ticket_plan_change"];
+        let with = listed("lead", "tickets,planned");
+        for n in PLANNED {
+            assert!(names(&with).contains(&n), "{n}");
+        }
+        for f in ["tickets", "", "planned"] {
+            let t = listed("lead", f);
+            for n in PLANNED {
+                assert!(!names(&t).contains(&n), "{n} listed for {f:?}");
+            }
+        }
     }
 
     #[test]
