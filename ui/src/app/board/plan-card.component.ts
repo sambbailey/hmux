@@ -16,7 +16,7 @@ import { PlanStepsComponent } from './plan-steps.component';
     <div class="sc">
       <div>
         <div class="t-id mono">T-{{ ticket().id }} · Backlog · {{ ticket().kind ?? 'task' }}</div>
-        <div class="t-title">{{ ticket().title }}</div>
+        @if (ticket().naming) { <div class="t-title naming" [title]="ticket().title">Naming…</div> } @else { <div class="t-title">{{ ticket().title }}</div> }
       </div>
       <div class="sec">
         <h5>Design @if (ticket().design) { <span class="ok">✓ agreed</span> }</h5>
@@ -38,6 +38,7 @@ import { PlanStepsComponent } from './plan-steps.component';
     kbd { font: 11.5px var(--font-mono); padding: 1px 6px; border: 1px solid var(--border); border-radius: 6px; color: var(--text-2); background: var(--surface); }
     .sc { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 20px; display: flex; flex-direction: column; gap: 16px; }
     .t-id { font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
+    .t-title.naming { color: var(--text-3); }
     .t-title { font-size: calc(19px * var(--text-scale, 1)); font-weight: 600; line-height: 1.3; margin-top: 2px; }
     .sec h5 { margin: 0 0 6px; font-size: calc(12px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); display: flex; align-items: center; gap: 8px; }
     .sec h5 .ok { color: var(--st-done); font-size: calc(11px * var(--text-scale, 1)); }

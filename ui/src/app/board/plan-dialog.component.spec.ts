@@ -113,6 +113,20 @@ describe('PlanDialogComponent', () => {
     expect(board.draft('w1').planTicket).toBeNull();
   });
 
+  it('header reads Planning T-7 while naming, then the title with T-7 muted', async () => {
+    const naming = await setup({ planTicket: 7, t: ticket({ naming: true, title: 'First line' }) });
+    expect(naming.el.querySelector('.ttl')!.textContent!.trim()).toBe('Planning T-7');
+    expect(naming.el.querySelector('.t-title')!.textContent).toBe('Naming…');
+    expect(naming.el.textContent).not.toContain('First line');
+  });
+
+  it('header reads Planning {title} with T-7 once named', async () => {
+    const { el } = await setup({ planTicket: 7, t: ticket({ naming: false, title: 'Project commands' }) });
+    expect(el.querySelector('.ttl .nm')!.textContent).toBe('Planning Project commands');
+    expect(el.querySelector('.ttl .id')!.textContent).toBe('T-7');
+    expect(el.querySelector('.t-title')!.textContent).toBe('Project commands');
+  });
+
   it('drops a ticket that was started elsewhere', async () => {
     const { board } = await setup({ planTicket: 7, t: ticket({ state: 'in_progress' }) });
     expect(board.draft('w1').planTicket).toBeNull();
@@ -191,7 +205,7 @@ describe('PlanDialogComponent', () => {
     expect(el.querySelector('textarea')).toBeNull();
     expect(el.querySelector('hmx-chat-pane')).not.toBeNull();
     expect(el.querySelector('.t-title')?.textContent).toContain('Project commands');
-    expect(el.querySelector('.ttl')?.textContent).toContain('Planning T-7');
+    expect(el.querySelector('.ttl')?.textContent).toContain('Planning Project commands');
   });
 
   it('stage_strip_follows_plan_stage', async () => {

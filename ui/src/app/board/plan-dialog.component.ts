@@ -35,7 +35,7 @@ export function ticketTitle(thought: string): string {
   template: `
     <div class="head">
       <hmx-claude-mark />
-      <span class="ttl">{{ ticketId() === null ? 'New ticket' : 'Planning T-' + ticketId() }}</span>
+      <span class="ttl"><span class="nm">{{ headline() }}</span>@if (named()) { <span class="id mono">T-{{ ticketId() }}</span> }</span>
       <span class="sp"></span>
       @if (ticketId() === null) {
         @if (workspaceName()) { <span class="chip">{{ workspaceName() }}</span> }
@@ -83,7 +83,9 @@ export function ticketTitle(thought: string): string {
     :host { display: flex; flex-direction: column; flex: 1; min-height: 0; }
     .head { flex: none; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 16px; font-size: calc(13px * var(--text-scale, 1)); }
     :host-context(.wide) .head { border-bottom: 1px solid var(--hairline); }
-    .ttl { font-weight: 500; color: var(--text-2); }
+    .ttl { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-weight: 500; color: var(--text-2); }
+    .ttl .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ttl .id { flex: none; font-weight: 400; color: var(--text-3); }
     .sp { flex: 1; }
     .tab-btn { flex: none; display: grid; place-items: center; width: 30px; height: 30px; margin-right: -6px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--text-3); cursor: default; }
     .tab-btn:hover { background: var(--hover); color: var(--text); }
@@ -139,6 +141,16 @@ export class PlanDialogComponent {
 
   protected readonly ticketId = computed(() => this.board.draft(this.workspaceId()).planTicket);
   protected readonly ticket = computed(() => this.detail()?.ticket ?? null);
+  /** The planner (or owner) has renamed the ticket, so its title is worth showing. */
+  protected readonly named = computed(() => {
+    const t = this.ticket();
+    return t !== null && !t.naming;
+  });
+  protected readonly headline = computed(() => {
+    const id = this.ticketId();
+    if (id === null) return 'New ticket';
+    return 'Planning ' + (this.named() ? this.ticket()!.title : 'T-' + id);
+  });
   /** Past the first chat stages, the composer is for changes. */
   protected readonly asksForChange = computed(() => ['plan', 'approve', 'approved'].includes(this.ticket()?.planStage ?? 'talk'));
   private readonly agentId = computed(() => this.opened() ?? this.detail()?.planAgent ?? null);
