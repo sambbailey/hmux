@@ -1112,6 +1112,138 @@ fn epic_merge_resolved_checks_worktree() {
 }
 
 #[test]
+fn epic_merge_resolved_names_what_is_left_until_finished() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    let (ew, sw) = (wt(&e, 1), wt(&e, 2));
+    std::fs::write(ew.join("a.txt"), "epic\n").unwrap();
+    run_git(&ew, &["commit", "-q", "-am", "epic edit"]);
+    std::fs::write(sw.join("a.txt"), "sub\n").unwrap();
+    run_git(&sw, &["commit", "-q", "-am", "sub edit"]);
+    sub_ready(&e, 2, "b.new", "b\n");
+    let branch = e.eng.detail(P, 2).unwrap().run.unwrap().branch;
+    let out = ecall(&e, "epic_merge", json!({"subtask": 2})).unwrap();
+    assert!(out.contains("a.txt"), "{out}");
+    let resolved = || ecall(&e, "epic_merge_resolved", json!({"subtask": 2}));
+    let still_conflict = || ticket(&e, 2).sub_status.as_deref() == Some(SUB_CONFLICT);
+
+    // 1. Left unresolved: the unmerged path is named.
+    let err = resolved().unwrap_err();
+    assert!(err.contains("not finished: unmerged paths: a.txt"), "{err}");
+    assert!(still_conflict());
+
+    // 2. Resolved and staged, not committed.
+    std::fs::write(ew.join("a.txt"), "both\n").unwrap();
+    run_git(&ew, &["add", "a.txt"]);
+    let err = resolved().unwrap_err();
+    assert!(
+        err.contains("not finished: uncommitted changes: a.txt"),
+        "{err}"
+    );
+    assert!(still_conflict());
+
+    // 3. The lead aborted the merge: nothing merged any more.
+    run_git(&ew, &["merge", "--abort"]);
+    let err = resolved().unwrap_err();
+    assert!(
+        err.contains(&format!("{branch} is not merged into this branch")),
+        "{err}"
+    );
+    assert!(still_conflict());
+
+    // 4. Merge again by hand, resolve, commit: accepted.
+    let st = Command::new("git")
+        .arg("-C")
+        .arg(&ew)
+        .args(["merge", "--no-ff", "-m", "m", &branch])
+        .output()
+        .unwrap();
+    assert!(!st.status.success(), "conflicts again");
+    std::fs::write(ew.join("a.txt"), "both\n").unwrap();
+    run_git(&ew, &["add", "a.txt"]);
+    run_git(&ew, &["commit", "-q", "-m", "resolve"]);
+    assert_eq!(resolved().unwrap(), "Merged T-2.");
+    e.eng.idle();
+    assert_eq!(ticket(&e, 2).state, TicketState::Done);
+    assert!(ew.join("b.new").exists());
+}
+
+#[test]
+fn another_epics_lead_and_a_reviewer_cannot_use_epic_tools() {
+    let Some(e) = epic_env(json!({"max_concurrent": 5, "epic_max_concurrent": 2})) else {
+        return;
+    };
+    let mut epic = new_ticket("Other", true, None);
+    epic.kind = TicketKind::Epic;
+    e.eng.create(P, epic).unwrap();
+    e.eng
+        .create(P, new_ticket("Other part", false, Some(4)))
+        .unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 4).unwrap();
+    e.eng.idle();
+    assert_eq!(ticket(&e, 4).state, TicketState::InProgress);
+    let (lead1, lead4) = (agent(&e, 1), agent(&e, 4));
+    assert!(e.eng.is_epic_lead(&lead4));
+    sub_ready(&e, 2, "sub.txt", "sub\n");
+    for tool in [
+        "epic_merge",
+        "epic_merge_resolved",
+        "epic_tell",
+        "epic_answer",
+    ] {
+        let err = e
+            .eng
+            .epic_call(&lead4, tool, &json!({"subtask": "T-2", "text": "x"}))
+            .unwrap_err();
+        assert!(
+            err.contains("T-2 is not a sub-task of this epic"),
+            "{tool}: {err}"
+        );
+    }
+    let err = e
+        .eng
+        .epic_call(
+            &lead4,
+            "epic_add_subtask",
+            &json!({"title": "x", "after": "T-2"}),
+        )
+        .unwrap_err();
+    assert!(err.contains("not a sub-task of this epic"), "{err}");
+    // Nothing moved, and the sub-task's own lead still can.
+    assert_eq!(ticket(&e, 2).sub_status.as_deref(), Some(SUB_READY));
+    assert_eq!(
+        e.eng
+            .epic_call(&lead1, "epic_merge", &json!({"subtask": 2}))
+            .unwrap(),
+        "Merged T-2."
+    );
+}
+
+#[test]
+fn a_reviewer_tab_has_no_epic_tools() {
+    let Some((e, rv)) = under_review(json!({})) else {
+        return;
+    };
+    assert!(!e.eng.is_epic_lead(&rv));
+    for tool in [
+        "epic_status",
+        "epic_merge",
+        "epic_merge_resolved",
+        "epic_tell",
+        "epic_answer",
+        "epic_add_subtask",
+    ] {
+        let err = e
+            .eng
+            .epic_call(&rv, tool, &json!({"subtask": 1, "title": "x", "text": "x"}))
+            .unwrap_err();
+        assert!(err.contains("not working on a ticket"), "{tool}: {err}");
+    }
+    assert_eq!(e.eng.tickets(P).unwrap().len(), 1, "nothing created");
+}
+
+#[test]
 fn epic_merge_refuses_not_ready() {
     let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
         return;
