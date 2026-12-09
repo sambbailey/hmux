@@ -3343,14 +3343,33 @@ fn delete_epic_deletes_children() {
     let Some(e) = epic_with_two_running_subs() else {
         return;
     };
-    // Running: reset it first.
-    assert!(e.eng.delete(P, 1).is_err());
-    assert_eq!(e.eng.tickets(P).unwrap().len(), 3);
-    park_board(&e);
-    crate::tickets::commands::ticket_reset(&e.eng, P, 1).unwrap();
-    e.eng.idle();
+    let runs: Vec<_> = [1, 2, 3]
+        .iter()
+        .map(|&id| e.eng.detail(P, id).unwrap().run.unwrap())
+        .collect();
+    // Running epic and sub-tasks: delete tears everything down.
     e.eng.delete(P, 1).unwrap();
+    e.eng.idle();
     assert!(e.eng.tickets(P).unwrap().is_empty());
+    for r in &runs {
+        assert!(!r.worktree_path.exists(), "{:?}", r.worktree_path);
+        assert!(
+            e.host.calls().contains(&HostCall::Stop(r.agent_id.clone())),
+            "{} stopped",
+            r.agent_id
+        );
+    }
+}
+
+#[test]
+fn delete_epic_refused_while_a_child_is_merging() {
+    let Some(e) = epic_with_two_running_subs() else {
+        return;
+    };
+    leave_sub_status(&e, 3, "merging");
+    let err = e.eng.delete(P, 1).unwrap_err();
+    assert!(err.to_string().contains("T-1.2"), "{err}");
+    assert_eq!(e.eng.tickets(P).unwrap().len(), 3, "nothing deleted");
 }
 
 #[test]
