@@ -135,6 +135,7 @@ impl<H: Host> AppTicketHost<H> {
             None,
             Some(cwd.to_path_buf()),
             Some("board".into()),
+            vec![],
         )?;
         {
             // The tab works in the ticket's worktree. The empty base and branch

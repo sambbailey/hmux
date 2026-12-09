@@ -88,9 +88,15 @@ fn shell_command_for(cmd: &[String]) -> Vec<String> {
     v
 }
 
+/// Argv that runs a saved project command's shell `line` with the user's
+/// login shell; the tab stays open after it exits.
+pub(crate) fn run_argv(line: &str) -> Vec<String> {
+    shell_command_for(&[default_shell(), "-lc".into(), line.into()])
+}
+
 /// `cwd` (relative to the project folder, or absolute) when it is an existing
 /// directory inside the project.
-fn project_cwd(root: &Path, cwd: &str) -> Result<PathBuf, Fail> {
+pub(crate) fn project_cwd(root: &Path, cwd: &str) -> Result<PathBuf, Fail> {
     let root = root
         .canonicalize()
         .map_err(|e| ("tmux", format!("project folder: {e}")))?;
@@ -144,6 +150,7 @@ fn new(
             command,
             cwd,
             Some(caller.name.clone()),
+            vec![],
         )
         .map_err(|e| ("tmux", format!("{e:#}")))?;
     eventlog::log(format!("term.new {id} '{name}' by {}", caller.name));
