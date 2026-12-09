@@ -2873,7 +2873,10 @@ fn idle_lead_with_a_conflict_waiting_is_nudged_then_blocked() {
     let told = prompts_to(&e, &lead);
     assert_eq!(told.len(), before + 1, "{told:?}");
     let nudge = told.last().unwrap();
-    assert!(nudge.contains("T-2 Part") && nudge.contains("conflicts"), "{nudge}");
+    assert!(
+        nudge.contains("T-2 Part") && nudge.contains("conflicts"),
+        "{nudge}"
+    );
     assert_eq!(state(&e, 1).state, TicketState::InProgress);
     // Ignoring it past the nudge budget blocks the epic, as for a ready merge.
     for _ in 0..10 {
@@ -2890,8 +2893,7 @@ fn idle_lead_with_a_question_waiting_is_nudged() {
         return;
     };
     let lead = agent_of(&e, 1);
-    e.eng
-        .block_directly(P, 3, "ask: Which colour?", "asked");
+    e.eng.block_directly(P, 3, "ask: Which colour?", "asked");
     let before = prompts_to(&e, &lead).len();
     e.eng.on_agent_event(&lead, AgentEvent::TurnEnded);
     e.eng.idle();
@@ -3423,9 +3425,9 @@ fn epic_cannot_be_approved_past_an_unfinished_subtask() {
 
 #[test]
 fn reviewer_auto_merge_waits_for_the_owner_on_an_unfinished_epic() {
-    let Some(e) = epic_in_review_with_open_child(
-        json!({"max_concurrent": 3, "reviewer_auto_merge": true}),
-    ) else {
+    let Some(e) =
+        epic_in_review_with_open_child(json!({"max_concurrent": 3, "reviewer_auto_merge": true}))
+    else {
         return;
     };
     let main = base_sha(&e);

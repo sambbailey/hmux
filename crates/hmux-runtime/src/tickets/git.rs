@@ -481,7 +481,9 @@ fn off_branch(wt: &Path, branch: &str) -> Result<Option<String>> {
         return Ok(None);
     }
     Ok(Some(
-        head.strip_prefix("refs/heads/").unwrap_or(&head).to_string(),
+        head.strip_prefix("refs/heads/")
+            .unwrap_or(&head)
+            .to_string(),
     ))
 }
 
@@ -1442,7 +1444,10 @@ mod tests {
         // The merge happened, but on a scratch branch: not complete.
         run(d.path(), &["checkout", "-q", "-b", "scratch"]);
         let left = merge_pending(d.path(), "epic", "sub").unwrap().unwrap();
-        assert!(left.contains("scratch") && left.contains("switch back to epic"), "{left}");
+        assert!(
+            left.contains("scratch") && left.contains("switch back to epic"),
+            "{left}"
+        );
     }
 
     #[test]

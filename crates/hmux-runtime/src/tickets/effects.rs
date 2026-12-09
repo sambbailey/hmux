@@ -259,10 +259,8 @@ impl TicketEngine {
                 .join(", ");
             v.extra.push(("subtask".into(), names));
             if key == "epic_conflict_prompt" {
-                v.extra.push((
-                    "paths".into(),
-                    "(see `git status` in your worktree)".into(),
-                ));
+                v.extra
+                    .push(("paths".into(), "(see `git status` in your worktree)".into()));
             } else if key == "epic_question_prompt" {
                 let q = kids
                     .iter()
