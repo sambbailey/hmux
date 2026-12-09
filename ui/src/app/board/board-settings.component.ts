@@ -134,6 +134,7 @@ const GROUPS: Group[] = [
       { key: 'epic_ready_prompt', label: 'Sub-task ready', kind: 'textarea' },
       { key: 'epic_conflict_prompt', label: 'Sub-task conflict', kind: 'textarea' },
       { key: 'epic_question_prompt', label: 'Sub-task question', kind: 'textarea' },
+      { key: 'epic_integrate_prompt', label: 'Integrate', note: 'Sent to the lead when every sub-task is merged. {{check_hint}} names the check command.', kind: 'textarea' },
     ],
   },
   {

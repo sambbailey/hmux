@@ -566,8 +566,12 @@ fn apply(
             if busy(t) {
                 return Ok("");
             }
-            s.sub_status = Some(SUB_RUNNING_CHECKS.into());
-            s.effects.push(Effect::RunChecks);
+            // The lead owns integration: it runs the tests on the combined
+            // branch, fixes what breaks, then submits like any other agent
+            // (which runs the board's checks, if any, and enters Review).
+            s.sub_status = None;
+            s.run_delta.nudges = Some(0);
+            s.prompt("epic_integrate_prompt", None);
             s.event("integrating", json!({}));
             Ok("")
         }
@@ -2793,26 +2797,14 @@ mod tests {
     }
 
     #[test]
-    fn subtasks_done_runs_epic_checks() {
+    fn subtasks_done_prompts_lead_to_integrate() {
         let t = epic(TicketState::InProgress);
-        let s = step(&t, None, &cfg(), Input::SubtasksDone).unwrap();
-        assert_eq!(s.sub_status.as_deref(), Some(SUB_RUNNING_CHECKS));
-        assert!(s.effects.contains(&Effect::RunChecks));
+        let s = step(&t, Some(&run(1, 0)), &cfg(), Input::SubtasksDone).unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert_eq!(s.sub_status, None);
+        assert_eq!(s.effects, vec![prompt("epic_integrate_prompt", None)]);
+        assert_eq!(s.run_delta.nudges, Some(0));
         assert!(has_event(&s, "integrating"));
-        // Existing checks results apply unchanged.
-        let busy_epic = epic_with(SUB_RUNNING_CHECKS);
-        let ok = step(&busy_epic, None, &cfg(), Input::ChecksPassed).unwrap();
-        assert_eq!(ok.to, TicketState::Review);
-        let bad = step(
-            &busy_epic,
-            Some(&run(0, 0)),
-            &cfg(),
-            Input::ChecksFailed {
-                output_tail: "x".into(),
-            },
-        )
-        .unwrap();
-        assert_eq!(bad.to, TicketState::InProgress);
         // Only an In Progress epic integrates.
         assert!(not_allowed(step(
             &ticket(TicketState::InProgress),
@@ -2828,10 +2820,33 @@ mod tests {
         )));
     }
 
-    fn epic_with(sub_status: &str) -> Ticket {
-        let mut t = epic(TicketState::InProgress);
-        t.sub_status = Some(sub_status.into());
-        t
+    #[test]
+    fn empty_check_command_records_skipped_not_passed() {
+        for blank in ["", "  "] {
+            let c = BoardConfig {
+                check_command: blank.into(),
+                ..cfg()
+            };
+            for t in [
+                ticket(TicketState::InProgress),
+                epic(TicketState::InProgress),
+            ] {
+                let s = step(&t, None, &c, submit(true, false)).unwrap();
+                assert!(has_event(&s, "checks_skipped"));
+                assert!(!has_event(&s, "checks_passed"));
+                assert!(!s.effects.contains(&Effect::RunChecks));
+                assert_eq!(s.to, TicketState::Review);
+            }
+            let s = step(
+                &epic(TicketState::InProgress),
+                None,
+                &c,
+                Input::SubtasksDone,
+            )
+            .unwrap();
+            assert!(!s.effects.contains(&Effect::RunChecks));
+            assert!(!has_event(&s, "checks_passed"));
+        }
     }
 
     #[test]

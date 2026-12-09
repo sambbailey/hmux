@@ -305,6 +305,9 @@ export function stateLabel(state: string): string {
       @if (actionError(); as e) {
         <div class="error" role="alert">{{ e }}</div>
       }
+      @if (warnNoCheck()) {
+        <div class="muted no-check">No check command: tests won't run automatically. Set one in board settings.</div>
+      }
     </div>
     <footer class="foot">
       @if (ticket().agentId) {
@@ -397,6 +400,8 @@ export class TicketDrawerComponent {
   readonly subtasks = input<TicketDto[]>([]);
   /** A sub-task's epic. */
   readonly parent = input<TicketDto | null>(null);
+  /** The board has no check command, so an epic's tests never run on their own. */
+  readonly noCheckCommand = input(false);
 
   protected readonly detail = signal<TicketDetailDto | null>(null);
   protected readonly tab = signal<'overview' | 'commits'>('overview');
@@ -431,6 +436,7 @@ export class TicketDrawerComponent {
   protected readonly isBacklog = computed(() => this.ticket().state === 'backlog');
   protected readonly labelOf = ticketLabel;
   /** An epic cannot start until the owner has added at least one sub-task. */
+  protected readonly warnNoCheck = computed(() => this.noCheckCommand() && this.ticket().kind === 'epic' && ['backlog', 'in_progress'].includes(this.ticket().state));
   protected readonly noSubtasks = computed(() => this.ticket().kind === 'epic' && !(this.ticket().subtaskIds?.length || this.subtasks().length));
   protected readonly adding = signal(false);
   protected readonly subTitle = signal('');

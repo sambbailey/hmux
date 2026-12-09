@@ -1443,7 +1443,19 @@ fn review_raise_on_epic_creates_proposed_child() {
         e.eng.idle();
     }
     assert_eq!(ticket(&e, 2).state, TicketState::Done);
-    // The epic is now under review itself.
+    // The lead integrates and submits; the epic is then under review itself.
+    e.eng
+        .input(
+            P,
+            1,
+            Input::Submit {
+                summary: "done".into(),
+                has_commits: true,
+                dirty: false,
+            },
+        )
+        .unwrap();
+    e.eng.idle();
     let t1 = ticket(&e, 1);
     assert_eq!(t1.state, TicketState::Review, "{t1:?}");
     assert_eq!(t1.sub_status.as_deref(), Some("reviewing"));

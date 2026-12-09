@@ -3001,6 +3001,12 @@ fn lead_merges(e: &Env, id: u32) {
     e.eng.idle();
 }
 
+/// The lead finishes integrating and submits the epic.
+fn lead_submits(e: &Env) {
+    e.eng.input(P, 1, submit()).unwrap();
+    e.eng.idle();
+}
+
 #[test]
 fn subtask_merges_into_epic_branch_not_base() {
     let Some((e, _lead)) = epic_with_sub_in_review() else {
@@ -3118,15 +3124,85 @@ fn sibling_flagged_behind_epic_not_top_level_tickets() {
 }
 
 #[test]
-fn last_subtask_merged_starts_epic_checks() {
-    let Some((e, _lead)) = epic_with_sub_in_review() else {
+fn last_subtask_merged_prompts_lead_to_integrate() {
+    let Some((e, lead)) = epic_with_sub_in_review() else {
         return;
     };
     assert_eq!(state(&e, 1).state, TicketState::InProgress);
     lead_merges(&e, 2);
     assert_eq!(state(&e, 2).state, TicketState::Done);
-    // The only sub-task is merged: the epic's integration checks ran.
+    // No checks ran; the lead was told to integrate.
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::InProgress);
+    assert_eq!(t.sub_status, None);
+    assert!(e.eng.detail(P, 1).unwrap().checks.is_empty());
+    let told = prompts_to(&e, &lead);
+    assert!(
+        told.iter().any(|p| p.contains("You own integration now")),
+        "{told:?}"
+    );
+    let events = e.eng.detail(P, 1).unwrap().events;
+    assert!(events.iter().any(|ev| ev.kind == "integrating"));
+    assert!(!events.iter().any(|ev| ev.kind == "checks_passed"));
+}
+
+#[test]
+fn integrate_prompt_without_check_command_reads_well() {
+    let Some((e, lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    lead_merges(&e, 2);
+    let told = prompts_to(&e, &lead);
+    let p = told
+        .iter()
+        .find(|p| p.contains("You own integration"))
+        .unwrap();
+    assert!(
+        p.contains("(no check command is set; use the project's usual test command)"),
+        "{p}"
+    );
+    assert!(!p.contains("{{"), "{p}");
+}
+
+#[test]
+fn integrate_prompt_names_the_check_command() {
+    let Some(e) = env(json!({"max_concurrent": 3, "check_command": "true"})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    to_review(&e, 2, "sub.txt", "sub\n");
+    lead_merges(&e, 2);
+    let lead = epic_run(&e).agent_id;
+    let told = prompts_to(&e, &lead);
+    let p = told
+        .iter()
+        .find(|p| p.contains("You own integration"))
+        .unwrap();
+    assert!(
+        p.contains("(`true` or the project's usual test command)"),
+        "{p}"
+    );
+}
+
+#[test]
+fn lead_submit_after_integration_runs_checks_then_review() {
+    let Some(e) = env(json!({"max_concurrent": 3, "check_command": "true"})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    to_review(&e, 2, "sub.txt", "sub\n");
+    lead_merges(&e, 2);
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert!(e.eng.detail(P, 1).unwrap().checks.is_empty());
+    lead_submits(&e);
     assert_eq!(state(&e, 1).state, TicketState::Review);
+    assert_eq!(e.eng.detail(P, 1).unwrap().checks.len(), 1);
 }
 
 #[test]
@@ -3155,6 +3231,7 @@ fn epic_merge_to_base_after_review() {
     to_review(&e, 3, "two.txt", "2\n");
     lead_merges(&e, 2);
     lead_merges(&e, 3);
+    lead_submits(&e);
     assert_eq!(state(&e, 1).state, TicketState::Review);
     assert!(!e.repo_path.join("one.txt").exists());
     e.eng.approve(P, 1).unwrap();
@@ -3286,7 +3363,7 @@ fn reconcile_missing_lead_blocks_epic_only() {
 }
 
 #[test]
-fn epic_unblocked_after_last_merge_runs_checks() {
+fn epic_unblocked_after_last_merge_integrates() {
     let Some((e, _lead)) = epic_with_sub_in_review() else {
         return;
     };
@@ -3299,9 +3376,11 @@ fn epic_unblocked_after_last_merge_runs_checks() {
     e.eng.idle();
     assert_eq!(state(&e, 2).state, TicketState::Done);
     assert_eq!(state(&e, 1).state, TicketState::Blocked, "still blocked");
-    // Resuming picks the integration checks up.
+    // Resuming hands the lead its integration step.
     crate::tickets::commands::ticket_resume(&e.eng, P, 1, None).unwrap();
     e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    lead_submits(&e);
     assert_eq!(state(&e, 1).state, TicketState::Review);
 }
 
@@ -3455,6 +3534,7 @@ fn epic_in_review_with_open_child(cfg: Value) -> Option<Env> {
     e.eng.idle();
     to_review(&e, 2, "sub.txt", "sub\n");
     lead_merges(&e, 2);
+    lead_submits(&e);
     assert_eq!(state(&e, 1).state, TicketState::Review);
     let mut late = nsub("Late", 1);
     late.proposed = true;

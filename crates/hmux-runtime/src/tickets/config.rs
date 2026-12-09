@@ -159,6 +159,8 @@ pub struct BoardConfig {
     pub epic_ready_prompt: String,
     pub epic_conflict_prompt: String,
     pub epic_question_prompt: String,
+    /// Sent to the lead when its last sub-task is merged.
+    pub epic_integrate_prompt: String,
 }
 
 impl Default for BoardConfig {
@@ -225,6 +227,7 @@ impl Default for BoardConfig {
             epic_ready_prompt: prompt::DEFAULT_EPIC_READY.to_string(),
             epic_conflict_prompt: prompt::DEFAULT_EPIC_CONFLICT.to_string(),
             epic_question_prompt: prompt::DEFAULT_EPIC_QUESTION.to_string(),
+            epic_integrate_prompt: prompt::DEFAULT_EPIC_INTEGRATE.to_string(),
         }
     }
 }
@@ -275,7 +278,15 @@ pub fn effective(global: Option<&Value>, project: Option<&Value>) -> Result<Boar
             let Some(new) = d.as_str() else { continue };
             let bare = new.strip_suffix("\n{{epic_scope}}").unwrap_or(new);
             let mut olds = Vec::new();
-            for s in [new, bare] {
+            // The epic prompt's earlier ending (the board ran the checks).
+            let older = new.replace(
+                prompt::EPIC_INTEGRATE_BULLET,
+                prompt::EPIC_OLD_CHECKS_BULLET,
+            );
+            if older != new {
+                olds.push(older.clone());
+            }
+            for s in [new, bare, older.as_str()] {
                 if s.contains("{{label}}") {
                     olds.push(s.replace("{{label}}", "T-{{id}}"));
                 }
@@ -467,6 +478,22 @@ mod tests {
     }
 
     #[test]
+    fn saved_old_epic_prompt_upgrades_to_integration_ending() {
+        let old = prompt::DEFAULT_EPIC.replace(
+            prompt::EPIC_INTEGRATE_BULLET,
+            prompt::EPIC_OLD_CHECKS_BULLET,
+        );
+        assert_ne!(old, prompt::DEFAULT_EPIC);
+        for saved in [old.clone(), old.replace("{{label}}", "T-{{id}}")] {
+            let c = effective(Some(&json!({ "epic_prompt": saved })), None).unwrap();
+            assert_eq!(c.epic_prompt, prompt::DEFAULT_EPIC);
+        }
+        let own = format!("{old}mine");
+        let c = effective(Some(&json!({ "epic_prompt": own })), None).unwrap();
+        assert_eq!(c.epic_prompt, own);
+    }
+
+    #[test]
     fn defaults_match_spec() {
         let c = BoardConfig::default();
         assert!(c.auto_start);
@@ -496,6 +523,7 @@ mod tests {
             &c.epic_ready_prompt,
             &c.epic_conflict_prompt,
             &c.epic_question_prompt,
+            &c.epic_integrate_prompt,
         ] {
             assert!(!t.is_empty());
         }

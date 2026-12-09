@@ -75,6 +75,8 @@ export class BoardService {
   readonly loading = signal(false);
   /** The board's `max_check_retries`, for the retries badge; null until known. */
   readonly maxRetries = signal<number | null>(null);
+  /** The board has no check command (false until the config is read). */
+  readonly noCheckCommand = signal(false);
   /** Board view pref: sub-tasks get their own cards in the columns (otherwise they live under their epic). */
   readonly showSubtasks = signal(readShowSubtasks());
   private readonly drafts = signal<Record<string, BoardDraft>>({});
@@ -144,6 +146,7 @@ export class BoardService {
     if (workspaceId !== this.ws) {
       this.board.set(null);
       this.maxRetries.set(null);
+      this.noCheckCommand.set(false);
     }
     this.ws = workspaceId;
     this.loading.set(this.board() === null);
@@ -180,7 +183,10 @@ export class BoardService {
     try {
       const c = await this.api.boardConfigGet(ws);
       const n = c.effective['max_check_retries'];
-      if (ws === this.ws && typeof n === 'number') this.maxRetries.set(n);
+      if (ws !== this.ws) return;
+      if (typeof n === 'number') this.maxRetries.set(n);
+      const cmd = c.effective['check_command'];
+      this.noCheckCommand.set(typeof cmd === 'string' && cmd.trim() === '');
     } catch {
       /* the badge just omits the max */
     }
