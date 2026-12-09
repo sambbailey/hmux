@@ -172,6 +172,35 @@ fn epic_tools() -> Vec<Value> {
 
 /// The tools of a ticket's reviewer tab (feature `review`): its verdict, and
 /// follow-up tickets for problems outside the ticket. Nothing else.
+/// A Backlog ticket's planning chat: read and edit its own ticket, nothing else.
+fn plan_tools() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "plan_ticket_get",
+            "description": "Read the ticket you are planning with the owner: title, description, acceptance criteria and sub-tasks, as they are now.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }),
+        json!({
+            "name": "plan_ticket_update",
+            "description": "Change the ticket you are planning. Pass only the fields to change; each is replaced whole. Keep acceptance as a checklist, one '- ' line per criterion. The owner can undo each change.",
+            "inputSchema": {"type": "object", "properties": {
+                "title": {"type": "string", "description": "A short title."},
+                "description": {"type": "string", "description": "The whole new description (markdown)."},
+                "acceptance": {"type": "string", "description": "The whole new acceptance criteria, one '- ' line each."}
+            }}
+        }),
+        json!({
+            "name": "plan_add_subtask",
+            "description": "Add a sub-task under the ticket you are planning. The ticket becomes an epic, run by a lead. The owner can undo it.",
+            "inputSchema": {"type": "object", "properties": {
+                "title": {"type": "string", "description": "A short title."},
+                "description": {"type": "string", "description": "What the sub-task does (optional)."},
+                "acceptance": {"type": "string", "description": "How to tell it is done (optional)."}
+            }, "required": ["title"]}
+        }),
+    ]
+}
+
 fn review_tools() -> Vec<Value> {
     vec![
         json!({
@@ -304,6 +333,10 @@ pub fn tools_for(role: &str, features: &str) -> Value {
     }
     if role == TAB_ROLE {
         return Value::Array(if has("board") { board_tools() } else { vec![] });
+    }
+    if has("plan") {
+        // A planner edits only its own ticket: nothing else.
+        return Value::Array(plan_tools());
     }
     if has("review") {
         // A reviewer is read-only: no subagents, no tickets, no board.
@@ -701,6 +734,17 @@ mod tests {
         assert_eq!(
             t.iter().find(|t| t["name"] == "epic_overview").unwrap()["inputSchema"]["required"],
             Value::Null
+        );
+    }
+
+    #[test]
+    fn plan_feature_lists_only_plan_tools() {
+        let want = ["plan_ticket_get", "plan_ticket_update", "plan_add_subtask"];
+        assert_eq!(names(&listed("lead", "plan")), want);
+        // A planner never gets more, whatever else is switched on.
+        assert_eq!(
+            names(&listed("lead", "plan,tickets,board,teams,epic")),
+            want
         );
     }
 

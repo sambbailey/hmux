@@ -354,6 +354,18 @@ pub trait TicketTools: Send + Sync {
     fn reviewer_allowed_tools(&self, _agent_id: &str) -> Vec<String> {
         Vec::new()
     }
+    /// True when this agent is the planning chat of a Backlog ticket.
+    fn is_planner_agent(&self, _agent_id: &str) -> bool {
+        false
+    }
+    /// Run one `plan_*` tool for planner tab `agent_id`, on its own ticket only.
+    fn plan_call(&self, _agent_id: &str, _tool: &str, _args: &Value) -> Result<String, String> {
+        Err("plan tools are not available here".into())
+    }
+    /// The read-only tool patterns a planner may use without a card.
+    fn planner_allowed_tools(&self, _agent_id: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// Run one `board_*` tool for chat tab `agent_id` on its project; the
     /// asking ones block until the owner answers.
     fn board_call(

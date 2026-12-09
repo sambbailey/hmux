@@ -1170,4 +1170,40 @@ mod plan_edits {
             "already undone"
         );
     }
+
+    #[test]
+    fn plan_call_ignores_other_ticket_ids() {
+        use crate::acp_runtime::TicketTools;
+        let (eng, _wt) = engine(None);
+        let mine = backlog(&eng, "Mine");
+        let other = backlog(&eng, "Other");
+        eng.with_db(|db| db.set_plan_agent(P, mine, "planner"))
+            .unwrap();
+        let out = eng
+            .plan_call(
+                "planner",
+                "plan_ticket_update",
+                &json!({"id": other, "title": "Hijack"}),
+            )
+            .unwrap();
+        assert!(out.contains("(undo: event "), "{out}");
+        assert_eq!(get(&eng, mine).title, "Hijack");
+        assert_eq!(get(&eng, other).title, "Other");
+        let got = eng
+            .plan_call("planner", "plan_ticket_get", &json!({}))
+            .unwrap();
+        assert!(got.contains("Hijack"), "{got}");
+        assert!(eng.is_planner_agent("planner"));
+    }
+
+    #[test]
+    fn plan_call_from_non_planner_errors() {
+        use crate::acp_runtime::TicketTools;
+        let (eng, _wt) = engine(None);
+        backlog(&eng, "Mine");
+        assert!(eng
+            .plan_call("stranger", "plan_ticket_get", &json!({}))
+            .is_err());
+        assert!(!eng.is_planner_agent("stranger"));
+    }
 }
