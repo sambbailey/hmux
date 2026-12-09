@@ -1640,4 +1640,104 @@ mod plan_steps {
         assert!(plan_save_design(&eng, P, id, "x".into()).is_err());
         assert!(plan_save_steps(&eng, P, id, vec![step("a", &["src/a.rs"], &[])]).is_err());
     }
+
+    fn setup_fake(
+        cfg: serde_json::Value,
+    ) -> (
+        TicketEngine,
+        Arc<FakeHost>,
+        tempfile::TempDir,
+        tempfile::TempDir,
+        u32,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/a.rs"), "").unwrap();
+        let wt = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeHost::new(
+            Some(dir.path().to_path_buf()),
+            wt.path().to_path_buf(),
+        ));
+        let mut db = Db::open_in_memory().unwrap();
+        config::save_override(&mut db, Some(P), &json!({"auto_start": false})).unwrap();
+        config::save_override(&mut db, Some(P), &cfg).unwrap();
+        let eng = TicketEngine::new(db, fake.clone());
+        let id = eng.create(P, new_ticket("T")).unwrap().id;
+        (eng, fake, wt, dir, id)
+    }
+
+    fn approvals(eng: &TicketEngine, id: u32) -> usize {
+        eng.with_db(|db| db.events(P, id))
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == "plan_approved")
+            .count()
+    }
+
+    #[test]
+    fn approve_can_be_retried_after_a_failed_start() {
+        use crate::tickets::plan::ticket_plan_approve;
+        use crate::tickets::TicketKind;
+        let (eng, _fake, _wt, _d, id) = setup_fake(json!({}));
+        // An epic with no sub-tasks cannot start.
+        eng.with_db(|db| db.set_kind(P, id, TicketKind::Epic))
+            .unwrap();
+        ready(&eng, id);
+        let err = ticket_plan_approve(&eng, P, id).unwrap_err();
+        assert_eq!(err.to_string(), "Add sub-tasks first");
+        assert_eq!(get(&eng, id).state, TicketState::Backlog);
+        assert_eq!(approvals(&eng, id), 1);
+        // The owner adds a sub-task by hand and approves again.
+        eng.create(
+            P,
+            NewTicket {
+                parent_id: Some(id),
+                ..new_ticket("sub")
+            },
+        )
+        .unwrap();
+        ticket_plan_approve(&eng, P, id).unwrap();
+        assert_eq!(get(&eng, id).state, TicketState::InProgress);
+        assert_eq!(
+            approvals(&eng, id),
+            1,
+            "a retry must not log a second approval"
+        );
+    }
+
+    #[test]
+    fn approve_stops_the_planner() {
+        use crate::tickets::fake_host::HostCall;
+        use crate::tickets::plan::ticket_plan_approve;
+        let (eng, fake, _wt, _d, id) = setup_fake(json!({}));
+        ready(&eng, id);
+        eng.with_db(|db| db.set_plan_agent(P, id, "pl1")).unwrap();
+        ticket_plan_approve(&eng, P, id).unwrap();
+        assert!(fake.calls().contains(&HostCall::Stop("pl1".into())));
+    }
+
+    #[test]
+    fn queued_approved_ticket_refuses_planner_saves() {
+        use crate::tickets::engine::StartOutcome;
+        use crate::tickets::plan::ticket_plan_approve;
+        let (eng, _fake, _wt, _d, first) = setup_fake(json!({"max_concurrent": 1}));
+        ready(&eng, first);
+        assert!(matches!(
+            ticket_plan_approve(&eng, P, first).unwrap(),
+            StartOutcome::Started
+        ));
+        let id = eng.create(P, new_ticket("second")).unwrap().id;
+        ready(&eng, id);
+        let out = ticket_plan_approve(&eng, P, id).unwrap();
+        assert!(matches!(out, StartOutcome::Queued(_)));
+        let t = get(&eng, id);
+        assert_eq!(t.state, TicketState::Backlog);
+        assert!(t.plan_approved_ms.is_some());
+        let want = format!("T-{id} has an approved plan; planning edits have stopped");
+        let err = plan_save_design(&eng, P, id, "x".into()).unwrap_err();
+        assert_eq!(err.to_string(), want);
+        let err = plan_save_steps(&eng, P, id, vec![step("a", &["src/a.rs"], &[])]).unwrap_err();
+        assert_eq!(err.to_string(), want);
+        assert_eq!(get(&eng, id).design, "the design");
+    }
 }
