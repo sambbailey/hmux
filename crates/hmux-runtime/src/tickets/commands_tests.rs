@@ -1826,6 +1826,48 @@ mod plan_steps {
     }
 
     #[test]
+    fn plan_call_step_tools_reply_with_renumbering() {
+        use crate::acp_runtime::TicketTools;
+        let (eng, _wt, _d, id) = setup();
+        eng.with_db(|db| db.set_plan_agent(P, id, "planner"))
+            .unwrap();
+        abc(&eng, id);
+        let out = eng
+            .plan_call("planner", "plan_remove_step", &json!({"n": 2}))
+            .unwrap();
+        assert!(out.starts_with("Removed step 2. Step 3 is now 2."), "{out}");
+        assert!(out.contains("(undo: event "), "{out}");
+        let step = json!({"title": "x", "files": ["src/a.rs"], "change": "c", "check": "k"});
+        let out = eng
+            .plan_call(
+                "planner",
+                "plan_add_step",
+                &json!({"after": 0, "step": step}),
+            )
+            .unwrap();
+        assert!(
+            out.starts_with("Added step 1. Steps 1\u{2013}2 are now 2\u{2013}3."),
+            "{out}"
+        );
+        assert!(out.contains("(undo: event "), "{out}");
+        let out = eng
+            .plan_call(
+                "planner",
+                "plan_update_step",
+                &json!({"n": 1, "check": "z"}),
+            )
+            .unwrap();
+        assert!(out.starts_with("Updated step 1."), "{out}");
+        assert!(out.contains("(undo: event "), "{out}");
+        assert_eq!(get(&eng, id).plan[0].check, "z");
+        assert_eq!(
+            eng.plan_call("planner", "plan_remove_step", &json!({}))
+                .unwrap_err(),
+            "plan_remove_step needs n"
+        );
+    }
+
+    #[test]
     fn step_edits_refused_after_approval() {
         use crate::tickets::plan::ticket_plan_approve;
         let (eng, _wt, _d, id) = setup();

@@ -1085,7 +1085,8 @@ impl TicketTools for TicketEngine {
 
     fn plan_call(&self, agent_id: &str, tool: &str, args: &Value) -> Result<String, String> {
         use super::plan::{
-            plan_add_subtask, plan_save_design, plan_save_steps, plan_ticket_update, StepInput,
+            plan_add_step, plan_add_subtask, plan_remove_step, plan_save_design, plan_save_steps,
+            plan_ticket_update, plan_update_step, StepInput, StepPatch,
         };
         // The ticket always comes from the store: any id in `args` is ignored.
         let (project, id) = match self.with_db(|db| db.plan_by_agent(agent_id)) {
@@ -1182,6 +1183,50 @@ impl TicketTools for TicketEngine {
                 plan_save_steps(self, &project, id, steps)
                     .map(|ev| format!("Saved {n} plan steps for T-{id}.{}", undo(ev)))
                     .map_err(|e| e.to_string())
+            }
+            "plan_add_step" => {
+                let after = args
+                    .get("after")
+                    .and_then(Value::as_u64)
+                    .ok_or("plan_add_step needs after")? as u32;
+                let step: StepInput =
+                    serde_json::from_value(args.get("step").cloned().unwrap_or(Value::Null))
+                        .map_err(|_| "plan_add_step needs step".to_string())?;
+                let ev =
+                    plan_add_step(self, &project, id, after, step).map_err(|e| e.to_string())?;
+                // The new plan has `total` steps; the old ones from `k` on moved up by one.
+                let total = self.step_count(&project, id)?;
+                let k = after + 1;
+                Ok(format!(
+                    "Added step {k}.{}{}",
+                    shifted(k, total - 1, k + 1),
+                    undo(ev)
+                ))
+            }
+            "plan_update_step" => {
+                let n = args
+                    .get("n")
+                    .and_then(Value::as_u64)
+                    .ok_or("plan_update_step needs n")? as u32;
+                let patch: StepPatch = serde_json::from_value(args.clone())
+                    .map_err(|e| format!("plan_update_step: bad fields: {e}"))?;
+                plan_update_step(self, &project, id, n, patch)
+                    .map(|ev| format!("Updated step {n}.{}", undo(ev)))
+                    .map_err(|e| e.to_string())
+            }
+            "plan_remove_step" => {
+                let n = args
+                    .get("n")
+                    .and_then(Value::as_u64)
+                    .ok_or("plan_remove_step needs n")? as u32;
+                let ev = plan_remove_step(self, &project, id, n).map_err(|e| e.to_string())?;
+                // The old plan had one more step than the new one.
+                let old = self.step_count(&project, id)? + 1;
+                Ok(format!(
+                    "Removed step {n}.{}{}",
+                    shifted(n + 1, old, n),
+                    undo(ev)
+                ))
             }
             other => Err(format!("unknown tool {other}")),
         }
@@ -1313,6 +1358,30 @@ impl TicketTools for TicketEngine {
 }
 
 /// What the lead hears when its `epic_merge` left the sub-task unmerged.
+/// Reply text for old steps `first..=last` that moved to start at `to`.
+fn shifted(first: u32, last: u32, to: u32) -> String {
+    if first > last {
+        String::new()
+    } else if first == last {
+        format!(" Step {first} is now {to}.")
+    } else {
+        format!(
+            " Steps {first}\u{2013}{last} are now {to}\u{2013}{}.",
+            to + (last - first)
+        )
+    }
+}
+
+impl TicketEngine {
+    /// How many plan steps ticket `id` has now.
+    fn step_count(&self, project: &str, id: u32) -> Result<u32, String> {
+        self.with_db(|db| db.ticket(project, id))
+            .map_err(|e| e.to_string())?
+            .map(|t| t.plan.len() as u32)
+            .ok_or_else(|| format!("T-{id} no longer exists."))
+    }
+}
+
 fn epic_merge_blocked(label: &str, why: &str) -> String {
     let why = if why.is_empty() {
         "no reason was recorded; check git status in your worktree"
