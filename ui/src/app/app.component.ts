@@ -17,7 +17,7 @@ import {
 import { RemotesService } from './remotes.service';
 import { RemoteFolderDialogComponent } from './remote-folder-dialog.component';
 import { RemoteChip } from './project-menu.component';
-import { AcpSubagentDto, AgentDto, AgentKind, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
+import { AcpSubagentDto, AgentDto, AgentKind, CommandsDto, GroupDto, HmuxApi, NewAgentKind, SubagentDto, SettingsDto, StateDto, TicketRef, UpdateDto, UsageDto, UsageStatusDto, WorkspaceDto } from './api.service';
 import { UsageMeterComponent } from './usage-meter.component';
 import { GitPillComponent } from './git-pill.component';
 import { GitViewComponent } from './git/git-view.component';
@@ -281,7 +281,12 @@ export class AppComponent implements OnInit, OnDestroy {
     openUsageHistory: () => this.openUsageHistory(),
     openSettings: () => this.openSettingsAt(undefined),
     openGit: (tab) => this.openGit(tab),
+    runCommand: (name) => void this.runCommand(name),
+    editCommands: () => void this.editCommands(),
+    addCommand: () => this.addCommand(),
   };
+  /** The current project's saved commands, fetched each time ⌘K opens. */
+  private readonly paletteCommands = signal<CommandsDto | null>(null);
   /** ⌘K Model… / Effort… / Mode…: open that footer picker on the selected Claude tab. */
   private pickerEntries(): PaletteEntry[] {
     const a = this.selectedAgent();
@@ -300,6 +305,7 @@ export class AppComponent implements OnInit, OnDestroy {
         board: this.boardAvailable(),
         usageHistory: this.settings().usageMeter,
         git: this.gitAvailable(),
+        commands: this.paletteCommands(),
       },
       this.paletteActions,
     ),
@@ -663,7 +669,47 @@ export class AppComponent implements OnInit, OnDestroy {
     this.usageHistoryOpen.set(false);
     this.paletteCapture.set(false);
     this.paletteOpen.update((o) => !o);
+    if (this.paletteOpen()) void this.loadPaletteCommands();
   }
+
+  private async loadPaletteCommands(): Promise<void> {
+    const ws = this.workspace();
+    this.paletteCommands.set(null);
+    if (!ws) return;
+    try {
+      const c = await this.api.listCommands(ws.id);
+      if (this.workspace()?.id === ws.id) this.paletteCommands.set(c);
+    } catch (e) {
+      this.paletteCommands.set({ commands: [], errors: [`Could not read commands: ${errText(e)}`] });
+    }
+  }
+
+  /** ⌘K Commands row: run it in a Terminal tab named after it, or go to its open tab. */
+  async runCommand(name: string): Promise<void> {
+    const ws = this.workspace();
+    if (!ws) return;
+    try {
+      const r = await this.api.runCommand(ws.id, name);
+      if (r.created) this.addAndSelect(ws.id, r.agent);
+      else this.focusAgent(r.agent.id);
+    } catch (e) {
+      this.error.set(`Could not run ${name}: ${errText(e)}`);
+    }
+  }
+
+  /** ⌘K Edit commands…: open the project's `.hmux/commands.json` in the default editor. */
+  async editCommands(): Promise<void> {
+    const ws = this.workspace();
+    if (!ws) return;
+    try {
+      await this.api.editCommandsFile(ws.id);
+    } catch (e) {
+      this.error.set(`Could not open commands file: ${errText(e)}`);
+    }
+  }
+
+  /** ⌘K Add command…: the form comes in a later step. */
+  addCommand(): void {}
 
   closePalette(): void {
     this.paletteOpen.set(false);

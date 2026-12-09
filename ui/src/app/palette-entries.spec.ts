@@ -16,6 +16,9 @@ function actions() {
     openUsageHistory: vi.fn<PaletteActions['openUsageHistory']>(),
     openSettings: vi.fn<PaletteActions['openSettings']>(),
     openGit: vi.fn<PaletteActions['openGit']>(),
+    runCommand: vi.fn<PaletteActions['runCommand']>(),
+    editCommands: vi.fn<PaletteActions['editCommands']>(),
+    addCommand: vi.fn<PaletteActions['addCommand']>(),
   };
 }
 
@@ -29,6 +32,7 @@ const state = (over: Partial<PaletteState> = {}): PaletteState => ({
   board: false,
   usageHistory: false,
   git: false,
+  commands: null,
   ...over,
 });
 
@@ -42,7 +46,7 @@ describe('paletteEntries', () => {
 
   it('lists_the_current_projects_agents_first_then_projects_then_actions', () => {
     const ids = paletteEntries(state(), actions()).map((e) => e.id);
-    expect(ids).toEqual(['agent:p1', 'agent:h1', 'ws:home', 'ws:proj', 'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'settings']);
+    expect(ids).toEqual(['agent:p1', 'agent:h1', 'ws:home', 'ws:proj', 'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'settings']);
   });
 
   it('an_agent_row_shows_its_project_and_status_and_focuses_it', () => {
@@ -65,7 +69,7 @@ describe('paletteEntries', () => {
   it('picker_rows_sit_after_add_project', () => {
     const picker = { id: 'picker:model', group: 'Actions' as const, label: 'Model…', run: () => {} };
     const ids = paletteEntries(state({ pickers: [picker] }), actions()).map((e) => e.id);
-    expect(ids.slice(ids.indexOf('add'))).toEqual(['add', 'picker:model', 'settings']);
+    expect(ids.slice(ids.indexOf('add'))).toEqual(['add', 'picker:model', 'edit-commands', 'add-command', 'settings']);
   });
 
   it('board_usage_history_and_git_rows_appear_only_when_available', () => {
@@ -88,5 +92,45 @@ describe('paletteEntries', () => {
     expect(run.newTicket).toHaveBeenCalled();
     expect(paletteEntries(state({ board: false }), run).map((e) => e.id)).not.toContain('new:ticket');
     expect(paletteEntries(state({ board: true, current: null }), run).map((e) => e.id)).not.toContain('new:ticket');
+  });
+  it('commands_group_lists_current_project_commands_with_source', () => {
+    const run = actions();
+    const commands = {
+      commands: [
+        { name: 'api', line: 'cargo run', env: [], source: 'hmux' as const },
+        { name: 'web', line: "npm 'run' 'dev'", env: [], source: 'zed' as const },
+      ],
+      errors: [],
+    };
+    const rows = paletteEntries(state({ commands }), run);
+    expect(rows.slice(0, 2).map((e) => [e.id, e.group, e.label, e.detail, e.hint, e.icon])).toEqual([
+      ['cmd:api', 'Commands', 'api', 'cargo run', 'hmux', 'terminal'],
+      ['cmd:web', 'Commands', 'web', "npm 'run' 'dev'", 'zed', 'terminal'],
+    ]);
+    rows[1].run();
+    expect(run.runCommand).toHaveBeenCalledWith('web');
+    expect(paletteEntries(state({ commands, current: null }), run).some((e) => e.group === 'Commands')).toBe(false);
+    rows.find((e) => e.id === 'add-command')!.run();
+    expect(run.addCommand).toHaveBeenCalled();
+  });
+
+  it('command_file_errors_show_as_rows', () => {
+    const run = actions();
+    const err = '.zed/tasks.json: expected value at line 1';
+    const rows = paletteEntries(state({ commands: { commands: [], errors: [err] } }), run);
+    expect(rows[0]).toMatchObject({ group: 'Commands', label: err });
+    rows[0].run();
+    expect(run.runCommand).not.toHaveBeenCalled();
+  });
+
+  it('edit_commands_hidden_for_remote_project', () => {
+    const run = actions();
+    expect(paletteEntries(state(), run).map((e) => e.id)).toContain('edit-commands');
+    const remote = ws('proj', [agent('p1')], { connectionId: 'c1' });
+    const rows = paletteEntries(state({ current: remote, workspaces: [remote] }), run);
+    expect(rows.map((e) => e.id)).not.toContain('edit-commands');
+    expect(rows.map((e) => e.id)).toContain('add-command');
+    paletteEntries(state(), run).find((e) => e.id === 'edit-commands')!.run();
+    expect(run.editCommands).toHaveBeenCalled();
   });
 });

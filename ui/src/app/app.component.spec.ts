@@ -116,6 +116,7 @@ function setup(
     removeAgent: vi.fn(async () => {}),
     renameAgent: vi.fn(async (id: string, name: string) => ({ id, name: name.trim(), status: 'running' })),
     restartAgent: vi.fn(async () => {}),
+    listCommands: vi.fn(async () => ({ commands: [], errors: [] })),
     stopAgent: vi.fn(async () => {}),
     getState: async () => state,
     appVersion: async () => '0.1.0 · abc1234',
@@ -3570,7 +3571,7 @@ describe('AppComponent', () => {
       const ids = f.componentInstance.paletteItems().map((i) => i.id);
       expect(ids).toEqual([
         'agent:a1', 'agent:a2', 'agent:b1', 'agent:b2', 'ws:w1', 'ws:w2',
-        'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'board', 'new:ticket', 'usage-history', 'settings',
+        'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'edit-commands', 'add-command', 'board', 'new:ticket', 'usage-history', 'settings',
       ]);
       expect(el(f).querySelector('hmx-command-palette input')).toBe(document.activeElement);
       press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);
