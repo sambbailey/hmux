@@ -350,6 +350,9 @@ impl TicketEngine {
         })?;
         for k in &kids {
             let input = if k.state == TicketState::Done {
+                // An archived Done sub-task must come back to the board, or
+                // the epic could never finish.
+                self.with_db(|db| db.unarchive(project, k.id))?;
                 Input::ResetWithEpic
             } else {
                 Input::ResetToBacklog

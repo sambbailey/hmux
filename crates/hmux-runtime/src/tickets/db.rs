@@ -550,6 +550,16 @@ impl Db {
         )?)
     }
 
+    /// Show an archived ticket on the board again (an archived Done sub-task
+    /// reset with its epic).
+    pub fn unarchive(&mut self, project: &str, id: u32) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tickets SET archived = 0 WHERE project_id = ?1 AND id = ?2",
+            params![project, id],
+        )?;
+        Ok(())
+    }
+
     /// Remove a ticket and all its rows (runs, checks, events). Storage only:
     /// whether a ticket may go, and tearing down its run, is the engine's call.
     pub fn delete_ticket(&mut self, project: &str, id: u32) -> Result<()> {

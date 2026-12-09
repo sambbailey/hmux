@@ -3277,6 +3277,31 @@ fn reset_epic_host_call_reentering_the_engine_does_not_deadlock() {
 }
 
 #[test]
+fn reset_epic_brings_an_archived_done_subtask_back() {
+    let Some((e, _lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    lead_merges(&e, 2);
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    e.eng.with_db(|db| db.archive_done(P)).unwrap();
+    assert!(e.eng.tickets(P).unwrap().iter().all(|t| t.id != 2));
+    let old = e.eng.with_db(|db| db.last_run(P, 2)).unwrap().unwrap();
+    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+    e.eng.idle();
+    // Visible again, and started again once the epic restarted.
+    let t = e
+        .eng
+        .tickets(P)
+        .unwrap()
+        .into_iter()
+        .find(|t| t.id == 2)
+        .expect("the reset sub-task is back on the board");
+    assert_ne!(t.state, TicketState::Done);
+    let run = e.eng.detail(P, 2).unwrap().run.expect("started again");
+    assert!(run.id > old.id);
+}
+
+#[test]
 fn reset_epic_returns_done_children_to_backlog() {
     let Some((e, _lead)) = epic_with_sub_in_review() else {
         return;
