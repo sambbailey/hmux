@@ -59,8 +59,8 @@ interface Group {
           <div>files: {{ newFiles(c) }}</div>
         </div>
         <div class="hmx-plan-acts">
-          <button type="button" class="hmx-plan-btn" (click)="reply.emit()">Reply</button>
-          <button type="button" class="hmx-plan-btn primary" (click)="approveChange.emit()">Approve change</button>
+          <button type="button" class="hmx-plan-act" (click)="reply.emit()">Reply</button>
+          <button type="button" class="hmx-plan-act primary" (click)="approveChange.emit()">Approve change</button>
         </div>
       </div>
     }

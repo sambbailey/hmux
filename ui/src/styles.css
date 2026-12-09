@@ -604,6 +604,7 @@ hmx-ticket-drawer[data-layout='modal'] hmx-plan-panel .box .row { min-height: 34
 .hmx-plan-diff { font: 12px/1.6 var(--font-mono); padding: 8px 10px; border-radius: 10px; background: var(--pane-bg); color: var(--text-2); }
 .hmx-plan-diff .del { color: var(--text-3); text-decoration: line-through; }
 .hmx-plan-acts { display: flex; gap: 8px; justify-content: flex-end; }
-.hmx-plan-btn { min-height: 32px; padding: 0 14px; border: 1px solid var(--border); border-radius: 10px; background: transparent; color: var(--text-2); font-size: 13px; }
-.hmx-plan-btn:hover { background: var(--hover); color: var(--text); }
-.hmx-plan-btn.primary { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); font-weight: 500; }
+.hmx-plan-act { min-height: 38px; padding: 0 14px; border: 1px solid var(--border); border-radius: 10px; background: transparent; color: var(--text-2); font-size: 13px; }
+.hmx-plan-act:hover { background: var(--hover); color: var(--text); }
+.hmx-plan-act.primary { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); font-weight: 500; }
+.hmx-plan-act:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
