@@ -264,7 +264,7 @@ fn ticket_dto(
         parent_id: t.parent_id,
         subtask_ids: Vec::new(),
         subtasks_merged: 0,
-        subtask_index: None,
+        subtask_index: t.sub_no,
     }
 }
 
@@ -275,27 +275,42 @@ struct Family {
     subtask_ids: Vec<u32>,
     subtasks_merged: u32,
     subtask_index: Option<u32>,
+    /// "T-18.1" / "review of T-18.1" when the creating ticket is a sub-task
+    /// (its label needs a db lookup); None keeps the id-based default.
+    created_by_label: Option<String>,
+}
+
+/// How the ticket that created `t` is named: its label, or `T-n` if it is gone.
+fn creator_label(db: &Db, t: &Ticket) -> Result<Option<String>> {
+    Ok(match t.created_by {
+        CreatedBy::Ticket(n) => Some(creator_name(db, &t.project_id, n)?),
+        CreatedBy::Reviewer(n) => {
+            Some(format!("review of {}", creator_name(db, &t.project_id, n)?))
+        }
+        _ => None,
+    })
+}
+
+fn creator_name(db: &Db, project: &str, n: u32) -> Result<String> {
+    Ok(db
+        .ticket(project, n)?
+        .map_or_else(|| format!("T-{n}"), |c| c.label()))
 }
 
 fn family(db: &Db, t: &Ticket) -> Result<Family> {
+    let created_by_label = creator_label(db, t)?;
     if t.kind == TicketKind::Epic {
         let kids = db.children(&t.project_id, t.id)?;
         return Ok(Family {
             subtasks_merged: kids.iter().filter(|k| k.state == TicketState::Done).count() as u32,
             subtask_ids: kids.iter().map(|k| k.id).collect(),
             subtask_index: None,
+            created_by_label,
         });
     }
-    let subtask_index = match t.parent_id {
-        Some(p) => db
-            .children(&t.project_id, p)?
-            .iter()
-            .position(|k| k.id == t.id)
-            .map(|i| i as u32 + 1),
-        None => None,
-    };
     Ok(Family {
-        subtask_index,
+        subtask_index: t.sub_no,
+        created_by_label,
         ..Family::default()
     })
 }
@@ -305,6 +320,9 @@ impl Family {
         dto.subtask_ids = self.subtask_ids;
         dto.subtasks_merged = self.subtasks_merged;
         dto.subtask_index = self.subtask_index;
+        if self.created_by_label.is_some() {
+            dto.created_by_label = self.created_by_label;
+        }
     }
 }
 
@@ -583,7 +601,8 @@ pub fn ticket_update(
         db.transition(project, id, |t| {
             if t.state != TicketState::Backlog {
                 bail!(
-                    "T-{id} is {}; only backlog tickets can be edited",
+                    "{} is {}; only backlog tickets can be edited",
+                    t.label(),
                     t.state.as_str()
                 );
             }
@@ -622,7 +641,7 @@ pub fn ticket_ready(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
     eng.with_db(|db| {
         db.transition(project, id, |t| {
             if t.state != TicketState::Backlog || !t.proposed {
-                bail!("T-{id} is not a draft");
+                bail!("{} is not a draft", t.label());
             }
             t.proposed = false;
             t.updated_ms = now;

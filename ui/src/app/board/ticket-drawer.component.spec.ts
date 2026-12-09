@@ -365,7 +365,7 @@ describe('TicketDrawerComponent', () => {
     it('lists sub-tasks and adds one', async () => {
       const { el, f, api } = await setup(epic({ subtaskIds: [91] }), {}, { type: 'running' }, { subtasks: [sub(91, 1)] });
       const rows = [...el.querySelectorAll('.sub-row')].map((r) => [...r.children].map((c) => c.textContent?.trim()).join(' '));
-      expect(rows).toEqual(['T-91 Part 1 Backlog']);
+      expect(rows).toEqual(['T-90.1 Part 1 Backlog']);
       click(btn(el, 'Add sub-task'));
       f.detectChanges();
       const set = (sel: string, v: string) => {

@@ -31,6 +31,7 @@ pub(super) fn vars(
 ) -> PromptVars {
     PromptVars {
         id: t.id,
+        label: t.label(),
         title: t.title.clone(),
         description: t.description.clone(),
         acceptance: t.acceptance.clone(),
@@ -254,7 +255,7 @@ impl TicketEngine {
             let names = kids
                 .iter()
                 .filter(waiting)
-                .map(|c| format!("T-{} {}", c.id, c.title))
+                .map(|c| format!("{} {}", c.label(), c.title))
                 .collect::<Vec<_>>()
                 .join(", ");
             v.extra.push(("subtask".into(), names));
@@ -347,7 +348,7 @@ impl TicketEngine {
         if let Ok((children, parent)) = found {
             v.subtasks = children
                 .iter()
-                .map(|c| format!("T-{} {}", c.id, c.title))
+                .map(|c| format!("{} {}", c.label(), c.title))
                 .collect::<Vec<_>>()
                 .join("\n");
             if let Some(p) = parent {
@@ -571,7 +572,7 @@ impl TicketEngine {
         // Order matters: the tab is created now but its adapter starts on the first
         // prompt, and `session/new` offers the `tickets` MCP feature only to an agent
         // that has an active run. So the run is inserted below, before that prompt.
-        let name = format!("T-{id} {}", ticket.title);
+        let name = format!("{} {}", ticket.label(), ticket.title);
         let agent_id = match self.host().create_ticket_tab(project, &name, &cwd, &cfg) {
             Ok(a) => a,
             Err(e) => {

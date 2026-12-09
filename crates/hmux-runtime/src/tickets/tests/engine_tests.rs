@@ -2598,8 +2598,8 @@ fn epic_starts_lead_with_epic_prompt() {
     let first = prompts(&e).into_iter().next().expect("lead prompt");
     assert!(first.contains("Big feature"), "{first}");
     assert!(first.contains("epic_merge"), "{first}");
-    assert!(first.contains("T-2 Part one"), "{first}");
-    assert!(first.contains("T-3 Part two"), "{first}");
+    assert!(first.contains("T-1.1 Part one"), "{first}");
+    assert!(first.contains("T-1.2 Part two"), "{first}");
 }
 
 #[test]
@@ -2752,7 +2752,7 @@ fn approved_subtask_waits_for_the_lead_and_tells_it() {
     let told = prompts_to(&e, &lead);
     assert!(
         told.iter()
-            .any(|p| p.contains("T-2 Part") && p.contains("ready to merge")),
+            .any(|p| p.contains("T-1.1 Part") && p.contains("ready to merge")),
         "{told:?}"
     );
     // The lead idles with a sub-task ready: it is nudged with the same news.
@@ -2761,7 +2761,7 @@ fn approved_subtask_waits_for_the_lead_and_tells_it() {
     e.eng.idle();
     let after = prompts_to(&e, &lead);
     assert_eq!(after.len(), before + 1);
-    assert!(after.last().unwrap().contains("T-2 Part"), "{after:?}");
+    assert!(after.last().unwrap().contains("T-1.1 Part"), "{after:?}");
     // The lead merges it.
     e.eng.input(P, 2, Input::LeadMerge).unwrap();
     e.eng.idle();
@@ -2797,6 +2797,54 @@ fn epic_with_sub_in_review() -> Option<(Env, String)> {
 }
 
 #[test]
+fn subtask_tab_and_reviewer_named_with_label() {
+    let Some(e) = env(reviewer_cfg()) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    to_review(&e, 2, "sub.txt", "sub\n");
+    let calls = e.host.calls();
+    let tabs: Vec<String> = calls
+        .iter()
+        .filter_map(|c| match c {
+            HostCall::CreateTab { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(tabs.iter().any(|n| n == "T-1 Big"), "{tabs:?}");
+    assert!(tabs.iter().any(|n| n == "T-1.1 Part"), "{tabs:?}");
+    let reviewers: Vec<String> = calls
+        .iter()
+        .filter_map(|c| match c {
+            HostCall::CreateReviewerTab { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reviewers, vec!["T-1.1 review".to_string()]);
+}
+
+#[test]
+fn subtask_prompts_use_the_label() {
+    let Some(e) = env(reviewer_cfg()) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    let sub_agent = agent_of(&e, 2);
+    let first = agent_prompts(&e, &sub_agent).into_iter().next().unwrap();
+    assert!(first.contains("ticket T-1.1:"), "{first}");
+    to_review(&e, 2, "sub.txt", "sub\n");
+    let rv = reviewer_of(&e, 2).expect("reviewer tab");
+    let review = agent_prompts(&e, &rv).into_iter().next().unwrap();
+    assert!(review.contains("ticket T-1.1:"), "{review}");
+}
+
+#[test]
 fn reconcile_keeps_ready_and_retells_lead() {
     let Some((e, lead)) = epic_with_sub_in_review() else {
         return;
@@ -2810,7 +2858,7 @@ fn reconcile_keeps_ready_and_retells_lead() {
     assert_eq!(t.sub_status.as_deref(), Some("ready to merge"));
     let told = prompts_to(&e, &lead);
     assert_eq!(told.len(), before + 1, "{told:?}");
-    assert!(told.last().unwrap().contains("T-2 Part"), "{told:?}");
+    assert!(told.last().unwrap().contains("T-1.1 Part"), "{told:?}");
 }
 
 #[test]
@@ -2874,7 +2922,7 @@ fn idle_lead_with_a_conflict_waiting_is_nudged_then_blocked() {
     assert_eq!(told.len(), before + 1, "{told:?}");
     let nudge = told.last().unwrap();
     assert!(
-        nudge.contains("T-2 Part") && nudge.contains("conflicts"),
+        nudge.contains("T-1.1 Part") && nudge.contains("conflicts"),
         "{nudge}"
     );
     assert_eq!(state(&e, 1).state, TicketState::InProgress);
@@ -2901,9 +2949,25 @@ fn idle_lead_with_a_question_waiting_is_nudged() {
     assert_eq!(told.len(), before + 1, "{told:?}");
     let nudge = told.last().unwrap();
     assert!(
-        nudge.contains("T-3") && nudge.contains("Which colour?"),
+        nudge.contains("T-1.2") && nudge.contains("Which colour?"),
         "{nudge}"
     );
+}
+
+#[test]
+fn delete_and_reset_errors_name_the_subtask_by_label() {
+    let Some((e, _lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    leave_sub_status(&e, 2, "merging");
+    let err = e.eng.delete(P, 2).unwrap_err().to_string();
+    assert!(err.starts_with("T-1.1 is merging"), "{err}");
+    let err = e
+        .eng
+        .input(P, 1, Input::ResetToBacklog)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("T-1.1 is merging"), "{err}");
 }
 
 #[test]
@@ -2915,7 +2979,7 @@ fn delete_refused_for_conflict_subtask() {
     let err = e.eng.delete(P, 2).unwrap_err().to_string();
     assert_eq!(
         err,
-        "T-2 is waiting on the lead to resolve a merge; reset it first"
+        "T-1.1 is waiting on the lead to resolve a merge; reset it first"
     );
     assert_eq!(state(&e, 2).sub_status.as_deref(), Some("conflict"));
     // A merely-ready sub-task can still be deleted.
@@ -3174,7 +3238,7 @@ fn reset_epic_refused_while_a_child_is_merging() {
     };
     leave_sub_status(&e, 3, "merging");
     let err = e.eng.input(P, 1, Input::ResetToBacklog).unwrap_err();
-    assert!(err.to_string().contains("T-3"), "{err}");
+    assert!(err.to_string().contains("T-1.2"), "{err}");
     // Nothing was touched.
     assert_eq!(state(&e, 1).state, TicketState::InProgress);
     assert_eq!(state(&e, 2).state, TicketState::InProgress);
@@ -3262,7 +3326,7 @@ fn reset_epic_stops_when_a_child_reset_fails() {
     let err = e.eng.input(P, 1, Input::ResetToBacklog).unwrap_err();
     let msg = err.to_string();
     assert!(
-        msg.contains("T-3") && msg.contains("T-1 was not reset"),
+        msg.contains("T-1.2") && msg.contains("T-1 was not reset"),
         "{msg}"
     );
     // T-2 (before it) was reset, T-3 was not, and the epic kept its run.
@@ -3479,7 +3543,7 @@ fn reset_epic_returns_done_children_to_backlog() {
     let prompt = e
         .eng
         .reset_prompt(P, 1, &e.eng.tickets(P).unwrap()[0].clone());
-    assert!(prompt.contains("will be redone: T-2"), "{prompt}");
+    assert!(prompt.contains("will be redone: T-1.1"), "{prompt}");
     park_board(&e);
     e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
     e.eng.idle();

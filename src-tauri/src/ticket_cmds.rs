@@ -23,6 +23,7 @@ pub fn board_git_init(app: AppHandle, workspace_id: String) -> Result<(), String
 }
 
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
 pub fn ticket_create(
     app: AppHandle,
     workspace_id: String,

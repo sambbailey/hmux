@@ -192,7 +192,7 @@ impl Default for BoardConfig {
             branch_template: "hmux/t-{{id}}-{{slug}}".to_string(),
             worktree_root: None,
             merge_style: MergeStyle::NoFf,
-            merge_message_template: "T-{{id}}: {{title}}".to_string(),
+            merge_message_template: "{{label}}: {{title}}".to_string(),
             rerun_checks_before_merge: RerunChecks::WhenBaseMoved,
             auto_rebase_on_behind: true,
             rebase_steer_after_secs: 300,
@@ -252,7 +252,8 @@ impl BoardConfig {
 
 /// defaults ⊕ global ⊕ project, merged key by key. Unknown keys are ignored.
 pub fn effective(global: Option<&Value>, project: Option<&Value>) -> Result<BoardConfig> {
-    let mut merged = serde_json::to_value(BoardConfig::default())?;
+    let defaults = serde_json::to_value(BoardConfig::default())?;
+    let mut merged = defaults.clone();
     let base = merged
         .as_object_mut()
         .ok_or_else(|| anyhow!("default config is not an object"))?;
@@ -264,6 +265,19 @@ pub fn effective(global: Option<&Value>, project: Option<&Value>) -> Result<Boar
                 }
             }
             _ => bail!("board config must be a JSON object"),
+        }
+    }
+    // A saved template that is the previous default verbatim (`T-{{id}}` where
+    // the default now says `{{label}}`) was never customised: use the new one.
+    if let (Some(base), Some(defs)) = (merged.as_object_mut(), defaults.as_object()) {
+        for (k, d) in defs {
+            let Some(new) = d.as_str().filter(|d| d.contains("{{label}}")) else {
+                continue;
+            };
+            let old = new.replace("{{label}}", "T-{{id}}");
+            if base.get(k).and_then(Value::as_str) == Some(old.as_str()) {
+                base.insert(k.clone(), d.clone());
+            }
         }
     }
     Ok(serde_json::from_value(merged)?)
@@ -408,6 +422,22 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn saved_old_default_template_upgrades_to_label() {
+        let old = prompt::DEFAULT_PROMPT.replace("{{label}}", "T-{{id}}");
+        assert_ne!(old, prompt::DEFAULT_PROMPT);
+        let saved = json!({
+            "prompt_template": old,
+            "merge_message_template": "T-{{id}}: {{title}}",
+            "nudge_prompt": "my own T-{{id}} nudge",
+        });
+        let c = effective(Some(&saved), None).unwrap();
+        assert_eq!(c.prompt_template, prompt::DEFAULT_PROMPT);
+        assert_eq!(c.merge_message_template, "{{label}}: {{title}}");
+        // A customised template is left alone.
+        assert_eq!(c.nudge_prompt, "my own T-{{id}} nudge");
+    }
+
+    #[test]
     fn defaults_match_spec() {
         let c = BoardConfig::default();
         assert!(c.auto_start);
@@ -416,7 +446,7 @@ mod tests {
         assert_eq!(c.max_created_per_run, 5);
         assert_eq!(c.max_nudges, 1);
         assert_eq!(c.branch_template, "hmux/t-{{id}}-{{slug}}");
-        assert_eq!(c.merge_message_template, "T-{{id}}: {{title}}");
+        assert_eq!(c.merge_message_template, "{{label}}: {{title}}");
         assert_eq!(c.blocked_after_secs, 120);
         assert_eq!(c.check_timeout_secs, 900);
         assert_eq!(c.confirm_timeout_secs, 600);

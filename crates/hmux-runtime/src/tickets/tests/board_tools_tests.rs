@@ -147,7 +147,7 @@ fn parse_id_accepts_int_and_t_forms() {
     ] {
         assert_eq!(
             parse_id(Some(&v)),
-            Err("give the ticket number, e.g. 4 or T-4".into()),
+            Err("give the ticket number, e.g. 4 or T-4 (a sub-task: T-18.1)".into()),
             "{v}"
         );
     }
@@ -784,7 +784,7 @@ fn board_create_epic_and_child() {
     let out = call(&e, "board_create", json!({"title": "Big", "kind": "epic"})).unwrap();
     assert!(out.starts_with("Created T-1"), "{out}");
     let out = call(&e, "board_create", json!({"title": "Part", "parent_id": 1})).unwrap();
-    assert!(out.starts_with("Created T-2"), "{out}");
+    assert!(out.starts_with("Created T-1.1"), "{out}");
     assert_eq!(
         ticket(&e, 1).unwrap().kind,
         crate::tickets::TicketKind::Epic
@@ -795,6 +795,30 @@ fn board_create_epic_and_child() {
     assert_eq!(err, "sub-tasks need an open epic as parent");
     let err = call(&e, "board_create", json!({"title": "X", "kind": "saga"})).unwrap_err();
     assert!(err.contains("saga"), "{err}");
+}
+
+#[test]
+fn board_get_accepts_dotted_label() {
+    let Some(e) = env(json!({"auto_start": false})) else {
+        return;
+    };
+    call(&e, "board_create", json!({"title": "Big", "kind": "epic"})).unwrap();
+    call(&e, "board_create", json!({"title": "Flat"})).unwrap();
+    call(
+        &e,
+        "board_create",
+        json!({"title": "Part A", "parent_id": 1}),
+    )
+    .unwrap();
+    for r in ["T-1.1", "1.1"] {
+        let out = call(&e, "board_get", json!({"id": r})).unwrap();
+        assert!(out.starts_with("T-1.1: Part A"), "{out}");
+    }
+    let err = call(&e, "board_get", json!({"id": "T-1.7"})).unwrap_err();
+    assert!(err.contains("There is no T-1.7"), "{err}");
+    // A plain number still names the ticket by its real id.
+    let out = call(&e, "board_get", json!({"id": 3})).unwrap();
+    assert!(out.starts_with("T-1.1: Part A"), "{out}");
 }
 
 #[test]
@@ -818,8 +842,8 @@ fn board_list_nests_children() {
     .unwrap();
     let out = call(&e, "board_list", json!({})).unwrap();
     let epic = out.find("\n  T-1 [backlog] Big").expect(&out);
-    let a = out.find("\n    T-3 [backlog] Part A").expect(&out);
-    let b = out.find("\n    T-4 [backlog] Part B").expect(&out);
+    let a = out.find("\n    T-1.1 [backlog] Part A").expect(&out);
+    let b = out.find("\n    T-1.2 [backlog] Part B").expect(&out);
     assert!(epic < a && a < b, "{out}");
     // Sub-tasks are listed once, under their epic, and the column counts top-level cards.
     assert_eq!(out.matches("Part A").count(), 1, "{out}");

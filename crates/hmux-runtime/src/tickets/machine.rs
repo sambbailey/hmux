@@ -368,7 +368,7 @@ impl Step {
 
     /// `T-n title`, how a sub-task is named to its lead.
     fn subtask_name(t: &Ticket) -> String {
-        format!("T-{} {}", t.id, t.title)
+        format!("{} {}", t.label(), t.title)
     }
 
     fn tell_lead(&mut self, template: &str, vars: Vec<(String, String)>) {
@@ -1026,6 +1026,7 @@ mod tests {
             rebase_at: None,
             kind: crate::tickets::TicketKind::Task,
             parent_id: None,
+            sub_no: None,
         }
     }
 

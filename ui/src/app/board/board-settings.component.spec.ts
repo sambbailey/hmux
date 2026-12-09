@@ -8,7 +8,7 @@ const EFFECTIVE: Record<string, unknown> = {
   max_check_retries: 3, setup_command: '', model: null, effort: null, advisor_enabled: false, advisor_base_model: 'claude-sonnet-5-5', advisor_model: 'claude-opus-5-5', advisor_escalate_after_check_failures: 2, advisor_escalate_on_ask: true, permission_mode: 'default',
   blocked_after_secs: 120, allow_subagents: true, allow_teams: false, agent_ticket_mode: 'auto',
   max_created_per_run: 5, max_nudges: 1, ask_timeout_secs: 600, confirm_timeout_secs: 600, branch_template: 'hmux/t-{{id}}-{{slug}}',
-  worktree_root: null, merge_style: 'no_ff', merge_message_template: 'T-{{id}}: {{title}}',
+  worktree_root: null, merge_style: 'no_ff', merge_message_template: '{{label}}: {{title}}',
   rerun_checks_before_merge: 'when_base_moved', auto_rebase_on_behind: true, delete_branch_on_merge: true,
   archive_tab_on_done: true, on_restart: 'block', require_commits_to_submit: true, notify_on: ['blocked', 'review'],
   columns: ['Backlog', 'In Progress', 'Review', 'Done'], prompt_template: 'Do {{title}}', nudge_prompt: 'n',

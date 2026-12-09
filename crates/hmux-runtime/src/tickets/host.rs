@@ -390,8 +390,8 @@ pub(super) fn ticket_alert(
     state: TicketState,
 ) -> Option<(String, &'static str, TicketRef)> {
     let (title, kind) = match state {
-        TicketState::Blocked => (format!("T-{} needs you", ticket.id), "needs-you"),
-        TicketState::Review => (format!("T-{} is ready for review", ticket.id), "done"),
+        TicketState::Blocked => (format!("{} needs you", ticket.label()), "needs-you"),
+        TicketState::Review => (format!("{} is ready for review", ticket.label()), "done"),
         _ => return None,
     };
     let title = match workspace_name {
@@ -435,6 +435,7 @@ mod tests {
             rebase_at: None,
             kind: crate::tickets::TicketKind::Task,
             parent_id: None,
+            sub_no: None,
         }
     }
 

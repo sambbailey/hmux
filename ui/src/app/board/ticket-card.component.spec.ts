@@ -139,9 +139,9 @@ describe('TicketCardComponent', () => {
     expect(el.querySelector('.id')?.textContent).toBe('T-3');
   });
 
-  it('labels a sub-task with its own ticket number', () => {
+  it('labels sub-task T-90.1', () => {
     const el = render({ id: 7, parentId: 90, subtaskIndex: 1 });
-    expect(el.querySelector('.id')?.textContent).toBe('T-7');
+    expect(el.querySelector('.id')?.textContent).toBe('T-90.1');
     expect(el.querySelector('.hmx-tag')).toBeNull();
   });
 

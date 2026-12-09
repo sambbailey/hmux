@@ -169,6 +169,21 @@ pub struct Ticket {
     /// The epic this is a sub-task of. Only tasks have one; epics never do.
     #[serde(default)]
     pub parent_id: Option<u32>,
+    /// Stable number among the epic's sub-tasks (the `.n` of `T-18.n`); never
+    /// reused after a delete. None for tickets that are not sub-tasks.
+    #[serde(default)]
+    pub sub_no: Option<u32>,
+}
+
+impl Ticket {
+    /// The name the owner and agents see: `T-18.1` for a sub-task, `T-<id>`
+    /// otherwise. Branch names keep the real id.
+    pub fn label(&self) -> String {
+        match (self.parent_id, self.sub_no) {
+            (Some(p), Some(n)) => format!("T-{p}.{n}"),
+            _ => format!("T-{}", self.id),
+        }
+    }
 }
 
 pub const REBASE_QUEUED: &str = "queued";

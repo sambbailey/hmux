@@ -339,7 +339,8 @@ impl TicketEngine {
             if epic.state != TicketState::Backlog {
                 if machine::busy(&epic) {
                     return Err(anyhow!(
-                        "T-{id} is {}; wait for it to finish before resetting",
+                        "{} is {}; wait for it to finish before resetting",
+                        epic.label(),
                         epic.sub_status.as_deref().unwrap_or("busy")
                     ));
                 }
@@ -349,14 +350,17 @@ impl TicketEngine {
                         && k.sub_status.as_deref() != Some(machine::SUB_CONFLICT)
                 }) {
                     return Err(anyhow!(
-                        "T-{} is {}; wait for it to finish before resetting T-{id}",
-                        k.id,
-                        k.sub_status.as_deref().unwrap_or("busy")
+                        "{} is {}; wait for it to finish before resetting {}",
+                        k.label(),
+                        k.sub_status.as_deref().unwrap_or("busy"),
+                        epic.label()
                     ));
                 }
             }
             Ok::<_, anyhow::Error>(all)
         })?;
+        // An epic is never a sub-task, so its label is its id.
+        let epic_label = format!("T-{id}");
         for k in &kids {
             let input = if k.state == TicketState::Done {
                 // An archived Done sub-task must come back to the board, or
@@ -367,13 +371,18 @@ impl TicketEngine {
                 Input::ResetToBacklog
             };
             let after = self.apply(project, k.id, input).map_err(|e| {
-                anyhow!("T-{} could not be reset: {e:#}; T-{id} was not reset", k.id)
+                anyhow!(
+                    "{} could not be reset: {e:#}; {} was not reset",
+                    k.label(),
+                    epic_label
+                )
             })?;
             if after.state != TicketState::Backlog {
                 return Err(anyhow!(
-                    "T-{} could not be reset (it is {}); T-{id} was not reset",
-                    k.id,
-                    after.state.as_str()
+                    "{} could not be reset (it is {}); {} was not reset",
+                    k.label(),
+                    after.state.as_str(),
+                    epic_label
                 ));
             }
         }
@@ -871,7 +880,7 @@ impl TicketEngine {
                 return Ok(Vec::new());
             }
             if !matches!(t.state, TicketState::Backlog | TicketState::Done) {
-                return Err(anyhow!("T-{id} is running; reset it first"));
+                return Err(anyhow!("{} is running; reset it first", t.label()));
             }
             Ok(db
                 .children(project, id)?
@@ -888,12 +897,14 @@ impl TicketEngine {
                 .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
             if t.sub_status.as_deref() == Some(machine::SUB_CONFLICT) {
                 return Err(anyhow!(
-                    "T-{id} is waiting on the lead to resolve a merge; reset it first"
+                    "{} is waiting on the lead to resolve a merge; reset it first",
+                    t.label()
                 ));
             }
             if machine::busy(&t) {
                 return Err(anyhow!(
-                    "T-{id} is {}; wait for it to finish before deleting",
+                    "{} is {}; wait for it to finish before deleting",
+                    t.label(),
                     t.sub_status.as_deref().unwrap_or("busy")
                 ));
             }

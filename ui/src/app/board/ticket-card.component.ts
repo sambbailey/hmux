@@ -14,9 +14,9 @@ export function ticketDot(t: Pick<TicketDto, 'state'> & { subStatus?: string | n
   }
 }
 
-/** `T-90`: a sub-task shows its own ticket number too, the same one its tab, branch and the lead use. */
-export function ticketLabel(t: Pick<TicketDto, 'id'>): string {
-  return `T-${t.id}`;
+/** `T-90` for a ticket, `T-90.1` for the first sub-task of epic 90. */
+export function ticketLabel(t: Pick<TicketDto, 'id' | 'parentId' | 'subtaskIndex'>): string {
+  return t.parentId != null && t.subtaskIndex != null ? `T-${t.parentId}.${t.subtaskIndex}` : `T-${t.id}`;
 }
 
 /**

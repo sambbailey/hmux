@@ -903,7 +903,7 @@ describe('BoardComponent', () => {
       el.querySelector<HTMLButtonElement>('.sub-toggle')!.click();
       fixture.detectChanges();
       const rows = [...el.querySelectorAll('.sub-list .sub-row')].map((r) => [...r.children].map((c) => c.textContent?.trim()).filter(Boolean).join(' '));
-      expect(rows).toEqual(['T-91 Ticket 91', 'T-92 Ticket 92']);
+      expect(rows).toEqual(['T-90.1 Ticket 91', 'T-90.2 Ticket 92']);
     });
   });
 });
