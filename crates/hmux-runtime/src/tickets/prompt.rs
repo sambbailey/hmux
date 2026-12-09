@@ -246,7 +246,7 @@ pub const DEFAULT_EPIC_CONFLICT: &str = "\
 Merging {{subtask}} into {{branch}} conflicts in:\n{{paths}}\nThe merge is in progress in your worktree. Resolve, commit, then call epic_merge_resolved.";
 
 pub const DEFAULT_EPIC_QUESTION: &str = "\
-{{subtask}} asks: {{question}}\nAnswer with epic_answer, or ask the owner with ticket_ask first.";
+{{subtask}} asks: {{question}}\nDetails: {{detail}}\nFile: {{file}}\nAnswer with epic_answer, or ask the owner with ticket_ask first.";
 
 pub const DEFAULT_EPIC_INTEGRATE: &str = "\
 All sub-tasks of {{label}} are merged into {{branch}}. You own integration now: run the project's tests on this branch ({{check_hint}}), fix anything that breaks when the pieces combine, commit, then call `ticket_submit_for_review` with a summary of what you ran and what you fixed. Call `epic_overview` if you need the plan.";
@@ -338,10 +338,14 @@ fn lookup(v: &PromptVars, name: &str) -> Option<String> {
     })
 }
 
+/// Placeholders whose whole template line is dropped when they are empty.
+const OPTIONAL_LINES: &[&str] = &["detail", "file"];
+
 /// Replace `{{name}}` placeholders in one pass (substituted values are never
 /// re-scanned). Unknown placeholders are left as-is. Template lines that use
 /// `{{check_command}}` are dropped when no check command is configured, and
-/// lines that use `{{screenshots}}` when the ticket has none.
+/// lines that use `{{screenshots}}` when the ticket has none, and lines that
+/// use `{{detail}}` / `{{file}}` when those are empty.
 pub fn render(template: &str, v: &PromptVars) -> String {
     let mut out = String::with_capacity(template.len());
     for line in template.split_inclusive('\n') {
@@ -349,6 +353,13 @@ pub fn render(template: &str, v: &PromptVars) -> String {
             continue;
         }
         if v.screenshots.is_empty() && line.contains("{{screenshots}}") {
+            continue;
+        }
+        // An ask's optional extras: their line goes when they are empty.
+        if OPTIONAL_LINES.iter().any(|k| {
+            line.contains(&format!("{{{{{k}}}}}"))
+                && lookup(v, k).is_none_or(|s| s.trim().is_empty())
+        }) {
             continue;
         }
         let mut rest = line;
@@ -475,6 +486,29 @@ mod tests {
         assert_eq!(
             render("{{description}} {{allow_subagents}} {{allow_teams}} {{", &v),
             "see {{notes}} yes no {{"
+        );
+    }
+
+    #[test]
+    fn epic_question_shows_detail_and_file_only_when_set() {
+        let mut v = vars();
+        v.extra = vec![
+            ("subtask".into(), "T-7.1 Parser".into()),
+            ("question".into(), "Approve?".into()),
+            ("detail".into(), String::new()),
+            ("file".into(), String::new()),
+        ];
+        let bare = render(DEFAULT_EPIC_QUESTION, &v);
+        assert!(
+            bare.contains("T-7.1 Parser asks: Approve?\nAnswer with"),
+            "{bare}"
+        );
+        v.extra[2].1 = "Long background".into();
+        v.extra[3].1 = "docs/m.html".into();
+        let full = render(DEFAULT_EPIC_QUESTION, &v);
+        assert!(
+            full.contains("Details: Long background\nFile: docs/m.html\n"),
+            "{full}"
         );
     }
 

@@ -359,6 +359,16 @@ impl TicketEngine {
         }
         if let Some(detail) = &t.blocked_detail {
             out.push_str(&format!("Blocked: {detail}\n"));
+            if t.blocked_kind.as_deref() == Some("ask") {
+                let (more, file) =
+                    commands::ask_extras(d.events.iter().map(|e| (e.kind.as_str(), &e.payload)));
+                if let Some(m) = more {
+                    out.push_str(&format!("Details: {m}\n"));
+                }
+                if let Some(f) = file {
+                    out.push_str(&format!("File: {f}\n"));
+                }
+            }
         }
         if let Some(p) = &t.progress {
             out.push_str(&format!("Progress: {p}\n"));

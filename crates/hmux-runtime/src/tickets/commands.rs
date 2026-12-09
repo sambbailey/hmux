@@ -789,6 +789,21 @@ pub fn ticket_file_path(eng: &TicketEngine, project: &str, id: u32, file: &str) 
     Ok(path)
 }
 
+/// `detail` and `file` of the latest `ask` event among `events` (kind, payload).
+pub fn ask_extras<'a>(
+    events: impl DoubleEndedIterator<Item = (&'a str, &'a Value)>,
+) -> (Option<String>, Option<String>) {
+    let p = events.rev().find(|(k, _)| *k == "ask").map(|(_, p)| p);
+    let text = |k: &str| {
+        p.and_then(|p| p.get(k))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    (text("detail"), text("file"))
+}
+
 /// `agent_id`'s open question, if its ticket is blocked on one.
 pub fn ticket_open_ask(eng: &TicketEngine, agent_id: &str) -> Result<Option<OpenAskDto>> {
     eng.with_db(|db| {

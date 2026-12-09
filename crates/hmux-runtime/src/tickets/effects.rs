@@ -274,6 +274,16 @@ impl TicketEngine {
                     .map(|r| r.split_once(": ").map_or(r, |(_, q)| q).to_string())
                     .unwrap_or_default();
                 v.extra.push(("question".into(), q));
+                let events = kids
+                    .iter()
+                    .find(waiting)
+                    .and_then(|c| self.with_db(|db| db.events(&c.project_id, c.id)).ok())
+                    .unwrap_or_default();
+                let (detail, file) = super::commands::ask_extras(
+                    events.iter().map(|e| (e.kind.as_str(), &e.payload)),
+                );
+                v.extra.push(("detail".into(), detail.unwrap_or_default()));
+                v.extra.push(("file".into(), file.unwrap_or_default()));
             }
         }
         let text = prompt::render(template(&cfg, key)?, &v);

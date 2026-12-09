@@ -362,6 +362,31 @@ fn board_get_includes_open_question_verbatim() {
 }
 
 #[test]
+fn board_get_shows_the_asks_detail_and_file() {
+    let Some(e) = env(json!({})) else { return };
+    user_ticket(&e, "Pick a db");
+    e.eng
+        .input(
+            P,
+            1,
+            Input::Ask {
+                question: "Approve the mock?".into(),
+                detail: Some("Grouped tabs.\nDark only.".into()),
+                file: Some("docs/m.html".into()),
+                approval: true,
+            },
+        )
+        .unwrap();
+    let out = call(&e, "board_get", json!({"id": "T-1"})).unwrap();
+    assert!(
+        out.contains(
+            "Blocked: Approve the mock?\nDetails: Grouped tabs.\nDark only.\nFile: docs/m.html\n"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
 fn board_update_edits_backlog_and_refuses_started() {
     let Some(e) = env(json!({"auto_start": false})) else {
         return;

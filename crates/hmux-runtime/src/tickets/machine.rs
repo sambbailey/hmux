@@ -645,6 +645,8 @@ fn apply(
                     vec![
                         ("subtask".into(), Step::subtask_name(t)),
                         ("question".into(), question.clone()),
+                        ("detail".into(), detail.clone().unwrap_or_default()),
+                        ("file".into(), file.clone().unwrap_or_default()),
                     ],
                 );
             }
@@ -2724,6 +2726,27 @@ mod tests {
         let v = tells_lead(&s, "epic_question_prompt").expect("tells lead");
         assert_eq!(var(&v, "question"), "why?");
         assert_eq!(var(&v, "subtask"), "T-7 Parser");
+        assert_eq!(var(&v, "detail"), "");
+    }
+
+    #[test]
+    fn subtask_ask_passes_detail_and_file_to_lead() {
+        let t = subtask(TicketState::InProgress, None);
+        let s = step(
+            &t,
+            None,
+            &cfg(),
+            Input::Ask {
+                question: "Approve the mock?".into(),
+                detail: Some("Grouped tabs, needs-you dot.".into()),
+                file: Some("docs/m.html".into()),
+                approval: true,
+            },
+        )
+        .unwrap();
+        let v = tells_lead(&s, "epic_question_prompt").expect("tells lead");
+        assert_eq!(var(&v, "detail"), "Grouped tabs, needs-you dot.");
+        assert_eq!(var(&v, "file"), "docs/m.html");
     }
 
     #[test]
