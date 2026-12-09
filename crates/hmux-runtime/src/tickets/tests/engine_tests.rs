@@ -2716,3 +2716,71 @@ fn flat_tickets_schedule_unchanged_with_epic_open() {
     assert_eq!(in_progress, vec![3, 4]);
     assert_eq!(state(&e, 1).state, TicketState::InProgress);
 }
+
+// ---- epics: ready to merge and lead hand-offs ----
+
+fn prompts_to(e: &Env, agent: &str) -> Vec<String> {
+    e.host
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            HostCall::Prompt { agent: a, text, .. } if a == agent => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn approved_subtask_waits_for_the_lead_and_tells_it() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    to_review(&e, 2, "sub.txt", "sub\n");
+    e.eng.input(P, 2, Input::Approve).unwrap();
+    e.eng.idle();
+    let t = state(&e, 2);
+    assert_eq!(t.state, TicketState::Review);
+    assert_eq!(
+        t.sub_status.as_deref(),
+        Some(crate::tickets::machine::SUB_READY)
+    );
+    let lead = agent_of(&e, 1);
+    let told = prompts_to(&e, &lead);
+    assert!(
+        told.iter()
+            .any(|p| p.contains("T-2 Part") && p.contains("ready to merge")),
+        "{told:?}"
+    );
+    // The lead idles with a sub-task ready: it is nudged with the same news.
+    let before = prompts_to(&e, &lead).len();
+    e.eng.on_agent_event(&lead, AgentEvent::TurnEnded);
+    e.eng.idle();
+    let after = prompts_to(&e, &lead);
+    assert_eq!(after.len(), before + 1);
+    assert!(after.last().unwrap().contains("T-2 Part"), "{after:?}");
+    // The lead merges it.
+    e.eng.input(P, 2, Input::LeadMerge).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+}
+
+#[test]
+fn lead_idle_while_subtasks_work_is_left_alone() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    let lead = agent_of(&e, 1);
+    let before = prompts_to(&e, &lead).len();
+    e.eng.on_agent_event(&lead, AgentEvent::TurnEnded);
+    e.eng.idle();
+    assert_eq!(prompts_to(&e, &lead).len(), before);
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}

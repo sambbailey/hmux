@@ -297,7 +297,10 @@ impl TicketEngine {
         let is_send_back = matches!(input, Input::SendBack { .. });
         let is_activity = matches!(
             input,
-            Input::TurnEnded | Input::Submit { .. } | Input::Ask { .. }
+            Input::TurnEnded
+                | Input::LeadTurnEnded { .. }
+                | Input::Submit { .. }
+                | Input::Ask { .. }
         );
         let facts = (is_submit || is_send_back || matches!(input, Input::ChecksPassed))
             .then(|| self.branch_facts(project, id))
@@ -549,7 +552,7 @@ impl TicketEngine {
         };
         let (project, id) = (run.project_id.clone(), run.ticket_id);
         let input = match ev {
-            AgentEvent::TurnEnded => Input::TurnEnded,
+            AgentEvent::TurnEnded => self.turn_input(&project, id),
             AgentEvent::PermissionOpened => {
                 self.arm_permission_timer(&run);
                 Input::PermissionOpened
@@ -566,6 +569,36 @@ impl TicketEngine {
         };
         if let Err(e) = self.input(&project, id, input) {
             eventlog::log(format!("agent event on {project}/T-{id} failed: {e:#}"));
+        }
+    }
+
+    /// What an ended turn means: for an epic's lead it depends on how its
+    /// sub-tasks stand, for every other agent it is a plain turn end.
+    fn turn_input(&self, project: &str, id: u32) -> Input {
+        let counts = self.with_db(|db| {
+            let Some(t) = db.ticket(project, id)? else {
+                return Ok(None);
+            };
+            if t.kind != TicketKind::Epic {
+                return Ok(None);
+            }
+            let kids = db.children(project, id)?;
+            let ready = kids
+                .iter()
+                .filter(|c| {
+                    c.state == TicketState::Review
+                        && c.sub_status.as_deref() == Some(machine::SUB_READY)
+                })
+                .count();
+            let open = kids.iter().filter(|c| c.state != TicketState::Done).count();
+            Ok::<_, anyhow::Error>(Some((ready, open)))
+        });
+        match counts {
+            Ok(Some((ready, open_children))) => Input::LeadTurnEnded {
+                ready,
+                open_children,
+            },
+            _ => Input::TurnEnded,
         }
     }
 

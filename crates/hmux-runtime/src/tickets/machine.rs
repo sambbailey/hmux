@@ -3,8 +3,8 @@
 
 use serde_json::{json, Value};
 
-use super::config::BoardConfig;
-use super::{Run, Ticket, TicketState, REBASE_QUEUED, REBASE_SENT};
+use super::config::{BoardConfig, EpicQuestionsTo};
+use super::{Run, Ticket, TicketKind, TicketState, REBASE_QUEUED, REBASE_SENT};
 
 pub const BLOCK_ASK: &str = "ask";
 pub const BLOCK_PERMISSION: &str = "permission";
@@ -19,6 +19,10 @@ pub const SUB_RUNNING_CHECKS: &str = "running checks";
 pub const SUB_MERGING: &str = "merging";
 /// A reviewer agent is reviewing the ticket in Review.
 pub const SUB_REVIEWING: &str = "reviewing";
+/// A sub-task passed review (or was approved) and waits for the lead's merge.
+pub const SUB_READY: &str = "ready to merge";
+/// A sub-task's merge into the epic branch conflicts; the lead resolves it.
+pub const SUB_CONFLICT: &str = "conflict";
 
 /// Kind prefix of a stored `blocked_reason` (`"<kind>: <detail>"`).
 pub fn block_kind(reason: &str) -> &str {
@@ -33,6 +37,16 @@ pub enum Input {
         children: usize,
     },
     TurnEnded,
+    /// An epic lead's turn ended. The engine counts its sub-tasks: `ready`
+    /// wait at "ready to merge", `open_children` are not Done yet.
+    LeadTurnEnded {
+        ready: usize,
+        open_children: usize,
+    },
+    /// Every sub-task of the epic is Done: integrate (run the epic's checks).
+    SubtasksDone,
+    /// The lead merges a sub-task that is ready to merge.
+    LeadMerge,
     PermissionOpened,
     PermissionClosed,
     PermissionStale,
@@ -107,6 +121,9 @@ impl Input {
             Input::Start => "start",
             Input::StartEpic { .. } => "start",
             Input::TurnEnded => "turn_ended",
+            Input::LeadTurnEnded { .. } => "lead_turn_ended",
+            Input::SubtasksDone => "subtasks_done",
+            Input::LeadMerge => "lead_merge",
             Input::PermissionOpened => "permission_opened",
             Input::PermissionClosed => "permission_closed",
             Input::PermissionStale => "permission_stale",
@@ -152,6 +169,15 @@ pub enum Effect {
     StopAgent,
     Notify(TicketState),
     FlagBehindBaseOthers,
+    /// A sub-task merged into its epic branch.
+    SubtaskMerged,
+    /// Render `template` (a `BoardConfig` template key) with the sub-task's
+    /// prompt variables plus `vars`, and prompt the parent epic's lead (queued
+    /// if busy). No-op when the epic has no live run.
+    TellLead {
+        template: String,
+        vars: Vec<(String, String)>,
+    },
     /// Tell the agent its branch conflicts with the moved base. The engine
     /// delivers it when the agent is idle, or steers it in after
     /// `rebase_steer_after_secs`, and tracks the status on the ticket.
@@ -222,7 +248,11 @@ fn not_allowed(t: &Ticket, input: &Input) -> MachineError {
 pub(super) fn busy(t: &Ticket) -> bool {
     matches!(
         t.sub_status.as_deref(),
-        Some(SUB_RUNNING_CHECKS) | Some(SUB_MERGING) | Some(SUB_REVIEWING)
+        Some(SUB_RUNNING_CHECKS)
+            | Some(SUB_MERGING)
+            | Some(SUB_REVIEWING)
+            | Some(SUB_READY)
+            | Some(SUB_CONFLICT)
     )
 }
 
@@ -316,6 +346,27 @@ impl Step {
         self.run_delta.ended = Some("reset".into());
     }
 
+    /// `T-n title`, how a sub-task is named to its lead.
+    fn subtask_name(t: &Ticket) -> String {
+        format!("T-{} {}", t.id, t.title)
+    }
+
+    fn tell_lead(&mut self, template: &str, vars: Vec<(String, String)>) {
+        self.effects.push(Effect::TellLead {
+            template: template.to_string(),
+            vars,
+        });
+    }
+
+    /// A sub-task is done with review: it waits for the lead to merge it.
+    fn ready_for_lead(&mut self, t: &Ticket) {
+        self.sub_status = Some(SUB_READY.into());
+        self.tell_lead(
+            "epic_ready_prompt",
+            vec![("subtask".into(), Self::subtask_name(t))],
+        );
+    }
+
     fn approve(&mut self) {
         self.sub_status = Some(SUB_MERGING.into());
         self.effects.push(Effect::Merge);
@@ -330,7 +381,10 @@ pub fn step(
     input: Input,
 ) -> Result<Step, MachineError> {
     let mut s = Step::stay(t);
+    let is_ask = matches!(input, Input::Ask { .. });
     let reason = apply(t, run, cfg, input, &mut s)?;
+    // A sub-task's question goes to the lead, not the owner.
+    let asks_lead = is_ask && sub_asks_lead(t, cfg);
     // `state` event and notification only when the state actually changes.
     if s.to != t.state {
         s.event(
@@ -342,10 +396,10 @@ pub fn step(
             s.base_conflicts.clear();
         }
         let reviewing = s.sub_status.as_deref() == Some(SUB_REVIEWING);
-        if cfg.notify_on.contains(&s.to) && !reviewing {
+        if cfg.notify_on.contains(&s.to) && !reviewing && !asks_lead {
             s.effects.push(Effect::Notify(s.to));
         }
-    } else if s.to == TicketState::Blocked && cfg.notify_on.contains(&s.to) {
+    } else if s.to == TicketState::Blocked && cfg.notify_on.contains(&s.to) && !asks_lead {
         // Blocked again for a different reason (e.g. a stale block, then the
         // agent asks): worth one alert. The same reason never re-alerts.
         let kind = |r: &Option<String>| r.as_deref().map(|r| block_kind(r).to_string());
@@ -370,6 +424,40 @@ pub fn step(
         }
     }
     Ok(s)
+}
+
+fn sub_asks_lead(t: &Ticket, cfg: &BoardConfig) -> bool {
+    t.parent_id.is_some() && cfg.epic_questions_to == EpicQuestionsTo::Lead
+}
+
+/// An agent's turn ended while it should be working: nudge it with
+/// `prompt_key`, or block the ticket past `max_nudges`.
+fn turn_ended(
+    t: &Ticket,
+    run: Option<&Run>,
+    cfg: &BoardConfig,
+    prompt_key: &str,
+    s: &mut Step,
+) -> &'static str {
+    let nudges = run.map_or(0, |r| r.nudges);
+    if nudges < cfg.max_nudges {
+        if t.rebase_status.as_deref() == Some(REBASE_QUEUED) {
+            // The turn ended with the rebase message still waiting:
+            // that is the instruction, not a generic nudge.
+            s.effects.push(Effect::DeliverRebase {
+                reset: false,
+                idle: true,
+            });
+        } else {
+            s.prompt(prompt_key, None);
+        }
+        s.run_delta.nudges = Some(nudges + 1);
+        s.event("nudge", json!({"nudges": nudges + 1}));
+        ""
+    } else {
+        s.block(BLOCK_STOPPED, "agent stopped without finishing");
+        "agent stopped without finishing"
+    }
 }
 
 fn apply(
@@ -409,25 +497,45 @@ fn apply(
             if !in_progress || busy(t) {
                 return Ok("");
             }
-            let nudges = run.map_or(0, |r| r.nudges);
-            if nudges < cfg.max_nudges {
-                if t.rebase_status.as_deref() == Some(REBASE_QUEUED) {
-                    // The turn ended with the rebase message still waiting:
-                    // that is the instruction, not a generic nudge.
-                    s.effects.push(Effect::DeliverRebase {
-                        reset: false,
-                        idle: true,
-                    });
-                } else {
-                    s.prompt("nudge_prompt", None);
-                }
-                s.run_delta.nudges = Some(nudges + 1);
-                s.event("nudge", json!({"nudges": nudges + 1}));
-                Ok("")
-            } else {
-                s.block(BLOCK_STOPPED, "agent stopped without finishing");
-                Ok("agent stopped without finishing")
+            Ok(turn_ended(t, run, cfg, "nudge_prompt", s))
+        }
+        Input::LeadTurnEnded {
+            ready,
+            open_children,
+        } => {
+            if t.kind != TicketKind::Epic {
+                return Err(not_allowed(t, &input));
             }
+            if !in_progress || busy(t) {
+                return Ok("");
+            }
+            if *open_children == 0 {
+                return Ok(turn_ended(t, run, cfg, "nudge_prompt", s));
+            }
+            if *ready == 0 {
+                // Waiting on sub-tasks that are still being worked: idle is fine.
+                return Ok("");
+            }
+            Ok(turn_ended(t, run, cfg, "epic_ready_prompt", s))
+        }
+        Input::SubtasksDone => {
+            if t.kind != TicketKind::Epic || !in_progress {
+                return Err(not_allowed(t, &input));
+            }
+            if busy(t) {
+                return Ok("");
+            }
+            s.sub_status = Some(SUB_RUNNING_CHECKS.into());
+            s.effects.push(Effect::RunChecks);
+            s.event("integrating", json!({}));
+            Ok("")
+        }
+        Input::LeadMerge => {
+            if !in_review || t.parent_id.is_none() || t.sub_status.as_deref() != Some(SUB_READY) {
+                return Err(not_allowed(t, &input));
+            }
+            s.approve();
+            Ok("")
         }
         Input::PermissionOpened => Ok(""),
         Input::PermissionStale => {
@@ -461,6 +569,15 @@ fn apply(
             }
             s.block(BLOCK_ASK, question);
             s.event("ask", json!({"question": question}));
+            if sub_asks_lead(t, cfg) {
+                s.tell_lead(
+                    "epic_question_prompt",
+                    vec![
+                        ("subtask".into(), Step::subtask_name(t)),
+                        ("question".into(), question.clone()),
+                    ],
+                );
+            }
             if cfg.advisor_escalate_on_ask {
                 s.escalate(cfg, "agent asked a question");
             }
@@ -560,7 +677,9 @@ fn apply(
         }
         Input::Approve => approve_from(t, &input, s),
         Input::MergeOk => {
-            if !in_review || t.sub_status.as_deref() != Some(SUB_MERGING) {
+            let sub_task = t.parent_id.is_some();
+            let from_conflict = sub_task && t.sub_status.as_deref() == Some(SUB_CONFLICT);
+            if !in_review || (t.sub_status.as_deref() != Some(SUB_MERGING) && !from_conflict) {
                 return Ok("");
             }
             s.go(Done);
@@ -571,6 +690,9 @@ fn apply(
                 delete_branch: cfg.delete_branch_on_merge,
             });
             s.effects.push(Effect::FlagBehindBaseOthers);
+            if sub_task {
+                s.effects.push(Effect::SubtaskMerged);
+            }
             s.run_delta.ended = Some("merged".into());
             Ok("merged")
         }
@@ -582,6 +704,28 @@ fn apply(
                 s.sub_status = None;
                 s.event("merge_error", json!({"error": error}));
                 Ok("")
+            } else if t.parent_id.is_some() {
+                // A sub-task's conflict is the lead's to resolve, a few times.
+                let attempts = run.map_or(0, |r| r.conflict_attempts) + 1;
+                s.run_delta.conflict_attempts = Some(attempts);
+                s.event(
+                    "merge_conflict",
+                    json!({"error": error, "attempts": attempts}),
+                );
+                if attempts > cfg.epic_max_conflict_attempts {
+                    s.block(BLOCK_MERGE, error);
+                    Ok("merge conflict")
+                } else {
+                    s.sub_status = Some(SUB_CONFLICT.into());
+                    s.tell_lead(
+                        "epic_conflict_prompt",
+                        vec![
+                            ("subtask".into(), Step::subtask_name(t)),
+                            ("paths".into(), error.clone()),
+                        ],
+                    );
+                    Ok("")
+                }
             } else if cfg.auto_rebase_on_behind {
                 s.resume_agent();
                 s.event("merge_conflict", json!({"error": error}));
@@ -610,7 +754,11 @@ fn apply(
                 "review_pass",
                 json!({"summary": summary, "auto_merge": cfg.reviewer_auto_merge}),
             );
-            if cfg.reviewer_auto_merge {
+            if t.parent_id.is_some() {
+                // A sub-task never merges itself: the lead merges it.
+                s.effects.push(Effect::StopReviewer);
+                s.ready_for_lead(t);
+            } else if cfg.reviewer_auto_merge {
                 s.sub_status = Some(SUB_MERGING.into());
                 s.effects.push(Effect::StopReviewer);
                 s.effects.push(Effect::Merge);
@@ -739,7 +887,13 @@ fn approve_from(t: &Ticket, input: &Input, s: &mut Step) -> Result<&'static str,
     if t.state != TicketState::Review || busy(t) {
         return Err(not_allowed(t, input));
     }
-    s.approve();
+    if t.parent_id.is_some() {
+        // Approved, but a sub-task waits for the lead to merge it.
+        s.event("approve", json!({}));
+        s.ready_for_lead(t);
+    } else {
+        s.approve();
+    }
     Ok("")
 }
 
@@ -2191,5 +2345,337 @@ mod tests {
             assert!(not_allowed(step(&t, None, &cfg_reviewer(), i)));
         }
         assert!(busy(&t));
+    }
+
+    // ---- epics: sub-tasks hand off to the lead ----
+
+    fn subtask(state: TicketState, sub: Option<&str>) -> Ticket {
+        let mut t = ticket(state);
+        t.id = 7;
+        t.title = "Parser".into();
+        t.parent_id = Some(1);
+        t.sub_status = sub.map(String::from);
+        t
+    }
+
+    fn epic(state: TicketState) -> Ticket {
+        let mut t = ticket(state);
+        t.kind = crate::tickets::TicketKind::Epic;
+        t
+    }
+
+    fn tells_lead(s: &Step, template: &str) -> Option<Vec<(String, String)>> {
+        s.effects.iter().find_map(|e| match e {
+            Effect::TellLead { template: k, vars } if k == template => Some(vars.clone()),
+            _ => None,
+        })
+    }
+
+    fn var<'a>(vars: &'a [(String, String)], k: &str) -> &'a str {
+        vars.iter().find(|(n, _)| n == k).map_or("", |(_, v)| v)
+    }
+
+    #[test]
+    fn subtask_review_pass_waits_ready_even_with_auto_merge() {
+        let t = subtask(TicketState::Review, Some(SUB_REVIEWING));
+        for auto in [false, true] {
+            let c = BoardConfig {
+                reviewer_enabled: true,
+                reviewer_auto_merge: auto,
+                ..cfg()
+            };
+            let s = step(
+                &t,
+                None,
+                &c,
+                Input::ReviewPass {
+                    summary: "ok".into(),
+                },
+            )
+            .unwrap();
+            assert_eq!(s.to, TicketState::Review);
+            assert_eq!(s.sub_status.as_deref(), Some(SUB_READY));
+            assert!(s.effects.contains(&Effect::StopReviewer));
+            assert!(!s.effects.contains(&Effect::Merge));
+            let v = tells_lead(&s, "epic_ready_prompt").expect("tells lead");
+            assert_eq!(var(&v, "subtask"), "T-7 Parser");
+        }
+    }
+
+    #[test]
+    fn subtask_approve_waits_ready() {
+        let t = subtask(TicketState::Review, None);
+        let s = step(&t, None, &cfg(), Input::Approve).unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_READY));
+        assert!(!s.effects.contains(&Effect::Merge));
+        assert!(tells_lead(&s, "epic_ready_prompt").is_some());
+        // Dragging to Done is the same approval.
+        let s = step(
+            &t,
+            None,
+            &cfg(),
+            Input::ManualMove {
+                to: TicketState::Done,
+            },
+        )
+        .unwrap();
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_READY));
+        assert!(busy(&subtask(TicketState::Review, Some(SUB_READY))));
+        assert!(busy(&subtask(TicketState::Review, Some(SUB_CONFLICT))));
+    }
+
+    #[test]
+    fn lead_merge_only_from_ready() {
+        let t = subtask(TicketState::Review, Some(SUB_READY));
+        let s = step(&t, None, &cfg(), Input::LeadMerge).unwrap();
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGING));
+        assert!(s.effects.contains(&Effect::Merge));
+        for bad in [
+            subtask(TicketState::Review, None),
+            subtask(TicketState::Review, Some(SUB_CONFLICT)),
+            subtask(TicketState::Review, Some(SUB_MERGING)),
+            subtask(TicketState::InProgress, None),
+            ticket(TicketState::Review),
+        ] {
+            assert!(not_allowed(step(&bad, None, &cfg(), Input::LeadMerge)));
+        }
+    }
+
+    fn conflict(n: u32, cap: u32) -> Step {
+        let t = subtask(TicketState::Review, Some(SUB_MERGING));
+        let mut r = run(0, 0);
+        r.conflict_attempts = n;
+        let c = BoardConfig {
+            epic_max_conflict_attempts: cap,
+            ..cfg()
+        };
+        step(
+            &t,
+            Some(&r),
+            &c,
+            Input::MergeFailed {
+                error: "src/a.rs".into(),
+                conflict: true,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn subtask_conflict_goes_to_lead_and_counts() {
+        let s = conflict(0, 3);
+        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_CONFLICT));
+        assert_eq!(s.run_delta.conflict_attempts, Some(1));
+        let v = tells_lead(&s, "epic_conflict_prompt").expect("tells lead");
+        assert_eq!(var(&v, "paths"), "src/a.rs");
+        assert_eq!(var(&v, "subtask"), "T-7 Parser");
+        // At the cap exactly is still allowed.
+        let s = conflict(2, 3);
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_CONFLICT));
+        assert_eq!(s.run_delta.conflict_attempts, Some(3));
+    }
+
+    #[test]
+    fn subtask_conflict_over_cap_blocks() {
+        let s = conflict(3, 3);
+        assert_eq!(s.to, TicketState::Blocked);
+        assert_eq!(
+            block_kind(s.blocked_reason.as_deref().unwrap()),
+            BLOCK_MERGE
+        );
+        assert!(s.effects.contains(&Effect::Notify(TicketState::Blocked)));
+        assert!(tells_lead(&s, "epic_conflict_prompt").is_none());
+    }
+
+    #[test]
+    fn subtask_merge_ok_from_merging_or_conflict() {
+        for sub_status in [SUB_MERGING, SUB_CONFLICT] {
+            let t = subtask(TicketState::Review, Some(sub_status));
+            let s = step(&t, None, &cfg(), Input::MergeOk).unwrap();
+            assert_eq!(s.to, TicketState::Done);
+            assert!(s.effects.contains(&Effect::SubtaskMerged));
+            assert!(s.effects.contains(&Effect::FlagBehindBaseOthers));
+        }
+        // Flat tickets never emit it.
+        let t = sub(TicketState::Review, SUB_MERGING);
+        let s = step(&t, None, &cfg(), Input::MergeOk).unwrap();
+        assert!(!s.effects.contains(&Effect::SubtaskMerged));
+    }
+
+    #[test]
+    fn subtask_ask_to_lead_no_notify() {
+        let t = subtask(TicketState::InProgress, None);
+        let s = step(
+            &t,
+            None,
+            &cfg(),
+            Input::Ask {
+                question: "why?".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::Blocked);
+        assert_eq!(block_kind(s.blocked_reason.as_deref().unwrap()), BLOCK_ASK);
+        assert!(!s.effects.iter().any(|e| matches!(e, Effect::Notify(_))));
+        let v = tells_lead(&s, "epic_question_prompt").expect("tells lead");
+        assert_eq!(var(&v, "question"), "why?");
+        assert_eq!(var(&v, "subtask"), "T-7 Parser");
+    }
+
+    #[test]
+    fn subtask_ask_to_owner_when_configured() {
+        let c = BoardConfig {
+            epic_questions_to: crate::tickets::config::EpicQuestionsTo::Owner,
+            ..cfg()
+        };
+        let t = subtask(TicketState::InProgress, None);
+        let s = step(
+            &t,
+            None,
+            &c,
+            Input::Ask {
+                question: "why?".into(),
+            },
+        )
+        .unwrap();
+        assert!(s.effects.contains(&Effect::Notify(TicketState::Blocked)));
+        assert!(tells_lead(&s, "epic_question_prompt").is_none());
+        // A flat ticket always notifies the owner.
+        let s = step(
+            &ticket(TicketState::InProgress),
+            None,
+            &cfg(),
+            Input::Ask {
+                question: "why?".into(),
+            },
+        )
+        .unwrap();
+        assert!(s.effects.contains(&Effect::Notify(TicketState::Blocked)));
+        assert!(tells_lead(&s, "epic_question_prompt").is_none());
+    }
+
+    #[test]
+    fn lead_idle_without_ready_is_not_nudged() {
+        let t = epic(TicketState::InProgress);
+        let s = step(
+            &t,
+            Some(&run(0, 0)),
+            &cfg(),
+            Input::LeadTurnEnded {
+                ready: 0,
+                open_children: 2,
+            },
+        )
+        .unwrap();
+        assert_noop(&t, &s);
+        assert_eq!(s.run_delta.nudges, None);
+    }
+
+    #[test]
+    fn lead_idle_with_ready_is_nudged_then_blocked() {
+        let t = epic(TicketState::InProgress);
+        let c = cfg();
+        let input = || Input::LeadTurnEnded {
+            ready: 1,
+            open_children: 2,
+        };
+        let s = step(&t, Some(&run(0, 0)), &c, input()).unwrap();
+        assert_eq!(s.effects, vec![prompt("epic_ready_prompt", None)]);
+        assert_eq!(s.run_delta.nudges, Some(1));
+        let s = step(&t, Some(&run(c.max_nudges, 0)), &c, input()).unwrap();
+        assert_eq!(s.to, TicketState::Blocked);
+        assert_eq!(
+            block_kind(s.blocked_reason.as_deref().unwrap()),
+            BLOCK_STOPPED
+        );
+    }
+
+    #[test]
+    fn lead_idle_with_no_open_children_takes_the_turn_end_path() {
+        let t = epic(TicketState::InProgress);
+        let s = step(
+            &t,
+            Some(&run(0, 0)),
+            &cfg(),
+            Input::LeadTurnEnded {
+                ready: 0,
+                open_children: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(s.effects, vec![prompt("nudge_prompt", None)]);
+        assert_eq!(s.run_delta.nudges, Some(1));
+    }
+
+    #[test]
+    fn subtasks_done_runs_epic_checks() {
+        let t = epic(TicketState::InProgress);
+        let s = step(&t, None, &cfg(), Input::SubtasksDone).unwrap();
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_RUNNING_CHECKS));
+        assert!(s.effects.contains(&Effect::RunChecks));
+        assert!(has_event(&s, "integrating"));
+        // Existing checks results apply unchanged.
+        let busy_epic = epic_with(SUB_RUNNING_CHECKS);
+        let ok = step(&busy_epic, None, &cfg(), Input::ChecksPassed).unwrap();
+        assert_eq!(ok.to, TicketState::Review);
+        let bad = step(
+            &busy_epic,
+            Some(&run(0, 0)),
+            &cfg(),
+            Input::ChecksFailed {
+                output_tail: "x".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(bad.to, TicketState::InProgress);
+        // Only an In Progress epic integrates.
+        assert!(not_allowed(step(
+            &ticket(TicketState::InProgress),
+            None,
+            &cfg(),
+            Input::SubtasksDone
+        )));
+        assert!(not_allowed(step(
+            &epic(TicketState::Review),
+            None,
+            &cfg(),
+            Input::SubtasksDone
+        )));
+    }
+
+    fn epic_with(sub_status: &str) -> Ticket {
+        let mut t = epic(TicketState::InProgress);
+        t.sub_status = Some(sub_status.into());
+        t
+    }
+
+    #[test]
+    fn flat_ticket_review_pass_auto_merge_unchanged() {
+        let t = sub(TicketState::Review, SUB_REVIEWING);
+        let c = BoardConfig {
+            reviewer_enabled: true,
+            reviewer_auto_merge: true,
+            ..cfg()
+        };
+        let s = step(
+            &t,
+            None,
+            &c,
+            Input::ReviewPass {
+                summary: "ok".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGING));
+        assert!(s.effects.contains(&Effect::Merge));
+        assert!(!s
+            .effects
+            .iter()
+            .any(|e| matches!(e, Effect::TellLead { .. })));
+        let s = step(&ticket(TicketState::Review), None, &cfg(), Input::Approve).unwrap();
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_MERGING));
+        assert!(not_allowed(step(&t, None, &c, Input::LeadMerge)));
     }
 }

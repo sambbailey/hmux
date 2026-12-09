@@ -140,6 +140,8 @@ pub struct PromptVars {
     pub subtasks: String,
     /// A sub-task's epic: `T-n title: description` (`{{parent}}`).
     pub parent: String,
+    /// Extra `{{name}}` values for one-off prompts (hand-offs to the lead).
+    pub extra: Vec<(String, String)>,
 }
 
 fn yes_no(b: bool) -> &'static str {
@@ -166,7 +168,13 @@ fn lookup(v: &PromptVars, name: &str) -> Option<String> {
         "subtasks" => v.subtasks.clone(),
         "parent" => v.parent.clone(),
         "screenshots" => v.screenshots.iter().map(|p| format!("\n- {p}")).collect(),
-        _ => return None,
+        other => {
+            return v
+                .extra
+                .iter()
+                .find(|(k, _)| k == other)
+                .map(|(_, x)| x.clone())
+        }
     })
 }
 
@@ -243,6 +251,7 @@ mod tests {
             screenshots: Vec::new(),
             subtasks: String::new(),
             parent: String::new(),
+            extra: Vec::new(),
         }
     }
 
