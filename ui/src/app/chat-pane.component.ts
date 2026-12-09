@@ -297,7 +297,8 @@ export class ChatDrafts {
     }
   `,
   styles: `
-    :host { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--pane-bg); position: relative; }
+    /* A size container, so the expanded message box can take at most half of this pane (cqh), not of the window. */
+    :host { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--pane-bg); position: relative; container-type: size; }
     .more { position: absolute; top: 6px; right: 8px; z-index: 6; width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }
     .more:hover, .more[aria-expanded='true'] { background: var(--hover); color: var(--text); }
     .sub-head { flex: none; padding: 8px 56px 0 0; text-align: center; color: var(--text-3); font-size: 11.5px; }
@@ -360,8 +361,8 @@ export class ChatDrafts {
     .expand:hover { background: var(--hover); color: var(--text); }
     .expand:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     /* Expanded: a tall editor; expand at the top right, send at the bottom right. */
-    .box.expanded { height: min(52vh, 560px); }
-    .box.expanded .row { flex: 1; min-height: 0; align-items: stretch; }
+    .box.expanded { height: min(52vh, 560px, 50cqh); }
+    .box.expanded .row { flex: 1; min-height: 66px; align-items: stretch; }
     .box.expanded textarea { max-height: none; height: auto; }
 
     /* Attached files: one quiet chip each (icon, name, remove on hover). */
