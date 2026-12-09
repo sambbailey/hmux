@@ -24,6 +24,7 @@ export interface PaletteActions {
   newAgent(kind: NewAgentKind): void;
   addWorkspace(): void;
   toggleBoard(): void;
+  newTicket(): void;
   openUsageHistory(): void;
   openSettings(): void;
   openGit(tab: 'history' | 'changes'): void;
@@ -63,6 +64,7 @@ export function paletteEntries(s: PaletteState, run: PaletteActions): PaletteEnt
     { id: 'add', group: 'Actions', label: 'Add project…', icon: 'folder', run: () => run.addWorkspace() },
     ...s.pickers,
     ...(s.board ? [{ id: 'board', group: 'Actions' as const, label: 'Board', hint: '⌘B', run: () => run.toggleBoard() }] : []),
+    ...(s.board && cur ? [{ id: 'new:ticket', group: 'Actions' as const, label: 'New ticket', icon: 'plus' as const, run: () => run.newTicket() }] : []),
     ...(s.usageHistory ? [{ id: 'usage-history', group: 'Actions' as const, label: 'Usage history', run: () => run.openUsageHistory() }] : []),
     { id: 'settings', group: 'Actions', label: 'Settings', icon: 'gear', hint: '⌘,', run: () => run.openSettings() },
     ...(s.git && cur

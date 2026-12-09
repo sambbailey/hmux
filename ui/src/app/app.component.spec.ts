@@ -3563,7 +3563,7 @@ describe('AppComponent', () => {
       const ids = f.componentInstance.paletteItems().map((i) => i.id);
       expect(ids).toEqual([
         'agent:a1', 'agent:a2', 'agent:b1', 'agent:b2', 'ws:w1', 'ws:w2',
-        'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'board', 'usage-history', 'settings',
+        'new:acp', 'new:cursor', 'new:claude', 'new:shell', 'add', 'board', 'new:ticket', 'usage-history', 'settings',
       ]);
       expect(el(f).querySelector('hmx-command-palette input')).toBe(document.activeElement);
       press({ code: 'KeyK', key: 'k', metaKey: true }, document.activeElement!);

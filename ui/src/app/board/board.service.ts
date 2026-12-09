@@ -109,6 +109,11 @@ export class BoardService {
     this.saveTimers.set(ws, setTimeout(() => this.persistDraft(ws), SAVE_DELAY_MS));
   }
 
+  /** New ticket: open the draft modal, keeping anything typed before. */
+  openDraft(ws: string): void {
+    this.patchDraft(ws, { open: true, expanded: true });
+  }
+
   /** Drop the draft (after a create or cancel), in memory and in storage. */
   clearDraft(ws: string): void {
     clearTimeout(this.saveTimers.get(ws));
