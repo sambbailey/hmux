@@ -72,4 +72,18 @@ describe('PlanStepsComponent', () => {
     expect(f.componentInstance.approved).toBe(1);
     expect(f.componentInstance.replied).toBe(1);
   });
+
+  it('change_card_shows_every_changed_field_old_to_new', () => {
+    const { el } = setup((h) => {
+      h.mode.set('building');
+      h.steps.set([step(2, { title: 'Wire it', change: 'add a field', check: 'cargo test', files: ['a.rs'] })]);
+      h.change.set({ n: 2, reason: 'r', after: step(2, { title: 'Wire it up', change: 'add two fields', check: 'cargo test -p x', files: ['a.rs'] }) });
+    });
+    const t = el.querySelector('.hmx-plan-diff')!.textContent!;
+    for (const want of ['title: Wire it', 'title: Wire it up', 'change: add a field', 'change: add two fields', 'check: cargo test', 'check: cargo test -p x']) {
+      expect(t).toContain(want);
+    }
+    expect(t).not.toContain('files:');
+    expect(el.querySelectorAll('.hmx-plan-diff .del').length).toBe(3);
+  });
 });

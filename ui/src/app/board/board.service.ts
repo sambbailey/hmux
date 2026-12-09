@@ -177,7 +177,7 @@ export class BoardService {
     this.draftBusy.set(true);
     this.draftError.set('');
     try {
-      const t = await this.api.ticketCreate(ws, d.title.trim(), d.description, d.acceptance, d.screenshots, false, d.epic ? 'epic' : 'task');
+      const t = await this.api.ticketCreate(ws, d.title.trim(), d.description, d.acceptance, d.screenshots, true, d.epic ? 'epic' : 'task');
       this.discardDraft(ws);
       this.patchDraft(ws, { mode: 'plan', planTicket: t.id });
       return true;

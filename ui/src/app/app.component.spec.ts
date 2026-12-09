@@ -3600,7 +3600,7 @@ describe('AppComponent', () => {
     });
 
     it('cmd_k_new_ticket_starts_as_the_plan_first_dialog_and_grows_for_an_open_ticket', async () => {
-      setup(multi, { onBoardChanged: vi.fn(async () => () => {}), ticketDetail: vi.fn(async () => ({ ticket: { id: 4, title: 'T', design: '', plan: [], planStage: 'talk' }, planAgent: null })), ticketPlanOpen: vi.fn(() => new Promise<string>(() => {})) });
+      setup(multi, { onBoardChanged: vi.fn(async () => () => {}), ticketDetail: vi.fn(async () => ({ ticket: { id: 4, title: 'T', state: 'backlog', design: '', plan: [], planStage: 'talk' }, planAgent: null })), ticketPlanOpen: vi.fn(() => new Promise<string>(() => {})) });
       const f = await render();
       TestBed.inject(BoardService).patchDraft('w1', { mode: 'plan', planTicket: null });
       press({ code: 'KeyK', key: 'k', metaKey: true });
@@ -3619,7 +3619,7 @@ describe('AppComponent', () => {
 
     it('manual_plan_action_opens_plan_dialog', async () => {
       const ticketCreate = vi.fn(async () => ({ id: 9, title: 'From anywhere', design: '', plan: [], planStage: 'talk' }));
-      setup(multi, { ticketCreate, onBoardChanged: vi.fn(async () => () => {}), ticketDetail: vi.fn(async () => ({ ticket: { id: 9, title: 'From anywhere', design: '', plan: [], planStage: 'talk' }, planAgent: null })), ticketPlanOpen: vi.fn(() => new Promise<string>(() => {})) });
+      setup(multi, { ticketCreate, onBoardChanged: vi.fn(async () => () => {}), ticketDetail: vi.fn(async () => ({ ticket: { id: 9, title: 'From anywhere', state: 'backlog', design: '', plan: [], planStage: 'talk' }, planAgent: null })), ticketPlanOpen: vi.fn(() => new Promise<string>(() => {})) });
       const f = await render();
       TestBed.inject(BoardService).patchDraft('w1', { mode: 'manual', planTicket: null });
       press({ code: 'KeyK', key: 'k', metaKey: true });
@@ -3634,7 +3634,7 @@ describe('AppComponent', () => {
       (pal.querySelector('.qc-action:nth-of-type(2)') as HTMLButtonElement).click();
       await settle(f);
       await settle(f);
-      expect(ticketCreate).toHaveBeenCalledWith('w1', 'From anywhere', '', '', [], false, 'task');
+      expect(ticketCreate).toHaveBeenCalledWith('w1', 'From anywhere', '', '', [], true, 'task');
       expect(TestBed.inject(BoardService).draft('w1').planTicket).toBe(9);
       expect(el(f).querySelector('hmx-command-palette hmx-plan-dialog')).not.toBeNull();
       expect(el(f).querySelector('hmx-command-palette hmx-ticket-draft')).toBeNull();

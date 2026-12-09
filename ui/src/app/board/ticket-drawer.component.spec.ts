@@ -672,6 +672,18 @@ describe('TicketDrawerComponent', () => {
       expect(steps.querySelector('.hmx-plan-change')).toBeNull();
     });
 
+    it('an approved epic counts done steps from its sub-tasks copies', async () => {
+      const epicPlan = [
+        { ...plan[0], status: 'todo', sub: 7 },
+        { ...plan[1], status: 'todo', sub: 7 },
+        { ...plan[2], status: 'todo', sub: null },
+      ] as any;
+      const copy = [{ ...plan[0], sub: 7, status: 'done' }, { ...plan[1], sub: 7, status: 'done' }] as any;
+      const sub = ticket({ id: 7, parentId: 4, plan: copy, planApprovedMs: 5 } as any);
+      const { el } = await setup(ticket({ kind: 'epic', plan: epicPlan, planApprovedMs: 5, planStage: 'approved' }), {}, { type: 'running' }, { subtasks: [sub] });
+      expect(el.querySelector('hmx-plan-steps .hmx-plan-progress')?.textContent).toContain('2 / 3');
+    });
+
     it('a ticket with no plan has no Plan section', async () => {
       expect((await setup(ticket())).el.querySelector('hmx-plan-steps')).toBeNull();
     });
@@ -730,6 +742,16 @@ describe('TicketDrawerComponent', () => {
       await flush(f);
       expect(el.querySelector('[role=status]')?.textContent).toContain('Waiting for a free slot');
       expect(el.querySelector('[role=alert]')).toBeNull();
+    });
+
+    it('a parked planned ticket has no Mark ready: only approving starts it', async () => {
+      const { el } = await setup(planned({ proposed: true }));
+      expect(el.querySelector('[data-row=ready]')).toBeNull();
+    });
+
+    it('an unplanned parked ticket still has Mark ready', async () => {
+      const { el } = await setup(planned({ proposed: true, plan: [] }));
+      expect(el.querySelector('[data-row=ready]')).not.toBeNull();
     });
 
     it('a ticket without a plan still has plain Start', async () => {

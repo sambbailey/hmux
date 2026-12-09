@@ -55,8 +55,10 @@ interface Group {
         <div class="hmx-plan-change-h"><span class="hmx-plan-dot"></span>Plan change for step {{ c.n }}</div>
         <p>{{ c.reason }}</p>
         <div class="hmx-plan-diff">
-          <div class="del">files: {{ oldFiles(c) }}</div>
-          <div>files: {{ newFiles(c) }}</div>
+          @for (d of diffs(c); track d.label) {
+            <div class="del">{{ d.label }}: {{ d.before }}</div>
+            <div>{{ d.label }}: {{ d.after }}</div>
+          }
         </div>
         <div class="hmx-plan-acts">
           <button type="button" class="hmx-plan-act" (click)="reply.emit()">Reply</button>
@@ -99,12 +101,17 @@ export class PlanStepsComponent {
     return s.newFiles.includes(f) ? `${f} · new` : f;
   }
 
-  protected oldFiles(c: PlanChangeDto): string {
-    return this.steps().find((s) => s.n === c.n)?.files.join(', ') ?? '';
-  }
-
-  protected newFiles(c: PlanChangeDto): string {
-    return c.after.files.map((f) => this.fileLabel(c.after, f)).join(', ');
+  /** Every field the change rewrites, old → new, so the owner sees all of what they approve. */
+  protected diffs(c: PlanChangeDto): { label: string; before: string; after: string }[] {
+    const old = this.steps().find((s) => s.n === c.n);
+    if (!old) return [];
+    const rows = [
+      { label: 'title', before: old.title, after: c.after.title },
+      { label: 'change', before: old.change, after: c.after.change },
+      { label: 'check', before: old.check, after: c.after.check },
+      { label: 'files', before: old.files.map((f) => this.fileLabel(old, f)).join(', '), after: c.after.files.map((f) => this.fileLabel(c.after, f)).join(', ') },
+    ];
+    return rows.filter((r) => r.before !== r.after);
   }
 
   private subTitle(id: number | null): string {

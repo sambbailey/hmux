@@ -135,6 +135,8 @@ export class PlanDialogComponent {
   private readonly detail = signal<TicketDetailDto | null>(null);
   protected readonly subtasks = signal<TicketDto[]>([]);
   private readonly opened = signal<string | null>(null);
+  /** A ticketPlanOpen is in flight: a board event meanwhile must not open a second planner. */
+  private opening = false;
 
   protected readonly ticketId = computed(() => this.board.draft(this.workspaceId()).planTicket);
   protected readonly ticket = computed(() => this.detail()?.ticket ?? null);
@@ -180,10 +182,23 @@ export class PlanDialogComponent {
     try {
       const d = await this.api.ticketDetail(ws, id);
       if (this.ticketId() !== id) return;
+      // Approved, started, or reset elsewhere: this is no longer a ticket being planned.
+      if ((d.ticket.state !== 'backlog' || d.ticket.planApprovedMs) && !this.queued() && !this.busy()) {
+        this.board.patchDraft(ws, { planTicket: null });
+        return;
+      }
       this.detail.set(d);
       if (d.ticket.subtaskIds?.length) void this.loadSubtasks(ws, id);
       else this.subtasks.set([]);
-      if (!d.planAgent && !this.opened()) this.opened.set(await this.api.ticketPlanOpen(ws, id));
+      if (!d.planAgent && !this.opened() && !this.opening) {
+        this.opening = true;
+        try {
+          const agent = await this.api.ticketPlanOpen(ws, id);
+          if (this.ticketId() === id) this.opened.set(agent);
+        } finally {
+          this.opening = false;
+        }
+      }
     } catch (e) {
       // Only a ticket that is gone (deleted) goes back to a fresh New ticket; a hiccup keeps the chat.
       if (this.ticketId() === id && /no (such )?ticket|not found/i.test(errText(e))) this.board.patchDraft(ws, { planTicket: null });
@@ -236,10 +251,10 @@ export class PlanDialogComponent {
     this.busy.set(true);
     this.error.set('');
     try {
-      const t = await this.api.ticketCreate(ws, ticketTitle(thought), thought, '', this.board.draft(ws).screenshots, false, 'task');
+      const t = await this.api.ticketCreate(ws, ticketTitle(thought), thought, '', this.board.draft(ws).screenshots, true, 'task');
+      // Parked (draft) so auto-start never takes it; the planner opens from load() once planTicket is set.
       this.board.patchDraft(ws, { planTicket: t.id });
       this.setThought('');
-      this.opened.set(await this.api.ticketPlanOpen(ws, t.id));
     } catch (e) {
       this.error.set(errText(e));
     } finally {

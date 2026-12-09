@@ -25,14 +25,14 @@ function ticket(over: Partial<TicketDto> = {}): TicketDto {
   };
 }
 
-async function setup(opts: { t?: TicketDto; planTicket?: number | null; mode?: 'plan' | 'manual'; approve?: string | null } = {}) {
+async function setup(opts: { t?: TicketDto; planTicket?: number | null; mode?: 'plan' | 'manual'; approve?: string | null; planAgent?: string | null } = {}) {
   localStorage.clear();
   let current = opts.t ?? ticket();
   const api = {
     ticketCreate: vi.fn(async () => current),
     ticketPlanOpen: vi.fn(async () => 'pl1'),
     ticketPlanApprove: vi.fn(async () => opts.approve ?? null),
-    ticketDetail: vi.fn(async () => ({ ticket: current, run: null, checks: [], events: [], planAgent: 'pl1' })),
+    ticketDetail: vi.fn(async () => ({ ticket: current, run: null, checks: [], events: [], planAgent: opts.planAgent === undefined ? 'pl1' : opts.planAgent })),
     onBoardChanged: vi.fn(async () => () => {}),
   };
   TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
@@ -73,12 +73,29 @@ describe('ticketTitle', () => {
 
 describe('PlanDialogComponent', () => {
   it('enter_creates_ticket_and_opens_planner', async () => {
-    const { f, el, api, board } = await setup();
+    const { f, el, api, board } = await setup({ planAgent: null });
     const thought = 'add commands to the workspaces so it can run web, api, all the different commands to run stuff in the background';
     enter(type(el, thought));
     await f.whenStable();
-    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'add commands to the workspaces so it can run web, api, all', thought, '', [], false, 'task');
+    expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'add commands to the workspaces so it can run web, api, all', thought, '', [], true, 'task');
+    await f.whenStable();
+    expect(api.ticketPlanOpen).toHaveBeenCalledTimes(1);
     expect(api.ticketPlanOpen).toHaveBeenCalledWith('w1', 7);
+    expect(board.draft('w1').planTicket).toBe(7);
+  });
+
+  it('drops a ticket that was started elsewhere', async () => {
+    const { board } = await setup({ planTicket: 7, t: ticket({ state: 'in_progress' }) });
+    expect(board.draft('w1').planTicket).toBeNull();
+  });
+
+  it('drops a ticket that was approved elsewhere', async () => {
+    const { board } = await setup({ planTicket: 7, t: ticket({ planApprovedMs: 5 }) });
+    expect(board.draft('w1').planTicket).toBeNull();
+  });
+
+  it('keeps a ticket that is still being planned', async () => {
+    const { board } = await setup({ planTicket: 7 });
     expect(board.draft('w1').planTicket).toBe(7);
   });
 

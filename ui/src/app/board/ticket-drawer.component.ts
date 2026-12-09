@@ -205,7 +205,7 @@ export function stateLabel(state: string): string {
       @if (ticket().state !== 'backlog' && plan().length) {
         <section class="plan-sec">
           <h3 class="sec-title">Plan</h3>
-          <hmx-plan-steps mode="building" [steps]="plan()" [subtasks]="subtasks()" [change]="changeOpen() ? ticket().planChange : null" (approveChange)="approveChange()" (reply)="focusAnswer()" />
+          <hmx-plan-steps mode="building" [steps]="livePlan()" [subtasks]="subtasks()" [change]="changeOpen() ? ticket().planChange : null" (approveChange)="approveChange()" (reply)="focusAnswer()" />
         </section>
       }
       @if (waitingFor(); as n) {
@@ -378,7 +378,7 @@ export function stateLabel(state: string): string {
         <button type="button" class="btn plan-row" data-row="plan" data-icon="✻" data-key="⌘J" [attr.aria-pressed]="planOpen()" [class.active]="row() === 'plan'" [disabled]="planBusy()" (click)="togglePlan()">{{ planOpen() ? 'Hide planning chat' : 'Plan with AI' }}</button>
       }
       @if (isBacklog() && !editing()) {
-        @if (ticket().proposed) {
+        @if (ticket().proposed && !needsApproval()) {
           <button type="button" class="btn" data-row="ready" data-icon="✓" title="Queue it: it can start without you pressing Start" [class.active]="row() === 'ready'" [disabled]="busy()" (click)="ready()">Mark ready</button>
         }
         <button type="button" class="btn" data-row="edit" data-icon="✎" data-key="E" [class.active]="row() === 'edit'" [disabled]="busy()" (click)="startEdit()">Edit</button>
@@ -470,6 +470,10 @@ export class TicketDrawerComponent {
   readonly openPlan = input(false);
   /** The approved plan's steps (tickets from before plans have none). */
   protected readonly plan = computed(() => this.ticket().plan ?? []);
+  /** An epic's steps as its sub-tasks built them: each sub-task keeps its own copy (status, notes, approved changes). */
+  protected readonly livePlan = computed(() =>
+    this.plan().map((s) => (s.sub === null ? s : (this.subtasks().find((t) => t.id === s.sub)?.plan ?? []).find((p) => p.n === s.n) ?? s)),
+  );
   /** Planned but not approved: only approving starts it. */
   protected readonly needsApproval = computed(() => this.isBacklog() && this.plan().length > 0 && !this.ticket().planApprovedMs);
   /** The planning chat is open on a Backlog ticket: the plan card replaces the description column. */
