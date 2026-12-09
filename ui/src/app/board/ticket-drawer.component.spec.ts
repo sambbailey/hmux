@@ -34,6 +34,7 @@ async function setup(t: TicketDto, detail: Partial<TicketDetailDto> = {}, acp: A
     ticketUpdate: vi.fn(async () => {}),
     ticketStart: vi.fn(async () => {}),
     ticketReady: vi.fn(async () => {}),
+    ticketPlanChangeApprove: vi.fn(async () => {}),
     ticketCreate: vi.fn(async () => ticket()),
     acpState: vi.fn(async () => acp),
     acpPermission: vi.fn(async () => {}),
@@ -556,6 +557,7 @@ describe('TicketDrawerComponent', () => {
       ticket = input<TicketDto | null>(null);
       agentId = input('');
       events = input<TicketEventDto[]>([]);
+      subtasks = input<TicketDto[]>([]);
     }
     beforeEach(() => {
       TestBed.overrideComponent(TicketDrawerComponent, { remove: { imports: [PlanPanelComponent] }, add: { imports: [StubPanel] } });
@@ -648,6 +650,48 @@ describe('TicketDrawerComponent', () => {
       f.componentRef.setInput('openPlan', true);
       await flush(f);
       expect(el.getAttribute('data-plan')).toBe('open');
+    });
+  });
+  describe('approved plan', () => {
+    const plan = [{ n: 1, title: 'Step 1', files: ['a.rs'], newFiles: [], check: '', sub: null, status: 'done', note: '' }, { n: 2, title: 'Step 2', files: ['a.rs'], newFiles: [], check: '', sub: null, status: 'done', note: '' }, { n: 3, title: 'Step 3', files: ['a.rs'], newFiles: [], check: '', sub: null, status: 'pending', note: '' }] as any;
+    const change = { n: 3, reason: 'Tabs live in workspace.rs', before: plan[2], after: { ...plan[2], files: ['workspace.rs', 'a.rs'] } } as any;
+
+    it('drawer_shows_building_steps', async () => {
+      const { el } = await setup(ticket({ plan, planApprovedMs: 5, planStage: 'approved' }));
+      const steps = el.querySelector('hmx-plan-steps')!;
+      expect(steps.querySelector('.hmx-plan-progress')?.textContent).toContain('2 / 3');
+      expect(steps.querySelectorAll('.hmx-plan-step').length).toBe(3);
+      expect(steps.querySelector('.hmx-plan-change')).toBeNull();
+    });
+
+    it('a ticket with no plan has no Plan section', async () => {
+      expect((await setup(ticket())).el.querySelector('hmx-plan-steps')).toBeNull();
+    });
+
+    it('a Backlog ticket leaves its plan to the planning panel', async () => {
+      expect((await setup(ticket({ state: 'backlog', plan, agentId: null, branch: null }))).el.querySelector('hmx-plan-steps')).toBeNull();
+    });
+
+    it('drawer_change_card_approves', async () => {
+      const { f, el, api } = await setup(ticket({ plan, planApprovedMs: 5, planChange: change, state: 'blocked', blockedKind: 'ask', blockedDetail: 'Plan change' }));
+      expect(el.querySelector('.hmx-plan-change-h')?.textContent).toContain('Plan change for step 3');
+      click(btn(el, 'Approve change'));
+      await flush(f);
+      expect((api as any).ticketPlanChangeApprove).toHaveBeenCalledWith('w1', 4);
+    });
+
+    it('Reply on the change card focuses the answer field', async () => {
+      const { el } = await setup(ticket({ plan, planApprovedMs: 5, planChange: change, state: 'blocked', blockedKind: 'ask', blockedDetail: 'Plan change' }));
+      click(btn(el, 'Reply'));
+      expect(document.activeElement).toBe(el.querySelector('textarea.answer'));
+    });
+
+    it('a refused change approval shows why', async () => {
+      const { f, el, api } = await setup(ticket({ plan, planApprovedMs: 5, planChange: change }));
+      (api as any).ticketPlanChangeApprove = vi.fn(async () => { throw new Error('no open change'); });
+      click(btn(el, 'Approve change'));
+      await flush(f);
+      expect(el.querySelector('[role=alert]')?.textContent).toContain('no open change');
     });
   });
 });

@@ -24,8 +24,8 @@ function ticket(over: Partial<TicketDto> = {}): TicketDto {
 const edit = (id: number, before: object, after: object): TicketEventDto => ({ id, ms: id, kind: 'plan_edit', payload: { before, after } });
 const text = (title: string, acceptance = '') => ({ title, description: '', acceptance });
 
-async function setup(events: TicketEventDto[], t = ticket(), undo = vi.fn(async () => {})) {
-  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: { ticketPlanUndo: undo } }] });
+async function setup(events: TicketEventDto[], t = ticket(), undo = vi.fn(async () => {}), ticketPlanApprove = vi.fn(async (): Promise<string | null> => null)) {
+  TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: { ticketPlanUndo: undo, ticketPlanApprove } }] });
   TestBed.overrideComponent(PlanPanelComponent, { remove: { imports: [ChatPaneComponent] }, add: { imports: [StubChat] } });
   const f = TestBed.createComponent(PlanPanelComponent);
   f.componentRef.setInput('workspaceId', 'w1');
@@ -34,7 +34,7 @@ async function setup(events: TicketEventDto[], t = ticket(), undo = vi.fn(async 
   f.componentRef.setInput('events', events);
   f.detectChanges();
   await f.whenStable();
-  return { f, el: f.nativeElement as HTMLElement, undo };
+  return { f, el: f.nativeElement as HTMLElement, undo, ticketPlanApprove };
 }
 
 const rows = (el: HTMLElement) => [...el.querySelectorAll('.change')].map((r) => r.querySelector('.what')?.textContent?.trim());
@@ -94,5 +94,36 @@ describe('PlanPanelComponent', () => {
     f.componentInstance.closed.subscribe(() => closed++);
     (el.querySelector('button[aria-label="Hide chat"]') as HTMLButtonElement).click();
     expect(closed).toBe(1);
+  });
+  describe('side card (Backlog)', () => {
+    const plan = [{ n: 1, title: 'Do it', files: ['a.rs'], newFiles: [], check: '', sub: null, status: 'pending', note: '' }] as any;
+
+    it('backlog_drawer_shows_approve', async () => {
+      const { f, el, ticketPlanApprove } = await setup([], ticket({ design: 'The **design**', plan }));
+      expect(el.querySelector('.sc .t-title')?.textContent).toContain('Fix it');
+      expect(el.querySelector('.sc .md strong')?.textContent).toBe('design');
+      expect(el.querySelector('.sc hmx-plan-steps')).toBeTruthy();
+      const b = el.querySelector('.approve') as HTMLButtonElement;
+      expect(b.disabled).toBe(false);
+      b.click();
+      await f.whenStable();
+      expect(ticketPlanApprove).toHaveBeenCalledWith('w1', 4);
+    });
+
+    it('Approve waits for a plan', async () => {
+      expect(((await setup([])).el.querySelector('.approve') as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it('a queue message is shown, not an error', async () => {
+      const { f, el } = await setup([], ticket({ plan }), undefined, vi.fn(async () => 'Waiting for a free slot'));
+      (el.querySelector('.approve') as HTMLButtonElement).click();
+      await f.whenStable();
+      f.detectChanges();
+      expect(el.querySelector('.foot .note')?.textContent).toContain('Waiting for a free slot');
+    });
+
+    it('a started ticket has no card', async () => {
+      expect((await setup([], ticket({ state: 'in_progress', plan }))).el.querySelector('.sc')).toBeNull();
+    });
   });
 });

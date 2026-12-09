@@ -170,6 +170,25 @@ export class BoardService {
     }
   }
 
+  /** The ⌘K capture's Plan with AI: make the Backlog ticket and hand it to the planning dialog (the draft's `planTicket`). */
+  async planInDialog(ws: string): Promise<boolean> {
+    const d = this.draft(ws);
+    if (!d.title.trim() || this.draftBusy()) return false;
+    this.draftBusy.set(true);
+    this.draftError.set('');
+    try {
+      const t = await this.api.ticketCreate(ws, d.title.trim(), d.description, d.acceptance, d.screenshots, false, d.epic ? 'epic' : 'task');
+      this.discardDraft(ws);
+      this.patchDraft(ws, { mode: 'plan', planTicket: t.id });
+      return true;
+    } catch (e) {
+      this.draftError.set(errText(e));
+      return false;
+    } finally {
+      this.draftBusy.set(false);
+    }
+  }
+
   /** Drop the draft (after a create or cancel), in memory and in storage. */
   clearDraft(ws: string): void {
     clearTimeout(this.saveTimers.get(ws));

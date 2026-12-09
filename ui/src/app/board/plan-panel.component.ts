@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, output, signal } from '@angular/core';
 import { AgentDto, HmuxApi, TicketDto, TicketEventDto } from '../api.service';
 import { ChatPaneComponent } from '../chat-pane.component';
+import { PlanCardComponent } from './plan-card.component';
 import { WorkspaceStore } from '../workspace-store';
 
 interface Change {
@@ -37,7 +38,7 @@ export function standingChanges(events: TicketEventDto[]): Change[] {
  */
 @Component({
   selector: 'hmx-plan-panel',
-  imports: [ChatPaneComponent],
+  imports: [ChatPaneComponent, PlanCardComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { role: 'complementary', 'aria-label': 'Planning chat' },
   template: `
@@ -49,6 +50,9 @@ export function standingChanges(events: TicketEventDto[]): Change[] {
       </button>
     </div>
     <hmx-chat-pane class="chat" [agent]="agent()" [active]="false" [embedded]="true" [readOnly]="ticket().state !== 'backlog'" />
+    @if (ticket().state === 'backlog') {
+      <hmx-plan-card class="card" [ticket]="ticket()" [subtasks]="subtasks()" [busy]="busy()" [queued]="queued()" [error]="approveError()" (approve)="approve()" />
+    }
     @if (changes().length) {
       <section class="changes" aria-label="Changes from chat">
         <h3 class="changes-title">Changes from chat</h3>
@@ -77,7 +81,8 @@ export function standingChanges(events: TicketEventDto[]): Change[] {
     .mark { color: var(--brand-claude); }
     .name { color: var(--text); }
     .muted { color: var(--text-3); }
-    .chat { flex: 1; min-height: 0; padding: 0 20px 12px; background: var(--sidebar-bg); }
+    .chat { flex: 1; min-height: 140px; padding: 0 20px 12px; background: var(--sidebar-bg); }
+    .card { flex: none; max-height: 68%; border-top: 1px solid var(--hairline); background: var(--pane-bg); }
     .changes { flex: none; max-height: 30%; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 12px 20px 16px; border-top: 1px solid var(--hairline); }
     .changes-title { margin: 0 0 2px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
     .change { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 0 6px 0 12px; border-radius: 10px; background: var(--surface); font-size: calc(13.5px * var(--text-scale, 1)); color: var(--text-2); }
@@ -95,11 +100,15 @@ export class PlanPanelComponent {
   readonly ticket = input.required<TicketDto>();
   readonly agentId = input.required<string>();
   readonly events = input<TicketEventDto[]>([]);
+  /** The epic's sub-tasks, so plan headings read `T-6 · Runner`. */
+  readonly subtasks = input<TicketDto[]>([]);
   /** The owner hid the chat. */
   readonly closed = output<void>();
 
   protected readonly busy = signal(false);
   protected readonly error = signal('');
+  protected readonly approveError = signal('');
+  protected readonly queued = signal('');
   protected readonly changes = computed(() => standingChanges(this.events()));
   /** The planner from the store, or a stand-in until the store has it. */
   protected readonly agent = computed<AgentDto>(() => {
@@ -118,6 +127,21 @@ export class PlanPanelComponent {
       await this.api.ticketPlanUndo(this.workspaceId(), this.ticket().id, event);
     } catch (e) {
       this.error.set(errText(e));
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  /** Approve the plan: the ticket starts (or queues, which the card shows). */
+  protected async approve(): Promise<void> {
+    if (this.busy() || this.queued()) return;
+    this.busy.set(true);
+    this.approveError.set('');
+    try {
+      const msg = await this.api.ticketPlanApprove(this.workspaceId(), this.ticket().id);
+      if (msg) this.queued.set(msg);
+    } catch (e) {
+      this.approveError.set(errText(e));
     } finally {
       this.busy.set(false);
     }

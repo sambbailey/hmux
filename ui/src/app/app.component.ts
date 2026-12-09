@@ -938,11 +938,9 @@ export class AppComponent implements OnInit, OnDestroy {
     if (await this.boardSvc.submitDraft(ws, parked)) this.closePalette();
   }
 
-  /** The ⌘K capture's Plan with AI: the board opens on the new draft with its planning chat. */
+  /** The ⌘K capture's Plan with AI: the same dialog turns into the planning chat on the new ticket. */
   protected async capturePlan(ws: string): Promise<void> {
-    if (!(await this.boardSvc.planDraft(ws))) return;
-    this.closePalette();
-    this.showBoard();
+    await this.boardSvc.planInDialog(ws);
   }
 
   /** The plan-first dialog's Approve: ⌘K closes and the board shows the started ticket. */

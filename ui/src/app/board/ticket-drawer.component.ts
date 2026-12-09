@@ -6,6 +6,7 @@ import { ticketDot, ticketLabel } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
 import { TicketLayout, TicketNavComponent, TicketPosition, isPlanKey, isTextField, quickKey } from './ticket-nav.component';
 import { PlanPanelComponent } from './plan-panel.component';
+import { PlanStepsComponent } from './plan-steps.component';
 import { ConfirmDialogComponent } from '../confirm-dialog.component';
 import { BoardService } from './board.service';
 
@@ -158,7 +159,7 @@ export function stateLabel(state: string): string {
  */
 @Component({
   selector: 'hmx-ticket-drawer',
-  imports: [TicketNavComponent, TicketCommitsComponent, PlanPanelComponent, ConfirmDialogComponent],
+  imports: [TicketNavComponent, TicketCommitsComponent, PlanPanelComponent, PlanStepsComponent, ConfirmDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': 'layout()', '[attr.data-plan]': 'planOpen() ? "open" : null' },
   template: `
@@ -233,6 +234,12 @@ export function stateLabel(state: string): string {
               <div class="actions"><button type="button" class="btn primary" [disabled]="busy()" (click)="resume(true)">Resume</button></div>
             }
           }
+        </section>
+      }
+      @if (ticket().state !== 'backlog' && plan().length) {
+        <section class="plan-sec">
+          <h3 class="sec-title">Plan</h3>
+          <hmx-plan-steps mode="building" [steps]="plan()" [subtasks]="subtasks()" [change]="ticket().planChange" (approveChange)="approveChange()" (reply)="focusAnswer()" />
         </section>
       }
       @if (editing()) {
@@ -377,7 +384,7 @@ export function stateLabel(state: string): string {
     </aside>
     </div>
     @if (planOpen() && planAgent(); as pa) {
-      <hmx-plan-panel class="plan" [workspaceId]="workspaceId()" [ticket]="ticket()" [agentId]="pa" [events]="detail()?.events ?? []" (closed)="togglePlan()" />
+      <hmx-plan-panel class="plan" [workspaceId]="workspaceId()" [ticket]="ticket()" [agentId]="pa" [events]="detail()?.events ?? []" [subtasks]="subtasks()" (closed)="togglePlan()" />
     }
     @if (confirming(); as c) {
       <hmx-confirm-dialog [title]="(c === 'delete' ? 'Delete ' : 'Reset ') + labelOf(ticket()) + '?'" [body]="confirmBody(c)"
@@ -452,6 +459,8 @@ export class TicketDrawerComponent {
   readonly popOut = output<number>();
   /** Open the planning chat as soon as the view shows (New ticket → Plan with AI). */
   readonly openPlan = input(false);
+  /** The approved plan's steps (tickets from before plans have none). */
+  protected readonly plan = computed(() => this.ticket().plan ?? []);
   protected readonly planOpen = signal(false);
   protected readonly planBusy = signal(false);
   private readonly planOpened = signal<string | null>(null);
@@ -688,6 +697,16 @@ export class TicketDrawerComponent {
       () => this.permission.set(null),
       (e) => this.actionError.set(errText(e)),
     ).finally(() => (this.deciding = false));
+  }
+
+  /** The agent's proposed plan change is fine: it edits the plan and carries on. */
+  protected approveChange(): Promise<boolean> {
+    return this.act(() => this.api.ticketPlanChangeApprove(this.workspaceId(), this.ticket().id));
+  }
+
+  /** Reply on the plan-change card: answer in the Needs you field instead. */
+  protected focusAnswer(): void {
+    this.host.nativeElement.querySelector<HTMLTextAreaElement>('textarea.answer')?.focus();
   }
 
   protected sendAnswer(): Promise<boolean> {
