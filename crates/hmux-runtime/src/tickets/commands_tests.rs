@@ -1255,7 +1255,10 @@ mod plan_edits {
 
 mod plan_steps {
     use super::*;
-    use crate::tickets::plan::{plan_save_design, plan_save_steps, ticket_plan_undo, StepInput};
+    use crate::tickets::plan::{
+        plan_add_step, plan_remove_step, plan_save_design, plan_save_steps, plan_update_step,
+        ticket_plan_undo, StepInput, StepPatch,
+    };
     use crate::tickets::{StepStatus, TicketState};
 
     /// An engine whose project folder holds `src/a.rs`.
@@ -1655,6 +1658,235 @@ mod plan_steps {
         ticket_plan_approve(&eng, P, id).unwrap();
         assert!(plan_save_design(&eng, P, id, "x".into()).is_err());
         assert!(plan_save_steps(&eng, P, id, vec![step("a", &["src/a.rs"], &[])]).is_err());
+    }
+
+    /// A plan of steps a, b, c on `src/a.rs`.
+    fn abc(eng: &TicketEngine, id: u32) {
+        let steps = ["a", "b", "c"]
+            .iter()
+            .map(|t| step(t, &["src/a.rs"], &[]))
+            .collect();
+        plan_save_steps(eng, P, id, steps).unwrap();
+    }
+
+    fn titles(eng: &TicketEngine, id: u32) -> Vec<String> {
+        get(eng, id).plan.into_iter().map(|s| s.title).collect()
+    }
+
+    fn numbers(eng: &TicketEngine, id: u32) -> Vec<u32> {
+        get(eng, id).plan.iter().map(|s| s.n).collect()
+    }
+
+    #[test]
+    fn add_step_inserts_and_renumbers() {
+        let (eng, _wt, _d, id) = setup();
+        abc(&eng, id);
+        let ev = plan_add_step(&eng, P, id, 1, step("x", &["src/a.rs"], &[])).unwrap();
+        assert_eq!(titles(&eng, id), ["a", "x", "b", "c"]);
+        assert_eq!(numbers(&eng, id), [1, 2, 3, 4]);
+        assert!(get(&eng, id)
+            .plan
+            .iter()
+            .all(|s| s.status == StepStatus::Todo));
+        let e = event(&eng, id, ev);
+        assert_eq!(e.kind, "plan_steps");
+        assert_eq!(e.payload["before"].as_array().unwrap().len(), 3);
+        assert_eq!(e.payload["after"].as_array().unwrap().len(), 4);
+        plan_add_step(&eng, P, id, 0, step("first", &["src/a.rs"], &[])).unwrap();
+        assert_eq!(titles(&eng, id)[0], "first");
+        plan_add_step(&eng, P, id, 5, step("last", &["src/a.rs"], &[])).unwrap();
+        assert_eq!(titles(&eng, id)[5], "last");
+        assert_eq!(numbers(&eng, id), [1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn add_step_refuses_bad_after() {
+        let (eng, _wt, _d, id) = setup();
+        abc(&eng, id);
+        let err = plan_add_step(&eng, P, id, 4, step("x", &["src/a.rs"], &[])).unwrap_err();
+        assert_eq!(err.to_string(), "no step 4; the plan has 3 steps");
+        assert_eq!(titles(&eng, id), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn update_step_patches_only_given_fields() {
+        let (eng, _wt, _d, id) = setup();
+        abc(&eng, id);
+        plan_update_step(
+            &eng,
+            P,
+            id,
+            2,
+            StepPatch {
+                check: Some("new".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let s = get(&eng, id).plan[1].clone();
+        assert_eq!(s.check, "new");
+        assert_eq!(s.title, "b");
+        assert_eq!(s.files, ["src/a.rs"]);
+        assert_eq!(numbers(&eng, id), [1, 2, 3]);
+    }
+
+    #[test]
+    fn update_step_checks_only_that_step() {
+        let (eng, _wt, _d, id) = setup();
+        abc(&eng, id);
+        let err = plan_update_step(
+            &eng,
+            P,
+            id,
+            2,
+            StepPatch {
+                files: Some(vec!["src/nope.rs".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("step 2: src/nope.rs does not exist"),
+            "{err}"
+        );
+        assert_eq!(get(&eng, id).plan[1].files, ["src/a.rs"]);
+    }
+
+    #[test]
+    fn remove_step_renumbers() {
+        let (eng, _wt, _d, id) = setup();
+        abc(&eng, id);
+        plan_remove_step(&eng, P, id, 2).unwrap();
+        assert_eq!(titles(&eng, id), ["a", "c"]);
+        assert_eq!(numbers(&eng, id), [1, 2]);
+    }
+
+    #[test]
+    fn remove_only_step_refused() {
+        let (eng, _wt, _d, id) = setup();
+        plan_save_steps(&eng, P, id, vec![step("a", &["src/a.rs"], &[])]).unwrap();
+        let err = plan_remove_step(&eng, P, id, 1).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "step 1 is the only step; use plan_save_steps to replace the plan"
+        );
+        assert_eq!(titles(&eng, id), ["a"]);
+    }
+
+    #[test]
+    fn bad_n_refused() {
+        let (eng, _wt, _d, id) = setup();
+        abc(&eng, id);
+        let want = "no step 9; the plan has 3 steps";
+        let err = plan_update_step(&eng, P, id, 9, StepPatch::default()).unwrap_err();
+        assert_eq!(err.to_string(), want);
+        let err = plan_remove_step(&eng, P, id, 9).unwrap_err();
+        assert_eq!(err.to_string(), want);
+        assert_eq!(titles(&eng, id), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn step_sub_must_be_own_subtask() {
+        let (eng, _wt, _d, id) = setup();
+        abc(&eng, id);
+        let other = eng.create(P, new_ticket("other")).unwrap().id;
+        let err = plan_update_step(
+            &eng,
+            P,
+            id,
+            2,
+            StepPatch {
+                sub: Some(other),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("step 2: T-{other} is not a sub-task of T-{id}")
+        );
+    }
+
+    #[test]
+    fn single_step_edits_undo_newest_first() {
+        let (eng, _wt, _d, id) = setup();
+        abc(&eng, id);
+        let add = plan_add_step(&eng, P, id, 3, step("d", &["src/a.rs"], &[])).unwrap();
+        let rem = plan_remove_step(&eng, P, id, 1).unwrap();
+        assert_eq!(titles(&eng, id), ["b", "c", "d"]);
+        let err = ticket_plan_undo(&eng, P, id, add).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("T-{id} changed since; undo it by hand")
+        );
+        ticket_plan_undo(&eng, P, id, rem).unwrap();
+        ticket_plan_undo(&eng, P, id, add).unwrap();
+        assert_eq!(titles(&eng, id), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn plan_call_step_tools_reply_with_renumbering() {
+        use crate::acp_runtime::TicketTools;
+        let (eng, _wt, _d, id) = setup();
+        eng.with_db(|db| db.set_plan_agent(P, id, "planner"))
+            .unwrap();
+        abc(&eng, id);
+        let out = eng
+            .plan_call("planner", "plan_remove_step", &json!({"n": 2}))
+            .unwrap();
+        assert!(out.starts_with("Removed step 2. Step 3 is now 2."), "{out}");
+        assert!(out.contains("(undo: event "), "{out}");
+        let step = json!({"title": "x", "files": ["src/a.rs"], "change": "c", "check": "k"});
+        let out = eng
+            .plan_call(
+                "planner",
+                "plan_add_step",
+                &json!({"after": 0, "step": step}),
+            )
+            .unwrap();
+        assert!(
+            out.starts_with("Added step 1. Steps 1\u{2013}2 are now 2\u{2013}3."),
+            "{out}"
+        );
+        assert!(out.contains("(undo: event "), "{out}");
+        let out = eng
+            .plan_call(
+                "planner",
+                "plan_update_step",
+                &json!({"n": 1, "check": "z"}),
+            )
+            .unwrap();
+        assert!(out.starts_with("Updated step 1."), "{out}");
+        assert!(out.contains("(undo: event "), "{out}");
+        assert_eq!(get(&eng, id).plan[0].check, "z");
+        assert_eq!(
+            eng.plan_call(
+                "planner",
+                "plan_update_step",
+                &json!({"n": 1, "files": "x"})
+            )
+            .unwrap_err(),
+            "plan_update_step needs files"
+        );
+        assert_eq!(
+            eng.plan_call("planner", "plan_remove_step", &json!({}))
+                .unwrap_err(),
+            "plan_remove_step needs n"
+        );
+    }
+
+    #[test]
+    fn step_edits_refused_after_approval() {
+        use crate::tickets::plan::ticket_plan_approve;
+        let (eng, _wt, _d, id) = setup();
+        ready(&eng, id);
+        plan_add_step(&eng, P, id, 1, step("b", &["src/a.rs"], &[])).unwrap();
+        ticket_plan_approve(&eng, P, id).unwrap();
+        assert!(plan_add_step(&eng, P, id, 0, step("x", &["src/a.rs"], &[])).is_err());
+        assert!(plan_update_step(&eng, P, id, 1, StepPatch::default()).is_err());
+        assert!(plan_remove_step(&eng, P, id, 1).is_err());
+        assert_eq!(titles(&eng, id), ["a", "b"]);
     }
 
     fn setup_fake(

@@ -202,6 +202,18 @@ fn epic_tools() -> Vec<Value> {
 /// follow-up tickets for problems outside the ticket. Nothing else.
 /// A Backlog ticket's planning chat: read and edit its own ticket, nothing else.
 fn plan_tools() -> Vec<Value> {
+    let step_item = json!({
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "description": "A short title."},
+            "files": {"type": "array", "items": {"type": "string"}, "description": "Every file the step reads or changes, relative to the project."},
+            "new_files": {"type": "array", "items": {"type": "string"}, "description": "The files in `files` that the step creates (optional)."},
+            "change": {"type": "string", "description": "What to change."},
+            "check": {"type": "string", "description": "How to tell the step is done."},
+            "sub": {"type": "integer", "description": "The sub-task this step belongs to (optional)."}
+        },
+        "required": ["title", "files", "change", "check"]
+    });
     vec![
         json!({
             "name": "plan_ticket_get",
@@ -235,21 +247,38 @@ fn plan_tools() -> Vec<Value> {
         }),
         json!({
             "name": "plan_save_steps",
-            "description": "Save the whole implementation plan (replaces it). Every path must be one you read, relative to the project; list files the step creates in new_files. sub is the id of a sub-task you added with plan_add_subtask.",
+            "description": "Save the whole implementation plan (replaces it). Use it for the first save, or to rewrite most of the plan; after that change single steps with plan_add_step, plan_update_step and plan_remove_step. Every path must be one you read, relative to the project; list files the step creates in new_files. sub is the id of a sub-task you added with plan_add_subtask.",
             "inputSchema": {"type": "object", "properties": {
-                "steps": {"type": "array", "description": "The steps, in order.", "items": {
-                    "type": "object",
-                    "properties": {
-                        "title": {"type": "string", "description": "A short title."},
-                        "files": {"type": "array", "items": {"type": "string"}, "description": "Every file the step reads or changes, relative to the project."},
-                        "new_files": {"type": "array", "items": {"type": "string"}, "description": "The files in `files` that the step creates (optional)."},
-                        "change": {"type": "string", "description": "What to change."},
-                        "check": {"type": "string", "description": "How to tell the step is done."},
-                        "sub": {"type": "integer", "description": "The sub-task this step belongs to (optional)."}
-                    },
-                    "required": ["title", "files", "change", "check"]
-                }}
+                "steps": {"type": "array", "description": "The steps, in order.", "items": step_item.clone()}
             }, "required": ["steps"]}
+        }),
+        json!({
+            "name": "plan_add_step",
+            "description": "Insert one step into the saved plan; later steps are renumbered. Use it for edits after the first plan_save_steps. Make one call at a time: each call renumbers. The owner can undo it.",
+            "inputSchema": {"type": "object", "properties": {
+                "after": {"type": "integer", "description": "Insert after this step number; 0 puts it first."},
+                "step": step_item
+            }, "required": ["after", "step"]}
+        }),
+        json!({
+            "name": "plan_update_step",
+            "description": "Change one step of the saved plan; step numbers stay as they are. Pass only the fields to change; each is replaced whole. Use it for edits after the first plan_save_steps. Make one call at a time. The owner can undo it.",
+            "inputSchema": {"type": "object", "properties": {
+                "n": {"type": "integer", "description": "The step number to change."},
+                "title": {"type": "string", "description": "A short title."},
+                "files": {"type": "array", "items": {"type": "string"}, "description": "Every file the step reads or changes, relative to the project."},
+                "new_files": {"type": "array", "items": {"type": "string"}, "description": "The files in `files` that the step creates."},
+                "change": {"type": "string", "description": "What to change."},
+                "check": {"type": "string", "description": "How to tell the step is done."},
+                "sub": {"type": "integer", "description": "The sub-task this step belongs to."}
+            }, "required": ["n"]}
+        }),
+        json!({
+            "name": "plan_remove_step",
+            "description": "Remove one step from the saved plan; later steps are renumbered. The last step cannot be removed. Use it for edits after the first plan_save_steps. Make one call at a time: each call renumbers. The owner can undo it.",
+            "inputSchema": {"type": "object", "properties": {
+                "n": {"type": "integer", "description": "The step number to remove."}
+            }, "required": ["n"]}
         }),
     ]
 }
@@ -816,6 +845,9 @@ mod tests {
             "plan_add_subtask",
             "plan_save_design",
             "plan_save_steps",
+            "plan_add_step",
+            "plan_update_step",
+            "plan_remove_step",
         ];
         assert_eq!(names(&listed("lead", "plan")), want);
         // A planner never gets more, whatever else is switched on.
@@ -835,7 +867,10 @@ mod tests {
                 "plan_ticket_update",
                 "plan_add_subtask",
                 "plan_save_design",
-                "plan_save_steps"
+                "plan_save_steps",
+                "plan_add_step",
+                "plan_update_step",
+                "plan_remove_step"
             ]
         );
         let steps = t.iter().find(|t| t["name"] == "plan_save_steps").unwrap();
@@ -845,6 +880,8 @@ mod tests {
             item["required"],
             json!(["title", "files", "change", "check"])
         );
+        let upd = t.iter().find(|t| t["name"] == "plan_update_step").unwrap();
+        assert_eq!(upd["inputSchema"]["required"], json!(["n"]));
         let design = t.iter().find(|t| t["name"] == "plan_save_design").unwrap();
         assert_eq!(design["inputSchema"]["required"], json!(["markdown"]));
     }

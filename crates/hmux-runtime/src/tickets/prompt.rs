@@ -562,6 +562,7 @@ mod tests {
     fn plan_prompt_is_built_in() {
         assert!(!DEFAULT_PLAN_PROMPT.trim().is_empty());
         assert!(DEFAULT_PLAN_PROMPT.contains("plan_save_steps"));
+        assert!(DEFAULT_PLAN_PROMPT.contains("plan_update_step"));
         assert!(DEFAULT_PLAN_PROMPT.contains("plan_save_design"));
         assert!(DEFAULT_PLAN_PROMPT.contains("plan_ticket_get"));
         assert!(DEFAULT_PLAN_PROMPT.contains("press Approve"));
