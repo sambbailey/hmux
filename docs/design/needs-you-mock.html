@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>hmux · "Agent needs you" (T-87 mock)</title>
+<style>
+/* Tokens copied from ui/src/styles.css (dark). */
+:root {
+  --pane-bg: #0a0a0b; --sidebar-bg: #0f0f11; --surface: #141417; --hairline: #1c1c20; --border: #232328;
+  --field-border: #3a3a40; --text: #ededef; --text-2: #a1a1a8; --text-3: #7c7c85;
+  --primary-bg: #ededef; --primary-fg: #0a0a0b; --hover: #141417; --selected: #1a1a1e;
+  --st-idle: #4a4a52; --st-needs-you: #f5a524; --needs-you-bg: #15120b;
+  --needs-you-line: color-mix(in srgb, var(--st-needs-you) 30%, transparent);
+  --font-sans: 'Geist Sans', Geist, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--pane-bg); color: var(--text); font: 13px/1.45 var(--font-sans); }
+.mono { font-family: var(--font-mono); }
+.page { padding: 32px 40px 80px; display: flex; flex-direction: column; gap: 48px; max-width: 1100px; }
+.caption { color: var(--text-3); font-size: 12px; margin: 0 0 12px; max-width: 70ch; }
+.caption b { color: var(--text-2); font-weight: 500; }
+.frame { border: 1px solid var(--hairline); border-radius: 12px; overflow: hidden; background: var(--pane-bg); }
+
+/* ---- 1. Ticket view ---- */
+.drawer { width: 560px; padding: 16px 20px 20px; display: flex; flex-direction: column; gap: 16px; }
+.head { display: flex; align-items: center; gap: 8px; color: var(--text-3); font-size: 12px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--st-needs-you); }
+h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.sec-title { margin: 0 0 8px; font-size: 11px; font-weight: 500; color: var(--text-3); }
+/* THE BLOCK: needs-you-bg tint (the one status allowed to tint), hairline-weight amber line, no accent. */
+.needs { padding: 12px 14px; border-radius: 8px; background: var(--needs-you-bg); border: 1px solid var(--needs-you-line); display: flex; flex-direction: column; gap: 10px; }
+.needs .lbl { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 500; color: var(--st-needs-you); }
+.needs .q { color: var(--text); line-height: 1.55; white-space: pre-wrap; }
+.needs textarea { width: 100%; min-height: 54px; resize: none; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--field-border); background: var(--pane-bg); color: var(--text); font: inherit; }
+.needs textarea::placeholder { color: var(--text-3); }
+.row { display: flex; gap: 8px; align-items: center; }
+.btn { padding: 4px 12px; border-radius: 6px; border: 1px solid var(--field-border); background: transparent; color: var(--text); font: 12px var(--font-sans); }
+.btn.primary { background: var(--primary-bg); color: var(--primary-fg); border-color: var(--primary-bg); }
+.hint { margin-left: auto; font-size: 11.5px; color: var(--text-3); }
+.plan { display: flex; flex-direction: column; gap: 6px; color: var(--text-2); }
+.step { display: flex; gap: 8px; } .step .n { width: 16px; color: var(--text-3); font-family: var(--font-mono); font-size: 12px; }
+.step.done { color: var(--text-3); }
+
+/* ---- 2. Board card ---- */
+.cards { width: 300px; padding: 16px; display: flex; flex-direction: column; gap: 8px; }
+.card { padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); display: flex; flex-direction: column; gap: 4px; }
+.card .top { display: flex; justify-content: space-between; color: var(--text-3); font-size: 11.5px; }
+.card .t { color: var(--text); line-height: 1.4; }
+.card .line { color: var(--text-3); font-size: 12px; }
+.card .line.needs-line { color: var(--st-needs-you); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; }
+.card .line.needs-line span { color: var(--text-2); }
+
+/* ---- 3. Agent tab ---- */
+.chat { width: 640px; height: 360px; display: flex; flex-direction: column; justify-content: flex-end; padding: 16px; gap: 12px; }
+.msg { color: var(--text-2); }
+.tool { color: var(--text-3); font-size: 12px; }
+.ask { display: flex; flex-direction: column; border-radius: 8px; overflow: hidden; background: var(--needs-you-bg); border: 1px solid var(--needs-you-line); }
+.ask .ah { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px; border-bottom: 1px solid var(--needs-you-line); }
+.ask .ah b { font-weight: 500; font-size: 12.5px; }
+.ask .ah .st { margin-left: auto; font-size: 11.5px; color: var(--text-3); }
+.ask .ab { padding: 10px 12px 4px; color: var(--text); line-height: 1.55; max-height: 140px; overflow: auto; }
+.ask .af { display: flex; gap: 8px; padding: 8px 12px 12px; }
+.ask input { flex: 1; padding: 5px 10px; border-radius: 6px; border: 1px solid var(--field-border); background: var(--pane-bg); color: var(--text); font: inherit; }
+.composer { height: 44px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text-3); display: flex; align-items: center; padding: 0 12px; }
+</style>
+</head>
+<body>
+<div class="page">
+
+<section>
+<p class="caption"><b>1 · Ticket view (quick look and ticket tab).</b> When blocked, one block sits <b>first</b>, above the Plan: what the agent asked, an answer box, Answer / Resume. Same block today, just moved up. Quiet: <code>needs-you-bg</code> tint and a 30% amber hairline are the only colour; the button is the normal primary (no accent). The Plan follows below, so it can never push the question out of view.</p>
+<div class="frame"><div class="drawer">
+  <div class="head"><span class="dot"></span><span class="mono">T-84 · Needs you</span></div>
+  <h2>Ticket tab polish</h2>
+  <div class="needs">
+    <div class="lbl">Needs you</div>
+    <div class="q">I've mocked the new tab strip in docs/design/tabs-mock.html. Approve the mock, or tell me what to change, before I build it?</div>
+    <textarea placeholder="Your answer"></textarea>
+    <div class="row"><button class="btn primary">Answer</button><button class="btn">Resume</button><span class="hint">⌘↵ to send</span></div>
+  </div>
+  <div>
+    <h3 class="sec-title">Plan</h3>
+    <div class="plan">
+      <div class="step done"><span class="n">1</span>Read the tab strip code</div>
+      <div class="step done"><span class="n">2</span>Mock the new strip</div>
+      <div class="step"><span class="n">3</span>Build the strip to the mock</div>
+      <div class="step"><span class="n">4</span>Tests</div>
+      <div class="step"><span class="n">…</span>4 more steps</div>
+    </div>
+  </div>
+</div></div>
+</section>
+
+<section>
+<p class="caption"><b>2 · Board card.</b> The status line keeps its amber "Needs you" lead, then the start of the question in <code>text-2</code>, clamped to two lines (today one line, cut off almost at once).</p>
+<div class="frame"><div class="cards">
+  <div class="card"><div class="top"><span class="mono">T-84</span><span class="mono">12m</span></div><div class="t">Ticket tab polish</div>
+    <div class="line needs-line">Needs you — <span>I've mocked the new tab strip in docs/design/tabs-mock.html. Approve the mock, or tell me what to change, before I build it?</span></div></div>
+  <div class="card"><div class="top"><span class="mono">T-85</span><span class="mono">4m</span></div><div class="t">Fix usage meter</div><div class="line">Running tests…</div></div>
+</div></div>
+</section>
+
+<section>
+<p class="caption"><b>3 · Agent tab.</b> The open <span class="mono">ticket_ask</span> shows as a card above the composer (same slot and head-row shape as the existing question and board-confirm cards): the question as readable text, a one-line answer field, Answer. Disappears once answered (from here or the ticket view); the agent is unblocked once.</p>
+<div class="frame"><div class="chat">
+  <div class="msg">Mock is ready. I'll ask before building.</div>
+  <div class="tool">▸ hmux: ticket_ask</div>
+  <div class="ask">
+    <div class="ah"><span class="dot"></span><b>Needs you · T-84</b><span class="st">Waiting for you</span></div>
+    <div class="ab">I've mocked the new tab strip in docs/design/tabs-mock.html. Approve the mock, or tell me what to change, before I build it?</div>
+    <div class="af"><input placeholder="Your answer" /><button class="btn primary">Answer</button></div>
+  </div>
+  <div class="composer">Message Claude</div>
+</div></div>
+</section>
+
+</div>
+</body>
+</html>
