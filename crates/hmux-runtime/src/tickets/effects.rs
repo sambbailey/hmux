@@ -60,6 +60,7 @@ pub(super) fn template<'a>(cfg: &'a BoardConfig, key: &str) -> Result<&'a str> {
         "epic_ready_prompt" => &cfg.epic_ready_prompt,
         "epic_conflict_prompt" => &cfg.epic_conflict_prompt,
         "epic_question_prompt" => &cfg.epic_question_prompt,
+        "epic_taken_back" => prompt::DEFAULT_EPIC_TAKEN_BACK,
         other => bail!("unknown prompt template {other}"),
     })
 }
@@ -273,7 +274,19 @@ impl TicketEngine {
         v.branch = lead.branch.clone();
         v.extra = extra;
         let text = prompt::render(template(&cfg, template_key)?, &v);
-        self.host().prompt(&lead.agent_id, &text, &[])
+        self.host().prompt(&lead.agent_id, &text, &[])?;
+        // Fresh news for the lead refills its idle-nudge budget: it is only
+        // "stopped without finishing" if it ignores what it was just told.
+        // Re-read the run, the caller's copy may be stale.
+        self.with_db(|db| {
+            if let Some(mut r) = db.active_run(&ticket.project_id, parent)? {
+                if r.nudges != 0 {
+                    r.nudges = 0;
+                    db.update_run(&r)?;
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        })
     }
 
     /// Fill `{{subtasks}}` (an epic's children) and `{{parent}}` (a sub-task's

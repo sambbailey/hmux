@@ -122,6 +122,10 @@ Merging {{subtask}} into {{branch}} conflicts in:\n{{paths}}\nThe merge is in pr
 pub const DEFAULT_EPIC_QUESTION: &str = "\
 {{subtask}} asks: {{question}}\nAnswer with epic_answer, or ask the owner with ticket_ask first.";
 
+/// Fixed text (not a config key): the owner took a conflicted sub-task back.
+pub const DEFAULT_EPIC_TAKEN_BACK: &str = "\
+{{subtask}} was taken back by the owner, so its merge is off. Run `git merge --abort` in your worktree, then carry on.";
+
 pub struct PromptVars {
     pub id: u32,
     pub title: String,

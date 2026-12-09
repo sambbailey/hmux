@@ -2784,3 +2784,78 @@ fn lead_idle_while_subtasks_work_is_left_alone() {
     assert_eq!(prompts_to(&e, &lead).len(), before);
     assert_eq!(state(&e, 1).state, TicketState::InProgress);
 }
+
+fn epic_with_sub_in_review() -> Option<(Env, String)> {
+    let e = env(json!({"max_concurrent": 3}))?;
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    to_review(&e, 2, "sub.txt", "sub\n");
+    let lead = agent_of(&e, 1);
+    Some((e, lead))
+}
+
+#[test]
+fn reconcile_keeps_ready_and_retells_lead() {
+    let Some((e, lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    leave_sub_status(&e, 2, "ready to merge");
+    let before = prompts_to(&e, &lead).len();
+    e.eng.reconcile_all();
+    e.eng.idle();
+    let t = state(&e, 2);
+    assert_eq!(t.state, TicketState::Review);
+    assert_eq!(t.sub_status.as_deref(), Some("ready to merge"));
+    let told = prompts_to(&e, &lead);
+    assert_eq!(told.len(), before + 1, "{told:?}");
+    assert!(told.last().unwrap().contains("T-2 Part"), "{told:?}");
+}
+
+#[test]
+fn reconcile_reprompts_lead_for_open_conflict() {
+    let Some((e, lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    leave_sub_status(&e, 2, "conflict");
+    let before = prompts_to(&e, &lead).len();
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).sub_status.as_deref(), Some("conflict"));
+    let told = prompts_to(&e, &lead);
+    assert_eq!(told.len(), before + 1, "{told:?}");
+    assert!(told.last().unwrap().contains("conflicts"), "{told:?}");
+    // A dead lead tab is not prompted, and the status still survives.
+    e.host.mark_dead(&lead);
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(prompts_to(&e, &lead).len(), before + 1);
+    assert_eq!(state(&e, 2).sub_status.as_deref(), Some("conflict"));
+}
+
+#[test]
+fn telling_the_lead_refills_its_nudge_budget() {
+    let Some((e, lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    e.eng.input(P, 2, Input::Approve).unwrap();
+    e.eng.idle();
+    // First ready sub-task: the lead idles and is nudged (budget 1 used).
+    e.eng.on_agent_event(&lead, AgentEvent::TurnEnded);
+    e.eng.idle();
+    let nudges = |e: &Env| e.eng.detail(P, 1).unwrap().run.unwrap().nudges;
+    assert_eq!(nudges(&e), 1);
+    // Merge it, then a second sub-task becomes ready: the hand-off refills it.
+    e.eng.input(P, 2, Input::LeadMerge).unwrap();
+    e.eng.idle();
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    e.eng.idle();
+    to_review(&e, 3, "b.txt", "b\n");
+    e.eng.input(P, 3, Input::Approve).unwrap();
+    e.eng.idle();
+    assert_eq!(nudges(&e), 0);
+    e.eng.on_agent_event(&lead, AgentEvent::TurnEnded);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress, "not blocked");
+}
