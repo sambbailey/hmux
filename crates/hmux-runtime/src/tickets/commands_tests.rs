@@ -1861,6 +1861,15 @@ mod plan_steps {
         assert!(out.contains("(undo: event "), "{out}");
         assert_eq!(get(&eng, id).plan[0].check, "z");
         assert_eq!(
+            eng.plan_call(
+                "planner",
+                "plan_update_step",
+                &json!({"n": 1, "files": "x"})
+            )
+            .unwrap_err(),
+            "plan_update_step needs files"
+        );
+        assert_eq!(
             eng.plan_call("planner", "plan_remove_step", &json!({}))
                 .unwrap_err(),
             "plan_remove_step needs n"

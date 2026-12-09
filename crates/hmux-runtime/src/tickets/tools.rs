@@ -1208,8 +1208,16 @@ impl TicketTools for TicketEngine {
                     .get("n")
                     .and_then(Value::as_u64)
                     .ok_or("plan_update_step needs n")? as u32;
+                // A field of the wrong type is named, like any other missing arg.
+                for f in ["title", "files", "new_files", "change", "check", "sub"] {
+                    if let Some(v) = args.get(f) {
+                        if serde_json::from_value::<StepPatch>(json!({ f: v })).is_err() {
+                            return Err(format!("plan_update_step needs {f}"));
+                        }
+                    }
+                }
                 let patch: StepPatch = serde_json::from_value(args.clone())
-                    .map_err(|e| format!("plan_update_step: bad fields: {e}"))?;
+                    .map_err(|_| "plan_update_step needs valid fields".to_string())?;
                 plan_update_step(self, &project, id, n, patch)
                     .map(|ev| format!("Updated step {n}.{}", undo(ev)))
                     .map_err(|e| e.to_string())
@@ -1357,7 +1365,6 @@ impl TicketTools for TicketEngine {
     }
 }
 
-/// What the lead hears when its `epic_merge` left the sub-task unmerged.
 /// Reply text for old steps `first..=last` that moved to start at `to`.
 fn shifted(first: u32, last: u32, to: u32) -> String {
     if first > last {
@@ -1382,6 +1389,7 @@ impl TicketEngine {
     }
 }
 
+/// What the lead hears when its `epic_merge` left the sub-task unmerged.
 fn epic_merge_blocked(label: &str, why: &str) -> String {
     let why = if why.is_empty() {
         "no reason was recorded; check git status in your worktree"
