@@ -924,6 +924,19 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Ids of the project's tickets that have a `plan_edit` event (the planner
+    /// has edited them), in one query.
+    pub fn planner_edited_ids(&self, project: &str) -> Result<std::collections::HashSet<u32>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT ticket_id FROM ticket_events \
+             WHERE project_id = ?1 AND kind = 'plan_edit'",
+        )?;
+        let ids = stmt
+            .query_map(params![project], |r| r.get::<_, u32>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
     pub fn events(&self, project: &str, id: u32) -> Result<Vec<EventRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, ticket_id, run_id, ms, kind, payload_json FROM ticket_events \

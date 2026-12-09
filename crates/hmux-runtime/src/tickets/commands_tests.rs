@@ -1794,4 +1794,40 @@ mod plan_steps {
         );
         assert_eq!(get(&eng, id).state, TicketState::Backlog);
     }
+    fn board_stage(eng: &TicketEngine, id: u32) -> String {
+        let b = board_state(eng, P).unwrap();
+        b.tickets
+            .into_iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .plan_stage
+    }
+
+    #[test]
+    fn ticket_dto_carries_plan_stage() {
+        use crate::tickets::plan::{plan_ticket_update, ticket_plan_approve};
+        let (eng, _wt, _d, id) = setup();
+        assert_eq!(board_stage(&eng, id), "talk");
+        plan_ticket_update(&eng, P, id, Some("New".into()), None, None).unwrap();
+        assert_eq!(board_stage(&eng, id), "design");
+        assert_eq!(
+            ticket_detail(&eng, P, id).unwrap().ticket.plan_stage,
+            "design"
+        );
+        plan_save_design(&eng, P, id, "the design".into()).unwrap();
+        plan_save_steps(&eng, P, id, vec![step("a", &["src/a.rs"], &[])]).unwrap();
+        assert_eq!(board_stage(&eng, id), "plan");
+        let d = ticket_detail(&eng, P, id).unwrap().ticket;
+        assert_eq!(d.plan_stage, "plan");
+        assert_eq!((d.design.as_str(), d.plan.len()), ("the design", 1));
+        ticket_plan_approve(&eng, P, id).unwrap();
+        assert_eq!(board_stage(&eng, id), "approved");
+        let d = ticket_detail(&eng, P, id).unwrap().ticket;
+        assert_eq!(d.plan_stage, "approved");
+        assert!(d.plan_approved_ms.is_some());
+        let v = serde_json::to_value(&d).unwrap();
+        assert_eq!(v["planStage"], "approved");
+        assert!(v["planApprovedMs"].is_number());
+        assert!(v["planChange"].is_null());
+    }
 }

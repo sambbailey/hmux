@@ -624,6 +624,30 @@ export interface HooksStatus {
 }
 /** Ticket board (backend `tickets/commands.rs`). `state` is `backlog|in_progress|blocked|review|done`. */
 export type TicketState = 'backlog' | 'in_progress' | 'blocked' | 'review' | 'done';
+/** One step of a ticket's plan (backend `tickets::PlanStep`). */
+export interface PlanStepDto {
+  /** 1-based, numbered across the whole plan. */
+  n: number;
+  title: string;
+  /** Project-relative paths the step touches. */
+  files: string[];
+  /** Subset of `files` the step creates. */
+  newFiles: string[];
+  change: string;
+  check: string;
+  /** Epics: the sub-task id this step belongs to. */
+  sub: number | null;
+  status: 'todo' | 'done' | 'changed';
+  /** The agent's note on done / change. */
+  note: string;
+}
+/** A building agent's open request to change step `n`, awaiting the owner. */
+export interface PlanChangeDto {
+  n: number;
+  reason: string;
+  after: PlanStepDto;
+}
+export type PlanStage = 'talk' | 'design' | 'plan' | 'approved';
 export interface TicketDto {
   id: number;
   title: string;
@@ -682,6 +706,14 @@ export interface TicketDto {
   subtasksMerged?: number;
   /** Sub-task only: 1-based place in its epic (`T-90.1`). */
   subtaskIndex?: number | null;
+  /** The planner's design (markdown); empty before planning. */
+  design: string;
+  plan: PlanStepDto[];
+  /** When the owner approved the plan; null until then. */
+  planApprovedMs: number | null;
+  /** The building agent's open request to change a step. */
+  planChange: PlanChangeDto | null;
+  planStage: PlanStage;
 }
 export interface BoardDto {
   isGit: boolean;

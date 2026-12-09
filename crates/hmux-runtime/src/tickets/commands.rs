@@ -13,8 +13,8 @@ use super::git::{self, FileChange};
 use super::machine::{block_kind, Input, BLOCK_ASK};
 use super::screenshots;
 use super::{
-    is_waiting, CheckRecord, CreatedBy, EventRow, NewTicket, Run, StepStatus, Ticket, TicketKind,
-    TicketState,
+    is_waiting, plan_stage, CheckRecord, CreatedBy, EventRow, NewTicket, PlanChange, PlanStep, Run,
+    StepStatus, Ticket, TicketKind, TicketState,
 };
 use crate::acp_runtime::worktree;
 use anyhow::{anyhow, bail, Result};
@@ -86,6 +86,15 @@ pub struct TicketDto {
     pub subtasks_merged: u32,
     /// Sub-tasks: 1-based place among the parent's sub-tasks, for the `T-90.1` label.
     pub subtask_index: Option<u32>,
+    /// The planner's design (markdown); empty before planning.
+    pub design: String,
+    pub plan: Vec<PlanStep>,
+    /// When the owner approved the plan; `None` until then.
+    pub plan_approved_ms: Option<u64>,
+    /// A building agent's open request to change a step.
+    pub plan_change: Option<PlanChange>,
+    /// `talk`, `design`, `plan` or `approved` (see `plan_stage`).
+    pub plan_stage: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -268,6 +277,12 @@ fn ticket_dto(
         subtask_ids: Vec::new(),
         subtasks_merged: 0,
         subtask_index: t.sub_no,
+        design: t.design.clone(),
+        plan: t.plan.clone(),
+        plan_approved_ms: t.plan_approved_ms,
+        plan_change: t.plan_change.clone(),
+        // Callers that know the ticket's events refine this (`planner_edited`).
+        plan_stage: plan_stage(t, false).to_string(),
     }
 }
 
@@ -472,6 +487,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
         let mut rows = Vec::new();
         let all = db.tickets(project)?;
         let reviewing = db.reviewing_runs(project)?;
+        let edited = db.planner_edited_ids(project)?;
         for t in all.iter().cloned() {
             let waiting = is_waiting(&t, &all);
             let run = db.active_run(project, t.id)?;
@@ -492,6 +508,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
             };
             let queue = review_queue_position(&reviewing, t.id);
             let fam = family(db, &t)?;
+            let stage = plan_stage(&t, edited.contains(&t.id));
             rows.push((
                 t,
                 run,
@@ -501,6 +518,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 waiting,
                 queue,
                 fam,
+                stage,
             ));
         }
         Ok((cfg, rows))
@@ -509,7 +527,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
     let tickets: Vec<TicketDto> = rows
         .iter()
         .map(
-            |(t, run, failing, last_error, active, waiting, queue, fam)| {
+            |(t, run, failing, last_error, active, waiting, queue, fam, stage)| {
                 let stat = match (&repo, run) {
                     (Some(repo), Some(r)) if t.state != TicketState::Backlog => {
                         git::diff_stat(repo, &effective_base(repo, r), &r.branch).ok()
@@ -522,6 +540,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 dto.active_ms = *active;
                 dto.waiting = *waiting;
                 dto.review_queue_position = *queue;
+                dto.plan_stage = stage.to_string();
                 fam.clone().apply(&mut dto);
                 dto
             },
@@ -819,6 +838,8 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
         ticket.review_queue_position = review_queue_position(&runs, d.ticket.id);
     }
     eng.with_db(|db| family(db, &d.ticket))?.apply(&mut ticket);
+    let edited = d.events.iter().any(|e| e.kind == "plan_edit");
+    ticket.plan_stage = plan_stage(&d.ticket, edited).to_string();
     if d.ticket.starts_after.is_some() {
         let all = eng.with_db(|db| db.tickets(project))?;
         ticket.waiting = is_waiting(&d.ticket, &all);

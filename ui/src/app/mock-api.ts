@@ -14,6 +14,7 @@ import type {
   BoardConfigDto,
   BoardDto,
   FileChangeDto, TicketCommitsDto,
+  PlanStepDto,
   TicketDetailDto,
   TicketDto,
   TicketState,
@@ -1045,13 +1046,56 @@ export class MockHmuxApi implements Api {
       description: '', acceptance: '', subStatus: null, blockedKind: null, blockedDetail: null, createdByLabel: null,
       proposed: false, progress: null, behindBase: false, createdMs: now, updatedMs: now, branch: null,
       diffStat: null, checksFailing: false, retries: 0, screenshots: [],
+      design: '', plan: [] as PlanStepDto[], planApprovedMs: null, planChange: null, planStage: 'talk' as const,
     };
     const parent: TicketDto = { ...base, id: this.nextTicket++, title: 'Add the export button', state: 'in_progress', position: 0, agentId: null };
     const child: TicketDto = {
       ...base, id: this.nextTicket++, title: 'Document the export button', state: 'backlog', position: 0, agentId: null,
       createdByLabel: `T-${parent.id}`, startsAfter: parent.id, waiting: true,
     };
-    return [parent, child];
+    return [parent, child, ...this.seedPlanTickets(base)];
+  }
+  /** One Backlog ticket per planning stage and a building ticket with an open plan change (mirrors docs/design/plan-first-ticket-mock.html). */
+  private seedPlanTickets(base: Omit<TicketDto, 'id' | 'title' | 'state' | 'position' | 'agentId'>): TicketDto[] {
+    const step = (n: number, title: string, files: string[], newFiles: string[], sub: number | null, done = false): PlanStepDto => ({
+      n, title, files, newFiles, change: '', check: '', sub, status: done ? 'done' : 'todo', note: '',
+    });
+    const make = (title: string, extra: Partial<TicketDto>): TicketDto => ({
+      ...base, id: this.nextTicket++, title, state: 'backlog', position: 0, agentId: null, ...extra,
+    });
+    const talk = make('Run project commands in the background', {});
+    const design = make('Show command output in a terminal tab', {
+      planStage: 'design',
+      design: 'Commands run in hidden PTYs; a tab attaches to the PTY, so output is the real terminal.',
+    });
+    const epic = make('Project commands: run web, api and more in the background', {
+      kind: 'epic', planStage: 'plan',
+      design: 'Commands in `.hmux/commands.json`, run in hidden PTYs, once or service. Dead services show stopped. ⌘K runs them; agents use MCP tools.',
+    });
+    const [runner, palette] = [this.nextTicket++, this.nextTicket++];
+    epic.subtaskIds = [runner, palette];
+    epic.plan = [
+      step(1, 'Load and validate commands.json', ['commands/config.rs'], ['commands/config.rs'], runner),
+      step(2, 'Start and stop commands in hidden PTYs', ['pty.rs', 'commands/run.rs'], ['commands/run.rs'], runner),
+      step(3, "Open a command's PTY as a terminal tab", ['tabs.rs'], [], runner),
+      step(4, 'Run, stop, restart rows in ⌘K', ['command-palette.component.ts'], [], palette),
+      step(5, 'MCP list / run / logs / stop', ['mcp.rs'], [], palette),
+    ];
+    const building = make('Runner', {
+      state: 'in_progress', planStage: 'approved', planApprovedMs: Date.now() - 3_600_000,
+      design: epic.design,
+      plan: [
+        step(1, 'Load and validate commands.json', ['commands/config.rs'], ['commands/config.rs'], null, true),
+        step(2, 'Start and stop commands in hidden PTYs', ['pty.rs', 'commands/run.rs'], ['commands/run.rs'], null, true),
+        step(3, "Open a command's PTY as a terminal tab", ['tabs.rs'], [], null),
+      ],
+      planChange: {
+        n: 3,
+        reason: 'Terminal tabs are created in workspace.rs, not tabs.rs; tabs.rs only renders them.',
+        after: step(3, "Open a command's PTY as a terminal tab", ['workspace.rs', 'tabs.rs'], [], null),
+      },
+    });
+    return [talk, design, epic, building];
   }
   private ticketOf(ws: string, id: number): TicketDto {
     const t = this.boardOf(ws).find((x) => x.id === id);
@@ -1090,6 +1134,7 @@ export class MockHmuxApi implements Api {
       position: b.length, blockedKind: null, blockedDetail: null, createdByLabel: null, proposed: draft,
       progress: null, behindBase: false, createdMs: now, updatedMs: now, agentId: null, branch: null,
       diffStat: null, checksFailing: false, retries: 0, screenshots: [...screenshots],
+      design: '', plan: [], planApprovedMs: null, planChange: null, planStage: 'talk',
     };
     b.push(t);
     this.boardChanged(workspaceId);
