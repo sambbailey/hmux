@@ -447,3 +447,14 @@ hmx-chat-pane .p-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10p
 .tb-mn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tb-kh { margin-left: auto; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
 .tb-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-needs-you); }
+
+/* "✻ Plan with AI": opens a ticket's planning chat (quick look, New ticket). */
+.hmx-plan-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 34px; padding: 0 14px;
+  border: 0; border-radius: 10px; background: var(--selected); color: var(--text);
+  font: inherit; font-size: calc(13.5px * var(--text-scale, 1)); cursor: default;
+}
+.hmx-plan-btn:hover:not(:disabled), .hmx-plan-btn[aria-pressed='true'] { background: var(--hover-strong); }
+.hmx-plan-btn:disabled { opacity: 0.4; }
+.hmx-plan-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.hmx-plan-btn .mark { color: var(--brand-claude); }

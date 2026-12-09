@@ -1,0 +1,109 @@
+import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
+import { AgentDto, HmuxApi, TicketDto, TicketEventDto } from '../api.service';
+import { ChatPaneComponent } from '../chat-pane.component';
+import { WorkspaceStore } from '../workspace-store';
+
+interface Change {
+  event: number;
+  what: string;
+}
+
+const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+const FIELDS = ['title', 'description', 'acceptance'] as const;
+
+/** One planning change as a short line: what it changed. */
+export function changeLine(e: TicketEventDto): string {
+  const p = (e.payload ?? {}) as Record<string, Record<string, unknown> | number | undefined>;
+  if (e.kind === 'plan_subtask') return `Added sub-task T-${p['id']}`;
+  const before = (p['before'] ?? {}) as Record<string, unknown>;
+  const after = (p['after'] ?? {}) as Record<string, unknown>;
+  const changed = FIELDS.filter((k) => before[k] !== after[k]);
+  return `Changed ${changed.length ? changed.join(', ') : 'nothing'}`;
+}
+
+/** The chat's changes that still stand (not undone), newest first. */
+export function standingChanges(events: TicketEventDto[]): Change[] {
+  const undone = new Set(events.filter((e) => e.kind === 'plan_undone').map((e) => (e.payload as { event?: number })?.event));
+  return events
+    .filter((e) => (e.kind === 'plan_edit' || e.kind === 'plan_subtask') && !undone.has(e.id))
+    .map((e) => ({ event: e.id, what: changeLine(e) }))
+    .reverse();
+}
+
+/**
+ * A ticket's planning chat beside it: the conversation with Claude (read-only
+ * once the ticket leaves Backlog) and the changes it made, each undoable.
+ */
+@Component({
+  selector: 'hmx-plan-panel',
+  imports: [ChatPaneComponent],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <div class="plan-head"><span class="mark" aria-hidden="true">✻</span><span class="name">Planning</span><span class="muted">&nbsp;· read-only</span></div>
+    <hmx-chat-pane class="chat" [agent]="agent()" [readOnly]="ticket().state !== 'backlog'" />
+    @if (changes().length) {
+      <section class="changes" aria-label="Changes from chat">
+        <h3 class="changes-title">Changes from chat</h3>
+        @for (c of changes(); track c.event) {
+          <div class="change">
+            <span class="what">{{ c.what }}</span>
+            @if (ticket().state === 'backlog') {
+              <button type="button" class="undo" [disabled]="busy()" (click)="undo(c.event)">Undo</button>
+            }
+          </div>
+        }
+        @if (error(); as e) { <div class="change-error" role="alert">{{ e }}</div> }
+      </section>
+    }
+  `,
+  styles: `
+    :host { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--sidebar-bg); border-left: 1px solid var(--hairline); }
+    .plan-head { flex: none; display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 20px; border-bottom: 1px solid var(--hairline); font-size: calc(13px * var(--text-scale, 1)); color: var(--text-2); }
+    .mark { color: var(--brand-claude); }
+    .name { color: var(--text); }
+    .muted { color: var(--text-3); }
+    .chat { flex: 1; min-height: 0; background: var(--sidebar-bg); }
+    .changes { flex: none; max-height: 30%; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 12px 20px 16px; border-top: 1px solid var(--hairline); }
+    .changes-title { margin: 0 0 2px; font-size: calc(13px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
+    .change { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 0 6px 0 12px; border-radius: 10px; background: var(--surface); font-size: calc(13.5px * var(--text-scale, 1)); color: var(--text-2); }
+    .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .undo { height: 28px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent; color: var(--text-2); font: inherit; cursor: default; }
+    .undo:hover:not(:disabled) { background: var(--hover-strong); color: var(--text); }
+    .undo:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .change-error { color: var(--danger); font-size: calc(13px * var(--text-scale, 1)); }
+  `,
+})
+export class PlanPanelComponent {
+  private readonly api = inject(HmuxApi);
+  private readonly store = inject(WorkspaceStore);
+  readonly workspaceId = input.required<string>();
+  readonly ticket = input.required<TicketDto>();
+  readonly agentId = input.required<string>();
+  readonly events = input<TicketEventDto[]>([]);
+
+  protected readonly busy = signal(false);
+  protected readonly error = signal('');
+  protected readonly changes = computed(() => standingChanges(this.events()));
+  /** The planner from the store, or a stand-in until the store has it. */
+  protected readonly agent = computed<AgentDto>(() => {
+    const id = this.agentId();
+    for (const w of this.store.workspaces()) {
+      const a = w.agents.find((x) => x.id === id);
+      if (a) return a;
+    }
+    return { id, name: 'Planning', status: 'idle', kind: 'acp', planOf: `T-${this.ticket().id}` } as AgentDto;
+  });
+
+  protected async undo(event: number): Promise<void> {
+    this.busy.set(true);
+    this.error.set('');
+    try {
+      await this.api.ticketPlanUndo(this.workspaceId(), this.ticket().id, event);
+    } catch (e) {
+      this.error.set(errText(e));
+    } finally {
+      this.busy.set(false);
+    }
+  }
+}

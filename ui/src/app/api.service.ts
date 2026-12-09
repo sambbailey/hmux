@@ -721,6 +721,8 @@ export interface TicketDetailDto {
   run: TicketRunDto | null;
   checks: TicketCheckDto[];
   events: TicketEventDto[];
+  /** The ticket's planning chat (agent id), if it was ever planned with Claude. */
+  planAgent?: string | null;
 }
 export interface FileChangeDto {
   path: string;

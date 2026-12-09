@@ -156,6 +156,7 @@ export class ChatDrafts {
         }
       </div>
     }
+    @if (!readOnly()) {
     <div class="composer" [class.wide]="expanded()">
       @if (menuShown()) {
         <div class="slash">
@@ -291,6 +292,7 @@ export class ChatDrafts {
         <span class="f-hint">{{ footHint() }}</span>
       </div>
     </div>
+    }
   `,
   styles: `
     :host { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--pane-bg); position: relative; }
@@ -459,6 +461,8 @@ export class ChatPaneComponent implements OnInit {
   readonly hasTeammates = input(false);
   /** Whether this pane is the one being viewed (only the focused cell of a split group). */
   readonly active = input(true);
+  /** Show the conversation only: no composer (a ticket's finished planning chat). */
+  readonly readOnly = input(false);
   /** The tab isn't logged in and the user asked to log in. */
   readonly login = output<void>();
 

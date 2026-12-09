@@ -1206,4 +1206,16 @@ mod plan_edits {
             .is_err());
         assert!(!eng.is_planner_agent("stranger"));
     }
+
+    #[test]
+    fn detail_names_the_planning_chat() {
+        let (eng, _wt) = engine(None);
+        let id = backlog(&eng, "Mine");
+        let none = serde_json::to_value(ticket_detail(&eng, P, id).unwrap()).unwrap();
+        assert_eq!(none["planAgent"], json!(null));
+        eng.with_db(|db| db.set_plan_agent(P, id, "planner"))
+            .unwrap();
+        let d = serde_json::to_value(ticket_detail(&eng, P, id).unwrap()).unwrap();
+        assert_eq!(d["planAgent"], "planner");
+    }
 }

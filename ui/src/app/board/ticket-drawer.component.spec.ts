@@ -1,7 +1,9 @@
+import { Component, input } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { AcpTabState, HmuxApi, TicketDetailDto, TicketDto, TicketEventDto } from '../api.service';
 import { TicketDrawerComponent } from './ticket-drawer.component';
+import { PlanPanelComponent } from './plan-panel.component';
 
 function ticket(over: Partial<TicketDto> = {}): TicketDto {
   return {
@@ -506,5 +508,67 @@ describe('TicketDrawerComponent', () => {
     ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
     expect(out.closed).toBe(0);
     expect(popped).toEqual([]);
+  });
+
+  describe('plan with AI', () => {
+    @Component({ selector: 'hmx-plan-panel', template: '' })
+    class StubPanel {
+      workspaceId = input('');
+      ticket = input<TicketDto | null>(null);
+      agentId = input('');
+      events = input<TicketEventDto[]>([]);
+    }
+    beforeEach(() => {
+      TestBed.overrideComponent(TicketDrawerComponent, { remove: { imports: [PlanPanelComponent] }, add: { imports: [StubPanel] } });
+    });
+    const planBtn = (el: HTMLElement) => [...el.querySelectorAll('button')].find((b) => b.textContent?.includes('Plan with AI')) as HTMLButtonElement | undefined;
+
+    it('a Backlog ticket offers Plan with AI; pressing it opens the planner beside the ticket', async () => {
+      const { f, el, api } = await setup(ticket({ state: 'backlog', agentId: null, branch: null }));
+      (api as any).ticketPlanOpen = vi.fn(async () => 'pl');
+      click(planBtn(el)!);
+      await flush(f);
+      expect((api as any).ticketPlanOpen).toHaveBeenCalledWith('w1', 4);
+      expect(el.getAttribute('data-plan')).toBe('open');
+      expect(el.querySelector('hmx-plan-panel')).toBeTruthy();
+      click(planBtn(el)!);
+      await flush(f);
+      expect(el.getAttribute('data-plan')).toBeNull();
+    });
+
+    it('cmd-J toggles it, but not while typing', async () => {
+      const { f, el, api } = await setup(ticket({ state: 'backlog', agentId: null, branch: null }));
+      (api as any).ticketPlanOpen = vi.fn(async () => 'pl');
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', code: 'KeyJ', metaKey: true, bubbles: true }));
+      await flush(f);
+      expect(el.getAttribute('data-plan')).toBe('open');
+      click(btn(el, 'Edit'));
+      f.detectChanges();
+      el.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', code: 'KeyJ', metaKey: true, bubbles: true }));
+      await flush(f);
+      expect(el.getAttribute('data-plan')).toBe('open');
+    });
+
+    it('a started ticket with no planning chat has no button', async () => {
+      const { el } = await setup(ticket());
+      expect(planBtn(el)).toBeUndefined();
+    });
+
+    it('a started ticket that was planned shows its chat, read-only, without opening a new one', async () => {
+      const { f, el, api } = await setup(ticket(), { planAgent: 'pl' } as any);
+      (api as any).ticketPlanOpen = vi.fn(async () => 'nope');
+      click(planBtn(el)!);
+      await flush(f);
+      expect((api as any).ticketPlanOpen).not.toHaveBeenCalled();
+      expect(el.querySelector('hmx-plan-panel')).toBeTruthy();
+    });
+
+    it('openPlan opens the panel on arrival', async () => {
+      const { f, el, api } = await setup(ticket({ state: 'backlog', agentId: null, branch: null }));
+      (api as any).ticketPlanOpen = vi.fn(async () => 'pl');
+      f.componentRef.setInput('openPlan', true);
+      await flush(f);
+      expect(el.getAttribute('data-plan')).toBe('open');
+    });
   });
 });

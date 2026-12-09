@@ -223,9 +223,12 @@ pub fn ticket_plan_open(eng: &TicketEngine, project: &str, id: u32) -> Result<St
         .host()
         .project_dir(project)
         .ok_or_else(|| anyhow!("no folder for this project"))?;
-    let agent =
-        eng.host()
-            .create_planner_tab(project, &format!("Plan {}", t.label()), &cwd, &format!("T-{id}"))?;
+    let agent = eng.host().create_planner_tab(
+        project,
+        &format!("Plan {}", t.label()),
+        &cwd,
+        &format!("T-{id}"),
+    )?;
     // Recorded before the first prompt: the session's tools follow it.
     eng.with_db(|db| db.set_plan_agent(project, id, &agent))?;
     let cfg = eng.with_db(|db| super::config::load(db, project))?;
