@@ -114,7 +114,8 @@ describe('PlanDialogComponent', () => {
   it('write_it_myself_shows_manual_form', async () => {
     const { el, board } = await setup();
     const rows = [...el.querySelectorAll('.row')] as HTMLElement[];
-    expect(rows.map((r) => r.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['✻Plan it with Claude↵', '≡Write it myself⌘E']);
+    expect(rows.map((r) => r.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Plan it with Claude↵', '≡Write it myself⌘E']);
+    expect(rows[0].querySelector('hmx-claude-mark svg')).toBeTruthy();
     rows[1].click();
     expect(board.draft('w1').mode).toBe('manual');
   });

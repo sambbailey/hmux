@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, output, signal } from '@angular/core';
 import { AgentDto, HmuxApi, TicketDto, TicketEventDto } from '../api.service';
 import { ChatPaneComponent } from '../chat-pane.component';
+import { ClaudeMarkComponent } from '../claude-mark.component';
 import { WorkspaceStore } from '../workspace-store';
 import { PlanStagesComponent } from './plan-stages.component';
 
@@ -38,12 +39,12 @@ export function standingChanges(events: TicketEventDto[]): Change[] {
  */
 @Component({
   selector: 'hmx-plan-panel',
-  imports: [ChatPaneComponent, PlanStagesComponent],
+  imports: [ChatPaneComponent, ClaudeMarkComponent, PlanStagesComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { role: 'complementary', 'aria-label': 'Planning chat' },
   template: `
     <div class="plan-head">
-      <span class="mark" aria-hidden="true">✻</span><span class="name">Planning with Claude</span>
+      <hmx-claude-mark /><span class="name">Planning with Claude</span>
       <hmx-plan-stages class="trail" [stage]="ticket().planStage" />
       <button type="button" class="hide" aria-label="Hide chat" title="Hide chat (⌘J)" (click)="closed.emit()">
         <svg width="11" height="11" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
@@ -75,7 +76,6 @@ export function standingChanges(events: TicketEventDto[]): Change[] {
     .hide { flex: none; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--text-3); cursor: default; }
     .hide:hover { background: var(--hover); color: var(--text); }
     .hide:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-    .mark { color: var(--brand-claude); }
     .name { color: var(--text); }
     .chat { flex: 1; min-height: 0; padding: 0 20px 12px; background: var(--sidebar-bg); }
     .changes { flex: none; max-height: 30%; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 12px 20px 16px; border-top: 1px solid var(--hairline); }

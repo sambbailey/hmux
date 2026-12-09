@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { AgentDto, HmuxApi, TicketDetailDto, TicketDto } from '../api.service';
 import { ChatPaneComponent } from '../chat-pane.component';
+import { ClaudeMarkComponent } from '../claude-mark.component';
 import { WorkspaceStore } from '../workspace-store';
 import { BoardService } from './board.service';
 import { PlanCardComponent } from './plan-card.component';
@@ -28,11 +29,11 @@ export function ticketTitle(thought: string): string {
 @Component({
   selector: 'hmx-plan-dialog',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ChatPaneComponent, PlanCardComponent, PlanStagesComponent],
+  imports: [ChatPaneComponent, ClaudeMarkComponent, PlanCardComponent, PlanStagesComponent],
   host: { '(keydown)': 'onKey($event)' },
   template: `
     <div class="head">
-      <span class="mark" aria-hidden="true">✻</span>
+      <hmx-claude-mark />
       <span class="ttl">{{ ticketId() === null ? 'New ticket' : 'Planning T-' + ticketId() }}</span>
       <span class="sp"></span>
       @if (ticketId() === null) {
@@ -52,7 +53,7 @@ export function ticketTitle(thought: string): string {
       @if (error(); as e) { <div class="err" role="alert">{{ e }}</div> }
       <div class="rows">
         <div class="row on" role="button" tabindex="0" (click)="start()" (keydown.enter)="start(); $event.stopPropagation()">
-          <span class="ic mark" aria-hidden="true">✻</span>Plan it with Claude<span class="k"><kbd>↵</kbd></span>
+          <span class="ic"><hmx-claude-mark /></span>Plan it with Claude<span class="k"><kbd>↵</kbd></span>
         </div>
         <div class="row" role="button" tabindex="0" (click)="manual()" (keydown.enter)="manual(); $event.stopPropagation()">
           <span class="ic" aria-hidden="true">≡</span>Write it myself<span class="k"><kbd>⌘E</kbd></span>
@@ -79,7 +80,6 @@ export function ticketTitle(thought: string): string {
     :host-context(.wide) .head { border-bottom: 1px solid var(--hairline); }
     .ttl { font-weight: 500; color: var(--text-2); }
     .sp { flex: 1; }
-    .mark { color: var(--brand-claude); }
     .chip { font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
     .ask { display: flex; padding: 0 16px 12px; }
     textarea { flex: 1; min-height: 60px; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: calc(14px * var(--text-scale, 1)); line-height: 1.45; }
@@ -89,8 +89,7 @@ export function ticketTitle(thought: string): string {
     .row { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: 6px; color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1)); cursor: default; }
     .row:hover { background: var(--hover); }
     .row.on { background: var(--row-active); color: var(--text); }
-    .row .ic { width: 16px; text-align: center; color: var(--text-3); }
-    .row .ic.mark { color: var(--brand-claude); }
+    .row .ic { width: 16px; display: grid; place-items: center; text-align: center; color: var(--text-3); }
     .row .k { margin-left: auto; }
     .row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     kbd { font: calc(11px * var(--text-scale, 1)) var(--font-mono); color: var(--text-3); }

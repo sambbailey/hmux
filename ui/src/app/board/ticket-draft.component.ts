@@ -1,6 +1,7 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRender, computed, effect, inject, input, model, output, signal, untracked } from '@angular/core';
 import { HmuxApi } from '../api.service';
+import { ClaudeMarkComponent } from '../claude-mark.component';
 import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
 
 /**
@@ -14,7 +15,7 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
 @Component({
   selector: 'hmx-ticket-draft',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [NgTemplateOutlet],
+  imports: [NgTemplateOutlet, ClaudeMarkComponent],
   host: {
     '(paste)': 'onPaste($event)',
     '(keydown.escape)': 'onEscape($event)',
@@ -82,7 +83,7 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
           @for (a of actions(); track a.id; let i = $index) {
             <button type="button" role="option" [class]="'hmx-cmd-item qc-action ' + a.cls" [class.active]="i === choice()" [attr.aria-selected]="i === choice()"
               [disabled]="a.needsTitle && (!title().trim() || creating())" (pointermove)="choice.set(i)" (click)="run(a.id)">
-              <span class="hmx-cmd-lead qc-ic" [class.claude]="a.id === 'plan'" aria-hidden="true">{{ a.icon }}</span>
+              <span class="hmx-cmd-lead qc-ic" [class.claude]="a.id === 'plan'" aria-hidden="true">@if (a.id === 'plan') { <hmx-claude-mark [size]="15" /> } @else { {{ a.icon }} }</span>
               <span class="qc-label">{{ a.label }}</span>
               @if (a.key) { <span class="hmx-cmd-hint mono">{{ a.key }}</span> }
             </button>
@@ -109,7 +110,7 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
           <button type="button" class="qc-ghost d-cancel" (click)="cancel.emit()">Discard</button>
           <span class="qc-spacer"></span>
           <button type="button" class="qc-ghost d-save-draft" title="Save as a draft: not started until you mark it ready" [disabled]="!title().trim() || creating()" (click)="saveDraft.emit()">Save draft</button>
-          <button type="button" class="hmx-plan-btn" title="Plan with AI (⌘J): saves a draft and opens the chat" [disabled]="!title().trim() || creating()" (click)="planWithAi.emit()"><span class="mark" aria-hidden="true">✻</span>Plan with AI</button>
+          <button type="button" class="hmx-plan-btn" title="Plan with AI (⌘J): saves a draft and opens the chat" [disabled]="!title().trim() || creating()" (click)="planWithAi.emit()"><hmx-claude-mark />Plan with AI</button>
           <button type="button" class="qc-primary d-create" title="Create (⌘↵)" [disabled]="!title().trim() || creating()" (click)="create.emit()">Create</button>
         </div>
       }
@@ -263,7 +264,7 @@ export class TicketDraftComponent {
   protected readonly choice = signal(0);
   protected readonly actions = computed(() => [
     { id: 'create', label: 'Create in Backlog', icon: '↵', key: '↵', needsTitle: true, cls: 'd-create' },
-    { id: 'plan', label: 'Plan with AI first', icon: '✻', key: '⌘J', needsTitle: true, cls: '' },
+    { id: 'plan', label: 'Plan with AI first', icon: '', key: '⌘J', needsTitle: true, cls: '' },
     { id: 'details', label: 'Add description and done when', icon: '≡', key: '⇥', needsTitle: false, cls: 'add-details' },
     { id: 'epic', label: this.epic() ? 'Make it a task' : 'Make it an epic', icon: '◇', key: '⌘E', needsTitle: false, cls: '' },
     { id: 'draft', label: 'Save as draft', icon: '◌', key: '', needsTitle: true, cls: 'd-save-draft' },
