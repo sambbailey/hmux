@@ -465,6 +465,24 @@ pub enum WorktreeMerge {
     Conflicts(Vec<String>),
     /// Tracked files have uncommitted changes (these paths); nothing was touched.
     Dirty(Vec<String>),
+    /// The worktree is not on the epic branch (what it is on: a branch name
+    /// or "a detached HEAD"); nothing was touched.
+    WrongBranch(String),
+}
+
+/// `None` when `wt` has `branch` checked out, else what it is on instead.
+fn off_branch(wt: &Path, branch: &str) -> Result<Option<String>> {
+    let o = raw(wt, &["symbolic-ref", "-q", "HEAD"])?;
+    if !o.status.success() {
+        return Ok(Some("a detached HEAD".into()));
+    }
+    let head = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    if head == format!("refs/heads/{branch}") {
+        return Ok(None);
+    }
+    Ok(Some(
+        head.strip_prefix("refs/heads/").unwrap_or(&head).to_string(),
+    ))
 }
 
 /// Paths with uncommitted changes to tracked files (untracked files ignored).
@@ -481,9 +499,18 @@ fn tracked_changes(wt: &Path) -> Result<Vec<String>> {
 }
 
 /// `git merge --no-ff -m message branch` inside the worktree `wt` (an epic's
-/// checkout). Refuses, touching nothing, when tracked files have uncommitted
-/// changes. A conflict is not rolled back: the merge stays in progress.
-pub fn merge_into_worktree(wt: &Path, branch: &str, message: &str) -> Result<WorktreeMerge> {
+/// checkout, which must be on `epic_branch`). Refuses, touching nothing, when
+/// it is on something else or tracked files have uncommitted changes. A
+/// conflict is not rolled back: the merge stays in progress.
+pub fn merge_into_worktree(
+    wt: &Path,
+    epic_branch: &str,
+    branch: &str,
+    message: &str,
+) -> Result<WorktreeMerge> {
+    if let Some(on) = off_branch(wt, epic_branch)? {
+        return Ok(WorktreeMerge::WrongBranch(on));
+    }
     let dirty = tracked_changes(wt)?;
     if !dirty.is_empty() {
         return Ok(WorktreeMerge::Dirty(dirty));
@@ -503,8 +530,14 @@ pub fn merge_into_worktree(wt: &Path, branch: &str, message: &str) -> Result<Wor
 
 /// What is left before the merge of `branch` into `wt`'s checkout is
 /// finished, or `None` when it is: no merge in progress, no unmerged paths, a
-/// clean tree, and `HEAD` contains the tip of `refs/heads/<branch>`.
-pub fn merge_pending(wt: &Path, branch: &str) -> Result<Option<String>> {
+/// clean tree, `wt` still on `epic_branch`, and `HEAD` contains the tip of
+/// `refs/heads/<branch>`.
+pub fn merge_pending(wt: &Path, epic_branch: &str, branch: &str) -> Result<Option<String>> {
+    if let Some(on) = off_branch(wt, epic_branch)? {
+        return Ok(Some(format!(
+            "your worktree is on {on}, not {epic_branch}; switch back to {epic_branch}"
+        )));
+    }
     let unmerged = git(wt, &["diff", "--name-only", "--diff-filter=U"])?;
     if !unmerged.is_empty() {
         return Ok(Some(format!(
@@ -531,8 +564,8 @@ pub fn merge_pending(wt: &Path, branch: &str) -> Result<Option<String>> {
 
 /// True when the merge of `branch` into `wt`'s checkout is finished (see
 /// [`merge_pending`]).
-pub fn merge_completed(wt: &Path, branch: &str) -> Result<bool> {
-    Ok(merge_pending(wt, branch)?.is_none())
+pub fn merge_completed(wt: &Path, epic_branch: &str, branch: &str) -> Result<bool> {
+    Ok(merge_pending(wt, epic_branch, branch)?.is_none())
 }
 
 /// Build the commit `base` should move to when `tip` is merged into `old`,
@@ -1346,13 +1379,13 @@ mod tests {
     fn merge_into_worktree_merges_clean() {
         let Some(d) = init() else { return };
         epic_and_sub(d.path(), "b.txt", "b\n");
-        let m = merge_into_worktree(d.path(), "sub", "Merge sub").unwrap();
+        let m = merge_into_worktree(d.path(), "epic", "sub", "Merge sub").unwrap();
         let WorktreeMerge::Merged(tip) = m else {
             panic!("{m:?}")
         };
         assert_eq!(tip, out(d.path(), &["rev-parse", "HEAD"]));
         assert!(d.path().join("b.txt").exists());
-        assert!(merge_completed(d.path(), "sub").unwrap());
+        assert!(merge_completed(d.path(), "epic", "sub").unwrap());
     }
 
     #[test]
@@ -1360,11 +1393,11 @@ mod tests {
         let Some(d) = init() else { return };
         epic_and_sub(d.path(), "a.txt", "sub\n");
         commit_file(d.path(), "a.txt", "epic\n", "epic edit");
-        let m = merge_into_worktree(d.path(), "sub", "Merge sub").unwrap();
+        let m = merge_into_worktree(d.path(), "epic", "sub", "Merge sub").unwrap();
         assert_eq!(m, WorktreeMerge::Conflicts(vec!["a.txt".into()]));
         // The merge is left for the lead to resolve.
         assert!(!no_merge_head(d.path()));
-        assert!(!merge_completed(d.path(), "sub").unwrap());
+        assert!(!merge_completed(d.path(), "epic", "sub").unwrap());
     }
 
     #[test]
@@ -1373,7 +1406,7 @@ mod tests {
         epic_and_sub(d.path(), "b.txt", "b\n");
         write(d.path(), "a.txt", "edited\n");
         let before = out(d.path(), &["rev-parse", "HEAD"]);
-        let m = merge_into_worktree(d.path(), "sub", "Merge sub").unwrap();
+        let m = merge_into_worktree(d.path(), "epic", "sub", "Merge sub").unwrap();
         assert_eq!(m, WorktreeMerge::Dirty(vec!["a.txt".into()]));
         assert_eq!(out(d.path(), &["rev-parse", "HEAD"]), before);
         assert_eq!(
@@ -1384,23 +1417,52 @@ mod tests {
     }
 
     #[test]
+    fn merge_into_worktree_refuses_another_branch() {
+        let Some(d) = init() else { return };
+        epic_and_sub(d.path(), "b.txt", "b\n");
+        run(d.path(), &["checkout", "-q", "-b", "scratch"]);
+        let before = out(d.path(), &["rev-parse", "HEAD"]);
+        let m = merge_into_worktree(d.path(), "epic", "sub", "Merge sub").unwrap();
+        assert_eq!(m, WorktreeMerge::WrongBranch("scratch".into()));
+        assert_eq!(out(d.path(), &["rev-parse", "HEAD"]), before);
+        assert!(!d.path().join("b.txt").exists(), "nothing merged");
+        assert!(no_merge_head(d.path()));
+        // Detached too.
+        run(d.path(), &["checkout", "-q", "--detach"]);
+        let m = merge_into_worktree(d.path(), "epic", "sub", "Merge sub").unwrap();
+        assert_eq!(m, WorktreeMerge::WrongBranch("a detached HEAD".into()));
+    }
+
+    #[test]
+    fn merge_pending_reports_another_branch() {
+        let Some(d) = init() else { return };
+        epic_and_sub(d.path(), "b.txt", "b\n");
+        merge_into_worktree(d.path(), "epic", "sub", "Merge sub").unwrap();
+        assert!(merge_completed(d.path(), "epic", "sub").unwrap());
+        // The merge happened, but on a scratch branch: not complete.
+        run(d.path(), &["checkout", "-q", "-b", "scratch"]);
+        let left = merge_pending(d.path(), "epic", "sub").unwrap().unwrap();
+        assert!(left.contains("scratch") && left.contains("switch back to epic"), "{left}");
+    }
+
+    #[test]
     fn merge_completed_after_resolve() {
         let Some(d) = init() else { return };
         epic_and_sub(d.path(), "a.txt", "sub\n");
         commit_file(d.path(), "a.txt", "epic\n", "epic edit");
-        merge_into_worktree(d.path(), "sub", "Merge sub").unwrap();
-        assert!(!merge_completed(d.path(), "sub").unwrap());
+        merge_into_worktree(d.path(), "epic", "sub", "Merge sub").unwrap();
+        assert!(!merge_completed(d.path(), "epic", "sub").unwrap());
         write(d.path(), "a.txt", "resolved\n");
         run(d.path(), &["add", "a.txt"]);
         // Resolved but not yet committed: still in progress.
-        assert!(!merge_completed(d.path(), "sub").unwrap());
+        assert!(!merge_completed(d.path(), "epic", "sub").unwrap());
         run(d.path(), &["commit", "-q", "--no-edit"]);
-        assert!(merge_completed(d.path(), "sub").unwrap());
+        assert!(merge_completed(d.path(), "epic", "sub").unwrap());
         // A branch the epic never merged is not complete.
         run(d.path(), &["branch", "other", "main"]);
         run(d.path(), &["checkout", "-q", "other"]);
         commit_file(d.path(), "c.txt", "c\n", "c");
         run(d.path(), &["checkout", "-q", "epic"]);
-        assert!(!merge_completed(d.path(), "other").unwrap());
+        assert!(!merge_completed(d.path(), "epic", "other").unwrap());
     }
 }

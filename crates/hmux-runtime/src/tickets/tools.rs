@@ -310,7 +310,7 @@ impl TicketEngine {
             .with_db(|db| db.active_run(project, n))
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("T-{n} has no run"))?;
-        match git::merge_pending(&run.worktree_path, &sub_run.branch) {
+        match git::merge_pending(&run.worktree_path, &run.branch, &sub_run.branch) {
             Ok(None) => {}
             Ok(Some(left)) => {
                 return Err(format!(

@@ -219,7 +219,7 @@ impl TicketEngine {
         let merged = {
             let repo_guard = repo_lock(repo);
             let _merging = lock(&repo_guard);
-            git::merge_into_worktree(&epic_run.worktree_path, &run.branch, &msg)
+            git::merge_into_worktree(&epic_run.worktree_path, &epic_run.branch, &run.branch, &msg)
         };
         let input = match merged {
             Ok(WorktreeMerge::Merged(_)) => Input::MergeOk,
@@ -231,6 +231,13 @@ impl TicketEngine {
                 error: format!(
                     "commit your changes in the epic worktree first: {}",
                     paths.join(", ")
+                ),
+                conflict: false,
+            },
+            Ok(WorktreeMerge::WrongBranch(on)) => Input::MergeFailed {
+                error: format!(
+                    "switch your worktree back to {} first (it is on {on})",
+                    epic_run.branch
                 ),
                 conflict: false,
             },

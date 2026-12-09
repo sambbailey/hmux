@@ -2995,6 +2995,41 @@ fn subtask_merge_with_dirty_epic_worktree_keeps_lead_edits() {
 }
 
 #[test]
+fn subtask_merge_refused_while_the_epic_worktree_is_on_another_branch() {
+    let Some((e, lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    let epic = epic_run(&e);
+    run_git(&epic.worktree_path, &["checkout", "-q", "-b", "scratch"]);
+    let head = git::rev(&epic.worktree_path, "HEAD").unwrap();
+    e.eng.input(P, 2, Input::Approve).unwrap();
+    e.eng.idle();
+    e.eng.input(P, 2, Input::LeadMerge).unwrap();
+    e.eng.idle();
+    // Nothing merged anywhere; the sub-task still waits for the lead.
+    assert_eq!(git::rev(&epic.worktree_path, "HEAD").unwrap(), head);
+    let t = state(&e, 2);
+    assert_eq!(t.state, TicketState::Review);
+    assert_eq!(
+        t.sub_status.as_deref(),
+        Some(crate::tickets::machine::SUB_READY)
+    );
+    let told = prompts_to(&e, &lead);
+    assert!(
+        told.iter().any(|p| p.contains(&format!(
+            "switch your worktree back to {} first (it is on scratch)",
+            epic.branch
+        ))),
+        "{told:?}"
+    );
+    // Back on the epic branch, the same merge goes through.
+    run_git(&epic.worktree_path, &["checkout", "-q", &epic.branch]);
+    e.eng.input(P, 2, Input::LeadMerge).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+}
+
+#[test]
 fn sibling_flagged_behind_epic_not_top_level_tickets() {
     let Some(e) = env(json!({"max_concurrent": 4})) else {
         return;
