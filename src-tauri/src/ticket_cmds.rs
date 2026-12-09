@@ -31,6 +31,8 @@ pub fn ticket_create(
     acceptance: String,
     screenshots: Option<Vec<String>>,
     draft: Option<bool>,
+    kind: Option<String>,
+    parent_id: Option<u32>,
 ) -> Result<TicketDto, String> {
     api::ticket_create(
         &TauriHost(app),
@@ -41,6 +43,8 @@ pub fn ticket_create(
             acceptance,
             screenshots,
             draft,
+            kind,
+            parent_id,
         },
     )
 }

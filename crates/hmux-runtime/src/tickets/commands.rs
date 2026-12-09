@@ -7,11 +7,14 @@ use std::path::{Path, PathBuf};
 
 use super::config::{self, SaveError};
 use super::confirm::{ConfirmAction, ConfirmRequest};
+use super::db::Db;
 use super::engine::{snapshot, StartOutcome, TicketEngine};
 use super::git::{self, FileChange};
 use super::machine::{block_kind, Input};
 use super::screenshots;
-use super::{is_waiting, CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketState};
+use super::{
+    is_waiting, CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketKind, TicketState,
+};
 use crate::acp_runtime::worktree;
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
@@ -72,6 +75,16 @@ pub struct TicketDto {
     /// Review only: 1-based place in the reviewer queue while the ticket waits
     /// for a free reviewer slot. `None` when not queued (reviewing or not in review).
     pub review_queue_position: Option<u32>,
+    /// `task` or `epic`.
+    pub kind: String,
+    /// The epic this sub-task belongs to.
+    pub parent_id: Option<u32>,
+    /// Epics: sub-task ids in id order (archived ones included).
+    pub subtask_ids: Vec<u32>,
+    /// Epics: how many of those sub-tasks are Done (merged into the epic).
+    pub subtasks_merged: u32,
+    /// Sub-tasks: 1-based place among the parent's sub-tasks, for the `T-90.1` label.
+    pub subtask_index: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -247,6 +260,51 @@ fn ticket_dto(
         review_max_rounds: run.and_then(snapshot).map_or(0, |c| c.reviewer_max_rounds),
         review_verdict: None,
         review_queue_position: None,
+        kind: t.kind.as_str().to_string(),
+        parent_id: t.parent_id,
+        subtask_ids: Vec::new(),
+        subtasks_merged: 0,
+        subtask_index: None,
+    }
+}
+
+/// Epic/sub-task numbers of one ticket, read from the db (archived siblings
+/// count, so labels stay stable when Done tickets are archived).
+#[derive(Debug, Clone, Default)]
+struct Family {
+    subtask_ids: Vec<u32>,
+    subtasks_merged: u32,
+    subtask_index: Option<u32>,
+}
+
+fn family(db: &Db, t: &Ticket) -> Result<Family> {
+    if t.kind == TicketKind::Epic {
+        let kids = db.children(&t.project_id, t.id)?;
+        return Ok(Family {
+            subtasks_merged: kids.iter().filter(|k| k.state == TicketState::Done).count() as u32,
+            subtask_ids: kids.iter().map(|k| k.id).collect(),
+            subtask_index: None,
+        });
+    }
+    let subtask_index = match t.parent_id {
+        Some(p) => db
+            .children(&t.project_id, p)?
+            .iter()
+            .position(|k| k.id == t.id)
+            .map(|i| i as u32 + 1),
+        None => None,
+    };
+    Ok(Family {
+        subtask_index,
+        ..Family::default()
+    })
+}
+
+impl Family {
+    fn apply(self, dto: &mut TicketDto) {
+        dto.subtask_ids = self.subtask_ids;
+        dto.subtasks_merged = self.subtasks_merged;
+        dto.subtask_index = self.subtask_index;
     }
 }
 
@@ -412,6 +470,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 None
             };
             let queue = review_queue_position(&reviewing, t.id);
+            let fam = family(db, &t)?;
             rows.push((
                 t,
                 run,
@@ -420,6 +479,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
                 active,
                 waiting,
                 queue,
+                fam,
             ));
         }
         Ok((cfg, rows))
@@ -427,21 +487,24 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
     // Git runs outside the db lock.
     let tickets: Vec<TicketDto> = rows
         .iter()
-        .map(|(t, run, failing, last_error, active, waiting, queue)| {
-            let stat = match (&repo, run) {
-                (Some(repo), Some(r)) if t.state != TicketState::Backlog => {
-                    git::diff_stat(repo, &effective_base(repo, r), &r.branch).ok()
-                }
-                _ => None,
-            };
-            let mut dto = ticket_dto(t, run.as_ref(), *failing, stat);
-            dto.last_error = last_error.0.clone();
-            dto.review_verdict = last_error.1.clone();
-            dto.active_ms = *active;
-            dto.waiting = *waiting;
-            dto.review_queue_position = *queue;
-            dto
-        })
+        .map(
+            |(t, run, failing, last_error, active, waiting, queue, fam)| {
+                let stat = match (&repo, run) {
+                    (Some(repo), Some(r)) if t.state != TicketState::Backlog => {
+                        git::diff_stat(repo, &effective_base(repo, r), &r.branch).ok()
+                    }
+                    _ => None,
+                };
+                let mut dto = ticket_dto(t, run.as_ref(), *failing, stat);
+                dto.last_error = last_error.0.clone();
+                dto.review_verdict = last_error.1.clone();
+                dto.active_ms = *active;
+                dto.waiting = *waiting;
+                dto.review_queue_position = *queue;
+                fam.clone().apply(&mut dto);
+                dto
+            },
+        )
         .collect();
     let running = tickets
         .iter()
@@ -456,6 +519,7 @@ pub fn board_state(eng: &TicketEngine, project: &str) -> Result<BoardDto> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn ticket_create(
     eng: &TicketEngine,
     project: &str,
@@ -464,10 +528,13 @@ pub fn ticket_create(
     acceptance: &str,
     screenshots: &[String],
     draft: bool,
+    kind: &str,
+    parent_id: Option<u32>,
 ) -> Result<TicketDto> {
     if title.trim().is_empty() {
         bail!("a ticket needs a title");
     }
+    let kind = TicketKind::parse(kind).ok_or_else(|| anyhow!("unknown ticket kind {kind:?}"))?;
     // Copied before the ticket exists: auto-start may hand it to an agent
     // the moment it is created, and the first prompt carries them.
     let root = eng.host().screenshots_root();
@@ -485,14 +552,17 @@ pub fn ticket_create(
                 proposed: draft,
                 screenshots: stored.clone(),
                 starts_after: None,
-                kind: crate::tickets::TicketKind::Task,
-                parent_id: None,
+                kind,
+                parent_id,
             },
         )
         .inspect_err(|_| screenshots::remove(&root, &stored))?;
     // Auto-start may have picked it up already.
     let t = eng.with_db(|db| db.ticket(project, t.id))?.unwrap_or(t);
-    Ok(ticket_dto(&t, None, false, None))
+    let fam = eng.with_db(|db| family(db, &t))?;
+    let mut dto = ticket_dto(&t, None, false, None);
+    fam.apply(&mut dto);
+    Ok(dto)
 }
 
 /// Edit a ticket's text. Only Backlog tickets are editable: once an agent has
@@ -680,6 +750,7 @@ pub fn ticket_detail(eng: &TicketEngine, project: &str, id: u32) -> Result<Ticke
         let runs = eng.with_db(|db| db.reviewing_runs(project))?;
         ticket.review_queue_position = review_queue_position(&runs, d.ticket.id);
     }
+    eng.with_db(|db| family(db, &d.ticket))?.apply(&mut ticket);
     if d.ticket.starts_after.is_some() {
         let all = eng.with_db(|db| db.tickets(project))?;
         ticket.waiting = is_waiting(&d.ticket, &all);

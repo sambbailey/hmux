@@ -53,6 +53,9 @@ pub struct TicketCreateArgs {
     pub acceptance: String,
     pub screenshots: Option<Vec<String>>,
     pub draft: Option<bool>,
+    /// `task` (default) or `epic`.
+    pub kind: Option<String>,
+    pub parent_id: Option<u32>,
 }
 
 pub fn ticket_create<H: Host>(host: &H, a: TicketCreateArgs) -> Result<TicketDto, String> {
@@ -64,6 +67,8 @@ pub fn ticket_create<H: Host>(host: &H, a: TicketCreateArgs) -> Result<TicketDto
         &a.acceptance,
         &a.screenshots.unwrap_or_default(),
         a.draft.unwrap_or(false),
+        a.kind.as_deref().unwrap_or("task"),
+        a.parent_id,
     )
     .map_err(msg)
 }

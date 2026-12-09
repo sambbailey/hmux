@@ -224,7 +224,9 @@ fn board_tools() -> Vec<Value> {
             json!({
                 "title": {"type": "string", "description": "A short title."},
                 "description": {"type": "string", "description": "What needs doing (optional)."},
-                "acceptance": {"type": "string", "description": "How to tell it is done (optional)."}
+                "acceptance": {"type": "string", "description": "How to tell it is done (optional)."},
+                "kind": {"type": "string", "enum": ["task", "epic"], "description": "task (default) or epic: an epic is split into sub-tasks that a lead agent runs on one shared branch. Sub-tasks cannot be epics."},
+                "parent_id": {"type": "integer", "description": "Make this a sub-task of that open epic (its ticket number). Only epics take sub-tasks, one level deep."}
             }),
             &["title"],
         ),
