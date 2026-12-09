@@ -3369,6 +3369,25 @@ fn reviewer_auto_merge_waits_for_the_owner_on_an_unfinished_epic() {
 }
 
 #[test]
+fn blocked_lead_resumes_even_when_subtasks_fill_the_slots() {
+    let Some(e) = env(json!({"max_concurrent": 2})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part A", 1)).unwrap();
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+    assert_eq!(state(&e, 3).state, TicketState::InProgress);
+    e.eng.block_directly(P, 1, "stopped: test", "test");
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    crate::tickets::commands::ticket_resume(&e.eng, P, 1, None).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
 fn reset_epic_returns_done_children_to_backlog() {
     let Some((e, _lead)) = epic_with_sub_in_review() else {
         return;

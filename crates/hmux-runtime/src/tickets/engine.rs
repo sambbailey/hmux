@@ -272,10 +272,11 @@ impl TicketEngine {
         if matches!(input, Input::Resume { .. }) {
             let _g = lock(&self.inner.sched);
             let (running, max) = self.slots(project)?;
-            let blocked = self
+            // A lead (epic) takes no running slot, so it never waits for one.
+            let takes_slot = self
                 .with_db(|db| db.ticket(project, id))?
-                .is_some_and(|t| t.state == TicketState::Blocked);
-            if blocked && running >= max {
+                .is_some_and(|t| t.state == TicketState::Blocked && t.kind == TicketKind::Task);
+            if takes_slot && running >= max {
                 bail!("Waiting for a free slot ({running} of {max} running); resume it when one frees");
             }
             let t = self.apply(project, id, input);
