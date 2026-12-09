@@ -2859,3 +2859,20 @@ fn telling_the_lead_refills_its_nudge_budget() {
     e.eng.idle();
     assert_eq!(state(&e, 1).state, TicketState::InProgress, "not blocked");
 }
+
+#[test]
+fn delete_refused_for_conflict_subtask() {
+    let Some((e, _lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    leave_sub_status(&e, 2, "conflict");
+    let err = e.eng.delete(P, 2).unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "T-2 is waiting on the lead to resolve a merge; reset it first"
+    );
+    assert_eq!(state(&e, 2).sub_status.as_deref(), Some("conflict"));
+    // A merely-ready sub-task can still be deleted.
+    leave_sub_status(&e, 2, "ready to merge");
+    e.eng.delete(P, 2).unwrap();
+}

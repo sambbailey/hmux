@@ -678,6 +678,11 @@ impl TicketEngine {
             let t = db
                 .ticket(project, id)?
                 .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+            if t.sub_status.as_deref() == Some(machine::SUB_CONFLICT) {
+                return Err(anyhow!(
+                    "T-{id} is waiting on the lead to resolve a merge; reset it first"
+                ));
+            }
             if machine::busy(&t) {
                 return Err(anyhow!(
                     "T-{id} is {}; wait for it to finish before deleting",
