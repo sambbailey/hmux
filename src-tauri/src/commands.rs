@@ -1307,6 +1307,7 @@ mod tests {
             context_pct: Some(72),
             lead_pane: None,
             acp: None,
+            run: None,
         };
         assert_eq!(
             serde_json::to_value(AgentDto::from(&a)).unwrap()["contextPct"],
@@ -1468,6 +1469,7 @@ mod tests {
             context_pct: None,
             lead_pane: None,
             acp: None,
+            run: None,
         };
         assert_eq!(
             serde_json::to_value(AgentDto::from(&a)).unwrap()["effort"],
@@ -1504,6 +1506,7 @@ mod tests {
             context_pct: None,
             lead_pane: None,
             acp: None,
+            run: None,
         };
         let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
         assert_eq!(v["createdBy"], "agent 1");
@@ -1536,6 +1539,7 @@ mod tests {
             context_pct: None,
             lead_pane: None,
             acp: None,
+            run: None,
         };
         let v = serde_json::to_value(AgentDto::from(&a)).unwrap();
         assert_eq!(

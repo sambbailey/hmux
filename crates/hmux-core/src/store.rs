@@ -198,6 +198,20 @@ pub struct Agent {
     /// Set for [`AgentKind::Acp`] agents only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp: Option<AcpAgentInfo>,
+    /// The saved project command this Terminal tab runs; Restart reruns it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<CommandRun>,
+}
+
+/// A saved project command as a tab runs it: what Restart reruns, also after
+/// an app relaunch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandRun {
+    pub name: String,
+    /// Shell line, run with the user's login shell.
+    pub line: String,
+    pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
 }
 
 impl Agent {
@@ -673,6 +687,7 @@ impl Store {
             context_pct: None,
             lead_pane: None,
             acp: None,
+            run: None,
         });
         Ok(id)
     }
@@ -1054,6 +1069,29 @@ mod tests {
 
     fn store_in(dir: &tempfile::TempDir) -> Store {
         Store::load(&dir.path().join("store.json")).unwrap()
+    }
+
+    #[test]
+    fn agent_run_round_trips_and_old_stores_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = store_in(&dir);
+        let ws = st.add_workspace("p", dir.path()).unwrap().0;
+        let id = st.add_agent(&ws, Some("api"), AgentKind::Shell).unwrap();
+        let run = CommandRun {
+            name: "api".into(),
+            line: "npm run dev".into(),
+            cwd: dir.path().join("web"),
+            env: vec![("PORT".into(), "3000".into())],
+        };
+        st.agent_mut(&id).unwrap().run = Some(run.clone());
+        let json = serde_json::to_string(st.agent(&id).unwrap()).unwrap();
+        let back: Agent = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.run, Some(run));
+
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        v.as_object_mut().unwrap().remove("run");
+        let old: Agent = serde_json::from_value(v).unwrap();
+        assert_eq!(old.run, None);
     }
 
     #[test]
