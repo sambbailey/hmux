@@ -2839,6 +2839,9 @@ fn telling_the_lead_refills_its_nudge_budget() {
     let Some((e, lead)) = epic_with_sub_in_review() else {
         return;
     };
+    // A second sub-task keeps the epic open once the first is merged.
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    e.eng.idle();
     e.eng.input(P, 2, Input::Approve).unwrap();
     e.eng.idle();
     // First ready sub-task: the lead idles and is nudged (budget 1 used).
@@ -2848,8 +2851,6 @@ fn telling_the_lead_refills_its_nudge_budget() {
     assert_eq!(nudges(&e), 1);
     // Merge it, then a second sub-task becomes ready: the hand-off refills it.
     e.eng.input(P, 2, Input::LeadMerge).unwrap();
-    e.eng.idle();
-    e.eng.create(P, nsub("Part B", 1)).unwrap();
     e.eng.idle();
     to_review(&e, 3, "b.txt", "b\n");
     e.eng.input(P, 3, Input::Approve).unwrap();
@@ -2875,4 +2876,146 @@ fn delete_refused_for_conflict_subtask() {
     // A merely-ready sub-task can still be deleted.
     leave_sub_status(&e, 2, "ready to merge");
     e.eng.delete(P, 2).unwrap();
+}
+
+// ---- epics: merging sub-tasks into the epic branch ----
+
+fn epic_run(e: &Env) -> crate::tickets::Run {
+    e.eng.detail(P, 1).unwrap().run.unwrap()
+}
+
+/// Approve sub-task `id` (to ready) and have the lead merge it.
+fn lead_merges(e: &Env, id: u32) {
+    e.eng.input(P, id, Input::Approve).unwrap();
+    e.eng.idle();
+    e.eng.input(P, id, Input::LeadMerge).unwrap();
+    e.eng.idle();
+}
+
+#[test]
+fn subtask_merges_into_epic_branch_not_base() {
+    let Some((e, _lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    let epic = epic_run(&e);
+    let sub = e.eng.detail(P, 2).unwrap().run.unwrap();
+    let sub_tip = git::rev(&e.repo_path, &format!("refs/heads/{}", sub.branch)).unwrap();
+    let main_before = base_sha(&e);
+    lead_merges(&e, 2);
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    assert_eq!(base_sha(&e), main_before, "base untouched");
+    assert!(!e.repo_path.join("sub.txt").exists());
+    assert!(git::contains(
+        &e.repo_path,
+        &format!("refs/heads/{}", epic.branch),
+        &sub_tip
+    ));
+    assert!(epic.worktree_path.join("sub.txt").exists());
+}
+
+#[test]
+fn subtask_merge_with_dirty_epic_worktree_keeps_lead_edits() {
+    let Some((e, lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    let epic = epic_run(&e);
+    let edited = epic.worktree_path.join("a.txt");
+    std::fs::write(&edited, "lead edit, uncommitted\n").unwrap();
+    let before = prompts_to(&e, &lead).len();
+    e.eng.input(P, 2, Input::Approve).unwrap();
+    e.eng.idle();
+    e.eng.input(P, 2, Input::LeadMerge).unwrap();
+    e.eng.idle();
+    assert_eq!(
+        std::fs::read(&edited).unwrap(),
+        b"lead edit, uncommitted\n",
+        "byte-identical"
+    );
+    let t = state(&e, 2);
+    assert_eq!(t.state, TicketState::Review);
+    assert_eq!(
+        t.sub_status.as_deref(),
+        Some(crate::tickets::machine::SUB_READY)
+    );
+    let told = prompts_to(&e, &lead);
+    assert!(told.len() > before);
+    assert!(
+        told.iter()
+            .any(|p| p.contains("commit your changes in the epic worktree first: a.txt")),
+        "{told:?}"
+    );
+    // Once the lead commits, the same merge goes through.
+    run_git(&epic.worktree_path, &["commit", "-q", "-am", "lead edit"]);
+    e.eng.input(P, 2, Input::LeadMerge).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+}
+
+#[test]
+fn sibling_flagged_behind_epic_not_top_level_tickets() {
+    let Some(e) = env(json!({"max_concurrent": 4})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part A", 1)).unwrap();
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.create(P, nt("flat", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 4).state, TicketState::InProgress);
+    to_review(&e, 2, "a.txt.new", "a\n");
+    lead_merges(&e, 2);
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    assert!(
+        state(&e, 3).behind_base,
+        "sibling is behind the epic branch"
+    );
+    assert!(!state(&e, 4).behind_base, "flat ticket's base did not move");
+}
+
+#[test]
+fn last_subtask_merged_starts_epic_checks() {
+    let Some((e, _lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    lead_merges(&e, 2);
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    // The only sub-task is merged: the epic's integration checks ran.
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+}
+
+#[test]
+fn epic_waits_while_a_subtask_is_still_open() {
+    let Some((e, _lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    e.eng.idle();
+    lead_merges(&e, 2);
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn epic_merge_to_base_after_review() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part A", 1)).unwrap();
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    to_review(&e, 2, "one.txt", "1\n");
+    to_review(&e, 3, "two.txt", "2\n");
+    lead_merges(&e, 2);
+    lead_merges(&e, 3);
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+    assert!(!e.repo_path.join("one.txt").exists());
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(e.repo_path.join("one.txt").exists());
+    assert!(e.repo_path.join("two.txt").exists());
 }

@@ -17,7 +17,7 @@ use anyhow::{anyhow, Result};
 use super::config::{self, RerunChecks};
 use super::effects::vars;
 use super::engine::{lock, snapshot, TicketEngine};
-use super::git::{self, CatchUp, MergeError};
+use super::git::{self, CatchUp, MergeError, WorktreeMerge};
 use super::machine::Input;
 use super::prompt;
 use super::{Run, Ticket, TicketState};
@@ -117,6 +117,9 @@ impl TicketEngine {
             .base_branch
             .clone()
             .ok_or_else(|| anyhow!("no base branch"))?;
+        if ticket.parent_id.is_some() {
+            return self.merge_subtask(project, &ticket, &run, &repo, &cfg);
+        }
         let has_checks = !cfg.check_command.trim().is_empty();
         let mut caught_up = false;
         for attempt in 0..CATCH_UP_TRIES {
@@ -193,6 +196,52 @@ impl TicketEngine {
         self.apply(project, id, gave_up).map(|_| ())
     }
 
+    /// A sub-task's merge target is its epic's branch, checked out in the
+    /// epic's worktree: no catch-up (the lead resolves conflicts there) and no
+    /// check re-run (the integration checks cover the combined branch). A
+    /// conflict stays in progress in that worktree for the lead.
+    fn merge_subtask(
+        &self,
+        project: &str,
+        ticket: &Ticket,
+        run: &Run,
+        repo: &Path,
+        cfg: &config::BoardConfig,
+    ) -> Result<()> {
+        let parent = ticket.parent_id.ok_or_else(|| anyhow!("not a sub-task"))?;
+        let epic_run = self
+            .with_db(|db| db.active_run(project, parent))?
+            .ok_or_else(|| anyhow!("the epic has no active run"))?;
+        let msg = prompt::render(
+            &cfg.merge_message_template,
+            &vars(ticket, Some(run), cfg, "", ""),
+        );
+        let merged = {
+            let repo_guard = repo_lock(repo);
+            let _merging = lock(&repo_guard);
+            git::merge_into_worktree(&epic_run.worktree_path, &run.branch, &msg)
+        };
+        let input = match merged {
+            Ok(WorktreeMerge::Merged(_)) => Input::MergeOk,
+            Ok(WorktreeMerge::Conflicts(paths)) => Input::MergeFailed {
+                error: paths.join(", "),
+                conflict: true,
+            },
+            Ok(WorktreeMerge::Dirty(paths)) => Input::MergeFailed {
+                error: format!(
+                    "commit your changes in the epic worktree first: {}",
+                    paths.join(", ")
+                ),
+                conflict: false,
+            },
+            Err(e) => Input::MergeFailed {
+                error: format!("{e:#}"),
+                conflict: false,
+            },
+        };
+        self.apply(project, ticket.id, input).map(|_| ())
+    }
+
     /// One catch-up attempt for a merging ticket: nothing to do when the
     /// branch contains the base tip; otherwise merge the base into it in its
     /// worktree when that is clean, or hand a conflict (or a worktree the
@@ -265,6 +314,11 @@ impl TicketEngine {
             let Ok(Some(run)) = self.with_db(|db| db.active_run(project, t.id)) else {
                 continue;
             };
+            // Only tickets that merge into `base`: siblings for a sub-task's
+            // merge into its epic branch, flat tickets for a merge into base.
+            if snapshot(&run).and_then(|c| c.base_branch).as_deref() != Some(base) {
+                continue;
+            }
             let branch_ref = format!("refs/heads/{}", run.branch);
             if git::contains(&repo, &branch_ref, &base_tip) {
                 continue;

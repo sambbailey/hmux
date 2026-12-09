@@ -61,6 +61,7 @@ pub(super) fn template<'a>(cfg: &'a BoardConfig, key: &str) -> Result<&'a str> {
         "epic_conflict_prompt" => &cfg.epic_conflict_prompt,
         "epic_question_prompt" => &cfg.epic_question_prompt,
         "epic_taken_back" => prompt::DEFAULT_EPIC_TAKEN_BACK,
+        "epic_merge_blocked" => prompt::DEFAULT_EPIC_MERGE_BLOCKED,
         other => bail!("unknown prompt template {other}"),
     })
 }
@@ -95,7 +96,7 @@ impl TicketEngine {
                     let (r, text) = self.render_for(ticket, run, &key, extra.as_deref())?;
                     self.host().prompt(&r.agent_id, &text, &[])?;
                 }
-                Effect::SubtaskMerged => {}
+                Effect::SubtaskMerged => self.subtask_merged(project, ticket),
                 Effect::TellLead { template, vars } => {
                     // A dead or missing lead must not wedge the sub-task.
                     if let Err(e) = self.tell_lead(ticket, run, &template, vars) {
@@ -287,6 +288,26 @@ impl TicketEngine {
             }
             Ok::<_, anyhow::Error>(())
         })
+    }
+
+    /// A sub-task landed in its epic: once every child is Done the epic moves
+    /// on to its integration checks.
+    fn subtask_merged(&self, project: &str, ticket: &Ticket) {
+        let Some(parent) = ticket.parent_id else {
+            return;
+        };
+        let all_done = self
+            .with_db(|db| db.children(project, parent))
+            .map(|kids| !kids.is_empty() && kids.iter().all(|k| k.state == TicketState::Done));
+        match all_done {
+            Ok(true) => {
+                if let Err(e) = self.apply(project, parent, Input::SubtasksDone) {
+                    eventlog::log(format!("epic {project}/T-{parent} integration: {e:#}"));
+                }
+            }
+            Ok(false) => {}
+            Err(e) => eventlog::log(format!("epic {project}/T-{parent} children: {e:#}")),
+        }
     }
 
     /// Fill `{{subtasks}}` (an epic's children) and `{{parent}}` (a sub-task's

@@ -715,7 +715,20 @@ fn apply(
             if !in_review || t.sub_status.as_deref() != Some(SUB_MERGING) {
                 return Ok("");
             }
-            if !conflict {
+            if !conflict && t.parent_id.is_some() {
+                // Not a conflict (the epic worktree has uncommitted edits):
+                // back to ready; the lead fixes it and merges again.
+                s.sub_status = Some(SUB_READY.into());
+                s.event("merge_error", json!({"error": error}));
+                s.tell_lead(
+                    "epic_merge_blocked",
+                    vec![
+                        ("subtask".into(), Step::subtask_name(t)),
+                        ("error".into(), error.clone()),
+                    ],
+                );
+                Ok("")
+            } else if !conflict {
                 s.sub_status = None;
                 s.event("merge_error", json!({"error": error}));
                 Ok("")
@@ -2502,6 +2515,45 @@ mod tests {
         let s = conflict(2, 3);
         assert_eq!(s.sub_status.as_deref(), Some(SUB_CONFLICT));
         assert_eq!(s.run_delta.conflict_attempts, Some(3));
+    }
+
+    #[test]
+    fn subtask_dirty_epic_worktree_returns_to_ready_and_tells_lead() {
+        let t = subtask(TicketState::Review, Some(SUB_MERGING));
+        let msg = "commit your changes in the epic worktree first: a.txt";
+        let s = step(
+            &t,
+            None,
+            &cfg(),
+            Input::MergeFailed {
+                error: msg.into(),
+                conflict: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::Review);
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_READY));
+        assert_eq!(s.run_delta.conflict_attempts, None);
+        let v = tells_lead(&s, "epic_merge_blocked").expect("tells lead");
+        assert_eq!(var(&v, "error"), msg);
+        assert_eq!(var(&v, "subtask"), "T-7 Parser");
+        // Flat tickets keep today's behaviour.
+        let t = sub(TicketState::Review, SUB_MERGING);
+        let s = step(
+            &t,
+            None,
+            &cfg(),
+            Input::MergeFailed {
+                error: "dirty".into(),
+                conflict: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(s.sub_status, None);
+        assert!(!s
+            .effects
+            .iter()
+            .any(|e| matches!(e, Effect::TellLead { .. })));
     }
 
     #[test]

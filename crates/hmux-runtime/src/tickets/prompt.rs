@@ -126,6 +126,11 @@ pub const DEFAULT_EPIC_QUESTION: &str = "\
 pub const DEFAULT_EPIC_TAKEN_BACK: &str = "\
 {{subtask}} was taken back by the owner, so its merge is off. Run `git merge --abort` in your worktree, then carry on.";
 
+/// Fixed text (not a config key): a sub-task could not be merged for a reason
+/// the lead must fix before calling `epic_merge` again.
+pub const DEFAULT_EPIC_MERGE_BLOCKED: &str = "\
+{{subtask}} could not be merged into {{branch}}: {{error}}\nFix that, then call epic_merge again.";
+
 pub struct PromptVars {
     pub id: u32,
     pub title: String,
