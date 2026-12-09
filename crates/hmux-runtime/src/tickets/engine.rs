@@ -96,6 +96,15 @@ pub struct TicketEngine {
     pub(super) inner: Arc<Inner>,
 }
 
+/// A sub-task can start once its epic is In Progress or Blocked and its lead
+/// has a run (the sub-task's worktree is cut from the lead's branch).
+fn parent_ready(db: &Db, project: &str, parent: u32) -> Result<bool> {
+    let open = db
+        .ticket(project, parent)?
+        .is_some_and(|p| matches!(p.state, TicketState::InProgress | TicketState::Blocked));
+    Ok(open && db.active_run(project, parent)?.is_some())
+}
+
 pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -171,9 +180,37 @@ impl TicketEngine {
             let running = db
                 .tickets(project)?
                 .iter()
-                .filter(|t| t.state == TicketState::InProgress)
+                .filter(|t| t.state == TicketState::InProgress && t.kind == TicketKind::Task)
                 .count();
             Ok((running, max))
+        })
+    }
+
+    /// Why a Backlog epic or sub-task cannot start now, if it cannot: an epic
+    /// needs sub-tasks and a free epic slot; a sub-task needs its epic's run.
+    fn epic_hold(&self, project: &str, t: &Ticket) -> Result<Option<String>> {
+        self.with_db(|db| {
+            if t.kind == TicketKind::Epic {
+                if db.children(project, t.id)?.is_empty() {
+                    bail!("Add sub-tasks first");
+                }
+                let max = config::load(db, project)?.epic_max_concurrent as usize;
+                let open = db
+                    .tickets(project)?
+                    .iter()
+                    .filter(|x| super::is_open_epic(x))
+                    .count();
+                if open >= max {
+                    return Ok(Some(format!(
+                        "Waiting for a free epic slot ({open} of {max} running)"
+                    )));
+                }
+            } else if let Some(pid) = t.parent_id {
+                if !parent_ready(db, project, pid)? {
+                    return Ok(Some("Waiting for the epic to start".to_string()));
+                }
+            }
+            Ok(None)
         })
     }
 
@@ -185,10 +222,18 @@ impl TicketEngine {
         let outcome = {
             let _g = lock(&self.inner.sched);
             let (running, max) = self.slots(project)?;
-            let is_backlog = self
-                .with_db(|db| db.ticket(project, id))?
+            let ticket = self.with_db(|db| db.ticket(project, id))?;
+            let is_backlog = ticket
+                .as_ref()
                 .is_some_and(|t| t.state == TicketState::Backlog);
-            if is_backlog && running >= max {
+            let hold = match &ticket {
+                Some(t) if is_backlog => self.epic_hold(project, t)?,
+                _ => None,
+            };
+            let counts = ticket.as_ref().is_some_and(|t| t.kind == TicketKind::Task);
+            if let Some(msg) = hold {
+                StartOutcome::Queued(msg)
+            } else if is_backlog && counts && running >= max {
                 StartOutcome::Queued(format!(
                     "Waiting for a free slot ({running} of {max} running)"
                 ))
@@ -266,6 +311,12 @@ impl TicketEngine {
             let cfg = match run.as_ref().and_then(snapshot) {
                 Some(c) => c,
                 None => config::load(&db, project)?,
+            };
+            let input = match input {
+                Input::Start if prev.kind == TicketKind::Epic => Input::StartEpic {
+                    children: db.children(project, id)?.len(),
+                },
+                other => other,
             };
             let mut step = machine::step(&prev, run.as_ref(), &cfg, input)?;
             if let Some(f) = &facts {
@@ -434,8 +485,9 @@ impl TicketEngine {
         }
         let mut running = tickets
             .iter()
-            .filter(|t| t.state == TicketState::InProgress)
+            .filter(|t| t.state == TicketState::InProgress && t.kind == TicketKind::Task)
             .count();
+        let mut open_epics = tickets.iter().filter(|t| super::is_open_epic(t)).count();
         let mut started = 0;
         // In `auto` mode a chat-created ticket parked back when chat tickets
         // were always held is released too. Other parked tickets (owner
@@ -445,12 +497,32 @@ impl TicketEngine {
             let parked = t.proposed && !(release_chat && t.created_by == CreatedBy::Chat);
             t.state == TicketState::Backlog && !parked && !super::is_waiting(t, &tickets)
         }) {
-            if running >= cfg.max_concurrent as usize {
-                break;
+            let is_epic = t.kind == TicketKind::Epic;
+            if is_epic {
+                // Epics take no running slot; they need sub-tasks and an epic slot.
+                let has_children = tickets.iter().any(|c| c.parent_id == Some(t.id));
+                if !has_children || open_epics >= cfg.epic_max_concurrent as usize {
+                    continue;
+                }
+            } else {
+                if running >= cfg.max_concurrent as usize {
+                    // Epics further down the board may still start.
+                    continue;
+                }
+                if let Some(pid) = t.parent_id {
+                    let ready = self.with_db(|db| parent_ready(db, project, pid));
+                    if !matches!(ready, Ok(true)) {
+                        continue;
+                    }
+                }
             }
             match self.apply(project, t.id, Input::Start) {
                 Ok(_) => {
-                    running += 1;
+                    if is_epic {
+                        open_epics += 1;
+                    } else {
+                        running += 1;
+                    }
                     started += 1;
                 }
                 Err(e) => eventlog::log(format!("start {project}/T-{} failed: {e:#}", t.id)),

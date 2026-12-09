@@ -28,6 +28,10 @@ pub fn block_kind(reason: &str) -> &str {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Input {
     Start,
+    /// Start of an epic: the engine passes its sub-task count.
+    StartEpic {
+        children: usize,
+    },
     TurnEnded,
     PermissionOpened,
     PermissionClosed,
@@ -101,6 +105,7 @@ impl Input {
     fn name(&self) -> &'static str {
         match self {
             Input::Start => "start",
+            Input::StartEpic { .. } => "start",
             Input::TurnEnded => "turn_ended",
             Input::PermissionOpened => "permission_opened",
             Input::PermissionClosed => "permission_closed",
@@ -386,6 +391,14 @@ fn apply(
     match &input {
         Input::Start => {
             if t.state != Backlog {
+                return Err(not_allowed(t, &input));
+            }
+            s.go(InProgress);
+            s.effects.push(Effect::CreateWorktreeAndTab);
+            Ok("started")
+        }
+        Input::StartEpic { children } => {
+            if t.state != Backlog || *children == 0 {
                 return Err(not_allowed(t, &input));
             }
             s.go(InProgress);
@@ -856,6 +869,39 @@ mod tests {
         assert_eq!(s.blocked_reason, t.blocked_reason);
         assert!(s.effects.is_empty(), "{:?}", s.effects);
         assert!(s.events.is_empty(), "{:?}", s.events);
+    }
+
+    #[test]
+    fn start_epic_needs_children_and_backlog() {
+        let s = step(
+            &ticket(TicketState::Backlog),
+            None,
+            &cfg(),
+            Input::StartEpic { children: 2 },
+        )
+        .unwrap();
+        assert_eq!(s.to, TicketState::InProgress);
+        assert_eq!(s.effects, vec![Effect::CreateWorktreeAndTab]);
+        assert!(has_event(&s, "state"));
+        assert!(not_allowed(step(
+            &ticket(TicketState::Backlog),
+            None,
+            &cfg(),
+            Input::StartEpic { children: 0 }
+        )));
+        for st in [
+            TicketState::InProgress,
+            TicketState::Blocked,
+            TicketState::Review,
+            TicketState::Done,
+        ] {
+            assert!(not_allowed(step(
+                &ticket(st),
+                None,
+                &cfg(),
+                Input::StartEpic { children: 2 }
+            )));
+        }
     }
 
     #[test]

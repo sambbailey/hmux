@@ -136,6 +136,10 @@ pub struct PromptVars {
     pub allow_teams: bool,
     /// Stored screenshot paths; `{{screenshots}}` lists them one per line.
     pub screenshots: Vec<String>,
+    /// An epic's sub-tasks, one `T-n title` per line (`{{subtasks}}`).
+    pub subtasks: String,
+    /// A sub-task's epic: `T-n title: description` (`{{parent}}`).
+    pub parent: String,
 }
 
 fn yes_no(b: bool) -> &'static str {
@@ -159,6 +163,8 @@ fn lookup(v: &PromptVars, name: &str) -> Option<String> {
         "output" => v.output.clone(),
         "allow_subagents" => yes_no(v.allow_subagents).to_string(),
         "allow_teams" => yes_no(v.allow_teams).to_string(),
+        "subtasks" => v.subtasks.clone(),
+        "parent" => v.parent.clone(),
         "screenshots" => v.screenshots.iter().map(|p| format!("\n- {p}")).collect(),
         _ => return None,
     })
@@ -235,6 +241,8 @@ mod tests {
             allow_subagents: true,
             allow_teams: false,
             screenshots: Vec::new(),
+            subtasks: String::new(),
+            parent: String::new(),
         }
     }
 

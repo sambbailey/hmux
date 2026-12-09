@@ -2559,3 +2559,160 @@ fn subtask_needs_open_epic_parent() {
         .unwrap();
     assert!(err(e.eng.create(P, child_of(2))).contains("open epic"));
 }
+
+// ---- epics: scheduling and starting ----
+
+fn nepic(title: &str, proposed: bool) -> NewTicket {
+    let mut t = nt(title, proposed);
+    t.kind = TicketKind::Epic;
+    t
+}
+
+fn nsub(title: &str, parent: u32) -> NewTicket {
+    let mut t = nt(title, false);
+    t.parent_id = Some(parent);
+    t
+}
+
+#[test]
+fn epic_without_subtasks_does_not_start() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nepic("Big", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+    let err = crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap_err();
+    assert_eq!(err.to_string(), "Add sub-tasks first");
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+}
+
+#[test]
+fn epic_starts_lead_with_epic_prompt() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nepic("Big feature", true)).unwrap();
+    e.eng.create(P, nsub("Part one", 1)).unwrap();
+    e.eng.create(P, nsub("Part two", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    let first = prompts(&e).into_iter().next().expect("lead prompt");
+    assert!(first.contains("Big feature"), "{first}");
+    assert!(first.contains("epic_merge"), "{first}");
+    assert!(first.contains("T-2 Part one"), "{first}");
+    assert!(first.contains("T-3 Part two"), "{first}");
+}
+
+#[test]
+fn subtasks_wait_for_epic_in_progress() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+    assert_eq!(state(&e, 2).state, TicketState::Backlog);
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+}
+
+#[test]
+fn subtask_worktree_cut_from_epic_branch() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    // The epic starts alone first; the sub-task is held back by `proposed`-less
+    // waiting until the lead exists, so commit on the epic branch, then check.
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    let epic_run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    let sub = e.eng.detail(P, 2).unwrap();
+    let sub_run = sub.run.expect("sub-task run");
+    // Cut from the epic branch head: the lead's commit is visible once it
+    // exists. Commit now and start a second sub-task to prove it.
+    std::fs::write(epic_run.worktree_path.join("lead.txt"), "x\n").unwrap();
+    run_git(&epic_run.worktree_path, &["add", "."]);
+    run_git(&epic_run.worktree_path, &["commit", "-q", "-m", "lead"]);
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    e.eng.idle();
+    let b = e
+        .eng
+        .detail(P, 3)
+        .unwrap()
+        .run
+        .expect("second sub-task run");
+    assert!(b.worktree_path.join("lead.txt").exists());
+    assert_eq!(
+        crate::tickets::engine::snapshot(&b).unwrap().base_branch,
+        Some(epic_run.branch.clone())
+    );
+    assert_eq!(
+        crate::tickets::engine::snapshot(&sub_run)
+            .unwrap()
+            .base_branch,
+        Some(epic_run.branch)
+    );
+}
+
+#[test]
+fn lead_does_not_count_against_max_concurrent() {
+    let Some(e) = env(json!({"max_concurrent": 1})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", false)).unwrap();
+    e.eng.create(P, nsub("A", 1)).unwrap();
+    e.eng.create(P, nsub("B", 1)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    let running = [2, 3]
+        .iter()
+        .filter(|i| state(&e, **i).state == TicketState::InProgress)
+        .count();
+    assert_eq!(running, 1);
+}
+
+#[test]
+fn epic_max_concurrent_caps_open_epics() {
+    let Some(e) = env(json!({"max_concurrent": 5, "epic_max_concurrent": 1})) else {
+        return;
+    };
+    e.eng.create(P, nepic("One", false)).unwrap();
+    e.eng.create(P, nsub("A", 1)).unwrap();
+    e.eng.create(P, nepic("Two", false)).unwrap();
+    e.eng.create(P, nsub("B", 3)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert_eq!(state(&e, 3).state, TicketState::Backlog);
+    assert_eq!(state(&e, 4).state, TicketState::Backlog);
+    // Manual start of the capped epic queues instead of starting.
+    let out = crate::tickets::commands::ticket_start(&e.eng, P, 3).unwrap();
+    assert!(matches!(
+        out,
+        crate::tickets::engine::StartOutcome::Queued(_)
+    ));
+    assert_eq!(state(&e, 3).state, TicketState::Backlog);
+}
+
+#[test]
+fn flat_tickets_schedule_unchanged_with_epic_open() {
+    let Some(e) = env(json!({"max_concurrent": 2})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", false)).unwrap();
+    e.eng.create(P, nsub("A", 1)).unwrap();
+    e.eng.create(P, nt("flat 1", false)).unwrap();
+    e.eng.create(P, nt("flat 2", false)).unwrap();
+    e.eng.create(P, nt("flat 3", false)).unwrap();
+    e.eng.idle();
+    // The sub-task waits for its lead's run, so the two slots go to flat
+    // tickets in board order, counted as before; the lead takes none.
+    let in_progress: Vec<u32> = (2..=5)
+        .filter(|i| state(&e, *i).state == TicketState::InProgress)
+        .collect();
+    assert_eq!(in_progress, vec![3, 4]);
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}

@@ -16,7 +16,7 @@ use super::engine::{lock, snapshot, TicketEngine};
 use super::git;
 use super::machine::{Effect, Input};
 use super::prompt::{self, PromptVars};
-use super::{CheckRecord, Run, Ticket, TicketState};
+use super::{CheckRecord, Run, Ticket, TicketKind, TicketState};
 use crate::acp_runtime::worktree;
 use crate::eventlog;
 
@@ -42,6 +42,8 @@ pub(super) fn vars(
         allow_subagents: cfg.allow_subagents,
         allow_teams: cfg.allow_teams,
         screenshots: t.screenshots.clone(),
+        subtasks: String::new(),
+        parent: String::new(),
     }
 }
 
@@ -214,11 +216,32 @@ impl TicketEngine {
         } else {
             (extra, "")
         };
-        let text = prompt::render(
-            template(&cfg, key)?,
-            &vars(ticket, run, &cfg, notes, output),
-        );
+        let v = self.with_epic_vars(ticket, vars(ticket, run, &cfg, notes, output));
+        let text = prompt::render(template(&cfg, key)?, &v);
         Ok((r, text))
+    }
+
+    /// Fill `{{subtasks}}` (an epic's children) and `{{parent}}` (a sub-task's
+    /// epic). Flat tickets get neither. A failed read leaves them empty.
+    fn with_epic_vars(&self, t: &Ticket, mut v: PromptVars) -> PromptVars {
+        let found = self.with_db(|db| {
+            Ok::<_, anyhow::Error>(match (t.kind, t.parent_id) {
+                (TicketKind::Epic, _) => (db.children(&t.project_id, t.id)?, None),
+                (_, Some(p)) => (Vec::new(), db.ticket(&t.project_id, p)?),
+                _ => (Vec::new(), None),
+            })
+        });
+        if let Ok((children, parent)) = found {
+            v.subtasks = children
+                .iter()
+                .map(|c| format!("T-{} {}", c.id, c.title))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if let Some(p) = parent {
+                v.parent = format!("T-{} {}: {}", p.id, p.title, p.description);
+            }
+        }
+        v
     }
 
     /// Get the "base moved, rebase" message to the agent of a ticket whose
@@ -406,7 +429,16 @@ impl TicketEngine {
             })?;
             cfg.base_branch = Some(b);
         }
-        let base = cfg.base_branch.clone().unwrap_or_default();
+        // A sub-task is cut from its epic's branch and merges back into it.
+        let mut start_point = cfg.base_branch.clone().unwrap_or_default();
+        if let Some(pid) = ticket.parent_id {
+            let parent_run = self
+                .with_db(|db| db.active_run(project, pid))?
+                .ok_or_else(|| anyhow!("epic has no active run"))?;
+            start_point = parent_run.branch.clone();
+            cfg.base_branch = Some(parent_run.branch);
+        }
+        let base = start_point;
         let branch = prompt::branch_name(&cfg.branch_template, id, &ticket.title);
         let root = self.worktree_root_for(project, &cfg);
         let wt = worktree::create_from(&repo, &root, &branch, &base, &dir)?;
@@ -482,10 +514,13 @@ impl TicketEngine {
                 return Err(e);
             }
         }
-        let text = prompt::render(
-            &cfg.prompt_template,
-            &vars(&ticket, Some(&run), &cfg, "", ""),
-        );
+        let first = if ticket.kind == TicketKind::Epic {
+            &cfg.epic_prompt
+        } else {
+            &cfg.prompt_template
+        };
+        let v = self.with_epic_vars(&ticket, vars(&ticket, Some(&run), &cfg, "", ""));
+        let text = prompt::render(first, &v);
         // The owner's screenshots ride along as images on the first prompt.
         self.host()
             .prompt(&run.agent_id, &text, &ticket.screenshots)
