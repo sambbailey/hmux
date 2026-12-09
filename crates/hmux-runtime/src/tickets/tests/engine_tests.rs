@@ -3019,3 +3019,144 @@ fn epic_merge_to_base_after_review() {
     assert!(e.repo_path.join("one.txt").exists());
     assert!(e.repo_path.join("two.txt").exists());
 }
+
+// ---- epics: reset, delete, restart, unblock ----
+
+fn epic_with_two_running_subs() -> Option<Env> {
+    let e = env(json!({"max_concurrent": 3}))?;
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part A", 1)).unwrap();
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    Some(e)
+}
+
+/// Stop the scheduler restarting what a reset sends back to Backlog.
+fn park_board(e: &Env) {
+    e.eng
+        .with_db(|db| {
+            config::save_override(
+                db,
+                Some(P),
+                &json!({"max_concurrent": 3, "auto_start": false}),
+            )
+        })
+        .unwrap();
+}
+
+#[test]
+fn reset_epic_resets_running_subtasks() {
+    let Some(e) = epic_with_two_running_subs() else {
+        return;
+    };
+    // A is parked in a merge conflict, B is still running; the lead is up.
+    to_review(&e, 2, "a.txt.new", "a\n");
+    e.eng.input(P, 2, Input::Approve).unwrap();
+    e.eng.idle();
+    leave_sub_status(&e, 2, "conflict");
+    let runs: Vec<_> = [1, 2, 3]
+        .iter()
+        .map(|id| e.eng.detail(P, *id).unwrap().run.unwrap())
+        .collect();
+    // Nothing may restart on its own after the reset.
+    park_board(&e);
+    crate::tickets::commands::ticket_reset(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    for id in [1, 2, 3] {
+        let t = state(&e, id);
+        assert_eq!(t.state, TicketState::Backlog, "T-{id}");
+        assert_eq!(t.sub_status, None, "T-{id}");
+        assert!(e.eng.detail(P, id).unwrap().run.is_none(), "T-{id}");
+    }
+    for r in &runs {
+        assert!(!r.worktree_path.exists(), "{:?}", r.worktree_path);
+        assert!(
+            git::rev(&e.repo_path, &r.branch).is_err(),
+            "{} exists",
+            r.branch
+        );
+        assert!(
+            e.host.calls().contains(&HostCall::Stop(r.agent_id.clone())),
+            "{} stopped",
+            r.agent_id
+        );
+    }
+    // Nothing restarts on its own: the children wait for their epic.
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::Backlog);
+}
+
+#[test]
+fn reset_epic_refused_while_a_child_is_merging() {
+    let Some(e) = epic_with_two_running_subs() else {
+        return;
+    };
+    leave_sub_status(&e, 3, "merging");
+    let err = e.eng.input(P, 1, Input::ResetToBacklog).unwrap_err();
+    assert!(err.to_string().contains("T-3"), "{err}");
+    // Nothing was touched.
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+}
+
+#[test]
+fn delete_epic_deletes_children() {
+    let Some(e) = epic_with_two_running_subs() else {
+        return;
+    };
+    // Running: reset it first.
+    assert!(e.eng.delete(P, 1).is_err());
+    assert_eq!(e.eng.tickets(P).unwrap().len(), 3);
+    park_board(&e);
+    crate::tickets::commands::ticket_reset(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    e.eng.delete(P, 1).unwrap();
+    assert!(e.eng.tickets(P).unwrap().is_empty());
+}
+
+#[test]
+fn reconcile_missing_lead_blocks_epic_only() {
+    let Some((e, lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    e.eng.idle();
+    leave_sub_status(&e, 2, "conflict");
+    e.host.mark_dead(&lead);
+    e.eng.reconcile_all();
+    e.eng.idle();
+    let epic = state(&e, 1);
+    assert_eq!(epic.state, TicketState::Blocked);
+    assert!(
+        epic.blocked_reason
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("stopped"),
+        "{epic:?}"
+    );
+    let a = state(&e, 2);
+    assert_eq!(a.state, TicketState::Review);
+    assert_eq!(a.sub_status.as_deref(), Some("conflict"));
+    assert_eq!(state(&e, 3).state, TicketState::InProgress, "untouched");
+}
+
+#[test]
+fn epic_unblocked_after_last_merge_runs_checks() {
+    let Some((e, _lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    e.eng.input(P, 2, Input::Approve).unwrap();
+    e.eng.idle();
+    // The epic blocks while its last sub-task is ready.
+    e.eng.block_directly(P, 1, "stopped: test", "test");
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    e.eng.input(P, 2, Input::LeadMerge).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    assert_eq!(state(&e, 1).state, TicketState::Blocked, "still blocked");
+    // Resuming picks the integration checks up.
+    crate::tickets::commands::ticket_resume(&e.eng, P, 1, None).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+}

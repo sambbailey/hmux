@@ -1349,3 +1349,78 @@ fn subtask_agent_has_no_epic_tools() {
     let err = e.eng.epic_call(&a, "epic_status", &json!({})).unwrap_err();
     assert!(err.contains("not an epic lead"), "{err}");
 }
+
+// ---- epics: review raise ----
+
+#[test]
+fn review_raise_on_epic_creates_proposed_child() {
+    let Some(e) = env_with(
+        json!({"max_concurrent": 3, "reviewer_enabled": true, "check_command": "true"}),
+        false,
+    ) else {
+        return;
+    };
+    let mut epic = new_ticket("Big", true, None);
+    epic.kind = TicketKind::Epic;
+    e.eng.create(P, epic).unwrap();
+    e.eng
+        .create(P, new_ticket("Part A", false, Some(1)))
+        .unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    // Sub-task: submit, reviewer passes, owner approves, lead merges.
+    let w = wt(&e, 2);
+    std::fs::write(w.join("a.new"), "a\n").unwrap();
+    run_git(&w, &["add", "."]);
+    run_git(&w, &["commit", "-q", "-m", "work"]);
+    e.eng
+        .call(
+            &agent(&e, 2),
+            "ticket_submit_for_review",
+            &json!({"summary": "d"}),
+        )
+        .unwrap();
+    e.eng.idle();
+    let rv = e
+        .eng
+        .detail(P, 2)
+        .unwrap()
+        .run
+        .and_then(|r| r.review_agent_id)
+        .expect("sub-task reviewer");
+    rcall(&e, &rv, "review_pass", json!({"summary": "ok"})).unwrap();
+    e.eng.idle();
+    e.eng.input(P, 2, Input::Approve).unwrap();
+    e.eng.idle();
+    if ticket(&e, 2).state != TicketState::Done {
+        e.eng.input(P, 2, Input::LeadMerge).unwrap();
+        e.eng.idle();
+    }
+    assert_eq!(ticket(&e, 2).state, TicketState::Done);
+    // The epic is now under review itself.
+    let t1 = ticket(&e, 1);
+    assert_eq!(t1.state, TicketState::Review, "{t1:?}");
+    assert_eq!(t1.sub_status.as_deref(), Some("reviewing"));
+    let erv = e
+        .eng
+        .detail(P, 1)
+        .unwrap()
+        .run
+        .and_then(|r| r.review_agent_id)
+        .expect("epic reviewer");
+    let out = rcall(
+        &e,
+        &erv,
+        "review_raise_ticket",
+        json!({"title": "Follow up", "description": "later"}),
+    )
+    .unwrap();
+    assert!(out.contains("T-3"), "{out}");
+    e.eng.idle();
+    let t = ticket(&e, 3);
+    assert_eq!(t.parent_id, Some(1), "child of the reviewed epic");
+    assert!(t.proposed);
+    assert_eq!(t.state, TicketState::Backlog, "never auto-started");
+    assert_eq!(t.created_by, CreatedBy::Reviewer(1));
+    // A raise from a sub-task review stays top-level (one level only).
+}

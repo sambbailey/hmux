@@ -263,6 +263,16 @@ impl TicketEngine {
             self.after(project);
             return t;
         }
+        if matches!(input, Input::ResetToBacklog) {
+            let epic = self
+                .with_db(|db| db.ticket(project, id))?
+                .is_some_and(|t| t.kind == TicketKind::Epic);
+            if epic {
+                let t = self.reset_epic(project, id);
+                self.after(project);
+                return t;
+            }
+        }
         // Dragging a card to Done is an approval: same checks as the button.
         if matches!(
             input,
@@ -275,6 +285,36 @@ impl TicketEngine {
         let t = self.apply(project, id, input);
         self.after(project);
         t
+    }
+
+    /// Reset an epic: every child that is not Done goes back to Backlog first
+    /// (a child parked in a merge conflict too: the epic worktree goes with
+    /// the lead), then the epic. Refused, with nothing touched, while the epic
+    /// or a child has checks or a merge in flight.
+    fn reset_epic(&self, project: &str, id: u32) -> Result<Ticket> {
+        let kids: Vec<Ticket> = self.with_db(|db| {
+            let epic = db
+                .ticket(project, id)?
+                .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+            let mut all = db.children(project, id)?;
+            all.retain(|k| k.state != TicketState::Done);
+            if epic.state != TicketState::Backlog {
+                if let Some(k) = all.iter().find(|k| {
+                    machine::busy(k) && k.sub_status.as_deref() != Some(machine::SUB_CONFLICT)
+                }) {
+                    return Err(anyhow!(
+                        "T-{} is {}; wait for it to finish before resetting T-{id}",
+                        k.id,
+                        k.sub_status.as_deref().unwrap_or("busy")
+                    ));
+                }
+            }
+            Ok::<_, anyhow::Error>(all)
+        })?;
+        for k in &kids {
+            self.apply(project, k.id, Input::ResetToBacklog)?;
+        }
+        self.apply(project, id, Input::ResetToBacklog)
     }
 
     /// Step + persist + effects, without the board_changed/schedule epilogue.
@@ -399,11 +439,41 @@ impl TicketEngine {
         // caller must still see its own transition. Only an effect failure,
         // which blocks the ticket here, changes what it gets back.
         match self.exec(project, &new, run.as_ref(), step.effects) {
-            Ok(()) => Ok(new),
+            Ok(()) => {
+                // The last sub-task merged while the epic was Blocked: its
+                // integration checks were refused then and are never retried,
+                // so run them as soon as the epic is back at work.
+                if prev.state == TicketState::Blocked
+                    && new.state == TicketState::InProgress
+                    && new.kind == TicketKind::Epic
+                {
+                    self.integrate_if_done(project, id);
+                }
+                Ok(new)
+            }
             Err(e) => {
                 self.fail(project, id, &e);
                 self.with_db(|db| db.ticket(project, id))?
                     .ok_or_else(|| anyhow!("no ticket T-{id}"))
+            }
+        }
+    }
+
+    /// An epic at work whose children are all Done and that is not busy moves
+    /// on to its integration checks.
+    fn integrate_if_done(&self, project: &str, id: u32) {
+        let ready = self.with_db(|db| {
+            let epic = db.ticket(project, id)?;
+            let kids = db.children(project, id)?;
+            Ok::<_, anyhow::Error>(
+                epic.is_some_and(|t| t.state == TicketState::InProgress && !machine::busy(&t))
+                    && !kids.is_empty()
+                    && kids.iter().all(|k| k.state == TicketState::Done),
+            )
+        });
+        if matches!(ready, Ok(true)) {
+            if let Err(e) = self.apply(project, id, Input::SubtasksDone) {
+                eventlog::log(format!("epic {project}/T-{id} integration: {e:#}"));
             }
         }
     }
@@ -674,6 +744,26 @@ impl TicketEngine {
     /// start still setting up sees the ticket gone and cleans up after itself.
     /// Refused while checks or a merge are in flight.
     pub fn delete(&self, project: &str, id: u32) -> Result<()> {
+        // An epic goes with its sub-tasks, but only once nothing is running.
+        let kids = self.with_db(|db| {
+            let Some(t) = db.ticket(project, id)? else {
+                return Ok::<_, anyhow::Error>(Vec::new());
+            };
+            if t.kind != TicketKind::Epic {
+                return Ok(Vec::new());
+            }
+            if !matches!(t.state, TicketState::Backlog | TicketState::Done) {
+                return Err(anyhow!("T-{id} is running; reset it first"));
+            }
+            Ok(db
+                .children(project, id)?
+                .into_iter()
+                .map(|k| k.id)
+                .collect())
+        })?;
+        for k in kids {
+            self.delete(project, k)?;
+        }
         let (ticket, run) = self.with_db(|db| {
             let t = db
                 .ticket(project, id)?

@@ -490,6 +490,12 @@ impl TicketEngine {
                     d.id
                 )));
             }
+            // Raised while reviewing an epic: a proposed child of that epic.
+            // A sub-task or flat ticket's follow-up stays top-level.
+            let parent_id = db
+                .ticket(project, id)?
+                .filter(|r| r.kind == crate::tickets::TicketKind::Epic)
+                .map(|r| r.id);
             let t = db.create_ticket(
                 project,
                 NewTicket {
@@ -501,7 +507,7 @@ impl TicketEngine {
                     screenshots: Vec::new(),
                     starts_after: None,
                     kind: crate::tickets::TicketKind::Task,
-                    parent_id: None,
+                    parent_id,
                 },
                 now,
             )?;

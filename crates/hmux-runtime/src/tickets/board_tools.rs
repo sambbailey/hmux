@@ -470,6 +470,40 @@ impl TicketEngine {
             .ok_or_else(|| format!("There is no T-{id} on this board."))
     }
 
+    /// "Reset T-n?", for an epic also the branches that go with it: its own and
+    /// each unmerged sub-task's (merged ones are already in the epic branch).
+    fn reset_prompt(&self, project: &str, id: u32, ticket: &super::Ticket) -> String {
+        if ticket.kind != super::TicketKind::Epic {
+            return format!("Reset T-{id}?");
+        }
+        let branches = self
+            .with_db(|db| {
+                let mut ids = vec![id];
+                ids.extend(
+                    db.children(project, id)?
+                        .iter()
+                        .filter(|k| k.state != super::TicketState::Done)
+                        .map(|k| k.id),
+                );
+                let mut out = Vec::new();
+                for i in ids {
+                    if let Some(r) = db.active_run(project, i)? {
+                        out.push(r.branch);
+                    }
+                }
+                Ok::<_, anyhow::Error>(out)
+            })
+            .unwrap_or_default();
+        if branches.is_empty() {
+            format!("Reset epic T-{id} and its sub-tasks?")
+        } else {
+            format!(
+                "Reset epic T-{id} and its sub-tasks? Branches removed: {}",
+                branches.join(", ")
+            )
+        }
+    }
+
     /// Ask the owner, then (on Allow) do `action` on T-`id`.
     fn board_ask(
         &self,
@@ -504,7 +538,7 @@ impl TicketEngine {
             }
             ConfirmAction::SendBack { .. } => format!("Send T-{id} back?"),
             ConfirmAction::Approve => format!("Approve and merge T-{id}?"),
-            ConfirmAction::Reset => format!("Reset T-{id}?"),
+            ConfirmAction::Reset => self.reset_prompt(project, id, &ticket),
             ConfirmAction::Delete => format!("Delete T-{id}?"),
         };
         let kind = action.kind();
