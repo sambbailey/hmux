@@ -869,62 +869,58 @@ impl TicketEngine {
     /// down as on reset: agent stopped, tab archived, worktree and branch
     /// deleted (commits included). The rows go first, under the lock, so a
     /// start still setting up sees the ticket gone and cleans up after itself.
-    /// Refused while checks or a merge are in flight.
+    /// An epic goes with its sub-tasks, all rows in one step so nothing is
+    /// scheduled against a half-deleted epic. Refused while checks or a merge
+    /// are in flight, or a sub-task waits on the lead to resolve a conflict.
     pub fn delete(&self, project: &str, id: u32) -> Result<()> {
-        // An epic goes with its sub-tasks, but only once nothing is running.
-        let kids = self.with_db(|db| {
-            let Some(t) = db.ticket(project, id)? else {
-                return Ok::<_, anyhow::Error>(Vec::new());
-            };
-            if t.kind != TicketKind::Epic {
-                return Ok(Vec::new());
-            }
-            if !matches!(t.state, TicketState::Backlog | TicketState::Done) {
-                return Err(anyhow!("{} is running; reset it first", t.label()));
-            }
-            Ok(db
-                .children(project, id)?
-                .into_iter()
-                .map(|k| k.id)
-                .collect())
-        })?;
-        for k in kids {
-            self.delete(project, k)?;
-        }
-        let (ticket, run) = self.with_db(|db| {
+        let gone = self.with_db(|db| {
             let t = db
                 .ticket(project, id)?
                 .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
-            if t.sub_status.as_deref() == Some(machine::SUB_CONFLICT) {
-                return Err(anyhow!(
-                    "{} is waiting on the lead to resolve a merge; reset it first",
-                    t.label()
-                ));
+            let mut all = vec![t.clone()];
+            if t.kind == TicketKind::Epic {
+                all.extend(db.children(project, id)?);
             }
-            if machine::busy(&t) {
-                return Err(anyhow!(
-                    "{} is {}; wait for it to finish before deleting",
-                    t.label(),
-                    t.sub_status.as_deref().unwrap_or("busy")
-                ));
+            for t in &all {
+                if t.sub_status.as_deref() == Some(machine::SUB_CONFLICT) {
+                    return Err(anyhow!(
+                        "{} is waiting on the lead to resolve a merge; reset it first",
+                        t.label()
+                    ));
+                }
+                if machine::busy(t) {
+                    return Err(anyhow!(
+                        "{} is {}; wait for it to finish before deleting",
+                        t.label(),
+                        t.sub_status.as_deref().unwrap_or("busy")
+                    ));
+                }
             }
-            let run = db.active_run(project, id)?;
-            db.delete_ticket(project, id)?;
-            Ok::<_, anyhow::Error>((t, run))
+            let mut gone = Vec::with_capacity(all.len());
+            // Sub-tasks first, so their rows never outlive the epic's.
+            for t in all.into_iter().rev() {
+                let run = db.active_run(project, t.id)?;
+                db.delete_ticket(project, t.id)?;
+                gone.push((t, run));
+            }
+            Ok::<_, anyhow::Error>(gone)
         })?;
-        eventlog::log(format!("ticket {project}/T-{id} deleted"));
-        super::screenshots::remove(&self.host().screenshots_root(), &ticket.screenshots);
-        if let Some(r) = &run {
-            lock(&self.inner.perms).1.remove(&r.agent_id);
-            let teardown = vec![
-                machine::Effect::StopAgent,
-                machine::Effect::ArchiveTab,
-                machine::Effect::RemoveWorktree {
-                    delete_branch: true,
-                },
-            ];
-            if let Err(e) = self.exec(project, &ticket, Some(r), teardown) {
-                eventlog::log(format!("ticket {project}/T-{id} teardown failed: {e:#}"));
+        for (ticket, run) in gone {
+            let tid = ticket.id;
+            eventlog::log(format!("ticket {project}/T-{tid} deleted"));
+            super::screenshots::remove(&self.host().screenshots_root(), &ticket.screenshots);
+            if let Some(r) = &run {
+                lock(&self.inner.perms).1.remove(&r.agent_id);
+                let teardown = vec![
+                    machine::Effect::StopAgent,
+                    machine::Effect::ArchiveTab,
+                    machine::Effect::RemoveWorktree {
+                        delete_branch: true,
+                    },
+                ];
+                if let Err(e) = self.exec(project, &ticket, Some(r), teardown) {
+                    eventlog::log(format!("ticket {project}/T-{tid} teardown failed: {e:#}"));
+                }
             }
         }
         // Open `ticket_ask` / submit waiters see the ticket gone and return.
