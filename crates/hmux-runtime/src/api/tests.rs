@@ -387,6 +387,29 @@ fn board_commands_say_unavailable_without_an_engine() {
 }
 
 #[test]
+fn ticket_plan_undo_through_dispatch() {
+    let h = host_with_board();
+    let t = dispatch(
+        &h,
+        "ticket_create",
+        json!({"workspaceId": "p", "title": "Fix it", "description": "", "acceptance": "", "draft": true}),
+    )
+    .unwrap();
+    let id = t["id"].as_u64().unwrap();
+    let err = dispatch(
+        &h,
+        "ticket_plan_undo",
+        json!({"workspaceId": "p", "id": id, "event": 999}),
+    )
+    .unwrap_err();
+    assert!(
+        err.message.contains("no planning change 999"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
 fn ticket_create_update_delete_through_dispatch() {
     let h = host_with_board();
     let t = dispatch(

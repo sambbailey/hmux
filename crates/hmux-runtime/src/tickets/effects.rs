@@ -21,6 +21,8 @@ use crate::acp_runtime::worktree;
 use crate::eventlog;
 
 const TAIL_BYTES: usize = 4000;
+/// The most of a planning chat that goes into a ticket's first prompt.
+const PLANNING_NOTES_CAP: usize = 8000;
 
 pub(super) fn vars(
     t: &Ticket,
@@ -636,11 +638,29 @@ impl TicketEngine {
         } else {
             &cfg.prompt_template
         };
-        let v = self.with_epic_vars(&ticket, vars(&ticket, Some(&run), &cfg, "", ""));
+        let mut v = self.with_epic_vars(&ticket, vars(&ticket, Some(&run), &cfg, "", ""));
+        // The owner's planning chat, if they had one, goes along as notes.
+        let planner = self.with_db(|db| db.plan_agent(project, id))?;
+        let notes = planner
+            .as_deref()
+            .map(|p| super::plan::planning_notes(&self.host().chat_lines(p), PLANNING_NOTES_CAP))
+            .unwrap_or_default();
+        let block = if notes.is_empty() {
+            String::new()
+        } else {
+            format!("\nPlanning chat with the owner (newest last):\n{notes}\n")
+        };
+        v.extra.push(("planning".into(), notes));
+        v.extra.push(("planning_block".into(), block));
         let text = prompt::render_scoped(first, &v);
         // The owner's screenshots ride along as images on the first prompt.
         self.host()
-            .prompt(&run.agent_id, &text, &ticket.screenshots)
+            .prompt(&run.agent_id, &text, &ticket.screenshots)?;
+        // Planning is over once the agent has it; the chat stays readable.
+        if let Some(p) = planner {
+            self.host().stop_agent(&p);
+        }
+        Ok(())
     }
 
     /// Worker: run the check command in the worktree, record, feed back.

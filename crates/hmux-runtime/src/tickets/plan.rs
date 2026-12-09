@@ -185,3 +185,52 @@ pub fn ticket_plan_undo(eng: &TicketEngine, project: &str, id: u32, event: i64) 
     eng.after(project);
     Ok(())
 }
+
+/// The planning chat as notes for the ticket's agent: `Owner: …` / `Claude: …`
+/// lines, oldest first, cut from the front to at most `cap` characters.
+pub fn planning_notes(lines: &[(bool, String)], cap: usize) -> String {
+    let mut kept: Vec<String> = Vec::new();
+    let mut used = 0;
+    for (owner, text) in lines.iter().rev() {
+        let line = format!(
+            "{}: {}",
+            if *owner { "Owner" } else { "Claude" },
+            text.trim()
+        );
+        let n = line.chars().count() + usize::from(!kept.is_empty());
+        if used + n > cap {
+            break;
+        }
+        used += n;
+        kept.push(line);
+    }
+    kept.reverse();
+    kept.join("\n")
+}
+
+/// Open (or reuse) a Backlog ticket's planning chat. Returns its agent id.
+pub fn ticket_plan_open(eng: &TicketEngine, project: &str, id: u32) -> Result<String> {
+    let t = eng
+        .with_db(|db| db.ticket(project, id))?
+        .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+    if let Some(a) = eng.with_db(|db| db.plan_agent(project, id))? {
+        if eng.host().tab_alive(&a) {
+            return Ok(a);
+        }
+    }
+    require_backlog(&t)?;
+    let cwd = eng
+        .host()
+        .project_dir(project)
+        .ok_or_else(|| anyhow!("no folder for this project"))?;
+    let agent =
+        eng.host()
+            .create_planner_tab(project, &format!("Plan {}", t.label()), &cwd, &t.label())?;
+    // Recorded before the first prompt: the session's tools follow it.
+    eng.with_db(|db| db.set_plan_agent(project, id, &agent))?;
+    let cfg = eng.with_db(|db| super::config::load(db, project))?;
+    let v = super::effects::vars(&t, None, &cfg, "", "");
+    let text = super::prompt::render(super::prompt::DEFAULT_PLAN_PROMPT, &v);
+    eng.host().prompt(&agent, &text, &[])?;
+    Ok(agent)
+}

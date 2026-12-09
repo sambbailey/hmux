@@ -47,6 +47,18 @@ pub trait TicketHost: Send + Sync {
         cfg: &BoardConfig,
         parent: &str,
     ) -> anyhow::Result<String>;
+    /// Create a Backlog ticket's planning chat: a read-only ACP tab in the
+    /// project folder, kept out of the tab strip (`plan_of`). Returns its id.
+    fn create_planner_tab(
+        &self,
+        project: &str,
+        name: &str,
+        cwd: &Path,
+        ticket_label: &str,
+    ) -> anyhow::Result<String>;
+    /// The planning chat's conversation, oldest first: `(true, owner text)` or
+    /// `(false, Claude's text)`. Tool calls, thinking and the opening brief are left out.
+    fn chat_lines(&self, agent_id: &str) -> Vec<(bool, String)>;
     /// Send `text` with `files` (absolute paths; images go inline) attached.
     fn prompt(&self, agent_id: &str, text: &str, files: &[String]) -> anyhow::Result<()>;
     /// True while the agent is mid-turn (running, or waiting on a permission
@@ -216,6 +228,49 @@ impl<H: Host> TicketHost for AppTicketHost<H> {
         }
         AppSink(self.app.clone()).workspaces_changed();
         Ok(id)
+    }
+
+    fn create_planner_tab(
+        &self,
+        project: &str,
+        name: &str,
+        cwd: &Path,
+        ticket_label: &str,
+    ) -> anyhow::Result<String> {
+        let id = self.create_tab(project, name, cwd, StartPicks::default())?;
+        {
+            let state = self.state();
+            let mut store = lock(&state.store);
+            if let Some(info) = store
+                .agent_mut(&AgentId(id.clone()))
+                .and_then(|a| a.acp.as_mut())
+            {
+                info.plan_of = Some(ticket_label.to_string());
+                // The planner works in the project folder itself, not a ticket worktree.
+                info.worktree = None;
+            }
+            store.save()?;
+        }
+        AppSink(self.app.clone()).workspaces_changed();
+        Ok(id)
+    }
+
+    fn chat_lines(&self, agent_id: &str) -> Vec<(bool, String)> {
+        use crate::acp_runtime::Block;
+        let Ok(rt) = self.rt() else {
+            return Vec::new();
+        };
+        rt.blocks(agent_id, 0)
+            .into_iter()
+            .filter_map(|b| match b.block {
+                Block::Prompt { text } => Some((true, text)),
+                Block::Text { text } if b.parent.is_none() => Some((false, text)),
+                _ => None,
+            })
+            // The first prompt is hmux's brief to the planner, not the owner.
+            .skip_while(|(owner, _)| !*owner)
+            .skip(1)
+            .collect()
     }
 
     fn prompt(&self, agent_id: &str, text: &str, files: &[String]) -> anyhow::Result<()> {
