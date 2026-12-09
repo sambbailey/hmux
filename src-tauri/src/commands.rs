@@ -593,6 +593,26 @@ pub fn reveal_workspace(
     app.opener().reveal_item_in_dir(&path).map_err(err)
 }
 
+/// Open the project's `.hmux/commands.json` (created with an example when
+/// missing) in the default editor.
+#[tauri::command]
+pub fn edit_commands_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> CmdResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let root = lock(&state.store)
+        .workspace(&WorkspaceId(workspace_id.clone()))
+        .map(|w| w.path.clone())
+        .ok_or_else(|| format!("unknown workspace {workspace_id}"))?;
+    let path = hmux_runtime::project_commands::ensure_file(&root).map_err(err)?;
+    eventlog::log(format!("edit commands {workspace_id} {}", path.display()));
+    app.opener()
+        .open_path(path.to_string_lossy(), None::<&str>)
+        .map_err(err)
+}
+
 /// Open a link from a transcript in the default browser. Only web and mail links.
 #[tauri::command]
 pub fn open_url(app: AppHandle, url: String) -> CmdResult<()> {
@@ -742,6 +762,47 @@ pub fn set_model_choice(app: AppHandle, agent_id: String, choice: Option<String>
 #[tauri::command(async)]
 pub fn restart_agent(app: AppHandle, agent_id: String) -> CmdResult<()> {
     api::restart_agent(&TauriHost(app), api::AgentIdArgs { agent_id })
+}
+
+/// The project's saved commands (`.hmux/commands.json` + `.zed/tasks.json`).
+#[tauri::command]
+pub fn list_commands(
+    app: AppHandle,
+    workspace_id: String,
+) -> CmdResult<hmux_runtime::project_commands::Loaded> {
+    api::list_commands(&TauriHost(app), api::WorkspaceIdArgs { workspace_id })
+}
+
+/// Run a saved command in a Terminal tab named after it, or return its open tab.
+#[tauri::command(async)]
+pub fn run_command(
+    app: AppHandle,
+    workspace_id: String,
+    name: String,
+) -> CmdResult<api::RunCommandDto> {
+    api::run_command(&TauriHost(app), api::RunCommandArgs { workspace_id, name })
+}
+
+/// Append a command to the project's `.hmux/commands.json`.
+#[tauri::command]
+pub fn add_command(
+    app: AppHandle,
+    workspace_id: String,
+    name: String,
+    command: String,
+    cwd: Option<String>,
+    env: Option<Vec<(String, String)>>,
+) -> CmdResult<()> {
+    api::add_command(
+        &TauriHost(app),
+        api::AddCommandArgs {
+            workspace_id,
+            name,
+            command,
+            cwd,
+            env: env.unwrap_or_default(),
+        },
+    )
 }
 
 /// QA build only: the page reports a `qa.eval` result back.

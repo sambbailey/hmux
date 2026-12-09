@@ -18,6 +18,7 @@ mod tests {
         "updated_to_version",
         "open_url",
         "reveal_workspace",
+        "edit_commands_file",
         "qa_result",
         // A remote's banner, shown by this machine.
         "show_banner",
