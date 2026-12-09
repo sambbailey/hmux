@@ -1297,7 +1297,7 @@ export class MockHmuxApi implements Api {
     return {
       commands: [
         { name: 'api', line: 'cargo run', cwd: 'server', env: [['PORT', '8080']], source: 'hmux' },
-        { name: 'migrate', line: 'diesel migration run', env: [], source: 'hmux' },
+        { name: 'migrate database and seed fixtures', line: 'diesel migration run && cargo run --bin seed', env: [], source: 'hmux' },
         { name: 'web', line: "npm 'run' 'dev'", cwd: 'web', env: [], source: 'zed' },
         { name: 'test', line: "npm 'test'", env: [], source: 'zed' },
       ],
@@ -1312,7 +1312,11 @@ export class MockHmuxApi implements Api {
     if (stored) stored.runName = name;
     return { agent: { ...agent, runName: name }, created: true };
   }
-  async addCommand(): Promise<void> {}
+  /** Like the backend: a name already in the file is refused. */
+  async addCommand(workspaceId: string, name: string): Promise<void> {
+    const taken = (await this.listCommands(workspaceId)).commands.some((c) => c.source === 'hmux' && c.name === name.trim());
+    if (taken) throw `a command named ${name.trim()} already exists`;
+  }
   async editCommandsFile(): Promise<void> {}
   async restartAgent(agentId: string): Promise<void> {
     this.setStatus(agentId, 'idle', false);
