@@ -1721,11 +1721,15 @@ mod plan_steps {
         use crate::tickets::engine::StartOutcome;
         use crate::tickets::plan::ticket_plan_approve;
         let (eng, _fake, _wt, _d, first) = setup_fake(json!({"max_concurrent": 1}));
-        ready(&eng, first);
-        assert!(matches!(
-            ticket_plan_approve(&eng, P, first).unwrap(),
-            StartOutcome::Started
-        ));
+        // Occupy the only slot directly: a real start races its own async
+        // worktree effect, which can free the slot again.
+        eng.with_db(|db| {
+            db.transition(P, first, |t| {
+                t.state = TicketState::InProgress;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
         let id = eng.create(P, new_ticket("second")).unwrap().id;
         ready(&eng, id);
         let out = ticket_plan_approve(&eng, P, id).unwrap();
