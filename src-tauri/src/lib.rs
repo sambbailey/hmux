@@ -354,6 +354,7 @@ pub fn run() {
             ticket_cmds::ticket_update,
             ticket_cmds::ticket_plan_open,
             ticket_cmds::ticket_plan_undo,
+            ticket_cmds::ticket_plan_approve,
             ticket_cmds::ticket_ready,
             ticket_cmds::ticket_reorder,
             ticket_cmds::ticket_start,

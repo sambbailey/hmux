@@ -7,7 +7,7 @@ use anyhow::{anyhow, bail, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::engine::TicketEngine;
+use super::engine::{StartOutcome, TicketEngine};
 use super::{CreatedBy, NewTicket, PlanStep, StepStatus, Ticket, TicketKind, TicketState};
 use crate::acp_runtime::subagents::StartPicks;
 
@@ -18,6 +18,13 @@ fn require_backlog(t: &Ticket) -> Result<()> {
             "{} is {}; planning edits stop once a ticket leaves Backlog",
             t.label(),
             t.state.as_str()
+        );
+    }
+    // A queued ticket is still Backlog, but its plan is no longer the planner's.
+    if t.plan_approved_ms.is_some() {
+        bail!(
+            "{} has an approved plan; planning edits have stopped",
+            t.label()
         );
     }
     Ok(())
@@ -468,4 +475,63 @@ pub fn ticket_plan_open(eng: &TicketEngine, project: &str, id: u32) -> Result<St
     let text = super::prompt::render(super::prompt::DEFAULT_PLAN_PROMPT, &v);
     eng.host().prompt(&agent, &text, &[])?;
     Ok(agent)
+}
+
+/// Approve a Backlog ticket's plan and start it. An epic's steps are copied
+/// onto their sub-tasks (keeping the plan-wide step numbers) so each sub-task
+/// builds from its own steps. Returns what `ticket_start` returned.
+pub fn ticket_plan_approve(eng: &TicketEngine, project: &str, id: u32) -> Result<StartOutcome> {
+    let now = eng.host().now_ms();
+    let planner = eng.with_db(|db| {
+        let t = db
+            .ticket(project, id)?
+            .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+        require_backlog(&t)?;
+        if t.design.trim().is_empty() {
+            bail!("{} has no design yet", t.label());
+        }
+        if t.plan.is_empty() {
+            bail!("{} has no plan steps yet", t.label());
+        }
+        let kids = db.children(project, id)?;
+        for s in &t.plan {
+            if let Some(sub) = s.sub {
+                if !kids.iter().any(|k| k.id == sub) {
+                    bail!("step {}: sub-task T-{sub} no longer exists", s.n);
+                }
+            }
+        }
+        for k in &kids {
+            let own: Vec<PlanStep> = t
+                .plan
+                .iter()
+                .filter(|s| s.sub == Some(k.id))
+                .cloned()
+                .collect();
+            if own.is_empty() {
+                continue;
+            }
+            db.set_plan(project, k.id, &own)?;
+            db.transition(project, k.id, |k| {
+                k.plan_approved_ms = Some(now);
+                k.updated_ms = now;
+                Ok(vec![(
+                    "plan_approved".to_string(),
+                    json!({"steps": own.len()}),
+                )])
+            })?;
+        }
+        let steps = t.plan.len();
+        db.transition(project, id, |t| {
+            t.plan_approved_ms = Some(now);
+            t.updated_ms = now;
+            Ok(vec![("plan_approved".to_string(), json!({"steps": steps}))])
+        })?;
+        db.plan_agent(project, id)
+    })?;
+    eng.after(project);
+    if let Some(p) = planner {
+        eng.host().stop_agent(&p);
+    }
+    super::commands::ticket_start(eng, project, id)
 }

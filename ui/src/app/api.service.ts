@@ -1322,6 +1322,10 @@ export class HmuxApi {
   ticketPlanUndo(workspaceId: string, id: number, event: number): Promise<void> {
     return this.t.call<void>('ticket_plan_undo', { workspaceId, id, event });
   }
+  /** Approve the plan and start the ticket; resolves to the queue message when the board is full, else null. */
+  ticketPlanApprove(workspaceId: string, id: number): Promise<string | null> {
+    return this.t.call<string | null>('ticket_plan_approve', { workspaceId, id });
+  }
   ticketReorder(workspaceId: string, ids: number[]): Promise<void> {
     return this.t.call<void>('ticket_reorder', { workspaceId, ids });
   }

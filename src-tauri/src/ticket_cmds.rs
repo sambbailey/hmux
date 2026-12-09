@@ -61,6 +61,15 @@ pub fn ticket_plan_open(app: AppHandle, workspace_id: String, id: u32) -> Result
 }
 
 #[tauri::command(async)]
+pub fn ticket_plan_approve(
+    app: AppHandle,
+    workspace_id: String,
+    id: u32,
+) -> Result<Option<String>, String> {
+    api::ticket_plan_approve(&TauriHost(app), api::TicketArgs { workspace_id, id })
+}
+
+#[tauri::command(async)]
 pub fn ticket_plan_undo(
     app: AppHandle,
     workspace_id: String,
