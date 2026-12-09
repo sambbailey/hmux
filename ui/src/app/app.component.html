@@ -479,7 +479,9 @@
     }
     @if (gitOpen() && gitAvailable() && workspace(); as gw) {
       @for (k of [gw.id]; track k) {
-        <hmx-git-view [workspaceId]="k" [refresh]="gitTick()" [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null" (closed)="closeGit()" (changed)="gitTick.set(gitTick() + 1)" (openTicket)="openTicket(k, $event)" />
+        @defer (on immediate) {
+          <hmx-git-view [workspaceId]="k" [refresh]="gitTick()" [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null" (closed)="closeGit()" (changed)="gitTick.set(gitTick() + 1)" (openTicket)="openTicket(k, $event)" />
+        }
       }
     }
     @if (ticketTabOpen() !== null && workspace(); as tw) {
@@ -508,7 +510,9 @@
       />
     }
     @if (usageHistoryOpen()) {
-      <hmx-usage-history (close)="closeUsageHistory()" />
+      @defer (on immediate) {
+        <hmx-usage-history (close)="closeUsageHistory()" />
+      }
     }
   </main>
   @if (paletteOpen()) {
@@ -516,7 +520,9 @@
       @if (paletteCapture() && workspace(); as w) {
         @let d = boardSvc.draft(w.id);
         @if (d.mode === 'plan') {
-          <hmx-plan-dialog [workspaceId]="w.id" [workspaceName]="w.name" (closed)="closePalette()" (approved)="capturePlanned(w.id, $event)" />
+          @defer (on immediate) {
+            <hmx-plan-dialog [workspaceId]="w.id" [workspaceName]="w.name" (closed)="closePalette()" (approved)="capturePlanned(w.id, $event)" />
+          }
         } @else {
         <hmx-ticket-draft (keydown.meta.e)="boardSvc.patchDraft(w.id, { mode: 'plan' })"
           [title]="d.title" (titleChange)="boardSvc.patchDraft(w.id, { title: $event })"

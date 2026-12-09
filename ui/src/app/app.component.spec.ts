@@ -20,6 +20,13 @@ import { NOTIFICATIONS_KEY, NotificationCenter } from './notifications.service';
 import { WorkspaceStore } from './workspace-store';
 
 // The notification center persists to localStorage; start each test empty.
+// The app template lazy-loads some views with @defer, which leaves AppComponent
+// with async metadata; resolve it once so every sync setup() below can create it.
+beforeAll(async () => {
+  TestBed.configureTestingModule({ imports: [AppComponent] });
+  await TestBed.compileComponents();
+  TestBed.resetTestingModule();
+});
 beforeEach(() => localStorage.removeItem(NOTIFICATIONS_KEY));
 
 @Component({ selector: 'hmx-terminal-pane', template: '' })
