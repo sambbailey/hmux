@@ -264,7 +264,7 @@ fn ticket_dto(
         parent_id: t.parent_id,
         subtask_ids: Vec::new(),
         subtasks_merged: 0,
-        subtask_index: None,
+        subtask_index: t.sub_no,
     }
 }
 
@@ -286,16 +286,8 @@ fn family(db: &Db, t: &Ticket) -> Result<Family> {
             subtask_index: None,
         });
     }
-    let subtask_index = match t.parent_id {
-        Some(p) => db
-            .children(&t.project_id, p)?
-            .iter()
-            .position(|k| k.id == t.id)
-            .map(|i| i as u32 + 1),
-        None => None,
-    };
     Ok(Family {
-        subtask_index,
+        subtask_index: t.sub_no,
         ..Family::default()
     })
 }
@@ -583,7 +575,8 @@ pub fn ticket_update(
         db.transition(project, id, |t| {
             if t.state != TicketState::Backlog {
                 bail!(
-                    "T-{id} is {}; only backlog tickets can be edited",
+                    "{} is {}; only backlog tickets can be edited",
+                    t.label(),
                     t.state.as_str()
                 );
             }
@@ -622,7 +615,7 @@ pub fn ticket_ready(eng: &TicketEngine, project: &str, id: u32) -> Result<()> {
     eng.with_db(|db| {
         db.transition(project, id, |t| {
             if t.state != TicketState::Backlog || !t.proposed {
-                bail!("T-{id} is not a draft");
+                bail!("{} is not a draft", t.label());
             }
             t.proposed = false;
             t.updated_ms = now;

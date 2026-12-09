@@ -18,7 +18,7 @@ use super::machine::{block_kind, BLOCK_ASK};
 use super::{CreatedBy, NewTicket, Ticket, TicketKind, TicketState};
 use crate::eventlog;
 
-const ID_HELP: &str = "give the ticket number, e.g. 4 or T-4";
+const ID_HELP: &str = "give the ticket number, e.g. 4 or T-4 (a sub-task: T-18.1)";
 const APPROVE_TEXT: &str = "Use board_approve to approve and merge a ticket in Review.";
 const REVIEW_TEXT: &str =
     "A ticket reaches Review when its agent submits; it cannot be moved there.";
@@ -46,6 +46,31 @@ pub(crate) fn parse_id(v: Option<&Value>) -> Result<u32, String> {
     n.filter(|n| *n > 0)
         .and_then(|n| u32::try_from(n).ok())
         .ok_or_else(|| ID_HELP.to_string())
+}
+
+/// A ticket named by number (`4`, `"T-4"`) or, for a sub-task, by its epic and
+/// sub-task number (`"T-18.1"`, `"18.1"`).
+#[derive(Debug, PartialEq)]
+pub(crate) enum TicketRef {
+    Id(u32),
+    Sub(u32, u32),
+}
+
+pub(crate) fn parse_ref(v: Option<&Value>) -> Result<TicketRef, String> {
+    if let Some(Value::String(s)) = v {
+        let s = s.trim();
+        let s = s
+            .strip_prefix("T-")
+            .or_else(|| s.strip_prefix("t-"))
+            .unwrap_or(s);
+        if let Some((p, n)) = s.split_once('.') {
+            return match (p.parse::<u32>(), n.parse::<u32>()) {
+                (Ok(p), Ok(n)) if p > 0 && n > 0 => Ok(TicketRef::Sub(p, n)),
+                _ => Err(ID_HELP.to_string()),
+            };
+        }
+    }
+    parse_id(v).map(TicketRef::Id)
 }
 
 fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
@@ -107,8 +132,16 @@ fn flags(t: &TicketDto) -> Vec<String> {
     f
 }
 
+/// `T-18.1` for a sub-task, else `T-<id>`.
+pub(super) fn ticket_label(t: &TicketDto) -> String {
+    match (t.parent_id, t.subtask_index) {
+        (Some(p), Some(n)) => format!("T-{p}.{n}"),
+        _ => format!("T-{}", t.id),
+    }
+}
+
 fn ticket_line(t: &TicketDto) -> String {
-    let mut line = format!("T-{} [{}] {}", t.id, state_tag(t), t.title);
+    let mut line = format!("{} [{}] {}", ticket_label(t), state_tag(t), t.title);
     if let Some(p) = t.progress.as_deref().filter(|p| !p.trim().is_empty()) {
         line.push_str(&format!(" ({})", p.trim()));
     }
@@ -137,7 +170,7 @@ impl TicketEngine {
         tool: &str,
         args: &Value,
     ) -> Result<String, String> {
-        let id = || parse_id(args.get("id"));
+        let id = || self.resolve_ref(project, parse_ref(args.get("id"))?);
         let res = match tool {
             "board_list" => self.board_list(project),
             "board_get" => id().and_then(|id| self.board_get(project, id)),
@@ -160,7 +193,7 @@ impl TicketEngine {
                     opt(args, "description"),
                     opt(args, "acceptance"),
                 )
-                .map(|()| format!("Updated T-{id}."))
+                .map(|()| format!("Updated {}.", self.label_of(project, id)))
                 .map_err(err)
             }),
             "board_reorder" => self.board_reorder(project, args),
@@ -192,7 +225,8 @@ impl TicketEngine {
                 };
                 if !ok {
                     return Err(format!(
-                        "T-{id} is {}; it cannot move to {}.",
+                        "{} is {}; it cannot move to {}.",
+                        t.label(),
                         t.state.as_str(),
                         to.as_str()
                     ));
@@ -217,13 +251,15 @@ impl TicketEngine {
                 let t = self.ticket_exists(project, id)?;
                 if t.state != TicketState::Review {
                     return Err(format!(
-                        "T-{id} is {}; only a ticket in Review can be approved.",
+                        "{} is {}; only a ticket in Review can be approved.",
+                        t.label(),
                         t.state.as_str()
                     ));
                 }
                 if let Some(sub) = t.sub_status.as_deref() {
                     return Err(format!(
-                        "T-{id} is busy ({sub}); wait for it to finish, then approve it. While the reviewer runs it decides first: it sends the ticket back, or passes it (and merges it itself when auto-merge is on)."
+                        "{} is busy ({sub}); wait for it to finish, then approve it. While the reviewer runs it decides first: it sends the ticket back, or passes it (and merges it itself when auto-merge is on).",
+                        t.label()
                     ));
                 }
                 self.board_ask(agent_id, project, id, ConfirmAction::Approve)
@@ -307,7 +343,12 @@ impl TicketEngine {
     fn board_get(&self, project: &str, id: u32) -> Result<String, String> {
         let d = commands::ticket_detail(self, project, id).map_err(err)?;
         let t = &d.ticket;
-        let mut out = format!("T-{}: {}\nState: {}\n", t.id, t.title, state_tag(t));
+        let mut out = format!(
+            "{}: {}\nState: {}\n",
+            ticket_label(t),
+            t.title,
+            state_tag(t)
+        );
         let f = flags(t);
         if !f.is_empty() {
             out.push_str(&format!("Flags: {}\n", f.join(", ")));
@@ -415,9 +456,9 @@ impl TicketEngine {
             .map_err(err)?;
         let backlog = column_name(&cfg.columns, TicketState::Backlog);
         Ok(if t.proposed {
-            format!("Created T-{} in {backlog}. It is parked (proposed) until the user starts it or you call board_start.", t.id)
+            format!("Created {} in {backlog}. It is parked (proposed) until the user starts it or you call board_start.", t.label())
         } else {
-            format!("Created T-{} in {backlog}. It starts on its own when a slot is free (auto-start); no board_start needed.", t.id)
+            format!("Created {} in {backlog}. It starts on its own when a slot is free (auto-start); no board_start needed.", t.label())
         })
     }
 
@@ -455,7 +496,7 @@ impl TicketEngine {
             .ok_or_else(|| "ids must be a list of ticket numbers".to_string())?;
         let ids = ids
             .iter()
-            .map(|v| parse_id(Some(v)))
+            .map(|v| self.resolve_ref(project, parse_ref(Some(v))?))
             .collect::<Result<Vec<u32>, String>>()?;
         commands::ticket_reorder(self, project, &ids).map_err(err)?;
         let order: Vec<String> = self
@@ -463,7 +504,7 @@ impl TicketEngine {
             .map_err(err)?
             .iter()
             .filter(|t| t.state == TicketState::Backlog)
-            .map(|t| format!("T-{}", t.id))
+            .map(|t| t.label())
             .collect();
         Ok(format!(
             "Backlog order: {}",
@@ -484,10 +525,31 @@ impl TicketEngine {
         let asking = t.state == TicketState::Blocked
             && t.blocked_reason.as_deref().map(block_kind) == Some(BLOCK_ASK);
         if !asking {
-            return Err(format!("T-{id} is not waiting on a question."));
+            return Err(format!("{} is not waiting on a question.", t.label()));
         }
         commands::ticket_answer(self, project, id, text).map_err(err)?;
-        Ok(format!("Answered T-{id}."))
+        Ok(format!("Answered {}.", t.label()))
+    }
+
+    /// The ticket id a reference names in `project`. A dotted `T-18.1` is the
+    /// sub-task numbered 1 under epic 18.
+    pub(crate) fn resolve_ref(&self, project: &str, r: TicketRef) -> Result<u32, String> {
+        match r {
+            TicketRef::Id(id) => Ok(id),
+            TicketRef::Sub(p, n) => self
+                .with_db(|db| db.subtask(project, p, n))
+                .map_err(err)?
+                .map(|t| t.id)
+                .ok_or_else(|| format!("There is no T-{p}.{n} on this board.")),
+        }
+    }
+
+    /// How a ticket is named to the owner and agents: `T-18.1` or `T-4`.
+    pub(crate) fn label_of(&self, project: &str, id: u32) -> String {
+        self.with_db(|db| db.ticket(project, id))
+            .ok()
+            .flatten()
+            .map_or_else(|| format!("T-{id}"), |t| t.label())
     }
 
     fn ticket_exists(&self, project: &str, id: u32) -> Result<Ticket, String> {
@@ -500,7 +562,7 @@ impl TicketEngine {
     /// each unmerged sub-task's (merged ones are already in the epic branch).
     pub(super) fn reset_prompt(&self, project: &str, id: u32, ticket: &super::Ticket) -> String {
         if ticket.kind != super::TicketKind::Epic {
-            return format!("Reset T-{id}?");
+            return format!("Reset {}?", ticket.label());
         }
         let branches = self
             .with_db(|db| {
@@ -518,7 +580,7 @@ impl TicketEngine {
                 let redone: Vec<String> = kids
                     .iter()
                     .filter(|k| k.state == super::TicketState::Done)
-                    .map(|k| format!("T-{}", k.id))
+                    .map(|k| k.label())
                     .collect();
                 Ok::<_, anyhow::Error>((out, redone))
             })
@@ -546,11 +608,12 @@ impl TicketEngine {
         action: ConfirmAction,
     ) -> Result<String, String> {
         let ticket = self.ticket_exists(project, id)?;
+        let lbl = ticket.label();
         let cfg = self.with_db(|db| config::load(db, project)).map_err(err)?;
         // Auto mode gives chat agents full control of the board: no Allow needed.
         if cfg.agent_ticket_mode == AgentTicketMode::Auto {
             eventlog::log(format!(
-                "board confirm skipped {agent_id} T-{id} {} (auto mode)",
+                "board confirm skipped {agent_id} {lbl} {} (auto mode)",
                 action.kind()
             ));
             return self.board_do(project, id, action).map_err(err);
@@ -564,15 +627,15 @@ impl TicketEngine {
             wait = w;
         }
         let body = match &action {
-            ConfirmAction::Start => format!("Start T-{id}?"),
-            ConfirmAction::Resume { .. } => format!("Resume T-{id}?"),
+            ConfirmAction::Start => format!("Start {lbl}?"),
+            ConfirmAction::Resume { .. } => format!("Resume {lbl}?"),
             ConfirmAction::Move { to } => {
-                format!("Move T-{id} to {}?", column_name(&cfg.columns, *to))
+                format!("Move {lbl} to {}?", column_name(&cfg.columns, *to))
             }
-            ConfirmAction::SendBack { .. } => format!("Send T-{id} back?"),
-            ConfirmAction::Approve => format!("Approve and merge T-{id}?"),
+            ConfirmAction::SendBack { .. } => format!("Send {lbl} back?"),
+            ConfirmAction::Approve => format!("Approve and merge {lbl}?"),
             ConfirmAction::Reset => self.reset_prompt(project, id, &ticket),
-            ConfirmAction::Delete => format!("Delete T-{id}?"),
+            ConfirmAction::Delete => format!("Delete {lbl}?"),
         };
         let kind = action.kind();
         let verb = action.verb();
@@ -598,11 +661,11 @@ impl TicketEngine {
             confirms.wait(cid, wait)
         };
         eventlog::log(format!(
-            "board confirm {cid} {agent_id} T-{id} {kind} -> {decision:?}"
+            "board confirm {cid} {agent_id} {lbl} {kind} -> {decision:?}"
         ));
         match decision {
             Decision::Allow => self.board_do(project, id, action).map_err(err),
-            Decision::Deny => Err(format!("The user denied {verb} T-{id}. Do not retry; ask them in chat if you need to.")),
+            Decision::Deny => Err(format!("The user denied {verb} {lbl}. Do not retry; ask them in chat if you need to.")),
             Decision::TimedOut => Err(format!(
                 "No answer from the user within {}; nothing was changed. Ask them in chat before trying again.",
                 duration_text(secs)
@@ -612,27 +675,28 @@ impl TicketEngine {
     }
 
     fn board_do(&self, project: &str, id: u32, action: ConfirmAction) -> Result<String> {
+        let lbl = self.label_of(project, id);
         Ok(match action {
             ConfirmAction::Start => match commands::ticket_start(self, project, id)? {
-                StartOutcome::Started => format!("Started T-{id}."),
-                StartOutcome::Queued(m) => format!("T-{id} queued: {m}."),
+                StartOutcome::Started => format!("Started {lbl}."),
+                StartOutcome::Queued(m) => format!("{lbl} queued: {m}."),
             },
             ConfirmAction::Resume { note } => {
                 commands::ticket_resume(self, project, id, note)?;
-                format!("Resumed T-{id}.")
+                format!("Resumed {lbl}.")
             }
             ConfirmAction::Move { to } => {
                 // Backlog is a reset; In Progress starts a Backlog ticket or
                 // resumes a blocked one (the state may have moved meanwhile).
                 let state = self
                     .with_db(|db| db.ticket(project, id))?
-                    .ok_or_else(|| anyhow!("no ticket T-{id}"))?
+                    .ok_or_else(|| anyhow!("no ticket {lbl}"))?
                     .state;
                 match (to, state) {
                     (TicketState::InProgress, TicketState::Backlog) => {
                         if let StartOutcome::Queued(m) = commands::ticket_start(self, project, id)?
                         {
-                            return Ok(format!("T-{id} queued: {m}."));
+                            return Ok(format!("{lbl} queued: {m}."));
                         }
                     }
                     (TicketState::InProgress, _) => {
@@ -644,23 +708,23 @@ impl TicketEngine {
                     .with_db(|db| config::load(db, project))
                     .map(|c| c.columns)
                     .unwrap_or_default();
-                format!("Moved T-{id} to {}.", column_name(&cols, to))
+                format!("Moved {lbl} to {}.", column_name(&cols, to))
             }
             ConfirmAction::SendBack { notes } => {
                 commands::ticket_send_back(self, project, id, &notes)?;
-                format!("Sent T-{id} back with your notes.")
+                format!("Sent {lbl} back with your notes.")
             }
             ConfirmAction::Approve => {
                 commands::ticket_approve(self, project, id)?;
-                format!("Approved T-{id}; merging.")
+                format!("Approved {lbl}; merging.")
             }
             ConfirmAction::Reset => {
                 commands::ticket_reset(self, project, id)?;
-                format!("Reset T-{id} to Backlog.")
+                format!("Reset {lbl} to Backlog.")
             }
             ConfirmAction::Delete => {
                 commands::ticket_delete(self, project, id)?;
-                format!("Deleted T-{id}.")
+                format!("Deleted {lbl}.")
             }
         })
     }

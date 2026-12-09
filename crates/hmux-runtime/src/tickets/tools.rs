@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 
+use super::board_tools::TicketRef;
 use super::config::AgentTicketMode;
 use super::engine::{lock, snapshot, AskSlot, TicketEngine};
 use super::git;
@@ -27,20 +28,9 @@ fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
     args.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// A ticket number given as `"T-3"`, `"3"` or `3`.
-fn ticket_ref(v: Option<&Value>) -> Option<u32> {
-    match v? {
-        Value::Number(n) => n.as_u64().and_then(|n| u32::try_from(n).ok()),
-        Value::String(s) => {
-            let s = s.trim();
-            s.strip_prefix("T-")
-                .or_else(|| s.strip_prefix("t-"))
-                .unwrap_or(s)
-                .parse()
-                .ok()
-        }
-        _ => None,
-    }
+/// A ticket given as `"T-3"`, `"3"` or `3`, or a sub-task as `"T-18.1"` / `"18.1"`.
+fn ticket_ref(v: Option<&Value>) -> Option<TicketRef> {
+    super::board_tools::parse_ref(v).ok()
 }
 
 fn busy_checking(t: &super::Ticket) -> bool {
@@ -151,14 +141,24 @@ impl TicketEngine {
     }
 
     /// Sub-task `n` of the epic `run` leads, or why it is not one.
-    fn child_of(&self, run: &Run, n: Option<u32>) -> Result<Ticket, String> {
+    fn child_of(&self, run: &Run, r: Option<TicketRef>) -> Result<Ticket, String> {
         let not_child = |n: String| format!("{n} is not a sub-task of this epic");
-        let Some(n) = n else {
-            return Err("give the sub-task as \"T-n\"".into());
+        let Some(r) = r else {
+            return Err("give the sub-task as \"T-18.1\"".into());
         };
-        match self.with_db(|db| db.ticket(&run.project_id, n)) {
+        let (found, name) = match r {
+            TicketRef::Id(n) => (
+                self.with_db(|db| db.ticket(&run.project_id, n)),
+                format!("T-{n}"),
+            ),
+            TicketRef::Sub(p, n) => (
+                self.with_db(|db| db.subtask(&run.project_id, p, n)),
+                format!("T-{p}.{n}"),
+            ),
+        };
+        match found {
             Ok(Some(t)) if t.parent_id == Some(run.ticket_id) => Ok(t),
-            Ok(_) => Err(not_child(format!("T-{n}"))),
+            Ok(_) => Err(not_child(name)),
             Err(e) => Err(e.to_string()),
         }
     }
@@ -172,6 +172,7 @@ impl TicketEngine {
         }
         let sub = self.child_of(run, ticket_ref(args.get("subtask")))?;
         let n = sub.id;
+        let lbl = sub.label();
         let (project, text) = (run.project_id.as_str(), arg(args, "text").trim());
         match tool {
             "epic_merge" => self.epic_merge(run, &sub),
@@ -183,7 +184,7 @@ impl TicketEngine {
                 let sub_run = self
                     .with_db(|db| db.active_run(project, n))
                     .map_err(|e| e.to_string())?
-                    .ok_or_else(|| format!("T-{n} has no running agent"))?;
+                    .ok_or_else(|| format!("{lbl} has no running agent"))?;
                 self.host()
                     .prompt(
                         &sub_run.agent_id,
@@ -191,7 +192,7 @@ impl TicketEngine {
                         &[],
                     )
                     .map_err(|e| e.to_string())?;
-                Ok(format!("Sent to T-{n}."))
+                Ok(format!("Sent to {lbl}."))
             }
             "epic_answer" => {
                 if text.is_empty() {
@@ -200,10 +201,10 @@ impl TicketEngine {
                 let asking = sub.state == TicketState::Blocked
                     && sub.blocked_reason.as_deref().map(block_kind) == Some(BLOCK_ASK);
                 if !asking {
-                    return Err(format!("T-{n} has no open question"));
+                    return Err(format!("{lbl} has no open question"));
                 }
                 self.answer(project, n, text).map_err(|e| e.to_string())?;
-                Ok(format!("Answered T-{n}."))
+                Ok(format!("Answered {lbl}."))
             }
             other => Err(format!("unknown tool {other}")),
         }
@@ -222,8 +223,8 @@ impl TicketEngine {
                 .map(|s| format!("/{s}"))
                 .unwrap_or_default();
             out.push_str(&format!(
-                "T-{} {}{status} {}\n",
-                t.id,
+                "{} {}{status} {}\n",
+                t.label(),
                 t.state.as_str(),
                 t.title
             ));
@@ -235,8 +236,9 @@ impl TicketEngine {
     /// Merge a ready sub-task into the epic branch and wait for the outcome.
     fn epic_merge(&self, run: &Run, sub: &Ticket) -> Result<String, String> {
         let (project, n) = (run.project_id.as_str(), sub.id);
+        let lbl = sub.label();
         if sub.state != TicketState::Review || sub.sub_status.as_deref() != Some(SUB_READY) {
-            return Err(format!("T-{n} is not ready to merge"));
+            return Err(format!("{lbl} is not ready to merge"));
         }
         let before = self
             .with_db(|db| db.events(project, n))
@@ -283,44 +285,45 @@ impl TicketEngine {
                 .to_string()
         };
         Ok(match (t.state, t.sub_status.as_deref()) {
-            (TicketState::Done, _) => format!("Merged T-{n}."),
+            (TicketState::Done, _) => format!("Merged {lbl}."),
             (TicketState::Review, Some(SUB_CONFLICT)) => format!(
-                "Merge conflict in {}. The merge is in progress in your worktree: resolve the files, commit the merge, then call epic_merge_resolved for T-{n}.",
+                "Merge conflict in {}. The merge is in progress in your worktree: resolve the files, commit the merge, then call epic_merge_resolved for {lbl}.",
                 latest("merge_conflict")
             ),
             (TicketState::Review, Some(SUB_READY)) => {
-                epic_merge_blocked(n, &latest("merge_error"))
+                epic_merge_blocked(&lbl, &latest("merge_error"))
             }
             (TicketState::Blocked, _) => format!(
-                "T-{n} is blocked: {}",
+                "{lbl} is blocked: {}",
                 t.blocked_reason.unwrap_or_default()
             ),
-            (other, _) => format!("T-{n} is now {}.", other.as_str()),
+            (other, _) => format!("{lbl} is now {}.", other.as_str()),
         })
     }
 
     /// The lead resolved a sub-task's conflict in its worktree: finish the merge.
     fn epic_merge_resolved(&self, run: &Run, sub: &Ticket) -> Result<String, String> {
         let (project, n) = (run.project_id.as_str(), sub.id);
+        let lbl = sub.label();
         if sub.state != TicketState::Review || sub.sub_status.as_deref() != Some(SUB_CONFLICT) {
-            return Err(format!("T-{n} is not in conflict"));
+            return Err(format!("{lbl} is not in conflict"));
         }
         let sub_run = self
             .with_db(|db| db.active_run(project, n))
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("T-{n} has no run"))?;
+            .ok_or_else(|| format!("{lbl} has no run"))?;
         match git::merge_pending(&run.worktree_path, &run.branch, &sub_run.branch) {
             Ok(None) => {}
             Ok(Some(left)) => {
                 return Err(format!(
-                    "The merge of T-{n} is not finished: {left}. Resolve and commit, then call epic_merge_resolved again."
+                    "The merge of {lbl} is not finished: {left}. Resolve and commit, then call epic_merge_resolved again."
                 ))
             }
             Err(e) => return Err(format!("cannot read your worktree: {e:#}")),
         }
         self.input(project, n, Input::MergeOk)
             .map_err(|e| e.to_string())?;
-        Ok(format!("Merged T-{n}."))
+        Ok(format!("Merged {lbl}."))
     }
 
     fn epic_add_subtask(&self, run: &Run, args: &Value) -> Result<String, String> {
@@ -370,11 +373,11 @@ impl TicketEngine {
             )?;
             r.created_count += 1;
             db.update_run(&r)?;
-            Ok::<_, anyhow::Error>(Ok(t.id))
+            Ok::<_, anyhow::Error>(Ok(t.label()))
         });
-        let n = created.map_err(|e| e.to_string())??;
+        let label = created.map_err(|e| e.to_string())??;
         self.after(project);
-        Ok(format!("T-{n}"))
+        Ok(label)
     }
 
     /// The run of the ticket `agent_id` is reviewing right now. A tab that is
@@ -485,8 +488,8 @@ impl TicketEngine {
             });
             if let Some(d) = dup {
                 return Ok(Err(format!(
-                    "Skipped: T-{} already tracks that. Nothing was created.",
-                    d.id
+                    "Skipped: {} already tracks that. Nothing was created.",
+                    d.label()
                 )));
             }
             // Raised while reviewing an epic: a proposed child of that epic.
@@ -515,13 +518,13 @@ impl TicketEngine {
             db.transition(project, id, |_| {
                 Ok(vec![("review_raised".to_string(), json!({"ticket": t.id}))])
             })?;
-            Ok::<_, anyhow::Error>(Ok(t.id))
+            Ok::<_, anyhow::Error>(Ok(t.label()))
         });
         match raised.map_err(|e| e.to_string())? {
             Ok(n) => {
                 self.after(project);
                 Ok(format!(
-                    "Raised T-{n}. It is parked in the backlog for the owner. Your verdict is still needed."
+                    "Raised {n}. It is parked in the backlog for the owner. Your verdict is still needed."
                 ))
             }
             Err(skipped) => Ok(skipped),
@@ -534,7 +537,7 @@ impl TicketEngine {
             .map_err(|e| e.to_string())?;
         let cfg = snapshot(run).unwrap_or_default();
         let t = &d.ticket;
-        let mut out = format!("T-{}: {}\n", t.id, t.title);
+        let mut out = format!("{}: {}\n", t.label(), t.title);
         out.push_str(&format!("Branch: {}\n", run.branch));
         out.push_str(&format!(
             "Base branch: {}\n",
@@ -977,13 +980,13 @@ impl TicketTools for TicketEngine {
 }
 
 /// What the lead hears when its `epic_merge` left the sub-task unmerged.
-fn epic_merge_blocked(n: u32, why: &str) -> String {
+fn epic_merge_blocked(label: &str, why: &str) -> String {
     let why = if why.is_empty() {
         "no reason was recorded; check git status in your worktree"
     } else {
         why
     };
-    format!("Not merged: {why}. Fix that, then call epic_merge for T-{n} again.")
+    format!("Not merged: {why}. Fix that, then call epic_merge for {label} again.")
 }
 
 #[cfg(test)]

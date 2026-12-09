@@ -349,8 +349,8 @@ impl TicketEngine {
                         && k.sub_status.as_deref() != Some(machine::SUB_CONFLICT)
                 }) {
                     return Err(anyhow!(
-                        "T-{} is {}; wait for it to finish before resetting T-{id}",
-                        k.id,
+                        "{} is {}; wait for it to finish before resetting T-{id}",
+                        k.label(),
                         k.sub_status.as_deref().unwrap_or("busy")
                     ));
                 }
@@ -888,7 +888,8 @@ impl TicketEngine {
                 .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
             if t.sub_status.as_deref() == Some(machine::SUB_CONFLICT) {
                 return Err(anyhow!(
-                    "T-{id} is waiting on the lead to resolve a merge; reset it first"
+                    "{} is waiting on the lead to resolve a merge; reset it first",
+                    t.label()
                 ));
             }
             if machine::busy(&t) {

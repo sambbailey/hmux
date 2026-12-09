@@ -134,7 +134,7 @@ impl TicketEngine {
         if !self.host().tab_alive(&lead.agent_id) {
             return;
         }
-        let subtask = ("subtask".to_string(), format!("T-{} {}", t.id, t.title));
+        let subtask = ("subtask".to_string(), format!("{} {}", t.label(), t.title));
         let effect = if t.sub_status.as_deref() == Some(SUB_CONFLICT) {
             Effect::TellLead {
                 template: "epic_conflict_prompt".into(),

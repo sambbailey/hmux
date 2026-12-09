@@ -95,7 +95,7 @@ impl TicketEngine {
             return Ok(());
         };
         let cwd = self.run_cwd(project, &run);
-        let name = format!("T-{id} review");
+        let name = format!("{} review", ticket.label());
         let agent = match self
             .host()
             .create_reviewer_tab(project, &name, &cwd, &cfg, &run.agent_id)

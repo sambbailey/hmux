@@ -107,6 +107,23 @@ ALTER TABLE tickets ADD COLUMN kind TEXT NOT NULL DEFAULT 'task';
 ALTER TABLE tickets ADD COLUMN parent_id INTEGER;
 ALTER TABLE ticket_runs ADD COLUMN conflict_attempts INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+ALTER TABLE tickets ADD COLUMN sub_no INTEGER;
+UPDATE tickets SET sub_no = (
+    SELECT COUNT(*) FROM tickets s
+    WHERE s.project_id = tickets.project_id AND s.parent_id = tickets.parent_id
+      AND s.id <= tickets.id
+) WHERE parent_id IS NOT NULL;
+CREATE TABLE subtask_counters (
+    project_id TEXT NOT NULL,
+    parent_id  INTEGER NOT NULL,
+    next_no    INTEGER NOT NULL,
+    PRIMARY KEY (project_id, parent_id)
+);
+INSERT INTO subtask_counters (project_id, parent_id, next_no)
+    SELECT project_id, parent_id, MAX(sub_no) + 1 FROM tickets
+    WHERE parent_id IS NOT NULL GROUP BY project_id, parent_id;
+"#,
 ];
 
 /// `board_config.project_id` value for the global defaults row.
@@ -114,7 +131,7 @@ const GLOBAL_CONFIG_KEY: &str = "";
 
 const TICKET_COLS: &str = "project_id, id, title, description, acceptance, state, sub_status, \
      position, blocked_reason, created_by, proposed, progress, behind_base, created_ms, updated_ms, screenshots, \
-     base_conflicts, starts_after, rebase_status, rebase_at, kind, parent_id";
+     base_conflicts, starts_after, rebase_status, rebase_at, kind, parent_id, sub_no";
 
 const RUN_COLS: &str = "id, ticket_id, project_id, agent_id, branch, worktree_path, base_sha, \
      config_json, started_ms, ended_ms, outcome, nudges, check_failures, created_count, \
@@ -162,6 +179,7 @@ fn row_ticket(r: &Row) -> rusqlite::Result<Ticket> {
         rebase_at: r.get(19)?,
         kind: TicketKind::parse(&kind).ok_or_else(|| bad("kind", &kind))?,
         parent_id: r.get(21)?,
+        sub_no: r.get(22)?,
     })
 }
 
@@ -312,11 +330,23 @@ impl Db {
             [project],
             |r| r.get(0),
         )?;
+        // Stable per-epic sub-task number (the `.n` of `T-18.n`); a counter
+        // so a deleted sub-task's number is never handed out again.
+        let sub_no: Option<u32> = match t.parent_id {
+            Some(parent) => Some(tx.query_row(
+                "INSERT INTO subtask_counters (project_id, parent_id, next_no) VALUES (?1, ?2, 2) \
+                 ON CONFLICT(project_id, parent_id) DO UPDATE SET next_no = next_no + 1 \
+                 RETURNING next_no - 1",
+                params![project, parent],
+                |r| r.get(0),
+            )?),
+            None => None,
+        };
         tx.execute(
             "INSERT INTO tickets (project_id, id, title, description, acceptance, state, \
              sub_status, position, blocked_reason, created_by, proposed, progress, behind_base, \
-             created_ms, updated_ms, screenshots, starts_after, kind, parent_id) \
-             VALUES (?1, ?2, ?3, ?4, ?5, 'backlog', NULL, ?6, NULL, ?7, ?8, NULL, 0, ?9, ?9, ?10, ?11, ?12, ?13)",
+             created_ms, updated_ms, screenshots, starts_after, kind, parent_id, sub_no) \
+             VALUES (?1, ?2, ?3, ?4, ?5, 'backlog', NULL, ?6, NULL, ?7, ?8, NULL, 0, ?9, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 project,
                 id,
@@ -330,7 +360,8 @@ impl Db {
                 serde_json::to_string(&t.screenshots)?,
                 t.starts_after,
                 t.kind.as_str(),
-                t.parent_id
+                t.parent_id,
+                sub_no
             ],
         )?;
         insert_event(
@@ -430,6 +461,21 @@ impl Db {
         ))?;
         let rows = stmt.query_map([project], row_ticket)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Sub-task number `no` of epic `parent`, as in `T-18.1`.
+    pub fn subtask(&self, project: &str, parent: u32, no: u32) -> Result<Option<Ticket>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {TICKET_COLS} FROM tickets \
+                     WHERE project_id = ?1 AND parent_id = ?2 AND sub_no = ?3"
+                ),
+                params![project, parent, no],
+                row_ticket,
+            )
+            .optional()?)
     }
 
     /// Sub-tasks of an epic (archived ones included), in id order.
@@ -1063,6 +1109,80 @@ mod tests {
         assert!(kids.iter().all(|t| t.parent_id == Some(1)));
         assert_eq!(db.ticket("A", 1).unwrap().unwrap().kind, TicketKind::Epic);
         assert!(db.children("A", 2).unwrap().is_empty());
+    }
+
+    #[test]
+    fn sub_no_backfills_existing_subtasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("hmux.db");
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
+                .unwrap();
+            for m in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+                conn.execute_batch(m).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                [(MIGRATIONS.len() - 1) as i64],
+            )
+            .unwrap();
+            // epic 1, flat 2, subs 3,5 of epic 1, epic 4, sub 6 of epic 4,
+            // and a sub of epic 1 in another project.
+            let rows = [
+                ("A", 1, "epic", "NULL"),
+                ("A", 2, "task", "NULL"),
+                ("A", 3, "task", "1"),
+                ("A", 4, "epic", "NULL"),
+                ("A", 5, "task", "1"),
+                ("A", 6, "task", "4"),
+                ("B", 7, "task", "1"),
+            ];
+            for (proj, id, kind, parent) in rows {
+                conn.execute_batch(&format!(
+                    "INSERT INTO tickets (project_id, id, title, description, acceptance, state, \
+                     position, created_by, proposed, behind_base, created_ms, updated_ms, kind, parent_id) \
+                     VALUES ('{proj}', {id}, 't', '', '', 'backlog', {id}, 'user', 0, 0, 1, 1, '{kind}', {parent});"
+                ))
+                .unwrap();
+            }
+        }
+        let db = Db::open(&p).unwrap();
+        let no = |proj: &str, id| db.ticket(proj, id).unwrap().unwrap().sub_no;
+        assert_eq!(no("A", 1), None);
+        assert_eq!(no("A", 2), None);
+        assert_eq!(no("A", 3), Some(1));
+        assert_eq!(no("A", 5), Some(2));
+        assert_eq!(no("A", 6), Some(1));
+        assert_eq!(no("B", 7), Some(1));
+    }
+
+    #[test]
+    fn sub_no_never_reused_after_delete() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut epic = nt("epic");
+        epic.kind = TicketKind::Epic;
+        db.create_ticket("A", epic, 1).unwrap();
+        let mut ids = vec![];
+        for title in ["a", "b", "c"] {
+            let mut n = nt(title);
+            n.parent_id = Some(1);
+            ids.push(db.create_ticket("A", n, 1).unwrap());
+        }
+        assert_eq!(
+            ids.iter().map(|t| t.sub_no).collect::<Vec<_>>(),
+            vec![Some(1), Some(2), Some(3)]
+        );
+        assert_eq!(db.create_ticket("A", nt("flat"), 1).unwrap().sub_no, None);
+        db.conn
+            .execute(
+                "DELETE FROM tickets WHERE project_id = 'A' AND id = ?1",
+                [ids[2].id],
+            )
+            .unwrap();
+        let mut n = nt("d");
+        n.parent_id = Some(1);
+        assert_eq!(db.create_ticket("A", n, 1).unwrap().sub_no, Some(4));
     }
 
     #[test]

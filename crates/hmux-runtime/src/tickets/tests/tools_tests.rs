@@ -1051,12 +1051,39 @@ fn epic_status_lists_subtasks_and_merged_count() {
     };
     sub_ready(&e, 2, "a.new", "a\n");
     let out = ecall(&e, "epic_status", json!({})).unwrap();
-    assert!(out.contains("T-2 review/ready to merge Part A"), "{out}");
-    assert!(out.contains("T-3 in_progress Part B"), "{out}");
+    assert!(out.contains("T-1.1 review/ready to merge Part A"), "{out}");
+    assert!(out.contains("T-1.2 in_progress Part B"), "{out}");
     assert!(out.contains("0/2 merged"), "{out}");
     ecall(&e, "epic_merge", json!({"subtask": 2})).unwrap();
     let out = ecall(&e, "epic_status", json!({})).unwrap();
     assert!(out.contains("1/2 merged"), "{out}");
+}
+
+#[test]
+fn epic_merge_accepts_dotted_label() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    sub_ready(&e, 2, "sub.txt", "sub\n");
+    // Unknown dotted label: the usual not-a-sub-task error, naming what was asked.
+    let err = ecall(&e, "epic_merge", json!({"subtask": "T-1.9"})).unwrap_err();
+    assert!(
+        err.contains("T-1.9 is not a sub-task of this epic"),
+        "{err}"
+    );
+    let out = ecall(&e, "epic_merge", json!({"subtask": "1.1"})).unwrap();
+    assert_eq!(out, "Merged T-1.1.");
+    assert_eq!(ticket(&e, 2).state, TicketState::Done);
+}
+
+#[test]
+fn epic_status_lists_labels() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    let out = ecall(&e, "epic_status", json!({})).unwrap();
+    assert!(out.contains("T-1.1 ") && out.contains("T-1.2 "), "{out}");
+    assert!(!out.contains("T-2 ") && !out.contains("T-3 "), "{out}");
 }
 
 #[test]
@@ -1066,7 +1093,7 @@ fn epic_merge_merges_ready_subtask() {
     };
     sub_ready(&e, 2, "sub.txt", "sub\n");
     let out = ecall(&e, "epic_merge", json!({"subtask": "T-2"})).unwrap();
-    assert_eq!(out, "Merged T-2.");
+    assert_eq!(out, "Merged T-1.1.");
     assert_eq!(ticket(&e, 2).state, TicketState::Done);
     assert!(wt(&e, 1).join("sub.txt").exists());
 }
@@ -1095,7 +1122,7 @@ fn epic_merge_reports_a_conflict_then_resolved_finishes_it() {
     run_git(&ew, &["add", "a.txt"]);
     run_git(&ew, &["commit", "-q", "-m", "resolve"]);
     let out = ecall(&e, "epic_merge_resolved", json!({"subtask": 2})).unwrap();
-    assert_eq!(out, "Merged T-2.");
+    assert_eq!(out, "Merged T-1.1.");
     e.eng.idle();
     assert_eq!(ticket(&e, 2).state, TicketState::Done);
 }
@@ -1163,7 +1190,7 @@ fn epic_merge_resolved_names_what_is_left_until_finished() {
     std::fs::write(ew.join("a.txt"), "both\n").unwrap();
     run_git(&ew, &["add", "a.txt"]);
     run_git(&ew, &["commit", "-q", "-m", "resolve"]);
-    assert_eq!(resolved().unwrap(), "Merged T-2.");
+    assert_eq!(resolved().unwrap(), "Merged T-1.1.");
     e.eng.idle();
     assert_eq!(ticket(&e, 2).state, TicketState::Done);
     assert!(ew.join("b.new").exists());
@@ -1216,7 +1243,7 @@ fn another_epics_lead_and_a_reviewer_cannot_use_epic_tools() {
         e.eng
             .epic_call(&lead1, "epic_merge", &json!({"subtask": 2}))
             .unwrap(),
-        "Merged T-2."
+        "Merged T-1.1."
     );
 }
 
@@ -1272,7 +1299,7 @@ fn epic_answer_unblocks_subtask() {
         json!({"subtask": "T-2", "text": "sqlite"}),
     )
     .unwrap();
-    assert!(out.contains("T-2"), "{out}");
+    assert!(out.contains("T-1.1"), "{out}");
     assert_eq!(h.join().unwrap().unwrap(), "sqlite");
     assert_eq!(ticket(&e, 2).state, TicketState::InProgress);
     // Nothing open any more.
@@ -1306,14 +1333,14 @@ fn epic_add_subtask_respects_cap() {
         json!({"title": "C", "after": "T-2"}),
     )
     .unwrap();
-    assert_eq!(out, "T-4");
+    assert_eq!(out, "T-1.3");
     let t = ticket(&e, 4);
     assert_eq!((t.parent_id, t.kind), (Some(1), TicketKind::Task));
     assert!(!t.proposed);
     assert_eq!(t.starts_after, Some(2));
     assert_eq!(
         ecall(&e, "epic_add_subtask", json!({"title": "D"})).unwrap(),
-        "T-5"
+        "T-1.4"
     );
     let err = ecall(&e, "epic_add_subtask", json!({"title": "E"})).unwrap_err();
     assert!(err.contains("limit"), "{err}");
@@ -1415,7 +1442,7 @@ fn review_raise_on_epic_creates_proposed_child() {
         json!({"title": "Follow up", "description": "later"}),
     )
     .unwrap();
-    assert!(out.contains("T-3"), "{out}");
+    assert!(out.contains("T-1.2"), "{out}");
     e.eng.idle();
     let t = ticket(&e, 3);
     assert_eq!(t.parent_id, Some(1), "child of the reviewed epic");
@@ -1427,12 +1454,12 @@ fn review_raise_on_epic_creates_proposed_child() {
 
 #[test]
 fn epic_merge_blocked_text_never_has_an_empty_reason() {
-    let said = epic_merge_blocked(4, "commit your changes first: a.txt");
+    let said = epic_merge_blocked("T-4", "commit your changes first: a.txt");
     assert!(
         said.starts_with("Not merged: commit your changes first: a.txt."),
         "{said}"
     );
-    let none = epic_merge_blocked(4, "");
+    let none = epic_merge_blocked("T-4", "");
     assert!(!none.contains("Not merged: ."), "{none}");
     assert!(
         none.contains("check git status") && none.contains("T-4"),
