@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
-import { AgentDto, HmuxApi, TicketDetailDto } from '../api.service';
+import { AgentDto, HmuxApi, TicketDetailDto, TicketDto } from '../api.service';
+import { renderMarkdown } from '../markdown';
 import { ChatPaneComponent } from '../chat-pane.component';
 import { WorkspaceStore } from '../workspace-store';
 import { BoardService } from './board.service';
@@ -52,7 +53,7 @@ export function ticketTitle(thought: string): string {
         <textarea
           rows="3" aria-label="New ticket" spellcheck="false" [value]="thought()" [disabled]="busy()"
           placeholder="What are you thinking? Claude reads the code, talks it through with you, and writes the plan."
-          (input)="thought.set($any($event.target).value)" (keydown)="onAskKey($event)"
+          (input)="setThought($any($event.target).value)" (keydown)="onAskKey($event)"
         ></textarea>
       </div>
       @if (error(); as e) { <div class="err" role="alert">{{ e }}</div> }
@@ -81,11 +82,11 @@ export function ticketTitle(thought: string): string {
               </div>
               <div class="sec">
                 <h5>Design @if (t.design) { <span class="ok">✓ agreed</span> }</h5>
-                @if (t.design) { <p>{{ t.design }}</p> } @else { <div class="pending"></div><div class="pending s"></div> }
+                @if (t.design) { <div class="md" [innerHTML]="md(t.design)"></div> } @else { <div class="pending"></div><div class="pending s"></div> }
               </div>
               <div class="sec">
                 <h5>{{ t.plan.length ? 'Plan · ' + t.plan.length + ' steps' : 'Plan' }}</h5>
-                @if (t.plan.length) { <hmx-plan-steps [steps]="t.plan" [subtasks]="[]" mode="review" /> } @else { <div class="pending s"></div> }
+                @if (t.plan.length) { <hmx-plan-steps [steps]="t.plan" [subtasks]="subtasks()" mode="review" /> } @else { <div class="pending s"></div> }
               </div>
             </div>
             <div class="foot">
@@ -133,7 +134,10 @@ export function ticketTitle(thought: string): string {
     .t-title { font-size: calc(19px * var(--text-scale, 1)); font-weight: 600; line-height: 1.3; margin-top: 2px; }
     .sec h5 { margin: 0 0 6px; font-size: calc(12px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); display: flex; align-items: center; gap: 8px; }
     .sec h5 .ok { color: var(--st-done); font-size: calc(11px * var(--text-scale, 1)); }
-    .sec p { margin: 0; color: var(--text-2); font-size: calc(13.5px * var(--text-scale, 1)); }
+    .md { color: var(--text-2); font-size: calc(13.5px * var(--text-scale, 1)); }
+    .md :first-child { margin-top: 0; }
+    .md :last-child { margin-bottom: 0; }
+    .md code { font: 12.5px var(--font-mono); padding: 0 4px; border-radius: 6px; background: var(--surface); }
     .pending { height: 10px; border-radius: 6px; background: var(--hover-strong); margin-top: 8px; }
     .pending.s { width: 60%; }
     .foot { flex: none; display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-top: 1px solid var(--hairline); }
@@ -157,12 +161,14 @@ export class PlanDialogComponent {
   readonly approved = output<number>();
 
   protected readonly stages = STAGES;
-  protected readonly thought = signal('');
   protected readonly busy = signal(false);
   protected readonly error = signal('');
   /** Approve's queue message (e.g. waiting for a slot): shown, not an error. */
   protected readonly queued = signal('');
+  /** What was typed before Enter lives in the draft, so Esc keeps it. */
+  protected readonly thought = computed(() => this.board.draft(this.workspaceId()).description);
   private readonly detail = signal<TicketDetailDto | null>(null);
+  protected readonly subtasks = signal<TicketDto[]>([]);
   private readonly opened = signal<string | null>(null);
 
   protected readonly ticketId = computed(() => this.board.draft(this.workspaceId()).planTicket);
@@ -194,10 +200,19 @@ export class PlanDialogComponent {
     });
   }
 
+  protected setThought(v: string): void {
+    this.board.patchDraft(this.workspaceId(), { description: v });
+  }
+
+  protected md(text: string): string {
+    return renderMarkdown(text);
+  }
+
   private async load(id: number | null): Promise<void> {
     if (id === null) {
       this.detail.set(null);
       this.opened.set(null);
+      this.subtasks.set([]);
       return;
     }
     const ws = this.workspaceId();
@@ -205,10 +220,22 @@ export class PlanDialogComponent {
       const d = await this.api.ticketDetail(ws, id);
       if (this.ticketId() !== id) return;
       this.detail.set(d);
+      if (d.ticket.subtaskIds?.length) void this.loadSubtasks(ws, id);
+      else this.subtasks.set([]);
       if (!d.planAgent && !this.opened()) this.opened.set(await this.api.ticketPlanOpen(ws, id));
+    } catch (e) {
+      // Only a ticket that is gone (deleted) goes back to a fresh New ticket; a hiccup keeps the chat.
+      if (this.ticketId() === id && /no (such )?ticket|not found/i.test(errText(e))) this.board.patchDraft(ws, { planTicket: null });
+    }
+  }
+
+  /** The epic's sub-tasks, so the plan's headings read `T-6 · Runner`. */
+  private async loadSubtasks(ws: string, id: number): Promise<void> {
+    try {
+      const b = await this.api.boardState(ws);
+      if (this.ticketId() === id) this.subtasks.set(b.tickets.filter((t) => t.parentId === id));
     } catch {
-      // The ticket is gone (deleted): back to a fresh New ticket.
-      if (this.ticketId() === id) this.board.patchDraft(ws, { planTicket: null });
+      /* headings fall back to the bare T-<n> */
     }
   }
 
@@ -222,6 +249,7 @@ export class PlanDialogComponent {
 
   protected onKey(e: KeyboardEvent): void {
     const meta = e.metaKey || e.ctrlKey;
+    if (e.defaultPrevented) return; // the chat composer already handled it (slash menu, stop, collapse, send)
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -229,7 +257,7 @@ export class PlanDialogComponent {
     } else if (meta && e.key.toLowerCase() === 'e' && this.ticketId() === null) {
       e.preventDefault();
       this.manual();
-    } else if (meta && e.key === 'Enter' && this.ticketId() !== null) {
+    } else if (meta && e.key === 'Enter' && this.ticketId() !== null && !(e.target as Element | null)?.closest?.('hmx-chat-pane')) {
       e.preventDefault();
       void this.approve();
     }
@@ -249,7 +277,7 @@ export class PlanDialogComponent {
     try {
       const t = await this.api.ticketCreate(ws, ticketTitle(thought), thought, '', this.board.draft(ws).screenshots, false, 'task');
       this.board.patchDraft(ws, { planTicket: t.id });
-      this.thought.set('');
+      this.setThought('');
       this.opened.set(await this.api.ticketPlanOpen(ws, t.id));
     } catch (e) {
       this.error.set(errText(e));

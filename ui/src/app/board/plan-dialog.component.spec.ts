@@ -161,4 +161,85 @@ describe('PlanDialogComponent', () => {
     await f.whenStable();
     expect(board.draft('w1').planTicket).toBeNull();
   });
+
+  it('keeps the planning chat on a transient ticketDetail error', async () => {
+    localStorage.clear();
+    const api = { ticketDetail: vi.fn(async () => { throw 'network down'; }), onBoardChanged: vi.fn(async () => () => {}) };
+    TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
+    TestBed.overrideComponent(PlanDialogComponent, { remove: { imports: [ChatPaneComponent] }, add: { imports: [StubChat] } });
+    const board = TestBed.inject(BoardService);
+    board.patchDraft('w1', { planTicket: 9 });
+    const f = TestBed.createComponent(PlanDialogComponent);
+    f.componentRef.setInput('workspaceId', 'w1');
+    f.detectChanges();
+    await f.whenStable();
+    expect(board.draft('w1').planTicket).toBe(9);
+  });
+
+  it('keeps the typed thought in the draft until Enter', async () => {
+    const { el, board } = await setup();
+    type(el, 'half a thought');
+    expect(board.draft('w1').description).toBe('half a thought');
+  });
+
+  it('renders the design as markdown', async () => {
+    const { el } = await setup({ planTicket: 7, t: ticket({ planStage: 'design', design: 'Commands in `.hmux/commands.json`.' }) });
+    expect(el.querySelector('.sec .md code')?.textContent).toBe('.hmux/commands.json');
+    expect(el.textContent).not.toContain('`');
+  });
+
+  describe('keys from the chat composer', () => {
+    const planned = () => setup({ planTicket: 7, t: ticket({ planStage: 'plan', design: 'd', plan: [step(1)] }) });
+    const composer = (el: HTMLElement) => {
+      const ta = document.createElement('textarea');
+      el.querySelector('hmx-chat-pane')!.appendChild(ta);
+      return ta;
+    };
+    const press = (target: HTMLElement, init: KeyboardEventInit, prevent = false) => {
+      const e = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+      if (prevent) target.addEventListener('keydown', (x) => x.preventDefault(), { once: true });
+      target.dispatchEvent(e);
+    };
+
+    it('⌘↵ in the composer does not approve', async () => {
+      const { f, el, api } = await planned();
+      press(composer(el), { key: 'Enter', metaKey: true });
+      await f.whenStable();
+      expect(api.ticketPlanApprove).not.toHaveBeenCalled();
+    });
+
+    it('⌘↵ outside the composer approves', async () => {
+      const { f, el, api } = await planned();
+      press(el.querySelector('.side') as HTMLElement, { key: 'Enter', metaKey: true });
+      await f.whenStable();
+      expect(api.ticketPlanApprove).toHaveBeenCalledWith('w1', 7);
+    });
+
+    it('an Esc the chat handled does not close the dialog', async () => {
+      const { el, f } = await planned();
+      const closed = vi.fn();
+      f.componentInstance.closed.subscribe(closed);
+      press(composer(el), { key: 'Escape' }, true);
+      expect(closed).not.toHaveBeenCalled();
+      press(composer(el), { key: 'Escape' });
+      expect(closed).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('headings read T-<n> · <title> from the epic sub-tasks', async () => {
+    const epic = ticket({ id: 5, kind: 'epic', planStage: 'plan', design: 'd', subtaskIds: [6], plan: [{ ...step(1), sub: 6 }] });
+    localStorage.clear();
+    const api = {
+      ticketDetail: vi.fn(async () => ({ ticket: epic, run: null, checks: [], events: [], planAgent: 'pl1' })),
+      boardState: vi.fn(async () => ({ tickets: [epic, ticket({ id: 6, title: 'Runner', parentId: 5 })] })),
+      onBoardChanged: vi.fn(async () => () => {}),
+    };
+    TestBed.configureTestingModule({ providers: [{ provide: HmuxApi, useValue: api }] });
+    TestBed.overrideComponent(PlanDialogComponent, { remove: { imports: [ChatPaneComponent] }, add: { imports: [StubChat] } });
+    TestBed.inject(BoardService).patchDraft('w1', { planTicket: 5 });
+    const f = TestBed.createComponent(PlanDialogComponent);
+    f.componentRef.setInput('workspaceId', 'w1');
+    for (let i = 0; i < 3; i++) { f.detectChanges(); await f.whenStable(); }
+    expect((f.nativeElement as HTMLElement).querySelector('.hmx-plan-sub')?.textContent).toBe('T-6 · Runner');
+  });
 });
