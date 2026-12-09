@@ -50,7 +50,7 @@
               [class.dragging]="drag.state()?.agentId === a.id"
               [class.drop-over]="drag.state() && dropTabId() === a.id"
               (pointerdown)="onTabDown($event, a)"
-              [class.selected]="!boardOpen() && !gitOpen() && a.id === selectedId() && !focusedPane()[a.id] && !openSubFor(a)"
+              [class.selected]="!boardOpen() && !gitOpen() && ticketTabOpen() === null && a.id === selectedId() && !focusedPane()[a.id] && !openSubFor(a)"
               [class.editing]="editingId() === a.id"
               [attr.data-status]="a.status"
               [title]="tabTitle(a, i)"
@@ -138,7 +138,7 @@
                   <div
                     class="tab mate"
                     role="presentation"
-                    [class.selected]="!boardOpen() && !gitOpen() && a.id === selectedId() && focusedPane()[a.id] === t.paneId"
+                    [class.selected]="!boardOpen() && !gitOpen() && ticketTabOpen() === null && a.id === selectedId() && focusedPane()[a.id] === t.paneId"
                     [attr.data-status]="t.status"
                     [title]="t.name + ' — ' + (t.done ? 'finished' : t.status)"
                     (click)="pickTeammate(a, t.paneId)"
@@ -158,7 +158,7 @@
                 <div
                   class="tab mate sub"
                   role="presentation"
-                  [class.selected]="!boardOpen() && !gitOpen() && s.id === selectedId()"
+                  [class.selected]="!boardOpen() && !gitOpen() && ticketTabOpen() === null && s.id === selectedId()"
                   [attr.data-status]="s.status"
                   [title]="subTitle(a, s)"
                   (click)="pickAgent(s.id)"
@@ -193,7 +193,7 @@
               @let cs = chipState(a);
               @if (cs.chips.length) {
                 @for (c of cs.chips; track c.id) {
-                  <button type="button" class="chip" [class.done]="!c.running" [class.selected]="!boardOpen() && !gitOpen() && openSubFor(a)?.id === c.id" [attr.aria-pressed]="openSubFor(a)?.id === c.id" (click)="openSubagent(a, c)" [title]="subagentTitle(c)" [attr.aria-label]="subagentTitle(c)">
+                  <button type="button" class="chip" [class.done]="!c.running" [class.selected]="!boardOpen() && !gitOpen() && ticketTabOpen() === null && openSubFor(a)?.id === c.id" [attr.aria-pressed]="openSubFor(a)?.id === c.id" (click)="openSubagent(a, c)" [title]="subagentTitle(c)" [attr.aria-label]="subagentTitle(c)">
                     <span class="chip-dot" aria-hidden="true"></span>
                     <span class="name">{{ c.label || c.agentType }}</span>
                     @if (c.running) {
@@ -229,6 +229,16 @@
             } @else {
               <ng-container *ngTemplateOutlet="tabTpl; context: { $implicit: item.members[0].a, i: item.members[0].i }" />
             }
+          }
+          @for (tid of ticketTabIds(); track tid) {
+            <div class="tab ticket-tab" role="presentation" [attr.data-ticket]="tid" [class.selected]="ticketTabOpen() === tid && !settingsOpen()" [title]="'T-' + tid + ' ' + ticketTitle(tid)" (auxclick)="$event.button === 1 && closeTicketTab(tid)">
+              <button type="button" class="tab-btn" role="tab" [attr.aria-selected]="ticketTabOpen() === tid" (click)="showTicketTab(tid)">
+                <span class="tid mono">T-{{ tid }}</span><span class="name">{{ ticketTitle(tid) }}</span>
+              </button>
+              <button type="button" class="close" tabindex="-1" [attr.aria-label]="'Close T-' + tid" title="Close tab" (click)="$event.stopPropagation(); closeTicketTab(tid)">
+                <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 1l6 6M7 1L1 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              </button>
+            </div>
           }
         </div>
         @if (stripScroll(); as sc) {
@@ -394,7 +404,7 @@
     @if (error(); as e) {
       <div class="error">{{ e }}</div>
     }
-    <div data-under style="display: contents" [attr.inert]="boardOpen() || settingsOpen() || usageHistoryOpen() || gitOpen() ? '' : null">
+    <div data-under style="display: contents" [attr.inert]="boardOpen() || settingsOpen() || usageHistoryOpen() || gitOpen() || ticketTabOpen() !== null ? '' : null">
       @if (activeGroup(); as g) {
         @for (gk of [g.id]; track gk) {
           <hmx-group-view
@@ -464,12 +474,17 @@
     </div>
     @if (boardOpen() && boardAvailable()) {
       @for (k of [workspace()!.id]; track k) {
-        <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [attr.inert]="settingsOpen() || usageHistoryOpen() || gitOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" />
+        <hmx-board [workspaceId]="k" [workspaceName]="workspace()!.name" [agentSince]="agentSince()" [attr.inert]="settingsOpen() || usageHistoryOpen() || gitOpen() ? '' : null" (notify)="onBoardNotify($event)" (openTab)="focusAgent($event)" (openTicketTab)="openTicketTab($event)" />
       }
     }
     @if (gitOpen() && gitAvailable() && workspace(); as gw) {
       @for (k of [gw.id]; track k) {
         <hmx-git-view [workspaceId]="k" [refresh]="gitTick()" [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null" (closed)="closeGit()" (changed)="gitTick.set(gitTick() + 1)" (openTicket)="openTicket(k, $event)" />
+      }
+    }
+    @if (ticketTabOpen() !== null && workspace(); as tw) {
+      @for (k of [tw.id + ':' + ticketTabOpen()]; track k) {
+        <hmx-ticket-page [workspaceId]="tw.id" [ticketId]="ticketTabOpen()!" [attr.inert]="settingsOpen() || usageHistoryOpen() ? '' : null" (openTab)="focusAgent($event)" (openTicketTab)="openTicketTab($event)" (closed)="closeTicketTab(ticketTabOpen()!)" />
       }
     }
     @if (folderBrowser(); as fb) {

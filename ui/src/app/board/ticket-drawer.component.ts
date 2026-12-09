@@ -1,8 +1,10 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRender, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { AcpTabState, HmuxApi, TicketCheckDto, TicketDetailDto, TicketDto, TicketEventDto } from '../api.service';
+import { formatDuration, formatElapsed } from '../elapsed';
 import { renderMarkdown } from '../markdown';
 import { ticketDot, ticketLabel } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
+import { TicketLayout, TicketNavComponent, TicketPosition, isTextField, quickKey } from './ticket-nav.component';
 
 export function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -72,29 +74,40 @@ export function checkSummary(c: TicketCheckDto): string {
 /** Styles the ticket and review drawers share. */
 export const DRAWER_STYLES = `
   :host {
-    outline: none; display: flex; flex-direction: column; min-height: 0; overflow: hidden;
-    width: min(560px, 100%); height: 100%; box-sizing: border-box;
-    background: var(--sidebar-bg); border-left: 1px solid var(--hairline);
-    box-shadow: -24px 0 64px color-mix(in srgb, var(--shade) 25%, transparent);
+    outline: none; display: flex; flex-direction: column; min-height: 0; overflow: hidden; box-sizing: border-box;
+    width: min(820px, 100% - 48px); max-height: calc(100% - 96px);
+    background: var(--pop-bg); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-pop);
     font-size: calc(12.5px * var(--text-scale, 1));
   }
+  :host([data-layout='page']) { width: 100%; height: 100%; max-height: none; border: 0; border-radius: 0; box-shadow: none; background: var(--pane-bg); }
   button { font: inherit; color: inherit; cursor: default; }
-  .head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 10px 16px 0 28px; box-sizing: border-box; }
+  .head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 8px 12px 0 28px; box-sizing: border-box; }
   .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
   .dot[data-status='needs_you'] { background: var(--st-needs-you); }
   .id { color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
-  .close { flex: none; margin-left: auto; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); }
-  .close:hover { background: var(--hover); color: var(--text); }
+  .hints { flex: none; display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 24px; border-top: 1px solid var(--hairline); color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
+  .kbd { font-family: var(--font-mono); font-size: calc(11px * var(--text-scale, 1)); color: var(--text-2); background: var(--selected); border-radius: 4px; padding: 1px 5px; }
   .hero { flex: none; display: flex; flex-direction: column; gap: 14px; padding: 4px 28px 0; }
-  .title { margin: 0; font-size: calc(18px * var(--text-scale, 1)); font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; color: var(--text); overflow-wrap: anywhere; }
+  .title { margin: 0; font-size: calc(20px * var(--text-scale, 1)); font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; color: var(--text); overflow-wrap: anywhere; }
   .tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--hairline); }
   .tab { margin-bottom: -1px; padding: 0 0 9px; border: 0; border-bottom: 1.5px solid transparent; background: transparent; color: var(--text-3); font-size: calc(12.5px * var(--text-scale, 1)); }
   .tab:hover { color: var(--text-2); }
   .tab[aria-selected='true'] { border-bottom-color: var(--text); color: var(--text); }
   .tab .n { color: var(--text-3); margin-left: 3px; }
-  .body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 24px; padding: 20px 28px 28px; }
-  .no-check { flex: none; padding: 10px 28px 0; font-size: 12px; }
-  .foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 14px 28px; border-top: 1px solid var(--hairline); }
+  .cols { flex: 1; min-height: 0; display: flex; }
+  .body { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 24px; padding: 20px 28px 28px; }
+  .rail { flex: none; width: 220px; box-sizing: border-box; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding: 20px; border-left: 1px solid var(--hairline); }
+  .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .fk { color: var(--text-3); font-size: calc(11.5px * var(--text-scale, 1)); }
+  .fv { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fv.bad, .del { color: var(--danger); }
+  .add { color: var(--st-done); }
+  :host([data-layout='page']) .hero, :host([data-layout='page']) .cols { width: 100%; max-width: 1040px; margin: 0 auto; box-sizing: border-box; }
+  :host([data-layout='page']) .head { width: 100%; max-width: 1040px; margin: 0 auto; }
+  :host([data-layout='page']) .title { font-size: calc(24px * var(--text-scale, 1)); }
+  .no-check { font-size: 12px; line-height: 1.4; }
+  .foot { display: flex; flex-direction: column; align-items: stretch; gap: 6px; margin-top: 8px; }
+  .foot .spacer { display: none; }
   .sec-title { margin: 0 0 8px; font-size: calc(12px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
   .btn {
     min-height: 30px; padding: 0 12px; border: 0; border-radius: 6px; background: var(--selected);
@@ -139,16 +152,14 @@ export function stateLabel(state: string): string {
  */
 @Component({
   selector: 'hmx-ticket-drawer',
-  imports: [TicketCommitsComponent],
+  imports: [TicketNavComponent, TicketCommitsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)' },
+  host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Ticket T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': 'layout()' },
   template: `
     <header class="head">
       @if (dot(); as d) { <span class="dot" [attr.data-status]="d" aria-hidden="true"></span> }
       <span class="id mono">T-{{ ticket().id }} · {{ label() }}</span>
-      <button type="button" class="close" title="Close (Esc)" aria-label="Close ticket" (click)="closed.emit()">
-        <svg width="12" height="12" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-      </button>
+      <hmx-ticket-nav [layout]="layout()" [position]="position()" closeLabel="Close ticket" (step)="step.emit($event)" (popOut)="popOut.emit(ticket().id)" (closed)="closed.emit()" />
     </header>
     <div class="hero">
       <h2 class="title">{{ ticket().title }}</h2>
@@ -159,7 +170,8 @@ export function stateLabel(state: string): string {
         </div>
       }
     </div>
-    <div class="body">
+    <div class="cols">
+    <div class="body main">
       @if (parent(); as p) {
         <div class="part-of muted">Part of <button type="button" class="link mono" (click)="openTicket.emit(p.id)">T-{{ p.id }} {{ p.title }}</button></div>
       }
@@ -307,14 +319,24 @@ export function stateLabel(state: string): string {
         <div class="error" role="alert">{{ e }}</div>
       }
     </div>
+    <aside class="rail" aria-label="Details">
+      <div class="field"><span class="fk">Status</span><span class="fv">@if (dot(); as d) { <span class="dot" [attr.data-status]="d" aria-hidden="true"></span> }{{ label() }}</span></div>
+      @if (ticket().agentId; as a) {
+        <div class="field"><span class="fk">Agent</span><span class="fv"><button type="button" class="link" (click)="openTab.emit(a)">Open tab</button></span></div>
+      }
+      @if (ticket().branch; as b) {
+        <div class="field"><span class="fk">Branch</span><span class="fv mono" [title]="b">{{ b }}</span></div>
+      }
+      @if (ticket().diffStat; as d) {
+        <div class="field"><span class="fk">Changes</span><span class="fv mono">{{ d[0] }} {{ d[0] === 1 ? 'file' : 'files' }} <span class="add">+{{ d[1] }}</span> <span class="del">−{{ d[2] }}</span></span></div>
+      }
+      @if (runTime(); as tm) {
+        <div class="field"><span class="fk">Time</span><span class="fv mono">{{ tm }}</span></div>
+      }
       @if (warnNoCheck()) {
         <div class="muted no-check">No check command: tests won't run automatically. Set one in board settings.</div>
       }
-    <footer class="foot">
-      @if (ticket().agentId) {
-        <button type="button" class="btn" (click)="openTab.emit(ticket().agentId!)">Open tab</button>
-      }
-      <span class="spacer"></span>
+    <footer class="foot rail-actions">
       @if (isBacklog() && !editing()) {
         <button type="button" class="btn" [disabled]="busy()" (click)="startEdit()">Edit</button>
         @if (ticket().proposed) {
@@ -342,6 +364,11 @@ export function stateLabel(state: string): string {
         }
       }
     </footer>
+    </aside>
+    </div>
+    @if (layout() === 'modal') {
+      <footer class="hints"><span class="kbd">Esc</span> close · <span class="kbd">← →</span> prev / next · <span class="kbd">⌘↵</span> open in tab</footer>
+    }
   `,
   styles: `
     ${DRAWER_STYLES}
@@ -397,6 +424,14 @@ export class TicketDrawerComponent {
   readonly openTab = output<string>();
   /** Select another ticket (the one this ticket starts after). */
   readonly openTicket = output<number>();
+  /** Quick look on the board, or the full-height ticket tab. */
+  readonly layout = input<TicketLayout>('modal');
+  /** This ticket's place in the board's order (quick look only). */
+  readonly position = input<TicketPosition | null>(null);
+  /** Step to the previous or next ticket on the board. */
+  readonly step = output<-1 | 1>();
+  /** Open this ticket in its own tab. */
+  readonly popOut = output<number>();
   /** An epic's sub-tasks, in order (from the board). */
   readonly subtasks = input<TicketDto[]>([]);
   /** A sub-task's epic. */
@@ -417,6 +452,13 @@ export class TicketDrawerComponent {
   protected readonly waitingFor = computed(() => {
     const t = this.ticket();
     return t.waiting && !this.released() && t.startsAfter != null ? t.startsAfter : null;
+  });
+  /** Rail's Time: how long it has run (from the run's start), or how long it took once Done. */
+  protected readonly runTime = computed(() => {
+    const t = this.ticket();
+    if (t.state === 'done') return t.activeMs ? formatDuration(t.activeMs) : '';
+    if (t.state !== 'in_progress' && t.state !== 'blocked') return '';
+    return formatElapsed(Date.now() - (this.detail()?.run?.startedMs ?? t.createdMs));
   });
   protected readonly loadError = signal('');
   protected readonly actionError = signal('');
@@ -498,8 +540,23 @@ export class TicketDrawerComponent {
     }
   }
 
+  protected onKey(e: KeyboardEvent): void {
+    const k = quickKey(e, this.layout());
+    if (k === null) return;
+    e.preventDefault();
+    if (k === 'pop') this.popOut.emit(this.ticket().id);
+    else this.step.emit(k);
+  }
+
   protected onEscape(e: Event): void {
     e.stopPropagation();
+    // Esc in a text field only leaves the field: a second Esc closes.
+    const t = e.target as HTMLElement | null;
+    if (t && t !== this.host.nativeElement && isTextField(t)) {
+      t.blur();
+      this.host.nativeElement.focus();
+      return;
+    }
     this.closed.emit();
   }
 

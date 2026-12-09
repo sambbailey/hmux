@@ -431,4 +431,80 @@ describe('TicketDrawerComponent', () => {
       expect(opened).toEqual([90]);
     });
   });
+  describe('quick look', () => {
+    it('shows its place in the board and steps with the prev / next buttons', async () => {
+      const { f, el } = await setup(ticket());
+      f.componentRef.setInput('position', { index: 2, total: 9 });
+      f.detectChanges();
+      const steps: number[] = [];
+      f.componentInstance.step.subscribe((d: number) => steps.push(d));
+      expect(el.querySelector('.pos')?.textContent?.trim()).toBe('3 of 9');
+      click(el.querySelector('button[aria-label="Previous ticket"]'));
+      click(el.querySelector('button[aria-label="Next ticket"]'));
+      expect(steps).toEqual([-1, 1]);
+    });
+
+    it('Open in tab button and cmd-enter emit popOut with the ticket id', async () => {
+      const { f, el } = await setup(ticket({ id: 42 }));
+      const out: number[] = [];
+      f.componentInstance.popOut.subscribe((id: number) => out.push(id));
+      click(el.querySelector('button[aria-label="Open in tab"]'));
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
+      expect(out).toEqual([42, 42]);
+    });
+
+    it('arrow keys typed in a text field move the caret, not the ticket', async () => {
+      const { f, el } = await setup(ticket({ state: 'blocked', blockedKind: 'ask', blockedDetail: 'Which?' }));
+      const steps: number[] = [];
+      f.componentInstance.step.subscribe((d: number) => steps.push(d));
+      el.querySelector('textarea.answer')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      expect(steps).toEqual([1]);
+    });
+
+    it('page layout drops the key hints and the prev / next buttons', async () => {
+      const { f, el } = await setup(ticket());
+      f.componentRef.setInput('layout', 'page');
+      f.detectChanges();
+      expect(el.querySelector('.hints')).toBeNull();
+      expect(el.querySelector('button[aria-label="Next ticket"]')).toBeNull();
+      expect(el.querySelector('button[aria-label="Open in tab"]')).toBeNull();
+    });
+  });
+
+  describe('field rail', () => {
+    const labels = (el: HTMLElement) => [...el.querySelectorAll('.rail .fk')].map((n) => n.textContent?.trim());
+    const value = (el: HTMLElement, k: string) => [...el.querySelectorAll('.rail .field')].find((f) => f.querySelector('.fk')?.textContent?.trim() === k)?.querySelector('.fv')?.textContent?.replace(/\s+/g, ' ').trim();
+
+    it('lists Status, Agent, Branch, Changes and Time for a running ticket', async () => {
+      const { el } = await setup(ticket({ branch: 'ticket/142-drag', diffStat: [6, 214, 38], agentId: 'a1' }));
+      expect(labels(el)).toEqual(['Status', 'Agent', 'Branch', 'Changes', 'Time']);
+      expect(value(el, 'Status')).toBe('In progress');
+      expect(value(el, 'Branch')).toBe('ticket/142-drag');
+      expect(value(el, 'Changes')).toContain('+214');
+      expect(value(el, 'Changes')).toContain('−38');
+    });
+
+    it('leaves out rows with nothing to show', async () => {
+      const { el } = await setup(ticket({ state: 'backlog', branch: null, agentId: null }));
+      expect(labels(el)).toEqual(['Status']);
+    });
+
+    it('the action buttons sit in the rail', async () => {
+      const { el } = await setup(ticket({ state: 'backlog', branch: null, agentId: null }));
+      expect(el.querySelector('.rail .rail-actions')?.textContent).toContain('Start');
+      expect(el.querySelector('.main')?.textContent).not.toContain('Start');
+    });
+  });
+
+  it('Esc and cmd-enter typed in a text field neither close nor pop out', async () => {
+    const { f, el, out } = await setup(ticket({ state: 'blocked', blockedKind: 'ask', blockedDetail: 'Which?' }));
+    const popped: number[] = [];
+    f.componentInstance.popOut.subscribe((id: number) => popped.push(id));
+    const ta = el.querySelector('textarea.answer')!;
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
+    expect(out.closed).toBe(0);
+    expect(popped).toEqual([]);
+  });
 });

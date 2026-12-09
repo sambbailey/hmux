@@ -51,6 +51,8 @@ import { SettingsPanelComponent, SettingsSection } from './settings-panel.compon
 import { UsageHistoryComponent } from './usage-history.component';
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
+import { TicketPageComponent } from './board/ticket-page.component';
+import { TicketTabsService } from './board/ticket-tabs.service';
 import { DEFAULT_SETTINGS, uiTextScale } from './settings';
 import { applyTheme, mirrorTheme, readStoredTheme, resolveTheme, systemPrefersDark, watchSystemDark, type ResolvedTheme, type ThemeId } from './theme';
 import { NotificationsComponent } from './notifications.component';
@@ -85,7 +87,7 @@ function typingInField(el: Element | null): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, NotificationsComponent, RemoteFolderDialogComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, TicketPageComponent, NotificationsComponent, RemoteFolderDialogComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -160,6 +162,16 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly gitTick = signal(0);
   /** The ticket board replaces the tab area while open. */
   private readonly boardSvc = inject(BoardService);
+  private readonly ticketTabs = inject(TicketTabsService);
+  /** The ticket tab on screen in this workspace, if any. */
+  readonly ticketTabOpen = computed(() => {
+    const a = this.ticketTabs.active();
+    return a && a.ws === this.workspace()?.id ? a.id : null;
+  });
+  protected readonly ticketTabIds = computed(() => {
+    const ws = this.workspace()?.id;
+    return ws ? this.ticketTabs.tabs(ws) : [];
+  });
   readonly boardOpen = this.boardSvc.visible;
   /** ⌘K command palette, also a modal over the pane. */
   readonly paletteOpen = signal(false);
@@ -334,7 +346,7 @@ export class AppComponent implements OnInit, OnDestroy {
     // Tell the backend when the board or Settings covers the tabs, so a
     // pane under it still gets its toasts and banners.
     effect(() => {
-      const open = this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.gitOpen();
+      const open = this.boardOpen() || this.settingsOpen() || this.usageHistoryOpen() || this.gitOpen() || this.ticketTabOpen() !== null;
       untracked(() => this.api.setOverlayOpen(open).catch(() => {}));
     });
     // Looking at a tab or an open ticket reads its notifications (they stay in the center).
@@ -342,6 +354,11 @@ export class AppComponent implements OnInit, OnDestroy {
       const overlay = this.settingsOpen() || this.usageHistoryOpen() || this.gitOpen();
       if (overlay) return;
       const ws = this.workspaceKey();
+      const tab = this.ticketTabOpen();
+      if (ws && tab !== null) {
+        untracked(() => this.notifications.markTicketRead(ws, tab));
+        return;
+      }
       if (this.boardOpen()) {
         const t = ws ? this.boardSvc.selectedId(ws) : null;
         if (ws && t !== null) untracked(() => this.notifications.markTicketRead(ws, t));
@@ -349,6 +366,12 @@ export class AppComponent implements OnInit, OnDestroy {
       }
       const id = this.selectedAgentKey();
       if (id) untracked(() => this.notifications.markAgentRead(id));
+    });
+    // A ticket that left the board takes its tab with it.
+    effect(() => {
+      const b = this.boardSvc.board();
+      const ws = this.boardSvc.loadedFor();
+      if (b && ws) untracked(() => this.ticketTabs.prune(ws, new Set(b.tickets.map((t) => t.id))));
     });
     // Landing on the home workspace takes the board with it (no board there).
     effect(() => {
@@ -709,6 +732,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   pickAgent(id: string): void {
+    this.hideTicketTab();
     this.settingsOpen.set(false);
     this.boardOpen.set(false);
     this.gitView.hide();
@@ -890,6 +914,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private setView(board: boolean): void {
+    this.hideTicketTab();
     this.editingId.set(null);
     this.editingWsId.set(null);
     this.paletteOpen.set(false);
@@ -902,6 +927,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Show the Git view (on History, Changes, or Changes with the push confirm). */
   openGit(what: GitTab | 'push' = 'history', branch?: string | null): void {
     if (!this.gitAvailable()) return;
+    this.hideTicketTab();
     this.editingId.set(null);
     this.editingWsId.set(null);
     this.paletteOpen.set(false);
@@ -970,9 +996,12 @@ export class AppComponent implements OnInit, OnDestroy {
     this.error.set(null);
     const from = this.workspace()?.id;
     if (from) this.boardWas[from] = this.boardOpen();
+    this.ticketTabs.hide();
     this.selectedWorkspaceId.set(id);
     this.selectedId.set(this.store.agentFor(id));
     this.boardOpen.set((this.boardWas[id] ?? false) && this.boardAvailable());
+    const tab = this.ticketTabs.activeFor(id);
+    if (!this.boardOpen() && tab !== null && this.ticketTabs.tabs(id).includes(tab)) this.ticketTabs.activate(id, tab);
     this.api
       .selectWorkspace(id)
       .catch((e: unknown) => this.error.set(`Could not switch project: ${errText(e)}`));
@@ -1461,6 +1490,9 @@ export class AppComponent implements OnInit, OnDestroy {
     e.preventDefault();
     if (s.kind === 'new') {
       void this.newAgent(s.agent);
+    } else if (this.ticketTabOpen() !== null && (s.kind === 'teammate' || s.kind === 'restart' || s.kind === 'close')) {
+      // A ticket tab is in front: ⌘W closes it; agent-only shortcuts do nothing.
+      if (s.kind === 'close') this.closeTicketTab(this.ticketTabOpen()!);
     } else if (s.kind === 'teammate') {
       const agent = this.selectedAgent();
       if (agent?.teammates?.length) {
@@ -1507,8 +1539,41 @@ export class AppComponent implements OnInit, OnDestroy {
     this.settingsOpen.set(false);
     this.gitView.hide();
     this.switchWorkspace(ws.id);
+    this.hideTicketTab();
     this.boardOpen.set(false);
     this.select(agentId);
+  }
+
+  /** Open a ticket in its own tab (or show the tab it already has). */
+  openTicketTab(id: number): void {
+    const ws = this.workspace()?.id;
+    if (!ws) return;
+    this.boardSvc.select(ws, null);
+    this.setView(false);
+    this.ticketTabs.open(ws, id);
+  }
+
+  protected showTicketTab(id: number): void {
+    const ws = this.workspace()?.id;
+    if (!ws) return;
+    this.setView(false);
+    this.ticketTabs.activate(ws, id);
+  }
+
+  protected closeTicketTab(id: number): void {
+    const ws = this.workspace()?.id;
+    if (ws) this.ticketTabs.close(ws, id);
+  }
+
+  /** The tab's title: the ticket's, once this workspace's board is loaded. */
+  protected ticketTitle(id: number): string {
+    if (this.boardSvc.loadedFor() !== this.workspace()?.id) return '';
+    return this.boardSvc.board()?.tickets.find((t) => t.id === id)?.title ?? '';
+  }
+
+  private hideTicketTab(): void {
+    const ws = this.workspace()?.id;
+    if (ws) this.ticketTabs.activate(ws, null);
   }
 
   /** Fetch the state; keep the selection if it still exists, else the backend's. */

@@ -3,6 +3,7 @@ import { FileChangeDto, HmuxApi, TicketDetailDto, TicketDto } from '../api.servi
 import { FileView, fileRows } from './file-rows';
 import { FileDiffsComponent } from './file-diffs.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
+import { TicketLayout, TicketNavComponent, TicketPosition, isTextField, quickKey } from './ticket-nav.component';
 import { DRAWER_STYLES, checkSummary, errText, eventLine, isBusy } from './ticket-drawer.component';
 
 const REVIEW_EVENTS = ['review_pass', 'review_send_back', 'review_gave_up', 'reviewer_failed', 'review_raised'];
@@ -17,20 +18,19 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
  */
 @Component({
   selector: 'hmx-review-drawer',
-  imports: [TicketCommitsComponent, FileDiffsComponent],
+  imports: [TicketNavComponent, TicketCommitsComponent, FileDiffsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Review T-" + ticket().id', '(keydown.escape)': 'onEscape($event)' },
+  host: { tabindex: '-1', role: 'dialog', '[attr.aria-label]': '"Review T-" + ticket().id', '(keydown.escape)': 'onEscape($event)', '(keydown)': 'onKey($event)', '[attr.data-layout]': 'layout()' },
   template: `
     <header class="head">
       <span class="id mono">T-{{ ticket().id }} · Review</span>
-      <button type="button" class="close" title="Close (Esc)" aria-label="Close review" (click)="closed.emit()">
-        <svg width="12" height="12" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-      </button>
+      <hmx-ticket-nav [layout]="layout()" [position]="position()" closeLabel="Close review" (step)="step.emit($event)" (popOut)="popOut.emit(ticket().id)" (closed)="closed.emit()" />
     </header>
     <div class="hero">
       <h2 class="title">{{ ticket().title }}</h2>
     </div>
-    <div class="body">
+    <div class="cols">
+    <div class="body main">
       @if (parent(); as p) {
         <div class="muted">Part of <button type="button" class="link mono" (click)="openTicket.emit(p.id)">T-{{ p.id }} {{ p.title }}</button></div>
       }
@@ -118,11 +118,21 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
         <div class="error" role="alert">{{ e }}</div>
       }
     </div>
-    <footer class="foot">
+    <aside class="rail" aria-label="Details">
+      <div class="field"><span class="fk">Status</span><span class="fv">Review</span></div>
+      @if (ticket().branch; as b) {
+        <div class="field"><span class="fk">Branch</span><span class="fv mono" [title]="b">{{ b }}</span></div>
+      }
+      @if (ticket().diffStat; as d) {
+        <div class="field"><span class="fk">Changes</span><span class="fv mono">{{ d[0] }} {{ d[0] === 1 ? 'file' : 'files' }} <span class="add">+{{ d[1] }}</span> <span class="del">−{{ d[2] }}</span></span></div>
+      }
+      @if (check(); as c) {
+        <div class="field"><span class="fk">Checks</span><span class="fv" [class.bad]="c.timedOut || c.exitCode !== 0">{{ c.timedOut ? 'Timed out' : c.exitCode === 0 ? 'Passed' : 'Failed' }}</span></div>
+      }
+    <footer class="foot rail-actions">
       @if (ticket().agentId) {
         <button type="button" class="btn" (click)="openTab.emit(ticket().agentId!)">Open tab</button>
       }
-      <span class="spacer"></span>
       @if (conflicts().length) {
         <span class="muted conflicts" [title]="conflicts().join('\n')">Conflicts with {{ ticket().baseBranch || 'the base branch' }}: {{ conflicts().join(', ') }}</span>
       } @else if (ticket().behindBase) {
@@ -144,6 +154,11 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
         }
       }
     </footer>
+    </aside>
+    </div>
+    @if (layout() === 'modal') {
+      <footer class="hints"><span class="kbd">Esc</span> close · <span class="kbd">← →</span> prev / next · <span class="kbd">⌘↵</span> open in tab</footer>
+    }
   `,
   styles: `
     ${DRAWER_STYLES}
@@ -180,6 +195,14 @@ export class ReviewDrawerComponent {
   readonly openTab = output<string>();
   /** Select another ticket (a sub-task's epic). */
   readonly openTicket = output<number>();
+  /** Quick look on the board, or the full-height ticket tab. */
+  readonly layout = input<TicketLayout>('modal');
+  /** This ticket's place in the board's order (quick look only). */
+  readonly position = input<TicketPosition | null>(null);
+  /** Step to the previous or next ticket on the board. */
+  readonly step = output<-1 | 1>();
+  /** Open this ticket in its own tab. */
+  readonly popOut = output<number>();
   /** A sub-task's epic. */
   readonly parent = input<TicketDto | null>(null);
 
@@ -250,8 +273,23 @@ export class ReviewDrawerComponent {
     }
   }
 
+  protected onKey(e: KeyboardEvent): void {
+    const k = quickKey(e, this.layout());
+    if (k === null) return;
+    e.preventDefault();
+    if (k === 'pop') this.popOut.emit(this.ticket().id);
+    else this.step.emit(k);
+  }
+
   protected onEscape(e: Event): void {
     e.stopPropagation();
+    // Esc in a text field only leaves the field: a second Esc closes.
+    const t = e.target as HTMLElement | null;
+    if (t && t !== this.host.nativeElement && isTextField(t)) {
+      t.blur();
+      this.host.nativeElement.focus();
+      return;
+    }
     this.closed.emit();
   }
 
