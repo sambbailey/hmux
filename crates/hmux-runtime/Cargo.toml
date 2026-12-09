@@ -18,6 +18,7 @@ serde_json.workspace = true
 dirs.workspace = true
 rusqlite.workspace = true
 base64 = "0.21"
+json5 = "0.4"
 
 [dev-dependencies]
 tempfile.workspace = true
