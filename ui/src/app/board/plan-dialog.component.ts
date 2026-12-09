@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { AgentDto, HmuxApi, TicketDetailDto, TicketDto } from '../api.service';
 import { ChatPaneComponent } from '../chat-pane.component';
 import { WorkspaceStore } from '../workspace-store';
@@ -50,7 +50,7 @@ export function ticketTitle(thought: string): string {
     @if (ticketId() === null) {
       <div class="ask">
         <textarea
-          rows="3" aria-label="New ticket" spellcheck="false" [value]="thought()" [disabled]="busy()"
+          #ask rows="3" aria-label="New ticket" spellcheck="false" [value]="thought()" [disabled]="busy()"
           placeholder="What are you thinking? Claude reads the code, talks it through with you, and writes the plan."
           (input)="setThought($any($event.target).value)" (keydown)="onAskKey($event)"
         ></textarea>
@@ -64,7 +64,6 @@ export function ticketTitle(thought: string): string {
           <span class="ic" aria-hidden="true">≡</span>Write it myself<span class="k"><kbd>⌘E</kbd></span>
         </div>
       </div>
-      <div class="hints"><span><kbd>↵</kbd> plan with Claude</span><span><kbd>⇧↵</kbd> new line</span><span class="sp"></span><span><kbd>Esc</kbd> close</span></div>
     } @else {
       <div class="split">
         <div class="chat">
@@ -82,30 +81,30 @@ export function ticketTitle(thought: string): string {
   `,
   styles: `
     :host { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-    .head { flex: none; display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 18px; border-bottom: 1px solid var(--hairline); }
-    .ttl { font-weight: 600; }
+    .head { flex: none; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 16px; font-size: calc(13px * var(--text-scale, 1)); }
+    :host-context(.wide) .head { border-bottom: 1px solid var(--hairline); }
+    .ttl { font-weight: 500; color: var(--text-2); }
     .sp { flex: 1; }
     .mark { color: var(--brand-claude); }
-    .chip { font-size: calc(12px * var(--text-scale, 1)); padding: 0 9px; line-height: 22px; border: 1px solid var(--border); border-radius: 14px; color: var(--text-3); }
+    .chip { font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
     .stages { display: flex; align-items: center; gap: 6px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
     .stages span { padding: 0 9px; line-height: 22px; border-radius: 14px; }
     .stages .done { color: var(--text-2); }
     .stages .now { background: var(--hover-strong); color: var(--text); }
     .stages i { font-style: normal; color: var(--st-idle); }
-    .ask { display: flex; padding: 18px; }
-    textarea { flex: 1; min-height: 84px; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: calc(16px * var(--text-scale, 1)); }
+    .ask { display: flex; padding: 0 16px 12px; }
+    textarea { flex: 1; min-height: 60px; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: calc(14px * var(--text-scale, 1)); line-height: 1.45; }
     textarea::placeholder { color: var(--text-3); }
-    .err { padding: 0 18px 10px; color: var(--danger); font-size: calc(13px * var(--text-scale, 1)); }
+    .err { padding: 0 16px 8px; color: var(--danger); font-size: calc(12px * var(--text-scale, 1)); }
     .rows { padding: 6px; border-top: 1px solid var(--hairline); }
-    .row { display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 12px; border-radius: 10px; color: var(--text-2); cursor: default; }
+    .row { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: 6px; color: var(--text-2); font-size: calc(12.5px * var(--text-scale, 1)); cursor: default; }
     .row:hover { background: var(--hover); }
     .row.on { background: var(--row-active); color: var(--text); }
-    .row .ic { width: 18px; text-align: center; color: var(--text-3); }
+    .row .ic { width: 16px; text-align: center; color: var(--text-3); }
     .row .ic.mark { color: var(--brand-claude); }
     .row .k { margin-left: auto; }
     .row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-    .hints { flex: none; display: flex; align-items: center; gap: 16px; height: 44px; padding: 0 18px; border-top: 1px solid var(--hairline); color: var(--text-3); font-size: calc(12px * var(--text-scale, 1)); }
-    kbd { font: 11.5px var(--font-mono); padding: 1px 6px; border: 1px solid var(--border); border-radius: 6px; color: var(--text-2); background: var(--surface); }
+    kbd { font: calc(11px * var(--text-scale, 1)) var(--font-mono); color: var(--text-3); }
     .split { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 420px; }
     .chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--hairline); }
     .pane { flex: 1; min-height: 0; padding: 0 16px 12px; }
@@ -152,7 +151,11 @@ export class PlanDialogComponent {
     return { id, name: 'Planning', status: 'idle', kind: 'acp', planOf: `T-${this.ticketId()}` } as AgentDto;
   });
 
+  private readonly askRef = viewChild<ElementRef<HTMLTextAreaElement>>('ask');
+
   constructor() {
+    // Opening New ticket (or coming back to it) puts the caret in the box, so typing starts at once.
+    effect(() => this.askRef()?.nativeElement.focus());
     effect(() => {
       const id = this.ticketId();
       untracked(() => void this.load(id));

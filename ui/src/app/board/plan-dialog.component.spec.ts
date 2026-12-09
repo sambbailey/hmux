@@ -99,6 +99,11 @@ describe('PlanDialogComponent', () => {
     expect(board.draft('w1').planTicket).toBe(7);
   });
 
+  it('focuses the text box on open', async () => {
+    const { el } = await setup();
+    expect(document.activeElement).toBe(el.querySelector('textarea'));
+  });
+
   it('shift+enter does not submit', async () => {
     const { el, api } = await setup();
     const ta = type(el, 'hi');
