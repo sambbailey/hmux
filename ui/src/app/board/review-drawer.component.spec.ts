@@ -227,4 +227,16 @@ describe('ReviewDrawerComponent', () => {
     expect(list.querySelector('.c-toggle')).toBeNull();
     expect(list.querySelector('.files')).toBeNull();
   });
+
+  it('sub-task approve label', async () => {
+    const { el } = await setup(ticket({ parentId: 90, subtaskIndex: 1 }));
+    const labels = [...el.querySelectorAll('footer .btn')].map((b) => b.textContent?.trim());
+    expect(labels).toContain('Approve');
+    expect(labels).not.toContain('Approve & merge');
+  });
+
+  it('keeps Approve & merge for a plain ticket', async () => {
+    const { el } = await setup(ticket());
+    expect([...el.querySelectorAll('footer .btn')].map((b) => b.textContent?.trim())).toContain('Approve & merge');
+  });
 });

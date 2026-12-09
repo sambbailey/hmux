@@ -324,6 +324,14 @@ pub trait TicketTools: Send + Sync {
     /// True when this agent ever worked a ticket, ended or not: such a tab
     /// never gets the `board_*` tools.
     fn has_ticket_history(&self, agent_id: &str) -> bool;
+    /// True when this agent leads an epic: its active run is on an epic ticket.
+    fn is_epic_lead(&self, _agent_id: &str) -> bool {
+        false
+    }
+    /// Run one `epic_*` tool for epic lead `agent_id`; may block (merge).
+    fn epic_call(&self, _agent_id: &str, _tool: &str, _args: &Value) -> Result<String, String> {
+        Err("epic tools are not available here".into())
+    }
     /// True when this agent is the read-only reviewer of a ticket in review.
     fn is_reviewer_agent(&self, _agent_id: &str) -> bool {
         false

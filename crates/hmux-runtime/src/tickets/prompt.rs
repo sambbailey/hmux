@@ -83,6 +83,54 @@ Problems you find that are outside this ticket's scope: call `review_raise_ticke
 (title, description, acceptance) instead of sending the ticket back for them.
 ";
 
+pub const DEFAULT_EPIC: &str = "\
+You are the lead of epic T-{{id}}: \"{{title}}\". You coordinate; other agents do the \
+work.
+
+Description:
+{{description}}
+
+Acceptance criteria:
+{{acceptance}}
+
+Sub-tasks:
+{{subtasks}}
+
+How this works:
+- The sub-tasks are worked by other agents, each in its own worktree. Never edit a \
+sub-task's worktree.
+- This worktree is the epic branch {{branch}} (base: {{base_branch}}). Sub-tasks merge \
+into it; only the finished epic merges into {{base_branch}}.
+- You are woken when a sub-task is ready to merge, hits a merge conflict, or asks a \
+question.
+- When a sub-task is ready, merge it with `epic_merge`, in whatever order you judge \
+safest.
+- When a merge conflicts, the merge is left in progress in this worktree: resolve the \
+conflicts here, commit, then call `epic_merge_resolved`.
+- Answer a sub-task's question with `epic_answer`, or ask the owner with `ticket_ask` \
+first if you cannot decide.
+- Once every sub-task is merged, the board runs the checks on this branch. If they \
+fail, the fixes go here, on {{branch}}.
+";
+
+pub const DEFAULT_EPIC_READY: &str = "\
+{{subtask}} passed review and is ready to merge into {{branch}}. Call epic_merge when you want it in.";
+
+pub const DEFAULT_EPIC_CONFLICT: &str = "\
+Merging {{subtask}} into {{branch}} conflicts in:\n{{paths}}\nThe merge is in progress in your worktree. Resolve, commit, then call epic_merge_resolved.";
+
+pub const DEFAULT_EPIC_QUESTION: &str = "\
+{{subtask}} asks: {{question}}\nAnswer with epic_answer, or ask the owner with ticket_ask first.";
+
+/// Fixed text (not a config key): the owner took a conflicted sub-task back.
+pub const DEFAULT_EPIC_TAKEN_BACK: &str = "\
+{{subtask}} was taken back by the owner, so its merge is off. Run `git merge --abort` in your worktree, then carry on.";
+
+/// Fixed text (not a config key): a sub-task could not be merged for a reason
+/// the lead must fix before calling `epic_merge` again.
+pub const DEFAULT_EPIC_MERGE_BLOCKED: &str = "\
+{{subtask}} could not be merged into {{branch}}: {{error}}\nFix that, then call epic_merge again.";
+
 pub struct PromptVars {
     pub id: u32,
     pub title: String,
@@ -97,6 +145,12 @@ pub struct PromptVars {
     pub allow_teams: bool,
     /// Stored screenshot paths; `{{screenshots}}` lists them one per line.
     pub screenshots: Vec<String>,
+    /// An epic's sub-tasks, one `T-n title` per line (`{{subtasks}}`).
+    pub subtasks: String,
+    /// A sub-task's epic: `T-n title: description` (`{{parent}}`).
+    pub parent: String,
+    /// Extra `{{name}}` values for one-off prompts (hand-offs to the lead).
+    pub extra: Vec<(String, String)>,
 }
 
 fn yes_no(b: bool) -> &'static str {
@@ -120,8 +174,16 @@ fn lookup(v: &PromptVars, name: &str) -> Option<String> {
         "output" => v.output.clone(),
         "allow_subagents" => yes_no(v.allow_subagents).to_string(),
         "allow_teams" => yes_no(v.allow_teams).to_string(),
+        "subtasks" => v.subtasks.clone(),
+        "parent" => v.parent.clone(),
         "screenshots" => v.screenshots.iter().map(|p| format!("\n- {p}")).collect(),
-        _ => return None,
+        other => {
+            return v
+                .extra
+                .iter()
+                .find(|(k, _)| k == other)
+                .map(|(_, x)| x.clone())
+        }
     })
 }
 
@@ -196,6 +258,9 @@ mod tests {
             allow_subagents: true,
             allow_teams: false,
             screenshots: Vec::new(),
+            subtasks: String::new(),
+            parent: String::new(),
+            extra: Vec::new(),
         }
     }
 

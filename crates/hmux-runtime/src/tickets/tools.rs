@@ -11,18 +11,36 @@ use super::config::AgentTicketMode;
 use super::engine::{lock, snapshot, AskSlot, TicketEngine};
 use super::git;
 use super::machine::{
-    block_kind, Input, BLOCK_ASK, NO_SUMMARY_NUDGE, SUB_REVIEWING, SUB_RUNNING_CHECKS,
+    block_kind, Input, BLOCK_ASK, NO_SUMMARY_NUDGE, SUB_CONFLICT, SUB_MERGING, SUB_READY,
+    SUB_REVIEWING, SUB_RUNNING_CHECKS,
 };
-use super::{CreatedBy, NewTicket, Run, TicketState};
+use super::{CreatedBy, NewTicket, Run, Ticket, TicketKind, TicketState};
 use crate::acp_runtime::TicketTools;
 use crate::eventlog;
 
 const SUBMIT_WAIT_SLACK: Duration = Duration::from_secs(60);
 const SUBMIT_PENDING_TEXT: &str = "Still running checks; you'll be told the result.";
+const MERGE_PENDING_TEXT: &str = "Still merging; you'll be told the result.";
 const ASK_TIMEOUT_TEXT: &str = "No answer yet. End your turn; the answer will arrive as a message.";
 
 fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
     args.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// A ticket number given as `"T-3"`, `"3"` or `3`.
+fn ticket_ref(v: Option<&Value>) -> Option<u32> {
+    match v? {
+        Value::Number(n) => n.as_u64().and_then(|n| u32::try_from(n).ok()),
+        Value::String(s) => {
+            let s = s.trim();
+            s.strip_prefix("T-")
+                .or_else(|| s.strip_prefix("t-"))
+                .unwrap_or(s)
+                .parse()
+                .ok()
+        }
+        _ => None,
+    }
 }
 
 fn busy_checking(t: &super::Ticket) -> bool {
@@ -108,6 +126,255 @@ impl TicketEngine {
             "ticket_create" => self.tool_create(run, args),
             other => Err(format!("unknown tool {other}")),
         }
+    }
+
+    /// The epic `agent_id` leads: its active run and ticket.
+    fn leading_run(&self, agent_id: &str) -> Result<Run, String> {
+        let run = match self.with_db(|db| db.run_by_agent(agent_id)) {
+            Ok(Some(r)) => r,
+            Ok(None) => return Err("This tab is not working on a ticket.".into()),
+            Err(e) => {
+                eventlog::log(format!("epic tool lookup {agent_id} failed: {e:#}"));
+                return Err("internal error".into());
+            }
+        };
+        let epic = self
+            .with_db(|db| db.ticket(&run.project_id, run.ticket_id))
+            .ok()
+            .flatten()
+            .is_some_and(|t| t.kind == TicketKind::Epic);
+        if epic {
+            Ok(run)
+        } else {
+            Err("This tab is not an epic lead.".into())
+        }
+    }
+
+    /// Sub-task `n` of the epic `run` leads, or why it is not one.
+    fn child_of(&self, run: &Run, n: Option<u32>) -> Result<Ticket, String> {
+        let not_child = |n: String| format!("{n} is not a sub-task of this epic");
+        let Some(n) = n else {
+            return Err("give the sub-task as \"T-n\"".into());
+        };
+        match self.with_db(|db| db.ticket(&run.project_id, n)) {
+            Ok(Some(t)) if t.parent_id == Some(run.ticket_id) => Ok(t),
+            Ok(_) => Err(not_child(format!("T-{n}"))),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn epic_tool(&self, run: &Run, tool: &str, args: &Value) -> Result<String, String> {
+        if tool == "epic_status" {
+            return self.epic_status(run);
+        }
+        if tool == "epic_add_subtask" {
+            return self.epic_add_subtask(run, args);
+        }
+        let sub = self.child_of(run, ticket_ref(args.get("subtask")))?;
+        let n = sub.id;
+        let (project, text) = (run.project_id.as_str(), arg(args, "text").trim());
+        match tool {
+            "epic_merge" => self.epic_merge(run, &sub),
+            "epic_merge_resolved" => self.epic_merge_resolved(run, &sub),
+            "epic_tell" => {
+                if text.is_empty() {
+                    return Err("epic_tell needs some text".into());
+                }
+                let sub_run = self
+                    .with_db(|db| db.active_run(project, n))
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("T-{n} has no running agent"))?;
+                self.host()
+                    .prompt(
+                        &sub_run.agent_id,
+                        &format!("Message from the epic lead: {text}"),
+                        &[],
+                    )
+                    .map_err(|e| e.to_string())?;
+                Ok(format!("Sent to T-{n}."))
+            }
+            "epic_answer" => {
+                if text.is_empty() {
+                    return Err("epic_answer needs the answer".into());
+                }
+                let asking = sub.state == TicketState::Blocked
+                    && sub.blocked_reason.as_deref().map(block_kind) == Some(BLOCK_ASK);
+                if !asking {
+                    return Err(format!("T-{n} has no open question"));
+                }
+                self.answer(project, n, text).map_err(|e| e.to_string())?;
+                Ok(format!("Answered T-{n}."))
+            }
+            other => Err(format!("unknown tool {other}")),
+        }
+    }
+
+    fn epic_status(&self, run: &Run) -> Result<String, String> {
+        let subs = self
+            .with_db(|db| db.children(&run.project_id, run.ticket_id))
+            .map_err(|e| e.to_string())?;
+        let merged = subs.iter().filter(|t| t.state == TicketState::Done).count();
+        let mut out = String::new();
+        for t in &subs {
+            let status = t
+                .sub_status
+                .as_deref()
+                .map(|s| format!("/{s}"))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "T-{} {}{status} {}\n",
+                t.id,
+                t.state.as_str(),
+                t.title
+            ));
+        }
+        out.push_str(&format!("{merged}/{} merged", subs.len()));
+        Ok(out)
+    }
+
+    /// Merge a ready sub-task into the epic branch and wait for the outcome.
+    fn epic_merge(&self, run: &Run, sub: &Ticket) -> Result<String, String> {
+        let (project, n) = (run.project_id.as_str(), sub.id);
+        if sub.state != TicketState::Review || sub.sub_status.as_deref() != Some(SUB_READY) {
+            return Err(format!("T-{n} is not ready to merge"));
+        }
+        let before = self
+            .with_db(|db| db.events(project, n))
+            .map_err(|e| e.to_string())?
+            .last()
+            .map_or(0, |e| e.id);
+        self.input(project, n, Input::LeadMerge)
+            .map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + SUBMIT_WAIT_SLACK;
+        let (m, cv) = &self.inner.signal;
+        let mut g = lock(m);
+        let t = loop {
+            let t = self
+                .with_db(|db| db.ticket(project, n))
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("no ticket T-{n}"))?;
+            let merging =
+                t.state == TicketState::Review && t.sub_status.as_deref() == Some(SUB_MERGING);
+            if !merging {
+                break t;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(MERGE_PENDING_TEXT.into());
+            }
+            // Bounded so a missed wake-up cannot stall past the next look.
+            g = cv
+                .wait_timeout(g, (deadline - now).min(Duration::from_millis(250)))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        };
+        drop(g);
+        let events = self
+            .with_db(|db| db.events(project, n))
+            .map_err(|e| e.to_string())?;
+        let latest = |kind: &str| {
+            events
+                .iter()
+                .rev()
+                .take_while(|e| e.id > before)
+                .find(|e| e.kind == kind)
+                .and_then(|e| e.payload.get("error").and_then(Value::as_str))
+                .unwrap_or_default()
+                .to_string()
+        };
+        Ok(match (t.state, t.sub_status.as_deref()) {
+            (TicketState::Done, _) => format!("Merged T-{n}."),
+            (TicketState::Review, Some(SUB_CONFLICT)) => format!(
+                "Merge conflict in {}. The merge is in progress in your worktree: resolve the files, commit the merge, then call epic_merge_resolved for T-{n}.",
+                latest("merge_conflict")
+            ),
+            (TicketState::Review, Some(SUB_READY)) => {
+                epic_merge_blocked(n, &latest("merge_error"))
+            }
+            (TicketState::Blocked, _) => format!(
+                "T-{n} is blocked: {}",
+                t.blocked_reason.unwrap_or_default()
+            ),
+            (other, _) => format!("T-{n} is now {}.", other.as_str()),
+        })
+    }
+
+    /// The lead resolved a sub-task's conflict in its worktree: finish the merge.
+    fn epic_merge_resolved(&self, run: &Run, sub: &Ticket) -> Result<String, String> {
+        let (project, n) = (run.project_id.as_str(), sub.id);
+        if sub.state != TicketState::Review || sub.sub_status.as_deref() != Some(SUB_CONFLICT) {
+            return Err(format!("T-{n} is not in conflict"));
+        }
+        let sub_run = self
+            .with_db(|db| db.active_run(project, n))
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("T-{n} has no run"))?;
+        match git::merge_pending(&run.worktree_path, &run.branch, &sub_run.branch) {
+            Ok(None) => {}
+            Ok(Some(left)) => {
+                return Err(format!(
+                    "The merge of T-{n} is not finished: {left}. Resolve and commit, then call epic_merge_resolved again."
+                ))
+            }
+            Err(e) => return Err(format!("cannot read your worktree: {e:#}")),
+        }
+        self.input(project, n, Input::MergeOk)
+            .map_err(|e| e.to_string())?;
+        Ok(format!("Merged T-{n}."))
+    }
+
+    fn epic_add_subtask(&self, run: &Run, args: &Value) -> Result<String, String> {
+        let title = arg(args, "title").trim();
+        if title.is_empty() {
+            return Err("epic_add_subtask needs a title".into());
+        }
+        let after = match args.get("after").filter(|v| !v.is_null()) {
+            Some(v) => Some(self.child_of(run, ticket_ref(Some(v)))?.id),
+            None => None,
+        };
+        let cfg = snapshot(run).unwrap_or_default();
+        let (project, id) = (run.project_id.as_str(), run.ticket_id);
+        let now = self.host().now_ms();
+        let created = self.with_db(|db| {
+            let mut r = db
+                .active_run(project, id)?
+                .ok_or_else(|| anyhow!("this run has ended"))?;
+            let epic_open = db
+                .ticket(project, id)?
+                .is_some_and(|t| t.state == TicketState::InProgress && !busy_checking(&t));
+            if !epic_open {
+                return Ok(Err(
+                    "The epic is not open for new sub-tasks right now.".to_string()
+                ));
+            }
+            if r.created_count >= cfg.max_created_per_run {
+                return Ok(Err(format!(
+                    "Ticket limit for this run reached ({}). Mention the rest in your summary.",
+                    cfg.max_created_per_run
+                )));
+            }
+            let t = db.create_ticket(
+                project,
+                NewTicket {
+                    title: title.to_string(),
+                    description: arg(args, "description").trim().to_string(),
+                    acceptance: arg(args, "acceptance").trim().to_string(),
+                    created_by: CreatedBy::Ticket(id),
+                    proposed: false,
+                    screenshots: Vec::new(),
+                    starts_after: after,
+                    kind: TicketKind::Task,
+                    parent_id: Some(id),
+                },
+                now,
+            )?;
+            r.created_count += 1;
+            db.update_run(&r)?;
+            Ok::<_, anyhow::Error>(Ok(t.id))
+        });
+        let n = created.map_err(|e| e.to_string())??;
+        self.after(project);
+        Ok(format!("T-{n}"))
     }
 
     /// The run of the ticket `agent_id` is reviewing right now. A tab that is
@@ -222,6 +489,12 @@ impl TicketEngine {
                     d.id
                 )));
             }
+            // Raised while reviewing an epic: a proposed child of that epic.
+            // A sub-task or flat ticket's follow-up stays top-level.
+            let parent_id = db
+                .ticket(project, id)?
+                .filter(|r| r.kind == crate::tickets::TicketKind::Epic)
+                .map(|r| r.id);
             let t = db.create_ticket(
                 project,
                 NewTicket {
@@ -232,6 +505,8 @@ impl TicketEngine {
                     proposed: true,
                     screenshots: Vec::new(),
                     starts_after: None,
+                    kind: crate::tickets::TicketKind::Task,
+                    parent_id,
                 },
                 now,
             )?;
@@ -350,6 +625,8 @@ impl TicketEngine {
                     proposed,
                     screenshots: Vec::new(),
                     starts_after: after_this.then_some(id),
+                    kind: crate::tickets::TicketKind::Task,
+                    parent_id: None,
                 },
                 now,
             )?;
@@ -473,6 +750,24 @@ impl TicketEngine {
 
     fn tool_submit(&self, run: &Run, summary: &str) -> Result<String, String> {
         let (project, id) = (run.project_id.as_str(), run.ticket_id);
+        // An epic is submitted by the board once its sub-tasks are all merged.
+        let open = self
+            .with_db(|db| {
+                Ok::<_, anyhow::Error>(match db.ticket(project, id)? {
+                    Some(t) if t.kind == TicketKind::Epic => db
+                        .children(project, id)?
+                        .iter()
+                        .filter(|c| c.state != TicketState::Done)
+                        .count(),
+                    _ => 0,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        if open > 0 {
+            return Err(format!(
+                "{open} sub-tasks are not merged yet; the board runs the epic's checks once they are"
+            ));
+        }
         let dirty = git::is_dirty(&run.worktree_path);
         let has_commits = git::commits_past(&run.worktree_path, &run.base_sha)
             .map_err(|e| format!("cannot read the branch: {e:#}"))?
@@ -607,6 +902,24 @@ impl TicketTools for TicketEngine {
         res
     }
 
+    fn is_epic_lead(&self, agent_id: &str) -> bool {
+        self.leading_run(agent_id).is_ok()
+    }
+
+    fn epic_call(&self, agent_id: &str, tool: &str, args: &Value) -> Result<String, String> {
+        let run = self.leading_run(agent_id)?;
+        let res = self.epic_tool(&run, tool, args);
+        if let Err(e) = &res {
+            eventlog::log(format!(
+                "epic tool {tool} on {}/T-{} failed ({} bytes)",
+                run.project_id,
+                run.ticket_id,
+                e.len()
+            ));
+        }
+        res
+    }
+
     fn is_reviewer_agent(&self, agent_id: &str) -> bool {
         matches!(
             self.with_db(|db| db.run_by_review_agent(agent_id)),
@@ -661,6 +974,16 @@ impl TicketTools for TicketEngine {
     ) -> Result<String, String> {
         TicketEngine::board_call(self, agent_id, project, tool, args)
     }
+}
+
+/// What the lead hears when its `epic_merge` left the sub-task unmerged.
+fn epic_merge_blocked(n: u32, why: &str) -> String {
+    let why = if why.is_empty() {
+        "no reason was recorded; check git status in your worktree"
+    } else {
+        why
+    };
+    format!("Not merged: {why}. Fix that, then call epic_merge for T-{n} again.")
 }
 
 #[cfg(test)]

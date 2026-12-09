@@ -3,14 +3,20 @@ import { TicketDto } from '../api.service';
 import { formatDuration, formatElapsed } from '../elapsed';
 
 /** The status dot colour a ticket state maps to (the tokens `status.ts` names). */
-export function ticketDot(t: Pick<TicketDto, 'state'>): string {
+export function ticketDot(t: Pick<TicketDto, 'state'> & { subStatus?: string | null }): string {
   switch (t.state) {
     case 'in_progress': return 'running';
     case 'blocked': return 'needs_you';
-    case 'review':
+    // A sub-task waiting on its lead (ready to merge, or mid-conflict) is not done.
+    case 'review': return t.subStatus === 'ready to merge' || t.subStatus === 'conflict' ? 'idle' : 'done';
     case 'done': return 'done';
     default: return 'idle';
   }
+}
+
+/** `T-90` for a ticket, `T-90.1` for the first sub-task of epic 90. */
+export function ticketLabel(t: Pick<TicketDto, 'id' | 'parentId' | 'subtaskIndex'>): string {
+  return t.parentId != null && t.subtaskIndex != null ? `T-${t.parentId}.${t.subtaskIndex}` : `T-${t.id}`;
 }
 
 /**
@@ -27,7 +33,11 @@ export function ticketDot(t: Pick<TicketDto, 'state'>): string {
       @if (dot() === 'running' || dot() === 'needs_you') {
         <span class="dot" [attr.data-status]="dot()" aria-hidden="true"></span>
       }
-      <span class="id">T-{{ ticket().id }}</span>
+      <span class="id">{{ label() }}</span>
+      @if (isEpic()) {
+        <span class="hmx-tag">EPIC</span>
+        <span class="merged" title="Sub-tasks merged">{{ ticket().subtasksMerged ?? 0 }}/{{ ticket().subtaskIds?.length ?? 0 }}</span>
+      }
       @if (elapsed(); as e) {
         <span class="meta time">{{ e }}</span>
       } @else if (ticket().state === 'review' && ticket().diffStat; as d) {
@@ -49,6 +59,8 @@ export function ticketDot(t: Pick<TicketDto, 'state'>): string {
       <div class="line err" [title]="e">Merge failed: {{ e }}</div>
     } @else if (problems(); as p) {
       <div class="line err problems" [title]="conflicts().join('\n')">{{ p }}</div>
+    } @else if (subLine(); as s) {
+      <div class="line">{{ s }}</div>
     } @else if (ticket().progress && ticket().state === 'in_progress') {
       <div class="line">{{ ticket().progress }}</div>
     } @else if (tags(); as t) {
@@ -65,6 +77,7 @@ export function ticketDot(t: Pick<TicketDto, 'state'>): string {
     .top { display: flex; align-items: center; gap: 7px; min-height: 15px; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
     .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); }
     .dot[data-status='needs_you'] { background: var(--st-needs-you); }
+    .merged { color: var(--text-2); }
     .meta { margin-left: auto; white-space: nowrap; }
     .add { color: var(--st-done); }
     .del { color: var(--danger); }
@@ -87,6 +100,17 @@ export class TicketCardComponent {
    */
   readonly agentSinceMs = input<number | null>(null);
   protected readonly dot = computed(() => ticketDot(this.ticket()));
+  protected readonly isEpic = computed(() => this.ticket().kind === 'epic');
+  /** `T-90`, or `T-90.1` for the first sub-task of epic 90. */
+  protected readonly label = computed(() => ticketLabel(this.ticket()));
+  /** What a sub-task waiting on its lead is waiting for. */
+  protected readonly subLine = computed(() => {
+    const t = this.ticket();
+    if (t.parentId == null || t.state !== 'review') return '';
+    if (t.subStatus === 'ready to merge') return 'Ready to merge · lead';
+    if (t.subStatus === 'conflict') return 'Conflict · lead resolving';
+    return '';
+  });
   protected readonly elapsed = computed(() => {
     const t = this.ticket();
     if (t.state !== 'in_progress' && t.state !== 'blocked') return '';

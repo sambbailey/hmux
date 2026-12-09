@@ -10,7 +10,7 @@ use super::*;
 use crate::tickets::fake_host::{FakeHost, HostCall};
 use crate::tickets::machine::Input;
 use crate::tickets::{config, git};
-use crate::tickets::{CreatedBy, NewTicket, TicketState};
+use crate::tickets::{CreatedBy, NewTicket, TicketKind, TicketState};
 
 const P: &str = "p";
 
@@ -98,6 +98,8 @@ fn nt(title: &str, proposed: bool) -> NewTicket {
         proposed,
         screenshots: Vec::new(),
         starts_after: None,
+        kind: crate::tickets::TicketKind::Task,
+        parent_id: None,
     }
 }
 
@@ -1725,6 +1727,7 @@ fn reconcile_skips_ticket_started_concurrently() {
         review_rounds: 0,
         review_agent_id: None,
         review_raised: 0,
+        conflict_attempts: 0,
     };
     e.eng.with_db(|db| db.insert_run(&run)).unwrap();
     drop(guard);
@@ -2507,4 +2510,982 @@ fn loop_stops_at_round_cap_and_leaves_ticket_for_owner() {
     e.eng.approve(P, 1).unwrap();
     e.eng.idle();
     assert_eq!(state(&e, 1).state, TicketState::Done);
+}
+
+// ---- epics: sub-tasks need an open epic parent ----
+
+#[test]
+fn subtask_needs_open_epic_parent() {
+    let Some(e) = env(json!({"auto_start": false})) else {
+        return;
+    };
+    let child_of = |parent: u32| {
+        let mut t = nt("child", false);
+        t.parent_id = Some(parent);
+        t
+    };
+    let err = |r: anyhow::Result<Ticket>| r.unwrap_err().to_string();
+
+    // Missing parent.
+    assert!(err(e.eng.create(P, child_of(9))).contains("open epic"));
+
+    // Parent is a plain task.
+    e.eng.create(P, nt("task", false)).unwrap();
+    assert!(err(e.eng.create(P, child_of(1))).contains("open epic"));
+
+    // An epic cannot have a parent.
+    let mut epic = nt("epic", false);
+    epic.kind = TicketKind::Epic;
+    let epic_t = e.eng.create(P, epic.clone()).unwrap();
+    assert_eq!(epic_t.kind, TicketKind::Epic);
+    epic.parent_id = Some(2);
+    assert!(err(e.eng.create(P, epic)).contains("open epic"));
+
+    // Open epic parent is fine.
+    let sub = e.eng.create(P, child_of(2)).unwrap();
+    assert_eq!((sub.kind, sub.parent_id), (TicketKind::Task, Some(2)));
+
+    // One level only: a sub-task cannot be a parent.
+    assert!(err(e.eng.create(P, child_of(sub.id))).contains("open epic"));
+
+    // A Done epic is closed.
+    e.eng
+        .with_db(|db| {
+            db.transition(P, 2, |t| {
+                t.state = TicketState::Done;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    assert!(err(e.eng.create(P, child_of(2))).contains("open epic"));
+}
+
+// ---- epics: scheduling and starting ----
+
+fn nepic(title: &str, proposed: bool) -> NewTicket {
+    let mut t = nt(title, proposed);
+    t.kind = TicketKind::Epic;
+    t
+}
+
+fn nsub(title: &str, parent: u32) -> NewTicket {
+    let mut t = nt(title, false);
+    t.parent_id = Some(parent);
+    t
+}
+
+#[test]
+fn epic_without_subtasks_does_not_start() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nepic("Big", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+    let err = crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap_err();
+    assert_eq!(err.to_string(), "Add sub-tasks first");
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+}
+
+#[test]
+fn epic_starts_lead_with_epic_prompt() {
+    let Some(e) = env(json!({})) else { return };
+    e.eng.create(P, nepic("Big feature", true)).unwrap();
+    e.eng.create(P, nsub("Part one", 1)).unwrap();
+    e.eng.create(P, nsub("Part two", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    let first = prompts(&e).into_iter().next().expect("lead prompt");
+    assert!(first.contains("Big feature"), "{first}");
+    assert!(first.contains("epic_merge"), "{first}");
+    assert!(first.contains("T-2 Part one"), "{first}");
+    assert!(first.contains("T-3 Part two"), "{first}");
+}
+
+#[test]
+fn subtasks_wait_for_epic_in_progress() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Backlog);
+    assert_eq!(state(&e, 2).state, TicketState::Backlog);
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+}
+
+#[test]
+fn subtask_worktree_cut_from_epic_branch() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    // The epic starts alone first; the sub-task is held back by `proposed`-less
+    // waiting until the lead exists, so commit on the epic branch, then check.
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    let epic_run = e.eng.detail(P, 1).unwrap().run.unwrap();
+    let sub = e.eng.detail(P, 2).unwrap();
+    let sub_run = sub.run.expect("sub-task run");
+    // Cut from the epic branch head: the lead's commit is visible once it
+    // exists. Commit now and start a second sub-task to prove it.
+    std::fs::write(epic_run.worktree_path.join("lead.txt"), "x\n").unwrap();
+    run_git(&epic_run.worktree_path, &["add", "."]);
+    run_git(&epic_run.worktree_path, &["commit", "-q", "-m", "lead"]);
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    e.eng.idle();
+    let b = e
+        .eng
+        .detail(P, 3)
+        .unwrap()
+        .run
+        .expect("second sub-task run");
+    assert!(b.worktree_path.join("lead.txt").exists());
+    assert_eq!(
+        crate::tickets::engine::snapshot(&b).unwrap().base_branch,
+        Some(epic_run.branch.clone())
+    );
+    assert_eq!(
+        crate::tickets::engine::snapshot(&sub_run)
+            .unwrap()
+            .base_branch,
+        Some(epic_run.branch)
+    );
+}
+
+#[test]
+fn lead_does_not_count_against_max_concurrent() {
+    let Some(e) = env(json!({"max_concurrent": 1})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", false)).unwrap();
+    e.eng.create(P, nsub("A", 1)).unwrap();
+    e.eng.create(P, nsub("B", 1)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    let running = [2, 3]
+        .iter()
+        .filter(|i| state(&e, **i).state == TicketState::InProgress)
+        .count();
+    assert_eq!(running, 1);
+}
+
+#[test]
+fn epic_max_concurrent_caps_open_epics() {
+    let Some(e) = env(json!({"max_concurrent": 5, "epic_max_concurrent": 1})) else {
+        return;
+    };
+    e.eng.create(P, nepic("One", false)).unwrap();
+    e.eng.create(P, nsub("A", 1)).unwrap();
+    e.eng.create(P, nepic("Two", false)).unwrap();
+    e.eng.create(P, nsub("B", 3)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert_eq!(state(&e, 3).state, TicketState::Backlog);
+    assert_eq!(state(&e, 4).state, TicketState::Backlog);
+    // Manual start of the capped epic queues instead of starting.
+    let out = crate::tickets::commands::ticket_start(&e.eng, P, 3).unwrap();
+    assert!(matches!(
+        out,
+        crate::tickets::engine::StartOutcome::Queued(_)
+    ));
+    assert_eq!(state(&e, 3).state, TicketState::Backlog);
+}
+
+#[test]
+fn flat_tickets_schedule_unchanged_with_epic_open() {
+    let Some(e) = env(json!({"max_concurrent": 2})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", false)).unwrap();
+    e.eng.create(P, nsub("A", 1)).unwrap();
+    e.eng.create(P, nt("flat 1", false)).unwrap();
+    e.eng.create(P, nt("flat 2", false)).unwrap();
+    e.eng.create(P, nt("flat 3", false)).unwrap();
+    e.eng.idle();
+    // The sub-task waits for its lead's run, so the two slots go to flat
+    // tickets in board order, counted as before; the lead takes none.
+    let in_progress: Vec<u32> = (2..=5)
+        .filter(|i| state(&e, *i).state == TicketState::InProgress)
+        .collect();
+    assert_eq!(in_progress, vec![3, 4]);
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+// ---- epics: ready to merge and lead hand-offs ----
+
+fn prompts_to(e: &Env, agent: &str) -> Vec<String> {
+    e.host
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            HostCall::Prompt { agent: a, text, .. } if a == agent => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn approved_subtask_waits_for_the_lead_and_tells_it() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    to_review(&e, 2, "sub.txt", "sub\n");
+    e.eng.input(P, 2, Input::Approve).unwrap();
+    e.eng.idle();
+    let t = state(&e, 2);
+    assert_eq!(t.state, TicketState::Review);
+    assert_eq!(
+        t.sub_status.as_deref(),
+        Some(crate::tickets::machine::SUB_READY)
+    );
+    let lead = agent_of(&e, 1);
+    let told = prompts_to(&e, &lead);
+    assert!(
+        told.iter()
+            .any(|p| p.contains("T-2 Part") && p.contains("ready to merge")),
+        "{told:?}"
+    );
+    // The lead idles with a sub-task ready: it is nudged with the same news.
+    let before = prompts_to(&e, &lead).len();
+    e.eng.on_agent_event(&lead, AgentEvent::TurnEnded);
+    e.eng.idle();
+    let after = prompts_to(&e, &lead);
+    assert_eq!(after.len(), before + 1);
+    assert!(after.last().unwrap().contains("T-2 Part"), "{after:?}");
+    // The lead merges it.
+    e.eng.input(P, 2, Input::LeadMerge).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+}
+
+#[test]
+fn lead_idle_while_subtasks_work_is_left_alone() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    let lead = agent_of(&e, 1);
+    let before = prompts_to(&e, &lead).len();
+    e.eng.on_agent_event(&lead, AgentEvent::TurnEnded);
+    e.eng.idle();
+    assert_eq!(prompts_to(&e, &lead).len(), before);
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+fn epic_with_sub_in_review() -> Option<(Env, String)> {
+    let e = env(json!({"max_concurrent": 3}))?;
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    to_review(&e, 2, "sub.txt", "sub\n");
+    let lead = agent_of(&e, 1);
+    Some((e, lead))
+}
+
+#[test]
+fn reconcile_keeps_ready_and_retells_lead() {
+    let Some((e, lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    leave_sub_status(&e, 2, "ready to merge");
+    let before = prompts_to(&e, &lead).len();
+    e.eng.reconcile_all();
+    e.eng.idle();
+    let t = state(&e, 2);
+    assert_eq!(t.state, TicketState::Review);
+    assert_eq!(t.sub_status.as_deref(), Some("ready to merge"));
+    let told = prompts_to(&e, &lead);
+    assert_eq!(told.len(), before + 1, "{told:?}");
+    assert!(told.last().unwrap().contains("T-2 Part"), "{told:?}");
+}
+
+#[test]
+fn reconcile_reprompts_lead_for_open_conflict() {
+    let Some((e, lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    leave_sub_status(&e, 2, "conflict");
+    let before = prompts_to(&e, &lead).len();
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).sub_status.as_deref(), Some("conflict"));
+    let told = prompts_to(&e, &lead);
+    assert_eq!(told.len(), before + 1, "{told:?}");
+    assert!(told.last().unwrap().contains("conflicts"), "{told:?}");
+    // A dead lead tab is not prompted, and the status still survives.
+    e.host.mark_dead(&lead);
+    e.eng.reconcile_all();
+    e.eng.idle();
+    assert_eq!(prompts_to(&e, &lead).len(), before + 1);
+    assert_eq!(state(&e, 2).sub_status.as_deref(), Some("conflict"));
+}
+
+#[test]
+fn telling_the_lead_refills_its_nudge_budget() {
+    let Some((e, lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    // A second sub-task keeps the epic open once the first is merged.
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    e.eng.idle();
+    e.eng.input(P, 2, Input::Approve).unwrap();
+    e.eng.idle();
+    // First ready sub-task: the lead idles and is nudged (budget 1 used).
+    e.eng.on_agent_event(&lead, AgentEvent::TurnEnded);
+    e.eng.idle();
+    let nudges = |e: &Env| e.eng.detail(P, 1).unwrap().run.unwrap().nudges;
+    assert_eq!(nudges(&e), 1);
+    // Merge it, then a second sub-task becomes ready: the hand-off refills it.
+    e.eng.input(P, 2, Input::LeadMerge).unwrap();
+    e.eng.idle();
+    to_review(&e, 3, "b.txt", "b\n");
+    e.eng.input(P, 3, Input::Approve).unwrap();
+    e.eng.idle();
+    assert_eq!(nudges(&e), 0);
+    e.eng.on_agent_event(&lead, AgentEvent::TurnEnded);
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress, "not blocked");
+}
+
+#[test]
+fn idle_lead_with_a_conflict_waiting_is_nudged_then_blocked() {
+    let Some((e, lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    leave_sub_status(&e, 2, "conflict");
+    let before = prompts_to(&e, &lead).len();
+    e.eng.on_agent_event(&lead, AgentEvent::TurnEnded);
+    e.eng.idle();
+    let told = prompts_to(&e, &lead);
+    assert_eq!(told.len(), before + 1, "{told:?}");
+    let nudge = told.last().unwrap();
+    assert!(
+        nudge.contains("T-2 Part") && nudge.contains("conflicts"),
+        "{nudge}"
+    );
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    // Ignoring it past the nudge budget blocks the epic, as for a ready merge.
+    for _ in 0..10 {
+        e.eng.on_agent_event(&lead, AgentEvent::TurnEnded);
+        e.eng.idle();
+    }
+    let epic = state(&e, 1);
+    assert_eq!(epic.state, TicketState::Blocked, "{epic:?}");
+}
+
+#[test]
+fn idle_lead_with_a_question_waiting_is_nudged() {
+    let Some(e) = epic_with_two_running_subs() else {
+        return;
+    };
+    let lead = agent_of(&e, 1);
+    e.eng.block_directly(P, 3, "ask: Which colour?", "asked");
+    let before = prompts_to(&e, &lead).len();
+    e.eng.on_agent_event(&lead, AgentEvent::TurnEnded);
+    e.eng.idle();
+    let told = prompts_to(&e, &lead);
+    assert_eq!(told.len(), before + 1, "{told:?}");
+    let nudge = told.last().unwrap();
+    assert!(
+        nudge.contains("T-3") && nudge.contains("Which colour?"),
+        "{nudge}"
+    );
+}
+
+#[test]
+fn delete_refused_for_conflict_subtask() {
+    let Some((e, _lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    leave_sub_status(&e, 2, "conflict");
+    let err = e.eng.delete(P, 2).unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "T-2 is waiting on the lead to resolve a merge; reset it first"
+    );
+    assert_eq!(state(&e, 2).sub_status.as_deref(), Some("conflict"));
+    // A merely-ready sub-task can still be deleted.
+    leave_sub_status(&e, 2, "ready to merge");
+    e.eng.delete(P, 2).unwrap();
+}
+
+// ---- epics: merging sub-tasks into the epic branch ----
+
+fn epic_run(e: &Env) -> crate::tickets::Run {
+    e.eng.detail(P, 1).unwrap().run.unwrap()
+}
+
+/// Approve sub-task `id` (to ready) and have the lead merge it.
+fn lead_merges(e: &Env, id: u32) {
+    e.eng.input(P, id, Input::Approve).unwrap();
+    e.eng.idle();
+    e.eng.input(P, id, Input::LeadMerge).unwrap();
+    e.eng.idle();
+}
+
+#[test]
+fn subtask_merges_into_epic_branch_not_base() {
+    let Some((e, _lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    let epic = epic_run(&e);
+    let sub = e.eng.detail(P, 2).unwrap().run.unwrap();
+    let sub_tip = git::rev(&e.repo_path, &format!("refs/heads/{}", sub.branch)).unwrap();
+    let main_before = base_sha(&e);
+    lead_merges(&e, 2);
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    assert_eq!(base_sha(&e), main_before, "base untouched");
+    assert!(!e.repo_path.join("sub.txt").exists());
+    assert!(git::contains(
+        &e.repo_path,
+        &format!("refs/heads/{}", epic.branch),
+        &sub_tip
+    ));
+    assert!(epic.worktree_path.join("sub.txt").exists());
+}
+
+#[test]
+fn subtask_merge_with_dirty_epic_worktree_keeps_lead_edits() {
+    let Some((e, lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    let epic = epic_run(&e);
+    let edited = epic.worktree_path.join("a.txt");
+    std::fs::write(&edited, "lead edit, uncommitted\n").unwrap();
+    let before = prompts_to(&e, &lead).len();
+    e.eng.input(P, 2, Input::Approve).unwrap();
+    e.eng.idle();
+    e.eng.input(P, 2, Input::LeadMerge).unwrap();
+    e.eng.idle();
+    assert_eq!(
+        std::fs::read(&edited).unwrap(),
+        b"lead edit, uncommitted\n",
+        "byte-identical"
+    );
+    let t = state(&e, 2);
+    assert_eq!(t.state, TicketState::Review);
+    assert_eq!(
+        t.sub_status.as_deref(),
+        Some(crate::tickets::machine::SUB_READY)
+    );
+    let told = prompts_to(&e, &lead);
+    assert!(told.len() > before);
+    assert!(
+        told.iter()
+            .any(|p| p.contains("commit your changes in the epic worktree first: a.txt")),
+        "{told:?}"
+    );
+    // Once the lead commits, the same merge goes through.
+    run_git(&epic.worktree_path, &["commit", "-q", "-am", "lead edit"]);
+    e.eng.input(P, 2, Input::LeadMerge).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+}
+
+#[test]
+fn subtask_merge_refused_while_the_epic_worktree_is_on_another_branch() {
+    let Some((e, lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    let epic = epic_run(&e);
+    run_git(&epic.worktree_path, &["checkout", "-q", "-b", "scratch"]);
+    let head = git::rev(&epic.worktree_path, "HEAD").unwrap();
+    e.eng.input(P, 2, Input::Approve).unwrap();
+    e.eng.idle();
+    e.eng.input(P, 2, Input::LeadMerge).unwrap();
+    e.eng.idle();
+    // Nothing merged anywhere; the sub-task still waits for the lead.
+    assert_eq!(git::rev(&epic.worktree_path, "HEAD").unwrap(), head);
+    let t = state(&e, 2);
+    assert_eq!(t.state, TicketState::Review);
+    assert_eq!(
+        t.sub_status.as_deref(),
+        Some(crate::tickets::machine::SUB_READY)
+    );
+    let told = prompts_to(&e, &lead);
+    assert!(
+        told.iter().any(|p| p.contains(&format!(
+            "switch your worktree back to {} first (it is on scratch)",
+            epic.branch
+        ))),
+        "{told:?}"
+    );
+    // Back on the epic branch, the same merge goes through.
+    run_git(&epic.worktree_path, &["checkout", "-q", &epic.branch]);
+    e.eng.input(P, 2, Input::LeadMerge).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+}
+
+#[test]
+fn sibling_flagged_behind_epic_not_top_level_tickets() {
+    let Some(e) = env(json!({"max_concurrent": 4})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part A", 1)).unwrap();
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.create(P, nt("flat", false)).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 4).state, TicketState::InProgress);
+    to_review(&e, 2, "a.txt.new", "a\n");
+    lead_merges(&e, 2);
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    assert!(
+        state(&e, 3).behind_base,
+        "sibling is behind the epic branch"
+    );
+    assert!(!state(&e, 4).behind_base, "flat ticket's base did not move");
+}
+
+#[test]
+fn last_subtask_merged_starts_epic_checks() {
+    let Some((e, _lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    lead_merges(&e, 2);
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    // The only sub-task is merged: the epic's integration checks ran.
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+}
+
+#[test]
+fn epic_waits_while_a_subtask_is_still_open() {
+    let Some((e, _lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    e.eng.idle();
+    lead_merges(&e, 2);
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn epic_merge_to_base_after_review() {
+    let Some(e) = env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part A", 1)).unwrap();
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    to_review(&e, 2, "one.txt", "1\n");
+    to_review(&e, 3, "two.txt", "2\n");
+    lead_merges(&e, 2);
+    lead_merges(&e, 3);
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+    assert!(!e.repo_path.join("one.txt").exists());
+    e.eng.approve(P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Done);
+    assert!(e.repo_path.join("one.txt").exists());
+    assert!(e.repo_path.join("two.txt").exists());
+}
+
+// ---- epics: reset, delete, restart, unblock ----
+
+fn epic_with_two_running_subs() -> Option<Env> {
+    let e = env(json!({"max_concurrent": 3}))?;
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part A", 1)).unwrap();
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    Some(e)
+}
+
+/// Stop the scheduler restarting what a reset sends back to Backlog.
+fn park_board(e: &Env) {
+    e.eng
+        .with_db(|db| {
+            config::save_override(
+                db,
+                Some(P),
+                &json!({"max_concurrent": 3, "auto_start": false}),
+            )
+        })
+        .unwrap();
+}
+
+#[test]
+fn reset_epic_resets_running_subtasks() {
+    let Some(e) = epic_with_two_running_subs() else {
+        return;
+    };
+    // A is parked in a merge conflict, B is still running; the lead is up.
+    to_review(&e, 2, "a.txt.new", "a\n");
+    e.eng.input(P, 2, Input::Approve).unwrap();
+    e.eng.idle();
+    leave_sub_status(&e, 2, "conflict");
+    let runs: Vec<_> = [1, 2, 3]
+        .iter()
+        .map(|id| e.eng.detail(P, *id).unwrap().run.unwrap())
+        .collect();
+    // Nothing may restart on its own after the reset.
+    park_board(&e);
+    crate::tickets::commands::ticket_reset(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    for id in [1, 2, 3] {
+        let t = state(&e, id);
+        assert_eq!(t.state, TicketState::Backlog, "T-{id}");
+        assert_eq!(t.sub_status, None, "T-{id}");
+        assert!(e.eng.detail(P, id).unwrap().run.is_none(), "T-{id}");
+    }
+    for r in &runs {
+        assert!(!r.worktree_path.exists(), "{:?}", r.worktree_path);
+        assert!(
+            git::rev(&e.repo_path, &r.branch).is_err(),
+            "{} exists",
+            r.branch
+        );
+        assert!(
+            e.host.calls().contains(&HostCall::Stop(r.agent_id.clone())),
+            "{} stopped",
+            r.agent_id
+        );
+    }
+    // Nothing restarts on its own: the children wait for their epic.
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::Backlog);
+}
+
+#[test]
+fn reset_epic_refused_while_a_child_is_merging() {
+    let Some(e) = epic_with_two_running_subs() else {
+        return;
+    };
+    leave_sub_status(&e, 3, "merging");
+    let err = e.eng.input(P, 1, Input::ResetToBacklog).unwrap_err();
+    assert!(err.to_string().contains("T-3"), "{err}");
+    // Nothing was touched.
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+}
+
+#[test]
+fn delete_epic_deletes_children() {
+    let Some(e) = epic_with_two_running_subs() else {
+        return;
+    };
+    // Running: reset it first.
+    assert!(e.eng.delete(P, 1).is_err());
+    assert_eq!(e.eng.tickets(P).unwrap().len(), 3);
+    park_board(&e);
+    crate::tickets::commands::ticket_reset(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    e.eng.delete(P, 1).unwrap();
+    assert!(e.eng.tickets(P).unwrap().is_empty());
+}
+
+#[test]
+fn reconcile_missing_lead_blocks_epic_only() {
+    let Some((e, lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    e.eng.idle();
+    leave_sub_status(&e, 2, "conflict");
+    e.host.mark_dead(&lead);
+    e.eng.reconcile_all();
+    e.eng.idle();
+    let epic = state(&e, 1);
+    assert_eq!(epic.state, TicketState::Blocked);
+    assert!(
+        epic.blocked_reason
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("stopped"),
+        "{epic:?}"
+    );
+    let a = state(&e, 2);
+    assert_eq!(a.state, TicketState::Review);
+    assert_eq!(a.sub_status.as_deref(), Some("conflict"));
+    assert_eq!(state(&e, 3).state, TicketState::InProgress, "untouched");
+}
+
+#[test]
+fn epic_unblocked_after_last_merge_runs_checks() {
+    let Some((e, _lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    e.eng.input(P, 2, Input::Approve).unwrap();
+    e.eng.idle();
+    // The epic blocks while its last sub-task is ready.
+    e.eng.block_directly(P, 1, "stopped: test", "test");
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    e.eng.input(P, 2, Input::LeadMerge).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    assert_eq!(state(&e, 1).state, TicketState::Blocked, "still blocked");
+    // Resuming picks the integration checks up.
+    crate::tickets::commands::ticket_resume(&e.eng, P, 1, None).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+}
+
+#[test]
+fn reset_epic_stops_when_a_child_reset_fails() {
+    let Some(e) = epic_with_two_running_subs() else {
+        return;
+    };
+    // The pre-check skips a Backlog epic, so a child that is mid-merge (as if
+    // it went busy after the check) is refused by its own reset: the cascade
+    // must stop there and say which child, leaving the epic's run alone.
+    leave_sub_status(&e, 3, "merging");
+    e.eng
+        .with_db(|db| {
+            db.transition(P, 1, |t| {
+                t.state = TicketState::Backlog;
+                Ok(vec![])
+            })
+        })
+        .unwrap();
+    park_board(&e);
+    let err = e.eng.input(P, 1, Input::ResetToBacklog).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("T-3") && msg.contains("T-1 was not reset"),
+        "{msg}"
+    );
+    // T-2 (before it) was reset, T-3 was not, and the epic kept its run.
+    assert_eq!(state(&e, 2).state, TicketState::Backlog);
+    assert_eq!(state(&e, 3).state, TicketState::InProgress);
+    assert!(e.eng.detail(P, 1).unwrap().run.is_some());
+}
+
+#[test]
+fn reset_epic_with_autostart_leaves_no_child_running() {
+    // auto_start stays ON: nothing may restart a sub-task mid-cascade.
+    let Some(e) = epic_with_two_running_subs() else {
+        return;
+    };
+    let old: Vec<_> = [1, 2, 3]
+        .iter()
+        .map(|id| e.eng.detail(P, *id).unwrap().run.unwrap())
+        .collect();
+    // A scheduler hammering the board while the cascade runs.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hammer = {
+        let (eng, stop) = (e.eng.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                eng.schedule(P);
+            }
+        })
+    };
+    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+    stop.store(true, Ordering::SeqCst);
+    hammer.join().unwrap();
+    e.eng.idle();
+    // The epic restarts as any reset ticket does; its sub-tasks only after it,
+    // each cut from the NEW epic branch and run, never the old.
+    let epic = e.eng.detail(P, 1).unwrap().run.expect("epic restarted");
+    assert!(epic.id > old[0].id, "fresh epic run");
+    for (i, id) in [2u32, 3].into_iter().enumerate() {
+        let r = e
+            .eng
+            .detail(P, id)
+            .unwrap()
+            .run
+            .expect("sub-task restarted");
+        assert!(r.id > epic.id, "T-{id} started after the new epic run");
+        assert_ne!(r.agent_id, old[i + 1].agent_id);
+    }
+    // The stop of every old tab happened before any new tab was created.
+    let calls = e.host.calls();
+    let last_stop = calls
+        .iter()
+        .rposition(|c| matches!(c, HostCall::Stop(a) if old.iter().any(|r| &r.agent_id == a)))
+        .expect("old tabs stopped");
+    let first_new_tab = calls
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(i, c)| *i > 0 && matches!(c, HostCall::CreateTab { .. }))
+        .map(|(i, _)| i)
+        .find(|i| *i > last_stop);
+    assert!(first_new_tab.is_some(), "restarts come after the cascade");
+}
+
+#[test]
+fn reset_epic_host_call_reentering_the_engine_does_not_deadlock() {
+    // The real runtime can run another thread's queued ticket notes on the
+    // thread that stops a tab, so a host call may re-enter the engine and
+    // schedule. The cascade must not hold the scheduler lock across host IO,
+    // and that re-entrant schedule must not restart a child mid-cascade.
+    let Some(e) = epic_with_two_running_subs() else {
+        return;
+    };
+    let eng = e.eng.clone();
+    *e.host.on_stop.lock().unwrap() = Some(Box::new(move |_| eng.schedule(P)));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let eng = e.eng.clone();
+    std::thread::spawn(move || {
+        let r = eng.input(P, 1, Input::ResetToBacklog).map(|_| ());
+        let _ = tx.send(r);
+    });
+    let done = rx.recv_timeout(Duration::from_secs(20));
+    *e.host.on_stop.lock().unwrap() = None;
+    let r = done.expect("reset_epic deadlocked: a host call re-entered the scheduler");
+    r.unwrap();
+    e.eng.idle();
+    // Nothing restarted before the epic's own new run.
+    let epic = e.eng.detail(P, 1).unwrap().run.expect("epic restarted");
+    for id in [2u32, 3] {
+        if let Some(r) = e.eng.detail(P, id).unwrap().run {
+            assert!(r.id > epic.id, "T-{id} restarted mid-cascade");
+        }
+    }
+}
+
+#[test]
+fn reset_epic_brings_an_archived_done_subtask_back() {
+    let Some((e, _lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    lead_merges(&e, 2);
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    e.eng.with_db(|db| db.archive_done(P)).unwrap();
+    assert!(e.eng.tickets(P).unwrap().iter().all(|t| t.id != 2));
+    let old = e.eng.with_db(|db| db.last_run(P, 2)).unwrap().unwrap();
+    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+    e.eng.idle();
+    // Visible again, and started again once the epic restarted.
+    let t = e
+        .eng
+        .tickets(P)
+        .unwrap()
+        .into_iter()
+        .find(|t| t.id == 2)
+        .expect("the reset sub-task is back on the board");
+    assert_ne!(t.state, TicketState::Done);
+    let run = e.eng.detail(P, 2).unwrap().run.expect("started again");
+    assert!(run.id > old.id);
+}
+
+/// An epic in Review whose sub-task was merged, then a new proposed
+/// sub-task appeared (as a reviewer raise or the owner adding one does).
+fn epic_in_review_with_open_child(cfg: Value) -> Option<Env> {
+    let e = env(cfg)?;
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    to_review(&e, 2, "sub.txt", "sub\n");
+    lead_merges(&e, 2);
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+    let mut late = nsub("Late", 1);
+    late.proposed = true;
+    e.eng.create(P, late).unwrap();
+    Some(e)
+}
+
+#[test]
+fn epic_cannot_be_approved_past_an_unfinished_subtask() {
+    let Some(e) = epic_in_review_with_open_child(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    let main = base_sha(&e);
+    let err = e.eng.input(P, 1, Input::Approve).unwrap_err().to_string();
+    assert!(err.contains("1 sub-tasks are not done"), "{err}");
+    let err = e
+        .eng
+        .input(
+            P,
+            1,
+            Input::ManualMove {
+                to: TicketState::Done,
+            },
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("1 sub-tasks are not done"), "{err}");
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::Review);
+    assert_eq!(base_sha(&e), main, "nothing merged to base");
+}
+
+#[test]
+fn reviewer_auto_merge_waits_for_the_owner_on_an_unfinished_epic() {
+    let Some(e) =
+        epic_in_review_with_open_child(json!({"max_concurrent": 3, "reviewer_auto_merge": true}))
+    else {
+        return;
+    };
+    let main = base_sha(&e);
+    leave_sub_status(&e, 1, "reviewing");
+    e.eng
+        .input(
+            P,
+            1,
+            Input::ReviewPass {
+                summary: "fine".into(),
+            },
+        )
+        .unwrap();
+    e.eng.idle();
+    let epic = state(&e, 1);
+    assert_eq!(epic.state, TicketState::Review);
+    assert_eq!(epic.sub_status, None, "waits for the owner, not merging");
+    assert_eq!(base_sha(&e), main, "nothing merged to base");
+}
+
+#[test]
+fn blocked_lead_resumes_even_when_subtasks_fill_the_slots() {
+    let Some(e) = env(json!({"max_concurrent": 2})) else {
+        return;
+    };
+    e.eng.create(P, nepic("Big", true)).unwrap();
+    e.eng.create(P, nsub("Part A", 1)).unwrap();
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 2).state, TicketState::InProgress);
+    assert_eq!(state(&e, 3).state, TicketState::InProgress);
+    e.eng.block_directly(P, 1, "stopped: test", "test");
+    assert_eq!(state(&e, 1).state, TicketState::Blocked);
+    crate::tickets::commands::ticket_resume(&e.eng, P, 1, None).unwrap();
+    e.eng.idle();
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+}
+
+#[test]
+fn reset_epic_returns_done_children_to_backlog() {
+    let Some((e, _lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    e.eng.create(P, nsub("Part B", 1)).unwrap();
+    e.eng.idle();
+    lead_merges(&e, 2);
+    assert_eq!(state(&e, 2).state, TicketState::Done);
+    let prompt = e
+        .eng
+        .reset_prompt(P, 1, &e.eng.tickets(P).unwrap()[0].clone());
+    assert!(prompt.contains("will be redone: T-2"), "{prompt}");
+    park_board(&e);
+    e.eng.input(P, 1, Input::ResetToBacklog).unwrap();
+    e.eng.idle();
+    for id in [1, 2, 3] {
+        assert_eq!(state(&e, id).state, TicketState::Backlog, "T-{id}");
+    }
+    let ev = e.eng.detail(P, 2).unwrap().events;
+    assert!(ev.iter().any(|x| x.kind == "reset_with_epic"), "{ev:?}");
 }

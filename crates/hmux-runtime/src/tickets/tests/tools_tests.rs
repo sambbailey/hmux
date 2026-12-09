@@ -41,6 +41,10 @@ struct Env {
 
 /// A project with one started ticket (T-1, agent-1) unless `start` is false.
 fn env(cfg: Value) -> Option<Env> {
+    env_with(cfg, true)
+}
+
+fn env_with(cfg: Value, first: bool) -> Option<Env> {
     if Command::new("git").arg("--version").output().is_err() {
         println!("git not available; skipping");
         return None;
@@ -60,19 +64,10 @@ fn env(cfg: Value) -> Option<Env> {
     let mut db = Db::open_in_memory().unwrap();
     config::save_override(&mut db, Some(P), &cfg).unwrap();
     let eng = TicketEngine::new(db, host.clone());
-    eng.create(
-        P,
-        NewTicket {
-            title: "Add widget".into(),
-            description: "make a widget".into(),
-            acceptance: "widget exists".into(),
-            created_by: CreatedBy::User,
-            proposed: false,
-            screenshots: Vec::new(),
-            starts_after: None,
-        },
-    )
-    .unwrap();
+    if first {
+        eng.create(P, new_ticket("Add widget", false, None))
+            .unwrap();
+    }
     eng.idle();
     Some(Env {
         _repo: repo,
@@ -80,6 +75,20 @@ fn env(cfg: Value) -> Option<Env> {
         host,
         eng,
     })
+}
+
+fn new_ticket(title: &str, proposed: bool, parent: Option<u32>) -> NewTicket {
+    NewTicket {
+        title: title.into(),
+        description: "make a widget".into(),
+        acceptance: "widget exists".into(),
+        created_by: CreatedBy::User,
+        proposed,
+        screenshots: Vec::new(),
+        starts_after: None,
+        kind: crate::tickets::TicketKind::Task,
+        parent_id: parent,
+    }
 }
 
 fn ticket(e: &Env, id: u32) -> Ticket {
@@ -944,4 +953,489 @@ fn reviewer_may_read_and_run_the_check_command_but_edits_are_not_listed() {
         .iter()
         .any(|t| t.starts_with("Edit") || t.starts_with("Write")));
     assert!(e.eng.reviewer_allowed_tools(AGENT).is_empty());
+}
+
+// ---- epic_* tools ----
+
+use crate::tickets::machine::{SUB_CONFLICT, SUB_READY};
+use crate::tickets::TicketKind;
+
+/// T-1 epic (lead), T-2 and T-3 sub-tasks, all started.
+fn epic_env(cfg: Value) -> Option<Env> {
+    let e = env_with(cfg, false)?;
+    let mut epic = new_ticket("Big", true, None);
+    epic.kind = TicketKind::Epic;
+    e.eng.create(P, epic).unwrap();
+    e.eng
+        .create(P, new_ticket("Part A", false, Some(1)))
+        .unwrap();
+    e.eng
+        .create(P, new_ticket("Part B", false, Some(1)))
+        .unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    Some(e)
+}
+
+fn agent(e: &Env, id: u32) -> String {
+    e.eng.detail(P, id).unwrap().run.unwrap().agent_id
+}
+
+fn ecall(e: &Env, tool: &str, args: Value) -> Result<String, String> {
+    e.eng.epic_call(&agent(e, 1), tool, &args)
+}
+
+fn wt(e: &Env, id: u32) -> std::path::PathBuf {
+    e.eng.detail(P, id).unwrap().run.unwrap().worktree_path
+}
+
+/// Commit `name` in a sub-task, submit and approve it to "ready to merge".
+fn sub_ready(e: &Env, id: u32, name: &str, body: &str) {
+    let w = wt(e, id);
+    std::fs::write(w.join(name), body).unwrap();
+    run_git(&w, &["add", "."]);
+    run_git(&w, &["commit", "-q", "-m", "work"]);
+    e.eng
+        .call(
+            &agent(e, id),
+            "ticket_submit_for_review",
+            &json!({"summary": "done"}),
+        )
+        .unwrap();
+    e.eng.input(P, id, Input::Approve).unwrap();
+    e.eng.idle();
+    assert_eq!(ticket(e, id).sub_status.as_deref(), Some(SUB_READY));
+}
+
+#[test]
+fn epic_tools_refuse_non_children() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    e.eng.create(P, new_ticket("flat", false, None)).unwrap();
+    e.eng.idle();
+    for tool in [
+        "epic_merge",
+        "epic_merge_resolved",
+        "epic_tell",
+        "epic_answer",
+    ] {
+        // The epic itself, a flat ticket and a missing ticket are not sub-tasks.
+        for sub in [json!("T-1"), json!(4), json!("T-99")] {
+            let err = ecall(&e, tool, json!({"subtask": sub, "text": "x"})).unwrap_err();
+            assert!(err.contains("not a sub-task of this epic"), "{tool}: {err}");
+        }
+    }
+    let err = ecall(
+        &e,
+        "epic_add_subtask",
+        json!({"title": "x", "after": "T-4"}),
+    )
+    .unwrap_err();
+    assert!(err.contains("not a sub-task of this epic"), "{err}");
+    // A ticket agent that is not a lead has no epic tools at all.
+    let err = e
+        .eng
+        .epic_call(&agent(&e, 4), "epic_status", &json!({}))
+        .unwrap_err();
+    assert!(err.contains("not an epic lead"), "{err}");
+    assert!(!e.eng.is_epic_lead(&agent(&e, 4)));
+    assert!(e.eng.is_epic_lead(&agent(&e, 1)));
+    assert!(!e.eng.is_epic_lead("stranger"));
+}
+
+#[test]
+fn epic_status_lists_subtasks_and_merged_count() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    sub_ready(&e, 2, "a.new", "a\n");
+    let out = ecall(&e, "epic_status", json!({})).unwrap();
+    assert!(out.contains("T-2 review/ready to merge Part A"), "{out}");
+    assert!(out.contains("T-3 in_progress Part B"), "{out}");
+    assert!(out.contains("0/2 merged"), "{out}");
+    ecall(&e, "epic_merge", json!({"subtask": 2})).unwrap();
+    let out = ecall(&e, "epic_status", json!({})).unwrap();
+    assert!(out.contains("1/2 merged"), "{out}");
+}
+
+#[test]
+fn epic_merge_merges_ready_subtask() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    sub_ready(&e, 2, "sub.txt", "sub\n");
+    let out = ecall(&e, "epic_merge", json!({"subtask": "T-2"})).unwrap();
+    assert_eq!(out, "Merged T-2.");
+    assert_eq!(ticket(&e, 2).state, TicketState::Done);
+    assert!(wt(&e, 1).join("sub.txt").exists());
+}
+
+#[test]
+fn epic_merge_reports_a_conflict_then_resolved_finishes_it() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    // The epic and the sub-task edit a.txt differently.
+    let (ew, sw) = (wt(&e, 1), wt(&e, 2));
+    std::fs::write(ew.join("a.txt"), "epic\n").unwrap();
+    run_git(&ew, &["commit", "-q", "-am", "epic edit"]);
+    std::fs::write(sw.join("a.txt"), "sub\n").unwrap();
+    run_git(&sw, &["commit", "-q", "-am", "sub edit"]);
+    sub_ready(&e, 2, "b.new", "b\n");
+    let out = ecall(&e, "epic_merge", json!({"subtask": 2})).unwrap();
+    assert!(out.contains("conflict") && out.contains("a.txt"), "{out}");
+    assert_eq!(ticket(&e, 2).sub_status.as_deref(), Some(SUB_CONFLICT));
+    // Unresolved: refused and says what is left.
+    let err = ecall(&e, "epic_merge_resolved", json!({"subtask": 2})).unwrap_err();
+    assert!(err.contains("a.txt") || err.contains("merge"), "{err}");
+    assert_eq!(ticket(&e, 2).sub_status.as_deref(), Some(SUB_CONFLICT));
+    // Resolve and commit.
+    std::fs::write(ew.join("a.txt"), "both\n").unwrap();
+    run_git(&ew, &["add", "a.txt"]);
+    run_git(&ew, &["commit", "-q", "-m", "resolve"]);
+    let out = ecall(&e, "epic_merge_resolved", json!({"subtask": 2})).unwrap();
+    assert_eq!(out, "Merged T-2.");
+    e.eng.idle();
+    assert_eq!(ticket(&e, 2).state, TicketState::Done);
+}
+
+#[test]
+fn epic_merge_resolved_checks_worktree() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    // Not in conflict at all.
+    sub_ready(&e, 2, "sub.txt", "sub\n");
+    let err = ecall(&e, "epic_merge_resolved", json!({"subtask": 2})).unwrap_err();
+    assert!(err.contains("not in conflict"), "{err}");
+}
+
+#[test]
+fn epic_merge_resolved_names_what_is_left_until_finished() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    let (ew, sw) = (wt(&e, 1), wt(&e, 2));
+    std::fs::write(ew.join("a.txt"), "epic\n").unwrap();
+    run_git(&ew, &["commit", "-q", "-am", "epic edit"]);
+    std::fs::write(sw.join("a.txt"), "sub\n").unwrap();
+    run_git(&sw, &["commit", "-q", "-am", "sub edit"]);
+    sub_ready(&e, 2, "b.new", "b\n");
+    let branch = e.eng.detail(P, 2).unwrap().run.unwrap().branch;
+    let out = ecall(&e, "epic_merge", json!({"subtask": 2})).unwrap();
+    assert!(out.contains("a.txt"), "{out}");
+    let resolved = || ecall(&e, "epic_merge_resolved", json!({"subtask": 2}));
+    let still_conflict = || ticket(&e, 2).sub_status.as_deref() == Some(SUB_CONFLICT);
+
+    // 1. Left unresolved: the unmerged path is named.
+    let err = resolved().unwrap_err();
+    assert!(err.contains("not finished: unmerged paths: a.txt"), "{err}");
+    assert!(still_conflict());
+
+    // 2. Resolved and staged, not committed.
+    std::fs::write(ew.join("a.txt"), "both\n").unwrap();
+    run_git(&ew, &["add", "a.txt"]);
+    let err = resolved().unwrap_err();
+    assert!(
+        err.contains("not finished: uncommitted changes: a.txt"),
+        "{err}"
+    );
+    assert!(still_conflict());
+
+    // 3. The lead aborted the merge: nothing merged any more.
+    run_git(&ew, &["merge", "--abort"]);
+    let err = resolved().unwrap_err();
+    assert!(
+        err.contains(&format!("{branch} is not merged into this branch")),
+        "{err}"
+    );
+    assert!(still_conflict());
+
+    // 4. Merge again by hand, resolve, commit: accepted.
+    let st = Command::new("git")
+        .arg("-C")
+        .arg(&ew)
+        .args(["merge", "--no-ff", "-m", "m", &branch])
+        .output()
+        .unwrap();
+    assert!(!st.status.success(), "conflicts again");
+    std::fs::write(ew.join("a.txt"), "both\n").unwrap();
+    run_git(&ew, &["add", "a.txt"]);
+    run_git(&ew, &["commit", "-q", "-m", "resolve"]);
+    assert_eq!(resolved().unwrap(), "Merged T-2.");
+    e.eng.idle();
+    assert_eq!(ticket(&e, 2).state, TicketState::Done);
+    assert!(ew.join("b.new").exists());
+}
+
+#[test]
+fn another_epics_lead_and_a_reviewer_cannot_use_epic_tools() {
+    let Some(e) = epic_env(json!({"max_concurrent": 5, "epic_max_concurrent": 2})) else {
+        return;
+    };
+    let mut epic = new_ticket("Other", true, None);
+    epic.kind = TicketKind::Epic;
+    e.eng.create(P, epic).unwrap();
+    e.eng
+        .create(P, new_ticket("Other part", false, Some(4)))
+        .unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 4).unwrap();
+    e.eng.idle();
+    assert_eq!(ticket(&e, 4).state, TicketState::InProgress);
+    let (lead1, lead4) = (agent(&e, 1), agent(&e, 4));
+    assert!(e.eng.is_epic_lead(&lead4));
+    sub_ready(&e, 2, "sub.txt", "sub\n");
+    for tool in [
+        "epic_merge",
+        "epic_merge_resolved",
+        "epic_tell",
+        "epic_answer",
+    ] {
+        let err = e
+            .eng
+            .epic_call(&lead4, tool, &json!({"subtask": "T-2", "text": "x"}))
+            .unwrap_err();
+        assert!(
+            err.contains("T-2 is not a sub-task of this epic"),
+            "{tool}: {err}"
+        );
+    }
+    let err = e
+        .eng
+        .epic_call(
+            &lead4,
+            "epic_add_subtask",
+            &json!({"title": "x", "after": "T-2"}),
+        )
+        .unwrap_err();
+    assert!(err.contains("not a sub-task of this epic"), "{err}");
+    // Nothing moved, and the sub-task's own lead still can.
+    assert_eq!(ticket(&e, 2).sub_status.as_deref(), Some(SUB_READY));
+    assert_eq!(
+        e.eng
+            .epic_call(&lead1, "epic_merge", &json!({"subtask": 2}))
+            .unwrap(),
+        "Merged T-2."
+    );
+}
+
+#[test]
+fn a_reviewer_tab_has_no_epic_tools() {
+    let Some((e, rv)) = under_review(json!({})) else {
+        return;
+    };
+    assert!(!e.eng.is_epic_lead(&rv));
+    for tool in [
+        "epic_status",
+        "epic_merge",
+        "epic_merge_resolved",
+        "epic_tell",
+        "epic_answer",
+        "epic_add_subtask",
+    ] {
+        let err = e
+            .eng
+            .epic_call(&rv, tool, &json!({"subtask": 1, "title": "x", "text": "x"}))
+            .unwrap_err();
+        assert!(err.contains("not working on a ticket"), "{tool}: {err}");
+    }
+    assert_eq!(e.eng.tickets(P).unwrap().len(), 1, "nothing created");
+}
+
+#[test]
+fn epic_merge_refuses_not_ready() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    let err = ecall(&e, "epic_merge", json!({"subtask": 2})).unwrap_err();
+    assert!(err.contains("not ready to merge"), "{err}");
+    assert_eq!(ticket(&e, 2).state, TicketState::InProgress);
+}
+
+#[test]
+fn epic_answer_unblocks_subtask() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3, "epic_questions_to": "lead"})) else {
+        return;
+    };
+    let sub_agent = agent(&e, 2);
+    let eng = e.eng.clone();
+    let h = std::thread::spawn(move || {
+        eng.call(&sub_agent, "ticket_ask", &json!({"question": "which db?"}))
+    });
+    wait_until("sub-task blocked", || {
+        ticket(&e, 2).state == TicketState::Blocked
+    });
+    let out = ecall(
+        &e,
+        "epic_answer",
+        json!({"subtask": "T-2", "text": "sqlite"}),
+    )
+    .unwrap();
+    assert!(out.contains("T-2"), "{out}");
+    assert_eq!(h.join().unwrap().unwrap(), "sqlite");
+    assert_eq!(ticket(&e, 2).state, TicketState::InProgress);
+    // Nothing open any more.
+    let err = ecall(&e, "epic_answer", json!({"subtask": 2, "text": "x"})).unwrap_err();
+    assert!(err.contains("no open question"), "{err}");
+}
+
+#[test]
+fn epic_tell_prompts_the_subtask_agent() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    ecall(&e, "epic_tell", json!({"subtask": 2, "text": "use serde"})).unwrap();
+    assert!(
+        e.host.calls().iter().any(|c| matches!(c,
+            HostCall::Prompt { agent: a, text, .. } if *a == agent(&e, 2) && text.contains("use serde"))),
+        "{:?}",
+        prompts(&e)
+    );
+    assert!(ecall(&e, "epic_tell", json!({"subtask": 2, "text": " "})).is_err());
+}
+
+#[test]
+fn epic_add_subtask_respects_cap() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3, "max_created_per_run": 2})) else {
+        return;
+    };
+    let out = ecall(
+        &e,
+        "epic_add_subtask",
+        json!({"title": "C", "after": "T-2"}),
+    )
+    .unwrap();
+    assert_eq!(out, "T-4");
+    let t = ticket(&e, 4);
+    assert_eq!((t.parent_id, t.kind), (Some(1), TicketKind::Task));
+    assert!(!t.proposed);
+    assert_eq!(t.starts_after, Some(2));
+    assert_eq!(
+        ecall(&e, "epic_add_subtask", json!({"title": "D"})).unwrap(),
+        "T-5"
+    );
+    let err = ecall(&e, "epic_add_subtask", json!({"title": "E"})).unwrap_err();
+    assert!(err.contains("limit"), "{err}");
+    assert!(ecall(&e, "epic_add_subtask", json!({"title": "  "})).is_err());
+}
+
+#[test]
+fn epic_lead_cannot_submit_with_open_children() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    let err = e
+        .eng
+        .call(
+            &agent(&e, 1),
+            "ticket_submit_for_review",
+            &json!({"summary": "s"}),
+        )
+        .unwrap_err();
+    assert_eq!(
+        err,
+        "2 sub-tasks are not merged yet; the board runs the epic's checks once they are"
+    );
+}
+
+#[test]
+fn subtask_agent_has_no_epic_tools() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    let a = agent(&e, 2);
+    assert!(!e.eng.is_epic_lead(&a));
+    let err = e.eng.epic_call(&a, "epic_status", &json!({})).unwrap_err();
+    assert!(err.contains("not an epic lead"), "{err}");
+}
+
+// ---- epics: review raise ----
+
+#[test]
+fn review_raise_on_epic_creates_proposed_child() {
+    let Some(e) = env_with(
+        json!({"max_concurrent": 3, "reviewer_enabled": true, "check_command": "true"}),
+        false,
+    ) else {
+        return;
+    };
+    let mut epic = new_ticket("Big", true, None);
+    epic.kind = TicketKind::Epic;
+    e.eng.create(P, epic).unwrap();
+    e.eng
+        .create(P, new_ticket("Part A", false, Some(1)))
+        .unwrap();
+    crate::tickets::commands::ticket_start(&e.eng, P, 1).unwrap();
+    e.eng.idle();
+    // Sub-task: submit, reviewer passes, owner approves, lead merges.
+    let w = wt(&e, 2);
+    std::fs::write(w.join("a.new"), "a\n").unwrap();
+    run_git(&w, &["add", "."]);
+    run_git(&w, &["commit", "-q", "-m", "work"]);
+    e.eng
+        .call(
+            &agent(&e, 2),
+            "ticket_submit_for_review",
+            &json!({"summary": "d"}),
+        )
+        .unwrap();
+    e.eng.idle();
+    let rv = e
+        .eng
+        .detail(P, 2)
+        .unwrap()
+        .run
+        .and_then(|r| r.review_agent_id)
+        .expect("sub-task reviewer");
+    rcall(&e, &rv, "review_pass", json!({"summary": "ok"})).unwrap();
+    e.eng.idle();
+    e.eng.input(P, 2, Input::Approve).unwrap();
+    e.eng.idle();
+    if ticket(&e, 2).state != TicketState::Done {
+        e.eng.input(P, 2, Input::LeadMerge).unwrap();
+        e.eng.idle();
+    }
+    assert_eq!(ticket(&e, 2).state, TicketState::Done);
+    // The epic is now under review itself.
+    let t1 = ticket(&e, 1);
+    assert_eq!(t1.state, TicketState::Review, "{t1:?}");
+    assert_eq!(t1.sub_status.as_deref(), Some("reviewing"));
+    let erv = e
+        .eng
+        .detail(P, 1)
+        .unwrap()
+        .run
+        .and_then(|r| r.review_agent_id)
+        .expect("epic reviewer");
+    let out = rcall(
+        &e,
+        &erv,
+        "review_raise_ticket",
+        json!({"title": "Follow up", "description": "later"}),
+    )
+    .unwrap();
+    assert!(out.contains("T-3"), "{out}");
+    e.eng.idle();
+    let t = ticket(&e, 3);
+    assert_eq!(t.parent_id, Some(1), "child of the reviewed epic");
+    assert!(t.proposed);
+    assert_eq!(t.state, TicketState::Backlog, "never auto-started");
+    assert_eq!(t.created_by, CreatedBy::Reviewer(1));
+    // A raise from a sub-task review stays top-level (one level only).
+}
+
+#[test]
+fn epic_merge_blocked_text_never_has_an_empty_reason() {
+    let said = epic_merge_blocked(4, "commit your changes first: a.txt");
+    assert!(
+        said.starts_with("Not merged: commit your changes first: a.txt."),
+        "{said}"
+    );
+    let none = epic_merge_blocked(4, "");
+    assert!(!none.contains("Not merged: ."), "{none}");
+    assert!(
+        none.contains("check git status") && none.contains("T-4"),
+        "{none}"
+    );
 }

@@ -15,7 +15,7 @@ use super::config::{self, AgentTicketMode};
 use super::confirm::{ConfirmAction, ConfirmRequest, Decision};
 use super::engine::{StartOutcome, TicketEngine};
 use super::machine::{block_kind, BLOCK_ASK};
-use super::{CreatedBy, NewTicket, Ticket, TicketState};
+use super::{CreatedBy, NewTicket, Ticket, TicketKind, TicketState};
 use crate::eventlog;
 
 const ID_HELP: &str = "give the ticket number, e.g. 4 or T-4";
@@ -117,6 +117,17 @@ fn ticket_line(t: &TicketDto) -> String {
         line.push_str(&format!(" {{{}}}", f.join(", ")));
     }
     line
+}
+
+/// A sub-task under its epic: `T-90.1 (T-93) [state] title`.
+fn subtask_line(t: &TicketDto) -> String {
+    let label = match (t.parent_id, t.subtask_index) {
+        (Some(p), Some(i)) => format!("T-{p}.{i} (T-{})", t.id),
+        _ => format!("T-{}", t.id),
+    };
+    let rest = ticket_line(t);
+    let rest = rest.strip_prefix(&format!("T-{} ", t.id)).unwrap_or(&rest);
+    format!("{label} {rest}")
 }
 
 /// "Column name" for a target state, from the board's column names.
@@ -267,10 +278,15 @@ impl TicketEngine {
             if b.is_git { "yes" } else { "no" }
         );
         for (i, name) in b.columns.iter().enumerate() {
+            // Sub-tasks are listed under their epic, not in a column of their own.
+            let nested = |t: &TicketDto| {
+                t.parent_id
+                    .is_some_and(|p| b.tickets.iter().any(|e| e.id == p))
+            };
             let mut col: Vec<&TicketDto> = b
                 .tickets
                 .iter()
-                .filter(|t| column_of(&t.state) == i)
+                .filter(|t| column_of(&t.state) == i && !nested(t))
                 .collect();
             out.push_str(&format!("\n{name} ({})\n", col.len()));
             let mut hidden = 0;
@@ -284,6 +300,13 @@ impl TicketEngine {
             }
             for t in col {
                 out.push_str(&format!("  {}\n", ticket_line(t)));
+                for k in t
+                    .subtask_ids
+                    .iter()
+                    .filter_map(|id| b.tickets.iter().find(|k| k.id == *id))
+                {
+                    out.push_str(&format!("    {}\n", subtask_line(k)));
+                }
             }
             if hidden > 0 {
                 out.push_str(&format!("  …and {hidden} older\n"));
@@ -378,6 +401,15 @@ impl TicketEngine {
         if title.is_empty() {
             return Err("a ticket needs a title".into());
         }
+        let kind = match args.get("kind").and_then(Value::as_str) {
+            None | Some("") => TicketKind::Task,
+            Some(k) => TicketKind::parse(k)
+                .ok_or_else(|| format!("unknown ticket kind {k:?}; use task or epic"))?,
+        };
+        let parent_id = match args.get("parent_id") {
+            None | Some(Value::Null) => None,
+            v => Some(parse_id(v)?),
+        };
         let cfg = self
             .with_db(|db| config::load(db, project))
             .unwrap_or_default();
@@ -388,6 +420,8 @@ impl TicketEngine {
                 arg(args, "description").trim(),
                 arg(args, "acceptance").trim(),
                 cfg.agent_ticket_mode == AgentTicketMode::Hold,
+                kind,
+                parent_id,
             )
             .map_err(err)?;
         let backlog = column_name(&cfg.columns, TicketState::Backlog);
@@ -398,6 +432,7 @@ impl TicketEngine {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn chat_create(
         &self,
         project: &str,
@@ -405,6 +440,8 @@ impl TicketEngine {
         description: &str,
         acceptance: &str,
         proposed: bool,
+        kind: TicketKind,
+        parent_id: Option<u32>,
     ) -> Result<Ticket> {
         self.create(
             project,
@@ -416,6 +453,8 @@ impl TicketEngine {
                 proposed,
                 screenshots: Vec::new(),
                 starts_after: None,
+                kind,
+                parent_id,
             },
         )
     }
@@ -468,6 +507,47 @@ impl TicketEngine {
             .ok_or_else(|| format!("There is no T-{id} on this board."))
     }
 
+    /// "Reset T-n?", for an epic also the branches that go with it: its own and
+    /// each unmerged sub-task's (merged ones are already in the epic branch).
+    pub(super) fn reset_prompt(&self, project: &str, id: u32, ticket: &super::Ticket) -> String {
+        if ticket.kind != super::TicketKind::Epic {
+            return format!("Reset T-{id}?");
+        }
+        let branches = self
+            .with_db(|db| {
+                let kids = db.children(project, id)?;
+                let mut out = Vec::new();
+                for i in std::iter::once(id).chain(
+                    kids.iter()
+                        .filter(|k| k.state != super::TicketState::Done)
+                        .map(|k| k.id),
+                ) {
+                    if let Some(r) = db.active_run(project, i)? {
+                        out.push(r.branch);
+                    }
+                }
+                let redone: Vec<String> = kids
+                    .iter()
+                    .filter(|k| k.state == super::TicketState::Done)
+                    .map(|k| format!("T-{}", k.id))
+                    .collect();
+                Ok::<_, anyhow::Error>((out, redone))
+            })
+            .unwrap_or_default();
+        let (branches, redone) = branches;
+        let mut text = format!("Reset epic T-{id} and its sub-tasks?");
+        if !branches.is_empty() {
+            text.push_str(&format!(" Branches removed: {}.", branches.join(", ")));
+        }
+        if !redone.is_empty() {
+            text.push_str(&format!(
+                " Merged sub-tasks go back to Backlog and will be redone: {}.",
+                redone.join(", ")
+            ));
+        }
+        text
+    }
+
     /// Ask the owner, then (on Allow) do `action` on T-`id`.
     fn board_ask(
         &self,
@@ -502,7 +582,7 @@ impl TicketEngine {
             }
             ConfirmAction::SendBack { .. } => format!("Send T-{id} back?"),
             ConfirmAction::Approve => format!("Approve and merge T-{id}?"),
-            ConfirmAction::Reset => format!("Reset T-{id}?"),
+            ConfirmAction::Reset => self.reset_prompt(project, id, &ticket),
             ConfirmAction::Delete => format!("Delete T-{id}?"),
         };
         let kind = action.kind();

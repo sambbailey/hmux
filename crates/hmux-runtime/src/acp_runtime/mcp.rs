@@ -210,6 +210,19 @@ pub fn handle(rt: &AcpRuntime, req: &Request) -> Option<Response> {
         };
         return Some(with_id(r, req.id));
     }
+    if tool.starts_with("epic_") {
+        // Only the lead of an epic, as the engine knows it.
+        let r = match (role, rt.ticket_tools()) {
+            (CallerRole::Lead, Some(tools)) if tools.is_epic_lead(lead) => {
+                match tools.epic_call(lead, tool, args) {
+                    Ok(body) => text(rt, lead, body),
+                    Err(e) => Response::err(0, "epic", e),
+                }
+            }
+            _ => Response::err(0, "unsupported", "epic tools are not available here"),
+        };
+        return Some(with_id(r, req.id));
+    }
     if tool.starts_with("ticket_") {
         let r = match (role, rt.ticket_tools()) {
             (CallerRole::Lead, Some(tools)) => match tools.call(lead, tool, args) {

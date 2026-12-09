@@ -8763,9 +8763,18 @@ struct FakeTicketTools {
     board_err: Mutex<Option<String>>,
     /// Reviewer tabs (read-only agents of a ticket in review).
     reviewers: Mutex<Vec<String>>,
+    /// Epic leads (ticket agents whose run is on an epic).
+    leads: Mutex<Vec<String>>,
 }
 
 impl super::TicketTools for FakeTicketTools {
+    fn is_epic_lead(&self, agent_id: &str) -> bool {
+        lock(&self.leads).iter().any(|a| a == agent_id)
+    }
+    fn epic_call(&self, agent_id: &str, tool: &str, _args: &Value) -> Result<String, String> {
+        lock(&self.calls).push((agent_id.into(), tool.into()));
+        Ok(format!("led {tool}"))
+    }
     fn is_reviewer_agent(&self, agent_id: &str) -> bool {
         lock(&self.reviewers).iter().any(|a| a == agent_id)
     }
@@ -8809,6 +8818,7 @@ fn ticket_tools_for(f: &Fx, agents: &[&str]) -> Arc<FakeTicketTools> {
         board: Mutex::new(Vec::new()),
         board_err: Mutex::new(None),
         reviewers: Mutex::new(Vec::new()),
+        leads: Mutex::new(Vec::new()),
     });
     f.rt.set_ticket_tools(t.clone());
     t
@@ -8954,6 +8964,37 @@ fn ticket_agent_is_not_given_review_tools() {
         super::mcp::handle(&f.rt, &mcp_req(&f.id, "review_send_back", &tok, json!({}))).unwrap();
     assert_eq!(r.error.unwrap().code, "unsupported");
     assert!(lock(&tools.calls).is_empty());
+}
+
+#[test]
+fn epic_tools_route_only_for_an_epic_lead_and_feature_is_listed() {
+    let f = fx(Script::default());
+    teams_on(&f);
+    f.rt.enable_mcp("/sock".into(), "/hook".into());
+    let tools = ticket_tools_for(&f, &[&f.id]);
+    let tok = f.rt.issue_token(&f.id);
+    // A plain ticket agent is refused and gets no `epic` feature.
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "epic_status", &tok, json!({}))).unwrap();
+    assert_eq!(r.error.unwrap().code, "unsupported");
+    assert_eq!(
+        env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
+        Some("teams,tickets")
+    );
+    lock(&tools.leads).push(f.id.clone());
+    // Building the server list rotates the tab's token.
+    let tok = f.rt.issue_token(&f.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&f.id, "epic_status", &tok, json!({}))).unwrap();
+    assert_eq!(mcp_text(&r), "led epic_status");
+    assert_eq!(
+        env_of(&f.rt.mcp_servers(&f.id), "HMUX_MCP_FEATURES").as_deref(),
+        Some("teams,tickets,epic")
+    );
+    // A teammate never gets them.
+    let tm = spawn_tm(&f, "alpha");
+    lock(&tools.leads).push(tm.id.clone());
+    let ttok = f.rt.issue_token(&tm.id);
+    let r = super::mcp::handle(&f.rt, &mcp_req(&tm.id, "epic_status", &ttok, json!({}))).unwrap();
+    assert_eq!(r.error.unwrap().code, "unsupported");
 }
 
 // ---- board tools ----

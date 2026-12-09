@@ -5,7 +5,7 @@
 //! the transition, never across git, checks or host calls. Slow effects run on
 //! worker threads (see `effects.rs`) and report back through `apply`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -17,7 +17,7 @@ use super::confirm::Confirms;
 use super::db::Db;
 use super::host::TicketHost;
 use super::machine::{self, Input, BLOCK_ERROR};
-use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketState};
+use super::{CheckRecord, CreatedBy, EventRow, NewTicket, Run, Ticket, TicketKind, TicketState};
 use crate::eventlog;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,6 +71,9 @@ pub(super) struct Inner {
     pub(super) signal: (Mutex<Signal>, Condvar),
     /// Serialises `schedule` so concurrent callers cannot overshoot the cap.
     pub(super) sched: Mutex<()>,
+    /// Epics whose reset cascade is running. Their sub-tasks do not start
+    /// meanwhile, so the cascade needs no lock held across host calls.
+    pub(super) resetting: Mutex<HashSet<(String, u32)>>,
     /// Same for reviewer slots (`schedule_reviewers`).
     pub(super) rsched: Mutex<()>,
     /// Chat tabs' asking board tools waiting for the owner (see `board_tools`).
@@ -96,6 +99,35 @@ pub struct TicketEngine {
     pub(super) inner: Arc<Inner>,
 }
 
+/// A sub-task can start once its epic is In Progress or Blocked and its lead
+/// has a run (the sub-task's worktree is cut from the lead's branch).
+fn parent_ready(db: &Db, project: &str, parent: u32) -> Result<bool> {
+    let open = db
+        .ticket(project, parent)?
+        .is_some_and(|p| matches!(p.state, TicketState::InProgress | TicketState::Blocked));
+    Ok(open && db.active_run(project, parent)?.is_some())
+}
+
+/// Clears an epic's resetting mark on every exit path.
+struct ResetGuard {
+    inner: Arc<Inner>,
+    key: (String, u32),
+}
+
+impl Drop for ResetGuard {
+    fn drop(&mut self) {
+        lock(&self.inner.resetting).remove(&self.key);
+    }
+}
+
+/// A sub-task Blocked on its own `ask` (its question waits for an answer).
+pub(super) fn asks_lead(c: &Ticket) -> bool {
+    c.state == TicketState::Blocked
+        && c.blocked_reason
+            .as_deref()
+            .is_some_and(|r| machine::block_kind(r) == machine::BLOCK_ASK)
+}
+
 pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -115,6 +147,7 @@ impl TicketEngine {
                 perms: Mutex::new((0, HashMap::new())),
                 signal: (Mutex::new(Signal::default()), Condvar::new()),
                 sched: Mutex::new(()),
+                resetting: Mutex::new(HashSet::new()),
                 rsched: Mutex::new(()),
                 confirms: Confirms::default(),
                 #[cfg(test)]
@@ -143,7 +176,22 @@ impl TicketEngine {
 
     pub fn create(&self, project: &str, t: NewTicket) -> Result<Ticket> {
         let now = self.host().now_ms();
-        let ticket = self.with_db(|db| db.create_ticket(project, t, now))?;
+        let ticket = self.with_db(|db| {
+            // One level only: a sub-task's parent is an open (not Done) epic
+            // that is not itself a sub-task; epics have no parent.
+            if let Some(pid) = t.parent_id {
+                let open_epic = t.kind == TicketKind::Task
+                    && db.ticket(project, pid)?.is_some_and(|p| {
+                        p.kind == TicketKind::Epic
+                            && p.parent_id.is_none()
+                            && p.state != TicketState::Done
+                    });
+                if !open_epic {
+                    bail!("sub-tasks need an open epic as parent");
+                }
+            }
+            db.create_ticket(project, t, now)
+        })?;
         self.after(project);
         Ok(ticket)
     }
@@ -156,9 +204,41 @@ impl TicketEngine {
             let running = db
                 .tickets(project)?
                 .iter()
-                .filter(|t| t.state == TicketState::InProgress)
+                .filter(|t| t.state == TicketState::InProgress && t.kind == TicketKind::Task)
                 .count();
             Ok((running, max))
+        })
+    }
+
+    fn is_resetting(&self, project: &str, epic: u32) -> bool {
+        lock(&self.inner.resetting).contains(&(project.to_string(), epic))
+    }
+
+    /// Why a Backlog epic or sub-task cannot start now, if it cannot: an epic
+    /// needs sub-tasks and a free epic slot; a sub-task needs its epic's run.
+    fn epic_hold(&self, project: &str, t: &Ticket) -> Result<Option<String>> {
+        self.with_db(|db| {
+            if t.kind == TicketKind::Epic {
+                if db.children(project, t.id)?.is_empty() {
+                    bail!("Add sub-tasks first");
+                }
+                let max = config::load(db, project)?.epic_max_concurrent as usize;
+                let open = db
+                    .tickets(project)?
+                    .iter()
+                    .filter(|x| super::is_open_epic(x))
+                    .count();
+                if open >= max {
+                    return Ok(Some(format!(
+                        "Waiting for a free epic slot ({open} of {max} running)"
+                    )));
+                }
+            } else if let Some(pid) = t.parent_id {
+                if self.is_resetting(project, pid) || !parent_ready(db, project, pid)? {
+                    return Ok(Some("Waiting for the epic to start".to_string()));
+                }
+            }
+            Ok(None)
         })
     }
 
@@ -170,10 +250,18 @@ impl TicketEngine {
         let outcome = {
             let _g = lock(&self.inner.sched);
             let (running, max) = self.slots(project)?;
-            let is_backlog = self
-                .with_db(|db| db.ticket(project, id))?
+            let ticket = self.with_db(|db| db.ticket(project, id))?;
+            let is_backlog = ticket
+                .as_ref()
                 .is_some_and(|t| t.state == TicketState::Backlog);
-            if is_backlog && running >= max {
+            let hold = match &ticket {
+                Some(t) if is_backlog => self.epic_hold(project, t)?,
+                _ => None,
+            };
+            let counts = ticket.as_ref().is_some_and(|t| t.kind == TicketKind::Task);
+            if let Some(msg) = hold {
+                StartOutcome::Queued(msg)
+            } else if is_backlog && counts && running >= max {
                 StartOutcome::Queued(format!(
                     "Waiting for a free slot ({running} of {max} running)"
                 ))
@@ -192,16 +280,27 @@ impl TicketEngine {
         if matches!(input, Input::Resume { .. }) {
             let _g = lock(&self.inner.sched);
             let (running, max) = self.slots(project)?;
-            let blocked = self
+            // A lead (epic) takes no running slot, so it never waits for one.
+            let takes_slot = self
                 .with_db(|db| db.ticket(project, id))?
-                .is_some_and(|t| t.state == TicketState::Blocked);
-            if blocked && running >= max {
+                .is_some_and(|t| t.state == TicketState::Blocked && t.kind == TicketKind::Task);
+            if takes_slot && running >= max {
                 bail!("Waiting for a free slot ({running} of {max} running); resume it when one frees");
             }
             let t = self.apply(project, id, input);
             drop(_g);
             self.after(project);
             return t;
+        }
+        if matches!(input, Input::ResetToBacklog) {
+            let epic = self
+                .with_db(|db| db.ticket(project, id))?
+                .is_some_and(|t| t.kind == TicketKind::Epic);
+            if epic {
+                let t = self.reset_epic(project, id);
+                self.after(project);
+                return t;
+            }
         }
         // Dragging a card to Done is an approval: same checks as the button.
         if matches!(
@@ -215,6 +314,82 @@ impl TicketEngine {
         let t = self.apply(project, id, input);
         self.after(project);
         t
+    }
+
+    /// Reset an epic: every sub-task goes back to Backlog first (open ones with
+    /// their agent and worktree, a conflicted one too since the epic worktree
+    /// goes with the lead; merged ones too, their work lived on the epic
+    /// branch that is about to go), then the epic. Refused, with nothing
+    /// touched, while the epic or a sub-task has checks or a merge in flight.
+    /// The epic is marked as resetting for the whole cascade so no sub-task is
+    /// restarted (cut from the epic's about-to-die branch) in between; the
+    /// scheduler lock is not held across the host calls (they can re-enter
+    /// the engine through the agent runtime's effect queue). If any
+    /// sub-task does not end up in Backlog the epic is left as it is.
+    fn reset_epic(&self, project: &str, id: u32) -> Result<Ticket> {
+        let _resetting = {
+            let _sched = lock(&self.inner.sched);
+            self.begin_reset(project, id)?
+        };
+        let kids: Vec<Ticket> = self.with_db(|db| {
+            let epic = db
+                .ticket(project, id)?
+                .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+            let all = db.children(project, id)?;
+            if epic.state != TicketState::Backlog {
+                if machine::busy(&epic) {
+                    return Err(anyhow!(
+                        "T-{id} is {}; wait for it to finish before resetting",
+                        epic.sub_status.as_deref().unwrap_or("busy")
+                    ));
+                }
+                if let Some(k) = all.iter().find(|k| {
+                    k.state != TicketState::Done
+                        && machine::busy(k)
+                        && k.sub_status.as_deref() != Some(machine::SUB_CONFLICT)
+                }) {
+                    return Err(anyhow!(
+                        "T-{} is {}; wait for it to finish before resetting T-{id}",
+                        k.id,
+                        k.sub_status.as_deref().unwrap_or("busy")
+                    ));
+                }
+            }
+            Ok::<_, anyhow::Error>(all)
+        })?;
+        for k in &kids {
+            let input = if k.state == TicketState::Done {
+                // An archived Done sub-task must come back to the board, or
+                // the epic could never finish.
+                self.with_db(|db| db.unarchive(project, k.id))?;
+                Input::ResetWithEpic
+            } else {
+                Input::ResetToBacklog
+            };
+            let after = self.apply(project, k.id, input).map_err(|e| {
+                anyhow!("T-{} could not be reset: {e:#}; T-{id} was not reset", k.id)
+            })?;
+            if after.state != TicketState::Backlog {
+                return Err(anyhow!(
+                    "T-{} could not be reset (it is {}); T-{id} was not reset",
+                    k.id,
+                    after.state.as_str()
+                ));
+            }
+        }
+        self.apply(project, id, Input::ResetToBacklog)
+    }
+
+    /// Mark `epic` as resetting (call under `sched`, so the mark and the
+    /// scheduler's reads are ordered); the guard clears it.
+    fn begin_reset(&self, project: &str, epic: u32) -> Result<ResetGuard> {
+        if !lock(&self.inner.resetting).insert((project.to_string(), epic)) {
+            bail!("T-{epic} is already being reset");
+        }
+        Ok(ResetGuard {
+            inner: self.inner.clone(),
+            key: (project.to_string(), epic),
+        })
     }
 
     /// Step + persist + effects, without the board_changed/schedule epilogue.
@@ -237,7 +412,10 @@ impl TicketEngine {
         let is_send_back = matches!(input, Input::SendBack { .. });
         let is_activity = matches!(
             input,
-            Input::TurnEnded | Input::Submit { .. } | Input::Ask { .. }
+            Input::TurnEnded
+                | Input::LeadTurnEnded { .. }
+                | Input::Submit { .. }
+                | Input::Ask { .. }
         );
         let facts = (is_submit || is_send_back || matches!(input, Input::ChecksPassed))
             .then(|| self.branch_facts(project, id))
@@ -251,6 +429,39 @@ impl TicketEngine {
             let cfg = match run.as_ref().and_then(snapshot) {
                 Some(c) => c,
                 None => config::load(&db, project)?,
+            };
+            // An epic never merges to base past sub-tasks that are not Done.
+            let open_children = if prev.kind == TicketKind::Epic
+                && matches!(
+                    input,
+                    Input::Approve
+                        | Input::ReviewPass { .. }
+                        | Input::ManualMove {
+                            to: TicketState::Done
+                        }
+                ) {
+                db.children(project, id)?
+                    .iter()
+                    .filter(|k| k.state != TicketState::Done)
+                    .count()
+            } else {
+                0
+            };
+            let input = match input {
+                Input::Start if prev.kind == TicketKind::Epic => Input::StartEpic {
+                    children: db.children(project, id)?.len(),
+                },
+                Input::Approve
+                | Input::ManualMove {
+                    to: TicketState::Done,
+                } if open_children > 0 => {
+                    bail!("{open_children} sub-tasks are not done")
+                }
+                Input::ReviewPass { summary } if open_children > 0 => Input::ReviewPassHeld {
+                    summary,
+                    open_children,
+                },
+                other => other,
             };
             let mut step = machine::step(&prev, run.as_ref(), &cfg, input)?;
             if let Some(f) = &facts {
@@ -271,6 +482,9 @@ impl TicketEngine {
                 let d = &step.run_delta;
                 if let Some(n) = d.review_rounds {
                     r2.review_rounds = n;
+                }
+                if let Some(n) = d.conflict_attempts {
+                    r2.conflict_attempts = n;
                 }
                 if let Some(n) = d.nudges {
                     r2.nudges = n;
@@ -327,11 +541,41 @@ impl TicketEngine {
         // caller must still see its own transition. Only an effect failure,
         // which blocks the ticket here, changes what it gets back.
         match self.exec(project, &new, run.as_ref(), step.effects) {
-            Ok(()) => Ok(new),
+            Ok(()) => {
+                // The last sub-task merged while the epic was Blocked: its
+                // integration checks were refused then and are never retried,
+                // so run them as soon as the epic is back at work.
+                if prev.state == TicketState::Blocked
+                    && new.state == TicketState::InProgress
+                    && new.kind == TicketKind::Epic
+                {
+                    self.integrate_if_done(project, id);
+                }
+                Ok(new)
+            }
             Err(e) => {
                 self.fail(project, id, &e);
                 self.with_db(|db| db.ticket(project, id))?
                     .ok_or_else(|| anyhow!("no ticket T-{id}"))
+            }
+        }
+    }
+
+    /// An epic at work whose children are all Done and that is not busy moves
+    /// on to its integration checks.
+    fn integrate_if_done(&self, project: &str, id: u32) {
+        let ready = self.with_db(|db| {
+            let epic = db.ticket(project, id)?;
+            let kids = db.children(project, id)?;
+            Ok::<_, anyhow::Error>(
+                epic.is_some_and(|t| t.state == TicketState::InProgress && !machine::busy(&t))
+                    && !kids.is_empty()
+                    && kids.iter().all(|k| k.state == TicketState::Done),
+            )
+        });
+        if matches!(ready, Ok(true)) {
+            if let Err(e) = self.apply(project, id, Input::SubtasksDone) {
+                eventlog::log(format!("epic {project}/T-{id} integration: {e:#}"));
             }
         }
     }
@@ -416,8 +660,9 @@ impl TicketEngine {
         }
         let mut running = tickets
             .iter()
-            .filter(|t| t.state == TicketState::InProgress)
+            .filter(|t| t.state == TicketState::InProgress && t.kind == TicketKind::Task)
             .count();
+        let mut open_epics = tickets.iter().filter(|t| super::is_open_epic(t)).count();
         let mut started = 0;
         // In `auto` mode a chat-created ticket parked back when chat tickets
         // were always held is released too. Other parked tickets (owner
@@ -427,12 +672,32 @@ impl TicketEngine {
             let parked = t.proposed && !(release_chat && t.created_by == CreatedBy::Chat);
             t.state == TicketState::Backlog && !parked && !super::is_waiting(t, &tickets)
         }) {
-            if running >= cfg.max_concurrent as usize {
-                break;
+            let is_epic = t.kind == TicketKind::Epic;
+            if is_epic {
+                // Epics take no running slot; they need sub-tasks and an epic slot.
+                let has_children = tickets.iter().any(|c| c.parent_id == Some(t.id));
+                if !has_children || open_epics >= cfg.epic_max_concurrent as usize {
+                    continue;
+                }
+            } else {
+                if running >= cfg.max_concurrent as usize {
+                    // Epics further down the board may still start.
+                    continue;
+                }
+                if let Some(pid) = t.parent_id {
+                    let ready = self.with_db(|db| parent_ready(db, project, pid));
+                    if self.is_resetting(project, pid) || !matches!(ready, Ok(true)) {
+                        continue;
+                    }
+                }
             }
             match self.apply(project, t.id, Input::Start) {
                 Ok(_) => {
-                    running += 1;
+                    if is_epic {
+                        open_epics += 1;
+                    } else {
+                        running += 1;
+                    }
                     started += 1;
                 }
                 Err(e) => eventlog::log(format!("start {project}/T-{} failed: {e:#}", t.id)),
@@ -459,7 +724,7 @@ impl TicketEngine {
         };
         let (project, id) = (run.project_id.clone(), run.ticket_id);
         let input = match ev {
-            AgentEvent::TurnEnded => Input::TurnEnded,
+            AgentEvent::TurnEnded => self.turn_input(&project, id),
             AgentEvent::PermissionOpened => {
                 self.arm_permission_timer(&run);
                 Input::PermissionOpened
@@ -476,6 +741,52 @@ impl TicketEngine {
         };
         if let Err(e) = self.input(&project, id, input) {
             eventlog::log(format!("agent event on {project}/T-{id} failed: {e:#}"));
+        }
+    }
+
+    /// What an ended turn means: for an epic's lead it depends on how its
+    /// sub-tasks stand, for every other agent it is a plain turn end.
+    fn turn_input(&self, project: &str, id: u32) -> Input {
+        let counts = self.with_db(|db| {
+            let Some(t) = db.ticket(project, id)? else {
+                return Ok(None);
+            };
+            if t.kind != TicketKind::Epic {
+                return Ok(None);
+            }
+            let kids = db.children(project, id)?;
+            let in_review = |c: &Ticket, sub: &str| {
+                c.state == TicketState::Review && c.sub_status.as_deref() == Some(sub)
+            };
+            let ready = kids
+                .iter()
+                .filter(|c| in_review(c, machine::SUB_READY))
+                .count();
+            let conflicts = kids
+                .iter()
+                .filter(|c| in_review(c, machine::SUB_CONFLICT))
+                .count();
+            // A question only waits on the lead when questions are routed there.
+            let cfg = match db.active_run(project, id)?.as_ref().and_then(snapshot) {
+                Some(c) => c,
+                None => config::load(db, project)?,
+            };
+            let questions = if cfg.epic_questions_to == config::EpicQuestionsTo::Lead {
+                kids.iter().filter(|c| asks_lead(c)).count()
+            } else {
+                0
+            };
+            let open = kids.iter().filter(|c| c.state != TicketState::Done).count();
+            Ok::<_, anyhow::Error>(Some((ready, conflicts, questions, open)))
+        });
+        match counts {
+            Ok(Some((ready, conflicts, questions, open_children))) => Input::LeadTurnEnded {
+                ready,
+                conflicts,
+                questions,
+                open_children,
+            },
+            _ => Input::TurnEnded,
         }
     }
 
@@ -551,10 +862,35 @@ impl TicketEngine {
     /// start still setting up sees the ticket gone and cleans up after itself.
     /// Refused while checks or a merge are in flight.
     pub fn delete(&self, project: &str, id: u32) -> Result<()> {
+        // An epic goes with its sub-tasks, but only once nothing is running.
+        let kids = self.with_db(|db| {
+            let Some(t) = db.ticket(project, id)? else {
+                return Ok::<_, anyhow::Error>(Vec::new());
+            };
+            if t.kind != TicketKind::Epic {
+                return Ok(Vec::new());
+            }
+            if !matches!(t.state, TicketState::Backlog | TicketState::Done) {
+                return Err(anyhow!("T-{id} is running; reset it first"));
+            }
+            Ok(db
+                .children(project, id)?
+                .into_iter()
+                .map(|k| k.id)
+                .collect())
+        })?;
+        for k in kids {
+            self.delete(project, k)?;
+        }
         let (ticket, run) = self.with_db(|db| {
             let t = db
                 .ticket(project, id)?
                 .ok_or_else(|| anyhow!("no ticket T-{id}"))?;
+            if t.sub_status.as_deref() == Some(machine::SUB_CONFLICT) {
+                return Err(anyhow!(
+                    "T-{id} is waiting on the lead to resolve a merge; reset it first"
+                ));
+            }
             if machine::busy(&t) {
                 return Err(anyhow!(
                     "T-{id} is {}; wait for it to finish before deleting",

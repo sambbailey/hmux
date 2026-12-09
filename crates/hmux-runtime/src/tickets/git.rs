@@ -455,6 +455,121 @@ pub fn catch_up(wt: &Path, branch: &str, base: &str, base_tip: &str) -> Result<C
     Ok(CatchUp::Conflict(paths))
 }
 
+/// Outcome of [`merge_into_worktree`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeMerge {
+    /// Merged; the worktree's new `HEAD`.
+    Merged(String),
+    /// The merge conflicted on these paths and is **left in progress** in the
+    /// worktree for the lead to resolve.
+    Conflicts(Vec<String>),
+    /// Tracked files have uncommitted changes (these paths); nothing was touched.
+    Dirty(Vec<String>),
+    /// The worktree is not on the epic branch (what it is on: a branch name
+    /// or "a detached HEAD"); nothing was touched.
+    WrongBranch(String),
+}
+
+/// `None` when `wt` has `branch` checked out, else what it is on instead.
+fn off_branch(wt: &Path, branch: &str) -> Result<Option<String>> {
+    let o = raw(wt, &["symbolic-ref", "-q", "HEAD"])?;
+    if !o.status.success() {
+        return Ok(Some("a detached HEAD".into()));
+    }
+    let head = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    if head == format!("refs/heads/{branch}") {
+        return Ok(None);
+    }
+    Ok(Some(
+        head.strip_prefix("refs/heads/")
+            .unwrap_or(&head)
+            .to_string(),
+    ))
+}
+
+/// Paths with uncommitted changes to tracked files (untracked files ignored).
+fn tracked_changes(wt: &Path) -> Result<Vec<String>> {
+    let o = raw(wt, &["status", "--porcelain", "--untracked-files=no"])?;
+    if !o.status.success() {
+        return Err(anyhow!("git status failed: {}", stderr_of(&o)));
+    }
+    Ok(String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .filter(|l| l.len() > 3)
+        .map(|l| l[3..].trim().to_string())
+        .collect())
+}
+
+/// `git merge --no-ff -m message branch` inside the worktree `wt` (an epic's
+/// checkout, which must be on `epic_branch`). Refuses, touching nothing, when
+/// it is on something else or tracked files have uncommitted changes. A
+/// conflict is not rolled back: the merge stays in progress.
+pub fn merge_into_worktree(
+    wt: &Path,
+    epic_branch: &str,
+    branch: &str,
+    message: &str,
+) -> Result<WorktreeMerge> {
+    if let Some(on) = off_branch(wt, epic_branch)? {
+        return Ok(WorktreeMerge::WrongBranch(on));
+    }
+    let dirty = tracked_changes(wt)?;
+    if !dirty.is_empty() {
+        return Ok(WorktreeMerge::Dirty(dirty));
+    }
+    let o = raw(wt, &["merge", "--no-ff", "-m", message, branch])?;
+    if o.status.success() {
+        return Ok(WorktreeMerge::Merged(rev(wt, "HEAD")?));
+    }
+    let unmerged = git(wt, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
+    let paths: Vec<String> = unmerged.lines().map(str::to_string).collect();
+    if paths.is_empty() {
+        let _ = raw(wt, &["merge", "--abort"]);
+        return Err(anyhow!("git merge {branch} failed: {}", stderr_of(&o)));
+    }
+    Ok(WorktreeMerge::Conflicts(paths))
+}
+
+/// What is left before the merge of `branch` into `wt`'s checkout is
+/// finished, or `None` when it is: no merge in progress, no unmerged paths, a
+/// clean tree, `wt` still on `epic_branch`, and `HEAD` contains the tip of
+/// `refs/heads/<branch>`.
+pub fn merge_pending(wt: &Path, epic_branch: &str, branch: &str) -> Result<Option<String>> {
+    if let Some(on) = off_branch(wt, epic_branch)? {
+        return Ok(Some(format!(
+            "your worktree is on {on}, not {epic_branch}; switch back to {epic_branch}"
+        )));
+    }
+    let unmerged = git(wt, &["diff", "--name-only", "--diff-filter=U"])?;
+    if !unmerged.is_empty() {
+        return Ok(Some(format!(
+            "unmerged paths: {}",
+            unmerged.lines().collect::<Vec<_>>().join(", ")
+        )));
+    }
+    let dirty = tracked_changes(wt)?;
+    if !dirty.is_empty() {
+        return Ok(Some(format!("uncommitted changes: {}", dirty.join(", "))));
+    }
+    if raw(wt, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])?
+        .status
+        .success()
+    {
+        return Ok(Some("the merge is still in progress; commit it".into()));
+    }
+    let tip = rev(wt, &format!("refs/heads/{branch}"))?;
+    if !contains(wt, "HEAD", &tip) {
+        return Ok(Some(format!("{branch} is not merged into this branch")));
+    }
+    Ok(None)
+}
+
+/// True when the merge of `branch` into `wt`'s checkout is finished (see
+/// [`merge_pending`]).
+pub fn merge_completed(wt: &Path, epic_branch: &str, branch: &str) -> Result<bool> {
+    Ok(merge_pending(wt, epic_branch, branch)?.is_none())
+}
+
 /// Build the commit `base` should move to when `tip` is merged into `old`,
 /// without moving any ref. For ff-only that is `tip` itself.
 fn build_merge_commit(
@@ -1251,5 +1366,108 @@ mod tests {
         assert!(format!("{err:#}").contains("nope"), "{err:#}");
         assert!(!d.path().join(".git").exists());
         assert!(d.path().join("a.txt").exists());
+    }
+
+    /// Epic checkout on `epic` plus a `sub` branch (cut from the same commit)
+    /// adding `file` with `body`.
+    fn epic_and_sub(d: &Path, file: &str, body: &str) {
+        run(d, &["checkout", "-q", "-b", "epic"]);
+        run(d, &["checkout", "-q", "-b", "sub"]);
+        commit_file(d, file, body, "sub work");
+        run(d, &["checkout", "-q", "epic"]);
+    }
+
+    #[test]
+    fn merge_into_worktree_merges_clean() {
+        let Some(d) = init() else { return };
+        epic_and_sub(d.path(), "b.txt", "b\n");
+        let m = merge_into_worktree(d.path(), "epic", "sub", "Merge sub").unwrap();
+        let WorktreeMerge::Merged(tip) = m else {
+            panic!("{m:?}")
+        };
+        assert_eq!(tip, out(d.path(), &["rev-parse", "HEAD"]));
+        assert!(d.path().join("b.txt").exists());
+        assert!(merge_completed(d.path(), "epic", "sub").unwrap());
+    }
+
+    #[test]
+    fn merge_into_worktree_leaves_conflict_in_progress() {
+        let Some(d) = init() else { return };
+        epic_and_sub(d.path(), "a.txt", "sub\n");
+        commit_file(d.path(), "a.txt", "epic\n", "epic edit");
+        let m = merge_into_worktree(d.path(), "epic", "sub", "Merge sub").unwrap();
+        assert_eq!(m, WorktreeMerge::Conflicts(vec!["a.txt".into()]));
+        // The merge is left for the lead to resolve.
+        assert!(!no_merge_head(d.path()));
+        assert!(!merge_completed(d.path(), "epic", "sub").unwrap());
+    }
+
+    #[test]
+    fn merge_into_worktree_refuses_dirty() {
+        let Some(d) = init() else { return };
+        epic_and_sub(d.path(), "b.txt", "b\n");
+        write(d.path(), "a.txt", "edited\n");
+        let before = out(d.path(), &["rev-parse", "HEAD"]);
+        let m = merge_into_worktree(d.path(), "epic", "sub", "Merge sub").unwrap();
+        assert_eq!(m, WorktreeMerge::Dirty(vec!["a.txt".into()]));
+        assert_eq!(out(d.path(), &["rev-parse", "HEAD"]), before);
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("a.txt")).unwrap(),
+            "edited\n"
+        );
+        assert!(no_merge_head(d.path()));
+    }
+
+    #[test]
+    fn merge_into_worktree_refuses_another_branch() {
+        let Some(d) = init() else { return };
+        epic_and_sub(d.path(), "b.txt", "b\n");
+        run(d.path(), &["checkout", "-q", "-b", "scratch"]);
+        let before = out(d.path(), &["rev-parse", "HEAD"]);
+        let m = merge_into_worktree(d.path(), "epic", "sub", "Merge sub").unwrap();
+        assert_eq!(m, WorktreeMerge::WrongBranch("scratch".into()));
+        assert_eq!(out(d.path(), &["rev-parse", "HEAD"]), before);
+        assert!(!d.path().join("b.txt").exists(), "nothing merged");
+        assert!(no_merge_head(d.path()));
+        // Detached too.
+        run(d.path(), &["checkout", "-q", "--detach"]);
+        let m = merge_into_worktree(d.path(), "epic", "sub", "Merge sub").unwrap();
+        assert_eq!(m, WorktreeMerge::WrongBranch("a detached HEAD".into()));
+    }
+
+    #[test]
+    fn merge_pending_reports_another_branch() {
+        let Some(d) = init() else { return };
+        epic_and_sub(d.path(), "b.txt", "b\n");
+        merge_into_worktree(d.path(), "epic", "sub", "Merge sub").unwrap();
+        assert!(merge_completed(d.path(), "epic", "sub").unwrap());
+        // The merge happened, but on a scratch branch: not complete.
+        run(d.path(), &["checkout", "-q", "-b", "scratch"]);
+        let left = merge_pending(d.path(), "epic", "sub").unwrap().unwrap();
+        assert!(
+            left.contains("scratch") && left.contains("switch back to epic"),
+            "{left}"
+        );
+    }
+
+    #[test]
+    fn merge_completed_after_resolve() {
+        let Some(d) = init() else { return };
+        epic_and_sub(d.path(), "a.txt", "sub\n");
+        commit_file(d.path(), "a.txt", "epic\n", "epic edit");
+        merge_into_worktree(d.path(), "epic", "sub", "Merge sub").unwrap();
+        assert!(!merge_completed(d.path(), "epic", "sub").unwrap());
+        write(d.path(), "a.txt", "resolved\n");
+        run(d.path(), &["add", "a.txt"]);
+        // Resolved but not yet committed: still in progress.
+        assert!(!merge_completed(d.path(), "epic", "sub").unwrap());
+        run(d.path(), &["commit", "-q", "--no-edit"]);
+        assert!(merge_completed(d.path(), "epic", "sub").unwrap());
+        // A branch the epic never merged is not complete.
+        run(d.path(), &["branch", "other", "main"]);
+        run(d.path(), &["checkout", "-q", "other"]);
+        commit_file(d.path(), "c.txt", "c\n", "c");
+        run(d.path(), &["checkout", "-q", "epic"]);
+        assert!(!merge_completed(d.path(), "epic", "other").unwrap());
     }
 }

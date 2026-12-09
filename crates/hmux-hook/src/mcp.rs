@@ -111,6 +111,54 @@ fn ticket_tools() -> Vec<Value> {
     ]
 }
 
+/// The extra tools of an epic's lead (feature `epic`, on top of `tickets`).
+fn epic_tools() -> Vec<Value> {
+    let sub = json!({"type": "string", "description": "The sub-task, as \"T-3\" or 3."});
+    vec![
+        json!({
+            "name": "epic_status",
+            "description": "List the epic's sub-tasks with their state, and how many are merged.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }),
+        json!({
+            "name": "epic_merge",
+            "description": "Merge a sub-task that is ready to merge into the epic branch (your worktree). Returns when it is merged, or with the conflict to resolve in your worktree.",
+            "inputSchema": {"type": "object", "properties": {"subtask": sub.clone()}, "required": ["subtask"]}
+        }),
+        json!({
+            "name": "epic_merge_resolved",
+            "description": "After resolving a sub-task's merge conflict in your worktree and committing the merge, call this to finish it.",
+            "inputSchema": {"type": "object", "properties": {"subtask": sub.clone()}, "required": ["subtask"]}
+        }),
+        json!({
+            "name": "epic_tell",
+            "description": "Send a message to a sub-task's agent. It is queued if the agent is busy.",
+            "inputSchema": {"type": "object", "properties": {
+                "subtask": sub.clone(),
+                "text": {"type": "string", "description": "The message."}
+            }, "required": ["subtask", "text"]}
+        }),
+        json!({
+            "name": "epic_answer",
+            "description": "Answer a question a sub-task's agent asked.",
+            "inputSchema": {"type": "object", "properties": {
+                "subtask": sub,
+                "text": {"type": "string", "description": "The answer."}
+            }, "required": ["subtask", "text"]}
+        }),
+        json!({
+            "name": "epic_add_subtask",
+            "description": "Add a sub-task to this epic. It starts on its own. The number you may create per run is limited. Returns its number.",
+            "inputSchema": {"type": "object", "properties": {
+                "title": {"type": "string", "description": "A short title."},
+                "description": {"type": "string", "description": "What needs doing (optional)."},
+                "acceptance": {"type": "string", "description": "How to tell it is done (optional)."},
+                "after": {"type": "string", "description": "A sibling sub-task (\"T-3\") whose merge this one waits for (optional)."}
+            }, "required": ["title"]}
+        }),
+    ]
+}
+
 /// The tools of a ticket's reviewer tab (feature `review`): its verdict, and
 /// follow-up tickets for problems outside the ticket. Nothing else.
 fn review_tools() -> Vec<Value> {
@@ -176,7 +224,9 @@ fn board_tools() -> Vec<Value> {
             json!({
                 "title": {"type": "string", "description": "A short title."},
                 "description": {"type": "string", "description": "What needs doing (optional)."},
-                "acceptance": {"type": "string", "description": "How to tell it is done (optional)."}
+                "acceptance": {"type": "string", "description": "How to tell it is done (optional)."},
+                "kind": {"type": "string", "enum": ["task", "epic"], "description": "task (default) or epic: an epic is split into sub-tasks that a lead agent runs on one shared branch. Sub-tasks cannot be epics."},
+                "parent_id": {"type": "integer", "description": "Make this a sub-task of that open epic (its ticket number). Only epics take sub-tasks, one level deep."}
             }),
             &["title"],
         ),
@@ -231,7 +281,7 @@ fn board_tools() -> Vec<Value> {
 /// The tools a Claude tab's bridge offers: a teammate gets only the team tools;
 /// a lead gets the subagent tools, plus the team tools and the `teammate`
 /// option with the `teams` feature, the `worktree` option with `worktree`, the
-/// `ticket_*` tools with `tickets`, and the `board_*` tools with `board`. A
+/// `ticket_*` tools with `tickets`, the `epic_*` tools with `epic`, and the `board_*` tools with `board`. A
 /// ticket's reviewer (`review`) gets only the `review_*` tools.
 ///
 /// A terminal Claude Code tab (role [`TAB_ROLE`]) gets only the `board_*`
@@ -308,6 +358,9 @@ pub fn tools_for(role: &str, features: &str) -> Value {
     }
     if has("tickets") {
         tools.extend(ticket_tools());
+    }
+    if has("epic") {
+        tools.extend(epic_tools());
     }
     if has("board") {
         tools.extend(board_tools());
@@ -566,6 +619,46 @@ mod tests {
         assert!(!names(&listed("teammate", "teams,tickets"))
             .iter()
             .any(|n| n.starts_with("ticket_")));
+    }
+
+    #[test]
+    fn epic_tools_only_with_feature() {
+        const EPIC: [&str; 6] = [
+            "epic_status",
+            "epic_merge",
+            "epic_merge_resolved",
+            "epic_tell",
+            "epic_answer",
+            "epic_add_subtask",
+        ];
+        let with = listed("lead", "tickets,epic");
+        for n in EPIC {
+            assert!(names(&with).contains(&n), "{n}");
+        }
+        assert!(names(&with).contains(&"ticket_submit_for_review"));
+        for f in ["", "tickets", "teams,worktree", "board"] {
+            assert!(
+                !names(&listed("lead", f))
+                    .iter()
+                    .any(|n| n.starts_with("epic_")),
+                "{f}"
+            );
+        }
+        // Never for a reviewer, a teammate or a terminal tab.
+        assert!(!names(&listed("lead", "review,tickets,epic"))
+            .iter()
+            .any(|n| n.starts_with("epic_")));
+        assert!(!names(&listed("teammate", "tickets,epic"))
+            .iter()
+            .any(|n| n.starts_with("epic_")));
+        assert!(listed("tab", "epic").is_empty());
+        let add = with
+            .iter()
+            .find(|t| t["name"] == "epic_add_subtask")
+            .unwrap();
+        assert_eq!(add["inputSchema"]["required"], json!(["title"]));
+        let merge = with.iter().find(|t| t["name"] == "epic_merge").unwrap();
+        assert_eq!(merge["inputSchema"]["required"], json!(["subtask"]));
     }
 
     #[test]

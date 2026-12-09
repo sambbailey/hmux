@@ -14,9 +14,9 @@ use super::checks;
 use super::config::{self, BoardConfig};
 use super::engine::{lock, snapshot, TicketEngine};
 use super::git;
-use super::machine::{Effect, Input};
+use super::machine::{self, Effect, Input};
 use super::prompt::{self, PromptVars};
-use super::{CheckRecord, Run, Ticket, TicketState};
+use super::{CheckRecord, Run, Ticket, TicketKind, TicketState};
 use crate::acp_runtime::worktree;
 use crate::eventlog;
 
@@ -42,6 +42,9 @@ pub(super) fn vars(
         allow_subagents: cfg.allow_subagents,
         allow_teams: cfg.allow_teams,
         screenshots: t.screenshots.clone(),
+        subtasks: String::new(),
+        parent: String::new(),
+        extra: Vec::new(),
     }
 }
 
@@ -53,6 +56,12 @@ pub(super) fn template<'a>(cfg: &'a BoardConfig, key: &str) -> Result<&'a str> {
         "rebase_prompt" => &cfg.rebase_prompt,
         "send_back_prompt" => &cfg.send_back_prompt,
         "reviewer_prompt" => &cfg.reviewer_prompt,
+        "epic_prompt" => &cfg.epic_prompt,
+        "epic_ready_prompt" => &cfg.epic_ready_prompt,
+        "epic_conflict_prompt" => &cfg.epic_conflict_prompt,
+        "epic_question_prompt" => &cfg.epic_question_prompt,
+        "epic_taken_back" => prompt::DEFAULT_EPIC_TAKEN_BACK,
+        "epic_merge_blocked" => prompt::DEFAULT_EPIC_MERGE_BLOCKED,
         other => bail!("unknown prompt template {other}"),
     })
 }
@@ -86,6 +95,16 @@ impl TicketEngine {
                 Effect::Prompt(key, extra) => {
                     let (r, text) = self.render_for(ticket, run, &key, extra.as_deref())?;
                     self.host().prompt(&r.agent_id, &text, &[])?;
+                }
+                Effect::SubtaskMerged => self.subtask_merged(project, ticket),
+                Effect::TellLead { template, vars } => {
+                    // A dead or missing lead must not wedge the sub-task.
+                    if let Err(e) = self.tell_lead(ticket, run, &template, vars) {
+                        eventlog::log(format!(
+                            "ticket {project}/T-{} hand-off to the lead failed: {e:#}",
+                            ticket.id
+                        ));
+                    }
                 }
                 Effect::DeliverRebase { reset, idle } => {
                     self.deliver_rebase(project, ticket.id, reset, idle, false)?;
@@ -210,11 +229,132 @@ impl TicketEngine {
         } else {
             (extra, "")
         };
-        let text = prompt::render(
-            template(&cfg, key)?,
-            &vars(ticket, run, &cfg, notes, output),
-        );
+        let mut v = self.with_epic_vars(ticket, vars(ticket, run, &cfg, notes, output));
+        if ticket.kind == TicketKind::Epic
+            && matches!(
+                key,
+                "epic_ready_prompt" | "epic_conflict_prompt" | "epic_question_prompt"
+            )
+        {
+            // The lead's own nudge: name the sub-tasks waiting on it.
+            let kids = self
+                .with_db(|db| db.children(&ticket.project_id, ticket.id))
+                .unwrap_or_default();
+            let waiting = |c: &&Ticket| match key {
+                "epic_ready_prompt" => {
+                    c.state == TicketState::Review
+                        && c.sub_status.as_deref() == Some(machine::SUB_READY)
+                }
+                "epic_conflict_prompt" => {
+                    c.state == TicketState::Review
+                        && c.sub_status.as_deref() == Some(machine::SUB_CONFLICT)
+                }
+                _ => super::engine::asks_lead(c),
+            };
+            let names = kids
+                .iter()
+                .filter(waiting)
+                .map(|c| format!("T-{} {}", c.id, c.title))
+                .collect::<Vec<_>>()
+                .join(", ");
+            v.extra.push(("subtask".into(), names));
+            if key == "epic_conflict_prompt" {
+                v.extra
+                    .push(("paths".into(), "(see `git status` in your worktree)".into()));
+            } else if key == "epic_question_prompt" {
+                let q = kids
+                    .iter()
+                    .find(waiting)
+                    .and_then(|c| c.blocked_reason.as_deref())
+                    .map(|r| r.split_once(": ").map_or(r, |(_, q)| q).to_string())
+                    .unwrap_or_default();
+                v.extra.push(("question".into(), q));
+            }
+        }
+        let text = prompt::render(template(&cfg, key)?, &v);
         Ok((r, text))
+    }
+
+    /// Prompt the parent epic's live lead with `template`, rendered with the
+    /// sub-task's variables plus `extra`. `{{branch}}` is the epic branch, the
+    /// one the sub-task merges into. No-op without a parent or a live run.
+    fn tell_lead(
+        &self,
+        ticket: &Ticket,
+        run: Option<&Run>,
+        template_key: &str,
+        extra: Vec<(String, String)>,
+    ) -> Result<()> {
+        let Some(parent) = ticket.parent_id else {
+            return Ok(());
+        };
+        let Some(lead) = self.with_db(|db| db.active_run(&ticket.project_id, parent))? else {
+            return Ok(());
+        };
+        let cfg = run
+            .and_then(snapshot)
+            .or_else(|| snapshot(&lead))
+            .ok_or_else(|| anyhow!("run config snapshot unreadable"))?;
+        let mut v = self.with_epic_vars(ticket, vars(ticket, run, &cfg, "", ""));
+        v.branch = lead.branch.clone();
+        v.extra = extra;
+        let text = prompt::render(template(&cfg, template_key)?, &v);
+        self.host().prompt(&lead.agent_id, &text, &[])?;
+        // Fresh news for the lead refills its idle-nudge budget: it is only
+        // "stopped without finishing" if it ignores what it was just told.
+        // Re-read the run, the caller's copy may be stale.
+        self.with_db(|db| {
+            if let Some(mut r) = db.active_run(&ticket.project_id, parent)? {
+                if r.nudges != 0 {
+                    r.nudges = 0;
+                    db.update_run(&r)?;
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+    }
+
+    /// A sub-task landed in its epic: once every child is Done the epic moves
+    /// on to its integration checks.
+    fn subtask_merged(&self, project: &str, ticket: &Ticket) {
+        let Some(parent) = ticket.parent_id else {
+            return;
+        };
+        let all_done = self
+            .with_db(|db| db.children(project, parent))
+            .map(|kids| !kids.is_empty() && kids.iter().all(|k| k.state == TicketState::Done));
+        match all_done {
+            Ok(true) => {
+                if let Err(e) = self.apply(project, parent, Input::SubtasksDone) {
+                    eventlog::log(format!("epic {project}/T-{parent} integration: {e:#}"));
+                }
+            }
+            Ok(false) => {}
+            Err(e) => eventlog::log(format!("epic {project}/T-{parent} children: {e:#}")),
+        }
+    }
+
+    /// Fill `{{subtasks}}` (an epic's children) and `{{parent}}` (a sub-task's
+    /// epic). Flat tickets get neither. A failed read leaves them empty.
+    fn with_epic_vars(&self, t: &Ticket, mut v: PromptVars) -> PromptVars {
+        let found = self.with_db(|db| {
+            Ok::<_, anyhow::Error>(match (t.kind, t.parent_id) {
+                (TicketKind::Epic, _) => (db.children(&t.project_id, t.id)?, None),
+                (_, Some(p)) => (Vec::new(), db.ticket(&t.project_id, p)?),
+                _ => (Vec::new(), None),
+            })
+        });
+        if let Ok((children, parent)) = found {
+            v.subtasks = children
+                .iter()
+                .map(|c| format!("T-{} {}", c.id, c.title))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if let Some(p) = parent {
+                v.parent = format!("T-{} {}: {}", p.id, p.title, p.description);
+            }
+        }
+        v
     }
 
     /// Get the "base moved, rebase" message to the agent of a ticket whose
@@ -402,7 +542,16 @@ impl TicketEngine {
             })?;
             cfg.base_branch = Some(b);
         }
-        let base = cfg.base_branch.clone().unwrap_or_default();
+        // A sub-task is cut from its epic's branch and merges back into it.
+        let mut start_point = cfg.base_branch.clone().unwrap_or_default();
+        if let Some(pid) = ticket.parent_id {
+            let parent_run = self
+                .with_db(|db| db.active_run(project, pid))?
+                .ok_or_else(|| anyhow!("epic has no active run"))?;
+            start_point = parent_run.branch.clone();
+            cfg.base_branch = Some(parent_run.branch);
+        }
+        let base = start_point;
         let branch = prompt::branch_name(&cfg.branch_template, id, &ticket.title);
         let root = self.worktree_root_for(project, &cfg);
         let wt = worktree::create_from(&repo, &root, &branch, &base, &dir)?;
@@ -449,6 +598,7 @@ impl TicketEngine {
             review_rounds: 0,
             review_agent_id: None,
             review_raised: 0,
+            conflict_attempts: 0,
         };
         // The ticket may have been reset (or otherwise moved) while we were
         // busy. Check and insert under one lock so a reset either sees the run
@@ -477,10 +627,13 @@ impl TicketEngine {
                 return Err(e);
             }
         }
-        let text = prompt::render(
-            &cfg.prompt_template,
-            &vars(&ticket, Some(&run), &cfg, "", ""),
-        );
+        let first = if ticket.kind == TicketKind::Epic {
+            &cfg.epic_prompt
+        } else {
+            &cfg.prompt_template
+        };
+        let v = self.with_epic_vars(&ticket, vars(&ticket, Some(&run), &cfg, "", ""));
+        let text = prompt::render(first, &v);
         // The owner's screenshots ride along as images on the first prompt.
         self.host()
             .prompt(&run.agent_id, &text, &ticket.screenshots)

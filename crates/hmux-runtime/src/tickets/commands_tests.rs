@@ -48,6 +48,8 @@ fn new_ticket(title: &str) -> NewTicket {
         proposed: false,
         screenshots: Vec::new(),
         starts_after: None,
+        kind: crate::tickets::TicketKind::Task,
+        parent_id: None,
     }
 }
 
@@ -69,7 +71,18 @@ fn create_with_screenshots_copies_them_and_delete_removes_them() {
     let shot = src.path().join("Screen Shot.png");
     std::fs::write(&shot, b"png").unwrap();
     let shot = shot.to_string_lossy().into_owned();
-    let dto = ticket_create(&eng, P, "t", "", "", std::slice::from_ref(&shot), false).unwrap();
+    let dto = ticket_create(
+        &eng,
+        P,
+        "t",
+        "",
+        "",
+        std::slice::from_ref(&shot),
+        false,
+        "task",
+        None,
+    )
+    .unwrap();
     assert_eq!(dto.screenshots.len(), 1);
     let stored = Path::new(&dto.screenshots[0]);
     assert!(stored.starts_with(wt.path().join(".screenshots")));
@@ -92,11 +105,11 @@ fn create_rejects_six_screenshots_and_creates_nothing() {
             p.to_string_lossy().into_owned()
         })
         .collect();
-    let e = ticket_create(&eng, P, "t", "", "", &six, false).unwrap_err();
+    let e = ticket_create(&eng, P, "t", "", "", &six, false, "task", None).unwrap_err();
     assert!(e.to_string().contains("at most 5"), "{e}");
     assert!(board_state(&eng, P).unwrap().tickets.is_empty());
     assert_eq!(
-        ticket_create(&eng, P, "t", "", "", &six[..5], false)
+        ticket_create(&eng, P, "t", "", "", &six[..5], false, "task", None)
             .unwrap()
             .screenshots
             .len(),
@@ -157,6 +170,7 @@ fn changes_since_review_uses_reviewed_sha() {
         review_rounds: 0,
         review_agent_id: None,
         review_raised: 0,
+        conflict_attempts: 0,
     };
     let rid = eng.with_db(|db| db.insert_run(&run)).unwrap();
     run.id = rid;
@@ -225,6 +239,7 @@ fn commits_list_and_commit_changes() {
         review_rounds: 0,
         review_agent_id: None,
         review_raised: 0,
+        conflict_attempts: 0,
     };
     eng.with_db(|db| db.insert_run(&run)).unwrap();
 
@@ -322,6 +337,8 @@ fn dto_maps_blocked_kind_and_creator() {
         base_conflicts: Vec::new(),
         rebase_status: None,
         rebase_at: None,
+        kind: crate::tickets::TicketKind::Task,
+        parent_id: None,
     };
     let d = ticket_dto(&t, None, false, Some((2, 10, 3)));
     assert_eq!(d.state, "blocked");
@@ -645,6 +662,7 @@ fn moved_base_does_not_inflate_diff_or_stats() {
         review_rounds: 0,
         review_agent_id: None,
         review_raised: 0,
+        conflict_attempts: 0,
     };
     eng.with_db(|db| db.insert_run(&run)).unwrap();
     eng.with_db(|db| {
@@ -702,6 +720,7 @@ fn run_for(ticket_id: u32, branch: &str, base_sha: &str, config: &str, wt: &Path
         review_rounds: 0,
         review_agent_id: None,
         review_raised: 0,
+        conflict_attempts: 0,
     }
 }
 
@@ -843,6 +862,8 @@ fn ticket_dto_carries_review_round_and_cap() {
         base_conflicts: Vec::new(),
         rebase_status: None,
         rebase_at: None,
+        kind: crate::tickets::TicketKind::Task,
+        parent_id: None,
     };
     let none = ticket_dto(&t, None, false, None);
     assert_eq!((none.review_round, none.review_max_rounds), (0, 0));
@@ -866,6 +887,7 @@ fn ticket_dto_carries_review_round_and_cap() {
         review_rounds: 2,
         review_agent_id: None,
         review_raised: 0,
+        conflict_attempts: 0,
     };
     let d = ticket_dto(&t, Some(&run), false, None);
     assert_eq!((d.review_round, d.review_max_rounds), (2, 3));
@@ -892,6 +914,7 @@ fn review_queue_position_counts_only_runs_without_a_reviewer() {
         review_rounds: 0,
         review_agent_id: agent.map(String::from),
         review_raised: 0,
+        conflict_attempts: 0,
     };
     let runs = vec![run(1, Some("r")), run(2, None), run(3, None)];
     assert_eq!(review_queue_position(&runs, 1), None);
@@ -903,7 +926,7 @@ fn review_queue_position_counts_only_runs_without_a_reviewer() {
 #[test]
 fn draft_is_parked_until_marked_ready() {
     let (eng, _wt) = engine(None);
-    let d = ticket_create(&eng, P, "idea", "", "", &[], true).unwrap();
+    let d = ticket_create(&eng, P, "idea", "", "", &[], true, "task", None).unwrap();
     assert!(d.proposed);
     assert_eq!(d.state, "backlog");
     // Drafts stay editable.
@@ -915,7 +938,100 @@ fn draft_is_parked_until_marked_ready() {
     assert_eq!(t.title, "better idea");
     // Not a draft any more, and non-drafts are refused.
     assert!(ticket_ready(&eng, P, d.id).is_err());
-    let plain = ticket_create(&eng, P, "plain", "", "", &[], false).unwrap();
+    let plain = ticket_create(&eng, P, "plain", "", "", &[], false, "task", None).unwrap();
     assert!(!plain.proposed);
     assert!(ticket_ready(&eng, P, plain.id).is_err());
+}
+
+fn epic_dto_engine() -> (TicketEngine, tempfile::TempDir) {
+    let (eng, wt) = engine(None);
+    ticket_create(&eng, P, "Big", "", "", &[], false, "epic", None).unwrap();
+    ticket_create(&eng, P, "A", "", "", &[], false, "task", Some(1)).unwrap();
+    ticket_create(&eng, P, "B", "", "", &[], false, "task", Some(1)).unwrap();
+    ticket_create(&eng, P, "Flat", "", "", &[], false, "task", None).unwrap();
+    (eng, wt)
+}
+
+#[test]
+fn dto_epic_counts_and_indexes() {
+    let (eng, _wt) = epic_dto_engine();
+    eng.with_db(|db| {
+        db.transition(P, 3, |t| {
+            t.state = TicketState::Done;
+            Ok(vec![])
+        })
+    })
+    .unwrap();
+    let b = board_state(&eng, P).unwrap();
+    let by = |id: u32| b.tickets.iter().find(|t| t.id == id).unwrap();
+    let epic = by(1);
+    assert_eq!(epic.kind, "epic");
+    assert_eq!(epic.parent_id, None);
+    assert_eq!(epic.subtask_ids, vec![2, 3]);
+    assert_eq!(epic.subtasks_merged, 1);
+    assert_eq!(epic.subtask_index, None);
+    assert_eq!((by(2).parent_id, by(2).subtask_index), (Some(1), Some(1)));
+    assert_eq!((by(3).parent_id, by(3).subtask_index), (Some(1), Some(2)));
+    assert_eq!(by(2).kind, "task");
+    assert!(by(2).subtask_ids.is_empty());
+    let flat = by(4);
+    assert_eq!((flat.parent_id, flat.subtask_index), (None, None));
+    assert!(flat.subtask_ids.is_empty());
+    let v = serde_json::to_value(epic).unwrap();
+    assert_eq!(v["subtaskIds"], json!([2, 3]));
+    assert_eq!(v["subtasksMerged"], 1);
+    assert!(v["parentId"].is_null());
+}
+
+#[test]
+fn create_command_with_parent() {
+    let (eng, _wt) = engine(None);
+    let epic = ticket_create(&eng, P, "Big", "", "", &[], false, "epic", None).unwrap();
+    assert_eq!(epic.kind, "epic");
+    let sub = ticket_create(&eng, P, "A", "", "", &[], false, "task", Some(epic.id)).unwrap();
+    assert_eq!(sub.parent_id, Some(epic.id));
+    assert_eq!(sub.subtask_index, Some(1));
+    // Task 1 validation surfaces verbatim.
+    let e = ticket_create(&eng, P, "B", "", "", &[], false, "task", Some(sub.id)).unwrap_err();
+    assert_eq!(e.to_string(), "sub-tasks need an open epic as parent");
+    let e = ticket_create(&eng, P, "C", "", "", &[], false, "bogus", None).unwrap_err();
+    assert!(e.to_string().contains("bogus"), "{e}");
+}
+
+#[test]
+fn drag_epic_to_backlog_resets_children() {
+    if Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
+    let repo = tempfile::tempdir().unwrap();
+    let r = repo.path().canonicalize().unwrap();
+    run_git(&r, &["init", "-q", "-b", "main"]);
+    std::fs::write(r.join("a.txt"), "a\n").unwrap();
+    run_git(&r, &["add", "."]);
+    run_git(&r, &["commit", "-q", "-m", "init"]);
+    let (eng, _wt) = engine(Some(&r));
+    eng.with_db(|db| {
+        config::save_override(
+            db,
+            Some(P),
+            &json!({"max_concurrent": 3, "auto_start": true}),
+        )
+    })
+    .unwrap();
+    ticket_create(&eng, P, "Big", "", "", &[], false, "epic", None).unwrap();
+    ticket_create(&eng, P, "A", "", "", &[], false, "task", Some(1)).unwrap();
+    ticket_create(&eng, P, "B", "", "", &[], false, "task", Some(1)).unwrap();
+    eng.idle();
+    let st = |id| eng.with_db(|db| db.ticket(P, id)).unwrap().unwrap();
+    assert_eq!(st(1).state, TicketState::InProgress);
+    assert_eq!(st(2).state, TicketState::InProgress);
+    // Nothing may restart on its own once the cascade has run.
+    eng.with_db(|db| config::save_override(db, Some(P), &json!({"auto_start": false})))
+        .unwrap();
+    ticket_move(&eng, P, 1, "backlog").unwrap();
+    eng.idle();
+    for id in [1, 2, 3] {
+        assert_eq!(st(id).state, TicketState::Backlog, "T-{id}");
+        assert!(eng.detail(P, id).unwrap().run.is_none(), "T-{id}");
+    }
 }

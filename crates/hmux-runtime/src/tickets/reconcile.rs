@@ -10,7 +10,8 @@ use super::config::{self, BoardConfig, OnRestart};
 use super::engine::{lock, snapshot, TicketEngine};
 use super::git;
 use super::machine::{
-    Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_MERGING, SUB_REVIEWING, SUB_RUNNING_CHECKS,
+    Effect, Input, BLOCK_ERROR, BLOCK_STOPPED, SUB_CONFLICT, SUB_MERGING, SUB_READY, SUB_REVIEWING,
+    SUB_RUNNING_CHECKS,
 };
 use super::{Run, Ticket, TicketState};
 use crate::acp_runtime::worktree;
@@ -89,6 +90,15 @@ impl TicketEngine {
             self.reconcile_reviewing(project, id, &run);
             return;
         }
+        if t.state == TicketState::Review
+            && t.parent_id.is_some()
+            && matches!(interrupted.as_deref(), Some(SUB_READY | SUB_CONFLICT))
+        {
+            // Waiting on the lead, not in flight: keep it and tell the lead
+            // again (its tab may have restarted and lost the message).
+            self.retell_lead(project, t, &run);
+            return;
+        }
         if interrupted.is_some() {
             self.clear_sub_status(project, id);
         }
@@ -113,6 +123,37 @@ impl TicketEngine {
                 self.restart_dead_tab(project, id, &run, &cfg);
             }
             _ => {}
+        }
+    }
+
+    /// Re-send a parked sub-task's hand-off to its epic's lead, if its tab is up.
+    fn retell_lead(&self, project: &str, t: &Ticket, run: &Run) {
+        let Some(parent) = t.parent_id else { return };
+        let lead = self.with_db(|db| db.active_run(project, parent));
+        let Ok(Some(lead)) = lead else { return };
+        if !self.host().tab_alive(&lead.agent_id) {
+            return;
+        }
+        let subtask = ("subtask".to_string(), format!("T-{} {}", t.id, t.title));
+        let effect = if t.sub_status.as_deref() == Some(SUB_CONFLICT) {
+            Effect::TellLead {
+                template: "epic_conflict_prompt".into(),
+                vars: vec![
+                    subtask,
+                    ("paths".into(), "(see `git status` in your worktree)".into()),
+                ],
+            }
+        } else {
+            Effect::TellLead {
+                template: "epic_ready_prompt".into(),
+                vars: vec![subtask],
+            }
+        };
+        if let Err(e) = self.exec(project, t, Some(run), vec![effect]) {
+            eventlog::log(format!(
+                "reconcile {project}/T-{} re-tell failed: {e:#}",
+                t.id
+            ));
         }
     }
 

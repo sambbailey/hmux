@@ -31,6 +31,9 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
       <h2 class="title">{{ ticket().title }}</h2>
     </div>
     <div class="body">
+      @if (parent(); as p) {
+        <div class="muted">Part of <button type="button" class="link mono" (click)="openTicket.emit(p.id)">T-{{ p.id }} {{ p.title }}</button></div>
+      }
       @if (loadError(); as e) {
         <div class="error" role="alert">{{ e }}</div>
       }
@@ -137,7 +140,7 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
         @if (conflicts().length) {
           <button type="button" class="btn primary" [disabled]="busy() || isBusy(ticket())" (click)="rebase()">Rebase first</button>
         } @else {
-          <button type="button" class="btn primary" [disabled]="busy() || isBusy(ticket())" (click)="approve()">Approve &amp; merge</button>
+          <button type="button" class="btn primary" [disabled]="busy() || isBusy(ticket())" (click)="approve()">{{ ticket().parentId != null ? 'Approve' : 'Approve &amp; merge' }}</button>
         }
       }
     </footer>
@@ -145,6 +148,8 @@ export const REBASE_NOTES = 'Rebase onto the base branch and resubmit.';
   styles: `
     ${DRAWER_STYLES}
     :host { width: min(760px, 100%); }
+    .link { padding: 0; border: 0; background: none; color: var(--text); font: inherit; text-decoration: underline; text-decoration-color: var(--divider); }
+    .link:hover { text-decoration-color: currentColor; }
     .verdicts { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
     .vlabel { color: var(--text); }
     .vdetail { color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 2px; }
@@ -173,6 +178,10 @@ export class ReviewDrawerComponent {
   readonly closed = output<void>();
   /** Show this agent's tab (and close the board). */
   readonly openTab = output<string>();
+  /** Select another ticket (a sub-task's epic). */
+  readonly openTicket = output<number>();
+  /** A sub-task's epic. */
+  readonly parent = input<TicketDto | null>(null);
 
   protected readonly detail = signal<TicketDetailDto | null>(null);
   /** Commits on the branch; the list itself opens under Changes on demand. */

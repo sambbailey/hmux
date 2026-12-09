@@ -22,7 +22,7 @@ async function flush(f: { detectChanges(): void; whenStable(): Promise<unknown> 
   f.detectChanges();
 }
 
-async function setup(t: TicketDto, detail: Partial<TicketDetailDto> = {}, acp: AcpTabState = { type: 'running' }) {
+async function setup(t: TicketDto, detail: Partial<TicketDetailDto> = {}, acp: AcpTabState = { type: 'running' }, rel: { subtasks?: TicketDto[]; parent?: TicketDto | null } = {}) {
   const api = {
     ticketDetail: vi.fn(async () => ({ ticket: t, run: null, checks: [], events: [], ...detail }) as TicketDetailDto),
     ticketAnswer: vi.fn(async () => {}),
@@ -32,6 +32,7 @@ async function setup(t: TicketDto, detail: Partial<TicketDetailDto> = {}, acp: A
     ticketUpdate: vi.fn(async () => {}),
     ticketStart: vi.fn(async () => {}),
     ticketReady: vi.fn(async () => {}),
+    ticketCreate: vi.fn(async () => ticket()),
     acpState: vi.fn(async () => acp),
     acpPermission: vi.fn(async () => {}),
     imagePreview: vi.fn(async (p: string) => `data:image/png;base64,${btoa(p)}`),
@@ -40,6 +41,8 @@ async function setup(t: TicketDto, detail: Partial<TicketDetailDto> = {}, acp: A
   const f = TestBed.createComponent(TicketDrawerComponent);
   f.componentRef.setInput('workspaceId', 'w1');
   f.componentRef.setInput('ticket', t);
+  f.componentRef.setInput('subtasks', rel.subtasks ?? []);
+  f.componentRef.setInput('parent', rel.parent ?? null);
   const out = { closed: 0, opened: [] as string[] };
   f.componentInstance.closed.subscribe(() => out.closed++);
   f.componentInstance.openTab.subscribe((id: string) => out.opened.push(id));
@@ -352,6 +355,54 @@ describe('TicketDrawerComponent', () => {
         expect(btn(el, 'Edit')).toBeNull();
         expect(btn(el, 'Start')).toBeNull();
       }
+    });
+  });
+
+  describe('epics', () => {
+    const epic = (over: Partial<TicketDto> = {}) => ticket({ id: 90, kind: 'epic', state: 'backlog', branch: null, agentId: null, title: 'Big thing', ...over });
+    const sub = (id: number, n: number, over: Partial<TicketDto> = {}) => ticket({ id, parentId: 90, subtaskIndex: n, title: `Part ${n}`, state: 'backlog', ...over });
+
+    it('lists sub-tasks and adds one', async () => {
+      const { el, f, api } = await setup(epic({ subtaskIds: [91] }), {}, { type: 'running' }, { subtasks: [sub(91, 1)] });
+      const rows = [...el.querySelectorAll('.sub-row')].map((r) => [...r.children].map((c) => c.textContent?.trim()).join(' '));
+      expect(rows).toEqual(['T-90.1 Part 1 Backlog']);
+      click(btn(el, 'Add sub-task'));
+      f.detectChanges();
+      const set = (sel: string, v: string) => {
+        const n = el.querySelector<HTMLInputElement | HTMLTextAreaElement>(sel)!;
+        n.value = v;
+        n.dispatchEvent(new Event('input'));
+      };
+      set('.add-title', 'Part 2');
+      set('.add-desc', 'do it');
+      set('.add-acc', 'works');
+      f.detectChanges();
+      click(btn(el, 'Add'));
+      await flush(f);
+      expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Part 2', 'do it', 'works', [], false, 'task', 90);
+    });
+
+    it('disables Start for epic without sub-tasks', async () => {
+      const { el } = await setup(epic({ subtaskIds: [] }));
+      const start = btn(el, 'Start') as HTMLButtonElement;
+      expect(start.disabled).toBe(true);
+      expect(start.title).toBe('Add sub-tasks first');
+    });
+
+    it('enables Start once the epic has sub-tasks', async () => {
+      const { el } = await setup(epic({ subtaskIds: [91] }), {}, { type: 'running' }, { subtasks: [sub(91, 1)] });
+      expect((btn(el, 'Start') as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it('links a sub-task to its epic', async () => {
+      const parent = epic();
+      const { el, f } = await setup(sub(91, 1), {}, { type: 'running' }, { parent });
+      const link = el.querySelector<HTMLButtonElement>('.part-of .link')!;
+      expect(el.querySelector('.part-of')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Part of T-90 Big thing');
+      const opened: number[] = [];
+      f.componentInstance.openTicket.subscribe((n: number) => opened.push(n));
+      link.click();
+      expect(opened).toEqual([90]);
     });
   });
 });
