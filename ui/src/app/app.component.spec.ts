@@ -3571,6 +3571,33 @@ describe('AppComponent', () => {
       expect(el(f).querySelector('hmx-command-palette')).toBeNull();
     });
 
+    it('cmd_k_new_ticket_turns_the_palette_into_the_capture_and_create_closes_it', async () => {
+      const ticketCreate = vi.fn(async () => ({ id: 9 }));
+      setup(multi, { ticketCreate });
+      const f = await render();
+      press({ code: 'KeyK', key: 'k', metaKey: true });
+      await settle(f);
+      f.componentInstance.paletteItems().find((i) => i.id === 'new:ticket')!.run();
+      await settle(f);
+      const pal = el(f).querySelector('hmx-command-palette')!;
+      expect(pal.querySelector('.dialog')!.getAttribute('aria-label')).toBe('New ticket');
+      expect(pal.querySelector('#cp-list')).toBeNull();
+      const title = pal.querySelector('hmx-ticket-draft .d-title') as HTMLInputElement;
+      expect(title).toBe(document.activeElement);
+      title.value = 'From anywhere';
+      title.dispatchEvent(new Event('input'));
+      await settle(f);
+      (pal.querySelector('.qc-action.d-create') as HTMLButtonElement).click();
+      await settle(f);
+      await settle(f);
+      expect(ticketCreate).toHaveBeenCalledWith('w1', 'From anywhere', '', '', [], false, 'task');
+      expect(el(f).querySelector('hmx-command-palette')).toBeNull();
+      // Reopening ⌘K is the plain palette again.
+      press({ code: 'KeyK', key: 'k', metaKey: true });
+      await settle(f);
+      expect(el(f).querySelector('hmx-command-palette #cp-list')).not.toBeNull();
+    });
+
     describe('git panel', () => {
       const repoStatus = {
         branch: 'master', detached: false, upstream: 'origin/master', base: 'origin/master', ahead: 18, behind: 0,

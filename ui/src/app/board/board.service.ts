@@ -82,6 +82,12 @@ export class BoardService {
   /** Board view pref: sub-tasks get their own cards in the columns (otherwise they live under their epic). */
   readonly showSubtasks = signal(readShowSubtasks());
   private readonly drafts = signal<Record<string, BoardDraft>>({});
+  /** A New ticket create (or plan) is in flight; the board and the ⌘K capture share it. */
+  readonly draftBusy = signal(false);
+  /** Why the last New ticket create failed. */
+  readonly draftError = signal('');
+  /** The ticket just made by New ticket → Plan with AI: its quick look opens with the chat. */
+  readonly planFor = signal<number | null>(null);
   private readonly drawers = signal<Record<string, number>>({});
   private readonly saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private ws: string | null = null;
@@ -112,6 +118,51 @@ export class BoardService {
   /** New ticket: open the draft modal, keeping anything typed before. */
   openDraft(ws: string): void {
     this.patchDraft(ws, { open: true, expanded: true });
+  }
+
+  /** Cancel or finish: the draft and its error are dropped. */
+  discardDraft(ws: string): void {
+    this.draftError.set('');
+    this.clearDraft(ws);
+  }
+
+  /** Create the workspace's draft as a ticket (parked as a draft ticket when asked). False when it failed or has no title. */
+  async submitDraft(ws: string, parked = false): Promise<boolean> {
+    const d = this.draft(ws);
+    if (!d.title.trim() || this.draftBusy()) return false;
+    this.draftBusy.set(true);
+    this.draftError.set('');
+    try {
+      await this.api.ticketCreate(ws, d.title.trim(), d.description, d.acceptance, d.screenshots, parked, d.epic ? 'epic' : 'task');
+      this.discardDraft(ws);
+      return true;
+    } catch (e) {
+      this.draftError.set(errText(e));
+      return false;
+    } finally {
+      this.draftBusy.set(false);
+    }
+  }
+
+  /** New ticket → Plan with AI: save it as a draft ticket, then select it with its planning chat open. */
+  async planDraft(ws: string): Promise<boolean> {
+    const d = this.draft(ws);
+    if (!d.title.trim() || this.draftBusy()) return false;
+    this.draftBusy.set(true);
+    this.draftError.set('');
+    try {
+      const t = await this.api.ticketCreate(ws, d.title.trim(), d.description, d.acceptance, d.screenshots, true, d.epic ? 'epic' : 'task');
+      this.discardDraft(ws);
+      this.planFor.set(t.id);
+      if (this.ws === ws) await this.refetch();
+      this.select(ws, t.id);
+      return true;
+    } catch (e) {
+      this.draftError.set(errText(e));
+      return false;
+    } finally {
+      this.draftBusy.set(false);
+    }
   }
 
   /** Drop the draft (after a create or cancel), in memory and in storage. */

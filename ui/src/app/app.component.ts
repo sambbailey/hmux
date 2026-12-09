@@ -51,6 +51,7 @@ import { SettingsPanelComponent, SettingsSection } from './settings-panel.compon
 import { UsageHistoryComponent } from './usage-history.component';
 import { BoardComponent } from './board/board.component';
 import { BoardService } from './board/board.service';
+import { TicketDraftComponent } from './board/ticket-draft.component';
 import { TicketPageComponent } from './board/ticket-page.component';
 import { TicketTabsService } from './board/ticket-tabs.service';
 import { DEFAULT_SETTINGS, uiTextScale } from './settings';
@@ -87,7 +88,7 @@ function typingInField(el: Element | null): boolean {
 
 @Component({
   selector: 'app-root',
-  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, TicketPageComponent, NotificationsComponent, RemoteFolderDialogComponent],
+  imports: [NgTemplateOutlet, AgentCellComponent, GroupViewComponent, GroupGlyphComponent, ProjectMenuComponent, NewAgentMenuComponent, AgentIconComponent, CommandPaletteComponent, TicketDraftComponent, SettingsPanelComponent, UsageHistoryComponent, UsageMeterComponent, GitPillComponent, GitViewComponent, BoardComponent, TicketPageComponent, NotificationsComponent, RemoteFolderDialogComponent],
   host: { '[class.mac]': 'mac', '[class.barred]': 'mac || !!workspace()', '(document:pointerdown)': 'onChromePointer($event)' },
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
@@ -161,7 +162,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Bumped after a commit or push so the pill refreshes at once. */
   protected readonly gitTick = signal(0);
   /** The ticket board replaces the tab area while open. */
-  private readonly boardSvc = inject(BoardService);
+  protected readonly boardSvc = inject(BoardService);
   private readonly ticketTabs = inject(TicketTabsService);
   /** The ticket tab on screen in this workspace, if any. */
   readonly ticketTabOpen = computed(() => {
@@ -175,6 +176,8 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly boardOpen = this.boardSvc.visible;
   /** ⌘K command palette, also a modal over the pane. */
   readonly paletteOpen = signal(false);
+  /** ⌘K → New ticket: the palette shows the New ticket capture instead of its list. */
+  readonly paletteCapture = signal(false);
   /** Wall clock for the running timers; ticks each second only while one is shown. */
   readonly now = signal(Date.now());
   /** Starts on the mirrored theme (not Dark) so the first settings-less frame keeps the pre-boot theme. */
@@ -647,7 +650,13 @@ export class AppComponent implements OnInit, OnDestroy {
     this.editingWsId.set(null);
     this.settingsOpen.set(false);
     this.usageHistoryOpen.set(false);
+    this.paletteCapture.set(false);
     this.paletteOpen.update((o) => !o);
+  }
+
+  closePalette(): void {
+    this.paletteOpen.set(false);
+    this.paletteCapture.set(false);
   }
 
   /** Tab tooltip: name, status, its ⌘N shortcut (first nine only) and the agent that opened it. */
@@ -906,12 +915,28 @@ export class AppComponent implements OnInit, OnDestroy {
     this.setView(this.settingsOpen() ? true : !this.boardOpen());
   }
 
-  /** ⌘K New ticket: the board, with the quick capture bar open. */
+  /** ⌘K New ticket: the palette turns into the New ticket capture, over whatever is on screen. */
   newTicket(): void {
-    const ws = this.workspace()?.id;
-    if (!ws || !this.boardAvailable()) return;
-    this.setView(true);
-    this.boardSvc.openDraft(ws);
+    if (!this.workspace() || !this.boardAvailable()) return;
+    this.paletteCapture.set(true);
+    this.paletteOpen.set(true);
+  }
+
+  /** The ⌘K capture's Create / Save draft: the palette closes once the ticket is made. */
+  protected async captureCreate(ws: string, parked: boolean): Promise<void> {
+    if (await this.boardSvc.submitDraft(ws, parked)) this.closePalette();
+  }
+
+  /** The ⌘K capture's Plan with AI: the board opens on the new draft with its planning chat. */
+  protected async capturePlan(ws: string): Promise<void> {
+    if (!(await this.boardSvc.planDraft(ws))) return;
+    this.closePalette();
+    this.showBoard();
+  }
+
+  protected captureDiscard(ws: string): void {
+    this.boardSvc.discardDraft(ws);
+    this.closePalette();
   }
 
   showTabs(): void {

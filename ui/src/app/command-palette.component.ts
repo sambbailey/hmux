@@ -29,9 +29,12 @@ export interface PaletteEntry extends PaletteItem {
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [AgentIconComponent],
   template: `
-    <div class="backdrop" (pointerdown)="onBackdrop($event)">
-      <div class="dialog" role="dialog" aria-modal="true" aria-label="Command palette">
-        <div class="field">
+    <div class="backdrop hmx-cmd-backdrop" (pointerdown)="onBackdrop($event)">
+      <div class="dialog hmx-cmd" [class.capture]="capture()" role="dialog" aria-modal="true" [attr.aria-label]="capture() ? 'New ticket' : 'Command palette'">
+        @if (capture()) {
+          <ng-content />
+        } @else {
+        <div class="field hmx-cmd-field">
           <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
           <input
             #q
@@ -48,15 +51,15 @@ export interface PaletteEntry extends PaletteItem {
             (input)="onInput(q.value)"
             (keydown)="onKeydown($event)"
           />
-          <span class="esc mono" aria-hidden="true">esc</span>
+          <span class="esc hmx-cmd-chip mono" aria-hidden="true">esc</span>
         </div>
-        <div class="list" id="cp-list" role="listbox" aria-label="Results" #list>
+        <div class="list hmx-cmd-list" id="cp-list" role="listbox" aria-label="Results" #list>
           @for (it of results(); track it.id; let i = $index) {
             @if (i === 0 || results()[i - 1].group !== it.group) {
-              <div class="group" role="presentation">{{ it.group }}</div>
+              <div class="group hmx-cmd-group" role="presentation">{{ it.group }}</div>
             }
             <div
-              class="item"
+              class="item hmx-cmd-item"
               role="option"
               [id]="'cp-opt-' + i"
               [class.active]="i === active()"
@@ -64,7 +67,7 @@ export interface PaletteEntry extends PaletteItem {
               (pointermove)="active.set(i)"
               (click)="runAt(i)"
             >
-              <span class="lead" aria-hidden="true">
+              <span class="lead hmx-cmd-lead" aria-hidden="true">
                 @if (it.agent; as a) {
                   <hmx-agent-icon [agent]="a" />
                 } @else if (it.tile; as t) {
@@ -97,45 +100,23 @@ export interface PaletteEntry extends PaletteItem {
                 <span class="detail">{{ it.detail }}</span>
               }
               @if (it.hint) {
-                <span class="hint" [class.mono]="isKey(it.hint)">{{ it.hint }}</span>
+                <span class="hint hmx-cmd-hint" [class.mono]="isKey(it.hint)">{{ it.hint }}</span>
               }
             </div>
           } @empty {
             <div class="none">No matches</div>
           }
         </div>
+        }
       </div>
     </div>
   `,
   styles: `
     :host { position: fixed; inset: 0; z-index: 50; }
-    .backdrop {
-      position: absolute; inset: 0; display: flex; justify-content: center; align-items: flex-start;
-      padding: 96px 16px 16px; background: color-mix(in srgb, var(--shade) 50%, transparent); animation: fade 120ms var(--ease);
-    }
-    .dialog {
-      width: 600px; max-width: 100%; max-height: min(460px, calc(100vh - 128px)); display: flex; flex-direction: column;
-      background: var(--sidebar-bg); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-pop);
-      overflow: hidden; animation: pop 140ms var(--ease);
-    }
-    @keyframes fade { from { opacity: 0; } }
-    @keyframes pop { from { opacity: 0; transform: translateY(-6px) scale(0.99); } }
-    .field { flex: none; display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 0 16px; border-bottom: 1px solid var(--hairline); color: var(--text-3); }
-    input {
-      flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: none; background: none;
-      font: inherit; font-size: calc(14px * var(--text-scale, 1)); color: var(--text); user-select: text; -webkit-user-select: text;
-    }
-    input::placeholder { color: var(--text-3); }
-    .esc { font-size: calc(11px * var(--text-scale, 1)); padding: 0 6px; line-height: calc(18px * var(--text-scale, 1)); border-radius: 5px; border: 1px solid var(--border); }
-    .list { flex: 1; min-height: 0; overflow: hidden auto; padding: 6px; }
-    .group { padding: 10px 10px 4px; font-size: calc(11px * var(--text-scale, 1)); font-weight: 500; color: var(--text-3); }
-    .group:first-child { padding-top: 4px; }
-    .item {
-      --icon-cut: var(--sidebar-bg);
-      display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 0 10px; border-radius: 8px; color: var(--text-2);
-    }
-    .item.active { --icon-cut: var(--selected); background: var(--selected); color: var(--text); }
-    .lead { flex: none; display: grid; place-items: center; width: 18px; color: var(--text-3); }
+    /* Look and rows: the shared .hmx-cmd styles (styles.css), also used by the New ticket capture. */
+    .backdrop { position: absolute; inset: 0; }
+    .dialog { max-height: min(460px, calc(100vh - 128px)); }
+    .dialog.capture { max-height: calc(100vh - 128px); }
     .lead .ic-claude { color: var(--brand-claude); }
     .tile {
       display: grid; place-items: center; width: 18px; height: 18px; border-radius: 5px;
@@ -143,11 +124,7 @@ export interface PaletteEntry extends PaletteItem {
     }
     .label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .detail { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
-    .hint { flex: none; margin-left: auto; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
-    .hint.mono { font-size: calc(11px * var(--text-scale, 1)); }
-    .item.active .hint { color: var(--text-2); }
     .none { padding: 18px 10px; color: var(--text-3); text-align: center; }
-    @media (prefers-reduced-motion: reduce) { .backdrop, .dialog { animation: none; } }
   `,
 })
 export class CommandPaletteComponent {
@@ -159,14 +136,17 @@ export class CommandPaletteComponent {
   readonly active = signal(0);
   readonly results = computed(() => filterPalette(this.items(), this.query()));
 
-  private readonly inputRef = viewChild.required<ElementRef<HTMLInputElement>>('q');
-  private readonly listRef = viewChild.required<ElementRef<HTMLElement>>('list');
+  /** Showing the New ticket capture (projected) instead of the search and list. */
+  readonly capture = input(false);
+
+  private readonly inputRef = viewChild<ElementRef<HTMLInputElement>>('q');
+  private readonly listRef = viewChild<ElementRef<HTMLElement>>('list');
 
   constructor() {
-    afterNextRender(() => this.inputRef().nativeElement.focus());
+    afterNextRender(() => this.inputRef()?.nativeElement.focus());
     afterRenderEffect(() => {
       const i = this.active();
-      this.listRef().nativeElement.querySelector(`#cp-opt-${i}`)?.scrollIntoView?.({ block: 'nearest' });
+      this.listRef()?.nativeElement.querySelector(`#cp-opt-${i}`)?.scrollIntoView?.({ block: 'nearest' });
     });
   }
 
