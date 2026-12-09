@@ -646,14 +646,15 @@ impl TicketEngine {
         self.after(project);
         let mut msg = if proposed {
             format!(
-                "Created T-{}. It is held in the backlog until the user approves it.",
-                t.id
+                "Created {}. It is held in the backlog until the user approves it.",
+                t.label()
             )
         } else {
-            format!("Created T-{}.", t.id)
+            format!("Created {}.", t.label())
         };
         if after_this {
-            msg.push_str(&format!(" It will start after T-{id} is done."));
+            let after = self.label_of(&run.project_id, id);
+            msg.push_str(&format!(" It will start after {after} is done."));
         }
         Ok(msg)
     }

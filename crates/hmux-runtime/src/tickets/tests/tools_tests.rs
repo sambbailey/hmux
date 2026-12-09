@@ -251,6 +251,25 @@ fn created_ticket_records_parent() {
 }
 
 #[test]
+fn subtask_created_ticket_names_its_creator_by_label() {
+    let Some(e) = epic_env(json!({"max_concurrent": 3})) else {
+        return;
+    };
+    let out = e
+        .eng
+        .call(
+            &agent(&e, 2),
+            "ticket_create",
+            &json!({"title": "child", "after_this": true}),
+        )
+        .unwrap();
+    assert!(out.starts_with("Created T-4."), "{out}");
+    assert!(out.contains("It will start after T-1.1 is done."), "{out}");
+    let d = crate::tickets::commands::ticket_detail(&e.eng, P, 4).unwrap();
+    assert_eq!(d.ticket.created_by_label.as_deref(), Some("T-1.1"));
+}
+
+#[test]
 fn create_with_after_this_records_the_parent() {
     let Some(e) = env(json!({"max_concurrent": 3})) else {
         return;

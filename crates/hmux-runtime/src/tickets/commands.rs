@@ -275,19 +275,42 @@ struct Family {
     subtask_ids: Vec<u32>,
     subtasks_merged: u32,
     subtask_index: Option<u32>,
+    /// "T-18.1" / "review of T-18.1" when the creating ticket is a sub-task
+    /// (its label needs a db lookup); None keeps the id-based default.
+    created_by_label: Option<String>,
+}
+
+/// How the ticket that created `t` is named: its label, or `T-n` if it is gone.
+fn creator_label(db: &Db, t: &Ticket) -> Result<Option<String>> {
+    Ok(match t.created_by {
+        CreatedBy::Ticket(n) => Some(creator_name(db, &t.project_id, n)?),
+        CreatedBy::Reviewer(n) => {
+            Some(format!("review of {}", creator_name(db, &t.project_id, n)?))
+        }
+        _ => None,
+    })
+}
+
+fn creator_name(db: &Db, project: &str, n: u32) -> Result<String> {
+    Ok(db
+        .ticket(project, n)?
+        .map_or_else(|| format!("T-{n}"), |c| c.label()))
 }
 
 fn family(db: &Db, t: &Ticket) -> Result<Family> {
+    let created_by_label = creator_label(db, t)?;
     if t.kind == TicketKind::Epic {
         let kids = db.children(&t.project_id, t.id)?;
         return Ok(Family {
             subtasks_merged: kids.iter().filter(|k| k.state == TicketState::Done).count() as u32,
             subtask_ids: kids.iter().map(|k| k.id).collect(),
             subtask_index: None,
+            created_by_label,
         });
     }
     Ok(Family {
         subtask_index: t.sub_no,
+        created_by_label,
         ..Family::default()
     })
 }
@@ -297,6 +320,9 @@ impl Family {
         dto.subtask_ids = self.subtask_ids;
         dto.subtasks_merged = self.subtasks_merged;
         dto.subtask_index = self.subtask_index;
+        if self.created_by_label.is_some() {
+            dto.created_by_label = self.created_by_label;
+        }
     }
 }
 

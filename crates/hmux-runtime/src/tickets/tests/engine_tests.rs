@@ -2955,6 +2955,22 @@ fn idle_lead_with_a_question_waiting_is_nudged() {
 }
 
 #[test]
+fn delete_and_reset_errors_name_the_subtask_by_label() {
+    let Some((e, _lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    leave_sub_status(&e, 2, "merging");
+    let err = e.eng.delete(P, 2).unwrap_err().to_string();
+    assert!(err.starts_with("T-1.1 is merging"), "{err}");
+    let err = e
+        .eng
+        .input(P, 1, Input::ResetToBacklog)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("T-1.1 is merging"), "{err}");
+}
+
+#[test]
 fn delete_refused_for_conflict_subtask() {
     let Some((e, _lead)) = epic_with_sub_in_review() else {
         return;
@@ -3310,7 +3326,7 @@ fn reset_epic_stops_when_a_child_reset_fails() {
     let err = e.eng.input(P, 1, Input::ResetToBacklog).unwrap_err();
     let msg = err.to_string();
     assert!(
-        msg.contains("T-3") && msg.contains("T-1 was not reset"),
+        msg.contains("T-1.2") && msg.contains("T-1 was not reset"),
         "{msg}"
     );
     // T-2 (before it) was reset, T-3 was not, and the epic kept its run.
