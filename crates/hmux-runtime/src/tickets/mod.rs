@@ -231,13 +231,15 @@ pub struct PlanChange {
     pub after: PlanStep,
 }
 
-/// Where planning stands: `approved` once the owner approved; `plan` once a
-/// design or steps exist; `design` once the planner has edited the ticket;
-/// else `talk`.
+/// Where planning stands: `approved` once the owner approved; `approve` once
+/// steps exist and await approval; `plan` once a design exists; `design` once
+/// the planner has edited the ticket; else `talk`.
 pub fn plan_stage(t: &Ticket, planner_edited: bool) -> &'static str {
     if t.plan_approved_ms.is_some() {
         "approved"
-    } else if !t.design.is_empty() || !t.plan.is_empty() {
+    } else if !t.plan.is_empty() {
+        "approve"
+    } else if !t.design.is_empty() {
         "plan"
     } else if planner_edited {
         "design"

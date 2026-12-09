@@ -1058,7 +1058,7 @@ mod tests {
         assert_eq!(plan_stage(&t, false), "plan");
         t.design.clear();
         t.plan.push(step(1, "s"));
-        assert_eq!(plan_stage(&t, false), "plan");
+        assert_eq!(plan_stage(&t, false), "approve");
         t.plan_approved_ms = Some(1);
         assert_eq!(plan_stage(&t, true), "approved");
     }

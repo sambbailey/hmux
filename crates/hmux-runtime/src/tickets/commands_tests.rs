@@ -2054,10 +2054,11 @@ mod plan_steps {
             "design"
         );
         plan_save_design(&eng, P, id, "the design".into()).unwrap();
-        plan_save_steps(&eng, P, id, vec![step("a", &["src/a.rs"], &[])]).unwrap();
         assert_eq!(board_stage(&eng, id), "plan");
+        plan_save_steps(&eng, P, id, vec![step("a", &["src/a.rs"], &[])]).unwrap();
+        assert_eq!(board_stage(&eng, id), "approve");
         let d = ticket_detail(&eng, P, id).unwrap().ticket;
-        assert_eq!(d.plan_stage, "plan");
+        assert_eq!(d.plan_stage, "approve");
         assert_eq!((d.design.as_str(), d.plan.len()), ("the design", 1));
         ticket_plan_approve(&eng, P, id).unwrap();
         assert_eq!(board_stage(&eng, id), "approved");
