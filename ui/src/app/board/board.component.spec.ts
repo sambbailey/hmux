@@ -388,6 +388,69 @@ describe('BoardComponent', () => {
     expect(localStorage.getItem('hmux.boardDraft.w1')).toBeNull();
   });
 
+  describe('New ticket → Plan with AI', () => {
+    const open = async (el: HTMLElement, fixture: { detectChanges(): void }) => {
+      (el.querySelector('.new-btn') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      (el.querySelector('.expand') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      type(el.querySelector('.d-title') as HTMLInputElement, 'Multi-select');
+      fixture.detectChanges();
+    };
+
+    /** What the real chat pane (inside the plan panel) asks of the api on mount. */
+    const chatApi = () => {
+      const off = () => Promise.resolve(() => {});
+      return {
+        setFocusedAgent: vi.fn(async () => {}), acpBlocks: vi.fn(async () => ({ blocks: [], next: 0 })),
+        onAcpBlocks: vi.fn(off), onAcpState: vi.fn(off), acpCommands: vi.fn(async () => []), onAcpCommands: vi.fn(off),
+        acpConfig: vi.fn(async () => []), onAcpConfig: vi.fn(off), onAcpConfigError: vi.fn(off), acpQueue: vi.fn(async () => []),
+        onAcpQueue: vi.fn(off), onAcpNotice: vi.fn(off), getSettings: vi.fn(async () => ({ fontSize: 13 })), onSettingsChanged: vi.fn(off),
+        boardConfirms: vi.fn(async () => []), onBoardConfirms: vi.fn(off), acpTeamTasks: vi.fn(async () => []), onAcpSubagents: vi.fn(off),
+        authStatus: vi.fn(async () => ({ loggedIn: true })), acpLastReply: vi.fn(async () => null),
+      };
+    };
+
+    it('saves a draft and opens it in the quick look with the planning chat open', async () => {
+      const made = ticket(9, 'backlog', { title: 'Multi-select', proposed: true });
+      const { el, fixture, api } = await setup(board([]), {
+        boardState: vi.fn().mockResolvedValueOnce(board([])).mockResolvedValue(board([made])),
+        ticketCreate: vi.fn(async () => made),
+        ticketPlanOpen: vi.fn(async () => 'pl'),
+        ticketDetail: vi.fn(async () => ({ ticket: made, run: null, checks: [], events: [] })),
+        acpState: vi.fn(async () => ({ type: 'running' })),
+        ...chatApi(),
+      });
+      await open(el, fixture);
+      (el.querySelector('hmx-ticket-draft .hmx-plan-btn') as HTMLButtonElement).click();
+      for (let i = 0; i < 4; i++) {
+        await fixture.whenStable();
+        await new Promise((r) => setTimeout(r));
+        fixture.detectChanges();
+      }
+      expect(api.ticketCreate).toHaveBeenCalledWith('w1', 'Multi-select', '', '', [], true, 'task');
+      expect((api as any).ticketPlanOpen).toHaveBeenCalledWith('w1', 9);
+      expect(el.querySelector('hmx-ticket-draft')).toBeNull();
+      const d = el.querySelector('hmx-ticket-drawer') as HTMLElement;
+      expect(d.getAttribute('aria-label')).toBe('Ticket T-9');
+      expect(d.getAttribute('data-plan')).toBe('open');
+    });
+
+    it('a create error keeps the draft and opens nothing', async () => {
+      const { el, fixture, api } = await setup(board([]), {
+        ticketCreate: vi.fn(async () => { throw new Error('nope'); }),
+        ticketPlanOpen: vi.fn(async () => 'pl'),
+      });
+      await open(el, fixture);
+      (el.querySelector('hmx-ticket-draft .hmx-plan-btn') as HTMLButtonElement).click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect((api as any).ticketPlanOpen).not.toHaveBeenCalled();
+      expect(el.querySelector('hmx-ticket-draft')).toBeTruthy();
+      expect(el.querySelector('hmx-ticket-drawer')).toBeNull();
+    });
+  });
+
   it('expanded draft renders as centred modal', async () => {
     const { el, fixture } = await setup(board([]));
     (el.querySelector('.new-btn') as HTMLButtonElement).click();

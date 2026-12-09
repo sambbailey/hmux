@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, effect, inject, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, afterNextRender, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { HmuxApi, TicketDto, TicketState } from '../api.service';
 import { chatPaths } from '../drop';
 import { BoardDraft, BoardService, MAX_SCREENSHOTS, isScreenshot } from './board.service';
@@ -85,7 +85,7 @@ function errText(e: unknown): string {
                         [epic]="draft().epic" (epicChange)="patch({ epic: $event })"
                         [screenshots]="draft().screenshots" (screenshotsChange)="patch({ screenshots: $event })"
                         [expanded]="draft().expanded" (expandedChange)="patch({ expanded: $event })"
-                        [creating]="creating()" [error]="createError()" (create)="create()" (saveDraft)="create(true)" (cancel)="resetForm()"
+                        [creating]="creating()" [error]="createError()" (create)="create()" (saveDraft)="create(true)" (planWithAi)="planWithAi()" (cancel)="resetForm()"
                       />
                     }
                     @for (t of visible(i); track t.id) {
@@ -131,7 +131,7 @@ function errText(e: unknown): string {
           @if (t.state === 'review') {
             <hmx-review-drawer [workspaceId]="workspaceId()" [ticket]="t" [position]="positionOf(t.id)" (step)="stepFrom(t.id, $event)" (popOut)="popOut($event)" [parent]="parentOf(t)" (openTicket)="svc.select(workspaceId(), $event)" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" />
           } @else {
-            <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" [position]="positionOf(t.id)" (step)="stepFrom(t.id, $event)" (popOut)="popOut($event)" [subtasks]="subtasksOf(t)" [parent]="parentOf(t)" [noCheckCommand]="svc.noCheckCommand()" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" (openTicket)="svc.select(workspaceId(), $event)" />
+            <hmx-ticket-drawer [workspaceId]="workspaceId()" [ticket]="t" [openPlan]="planFor() === t.id" [position]="positionOf(t.id)" (step)="stepFrom(t.id, $event)" (popOut)="popOut($event)" [subtasks]="subtasksOf(t)" [parent]="parentOf(t)" [noCheckCommand]="svc.noCheckCommand()" (closed)="svc.select(workspaceId(), null)" (openTab)="openTab.emit($event)" (openTicket)="svc.select(workspaceId(), $event)" />
           }
           }
         </div>
@@ -225,6 +225,11 @@ export class BoardComponent implements OnInit {
   constructor() {
     // Keyboard focus moves in from the (inert) panes underneath.
     afterNextRender(() => this.host.nativeElement.focus());
+    // The open-with-chat request is for that one arrival: drop it once the view moves on.
+    effect(() => {
+      const sel = this.selectedId();
+      if (sel !== untracked(() => this.planFor())) untracked(() => this.planFor.set(null));
+    });
     // A failed merge leaves the ticket in Review: say so once when the error appears.
     effect(() => {
       for (const t of this.board()?.tickets ?? []) {
@@ -413,6 +418,28 @@ export class BoardComponent implements OnInit {
     try {
       await this.svc.create(d.title, d.description, d.acceptance, d.screenshots, draft, d.epic ? 'epic' : 'task');
       this.resetForm();
+    } catch (e) {
+      this.createError.set(errText(e));
+    } finally {
+      this.creating.set(false);
+    }
+  }
+
+  /** The ticket just made from New ticket → Plan with AI: its quick look opens with the chat. */
+  protected readonly planFor = signal<number | null>(null);
+
+  /** New ticket → Plan with AI: save it as a draft, then open it with its planning chat. */
+  protected async planWithAi(): Promise<void> {
+    const d = this.draft();
+    if (!d.title.trim() || this.creating()) return;
+    this.creating.set(true);
+    this.createError.set('');
+    try {
+      const t = await this.api.ticketCreate(this.workspaceId(), d.title.trim(), d.description, d.acceptance, d.screenshots, true, d.epic ? 'epic' : 'task');
+      this.resetForm();
+      this.planFor.set(t.id);
+      await this.svc.refetch();
+      this.svc.select(this.workspaceId(), t.id);
     } catch (e) {
       this.createError.set(errText(e));
     } finally {

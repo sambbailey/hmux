@@ -20,6 +20,8 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
     '(keydown.escape)': 'onEscape($event)',
     '(keydown.meta.enter)': 'onCreate($event)',
     '(keydown.control.enter)': 'onCreate($event)',
+    '(keydown.meta.j)': 'onPlanKey($event)',
+    '(keydown.control.j)': 'onPlanKey($event)',
     '[class.full]': 'expanded()',
   },
   template: `
@@ -27,29 +29,45 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
       <div class="hmx-modal-backdrop draft-full" role="dialog" aria-modal="true" aria-label="New ticket">
         <div class="hmx-modal sheet">
           <div class="bar">
-            <span class="label">New ticket</span>
+            <span class="label">New ticket · Backlog</span>
             <button type="button" class="icon collapse" aria-label="Collapse to card" title="Collapse (Esc)" (click)="setExpanded(false)">
               <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v4h4M6 14v-4H2M10 6l4-4M6 10l-4 4" /></svg>
             </button>
           </div>
-          <input class="d-title big" type="text" placeholder="Title" aria-label="Title" autocomplete="off" spellcheck="false"
-            [value]="title()" (input)="title.set($any($event.target).value)" (keydown.enter)="onCreate($event)" />
-          <label class="field">Description (markdown)
-            <textarea class="d-desc grow" placeholder="What should the agent do?" spellcheck="false"
-              [value]="description()" (input)="description.set($any($event.target).value)"></textarea>
-          </label>
-          <label class="field">{{ epic() ? 'Done when (whole epic)' : 'Acceptance criteria' }}
-            <textarea class="d-acc" rows="4" placeholder="How will we know it is done?" spellcheck="false"
-              [value]="acceptance()" (input)="acceptance.set($any($event.target).value)"></textarea>
-          </label>
-          <label class="epic-toggle"><input class="d-epic" type="checkbox" [checked]="epic()" (change)="epic.set($any($event.target).checked)" />Epic <span class="label">split into sub-tasks, run by a lead</span></label>
-          <div class="field">Screenshots <ng-container [ngTemplateOutlet]="shots" /></div>
+          <div class="cols">
+            <div class="main">
+              <input class="d-title big" type="text" placeholder="Title" aria-label="Title" autocomplete="off" spellcheck="false"
+                [value]="title()" (input)="title.set($any($event.target).value)" (keydown.enter)="onCreate($event)" />
+              <label class="field">Description
+                <textarea class="d-desc grow" placeholder="What should the agent do? Write as much as you know." spellcheck="false"
+                  [value]="description()" (input)="description.set($any($event.target).value)"></textarea>
+              </label>
+              <label class="field">{{ epic() ? 'Done when (whole epic)' : 'Acceptance' }}
+                <textarea class="d-acc" rows="4" placeholder="- One line per thing that must be true" spellcheck="false"
+                  [value]="acceptance()" (input)="acceptance.set($any($event.target).value)"></textarea>
+              </label>
+            </div>
+            <aside class="rail" aria-label="Ticket options">
+              <div class="field">Type
+                <div class="d-type seg" role="group" aria-label="Type">
+                  <button type="button" [attr.aria-pressed]="!epic()" (click)="epic.set(false)">Task</button>
+                  <button type="button" [attr.aria-pressed]="epic()" (click)="epic.set(true)">Epic</button>
+                </div>
+                <span class="note">Epic: split into sub-tasks, run by a lead.</span>
+              </div>
+              <div class="field">Screenshots <ng-container [ngTemplateOutlet]="shots" /></div>
+              <div class="plan-box">
+                <p>Not sure it's complete? Claude reads it and the code, asks what's missing and fills the gaps with you.</p>
+                <button type="button" class="hmx-plan-btn" title="Plan with AI (⌘J): saves a draft and opens the chat" [disabled]="!title().trim() || creating()" (click)="planWithAi.emit()"><span class="mark" aria-hidden="true">✻</span>Plan with AI</button>
+              </div>
+            </aside>
+          </div>
           @if (error(); as e) { <div class="d-error" role="alert">{{ e }}</div> }
-          <div class="actions">
-            <span class="hint">⌘↵ to create</span>
+          <div class="actions foot">
+            <span class="hints"><span class="kbd">⌘↵</span> create · <span class="kbd">⌘J</span> plan with AI · <span class="kbd">Esc</span> back to the board</span>
             <button type="button" class="btn d-cancel" (click)="cancel.emit()">Cancel</button>
             <button type="button" class="btn d-save-draft" title="Save as a draft: not started until you mark it ready" [disabled]="!title().trim() || creating()" (click)="saveDraft.emit()">Save draft</button>
-          <button type="button" class="btn primary d-create" title="Create (⌘↵)" [disabled]="!title().trim() || creating()" (click)="create.emit()">Create</button>
+            <button type="button" class="btn primary d-create" title="Create (⌘↵)" [disabled]="!title().trim() || creating()" (click)="create.emit()">Create</button>
           </div>
         </div>
       </div>
@@ -138,18 +156,33 @@ import { MAX_SCREENSHOTS, isScreenshot } from './board.service';
     .d-error { margin-top: 6px; color: var(--danger); font-size: calc(12px * var(--text-scale, 1)); overflow-wrap: anywhere; }
     .hint { margin-right: auto; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
 
-    /* Expanded editor: the shared modal frame (styles.css), as Settings used. */
-    .sheet { box-sizing: border-box; gap: 14px; padding: 20px 32px 24px; overflow-y: auto; }
-    .bar { display: flex; align-items: center; }
-    .bar .label { font-size: calc(12px * var(--text-scale, 1)); }
-    .big { padding: 6px 0; font-size: calc(24px * var(--text-scale, 1)); font-weight: 600; border-bottom: 1px solid var(--hairline); border-radius: 0; }
-    .field { display: flex; flex-direction: column; gap: 6px; color: var(--text-3); font-size: calc(11px * var(--text-scale, 1)); }
+    /* Expanded editor: the shared modal frame (styles.css), quick look's larger scale. */
+    .sheet { box-sizing: border-box; width: min(1080px, 100%); height: min(760px, 100%); border-radius: 20px; background: var(--pop-bg); }
+    .bar { flex: none; display: flex; align-items: center; min-height: 56px; padding: 0 14px 0 32px; border-bottom: 1px solid var(--hairline); }
+    .bar .label { font-size: calc(13px * var(--text-scale, 1)); }
+    .cols { flex: 1; min-height: 0; display: flex; }
+    .main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 20px; padding: 24px 32px; overflow-y: auto; }
+    .rail { flex: none; width: 280px; box-sizing: border-box; display: flex; flex-direction: column; gap: 22px; padding: 24px 22px; border-left: 1px solid var(--hairline); overflow-y: auto; }
+    .big { padding: 6px 0 14px; font-size: calc(25px * var(--text-scale, 1)); font-weight: 600; border-bottom: 1px solid var(--hairline); border-radius: 0; }
+    .field { display: flex; flex-direction: column; gap: 8px; color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
     .field textarea {
-      padding: 8px 10px; color: var(--text); border: 1px solid var(--field-border); border-radius: 6px;
-      font-size: calc(13.5px * var(--text-scale, 1)); line-height: 1.5; resize: vertical;
+      padding: 12px 14px; color: var(--text); background: var(--input-bg); border: 1px solid var(--hairline); border-radius: 12px;
+      font-size: calc(14.5px * var(--text-scale, 1)); line-height: 1.55; resize: vertical;
     }
     .field textarea:focus { border-color: var(--focus-border); }
-    .grow { flex: 1; min-height: 120px; }
+    .grow { flex: 1; min-height: 160px; }
+    .seg { display: flex; gap: 2px; padding: 3px; border-radius: 12px; background: var(--input-bg); border: 1px solid var(--hairline); }
+    .seg button { flex: 1; height: 32px; border: 0; border-radius: 9px; background: transparent; color: var(--text-3); font-size: calc(13.5px * var(--text-scale, 1)); }
+    .seg button[aria-pressed='true'] { background: var(--selected); color: var(--text); }
+    .note { font-size: calc(12.5px * var(--text-scale, 1)); line-height: 1.4; }
+    .plan-box { margin-top: auto; display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 14px; background: var(--surface); }
+    .plan-box p { margin: 0; color: var(--text-2); font-size: calc(13px * var(--text-scale, 1)); line-height: 1.5; }
+    .plan-box .hmx-plan-btn { height: 38px; }
+    .foot { flex: none; min-height: 64px; margin: 0; padding: 0 24px 0 32px; gap: 10px; border-top: 1px solid var(--hairline); }
+    .foot .btn { min-height: 38px; padding: 0 16px; border-radius: 10px; font-size: calc(13.5px * var(--text-scale, 1)); }
+    .hints { margin-right: auto; color: var(--text-3); font-size: calc(13px * var(--text-scale, 1)); }
+    .kbd { font-family: var(--font-mono); font-size: calc(12px * var(--text-scale, 1)); color: var(--text-2); background: var(--selected); border-radius: 6px; padding: 2px 6px; }
+    .sheet > .d-error { margin: 0 32px 12px; }
 
     .shots { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
     .field .shots { margin-top: 0; }
@@ -195,6 +228,14 @@ export class TicketDraftComponent {
   /** Create parked: a draft the owner marks ready later. */
   readonly saveDraft = output<void>();
   readonly cancel = output<void>();
+  /** Save as a draft and open it with its planning chat (expanded view only). */
+  readonly planWithAi = output<void>();
+
+  protected onPlanKey(e: Event): void {
+    if (!this.expanded() || !this.title().trim() || this.creating()) return;
+    e.preventDefault();
+    this.planWithAi.emit();
+  }
 
   constructor() {
     afterNextRender(() => this.focusTitle());
