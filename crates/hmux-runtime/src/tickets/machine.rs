@@ -38,9 +38,13 @@ pub enum Input {
     },
     TurnEnded,
     /// An epic lead's turn ended. The engine counts its sub-tasks: `ready`
-    /// wait at "ready to merge", `open_children` are not Done yet.
+    /// wait at "ready to merge", `conflicts` wait on the lead to resolve a
+    /// merge, `questions` wait on the lead's answer, `open_children` are not
+    /// Done yet.
     LeadTurnEnded {
         ready: usize,
+        conflicts: usize,
+        questions: usize,
         open_children: usize,
     },
     /// Every sub-task of the epic is Done: integrate (run the epic's checks).
@@ -528,6 +532,8 @@ fn apply(
         }
         Input::LeadTurnEnded {
             ready,
+            conflicts,
+            questions,
             open_children,
         } => {
             if t.kind != TicketKind::Epic {
@@ -539,11 +545,19 @@ fn apply(
             if *open_children == 0 {
                 return Ok(turn_ended(t, run, cfg, "nudge_prompt", s));
             }
-            if *ready == 0 {
+            // Something waits on the lead: a conflict first (it blocks every
+            // later merge), then a question, then a merge.
+            let key = if *conflicts > 0 {
+                "epic_conflict_prompt"
+            } else if *questions > 0 {
+                "epic_question_prompt"
+            } else if *ready > 0 {
+                "epic_ready_prompt"
+            } else {
                 // Waiting on sub-tasks that are still being worked: idle is fine.
                 return Ok("");
-            }
-            Ok(turn_ended(t, run, cfg, "epic_ready_prompt", s))
+            };
+            Ok(turn_ended(t, run, cfg, key, s))
         }
         Input::SubtasksDone => {
             if t.kind != TicketKind::Epic || !in_progress {
@@ -2698,6 +2712,8 @@ mod tests {
             &cfg(),
             Input::LeadTurnEnded {
                 ready: 0,
+                conflicts: 0,
+                questions: 0,
                 open_children: 2,
             },
         )
@@ -2707,11 +2723,42 @@ mod tests {
     }
 
     #[test]
+    fn lead_idle_with_a_conflict_or_question_waiting_is_nudged() {
+        let t = epic(TicketState::InProgress);
+        let c = cfg();
+        let idle = |ready, conflicts, questions| Input::LeadTurnEnded {
+            ready,
+            conflicts,
+            questions,
+            open_children: 3,
+        };
+        let s = step(&t, Some(&run(0, 0)), &c, idle(0, 1, 0)).unwrap();
+        assert_eq!(s.effects, vec![prompt("epic_conflict_prompt", None)]);
+        assert_eq!(s.run_delta.nudges, Some(1));
+        let s = step(&t, Some(&run(0, 0)), &c, idle(0, 0, 1)).unwrap();
+        assert_eq!(s.effects, vec![prompt("epic_question_prompt", None)]);
+        // A conflict outranks a question, a question a plain merge.
+        let s = step(&t, Some(&run(0, 0)), &c, idle(1, 1, 1)).unwrap();
+        assert_eq!(s.effects, vec![prompt("epic_conflict_prompt", None)]);
+        let s = step(&t, Some(&run(0, 0)), &c, idle(1, 0, 1)).unwrap();
+        assert_eq!(s.effects, vec![prompt("epic_question_prompt", None)]);
+        // Same budget: past max_nudges the lead is blocked.
+        let s = step(&t, Some(&run(c.max_nudges, 0)), &c, idle(0, 1, 0)).unwrap();
+        assert_eq!(s.to, TicketState::Blocked);
+        assert_eq!(
+            block_kind(s.blocked_reason.as_deref().unwrap()),
+            BLOCK_STOPPED
+        );
+    }
+
+    #[test]
     fn lead_idle_with_ready_is_nudged_then_blocked() {
         let t = epic(TicketState::InProgress);
         let c = cfg();
         let input = || Input::LeadTurnEnded {
             ready: 1,
+            conflicts: 0,
+            questions: 0,
             open_children: 2,
         };
         let s = step(&t, Some(&run(0, 0)), &c, input()).unwrap();
@@ -2734,6 +2781,8 @@ mod tests {
             &cfg(),
             Input::LeadTurnEnded {
                 ready: 0,
+                conflicts: 0,
+                questions: 0,
                 open_children: 0,
             },
         )

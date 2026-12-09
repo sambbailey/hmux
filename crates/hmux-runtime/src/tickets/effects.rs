@@ -230,22 +230,48 @@ impl TicketEngine {
             (extra, "")
         };
         let mut v = self.with_epic_vars(ticket, vars(ticket, run, &cfg, notes, output));
-        if key == "epic_ready_prompt" && ticket.kind == TicketKind::Epic {
+        if ticket.kind == TicketKind::Epic
+            && matches!(
+                key,
+                "epic_ready_prompt" | "epic_conflict_prompt" | "epic_question_prompt"
+            )
+        {
             // The lead's own nudge: name the sub-tasks waiting on it.
-            let ready = self
+            let kids = self
                 .with_db(|db| db.children(&ticket.project_id, ticket.id))
-                .map(|kids| {
-                    kids.iter()
-                        .filter(|c| {
-                            c.state == TicketState::Review
-                                && c.sub_status.as_deref() == Some(machine::SUB_READY)
-                        })
-                        .map(|c| format!("T-{} {}", c.id, c.title))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                })
                 .unwrap_or_default();
-            v.extra.push(("subtask".into(), ready));
+            let waiting = |c: &&Ticket| match key {
+                "epic_ready_prompt" => {
+                    c.state == TicketState::Review
+                        && c.sub_status.as_deref() == Some(machine::SUB_READY)
+                }
+                "epic_conflict_prompt" => {
+                    c.state == TicketState::Review
+                        && c.sub_status.as_deref() == Some(machine::SUB_CONFLICT)
+                }
+                _ => super::engine::asks_lead(c),
+            };
+            let names = kids
+                .iter()
+                .filter(waiting)
+                .map(|c| format!("T-{} {}", c.id, c.title))
+                .collect::<Vec<_>>()
+                .join(", ");
+            v.extra.push(("subtask".into(), names));
+            if key == "epic_conflict_prompt" {
+                v.extra.push((
+                    "paths".into(),
+                    "(see `git status` in your worktree)".into(),
+                ));
+            } else if key == "epic_question_prompt" {
+                let q = kids
+                    .iter()
+                    .find(waiting)
+                    .and_then(|c| c.blocked_reason.as_deref())
+                    .map(|r| r.split_once(": ").map_or(r, |(_, q)| q).to_string())
+                    .unwrap_or_default();
+                v.extra.push(("question".into(), q));
+            }
         }
         let text = prompt::render(template(&cfg, key)?, &v);
         Ok((r, text))

@@ -120,6 +120,14 @@ impl Drop for ResetGuard {
     }
 }
 
+/// A sub-task Blocked on its own `ask` (its question waits for an answer).
+pub(super) fn asks_lead(c: &Ticket) -> bool {
+    c.state == TicketState::Blocked
+        && c.blocked_reason
+            .as_deref()
+            .is_some_and(|r| machine::block_kind(r) == machine::BLOCK_ASK)
+}
+
 pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -747,19 +755,35 @@ impl TicketEngine {
                 return Ok(None);
             }
             let kids = db.children(project, id)?;
+            let in_review = |c: &Ticket, sub: &str| {
+                c.state == TicketState::Review && c.sub_status.as_deref() == Some(sub)
+            };
             let ready = kids
                 .iter()
-                .filter(|c| {
-                    c.state == TicketState::Review
-                        && c.sub_status.as_deref() == Some(machine::SUB_READY)
-                })
+                .filter(|c| in_review(c, machine::SUB_READY))
                 .count();
+            let conflicts = kids
+                .iter()
+                .filter(|c| in_review(c, machine::SUB_CONFLICT))
+                .count();
+            // A question only waits on the lead when questions are routed there.
+            let cfg = match db.active_run(project, id)?.as_ref().and_then(snapshot) {
+                Some(c) => c,
+                None => config::load(db, project)?,
+            };
+            let questions = if cfg.epic_questions_to == config::EpicQuestionsTo::Lead {
+                kids.iter().filter(|c| asks_lead(c)).count()
+            } else {
+                0
+            };
             let open = kids.iter().filter(|c| c.state != TicketState::Done).count();
-            Ok::<_, anyhow::Error>(Some((ready, open)))
+            Ok::<_, anyhow::Error>(Some((ready, conflicts, questions, open)))
         });
         match counts {
-            Ok(Some((ready, open_children))) => Input::LeadTurnEnded {
+            Ok(Some((ready, conflicts, questions, open_children))) => Input::LeadTurnEnded {
                 ready,
+                conflicts,
+                questions,
                 open_children,
             },
             _ => Input::TurnEnded,

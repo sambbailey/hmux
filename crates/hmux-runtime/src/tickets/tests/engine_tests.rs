@@ -2862,6 +2862,49 @@ fn telling_the_lead_refills_its_nudge_budget() {
 }
 
 #[test]
+fn idle_lead_with_a_conflict_waiting_is_nudged_then_blocked() {
+    let Some((e, lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    leave_sub_status(&e, 2, "conflict");
+    let before = prompts_to(&e, &lead).len();
+    e.eng.on_agent_event(&lead, AgentEvent::TurnEnded);
+    e.eng.idle();
+    let told = prompts_to(&e, &lead);
+    assert_eq!(told.len(), before + 1, "{told:?}");
+    let nudge = told.last().unwrap();
+    assert!(nudge.contains("T-2 Part") && nudge.contains("conflicts"), "{nudge}");
+    assert_eq!(state(&e, 1).state, TicketState::InProgress);
+    // Ignoring it past the nudge budget blocks the epic, as for a ready merge.
+    for _ in 0..10 {
+        e.eng.on_agent_event(&lead, AgentEvent::TurnEnded);
+        e.eng.idle();
+    }
+    let epic = state(&e, 1);
+    assert_eq!(epic.state, TicketState::Blocked, "{epic:?}");
+}
+
+#[test]
+fn idle_lead_with_a_question_waiting_is_nudged() {
+    let Some(e) = epic_with_two_running_subs() else {
+        return;
+    };
+    let lead = agent_of(&e, 1);
+    e.eng
+        .block_directly(P, 3, "ask: Which colour?", "asked");
+    let before = prompts_to(&e, &lead).len();
+    e.eng.on_agent_event(&lead, AgentEvent::TurnEnded);
+    e.eng.idle();
+    let told = prompts_to(&e, &lead);
+    assert_eq!(told.len(), before + 1, "{told:?}");
+    let nudge = told.last().unwrap();
+    assert!(
+        nudge.contains("T-3") && nudge.contains("Which colour?"),
+        "{nudge}"
+    );
+}
+
+#[test]
 fn delete_refused_for_conflict_subtask() {
     let Some((e, _lead)) = epic_with_sub_in_review() else {
         return;
