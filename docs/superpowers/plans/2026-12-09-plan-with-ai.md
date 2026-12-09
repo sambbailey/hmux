@@ -26,6 +26,12 @@ Builds on `docs/superpowers/plans/2026-12-09-ticket-quick-look.md` (merged). Own
 - UI copy, exactly: New ticket blurb `Not sure it's complete? Claude reads it and the code, asks what's missing and fills the gaps with you.`; New ticket hints `⌘↵ create · ⌘J plan with AI · Esc back to the board`; button `Plan with AI`; chat header `Planning · read-only`; changes strip title `Changes from chat`; undo button `Undo`; key hint `⌘J plan with AI`.
 - ⌘J (`KeyJ`) is free today (checked: no binding in `ui/src/app/shortcuts.ts`).
 
+- Owner, 2026-12-09 (mid-build): "more clean, round edges and less tiny". Quick look, plan panel and New ticket use a larger scale than the rest of hmux:
+  - dialog radius 20, boxes and inputs 12, buttons 10, chips 14;
+  - body 14.5px, labels and meta 13px, smallest 12px, titles 25px;
+  - buttons 38px tall, icon buttons 34px, header 56px, hint row 44px.
+  Task 6 applies this to the merged drawer styles (`DRAWER_STYLES`, `ticket-nav.component.ts`) as well.
+
 ## Review Focus
 
 1. A planner must never edit a ticket other than its own (or its own new sub-tasks), even if it passes another id.
