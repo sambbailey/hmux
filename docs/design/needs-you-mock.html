@@ -64,21 +64,31 @@ h2 { margin: 0; font-size: 17px; font-weight: 600; }
 .ask .af { display: flex; gap: 8px; padding: 8px 12px 12px; }
 .ask input { flex: 1; padding: 5px 10px; border-radius: 6px; border: 1px solid var(--field-border); background: var(--pane-bg); color: var(--text); font: inherit; }
 .composer { height: 44px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text-3); display: flex; align-items: center; padding: 0 12px; }
+
+.needs .q { font-weight: 500; }
+details.more { color: var(--text-2); }
+details.more summary { cursor: default; color: var(--text-3); font-size: 12px; list-style: none; }
+details.more summary::before { content: "▸ "; }
+details.more[open] summary::before { content: "▾ "; }
+details.more p { margin: 6px 0 0; line-height: 1.55; white-space: pre-wrap; }
+.btn.ghost { border-color: transparent; color: var(--text-2); }
+.file { margin-left: auto; font-size: 11.5px; color: var(--text-3); }
+.step-note { color: var(--text-3); font-size: 12px; }
 </style>
 </head>
 <body>
 <div class="page">
 
 <section>
-<p class="caption"><b>1 · Ticket view (quick look and ticket tab).</b> When blocked, one block sits <b>first</b>, above the Plan: what the agent asked, an answer box, Answer / Resume. Same block today, just moved up. Quiet: <code>needs-you-bg</code> tint and a 30% amber hairline are the only colour; the button is the normal primary (no accent). The Plan follows below, so it can never push the question out of view.</p>
+<p class="caption"><b>1 · Ticket view (quick look and ticket tab), approval ask.</b> Block sits first, above the Plan. The ask is <b>one line</b>; long detail is behind a collapsed Details; <b>Open mock</b> shows when the ask names a file. An approval gets <b>Approve / Request changes</b>; the text box appears only after Request changes (state B). A plain question (no approval) shows the text box + Answer + Resume straight away (state C).</p>
 <div class="frame"><div class="drawer">
   <div class="head"><span class="dot"></span><span class="mono">T-84 · Needs you</span></div>
   <h2>Ticket tab polish</h2>
   <div class="needs">
-    <div class="lbl">Needs you</div>
-    <div class="q">I've mocked the new tab strip in docs/design/tabs-mock.html. Approve the mock, or tell me what to change, before I build it?</div>
-    <textarea placeholder="Your answer"></textarea>
-    <div class="row"><button class="btn primary">Answer</button><button class="btn">Resume</button><span class="hint">⌘↵ to send</span></div>
+    <div class="lbl">Needs you<span class="file mono">docs/design/tabs-mock.html</span></div>
+    <div class="q">Approve the new tab-strip mock?</div>
+    <details class="more"><summary>Details</summary><p>Mocked the strip with grouped tabs and a needs-you dot. Not built yet; I'll build to this exactly. Dark theme only in the mock.</p></details>
+    <div class="row"><button class="btn primary">Approve</button><button class="btn">Request changes</button><button class="btn ghost">Open mock</button></div>
   </div>
   <div>
     <h3 class="sec-title">Plan</h3>
@@ -86,31 +96,49 @@ h2 { margin: 0; font-size: 17px; font-weight: 600; }
       <div class="step done"><span class="n">1</span>Read the tab strip code</div>
       <div class="step done"><span class="n">2</span>Mock the new strip</div>
       <div class="step"><span class="n">3</span>Build the strip to the mock</div>
-      <div class="step"><span class="n">4</span>Tests</div>
-      <div class="step"><span class="n">…</span>4 more steps</div>
+      <div class="step"><span class="n">…</span>5 more steps</div>
     </div>
+  </div>
+</div></div>
+<p class="caption" style="margin-top:16px"><b>B · after Request changes</b> (same block; the box replaces the approval buttons):</p>
+<div class="frame"><div class="drawer">
+  <div class="needs">
+    <div class="lbl">Needs you</div>
+    <div class="q">Approve the new tab-strip mock?</div>
+    <textarea placeholder="What should change?"></textarea>
+    <div class="row"><button class="btn primary">Send</button><button class="btn">Back</button></div>
+  </div>
+</div></div>
+<p class="caption" style="margin-top:16px"><b>C · a plain question</b> (not an approval):</p>
+<div class="frame"><div class="drawer">
+  <div class="needs">
+    <div class="lbl">Needs you</div>
+    <div class="q">Which database should the cache use?</div>
+    <textarea placeholder="Your answer"></textarea>
+    <div class="row"><button class="btn primary">Answer</button><button class="btn">Resume</button></div>
   </div>
 </div></div>
 </section>
 
 <section>
-<p class="caption"><b>2 · Board card.</b> The status line keeps its amber "Needs you" lead, then the start of the question in <code>text-2</code>, clamped to two lines (today one line, cut off almost at once).</p>
+<p class="caption"><b>2 · Board card.</b> Amber "Needs you" lead then the one-line question in <code>text-2</code>, clamped to two lines as a safety net. Detail never shows on the card.</p>
 <div class="frame"><div class="cards">
   <div class="card"><div class="top"><span class="mono">T-84</span><span class="mono">12m</span></div><div class="t">Ticket tab polish</div>
-    <div class="line needs-line">Needs you — <span>I've mocked the new tab strip in docs/design/tabs-mock.html. Approve the mock, or tell me what to change, before I build it?</span></div></div>
+    <div class="line needs-line">Needs you — <span>Approve the new tab-strip mock?</span></div></div>
   <div class="card"><div class="top"><span class="mono">T-85</span><span class="mono">4m</span></div><div class="t">Fix usage meter</div><div class="line">Running tests…</div></div>
 </div></div>
 </section>
 
 <section>
-<p class="caption"><b>3 · Agent tab.</b> The open <span class="mono">ticket_ask</span> shows as a card above the composer (same slot and head-row shape as the existing question and board-confirm cards): the question as readable text, a one-line answer field, Answer. Disappears once answered (from here or the ticket view); the agent is unblocked once.</p>
+<p class="caption"><b>3 · Agent tab.</b> Card above the composer, same slot as the question and board-confirm cards. One-line ask, collapsed Details, Open mock, Approve / Request changes. Request changes swaps in a one-line field. Clears once answered here or in the ticket view; the agent is unblocked once.</p>
 <div class="frame"><div class="chat">
   <div class="msg">Mock is ready. I'll ask before building.</div>
   <div class="tool">▸ hmux: ticket_ask</div>
   <div class="ask">
-    <div class="ah"><span class="dot"></span><b>Needs you · T-84</b><span class="st">Waiting for you</span></div>
-    <div class="ab">I've mocked the new tab strip in docs/design/tabs-mock.html. Approve the mock, or tell me what to change, before I build it?</div>
-    <div class="af"><input placeholder="Your answer" /><button class="btn primary">Answer</button></div>
+    <div class="ah"><span class="dot"></span><b>Needs you · T-84</b><span class="st mono">tabs-mock.html</span></div>
+    <div class="ab"><b style="font-weight:500">Approve the new tab-strip mock?</b>
+      <details class="more" style="margin-top:6px"><summary>Details</summary><p>Mocked the strip with grouped tabs and a needs-you dot. Not built yet; I'll build to this exactly. Dark theme only in the mock.</p></details></div>
+    <div class="af"><button class="btn primary">Approve</button><button class="btn">Request changes</button><button class="btn ghost">Open mock</button></div>
   </div>
   <div class="composer">Message Claude</div>
 </div></div>
