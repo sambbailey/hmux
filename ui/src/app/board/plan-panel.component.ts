@@ -71,7 +71,7 @@ export function standingChanges(events: TicketEventDto[]): Change[] {
     @media (prefers-reduced-motion: reduce) { :host { animation: none; } }
     .plan-head { flex: none; display: flex; align-items: center; gap: 8px; height: 56px; padding: 0 12px 0 22px; border-bottom: 1px solid var(--hairline); font-size: calc(13.5px * var(--text-scale, 1)); color: var(--text-2); }
     .plan-head .muted { margin-left: 4px; font-size: calc(12.5px * var(--text-scale, 1)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .hide { flex: none; display: grid; place-items: center; width: 34px; height: 34px; margin-left: auto; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--text-3); cursor: default; }
+    .hide { flex: none; display: grid; place-items: center; width: 30px; height: 30px; margin-left: auto; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--text-3); cursor: default; }
     .hide:hover { background: var(--hover); color: var(--text); }
     .hide:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .mark { color: var(--brand-claude); }

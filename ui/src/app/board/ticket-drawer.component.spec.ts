@@ -192,8 +192,8 @@ describe('TicketDrawerComponent', () => {
     click(btn(el, 'Reset'));
     f.detectChanges();
     expect(api.ticketReset).not.toHaveBeenCalled();
-    expect(el.querySelector('.hmx-confirm')?.textContent).toContain('Reset T-4?');
-    click(btn(el.querySelector('.hmx-confirm') as HTMLElement, 'Reset'));
+    expect(el.querySelector('hmx-confirm-dialog [role=alertdialog] h2')?.textContent).toBe('Reset T-4?');
+    click(btn(el.querySelector('hmx-confirm-dialog') as HTMLElement, 'Reset'));
     expect(api.ticketReset).toHaveBeenCalledWith('w1', 4);
   });
 
@@ -203,9 +203,10 @@ describe('TicketDrawerComponent', () => {
     f.detectChanges();
     expect(api.ticketDelete).not.toHaveBeenCalled();
     expect(el.textContent).toContain('Stops its agent and deletes its worktree and branch');
-    expect(el.querySelector('.hmx-confirm')?.textContent).toContain('Delete T-4?');
-    expect(btn(el, 'Edit')).toBeNull();
-    click(btn(el.querySelector('.hmx-confirm') as HTMLElement, 'Delete'));
+    expect(el.querySelector('hmx-confirm-dialog [role=alertdialog] h2')?.textContent).toBe('Delete T-4?');
+    // Arrow keys in the dialog stay there: the ticket does not step behind it.
+    el.querySelector('hmx-confirm-dialog button')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    click(btn(el.querySelector('hmx-confirm-dialog') as HTMLElement, 'Delete'));
     await flush(f);
     expect(api.ticketDelete).toHaveBeenCalledWith('w1', 4);
     expect(out.closed).toBe(1);
@@ -218,7 +219,7 @@ describe('TicketDrawerComponent', () => {
       click(btn(el, 'Delete'));
       f.detectChanges();
       expect(el.textContent).not.toContain('Stops its agent');
-      click(btn(el.querySelector('.hmx-confirm') as HTMLElement, 'Delete'));
+      click(btn(el.querySelector('hmx-confirm-dialog') as HTMLElement, 'Delete'));
       expect(api.ticketDelete).toHaveBeenCalledWith('w1', 4);
     }
   });
