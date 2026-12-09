@@ -11,7 +11,7 @@ describe('mock board', () => {
     const backlog = (stage: string) => tickets.find((t) => t.state === 'backlog' && t.planStage === stage);
     expect(backlog('talk')).toBeTruthy();
     expect(backlog('design')?.design).not.toBe('');
-    const plan = backlog('plan');
+    const plan = backlog('approve');
     expect(plan?.kind).toBe('epic');
     expect(plan?.subtaskIds?.length).toBe(2);
     expect(plan?.planApprovedMs).toBeNull();

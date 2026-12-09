@@ -4,11 +4,10 @@ import { ChatPaneComponent } from '../chat-pane.component';
 import { WorkspaceStore } from '../workspace-store';
 import { BoardService } from './board.service';
 import { PlanCardComponent } from './plan-card.component';
+import { PlanStagesComponent } from './plan-stages.component';
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const TITLE_MAX = 60;
-const STAGES = ['Talk', 'Design', 'Plan', 'Approve'] as const;
-const STAGE_INDEX = { talk: 0, design: 1, plan: 2, approved: 3 } as const;
 
 /** A ticket title from the owner's first thought: its first line, cut at 60 characters on a word boundary. */
 export function ticketTitle(thought: string): string {
@@ -29,7 +28,7 @@ export function ticketTitle(thought: string): string {
 @Component({
   selector: 'hmx-plan-dialog',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ChatPaneComponent, PlanCardComponent],
+  imports: [ChatPaneComponent, PlanCardComponent, PlanStagesComponent],
   host: { '(keydown)': 'onKey($event)' },
   template: `
     <div class="head">
@@ -39,12 +38,7 @@ export function ticketTitle(thought: string): string {
       @if (ticketId() === null) {
         @if (workspaceName()) { <span class="chip">{{ workspaceName() }}</span> }
       } @else {
-        <div class="stages" aria-label="Planning stage">
-          @for (s of stages; track s; let i = $index) {
-            @if (i) { <i aria-hidden="true">›</i> }
-            <span [class.done]="i < stageIndex()" [class.now]="i === stageIndex()">{{ s }}</span>
-          }
-        </div>
+        <hmx-plan-stages [stage]="ticket()?.planStage ?? 'talk'" />
       }
     </div>
     @if (ticketId() === null) {
@@ -68,7 +62,7 @@ export function ticketTitle(thought: string): string {
       <div class="split">
         <div class="chat">
           @if (agent(); as a) {
-            <hmx-chat-pane class="pane" [agent]="a" [active]="false" [embedded]="true" [placeholder]="stageIndex() >= 2 ? 'Ask for a change…' : 'Reply…'" />
+            <hmx-chat-pane class="pane" [agent]="a" [active]="false" [embedded]="true" [placeholder]="asksForChange() ? 'Ask for a change…' : 'Reply…'" />
           }
         </div>
         <div class="side">
@@ -87,11 +81,6 @@ export function ticketTitle(thought: string): string {
     .sp { flex: 1; }
     .mark { color: var(--brand-claude); }
     .chip { font-size: calc(11.5px * var(--text-scale, 1)); color: var(--text-3); }
-    .stages { display: flex; align-items: center; gap: 6px; font-size: calc(12px * var(--text-scale, 1)); color: var(--text-3); }
-    .stages span { padding: 0 9px; line-height: 22px; border-radius: 14px; }
-    .stages .done { color: var(--text-2); }
-    .stages .now { background: var(--hover-strong); color: var(--text); }
-    .stages i { font-style: normal; color: var(--st-idle); }
     .ask { display: flex; padding: 0 16px 12px; }
     textarea { flex: 1; min-height: 60px; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: calc(14px * var(--text-scale, 1)); line-height: 1.45; }
     textarea::placeholder { color: var(--text-3); }
@@ -124,7 +113,6 @@ export class PlanDialogComponent {
   /** Approved and started: the ticket to show on the board. */
   readonly approved = output<number>();
 
-  protected readonly stages = STAGES;
   protected readonly busy = signal(false);
   protected readonly error = signal('');
   /** Approve's queue message (e.g. waiting for a slot): shown, not an error. */
@@ -139,7 +127,8 @@ export class PlanDialogComponent {
 
   protected readonly ticketId = computed(() => this.board.draft(this.workspaceId()).planTicket);
   protected readonly ticket = computed(() => this.detail()?.ticket ?? null);
-  protected readonly stageIndex = computed(() => STAGE_INDEX[this.ticket()?.planStage ?? 'talk']);
+  /** Past the first chat stages, the composer is for changes. */
+  protected readonly asksForChange = computed(() => ['plan', 'approve', 'approved'].includes(this.ticket()?.planStage ?? 'talk'));
   private readonly agentId = computed(() => this.opened() ?? this.detail()?.planAgent ?? null);
   protected readonly agent = computed<AgentDto | null>(() => {
     const id = this.agentId();
