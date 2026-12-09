@@ -6,6 +6,7 @@ import { ticketDot, ticketLabel } from './ticket-card.component';
 import { TicketCommitsComponent } from './ticket-commits.component';
 import { TicketLayout, TicketNavComponent, TicketPosition, isPlanKey, isTextField, quickKey } from './ticket-nav.component';
 import { PlanPanelComponent } from './plan-panel.component';
+import { BoardService } from './board.service';
 
 export function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -81,9 +82,6 @@ export const DRAWER_STYLES = `
     font-size: calc(14px * var(--text-scale, 1));
   }
   :host([data-plan='open']) { width: min(1280px, 100% - 48px); height: calc(100% - 96px); }
-  .cols > .plan { flex: 0 0 440px; }
-  :host([data-layout='page']) .cols > .plan { flex-basis: 480px; }
-  :host([data-layout='page'][data-plan='open']) .cols { max-width: none; }
   .hmx-plan-btn { margin-left: auto; }
   .hmx-plan-btn + hmx-ticket-nav { margin-left: 4px; }
   :host([data-layout='page']) { width: 100%; height: 100%; max-height: none; border: 0; border-radius: 0; box-shadow: none; background: var(--pane-bg); }
@@ -167,7 +165,7 @@ export function stateLabel(state: string): string {
       @if (dot(); as d) { <span class="dot" [attr.data-status]="d" aria-hidden="true"></span> }
       <span class="id mono">T-{{ ticket().id }} · {{ label() }}</span>
       @if (canPlan()) {
-        <button type="button" class="hmx-plan-btn" [attr.aria-pressed]="planOpen()" title="Plan with AI (⌘J)" [disabled]="planBusy()" (click)="togglePlan()"><span class="mark" aria-hidden="true">✻</span>Plan with AI</button>
+        <button type="button" class="hmx-plan-btn" [attr.aria-pressed]="planOpen()" [title]="planOpen() ? 'Hide the planning chat (⌘J)' : 'Plan with AI (⌘J)'" [disabled]="planBusy()" (click)="togglePlan()"><span class="mark" aria-hidden="true">✻</span>{{ planOpen() ? 'Planning' : 'Plan with AI' }}</button>
       }
       <hmx-ticket-nav [layout]="layout()" [position]="position()" closeLabel="Close ticket" (step)="step.emit($event)" (popOut)="popOut.emit(ticket().id)" (closed)="closed.emit()" />
     </header>
@@ -347,6 +345,22 @@ export function stateLabel(state: string): string {
         <div class="muted no-check">No check command: tests won't run automatically. Set one in board settings.</div>
       }
     <footer class="foot rail-actions">
+      @if (confirming(); as c) {
+        <div class="hmx-confirm" role="group" [attr.aria-label]="c === 'delete' ? 'Confirm delete' : 'Confirm reset'">
+          <p class="q">{{ c === 'delete' ? 'Delete' : 'Reset' }} {{ labelOf(ticket()) }}?</p>
+          @if (c === 'delete' && hasRun()) {
+            <p class="sub">Stops its agent and deletes its worktree and branch, including any commits.</p>
+          } @else if (c === 'delete') {
+            <p class="sub">This can't be undone.</p>
+          } @else {
+            <p class="sub">Stops its agent and puts it back in Backlog.</p>
+          }
+          <div class="row">
+            <button type="button" class="btn" (click)="confirming.set(null)">Cancel</button>
+            <button type="button" class="btn danger-fill" [disabled]="busy()" (click)="c === 'delete' ? remove() : reset()">{{ c === 'delete' ? 'Delete' : 'Reset' }}</button>
+          </div>
+        </div>
+      } @else {
       @if (isBacklog() && !editing()) {
         <button type="button" class="btn" [disabled]="busy()" (click)="startEdit()">Edit</button>
         @if (ticket().proposed) {
@@ -355,30 +369,18 @@ export function stateLabel(state: string): string {
         <button type="button" class="btn primary" [disabled]="busy() || noSubtasks()" [attr.title]="noSubtasks() ? 'Add sub-tasks first' : null" (click)="start()">Start</button>
       }
       @if (ticket().state !== 'backlog' && ticket().state !== 'done') {
-        @if (confirming() === 'reset') {
-          <button type="button" class="btn" (click)="confirming.set(null)">Cancel</button>
-          <button type="button" class="btn danger" [disabled]="busy()" (click)="reset()">Confirm reset</button>
-        } @else {
-          <button type="button" class="btn" (click)="confirming.set('reset')">Reset</button>
-        }
+        <button type="button" class="btn" (click)="confirming.set('reset')">Reset</button>
       }
       @if (canDelete()) {
-        @if (confirming() === 'delete') {
-          @if (hasRun()) {
-            <span class="muted">Stops its agent and deletes its worktree and branch, including any commits.</span>
-          }
-          <button type="button" class="btn" (click)="confirming.set(null)">Cancel</button>
-          <button type="button" class="btn danger" [disabled]="busy()" (click)="remove()">Confirm delete</button>
-        } @else {
-          <button type="button" class="btn danger" (click)="confirming.set('delete')">Delete</button>
-        }
+        <button type="button" class="btn danger" (click)="confirming.set('delete')">Delete</button>
+      }
       }
     </footer>
     </aside>
-    @if (planOpen() && planAgent(); as pa) {
-      <hmx-plan-panel class="plan" [workspaceId]="workspaceId()" [ticket]="ticket()" [agentId]="pa" [events]="detail()?.events ?? []" />
-    }
     </div>
+    @if (planOpen() && planAgent(); as pa) {
+      <hmx-plan-panel class="plan" [workspaceId]="workspaceId()" [ticket]="ticket()" [agentId]="pa" [events]="detail()?.events ?? []" (closed)="togglePlan()" />
+    }
     @if (layout() === 'modal') {
       <footer class="hints"><span class="kbd">Esc</span> close · <span class="kbd">← →</span> prev / next · <span class="kbd">⌘↵</span> open in tab</footer>
     }
@@ -427,6 +429,7 @@ export function stateLabel(state: string): string {
 })
 export class TicketDrawerComponent {
   private readonly api = inject(HmuxApi);
+  private readonly board = inject(BoardService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -519,6 +522,16 @@ export class TicketDrawerComponent {
 
   constructor() {
     afterNextRender(() => this.host.nativeElement.focus());
+    // A planned ticket reopens with its chat, unless the owner hid it: once per view.
+    let restored = false;
+    effect(() => {
+      const pa = this.detail()?.planAgent;
+      if (!pa || restored) return;
+      restored = true;
+      untracked(() => {
+        if (!this.planOpen() && !this.board.isPlanHidden(this.workspaceId(), this.ticket().id)) this.planOpen.set(true);
+      });
+    });
     // Asked to arrive with the planning chat open: once, when the input says so.
     effect(() => {
       if (this.openPlan() && !untracked(() => this.planOpen() || this.planBusy())) untracked(() => void this.togglePlan());
@@ -570,8 +583,10 @@ export class TicketDrawerComponent {
     if (this.planBusy()) return;
     if (this.planOpen()) {
       this.planOpen.set(false);
+      this.board.setPlanHidden(this.workspaceId(), this.ticket().id, true);
       return;
     }
+    this.board.setPlanHidden(this.workspaceId(), this.ticket().id, false);
     if (this.ticket().state === 'backlog' && !this.planOpened()) {
       this.planBusy.set(true);
       this.actionError.set('');

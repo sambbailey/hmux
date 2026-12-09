@@ -132,6 +132,20 @@ export class BoardService {
     }
   }
 
+  /** Tickets whose planning chat the owner hid (`ws:id`); a planned ticket otherwise reopens with it. */
+  private readonly planHidden = signal<ReadonlySet<string>>(new Set());
+  isPlanHidden(ws: string, id: number): boolean {
+    return this.planHidden().has(`${ws}:${id}`);
+  }
+  setPlanHidden(ws: string, id: number, hidden: boolean): void {
+    this.planHidden.update((s) => {
+      const n = new Set(s);
+      if (hidden) n.add(`${ws}:${id}`);
+      else n.delete(`${ws}:${id}`);
+      return n;
+    });
+  }
+
   /** The ticket whose drawer is open in this workspace (the drawer kind follows its state). */
   selectedId(ws: string): number | null {
     return this.drawers()[ws] ?? null;

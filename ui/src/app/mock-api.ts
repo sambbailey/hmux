@@ -1095,8 +1095,28 @@ export class MockHmuxApi implements Api {
     this.boardChanged(workspaceId);
     return { ...t };
   }
-  async ticketPlanOpen(_workspaceId: string, id: number): Promise<string> {
-    return `planner-${id}`;
+  /** Planning chats by `ws:id`: a hidden Claude agent with a brief and a first reply. */
+  private planners = new Map<string, string>();
+  async ticketPlanOpen(workspaceId: string, id: number): Promise<string> {
+    const key = `${workspaceId}:${id}`;
+    const had = this.planners.get(key);
+    if (had) return had;
+    const t = this.ticketOf(workspaceId, id);
+    const agent = await this.createAgent(workspaceId, `Plan T-${id}`);
+    const ws = this.state.workspaces.find((w) => w.id === workspaceId);
+    const a = ws?.agents.find((x) => x.id === agent.id);
+    if (a) a.planOf = `T-${id}`;
+    this.planners.set(key, agent.id);
+    const tab = this.acpTab(agent.id);
+    tab.blocks.push({ kind: 'prompt', text: `You are planning ticket T-${id} ("${t.title}") with the owner before any agent starts on it. You are read-only.` });
+    tab.blocks.push({ kind: 'tool_use', id: 'p1', name: 'mcp__hmux__plan_ticket_get', arg: '', ts_ms: Date.now() } as never);
+    tab.blocks.push({ kind: 'tool_result', tool_use_id: 'p1', is_error: false, summary: 'Read the ticket', text: '', ts_ms: Date.now() } as never);
+    tab.blocks.push({
+      kind: 'text',
+      text: `**Understood:** ${t.title}. The ticket has no acceptance criteria yet, so a few answers first.\n\n**Blocking questions:**\n1. What does "improve" mean here: send and store messages, or better validation and UX, or both?\n2. Which site is in scope?\n3. Should there be spam protection?`,
+    });
+    this.acpSet(agent.id, { type: 'ready' });
+    return agent.id;
   }
   async ticketPlanUndo(_workspaceId: string, _id: number, _event: number): Promise<void> {}
   async ticketUpdate(workspaceId: string, id: number, fields: { title?: string; description?: string; acceptance?: string }): Promise<void> {
@@ -1161,7 +1181,7 @@ export class MockHmuxApi implements Api {
     return b.length - rest.length;
   }
   async ticketDetail(workspaceId: string, id: number): Promise<TicketDetailDto> {
-    return { ticket: { ...this.ticketOf(workspaceId, id) }, run: null, checks: [], events: [] };
+    return { ticket: { ...this.ticketOf(workspaceId, id) }, run: null, checks: [], events: [], planAgent: this.planners.get(`${workspaceId}:${id}`) ?? null };
   }
   async ticketChanges(_w: string, _id: number, _sinceReview: boolean): Promise<FileChangeDto[]> {
     return [];
