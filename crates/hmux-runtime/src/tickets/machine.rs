@@ -54,8 +54,11 @@ pub enum Input {
         questions: usize,
         open_children: usize,
     },
-    /// Every sub-task of the epic is Done: integrate (run the epic's checks).
-    SubtasksDone,
+    /// Every sub-task of the epic is Done: the lead integrates. `lead_idle`:
+    /// the lead is not mid-turn, so no merge turn end is still to come.
+    SubtasksDone {
+        lead_idle: bool,
+    },
     /// The lead merges a sub-task that is ready to merge.
     LeadMerge,
     /// The epic is being reset: its merged (Done) sub-task goes back to
@@ -143,7 +146,7 @@ impl Input {
             Input::StartEpic { .. } => "start",
             Input::TurnEnded => "turn_ended",
             Input::LeadTurnEnded { .. } => "lead_turn_ended",
-            Input::SubtasksDone => "subtasks_done",
+            Input::SubtasksDone { .. } => "subtasks_done",
             Input::LeadMerge => "lead_merge",
             Input::ResetWithEpic => "reset_with_epic",
             Input::PermissionOpened => "permission_opened",
@@ -577,7 +580,7 @@ fn apply(
             };
             Ok(turn_ended(t, run, cfg, key, s))
         }
-        Input::SubtasksDone => {
+        Input::SubtasksDone { lead_idle } => {
             if t.kind != TicketKind::Epic || !in_progress {
                 return Err(not_allowed(t, &input));
             }
@@ -587,7 +590,15 @@ fn apply(
             // The lead owns integration: it runs the tests on the combined
             // branch, fixes what breaks, then submits like any other agent
             // (which runs the board's checks, if any, and enters Review).
-            s.sub_status = Some(SUB_INTEGRATING.into());
+            // Mid-turn (the lead's own merge): that turn end is not idleness.
+            s.sub_status = Some(
+                if *lead_idle {
+                    SUB_INTEGRATING_IDLE
+                } else {
+                    SUB_INTEGRATING
+                }
+                .into(),
+            );
             s.run_delta.nudges = Some(0);
             s.prompt("epic_integrate_prompt", None);
             s.event("integrating", json!({}));
@@ -2858,9 +2869,35 @@ mod tests {
     }
 
     #[test]
+    fn resumed_epic_integrating_is_nudged_when_idle() {
+        let t = epic(TicketState::InProgress);
+        let s = step(
+            &t,
+            Some(&run(1, 0)),
+            &cfg(),
+            Input::SubtasksDone { lead_idle: true },
+        )
+        .unwrap();
+        assert_eq!(s.sub_status.as_deref(), Some(SUB_INTEGRATING_IDLE));
+        assert_eq!(s.effects, vec![prompt("epic_integrate_prompt", None)]);
+        // The next idle turn end is a real nudge, not swallowed.
+        let mut t = epic(TicketState::InProgress);
+        t.sub_status = s.sub_status.clone();
+        let n = idle_lead(&t, 0);
+        assert_eq!(n.effects, vec![prompt("epic_integrate_prompt", None)]);
+        assert_eq!(n.run_delta.nudges, Some(1));
+    }
+
+    #[test]
     fn subtasks_done_prompts_lead_to_integrate() {
         let t = epic(TicketState::InProgress);
-        let s = step(&t, Some(&run(1, 0)), &cfg(), Input::SubtasksDone).unwrap();
+        let s = step(
+            &t,
+            Some(&run(1, 0)),
+            &cfg(),
+            Input::SubtasksDone { lead_idle: false },
+        )
+        .unwrap();
         assert_eq!(s.to, TicketState::InProgress);
         assert_eq!(s.sub_status.as_deref(), Some(SUB_INTEGRATING));
         assert_eq!(s.effects, vec![prompt("epic_integrate_prompt", None)]);
@@ -2871,13 +2908,13 @@ mod tests {
             &ticket(TicketState::InProgress),
             None,
             &cfg(),
-            Input::SubtasksDone
+            Input::SubtasksDone { lead_idle: false }
         )));
         assert!(not_allowed(step(
             &epic(TicketState::Review),
             None,
             &cfg(),
-            Input::SubtasksDone
+            Input::SubtasksDone { lead_idle: false }
         )));
     }
 
@@ -2902,7 +2939,7 @@ mod tests {
                 &epic(TicketState::InProgress),
                 None,
                 &c,
-                Input::SubtasksDone,
+                Input::SubtasksDone { lead_idle: false },
             )
             .unwrap();
             assert!(!s.effects.contains(&Effect::RunChecks));

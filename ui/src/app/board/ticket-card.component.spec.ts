@@ -139,6 +139,14 @@ describe('TicketCardComponent', () => {
     expect(el.querySelector('.id')?.textContent).toBe('T-3');
   });
 
+  it('shows Integrating · lead on an epic whose lead integrates', () => {
+    for (const subStatus of ['integrating', 'integrating, idle']) {
+      const el = render({ kind: 'epic', state: 'in_progress', subStatus });
+      expect(el.textContent).toContain('Integrating · lead');
+    }
+    expect(render({ kind: 'epic', state: 'in_progress', subStatus: null }).textContent).not.toContain('Integrating');
+  });
+
   it('labels sub-task T-90.1', () => {
     const el = render({ id: 7, parentId: 90, subtaskIndex: 1 });
     expect(el.querySelector('.id')?.textContent).toBe('T-90.1');

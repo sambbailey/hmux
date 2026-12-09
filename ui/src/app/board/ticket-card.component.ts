@@ -106,6 +106,7 @@ export class TicketCardComponent {
   /** What a sub-task waiting on its lead is waiting for. */
   protected readonly subLine = computed(() => {
     const t = this.ticket();
+    if (t.kind === 'epic' && t.state === 'in_progress' && t.subStatus?.startsWith('integrating')) return 'Integrating · lead';
     if (t.parentId == null || t.state !== 'review') return '';
     if (t.subStatus === 'ready to merge') return 'Ready to merge · lead';
     if (t.subStatus === 'conflict') return 'Conflict · lead resolving';

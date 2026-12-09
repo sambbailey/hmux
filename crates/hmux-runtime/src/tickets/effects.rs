@@ -328,7 +328,15 @@ impl TicketEngine {
             .map(|kids| !kids.is_empty() && kids.iter().all(|k| k.state == TicketState::Done));
         match all_done {
             Ok(true) => {
-                if let Err(e) = self.apply(project, parent, Input::SubtasksDone) {
+                // The merge usually runs inside the lead's own `epic_merge`
+                // turn (its end is not idleness); an owner-driven merge
+                // finds the lead idle.
+                let lead_idle = self
+                    .with_db(|db| db.active_run(project, parent))
+                    .ok()
+                    .flatten()
+                    .is_none_or(|r| !self.host().agent_busy(&r.agent_id));
+                if let Err(e) = self.apply(project, parent, Input::SubtasksDone { lead_idle }) {
                     eventlog::log(format!("epic {project}/T-{parent} integration: {e:#}"));
                 }
             }

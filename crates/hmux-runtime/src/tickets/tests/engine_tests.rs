@@ -3134,7 +3134,8 @@ fn last_subtask_merged_prompts_lead_to_integrate() {
     // No checks ran; the lead was told to integrate.
     let t = state(&e, 1);
     assert_eq!(t.state, TicketState::InProgress);
-    assert_eq!(t.sub_status.as_deref(), Some("integrating"));
+    // The fake lead is idle (not mid-turn), so the next idle end nudges.
+    assert_eq!(t.sub_status.as_deref(), Some("integrating, idle"));
     assert!(e.eng.detail(P, 1).unwrap().checks.is_empty());
     let told = prompts_to(&e, &lead);
     assert!(
@@ -3144,6 +3145,35 @@ fn last_subtask_merged_prompts_lead_to_integrate() {
     let events = e.eng.detail(P, 1).unwrap().events;
     assert!(events.iter().any(|ev| ev.kind == "integrating"));
     assert!(!events.iter().any(|ev| ev.kind == "checks_passed"));
+}
+
+#[test]
+fn lead_mid_turn_merge_swallows_one_turn_end() {
+    let Some((e, lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    e.host.set_busy(&lead, true);
+    lead_merges(&e, 2);
+    assert_eq!(state(&e, 1).sub_status.as_deref(), Some("integrating"));
+}
+
+#[test]
+fn reconcile_resends_integrate_prompt_and_keeps_state() {
+    let Some((e, lead)) = epic_with_sub_in_review() else {
+        return;
+    };
+    e.host.set_busy(&lead, true);
+    lead_merges(&e, 2);
+    e.host.set_busy(&lead, false);
+    let before = prompts_to(&e, &lead).len();
+    e.eng.reconcile_all();
+    e.eng.idle();
+    let t = state(&e, 1);
+    assert_eq!(t.state, TicketState::InProgress);
+    assert_eq!(t.sub_status.as_deref(), Some("integrating, idle"));
+    let told = prompts_to(&e, &lead);
+    assert_eq!(told.len(), before + 1, "{told:?}");
+    assert!(told.last().unwrap().contains("You own integration now"));
 }
 
 #[test]
