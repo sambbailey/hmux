@@ -1,0 +1,1 @@
+This ticket has an approved plan. Check the diff against it, step by step: send back any step not done, or done differently from its approved text, and any change no step covers. Work that is needed but not in the plan goes to `review_raise_ticket`.

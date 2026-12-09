@@ -639,20 +639,34 @@ impl TicketEngine {
             &cfg.prompt_template
         };
         let mut v = self.with_epic_vars(&ticket, vars(&ticket, Some(&run), &cfg, "", ""));
-        // The owner's planning chat, if they had one, goes along as notes.
         let planner = self.with_db(|db| db.plan_agent(project, id))?;
-        let notes = planner
-            .as_deref()
-            .map(|p| super::plan::planning_notes(&self.host().chat_lines(p), PLANNING_NOTES_CAP))
-            .unwrap_or_default();
-        let block = if notes.is_empty() {
-            String::new()
+        if ticket.plan_approved_ms.is_some() && ticket.kind != TicketKind::Epic {
+            // An approved plan is the contract; the chat that led to it is not.
+            let block = prompt::execute_plan_block(&ticket.design, &ticket.plan);
+            v.extra.push(("plan_block".into(), block));
         } else {
-            format!("\nPlanning chat with the owner (newest last):\n{notes}\n")
-        };
-        v.extra.push(("planning".into(), notes));
-        v.extra.push(("planning_block".into(), block));
-        let text = prompt::render_scoped(first, &v);
+            // The owner's planning chat, if they had one, goes along as notes.
+            let notes = planner
+                .as_deref()
+                .map(|p| {
+                    super::plan::planning_notes(&self.host().chat_lines(p), PLANNING_NOTES_CAP)
+                })
+                .unwrap_or_default();
+            let block = if notes.is_empty() {
+                String::new()
+            } else {
+                format!("\nPlanning chat with the owner (newest last):\n{notes}\n")
+            };
+            v.extra.push(("planning".into(), notes));
+            v.extra.push(("planning_block".into(), block));
+        }
+        let mut text = prompt::render_scoped(first, &v);
+        // A saved template from before plans has no `{{plan_block}}` slot.
+        if !first.contains("{{plan_block}}") {
+            if let Some((_, b)) = v.extra.iter().find(|(k, _)| k == "plan_block") {
+                text = format!("{}\n{}", text.trim_end(), b);
+            }
+        }
         // The owner's screenshots ride along as images on the first prompt.
         self.host()
             .prompt(&run.agent_id, &text, &ticket.screenshots)?;

@@ -191,6 +191,61 @@ fn screenshots_ride_on_the_first_prompt_only() {
     assert!(later.iter().all(Vec::is_empty), "{later:?}");
 }
 
+fn planned(e: &Env) {
+    use crate::tickets::{PlanStep, StepStatus};
+    let step = PlanStep {
+        n: 1,
+        title: "Add the helper".into(),
+        files: vec!["src/a.rs".into()],
+        new_files: Vec::new(),
+        change: "add fn a".into(),
+        check: "cargo test a".into(),
+        sub: None,
+        status: StepStatus::Todo,
+        note: String::new(),
+    };
+    e.eng
+        .with_db(|db| {
+            db.set_design(P, 1, "Keep it small.")?;
+            db.set_plan(P, 1, &[step])?;
+            db.transition(P, 1, |t| {
+                t.plan_approved_ms = Some(1);
+                Ok(Vec::new())
+            })
+        })
+        .unwrap();
+}
+
+#[test]
+fn approved_plan_rides_the_first_prompt() {
+    let Some(e) = env(json!({"max_concurrent": 1})) else {
+        return;
+    };
+    e.eng.create(P, nt("planned", true)).unwrap();
+    planned(&e);
+    e.eng.start_if_free(P, 1).unwrap();
+    e.eng.idle();
+    let first = prompts(&e).remove(0);
+    assert!(first.contains("1. Add the helper"), "{first}");
+    assert!(first.contains("Keep it small."), "{first}");
+    assert!(first.contains("ticket_step_done"), "{first}");
+    assert!(!first.contains("Planning chat with the owner"), "{first}");
+}
+
+#[test]
+fn custom_template_gets_the_plan_appended() {
+    let Some(e) = env(json!({"max_concurrent": 1, "prompt_template": "Do {{label}}."})) else {
+        return;
+    };
+    e.eng.create(P, nt("planned", true)).unwrap();
+    planned(&e);
+    e.eng.start_if_free(P, 1).unwrap();
+    e.eng.idle();
+    let first = prompts(&e).remove(0);
+    assert!(first.starts_with("Do T-1."), "{first}");
+    assert!(first.contains("1. Add the helper"), "{first}");
+}
+
 #[test]
 fn proposed_ticket_not_autostarted() {
     let Some(e) = env(json!({})) else { return };
